@@ -12,13 +12,14 @@ use casa_imaging_operator::{
 };
 use num_complex::{Complex32, Complex64};
 
+use super::fixed::{BlockBounds, ScanSpec, scan_segment_bounds, table_bound_lut};
 use super::linear_cube::prepare_linear_cube;
 use super::state::Bucket;
 use super::{Kernel, MetalBackend, ParallelFor, Readback, THREAD_TAPS, device_cells};
 use crate::LinearCubePair;
 use crate::records::{
-    DirtyBatch, LinearPairRecord, MAX_TERMS, P1_PREDICTS, PREDICTS, PredictOutRecord, SampleRecord,
-    TableRecord, Targets, prepare,
+    DirtyBatch, LinearPairRecord, MAX_TERMS, P1_PREDICTS, PREDICTS, Params, PredictOutRecord,
+    SampleRecord, TableRecord, Targets, prepare,
 };
 
 /// Minimum sample count in a ring sub-block before fanning out `prepare`
@@ -43,8 +44,16 @@ struct ChunkBuffers<'a> {
 
 struct ChunkOutcome {
     dirty: DirtyBatch,
+    bounds: BlockBounds,
     sumwt: Option<Vec<f64>>,
     copy: Duration,
+}
+
+/// Optional fixed-point bound-scanning configuration passed into `fill`.
+pub(super) struct FillScan<'a> {
+    pub(super) params: &'a Params,
+    pub(super) model_info: Option<(f32, bool)>,
+    pub(super) num_blocks: usize,
 }
 
 impl MetalBackend {
@@ -64,8 +73,9 @@ impl MetalBackend {
         segments: &[(usize, Range<usize>)],
         targets: &Targets<'_>,
         mut sumwt: Option<&mut [f64]>,
+        scan: Option<FillScan<'_>>,
         parallel: Option<ParallelFor<'_>>,
-    ) -> Result<DirtyBatch, OperatorError> {
+    ) -> Result<(DirtyBatch, BlockBounds), OperatorError> {
         let npol = parts[0].npol;
         let count = segments.iter().map(|(_, range)| range.len()).sum::<usize>();
         let slot_ref = &mut self.ring[slot];
@@ -113,119 +123,100 @@ impl MetalBackend {
         };
         let kernel_cf = cf;
         let stage_timing = self.stage_timing;
+        let scan_ref = scan.as_ref();
 
-        let dirty = if let Some(parallel_for) = parallel
-            && count >= PARALLEL_FILL_MIN_SAMPLES
-        {
-            let sumwt_len = sumwt.as_ref().map_or(0, |s| s.len());
-            let plan = split_segments(segments, count, sumwt_len);
-            if plan.len() > 1 {
-                let values_per_sample = if kernel == Kernel::PredictNative {
-                    1
-                } else {
-                    npol
-                };
-                let mut chunks = carve_chunk_buffers(
-                    &plan,
-                    records,
-                    norms.as_deref_mut(),
-                    values,
-                    weights,
-                    sources.as_deref_mut(),
-                    pred_out.as_deref_mut(),
-                    pair_out.as_deref_mut(),
-                    npol,
-                    values_per_sample,
-                );
-                let outcomes: Vec<Mutex<Option<ChunkOutcome>>> =
-                    (0..chunks.len()).map(|_| Mutex::new(None)).collect();
-                let slots: Vec<Mutex<Option<ChunkBuffers<'_>>>> =
-                    chunks.drain(..).map(|c| Mutex::new(Some(c))).collect();
-                self.kernels.with_known(|known| {
-                    parallel_for(slots.len(), &|idx| {
-                        let mut buf = slots[idx]
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .take()
-                            .expect("each parallel fill chunk runs once");
-                        let mut local_sumwt = (sumwt_len > 0).then(|| vec![0.0_f64; sumwt_len]);
-                        let (dirty, copy) = fill_chunk(
-                            kernel_cf,
-                            known,
-                            kernel,
-                            parts,
-                            cell_indices,
-                            linear_pairs,
-                            &buf.segments,
-                            targets,
-                            local_sumwt.as_deref_mut(),
-                            buf.records,
-                            buf.norms.as_deref_mut(),
-                            buf.values,
-                            buf.weights,
-                            buf.sources.as_deref_mut(),
-                            buf.pred_out.as_deref_mut(),
-                            buf.pair_out.as_deref_mut(),
-                            npol,
-                            stage_timing,
-                        );
-                        *outcomes[idx].lock().unwrap_or_else(PoisonError::into_inner) =
-                            Some(ChunkOutcome {
-                                dirty,
-                                sumwt: local_sumwt,
-                                copy,
-                            });
-                    });
-                });
-                let mut merged = DirtyBatch::empty();
-                let mut max_copy = Duration::ZERO;
-                for outcome in outcomes {
-                    let outcome = outcome
-                        .into_inner()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .expect("every parallel fill chunk completed");
-                    merged.merge(&outcome.dirty);
-                    max_copy = max_copy.max(outcome.copy);
-                    if let (Some(dst), Some(src)) = (sumwt.as_deref_mut(), outcome.sumwt) {
-                        for (acc, value) in dst.iter_mut().zip(src) {
-                            *acc += value;
-                        }
-                    }
-                }
-                if stage_timing {
-                    self.usage.copy += max_copy;
-                }
-                merged
+        let sumwt_len = sumwt.as_ref().map_or(0, |s| s.len());
+        let plan = parallel
+            .filter(|_| count >= PARALLEL_FILL_MIN_SAMPLES)
+            .map(|pf| (pf, split_segments(segments, count, sumwt_len)))
+            .filter(|(_, p)| p.len() > 1);
+        let (dirty, bounds) = if let Some((parallel_for, plan)) = plan {
+            let values_per_sample = if kernel == Kernel::PredictNative {
+                1
             } else {
-                let (dirty, copy) = self.kernels.with_known(|known| {
-                    fill_chunk(
+                npol
+            };
+            let mut chunks = carve_chunk_buffers(
+                &plan,
+                records,
+                norms.as_deref_mut(),
+                values,
+                weights,
+                sources.as_deref_mut(),
+                pred_out.as_deref_mut(),
+                pair_out.as_deref_mut(),
+                npol,
+                values_per_sample,
+            );
+            let outcomes: Vec<Mutex<Option<ChunkOutcome>>> =
+                (0..chunks.len()).map(|_| Mutex::new(None)).collect();
+            let slots: Vec<Mutex<Option<ChunkBuffers<'_>>>> =
+                chunks.drain(..).map(|c| Mutex::new(Some(c))).collect();
+            self.kernels.with_known(|known| {
+                let lut = scan_ref.map(|_| table_bound_lut(known));
+                let lut_slice = lut.as_deref();
+                parallel_for(slots.len(), &|idx| {
+                    let mut buf = slots[idx]
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take()
+                        .expect("each parallel fill chunk runs once");
+                    let mut local_sumwt = (sumwt_len > 0).then(|| vec![0.0_f64; sumwt_len]);
+                    let (dirty, bounds, copy) = fill_chunk(
                         kernel_cf,
                         known,
                         kernel,
                         parts,
                         cell_indices,
                         linear_pairs,
-                        segments,
+                        &buf.segments,
                         targets,
-                        sumwt,
-                        records,
-                        norms,
-                        values,
-                        weights,
-                        sources,
-                        pred_out,
-                        pair_out,
+                        local_sumwt.as_deref_mut(),
+                        buf.records,
+                        buf.norms.as_deref_mut(),
+                        buf.values,
+                        buf.weights,
+                        buf.sources.as_deref_mut(),
+                        buf.pred_out.as_deref_mut(),
+                        buf.pair_out.as_deref_mut(),
                         npol,
+                        scan_ref,
+                        lut_slice,
                         stage_timing,
-                    )
+                    );
+                    *outcomes[idx].lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some(ChunkOutcome {
+                            dirty,
+                            bounds,
+                            sumwt: local_sumwt,
+                            copy,
+                        });
                 });
-                if stage_timing {
-                    self.usage.copy += copy;
+            });
+            let mut merged = DirtyBatch::empty();
+            let mut merged_bounds = BlockBounds::empty();
+            let mut max_copy = Duration::ZERO;
+            for outcome in outcomes {
+                let outcome = outcome
+                    .into_inner()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .expect("every parallel fill chunk completed");
+                merged.merge(&outcome.dirty);
+                merged_bounds.merge(&outcome.bounds);
+                max_copy = max_copy.max(outcome.copy);
+                if let (Some(dst), Some(src)) = (sumwt.as_deref_mut(), outcome.sumwt) {
+                    for (acc, value) in dst.iter_mut().zip(src) {
+                        *acc += value;
+                    }
                 }
-                dirty
             }
+            if stage_timing {
+                self.usage.copy += max_copy;
+            }
+            (merged, merged_bounds)
         } else {
-            let (dirty, copy) = self.kernels.with_known(|known| {
+            let (dirty, bounds, copy) = self.kernels.with_known(|known| {
+                let lut = scan_ref.map(|_| table_bound_lut(known));
                 fill_chunk(
                     kernel_cf,
                     known,
@@ -244,13 +235,15 @@ impl MetalBackend {
                     pred_out,
                     pair_out,
                     npol,
+                    scan_ref,
+                    lut.as_deref(),
                     stage_timing,
                 )
             });
             if stage_timing {
                 self.usage.copy += copy;
             }
-            dirty
+            (dirty, bounds)
         };
 
         let kernel_state = self.kernels.read_state();
@@ -266,7 +259,7 @@ impl MetalBackend {
             order,
             &mut slot_ref.buckets,
         );
-        Ok(dirty)
+        Ok((dirty, bounds))
     }
 
     /// Grid both `Mode::Data` and `Mode::Psf` from `parts` into `acc`, fusing
@@ -634,9 +627,12 @@ fn fill_chunk(
     mut pred_out: Option<&mut [PredictOutRecord]>,
     mut pair_out: Option<&mut [LinearPairRecord]>,
     npol: usize,
+    scan: Option<&FillScan<'_>>,
+    lut: Option<&[(f32, f32, bool)]>,
     stage_timing: bool,
-) -> (DirtyBatch, Duration) {
+) -> (DirtyBatch, BlockBounds, Duration) {
     let mut dirty = DirtyBatch::empty();
+    let mut bounds = BlockBounds::empty();
     let mut copy = Duration::ZERO;
     let mut at = 0;
     for (part, range) in segments {
@@ -691,15 +687,15 @@ fn fill_chunk(
                 let start = stage_timing.then(std::time::Instant::now);
                 let source = range.start * npol..range.end * npol;
                 values[cells.clone()].copy_from_slice(&block.values[source.clone()]);
-                weights[cells].copy_from_slice(&block.weights[source]);
+                weights[cells.clone()].copy_from_slice(&block.weights[source]);
                 if kernel == Kernel::NativeResidual
                     && let Some(dst) = sources.as_deref_mut()
                 {
-                    dst[here].copy_from_slice(&block.sources[range.clone()]);
+                    dst[here.clone()].copy_from_slice(&block.sources[range.clone()]);
                 } else if kernel == Kernel::PredictAndGridResidual
                     && let (Some(dst), Some(indices)) = (pred_out.as_deref_mut(), cell_indices)
                 {
-                    for ((out_rec, placement), &cell) in dst[here]
+                    for ((out_rec, placement), &cell) in dst[here.clone()]
                         .iter_mut()
                         .zip(&block.placements[range.clone()])
                         .zip(&indices[*part][range.clone()])
@@ -717,6 +713,33 @@ fn fill_chunk(
                         };
                     }
                 }
+                if let (Some(sc), Some(lut)) = (scan, lut) {
+                    let p = sc.params;
+                    let seg_bounds = scan_segment_bounds(
+                        ScanSpec {
+                            kernel,
+                            npol,
+                            gpols: p.gpols as usize,
+                            terms: p.terms as usize,
+                            term_base: p.term_base as usize,
+                            term_count: p.term_count as usize,
+                            psf_term_base: p.psf_term_base as usize,
+                            psf_term_count: p.psf_term_count as usize,
+                            model_terms: p.model_terms as usize,
+                            weighted: p.weighted != 0,
+                            num_blocks: sc.num_blocks,
+                            adjoint: &p.adjoint,
+                            model_info: sc.model_info,
+                            lut,
+                        },
+                        &records[here.clone()],
+                        norms.as_deref().map(|n| &n[cells.clone()]),
+                        &values[cells.clone()],
+                        &weights[cells],
+                        pair_out.as_deref().map(|lp| &lp[here]),
+                    );
+                    bounds.merge(&seg_bounds);
+                }
                 if let Some(t) = start {
                     copy += t.elapsed();
                 }
@@ -724,7 +747,7 @@ fn fill_chunk(
         }
         at += range.len();
     }
-    (dirty, copy)
+    (dirty, bounds, copy)
 }
 
 #[cfg(test)]
@@ -1017,6 +1040,7 @@ mod tests {
             &targets,
             None,
             None,
+            None,
         )
         .unwrap();
         let seq_phasors = seq.ring[0].values.slice::<Complex32>(count).to_vec();
@@ -1044,6 +1068,7 @@ mod tests {
             None,
             &segments,
             &targets,
+            None,
             None,
             Some(&scoped_par),
         )

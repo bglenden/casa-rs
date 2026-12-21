@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use casa_core::{ArrayValue, Value};
+use casa_ms::observation_io::creation::default_memory_bytes;
 use casa_ms::observation_io::{OpenOptions, open_update};
 use casa_observation::{
     AccessRequest, CorrelationRequest, FieldSelection, Grouping, ObservationError, Roles,
@@ -14,6 +15,10 @@ use casa_tables::{Table, TableOptions, TableWriteLock};
 
 use super::{Source, invalid, storage};
 use crate::tool_concatenate::weight_factor;
+
+/// Row chunk size when scanning optional array column shapes.
+/// Bounded to 16,384 shape descriptors (< ~1 MiB) while cutting per-batch calls 4×.
+const SHAPE_SCAN_ROWS: usize = 16_384;
 
 pub(super) fn scratch(table: &Table) -> [bool; 2] {
     ["CORRECTED_DATA", "MODEL_DATA"].map(|c| table.schema().is_some_and(|s| s.contains_column(c)))
@@ -68,8 +73,9 @@ pub(super) fn validated_union(sources: &[Source<'_>]) -> Result<[bool; 2], Obser
                 continue;
             }
             let column = table.column_accessor(name).map_err(storage)?;
-            for start in (0..table.row_count()).step_by(4096) {
-                let rows = (start..table.row_count().min(start + 4096)).collect::<Vec<_>>();
+            for start in (0..table.row_count()).step_by(SHAPE_SCAN_ROWS) {
+                let rows =
+                    (start..table.row_count().min(start + SHAPE_SCAN_ROWS)).collect::<Vec<_>>();
                 if column
                     .array_shapes_uncached(&rows)
                     .map_err(storage)?
@@ -141,7 +147,7 @@ pub(super) fn complete(path: &Path, needed: [bool; 2]) -> Result<(), Observation
         weights: WeightRequest::Stored,
         correlations: CorrelationRequest::ALL,
         grouping: Grouping::None,
-        batch_bytes: 16 << 20,
+        batch_bytes: super::super::concat_batch_bytes(default_memory_bytes()?),
     };
     session
         .updater(&request, &(0..targets.len()).collect::<Vec<_>>())?
@@ -199,6 +205,9 @@ pub(super) fn scale(path: &Path, scale: f32) -> Result<(), ObservationError> {
             });
         }
         changes.insert(name.to_owned(), output);
+    }
+    if changes.is_empty() {
+        return lock.release().map_err(storage);
     }
     let mut edit = table
         .prepare_column_replacement(&changes, None, &mut lock)

@@ -3,15 +3,18 @@
 //! and the charge of everything the source and the passes' blocks hold,
 //! admitted before the run opens the source.
 
-use casa_imaging_model::{CompiledProblem, GeometryPlan, SpectralKernel};
+use casa_imaging_model::{CompiledProblem, GeometryPlan, MsColumnKind, SpectralKernel};
+use casa_imaging_operator::PlaneRange;
 use casa_imaging_runtime::pass::{
-    BlockShape, OVERLAPPED_BLOCKS, RowSamples, chunk_bytes_per_row, source_block_bytes,
+    BlockShape, DomainProjection, NativeBlock, NativeRowHeader, OVERLAPPED_BLOCKS, RowSamples,
+    chunk_bytes_per_row, source_block_bytes,
 };
 use casa_imaging_runtime::{
     Admitted, BOOTSTRAP_SOURCE_BYTES, Demand, HostResources, ResourcePolicy, admit_owned,
     free_memory, row_layout,
 };
 use casa_observation::{AccessRequest, Observation, PartitionEstimate};
+use num_complex::Complex32;
 
 use super::pack::PackScratch;
 use super::requests;
@@ -36,6 +39,7 @@ pub(crate) struct Batching {
     rows: usize,
     survey_bytes: usize,
     decode_lanes: usize,
+    cache_budget: usize,
 }
 
 impl Batching {
@@ -61,6 +65,11 @@ impl Batching {
     /// Admitted parallel chunk-decode lanes per batch for MSv4 observations.
     pub(crate) fn decode_lanes(&self) -> usize {
         self.decode_lanes
+    }
+
+    /// Admitted compact in-memory visibility-block cache budget in bytes.
+    pub(crate) fn cache_budget(&self) -> usize {
+        self.cache_budget
     }
 }
 
@@ -303,10 +312,22 @@ pub(crate) fn admit_batches(
         .map(|cost| cost.decode_lane_bytes)
         .max()
         .unwrap_or(0);
+    let max_chunks = batches
+        .iter()
+        .filter(|(cost, _)| cost.decode_lane_bytes > 0)
+        .map(|(cost, times)| max_chunks_in_batch(*times, cost.natural_times, cost.times))
+        .max()
+        .unwrap_or(1);
     let remaining = free.saturating_sub((base_source as u64).saturating_add(passes(rows)));
     let (decode_lanes, extra_decode_staging) =
-        select_decode_lanes(lane_bytes, workers, quarter, remaining);
-    let source = base_source.saturating_add(extra_decode_staging);
+        select_decode_lanes(lane_bytes, workers, max_chunks, quarter, remaining);
+    let remaining_after_decode = remaining.saturating_sub(extra_decode_staging as u64);
+    let cache_headroom = remaining_after_decode / 4;
+    let estimated_cache_bytes = estimate_cache_bytes(problem, stores, &batches, layout.domains);
+    let cache_budget = select_cache_budget(estimated_cache_bytes, cache_headroom);
+    let source = base_source
+        .saturating_add(extra_decode_staging)
+        .saturating_add(cache_budget);
     tracing::info!(
         rows_per_block = rows,
         source_bytes = source,
@@ -314,8 +335,13 @@ pub(crate) fn admit_batches(
         pointing_bytes = pointing,
         survey_bytes,
         io_staging_bytes,
+        decode_lane_bytes = lane_bytes,
+        max_decode_chunks = max_chunks,
         decode_lanes,
         extra_decode_staging,
+        estimated_cache_bytes,
+        cache_headroom_bytes = cache_headroom,
+        cache_budget_bytes = cache_budget,
         "observation-batch source plan"
     );
     let memory = (source as u64).saturating_add(passes(rows));
@@ -341,6 +367,7 @@ pub(crate) fn admit_batches(
             rows,
             survey_bytes,
             decode_lanes,
+            cache_budget,
         },
         reservation,
     })
@@ -354,23 +381,681 @@ fn align_times_per_batch(raw: usize, natural_times: usize, decode_lane_bytes: us
     }
 }
 
+fn max_chunks_in_batch(times_per_batch: usize, natural_times: usize, total_times: usize) -> usize {
+    let t = times_per_batch.min(total_times);
+    if t <= 1 {
+        return t.max(1);
+    }
+    let chunk = natural_times.max(1);
+    if chunk == 1 {
+        return t;
+    }
+    ((t - 2) / chunk + 2).min(total_times)
+}
+
 fn select_decode_lanes(
     lane_bytes: usize,
     workers: usize,
+    max_chunks: usize,
     quarter: u64,
     remaining: u64,
 ) -> (usize, usize) {
-    if lane_bytes == 0 || workers <= 1 {
+    let max_lanes = workers.min(max_chunks);
+    if lane_bytes == 0 || max_lanes <= 1 {
         return (1, 0);
     }
-    let extra_budget = usize::try_from((quarter / 2).min(remaining)).unwrap_or(usize::MAX);
-    let extra_lanes = (extra_budget / lane_bytes).min(workers - 1);
+    let extra_budget = usize::try_from(quarter.min(remaining)).unwrap_or(usize::MAX);
+    let extra_lanes = (extra_budget / lane_bytes).min(max_lanes - 1);
     (1 + extra_lanes, extra_lanes.saturating_mul(lane_bytes))
+}
+
+fn write_set_conflicts_with_stores(problem: &CompiledProblem, stores: &[StoreBatches<'_>]) -> bool {
+    let writes = problem
+        .observation_transaction()
+        .write_set()
+        .visibility_columns();
+    let writes_model = writes
+        .iter()
+        .any(|entry| entry.column() == MsColumnKind::ModelData);
+    let writes_corrected = writes
+        .iter()
+        .any(|entry| entry.column() == MsColumnKind::CorrectedData);
+    stores.iter().any(|store| {
+        let group = store.selection.data_group.as_str();
+        (super::group_is_model(group) && writes_model)
+            || (super::group_is_corrected(group) && writes_corrected)
+    })
+}
+
+fn estimate_cache_bytes(
+    problem: &CompiledProblem,
+    stores: &[StoreBatches<'_>],
+    batches: &[(&PartitionCost, usize)],
+    domains: usize,
+) -> u64 {
+    let controls = problem.reconstruction().controls();
+    if controls.max_minor_iterations() == 0 || controls.maximum_major_cycles() == Some(0) {
+        return 0;
+    }
+    if write_set_conflicts_with_stores(problem, stores) {
+        return 0;
+    }
+    let transform = problem.visibility_transform().is_some();
+    let mut total = CACHE_ENTRIES_OVERHEAD;
+    let mut any_rows = false;
+    let mut batch_iter = batches.iter().copied();
+    for store in stores {
+        for partition in &store.selection.partitions {
+            let Some((cost, times_per_batch)) = batch_iter.next() else {
+                return 0;
+            };
+            if cost.times == 0 || partition.channels.is_empty() || partition.correlations.is_empty()
+            {
+                continue;
+            }
+            let single_time = transform || partition.frequency_bands.is_some();
+            let effective_tpb = if single_time {
+                1
+            } else {
+                times_per_batch.max(1)
+            };
+            any_rows = true;
+            total = total.saturating_add(compact_partition_upper_bound(
+                cost.times,
+                cost.baselines,
+                partition.channels.len(),
+                partition.correlations.len(),
+                domains,
+                effective_tpb,
+            ));
+        }
+    }
+    if any_rows { total } else { 0 }
+}
+
+fn select_cache_budget(estimated_cache_bytes: u64, headroom_budget: u64) -> usize {
+    if estimated_cache_bytes == 0 || estimated_cache_bytes > headroom_budget {
+        0
+    } else {
+        usize::try_from(estimated_cache_bytes).unwrap_or(0)
+    }
+}
+
+/// Reserved bytes for [`BlockCache`]'s traversal directory (covers resident
+/// runs and typical waved cube passes without reallocating past admission).
+pub(super) const CACHE_ENTRIES_OVERHEAD: u64 = 32 * size_of::<CachedTraversal>() as u64;
+
+/// Whether a store data group selects `MODEL_DATA`.
+pub(super) fn group_is_model(group: &str) -> bool {
+    group.eq_ignore_ascii_case("model") || group.eq_ignore_ascii_case("model_data")
+}
+
+/// Whether a store data group selects `CORRECTED_DATA`.
+pub(super) fn group_is_corrected(group: &str) -> bool {
+    group.eq_ignore_ascii_case("corrected") || group.eq_ignore_ascii_case("corrected_data")
+}
+
+/// Conservative heap upper bound for one partition's compact cached blocks.
+pub(super) fn compact_partition_upper_bound(
+    times: usize,
+    baselines: usize,
+    channels: usize,
+    correlations: usize,
+    domains: usize,
+    times_per_batch: usize,
+) -> u64 {
+    let ch = channels as u64;
+    let corr = correlations as u64;
+    let cells_per_row = ch.saturating_mul(corr);
+    let blocks = times.div_ceil(times_per_batch.max(1)) as u64;
+    let rows = (times as u64).saturating_mul(baselines as u64);
+    let per_row = (size_of::<NativeRowHeader>() as u64)
+        .saturating_add((domains as u64).saturating_mul(size_of::<DomainProjection>() as u64))
+        .saturating_add(
+            cells_per_row.saturating_mul((size_of::<Complex32>() + size_of::<f32>()) as u64),
+        );
+    let flag_bytes = rows
+        .saturating_mul(cells_per_row)
+        .div_ceil(8)
+        .saturating_add(blocks.saturating_mul(8));
+    let freq_bytes = (times as u64).saturating_mul(
+        ch.saturating_mul(size_of::<f64>() as u64)
+            .saturating_add(size_of::<u32>() as u64),
+    );
+    let block_meta = blocks.saturating_mul(
+        (2 * size_of::<CompactBlock>() as u64)
+            .saturating_add(ch.saturating_mul(size_of::<u32>() as u64))
+            .saturating_add(corr.saturating_mul(size_of::<u32>() as u64)),
+    );
+    rows.saturating_mul(per_row)
+        .saturating_add(flag_bytes)
+        .saturating_add(freq_bytes)
+        .saturating_add(block_meta)
+}
+
+/// Key identifying a complete read-only visibility traversal in [`BlockCache`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CacheKey {
+    pub(super) planes: PlaneRange,
+    pub(super) restrict: bool,
+    pub(super) field_filter: Option<u32>,
+}
+
+/// Per-stream cache state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CacheMode {
+    Bypass,
+    Record,
+    Hit { entry: usize, next: usize },
+}
+
+/// Snapshot of [`super::ObservationSource`]'s single-run compact block cache.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CacheStats {
+    pub(crate) budget_bytes: usize,
+    pub(crate) cached_bytes: usize,
+    pub(crate) cached_blocks: usize,
+    pub(crate) entries: usize,
+    pub(crate) hits: usize,
+    pub(crate) misses: usize,
+    pub(crate) ms_blocks_packed: usize,
+    pub(crate) spills: usize,
+}
+
+/// Exact-sized compact representation of a read-only [`NativeBlock`].
+pub(super) struct CompactBlock {
+    partition: u32,
+    domains: usize,
+    channel_indices: Box<[u32]>,
+    correlation_indices: Box<[u32]>,
+    rows: Box<[NativeRowHeader]>,
+    projections: Box<[DomainProjection]>,
+    freq_spectra: Box<[f64]>,
+    freq_run_lens: Box<[u32]>,
+    values: Box<[Complex32]>,
+    weights: Box<[f32]>,
+    flags_bits: Box<[u64]>,
+}
+
+impl CompactBlock {
+    fn count_freq_runs(block: &NativeBlock) -> usize {
+        let mut runs = 0usize;
+        let mut prev: Option<&[f64]> = None;
+        for row in 0..block.len() {
+            let freqs = block.row(0, row).frequencies_hz;
+            if prev != Some(freqs) {
+                runs += 1;
+                prev = Some(freqs);
+            }
+        }
+        runs
+    }
+
+    fn estimate_bytes(block: &NativeBlock) -> usize {
+        let rows = block.len();
+        let domains = block.domains();
+        let channels = block.channels();
+        let correlations = block.correlations();
+        let total_cells = rows * channels * correlations;
+        let runs = Self::count_freq_runs(block);
+        channels * size_of::<u32>()
+            + correlations * size_of::<u32>()
+            + rows * size_of::<NativeRowHeader>()
+            + rows * domains * size_of::<DomainProjection>()
+            + runs * channels * size_of::<f64>()
+            + runs * size_of::<u32>()
+            + total_cells * (size_of::<Complex32>() + size_of::<f32>())
+            + total_cells.div_ceil(64) * size_of::<u64>()
+    }
+
+    fn heap_bytes(&self) -> usize {
+        self.channel_indices.len() * size_of::<u32>()
+            + self.correlation_indices.len() * size_of::<u32>()
+            + self.rows.len() * size_of::<NativeRowHeader>()
+            + self.projections.len() * size_of::<DomainProjection>()
+            + self.freq_spectra.len() * size_of::<f64>()
+            + self.freq_run_lens.len() * size_of::<u32>()
+            + self.values.len() * size_of::<Complex32>()
+            + self.weights.len() * size_of::<f32>()
+            + self.flags_bits.len() * size_of::<u64>()
+    }
+
+    fn from_block(block: &NativeBlock) -> Self {
+        let rows_len = block.len();
+        let domains = block.domains();
+        let channels = block.channels();
+        let correlations = block.correlations();
+        let cells_per_row = channels * correlations;
+        let total_cells = rows_len * cells_per_row;
+        let runs = Self::count_freq_runs(block);
+        let mut rows = Vec::with_capacity(rows_len);
+        let mut projections = Vec::with_capacity(rows_len * domains);
+        let mut freq_spectra = Vec::with_capacity(runs * channels);
+        let mut freq_run_lens = Vec::with_capacity(runs);
+        let mut values = Vec::with_capacity(total_cells);
+        let mut weights = Vec::with_capacity(total_cells);
+        let mut flags_bits = vec![0u64; total_cells.div_ceil(64)];
+        let mut prev_freqs: Option<&[f64]> = None;
+        for row_idx in 0..rows_len {
+            let header = *block.header(row_idx);
+            let row0 = block.row(0, row_idx);
+            if prev_freqs == Some(row0.frequencies_hz) {
+                *freq_run_lens.last_mut().expect("active frequency run") += 1;
+            } else {
+                freq_spectra.extend_from_slice(row0.frequencies_hz);
+                freq_run_lens.push(1);
+                prev_freqs = Some(row0.frequencies_hz);
+            }
+            for domain in 0..domains {
+                let projected = block.row(domain, row_idx);
+                projections.push(DomainProjection {
+                    row_flag: false,
+                    uvw_m: projected.uvw_m,
+                    phase_shift_m: projected.phase_shift_m,
+                    pointing_offset_rad: projected.pointing_offset_rad,
+                });
+            }
+            rows.push(header);
+            values.extend_from_slice(row0.values);
+            weights.extend_from_slice(row0.weights);
+            pack_bits(row0.flags, &mut flags_bits, row_idx * cells_per_row);
+        }
+        Self {
+            partition: block.partition(),
+            domains,
+            channel_indices: block.channel_indices().to_vec().into_boxed_slice(),
+            correlation_indices: block.correlation_indices().to_vec().into_boxed_slice(),
+            rows: rows.into_boxed_slice(),
+            projections: projections.into_boxed_slice(),
+            freq_spectra: freq_spectra.into_boxed_slice(),
+            freq_run_lens: freq_run_lens.into_boxed_slice(),
+            values: values.into_boxed_slice(),
+            weights: weights.into_boxed_slice(),
+            flags_bits: flags_bits.into_boxed_slice(),
+        }
+    }
+
+    pub(super) fn replay_into(&self, out: &mut NativeBlock) {
+        out.reset(
+            self.domains,
+            &self.channel_indices,
+            &self.correlation_indices,
+        );
+        out.set_partition(self.partition);
+        let channels = self.channel_indices.len();
+        let cells = channels * self.correlation_indices.len();
+        let mut row_idx = 0usize;
+        for (spec_idx, &run_len) in self.freq_run_lens.iter().enumerate() {
+            let freqs = &self.freq_spectra[spec_idx * channels..(spec_idx + 1) * channels];
+            for _ in 0..run_len {
+                let projs = &self.projections[row_idx * self.domains..(row_idx + 1) * self.domains];
+                let cell_start = row_idx * cells;
+                let vals = &self.values[cell_start..cell_start + cells];
+                let wgts = &self.weights[cell_start..cell_start + cells];
+                out.push_row_with(self.rows[row_idx], projs, freqs, |v_out, w_out, f_out| {
+                    v_out.copy_from_slice(vals);
+                    w_out.copy_from_slice(wgts);
+                    unpack_bits(&self.flags_bits, cell_start, f_out);
+                    Ok::<_, std::convert::Infallible>(())
+                })
+                .unwrap_or_else(|never| match never {});
+                row_idx += 1;
+            }
+        }
+    }
+}
+
+fn pack_bits(flags: &[bool], words: &mut [u64], start_bit: usize) {
+    let mut bit = start_bit;
+    let mut remaining = flags;
+    while !remaining.is_empty() {
+        let word_index = bit >> 6;
+        let shift = bit & 63;
+        let take = (64 - shift).min(remaining.len());
+        let mut mask = 0u64;
+        for (offset, &flag) in remaining[..take].iter().enumerate() {
+            if flag {
+                mask |= 1u64 << offset;
+            }
+        }
+        words[word_index] |= mask << shift;
+        bit += take;
+        remaining = &remaining[take..];
+    }
+}
+
+fn unpack_bits(words: &[u64], start_bit: usize, out: &mut [bool]) {
+    let mut bit = start_bit;
+    let mut remaining = out;
+    while !remaining.is_empty() {
+        let mut bits = words[bit >> 6] >> (bit & 63);
+        let take = (64 - (bit & 63)).min(remaining.len());
+        for flag in &mut remaining[..take] {
+            *flag = (bits & 1) != 0;
+            bits >>= 1;
+        }
+        bit += take;
+        remaining = &mut remaining[take..];
+    }
+}
+
+struct CachedTraversal {
+    key: CacheKey,
+    blocks: Vec<CompactBlock>,
+    bytes: usize,
+}
+
+/// Strictly budget-bounded single-run cache of packed read-only [`CompactBlock`]s.
+pub(super) struct BlockCache {
+    budget_bytes: usize,
+    entries: Vec<CachedTraversal>,
+    recording: Option<CachedTraversal>,
+    pub(super) hits: usize,
+    pub(super) misses: usize,
+    pub(super) ms_blocks_packed: usize,
+    #[cfg(test)]
+    spills: usize,
+}
+
+impl BlockCache {
+    pub(super) fn new(budget_bytes: usize) -> Self {
+        Self {
+            budget_bytes,
+            entries: Vec::new(),
+            recording: None,
+            hits: 0,
+            misses: 0,
+            ms_blocks_packed: 0,
+            #[cfg(test)]
+            spills: 0,
+        }
+    }
+
+    fn note_spill(&mut self) {
+        #[cfg(test)]
+        {
+            self.spills += 1;
+        }
+    }
+
+    fn entries_bytes(&self) -> usize {
+        self.entries.capacity() * size_of::<CachedTraversal>()
+            + self.entries.iter().map(|entry| entry.bytes).sum::<usize>()
+    }
+
+    fn used_bytes(&self) -> usize {
+        self.entries_bytes() + self.recording.as_ref().map_or(0, |rec| rec.bytes)
+    }
+
+    pub(super) fn find(&self, key: CacheKey) -> Option<usize> {
+        self.entries.iter().position(|entry| entry.key == key)
+    }
+
+    pub(super) fn get_block(&self, entry: usize, index: usize) -> Option<&CompactBlock> {
+        self.entries.get(entry)?.blocks.get(index)
+    }
+
+    fn entries_commit_peak(&self) -> usize {
+        if self.entries.len() == self.entries.capacity() {
+            let old = self.entries.capacity() * size_of::<CachedTraversal>();
+            old.saturating_add((self.entries.capacity() + 1) * size_of::<CachedTraversal>())
+        } else {
+            0
+        }
+    }
+
+    pub(super) fn begin_recording(&mut self, key: CacheKey) -> bool {
+        self.abort_recording();
+        if self.budget_bytes == 0 {
+            return false;
+        }
+        let entries_peak = self.entries_commit_peak();
+        if self.entries_bytes().saturating_add(entries_peak) > self.budget_bytes {
+            self.note_spill();
+            return false;
+        }
+        self.recording = Some(CachedTraversal {
+            key,
+            blocks: Vec::new(),
+            bytes: 0,
+        });
+        true
+    }
+
+    pub(super) fn record_block(&mut self, block: &NativeBlock) -> bool {
+        let Some(rec) = self.recording.as_ref() else {
+            return false;
+        };
+        if block.len() > u32::MAX as usize {
+            self.abort_recording();
+            self.note_spill();
+            return false;
+        }
+        let need = CompactBlock::estimate_bytes(block);
+        let needs_grow = rec.blocks.len() == rec.blocks.capacity();
+        let vec_peak = if needs_grow {
+            let old = rec.blocks.capacity() * size_of::<CompactBlock>();
+            old.saturating_add((rec.blocks.capacity() + 1) * size_of::<CompactBlock>())
+        } else {
+            0
+        };
+        let projected = self
+            .entries_bytes()
+            .saturating_add(self.entries_commit_peak())
+            .saturating_add(rec.bytes)
+            .saturating_add(need)
+            .saturating_add(vec_peak);
+        if projected > self.budget_bytes {
+            self.abort_recording();
+            self.note_spill();
+            return false;
+        }
+        let rec = self.recording.as_mut().expect("checked recording");
+        if needs_grow {
+            let before = rec.blocks.capacity();
+            rec.blocks.reserve_exact(1);
+            let added = rec.blocks.capacity().saturating_sub(before) * size_of::<CompactBlock>();
+            rec.bytes = rec.bytes.saturating_add(added);
+        }
+        let compact = CompactBlock::from_block(block);
+        let actual = compact.heap_bytes();
+        debug_assert_eq!(actual, need);
+        rec.blocks.push(compact);
+        rec.bytes = rec.bytes.saturating_add(actual);
+        true
+    }
+
+    pub(super) fn finish_recording(&mut self) {
+        let Some(rec) = self.recording.take() else {
+            return;
+        };
+        if self.entries.len() == self.entries.capacity() {
+            let peak = self.entries_commit_peak();
+            if self
+                .entries_bytes()
+                .saturating_add(rec.bytes)
+                .saturating_add(peak)
+                > self.budget_bytes
+            {
+                self.note_spill();
+                return;
+            }
+            self.entries.reserve_exact(1);
+        }
+        let cached_blocks = rec.blocks.len();
+        let cached_bytes = rec.bytes;
+        self.entries.push(rec);
+        tracing::debug!(
+            cached_blocks,
+            cached_bytes,
+            total_cached_bytes = self.used_bytes(),
+            budget_bytes = self.budget_bytes,
+            "visibility block cache populated"
+        );
+    }
+
+    pub(super) fn abort_recording(&mut self) {
+        self.recording = None;
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.recording = None;
+        self.entries.clear();
+    }
+
+    #[cfg(test)]
+    pub(super) fn stats(&self) -> CacheStats {
+        CacheStats {
+            budget_bytes: self.budget_bytes,
+            cached_bytes: self.used_bytes(),
+            cached_blocks: self.entries.iter().map(|entry| entry.blocks.len()).sum(),
+            entries: self.entries.len(),
+            hits: self.hits,
+            misses: self.misses,
+            ms_blocks_packed: self.ms_blocks_packed,
+            spills: self.spills,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{align_times_per_batch, select_decode_lanes};
+    use casa_imaging_operator::RowContext;
+    use casa_imaging_runtime::pass::RowAddress;
+
+    use super::*;
+
+    fn sample_block(
+        rows: usize,
+        channels: usize,
+        correlations: usize,
+        domains: usize,
+    ) -> NativeBlock {
+        let shape = BlockShape {
+            rows,
+            spectrum: casa_imaging_operator::RowSpectrum::evenly_spaced(channels),
+            correlations,
+            domains,
+        };
+        let mut block = NativeBlock::with_capacity(shape);
+        let chan_idx = (0..channels as u32).collect::<Vec<_>>();
+        let corr_idx = (0..correlations as u32).collect::<Vec<_>>();
+        block.reset(domains, &chan_idx, &corr_idx);
+        block.set_partition(3);
+        let cells = channels * correlations;
+        for row in 0..rows {
+            let time_group = row / 2;
+            let freqs = (0..channels)
+                .map(|c| 1.0e9 + time_group as f64 * 1.0e6 + c as f64 * 1.0e4)
+                .collect::<Vec<_>>();
+            let values = (0..cells)
+                .map(|c| Complex32::new((row * cells + c) as f32, -(c as f32)))
+                .collect::<Vec<_>>();
+            let weights = (0..cells)
+                .map(|c| 0.5 + (row + c) as f32)
+                .collect::<Vec<_>>();
+            let flags = (0..cells)
+                .map(|c| (row * 7 + c) % 5 == 0)
+                .collect::<Vec<_>>();
+            let projs = (0..domains)
+                .map(|d| DomainProjection {
+                    row_flag: false,
+                    uvw_m: [row as f64, d as f64 + 0.5, -1.25],
+                    phase_shift_m: 0.125 * d as f64,
+                    pointing_offset_rad: [0.01 * row as f64, -0.02 * d as f64],
+                })
+                .collect::<Vec<_>>();
+            let header = NativeRowHeader {
+                selection_centres_hz: Some([freqs[0], freqs[channels.min(2) - 1]]),
+                row_flag: row % 3 == 0,
+                context: RowContext {
+                    native_frequency_ratio: 1.0 + row as f64 * 1e-5,
+                    original_uvw_m: Some([row as f64, 2.0, 3.0]),
+                    time_s: time_group as f64,
+                    antennas: [0, row as u32 + 1],
+                    antenna_types: [0, 1],
+                    parallactic_angle_rad: [0.1, 0.2],
+                    field: 1,
+                    spectral_window: 2,
+                },
+                field_row: row as u64,
+                address: RowAddress::UNADDRESSED,
+            };
+            block.push_row(header, &projs, &freqs, &values, &weights, &flags);
+        }
+        block
+    }
+
+    #[test]
+    fn compact_block_round_trips_unaligned_flags_and_counts_exact_bytes() {
+        let original = sample_block(5, 17, 2, 2);
+        let compact = CompactBlock::from_block(&original);
+        assert_eq!(
+            compact.heap_bytes(),
+            CompactBlock::estimate_bytes(&original)
+        );
+        assert_eq!(compact.freq_run_lens.as_ref(), &[2, 2, 1]);
+        let shape = BlockShape {
+            rows: 5,
+            spectrum: casa_imaging_operator::RowSpectrum::evenly_spaced(17),
+            correlations: 2,
+            domains: 2,
+        };
+        let mut replayed = NativeBlock::with_capacity(shape);
+        compact.replay_into(&mut replayed);
+        assert_eq!(replayed.partition(), 3);
+        assert_eq!(replayed.len(), original.len());
+        assert_eq!(replayed.channel_indices(), original.channel_indices());
+        assert_eq!(
+            replayed.correlation_indices(),
+            original.correlation_indices()
+        );
+        for row in 0..original.len() {
+            assert_eq!(
+                replayed.header(row).field_row,
+                original.header(row).field_row
+            );
+            assert_eq!(
+                replayed.header(row).selection_centres_hz,
+                original.header(row).selection_centres_hz
+            );
+            for domain in 0..original.domains() {
+                let (a, b) = (original.row(domain, row), replayed.row(domain, row));
+                assert_eq!(a.uvw_m, b.uvw_m);
+                assert_eq!(a.phase_shift_m, b.phase_shift_m);
+                assert_eq!(a.pointing_offset_rad, b.pointing_offset_rad);
+                assert_eq!(a.frequencies_hz, b.frequencies_hz);
+                assert_eq!(a.values, b.values);
+                assert_eq!(a.weights, b.weights);
+                assert_eq!(a.flags, b.flags);
+                assert_eq!(a.row_flag, b.row_flag);
+            }
+        }
+        assert!(replayed.capacity_bytes() <= shape.bytes());
+        assert!(compact.heap_bytes() as u64 <= compact_partition_upper_bound(3, 2, 17, 2, 2, 3));
+    }
+
+    #[test]
+    fn block_cache_spills_cleanly_when_over_budget_without_partial_entry() {
+        let block = sample_block(4, 9, 2, 1);
+        let one_block = CompactBlock::estimate_bytes(&block);
+        let key = CacheKey {
+            planes: PlaneRange::new(0, 1),
+            restrict: false,
+            field_filter: None,
+        };
+        let tight = CACHE_ENTRIES_OVERHEAD as usize + one_block + size_of::<CompactBlock>() * 2;
+        let mut cache = BlockCache::new(tight);
+        assert!(cache.begin_recording(key));
+        assert!(cache.record_block(&block));
+        assert!(cache.used_bytes() <= tight);
+        assert!(!cache.record_block(&block));
+        assert_eq!(cache.stats().spills, 1);
+        assert_eq!(cache.stats().entries, 0);
+        assert_eq!(cache.stats().cached_blocks, 0);
+        assert!(cache.find(key).is_none());
+    }
 
     #[test]
     fn align_times_per_batch_rounds_down_msv4_chunks_when_at_least_one_fits() {
@@ -382,12 +1067,33 @@ mod tests {
     }
 
     #[test]
-    fn select_decode_lanes_respects_worker_count_and_remaining_headroom() {
-        assert_eq!(select_decode_lanes(0, 8, 1 << 30, 1 << 30), (1, 0));
-        assert_eq!(select_decode_lanes(1024, 1, 1 << 30, 1 << 30), (1, 0));
-        assert_eq!(select_decode_lanes(1024, 4, 1 << 30, 512), (1, 0));
-        assert_eq!(select_decode_lanes(1024, 4, 1024, 1 << 30), (1, 0));
-        assert_eq!(select_decode_lanes(1024, 4, 4096, 10_000), (3, 2048));
-        assert_eq!(select_decode_lanes(1024, 4, 1 << 30, 1 << 30), (4, 3072));
+    fn max_chunks_in_batch_bounds_spanned_time_chunks() {
+        assert_eq!(max_chunks_in_batch(1, 4, 10), 1);
+        assert_eq!(max_chunks_in_batch(2, 2, 10), 2);
+        assert_eq!(max_chunks_in_batch(3, 2, 10), 2);
+        assert_eq!(max_chunks_in_batch(4, 2, 10), 3);
+        assert_eq!(max_chunks_in_batch(5, 1, 10), 5);
+        assert_eq!(max_chunks_in_batch(20, 2, 3), 2);
+    }
+
+    #[test]
+    fn select_decode_lanes_respects_worker_count_chunks_and_headroom() {
+        assert_eq!(select_decode_lanes(0, 8, 8, 1 << 30, 1 << 30), (1, 0));
+        assert_eq!(select_decode_lanes(1024, 1, 8, 1 << 30, 1 << 30), (1, 0));
+        assert_eq!(select_decode_lanes(1024, 4, 1, 1 << 30, 1 << 30), (1, 0));
+        assert_eq!(select_decode_lanes(1024, 4, 4, 1 << 30, 512), (1, 0));
+        assert_eq!(select_decode_lanes(1024, 4, 4, 1024, 1 << 30), (2, 1024));
+        assert_eq!(select_decode_lanes(1024, 4, 2, 1 << 30, 1 << 30), (2, 1024));
+        assert_eq!(select_decode_lanes(1024, 4, 4, 2048, 10_000), (3, 2048));
+        assert_eq!(select_decode_lanes(1024, 4, 4, 1 << 30, 1 << 30), (4, 3072));
+    }
+
+    #[test]
+    fn select_cache_budget_spills_when_estimate_exceeds_headroom() {
+        assert_eq!(select_cache_budget(0, 1 << 30), 0);
+        assert_eq!(select_cache_budget(600 << 20, 4 << 30), 600 << 20);
+        assert_eq!(select_cache_budget(4 << 30, 4 << 30), 4 << 30);
+        // 3C75-class dataset (~13 GiB raw beside 9.2 GiB peak footprint) spills cleanly.
+        assert_eq!(select_cache_budget(13 << 30, 4 << 30), 0);
     }
 }

@@ -197,3 +197,343 @@ fn streamed_avgchannel_and_freqframe_velocity_match_averaged_scatter() {
         assert_streamed_plotms_case(&ms_flagged, &flagged_path, temp.path(), case);
     }
 }
+
+#[test]
+fn iteraxis_spw_avgtime_avgscan_and_bucketed_streaming_match_inline() {
+    use casa_plot_data::msexplore::*;
+
+    let (temp, path) = unpack_fixture_ms("mssel_test_small_multifield_spw.ms.tgz");
+    let ms = MeasurementSet::open(&path).unwrap();
+    for case in [
+        // #19/#20 call shape: iteraxis='spw', channel/amp, avgtime=1e8, avgscan=True (DirectSingle + dense binned counting sort)
+        StreamedPlotCase {
+            name: "iter_spw_chan_amp_avgtime1e8_avgscan",
+            x_axis: MsAxis::Channel,
+            y_axis: MsAxis::Amplitude,
+            avgtime: Some(1e8),
+            avgscan: true,
+            iteraxis: Some(MsIterationAxis::SpectralWindow),
+            tol: 1e-10,
+            check_stream_bounds: true,
+            ..Default::default()
+        },
+        StreamedPlotCase {
+            name: "iter_spw_chan_phase_avgtime1e8_avgscan_corr",
+            x_axis: MsAxis::Channel,
+            y_axis: MsAxis::Phase,
+            avgtime: Some(1e8),
+            avgscan: true,
+            iteraxis: Some(MsIterationAxis::SpectralWindow),
+            color_by: MsColorAxis::Correlation,
+            spw: Some("0,5"),
+            tol: 1e-10,
+            check_stream_bounds: true,
+            ..Default::default()
+        },
+        StreamedPlotCase {
+            name: "iter_spw_chan_real_avgtime1e8_avgscan_field",
+            x_axis: MsAxis::Channel,
+            y_axis: MsAxis::Real,
+            avgtime: Some(1e8),
+            avgscan: true,
+            iteraxis: Some(MsIterationAxis::SpectralWindow),
+            color_by: MsColorAxis::Field,
+            tol: 1e-10,
+            check_stream_bounds: true,
+            ..Default::default()
+        },
+        // Bucketed unbounded-time direct accumulator short-circuit (input.time_bins.is_none())
+        StreamedPlotCase {
+            name: "bucketed_unbounded_iter_spw_vel_amp_avgscan_avgfield",
+            x_axis: MsAxis::Velocity,
+            y_axis: MsAxis::Amplitude,
+            avgtime: Some(1e8),
+            avgscan: true,
+            avgfield: true,
+            iteraxis: Some(MsIterationAxis::SpectralWindow),
+            tol: 1e-10,
+            check_stream_bounds: true,
+            ..Default::default()
+        },
+    ] {
+        assert_streamed_plotms_case(&ms, &path, temp.path(), case);
+    }
+    // Frequency cases on mssel_test_small_multifield_spw.ms: inline's NumericAxisStats
+    // averages identical channel frequencies across N rows (sum / N), which can drift by
+    // 1 ULP on spw-3 and break raw total_cmp(x) ties; sort by quantized x then y while
+    // still asserting exact panel/summary/bounds and <= 1e-10 rel diff on both x and y.
+    for case in [
+        StreamedPlotCase {
+            name: "bucketed_unbounded_iter_spw_freq_amp_avgscan",
+            x_axis: MsAxis::Frequency,
+            y_axis: MsAxis::Amplitude,
+            avgtime: Some(1e8),
+            avgscan: true,
+            iteraxis: Some(MsIterationAxis::SpectralWindow),
+            x_scale: 1e9,
+            tol: 1e-10,
+            check_stream_bounds: true,
+            ..Default::default()
+        },
+        StreamedPlotCase {
+            name: "bucketed_unbounded_iter_spw_freq_amp_avgscan_avgfield_corr",
+            x_axis: MsAxis::Frequency,
+            y_axis: MsAxis::Amplitude,
+            avgtime: Some(1e8),
+            avgscan: true,
+            avgfield: true,
+            iteraxis: Some(MsIterationAxis::SpectralWindow),
+            color_by: MsColorAxis::Correlation,
+            x_scale: 1e9,
+            tol: 1e-10,
+            check_stream_bounds: true,
+            ..Default::default()
+        },
+        StreamedPlotCase {
+            name: "bucketed_unbounded_freq_amp_avgscan_field_color",
+            x_axis: MsAxis::Frequency,
+            y_axis: MsAxis::Amplitude,
+            avgtime: Some(1e8),
+            avgscan: true,
+            color_by: MsColorAxis::Field,
+            x_scale: 1e9,
+            tol: 1e-10,
+            check_stream_bounds: true,
+            ..Default::default()
+        },
+        // Bucketed bounded-time dense counting sort (origins path)
+        StreamedPlotCase {
+            name: "bucketed_bounded_iter_spw_freq_amp_scan_color",
+            x_axis: MsAxis::Frequency,
+            y_axis: MsAxis::Amplitude,
+            avgtime: Some(10.0),
+            iteraxis: Some(MsIterationAxis::SpectralWindow),
+            color_by: MsColorAxis::Scan,
+            x_scale: 1e9,
+            tol: 1e-10,
+            check_stream_bounds: true,
+            ..Default::default()
+        },
+        StreamedPlotCase {
+            name: "bucketed_bounded_freq_amp_avgscan_avgfield",
+            x_axis: MsAxis::Frequency,
+            y_axis: MsAxis::Amplitude,
+            avgtime: Some(10.0),
+            avgscan: true,
+            avgfield: true,
+            x_scale: 1e9,
+            tol: 1e-10,
+            check_stream_bounds: true,
+            ..Default::default()
+        },
+    ] {
+        assert_streamed_freq_case(&ms, &path, temp.path(), case);
+    }
+}
+
+fn assert_streamed_freq_case(
+    ms: &MeasurementSet,
+    path: &std::path::Path,
+    temp_dir: &std::path::Path,
+    case: StreamedPlotCase<'_>,
+) {
+    use casa_ms::MeasurementSetSummaryOutputFormat;
+    use casa_plot_data::{PlotLayerData, msexplore::*};
+
+    let cols = || PlotMsColumnSelection {
+        x: None,
+        secondary_y: None,
+        additional_y: &[],
+        weights: [None; 3],
+        raw_symbols: None,
+        pointing: None,
+        phasecenter: None,
+        extended_derived: false,
+        implicit_derived_model: false,
+    };
+    let mut plot = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsChannel);
+    plot.data_column = case.data_column;
+    plot.x_axis = case.x_axis;
+    plot.y_axes = vec![case.y_axis];
+    plot.color_by = case.color_by;
+    plot.averaging.avgtime = case.avgtime;
+    plot.averaging.avgscan = case.avgscan;
+    plot.averaging.avgfield = case.avgfield;
+    plot.iteration.iteraxis = case.iteraxis;
+    let spec = MsExploreSpec {
+        ms_path: path.to_path_buf(),
+        summary_format: MeasurementSetSummaryOutputFormat::Text,
+        selection: Default::default(),
+        header_items: vec![],
+        page_title: None,
+        exprange: MsPageExportRange::All,
+        max_plot_points: usize::MAX,
+        plots: vec![plot],
+    };
+    let name = case.name;
+    let (inline, _) =
+        build_uncalibrated_plotms_payload(ms, &spec, cols(), false, None, false).unwrap();
+    let dest = temp_dir.join(format!("{name}.bin"));
+    std::fs::File::create(&dest).unwrap();
+    let figure =
+        build_uncalibrated_plotms_figure(ms, &spec, cols(), false, None, false, Some(&dest))
+            .unwrap();
+    assert!(
+        !figure.spectra.is_empty(),
+        "{name}: must hit streaming path"
+    );
+    fn extract<'a>(
+        payload: &'a MsPlotPayload,
+        name: &str,
+    ) -> Vec<(&'a str, &'a [MsScatterSeries])> {
+        match payload {
+            MsPlotPayload::Scatter(p) => vec![(p.summary.as_str(), p.series.as_slice())],
+            MsPlotPayload::ScatterGrid(g) => g
+                .panels
+                .iter()
+                .map(|p| (p.summary.as_str(), p.series.as_slice()))
+                .collect(),
+            _ => panic!("{name}: expected scatter"),
+        }
+    }
+    let (i_panels, s_panels) = (extract(&inline, name), extract(&figure.layout, name));
+    assert_eq!(s_panels.len(), i_panels.len(), "{name}: panel count");
+    let bytes = std::fs::read(&dest).unwrap();
+    let cmp = |a: &(f64, f64), b: &(f64, f64)| {
+        let qa = (a.0 * 1e-3).round();
+        let qb = (b.0 * 1e-3).round();
+        qa.total_cmp(&qb).then(a.1.total_cmp(&b.1))
+    };
+    let rel = |g: f64, e: f64| (g - e).abs() / e.abs().max(1.0);
+    for (p_idx, ((i_sum, i_series), (s_sum, s_series))) in
+        i_panels.iter().zip(&s_panels).enumerate()
+    {
+        assert_eq!(s_sum, i_sum, "{name} panel {p_idx}: summary");
+        assert_eq!(
+            s_series.len(),
+            i_series.len(),
+            "{name} panel {p_idx}: series"
+        );
+        for (s_idx, (is_, ss)) in i_series.iter().zip(*s_series).enumerate() {
+            assert_eq!(ss.label, is_.label, "{name}: series label");
+            assert_eq!(ss.points.len(), 2, "{name}: extrema count");
+            let PlotLayerData::Points { x, y } = &figure.spectra[p_idx][s_idx] else {
+                panic!("{name}: expected Points");
+            };
+            assert_eq!(x.shape[0] as usize, is_.points.len(), "{name}: point count");
+            let mut got: Vec<(f64, f64)> = (0..is_.points.len())
+                .map(|i| {
+                    let xo = (x.offset_bytes + (i as u64) * x.strides_bytes[0]) as usize;
+                    let yo = (y.offset_bytes + (i as u64) * y.strides_bytes[0]) as usize;
+                    (
+                        f64::from_le_bytes(bytes[xo..xo + 8].try_into().unwrap()) * case.x_scale,
+                        f64::from_le_bytes(bytes[yo..yo + 8].try_into().unwrap()),
+                    )
+                })
+                .collect();
+            let mut exp = is_.points.clone();
+            got.sort_by(cmp);
+            exp.sort_by(cmp);
+            let max_diff = got.iter().zip(&exp).fold(0.0_f64, |acc, (g, e)| {
+                acc.max(rel(g.0, e.0)).max(rel(g.1, e.1))
+            });
+            assert!(
+                max_diff <= case.tol,
+                "{name} panel {p_idx} series {s_idx}: max rel diff {max_diff}"
+            );
+        }
+    }
+}
+
+#[test]
+fn iteraxis_spw_edge_flags_zero_weight_and_nan_match_inline() {
+    use casa_core::{ArrayValue, Complex32, ScalarValue, Value};
+    use casa_plot_data::msexplore::*;
+    use casa_tables::{Table, TableOptions};
+
+    let temp = tempfile::tempdir().unwrap();
+    // Flagged rows, zero-weight unflagged cell (TimeSum32::present), NaN cell, and WEIGHT_SPECTRUM
+    let edge_path = prepare_derived_fixture_ms(temp.path(), "iter_spw_edge.ms", true, false, false);
+    let mut table = Table::open(TableOptions::new(&edge_path)).unwrap();
+    if table.row_count() > 2 {
+        table
+            .cell_accessor_mut(0, "FLAG_ROW")
+            .unwrap()
+            .set(Value::Scalar(ScalarValue::Bool(true)))
+            .unwrap();
+        let ArrayValue::Float32(mut wspec) = table
+            .cell_accessor(1, "WEIGHT_SPECTRUM")
+            .unwrap()
+            .array()
+            .unwrap()
+            .clone()
+        else {
+            panic!("expected Float32 WEIGHT_SPECTRUM");
+        };
+        wspec.fill(0.0);
+        table
+            .cell_accessor_mut(1, "WEIGHT_SPECTRUM")
+            .unwrap()
+            .set(Value::Array(ArrayValue::Float32(wspec)))
+            .unwrap();
+        let ArrayValue::Complex32(mut corr) = table
+            .cell_accessor(2, "CORRECTED_DATA")
+            .unwrap()
+            .array()
+            .unwrap()
+            .clone()
+        else {
+            panic!("expected Complex32 CORRECTED_DATA");
+        };
+        corr[[0, 0]] = Complex32::new(f32::NAN, 0.0);
+        table
+            .cell_accessor_mut(2, "CORRECTED_DATA")
+            .unwrap()
+            .set(Value::Array(ArrayValue::Complex32(corr)))
+            .unwrap();
+        table.save(TableOptions::new(&edge_path)).unwrap();
+    }
+    drop(table);
+    let ms_edge = MeasurementSet::open(&edge_path).unwrap();
+    for case in [
+        StreamedPlotCase {
+            name: "edge_iter_spw_chan_amp_corrected_zero_wt_nan",
+            data_column: MsDataColumn::Corrected,
+            x_axis: MsAxis::Channel,
+            y_axis: MsAxis::Amplitude,
+            avgtime: Some(1e8),
+            avgscan: true,
+            iteraxis: Some(MsIterationAxis::SpectralWindow),
+            tol: 1e-10,
+            check_stream_bounds: true,
+            ..Default::default()
+        },
+        StreamedPlotCase {
+            name: "edge_bucketed_iter_spw_freq_amp_corrected_flagrow_nan",
+            data_column: MsDataColumn::Corrected,
+            x_axis: MsAxis::Frequency,
+            y_axis: MsAxis::Amplitude,
+            avgtime: Some(1e8),
+            avgscan: true,
+            avgfield: true,
+            iteraxis: Some(MsIterationAxis::SpectralWindow),
+            x_scale: 1e9,
+            tol: 1e-10,
+            check_stream_bounds: true,
+            ..Default::default()
+        },
+        StreamedPlotCase {
+            name: "edge_bucketed_derived_chan_amp_avgscan",
+            data_column: MsDataColumn::DataMinusModel,
+            x_axis: MsAxis::Channel,
+            y_axis: MsAxis::Amplitude,
+            avgtime: Some(1e8),
+            avgscan: true,
+            tol: 1e-10,
+            check_stream_bounds: true,
+            ..Default::default()
+        },
+    ] {
+        assert_streamed_plotms_case(&ms_edge, &edge_path, temp.path(), case);
+    }
+}

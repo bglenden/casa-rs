@@ -10,6 +10,7 @@ use objc2_metal::{
     MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLComputeCommandEncoder, MTLSize,
 };
 
+use super::fixed::MetalGrid;
 use super::state::{Bucket, Command};
 use super::{Kernel, MetalBackend, SIMD_SPREAD_DATA_PSF_STATE_BYTES, SIMD_SPREAD_STATE_BYTES};
 use crate::device::{Buffer, KernelKind, PsoKey};
@@ -24,13 +25,14 @@ impl MetalBackend {
         &mut self,
         slot_index: usize,
         kernel: Kernel,
-        grid: Option<&Buffer>,
+        grid: Option<&MetalGrid>,
         model: Option<&Buffer>,
         native: Option<&Buffer>,
         mut params: Params,
         range: Range<usize>,
         has_ramp: bool,
         half_plane: bool,
+        fixed_point: bool,
     ) -> Result<(), OperatorError> {
         let failed = OperatorError::Device(DeviceFailure::CommandFailed { code: -1 });
         let device = self.device;
@@ -43,6 +45,7 @@ impl MetalBackend {
             params.batch_offset = u32::try_from(range.start).expect("a batch fits u32 indices");
         }
         let batch = &self.batch;
+        let overflow_flag = &self.overflow_flag;
         let slot = &mut self.ring[slot_index];
 
         let result = objc2::rc::autoreleasepool(|_| {
@@ -83,6 +86,7 @@ impl MetalBackend {
                     model,
                     native,
                     batch,
+                    overflow_flag,
                 );
                 let single_route = params.gpols == 1
                     && params.adjoint[0].count <= 1
@@ -106,6 +110,7 @@ impl MetalBackend {
                         has_ramp,
                         half_plane,
                         single_route,
+                        fixed_point && accumulating,
                         accumulating,
                     )?;
                 }
@@ -138,6 +143,17 @@ fn bind_buffer(
 }
 
 #[inline]
+fn bind_buffer_offset(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    buffer: &Buffer,
+    offset: usize,
+    index: usize,
+) {
+    // SAFETY: as for `bind_buffer`; caller guarantees offset alignment and bounds.
+    unsafe { encoder.setBuffer_offset_atIndex(Some(&buffer.raw), offset, index) };
+}
+
+#[inline]
 fn set_params(encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>, params: &Params) {
     let pointer = std::ptr::NonNull::from(params).cast();
     // SAFETY: Metal copies the `Params` bytes during the call.
@@ -150,21 +166,29 @@ fn bind_common_buffers(
     kernel: Kernel,
     slot: &super::state::Slot,
     kernel_state: &super::kernels::KernelState,
-    grid: Option<&Buffer>,
+    grid: Option<&MetalGrid>,
     model: Option<&Buffer>,
     native: Option<&Buffer>,
     batch: &Buffer,
+    overflow_flag: &Buffer,
 ) {
     bind_buffer(encoder, &kernel_state.table_buffer, 3);
     bind_buffer(encoder, &kernel_state.rows.buffer, 4);
     bind_buffer(encoder, &kernel_state.dense.buffer, 5);
     bind_buffer(encoder, &slot.order, 11);
+    if let Some(grid) = grid {
+        let comp_bytes = grid.dims.comp_floats() * size_of::<f32>();
+        bind_buffer_offset(encoder, &grid.buffer, comp_bytes, 13);
+        bind_buffer_offset(encoder, &grid.buffer, 2 * comp_bytes, 14);
+        bind_buffer(encoder, &slot.scales, 15);
+        bind_buffer(encoder, overflow_flag, 16);
+    }
     match kernel {
         Kernel::Spread | Kernel::SpreadDataPsf | Kernel::NativeResidual => {
             bind_buffer(encoder, &slot.records, 0);
             bind_buffer(encoder, &slot.values, 1);
             bind_buffer(encoder, &slot.weights, 2);
-            bind_buffer(encoder, grid.expect("spreading has a grid"), 6);
+            bind_buffer(encoder, &grid.expect("spreading has a grid").buffer, 6);
             bind_buffer(encoder, &slot.sources, 8);
             bind_buffer(encoder, native.unwrap_or(&slot.out), 9);
         }
@@ -184,7 +208,7 @@ fn bind_common_buffers(
             bind_buffer(encoder, &slot.records, 0);
             bind_buffer(encoder, &slot.values, 1);
             bind_buffer(encoder, &slot.weights, 2);
-            bind_buffer(encoder, grid.expect("the residual has a grid"), 6);
+            bind_buffer(encoder, &grid.expect("the residual has a grid").buffer, 6);
             bind_buffer(encoder, &slot.out, 8);
             bind_buffer(encoder, model.expect("the residual has a model"), 9);
             bind_buffer(encoder, &slot.norms, 10);
@@ -193,7 +217,11 @@ fn bind_common_buffers(
             bind_buffer(encoder, &slot.records, 0);
             bind_buffer(encoder, &slot.values, 1);
             bind_buffer(encoder, &slot.weights, 2);
-            bind_buffer(encoder, grid.expect("predict+residual has a grid"), 6);
+            bind_buffer(
+                encoder,
+                &grid.expect("predict+residual has a grid").buffer,
+                6,
+            );
             bind_buffer(encoder, &slot.sources, 8);
             bind_buffer(encoder, model.expect("predict+residual has a model"), 9);
             bind_buffer(encoder, &slot.norms, 10);
@@ -207,7 +235,11 @@ fn bind_common_buffers(
             bind_buffer(encoder, &slot.records, 0);
             bind_buffer(encoder, &slot.values, 1);
             bind_buffer(encoder, &slot.weights, 2);
-            bind_buffer(encoder, grid.expect("linear cube residual has a grid"), 6);
+            bind_buffer(
+                encoder,
+                &grid.expect("linear cube residual has a grid").buffer,
+                6,
+            );
             bind_buffer(encoder, &slot.sources, 8);
             bind_buffer(encoder, model.expect("linear cube residual has a model"), 9);
         }
@@ -225,6 +257,7 @@ fn encode_bucket(
     has_ramp: bool,
     half_plane: bool,
     single_route: bool,
+    fixed_point: bool,
     accumulating: bool,
 ) -> Result<(), OperatorError> {
     let kind = match (kernel, bucket.single, bucket.separable) {
@@ -251,6 +284,7 @@ fn encode_bucket(
         bucket_ramped,
         half_plane,
         single_route,
+        fixed_point,
     );
     let pipeline = device.pipeline(key);
     params.samples = bucket.len as u32;

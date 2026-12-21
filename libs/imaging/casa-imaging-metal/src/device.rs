@@ -77,6 +77,9 @@ pub(crate) struct PsoKey {
     /// allowing SIMD-group spread kernels to use `simd_broadcast` registers
     /// without threadgroup `SimdSpreadState`.
     pub single_route: bool,
+    /// True for carry-only signed 64-bit fixed-point accumulation (#991);
+    /// false for TwoSum `atomic_float` fallback on non-finite/extreme inputs.
+    pub fixed_point: bool,
 }
 
 impl PsoKey {
@@ -87,6 +90,7 @@ impl PsoKey {
         ramped: bool,
         half_plane: bool,
         single_route: bool,
+        fixed_point: bool,
     ) -> Self {
         let fc_gpols = match gpols {
             1 => 1,
@@ -105,6 +109,7 @@ impl PsoKey {
             ramped,
             half_plane,
             single_route: fc_gpols == 1 && single_route,
+            fixed_point,
         }
     }
 }
@@ -135,6 +140,9 @@ pub(crate) struct Device {
     /// The cell noise (`casa_numerics::cell_noise`).
     pub noise: Pipeline,
     pub fold: Pipeline,
+    pub rescale_fp: Pipeline,
+    pub publish_fp: Pipeline,
+    pub fp_to_twosum: Pipeline,
 }
 
 // SAFETY: Metal documents `MTLDevice`, `MTLCommandQueue` and
@@ -202,6 +210,9 @@ impl Device {
             native: pipeline("native_model"),
             noise: pipeline(cell_noise::METAL_KERNEL),
             fold: pipeline("fold_grid_tiles"),
+            rescale_fp: pipeline("rescale_fixed_block"),
+            publish_fp: pipeline("publish_fixed_to_f32"),
+            fp_to_twosum: pipeline("fixed_to_twosum"),
             library,
             pipelines: RwLock::new(HashMap::new()),
             device,
@@ -235,8 +246,9 @@ impl Device {
         let ramped = key.ramped;
         let half_plane = key.half_plane;
         let single_route = key.single_route;
+        let fixed_point = key.fixed_point;
         // SAFETY: each pointer refers to a stack value of the exact Metal type
-        // matching `[[function_constant(0..=4)]]` in `kernels.metal`; Metal
+        // matching `[[function_constant(0..=5)]]` in `kernels.metal`; Metal
         // copies the value during the call.
         unsafe {
             constants.setConstantValue_type_atIndex(
@@ -263,6 +275,11 @@ impl Device {
                 NonNull::from(&single_route).cast(),
                 MTLDataType::Bool,
                 4,
+            );
+            constants.setConstantValue_type_atIndex(
+                NonNull::from(&fixed_point).cast(),
+                MTLDataType::Bool,
+                5,
             );
         }
         let name = key.kind.function_name();

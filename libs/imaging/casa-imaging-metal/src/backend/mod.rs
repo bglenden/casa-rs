@@ -4,9 +4,12 @@
 
 use std::ops::Range;
 
+use std::sync::Arc;
+
 mod compensation;
 mod dispatch;
 mod fill;
+mod fixed;
 mod kernels;
 mod linear_cube;
 mod state;
@@ -25,6 +28,7 @@ use objc2_metal::{
 };
 
 use self::compensation::FoldTracker;
+use self::fixed::{MetalGrid, ModelCopy, PublishTracker};
 pub use self::kernels::DeviceKernels;
 pub(super) use self::state::{Command, ring_host_bytes};
 use self::state::{Slot, Usage};
@@ -77,12 +81,20 @@ pub struct MetalBackend {
     /// the device for the native model.
     batch: Buffer,
     /// Per-plane dirty rectangles and `128×128` tile bitsets for deferred
-    /// compensated folds (#991).
+    /// compensated folds (#991) on TwoSum fallback blocks.
     fold_tracker: FoldTracker,
-    /// Committed `fold_grid_tiles` commands pending completion/timing.
+    /// Committed `fold_grid_tiles` / rescale / conversion commands pending completion.
     fold_commands: Vec<Command>,
+    /// Active fixed-point accumulator pending GPU `publish_fixed_to_f32` (#991).
+    publish_tracker: PublishTracker,
+    /// Staging buffer holding per-block `inv_scale` values for `publish_fixed_to_f32`.
+    publish_scales: Buffer,
+    /// In-flight GPU publish command and target generation.
+    pending_publish: Option<(Command, Arc<MetalGrid>, u64)>,
+    /// Single 16-byte `atomic_uint` guard trapping unexpected GPU fixed-point overflow.
+    overflow_flag: Buffer,
     /// Chronologically latest grid-writing command committed to the shared
-    /// queue (spread or fold), used by `DeviceCells::defer`.
+    /// queue (spread, rescale, fold, or publish), used by `DeviceCells::defer`.
     last_committed: Option<Command>,
     /// Last auxiliary command (e.g., `zero_native_cells` blit).
     aux_command: Option<Command>,
@@ -170,6 +182,7 @@ impl MetalBackend {
                 out: device.buffer(0)?,
                 sources: device.buffer(0)?,
                 order: device.buffer(0)?,
+                scales: device.buffer(0)?,
                 buckets: Vec::new(),
             });
         }
@@ -184,6 +197,10 @@ impl MetalBackend {
             batch: device.buffer(0)?,
             fold_tracker: FoldTracker::new(),
             fold_commands: Vec::new(),
+            publish_tracker: PublishTracker::new(),
+            publish_scales: device.buffer(0)?,
+            pending_publish: None,
+            overflow_flag: device.buffer(0)?,
             last_committed: None,
             aux_command: None,
             noise_rows: None,
@@ -252,6 +269,9 @@ impl MetalBackend {
     /// [`OperatorError::Device`] when a dispatch failed on the device.
     pub fn complete(&mut self) -> Result<(), OperatorError> {
         let mut result = self.flush_folds(true).map(|_| ());
+        if result.is_ok() {
+            result = self.flush_fixed_publishes();
+        }
         for slot in 0..RING {
             let waited = self.wait(slot).map(|_| ());
             if result.is_ok() {
@@ -262,6 +282,10 @@ impl MetalBackend {
         if result.is_ok() {
             result = folds;
         }
+        let published = self.wait_publish();
+        if result.is_ok() {
+            result = published;
+        }
         let aux = self.wait_aux();
         if result.is_ok() {
             result = aux;
@@ -269,6 +293,10 @@ impl MetalBackend {
         let noise = self.wait_noise();
         if result.is_ok() {
             result = noise;
+        }
+        let overflow = self.check_overflow_flag();
+        if result.is_ok() {
+            result = overflow;
         }
         self.last_committed = None;
         self.usage.failed |= result.is_err();
@@ -291,21 +319,27 @@ impl MetalBackend {
         &mut self,
         accumulators: &mut [GridAccumulator],
     ) -> Result<(), OperatorError> {
-        let tracked_ptr = self.fold_tracker.tracked_grid_ptr();
+        let tracked_ptr = self
+            .fold_tracker
+            .tracked_grid_ptr()
+            .or_else(|| self.publish_tracker.tracked_ptr());
         let clearing_tracked = accumulators.is_empty()
             || tracked_ptr.is_some_and(|ptr| {
                 accumulators.iter().any(|acc| {
                     acc.storage()
                         .device()
-                        .and_then(|c| c.owner().downcast_ref::<Buffer>())
-                        .is_some_and(|b| b.contents().as_ptr() as usize == ptr)
+                        .and_then(|c| c.owner().downcast_ref::<Arc<MetalGrid>>())
+                        .is_some_and(|g| g.ptr_id() == ptr)
                 })
             });
         let mut result = if clearing_tracked {
             self.fold_tracker.clear();
+            self.publish_tracker.clear();
             Ok(())
         } else {
-            self.flush_folds(true).map(|_| ())
+            self.flush_folds(true)
+                .map(|_| ())
+                .and_then(|()| self.flush_fixed_publishes())
         };
         for slot in 0..RING {
             let waited = self.wait(slot).map(|_| ());
@@ -317,6 +351,10 @@ impl MetalBackend {
         if result.is_ok() {
             result = folds;
         }
+        let published = self.wait_publish();
+        if result.is_ok() {
+            result = published;
+        }
         let aux = self.wait_aux();
         if result.is_ok() {
             result = aux;
@@ -325,8 +363,16 @@ impl MetalBackend {
         if result.is_ok() {
             result = noise;
         }
+        self.overflow_flag.slice_mut::<u32>(1)[0] = 0;
         for acc in accumulators {
             acc.reset();
+            if let Some(grid) = acc
+                .storage()
+                .device()
+                .and_then(|c| c.owner().downcast_ref::<Arc<MetalGrid>>())
+            {
+                grid.lock_meta().reset();
+            }
         }
         self.last_committed = None;
         self.usage.failed |= result.is_err();
@@ -528,11 +574,12 @@ impl MetalBackend {
         }
         let buffer = device.buffer(cells * size_of::<Complex32>() + extra)?;
         let pointer = buffer.contents().cast::<Complex32>();
-        // SAFETY: the buffer holds `cells` zeroed, 16-byte aligned complex
-        // values plus `extra` bytes of zeroed compensation scratch and lives
-        // as long as its owner box.
         let clear_len = cells + extra / size_of::<Complex32>();
-        let cells = unsafe { DeviceCells::new(pointer, cells, clear_len, Box::new(buffer)) };
+        let grid = MetalGrid::new(buffer, &layout);
+        // SAFETY: the buffer holds `cells` zeroed, 16-byte aligned complex
+        // values plus `extra` bytes of zeroed fixed-point/TwoSum scratch and
+        // lives as long as its `Arc<MetalGrid>` owner.
+        let cells = unsafe { DeviceCells::new(pointer, cells, clear_len, Box::new(grid)) };
         Ok(GridAccumulator::with_storage(
             layout,
             GridStorage::Device(cells),
@@ -640,7 +687,7 @@ impl MetalBackend {
         targets: &Targets<'_>,
         mut sumwt: Option<&mut [f64]>,
         cells: Option<&DeviceCells>,
-        model: Option<&Buffer>,
+        model: Option<&ModelCopy>,
         native: Option<&Buffer>,
         mut readback: Readback<'_>,
         leave_running: bool,
@@ -650,9 +697,11 @@ impl MetalBackend {
         let grid = cells.map(|cells| {
             cells
                 .owner()
-                .downcast_ref::<Buffer>()
+                .downcast_ref::<Arc<MetalGrid>>()
                 .expect("the Metal backend grids into accumulators from MetalBackend::accumulator")
         });
+        let model_buf = model.map(|m| &m.buffer);
+        let model_info = model.map(|m| (m.max_abs, m.has_nonfinite));
         let half_plane = targets
             .adjoint
             .as_ref()
@@ -683,9 +732,12 @@ impl MetalBackend {
         }
         self.usage.sub_blocks += samples.div_ceil(sub) as u64;
         if let Some(grid) = grid {
-            self.prepare_fold_target(grid, &params, plane_count)?;
+            self.detect_direct_reset(grid, sumwt.as_deref());
+            self.ensure_publish_target(grid)?;
+            self.prepare_fold_target(&grid.buffer, &params, plane_count)?;
         }
 
+        let mut used_twosum = false;
         let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut segments = Vec::new();
             let (mut part, mut offset, mut start) = (0, 0, 0);
@@ -717,6 +769,11 @@ impl MetalBackend {
                                 .learn_linear_pairs(cf, pairs[*part], range.clone())?;
                     }
                 }
+                let scan = grid.map(|g| fill::FillScan {
+                    params: &params,
+                    model_info,
+                    num_blocks: g.dims.num_blocks(),
+                });
                 let filled = self.fill(
                     slot,
                     kernel,
@@ -727,29 +784,43 @@ impl MetalBackend {
                     &segments,
                     targets,
                     sumwt.as_deref_mut(),
+                    scan,
                     parallel,
                 );
                 self.usage.prepare += started.elapsed();
-                let dirty = filled?;
+                let (dirty, bounds) = filled?;
+                if let (Some(grid), Some(sw)) = (grid, sumwt.as_deref()) {
+                    grid.lock_meta().record_sumwt(sw);
+                }
+                let use_fixed = if let Some(grid) = grid {
+                    self.prepare_fixed_for_dispatch(slot, grid, &dirty, &bounds, &params)?
+                } else {
+                    false
+                };
                 self.commit(
                     slot,
                     kernel,
-                    grid,
-                    model,
+                    grid.map(Arc::as_ref),
+                    model_buf,
                     native,
                     params,
                     start..start + count,
                     dirty.has_ramp,
                     half_plane,
+                    use_fixed,
                 )?;
                 self.ring[slot].reads_back = reads_back;
-                if grid.is_some() {
+                if grid.is_some() && !use_fixed {
+                    used_twosum = true;
                     self.record_and_maybe_fold(&dirty)?;
                 }
                 start += count;
             }
             if grid.is_some() && !defer {
-                self.flush_folds(true)?;
+                if used_twosum || self.fold_tracker.has_dirty() {
+                    self.flush_folds(true)?;
+                }
+                self.flush_fixed_publishes()?;
             }
             Ok::<_, OperatorError>(())
         }));
@@ -759,15 +830,25 @@ impl MetalBackend {
         if defer && matches!(dispatched, Ok(Ok(()))) {
             if let Some(command) = self.last_committed.clone() {
                 let cells = cells.expect("deferred work has cells");
+                let grid_arc = Arc::clone(grid.expect("deferred work has grid"));
+                let target_gen = grid_arc.lock_meta().write_gen;
                 // SAFETY: every command that writes these cells goes to the
                 // shared queue in commit order; waiting on the latest
-                // committed command ensures all prior writes completed.
-                unsafe { cells.defer(Box::new(move || command.wait_until_completed())) };
+                // committed command ensures all prior writes completed, and
+                // `publish_cpu_if_needed` publishes any deferred fixed-point
+                // tiles if the caller reads cells without `complete()`.
+                unsafe {
+                    cells.defer(Box::new(move || {
+                        command.wait_until_completed();
+                        grid_arc.publish_cpu_if_needed(target_gen);
+                    }));
+                }
             }
             return Ok(());
         }
         if dispatched.is_err() {
             self.fold_tracker.clear();
+            let _ = self.flush_fixed_publishes();
         }
         let mut drained = Ok(());
         for slot in 0..RING {
@@ -779,6 +860,14 @@ impl MetalBackend {
         let folds = self.wait_folds();
         if drained.is_ok() {
             drained = folds;
+        }
+        let published = self.wait_publish();
+        if drained.is_ok() {
+            drained = published;
+        }
+        let overflow = self.check_overflow_flag();
+        if drained.is_ok() {
+            drained = overflow;
         }
         let result = match dispatched {
             Ok(outcome) => outcome.and(drained),
@@ -867,17 +956,16 @@ impl MetalBackend {
         Ok(())
     }
 
-    /// The device copy of `model`, made once and kept in the grids.
-    fn model_copy<'m>(&self, model: &'m PreparedModelGrids) -> Result<&'m Buffer, OperatorError> {
+    /// The device copy of `model` (and its magnitude/finiteness summary),
+    /// made once and kept in the grids.
+    pub(super) fn model_copy<'m>(
+        &self,
+        model: &'m PreparedModelGrids,
+    ) -> Result<&'m ModelCopy, OperatorError> {
         let device = self.device;
         model
             .device_copy(|storage| {
-                let cells = <f32 as GridScalar>::cells(storage);
-                let mut buffer = device.buffer(std::mem::size_of_val(cells))?;
-                buffer
-                    .slice_mut::<Complex32>(cells.len())
-                    .copy_from_slice(cells);
-                Ok::<_, OperatorError>(buffer)
+                ModelCopy::scan_and_upload(device, <f32 as GridScalar>::cells(storage))
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -1239,6 +1327,7 @@ impl MetalBackend {
                 Some(native),
                 params,
                 0..part.len(),
+                false,
                 false,
                 false,
             )?;

@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use casa_core::cancellation::Cancellation;
 use casa_core::measures::MjdHighPrec;
-use casa_core::{ArrayValue, Complex32, ScalarValue};
+use casa_core::{Complex32, ScalarValue};
 use casa_ms::MsError;
 use casa_ms::observation_io::{
     CalibrationObservation, OpenOptions, open_update, with_calibration_observation,
@@ -18,11 +18,11 @@ use casa_observation::{
     WeightRequest, WritableRole,
 };
 use casa_tables::{Table, TableOptions};
-use ndarray::{Array3, ArrayD, ArrayView2, IxDyn, ShapeBuilder, s};
+use ndarray::{Array3, ArrayView2, s};
 
 use super::{
     ApplyChain, ApplyExecutionError, ApplyExecutionOptions, ApplyExecutionReport,
-    ApplyExecutionTimings, RowGeometryCache, availability, row_apply, row_inputs,
+    ApplyExecutionTimings, RowGeometryCache, availability, chunk_batch, row_apply,
 };
 use crate::observation_identities::validate_msv4_subtable_identities;
 use crate::plan::{
@@ -631,8 +631,16 @@ fn apply_batch(
         .apply_mode
         .writes_flags()
         .then(|| Array3::<bool>::from_elem(shape, false));
-    let mut out_weights = any_calwt.then(|| weights.to_owned());
+    let mut out_weights = any_calwt.then(|| {
+        if weights.is_standard_layout() {
+            weights.to_owned()
+        } else {
+            weights.as_standard_layout().into_owned()
+        }
+    });
 
+    let step_meta = chunk_batch::build_step_meta(plan, chain, false, false);
+    let mut work = Vec::new();
     let per_time = batch.samples_per_time().max(1);
     let mut batch_had_write = false;
     for time_index in 0..batch.times() {
@@ -651,18 +659,16 @@ fn apply_batch(
             if !availability::available(row, plan) {
                 if strict && let Some(set) = set_flags.as_mut() {
                     let mut changed = 0usize;
-                    let mut all_flagged = true;
                     for chan in 0..n_chan {
                         for corr in 0..n_corr {
                             if !flags[[sample, chan, corr]] {
                                 set[[sample, chan, corr]] = true;
                                 changed += 1;
                             }
-                            all_flagged &= true;
                         }
                     }
                     stats.flagged_sample_count += changed;
-                    if changed > 0 && all_flagged {
+                    if changed > 0 {
                         stats.flagged_row_count += 1;
                     }
                     stats.updated_row_count += 1;
@@ -670,74 +676,100 @@ fn apply_batch(
                 }
                 continue;
             }
+            work.push((sample, row));
+        }
+    }
 
-            let data_f = transpose_2d_to_fortran(values.slice(s![sample, .., ..]));
-            let flags_f = transpose_2d_to_fortran(flags.slice(s![sample, .., ..]));
-            let ws_f = transpose_2d_to_fortran(weights.slice(s![sample, .., ..]));
-            let summary_w = summarize_corr_weights(&ws_f, n_corr, n_chan);
-            let data_val = ArrayValue::Complex32(data_f);
-            let flag_val = ArrayValue::Bool(flags_f);
-            let weight_val = ArrayValue::Float32(summary_w);
-            let ws_val = ArrayValue::Float32(ws_f);
-
-            let result = row_apply::apply_row_all_channels(
+    let cell_len = n_chan * n_corr;
+    if !work.is_empty() && n_chan > 0 && n_corr > 0 {
+        let std_values = values.as_slice();
+        let std_flags = flags.as_slice();
+        let mut scratch = row_apply::RowScratch::default();
+        let mut chunk = chunk_batch::ChunkContext::new(chain.tables.len());
+        let mut data_buf = Vec::<Complex32>::new();
+        let mut flag_buf = Vec::<bool>::new();
+        let mut weight_buf = Vec::<f32>::new();
+        for &(sample, row) in &work {
+            let off = sample * cell_len;
+            let data_slice: &mut [Complex32] = if let Some(vis) = out_vis.as_mut() {
+                let dst = &mut vis.as_slice_mut().expect("Array3 C-order")[off..off + cell_len];
+                if let Some(src) = std_values {
+                    dst.copy_from_slice(&src[off..off + cell_len]);
+                } else {
+                    transpose_2d_into_slice(values.slice(s![sample, .., ..]), dst);
+                }
+                dst
+            } else {
+                data_buf.resize(cell_len, Complex32::new(0.0, 0.0));
+                if let Some(src) = std_values {
+                    data_buf.copy_from_slice(&src[off..off + cell_len]);
+                } else {
+                    transpose_2d_into_slice(values.slice(s![sample, .., ..]), &mut data_buf);
+                }
+                &mut data_buf
+            };
+            let flag_slice = if set_flags.is_some() {
+                flag_buf.resize(cell_len, false);
+                if let Some(src) = std_flags {
+                    flag_buf.copy_from_slice(&src[off..off + cell_len]);
+                } else {
+                    transpose_2d_into_slice(flags.slice(s![sample, .., ..]), &mut flag_buf);
+                }
+                Some(flag_buf.as_mut_slice())
+            } else {
+                None
+            };
+            let (weight_slice, ws_slice) = if let Some(w_out) = out_weights.as_mut() {
+                let dst = &mut w_out.as_slice_mut().expect("Array3 C-order")[off..off + cell_len];
+                summarize_corr_weights_slice(dst, n_corr, n_chan, &mut weight_buf);
+                (Some(weight_buf.as_mut_slice()), Some(dst))
+            } else {
+                (None, None)
+            };
+            let (newly_flagged, row_fully_flagged) = chunk_batch::apply_packed_row_in_place(
                 row,
-                row_inputs::ExecutionRowInputs {
-                    correlation_types: corr_codes,
-                    data: &data_val,
-                    original_flags: Some(&flag_val),
-                    original_weight: Some(&weight_val),
-                    original_weight_spectrum: Some(&ws_val),
-                    has_weight_spectrum: any_calwt,
-                    preserved_corrected_data: None,
-                    preserved_weight_spectrum: None,
-                    channel_grid: None,
-                    forward_model: false,
-                    skip_unavailable_terms: false,
-                    trial: false,
-                    parang_calwt: false,
-                    weight_factors_only: false,
-                },
+                corr_codes,
+                data_slice,
+                flag_slice,
+                weight_slice,
+                ws_slice,
+                any_calwt,
+                any_calwt,
                 plan,
                 chain,
-                Some(geometry_cache),
-                None,
-                None,
+                &step_meta,
+                geometry_cache,
+                &mut scratch,
+                &mut chunk,
             )?;
-
-            if let (Some(vis), Some(written)) = (out_vis.as_mut(), written_mask.as_mut())
-                && let ArrayValue::Complex32(corrected) = result.corrected_data
-            {
-                for chan in 0..n_chan {
-                    for corr in 0..n_corr {
-                        vis[[sample, chan, corr]] = corrected[[corr, chan]];
-                        written[[sample, chan, corr]] = true;
-                    }
-                }
+            if let Some(written) = written_mask.as_mut() {
+                written.as_slice_mut().expect("Array3 C-order")[off..off + cell_len].fill(true);
             }
-            if let Some(set) = set_flags.as_mut()
-                && let Some(ArrayValue::Bool(updated)) = result.updated_flags
-            {
-                for chan in 0..n_chan {
-                    for corr in 0..n_corr {
-                        if updated[[corr, chan]] && !flags[[sample, chan, corr]] {
-                            set[[sample, chan, corr]] = true;
+            if let Some(set) = set_flags.as_mut() {
+                if newly_flagged > 0 {
+                    let set_slice =
+                        &mut set.as_slice_mut().expect("Array3 C-order")[off..off + cell_len];
+                    if let Some(orig) = std_flags {
+                        for k in 0..cell_len {
+                            if flag_buf[k] && !orig[off + k] {
+                                set_slice[k] = true;
+                            }
+                        }
+                    } else {
+                        for chan in 0..n_chan {
+                            for corr in 0..n_corr {
+                                let k = chan * n_corr + corr;
+                                if flag_buf[k] && !flags[[sample, chan, corr]] {
+                                    set_slice[k] = true;
+                                }
+                            }
                         }
                     }
                 }
-                if result.row_became_fully_flagged {
+                if row_fully_flagged {
                     stats.flagged_row_count += 1;
                 }
-                stats.flagged_sample_count += result.newly_flagged_samples;
-            }
-            if let Some(w_out) = out_weights.as_mut()
-                && let Some(ArrayValue::Float32(updated_ws)) = result.updated_weight_spectrum
-            {
-                for chan in 0..n_chan {
-                    for corr in 0..n_corr {
-                        w_out[[sample, chan, corr]] = updated_ws[[corr, chan]];
-                    }
-                }
+                stats.flagged_sample_count += newly_flagged;
             }
             stats.updated_row_count += 1;
             batch_had_write = true;
@@ -768,30 +800,28 @@ fn apply_batch(
     Ok(())
 }
 
-fn transpose_2d_to_fortran<T: Copy>(src: ArrayView2<'_, T>) -> ArrayD<T> {
+fn transpose_2d_into_slice<T: Copy>(src: ArrayView2<'_, T>, dst: &mut [T]) {
     let (n_chan, n_corr) = src.dim();
-    let mut out = Vec::with_capacity(n_chan * n_corr);
     for chan in 0..n_chan {
+        let base = chan * n_corr;
         for corr in 0..n_corr {
-            out.push(src[[chan, corr]]);
+            dst[base + corr] = src[[chan, corr]];
         }
     }
-    ArrayD::from_shape_vec(IxDyn(&[n_corr, n_chan]).f(), out)
-        .expect("transposed Fortran array shape matches")
 }
 
-fn summarize_corr_weights(ws: &ArrayD<f32>, n_corr: usize, n_chan: usize) -> ArrayD<f32> {
-    let mut summary = Vec::with_capacity(n_corr);
+fn summarize_corr_weights_slice(ws: &[f32], n_corr: usize, n_chan: usize, out: &mut Vec<f32>) {
+    out.clear();
+    out.reserve(n_corr);
     for corr in 0..n_corr {
         let mut chosen = 1.0_f32;
         for chan in 0..n_chan {
-            let value = ws[[corr, chan]];
+            let value = ws[corr + chan * n_corr];
             if value.is_finite() {
                 chosen = value;
                 break;
             }
         }
-        summary.push(chosen);
+        out.push(chosen);
     }
-    ArrayD::from_shape_vec(IxDyn(&[n_corr]).f(), summary).expect("1D weight summary shape matches")
 }

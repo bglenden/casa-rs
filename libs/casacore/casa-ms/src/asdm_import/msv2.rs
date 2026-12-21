@@ -3,22 +3,29 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::mpsc;
 
-use casa_core::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
-use casa_tables::{ColumnSchema, Table};
-use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+use casa_core::{Complex32, RecordField, RecordValue, ScalarValue, Value};
+use casa_tables::{ColumnOverrides, ColumnSchema, StreamedScalarValues, Table};
 
 use super::archive::{Acquisition, Integration, Plan};
 use super::flags::OnlineFlags;
 use super::metadata::{ArchiveMetadata, ancillary_table};
 use super::{ImportOptions, Result, invalid, storage};
-use crate::observation_io::creation::{
-    Msv2CreationRow, Msv2MainWriter, Stage, msv2_array_columns, msv2_main_plan,
+use crate::observation_io::creation::{Stage, msv2_array_columns, msv2_main_plan};
+use crate::write_session::{
+    ArrayColumnId, MeasurementSetColumnStorage, MeasurementSetWriteSession, ScalarColumnId,
 };
 use crate::{
     MeasurementSet, MeasurementSetBuilder, MeasurementSetWriteResources, OptionalMainColumn,
     SubtableId, column_schema, measurement_set_table_options, schema,
 };
+
+/// Target payload cap per streaming batch buffer (`32 MiB`, matching
+/// `crate::TARGET_BATCH_BYTES`). Double-buffering holds at most two buffers
+/// live (`<= 64 MiB`), overlapping BDF read/decode with batched MSv2 column
+/// writes while bounding resident memory.
+const ASDM_WRITE_BATCH_BYTES: usize = 32 << 20;
 
 pub(super) fn write(
     options: &ImportOptions,
@@ -31,34 +38,41 @@ pub(super) fn write(
     let columns = msv2_array_columns(archive.histogram(), &["DATA"], telescope, 1)?;
     let mut resources = MeasurementSetWriteResources::from_system_memory(1).map_err(storage)?;
     resources.available_bytes = resources.available_bytes.min(archive.writer_budget());
+    // Reserve up to 2 * 32 MiB (and at most 1/8 of available_bytes) for the
+    // double-buffered producer/consumer batch pair; zero falls back to single-row flushes.
+    let batch_budget = ASDM_WRITE_BATCH_BYTES.min(resources.available_bytes / 16);
+    resources.available_bytes = resources
+        .available_bytes
+        .saturating_sub(batch_budget.saturating_mul(2));
     let write_plan = msv2_main_plan(archive.rows(), columns, resources)?;
     let stage = Stage::reserve(&options.output, "asdm")?;
     let result = (|| {
-        let (mut ms, mut writer) = Msv2MainWriter::create(stage.path(), table_builder, write_plan)?;
+        let mut ms = MeasurementSet::create(stage.path(), table_builder).map_err(storage)?;
+        let mut overrides = ColumnOverrides::for_row_count(write_plan.row_count());
+        for column in write_plan
+            .columns()
+            .iter()
+            .filter(|c| c.storage_manager != MeasurementSetColumnStorage::Standard)
+        {
+            overrides.insert_deferred(&column.name);
+        }
+        let session =
+            MeasurementSetWriteSession::start(stage.path(), write_plan).map_err(storage)?;
+        let cols = WriterColumns::resolve(&session)?;
         let extras = populate(&mut ms, &mut metadata, flags, options.apply_flags)?;
         write_extras(&mut ms, stage.path(), extras)?;
-        let mut cell = Vec::new();
-        let mut buffers = None;
-        archive.replay(
+        let session = stream_acquisitions(
+            session,
+            &cols,
+            archive,
             &metadata,
-            options.apply_flags.then_some(flags),
-            |integration| {
-                let shape = [integration.products, integration.channels];
-                if buffers
-                    .as_ref()
-                    .is_none_or(|b: &RowBuffers| b.shape != shape)
-                {
-                    buffers = Some(RowBuffers::new(shape));
-                }
-                let buffers = buffers
-                    .as_mut()
-                    .expect("buffer set available for this shape");
-                integration.visit(&mut cell, |acquisition| {
-                    buffers.append(&mut writer, &integration, acquisition)
-                })
-            },
+            flags,
+            options.apply_flags,
+            batch_budget,
         )?;
-        writer.finish(&mut ms)?;
+        session
+            .save_and_finish(&mut ms, &overrides)
+            .map_err(storage)?;
         stage.publish_new(&options.output)
     })();
     if result.is_ok() {
@@ -202,82 +216,399 @@ fn write_extras(ms: &mut MeasurementSet, path: &Path, extras: Vec<(String, Table
     Ok(())
 }
 
-struct RowBuffers {
-    shape: [usize; 2],
-    data: ArrayValue,
-    flags: ArrayValue,
-    weight: ArrayValue,
-    sigma: ArrayValue,
+struct WriterColumns {
+    data: ArrayColumnId,
+    flag: ArrayColumnId,
+    flag_category: ArrayColumnId,
+    weight: ArrayColumnId,
+    sigma: ArrayColumnId,
+    uvw: ArrayColumnId,
+    antenna1: ScalarColumnId,
+    antenna2: ScalarColumnId,
+    array: ScalarColumnId,
+    data_description: ScalarColumnId,
+    exposure: ScalarColumnId,
+    feed1: ScalarColumnId,
+    feed2: ScalarColumnId,
+    field: ScalarColumnId,
+    flag_row: ScalarColumnId,
+    interval: ScalarColumnId,
+    observation: ScalarColumnId,
+    processor: ScalarColumnId,
+    scan: ScalarColumnId,
+    state: ScalarColumnId,
+    time: ScalarColumnId,
+    time_centroid: ScalarColumnId,
 }
 
-impl RowBuffers {
-    fn new(shape: [usize; 2]) -> Self {
-        let dims = IxDyn(&shape).f();
-        let weight = || ArrayValue::Float32(ArrayD::zeros(IxDyn(&shape[..1])));
-        Self {
-            shape,
-            data: ArrayValue::Complex32(ArrayD::zeros(dims.clone())),
-            flags: ArrayValue::Bool(ArrayD::from_elem(dims, false)),
-            weight: weight(),
-            sigma: weight(),
-        }
+impl WriterColumns {
+    fn resolve(session: &MeasurementSetWriteSession<'_>) -> Result<Self> {
+        let array = |name| session.array_column(name).map_err(storage);
+        let scalar = |name| session.scalar_column(name).map_err(storage);
+        Ok(Self {
+            data: array("DATA")?,
+            flag: array("FLAG")?,
+            flag_category: array("FLAG_CATEGORY")?,
+            weight: array("WEIGHT")?,
+            sigma: array("SIGMA")?,
+            uvw: array("UVW")?,
+            antenna1: scalar("ANTENNA1")?,
+            antenna2: scalar("ANTENNA2")?,
+            array: scalar("ARRAY_ID")?,
+            data_description: scalar("DATA_DESC_ID")?,
+            exposure: scalar("EXPOSURE")?,
+            feed1: scalar("FEED1")?,
+            feed2: scalar("FEED2")?,
+            field: scalar("FIELD_ID")?,
+            flag_row: scalar("FLAG_ROW")?,
+            interval: scalar("INTERVAL")?,
+            observation: scalar("OBSERVATION_ID")?,
+            processor: scalar("PROCESSOR_ID")?,
+            scan: scalar("SCAN_NUMBER")?,
+            state: scalar("STATE_ID")?,
+            time: scalar("TIME")?,
+            time_centroid: scalar("TIME_CENTROID")?,
+        })
+    }
+}
+
+#[derive(Default)]
+struct AcquisitionBatch {
+    shape: Option<[usize; 2]>,
+    rows: usize,
+    byte_len: usize,
+    data: Vec<Complex32>,
+    flags: Vec<bool>,
+    weight: Vec<f32>,
+    sigma: Vec<f32>,
+    uvw: Vec<f64>,
+    antenna1: Vec<i32>,
+    antenna2: Vec<i32>,
+    data_description: Vec<i32>,
+    exposure: Vec<f64>,
+    feed1: Vec<i32>,
+    feed2: Vec<i32>,
+    field: Vec<i32>,
+    flag_row: Vec<bool>,
+    interval: Vec<f64>,
+    observation: Vec<i32>,
+    processor: Vec<i32>,
+    scan: Vec<i32>,
+    state: Vec<i32>,
+    time: Vec<f64>,
+    time_centroid: Vec<f64>,
+}
+
+impl AcquisitionBatch {
+    fn row_bytes(shape: [usize; 2]) -> usize {
+        let products = shape[0];
+        let samples = products.saturating_mul(shape[1]);
+        let array = samples
+            .saturating_mul(size_of::<Complex32>() + size_of::<bool>())
+            .saturating_add(products.saturating_mul(2 * size_of::<f32>()))
+            .saturating_add(3 * size_of::<f64>());
+        let scalar = 9 * size_of::<i32>() + 4 * size_of::<f64>() + size_of::<bool>();
+        array.saturating_add(scalar)
+    }
+
+    fn allocated_bytes(&self) -> usize {
+        self.data.capacity() * size_of::<Complex32>()
+            + self.flags.capacity() * size_of::<bool>()
+            + (self.weight.capacity() + self.sigma.capacity()) * size_of::<f32>()
+            + (self.uvw.capacity()
+                + self.exposure.capacity()
+                + self.interval.capacity()
+                + self.time.capacity()
+                + self.time_centroid.capacity())
+                * size_of::<f64>()
+            + (self.antenna1.capacity()
+                + self.antenna2.capacity()
+                + self.data_description.capacity()
+                + self.feed1.capacity()
+                + self.feed2.capacity()
+                + self.field.capacity()
+                + self.observation.capacity()
+                + self.processor.capacity()
+                + self.scan.capacity()
+                + self.state.capacity())
+                * size_of::<i32>()
+            + self.flag_row.capacity() * size_of::<bool>()
+    }
+
+    fn needs_flush(&self, shape: [usize; 2], row_bytes: usize, budget: usize) -> bool {
+        self.rows > 0
+            && (self.shape != Some(shape) || self.byte_len.saturating_add(row_bytes) > budget)
     }
 
     fn append(
         &mut self,
-        writer: &mut Msv2MainWriter,
         integration: &Integration<'_, '_>,
         row: Acquisition<'_>,
-    ) -> Result<()> {
-        let (
-            ArrayValue::Complex32(data),
-            ArrayValue::Bool(flags),
-            ArrayValue::Float32(weight),
-            ArrayValue::Float32(sigma),
-        ) = (
-            &mut self.data,
-            &mut self.flags,
-            &mut self.weight,
-            &mut self.sigma,
-        )
-        else {
-            unreachable!("typed acquisition buffers")
-        };
-        data.as_slice_memory_order_mut()
-            .expect("contiguous")
-            .copy_from_slice(row.values);
-        for (index, flag) in flags
-            .as_slice_memory_order_mut()
-            .expect("contiguous")
-            .iter_mut()
-            .enumerate()
-        {
-            *flag = row.mask.products & (1 << (index % self.shape[0])) != 0;
-        }
-        weight.fill(row.weight);
-        sigma.fill(row.sigma);
+        row_bytes: usize,
+    ) {
+        let shape = [integration.products, integration.channels];
+        self.shape = Some(shape);
+        let products = shape[0];
+        let samples = products * shape[1];
+        self.data.extend_from_slice(row.values);
+        fill_product_flags(&mut self.flags, products, samples, row.mask.products);
+        self.weight.resize(self.weight.len() + products, row.weight);
+        self.sigma.resize(self.sigma.len() + products, row.sigma);
+        self.uvw.extend_from_slice(&row.uvw);
         let source = integration.entry;
-        writer.push_acquisition(Msv2CreationRow {
-            antennas: row.antennas.map(|id| id as i32),
-            feeds: row.feeds,
-            array: 0,
-            data_description: integration.description as i32,
-            field: source.field as i32,
-            observation: source.observation as i32,
-            processor: source.processor as i32,
-            scan: source.scan as i32,
-            state: source.state as i32,
-            time: integration.time_s,
-            time_centroid: integration.time_s,
-            interval: integration.interval_s,
-            exposure: integration.interval_s,
-            flagged: row.mask.row,
-            uvw: row.uvw,
-            visibilities: [Some(&self.data), None, None],
-            flags: &self.flags,
-            categories: None,
-            weight: &self.weight,
-            sigma: &self.sigma,
-        })
+        self.antenna1.push(row.antennas[0] as i32);
+        self.antenna2.push(row.antennas[1] as i32);
+        self.data_description.push(integration.description as i32);
+        self.exposure.push(integration.interval_s);
+        self.feed1.push(row.feeds[0]);
+        self.feed2.push(row.feeds[1]);
+        self.field.push(source.field as i32);
+        self.flag_row.push(row.mask.row);
+        self.interval.push(integration.interval_s);
+        self.observation.push(source.observation as i32);
+        self.processor.push(source.processor as i32);
+        self.scan.push(source.scan as i32);
+        self.state.push(source.state as i32);
+        self.time.push(integration.time_s);
+        self.time_centroid.push(integration.time_s);
+        self.rows += 1;
+        self.byte_len = self.byte_len.saturating_add(row_bytes);
+    }
+
+    fn flush(
+        &self,
+        session: &mut MeasurementSetWriteSession<'_>,
+        cols: &WriterColumns,
+    ) -> Result<()> {
+        let Some(shape) = self.shape else {
+            return Ok(());
+        };
+        let rows = self.rows;
+        if rows == 0 {
+            return Ok(());
+        }
+        session
+            .push_complex32_rows(cols.data, &shape, rows, &self.data)
+            .map_err(storage)?;
+        session
+            .push_bool_rows(cols.flag, &shape, rows, &self.flags)
+            .map_err(storage)?;
+        session
+            .push_undefined_rows(cols.flag_category, rows)
+            .map_err(storage)?;
+        session
+            .push_f32_rows(cols.weight, &[shape[0]], rows, &self.weight)
+            .map_err(storage)?;
+        session
+            .push_f32_rows(cols.sigma, &[shape[0]], rows, &self.sigma)
+            .map_err(storage)?;
+        session
+            .push_f64_rows(cols.uvw, &[3], rows, &self.uvw)
+            .map_err(storage)?;
+        session
+            .push_repeated_scalar(cols.array, Some(ScalarValue::Int32(0)), rows)
+            .map_err(storage)?;
+        for (id, values) in [
+            (cols.antenna1, StreamedScalarValues::Int32(&self.antenna1)),
+            (cols.antenna2, StreamedScalarValues::Int32(&self.antenna2)),
+            (
+                cols.data_description,
+                StreamedScalarValues::Int32(&self.data_description),
+            ),
+            (cols.exposure, StreamedScalarValues::Float64(&self.exposure)),
+            (cols.feed1, StreamedScalarValues::Int32(&self.feed1)),
+            (cols.feed2, StreamedScalarValues::Int32(&self.feed2)),
+            (cols.field, StreamedScalarValues::Int32(&self.field)),
+            (cols.flag_row, StreamedScalarValues::Bool(&self.flag_row)),
+            (cols.interval, StreamedScalarValues::Float64(&self.interval)),
+            (
+                cols.observation,
+                StreamedScalarValues::Int32(&self.observation),
+            ),
+            (cols.processor, StreamedScalarValues::Int32(&self.processor)),
+            (cols.scan, StreamedScalarValues::Int32(&self.scan)),
+            (cols.state, StreamedScalarValues::Int32(&self.state)),
+            (cols.time, StreamedScalarValues::Float64(&self.time)),
+            (
+                cols.time_centroid,
+                StreamedScalarValues::Float64(&self.time_centroid),
+            ),
+        ] {
+            session.push_scalar_column(id, values).map_err(storage)?;
+        }
+        Ok(())
+    }
+
+    fn clear_bounded(&mut self, budget: usize) {
+        self.shape = None;
+        self.rows = 0;
+        self.byte_len = 0;
+        self.data.clear();
+        self.flags.clear();
+        self.weight.clear();
+        self.sigma.clear();
+        self.uvw.clear();
+        self.antenna1.clear();
+        self.antenna2.clear();
+        self.data_description.clear();
+        self.exposure.clear();
+        self.feed1.clear();
+        self.feed2.clear();
+        self.field.clear();
+        self.flag_row.clear();
+        self.interval.clear();
+        self.observation.clear();
+        self.processor.clear();
+        self.scan.clear();
+        self.state.clear();
+        self.time.clear();
+        self.time_centroid.clear();
+        if self.allocated_bytes() > budget.saturating_mul(2) {
+            self.data.shrink_to_fit();
+            self.flags.shrink_to_fit();
+            self.weight.shrink_to_fit();
+            self.sigma.shrink_to_fit();
+            self.uvw.shrink_to_fit();
+            self.antenna1.shrink_to_fit();
+            self.antenna2.shrink_to_fit();
+            self.data_description.shrink_to_fit();
+            self.exposure.shrink_to_fit();
+            self.feed1.shrink_to_fit();
+            self.feed2.shrink_to_fit();
+            self.field.shrink_to_fit();
+            self.flag_row.shrink_to_fit();
+            self.interval.shrink_to_fit();
+            self.observation.shrink_to_fit();
+            self.processor.shrink_to_fit();
+            self.scan.shrink_to_fit();
+            self.state.shrink_to_fit();
+            self.time.shrink_to_fit();
+            self.time_centroid.shrink_to_fit();
+        }
+    }
+}
+
+fn fill_product_flags(flags: &mut Vec<bool>, products: usize, samples: usize, mask: u8) {
+    let flag_start = flags.len();
+    flags.resize(flag_start + samples, false);
+    if mask == 0 || products == 0 {
+        return;
+    }
+    let pattern: [bool; 8] = std::array::from_fn(|product| mask & (1 << product) != 0);
+    let width = products.min(pattern.len());
+    for dst in flags[flag_start..].chunks_exact_mut(products) {
+        dst[..width].copy_from_slice(&pattern[..width]);
+    }
+}
+
+fn stream_acquisitions(
+    mut session: MeasurementSetWriteSession<'static>,
+    cols: &WriterColumns,
+    archive: &Plan,
+    metadata: &ArchiveMetadata,
+    flags: &OnlineFlags,
+    apply_flags: bool,
+    batch_budget: usize,
+) -> Result<MeasurementSetWriteSession<'static>> {
+    // Strictly two reusable batch buffers: one filled by BDF replay/decode
+    // while the other is flushed to the tiled and scalar column writers.
+    let (full_tx, full_rx) = mpsc::sync_channel::<AcquisitionBatch>(1);
+    let (empty_tx, empty_rx) = mpsc::sync_channel::<AcquisitionBatch>(2);
+    empty_tx
+        .send(AcquisitionBatch::default())
+        .expect("empty buffer channel has capacity 2");
+    empty_tx
+        .send(AcquisitionBatch::default())
+        .expect("empty buffer channel has capacity 2");
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || -> Result<MeasurementSetWriteSession<'static>> {
+            tracing::dispatcher::with_default(&dispatch, || {
+                while let Ok(mut batch) = full_rx.recv() {
+                    batch.flush(&mut session, cols)?;
+                    batch.clear_bounded(batch_budget);
+                    let _ = empty_tx.send(batch);
+                }
+                Ok(session)
+            })
+        });
+        let mut cell = Vec::new();
+        let mut current = empty_rx
+            .recv()
+            .expect("empty buffer channel seeded with two buffers");
+        let mut consumer_stopped = false;
+        let replay_result = (|| -> Result<()> {
+            archive.replay(metadata, apply_flags.then_some(flags), |integration| {
+                let shape = [integration.products, integration.channels];
+                let row_bytes = AcquisitionBatch::row_bytes(shape);
+                integration.visit(&mut cell, |acquisition| {
+                    if current.needs_flush(shape, row_bytes, batch_budget) {
+                        let ready = std::mem::take(&mut current);
+                        if full_tx.send(ready).is_err() {
+                            consumer_stopped = true;
+                            return Err(invalid("ASDM MSv2 writer stopped early"));
+                        }
+                        let Ok(recycled) = empty_rx.recv() else {
+                            consumer_stopped = true;
+                            return Err(invalid("ASDM MSv2 writer stopped early"));
+                        };
+                        current = recycled;
+                    }
+                    current.append(&integration, acquisition, row_bytes);
+                    Ok(())
+                })
+            })?;
+            if current.rows > 0 && full_tx.send(current).is_err() {
+                consumer_stopped = true;
+                return Err(invalid("ASDM MSv2 writer stopped early"));
+            }
+            Ok(())
+        })();
+        drop(full_tx);
+        let writer_result = writer
+            .join()
+            .map_err(|_| invalid("ASDM MSv2 writer thread panicked"))?;
+        match (consumer_stopped, replay_result, writer_result) {
+            (_, _, Err(writer_err)) => Err(writer_err),
+            (_, Err(replay_err), Ok(_)) => Err(replay_err),
+            (_, Ok(()), Ok(session)) => Ok(session),
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_flags_match_product_bit_layout_and_clear_reclaims_oversized_capacity() {
+        let mut batch = AcquisitionBatch::default();
+        let shape = [4, 3];
+        let mask = 0b1010_u8;
+        fill_product_flags(&mut batch.flags, shape[0], shape[0] * shape[1], mask);
+        let expected: Vec<bool> = (0..12)
+            .map(|index| mask & (1 << (index % shape[0])) != 0)
+            .collect();
+        assert_eq!(batch.flags, expected);
+
+        let mut wide = Vec::new();
+        fill_product_flags(&mut wide, 10, 20, 0b1000_0001);
+        assert!(wide[0] && wide[7] && wide[10] && wide[17]);
+        assert!(!wide[1] && !wide[8] && !wide[9] && !wide[18] && !wide[19]);
+
+        assert!(!batch.needs_flush(shape, 100, 50));
+        batch.rows = 1;
+        batch.byte_len = 40;
+        assert!(batch.needs_flush(shape, 20, 50));
+        assert!(batch.needs_flush([2, 3], 1, 1024));
+        batch.data.reserve(1024);
+        batch
+            .data
+            .extend_from_slice(&vec![Complex32::new(1.0, 2.0); 12]);
+        batch.clear_bounded(16);
+        assert_eq!(batch.rows, 0);
+        assert_eq!(batch.byte_len, 0);
+        assert!(batch.shape.is_none());
+        assert!(batch.allocated_bytes() < 1024 * size_of::<Complex32>());
     }
 }

@@ -9,8 +9,32 @@ use rayon::prelude::*;
 use super::channel_average::{sigma_from_weight, weight_from_sigma};
 
 pub(super) const PARALLEL_ROWS: usize = 64;
-pub(super) const HANNING_PARALLEL_ROWS: usize = 32;
+/// Minimum rows before considering parallel Hanning dispatch (aligned with `PARALLEL_ROWS`).
+pub(super) const HANNING_PARALLEL_ROWS: usize = 64;
+/// Minimum output elements per strip before fanning out to Rayon workers so
+/// narrow strips avoid thread-wakeup/scheduling overhead.
+const HANNING_PARALLEL_MIN_ELEMENTS: usize = 16_384;
+/// Target output elements per Rayon chunk so workers receive coarse,
+/// cache-friendly row strips rather than fine per-row tasks.
+const HANNING_CHUNK_TARGET_ELEMENTS: usize = 65_536;
 const HANNING_COEFFS: [f32; 3] = [0.25, 0.5, 0.25];
+
+#[inline]
+fn bins_are_contiguous_unit(bins: &[Vec<usize>], span_start: usize) -> bool {
+    bins.iter()
+        .enumerate()
+        .all(|(out_c, bin)| bin[0] == span_start + out_c)
+}
+
+#[inline]
+fn hanning_chunk_rows(n: usize, out_row_len: usize) -> Option<usize> {
+    let total = n.saturating_mul(out_row_len);
+    if n < HANNING_PARALLEL_ROWS || total < HANNING_PARALLEL_MIN_ELEMENTS {
+        return None;
+    }
+    let chunk_rows = (HANNING_CHUNK_TARGET_ELEMENTS / out_row_len.max(1)).clamp(4, 128);
+    Some(chunk_rows.min(n))
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct StripDims {
@@ -165,14 +189,37 @@ pub(super) fn hanning_smooth_strip<T>(
     let in_row_len = dims.span_len * dims.in_corr;
     let out_row_len = out_chans * out_corr;
     output.resize(dims.n * out_row_len, zero);
-    let run_row = |(in_row, out_row): (&[T], &mut [T])| {
+    let contiguous_unit = corr_axes.is_none() && bins_are_contiguous_unit(bins, dims.span_start);
+    let run_row = |in_row: &[T], out_row: &mut [T]| {
         if out_chans < 3 {
+            if contiguous_unit {
+                out_row.copy_from_slice(&in_row[..out_row_len]);
+                return;
+            }
             for (out_c, bin) in bins.iter().enumerate() {
                 let src = (bin[0] - dims.span_start) * dims.in_corr;
                 let dst = out_c * out_corr;
                 for c in 0..out_corr {
                     let in_c = corr_axes.map_or(c, |axes| axes[c]);
                     out_row[dst + c] = in_row[src + in_c];
+                }
+            }
+            return;
+        }
+        if contiguous_unit {
+            let last_dst = (out_chans - 1) * out_corr;
+            out_row[..out_corr].copy_from_slice(&in_row[..out_corr]);
+            out_row[last_dst..out_row_len].copy_from_slice(&in_row[last_dst..out_row_len]);
+            for out_c in 1..out_chans - 1 {
+                let dst = out_c * out_corr;
+                let left = &in_row[dst - out_corr..dst];
+                let center = &in_row[dst..dst + out_corr];
+                let right = &in_row[dst + out_corr..dst + 2 * out_corr];
+                let out = &mut out_row[dst..dst + out_corr];
+                for c in 0..out_corr {
+                    out[c] = left[c] * HANNING_COEFFS[0]
+                        + center[c] * HANNING_COEFFS[1]
+                        + right[c] * HANNING_COEFFS[2];
                 }
             }
             return;
@@ -198,16 +245,25 @@ pub(super) fn hanning_smooth_strip<T>(
             }
         }
     };
-    if dims.n >= HANNING_PARALLEL_ROWS {
+    if let Some(chunk_rows) = hanning_chunk_rows(dims.n, out_row_len) {
         input
-            .par_chunks_exact(in_row_len)
-            .zip(output.par_chunks_exact_mut(out_row_len))
-            .for_each(run_row);
+            .par_chunks(chunk_rows * in_row_len)
+            .zip(output.par_chunks_mut(chunk_rows * out_row_len))
+            .for_each(|(in_chunk, out_chunk)| {
+                for (in_row, out_row) in in_chunk
+                    .chunks_exact(in_row_len)
+                    .zip(out_chunk.chunks_exact_mut(out_row_len))
+                {
+                    run_row(in_row, out_row);
+                }
+            });
     } else {
-        input
+        for (in_row, out_row) in input
             .chunks_exact(in_row_len)
             .zip(output.chunks_exact_mut(out_row_len))
-            .for_each(run_row);
+        {
+            run_row(in_row, out_row);
+        }
     }
 }
 
@@ -223,7 +279,8 @@ pub(super) fn hanning_flag_strip(
     let in_row_len = dims.span_len * dims.in_corr;
     let out_row_len = out_chans * out_corr;
     flag_out.resize(dims.n * out_row_len, false);
-    let run_row = |(in_row, out_row): (&[bool], &mut [bool])| {
+    let contiguous_unit = corr_axes.is_none() && bins_are_contiguous_unit(bins, dims.span_start);
+    let run_row = |in_row: &[bool], out_row: &mut [bool]| {
         if out_chans == 0 {
             return;
         }
@@ -235,6 +292,17 @@ pub(super) fn hanning_flag_strip(
         }
         out_row[..out_corr].fill(true);
         out_row[(out_chans - 1) * out_corr..out_row_len].fill(true);
+        if contiguous_unit {
+            let end = (out_chans - 1) * out_corr;
+            let left = &in_row[..end - out_corr];
+            let center = &in_row[out_corr..end];
+            let right = &in_row[2 * out_corr..end + out_corr];
+            let out = &mut out_row[out_corr..end];
+            for i in 0..out.len() {
+                out[i] = left[i] || center[i] || right[i];
+            }
+            return;
+        }
         for out_c in 1..out_chans - 1 {
             let l_src = (bins[out_c - 1][0] - dims.span_start) * dims.in_corr;
             let c_src = (bins[out_c][0] - dims.span_start) * dims.in_corr;
@@ -247,16 +315,25 @@ pub(super) fn hanning_flag_strip(
             }
         }
     };
-    if dims.n >= HANNING_PARALLEL_ROWS {
+    if let Some(chunk_rows) = hanning_chunk_rows(dims.n, out_row_len) {
         flag_in
-            .par_chunks_exact(in_row_len)
-            .zip(flag_out.par_chunks_exact_mut(out_row_len))
-            .for_each(run_row);
+            .par_chunks(chunk_rows * in_row_len)
+            .zip(flag_out.par_chunks_mut(chunk_rows * out_row_len))
+            .for_each(|(in_chunk, out_chunk)| {
+                for (in_row, out_row) in in_chunk
+                    .chunks_exact(in_row_len)
+                    .zip(out_chunk.chunks_exact_mut(out_row_len))
+                {
+                    run_row(in_row, out_row);
+                }
+            });
     } else {
-        flag_in
+        for (in_row, out_row) in flag_in
             .chunks_exact(in_row_len)
             .zip(flag_out.chunks_exact_mut(out_row_len))
-            .for_each(run_row);
+        {
+            run_row(in_row, out_row);
+        }
     }
 }
 
@@ -292,38 +369,45 @@ pub(super) fn hanning_filter_noise_strip(
     outputs.weight_spec.resize(inputs.dims.n * out_row_len, 0.0);
     outputs.sigma_spec.resize(inputs.dims.n * out_row_len, 0.0);
 
-    type HanningRow<'a> = (
-        ((&'a mut [f32], &'a mut [f32]), &'a mut [f32]),
-        &'a mut [f32],
-    );
-    let run_row = |(row, (((w_s, s_s), ws), ss)): (usize, HanningRow<'_>)| {
-        filter_row_pair(inputs, row, w_s, s_s, ws, ss);
-    };
-
-    if inputs.dims.n >= HANNING_PARALLEL_ROWS {
+    let contiguous_unit = bins_are_contiguous_unit(inputs.bins, inputs.dims.span_start);
+    if let Some(chunk_rows) = hanning_chunk_rows(inputs.dims.n, out_row_len) {
         outputs
             .weight
-            .par_chunks_exact_mut(out_corr)
-            .zip(outputs.sigma.par_chunks_exact_mut(out_corr))
-            .zip(outputs.weight_spec.par_chunks_exact_mut(out_row_len))
-            .zip(outputs.sigma_spec.par_chunks_exact_mut(out_row_len))
+            .par_chunks_mut(chunk_rows * out_corr)
+            .zip(outputs.sigma.par_chunks_mut(chunk_rows * out_corr))
+            .zip(outputs.weight_spec.par_chunks_mut(chunk_rows * out_row_len))
+            .zip(outputs.sigma_spec.par_chunks_mut(chunk_rows * out_row_len))
             .enumerate()
-            .for_each(run_row);
+            .for_each(|(chunk_idx, (((w_chunk, s_chunk), ws_chunk), ss_chunk))| {
+                let base_row = chunk_idx * chunk_rows;
+                for (offset, (((w_s, s_s), ws), ss)) in w_chunk
+                    .chunks_exact_mut(out_corr)
+                    .zip(s_chunk.chunks_exact_mut(out_corr))
+                    .zip(ws_chunk.chunks_exact_mut(out_row_len))
+                    .zip(ss_chunk.chunks_exact_mut(out_row_len))
+                    .enumerate()
+                {
+                    filter_row_pair(inputs, base_row + offset, contiguous_unit, w_s, s_s, ws, ss);
+                }
+            });
     } else {
-        outputs
+        for (row, (((w_s, s_s), ws), ss)) in outputs
             .weight
             .chunks_exact_mut(out_corr)
             .zip(outputs.sigma.chunks_exact_mut(out_corr))
             .zip(outputs.weight_spec.chunks_exact_mut(out_row_len))
             .zip(outputs.sigma_spec.chunks_exact_mut(out_row_len))
             .enumerate()
-            .for_each(run_row);
+        {
+            filter_row_pair(inputs, row, contiguous_unit, w_s, s_s, ws, ss);
+        }
     }
 }
 
 fn filter_row_pair(
     inputs: &HanningNoiseInputs<'_>,
     row: usize,
+    contiguous_unit: bool,
     out_w_scalar: &mut [f32],
     out_s_scalar: &mut [f32],
     out_w_spec: &mut [f32],
@@ -347,9 +431,15 @@ fn filter_row_pair(
     let si_in = inputs
         .sigma_spec
         .map(|buf| &buf[row * in_row_len..(row + 1) * in_row_len]);
+    let paired = matches!(inputs.source, HanningNoiseSource::CalibratedAndObserved);
 
     let sample_pair = |chan_idx: usize, c: usize, in_c: usize| -> (f32, f32, bool) {
-        let off = (inputs.bins[chan_idx][0] - dims.span_start) * dims.in_corr + in_c;
+        let chan = if contiguous_unit {
+            chan_idx
+        } else {
+            inputs.bins[chan_idx][0] - dims.span_start
+        };
+        let off = chan * dims.in_corr + in_c;
         let flagged = flag_row[off];
         let cal = || ws_in.map_or(sw_row[c], |buf| buf[off]);
         let obs = || weight_from_sigma(si_in.map_or(ss_row[c], |buf| buf[off]));
@@ -382,21 +472,28 @@ fn filter_row_pair(
             } else {
                 (0.0, 0.0, false)
             };
-            if ch > 0 && ch + 1 < out_chans {
+            let s_out = if ch > 0 && ch + 1 < out_chans {
                 let (wf, w_var) = filter_triplet([wl, wc, wn], [fl, fc, fn_flag]);
-                let (of, o_var) = filter_triplet([ol, oc, on], [fl, fc, fn_flag]);
+                let (of, o_var) = if paired {
+                    filter_triplet([ol, oc, on], [fl, fc, fn_flag])
+                } else {
+                    (wf, w_var)
+                };
                 w_out = w_var;
                 o_out = o_var;
+                let s_out = sigma_from_weight(o_out);
                 if !wf {
                     w_usum += w_out;
                     w_ucnt += 1;
                 }
                 if !of {
-                    s_usum += sigma_from_weight(o_out);
+                    s_usum += s_out;
                     s_ucnt += 1;
                 }
-            }
-            let s_out = sigma_from_weight(o_out);
+                s_out
+            } else {
+                sigma_from_weight(o_out)
+            };
             let dst = ch * out_corr + c;
             out_w_spec[dst] = w_out;
             out_s_spec[dst] = s_out;
@@ -456,9 +553,13 @@ mod tests {
 
     #[test]
     fn fast_hanning_matches_fallback_bit_for_bit() {
-        let n = 40_usize; // Exercises rayon parallel path (>= 32).
+        for (n, nchan) in [(40_usize, 8_usize), (72_usize, 64_usize)] {
+            check_hanning_case(n, nchan);
+        }
+    }
+
+    fn check_hanning_case(n: usize, nchan: usize) {
         let in_corr = 4_usize;
-        let nchan = 8_usize;
         let bins: Vec<Vec<usize>> = (0..nchan).map(|c| vec![c]).collect();
 
         let vis_in: Vec<Complex32> = (0..n * nchan * in_corr)

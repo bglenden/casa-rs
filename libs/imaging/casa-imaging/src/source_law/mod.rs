@@ -370,6 +370,100 @@ pub fn gridding_layouts(
     Ok(layouts)
 }
 
+/// Summary of a multi-cycle traversal over one [`ObservationSource`] for
+/// verifying compact cache hits, exact byte counting, spill fallback, and
+/// write-back invalidation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceCycleDrive {
+    /// Bytes admitted for the opened observation and source (including cache
+    /// budget), excluding the passes' streaming blocks.
+    pub charged: u64,
+    /// Bytes of the block buffer filled.
+    pub block: u64,
+    /// Total blocks filled across all cycles.
+    pub blocks: usize,
+    /// Admitted compact cache budget in bytes.
+    pub cache_budget_bytes: usize,
+    /// Bytes currently held by the compact cache (including vector capacity).
+    pub cached_bytes: usize,
+    /// Compact blocks committed in the cache.
+    pub cached_blocks: usize,
+    /// Cache hits across traversal `begin` calls.
+    pub hits: usize,
+    /// Cache misses across traversal `begin` calls.
+    pub misses: usize,
+    /// Blocks actually read and packed from the observation store.
+    pub ms_blocks_packed: usize,
+    /// Number of times recording spilled due to budget exhaustion.
+    pub spills: usize,
+}
+
+/// Compile `request`, admit its batch route, and traverse `cycles` full
+/// visibility passes over one [`ObservationSource`], returning cache counters
+/// and exact admission charge. When `mark` is called before the first cycle,
+/// the caller can compare live heap bytes directly against `charged + block`.
+///
+/// # Errors
+///
+/// When compilation, admission, or traversal fails.
+pub fn drive_batch_source_cycles(
+    request: &ImagingRequest,
+    context: &RunContext,
+    cycles: usize,
+    mark: &mut dyn FnMut(),
+) -> Result<SourceCycleDrive, ApplicationDispatchError> {
+    let resolved = std::cell::Cell::new(None);
+    let (problem, input, native, _resident) = crate::compile_run(request, context, &resolved)?;
+    let admitted = crate::native::batch_route(
+        &problem,
+        input.observation,
+        (
+            input.write_model_column,
+            input.write_corrected_data,
+            input.predicts_final_model,
+        ),
+        &native.runtime,
+    )?;
+    let count = planes(&problem);
+    let mut source = ObservationSource::new(
+        &problem,
+        &admitted.value,
+        count,
+        imaging::plane_bounds(&problem),
+        false,
+    );
+    let mut block = NativeBlock::with_capacity(source.maximum_block());
+    let capacity = block.capacity_bytes();
+    let all = PlaneRange::new(0, count);
+    let mut blocks = 0;
+    mark();
+    for _ in 0..cycles {
+        source
+            .begin(all, false, SampleContent::Visibilities)
+            .map_err(|error| ApplicationDispatchError::Native(error.to_string().into()))?;
+        while source
+            .fill(&mut block)
+            .map_err(|error| ApplicationDispatchError::Native(error.to_string().into()))?
+        {
+            blocks += 1;
+        }
+    }
+    let stats = source.cache_stats();
+    let passes = source_block_bytes(source.maximum_block());
+    Ok(SourceCycleDrive {
+        charged: admitted.reservation.memory().saturating_sub(passes),
+        block: capacity,
+        blocks,
+        cache_budget_bytes: stats.budget_bytes,
+        cached_bytes: stats.cached_bytes,
+        cached_blocks: stats.cached_blocks,
+        hits: stats.hits,
+        misses: stats.misses,
+        ms_blocks_packed: stats.ms_blocks_packed,
+        spills: stats.spills,
+    })
+}
+
 /// Read `source` through a run's traversals of `planes` planes, waves of
 /// `planes_per_wave` included, into one block: the blocks filled, and the
 /// block's bytes.
@@ -430,5 +524,290 @@ fn planes(problem: &CompiledProblem) -> u32 {
             u32::try_from(channels).expect("a cube's channels fit a plane index")
         }
         _ => 1,
+    }
+}
+
+#[cfg(test)]
+mod cache_cycle_tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::ResourcePolicy;
+    use crate::counting_heap::{
+        HOST, context, request as base_request,
+        synthetic_observation::{CELL_ARCSEC, observation},
+    };
+    use crate::imaging::RouteStore;
+
+    fn cache_request(
+        ms: &std::path::Path,
+        image: &std::path::Path,
+        extra: Value,
+    ) -> ImagingRequest {
+        let mut values = json!({
+            "vis": ms,
+            "imagename": image,
+            "imsize": 256,
+            "cell": format!("{CELL_ARCSEC}arcsec"),
+            "weighting": "natural",
+            "niter": 10,
+        });
+        values
+            .as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().expect("extra object").clone());
+        base_request(values)
+    }
+
+    #[test]
+    fn visibility_cache_hits_across_major_cycles_and_counts_exact_bytes() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let ms = observation(root.path(), 16);
+        let req = cache_request(&ms, &root.path().join("hit"), json!({}));
+        let ctx = RunContext {
+            host: HOST,
+            ..context(ResourcePolicy::Explicit {
+                workers: 2,
+                memory: 4 << 30,
+            })
+        };
+        let mut noop = || {};
+        let drive = drive_batch_source_cycles(&req, &ctx, 4, &mut noop).expect("cycles");
+        assert!(drive.cache_budget_bytes > 0);
+        assert!(drive.cached_bytes > 0);
+        assert!(drive.cached_bytes <= drive.cache_budget_bytes);
+        assert_eq!(drive.misses, 1);
+        assert_eq!(drive.hits, 3);
+        let per_cycle = drive.blocks / 4;
+        assert!(per_cycle > 0);
+        assert_eq!(drive.blocks, per_cycle * 4);
+        assert_eq!(drive.cached_blocks, per_cycle);
+        assert_eq!(drive.ms_blocks_packed, per_cycle);
+        assert_eq!(drive.spills, 0);
+    }
+
+    #[test]
+    fn visibility_cache_spills_gracefully_when_headroom_is_tight() {
+        if !crate::counting_heap::alone(
+            "source_law::cache_cycle_tests::visibility_cache_spills_gracefully_when_headroom_is_tight",
+        ) {
+            return;
+        }
+        let root = tempfile::tempdir().expect("tempdir");
+        let ms = observation(root.path(), 64);
+        let req = cache_request(&ms, &root.path().join("spill"), json!({}));
+        let ample_mem = 4_u64 << 30;
+        let ample_policy = ResourcePolicy::Explicit {
+            workers: 2,
+            memory: ample_mem,
+        };
+        let ample = RunContext {
+            host: HOST,
+            ..context(ample_policy)
+        };
+        let mut noop = || {};
+        let ample_drive = drive_batch_source_cycles(&req, &ample, 1, &mut noop).expect("ample");
+        assert!(ample_drive.cache_budget_bytes > 0);
+        let budget = ample_drive.cache_budget_bytes as u64;
+        // Compile under ample memory, then admit the batch route with only
+        // 2× cache_budget of headroom above the non-cache source + pass blocks.
+        // Since cache_headroom = remaining / 4 <= budget / 2 < budget, the
+        // planner must spill the cache cleanly (`cache_budget == 0`) and stream.
+        let resolved = std::cell::Cell::new(None);
+        let (problem, input, mut native, _resident) =
+            crate::compile_run(&req, &ample, &resolved).expect("compile");
+        let held_now = ample_mem.saturating_sub(casa_imaging_runtime::free_memory(
+            &native.runtime.host,
+            &ample_policy,
+        ));
+        let opening: u64 = input
+            .observation
+            .stores
+            .iter()
+            .map(|store| store.reservation.memory())
+            .sum();
+        let non_cache_source = ample_drive.charged.saturating_sub(budget);
+        let base_only = non_cache_source.saturating_sub(opening);
+        let tight_mem = held_now
+            .saturating_add(base_only)
+            .saturating_add(2 * ample_drive.block)
+            .saturating_add(budget);
+        native.runtime.resource_policy = ResourcePolicy::Explicit {
+            workers: 2,
+            memory: tight_mem,
+        };
+        let admitted = crate::native::batch_route(
+            &problem,
+            input.observation,
+            (false, false, false),
+            &native.runtime,
+        )
+        .expect("tight route admits without cache");
+        assert_eq!(admitted.value.batching.cache_budget(), 0);
+        let count = planes(&problem);
+        let mut source = ObservationSource::new(
+            &problem,
+            &admitted.value,
+            count,
+            imaging::plane_bounds(&problem),
+            false,
+        );
+        let mut block = NativeBlock::with_capacity(source.maximum_block());
+        let all = PlaneRange::new(0, count);
+        let mut blocks = 0;
+        for _ in 0..2 {
+            source
+                .begin(all, false, SampleContent::Visibilities)
+                .expect("begin");
+            while source.fill(&mut block).expect("fill") {
+                blocks += 1;
+            }
+        }
+        let stats = source.cache_stats();
+        assert_eq!(stats.budget_bytes, 0);
+        assert_eq!(stats.cached_bytes, 0);
+        assert_eq!(stats.cached_blocks, 0);
+        assert_eq!(stats.hits, 0);
+        assert_eq!(stats.ms_blocks_packed, blocks);
+    }
+
+    #[test]
+    fn savemodel_preserves_cached_data_and_model_read_invalidates_cache() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let ms = observation(root.path(), 16);
+        let req = cache_request(
+            &ms,
+            &root.path().join("savemodel"),
+            json!({ "savemodel": "modelcolumn" }),
+        );
+        let ctx = RunContext {
+            host: HOST,
+            ..context(ResourcePolicy::Explicit {
+                workers: 2,
+                memory: 4 << 30,
+            })
+        };
+        let resolved = std::cell::Cell::new(None);
+        let (problem, input, native, _resident) =
+            crate::compile_run(&req, &ctx, &resolved).expect("compile");
+        let mut admitted = crate::native::batch_route(
+            &problem,
+            input.observation,
+            (
+                input.write_model_column,
+                input.write_corrected_data,
+                input.predicts_final_model,
+            ),
+            &native.runtime,
+        )
+        .expect("route");
+        let count = planes(&problem);
+        let all = PlaneRange::new(0, count);
+        let target = VisibilityWriteTarget(&admitted.value);
+
+        // Reading DATA while savemodel writes MODEL_DATA keeps cached DATA alive.
+        {
+            let mut source = ObservationSource::new(
+                &problem,
+                &admitted.value,
+                count,
+                imaging::plane_bounds(&problem),
+                false,
+            );
+            let maximum = source.maximum_block();
+            let mut block = NativeBlock::with_capacity(maximum);
+            let predictions = vec![
+                Complex32::default();
+                maximum.rows * maximum.channels() * maximum.correlations
+            ];
+            // Cycle 1: populate cache from MS and snapshot rows for parity check.
+            source
+                .begin(all, false, SampleContent::Visibilities)
+                .expect("cycle 1");
+            let mut snapshot = Vec::new();
+            while source.fill(&mut block).expect("fill 1") {
+                for row in 0..block.len() {
+                    let r = block.row(0, row);
+                    snapshot.push((
+                        r.uvw_m,
+                        r.frequencies_hz.to_vec(),
+                        r.values.to_vec(),
+                        r.weights.to_vec(),
+                        r.flags.to_vec(),
+                    ));
+                }
+            }
+            let after_fill = source.cache_stats();
+            assert!(after_fill.cached_blocks > 0);
+            assert_eq!(after_fill.misses, 1);
+            // Writing pass: bypasses cache (to emit provenance) without dropping cached DATA.
+            let mut writer = target
+                .begin(problem.visibility_transform())
+                .expect("writer");
+            source
+                .begin(all, false, SampleContent::Visibilities)
+                .expect("write begin");
+            while source.fill(&mut block).expect("write fill") {
+                let cells = block.len() * block.channels() * block.correlations();
+                writer
+                    .write(&block, &predictions[..cells])
+                    .expect("write block");
+            }
+            writer.complete().expect("complete writer");
+            let after_write = source.cache_stats();
+            assert_eq!(after_write.cached_blocks, after_fill.cached_blocks);
+            assert_eq!(
+                after_write.ms_blocks_packed,
+                after_fill.ms_blocks_packed * 2
+            );
+            // Cycle 2: still hits cached DATA and replays identical rows.
+            source
+                .begin(all, false, SampleContent::Visibilities)
+                .expect("cycle 2");
+            let mut row_cursor = 0usize;
+            while source.fill(&mut block).expect("fill 2") {
+                for row in 0..block.len() {
+                    let r = block.row(0, row);
+                    let (uvw, freqs, vals, wgts, flags) = &snapshot[row_cursor];
+                    assert_eq!(&r.uvw_m, uvw);
+                    assert_eq!(r.frequencies_hz, freqs.as_slice());
+                    assert_eq!(r.values, vals.as_slice());
+                    assert_eq!(r.weights, wgts.as_slice());
+                    assert_eq!(r.flags, flags.as_slice());
+                    row_cursor += 1;
+                }
+            }
+            assert_eq!(row_cursor, snapshot.len());
+            let after_hit = source.cache_stats();
+            assert_eq!(after_hit.hits, 1);
+            assert_eq!(after_hit.ms_blocks_packed, after_write.ms_blocks_packed);
+        }
+
+        // Reading MODEL_DATA while write_back writes MODEL_DATA clears and bypasses cache.
+        if let Some(store) = admitted.value.stores.first_mut() {
+            assert!(matches!(store.store, RouteStore::Write(_)));
+            store.selection.data_group = "model".to_string();
+        }
+        let mut source = ObservationSource::new(
+            &problem,
+            &admitted.value,
+            count,
+            imaging::plane_bounds(&problem),
+            false,
+        );
+        let mut block = NativeBlock::with_capacity(source.maximum_block());
+        source
+            .begin(all, false, SampleContent::Visibilities)
+            .expect("model read begin");
+        let stats = source.cache_stats();
+        assert_eq!(stats.cached_blocks, 0);
+        assert_eq!(stats.hits, 0);
+        assert_eq!(stats.misses, 0);
+        // The MSv2 observation adapter does not expose a `model` data group,
+        // so attempting to bind/fill returns InvalidRequest without caching.
+        let _ = source.fill(&mut block);
+        assert_eq!(source.cache_stats().cached_blocks, 0);
+        assert_eq!(source.cache_stats().hits, 0);
+        assert_eq!(source.cache_stats().misses, 0);
     }
 }

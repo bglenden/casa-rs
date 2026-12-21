@@ -261,6 +261,13 @@ pub(crate) struct KnownTable {
     pub half_support: [u16; 2],
     /// Whether this cell uses dense complex tiles.
     pub dense: bool,
+    /// Upper bound on any single tap component magnitude (`|wx*wy|` for
+    /// separable real rows, `max(|re|, |im|)` for dense complex tiles).
+    pub max_tap_abs: f32,
+    /// Upper bound on the L1 sum of a single fine-offset/Mueller tile
+    /// (`max_fine(sum|wx|)^2` for separable real rows, `max(sum(|re|+|im|))`
+    /// for dense complex tiles).
+    pub max_tap_l1: f32,
     /// `norm[(oy · fine_rows + ox) · mueller_planes + m]`, unconjugated.
     norms: Vec<Complex64>,
     fine_rows: usize,
@@ -286,11 +293,14 @@ impl KnownTable {
                 }
             }
         }
+        let (max_tap_abs, max_tap_l1) = tap_bounds(taps);
         Self {
             index,
             oversampling: taps.oversampling(),
             half_support: taps.half_support(),
             dense: matches!(taps, TapLayout::Dense { .. }),
+            max_tap_abs,
+            max_tap_l1,
             norms,
             fine_rows,
             mueller_planes,
@@ -313,6 +323,51 @@ impl KnownTable {
 
 /// The kernel cells a backend has given the device, by cell and kind.
 pub(crate) type KnownTables = HashMap<(CfKey, TapUse), KnownTable>;
+
+/// Compute sound single-tap magnitude and per-tile L1 bounds once at upload.
+fn tap_bounds(taps: &TapLayout<'_>) -> (f32, f32) {
+    match *taps {
+        TapLayout::SeparableReal { rows, support, .. } => {
+            let sup = usize::from(support);
+            let mut max_row = 0.0_f32;
+            let mut max_l1 = 0.0_f32;
+            for row in rows.chunks_exact(sup) {
+                let mut sum = 0.0_f32;
+                for &v in row {
+                    let a = v.abs();
+                    if a.is_finite() {
+                        max_row = max_row.max(a);
+                        sum += a;
+                    } else {
+                        return (f32::INFINITY, f32::INFINITY);
+                    }
+                }
+                max_l1 = max_l1.max(sum);
+            }
+            (max_row * max_row, max_l1 * max_l1)
+        }
+        TapLayout::Dense { data, support, .. } => {
+            let mut max_abs = 0.0_f32;
+            let mut max_l1 = 0.0_f32;
+            let stride = usize::from(support[0]) * usize::from(support[1]);
+            for tile in data.chunks_exact(stride) {
+                let mut sum = 0.0_f32;
+                for c in tile {
+                    let ar = c.re.abs();
+                    let ai = c.im.abs();
+                    if ar.is_finite() && ai.is_finite() {
+                        max_abs = max_abs.max(ar).max(ai);
+                        sum += ar + ai;
+                    } else {
+                        return (f32::INFINITY, f32::INFINITY);
+                    }
+                }
+                max_l1 = max_l1.max(sum);
+            }
+            (max_abs, max_l1)
+        }
+    }
+}
 
 const _: () = assert!(
     size_of::<TableRecord>() as u64 == crate::TABLE_RECORD_BYTES,

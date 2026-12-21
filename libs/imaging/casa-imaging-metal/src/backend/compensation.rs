@@ -20,32 +20,32 @@ use crate::records::{DirtyBatch, Params, PlaneDirty};
 pub(super) const FOLD_SAMPLE_BUDGET: u32 = 262_144;
 
 /// Maximum `FoldTile` entries passed inline via Metal `setBytes` (4,096 B limit).
-const MAX_TILES_PER_DISPATCH: usize = 256;
+pub(super) const MAX_TILES_PER_DISPATCH: usize = 256;
 
 /// Matches `FoldTile` in `kernels.metal` (16 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-struct FoldTile {
-    plane: u32,
-    x0: u32,
-    y0: u32,
+pub(super) struct FoldTile {
+    pub(super) plane: u32,
+    pub(super) x0: u32,
+    pub(super) y0: u32,
     /// Low 16 bits: width in floats (`<= 256`); high 16 bits: height in rows (`<= 128`).
-    wh: u32,
+    pub(super) wh: u32,
 }
 
 /// Matches `FoldParams` in `kernels.metal` (40 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-struct FoldParams {
-    count: u64,
-    row_stride: u32,
-    block_stride: u32,
-    gpols: u32,
-    terms: u32,
-    term_base: u32,
-    active_terms: u32,
-    tile_count: u32,
-    _pad: u32,
+pub(super) struct FoldParams {
+    pub(super) count: u64,
+    pub(super) row_stride: u32,
+    pub(super) block_stride: u32,
+    pub(super) gpols: u32,
+    pub(super) terms: u32,
+    pub(super) term_base: u32,
+    pub(super) active_terms: u32,
+    pub(super) tile_count: u32,
+    pub(super) _pad: u32,
 }
 
 const _: () = {
@@ -504,14 +504,13 @@ mod tests {
                 },
             )
             .unwrap();
-        // Below the 262,144-sample budget on a deferred backend, fold_grid is
-        // deferred until budget, mode switch, complete(), or drop().
+        // Fixed-point accumulation keeps exact `(lo, hi)` state with zero
+        // mid-pass `fold_grid_tiles`; publishing runs once at `complete()`
+        // over only the touched 7x7 support (49 cells).
         assert_eq!(backend.usage.fold_cells, 0);
-        assert!(backend.fold_tracker.has_dirty());
+        assert!(!backend.fold_tracker.has_dirty());
         let slot = &backend.ring[(backend.next + super::super::RING - 1) % super::super::RING];
         let spread = slot.command.clone().unwrap();
-        // Flushing via complete() folds only the touched 7x7 support on the
-        // active PSF mode and completes all commands.
         backend.complete().unwrap();
         assert_eq!(backend.usage.fold_cells, 49);
         assert!(!backend.fold_tracker.has_dirty());
@@ -583,9 +582,10 @@ mod tests {
                 },
             )
             .unwrap();
-        // Exactly plane 2 reached 262,144 samples -> folded its 7x7 = 49 cells
-        // ONLY (planes 0, 1, 3 untouched -> 0 fold cells!).
-        assert_eq!(backend.usage.fold_cells, 49);
+        // Fixed-point mode eliminates mid-pass `fold_grid_tiles` even at 262,144
+        // samples; `complete()` publishes only plane 2's 7x7 = 49 cells once
+        // (planes 0, 1, 3 untouched -> 0 published cells).
+        assert_eq!(backend.usage.fold_cells, 0);
         assert!(!backend.fold_tracker.has_dirty());
         backend.complete().unwrap();
         assert_eq!(backend.usage.fold_cells, 49);

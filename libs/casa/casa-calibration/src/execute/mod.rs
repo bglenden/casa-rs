@@ -92,6 +92,7 @@ mod bandpass;
 pub(crate) mod baseline;
 mod chain;
 mod channels;
+mod chunk_batch;
 pub(crate) mod parang;
 mod polarization;
 pub(crate) use polarization::coherency_order;

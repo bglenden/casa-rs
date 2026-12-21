@@ -46,7 +46,10 @@ use casa_observation::{
     ReadExecutor, Traversal,
 };
 
+#[cfg(test)]
+use admission::CacheStats;
 pub(crate) use admission::{Batching, StoreBatches, admit_batches};
+use admission::{BlockCache, CacheKey, CacheMode, group_is_corrected, group_is_model};
 pub(crate) use keys::StoreKeys;
 use pack::{Layout, PackInput, PackScratch, Packer, select_samples};
 use pointing::PointingCache;
@@ -274,6 +277,18 @@ impl BatchRoute {
     }
 }
 
+/// Whether the route's write-back mutates any store data group being read.
+fn write_back_mutates_read_group(route: &BatchRoute) -> bool {
+    let Some(write_back) = route.write_back() else {
+        return false;
+    };
+    route.stores.iter().any(|store| {
+        let group = store.selection.data_group.as_str();
+        (write_back.writes_model() && group_is_model(group))
+            || (write_back.writes_corrected() && group_is_corrected(group))
+    })
+}
+
 /// The traversal of one wave.
 struct Stream<'a> {
     content: SampleContent,
@@ -285,6 +300,7 @@ struct Stream<'a> {
     /// Optional single-field filter within a store (used for field-ordered
     /// cube density weighting, #1085).
     field_filter: Option<FieldId>,
+    cache_mode: CacheMode,
     /// Each partition's selected channels the wave reads, as ordinals of
     /// its selected channels, store by store; `None` when none reaches the
     /// wave.
@@ -333,6 +349,7 @@ pub(crate) struct ObservationSource<'a> {
     keep: Vec<bool>,
     field_rows: Vec<u64>,
     scratch: PackScratch,
+    cache: BlockCache,
 }
 
 impl<'a> ObservationSource<'a> {
@@ -392,7 +409,14 @@ impl<'a> ObservationSource<'a> {
             keep: Vec::new(),
             field_rows: vec![0; max_fields],
             scratch: PackScratch::default(),
+            cache: BlockCache::new(route.batching.cache_budget()),
         }
+    }
+
+    /// Snapshot of this source's single-run visibility block cache counters.
+    #[cfg(test)]
+    pub(crate) fn cache_stats(&self) -> CacheStats {
+        self.cache.stats()
     }
 
     /// Each partition's selected channels the wave over `planes` reads.
@@ -672,6 +696,14 @@ impl<'a> ObservationSource<'a> {
         out: &mut NativeBlock,
         executor: Option<&dyn ReadExecutor>,
     ) -> Result<bool, SourceError> {
+        if let CacheMode::Hit { entry, next } = &mut stream.cache_mode {
+            let Some(block) = self.cache.get_block(*entry, *next) else {
+                return Ok(false);
+            };
+            block.replay_into(out);
+            *next += 1;
+            return Ok(true);
+        }
         loop {
             if stream.current.is_none() {
                 let Some(next) = (stream.next..stream.windows.len())
@@ -806,6 +838,10 @@ impl<'a> ObservationSource<'a> {
                         .window(key.store, partition.spectral_window),
                 }));
             }
+            self.cache.ms_blocks_packed += 1;
+            if matches!(stream.cache_mode, CacheMode::Record) && !self.cache.record_block(out) {
+                stream.cache_mode = CacheMode::Bypass;
+            }
             return Ok(true);
         }
     }
@@ -822,7 +858,6 @@ impl BoundedSource for ObservationSource<'_> {
             return Err("a traversal began before the previous one finished".into());
         }
         self.state = State::Failed;
-        let mut windows = self.windows(planes, restrict)?;
         let values = content == SampleContent::Visibilities;
         let prediction_only = content == SampleContent::Prediction;
         let writing = match self.route.write_back() {
@@ -834,6 +869,34 @@ impl BoundedSource for ObservationSource<'_> {
                 .route
                 .write_back()
                 .is_some_and(WriteBack::parent_prediction);
+        let mutates_read = write_back_mutates_read_group(self.route);
+        if mutates_read {
+            self.cache.clear();
+        }
+        let key = CacheKey {
+            planes,
+            restrict,
+            field_filter: None,
+        };
+        if values && !writing && !prediction && !mutates_read {
+            if let Some(entry) = self.cache.find(key) {
+                self.cache.hits += 1;
+                self.state = State::Streaming(Box::new(Stream {
+                    content,
+                    writing: false,
+                    prediction: false,
+                    field_filter: None,
+                    cache_mode: CacheMode::Hit { entry, next: 0 },
+                    windows: Vec::new(),
+                    next: 0,
+                    current: None,
+                    geometry: (GeometryTraversal::default(), None),
+                }));
+                return Ok(());
+            }
+            self.cache.misses += 1;
+        }
+        let mut windows = self.windows(planes, restrict)?;
         if prediction {
             for (_, key, window) in &mut windows {
                 let partition = &self.route.stores[key.store].selection.partitions[key.partition];
@@ -848,11 +911,22 @@ impl BoundedSource for ObservationSource<'_> {
         if content == SampleContent::FlagsAndWeights {
             windows = self.density_windows(windows);
         }
+        let cache_mode = if values
+            && !writing
+            && !prediction
+            && !mutates_read
+            && self.cache.begin_recording(key)
+        {
+            CacheMode::Record
+        } else {
+            CacheMode::Bypass
+        };
         self.state = State::Streaming(Box::new(Stream {
             content,
             writing,
             prediction,
             field_filter: None,
+            cache_mode,
             windows,
             next: 0,
             current: None,
@@ -878,6 +952,7 @@ impl BoundedSource for ObservationSource<'_> {
                 writing: false,
                 prediction: false,
                 field_filter: None,
+                cache_mode: CacheMode::Bypass,
                 windows: Vec::new(),
                 next: 0,
                 current: None,
@@ -896,6 +971,7 @@ impl BoundedSource for ObservationSource<'_> {
                 writing: false,
                 prediction: false,
                 field_filter: None,
+                cache_mode: CacheMode::Bypass,
                 windows: Vec::new(),
                 next: 0,
                 current: None,
@@ -903,13 +979,49 @@ impl BoundedSource for ObservationSource<'_> {
             }));
             return Ok(());
         }
+        let mutates_read = write_back_mutates_read_group(self.route);
+        if mutates_read {
+            self.cache.clear();
+        }
+        let key = CacheKey {
+            planes,
+            restrict,
+            field_filter: Some(field_id.0),
+        };
+        if content == SampleContent::Visibilities && !mutates_read {
+            if let Some(entry) = self.cache.find(key) {
+                self.cache.hits += 1;
+                self.state = State::Streaming(Box::new(Stream {
+                    content,
+                    writing: false,
+                    prediction: false,
+                    field_filter: Some(field_id),
+                    cache_mode: CacheMode::Hit { entry, next: 0 },
+                    windows: Vec::new(),
+                    next: 0,
+                    current: None,
+                    geometry: (GeometryTraversal::default(), None),
+                }));
+                return Ok(());
+            }
+            self.cache.misses += 1;
+        }
         let mut windows = self.windows(planes, restrict)?;
         windows.retain(|(_, key, _)| key.store == target_store);
+        let cache_mode = if content == SampleContent::Visibilities
+            && !mutates_read
+            && self.cache.begin_recording(key)
+        {
+            CacheMode::Record
+        } else {
+            CacheMode::Bypass
+        };
         self.state = State::Streaming(Box::new(Stream {
             content,
             writing: false,
             prediction: false,
             field_filter: Some(field_id),
+            cache_mode,
             windows,
             next: 0,
             current: None,
@@ -935,14 +1047,23 @@ impl BoundedSource for ObservationSource<'_> {
             team,
             max_lanes: lanes,
         });
-        let filled = self.advance(
+        let filled = match self.advance(
             &mut stream,
             out,
             executor.as_ref().map(|exec| exec as &dyn ReadExecutor),
-        )?;
+        ) {
+            Ok(filled) => filled,
+            Err(error) => {
+                self.cache.abort_recording();
+                return Err(error);
+            }
+        };
         self.state = if filled {
             State::Streaming(stream)
         } else {
+            if matches!(stream.cache_mode, CacheMode::Record) {
+                self.cache.finish_recording();
+            }
             State::Idle
         };
         Ok(filled)

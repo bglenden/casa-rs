@@ -138,6 +138,9 @@ pub(super) struct Slot {
     /// Bucketed sample index permutation (`u32` per sample) for W-plane
     /// support bucketing.
     pub(super) order: Buffer,
+    /// Per-`(plane, gpol, term)` fixed-point scale snapshot (`2^(30 - exp)`)
+    /// retained for the duration of this slot's GPU command.
+    pub(super) scales: Buffer,
     /// Reusable host staging for bucket descriptors of the active sub-block.
     pub(super) buckets: Vec<Bucket>,
 }
