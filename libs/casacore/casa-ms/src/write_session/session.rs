@@ -713,18 +713,46 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                     // write before each one means that when an installation
                     // fails, the lock still publishes the columns installed
                     // before it, and any part of this one, as persisted.
+                    let full_overwrite = plan.skip_create_source_copy
+                        && plan.selected_rows.len() == measurement_set.row_count();
+                    let uniform_zeros = if full_overwrite && !cfg!(target_os = "macos") {
+                        column
+                            .create_source_column
+                            .as_deref()
+                            .and_then(|source| uniform_complex32_zero_seed(measurement_set, source))
+                    } else {
+                        None
+                    };
                     active_lock.record_write();
+                    let created_clone_source = column.create_source_column.is_some();
                     measurement_set
                         .main_table_mut()
                         .prepare_patch()
                         .and_then(|patch| {
                             let mut patch = patch.using_write_lock(Some(active_lock));
                             if let Some(source) = &column.create_source_column {
-                                patch.add_tiled_column_clone(
-                                    source,
-                                    &column.name,
-                                    &format!("Tiled{}", column.name),
-                                )
+                                if let Some(zeros) = uniform_zeros.as_deref() {
+                                    let target_name = format!("Tiled{}", column.name);
+                                    match patch.add_tiled_column_clone_complex32_filled(
+                                        source,
+                                        &column.name,
+                                        &target_name,
+                                        casa_tables::TiledComplex32Fill::UniformCorrelations(zeros),
+                                    ) {
+                                        Ok(()) => Ok(()),
+                                        Err(_) => patch.add_tiled_column_clone(
+                                            source,
+                                            &column.name,
+                                            &target_name,
+                                        ),
+                                    }
+                                } else {
+                                    patch.add_tiled_column_clone(
+                                        source,
+                                        &column.name,
+                                        &format!("Tiled{}", column.name),
+                                    )
+                                }
                             } else {
                                 patch.add_tiled_shape_column(
                                     &column.name,
@@ -737,6 +765,36 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                             column: column.name.clone(),
                             reason: error.to_string(),
                         })?;
+                    // On APFS, `clonefile` shares extents with the source column so
+                    // overwriting every tile incurs copy-on-write extent splits (~2x slower).
+                    // Atomically swap each freshly cloned `.tsm` file with a same-sized
+                    // sparse file when the plan guarantees full-row, full-channel overwrite.
+                    if cfg!(target_os = "macos")
+                        && full_overwrite
+                        && created_clone_source
+                        && let Some(manager) = measurement_set
+                            .main_table()
+                            .data_manager_info()
+                            .iter()
+                            .find(|dm| {
+                                dm.columns.len() == 1
+                                    && dm.columns[0] == column.name
+                                    && matches!(
+                                        dm.dm_type.as_str(),
+                                        "TiledColumnStMan"
+                                            | "TiledShapeStMan"
+                                            | "TiledCellStMan"
+                                            | "TiledDataStMan"
+                                    )
+                            })
+                    {
+                        replace_cloned_tsm_files_with_sparse(&target, manager.seq_nr).map_err(
+                            |error| MeasurementSetWriteError::Install {
+                                column: column.name.clone(),
+                                reason: error.to_string(),
+                            },
+                        )?;
+                    }
                 }
             }
         }
@@ -1031,6 +1089,72 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
         };
         Ok((telemetry, owned))
     }
+}
+
+fn uniform_complex32_zero_seed(
+    measurement_set: &MeasurementSet,
+    source_column: &str,
+) -> Option<Vec<Complex32>> {
+    let schema = measurement_set.main_table().schema()?;
+    if schema.column(source_column)?.data_type() != Some(PrimitiveType::Complex32) {
+        return None;
+    }
+    let pol = measurement_set.polarization().ok()?;
+    let rows = pol.row_count();
+    if rows == 0 {
+        return None;
+    }
+    let first = usize::try_from(pol.num_corr(0).ok()?).ok()?;
+    if first == 0 {
+        return None;
+    }
+    for row in 1..rows {
+        let count = usize::try_from(pol.num_corr(row).ok()?).ok()?;
+        if count != first {
+            return None;
+        }
+    }
+    Some(vec![Complex32::new(0.0, 0.0); first])
+}
+
+fn replace_cloned_tsm_files_with_sparse(table_path: &Path, seq_nr: u32) -> std::io::Result<()> {
+    let prefix = format!("table.f{seq_nr}_TSM");
+    let mut targets = Vec::new();
+    for entry in fs::read_dir(table_path)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if let Some(suffix) = name.strip_prefix(&prefix)
+            && !suffix.is_empty()
+            && suffix.bytes().all(|b| b.is_ascii_digit())
+        {
+            let path = entry.path();
+            let len = fs::metadata(&path)?.len();
+            targets.push((path, len));
+        }
+    }
+    for (path, len) in targets {
+        let mut tmp_name = path.file_name().expect("tsm file name").to_os_string();
+        tmp_name.push(".sparse.tmp");
+        let tmp = table_path.join(tmp_name);
+        let _ = fs::remove_file(&tmp);
+        let result = (|| -> std::io::Result<()> {
+            let file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&tmp)?;
+            file.set_len(len)?;
+            drop(file);
+            fs::rename(&tmp, &path)
+        })();
+        if let Err(err) = result {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+    }
+    Ok(())
 }
 
 fn configure_direct_patch<'a>(

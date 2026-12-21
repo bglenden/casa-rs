@@ -371,6 +371,9 @@ pub struct MeasurementSetWritePlan {
     data_bands: usize,
     /// Explicit selected MAIN rows for mutation plans.
     selected_rows: Vec<usize>,
+    /// Skip cloning `create_source_column` payload when every row and channel
+    /// will be overwritten during this session.
+    skip_create_source_copy: bool,
     /// Exact columns owned by the operation.
     columns: Vec<MeasurementSetWriteColumnPlan>,
     array_columns: Vec<MeasurementSetArrayColumnPlan>,

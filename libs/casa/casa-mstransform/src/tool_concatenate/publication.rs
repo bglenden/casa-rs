@@ -60,7 +60,25 @@ pub(crate) fn append_physical(
         target,
         donor,
         &request.metadata,
-        Mode::Physical(request),
+        Mode::Physical(request, true),
+        retained,
+    )
+}
+
+/// Append a physical donor without acquiring write locks on the donor or
+/// mutating its `HISTORY` subtable (used when the caller records task history
+/// on the destination and skips creating a private donor copy).
+pub(crate) fn append_physical_readonly_donor(
+    target: &Path,
+    donor: &Path,
+    request: &PhysicalConcatenation<'_>,
+    retained: &mut BTreeMap<PathBuf, TableWriteLock>,
+) -> MsResult<MainRowMap> {
+    concatenate(
+        target,
+        donor,
+        &request.metadata,
+        Mode::Physical(request, false),
         retained,
     )
 }
@@ -84,7 +102,7 @@ pub(super) fn virtual_concat(
 #[derive(Clone, Copy)]
 enum Mode<'a> {
     Metadata,
-    Physical(&'a PhysicalConcatenation<'a>),
+    Physical(&'a PhysicalConcatenation<'a>, bool),
     Virtual(&'a VirtualConcatenation<'a>),
 }
 
@@ -95,10 +113,10 @@ fn concatenate(
     mode: Mode<'_>,
     retained: &mut BTreeMap<PathBuf, TableWriteLock>,
 ) -> MsResult<MainRowMap> {
-    let physical = if let Mode::Physical(mode) = mode {
-        Some(mode)
+    let (physical, write_donor_history) = if let Mode::Physical(mode, write_history) = mode {
+        (Some(mode), write_history)
     } else {
-        None
+        (None, true)
     };
     let virtual_mode = if let Mode::Virtual(mode) = mode {
         Some(mode)
@@ -114,36 +132,9 @@ fn concatenate(
     if target.starts_with(&donor) || donor.starts_with(&target) {
         return Err(io("concatenation requires separate input MeasurementSets"));
     }
-    for root in [&target, &donor] {
-        check_write_access(&root.join("table.dat")).map_err(io)?;
-    }
     let mut held = WriteGuards::new(retained);
-    held.acquire(BTreeSet::from([target.clone(), donor.clone()]))?;
-    let (attached, incoming) = super::join_with_tracing(
-        || InputTables::capture(&target),
-        || InputTables::capture(&donor),
-    );
-    let (attached, target_main) = attached?;
-    let (incoming, donor_main) = incoming?;
-    let mut leaf_writers = attached.write_paths(true);
-    leaf_writers.extend(incoming.write_paths(false));
-    let pointing = physical.is_some_and(|mode| mode.handling < 2);
-    if pointing {
-        leaf_writers.extend(
-            attached
-                .subtable_path(SubtableId::Pointing)
-                .map(Path::to_path_buf),
-        );
-    }
-    held.acquire(leaf_writers)?;
-    validate_inputs(&attached, &incoming)?;
-
-    let (target_ms, donor_ms) = super::join_with_tracing(
-        || attached.open(target_main, false),
-        || incoming.open(donor_main, true),
-    );
-    let target_ms = target_ms?;
-    let donor_ms = donor_ms?;
+    let (attached, incoming, target_ms, donor_ms, pointing) =
+        capture_and_lock_inputs(&target, &donor, physical, write_donor_history, &mut held)?;
     let _donor_ephemerides = incoming.hold_ephemerides()?;
     let target_calibration = open_calibration(&attached.calibration, false)?;
     let donor_calibration = open_calibration(&incoming.calibration, true)?;
@@ -222,14 +213,16 @@ fn concatenate(
             insert_edit(&mut requests, path, edit)?;
         }
     }
-    let history = required_table(&donor_ms, SubtableId::History)?;
-    let history_path = output_path(history, &attached, &donor)?;
-    let logs = prepare_history(history, request, mode)?;
-    insert_edit(
-        &mut requests,
-        history_path,
-        EditRequest::Append(history, Cow::Owned(logs)),
-    )?;
+    if write_donor_history {
+        let history = required_table(&donor_ms, SubtableId::History)?;
+        let history_path = output_path(history, &attached, &donor)?;
+        let logs = prepare_history(history, request, mode)?;
+        insert_edit(
+            &mut requests,
+            history_path,
+            EditRequest::Append(history, Cow::Owned(logs)),
+        )?;
+    }
     if let Some(mode) = physical.filter(|mode| mode.handling % 2 == 0 && named.is_none())
         && let Some(rows) = main_rows::prepare(
             &target_ms,
@@ -299,6 +292,61 @@ fn concatenate(
         Ok(())
     })?;
     Ok(plan.row_map)
+}
+
+fn capture_and_lock_inputs(
+    target: &Path,
+    donor: &Path,
+    physical: Option<&PhysicalConcatenation<'_>>,
+    write_donor_history: bool,
+    held: &mut WriteGuards<'_>,
+) -> MsResult<(
+    InputTables,
+    InputTables,
+    casa_ms::MeasurementSet,
+    casa_ms::MeasurementSet,
+    bool,
+)> {
+    check_write_access(&target.join("table.dat")).map_err(io)?;
+    if write_donor_history {
+        check_write_access(&donor.join("table.dat")).map_err(io)?;
+    }
+    let mut roots = BTreeSet::from([target.to_path_buf()]);
+    if write_donor_history {
+        roots.insert(donor.to_path_buf());
+    }
+    held.acquire(roots)?;
+    let (attached, incoming) = super::join_with_tracing(
+        || InputTables::capture(target),
+        || {
+            if write_donor_history {
+                InputTables::capture(donor)
+            } else {
+                InputTables::capture_readonly(donor)
+            }
+        },
+    );
+    let (attached, target_main) = attached?;
+    let (incoming, donor_main) = incoming?;
+    let mut leaf_writers = attached.write_paths(true);
+    if write_donor_history {
+        leaf_writers.extend(incoming.write_paths(false));
+    }
+    let pointing = physical.is_some_and(|mode| mode.handling < 2);
+    if pointing {
+        leaf_writers.extend(
+            attached
+                .subtable_path(SubtableId::Pointing)
+                .map(Path::to_path_buf),
+        );
+    }
+    held.acquire(leaf_writers)?;
+    validate_inputs(&attached, &incoming)?;
+    let (target_ms, donor_ms) = super::join_with_tracing(
+        || attached.open(target_main, false),
+        || incoming.open(donor_main, true),
+    );
+    Ok((attached, incoming, target_ms?, donor_ms?, pointing))
 }
 
 fn validate_inputs(attached: &InputTables, incoming: &InputTables) -> MsResult<()> {
@@ -570,7 +618,7 @@ fn prepare_history(
         );
         return history_rows(table, &[message], &command, "ms::virtconcatenate()", "ms");
     }
-    if let Mode::Physical(mode) = operation {
+    if let Mode::Physical(mode, _) = operation {
         let message = format!(
             "{} appended to {}",
             request.donor_name,

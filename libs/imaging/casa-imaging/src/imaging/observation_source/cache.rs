@@ -40,6 +40,211 @@ pub(crate) struct CacheStats {
     pub(crate) spills: usize,
 }
 
+/// Bitwise-exact compact weight storage for a [`CompactBlock`].
+enum CompactWeights {
+    Uniform(u32),
+    PerRow(Box<[u32]>),
+    PerRowPol(Box<[u32]>),
+    PerChannel(Box<[u32]>),
+    Rle {
+        values: Box<[u32]>,
+        lens: Box<[u32]>,
+    },
+    Full(Box<[f32]>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WeightPlan {
+    Uniform(u32),
+    PerRow,
+    PerRowPol,
+    PerChannel,
+    Rle(usize),
+    Full,
+}
+
+impl WeightPlan {
+    fn heap_bytes(self, rows: usize, channels: usize, correlations: usize) -> usize {
+        match self {
+            Self::Uniform(_) => 0,
+            Self::PerRow => rows * size_of::<u32>(),
+            Self::PerRowPol => rows * correlations * size_of::<u32>(),
+            Self::PerChannel => rows * channels * size_of::<u32>(),
+            Self::Rle(runs) => runs * 2 * size_of::<u32>(),
+            Self::Full => rows * channels * correlations * size_of::<f32>(),
+        }
+    }
+}
+
+impl CompactWeights {
+    fn classify(block: &NativeBlock) -> WeightPlan {
+        let rows = block.len();
+        let channels = block.channels();
+        let correlations = block.correlations();
+        let total_cells = rows * channels * correlations;
+        if total_cells == 0 {
+            return WeightPlan::Uniform(0);
+        }
+        let first_bits = block.row(0, 0).weights[0].to_bits();
+        let (mut uniform, mut per_row, mut per_row_pol, mut per_channel) = (true, true, true, true);
+        for row_idx in 0..rows {
+            let rw = block.row(0, row_idx).weights;
+            let row_first = rw[0].to_bits();
+            uniform &= row_first == first_bits;
+            for ch in 0..channels {
+                let base = ch * correlations;
+                let ch_first = rw[base].to_bits();
+                per_row &= ch_first == row_first;
+                for pol in 0..correlations {
+                    let bits = rw[base + pol].to_bits();
+                    uniform &= bits == first_bits;
+                    per_row &= bits == row_first;
+                    per_row_pol &= bits == rw[pol].to_bits();
+                    per_channel &= bits == ch_first;
+                }
+            }
+            if !uniform && !per_row && !per_row_pol && !per_channel {
+                break;
+            }
+        }
+        if uniform {
+            return WeightPlan::Uniform(first_bits);
+        }
+        if per_row {
+            return WeightPlan::PerRow;
+        }
+        if per_row_pol {
+            return WeightPlan::PerRowPol;
+        }
+        let best_bytes = if per_channel {
+            rows * channels * size_of::<u32>()
+        } else {
+            total_cells * size_of::<f32>()
+        };
+        let runs = count_weight_runs(block, best_bytes / (2 * size_of::<u32>()));
+        if let Some(runs) = runs
+            && runs * 2 * size_of::<u32>() < best_bytes
+        {
+            return WeightPlan::Rle(runs);
+        }
+        if per_channel {
+            WeightPlan::PerChannel
+        } else {
+            WeightPlan::Full
+        }
+    }
+
+    fn from_block(block: &NativeBlock, plan: WeightPlan) -> Self {
+        let rows = block.len();
+        let channels = block.channels();
+        let correlations = block.correlations();
+        let total_cells = rows * channels * correlations;
+        match plan {
+            WeightPlan::Uniform(bits) => Self::Uniform(bits),
+            WeightPlan::PerRow => {
+                let mut out = Vec::with_capacity(rows);
+                for row_idx in 0..rows {
+                    out.push(block.row(0, row_idx).weights[0].to_bits());
+                }
+                Self::PerRow(out.into_boxed_slice())
+            }
+            WeightPlan::PerRowPol => {
+                let mut out = Vec::with_capacity(rows * correlations);
+                for row_idx in 0..rows {
+                    let rw = block.row(0, row_idx).weights;
+                    out.extend(rw[..correlations].iter().map(|w| w.to_bits()));
+                }
+                Self::PerRowPol(out.into_boxed_slice())
+            }
+            WeightPlan::PerChannel => {
+                let mut out = Vec::with_capacity(rows * channels);
+                for row_idx in 0..rows {
+                    let rw = block.row(0, row_idx).weights;
+                    for ch in 0..channels {
+                        out.push(rw[ch * correlations].to_bits());
+                    }
+                }
+                Self::PerChannel(out.into_boxed_slice())
+            }
+            WeightPlan::Rle(runs) => {
+                let mut values = Vec::with_capacity(runs);
+                let mut lens = Vec::with_capacity(runs);
+                let mut cur_bits = block.row(0, 0).weights[0].to_bits();
+                let mut cur_len = 0u32;
+                for row_idx in 0..rows {
+                    for &w in block.row(0, row_idx).weights {
+                        let bits = w.to_bits();
+                        if cur_len > 0 && (bits != cur_bits || cur_len == u32::MAX) {
+                            values.push(cur_bits);
+                            lens.push(cur_len);
+                            cur_bits = bits;
+                            cur_len = 1;
+                        } else {
+                            cur_bits = bits;
+                            cur_len += 1;
+                        }
+                    }
+                }
+                if cur_len > 0 {
+                    values.push(cur_bits);
+                    lens.push(cur_len);
+                }
+                Self::Rle {
+                    values: values.into_boxed_slice(),
+                    lens: lens.into_boxed_slice(),
+                }
+            }
+            WeightPlan::Full => {
+                let mut out = Vec::with_capacity(total_cells);
+                for row_idx in 0..rows {
+                    out.extend_from_slice(block.row(0, row_idx).weights);
+                }
+                Self::Full(out.into_boxed_slice())
+            }
+        }
+    }
+
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Uniform(_) => 0,
+            Self::PerRow(w) | Self::PerRowPol(w) | Self::PerChannel(w) => {
+                w.len() * size_of::<u32>()
+            }
+            Self::Rle { values, lens } => (values.len() + lens.len()) * size_of::<u32>(),
+            Self::Full(w) => w.len() * size_of::<f32>(),
+        }
+    }
+}
+
+fn count_weight_runs(block: &NativeBlock, limit: usize) -> Option<usize> {
+    if limit == 0 {
+        return None;
+    }
+    let mut runs = 0usize;
+    let mut cur_bits = 0u32;
+    let mut cur_len = 0u32;
+    for row_idx in 0..block.len() {
+        for &w in block.row(0, row_idx).weights {
+            let bits = w.to_bits();
+            if cur_len == 0 {
+                cur_bits = bits;
+                cur_len = 1;
+                runs = 1;
+            } else if bits == cur_bits && cur_len < u32::MAX {
+                cur_len += 1;
+            } else {
+                runs += 1;
+                if runs >= limit {
+                    return None;
+                }
+                cur_bits = bits;
+                cur_len = 1;
+            }
+        }
+    }
+    Some(runs)
+}
+
 /// Exact-sized compact representation of a read-only [`NativeBlock`].
 pub(super) struct CompactBlock {
     partition: u32,
@@ -51,7 +256,7 @@ pub(super) struct CompactBlock {
     freq_spectra: Box<[f64]>,
     freq_run_lens: Box<[u32]>,
     values: Box<[Complex32]>,
-    weights: Box<[f32]>,
+    weights: CompactWeights,
     flags_bits: Box<[u64]>,
 }
 
@@ -69,21 +274,30 @@ impl CompactBlock {
         runs
     }
 
+    #[cfg(test)]
     pub(super) fn estimate_bytes(block: &NativeBlock) -> usize {
+        Self::estimate_bytes_with_plan(block).0
+    }
+
+    fn estimate_bytes_with_plan(block: &NativeBlock) -> (usize, WeightPlan) {
         let rows = block.len();
         let domains = block.domains();
         let channels = block.channels();
         let correlations = block.correlations();
         let total_cells = rows * channels * correlations;
         let runs = Self::count_freq_runs(block);
-        channels * size_of::<u32>()
+        let plan = CompactWeights::classify(block);
+        let weight_bytes = plan.heap_bytes(rows, channels, correlations);
+        let bytes = channels * size_of::<u32>()
             + correlations * size_of::<u32>()
             + rows * size_of::<NativeRowHeader>()
             + rows * domains * size_of::<DomainProjection>()
             + runs * channels * size_of::<f64>()
             + runs * size_of::<u32>()
-            + total_cells * (size_of::<Complex32>() + size_of::<f32>())
-            + total_cells.div_ceil(64) * size_of::<u64>()
+            + total_cells * size_of::<Complex32>()
+            + weight_bytes
+            + total_cells.div_ceil(64) * size_of::<u64>();
+        (bytes, plan)
     }
 
     fn heap_bytes(&self) -> usize {
@@ -94,11 +308,17 @@ impl CompactBlock {
             + self.freq_spectra.len() * size_of::<f64>()
             + self.freq_run_lens.len() * size_of::<u32>()
             + self.values.len() * size_of::<Complex32>()
-            + self.weights.len() * size_of::<f32>()
+            + self.weights.heap_bytes()
             + self.flags_bits.len() * size_of::<u64>()
     }
 
+    #[cfg(test)]
     fn from_block(block: &NativeBlock) -> Self {
+        let plan = CompactWeights::classify(block);
+        Self::from_block_with_plan(block, plan)
+    }
+
+    fn from_block_with_plan(block: &NativeBlock, weight_plan: WeightPlan) -> Self {
         let rows_len = block.len();
         let domains = block.domains();
         let channels = block.channels();
@@ -111,7 +331,6 @@ impl CompactBlock {
         let mut freq_spectra = Vec::with_capacity(runs * channels);
         let mut freq_run_lens = Vec::with_capacity(runs);
         let mut values = Vec::with_capacity(total_cells);
-        let mut weights = Vec::with_capacity(total_cells);
         let mut flags_bits = vec![0u64; total_cells.div_ceil(64)];
         let mut prev_freqs: Option<&[f64]> = None;
         for row_idx in 0..rows_len {
@@ -135,7 +354,6 @@ impl CompactBlock {
             }
             rows.push(header);
             values.extend_from_slice(row0.values);
-            weights.extend_from_slice(row0.weights);
             pack_bits(row0.flags, &mut flags_bits, row_idx * cells_per_row);
         }
         Self {
@@ -148,7 +366,7 @@ impl CompactBlock {
             freq_spectra: freq_spectra.into_boxed_slice(),
             freq_run_lens: freq_run_lens.into_boxed_slice(),
             values: values.into_boxed_slice(),
-            weights: weights.into_boxed_slice(),
+            weights: CompactWeights::from_block(block, weight_plan),
             flags_bits: flags_bits.into_boxed_slice(),
         }
     }
@@ -160,13 +378,85 @@ impl CompactBlock {
             &self.correlation_indices,
         );
         out.set_partition(self.partition);
-        out.extend_rows_bulk(
-            &self.rows,
-            &self.projections,
-            (&self.freq_spectra, &self.freq_run_lens),
-            (&self.values, &self.weights),
-            |flags| unpack_bits_onto_zeroed(&self.flags_bits, flags),
-        );
+        if let CompactWeights::Full(weights) = &self.weights {
+            out.extend_rows_bulk(
+                &self.rows,
+                &self.projections,
+                (&self.freq_spectra, &self.freq_run_lens),
+                (&self.values, weights),
+                |flags| unpack_bits_onto_zeroed(&self.flags_bits, flags),
+            );
+            return;
+        }
+        let channels = self.channel_indices.len();
+        let correlations = self.correlation_indices.len();
+        let cells_per_row = channels * correlations;
+        let mut run_idx = 0usize;
+        let mut run_rem = 0usize;
+        let mut rle_idx = 0usize;
+        let mut rle_rem = 0usize;
+        for (row_idx, &header) in self.rows.iter().enumerate() {
+            while run_rem == 0 {
+                run_rem = self.freq_run_lens[run_idx] as usize;
+                if run_rem == 0 {
+                    run_idx += 1;
+                }
+            }
+            let freqs = &self.freq_spectra[run_idx * channels..(run_idx + 1) * channels];
+            run_rem -= 1;
+            if run_rem == 0 {
+                run_idx += 1;
+            }
+            let proj = &self.projections[row_idx * self.domains..(row_idx + 1) * self.domains];
+            let vals = &self.values[row_idx * cells_per_row..(row_idx + 1) * cells_per_row];
+            out.push_row_with(header, proj, freqs, |values_out, weights_out, flags_out| {
+                values_out.copy_from_slice(vals);
+                match &self.weights {
+                    CompactWeights::Uniform(bits) => weights_out.fill(f32::from_bits(*bits)),
+                    CompactWeights::PerRow(rows) => weights_out.fill(f32::from_bits(rows[row_idx])),
+                    CompactWeights::PerRowPol(row_pol) => {
+                        let src = &row_pol[row_idx * correlations..(row_idx + 1) * correlations];
+                        for (dst, &bits) in weights_out[..correlations].iter_mut().zip(src) {
+                            *dst = f32::from_bits(bits);
+                        }
+                        let mut filled = correlations;
+                        while filled < cells_per_row {
+                            let take = filled.min(cells_per_row - filled);
+                            weights_out.copy_within(0..take, filled);
+                            filled += take;
+                        }
+                    }
+                    CompactWeights::PerChannel(per_ch) => {
+                        let src = &per_ch[row_idx * channels..(row_idx + 1) * channels];
+                        for (dst, &bits) in weights_out.chunks_exact_mut(correlations).zip(src) {
+                            dst.fill(f32::from_bits(bits));
+                        }
+                    }
+                    CompactWeights::Rle { values, lens } => {
+                        let mut dst = weights_out;
+                        while !dst.is_empty() {
+                            while rle_rem == 0 {
+                                rle_rem = lens[rle_idx] as usize;
+                                if rle_rem == 0 {
+                                    rle_idx += 1;
+                                }
+                            }
+                            let take = rle_rem.min(dst.len());
+                            dst[..take].fill(f32::from_bits(values[rle_idx]));
+                            dst = &mut dst[take..];
+                            rle_rem -= take;
+                            if rle_rem == 0 {
+                                rle_idx += 1;
+                            }
+                        }
+                    }
+                    CompactWeights::Full(_) => unreachable!("handled above"),
+                }
+                unpack_bits_range_onto_zeroed(&self.flags_bits, row_idx * cells_per_row, flags_out);
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .unwrap_or_else(|never| match never {});
+        }
     }
 }
 
@@ -200,6 +490,43 @@ fn pack_bits(flags: &[bool], words: &mut [u64], start_bit: usize) {
         words[word_index] |= mask << shift;
         bit += take;
         remaining = &remaining[take..];
+    }
+}
+
+/// Unpack `out.len()` LSB-first flag bits starting at `start_bit` of `words`
+/// into `out`, which the caller guarantees is initialized to `false`.
+fn unpack_bits_range_onto_zeroed(words: &[u64], start_bit: usize, out: &mut [bool]) {
+    let shift = start_bit & 63;
+    if shift == 0 {
+        unpack_bits_onto_zeroed(&words[start_bit >> 6..], out);
+        return;
+    }
+    let mut bit = start_bit;
+    let mut rem = out;
+    while !rem.is_empty() {
+        let word_idx = bit >> 6;
+        let bit_off = bit & 63;
+        let take = (64 - bit_off).min(rem.len());
+        let shifted = words[word_idx] >> bit_off;
+        let masked = if take == 64 {
+            shifted
+        } else {
+            shifted & ((1u64 << take) - 1)
+        };
+        if masked != 0 {
+            let bytes = masked.to_le_bytes();
+            let mut dst = &mut rem[..take];
+            for byte in bytes {
+                if dst.is_empty() {
+                    break;
+                }
+                let n = dst.len().min(8);
+                dst[..n].copy_from_slice(&BYTE_FLAGS[byte as usize][..n]);
+                dst = &mut dst[n..];
+            }
+        }
+        bit += take;
+        rem = &mut rem[take..];
     }
 }
 
@@ -412,7 +739,7 @@ impl BlockCache {
             self.note_spill("row_count_overflow", 0);
             return false;
         }
-        let need = CompactBlock::estimate_bytes(block);
+        let (need, weight_plan) = CompactBlock::estimate_bytes_with_plan(block);
         let needs_grow = rec.blocks.len() == rec.blocks.capacity();
         let vec_peak = if needs_grow {
             (rec.blocks.capacity() + 1) * size_of::<CompactBlock>()
@@ -451,7 +778,7 @@ impl BlockCache {
             let added = rec.blocks.capacity().saturating_sub(before) * size_of::<CompactBlock>();
             rec.bytes = rec.bytes.saturating_add(added);
         }
-        let compact = CompactBlock::from_block(block);
+        let compact = CompactBlock::from_block_with_plan(block, weight_plan);
         let actual = compact.heap_bytes();
         debug_assert_eq!(actual, need);
         rec.blocks.push(compact);
@@ -852,7 +1179,7 @@ mod tests {
         assert!(replayed.capacity_bytes() <= shape.bytes());
         assert!(
             compact.heap_bytes() as u64
-                <= compact_partition_upper_bound(3, 2, 17, 2, 2, 3, 0.0, 0, true)
+                <= compact_partition_upper_bound(3, 2, 17, 2, 2, 3, 0.0, 0, true, false)
         );
 
         let run_lengths = [1usize, 5, 2, 11];
@@ -949,7 +1276,7 @@ mod tests {
     fn block_cache_handles_many_small_split_blocks_without_spilling() {
         let block = sample_block(1, 16, 4, 1);
         let est = CACHE_ENTRIES_OVERHEAD
-            + compact_partition_upper_bound(64, 1, 16, 4, 1, 16, 0.0, 64, false);
+            + compact_partition_upper_bound(64, 1, 16, 4, 1, 16, 0.0, 64, false, false);
         let (budget, partial) = select_cache_budget(est, est * 2);
         assert!(!partial);
         let key = CacheKey {
@@ -968,5 +1295,139 @@ mod tests {
         assert_eq!(cache.stats().cached_blocks, 64);
         assert!(cache.used_bytes() <= budget);
         assert!(cache.find(key).is_some());
+    }
+
+    #[test]
+    fn compact_weights_round_trip_all_encodings_bitwise() {
+        let make_with = |rows: usize,
+                         ch: usize,
+                         corr: usize,
+                         weight_fn: &dyn Fn(usize, usize, usize) -> f32| {
+            let shape = BlockShape {
+                rows,
+                spectrum: casa_imaging_operator::RowSpectrum::evenly_spaced(ch),
+                correlations: corr,
+                domains: 1,
+            };
+            let mut block = NativeBlock::with_capacity(shape);
+            let ch_idx: Vec<u32> = (0..ch as u32).collect();
+            let corr_idx: Vec<u32> = (0..corr as u32).collect();
+            block.reset(1, &ch_idx, &corr_idx);
+            let freqs: Vec<f64> = (0..ch).map(|c| 2.0e9 + c as f64 * 1.0e5).collect();
+            let proj = [DomainProjection {
+                row_flag: false,
+                uvw_m: [1.0, 2.0, 3.0],
+                phase_shift_m: 0.0,
+                pointing_offset_rad: [0.0; 2],
+            }];
+            for r in 0..rows {
+                let vals: Vec<Complex32> = (0..ch * corr)
+                    .map(|i| Complex32::new((r + i) as f32, -(i as f32)))
+                    .collect();
+                let mut wts = Vec::with_capacity(ch * corr);
+                for c in 0..ch {
+                    for p in 0..corr {
+                        wts.push(weight_fn(r, c, p));
+                    }
+                }
+                let flags: Vec<bool> = (0..ch * corr).map(|i| (r * 7 + i) % 5 == 0).collect();
+                let header = NativeRowHeader {
+                    selection_centres_hz: None,
+                    row_flag: false,
+                    context: RowContext {
+                        native_frequency_ratio: 1.0,
+                        original_uvw_m: None,
+                        time_s: r as f64,
+                        antennas: [0, 1],
+                        antenna_types: [0, 0],
+                        parallactic_angle_rad: [0.0; 2],
+                        field: 0,
+                        spectral_window: 0,
+                    },
+                    field_row: r as u64,
+                    address: RowAddress::UNADDRESSED,
+                };
+                block.push_row(header, &proj, &freqs, &vals, &wts, &flags);
+            }
+            (block, shape)
+        };
+        type WeightCase = (
+            &'static str,
+            usize,
+            usize,
+            usize,
+            fn(usize, usize, usize) -> f32,
+        );
+        let cases: [WeightCase; 6] = [
+            ("uniform", 5, 17, 4, |_, _, _| -0.0_f32),
+            ("per_row", 5, 17, 4, |r, _, _| 1.0 + r as f32),
+            ("per_row_pol", 5, 17, 4, |r, _, p| {
+                if r == 0 && p == 2 {
+                    f32::from_bits(0x7fc0_0042)
+                } else if p == 1 {
+                    -0.0
+                } else {
+                    (r + 1) as f32 + p as f32 * 0.25
+                }
+            }),
+            ("per_channel", 5, 17, 4, |r, c, _| 0.5 + (r * 31 + c) as f32),
+            ("rle", 4, 32, 4, |r, c, p| {
+                ((r * 4 + c / 8) as f32) + if c == 31 && p == 3 { 99.0 } else { 0.0 }
+            }),
+            ("full", 4, 7, 3, |r, c, p| {
+                0.25 + (r * 21 + c * 3 + p) as f32
+            }),
+        ];
+        for (name, rows, ch, corr, f) in cases {
+            let (block, shape) = make_with(rows, ch, corr, &f);
+            let compact = CompactBlock::from_block(&block);
+            assert_eq!(
+                compact.heap_bytes(),
+                CompactBlock::estimate_bytes(&block),
+                "{name}"
+            );
+            match name {
+                "uniform" => assert!(matches!(compact.weights, CompactWeights::Uniform(_))),
+                "per_row" => assert!(matches!(compact.weights, CompactWeights::PerRow(_))),
+                "per_row_pol" => {
+                    assert!(matches!(compact.weights, CompactWeights::PerRowPol(_)));
+                    assert!(
+                        compact.heap_bytes() as u64
+                            <= compact_partition_upper_bound(
+                                rows, 1, ch, corr, 1, rows, 0.0, 0, false, true
+                            )
+                    );
+                }
+                "per_channel" => assert!(matches!(compact.weights, CompactWeights::PerChannel(_))),
+                "rle" => assert!(matches!(compact.weights, CompactWeights::Rle { .. })),
+                "full" => assert!(matches!(compact.weights, CompactWeights::Full(_))),
+                _ => unreachable!(),
+            }
+            let mut replayed = NativeBlock::with_capacity(shape);
+            compact.replay_into(&mut replayed);
+            assert_block_bitwise_equal(&block, &replayed);
+        }
+    }
+
+    #[test]
+    fn unpack_bits_range_handles_unaligned_starts() {
+        let total = 257usize;
+        let flags: Vec<bool> = (0..total).map(|i| (i * 11 + i / 5) % 4 == 1).collect();
+        let mut words = vec![0u64; total.div_ceil(64)];
+        pack_bits(&flags, &mut words, 0);
+        for start in [0usize, 1, 7, 13, 63, 64, 65, 127, 131] {
+            for len in [0usize, 1, 7, 8, 9, 63, 64, 65, 90] {
+                if start + len > total {
+                    continue;
+                }
+                let mut dst = vec![false; len];
+                unpack_bits_range_onto_zeroed(&words, start, &mut dst);
+                assert_eq!(
+                    dst.as_slice(),
+                    &flags[start..start + len],
+                    "start={start} len={len}"
+                );
+            }
+        }
     }
 }

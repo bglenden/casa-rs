@@ -946,6 +946,115 @@ mod tests {
                 .unwrap();
             eprintln!("taylor 4860^2 2t x 3s patch=214 lanes=4 15%-mask: next0={next0_ms:.1}ms");
         });
+
+        // 3C129 geometry: 4860^2, 2t x 3s scales=[0, 20, 30] (patch=604)
+    }
+
+    #[test]
+    #[ignore = "micro-benchmark for 3C129 patch=604 MT-MFS timing"]
+    fn bench_taylor_4860_patch604() {
+        use crate::Taylor;
+        use std::time::Instant;
+
+        let shape = PlaneShape::new(4860, 4860);
+        let terms = 2;
+        let support = Support::full(shape);
+        let center = shape.index(2430, 2430);
+        let mut psfs = vec![vec![0.0; shape.len()]; 2 * terms - 1];
+        for (m, psf) in psfs.iter_mut().enumerate() {
+            let amp = [1.0, 0.2, 0.05][m];
+            for dx in -12_isize..=12 {
+                for dy in -12_isize..=12 {
+                    let r2 = (dx * dx + dy * dy) as f64;
+                    let idx = shape.index((2430 + dx) as usize, (2430 + dy) as usize);
+                    psf[idx] = amp * (-r2 / 8.0).exp();
+                }
+            }
+            psf[center] = amp;
+        }
+        let summary = PsfSummary::new(&psfs[0], shape).unwrap();
+        let mut residuals = vec![vec![0.0; shape.len()]; terms];
+        for (t, res) in residuals.iter_mut().enumerate() {
+            let amp = if t == 0 { 1.0 } else { -0.3 };
+            for i in 0..20 {
+                let cx = 2000 + i * 40;
+                let cy = 2000 + (i % 5) * 120;
+                res[shape.index(cx, cy)] = amp * (1.0 - i as f64 * 0.02);
+            }
+        }
+        let view = MinorCycleView {
+            shape,
+            residual: &residuals,
+            psf: &psfs,
+            summary: &summary,
+            support: &support,
+        };
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let c129_scales = vec![0.0, 20.0, 30.0];
+        let c129_solver = Taylor::new(terms, c129_scales.clone(), 0.6)
+            .with_fft_threads(4)
+            .with_convolution_lanes(4);
+        let c129_mem = c129_solver.working_bytes_prepared(shape, terms);
+        let c129_prep_mem = c129_solver.prepared_bytes(shape, terms);
+        eprintln!(
+            "taylor 4860^2 2t x 3s patch=604 prepared={c129_prep_mem} B ({:.3} GiB) working_prep={c129_mem} B ({:.3} GiB)",
+            c129_prep_mem as f64 / (1u64 << 30) as f64,
+            c129_mem as f64 / (1u64 << 30) as f64
+        );
+        pool.install(|| {
+            let mut prepared = c129_solver.prepare(&view).unwrap();
+            let t_init = Instant::now();
+            let mut state = c129_solver
+                .initialize(&mut prepared, &view, &residuals, 0.0)
+                .unwrap();
+            let init_ms = t_init.elapsed().as_secs_f64() * 1e3;
+            let mut res_mut = residuals.clone();
+            let mut delta = Delta::for_plane(terms, shape.len());
+            let mut next0_ms = 0.0_f64;
+            let mut next_rest = 0.0_f64;
+            let mut accept_total = 0.0_f64;
+            for it in 0..50 {
+                let t0 = Instant::now();
+                let next = c129_solver
+                    .next(&mut prepared, &mut state, &view, &mut res_mut)
+                    .unwrap();
+                let dt = t0.elapsed().as_secs_f64() * 1e3;
+                if it == 0 {
+                    next0_ms = dt;
+                } else {
+                    next_rest += dt;
+                }
+                let Next::Clean(cand) = next else {
+                    break;
+                };
+                let t1 = Instant::now();
+                c129_solver
+                    .accept(
+                        &mut prepared,
+                        &mut state,
+                        &view,
+                        &mut res_mut,
+                        cand,
+                        0.1,
+                        &mut delta,
+                    )
+                    .unwrap();
+                accept_total += t1.elapsed().as_secs_f64() * 1e3;
+            }
+            let t_fin = Instant::now();
+            let end = c129_solver
+                .finalize(&mut prepared, state, &view, &mut res_mut, &delta)
+                .unwrap();
+            let fin_ms = t_fin.elapsed().as_secs_f64() * 1e3;
+            eprintln!(
+                "taylor 4860^2 2t x 3s patch=604 lanes=4 full-mask (50 it): init={init_ms:.1}ms next0={next0_ms:.1}ms next_1..49={next_rest:.1}ms accept_50={accept_total:.1}ms ({:.2}ms/it) finalize={fin_ms:.3}ms peak={:.12}",
+                (next_rest + accept_total) / 50.0,
+                end.peak
+            );
+        });
     }
 
     #[test]

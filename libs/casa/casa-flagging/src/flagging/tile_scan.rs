@@ -76,11 +76,31 @@ impl PackedBlockBuffers {
             path: path.to_string(),
             reason,
         };
-        let data_arr = table
-            .column_accessor(cols.primary)
-            .and_then(|acc| acc.packed_2d_cells_uncached(rows))
-            .map_err(|e| fail(format!("read packed {}: {e}", cols.primary)))?;
-        let Some(ArrayValue::Complex32(mut data)) = data_arr else {
+        let read_col = |name: &str| -> Result<Option<ArrayValue>, FlaggingError> {
+            table
+                .column_accessor(name)
+                .and_then(|acc| acc.packed_2d_cells_uncached(rows))
+                .map_err(|e| fail(format!("read packed {name}: {e}")))
+        };
+        let (data_res, model_res, flag_res) = if rows.len() >= 128 {
+            std::thread::scope(|s| {
+                let h_model = cols
+                    .subtract
+                    .map(|sub_col| s.spawn(move || read_col(sub_col)));
+                let h_flag = s.spawn(|| read_col(FLAG_COLUMN));
+                let data_res = read_col(cols.primary);
+                let model_res = h_model.map(|h| h.join().expect("packed model reader thread"));
+                let flag_res = h_flag.join().expect("packed flag reader thread");
+                (data_res, model_res, flag_res)
+            })
+        } else {
+            (
+                read_col(cols.primary),
+                cols.subtract.map(read_col),
+                read_col(FLAG_COLUMN),
+            )
+        };
+        let Some(ArrayValue::Complex32(mut data)) = data_res? else {
             return Ok(None);
         };
         if data.ndim() != 3 || data.shape()[2] != rows.len() {
@@ -92,12 +112,8 @@ impl PackedBlockBuffers {
         if data.strides() != expected_strides || data.as_slice_memory_order().is_none() {
             return Ok(None);
         }
-        if let Some(sub_col) = cols.subtract {
-            let model_arr = table
-                .column_accessor(sub_col)
-                .and_then(|acc| acc.packed_2d_cells_uncached(rows))
-                .map_err(|e| fail(format!("read packed {sub_col}: {e}")))?;
-            let Some(ArrayValue::Complex32(model)) = model_arr else {
+        if let Some(model_res) = model_res {
+            let Some(ArrayValue::Complex32(model)) = model_res? else {
                 return Ok(None);
             };
             if model.shape() != data.shape() || model.strides() != expected_strides {
@@ -124,11 +140,7 @@ impl PackedBlockBuffers {
                 }
             }
         }
-        let flag_arr = table
-            .column_accessor(FLAG_COLUMN)
-            .and_then(|acc| acc.packed_2d_cells_uncached(rows))
-            .map_err(|e| fail(format!("read packed {FLAG_COLUMN}: {e}")))?;
-        let Some(ArrayValue::Bool(flags)) = flag_arr else {
+        let Some(ArrayValue::Bool(flags)) = flag_res? else {
             return Ok(None);
         };
         if flags.shape() != data.shape()
@@ -400,6 +412,9 @@ pub(super) fn extend_bitpacked_with_thresholds(
 
     let write_corrs = restrict_corrs.unwrap_or(active_corrs);
     if !extendpols {
+        let mut all_ones = vec![0u64; chan_words];
+        fill_all_ones_masked(&mut all_ones, n_chan);
+        let mut merged = vec![0u64; chan_words];
         for t in 0..n_times {
             let base = t * row_stride;
             for (ci, &c) in count_corrs.iter().enumerate() {
@@ -410,15 +425,11 @@ pub(super) fn extend_bitpacked_with_thresholds(
                 let o_words = &orig_or_mod[o_start..o_start + chan_words];
                 let hit_words = &chan_hit_words[ci * chan_words..(ci + 1) * chan_words];
                 if row_hit[t * nc_cnt + ci] {
-                    let mut all_ones = vec![0u64; chan_words];
-                    fill_all_ones_masked(&mut all_ones, n_chan);
                     modified.or_range_from(base + c * n_chan, n_chan, &all_ones);
                 } else {
-                    let merged: Vec<u64> = o_words
-                        .iter()
-                        .zip(hit_words)
-                        .map(|(&a, &b)| a | b)
-                        .collect();
+                    for ((dst, &a), &b) in merged.iter_mut().zip(o_words).zip(hit_words) {
+                        *dst = a | b;
+                    }
                     modified.or_range_from(base + c * n_chan, n_chan, &merged);
                 }
             }
@@ -460,7 +471,107 @@ pub(super) fn extend_bitpacked_with_thresholds(
     }
 }
 
+/// Dispatch `mapped` events in parallel to ONLY active groups, sorted by
+/// `(group_id, time_slot)` to minimize out-of-order staging inside each block.
+pub(super) fn dispatch_active_groups<S: Send>(
+    states: &mut [S],
+    mapped: &[(usize, ScanEvent)],
+    sorted_buf: &mut Vec<(usize, ScanEvent)>,
+    ranges_buf: &mut Vec<(usize, std::ops::Range<usize>)>,
+    f: impl Fn(&mut S, &[(usize, ScanEvent)]) + Sync,
+) {
+    if mapped.is_empty() {
+        return;
+    }
+    sorted_buf.clear();
+    sorted_buf.extend_from_slice(mapped);
+    let cmp = |a: &(usize, ScanEvent), b: &(usize, ScanEvent)| {
+        a.1.group_id
+            .cmp(&b.1.group_id)
+            .then_with(|| a.1.time_slot.cmp(&b.1.time_slot))
+    };
+    if sorted_buf.len() >= 2_048 {
+        sorted_buf.par_sort_unstable_by(cmp);
+    } else {
+        sorted_buf.sort_unstable_by(cmp);
+    }
+    ranges_buf.clear();
+    let mut start = 0usize;
+    while start < sorted_buf.len() {
+        let gid = sorted_buf[start].1.group_id;
+        let mut end = start + 1;
+        while end < sorted_buf.len() && sorted_buf[end].1.group_id == gid {
+            end += 1;
+        }
+        ranges_buf.push((gid, start..end));
+        start = end;
+    }
+    let mut tasks: Vec<(&mut S, &[(usize, ScanEvent)])> = Vec::with_capacity(ranges_buf.len());
+    let mut rest = states;
+    let mut base_gid = 0usize;
+    for &(gid, ref range) in ranges_buf.iter() {
+        let (_skip, tail) = rest.split_at_mut(gid - base_gid);
+        let (state, after) = tail.split_first_mut().expect("valid group_id");
+        rest = after;
+        base_gid = gid + 1;
+        tasks.push((state, &sorted_buf[range.clone()]));
+    }
+    tasks
+        .into_par_iter()
+        .for_each(|(state, slice)| f(state, slice));
+}
+
+fn map_unique_rows(chunk: &[ScanEvent]) -> (Vec<usize>, Vec<(usize, ScanEvent)>) {
+    let mut unique_rows = Vec::with_capacity(chunk.len());
+    let mut mapped = Vec::with_capacity(chunk.len());
+    for &ev in chunk {
+        let slot = if unique_rows.last() == Some(&ev.ms_row) {
+            unique_rows.len() - 1
+        } else {
+            let s = unique_rows.len();
+            unique_rows.push(ev.ms_row);
+            s
+        };
+        mapped.push((slot, ev));
+    }
+    (unique_rows, mapped)
+}
+
+type PackedSubblock = (Vec<(usize, ScanEvent)>, PackedBlockBuffers);
+
+fn read_packed_chunk(
+    table: &Table,
+    cols: PackedVisColumns,
+    chunk: &[ScanEvent],
+    group_ddid: &[i32],
+    path: &str,
+) -> Result<Option<Vec<PackedSubblock>>, FlaggingError> {
+    let (unique_rows, mapped) = map_unique_rows(chunk);
+    if let Some(buf) = PackedBlockBuffers::read(table, cols, &unique_rows, path)? {
+        return Ok(Some(vec![(mapped, buf)]));
+    }
+    // Mixed-shape block (e.g. multiple DDIDs with different channel counts):
+    // split by DDID while preserving ascending row order inside each sub-block.
+    let mut by_ddid = BTreeMap::<i32, Vec<ScanEvent>>::new();
+    for &ev in chunk {
+        by_ddid.entry(group_ddid[ev.group_id]).or_default().push(ev);
+    }
+    if by_ddid.len() <= 1 {
+        return Ok(None);
+    }
+    let mut out = Vec::with_capacity(by_ddid.len());
+    for sub_events in by_ddid.into_values() {
+        let (sub_rows, sub_mapped) = map_unique_rows(&sub_events);
+        let Some(buf) = PackedBlockBuffers::read(table, cols, &sub_rows, path)? else {
+            return Ok(None);
+        };
+        out.push((sub_mapped, buf));
+    }
+    Ok(Some(out))
+}
+
 /// Read an ascending block of events, splitting by `ddid` only if mixed shapes occur.
+/// Double-buffers disk reads against `on_subblock` compute when multiple blocks exist.
 pub(super) fn visit_packed_blocks<F>(
     ms: &MeasurementSet,
     cols: PackedVisColumns,
@@ -474,55 +585,66 @@ where
 {
     let path = display_ms_path(ms);
     let table = ms.main_table();
-    let mut mapped = Vec::with_capacity(TILE_SCAN_BLOCK_ROWS);
-    let mut unique_rows = Vec::with_capacity(TILE_SCAN_BLOCK_ROWS);
-    for chunk in events.chunks(TILE_SCAN_BLOCK_ROWS) {
-        check_cancelled(cancellation)?;
-        unique_rows.clear();
-        mapped.clear();
-        for &ev in chunk {
-            let slot = if unique_rows.last() == Some(&ev.ms_row) {
-                unique_rows.len() - 1
-            } else {
-                let s = unique_rows.len();
-                unique_rows.push(ev.ms_row);
-                s
-            };
-            mapped.push((slot, ev));
-        }
-        if let Some(buf) = PackedBlockBuffers::read(table, cols, &unique_rows, &path)? {
-            on_subblock(&mapped, buf.view())?;
-            continue;
-        }
-        // Mixed-shape block (e.g. multiple DDIDs with different channel counts):
-        // split by DDID while preserving ascending row order inside each sub-block.
-        let mut by_ddid = BTreeMap::<i32, Vec<ScanEvent>>::new();
-        for &ev in chunk {
-            by_ddid.entry(group_ddid[ev.group_id]).or_default().push(ev);
-        }
-        if by_ddid.len() <= 1 {
-            return Ok(false);
-        }
-        for sub_events in by_ddid.into_values() {
-            let mut sub_rows = Vec::with_capacity(sub_events.len());
-            let mut sub_mapped = Vec::with_capacity(sub_events.len());
-            for ev in sub_events {
-                let slot = if sub_rows.last() == Some(&ev.ms_row) {
-                    sub_rows.len() - 1
-                } else {
-                    let s = sub_rows.len();
-                    sub_rows.push(ev.ms_row);
-                    s
-                };
-                sub_mapped.push((slot, ev));
-            }
-            let Some(buf) = PackedBlockBuffers::read(table, cols, &sub_rows, &path)? else {
+    if events.len() <= TILE_SCAN_BLOCK_ROWS {
+        for chunk in events.chunks(TILE_SCAN_BLOCK_ROWS) {
+            check_cancelled(cancellation)?;
+            let Some(subblocks) = read_packed_chunk(table, cols, chunk, group_ddid, &path)? else {
                 return Ok(false);
             };
-            on_subblock(&sub_mapped, buf.view())?;
+            for (mapped, buf) in subblocks {
+                on_subblock(&mapped, buf.view())?;
+            }
         }
+        return Ok(true);
     }
-    Ok(true)
+    std::thread::scope(|scope| {
+        let (tx, rx) =
+            std::sync::mpsc::sync_channel::<Result<Option<Vec<PackedSubblock>>, FlaggingError>>(1);
+        let path_ref = &path;
+        let reader = scope.spawn(move || {
+            for chunk in events.chunks(TILE_SCAN_BLOCK_ROWS) {
+                if let Err(err) = check_cancelled(cancellation) {
+                    let _ = tx.send(Err(err));
+                    return;
+                }
+                let item = read_packed_chunk(table, cols, chunk, group_ddid, path_ref);
+                let stop = !matches!(&item, Ok(Some(_)));
+                if tx.send(item).is_err() || stop {
+                    return;
+                }
+            }
+        });
+        let mut status = Ok(true);
+        for item in rx {
+            if let Err(err) = check_cancelled(cancellation) {
+                status = Err(err);
+                break;
+            }
+            match item {
+                Ok(Some(subblocks)) => {
+                    for (mapped, buf) in subblocks {
+                        if let Err(err) = on_subblock(&mapped, buf.view()) {
+                            status = Err(err);
+                            break;
+                        }
+                    }
+                    if status.is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => {
+                    status = Ok(false);
+                    break;
+                }
+                Err(err) => {
+                    status = Err(err);
+                    break;
+                }
+            }
+        }
+        let _ = reader.join();
+        status
+    })
 }
 
 /// Compact bitpacked flag update for one MS row (1 bit/sample).
@@ -593,7 +715,7 @@ impl<'a> PackedFlagBlock<'a> {
     }
 }
 
-fn read_packed_flag_block(
+pub(super) fn read_packed_flag_block(
     table: &Table,
     rows: &[usize],
     path: &str,
@@ -620,7 +742,38 @@ fn read_packed_flag_block(
     Ok(Some(flags))
 }
 
+type PackedFlagSubblock = (Vec<(usize, ScanEvent)>, ArrayD<bool>);
+
+fn read_packed_flag_chunk(
+    table: &Table,
+    chunk: &[ScanEvent],
+    group_ddid: &[i32],
+    path: &str,
+) -> Result<Option<Vec<PackedFlagSubblock>>, FlaggingError> {
+    let (unique_rows, mapped) = map_unique_rows(chunk);
+    if let Some(arr) = read_packed_flag_block(table, &unique_rows, path)? {
+        return Ok(Some(vec![(mapped, arr)]));
+    }
+    let mut by_ddid = BTreeMap::<i32, Vec<ScanEvent>>::new();
+    for &ev in chunk {
+        by_ddid.entry(group_ddid[ev.group_id]).or_default().push(ev);
+    }
+    if by_ddid.len() <= 1 {
+        return Ok(None);
+    }
+    let mut out = Vec::with_capacity(by_ddid.len());
+    for sub_events in by_ddid.into_values() {
+        let (sub_rows, sub_mapped) = map_unique_rows(&sub_events);
+        let Some(arr) = read_packed_flag_block(table, &sub_rows, path)? else {
+            return Ok(None);
+        };
+        out.push((sub_mapped, arr));
+    }
+    Ok(Some(out))
+}
+
 /// Read ascending blocks of `FLAG` only, splitting by `ddid` when mixed shapes occur.
+/// Double-buffers disk reads against `on_subblock` compute when multiple blocks exist.
 pub(super) fn visit_packed_flag_blocks<F>(
     ms: &MeasurementSet,
     events: &[ScanEvent],
@@ -633,69 +786,82 @@ where
 {
     let path = display_ms_path(ms);
     let table = ms.main_table();
-    let mut mapped = Vec::with_capacity(TILE_SCAN_BLOCK_ROWS);
-    let mut unique_rows = Vec::with_capacity(TILE_SCAN_BLOCK_ROWS);
-    for chunk in events.chunks(TILE_SCAN_BLOCK_ROWS) {
-        check_cancelled(cancellation)?;
-        unique_rows.clear();
-        mapped.clear();
-        for &ev in chunk {
-            let slot = if unique_rows.last() == Some(&ev.ms_row) {
-                unique_rows.len() - 1
-            } else {
-                let s = unique_rows.len();
-                unique_rows.push(ev.ms_row);
-                s
-            };
-            mapped.push((slot, ev));
-        }
-        if let Some(arr) = read_packed_flag_block(table, &unique_rows, &path)? {
-            let shape = arr.shape();
-            let view = PackedFlagBlock {
-                n_corr: shape[0],
-                n_chan: shape[1],
-                flags: arr.as_slice_memory_order().expect("checked layout"),
-            };
-            if !on_subblock(&mapped, view)? {
-                return Ok(false);
-            }
-            continue;
-        }
-        let mut by_ddid = BTreeMap::<i32, Vec<ScanEvent>>::new();
-        for &ev in chunk {
-            by_ddid.entry(group_ddid[ev.group_id]).or_default().push(ev);
-        }
-        if by_ddid.len() <= 1 {
-            return Ok(false);
-        }
-        for sub_events in by_ddid.into_values() {
-            let mut sub_rows = Vec::with_capacity(sub_events.len());
-            let mut sub_mapped = Vec::with_capacity(sub_events.len());
-            for ev in sub_events {
-                let slot = if sub_rows.last() == Some(&ev.ms_row) {
-                    sub_rows.len() - 1
-                } else {
-                    let s = sub_rows.len();
-                    sub_rows.push(ev.ms_row);
-                    s
+    let call_subblocks =
+        |subblocks: Vec<PackedFlagSubblock>, on_subblock: &mut F| -> Result<bool, FlaggingError> {
+            for (mapped, arr) in subblocks {
+                let shape = arr.shape();
+                let view = PackedFlagBlock {
+                    n_corr: shape[0],
+                    n_chan: shape[1],
+                    flags: arr.as_slice_memory_order().expect("checked layout"),
                 };
-                sub_mapped.push((slot, ev));
+                if !on_subblock(&mapped, view)? {
+                    return Ok(false);
+                }
             }
-            let Some(arr) = read_packed_flag_block(table, &sub_rows, &path)? else {
+            Ok(true)
+        };
+    if events.len() <= TILE_SCAN_BLOCK_ROWS {
+        for chunk in events.chunks(TILE_SCAN_BLOCK_ROWS) {
+            check_cancelled(cancellation)?;
+            let Some(subblocks) = read_packed_flag_chunk(table, chunk, group_ddid, &path)? else {
                 return Ok(false);
             };
-            let shape = arr.shape();
-            let view = PackedFlagBlock {
-                n_corr: shape[0],
-                n_chan: shape[1],
-                flags: arr.as_slice_memory_order().expect("checked layout"),
-            };
-            if !on_subblock(&sub_mapped, view)? {
+            if !call_subblocks(subblocks, &mut on_subblock)? {
                 return Ok(false);
             }
         }
+        return Ok(true);
     }
-    Ok(true)
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<
+            Result<Option<Vec<PackedFlagSubblock>>, FlaggingError>,
+        >(1);
+        let path_ref = &path;
+        let reader = scope.spawn(move || {
+            for chunk in events.chunks(TILE_SCAN_BLOCK_ROWS) {
+                if let Err(err) = check_cancelled(cancellation) {
+                    let _ = tx.send(Err(err));
+                    return;
+                }
+                let item = read_packed_flag_chunk(table, chunk, group_ddid, path_ref);
+                let stop = !matches!(&item, Ok(Some(_)));
+                if tx.send(item).is_err() || stop {
+                    return;
+                }
+            }
+        });
+        let mut status = Ok(true);
+        for item in rx {
+            if let Err(err) = check_cancelled(cancellation) {
+                status = Err(err);
+                break;
+            }
+            match item {
+                Ok(Some(subblocks)) => match call_subblocks(subblocks, &mut on_subblock) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        status = Ok(false);
+                        break;
+                    }
+                    Err(err) => {
+                        status = Err(err);
+                        break;
+                    }
+                },
+                Ok(None) => {
+                    status = Ok(false);
+                    break;
+                }
+                Err(err) => {
+                    status = Err(err);
+                    break;
+                }
+            }
+        }
+        let _ = reader.join();
+        status
+    })
 }
 
 /// Persist compact bitpacked flag updates directly as `BoolGrid` batches via
@@ -751,7 +917,11 @@ fn write_compact_updates_direct(
         .unwrap_or(0);
     let new_flag_rows = if update_flag_row {
         let current = load_bool_cells(ms.main_table(), &plan_rows, FLAG_ROW_COLUMN, &ms_path)?;
-        let next: Vec<bool> = updates.iter().map(CompactFlagUpdate::all_set).collect();
+        let next: Vec<bool> = if updates.len() >= 4_096 {
+            updates.par_iter().map(CompactFlagUpdate::all_set).collect()
+        } else {
+            updates.iter().map(CompactFlagUpdate::all_set).collect()
+        };
         let changed = current.iter().zip(&next).filter(|(c, n)| c != n).count();
         (changed > 0).then_some((next, changed))
     } else {
@@ -814,8 +984,15 @@ fn write_compact_updates_direct(
         let flag_values = if uniform {
             let cell_len = shape.0 * shape.1;
             let mut packed = vec![false; batch_slice.len() * cell_len];
-            for (i, u) in batch_slice.iter().enumerate() {
-                u.unpack_fortran_into(&mut packed[i * cell_len..(i + 1) * cell_len]);
+            if batch_slice.len() >= 1_024 {
+                packed
+                    .par_chunks_mut(cell_len)
+                    .zip(batch_slice.par_iter())
+                    .for_each(|(dst, u)| u.unpack_fortran_into(dst));
+            } else {
+                for (i, u) in batch_slice.iter().enumerate() {
+                    u.unpack_fortran_into(&mut packed[i * cell_len..(i + 1) * cell_len]);
+                }
             }
             MeasurementSetMutationColumnValues::BoolGrid {
                 cell_shape: [shape.0, shape.1],

@@ -759,6 +759,8 @@ where
             native_model,
             missed_rows: Vec::new(),
             has_partial_flags: false,
+            partial_flag_cells: Vec::new(),
+            partial_flag_overflow: false,
         };
         if let Some(sink) = visibilities {
             let (write_result, place_result) = std::thread::scope(|scope| {
@@ -806,6 +808,8 @@ struct PlaceContext<'a, 'w, 'm, 'p> {
     native_model: Option<NativeModel<'a>>,
     missed_rows: Vec<usize>,
     has_partial_flags: bool,
+    partial_flag_cells: Vec<(u32, u8)>,
+    partial_flag_overflow: bool,
 }
 
 impl<'w, 'm, 'p> PlaceContext<'_, 'w, 'm, 'p> {
@@ -886,6 +890,18 @@ impl<'w, 'm, 'p> PlaceContext<'_, 'w, 'm, 'p> {
         if self.direct_predictions.is_some() {
             for chunk in chunks {
                 self.has_partial_flags |= chunk.has_partial_flags;
+                if chunk.partial_flag_overflow {
+                    self.partial_flag_overflow = true;
+                } else if !self.partial_flag_overflow && !chunk.partial_flag_cells.is_empty() {
+                    if self.partial_flag_cells.len() + chunk.partial_flag_cells.len()
+                        <= chunk::MAX_PARTIAL_FLAG_CELLS
+                    {
+                        self.partial_flag_cells
+                            .extend_from_slice(&chunk.partial_flag_cells);
+                    } else {
+                        self.partial_flag_overflow = true;
+                    }
+                }
                 if !chunk.missed_rows.is_empty() {
                     self.missed_rows.extend_from_slice(&chunk.missed_rows);
                 }

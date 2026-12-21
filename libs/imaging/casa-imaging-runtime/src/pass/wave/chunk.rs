@@ -14,6 +14,11 @@ use crate::pass::{
     BackendChoice, BlockShape, PassDomain, chunk_placements, chunk_rows, native_residuals,
 };
 
+/// Maximum exact partially-flagged `(cell_index, flag_mask)` entries retained
+/// per chunk for direct Metal `savemodel`; blocks exceeding this cap fall back
+/// to the fast word-skipping `zero_flagged_cells` scan.
+pub(super) const MAX_PARTIAL_FLAG_CELLS: usize = 4096;
+
 /// One row chunk's placements on the wave's planes, by owner.
 ///
 /// Every buffer is allocated once, for a chunk's rows of the source's widest
@@ -48,6 +53,13 @@ pub(super) struct Chunk {
     /// correlations (some correlations flagged, others unflagged), which
     /// requires masking flagged entries in host predictions before writing.
     pub(super) has_partial_flags: bool,
+    /// Exact `(cell_index, flag_mask)` entries for partially flagged channels
+    /// emitted on direct Metal `savemodel`, bounded by
+    /// [`MAX_PARTIAL_FLAG_CELLS`].
+    pub(super) partial_flag_cells: Vec<(u32, u8)>,
+    /// True when partially flagged channels exceeded [`MAX_PARTIAL_FLAG_CELLS`]
+    /// or used a non-direct resampler, triggering the full-block scan fallback.
+    pub(super) partial_flag_overflow: bool,
     /// Block row indices in this chunk that require CPU `predict_row` fallback
     /// during single-pass Metal `savemodel` (non-direct resamplers with fewer
     /// placed samples than unflagged channels, or direct rows whose
@@ -184,6 +196,14 @@ impl ChunkShape {
         }
     }
 
+    const fn partial_flag_capacity(self) -> usize {
+        if self.direct_cell_indices {
+            MAX_PARTIAL_FLAG_CELLS
+        } else {
+            0
+        }
+    }
+
     /// Bytes a chunk of this shape holds: each owner's and the weight
     /// owner's placements, its cell-index or linear-pair sidecar (when
     /// active), and its work histogram.
@@ -193,6 +213,7 @@ impl ChunkShape {
                 + (self.linear_pair_placements() * size_of::<LinearCubePair>()) as u64)
             + SampleBuffer::bytes(self.npol, self.weight_placements())
             + (self.cell_index_placements() * size_of::<u32>()) as u64
+            + (self.partial_flag_capacity() * size_of::<(u32, u8)>()) as u64
             + (self.grid_rows * size_of::<u64>()) as u64
     }
 
@@ -228,6 +249,8 @@ impl Chunk {
                 .map(|_| Vec::with_capacity(shape.linear_pair_placements()))
                 .collect(),
             has_partial_flags: false,
+            partial_flag_cells: Vec::with_capacity(shape.partial_flag_capacity()),
+            partial_flag_overflow: false,
             missed_rows: Vec::new(),
         }
     }
@@ -241,6 +264,7 @@ impl Chunk {
             .sum::<u64>()
             + self.weight_owned.capacity_bytes()
             + (self.cell_indices.capacity() * size_of::<u32>()) as u64
+            + (self.partial_flag_cells.capacity() * size_of::<(u32, u8)>()) as u64
             + self
                 .linear_pairs
                 .iter()

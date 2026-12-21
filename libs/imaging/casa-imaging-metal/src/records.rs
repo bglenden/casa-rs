@@ -221,7 +221,9 @@ pub(crate) struct Params {
     pub bucket_offset: u32,
     /// 1: indirect sample index through `order[bucket_offset + pos]`.
     pub use_order: u32,
-    pub _pad: u32,
+    /// 1: `lo`/`hi` use the 28-`u32`/cell interleaved layout for
+    /// `gpols=4, nterms=2, psf_terms=3` separable real kernels.
+    pub ilv28: u32,
 }
 
 /// The [`Params::stride`] that spreads an accumulating dispatch of
@@ -894,6 +896,14 @@ fn prepare_general(
         inverse
     });
     let mut dirty_run = PlaneDirtyRun::new(dirty);
+    let (data_terms, psf_term_len) = targets.adjoint.as_ref().map_or((0, 0), |(_, terms)| {
+        (
+            terms.len(),
+            targets.psf_terms.as_ref().map_or(0, Range::len),
+        )
+    });
+    let mut sumwt_run = (rule == KernelNormalisation::UnitSum)
+        .then(|| SumwtRun::new(mueller.grid_pols(), data_terms, psf_term_len));
     let mut last: Option<CachedKey<'_>> = None;
     let mode = targets.mode;
     let has_adjoint = targets.adjoint.is_some();
@@ -954,24 +964,43 @@ fn prepare_general(
         if let (Some((layout, terms)), Some(sumwt), true) =
             (&targets.adjoint, sumwt.as_deref_mut(), weighs)
         {
-            accumulate_sumwt(
-                cf,
-                placement,
-                mode,
-                location,
-                table,
-                kept,
-                conjugate,
-                rule,
-                &adjoint_routes[usize::from(w_positive)],
-                block.weights_of(index),
-                layout,
-                plane,
-                terms,
-                targets.psf_terms.as_ref(),
-                &mut powers,
-                sumwt,
-            );
+            if let Some(run) = sumwt_run.as_mut()
+                && kept.is_none()
+            {
+                run.add(
+                    plane,
+                    w_positive,
+                    placement.spectral,
+                    block.weights_of(index),
+                    &adjoint_routes,
+                    layout,
+                    terms,
+                    targets.psf_terms.as_ref(),
+                    sumwt,
+                );
+            } else {
+                if let Some(run) = sumwt_run.as_mut() {
+                    run.flush(layout, terms, targets.psf_terms.as_ref(), sumwt);
+                }
+                accumulate_sumwt(
+                    cf,
+                    placement,
+                    mode,
+                    location,
+                    table,
+                    kept,
+                    conjugate,
+                    rule,
+                    &adjoint_routes[usize::from(w_positive)],
+                    block.weights_of(index),
+                    layout,
+                    plane,
+                    terms,
+                    targets.psf_terms.as_ref(),
+                    &mut powers,
+                    sumwt,
+                );
+            }
         }
         let mut norm_slice = None;
         if rule == KernelNormalisation::KernelSum
@@ -1009,6 +1038,11 @@ fn prepare_general(
         }
     }
     dirty_run.flush(dirty);
+    if let (Some(mut run), Some((layout, terms)), Some(sumwt)) =
+        (sumwt_run, &targets.adjoint, sumwt)
+    {
+        run.flush(layout, terms, targets.psf_terms.as_ref(), sumwt);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

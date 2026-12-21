@@ -242,6 +242,21 @@ pub(super) enum BatchOutput<'a, 'lock> {
 }
 
 impl BatchOutput<'_, '_> {
+    pub(super) fn is_direct(&self) -> bool {
+        matches!(self, Self::Direct { .. })
+    }
+
+    pub(super) fn observing_hooks(&self) -> bool {
+        #[cfg(feature = "solve-test-hooks")]
+        {
+            crate::solve_test_hooks::is_observing()
+        }
+        #[cfg(not(feature = "solve-test-hooks"))]
+        {
+            false
+        }
+    }
+
     pub(super) fn batch_rows(&self) -> usize {
         match self {
             Self::Direct { batch_rows, .. } | Self::Staged { batch_rows, .. } => *batch_rows,
@@ -276,6 +291,16 @@ impl BatchOutput<'_, '_> {
                 write_error,
                 ..
             } => writer.write_mutation_batch(ms, batch).map_err(write_error),
+            Self::Staged { .. } => self.write_staged(batch, _batch_index),
+        }
+    }
+
+    pub(super) fn write_staged(
+        &mut self,
+        batch: MeasurementSetMutationBatch,
+        _batch_index: usize,
+    ) -> Result<(), ApplyExecutionError> {
+        match self {
             Self::Staged {
                 rows,
                 _mutation,
@@ -296,6 +321,7 @@ impl BatchOutput<'_, '_> {
                 );
                 Ok(())
             }
+            Self::Direct { .. } => unreachable!("write_staged called on direct output"),
         }
     }
 }
@@ -321,7 +347,8 @@ impl StagedMutation {
             .map(|c| c.bytes_per_row)
             .sum::<usize>()
             .max(1);
-        let max_publish_rows = (MAX_PUBLISH_BATCH_BYTES / bytes_per_row).max(batch_rows);
+        let max_publish_rows = ((MAX_PUBLISH_BATCH_BYTES / 2) / bytes_per_row).max(batch_rows);
+        let all_rows = plan.selected_rows().to_vec();
         let path = lock.path().to_path_buf();
         let write_error = |source| mutation_error(&path, source);
         MeasurementSetWriteSession::mutate_selected_rows(
@@ -330,26 +357,45 @@ impl StagedMutation {
             Some(lock),
             write_error,
             |writer, ms| {
-                loop {
-                    let planned_rows = writer.next_mutation_rows().map_err(write_error)?;
-                    if planned_rows.is_empty() {
-                        return Ok(());
+                let mut offset = 0usize;
+                let next_count = |start: usize| -> usize {
+                    let remaining = all_rows.len().saturating_sub(start);
+                    if remaining == 0 {
+                        return 0;
                     }
-                    // Keep whole staging batches together while bounding
-                    // publish RAM well below the write session's ceiling.
-                    let limit = planned_rows.len().min(max_publish_rows);
+                    let limit = remaining.min(max_publish_rows);
                     let complete_batches = limit / batch_rows;
-                    let count = if complete_batches == 0 {
+                    if complete_batches == 0 {
                         limit
                     } else {
                         complete_batches * batch_rows
-                    };
-                    let batch = rows
-                        .read(&planned_rows[..count], batch_rows)
-                        .map_err(ApplyExecutionError::StageSelectedRows)?;
-                    writer
-                        .write_mutation_batch(ms, batch)
-                        .map_err(write_error)?;
+                    }
+                };
+                let first_count = next_count(offset);
+                if first_count == 0 {
+                    return Ok(());
+                }
+                let mut current = rows
+                    .read(&all_rows[offset..offset + first_count], batch_rows)
+                    .map_err(ApplyExecutionError::StageSelectedRows)?;
+                offset += first_count;
+                loop {
+                    let next_len = next_count(offset);
+                    if next_len == 0 {
+                        return writer
+                            .write_mutation_batch(ms, current)
+                            .map_err(write_error);
+                    }
+                    let next_slice = &all_rows[offset..offset + next_len];
+                    let (write_res, read_res) = std::thread::scope(|scope| {
+                        let reader = scope.spawn(|| rows.read(next_slice, batch_rows));
+                        let write_res = writer.write_mutation_batch(ms, current);
+                        let read_res = reader.join().expect("publish reader thread panicked");
+                        (write_res, read_res)
+                    });
+                    write_res.map_err(write_error)?;
+                    current = read_res.map_err(ApplyExecutionError::StageSelectedRows)?;
+                    offset += next_len;
                 }
             },
         )

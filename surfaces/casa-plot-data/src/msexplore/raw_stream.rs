@@ -13,26 +13,28 @@ use casa_ms::MeasurementSet;
 use casa_ms::derived::engine::MsCalEngine;
 use casa_mstransform::WeightKind;
 use ndarray::Ix2;
+use rayon::prelude::*;
 
 use super::plotms_columns;
 use super::plotms_ordinates::channel_visibility_mean;
 use super::plotms_row_axes;
 use super::raw_output::RawScatterOutput;
 use super::raw_stream_helpers::{
-    MetaBlock, MetaCols, PanelKey, RawMode, SeriesCache, Shape, block_columns,
-    build_shapes_and_runs, classify, prepare_elevation_engine,
+    MetaBlock, MetaCols, PanelKey, RawMode, SeriesCache, Shape, avg_derived_packed,
+    avg_single_packed, block_columns, build_shapes_and_runs, classify, prepare_elevation_engine,
+    project_complex, project_unaveraged_y, split_series, uv_any_clear,
 };
 use super::time_spectra::PlotMsFigureData;
 use super::time_spectra_columns::{
     BlockColumns, BlockVis, DerivedOp, FallbackReader, PackedVis, RowWeightBufs, STREAM_BLOCK_ROWS,
     SeriesSink,
 };
-use super::time_spectra_io::{PagedPanelSeriesStore, read_block_uvw_into};
+use super::time_spectra_io::{PagedPanelSeriesStore, read_block_uvw_into, update_bounds};
 use super::{
     MsAxis, MsColorAxis, MsExploreSpec, MsIterationAxis, MsPlotPreset, MsPlotSpec,
-    MsScatterPanelPayload, MsScatterSeries, PlotMsInput, SelectedArrayColumn,
-    VisibilityColumnProjection, WeightSpectrumColumn, apply_page_header_lines, float_axis_values,
-    metres_to_wavelengths, plotms_page_headers, selected_i32_values, uvw_metres_coordinate,
+    MsScatterPanelPayload, PlotMsInput, SelectedArrayColumn, WeightSpectrumColumn,
+    apply_page_header_lines, float_axis_values, metres_to_wavelengths, plotms_page_headers,
+    selected_i32_values, uvw_metres_coordinate,
 };
 use crate::PlotPayloadWriter;
 
@@ -124,43 +126,6 @@ impl StreamCtx<'_> {
     }
 }
 
-#[inline]
-fn project_complex(axis: MsAxis, value: Complex64) -> f64 {
-    match axis {
-        MsAxis::Amplitude => value.norm(),
-        MsAxis::Phase => value.arg().to_degrees(),
-        MsAxis::Real => value.re,
-        MsAxis::Imaginary => value.im,
-        _ => unreachable!("checked by classify"),
-    }
-}
-
-#[inline]
-fn project_unaveraged_y(
-    axis: MsAxis,
-    derived: Option<DerivedOp>,
-    obs: Complex64,
-    model: Option<Complex64>,
-) -> Option<f64> {
-    match derived {
-        None => (obs.re.is_finite() && obs.im.is_finite()).then(|| project_complex(axis, obs)),
-        Some(DerivedOp::VectorResidual) => {
-            let diff = obs - model.expect("derived residual has model");
-            (diff.re.is_finite() && diff.im.is_finite()).then(|| project_complex(axis, diff))
-        }
-        Some(DerivedOp::VectorRatio) => {
-            if !obs.re.is_finite() || !obs.im.is_finite() {
-                return None;
-            }
-            VisibilityColumnProjection::VectorRatio.axis_value(
-                axis,
-                [obs, model.expect("derived ratio has model")],
-                false,
-            )
-        }
-    }
-}
-
 enum EmitTarget<'a, 'w> {
     Single(&'a mut SeriesSink<'w>),
     ByPanel {
@@ -195,6 +160,20 @@ impl EmitTarget<'_, '_> {
         Ok(())
     }
 
+    fn write_bytes_with_bounds(
+        &mut self,
+        bytes: &[u8],
+        bounds: Option<[(f64, f64); 2]>,
+        points: usize,
+    ) -> Result<(), String> {
+        match self {
+            Self::Single(sink) => sink.write_bytes_with_bounds(bytes, bounds, points),
+            Self::ByPanel { .. } => {
+                Err("write_bytes_with_bounds requires EmitTarget::Single".into())
+            }
+        }
+    }
+
     fn note_corr_row(&mut self, corr_code: i32) {
         if let Self::ByPanel {
             row_counts,
@@ -219,6 +198,73 @@ impl EmitTarget<'_, '_> {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn eval_vis_packed_y(
+    ctx: &StreamCtx<'_>,
+    bin: &super::ChannelBin,
+    n_chan: usize,
+    n_corr: usize,
+    r_base: usize,
+    corr: usize,
+    d_slice: &[casa_core::Complex32],
+    m_slice: Option<&[casa_core::Complex32]>,
+    f_slice: &[bool],
+    w_spec: Option<&[f32]>,
+    s_spec: Option<&[f32]>,
+    row_w: &RowWeightBufs,
+) -> Option<f64> {
+    let axis = ctx.plot.y_axis();
+    if !ctx.avg_channel {
+        let idx = r_base + bin.start * n_corr + corr;
+        if f_slice[idx] {
+            return None;
+        }
+        let v = d_slice[idx];
+        let obs64 = Complex64::new(f64::from(v.re), f64::from(v.im));
+        let mod64 = m_slice.map(|m| {
+            let mv = m[idx];
+            Complex64::new(f64::from(mv.re), f64::from(mv.im))
+        });
+        return project_unaveraged_y(axis, ctx.derived, obs64, mod64);
+    }
+    if let Some(op) = ctx.derived {
+        avg_derived_packed(
+            ctx.data_weight_kind,
+            ctx.model_weight_kind,
+            ctx.primary_weight_kind,
+            op,
+            axis,
+            bin,
+            n_chan,
+            n_corr,
+            r_base,
+            corr,
+            d_slice,
+            m_slice.expect("derived packed block has model"),
+            f_slice,
+            w_spec,
+            s_spec,
+            row_w,
+        )
+    } else {
+        avg_single_packed(
+            ctx.data_weight_kind,
+            ctx.channel_derived,
+            axis,
+            bin,
+            n_chan,
+            n_corr,
+            r_base,
+            corr,
+            d_slice,
+            f_slice,
+            w_spec,
+            s_spec,
+            row_w,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_vis_packed(
     ctx: &StreamCtx<'_>,
     shape: &Shape,
@@ -229,6 +275,12 @@ fn emit_vis_packed(
     cache: &mut SeriesCache,
     target: &mut EmitTarget<'_, '_>,
 ) -> Result<(usize, usize), String> {
+    if matches!(target, EmitTarget::Single(_))
+        && ctx.plot.color_by == MsColorAxis::None
+        && slots.len() >= 256
+    {
+        return emit_vis_packed_parallel(ctx, shape, slots, vis, block_uvw, target);
+    }
     let d_slice = vis.data.as_slice_memory_order().expect("checked layout");
     let m_slice = vis.model.as_ref().and_then(|m| m.as_slice_memory_order());
     let f_slice = vis.flags.as_slice_memory_order().expect("checked layout");
@@ -242,16 +294,16 @@ fn emit_vis_packed(
         .and_then(|s| s.as_slice_memory_order());
     let (n_corr, n_chan) = (vis.n_corr, vis.n_chan);
     let row_stride = n_corr * n_chan;
-    let axis = ctx.plot.y_axis();
-    let data_weighted = ctx.data_weight_kind != WeightKind::Unit;
-    let model_weighted = ctx.model_weight_kind != WeightKind::Unit;
-    let check_primary = ctx.primary_weight_kind != WeightKind::Unit;
+    let need_w = ctx.avg_channel
+        && (ctx.data_weight_kind != WeightKind::Unit
+            || ctx.model_weight_kind != WeightKind::Unit
+            || ctx.primary_weight_kind != WeightKind::Unit);
     let (mut rows_out, mut points_out) = (0usize, 0usize);
 
     for (r_idx, &slot) in slots.iter().enumerate() {
         let r_base = r_idx * row_stride;
         let uvw = block_uvw.map(|u| u[r_idx]);
-        if ctx.avg_channel && (data_weighted || model_weighted || check_primary) {
+        if need_w {
             row_w.load(vis, r_idx)?;
         }
         let mut contributed = false;
@@ -259,49 +311,11 @@ fn emit_vis_packed(
             let corr_code = shape.corr_codes[ki];
             let mut corr_hit = false;
             for (bi, bin) in shape.bins.iter().enumerate() {
-                let y_value = if !ctx.avg_channel {
-                    let idx = r_base + bin.start * n_corr + corr;
-                    if f_slice[idx] {
-                        continue;
-                    }
-                    let v = d_slice[idx];
-                    let obs64 = Complex64::new(f64::from(v.re), f64::from(v.im));
-                    let mod64 = m_slice.map(|m| {
-                        let mv = m[idx];
-                        Complex64::new(f64::from(mv.re), f64::from(mv.im))
-                    });
-                    let Some(y) = project_unaveraged_y(axis, ctx.derived, obs64, mod64) else {
-                        continue;
-                    };
-                    y
-                } else if let Some(op) = ctx.derived {
-                    let Some(y) = avg_derived_packed(
-                        ctx,
-                        op,
-                        axis,
-                        bin,
-                        n_chan,
-                        n_corr,
-                        r_base,
-                        corr,
-                        d_slice,
-                        m_slice.expect("derived packed block has model"),
-                        f_slice,
-                        w_spec,
-                        s_spec,
-                        row_w,
-                    ) else {
-                        continue;
-                    };
-                    y
-                } else {
-                    let Some(y) = avg_single_packed(
-                        ctx, axis, bin, n_chan, n_corr, r_base, corr, d_slice, f_slice, w_spec,
-                        s_spec, row_w,
-                    ) else {
-                        continue;
-                    };
-                    y
+                let Some(y_value) = eval_vis_packed_y(
+                    ctx, bin, n_chan, n_corr, r_base, corr, d_slice, m_slice, f_slice, w_spec,
+                    s_spec, row_w,
+                ) else {
+                    continue;
                 };
                 let (x_raw, x_scaled) = ctx.x_coords(shape, bi, slot, uvw, None);
                 let (key, label) = cache.get(
@@ -338,125 +352,82 @@ fn emit_vis_packed(
     Ok((rows_out, points_out))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn avg_derived_packed(
+fn emit_vis_packed_parallel(
     ctx: &StreamCtx<'_>,
-    op: DerivedOp,
-    axis: MsAxis,
-    bin: &super::ChannelBin,
-    n_chan: usize,
-    n_corr: usize,
-    r_base: usize,
-    corr: usize,
-    d_slice: &[Complex32],
-    m_data: &[Complex32],
-    f_slice: &[bool],
-    w_spec: Option<&[f32]>,
-    s_spec: Option<&[f32]>,
-    row_w: &RowWeightBufs,
-) -> Option<f64> {
-    let data_weighted = ctx.data_weight_kind != WeightKind::Unit;
-    let model_weighted = ctx.model_weight_kind != WeightKind::Unit;
-    let check_primary = ctx.primary_weight_kind != WeightKind::Unit;
-    let (mut sum_obs, mut sum_mod) = (Complex32::new(0.0, 0.0), Complex32::new(0.0, 0.0));
-    let (mut w_obs_sum, mut w_mod_sum, mut w_prim_sum) = (0.0_f32, 0.0_f32, 0.0_f64);
-    let mut count = 0_usize;
-    for chan in bin.channels() {
-        if chan >= n_chan {
-            continue;
-        }
-        let idx = r_base + chan * n_corr + corr;
-        if f_slice[idx] {
-            continue;
-        }
-        let w_obs = row_w.sample_weight(ctx.data_weight_kind, w_spec, s_spec, idx, corr);
-        let w_mod = row_w.sample_weight(ctx.model_weight_kind, w_spec, s_spec, idx, corr);
-        let w_prim = row_w.sample_weight(ctx.primary_weight_kind, w_spec, s_spec, idx, corr);
-        sum_obs += d_slice[idx] * w_obs;
-        w_obs_sum += w_obs;
-        sum_mod += m_data[idx] * w_mod;
-        w_mod_sum += w_mod;
-        w_prim_sum += f64::from(w_prim);
-        count += 1;
+    shape: &Shape,
+    slots: &[usize],
+    vis: &PackedVis,
+    block_uvw: Option<&[[f64; 3]]>,
+    target: &mut EmitTarget<'_, '_>,
+) -> Result<(usize, usize), String> {
+    let d_slice = vis.data.as_slice_memory_order().expect("checked layout");
+    let m_slice = vis.model.as_ref().and_then(|m| m.as_slice_memory_order());
+    let f_slice = vis.flags.as_slice_memory_order().expect("checked layout");
+    let w_spec = vis
+        .weight_spectrum
+        .as_ref()
+        .and_then(|s| s.as_slice_memory_order());
+    let s_spec = vis
+        .sigma_spectrum
+        .as_ref()
+        .and_then(|s| s.as_slice_memory_order());
+    let (n_corr, n_chan) = (vis.n_corr, vis.n_chan);
+    let row_stride = n_corr * n_chan;
+    let need_w = ctx.avg_channel
+        && (ctx.data_weight_kind != WeightKind::Unit
+            || ctx.model_weight_kind != WeightKind::Unit
+            || ctx.primary_weight_kind != WeightKind::Unit);
+    let sub_chunks: Vec<(&[usize], usize)> = slots
+        .chunks(128)
+        .enumerate()
+        .map(|(i, s)| (s, i * 128))
+        .collect();
+    let projected: Vec<_> = sub_chunks
+        .par_iter()
+        .map(|&(sub_slots, start_r)| {
+            let mut bytes = Vec::new();
+            let mut bounds = None;
+            let (mut r_out, mut p_out) = (0usize, 0usize);
+            let mut local_w = RowWeightBufs::default();
+            for (offset, &slot) in sub_slots.iter().enumerate() {
+                let r_idx = start_r + offset;
+                let r_base = r_idx * row_stride;
+                let uvw = block_uvw.map(|u| u[r_idx]);
+                if need_w {
+                    local_w.load(vis, r_idx)?;
+                }
+                let mut contributed = false;
+                for &corr in &shape.correlations {
+                    for (bi, bin) in shape.bins.iter().enumerate() {
+                        let Some(y_value) = eval_vis_packed_y(
+                            ctx, bin, n_chan, n_corr, r_base, corr, d_slice, m_slice, f_slice,
+                            w_spec, s_spec, &local_w,
+                        ) else {
+                            continue;
+                        };
+                        let (x_raw, x_scaled) = ctx.x_coords(shape, bi, slot, uvw, None);
+                        bytes.extend_from_slice(&x_scaled.to_le_bytes());
+                        bytes.extend_from_slice(&y_value.to_le_bytes());
+                        update_bounds(&mut bounds, x_raw, y_value);
+                        contributed = true;
+                        p_out += 1;
+                    }
+                }
+                if contributed {
+                    r_out += 1;
+                }
+            }
+            Ok::<_, String>((bytes, bounds, r_out, p_out))
+        })
+        .collect();
+    let (mut rows_out, mut points_out) = (0usize, 0usize);
+    for res in projected {
+        let (bytes, bounds, r, p) = res?;
+        target.write_bytes_with_bounds(&bytes, bounds, p)?;
+        rows_out += r;
+        points_out += p;
     }
-    if count == 0 || (check_primary && w_prim_sum <= 0.0) {
-        return None;
-    }
-    let mean_obs = channel_visibility_mean(
-        sum_obs,
-        if data_weighted {
-            w_obs_sum
-        } else {
-            count as f32
-        },
-        data_weighted,
-    );
-    let mean_mod = channel_visibility_mean(
-        sum_mod,
-        if model_weighted {
-            w_mod_sum
-        } else {
-            count as f32
-        },
-        model_weighted,
-    );
-    op.to_projection()
-        .axis_value(axis, [mean_obs, mean_mod], true)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn avg_single_packed(
-    ctx: &StreamCtx<'_>,
-    axis: MsAxis,
-    bin: &super::ChannelBin,
-    n_chan: usize,
-    n_corr: usize,
-    r_base: usize,
-    corr: usize,
-    d_slice: &[Complex32],
-    f_slice: &[bool],
-    w_spec: Option<&[f32]>,
-    s_spec: Option<&[f32]>,
-    row_w: &RowWeightBufs,
-) -> Option<f64> {
-    let data_weighted = ctx.data_weight_kind != WeightKind::Unit;
-    let mut sum32 = Complex32::new(0.0, 0.0);
-    let (mut sum64, mut unweighted64) = (Complex64::new(0.0, 0.0), Complex64::new(0.0, 0.0));
-    let (mut w_sum32, mut w_sum64, mut count) = (0.0_f32, 0.0_f64, 0_usize);
-    for chan in bin.channels() {
-        if chan >= n_chan {
-            continue;
-        }
-        let idx = r_base + chan * n_corr + corr;
-        if f_slice[idx] {
-            continue;
-        }
-        let v = d_slice[idx];
-        let w32 = row_w.sample_weight(ctx.data_weight_kind, w_spec, s_spec, idx, corr);
-        let v64 = Complex64::new(f64::from(v.re), f64::from(v.im));
-        let w64 = f64::from(w32);
-        if ctx.channel_derived {
-            sum32 += v * w32;
-            w_sum32 += w32;
-        } else {
-            sum64 += v64 * w64;
-            unweighted64 += v64;
-        }
-        w_sum64 += w64;
-        count += 1;
-    }
-    if count == 0 || (data_weighted && w_sum64 <= 0.0) {
-        return None;
-    }
-    let sample = if ctx.channel_derived {
-        let norm = if data_weighted { w_sum32 } else { count as f32 };
-        channel_visibility_mean(sum32, norm, data_weighted)
-    } else if data_weighted && w_sum64 > 0.0 {
-        sum64 / w_sum64
-    } else {
-        unweighted64 / count as f64
-    };
-    project_complex(axis, sample).into()
+    Ok((rows_out, points_out))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -647,6 +618,22 @@ fn emit_non_vis_packed(
     let row_stride = n_corr * n_chan;
     let (mut rows_out, mut points_out) = (0usize, 0usize);
 
+    if let RawMode::UvPlane { per_channel } = ctx.mode
+        && matches!(target, EmitTarget::Single(_))
+        && ctx.plot.color_by == MsColorAxis::None
+        && slots.len() >= 256
+    {
+        return emit_uv_plane_parallel(
+            ctx,
+            shape,
+            slots,
+            f_slice.expect("checked layout"),
+            block_uvw,
+            per_channel,
+            target,
+        );
+    }
+
     for (r_idx, &slot) in slots.iter().enumerate() {
         let r_base = r_idx * row_stride;
         let uvw = block_uvw.map(|u| u[r_idx]);
@@ -704,21 +691,14 @@ fn emit_non_vis_packed(
                 let f_slice = f_slice.expect("checked layout");
                 let n_bins = if per_channel { shape.bins.len() } else { 1 };
                 for bi in 0..n_bins {
-                    let any_clear = if per_channel {
-                        shape.bins[bi].channels().any(|ch| {
-                            ch < n_chan
-                                && shape
-                                    .correlations
-                                    .iter()
-                                    .any(|&c| !f_slice[r_base + ch * n_corr + c])
-                        })
-                    } else {
-                        (0..n_chan).any(|ch| {
-                            let ch_base = r_base + ch * n_corr;
-                            shape.correlations.iter().any(|&c| !f_slice[ch_base + c])
-                        })
-                    };
-                    if !any_clear {
+                    if !uv_any_clear(
+                        f_slice,
+                        r_base,
+                        n_corr,
+                        n_chan,
+                        &shape.correlations,
+                        per_channel.then_some(&shape.bins[bi]),
+                    ) {
                         continue;
                     }
                     let (x_raw, x_scaled) = ctx.x_coords(shape, bi, slot, uvw, None);
@@ -756,21 +736,14 @@ fn emit_non_vis_packed(
                     if *emitted {
                         continue;
                     }
-                    let any_clear = if per_channel {
-                        shape.bins[bi].channels().any(|ch| {
-                            ch < n_chan
-                                && shape
-                                    .correlations
-                                    .iter()
-                                    .any(|&c| !f_slice[r_base + ch * n_corr + c])
-                        })
-                    } else {
-                        (0..n_chan).any(|ch| {
-                            let ch_base = r_base + ch * n_corr;
-                            shape.correlations.iter().any(|&c| !f_slice[ch_base + c])
-                        })
-                    };
-                    if !any_clear {
+                    if !uv_any_clear(
+                        f_slice,
+                        r_base,
+                        n_corr,
+                        n_chan,
+                        &shape.correlations,
+                        per_channel.then_some(&shape.bins[bi]),
+                    ) {
                         continue;
                     }
                     *emitted = true;
@@ -805,6 +778,69 @@ fn emit_non_vis_packed(
             rows_out += 1;
             target.note_panel_row(ctx.panel_key(slot, 0));
         }
+    }
+    Ok((rows_out, points_out))
+}
+
+fn emit_uv_plane_parallel(
+    ctx: &StreamCtx<'_>,
+    shape: &Shape,
+    slots: &[usize],
+    f_slice: &[bool],
+    block_uvw: Option<&[[f64; 3]]>,
+    per_channel: bool,
+    target: &mut EmitTarget<'_, '_>,
+) -> Result<(usize, usize), String> {
+    let (n_corr, n_chan) = (shape.ncorr, shape.nchan);
+    let row_stride = n_corr * n_chan;
+    let n_bins = if per_channel { shape.bins.len() } else { 1 };
+    let sub_chunks: Vec<(&[usize], usize)> = slots
+        .chunks(128)
+        .enumerate()
+        .map(|(i, s)| (s, i * 128))
+        .collect();
+    let projected: Vec<_> = sub_chunks
+        .par_iter()
+        .map(|&(sub_slots, start_r)| {
+            let mut bytes = Vec::new();
+            let mut bounds = None;
+            let (mut r_out, mut p_out) = (0usize, 0usize);
+            for (offset, &slot) in sub_slots.iter().enumerate() {
+                let r_idx = start_r + offset;
+                let r_base = r_idx * row_stride;
+                let uvw = block_uvw.map(|u| u[r_idx]);
+                let mut contributed = false;
+                for bi in 0..n_bins {
+                    if !uv_any_clear(
+                        f_slice,
+                        r_base,
+                        n_corr,
+                        n_chan,
+                        &shape.correlations,
+                        per_channel.then_some(&shape.bins[bi]),
+                    ) {
+                        continue;
+                    }
+                    let (x_raw, x_scaled) = ctx.x_coords(shape, bi, slot, uvw, None);
+                    let (_, y_value) = ctx.coord(ctx.plot.y_axis(), shape, bi, slot, uvw, None);
+                    bytes.extend_from_slice(&x_scaled.to_le_bytes());
+                    bytes.extend_from_slice(&y_value.to_le_bytes());
+                    update_bounds(&mut bounds, x_raw, y_value);
+                    contributed = true;
+                    p_out += 1;
+                }
+                if contributed {
+                    r_out += 1;
+                }
+            }
+            (bytes, bounds, r_out, p_out)
+        })
+        .collect();
+    let (mut rows_out, mut points_out) = (0usize, 0usize);
+    for (bytes, bounds, r, p) in projected {
+        target.write_bytes_with_bounds(&bytes, bounds, p)?;
+        rows_out += r;
+        points_out += p;
     }
     Ok((rows_out, points_out))
 }
@@ -960,6 +996,54 @@ fn emit_non_vis_fallback(
     Ok((rows_out, points_out))
 }
 
+enum RawBlockData {
+    Vis(BlockVis),
+    Meta(Option<MetaBlock>),
+}
+
+type RawChunkRead = (Option<Vec<[f64; 3]>>, RawBlockData);
+
+#[allow(clippy::too_many_arguments)]
+fn read_raw_chunk(
+    ctx: &StreamCtx<'_>,
+    shape: &Shape,
+    chunk: &[usize],
+    need_uvw: bool,
+    need_flags: bool,
+    weight_col: Option<&'static str>,
+    block_rows: &mut Vec<usize>,
+    uvw_buf: &mut Vec<f64>,
+) -> Result<RawChunkRead, String> {
+    block_rows.clear();
+    block_rows.extend(chunk.iter().map(|&slot| ctx.input.row_order[slot]));
+    let block_uvw = if need_uvw {
+        let mut out = Vec::with_capacity(block_rows.len());
+        read_block_uvw_into(ctx.ms, block_rows, uvw_buf, &mut out)?;
+        Some(out)
+    } else {
+        None
+    };
+    let data = if ctx.mode == RawMode::Visibility {
+        RawBlockData::Vis(BlockVis::read(
+            ctx.ms,
+            ctx.block_cols,
+            block_rows,
+            shape.ncorr,
+            shape.nchan,
+        )?)
+    } else {
+        RawBlockData::Meta(MetaBlock::read(
+            ctx.ms,
+            block_rows,
+            shape.ncorr,
+            shape.nchan,
+            need_flags,
+            weight_col,
+        )?)
+    };
+    Ok((block_uvw, data))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stream_run(
     ctx: &StreamCtx<'_>,
@@ -976,69 +1060,121 @@ fn stream_run(
     target: &mut EmitTarget<'_, '_>,
 ) -> Result<(usize, usize), String> {
     let need_uvw = ctx.plot.x_axis.uses_uvw() || ctx.plot.y_axis().uses_uvw();
+    let need_flags =
+        ctx.mode != RawMode::WeightSigma || ctx.plot.x_axis.is_uv_weight_pair(ctx.plot.y_axis());
     let weight_col =
         matches!(ctx.mode, RawMode::WeightSigma).then_some(if ctx.plot.y_axis() == MsAxis::Sigma {
             "SIGMA"
         } else {
             "WEIGHT"
         });
+    let _ = uvw_out;
     let (mut rows_out, mut points_out) = (0usize, 0usize);
-    for chunk in run_slots.chunks(STREAM_BLOCK_ROWS) {
-        block_rows.clear();
-        block_rows.extend(chunk.iter().map(|&slot| ctx.input.row_order[slot]));
-        if need_uvw {
-            read_block_uvw_into(ctx.ms, block_rows, uvw_buf, uvw_out)?;
+    let mut emit_chunk = |chunk: &[usize],
+                          uvw_vec: Option<Vec<[f64; 3]>>,
+                          data: RawBlockData|
+     -> Result<(usize, usize), String> {
+        let uvw_slice = uvw_vec.as_deref();
+        match data {
+            RawBlockData::Vis(BlockVis::Packed(packed)) => {
+                emit_vis_packed(ctx, shape, chunk, &packed, uvw_slice, row_w, cache, target)
+            }
+            RawBlockData::Vis(BlockVis::Fallback { rows }) => {
+                emit_vis_fallback(ctx, shape, chunk, &rows, uvw_slice, cache, target)
+            }
+            RawBlockData::Meta(Some(mb)) => emit_non_vis_packed(
+                ctx,
+                shape,
+                chunk,
+                &mb,
+                uvw_slice,
+                w_buf,
+                buf_emitted,
+                buf_elev,
+                cache,
+                target,
+            ),
+            RawBlockData::Meta(None) => {
+                let fallback_rows: Vec<usize> = chunk
+                    .iter()
+                    .map(|&slot| ctx.input.row_order[slot])
+                    .collect();
+                emit_non_vis_fallback(
+                    ctx,
+                    shape,
+                    chunk,
+                    &fallback_rows,
+                    uvw_slice,
+                    buf_emitted,
+                    buf_elev,
+                    cache,
+                    target,
+                )
+            }
         }
-        let uvw_slice = need_uvw.then_some(uvw_out.as_slice());
-        let (r, p) = if ctx.mode == RawMode::Visibility {
-            match BlockVis::read(ctx.ms, ctx.block_cols, block_rows, shape.ncorr, shape.nchan)? {
-                BlockVis::Packed(packed) => {
-                    emit_vis_packed(ctx, shape, chunk, &packed, uvw_slice, row_w, cache, target)?
-                }
-                BlockVis::Fallback { rows } => {
-                    emit_vis_fallback(ctx, shape, chunk, &rows, uvw_slice, cache, target)?
-                }
-            }
-        } else {
-            let need_flags = ctx.mode != RawMode::WeightSigma
-                || ctx.plot.x_axis.is_uv_weight_pair(ctx.plot.y_axis());
-            match MetaBlock::read(
-                ctx.ms,
-                block_rows,
-                shape.ncorr,
-                shape.nchan,
-                need_flags,
-                weight_col,
-            )? {
-                Some(mb) => emit_non_vis_packed(
-                    ctx,
-                    shape,
-                    chunk,
-                    &mb,
-                    uvw_slice,
-                    w_buf,
-                    buf_emitted,
-                    buf_elev,
-                    cache,
-                    target,
-                )?,
-                None => emit_non_vis_fallback(
-                    ctx,
-                    shape,
-                    chunk,
-                    block_rows,
-                    uvw_slice,
-                    buf_emitted,
-                    buf_elev,
-                    cache,
-                    target,
-                )?,
-            }
-        };
-        rows_out += r;
-        points_out += p;
+    };
+    if run_slots.len() <= STREAM_BLOCK_ROWS {
+        for chunk in run_slots.chunks(STREAM_BLOCK_ROWS) {
+            let (uvw_vec, data) = read_raw_chunk(
+                ctx, shape, chunk, need_uvw, need_flags, weight_col, block_rows, uvw_buf,
+            )?;
+            let (r, p) = emit_chunk(chunk, uvw_vec, data)?;
+            rows_out += r;
+            points_out += p;
+        }
+        return Ok((rows_out, points_out));
     }
-    Ok((rows_out, points_out))
+    type RawItem<'c> = (&'c [usize], Option<Vec<[f64; 3]>>, RawBlockData);
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Result<RawItem<'_>, String>>(1);
+        let reader = scope.spawn(move || {
+            let mut reader_rows = Vec::with_capacity(STREAM_BLOCK_ROWS);
+            let mut reader_uvw = Vec::new();
+            for chunk in run_slots.chunks(STREAM_BLOCK_ROWS) {
+                match read_raw_chunk(
+                    ctx,
+                    shape,
+                    chunk,
+                    need_uvw,
+                    need_flags,
+                    weight_col,
+                    &mut reader_rows,
+                    &mut reader_uvw,
+                ) {
+                    Ok((uvw_vec, data)) => {
+                        if tx.send(Ok((chunk, uvw_vec, data))).is_err() {
+                            return;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = tx.send(Err(err));
+                        return;
+                    }
+                }
+            }
+        });
+        let mut status = Ok(());
+        for item in rx {
+            match item {
+                Ok((chunk, uvw_vec, data)) => match emit_chunk(chunk, uvw_vec, data) {
+                    Ok((r, p)) => {
+                        rows_out += r;
+                        points_out += p;
+                    }
+                    Err(err) => {
+                        status = Err(err);
+                        break;
+                    }
+                },
+                Err(err) => {
+                    status = Err(err);
+                    break;
+                }
+            }
+        }
+        let _ = reader.join();
+        status.map(|()| (rows_out, points_out))
+    })
 }
 
 pub(super) fn stream(
@@ -1355,27 +1491,4 @@ fn execute_demuxed_panels(
         });
     }
     Ok((total_rows, total_points))
-}
-
-fn split_series(
-    finalized: Vec<super::time_spectra_columns::SeriesStats>,
-    y_axis: MsAxis,
-) -> (Vec<crate::PlotLayerData>, Vec<MsScatterSeries>) {
-    let mut panel_layers = Vec::with_capacity(finalized.len());
-    let mut panel_series = Vec::with_capacity(finalized.len());
-    for s in finalized {
-        panel_layers.push(s.layer);
-        panel_series.push(MsScatterSeries {
-            label: s.label,
-            color_group: s.color_group,
-            y_axis,
-            y_index: 0,
-            points: s.bounds.to_vec(),
-            provenance: vec![],
-            plotms_metadata: vec![],
-            plotms_averaged_ids: None,
-            plotms_reporting_frequencies_hz: vec![],
-        });
-    }
-    (panel_layers, panel_series)
 }

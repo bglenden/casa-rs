@@ -14,8 +14,8 @@ use super::dense_extend::{
     apply_neighbor_growth, apply_percentage_growth, apply_pol_extension, has_overlapping_channels,
 };
 use super::tile_scan::{
-    BitGrid, CompactFlagUpdate, ScanEvent, extend_bitpacked_with_thresholds,
-    visit_packed_flag_blocks, write_compact_updates,
+    BitGrid, CompactFlagUpdate, ScanEvent, dispatch_active_groups,
+    extend_bitpacked_with_thresholds, visit_packed_flag_blocks, write_compact_updates,
 };
 use super::{
     ChangeSet, ChannelSelection, CorrelationSelection, FLAG_COLUMN, FlagDataRequest, FlagSummary,
@@ -356,28 +356,39 @@ pub(super) fn try_apply_extend_tile_scan_impl(
             });
         }
         events.sort_unstable_by_key(|ev| ev.ms_row);
+        let mut sorted_buf = Vec::new();
+        let mut ranges_buf = Vec::new();
+        let mismatch = std::sync::atomic::AtomicBool::new(false);
         let ok = visit_packed_flag_blocks(
             ms,
             &events,
             &group_ddid,
             request.cancellation.as_ref(),
             |mapped, block| {
-                for &(row_slot, ev) in mapped {
-                    let st = &mut states[ev.group_id];
-                    if block.n_corr != st.n_corr || block.n_chan != st.n_chan {
-                        return Ok(false);
-                    }
-                    let base = ev.time_slot * st.n_corr * st.n_chan;
-                    for c in 0..st.n_corr {
-                        let c_base = base + c * st.n_chan;
-                        for k in 0..st.n_chan {
-                            if block.flag(row_slot, c, k) {
-                                st.grid.set(c_base + k);
+                dispatch_active_groups(
+                    &mut states,
+                    mapped,
+                    &mut sorted_buf,
+                    &mut ranges_buf,
+                    |st, slice| {
+                        if block.n_corr != st.n_corr || block.n_chan != st.n_chan {
+                            mismatch.store(true, std::sync::atomic::Ordering::Relaxed);
+                            return;
+                        }
+                        let row_stride = st.n_corr * st.n_chan;
+                        for &(row_slot, ev) in slice {
+                            let base = ev.time_slot * row_stride;
+                            for k in 0..st.n_chan {
+                                for c in 0..st.n_corr {
+                                    if block.flag(row_slot, c, k) {
+                                        st.grid.set(base + c * st.n_chan + k);
+                                    }
+                                }
                             }
                         }
-                    }
-                }
-                Ok(true)
+                    },
+                );
+                Ok(!mismatch.load(std::sync::atomic::Ordering::Relaxed))
             },
         )?;
         if !ok {

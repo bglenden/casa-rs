@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Physical MSv2 merge for inputs which cannot share an observation grid.
-//! All edits, including the tool's donor HISTORY, go to private copies.
+//! Edits go to private copies; donors with complete scratch columns are read in place.
 
 mod columns;
 mod ephemeris;
@@ -11,7 +11,8 @@ use std::path::Path;
 
 use super::{ConcatReport, ConcatRequest, invalid};
 use crate::tool_concatenate::{
-    PhysicalConcatenation, TestConcatenation, publication::append_physical,
+    PhysicalConcatenation, TestConcatenation,
+    publication::{append_physical, append_physical_readonly_donor},
 };
 use crate::transform::task_history::append_history_messages;
 use casa_ms::observation_io::creation::{
@@ -87,10 +88,6 @@ fn build(
     ephemeris::combine(destination, &sources, &request.forcesingleephemfield)?;
     let mut mappings = vec![first.identity()?];
     for source in &sources[1..] {
-        let private = tempfile::tempdir_in(parent).map_err(storage)?;
-        let donor = private.path().join("donor.ms");
-        copy_locked_table_tree(source.path(), &donor).map_err(storage)?;
-        columns::complete(&donor, scratch)?;
         let settings = PhysicalConcatenation {
             metadata: TestConcatenation {
                 frequency_hz: tolerance.frequency_hz,
@@ -106,8 +103,24 @@ fn build(
             handling: 2,
             output: None,
         };
-        let map = append_physical(destination, &donor, &settings, &mut BTreeMap::new())
-            .map_err(storage)?;
+        let map = if columns::missing_scratch(&source.main, scratch) {
+            let private = tempfile::tempdir_in(parent).map_err(storage)?;
+            let donor = private.path().join("donor.ms");
+            copy_locked_table_tree(source.path(), &donor).map_err(storage)?;
+            columns::complete(&donor, scratch)?;
+            append_physical(destination, &donor, &settings, &mut BTreeMap::new())
+                .map_err(storage)?
+        } else {
+            // Donor already has every required scratch column; append directly
+            // under read locks without writing a full private donor copy.
+            append_physical_readonly_donor(
+                destination,
+                source.path(),
+                &settings,
+                &mut BTreeMap::new(),
+            )
+            .map_err(storage)?
+        };
         mappings.push(Msv2InputMapping::new(
             source.path(),
             &source.main,

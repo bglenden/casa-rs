@@ -118,6 +118,9 @@ pub(super) struct Bucket {
     /// Optional tile-relative `[x0, y0]` origin of a `40×40` hot centre for
     /// single-lane fixed-point TG hotspot accumulation.
     pub(super) hot_tile: Option<[u32; 2]>,
+    /// True when `slot.order[offset..offset + len]` is sorted by coarse UV
+    /// tile so accumulating dispatches can bypass `permutation_stride`.
+    pub(super) uv_sorted: bool,
 }
 
 /// One ring slot: the buffers of one sub-block and the command using them.
@@ -130,6 +133,9 @@ pub(super) struct Slot {
     pub(super) range: Range<usize>,
     pub(super) capacity: usize,
     pub(super) npol: usize,
+    /// True when every kernel table referenced in this sub-block is separable
+    /// real (`dense == 0`), allowing the `ilv28` fixed-point layout.
+    pub(super) all_separable: bool,
     pub(super) records: Buffer,
     pub(super) values: Buffer,
     pub(super) weights: Buffer,

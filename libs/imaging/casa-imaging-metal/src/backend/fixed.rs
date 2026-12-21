@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use casa_imaging_operator::{AccumulatorLayout, DeviceFailure, OperatorError};
 use num_complex::Complex32;
 use objc2_metal::{
-    MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
-    MTLComputeCommandEncoder, MTLSize,
+    MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
+    MTLCommandQueue, MTLComputeCommandEncoder, MTLSize,
 };
 
 use super::MetalBackend;
@@ -51,7 +51,8 @@ struct BlockRectParams {
     height: u32,
     delta: u32,
     inv_scale: f32,
-    _pad: u32,
+    /// `0` for planar SoA, or `1 + (gpol * 7 + slot)` for `ilv28` cell-interleaved rescale.
+    ilv28_slot: u32,
 }
 
 const _: () = assert!(size_of::<BlockRectParams>() == 48);
@@ -88,6 +89,30 @@ impl GridDims {
     pub(super) fn comp_floats(self) -> usize {
         2 * self.cells
     }
+}
+
+fn ilv28_eligible(
+    dims: GridDims,
+    kernel: super::Kernel,
+    params: &crate::records::Params,
+    all_separable: bool,
+) -> bool {
+    all_separable
+        && dims.gpols == 4
+        && dims.terms == 5
+        && params.weighted == 0
+        && match kernel {
+            super::Kernel::SpreadDataPsf => {
+                params.term_base == 0
+                    && params.term_count == 2
+                    && params.psf_term_base == 2
+                    && params.psf_term_count == 3
+            }
+            super::Kernel::Spread | super::Kernel::Residual => {
+                params.term_base == 0 && params.term_count == 2
+            }
+            _ => false,
+        }
 }
 
 /// Active accumulation representation for one `(plane, gpol, term)` block.
@@ -144,6 +169,9 @@ pub(super) struct FixedMeta {
     ever_tile_bits: Vec<u64>,
     pub(super) write_gen: u64,
     pub(super) published_gen: u64,
+    /// True when all non-empty blocks store `lo`/`hi` in the 28-`u32`/cell
+    /// interleaved layout (`gpols=4, nterms=2, psf_terms=3`, separable real).
+    pub(super) ilv28: bool,
     /// Index of a previously observed non-zero `sumwt` entry, used to detect
     /// direct `GridAccumulator::reset()` calls that bypass `reset_accumulators`.
     pub(super) nonzero_sumwt_idx: Option<usize>,
@@ -164,6 +192,7 @@ impl FixedMeta {
             ever_tile_bits: vec![0_u64; dims.num_blocks() * words_per_plane],
             write_gen: 0,
             published_gen: 0,
+            ilv28: false,
             nonzero_sumwt_idx: None,
         }
     }
@@ -175,6 +204,7 @@ impl FixedMeta {
         self.ever_tile_bits.fill(0);
         self.write_gen = 0;
         self.published_gen = 0;
+        self.ilv28 = false;
         self.nonzero_sumwt_idx = None;
     }
 
@@ -324,8 +354,11 @@ impl MetalGrid {
             return;
         }
         let comp = self.dims.comp_floats();
-        let row_stride = 2 * (self.dims.tile_shape[0] as usize);
-        let block_stride = 2 * self.dims.tile_cells();
+        let nx = self.dims.tile_shape[0] as usize;
+        let row_stride = 2 * nx;
+        let tile_cells = self.dims.tile_cells();
+        let block_stride = 2 * tile_cells;
+        let is_ilv28 = meta.ilv28;
         let total_floats = 3 * comp;
         // SAFETY: `DeviceCells::defer` waits for the latest GPU command before
         // invoking this closure, and `self.meta` serializes access.
@@ -350,17 +383,36 @@ impl MetalGrid {
                     let inv = inv_scale_for_exp(exp);
                     let base = block * block_stride;
                     for dy in 0..height {
-                        let row =
-                            base + (tile.y0 as usize + dy) * row_stride + 2 * (tile.x0 as usize);
+                        let cy = tile.y0 as usize + dy;
+                        let row = base + cy * row_stride + 2 * (tile.x0 as usize);
                         for dx in 0..width {
                             let idx = row + dx;
-                            let lo = lo_slice[idx].to_bits() as u64;
-                            let hi = hi_slice[idx].to_bits() as i32 as i64;
-                            let bits = ((hi as u64) << 32) | lo;
-                            let neg = hi < 0;
-                            let mag = if neg { 0_u64.wrapping_sub(bits) } else { bits };
-                            let val = mag as f32;
-                            pub_slice[idx] = if neg { -val } else { val } * inv;
+                            if is_ilv28 {
+                                let c = dx & 1;
+                                if term >= 2 && c != 0 {
+                                    pub_slice[idx] = 0.0;
+                                    continue;
+                                }
+                                let cx = tile.x0 as usize + (dx >> 1);
+                                let slot = if term < 2 { 2 * term + c } else { term + 2 };
+                                let src =
+                                    (plane * tile_cells + cy * nx + cx) * 28 + gpol * 7 + slot;
+                                let lo = lo_slice[src].to_bits() as u64;
+                                let hi = hi_slice[src].to_bits() as i32 as i64;
+                                let bits = ((hi as u64) << 32) | lo;
+                                let neg = hi < 0;
+                                let mag = if neg { 0_u64.wrapping_sub(bits) } else { bits };
+                                let val = mag as f32;
+                                pub_slice[idx] = if neg { -val } else { val } * inv;
+                            } else {
+                                let lo = lo_slice[idx].to_bits() as u64;
+                                let hi = hi_slice[idx].to_bits() as i32 as i64;
+                                let bits = ((hi as u64) << 32) | lo;
+                                let neg = hi < 0;
+                                let mag = if neg { 0_u64.wrapping_sub(bits) } else { bits };
+                                let val = mag as f32;
+                                pub_slice[idx] = if neg { -val } else { val } * inv;
+                            }
                         }
                     }
                 }
@@ -668,18 +720,21 @@ impl MetalBackend {
     /// losslessly converted to `TwoSum` mode (when `bounds.has_nonfinite`, any
     /// exponent is extreme, or any touched block is already `TwoSum`).
     ///
-    /// Returns `true` when the sub-block dispatches with `FC_FIXED_POINT == true`.
+    /// Returns `(use_fixed_point, use_ilv28)`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_fixed_for_dispatch(
         &mut self,
         slot: usize,
+        kernel: super::Kernel,
         grid: &Arc<MetalGrid>,
         dirty: &DirtyBatch,
         bounds: &BlockBounds,
         params: &crate::records::Params,
-    ) -> Result<bool, OperatorError> {
+    ) -> Result<(bool, bool), OperatorError> {
         let dims = grid.dims;
         let num_blocks = dims.num_blocks();
+        let all_separable = self.ring[slot].all_separable;
+        let ilv28_ok = ilv28_eligible(dims, kernel, params, all_separable);
         let active_data =
             params.term_base as usize..(params.term_base + params.term_count) as usize;
         let active_psf = if params.psf_term_count > 0 {
@@ -748,45 +803,18 @@ impl MetalBackend {
             }
         }
 
-        if fallback {
-            // Convert any Fixed blocks touched by this sub-block losslessly to TwoSum.
-            let mut convert_jobs = Vec::new();
-            for &plane_u32 in &dirty.touched {
-                let p = plane_u32 as usize;
-                for gpol in 0..dims.gpols {
-                    let base = (p * dims.gpols + gpol) * dims.terms;
-                    let terms_iter = active_data
-                        .clone()
-                        .chain(active_psf.clone().unwrap_or(0..0));
-                    for t in terms_iter {
-                        let b = base + t;
-                        if let BlockMode::Fixed { exp } = meta.blocks[b].mode {
-                            if meta.blocks[b].has_ever_dirty() {
-                                let (low, high) =
-                                    (meta.blocks[b].ever_low, meta.blocks[b].ever_high);
-                                meta.push_block_tiles(
-                                    b,
-                                    low,
-                                    high,
-                                    BlockOp::ToTwoSum(inv_scale_for_exp(exp)),
-                                    &mut convert_jobs,
-                                );
-                            }
-                            meta.blocks[b].mode = BlockMode::TwoSum;
-                            meta.blocks[b].pending_publish = false;
-                        } else if meta.blocks[b].mode == BlockMode::Empty {
-                            meta.blocks[b].mode = BlockMode::TwoSum;
-                            meta.blocks[b].pending_publish = false;
-                        }
-                    }
-                }
-            }
-            drop(meta);
-            if !convert_jobs.is_empty() {
-                self.dispatch_block_ops(grid, &convert_jobs)?;
-            }
-            return Ok(false);
+        if fallback || (meta.ilv28 && !ilv28_ok) {
+            return self.handle_fixed_fallback(grid, meta, dirty, active_data, active_psf);
         }
+
+        if !meta.ilv28
+            && ilv28_ok
+            && kernel == super::Kernel::SpreadDataPsf
+            && meta.blocks.iter().all(|b| b.mode == BlockMode::Empty)
+        {
+            meta.ilv28 = true;
+        }
+        let is_ilv28 = meta.ilv28;
 
         // Fixed-point path: initialize Empty blocks, rescale Fixed blocks whose exp increased.
         let mut rescale_jobs = Vec::new();
@@ -863,23 +891,111 @@ impl MetalBackend {
         }
         drop(meta);
         if !rescale_jobs.is_empty() {
-            self.dispatch_block_ops(grid, &rescale_jobs)?;
+            self.dispatch_block_ops(grid, &rescale_jobs, is_ilv28)?;
         }
         self.publish_tracker.track(grid);
-        Ok(true)
+        Ok((true, is_ilv28))
+    }
+
+    fn handle_fixed_fallback(
+        &mut self,
+        grid: &Arc<MetalGrid>,
+        mut meta: std::sync::MutexGuard<'_, FixedMeta>,
+        dirty: &DirtyBatch,
+        active_data: std::ops::Range<usize>,
+        active_psf: Option<std::ops::Range<usize>>,
+    ) -> Result<(bool, bool), OperatorError> {
+        let dims = grid.dims;
+        if meta.ilv28 {
+            let inv_scales: Vec<f32> = meta
+                .blocks
+                .iter()
+                .map(|s| match s.mode {
+                    BlockMode::Fixed { exp } => inv_scale_for_exp(exp),
+                    BlockMode::Empty | BlockMode::TwoSum => 0.0,
+                })
+                .collect();
+            for s in &mut meta.blocks {
+                if matches!(s.mode, BlockMode::Fixed { .. }) {
+                    s.mode = BlockMode::TwoSum;
+                    s.pending_publish = false;
+                }
+            }
+            meta.ilv28 = false;
+            drop(meta);
+            self.exit_ilv28_to_twosum(grid, &inv_scales)?;
+            let mut meta = grid.lock_meta();
+            for &plane_u32 in &dirty.touched {
+                let p = plane_u32 as usize;
+                for gpol in 0..dims.gpols {
+                    let base = (p * dims.gpols + gpol) * dims.terms;
+                    for t in active_data
+                        .clone()
+                        .chain(active_psf.clone().unwrap_or(0..0))
+                    {
+                        meta.blocks[base + t].mode = BlockMode::TwoSum;
+                        meta.blocks[base + t].pending_publish = false;
+                    }
+                }
+            }
+            return Ok((false, false));
+        }
+        // Convert any Fixed blocks touched by this sub-block losslessly to TwoSum.
+        let mut convert_jobs = Vec::new();
+        for &plane_u32 in &dirty.touched {
+            let p = plane_u32 as usize;
+            for gpol in 0..dims.gpols {
+                let base = (p * dims.gpols + gpol) * dims.terms;
+                let terms_iter = active_data
+                    .clone()
+                    .chain(active_psf.clone().unwrap_or(0..0));
+                for t in terms_iter {
+                    let b = base + t;
+                    if let BlockMode::Fixed { exp } = meta.blocks[b].mode {
+                        if meta.blocks[b].has_ever_dirty() {
+                            let (low, high) = (meta.blocks[b].ever_low, meta.blocks[b].ever_high);
+                            meta.push_block_tiles(
+                                b,
+                                low,
+                                high,
+                                BlockOp::ToTwoSum(inv_scale_for_exp(exp)),
+                                &mut convert_jobs,
+                            );
+                        }
+                        meta.blocks[b].mode = BlockMode::TwoSum;
+                        meta.blocks[b].pending_publish = false;
+                    } else if meta.blocks[b].mode == BlockMode::Empty {
+                        meta.blocks[b].mode = BlockMode::TwoSum;
+                        meta.blocks[b].pending_publish = false;
+                    }
+                }
+            }
+        }
+        drop(meta);
+        if !convert_jobs.is_empty() {
+            self.dispatch_block_ops(grid, &convert_jobs, false)?;
+        }
+        Ok((false, false))
     }
 
     fn dispatch_block_ops(
         &mut self,
         grid: &Arc<MetalGrid>,
         jobs: &[(usize, [u32; 2], [u32; 2], BlockOp)],
+        is_ilv28: bool,
     ) -> Result<(), OperatorError> {
         let to_twosum = matches!(jobs[0].3, BlockOp::ToTwoSum(_));
+        debug_assert!(!(is_ilv28 && to_twosum));
         let dims = grid.dims;
         let comp = dims.comp_floats() as u64;
         let comp_bytes = comp as usize * size_of::<f32>();
-        let row_stride = 2 * dims.tile_shape[0];
-        let block_stride = 2 * dims.tile_cells() as u64;
+        let tile_cells = dims.tile_cells() as u64;
+        let row_stride = if is_ilv28 {
+            dims.tile_shape[0]
+        } else {
+            2 * dims.tile_shape[0]
+        };
+        let block_stride = 2 * tile_cells;
         let pipeline = if to_twosum {
             &self.device.fp_to_twosum
         } else {
@@ -891,8 +1007,12 @@ impl MetalBackend {
             let encoder = command.computeCommandEncoder().ok_or(failed)?;
             encoder.setComputePipelineState(&pipeline.state);
             for &(block, low, high, op) in jobs {
-                let width = 2 * (high[0] - low[0]);
                 let height = high[1] - low[1];
+                let width = if is_ilv28 {
+                    high[0] - low[0]
+                } else {
+                    2 * (high[0] - low[0])
+                };
                 if width == 0 || height == 0 {
                     continue;
                 }
@@ -900,52 +1020,77 @@ impl MetalBackend {
                     BlockOp::Rescale(d) => (d, 0.0),
                     BlockOp::ToTwoSum(inv) => (0, inv),
                 };
-                let params = BlockRectParams {
-                    comp,
-                    block_offset: (block as u64) * block_stride,
-                    row_stride,
-                    x0: low[0],
-                    y0: low[1],
-                    width,
-                    height,
-                    delta,
-                    inv_scale,
-                    _pad: 0,
+                let (plane_offset, pair, slot_count) = if is_ilv28 {
+                    let plane = block / (dims.gpols * dims.terms);
+                    let rem = block % (dims.gpols * dims.terms);
+                    let gpol = rem / dims.terms;
+                    let term = rem % dims.terms;
+                    let s_base = (gpol * 7) as u32;
+                    let (p, count) = match term {
+                        0 => ([1 + s_base, 2 + s_base], 2),
+                        1 => ([3 + s_base, 4 + s_base], 2),
+                        _ => ([1 + s_base + (term + 2) as u32, 0], 1),
+                    };
+                    ((plane as u64) * tile_cells, p, count)
+                } else {
+                    ((block as u64) * block_stride, [0, 0], 1)
                 };
-                // SAFETY: command retains `grid.buffer`, offsets are 8-byte aligned
-                // disjoint `[pub|lo|hi]` spans, and Metal copies `params`.
-                unsafe {
-                    if to_twosum {
-                        encoder.setBuffer_offset_atIndex(Some(&grid.buffer.raw), 0, 0);
-                        encoder.setBuffer_offset_atIndex(Some(&grid.buffer.raw), comp_bytes, 1);
-                        encoder.setBuffer_offset_atIndex(Some(&grid.buffer.raw), 2 * comp_bytes, 2);
-                        encoder.setBytes_length_atIndex(
-                            std::ptr::NonNull::from(&params).cast(),
-                            size_of::<BlockRectParams>(),
-                            3,
-                        );
-                    } else {
-                        encoder.setBuffer_offset_atIndex(Some(&grid.buffer.raw), comp_bytes, 0);
-                        encoder.setBuffer_offset_atIndex(Some(&grid.buffer.raw), 2 * comp_bytes, 1);
-                        encoder.setBytes_length_atIndex(
-                            std::ptr::NonNull::from(&params).cast(),
-                            size_of::<BlockRectParams>(),
-                            2,
-                        );
+                for &ilv28_slot in &pair[..slot_count] {
+                    let params = BlockRectParams {
+                        comp,
+                        block_offset: plane_offset,
+                        row_stride,
+                        x0: low[0],
+                        y0: low[1],
+                        width,
+                        height,
+                        delta,
+                        inv_scale,
+                        ilv28_slot,
+                    };
+                    // SAFETY: command retains `grid.buffer`, offsets are 8-byte aligned
+                    // disjoint `[pub|lo|hi]` spans, and Metal copies `params`.
+                    unsafe {
+                        if to_twosum {
+                            encoder.setBuffer_offset_atIndex(Some(&grid.buffer.raw), 0, 0);
+                            encoder.setBuffer_offset_atIndex(Some(&grid.buffer.raw), comp_bytes, 1);
+                            encoder.setBuffer_offset_atIndex(
+                                Some(&grid.buffer.raw),
+                                2 * comp_bytes,
+                                2,
+                            );
+                            encoder.setBytes_length_atIndex(
+                                std::ptr::NonNull::from(&params).cast(),
+                                size_of::<BlockRectParams>(),
+                                3,
+                            );
+                        } else {
+                            encoder.setBuffer_offset_atIndex(Some(&grid.buffer.raw), comp_bytes, 0);
+                            encoder.setBuffer_offset_atIndex(
+                                Some(&grid.buffer.raw),
+                                2 * comp_bytes,
+                                1,
+                            );
+                            encoder.setBytes_length_atIndex(
+                                std::ptr::NonNull::from(&params).cast(),
+                                size_of::<BlockRectParams>(),
+                                2,
+                            );
+                        }
                     }
+                    encoder.dispatchThreadgroups_threadsPerThreadgroup(
+                        MTLSize {
+                            width: (width as usize).div_ceil(pipeline.threads),
+                            height: height as usize,
+                            depth: 1,
+                        },
+                        MTLSize {
+                            width: pipeline.threads,
+                            height: 1,
+                            depth: 1,
+                        },
+                    );
                 }
-                encoder.dispatchThreadgroups_threadsPerThreadgroup(
-                    MTLSize {
-                        width: (width as usize).div_ceil(pipeline.threads),
-                        height: height as usize,
-                        depth: 1,
-                    },
-                    MTLSize {
-                        width: pipeline.threads,
-                        height: 1,
-                        depth: 1,
-                    },
-                );
             }
             encoder.endEncoding();
             command.commit();
@@ -953,6 +1098,93 @@ impl MetalBackend {
         })?;
         self.last_committed = Some(command.clone());
         self.fold_commands.push(command);
+        Ok(())
+    }
+
+    fn exit_ilv28_to_twosum(
+        &mut self,
+        grid: &Arc<MetalGrid>,
+        inv_scales: &[f32],
+    ) -> Result<(), OperatorError> {
+        let dims = grid.dims;
+        let comp = dims.comp_floats();
+        let comp_bytes = comp * size_of::<f32>();
+        let scratch = self.device.buffer(2 * comp_bytes)?;
+        let scales_buf = self.device.buffer(std::mem::size_of_val(inv_scales))?;
+        let mut scales_buf = scales_buf;
+        scales_buf
+            .slice_mut::<f32>(inv_scales.len())
+            .copy_from_slice(inv_scales);
+        let params = FoldParams {
+            count: comp as u64,
+            row_stride: dims.tile_shape[0],
+            block_stride: dims.tile_cells() as u32,
+            gpols: dims.gpols as u32,
+            terms: dims.terms as u32,
+            term_base: 0,
+            active_terms: dims.planes as u32,
+            tile_count: 0,
+            ilv28: 1,
+        };
+        let pipeline = &self.device.ilv28_to_twosum;
+        let failed = OperatorError::Device(DeviceFailure::CommandFailed { code: -1 });
+        let command = objc2::rc::autoreleasepool(|_| {
+            let command = self.device.queue.commandBuffer().ok_or(failed.clone())?;
+            let encoder = command.computeCommandEncoder().ok_or(failed.clone())?;
+            encoder.setComputePipelineState(&pipeline.state);
+            // SAFETY: command retains all bound buffers; disjoint spans.
+            unsafe {
+                encoder.setBuffer_offset_atIndex(Some(&grid.buffer.raw), 0, 0);
+                encoder.setBuffer_offset_atIndex(Some(&grid.buffer.raw), comp_bytes, 1);
+                encoder.setBuffer_offset_atIndex(Some(&grid.buffer.raw), 2 * comp_bytes, 2);
+                encoder.setBuffer_offset_atIndex(Some(&scratch.raw), 0, 3);
+                encoder.setBuffer_offset_atIndex(Some(&scratch.raw), comp_bytes, 4);
+                encoder.setBuffer_offset_atIndex(Some(&scales_buf.raw), 0, 5);
+                encoder.setBytes_length_atIndex(
+                    std::ptr::NonNull::from(&params).cast(),
+                    size_of::<FoldParams>(),
+                    6,
+                );
+            }
+            encoder.dispatchThreadgroups_threadsPerThreadgroup(
+                MTLSize {
+                    width: (dims.tile_shape[0] as usize).div_ceil(pipeline.threads),
+                    height: dims.tile_shape[1] as usize,
+                    depth: dims.planes,
+                },
+                MTLSize {
+                    width: pipeline.threads,
+                    height: 1,
+                    depth: 1,
+                },
+            );
+            encoder.endEncoding();
+            let blit = command.blitCommandEncoder().ok_or(failed)?;
+            // SAFETY: `scratch` holds `2 * comp_bytes`, `grid.buffer` holds `3 * comp_bytes`,
+            // the command retains both buffers, and the copy lands in `[comp_bytes..3*comp_bytes]`.
+            unsafe {
+                blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
+                    &scratch.raw,
+                    0,
+                    &grid.buffer.raw,
+                    comp_bytes,
+                    2 * comp_bytes,
+                );
+            }
+            blit.endEncoding();
+            command.commit();
+            Ok::<_, OperatorError>(command)
+        })?;
+        let started = std::time::Instant::now();
+        command.waitUntilCompleted();
+        self.usage.wait += started.elapsed();
+        if self.stage_timing {
+            self.usage.completed(&command, true);
+        }
+        if command.status() == MTLCommandBufferStatus::Error {
+            let code = command.error().map_or(-1, |e| e.code() as i64);
+            return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
+        }
         Ok(())
     }
 
@@ -966,7 +1198,7 @@ impl MetalBackend {
         let dims = grid.dims;
         let num_blocks = dims.num_blocks();
         let mut tiles = Vec::new();
-        let (target_gen, inv_scales) = {
+        let (target_gen, inv_scales, is_ilv28) = {
             let mut meta = grid.lock_meta();
             if !meta.has_dirty() {
                 return Ok(());
@@ -988,7 +1220,7 @@ impl MetalBackend {
                     s.pending_publish = false;
                 }
             }
-            (meta.write_gen, inv_scales)
+            (meta.write_gen, inv_scales, meta.ilv28)
         };
         if inv_scales.iter().all(|&v| v == 0.0) {
             return Ok(());
@@ -1043,7 +1275,7 @@ impl MetalBackend {
                     term_base: 0,
                     active_terms: dims.terms as u32,
                     tile_count: chunk.len() as u32,
-                    _pad: 0,
+                    ilv28: u32::from(is_ilv28),
                 };
                 // SAFETY: Metal copies both `params` and `chunk` bytes during call.
                 unsafe {

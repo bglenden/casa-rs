@@ -161,11 +161,19 @@ pub(super) fn run_visibility_batches<'op, 'lock>(
     let fast_accessors = fast_arrays
         .as_ref()
         .and_then(|fast| fast.accessors(context.input.main_table()));
-    for batch_start in (0..row_count).step_by(context.batch_rows.max(1)) {
+    let mut batch_start = 0;
+    let step = context.batch_rows.max(1);
+    while batch_start < row_count {
         context.options.check_cancelled()?;
         #[cfg(feature = "transform-test-hooks")]
         test_hooks::notify(test_hooks::Checkpoint::VisibilityBatchStarted(batch_start));
-        let batch_end = (batch_start + context.batch_rows.max(1)).min(row_count);
+        // Without batch-boundary test hooks, let the fast path pipeline reads
+        // across all remaining strips without draining between batch windows.
+        let fast_end = if cfg!(feature = "transform-test-hooks") {
+            (batch_start + step).min(row_count)
+        } else {
+            row_count
+        };
         let fast_pushed = fast_arrays
             .as_mut()
             .zip(fast_accessors.as_ref())
@@ -173,23 +181,31 @@ pub(super) fn run_visibility_batches<'op, 'lock>(
                 fast.stage_batch(
                     (context.input.main_table(), accessors),
                     (
-                        &context.output_input_rows[batch_start..batch_end],
-                        &context.output_input_ddids[batch_start..batch_end],
+                        &context.output_input_rows[batch_start..fast_end],
+                        &context.output_input_ddids[batch_start..fast_end],
                     ),
                     (context.ddid_to_spw, context.channel_bins),
                     (context.correlations, context.visibility),
                     &mut touched_spws,
-                    (write_session, &context.request.output_ms),
+                    (write_session, &context.request.output_ms, &|| {
+                        context.options.check_cancelled()
+                    }),
                 )
             })
             .transpose()?
             .unwrap_or(0);
-        if fast_pushed == batch_end - batch_start {
+        if fast_pushed == fast_end - batch_start {
             #[cfg(feature = "transform-test-hooks")]
             test_hooks::notify(test_hooks::Checkpoint::VisibilityBatchStaged(batch_start));
+            batch_start = fast_end;
             continue;
         }
         let fallback_start = batch_start + fast_pushed;
+        let batch_end = if cfg!(feature = "transform-test-hooks") {
+            (batch_start + step).min(row_count)
+        } else {
+            (fallback_start + step).min(row_count)
+        };
         let FallbackBlock {
             mut input_block,
             mut group_times,
@@ -268,6 +284,7 @@ pub(super) fn run_visibility_batches<'op, 'lock>(
         }
         #[cfg(feature = "transform-test-hooks")]
         test_hooks::notify(test_hooks::Checkpoint::VisibilityBatchStaged(batch_start));
+        batch_start = batch_end;
     }
     context.options.check_cancelled()?;
     Ok(touched_spws)

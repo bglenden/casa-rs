@@ -147,6 +147,7 @@ pub(crate) struct Device {
     pub rescale_fp: Pipeline,
     pub publish_fp: Pipeline,
     pub fp_to_twosum: Pipeline,
+    pub ilv28_to_twosum: Pipeline,
 }
 
 // SAFETY: Metal documents `MTLDevice`, `MTLCommandQueue` and
@@ -217,6 +218,7 @@ impl Device {
             rescale_fp: pipeline("rescale_fixed_block"),
             publish_fp: pipeline("publish_fixed_to_f32"),
             fp_to_twosum: pipeline("fixed_to_twosum"),
+            ilv28_to_twosum: pipeline("ilv28_to_twosum"),
             library,
             pipelines: RwLock::new(HashMap::new()),
             device,

@@ -76,6 +76,7 @@ pub(super) fn set_selected_flags(
         flag,
         row_policy,
         false,
+        false,
         cancellation,
     )
 }
@@ -89,6 +90,7 @@ pub(super) fn set_selected_flags_with_summary(
     flag: bool,
     row_policy: SelectedFlagRowPolicy,
     compute_summary: bool,
+    direct_persist: bool,
     cancellation: Option<&Cancellation>,
 ) -> Result<ChangeSet, FlaggingError> {
     if selected_rows.is_empty() {
@@ -112,6 +114,7 @@ pub(super) fn set_selected_flags_with_summary(
             flag,
             row_policy,
             compute_summary,
+            direct_persist,
             cancellation,
         );
     }
@@ -234,10 +237,628 @@ fn set_selected_flags_batch(
             _ => true,
         },
         preloaded_flag_rows.as_ref(),
+        None,
         &mut changed,
         cancellation,
     )?;
     Ok(changed)
+}
+
+fn dedup_rows_cow(selected_rows: &[usize]) -> Cow<'_, [usize]> {
+    if selected_rows.windows(2).all(|w| w[0] < w[1]) {
+        Cow::Borrowed(selected_rows)
+    } else {
+        Cow::Owned(unique_selected_rows(selected_rows))
+    }
+}
+
+type PackedFlagSubblock = (Vec<usize>, ArrayD<bool>);
+
+fn read_flag_rows_packed(
+    table: &Table,
+    rows: &[usize],
+    path: &str,
+) -> Result<Option<Vec<PackedFlagSubblock>>, FlaggingError> {
+    if let Some(arr) = tile_scan::read_packed_flag_block(table, rows, path)? {
+        return Ok(Some(vec![(rows.to_vec(), arr)]));
+    }
+    let ddids = match load_i32_cells(table, rows, "DATA_DESC_ID", path) {
+        Ok(ids) => ids,
+        Err(_) => return Ok(None),
+    };
+    let mut by_ddid = BTreeMap::<i32, Vec<usize>>::new();
+    for (&row, ddid) in rows.iter().zip(ddids) {
+        by_ddid.entry(ddid).or_default().push(row);
+    }
+    if by_ddid.len() <= 1 {
+        return Ok(None);
+    }
+    let mut out = Vec::with_capacity(by_ddid.len());
+    for sub_rows in by_ddid.into_values() {
+        let Some(arr) = tile_scan::read_packed_flag_block(table, &sub_rows, path)? else {
+            return Ok(None);
+        };
+        out.push((sub_rows, arr));
+    }
+    Ok(Some(out))
+}
+
+#[inline]
+fn count_flipped_in_row(flags: &[bool], target: bool) -> usize {
+    flags.iter().filter(|&&v| v != target).count()
+}
+
+fn count_flipped_by_row(flat: &[bool], n_rows: usize, cell_len: usize, target: bool) -> Vec<usize> {
+    use rayon::prelude::*;
+    if n_rows >= 1_024 && flat.len() >= 65_536 {
+        flat.par_chunks_exact(cell_len)
+            .map(|row| count_flipped_in_row(row, target))
+            .collect()
+    } else {
+        flat.chunks_exact(cell_len)
+            .map(|row| count_flipped_in_row(row, target))
+            .collect()
+    }
+}
+
+fn emit_flag_stage_checkpoints(
+    row_count: usize,
+    cancellation: Option<&Cancellation>,
+) -> Result<(), FlaggingError> {
+    let batch_rows = FLAG_BATCH_ROWS;
+    #[cfg(feature = "flagdata-test-hooks")]
+    let batch_rows = test_hooks::flag_stage_batch_rows(batch_rows);
+    let mut remaining = row_count;
+    while remaining > 0 {
+        check_cancelled(cancellation)?;
+        let take = remaining.min(batch_rows);
+        #[cfg(feature = "flagdata-test-hooks")]
+        test_hooks::observe(test_hooks::Checkpoint::FlagStageStarted(take));
+        #[cfg(feature = "flagdata-test-hooks")]
+        test_hooks::observe(test_hooks::Checkpoint::FlagStageFinished(take));
+        remaining -= take;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct ChangedWholeRow {
+    row: usize,
+    cell_shape: [usize; 2],
+    flag: bool,
+}
+
+struct CachedBoolFill {
+    shape: [usize; 2],
+    len: usize,
+    flag: bool,
+    buf: Arc<Vec<bool>>,
+}
+
+fn write_whole_rows_direct_bool_grid(
+    ms: &mut MeasurementSet,
+    mut changed_rows: Vec<ChangedWholeRow>,
+    flag_row_policy_updates: Option<Vec<(usize, bool)>>,
+    changed: &mut ChangeSet,
+    cancellation: Option<&Cancellation>,
+) -> Result<(), FlaggingError> {
+    let ms_path = display_ms_path(ms);
+    if changed_rows.is_empty() {
+        return Ok(());
+    }
+    changed_rows.sort_unstable_by_key(|entry| entry.row);
+    emit_flag_stage_checkpoints(changed_rows.len(), cancellation)?;
+
+    let plan_rows: Vec<usize> = changed_rows.iter().map(|e| e.row).collect();
+    let max_flag_bytes = changed_rows
+        .iter()
+        .map(|e| e.cell_shape[0] * e.cell_shape[1])
+        .max()
+        .unwrap_or(0);
+    let flag_row_info = if let Some(target_pairs) = flag_row_policy_updates {
+        let mut by_row = HashMap::with_capacity(target_pairs.len());
+        for (r, v) in target_pairs {
+            by_row.insert(r, v);
+        }
+        let current = load_bool_cells(ms.main_table(), &plan_rows, FLAG_ROW_COLUMN, &ms_path)?;
+        let mut next = Vec::with_capacity(plan_rows.len());
+        let mut flipped = 0usize;
+        for (&row, cur) in plan_rows.iter().zip(current) {
+            let val = by_row.get(&row).copied().unwrap_or(cur);
+            if val != cur {
+                flipped += 1;
+            }
+            next.push(val);
+        }
+        (flipped > 0).then_some((next, flipped))
+    } else {
+        None
+    };
+
+    let mut columns = vec![MeasurementSetWriteColumnPlan {
+        name: FLAG_COLUMN.to_string(),
+        bytes_per_row: max_flag_bytes,
+        mode: MeasurementSetColumnWriteMode::Replace,
+        storage_manager: MeasurementSetColumnStorage::Persisted,
+        tile_shape: None,
+        create_source_column: None,
+    }];
+    if flag_row_info.is_some() {
+        columns.push(MeasurementSetWriteColumnPlan {
+            name: FLAG_ROW_COLUMN.to_string(),
+            bytes_per_row: 1,
+            mode: MeasurementSetColumnWriteMode::Replace,
+            storage_manager: MeasurementSetColumnStorage::Persisted,
+            tile_shape: None,
+            create_source_column: None,
+        });
+    }
+    let resources = MeasurementSetWriteResources::from_system_memory(2).map_err(|error| {
+        FlaggingError::MutateFlags {
+            path: ms_path.clone(),
+            reason: format!("plan direct FLAG mutation: {error}"),
+        }
+    })?;
+    let write_plan =
+        MeasurementSetWritePlan::selected_row_mutation(plan_rows.clone(), columns, resources)
+            .map_err(|error| FlaggingError::MutateFlags {
+                path: ms_path.clone(),
+                reason: format!("plan direct FLAG mutation: {error}"),
+            })?;
+    let batch_rows = write_plan.batch_rows();
+    #[cfg(feature = "flagdata-test-hooks")]
+    test_hooks::observe(test_hooks::Checkpoint::BeforeCommit);
+    check_cancelled(cancellation)?;
+    let mut write_session = start_flag_mutation(ms, write_plan, &ms_path, cancellation)?;
+    let flag_row_vals = flag_row_info.as_ref().map(|(vals, _)| vals.as_slice());
+    let mut offset = 0usize;
+    let mut cached_fill: Option<CachedBoolFill> = None;
+    while offset < changed_rows.len() {
+        check_cancelled(cancellation)?;
+        let chunk_end = (offset + batch_rows).min(changed_rows.len());
+        let chunk = &changed_rows[offset..chunk_end];
+        let shape = chunk[0].cell_shape;
+        let first_flag = chunk[0].flag;
+        let uniform_run_end = offset
+            + chunk
+                .iter()
+                .position(|e| e.cell_shape != shape)
+                .unwrap_or(chunk.len());
+        let (batch_slice, batch_range) =
+            if uniform_run_end - offset >= 64 || uniform_run_end == chunk_end {
+                (
+                    &changed_rows[offset..uniform_run_end],
+                    offset..uniform_run_end,
+                )
+            } else {
+                (chunk, offset..chunk_end)
+            };
+        let uniform_shape =
+            batch_slice.iter().all(|e| e.cell_shape == shape) && shape[0] > 0 && shape[1] > 0;
+        let flag_values = if uniform_shape {
+            let cell_len = shape[0] * shape[1];
+            let all_same_flag = batch_slice.iter().all(|e| e.flag == first_flag);
+            let values = if all_same_flag {
+                if let Some(ref c) = cached_fill
+                    && c.shape == shape
+                    && c.len == batch_slice.len()
+                    && c.flag == first_flag
+                {
+                    Arc::clone(&c.buf)
+                } else {
+                    let buf = Arc::new(vec![first_flag; batch_slice.len() * cell_len]);
+                    cached_fill = Some(CachedBoolFill {
+                        shape,
+                        len: batch_slice.len(),
+                        flag: first_flag,
+                        buf: Arc::clone(&buf),
+                    });
+                    buf
+                }
+            } else {
+                let mut packed = vec![false; batch_slice.len() * cell_len];
+                for (i, entry) in batch_slice.iter().enumerate() {
+                    if entry.flag {
+                        packed[i * cell_len..(i + 1) * cell_len].fill(true);
+                    }
+                }
+                Arc::new(packed)
+            };
+            MeasurementSetMutationColumnValues::BoolGrid {
+                cell_shape: shape,
+                values,
+            }
+        } else {
+            let arrays = batch_slice
+                .iter()
+                .map(|entry| {
+                    ArrayValue::Bool(ArrayD::from_elem(IxDyn(&entry.cell_shape), entry.flag))
+                })
+                .collect();
+            MeasurementSetMutationColumnValues::Arrays(arrays)
+        };
+        let mut batch_columns = vec![MeasurementSetMutationColumnBatch {
+            name: FLAG_COLUMN.to_string(),
+            values: flag_values,
+        }];
+        if let Some(vals) = flag_row_vals {
+            let scalars = vals[batch_range.clone()]
+                .iter()
+                .copied()
+                .map(ScalarValue::Bool)
+                .collect();
+            batch_columns.push(MeasurementSetMutationColumnBatch {
+                name: FLAG_ROW_COLUMN.to_string(),
+                values: MeasurementSetMutationColumnValues::Scalars(scalars),
+            });
+        }
+        write_session
+            .write_mutation_batch(
+                ms,
+                MeasurementSetMutationBatch {
+                    row_indices: plan_rows[batch_range].to_vec(),
+                    columns: batch_columns,
+                },
+            )
+            .map_err(|error| FlaggingError::MutateFlags {
+                path: ms_path.clone(),
+                reason: format!("write direct FLAG batch: {error}"),
+            })?;
+        offset = if uniform_run_end - offset >= 64 || uniform_run_end == chunk_end {
+            uniform_run_end
+        } else {
+            chunk_end
+        };
+    }
+    write_session
+        .finish_mutation()
+        .map_err(|error| FlaggingError::MutateFlags {
+            path: ms_path.clone(),
+            reason: format!("save direct FLAG rows: {error}"),
+        })?;
+    #[cfg(feature = "flagdata-test-hooks")]
+    test_hooks::observe(test_hooks::Checkpoint::MainCommitted);
+    changed.already_persisted = true;
+    changed.changed_rows = plan_rows.len();
+    changed.changed_row_indices = plan_rows;
+    changed.changed_flag_row_rows = flag_row_info.map_or(0, |(_, count)| count);
+    Ok(())
+}
+
+fn set_whole_row_flags_direct(
+    ms: &mut MeasurementSet,
+    unique_rows: &[usize],
+    flag: bool,
+    row_policy: SelectedFlagRowPolicy,
+    compute_summary: bool,
+    cancellation: Option<&Cancellation>,
+) -> Result<Option<ChangeSet>, FlaggingError> {
+    let path = display_ms_path(ms);
+    let mut sorted_rows = if unique_rows.windows(2).all(|w| w[0] < w[1]) {
+        Cow::Borrowed(unique_rows)
+    } else {
+        let mut copy = unique_rows.to_vec();
+        copy.sort_unstable();
+        Cow::Owned(copy)
+    };
+    let rows_slice = sorted_rows.to_mut();
+    let check_all_row_flags = row_policy == SelectedFlagRowPolicy::AllSelectedRows;
+    let mut changed = ChangeSet::default();
+    let mut changed_rows = Vec::new();
+    let mut total_samples = 0usize;
+    let mut flagged_samples = 0usize;
+    let table = ms.main_table();
+    for chunk in rows_slice.chunks(tile_scan::TILE_SCAN_BLOCK_ROWS) {
+        check_cancelled(cancellation)?;
+        let Some(subblocks) = read_flag_rows_packed(table, chunk, &path)? else {
+            return Ok(None);
+        };
+        let chunk_flag_rows = if check_all_row_flags {
+            let vals = load_bool_cells(table, chunk, FLAG_ROW_COLUMN, &path)?;
+            let mut map = HashMap::with_capacity(chunk.len());
+            for (&r, v) in chunk.iter().zip(vals) {
+                map.insert(r, v);
+            }
+            Some(map)
+        } else {
+            None
+        };
+        for (sub_rows, arr) in subblocks {
+            let shape = arr.shape();
+            let [n_corr, n_chan] = [shape[0], shape[1]];
+            let cell_len = n_corr * n_chan;
+            if cell_len == 0 {
+                continue;
+            }
+            let flat = arr.as_slice_memory_order().expect("checked layout");
+            let flipped_counts = count_flipped_by_row(flat, sub_rows.len(), cell_len, flag);
+            for (&row, flipped) in sub_rows.iter().zip(flipped_counts) {
+                if compute_summary {
+                    total_samples += cell_len;
+                    if flag {
+                        flagged_samples += cell_len;
+                    }
+                }
+                if flipped > 0 {
+                    changed.changed_samples += flipped;
+                    changed_rows.push(ChangedWholeRow {
+                        row,
+                        cell_shape: [n_corr, n_chan],
+                        flag,
+                    });
+                } else if check_all_row_flags
+                    && chunk_flag_rows
+                        .as_ref()
+                        .is_some_and(|m| m.get(&row).copied() != Some(flag))
+                {
+                    changed_rows.push(ChangedWholeRow {
+                        row,
+                        cell_shape: [n_corr, n_chan],
+                        flag,
+                    });
+                }
+            }
+        }
+    }
+    if compute_summary {
+        changed.summary = Some(FlagSummary {
+            flagged_samples,
+            total_samples,
+        });
+    }
+    let flag_row_targets = (row_policy != SelectedFlagRowPolicy::Preserve
+        && !changed_rows.is_empty())
+    .then(|| changed_rows.iter().map(|e| (e.row, flag)).collect());
+    write_whole_rows_direct_bool_grid(
+        ms,
+        changed_rows,
+        flag_row_targets,
+        &mut changed,
+        cancellation,
+    )?;
+    Ok(Some(changed))
+}
+
+pub(super) struct WholeRowManualCmd<'a> {
+    pub(super) rows: &'a [usize],
+    pub(super) flag: bool,
+    pub(super) row_policy: SelectedFlagRowPolicy,
+    pub(super) want_summary: bool,
+}
+
+/// Replay a contiguous sequence of whole-row `manual` commands against a single
+/// ascending packed read of the union of touched rows, then stage (or directly
+/// persist) the final row values once. Returns `Ok(None)` when any block falls
+/// outside the packed `Bool` layout so the caller can fall back cleanly.
+pub(super) fn apply_whole_row_manual_sequence(
+    ms: &mut MeasurementSet,
+    commands: &[WholeRowManualCmd<'_>],
+    direct_persist: bool,
+    cancellation: Option<&Cancellation>,
+) -> Result<Option<Vec<ChangeSet>>, FlaggingError> {
+    if commands.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let path = display_ms_path(ms);
+    let mut union_rows: Vec<usize> = commands
+        .iter()
+        .flat_map(|c| c.rows.iter().copied())
+        .collect();
+    if union_rows.is_empty() {
+        return Ok(Some(
+            commands
+                .iter()
+                .map(|c| ChangeSet {
+                    summary: c.want_summary.then_some(FlagSummary {
+                        flagged_samples: 0,
+                        total_samples: 0,
+                    }),
+                    ..ChangeSet::default()
+                })
+                .collect(),
+        ));
+    }
+    union_rows.sort_unstable();
+    union_rows.dedup();
+    let n_union = union_rows.len();
+    let mut cell_shapes = vec![[0usize; 2]; n_union];
+    let mut cur_flagged = vec![0usize; n_union];
+    let table = ms.main_table();
+    let mut chunk_start = 0usize;
+    for chunk in union_rows.chunks(tile_scan::TILE_SCAN_BLOCK_ROWS) {
+        check_cancelled(cancellation)?;
+        let Some(subblocks) = read_flag_rows_packed(table, chunk, &path)? else {
+            return Ok(None);
+        };
+        let multi_subblock = subblocks.len() > 1;
+        for (sub_rows, arr) in subblocks {
+            let shape = arr.shape();
+            let [n_corr, n_chan] = [shape[0], shape[1]];
+            let cell_len = n_corr * n_chan;
+            let flat = arr.as_slice_memory_order().expect("checked layout");
+            let flagged_counts = if cell_len == 0 {
+                vec![0usize; sub_rows.len()]
+            } else {
+                count_flipped_by_row(flat, sub_rows.len(), cell_len, false)
+            };
+            for (local_idx, (row, cnt)) in sub_rows.into_iter().zip(flagged_counts).enumerate() {
+                let idx = if !multi_subblock {
+                    chunk_start + local_idx
+                } else {
+                    chunk_start + chunk.binary_search(&row).expect("row in chunk")
+                };
+                cell_shapes[idx] = [n_corr, n_chan];
+                cur_flagged[idx] = cnt;
+            }
+        }
+        chunk_start += chunk.len();
+    }
+    let need_flag_row = commands
+        .iter()
+        .any(|c| c.row_policy != SelectedFlagRowPolicy::Preserve);
+    let mut cur_flag_row = if need_flag_row {
+        load_bool_cells(table, &union_rows, FLAG_ROW_COLUMN, &path)?
+    } else {
+        vec![false; n_union]
+    };
+    let mut final_flag: Vec<Option<bool>> = vec![None; n_union];
+    let mut final_flag_row: Vec<Option<bool>> = vec![None; n_union];
+    let mut results = Vec::with_capacity(commands.len());
+    for cmd in commands {
+        check_cancelled(cancellation)?;
+        let unique = dedup_rows_cow(cmd.rows);
+        let want_summary = cmd.want_summary && unique.len() == cmd.rows.len();
+        let mut cs = ChangeSet::default();
+        let mut total_samples = 0usize;
+        let mut flagged_samples = 0usize;
+        let check_all = cmd.row_policy == SelectedFlagRowPolicy::AllSelectedRows;
+        let update_fr = cmd.row_policy != SelectedFlagRowPolicy::Preserve;
+        for &row in unique.iter() {
+            let u = union_rows.binary_search(&row).expect("row in union");
+            let [nc, nk] = cell_shapes[u];
+            let cell_len = nc * nk;
+            if cell_len == 0 {
+                continue;
+            }
+            if want_summary {
+                total_samples += cell_len;
+                if cmd.flag {
+                    flagged_samples += cell_len;
+                }
+            }
+            let flipped = if cmd.flag {
+                cell_len - cur_flagged[u]
+            } else {
+                cur_flagged[u]
+            };
+            let fr_mismatch = check_all && cur_flag_row[u] != cmd.flag;
+            if flipped > 0 {
+                cur_flagged[u] = if cmd.flag { cell_len } else { 0 };
+                cs.changed_samples += flipped;
+                cs.changed_row_indices.push(row);
+                final_flag[u] = Some(cmd.flag);
+            } else if fr_mismatch {
+                cs.changed_row_indices.push(row);
+                if final_flag[u].is_none() {
+                    final_flag[u] = Some(cmd.flag);
+                }
+            }
+            if update_fr && (flipped > 0 || fr_mismatch) && cur_flag_row[u] != cmd.flag {
+                cur_flag_row[u] = cmd.flag;
+                final_flag_row[u] = Some(cmd.flag);
+                cs.changed_flag_row_rows += 1;
+            }
+        }
+        cs.changed_rows = cs.changed_row_indices.len();
+        if want_summary {
+            cs.summary = Some(FlagSummary {
+                flagged_samples,
+                total_samples,
+            });
+        }
+        results.push(cs);
+    }
+
+    let changed_rows: Vec<ChangedWholeRow> = final_flag
+        .iter()
+        .enumerate()
+        .filter_map(|(u, fl)| {
+            fl.map(|flag| ChangedWholeRow {
+                row: union_rows[u],
+                cell_shape: cell_shapes[u],
+                flag,
+            })
+        })
+        .collect();
+    if changed_rows.is_empty() {
+        return Ok(Some(results));
+    }
+    if direct_persist && ms.path().is_some() {
+        let fr_targets = need_flag_row.then(|| {
+            final_flag_row
+                .iter()
+                .enumerate()
+                .filter_map(|(u, v)| v.map(|b| (union_rows[u], b)))
+                .collect()
+        });
+        let mut sink = ChangeSet::default();
+        write_whole_rows_direct_bool_grid(ms, changed_rows, fr_targets, &mut sink, cancellation)?;
+        for cs in &mut results {
+            cs.already_persisted = true;
+        }
+        return Ok(Some(results));
+    }
+
+    let fr_updates: Vec<(usize, bool)> = final_flag_row
+        .iter()
+        .enumerate()
+        .filter_map(|(u, v)| v.map(|b| (union_rows[u], b)))
+        .collect();
+    stage_uniform_whole_rows(ms, &changed_rows, &fr_updates, &path, cancellation)?;
+    Ok(Some(results))
+}
+
+fn stage_uniform_whole_rows(
+    ms: &mut MeasurementSet,
+    changed_rows: &[ChangedWholeRow],
+    flag_row_updates: &[(usize, bool)],
+    path: &str,
+    cancellation: Option<&Cancellation>,
+) -> Result<(), FlaggingError> {
+    let write_flag_row = !flag_row_updates.is_empty();
+    ms.main_table_mut()
+        .reserve_array_cell_updates(FLAG_COLUMN, changed_rows.len());
+    let columns: &[&str] = if write_flag_row {
+        &[FLAG_COLUMN, FLAG_ROW_COLUMN]
+    } else {
+        &[FLAG_COLUMN]
+    };
+    let mut writer = ms
+        .main_table_mut()
+        .row_accessor_mut()
+        .prepare(columns)
+        .map_err(|source| FlaggingError::MutateFlags {
+            path: path.to_owned(),
+            reason: format!("prepare flag updates: {source}"),
+        })?;
+    let flag_slot = writer
+        .column_index(FLAG_COLUMN)
+        .expect("prepared FLAG slot");
+    let flag_row_slot = writer.column_index(FLAG_ROW_COLUMN);
+    let batch_rows = FLAG_BATCH_ROWS;
+    #[cfg(feature = "flagdata-test-hooks")]
+    let batch_rows = test_hooks::flag_stage_batch_rows(batch_rows);
+    for batch in changed_rows.chunks(batch_rows) {
+        check_cancelled(cancellation)?;
+        #[cfg(feature = "flagdata-test-hooks")]
+        test_hooks::observe(test_hooks::Checkpoint::FlagStageStarted(batch.len()));
+        for entry in batch {
+            let arr = ArrayD::from_elem(IxDyn(&entry.cell_shape), entry.flag);
+            writer
+                .seek(entry.row)
+                .and_then(|()| writer.set_value_at(flag_slot, Value::Array(ArrayValue::Bool(arr))))
+                .map_err(|source| FlaggingError::MutateFlags {
+                    path: path.to_owned(),
+                    reason: format!("write FLAG row {}: {source}", entry.row),
+                })?;
+        }
+        #[cfg(feature = "flagdata-test-hooks")]
+        test_hooks::observe(test_hooks::Checkpoint::FlagStageFinished(batch.len()));
+    }
+    for batch in flag_row_updates.chunks(batch_rows) {
+        check_cancelled(cancellation)?;
+        let slot = flag_row_slot.expect("prepared FLAG_ROW slot");
+        for &(row, val) in batch {
+            writer
+                .seek(row)
+                .and_then(|()| writer.set_value_at(slot, Value::Scalar(ScalarValue::Bool(val))))
+                .map_err(|source| FlaggingError::MutateFlags {
+                    path: path.to_owned(),
+                    reason: format!("write FLAG_ROW row {row}: {source}"),
+                })?;
+        }
+    }
+    Ok(())
 }
 
 fn set_whole_row_flags(
@@ -246,10 +867,24 @@ fn set_whole_row_flags(
     flag: bool,
     row_policy: SelectedFlagRowPolicy,
     compute_summary: bool,
+    direct_persist: bool,
     cancellation: Option<&Cancellation>,
 ) -> Result<ChangeSet, FlaggingError> {
-    let unique_rows = unique_selected_rows(selected_rows);
+    let unique_rows = dedup_rows_cow(selected_rows);
     let want_summary = compute_summary && unique_rows.len() == selected_rows.len();
+    if direct_persist
+        && ms.path().is_some()
+        && let Some(done) = set_whole_row_flags_direct(
+            ms,
+            &unique_rows,
+            flag,
+            row_policy,
+            want_summary,
+            cancellation,
+        )?
+    {
+        return Ok(done);
+    }
     let mut all_summarized = want_summary;
     let mut total = ChangeSet::default();
     for batch in unique_rows.chunks(WRITE_FLAG_BATCH_ROWS) {
@@ -292,14 +927,13 @@ fn set_whole_row_flags_batch(
     let mut updates = BTreeMap::new();
     let mut touched_rows = std::collections::BTreeSet::new();
     let mut changed = ChangeSet::default();
-    let mut seen_rows = std::collections::HashSet::with_capacity(selected_rows.len());
     let mut total_samples = 0usize;
     let mut flagged_samples = 0usize;
     for (index, (&row, mut flags)) in selected_rows.iter().zip(flag_cells).enumerate() {
         if index % 1024 == 0 {
             check_cancelled(cancellation)?;
         }
-        if !seen_rows.insert(row) || flags.is_empty() {
+        if flags.is_empty() {
             continue;
         }
         if compute_summary {
@@ -337,6 +971,7 @@ fn set_whole_row_flags_batch(
         touched_rows,
         |_| row_policy != SelectedFlagRowPolicy::Preserve,
         preloaded_flag_rows.as_ref(),
+        Some(flag),
         &mut changed,
         cancellation,
     )?;
@@ -427,17 +1062,20 @@ pub(super) fn write_touched_flag_updates(
         touched_rows,
         update_flag_row,
         None,
+        None,
         changed,
         None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stage_touched_flag_updates_inner(
     ms: &mut MeasurementSet,
     mut updates: std::collections::BTreeMap<usize, ArrayD<bool>>,
     touched_rows: std::collections::BTreeSet<usize>,
     update_flag_row: impl Fn(usize) -> bool,
     preloaded_flag_rows: Option<&BTreeMap<usize, bool>>,
+    known_uniform_flag: Option<bool>,
     changed: &mut ChangeSet,
     cancellation: Option<&Cancellation>,
 ) -> Result<(), FlaggingError> {
@@ -460,7 +1098,10 @@ fn stage_touched_flag_updates_inner(
         let selected: Vec<(usize, bool)> = prepared
             .iter()
             .filter(|(row, _)| update_flag_row(*row))
-            .map(|(row, flags)| (*row, flags.iter().all(|flag| *flag)))
+            .map(|(row, flags)| {
+                let row_val = known_uniform_flag.unwrap_or_else(|| flags.iter().all(|flag| *flag));
+                (*row, row_val)
+            })
             .collect();
         if selected.is_empty() {
             Vec::new()

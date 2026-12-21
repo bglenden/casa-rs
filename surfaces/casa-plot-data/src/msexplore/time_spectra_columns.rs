@@ -12,7 +12,7 @@ use casa_mstransform::{PlotTimeGroups, WeightKind};
 use ndarray::ArrayD;
 
 use super::plotms_columns;
-pub(super) use super::time_spectra_io::{Packed1D, SeriesSink, SeriesStats, read_block_uvw};
+pub(super) use super::time_spectra_io::{Packed1D, SeriesSink, SeriesStats};
 use super::time_spectra_spectral::{
     BucketCols, ChannelShape, DENSE_BUCKET_LIMIT, MetaColumns, ScopeDims, TimeBounds,
     batch_slot_budget, order_groups_by_panel,
@@ -242,16 +242,30 @@ impl BlockVis {
         let table = ms.main_table();
         let expected_shape = [n_corr, n_chan, rows.len()];
         let expected_strides = [1isize, n_corr as isize, (n_corr * n_chan) as isize];
-        let data_arr = table
-            .column_accessor(cols.data)
-            .and_then(|c| c.packed_2d_cells_uncached(rows))
-            .map_err(|e| e.to_string())?;
-        let flag_arr = table
-            .column_accessor("FLAG")
-            .and_then(|c| c.packed_2d_cells_uncached(rows))
-            .map_err(|e| e.to_string())?;
+        let read_col = |name: &str| {
+            table
+                .column_accessor(name)
+                .and_then(|c| c.packed_2d_cells_uncached(rows))
+                .map_err(|e| e.to_string())
+        };
+        let (data_res, flag_res, model_res) = if rows.len() >= 128 {
+            std::thread::scope(|s| {
+                let h_flag = s.spawn(|| read_col("FLAG"));
+                let h_model = cols.model.map(|col| s.spawn(move || read_col(col)));
+                let data_res = read_col(cols.data);
+                let flag_res = h_flag.join().expect("packed FLAG reader thread");
+                let model_res = h_model.map(|h| h.join().expect("packed MODEL reader thread"));
+                (data_res, flag_res, model_res)
+            })
+        } else {
+            (
+                read_col(cols.data),
+                read_col("FLAG"),
+                cols.model.map(read_col),
+            )
+        };
         let (Some(ArrayValue::Complex32(data)), Some(ArrayValue::Bool(flags))) =
-            (data_arr, flag_arr)
+            (data_res?, flag_res?)
         else {
             return Ok(Self::Fallback {
                 rows: rows.to_vec(),
@@ -268,27 +282,21 @@ impl BlockVis {
                 rows: rows.to_vec(),
             });
         }
-        let model = match cols.model {
-            Some(col) => {
-                let arr = table
-                    .column_accessor(col)
-                    .and_then(|c| c.packed_2d_cells_uncached(rows))
-                    .map_err(|e| e.to_string())?;
-                match arr {
-                    Some(ArrayValue::Complex32(m))
-                        if m.shape() == expected_shape
-                            && m.strides() == expected_strides
-                            && m.as_slice_memory_order().is_some() =>
-                    {
-                        Some(m)
-                    }
-                    _ => {
-                        return Ok(Self::Fallback {
-                            rows: rows.to_vec(),
-                        });
-                    }
+        let model = match model_res {
+            Some(res) => match res? {
+                Some(ArrayValue::Complex32(m))
+                    if m.shape() == expected_shape
+                        && m.strides() == expected_strides
+                        && m.as_slice_memory_order().is_some() =>
+                {
+                    Some(m)
                 }
-            }
+                _ => {
+                    return Ok(Self::Fallback {
+                        rows: rows.to_vec(),
+                    });
+                }
+            },
             None => None,
         };
         let weight_spectrum = if cols.has_weight_spectrum {

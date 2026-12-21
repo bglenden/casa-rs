@@ -16,7 +16,7 @@ const ZERO_VALUES: [Complex32; 4] = [Complex32::new(0.0, 0.0); 4];
 const ZERO_WEIGHTS: [f32; 4] = [0.0; 4];
 
 use super::PlacingStages;
-use super::chunk::{Chunk, ChunkShape};
+use super::chunk::{Chunk, ChunkShape, MAX_PARTIAL_FLAG_CELLS};
 use crate::pass::block::{cell_of, row_at};
 use crate::pass::cube_weights::{BlockChannelMapping, CubeWeightStore};
 use crate::pass::partition::Router;
@@ -118,11 +118,16 @@ impl Placer<'_, '_, '_> {
         chunk.cell_indices.clear();
         chunk.linear_pairs[..owners].iter_mut().for_each(Vec::clear);
         chunk.has_partial_flags = false;
+        chunk.partial_flag_cells.clear();
+        chunk.partial_flag_overflow = false;
         chunk.missed_rows.clear();
         chunk.row_work.clear();
         if let Some(rows) = grid_rows {
             chunk.row_work.resize(rows, 0);
         }
+        let all_planes = planes.start == 0 && planes.end >= target.operator.basis().planes();
+        let trivial_single_owner =
+            owners == 1 && !route_weight && grid_rows.is_none() && all_planes;
         let model_planes = fused_linear_metal.then(|| {
             target
                 .resampler
@@ -141,6 +146,8 @@ impl Placer<'_, '_, '_> {
                 row_work,
                 row_weights,
                 has_partial_flags,
+                partial_flag_cells,
+                partial_flag_overflow,
                 missed_rows,
             ) = (
                 &mut chunk.owned,
@@ -151,6 +158,8 @@ impl Placer<'_, '_, '_> {
                 &mut chunk.row_work,
                 &mut chunk.row_weights,
                 &mut chunk.has_partial_flags,
+                &mut chunk.partial_flag_cells,
+                &mut chunk.partial_flag_overflow,
                 &mut chunk.missed_rows,
             );
             let slots = if let Some(store) = cube_weights {
@@ -174,6 +183,10 @@ impl Placer<'_, '_, '_> {
             let mut row_samples = 0;
             let mut keep = |placement: &Placement, values: &[Complex32], weights: &[f32]| {
                 row_samples += 1;
+                if trivial_single_owner {
+                    *placed += 1;
+                    return Some(0);
+                }
                 if !planes.contains(placement.plane) {
                     return None;
                 }
@@ -201,6 +214,8 @@ impl Placer<'_, '_, '_> {
                     owned,
                     cell_indices,
                     has_partial_flags,
+                    partial_flag_cells,
+                    partial_flag_overflow,
                     missed_rows,
                 )?;
             } else if fused_linear_metal {
@@ -280,6 +295,8 @@ impl Placer<'_, '_, '_> {
         owned: &mut [SampleBuffer],
         cell_indices: &mut Vec<u32>,
         has_partial_flags: &mut bool,
+        partial_flag_cells: &mut Vec<(u32, u8)>,
+        partial_flag_overflow: &mut bool,
         missed_rows: &mut Vec<usize>,
     ) -> Result<(), PassError> {
         let first_cell = cell_of(position, channels);
@@ -313,6 +330,8 @@ impl Placer<'_, '_, '_> {
                         owned,
                         cell_indices,
                         has_partial_flags,
+                        partial_flag_cells,
+                        partial_flag_overflow,
                         missed_rows,
                     );
                     next_ch = ch + 1;
@@ -327,6 +346,8 @@ impl Placer<'_, '_, '_> {
                 owned,
                 cell_indices,
                 has_partial_flags,
+                partial_flag_cells,
+                partial_flag_overflow,
                 missed_rows,
             );
             return Ok(());
@@ -356,6 +377,7 @@ impl Placer<'_, '_, '_> {
                     .count();
                 if flagged > 0 && flagged < npol {
                     *has_partial_flags = true;
+                    *partial_flag_overflow = true;
                 }
                 if flagged < npol {
                     unflagged_ch += 1;
@@ -382,12 +404,15 @@ struct DirectMissContext<'a, 'p> {
 }
 
 impl DirectMissContext<'_, '_> {
+    #[allow(clippy::too_many_arguments)]
     fn emit_skipped(
         &mut self,
         range: std::ops::Range<usize>,
         owned: &mut [SampleBuffer],
         cell_indices: &mut Vec<u32>,
         has_partial_flags: &mut bool,
+        partial_flag_cells: &mut Vec<(u32, u8)>,
+        partial_flag_overflow: &mut bool,
         missed_rows: &mut Vec<usize>,
     ) {
         if !self.active_row || *self.fell_back || !self.planes.contains(0) || range.is_empty() {
@@ -398,10 +423,19 @@ impl DirectMissContext<'_, '_> {
         let basis = self.target.operator.basis();
         let npol = self.npol;
         for skip_ch in range {
-            let flagged = self.native.flags[skip_ch * npol..(skip_ch + 1) * npol]
+            let mut flagged = 0usize;
+            let mut mask = 0u8;
+            for (pol, &flag) in self.native.flags[skip_ch * npol..(skip_ch + 1) * npol]
                 .iter()
-                .filter(|&&flag| flag)
-                .count();
+                .enumerate()
+            {
+                if flag {
+                    flagged += 1;
+                    if pol < 8 {
+                        mask |= 1u8 << pol;
+                    }
+                }
+            }
             if flagged == npol {
                 continue;
             }
@@ -414,11 +448,21 @@ impl DirectMissContext<'_, '_> {
             };
             match placer.locate(cf, geometry, basis, self.native, skip_ch) {
                 DirectMiss::Place(placement) => {
+                    let cell = self.first_cell + skip_ch as u32;
                     if flagged > 0 {
                         *has_partial_flags = true;
+                        if npol <= 8 && !*partial_flag_overflow {
+                            if partial_flag_cells.len() < MAX_PARTIAL_FLAG_CELLS {
+                                partial_flag_cells.push((cell, mask));
+                            } else {
+                                *partial_flag_overflow = true;
+                            }
+                        } else {
+                            *partial_flag_overflow = true;
+                        }
                     }
                     owned[0].push(placement, &ZERO_VALUES[..npol], &ZERO_WEIGHTS[..npol]);
-                    cell_indices.push(self.first_cell + skip_ch as u32);
+                    cell_indices.push(cell);
                 }
                 DirectMiss::Skip => {}
                 DirectMiss::Fallback => {

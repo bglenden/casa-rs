@@ -556,3 +556,199 @@ fn variable_array_batches_stay_near_target_under_large_budget() {
         plan.maximum_resident_bytes
     );
 }
+
+#[test]
+fn skip_create_source_copy_preserves_partial_and_overwrites_full_selection() {
+    use crate::MeasurementSetBuilder;
+    use crate::schema::main_table::VisibilityDataColumn;
+    use casa_core::ArrayValue;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let create_ms = |name: &str| {
+        let path = dir.path().join(name);
+        let plan = MeasurementSetWritePlan::visibility_creation(
+            4,
+            2,
+            4,
+            "VLA",
+            MeasurementSetWriteResources {
+                available_bytes: 32 * 1024 * 1024,
+                maximum_live_batches: 2,
+                tiled_column_buffer_bytes: 4096,
+            },
+        )
+        .expect("plan");
+        let target = MeasurementSetCreateTarget::prepare(&path, false).expect("target");
+        let mut ms = MeasurementSet::create(
+            target.staging_path(),
+            MeasurementSetBuilder::new()
+                .with_main_column(crate::schema::main_table::OptionalMainColumn::Data),
+        )
+        .expect("ms");
+        fs::create_dir_all(target.staging_path()).expect("staging dir");
+        let mut session =
+            MeasurementSetWriteSession::start(target.staging_path(), plan).expect("start");
+        for (column, value) in [
+            ("ANTENNA1", ScalarValue::Int32(0)),
+            ("ANTENNA2", ScalarValue::Int32(1)),
+            ("ARRAY_ID", ScalarValue::Int32(0)),
+            ("DATA_DESC_ID", ScalarValue::Int32(0)),
+            ("EXPOSURE", ScalarValue::Float64(1.0)),
+            ("FEED1", ScalarValue::Int32(0)),
+            ("FEED2", ScalarValue::Int32(0)),
+            ("FIELD_ID", ScalarValue::Int32(0)),
+            ("FLAG_ROW", ScalarValue::Bool(false)),
+            ("INTERVAL", ScalarValue::Float64(1.0)),
+            ("OBSERVATION_ID", ScalarValue::Int32(0)),
+            ("PROCESSOR_ID", ScalarValue::Int32(0)),
+            ("SCAN_NUMBER", ScalarValue::Int32(1)),
+            ("STATE_ID", ScalarValue::Int32(0)),
+            ("TIME", ScalarValue::Float64(10.0)),
+            ("TIME_CENTROID", ScalarValue::Float64(10.0)),
+        ] {
+            let id = session.scalar_column(column).expect("scalar column");
+            session
+                .push_repeated_scalar(id, Some(value), 4)
+                .expect("push scalar");
+        }
+        let data: Vec<Complex32> = (0..32)
+            .map(|i| Complex32::new(10.0 + i as f32, -(i as f32)))
+            .collect();
+        session
+            .send_visibility_columns(VisibilityColumns {
+                data: data.clone(),
+                flag_row: vec![false; 4],
+                uvw: vec![[0.0; 3]; 4],
+                ..VisibilityColumns::default()
+            })
+            .expect("send");
+        let mut overrides = ColumnOverrides::for_row_count(4);
+        for column in ["DATA", "FLAG", "FLAG_CATEGORY", "UVW", "WEIGHT", "SIGMA"] {
+            overrides.insert_deferred(column);
+        }
+        session.save_and_finish(&mut ms, &overrides).expect("save");
+        target.commit().expect("commit");
+        let mut ms = MeasurementSet::open(&path).expect("open");
+        let col_def = *VisibilityDataColumn::CorrectedData
+            .optional_column()
+            .column_def();
+        let schema = crate::build_table_schema(&[col_def]).expect("schema");
+        let col = schema
+            .column("CORRECTED_DATA")
+            .expect("CORRECTED_DATA")
+            .clone();
+        ms.main_table_mut().add_column(col, None).expect("add col");
+        (ms, data)
+    };
+    let (mut partial_ms, orig) = create_ms("partial.ms");
+    let partial_plan = MeasurementSetWritePlan::selected_row_mutation(
+        vec![0],
+        vec![MeasurementSetWriteColumnPlan {
+            name: "CORRECTED_DATA".to_string(),
+            bytes_per_row: 64,
+            mode: MeasurementSetColumnWriteMode::Create,
+            storage_manager: MeasurementSetColumnStorage::TiledShape,
+            tile_shape: None,
+            create_source_column: Some("DATA".to_string()),
+        }],
+        MeasurementSetWriteResources {
+            available_bytes: 32 * 1024 * 1024,
+            maximum_live_batches: 2,
+            tiled_column_buffer_bytes: 4096,
+        },
+    )
+    .expect("partial plan")
+    .with_skip_create_source_copy(true);
+    MeasurementSetWriteSession::mutate_selected_rows(
+        &mut partial_ms,
+        partial_plan,
+        None,
+        |e| e,
+        |session, ms| {
+            session.write_mutation_batch(
+                ms,
+                MeasurementSetMutationBatch {
+                    row_indices: vec![0],
+                    columns: vec![MeasurementSetMutationColumnBatch {
+                        name: "CORRECTED_DATA".to_string(),
+                        values: MeasurementSetMutationColumnValues::Complex32Grid {
+                            cell_shape: [2, 4],
+                            values: Arc::new(vec![Complex32::new(99.0, -1.0); 8]),
+                        },
+                    }],
+                },
+            )
+        },
+    )
+    .expect("partial mutate");
+    let row0 = partial_ms
+        .main_table()
+        .column_accessor("CORRECTED_DATA")
+        .unwrap()
+        .array_cells_owned_uncached(&[0, 1])
+        .unwrap();
+    let Some(ArrayValue::Complex32(r0)) = &row0[0] else {
+        panic!("missing row 0");
+    };
+    let Some(ArrayValue::Complex32(r1)) = &row0[1] else {
+        panic!("missing row 1");
+    };
+    assert!(r0.iter().all(|&v| v == Complex32::new(99.0, -1.0)));
+    assert_eq!(r1.as_slice_memory_order().unwrap(), &orig[8..16]);
+
+    let (mut full_ms, _) = create_ms("full.ms");
+    let full_vals: Vec<Complex32> = (0..32)
+        .map(|i| Complex32::new(200.0 + i as f32, i as f32))
+        .collect();
+    let full_plan = MeasurementSetWritePlan::selected_row_mutation(
+        vec![0, 1, 2, 3],
+        vec![MeasurementSetWriteColumnPlan {
+            name: "CORRECTED_DATA".to_string(),
+            bytes_per_row: 64,
+            mode: MeasurementSetColumnWriteMode::Create,
+            storage_manager: MeasurementSetColumnStorage::TiledShape,
+            tile_shape: None,
+            create_source_column: Some("DATA".to_string()),
+        }],
+        MeasurementSetWriteResources {
+            available_bytes: 32 * 1024 * 1024,
+            maximum_live_batches: 2,
+            tiled_column_buffer_bytes: 4096,
+        },
+    )
+    .expect("full plan")
+    .with_skip_create_source_copy(true);
+    MeasurementSetWriteSession::mutate_selected_rows(
+        &mut full_ms,
+        full_plan,
+        None,
+        |e| e,
+        |session, ms| {
+            session.write_mutation_batch(
+                ms,
+                MeasurementSetMutationBatch {
+                    row_indices: vec![0, 1, 2, 3],
+                    columns: vec![MeasurementSetMutationColumnBatch {
+                        name: "CORRECTED_DATA".to_string(),
+                        values: MeasurementSetMutationColumnValues::Complex32Grid {
+                            cell_shape: [2, 4],
+                            values: Arc::new(full_vals.clone()),
+                        },
+                    }],
+                },
+            )
+        },
+    )
+    .expect("full mutate");
+    let all = full_ms
+        .main_table()
+        .column_accessor("CORRECTED_DATA")
+        .unwrap()
+        .packed_2d_cells_uncached(&[0, 1, 2, 3])
+        .unwrap()
+        .unwrap();
+    let ArrayValue::Complex32(arr) = all else {
+        panic!("expected Complex32");
+    };
+    assert_eq!(arr.as_slice_memory_order().unwrap(), full_vals.as_slice());
+}

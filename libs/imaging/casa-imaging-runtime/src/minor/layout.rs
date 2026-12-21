@@ -1109,8 +1109,8 @@ mod tests {
     #[test]
     fn lone_plane_concurrent_convolutions_bound_b3_and_many_scale_multiscale() {
         let full = full_masks();
-        // B3: 4096^2 MT-MFS (nterms 2, scales 0, 5, 12): without per-pixel
-        // TaylorState::coefficients planes, 4 convolution lanes now bound the
+        // B3: 4096^2 MT-MFS (nterms 2, scales 0, 5, 12): f32 RHS with no
+        // per-pixel coefficient or work planes; 4 convolution lanes bound the
         // concurrent RHS spectra plus owned FFTW plans and lane overhead.
         let b3 = MinorLayout {
             planes: 1,

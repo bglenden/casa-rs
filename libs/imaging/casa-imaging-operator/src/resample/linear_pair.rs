@@ -5,7 +5,7 @@
 use num_complex::Complex32;
 
 use super::fine_grid::IntegralWidths;
-use super::weights::{cube_source_channel, sample_weight};
+use super::weights::{ZERO_WEIGHT_BITS, cube_source_channel, sample_weight};
 use super::{
     NativeRow, Order, RowPlacing, Sampling, Source as SampleSource, SpectralAxis,
     SpectralResampler, WeightSlots, is_autocorrelation, locate_sample,
@@ -664,6 +664,7 @@ struct EmitState<'a> {
     vals: [Complex32; 4],
     wts: [f32; 4],
     stored: Option<&'a [f32]>,
+    cube_slots: Option<WeightSlots<'a>>,
     d_axis: Option<&'a SpectralAxis>,
     weighting: &'a WeightingGeneration,
     nat_fast: bool,
@@ -692,6 +693,10 @@ fn emit_gen(
     };
     let wt = if let Some(s) = st.stored {
         s[cube_source_channel(src)]
+    } else if let Some(slot) = st.cube_slots
+        && let Some(cached) = slot.cached_cube_weight(cube_source_channel(src))
+    {
+        cached
     } else if st.nat_fast {
         if el {
             nat_wt(pl.row.weights, npol, left)
@@ -702,7 +707,11 @@ fn emit_gen(
             l + (nat_wt(pl.row.weights, npol, left + 1) - l) * rf as f32
         }
     } else {
-        sample_weight(st.weighting, pl.row, npol, src, &p, st.d_axis, st.wt_ctx)
+        let w = sample_weight(st.weighting, pl.row, npol, src, &p, st.d_axis, st.wt_ctx);
+        if let Some(slot) = st.cube_slots {
+            slot.keep_cached_cube(cube_source_channel(src), w);
+        }
+        w
     };
     if wt <= 0.0 {
         return true;
@@ -829,13 +838,24 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool>(
                 break;
             }
             let rf = ((f - lhz) / span).clamp(0.0, 1.0);
-            if int_ok && rf > f64::EPSILON && rf < 1.0 - f64::EPSILON {
+            if int_ok {
                 let s = f / SPEED_OF_LIGHT_M_PER_S;
                 let (u, v) = (uvw[0] * s, uvw[1] * s);
                 let (x, y) = ((u * sx + hnx).round() as i64, (v * sy + hny).round() as i64);
                 if x - hx >= 0 && x + hx < nx && y - hy >= 0 && y + hy < ny {
+                    let (el, er) = (rf <= f64::EPSILON, rf >= 1.0 - f64::EPSILON);
                     let wt = if USE_STORED {
-                        if rf > 0.5 { wr } else { wl }
+                        if el {
+                            wl
+                        } else if er || rf > 0.5 {
+                            wr
+                        } else {
+                            wl
+                        }
+                    } else if el {
+                        wl
+                    } else if er {
+                        wr
                     } else {
                         wl + (wr - wl) * rf as f32
                     };
@@ -857,7 +877,13 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool>(
                             (0.0, Complex32::new(1.0, 0.0), Complex32::new(wt, 0.0))
                         };
                         for p in 0..4 {
-                            let v = lv[p] * lf + rv[p] * rff;
+                            let v = if el {
+                                lv[p]
+                            } else if er {
+                                rv[p]
+                            } else {
+                                lv[p] * lf + rv[p] * rff
+                            };
                             st.vals[p] = if HAS_PHASE {
                                 v * sc
                             } else {
@@ -1020,6 +1046,44 @@ impl SpectralResampler {
             .then(|| weighting.cube_padding().map(|p| self.density_axis(p)))
             .flatten()
             .transpose()?;
+        // Promote a filled cube-density DirectCache into a stack slice when
+        // every unflagged channel is populated so `place_iquv_fast` runs on
+        // cube passes (e.g. 3C75 #60) without per-sample density lookups.
+        let mut cache_buf = [0.0_f32; 512];
+        let (stored, cube_slots) = match (stored, d_axis.as_ref(), slots) {
+            (Some(s), _, _) => (Some(s), None),
+            (
+                None,
+                Some(_),
+                Some(WeightSlots::DirectCache {
+                    slots: dc,
+                    filled: true,
+                }),
+            ) if nat.len() <= cache_buf.len() => {
+                let mut all_known = true;
+                for (ch, slot) in dc.iter().enumerate() {
+                    let bits = slot.load(std::sync::atomic::Ordering::Relaxed);
+                    if bits == 0 {
+                        if !ch_flagged(row.flags, npol, ch) {
+                            all_known = false;
+                            break;
+                        }
+                        cache_buf[ch] = 0.0;
+                    } else if bits == ZERO_WEIGHT_BITS {
+                        cache_buf[ch] = 0.0;
+                    } else {
+                        cache_buf[ch] = f32::from_bits(bits);
+                    }
+                }
+                if all_known {
+                    (Some(&cache_buf[..nat.len()]), None)
+                } else {
+                    (None, slots)
+                }
+            }
+            (None, Some(_), Some(slot @ WeightSlots::DirectCache { .. })) => (None, Some(slot)),
+            _ => (None, None),
+        };
         let Some((cur, per_ch)) = FineCursor::compile(ax, pair, nat[0]) else {
             return Ok(true);
         };
@@ -1050,6 +1114,7 @@ impl SpectralResampler {
             vals: [Complex32::default(); 4],
             wts: [0.0; 4],
             stored,
+            cube_slots,
             d_axis: d_axis.as_ref(),
             weighting,
             nat_fast,
@@ -1115,386 +1180,5 @@ impl SpectralResampler {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::hint::black_box;
-    use std::time::Instant;
-
-    use casa_core::Correlation::{XX, XY, YX, YY};
-    use casa_imaging_model::PolarizationCoordinate::{
-        LinearXx, StokesI, StokesQ, StokesU, StokesV,
-    };
-    use num_complex::Complex64;
-
-    use super::*;
-    use crate::convolution::RowContext;
-    use crate::geometry::{GridPadding, ImageExtent, PaddingFactor};
-    use crate::polarization::PolarizationRouting;
-    use crate::spheroidal::Spheroidal;
-    use crate::{GridPrecision, SpectralKernel};
-
-    fn make_op(nc: u32, npol: usize) -> MeasurementOperator {
-        let g = GridGeometry::new(
-            ImageExtent {
-                shape: [256; 2],
-                increment_rad: [-1.6e-5, 1.6e-5],
-                reference_pixel: [128; 2],
-            },
-            GridPadding::CasaComposite(PaddingFactor::TCLEAN),
-        )
-        .unwrap();
-        let (c, r): (&[_], &[_]) = match npol {
-            1 => (&[XX], &[LinearXx]),
-            2 => (&[XX, YY], &[StokesI, StokesQ]),
-            _ => (&[XX, XY, YX, YY], &[StokesI, StokesQ, StokesU, StokesV]),
-        };
-        let pol = PolarizationRouting::compile(c, r).unwrap();
-        let cf = Box::new(Spheroidal::new(&g, &pol));
-        MeasurementOperator::new(
-            g,
-            Basis::ChannelLocal { planes: nc },
-            pol,
-            cf,
-            GridPrecision::F32,
-        )
-    }
-
-    fn mk_row<'a>(
-        (uvw_m, phase_shift_m): ([f64; 3], f64),
-        (f, v, w, fl): (&'a [f64], &'a [Complex32], &'a [f32], &'a [bool]),
-    ) -> NativeRow<'a> {
-        let context = RowContext {
-            antennas: [0, 1],
-            antenna_types: [0, 0],
-            time_s: 0.0,
-            field: 0,
-            spectral_window: 0,
-            parallactic_angle_rad: [0.0; 2],
-            native_frequency_ratio: 1.0,
-            original_uvw_m: None,
-        };
-        NativeRow {
-            uvw_m,
-            phase_shift_m,
-            pointing_offset_rad: [0.0; 2],
-            frequencies_hz: f,
-            selection_centres_hz: None,
-            values: v,
-            weights: w,
-            flags: fl,
-            row_flag: false,
-            context,
-        }
-    }
-
-    fn ref_place(
-        r: &SpectralResampler,
-        op: &MeasurementOperator,
-        wt: &WeightingGeneration,
-        row: &NativeRow<'_>,
-        win: PlaneRange,
-        slots: Option<WeightSlots<'_>>,
-        mut emit: impl FnMut(Placement, &[Complex32], &[f32], [LinearLeg; 2]),
-    ) -> bool {
-        let Some(ax) = r.linear_axis() else {
-            return false;
-        };
-        let nat = row.frequencies_hz;
-        let pair = r.prediction_pair(nat, row.selection_centres_hz);
-        let act = if nat.len() > 1 && win.end > 0 {
-            r.interpolated_planes(ax, Order::Linear, nat, row.selection_centres_hz)
-                .and_then(|d| {
-                    let (s, e) = ((*d.start()).max(win.start), (*d.end()).min(win.end - 1));
-                    (s <= e).then(|| PlaneRange::new(s, e + 1))
-                })
-        } else {
-            None
-        };
-        let nw = pair[1] - pair[0];
-        let pc = if nw != 0.0 && (ax.increment_hz / nw).is_finite() {
-            ax.fine_samples_per_plane((ax.increment_hz / nw).abs(), nw, pair)
-        } else {
-            1
-        };
-        let fi = ax.increment_hz / pc as f64;
-        let fs = if pc > 1 {
-            ax.first_hz - ax.increment_hz / 2.0 + fi / 2.0
-        } else {
-            ax.first_hz
-        };
-        let (cf, geo, basis, hp) = (op.cf(), op.geometry(), r.basis, row.phase_shift_m != 0.0);
-        let (mut pred, mut bad) = (RowPlacing::new(cf, geo, row).unwrap(), false);
-        let mut pcache =
-            vec![None::<Option<(f64, f64, CfKey, bool)>>; act.map_or(0, PlaneRange::len)];
-        let leg = |ch: usize, a: PlaneRange| {
-            let mut o = NativeLegs::EMPTY;
-            if r.prediction_channel(ax, Order::Linear, nat[ch], nw) != -1 {
-                let l = (((nat[ch] - fs) / fi).floor().max(0.0) as usize)
-                    .min(ax.channels as usize * pc - 2);
-                let fr = (nat[ch] - (fs + l as f64 * fi))
-                    / ((fs + (l + 1) as f64 * fi) - (fs + l as f64 * fi));
-                if a.contains((l / pc) as u32) {
-                    o.push((l / pc) as u32, 1.0 - fr);
-                }
-                if a.contains(((l + 1) / pc) as u32) {
-                    o.push(((l + 1) / pc) as u32, fr);
-                }
-            }
-            o
-        };
-        r.place_with(op, wt, row, (true, slots), |p, v, ws, src, _, f| {
-            if bad {
-                return;
-            }
-            let Some(pl) = pred.as_mut() else {
-                return emit(p, v, ws, [None, None]);
-            };
-            if nat.len() == 1 {
-                let leg = win
-                    .contains(p.plane)
-                    .then(|| locate_sample(cf, geo, basis, row, p.plane, (f, Some(0)), pl))
-                    .flatten()
-                    .map(|(q, _)| {
-                        (
-                            p.plane,
-                            1.0,
-                            Complex32::new(1.0, 0.0),
-                            q.cf,
-                            q.prediction_w_positive,
-                        )
-                    });
-                return emit(p, v, ws, [leg, None]);
-            }
-            let Some(a) = act else {
-                return emit(p, v, ws, [None, None]);
-            };
-            let m = match src {
-                SampleSource::Channel(c) => Some(leg(c, a)),
-                SampleSource::Pair {
-                    left: l,
-                    right_factor: rf,
-                } if rf <= f64::EPSILON => Some(leg(l, a)),
-                SampleSource::Pair {
-                    left: l,
-                    right_factor: rf,
-                } if rf >= 1.0 - f64::EPSILON => Some(leg(l + 1, a)),
-                SampleSource::Pair {
-                    left: l,
-                    right_factor: rf,
-                } => NativeLegs::merge(leg(l, a), 1.0 - rf, leg(l + 1, a), rf),
-                SampleSource::Cubic { .. } => None,
-            };
-            let Some(m) = m else {
-                bad = true;
-                return;
-            };
-            let (mut legs, mut n) = ([None, None], 0);
-            for s in 0..2 {
-                let pln = m.planes[s];
-                if pln == NO_CELL {
-                    break;
-                }
-                let idx = (pln - a.start) as usize;
-                let h = pcache[idx].unwrap_or_else(|| {
-                    let pz = ax.centre_hz(pln);
-                    let x = locate_sample(cf, geo, basis, row, pln, (pz, None), pl)
-                        .map(|(q, _)| (pz, q.phase, q.cf, q.prediction_w_positive));
-                    pcache[idx] = Some(x);
-                    x
-                });
-                if let Some((pz, pp, pcf, pw)) = h {
-                    let al = if !hp || p.phase - pp == 0.0 {
-                        Complex32::new(m.weights[s] as f32, 0.0)
-                    } else {
-                        let c = Complex64::from_polar(m.weights[s], p.phase - pp);
-                        Complex32::new(c.re as f32, c.im as f32)
-                    };
-                    legs[n] = Some((pln, if pz == f { 1.0 } else { pz / f }, al, pcf, pw));
-                    n += 1;
-                }
-            }
-            emit(p, v, ws, legs);
-        })
-        .unwrap();
-        !bad
-    }
-
-    #[test]
-    fn fast_planes_matches_reference() {
-        for inc in [1.0e6, -1.0e6] {
-            let ax = SpectralAxis::new(if inc > 0.0 { 1e9 } else { 1.007e9 }, inc, 8).unwrap();
-            let res = SpectralResampler::channel_local(ax.clone(), SpectralKernel::Linear);
-            let cases = [
-                (1.001e9, 1e5, 32),
-                (1.005e9, -1e5, 32),
-                (0.999e9, 2e5, 80),
-                (1.01e9, -2e5, 80),
-                (0.998e9, 5e5, 3),
-                (1.0085e9, -5e5, 3),
-                (0.95e9, 1e5, 10),
-                (1.05e9, 1e5, 10),
-                (0.99e9, 5e7, 4),
-                (1.002e9, 1e5, 2),
-                (1.0002e9, -1e5, 2),
-            ];
-            for (s, st, n) in cases {
-                let nat: Vec<f64> = (0..n).map(|i| s + i as f64 * st).collect();
-                assert_eq!(
-                    fast_planes(&ax, &nat, nat[1] - nat[0]),
-                    res.interpolated_planes(&ax, Order::Linear, &nat, None)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn parity_covers_signs_flags_windows_and_overflow() {
-        let c = |nc, npol, f0, inc, nf, ns, cnt, sh, us, (w0, w1), uvw| {
-            let f: Vec<f64> = (0..cnt).map(|i| nf + i as f64 * ns).collect();
-            let v: Vec<Complex32> = (0..cnt * npol)
-                .map(|i| Complex32::new((i as f32 * 0.1).sin(), (i as f32 * 0.13).cos()))
-                .collect();
-            let (w, mut fl, st) = (
-                vec![1.25; cnt * npol],
-                vec![false; cnt * npol],
-                vec![0.85; cnt],
-            );
-            if cnt >= 10 {
-                fl[npol] = true;
-                fl[3 * npol..5 * npol].fill(true);
-            }
-            let (op, res, row, win) = (
-                make_op(nc, npol),
-                SpectralResampler::channel_local(
-                    SpectralAxis::new(f0, inc, nc).unwrap(),
-                    SpectralKernel::Linear,
-                ),
-                mk_row((uvw, sh), (&f, &v, &w, &fl)),
-                PlaneRange::new(w0, w1),
-            );
-            let (wt, sl) = (
-                if us {
-                    WeightingGeneration::StoredCube
-                } else {
-                    WeightingGeneration::Natural { taper: None }
-                },
-                us.then_some(WeightSlots::StoredCube(&st)),
-            );
-            let (mut fv, mut rv) = (Vec::new(), Vec::new());
-            let ok_f = res
-                .place_each_linear_pair(&op, &wt, &row, win, sl, |p, x, y, l| {
-                    fv.push((p, x.to_vec(), y.to_vec(), l))
-                })
-                .unwrap();
-            let ok_r = ref_place(&res, &op, &wt, &row, win, sl, |p, x, y, l| {
-                rv.push((p, x.to_vec(), y.to_vec(), l))
-            });
-            assert_eq!((ok_f, fv.len()), (ok_r, rv.len()));
-            for (a, b) in fv.iter().zip(&rv) {
-                assert_eq!((a.0, a.1.len()), (b.0, b.1.len()));
-                for k in 0..a.1.len() {
-                    assert!(
-                        (a.1[k] - b.1[k]).norm() <= 1e-5 && a.2[k].to_bits() == b.2[k].to_bits()
-                    );
-                }
-                for s in 0..2 {
-                    if let (Some(x), Some(y)) = (a.3[s], b.3[s]) {
-                        assert!(
-                            (x.0, x.1.to_bits(), x.3, x.4) == (y.0, y.1.to_bits(), y.3, y.4)
-                                && (x.2 - y.2).norm() <= 1e-5
-                        );
-                    } else {
-                        assert_eq!(a.3[s], b.3[s]);
-                    }
-                }
-            }
-        };
-        let (u, u2, u3) = ([150., -90., 20.], [120., -80., 10.], [2.5e4, 0., 0.]);
-        let (u4, u5, f, g) = ([100., 50., 5.], [100., -50., 0.], 1e9, 1.1e9);
-        let (w08, w04) = ((0, 8), (0, 4));
-        c(8, 4, f, 6.4e6, 0.996e9, 1e5, 520, 0.0, true, w08, u);
-        c(8, 4, f, 6.4e6, 0.996e9, 1e5, 520, 0.025, true, w08, u);
-        c(4, 4, f, 6.4e6, 0.996e9, 1e5, 260, 1e4, true, w04, u);
-        c(8, 4, f, 6.4e6, 0.996e9, 1e5, 520, 0.025, false, w08, u);
-        c(8, 4, f, 6.4e6, 0.996e9, 1e5, 520, 0.02, true, (2, 5), u);
-        c(8, 4, f, 6.4e6, 0.996e9, 1e5, 100, 0.02, true, (6, 8), u);
-        c(4, 4, f, 6.4e6, 0.996e9, 1e5, 100, 0.0, true, (0, 0), u);
-        c(4, 4, f, 6.4e6, 0.996e9, 1e5, 260, 0.01, true, w04, u3);
-        c(4, 2, f, 2.5e7, 1.12e9, -1e7, 16, 0.03, true, w04, u2);
-        c(4, 1, g, -2.5e7, 0.98e9, 1e7, 16, 0.03, true, w04, u2);
-        c(4, 4, g, -2.5e7, 1.15e9, -1e7, 16, 0.03, false, w04, u2);
-        c(4, 2, f, 2e7, 1.02e9, 1e7, 1, 0.02, true, w04, u4);
-        c(4, 1, f, 0.5e7, 0.993e9, 1e7, 6, 0.0, false, w04, u5);
-    }
-
-    #[test]
-    fn micro_bench_linear_pair_3c75_like() {
-        let (op, res, win) = (
-            make_op(8, 4),
-            SpectralResampler::channel_local(
-                SpectralAxis::new(1e9, 6.4e6, 8).unwrap(),
-                SpectralKernel::Linear,
-            ),
-            PlaneRange::new(0, 8),
-        );
-        let f: Vec<f64> = (0..512).map(|c| 0.9968e9 + c as f64 * 1e5).collect();
-        let u: Vec<[f64; 3]> = (0..1000)
-            .map(|r| {
-                let t = r as f64;
-                [
-                    120. + (t * 0.7).sin() * 400.,
-                    -80. + (t * 0.5).cos() * 350.,
-                    (t * 0.3).sin() * 40.,
-                ]
-            })
-            .collect();
-        let v: Vec<Complex32> = (0..2048)
-            .map(|i| Complex32::new((i as f32 * 0.1).sin(), (i as f32 * 0.13).cos()))
-            .collect();
-        let (w, fl, st) = (vec![1.25; 2048], vec![false; 2048], vec![0.85; 512]);
-        let (mut fb, mut rb, mut ns);
-        for (lbl, sh, us) in [
-            ("w64_iquv_stored_nophase", 0.0, true),
-            ("w64_iquv_stored_phase", 0.025, true),
-            ("w64_iquv_natural_nophase", 0.0, false),
-        ] {
-            let wt = if us {
-                WeightingGeneration::StoredCube
-            } else {
-                WeightingGeneration::Natural { taper: None }
-            };
-            let sl = us.then_some(WeightSlots::StoredCube(&st));
-            let run = |is_ref: bool| {
-                let (t, mut acc, mut cnt) = (Instant::now(), 0u64, 0usize);
-                let mut cb = |p: Placement, x: &[Complex32], y: &[f32], l: [LinearLeg; 2]| {
-                    cnt += 1;
-                    acc = acc.wrapping_add(u64::from(p.plane));
-                    black_box((p.u, x[0], y[0], l[0]));
-                };
-                for &uvw in &u {
-                    let row = mk_row((uvw, sh), (&f, &v, &w, &fl));
-                    let ok = if is_ref {
-                        ref_place(&res, &op, &wt, &row, win, sl, &mut cb)
-                    } else {
-                        res.place_each_linear_pair(&op, &wt, &row, win, sl, &mut cb)
-                            .unwrap()
-                    };
-                    assert!(ok);
-                }
-                (t.elapsed().as_secs_f64() * 1e3, acc, cnt)
-            };
-            (fb, rb, ns) = (f64::INFINITY, f64::INFINITY, 0);
-            for pass in 0..6 {
-                let ((fm, af, cf), (rm, ar, _)) = (run(false), run(true));
-                assert_eq!(af, ar);
-                if pass > 0 {
-                    (fb, rb, ns) = (fb.min(fm), rb.min(rm), cf);
-                }
-            }
-            let (fn_, rn_) = (fb * 1e6 / ns as f64, rb * 1e6 / ns as f64);
-            eprintln!(
-                "linear_pair {lbl} ({ns}): fast={fb:.2}ms ({fn_:.1}ns) ref={rb:.2}ms ({rn_:.1}ns) {:.2}x",
-                rb / fb.max(1e-9)
-            );
-        }
-    }
-}
+#[path = "linear_pair_tests.rs"]
+mod tests;

@@ -101,6 +101,11 @@ pub(super) enum SampleBatch<'a> {
         values: &'a [Complex32],
         flags: &'a [bool],
     },
+    PackedOwned {
+        shape: [usize; 2],
+        values: Vec<Complex32>,
+        flags: Vec<bool>,
+    },
     PerRow(Vec<Samples>),
 }
 
@@ -120,13 +125,26 @@ impl SampleBatch<'_> {
                     flags: &flags[rows.start * stride..rows.end * stride],
                 }
             }
+            Self::PackedOwned {
+                shape,
+                values,
+                flags,
+            } => {
+                let stride = shape[0] * shape[1];
+                GroupSamples::Packed {
+                    shape: *shape,
+                    stride,
+                    values: &values[rows.start * stride..rows.end * stride],
+                    flags: &flags[rows.start * stride..rows.end * stride],
+                }
+            }
             Self::PerRow(samples) => GroupSamples::PerRow(&samples[rows]),
         }
     }
 
     fn packed_shape(&self) -> Option<[usize; 2]> {
         match self {
-            Self::PackedRef { shape, .. } => Some(*shape),
+            Self::PackedRef { shape, .. } | Self::PackedOwned { shape, .. } => Some(*shape),
             Self::PerRow(_) => None,
         }
     }

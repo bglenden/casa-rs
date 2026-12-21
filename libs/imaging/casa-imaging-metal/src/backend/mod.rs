@@ -13,7 +13,10 @@ mod fill;
 mod fixed;
 mod kernels;
 mod linear_cube;
+mod locality;
 mod state;
+#[cfg(test)]
+mod tests_ilv28;
 
 use casa_imaging_operator::{
     AccumulatorLayout, ConvolutionFunctionSet, DeviceCells, DeviceFailure, DeviceNativeCells,
@@ -40,8 +43,12 @@ use crate::records::{MAX_POLS, MAX_TERMS, Params, Targets};
 use crate::{MAX_SUB, RING, SPLIT};
 
 /// The fewest samples in one sub-block: an `apply` is cut into at least
-/// [`SPLIT`] sub-blocks once it holds `SPLIT · MIN_SUB` samples.
+/// [`SPLIT`] sub-blocks once it exceeds [`NO_SPLIT_MAX_SAMPLES`].
 const MIN_SUB: usize = 512;
+/// Small blocks stay in a single command buffer instead of splitting into
+/// [`SPLIT`] sub-blocks (cross-apply `defer_grid` still overlaps host prepare
+/// with GPU work; Gate 0 M4 measured `1.23–7.16×` faster for `<= 32K` samples).
+const NO_SPLIT_MAX_SAMPLES: usize = 32_768;
 
 /// The most taps per kernel cell for which one thread serves a whole
 /// sample; wider supports give each sample a SIMD group, bucketed by W-plane
@@ -179,6 +186,7 @@ impl MetalBackend {
                 range: 0..0,
                 capacity: 0,
                 npol: 0,
+                all_separable: false,
                 records: device.buffer(0)?,
                 values: device.buffer(0)?,
                 weights: device.buffer(0)?,
@@ -676,7 +684,7 @@ impl MetalBackend {
             psf_term_count: 0,
             bucket_offset: 0,
             use_order: 0,
-            _pad: 0,
+            ilv28: 0,
         }
     }
 
@@ -723,7 +731,11 @@ impl MetalBackend {
         );
         let defer = self.defer_grid && !reads_back && cells.is_some();
         let samples = parts.iter().map(SampleBlock::len).sum::<usize>();
-        let sub = samples.div_ceil(SPLIT).clamp(MIN_SUB, MAX_SUB);
+        let sub = if samples <= NO_SPLIT_MAX_SAMPLES {
+            MAX_SUB
+        } else {
+            samples.div_ceil(SPLIT).clamp(MIN_SUB, MAX_SUB)
+        };
         self.usage.applies += 1;
         self.usage.samples += samples as u64;
         if matches!(
@@ -806,18 +818,22 @@ impl MetalBackend {
                     grid.lock_meta().record_sumwt(sw);
                 }
                 let step = (|| -> Result<bool, OperatorError> {
-                    let use_fixed = if let Some(grid) = grid {
-                        self.prepare_fixed_for_dispatch(slot, grid, &dirty, &bounds, &params)?
+                    let (use_fixed, use_ilv28) = if let Some(grid) = grid {
+                        self.prepare_fixed_for_dispatch(
+                            slot, kernel, grid, &dirty, &bounds, &params,
+                        )?
                     } else {
-                        false
+                        (false, false)
                     };
+                    let mut dispatch_params = params;
+                    dispatch_params.ilv28 = u32::from(use_ilv28);
                     self.commit(
                         slot,
                         kernel,
                         grid.map(Arc::as_ref),
                         model_buf,
                         native,
-                        params,
+                        dispatch_params,
                         start..start + count,
                         dirty.has_ramp,
                         half_plane,

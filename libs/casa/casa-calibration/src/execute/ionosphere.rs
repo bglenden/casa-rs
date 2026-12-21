@@ -119,7 +119,7 @@ impl Ionosphere {
         context: &CalibrationSamplingContext<'_>,
         correlation_types: &[i32],
         data_slice: &mut [Complex32],
-        mut flag_slice: Option<&mut [bool]>,
+        flag_slice: Option<&mut [bool]>,
         newly_flagged_samples: &mut usize,
         forward: bool,
         mut geometry_cache: Option<&mut RowGeometryCache>,
@@ -161,8 +161,9 @@ impl Ionosphere {
                             if is_missing {
                                 receptor_cs.push([(1.0, 0.0), (1.0, 0.0)]);
                             } else {
-                                let delay = -8.4483e-7 * tec / freq;
-                                let angle = rot / freq / freq;
+                                let inv_freq = freq.recip();
+                                let delay = -8.4483e-7 * tec * inv_freq;
+                                let angle = rot * inv_freq * inv_freq;
                                 let (sr, cr) = (sign * (delay + angle)).sin_cos();
                                 let (sl, cl) = (sign * (delay - angle)).sin_cos();
                                 receptor_cs.push([(cr, sr), (cl, sl)]);
@@ -173,18 +174,15 @@ impl Ionosphere {
                         let mut delay_cs = Vec::with_capacity(nchan);
                         let mut rot_sc = Vec::with_capacity(nchan);
                         for &freq in context.data_channels.frequencies_hz.iter().take(nchan) {
-                            let (s, c) = if is_missing {
-                                (0.0, 1.0)
+                            if is_missing {
+                                delay_cs.push((1.0, 0.0));
+                                rot_sc.push((0.0_f32, 1.0_f32));
                             } else {
-                                (sign * -8.4483e-7 * tec / freq).sin_cos()
-                            };
-                            delay_cs.push((c, s));
-                            let sc = if is_missing {
-                                (0.0_f32, 1.0_f32)
-                            } else {
-                                ((sign * rot / freq / freq) as f32).sin_cos()
-                            };
-                            rot_sc.push(sc);
+                                let inv_freq = freq.recip();
+                                let (s, c) = (sign * -8.4483e-7 * tec * inv_freq).sin_cos();
+                                delay_cs.push((c, s));
+                                rot_sc.push(((sign * rot * inv_freq * inv_freq) as f32).sin_cos());
+                            }
                         }
                         Ok(IonosphereAntennaSpectrum::Linear { delay_cs, rot_sc })
                     }
@@ -209,92 +207,30 @@ impl Ionosphere {
         let s0 = build_spec(0)?;
         let s1 = build_spec(1)?;
         if let Some(order) = linear_order {
-            let (
-                IonosphereAntennaSpectrum::Linear {
-                    delay_cs: d0,
-                    rot_sc: r0,
-                },
-                IonosphereAntennaSpectrum::Linear {
-                    delay_cs: d1,
-                    rot_sc: r1,
-                },
-            ) = (s0.as_ref(), s1.as_ref())
-            else {
-                unreachable!("linear mode caches linear spectra");
-            };
-            for channel in 0..nchan {
-                let base = channel * ncorr;
-                let (c0, s0_d) = d0[channel];
-                let (c1, s1_d) = d1[channel];
-                let dispersion = Complex32::new(
-                    (c0 * c1 + s0_d * s1_d) as f32,
-                    (s0_d * c1 - c0 * s1_d) as f32,
-                );
-                let rotations = [r0[channel], r1[channel]];
-                let samples = order.map(|index| data_slice[base + index]);
-                let mut invalid = any_missing;
-                for (index, value) in order
-                    .into_iter()
-                    .zip(parang::rotate_linear(samples, rotations))
-                {
-                    if let Some(flags) = flag_slice.as_deref() {
-                        invalid |= flags[base + index];
-                    }
-                    data_slice[base + index] = dispersion * value;
-                }
-                if invalid && let Some(flags) = flag_slice.as_deref_mut() {
-                    for flag in &mut flags[base..base + ncorr] {
-                        if !*flag {
-                            *flag = true;
-                            *newly_flagged_samples += 1;
-                        }
-                    }
-                }
-            }
+            apply_linear_slice(
+                s0.as_ref(),
+                s1.as_ref(),
+                order,
+                ncorr,
+                nchan,
+                any_missing,
+                data_slice,
+                flag_slice,
+                newly_flagged_samples,
+            );
             return Ok(());
         }
-        let (
-            IonosphereAntennaSpectrum::Circular { receptor_cs: rc0 },
-            IonosphereAntennaSpectrum::Circular { receptor_cs: rc1 },
-        ) = (s0.as_ref(), s1.as_ref())
-        else {
-            unreachable!("circular mode caches circular spectra");
-        };
-        let mut stack_receptors = [(0usize, 0usize); FAST_GAIN_RECEPTOR_LIMIT];
-        let heap_receptors;
-        let receptors: &[(usize, usize)] = if ncorr <= FAST_GAIN_RECEPTOR_LIMIT {
-            for (dst, &code) in stack_receptors[..ncorr].iter_mut().zip(correlation_types) {
-                *dst = correlation_receptors(code).expect("circular correlation");
-            }
-            &stack_receptors[..ncorr]
-        } else {
-            heap_receptors = correlation_types
-                .iter()
-                .map(|&code| correlation_receptors(code).expect("circular correlation"))
-                .collect::<Vec<_>>();
-            &heap_receptors
-        };
-        for channel in 0..nchan {
-            let base = channel * ncorr;
-            let p0 = rc0[channel];
-            let p1 = rc1[channel];
-            for (index, &(a, b)) in receptors.iter().enumerate() {
-                let (c0, s0_p) = p0[a];
-                let (c1, s1_p) = p1[b];
-                data_slice[base + index] *= Complex32::new(
-                    (c0 * c1 + s0_p * s1_p) as f32,
-                    (s0_p * c1 - c0 * s1_p) as f32,
-                );
-            }
-            if any_missing && let Some(flags) = flag_slice.as_deref_mut() {
-                for flag in &mut flags[base..base + ncorr] {
-                    if !*flag {
-                        *flag = true;
-                        *newly_flagged_samples += 1;
-                    }
-                }
-            }
-        }
+        apply_circular_slice(
+            s0.as_ref(),
+            s1.as_ref(),
+            correlation_types,
+            ncorr,
+            nchan,
+            any_missing,
+            data_slice,
+            flag_slice,
+            newly_flagged_samples,
+        );
         Ok(())
     }
 
@@ -466,6 +402,183 @@ impl Ionosphere {
             }
         }
         Ok(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_linear_slice(
+    s0: &IonosphereAntennaSpectrum,
+    s1: &IonosphereAntennaSpectrum,
+    order: [usize; 4],
+    ncorr: usize,
+    nchan: usize,
+    any_missing: bool,
+    data_slice: &mut [Complex32],
+    mut flag_slice: Option<&mut [bool]>,
+    newly_flagged_samples: &mut usize,
+) {
+    let (
+        IonosphereAntennaSpectrum::Linear {
+            delay_cs: d0,
+            rot_sc: r0,
+        },
+        IonosphereAntennaSpectrum::Linear {
+            delay_cs: d1,
+            rot_sc: r1,
+        },
+    ) = (s0, s1)
+    else {
+        unreachable!("linear mode caches linear spectra");
+    };
+    if ncorr == 4 && order == [0, 1, 2, 3] {
+        for (channel, chunk) in data_slice.as_chunks_mut::<4>().0[..nchan]
+            .iter_mut()
+            .enumerate()
+        {
+            let (c0, s0_d) = d0[channel];
+            let (c1, s1_d) = d1[channel];
+            let dispersion = Complex32::new(
+                (c0 * c1 + s0_d * s1_d) as f32,
+                (s0_d * c1 - c0 * s1_d) as f32,
+            );
+            let rotated = parang::rotate_linear(*chunk, [r0[channel], r1[channel]]);
+            chunk[0] = dispersion * rotated[0];
+            chunk[1] = dispersion * rotated[1];
+            chunk[2] = dispersion * rotated[2];
+            chunk[3] = dispersion * rotated[3];
+        }
+        if let Some(flags) = flag_slice.as_deref_mut() {
+            for flag_chunk in &mut flags.as_chunks_mut::<4>().0[..nchan] {
+                if any_missing || flag_chunk[0] || flag_chunk[1] || flag_chunk[2] || flag_chunk[3] {
+                    for flag in flag_chunk.iter_mut() {
+                        if !*flag {
+                            *flag = true;
+                            *newly_flagged_samples += 1;
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+    for channel in 0..nchan {
+        let base = channel * ncorr;
+        let (c0, s0_d) = d0[channel];
+        let (c1, s1_d) = d1[channel];
+        let dispersion = Complex32::new(
+            (c0 * c1 + s0_d * s1_d) as f32,
+            (s0_d * c1 - c0 * s1_d) as f32,
+        );
+        let rotations = [r0[channel], r1[channel]];
+        let samples = order.map(|index| data_slice[base + index]);
+        let mut invalid = any_missing;
+        for (index, value) in order
+            .into_iter()
+            .zip(parang::rotate_linear(samples, rotations))
+        {
+            if let Some(flags) = flag_slice.as_deref() {
+                invalid |= flags[base + index];
+            }
+            data_slice[base + index] = dispersion * value;
+        }
+        if invalid && let Some(flags) = flag_slice.as_deref_mut() {
+            for flag in &mut flags[base..base + ncorr] {
+                if !*flag {
+                    *flag = true;
+                    *newly_flagged_samples += 1;
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_circular_slice(
+    s0: &IonosphereAntennaSpectrum,
+    s1: &IonosphereAntennaSpectrum,
+    correlation_types: &[i32],
+    ncorr: usize,
+    nchan: usize,
+    any_missing: bool,
+    data_slice: &mut [Complex32],
+    mut flag_slice: Option<&mut [bool]>,
+    newly_flagged_samples: &mut usize,
+) {
+    let (
+        IonosphereAntennaSpectrum::Circular { receptor_cs: rc0 },
+        IonosphereAntennaSpectrum::Circular { receptor_cs: rc1 },
+    ) = (s0, s1)
+    else {
+        unreachable!("circular mode caches circular spectra");
+    };
+    let mut stack_receptors = [(0usize, 0usize); FAST_GAIN_RECEPTOR_LIMIT];
+    let heap_receptors;
+    let receptors: &[(usize, usize)] = if ncorr <= FAST_GAIN_RECEPTOR_LIMIT {
+        for (dst, &code) in stack_receptors[..ncorr].iter_mut().zip(correlation_types) {
+            *dst = correlation_receptors(code).expect("circular correlation");
+        }
+        &stack_receptors[..ncorr]
+    } else {
+        heap_receptors = correlation_types
+            .iter()
+            .map(|&code| correlation_receptors(code).expect("circular correlation"))
+            .collect::<Vec<_>>();
+        &heap_receptors
+    };
+    if ncorr == 4 && receptors == [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        for (channel, chunk) in data_slice.as_chunks_mut::<4>().0[..nchan]
+            .iter_mut()
+            .enumerate()
+        {
+            let [(c0a, s0a), (c0b, s0b)] = rc0[channel];
+            let [(c1a, s1a), (c1b, s1b)] = rc1[channel];
+            chunk[0] *= Complex32::new(
+                (c0a * c1a + s0a * s1a) as f32,
+                (s0a * c1a - c0a * s1a) as f32,
+            );
+            chunk[1] *= Complex32::new(
+                (c0a * c1b + s0a * s1b) as f32,
+                (s0a * c1b - c0a * s1b) as f32,
+            );
+            chunk[2] *= Complex32::new(
+                (c0b * c1a + s0b * s1a) as f32,
+                (s0b * c1a - c0b * s1a) as f32,
+            );
+            chunk[3] *= Complex32::new(
+                (c0b * c1b + s0b * s1b) as f32,
+                (s0b * c1b - c0b * s1b) as f32,
+            );
+        }
+        if any_missing && let Some(flags) = flag_slice.as_deref_mut() {
+            for flag in &mut flags[..nchan * 4] {
+                if !*flag {
+                    *flag = true;
+                    *newly_flagged_samples += 1;
+                }
+            }
+        }
+        return;
+    }
+    for channel in 0..nchan {
+        let base = channel * ncorr;
+        let p0 = rc0[channel];
+        let p1 = rc1[channel];
+        for (index, &(a, b)) in receptors.iter().enumerate() {
+            let (c0, s0_p) = p0[a];
+            let (c1, s1_p) = p1[b];
+            data_slice[base + index] *= Complex32::new(
+                (c0 * c1 + s0_p * s1_p) as f32,
+                (s0_p * c1 - c0 * s1_p) as f32,
+            );
+        }
+        if any_missing && let Some(flags) = flag_slice.as_deref_mut() {
+            for flag in &mut flags[base..base + ncorr] {
+                if !*flag {
+                    *flag = true;
+                    *newly_flagged_samples += 1;
+                }
+            }
+        }
     }
 }
 

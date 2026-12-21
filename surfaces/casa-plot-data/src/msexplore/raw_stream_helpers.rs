@@ -4,23 +4,28 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use casa_core::ArrayValue;
+use casa_core::{ArrayValue, Complex32, Complex64};
 use casa_ms::MeasurementSet;
 use casa_ms::derived::engine::MsCalEngine;
 use casa_ms::subtables::MsAntenna;
 use casa_ms::subtables::field::MsField;
 use casa_ms::subtables::spectral_window::MsSpectralWindow;
+use casa_mstransform::WeightKind;
 use casa_tables::Table;
 use ndarray::ArrayD;
 
 use super::plotms_iteration;
+use super::plotms_ordinates::channel_visibility_mean;
 use super::plotms_row_axes;
 use super::spectral::mean_bin_frequency_hz;
-use super::time_spectra_columns::{BlockColumns, Packed1D, is_streamable_column};
+use super::time_spectra_columns::{
+    BlockColumns, DerivedOp, Packed1D, RowWeightBufs, is_streamable_column,
+};
 use super::{
     ChannelBin, MsAxis, MsColorAxis, MsExploreSpec, MsIterationAxis, MsPlotSpec, PlotMsInput,
-    iteration_group, parse_correlation_selector, plot_channel_bins_for_window, scatter_metadata,
-    select_correlation_slots, selected_bool_values, selected_i32_values, visibility_group,
+    VisibilityColumnProjection, iteration_group, parse_correlation_selector,
+    plot_channel_bins_for_window, scatter_metadata, select_correlation_slots, selected_bool_values,
+    selected_i32_values, visibility_group,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -619,4 +624,211 @@ pub(super) fn block_columns(
         &[data_weight_kind, model_weight_kind, primary_weight_kind],
         avg_channel && stored_spectrum,
     )
+}
+
+#[inline]
+pub(super) fn project_complex(axis: MsAxis, value: Complex64) -> f64 {
+    match axis {
+        MsAxis::Amplitude => value.norm(),
+        MsAxis::Phase => value.arg().to_degrees(),
+        MsAxis::Real => value.re,
+        MsAxis::Imaginary => value.im,
+        _ => unreachable!("checked by classify"),
+    }
+}
+
+#[inline]
+pub(super) fn project_unaveraged_y(
+    axis: MsAxis,
+    derived: Option<DerivedOp>,
+    obs: Complex64,
+    model: Option<Complex64>,
+) -> Option<f64> {
+    match derived {
+        None => (obs.re.is_finite() && obs.im.is_finite()).then(|| project_complex(axis, obs)),
+        Some(DerivedOp::VectorResidual) => {
+            let diff = obs - model.expect("derived residual has model");
+            (diff.re.is_finite() && diff.im.is_finite()).then(|| project_complex(axis, diff))
+        }
+        Some(DerivedOp::VectorRatio) => {
+            if !obs.re.is_finite() || !obs.im.is_finite() {
+                return None;
+            }
+            VisibilityColumnProjection::VectorRatio.axis_value(
+                axis,
+                [obs, model.expect("derived ratio has model")],
+                false,
+            )
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn avg_derived_packed(
+    data_weight_kind: WeightKind,
+    model_weight_kind: WeightKind,
+    primary_weight_kind: WeightKind,
+    op: DerivedOp,
+    axis: MsAxis,
+    bin: &ChannelBin,
+    n_chan: usize,
+    n_corr: usize,
+    r_base: usize,
+    corr: usize,
+    d_slice: &[Complex32],
+    m_data: &[Complex32],
+    f_slice: &[bool],
+    w_spec: Option<&[f32]>,
+    s_spec: Option<&[f32]>,
+    row_w: &RowWeightBufs,
+) -> Option<f64> {
+    let data_weighted = data_weight_kind != WeightKind::Unit;
+    let model_weighted = model_weight_kind != WeightKind::Unit;
+    let check_primary = primary_weight_kind != WeightKind::Unit;
+    let (mut sum_obs, mut sum_mod) = (Complex32::new(0.0, 0.0), Complex32::new(0.0, 0.0));
+    let (mut w_obs_sum, mut w_mod_sum, mut w_prim_sum) = (0.0_f32, 0.0_f32, 0.0_f64);
+    let mut count = 0_usize;
+    for chan in bin.channels() {
+        if chan >= n_chan {
+            continue;
+        }
+        let idx = r_base + chan * n_corr + corr;
+        if f_slice[idx] {
+            continue;
+        }
+        let w_obs = row_w.sample_weight(data_weight_kind, w_spec, s_spec, idx, corr);
+        let w_mod = row_w.sample_weight(model_weight_kind, w_spec, s_spec, idx, corr);
+        let w_prim = row_w.sample_weight(primary_weight_kind, w_spec, s_spec, idx, corr);
+        sum_obs += d_slice[idx] * w_obs;
+        w_obs_sum += w_obs;
+        sum_mod += m_data[idx] * w_mod;
+        w_mod_sum += w_mod;
+        w_prim_sum += f64::from(w_prim);
+        count += 1;
+    }
+    if count == 0 || (check_primary && w_prim_sum <= 0.0) {
+        return None;
+    }
+    let mean_obs = channel_visibility_mean(
+        sum_obs,
+        if data_weighted {
+            w_obs_sum
+        } else {
+            count as f32
+        },
+        data_weighted,
+    );
+    let mean_mod = channel_visibility_mean(
+        sum_mod,
+        if model_weighted {
+            w_mod_sum
+        } else {
+            count as f32
+        },
+        model_weighted,
+    );
+    op.to_projection()
+        .axis_value(axis, [mean_obs, mean_mod], true)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn avg_single_packed(
+    data_weight_kind: WeightKind,
+    channel_derived: bool,
+    axis: MsAxis,
+    bin: &ChannelBin,
+    n_chan: usize,
+    n_corr: usize,
+    r_base: usize,
+    corr: usize,
+    d_slice: &[Complex32],
+    f_slice: &[bool],
+    w_spec: Option<&[f32]>,
+    s_spec: Option<&[f32]>,
+    row_w: &RowWeightBufs,
+) -> Option<f64> {
+    let data_weighted = data_weight_kind != WeightKind::Unit;
+    let mut sum32 = Complex32::new(0.0, 0.0);
+    let (mut sum64, mut unweighted64) = (Complex64::new(0.0, 0.0), Complex64::new(0.0, 0.0));
+    let (mut w_sum32, mut w_sum64, mut count) = (0.0_f32, 0.0_f64, 0_usize);
+    for chan in bin.channels() {
+        if chan >= n_chan {
+            continue;
+        }
+        let idx = r_base + chan * n_corr + corr;
+        if f_slice[idx] {
+            continue;
+        }
+        let v = d_slice[idx];
+        let w32 = row_w.sample_weight(data_weight_kind, w_spec, s_spec, idx, corr);
+        let v64 = Complex64::new(f64::from(v.re), f64::from(v.im));
+        let w64 = f64::from(w32);
+        if channel_derived {
+            sum32 += v * w32;
+            w_sum32 += w32;
+        } else {
+            sum64 += v64 * w64;
+            unweighted64 += v64;
+        }
+        w_sum64 += w64;
+        count += 1;
+    }
+    if count == 0 || (data_weighted && w_sum64 <= 0.0) {
+        return None;
+    }
+    let sample = if channel_derived {
+        let norm = if data_weighted { w_sum32 } else { count as f32 };
+        channel_visibility_mean(sum32, norm, data_weighted)
+    } else if data_weighted && w_sum64 > 0.0 {
+        sum64 / w_sum64
+    } else {
+        unweighted64 / count as f64
+    };
+    project_complex(axis, sample).into()
+}
+
+#[inline]
+pub(super) fn uv_any_clear(
+    f_slice: &[bool],
+    r_base: usize,
+    n_corr: usize,
+    n_chan: usize,
+    correlations: &[usize],
+    bin: Option<&ChannelBin>,
+) -> bool {
+    match bin {
+        Some(bin) => bin.channels().any(|ch| {
+            ch < n_chan
+                && correlations
+                    .iter()
+                    .any(|&c| !f_slice[r_base + ch * n_corr + c])
+        }),
+        None => (0..n_chan).any(|ch| {
+            let ch_base = r_base + ch * n_corr;
+            correlations.iter().any(|&c| !f_slice[ch_base + c])
+        }),
+    }
+}
+
+pub(super) fn split_series(
+    finalized: Vec<super::time_spectra_columns::SeriesStats>,
+    y_axis: MsAxis,
+) -> (Vec<crate::PlotLayerData>, Vec<super::MsScatterSeries>) {
+    let mut panel_layers = Vec::with_capacity(finalized.len());
+    let mut panel_series = Vec::with_capacity(finalized.len());
+    for s in finalized {
+        panel_layers.push(s.layer);
+        panel_series.push(super::MsScatterSeries {
+            label: s.label,
+            color_group: s.color_group,
+            y_axis,
+            y_index: 0,
+            points: s.bounds.to_vec(),
+            provenance: vec![],
+            plotms_metadata: vec![],
+            plotms_averaged_ids: None,
+            plotms_reporting_frequencies_hz: vec![],
+        });
+    }
+    (panel_layers, panel_series)
 }

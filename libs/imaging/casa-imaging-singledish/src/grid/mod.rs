@@ -32,7 +32,7 @@ use casa_imaging_runtime::{Admitted, Reservation};
 use ndarray::{ArrayD, ArrayView2, ArrayView3, IxDyn, ShapeBuilder};
 
 use crate::SingleDishError;
-use crate::kernel::{KernelTable, Tap};
+use crate::kernel::KernelTable;
 
 /// The most bytes the gridder's per-pass tap scratch holds: the kernel's
 /// taps of the spectra gridded in one pass over the channels.
@@ -209,7 +209,9 @@ impl TotalPowerGrid {
         self.shape
     }
 
-    /// Grid `block`, its image channels in parallel on `team`.
+    /// Grid `block`, its image channels in parallel on `team` (or disjoint
+    /// image row bands when there is a single channel, preserving exact
+    /// per-pixel accumulation order with zero extra grid memory).
     ///
     /// # Errors
     ///
@@ -229,23 +231,66 @@ impl TotalPowerGrid {
         while start < block.pixels.len() {
             let end = block.pixels.len().min(start + rows);
             taps.fill(&self.kernel, block, start..end, self.shape);
-            let mut channels: Vec<ChannelGrids<'_>> = self
-                .data
-                .chunks_mut(per_channel)
-                .zip(self.weight.chunks_mut(per_channel))
-                .enumerate()
-                .map(|(channel, (data, weight))| ChannelGrids {
-                    data,
-                    weight,
-                    sources: sources.of_channel(channel),
-                })
-                .collect();
             let plane_pixels = self.shape.plane_pixels();
             let flags = self.flags;
-            team.for_each_mut(&mut channels, |_, grids| {
-                grids.accumulate(block, &taps, (plane_pixels, flags));
-                Ok::<_, SingleDishError>(())
-            })?;
+            if self.shape.channels == 1
+                && team.workers() > 1
+                && self.shape.nx > 0
+                && self.shape.ny >= 2
+            {
+                let channel_sources = sources.of_channel(0);
+                if !channel_sources.is_empty() {
+                    let nx = self.shape.nx;
+                    let ny = self.shape.ny;
+                    let bands = team.workers().min(ny);
+                    let rows_per_band = ny.div_ceil(bands);
+                    let mut jobs: Vec<RowBandGrids<'_>> =
+                        Vec::with_capacity(self.shape.planes * bands);
+                    for (plane, (plane_data, plane_weight)) in self
+                        .data
+                        .chunks_mut(plane_pixels)
+                        .zip(self.weight.chunks_mut(plane_pixels))
+                        .enumerate()
+                    {
+                        let mut y_start = 0;
+                        for (data, weight) in plane_data
+                            .chunks_mut(rows_per_band * nx)
+                            .zip(plane_weight.chunks_mut(rows_per_band * nx))
+                        {
+                            let band_rows = data.len() / nx;
+                            jobs.push(RowBandGrids {
+                                plane,
+                                pixel_start: (y_start * nx) as u32,
+                                pixel_end: ((y_start + band_rows) * nx) as u32,
+                                data,
+                                weight,
+                                sources: channel_sources,
+                            });
+                            y_start += band_rows;
+                        }
+                    }
+                    team.for_each_mut(&mut jobs, |_, band| {
+                        band.accumulate(block, &taps, flags);
+                        Ok::<_, SingleDishError>(())
+                    })?;
+                }
+            } else {
+                let mut channels: Vec<ChannelGrids<'_>> = self
+                    .data
+                    .chunks_mut(per_channel)
+                    .zip(self.weight.chunks_mut(per_channel))
+                    .enumerate()
+                    .map(|(channel, (data, weight))| ChannelGrids {
+                        data,
+                        weight,
+                        sources: sources.of_channel(channel),
+                    })
+                    .collect();
+                team.for_each_mut(&mut channels, |_, grids| {
+                    grids.accumulate(block, &taps, (plane_pixels, flags));
+                    Ok::<_, SingleDishError>(())
+                })?;
+            }
             start = end;
         }
         Ok(())
@@ -304,8 +349,6 @@ struct Taps {
     starts: Vec<usize>,
     /// The first spectrum of the run.
     first: usize,
-    /// One spectrum's taps as the kernel gives them.
-    scratch: Vec<Tap>,
 }
 
 impl Taps {
@@ -318,7 +361,6 @@ impl Taps {
             taps: Vec::with_capacity(rows * per_spectrum),
             starts: Vec::with_capacity(rows + 1),
             first: 0,
-            scratch: Vec::with_capacity(per_spectrum),
         }
     }
 
@@ -326,9 +368,7 @@ impl Taps {
     fn bytes(kernel: &KernelTable) -> usize {
         let rows = tap_scratch_rows(kernel);
         let per_spectrum = taps_per_spectrum(kernel);
-        rows * per_spectrum * size_of::<PlaneTap>()
-            + (rows + 1) * size_of::<usize>()
-            + per_spectrum * size_of::<Tap>()
+        rows * per_spectrum * size_of::<PlaneTap>() + (rows + 1) * size_of::<usize>()
     }
 
     /// The taps of `block`'s spectra `spectra`.
@@ -345,12 +385,9 @@ impl Taps {
         self.starts.push(0);
         for spectrum in spectra {
             if let (false, Some(pixel)) = (block.row_flags[spectrum], block.pixels[spectrum]) {
-                self.scratch.clear();
-                kernel.taps(pixel, (shape.nx, shape.ny), &mut self.scratch);
-                self.taps.extend(self.scratch.iter().map(|tap| PlaneTap {
-                    pixel: (tap.y * shape.nx + tap.x) as u32,
-                    weight: tap.weight,
-                }));
+                kernel.push_flat_taps(pixel, (shape.nx, shape.ny), |pixel, weight| {
+                    self.taps.push(PlaneTap { pixel, weight });
+                });
             }
             self.starts.push(self.taps.len());
         }
@@ -402,6 +439,70 @@ impl Sources {
 
     fn of_channel(&self, channel: usize) -> &[usize] {
         &self.order[self.starts[channel]..self.starts[channel + 1]]
+    }
+}
+
+/// One disjoint row band of a single-channel image plane, gridded in exact
+/// `(spectrum, channel, correlation, tap)` order with zero extra grid memory.
+struct RowBandGrids<'a> {
+    plane: usize,
+    pixel_start: u32,
+    pixel_end: u32,
+    data: &'a mut [f32],
+    weight: &'a mut [f32],
+    sources: &'a [usize],
+}
+
+impl RowBandGrids<'_> {
+    fn accumulate(&mut self, block: &SpectrumBlock<'_>, taps: &Taps, flags: FlagMerge) {
+        let p_start = self.pixel_start;
+        let p_end = self.pixel_end;
+        let plane = self.plane;
+        let base = p_start as usize;
+        for (spectrum, spectrum_taps) in taps.spectra() {
+            let (Some(first), Some(last)) = (spectrum_taps.first(), spectrum_taps.last()) else {
+                continue;
+            };
+            // Taps are emitted in y-outer, x-inner order, so pixel indices are
+            // strictly increasing.
+            if last.pixel < p_start || first.pixel >= p_end {
+                continue;
+            }
+            let slice_start = spectrum_taps.partition_point(|tap| tap.pixel < p_start);
+            let slice_end =
+                slice_start + spectrum_taps[slice_start..].partition_point(|tap| tap.pixel < p_end);
+            let band_taps = &spectrum_taps[slice_start..slice_end];
+            if band_taps.is_empty() {
+                continue;
+            }
+            for &channel in self.sources {
+                let weight = block.weights[[spectrum, channel]];
+                if weight.is_nan() || weight <= 0.0 {
+                    continue;
+                }
+                if flags == FlagMerge::AnyCorrelation
+                    && block
+                        .flags
+                        .slice(ndarray::s![spectrum, channel, ..])
+                        .iter()
+                        .any(|&f| f)
+                {
+                    continue;
+                }
+                for (correlation, target_plane) in block.correlation_map.iter().enumerate() {
+                    if *target_plane != Some(plane) || block.flags[[spectrum, channel, correlation]]
+                    {
+                        continue;
+                    }
+                    let value = weight * block.values[[spectrum, channel, correlation]];
+                    for tap in band_taps {
+                        let local = tap.pixel as usize - base;
+                        self.data[local] += value * tap.weight;
+                        self.weight[local] += weight * tap.weight;
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -77,14 +77,16 @@ impl TfcropGroupData {
         let n_sel_chan = self.meta.selected_chans.as_ref().map_or(n_chan, Vec::len);
         let base_bit = t * n_corr * n_chan;
         if let Some(chans) = &self.meta.selected_chans {
-            for c in 0..n_corr {
-                let c_base = base_bit + c * n_chan;
-                for k in 0..n_chan {
+            for k in 0..n_chan {
+                for c in 0..n_corr {
                     if block.flag(row_slot, c, k) {
-                        self.orig_flags.set(c_base + k);
+                        self.orig_flags.set(base_bit + c * n_chan + k);
                     }
                 }
-                self.total_samples += chans.len();
+            }
+            self.total_samples += n_corr * chans.len();
+            for c in 0..n_corr {
+                let c_base = base_bit + c * n_chan;
                 for &k in chans {
                     if self.orig_flags.get(c_base + k) {
                         self.orig_flagged_samples += 1;
@@ -93,11 +95,10 @@ impl TfcropGroupData {
             }
         } else {
             self.total_samples += n_corr * n_chan;
-            for c in 0..n_corr {
-                let c_base = base_bit + c * n_chan;
-                for k in 0..n_chan {
+            for k in 0..n_chan {
+                for c in 0..n_corr {
                     if block.flag(row_slot, c, k) {
-                        self.orig_flags.set(c_base + k);
+                        self.orig_flags.set(base_bit + c * n_chan + k);
                         self.orig_flagged_samples += 1;
                     }
                 }
@@ -120,7 +121,12 @@ impl TfcropGroupData {
         }
     }
 
-    fn fit_and_extend(&mut self, options: &TfcropOptions, request: &FlagDataRequest) {
+    fn fit_and_extend(
+        &mut self,
+        options: &TfcropOptions,
+        request: &FlagDataRequest,
+        parallel_inner: bool,
+    ) {
         let n_times = self.meta.n_times;
         let n_corr = self.meta.n_corr;
         let n_chan = self.meta.n_chan;
@@ -148,6 +154,7 @@ impl TfcropGroupData {
                     direction,
                     cutoff,
                     options,
+                    parallel_inner,
                     &self.orig_flags,
                     &mut self.mod_flags,
                 );
@@ -255,6 +262,7 @@ fn fit_direction(
     direction: TfcropDirection,
     cutoff: f64,
     options: &TfcropOptions,
+    parallel_inner: bool,
     orig_flags: &BitGrid,
     mod_flags: &mut BitGrid,
 ) {
@@ -357,6 +365,52 @@ fn fit_direction(
             tfcrop_fit_piecewise_poly(&avg_dat, &mut avg_flag, options.max_pieces, 4, true)
         }
     };
+
+    if parallel_inner && direction == TfcropDirection::Freq && n1 >= 64 {
+        let flagged_rows: Vec<Vec<usize>> = (0..n1)
+            .into_par_iter()
+            .map(|i1| {
+                let mut normalized = vec![0.0f32; n0];
+                let mut flags = vec![false; n0];
+                for i0 in 0..n0 {
+                    let (t, ki) = coords(i0, i1);
+                    let flagged = is_flagged(t, ki, mod_flags);
+                    flags[i0] = flagged;
+                    if !flagged {
+                        normalized[i0] = amps[t * n_sel_chan + ki] / avg_fit[i0];
+                    }
+                }
+                let mut previous_sd = 0.0f32;
+                let mut sd = 0.0f32;
+                for _ in 0..5 {
+                    sd = tfcrop_std_about_mean(&normalized, &flags, 1.0);
+                    for i0 in 0..n0 {
+                        if !flags[i0] && (normalized[i0] - 1.0).abs() > cutoff as f32 * sd {
+                            flags[i0] = true;
+                        }
+                    }
+                    if (previous_sd - sd).abs() < 0.1 {
+                        break;
+                    }
+                    previous_sd = sd;
+                }
+                tfcrop_window_flags(&normalized, None, &mut flags, options, cutoff as f32 * sd);
+                flags
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i0, f)| f.then_some(i0))
+                    .collect()
+            })
+            .collect();
+        for (i1, hits) in flagged_rows.into_iter().enumerate() {
+            for i0 in hits {
+                let (t, ki) = coords(i0, i1);
+                let k = selected_chans.map_or(ki, |ch| ch[ki]);
+                mod_flags.set(t * row_stride + write_corr * n_chan + k);
+            }
+        }
+        return;
+    }
 
     let mut normalized = vec![0.0f32; n0];
     let mut flags = vec![false; n0];
@@ -624,14 +678,29 @@ pub(super) fn try_tfcrop_tile_scan_impl(
         if !ok {
             return Ok(None);
         }
+        let parallel_inner = groups.len() < rayon::current_num_threads() * 2;
         groups
             .par_iter_mut()
-            .for_each(|group| group.fit_and_extend(options, request));
+            .for_each(|group| group.fit_and_extend(options, request, parallel_inner));
 
-        for group in &groups {
-            total_samples += group.total_samples;
-            orig_flagged_samples += group.orig_flagged_samples;
-            total_changed_samples += group.collect_updates(&mut deferred_updates);
+        let collected: Vec<(usize, usize, usize, Vec<CompactFlagUpdate>)> = groups
+            .par_iter()
+            .map(|group| {
+                let mut local = Vec::new();
+                let changed = group.collect_updates(&mut local);
+                (
+                    group.total_samples,
+                    group.orig_flagged_samples,
+                    changed,
+                    local,
+                )
+            })
+            .collect();
+        for (samples, orig_flagged, changed, updates) in collected {
+            total_samples += samples;
+            orig_flagged_samples += orig_flagged;
+            total_changed_samples += changed;
+            deferred_updates.extend(updates);
         }
     }
     // Defer all table mutations until every read pass has finished so

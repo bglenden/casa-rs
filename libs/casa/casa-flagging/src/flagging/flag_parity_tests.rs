@@ -344,3 +344,142 @@ fn list_mode_and_summary_packed_match_exact_counts() {
         spw0_exact.flagged_samples
     );
 }
+
+#[test]
+fn whole_row_manual_direct_and_coalesced_match_staged_writes() {
+    let tmp = TempDir::new().unwrap();
+    let base = build_fixture_ms(tmp.path(), "base_manual.ms", true);
+    let rows: Vec<usize> = {
+        let ms = MeasurementSet::open(&base).unwrap();
+        (0..ms.row_count()).collect()
+    };
+    let half = rows.len() / 2;
+    let first = rows[..half].to_vec();
+    let overlap = rows[half / 2..].to_vec();
+    let read_flag_rows = |path: &Path| -> Vec<bool> {
+        let ms = MeasurementSet::open(path).unwrap();
+        super::load_bool_cells(
+            ms.main_table(),
+            &rows,
+            "FLAG_ROW",
+            &path.display().to_string(),
+        )
+        .unwrap()
+    };
+
+    // Single whole-row manual flag + unflag: direct BoolGrid vs staged.
+    for (flag_val, policy) in [
+        (true, super::SelectedFlagRowPolicy::AllSelectedRows),
+        (true, super::SelectedFlagRowPolicy::ChangedSamples),
+        (true, super::SelectedFlagRowPolicy::Preserve),
+        (false, super::SelectedFlagRowPolicy::AllSelectedRows),
+    ] {
+        let staged = tmp.path().join("man_staged.ms");
+        let direct = tmp.path().join("man_direct.ms");
+        if staged.exists() {
+            std::fs::remove_dir_all(&staged).unwrap();
+        }
+        if direct.exists() {
+            std::fs::remove_dir_all(&direct).unwrap();
+        }
+        copy_dir_recursive(&base, &staged);
+        copy_dir_recursive(&base, &direct);
+        let run = |path: &Path, use_direct: bool| {
+            let mut ms = MeasurementSet::open(path).unwrap();
+            let cs = super::set_selected_flags_with_summary(
+                &mut ms, &overlap, None, None, flag_val, policy, true, use_direct, None,
+            )
+            .unwrap();
+            if !use_direct {
+                ms.save().unwrap();
+            }
+            assert_eq!(cs.already_persisted, use_direct);
+            cs
+        };
+        let cs_s = run(&staged, false);
+        let cs_d = run(&direct, true);
+        assert_eq!(cs_d.changed_samples, cs_s.changed_samples);
+        assert_eq!(cs_d.changed_rows, cs_s.changed_rows);
+        assert_eq!(cs_d.changed_flag_row_rows, cs_s.changed_flag_row_rows);
+        assert_eq!(cs_d.summary, cs_s.summary);
+        assert_eq!(read_all_flags(&direct), read_all_flags(&staged));
+        assert_eq!(read_flag_rows(&direct), read_flag_rows(&staged));
+    }
+
+    // Coalesced overlapping flag/unflag/flag sequence: direct vs staged vs sequential.
+    let seq_ref = tmp.path().join("seq_ref.ms");
+    let seq_staged = tmp.path().join("seq_staged.ms");
+    let seq_direct = tmp.path().join("seq_direct.ms");
+    copy_dir_recursive(&base, &seq_ref);
+    copy_dir_recursive(&base, &seq_staged);
+    copy_dir_recursive(&base, &seq_direct);
+    let cmds = [
+        super::write_flags::WholeRowManualCmd {
+            rows: &first,
+            flag: true,
+            row_policy: super::SelectedFlagRowPolicy::AllSelectedRows,
+            want_summary: true,
+        },
+        super::write_flags::WholeRowManualCmd {
+            rows: &overlap,
+            flag: false,
+            row_policy: super::SelectedFlagRowPolicy::AllSelectedRows,
+            want_summary: true,
+        },
+        super::write_flags::WholeRowManualCmd {
+            rows: &first,
+            flag: true,
+            row_policy: super::SelectedFlagRowPolicy::AllSelectedRows,
+            want_summary: true,
+        },
+    ];
+    let mut ref_ms = MeasurementSet::open(&seq_ref).unwrap();
+    let mut ref_res = Vec::new();
+    for cmd in &cmds {
+        ref_res.push(
+            super::set_selected_flags_with_summary(
+                &mut ref_ms,
+                cmd.rows,
+                None,
+                None,
+                cmd.flag,
+                cmd.row_policy,
+                cmd.want_summary,
+                false,
+                None,
+            )
+            .unwrap(),
+        );
+    }
+    ref_ms.save().unwrap();
+    drop(ref_ms);
+
+    let mut st_ms = MeasurementSet::open(&seq_staged).unwrap();
+    let st_res =
+        super::write_flags::apply_whole_row_manual_sequence(&mut st_ms, &cmds, false, None)
+            .unwrap()
+            .expect("packed manual sequence");
+    st_ms.save().unwrap();
+    drop(st_ms);
+
+    let mut dr_ms = MeasurementSet::open(&seq_direct).unwrap();
+    let dr_res = super::write_flags::apply_whole_row_manual_sequence(&mut dr_ms, &cmds, true, None)
+        .unwrap()
+        .expect("packed manual sequence");
+    drop(dr_ms);
+
+    for ((r, s), d) in ref_res.iter().zip(&st_res).zip(&dr_res) {
+        assert_eq!(s.changed_samples, r.changed_samples);
+        assert_eq!(d.changed_samples, r.changed_samples);
+        assert_eq!(s.changed_rows, r.changed_rows);
+        assert_eq!(d.changed_rows, r.changed_rows);
+        assert_eq!(s.changed_flag_row_rows, r.changed_flag_row_rows);
+        assert_eq!(d.changed_flag_row_rows, r.changed_flag_row_rows);
+        assert_eq!(s.summary, r.summary);
+        assert_eq!(d.summary, r.summary);
+    }
+    assert_eq!(read_all_flags(&seq_staged), read_all_flags(&seq_ref));
+    assert_eq!(read_all_flags(&seq_direct), read_all_flags(&seq_ref));
+    assert_eq!(read_flag_rows(&seq_staged), read_flag_rows(&seq_ref));
+    assert_eq!(read_flag_rows(&seq_direct), read_flag_rows(&seq_ref));
+}

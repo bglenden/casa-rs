@@ -12,6 +12,7 @@
 //! lies between, except that a one-channel image or a one-channel row
 //! bypasses interpolation and maps like `nearest`.
 
+mod direct;
 mod fine_grid;
 mod linear_pair;
 mod prediction;
@@ -974,10 +975,32 @@ impl SpectralResampler {
         let Some(mut placing) = RowPlacing::new(cf, geometry, row)? else {
             return Ok(());
         };
-        // A directly sampled row's slot per native channel; other samplings
-        // weigh every pass unless stored cube weights were supplied.
+        if stored_cube.is_none()
+            && self.try_place_direct_uniform(
+                cf,
+                operator,
+                weighting,
+                row,
+                npol,
+                (narrow_scale, slots),
+                &mut placing,
+                &mut sample,
+            )
+        {
+            return Ok(());
+        }
+        // A directly sampled row's slot per native channel; a cube-density
+        // row's slot per nearest native channel (`cube_source_channel`).
         let direct_slots = match slots {
             Some(slot @ WeightSlots::DirectCache { .. }) if self.sampling == Sampling::Direct => {
+                Some(slot)
+            }
+            _ => None,
+        };
+        let cube_slots = match slots {
+            Some(slot @ WeightSlots::DirectCache { .. })
+                if self.sampling != Sampling::Direct && density_axis.is_some() =>
+            {
                 Some(slot)
             }
             _ => None,
@@ -1011,6 +1034,10 @@ impl SpectralResampler {
                 stored[cube_source_channel(source)]
             } else if let Some(weight) = kept {
                 weight
+            } else if let Some(slot) = cube_slots
+                && let Some(cached) = slot.cached_cube_weight(cube_source_channel(source))
+            {
+                cached
             } else {
                 let weight = sample_weight(
                     weighting,
@@ -1023,6 +1050,8 @@ impl SpectralResampler {
                 );
                 if let Some((slot, channel)) = direct_slot {
                     slot.keep_cached(channel, weight);
+                } else if let Some(slot) = cube_slots {
+                    slot.keep_cached_cube(cube_source_channel(source), weight);
                 }
                 weight
             };

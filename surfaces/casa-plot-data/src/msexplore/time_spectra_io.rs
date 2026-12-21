@@ -134,14 +134,6 @@ pub(super) fn extract_weight_slice(
     Ok(())
 }
 
-/// Read a batch of `UVW[3]` cells without per-row `ArrayD` heap allocations.
-pub(super) fn read_block_uvw(ms: &MeasurementSet, rows: &[usize]) -> Result<Vec<[f64; 3]>, String> {
-    let mut buf = Vec::new();
-    let mut out = Vec::with_capacity(rows.len());
-    read_block_uvw_into(ms, rows, &mut buf, &mut out)?;
-    Ok(out)
-}
-
 /// Read a batch of `UVW[3]` cells into caller-owned reusable buffers.
 pub(super) fn read_block_uvw_into(
     ms: &MeasurementSet,
@@ -546,6 +538,12 @@ enum SeriesSinkInner<'w> {
         points: usize,
         bounds: Option<[(f64, f64); 2]>,
     },
+    SingleConjugate {
+        writer: &'w mut PlotPayloadWriter,
+        entry: BufferedSeries,
+        spill: Option<SpillFile>,
+        resident_bytes: usize,
+    },
     Multi {
         writer: &'w mut PlotPayloadWriter,
         store: PagedSeriesStore,
@@ -563,11 +561,18 @@ impl<'w> SeriesSink<'w> {
         multi: bool,
         conjugate: bool,
     ) -> Self {
-        Self(if multi || conjugate {
+        Self(if multi {
             SeriesSinkInner::Multi {
                 writer,
                 store: PagedSeriesStore::default(),
                 conjugate,
+            }
+        } else if conjugate {
+            SeriesSinkInner::SingleConjugate {
+                writer,
+                entry: BufferedSeries::new("All data".into(), "all".into()),
+                spill: None,
+                resident_bytes: 0,
             }
         } else {
             let start = writer.position();
@@ -601,8 +606,97 @@ impl<'w> SeriesSink<'w> {
                 *points += 1;
                 Ok(())
             }
+            SeriesSinkInner::SingleConjugate {
+                entry,
+                spill,
+                resident_bytes,
+                ..
+            } => {
+                let mut pair = [0u8; PAIR_BYTES];
+                pair[..8].copy_from_slice(&x_scaled.to_le_bytes());
+                pair[8..].copy_from_slice(&y.to_le_bytes());
+                if *resident_bytes + PAIR_BYTES > MULTI_SINK_MEM_BYTES {
+                    let s = match spill.as_mut() {
+                        Some(s) => s,
+                        None => spill.insert(SpillFile::create()?),
+                    };
+                    if !entry.tail.is_empty() {
+                        let offset = s.append(&entry.tail)?;
+                        entry.spilled_pages.push((offset, entry.tail.len()));
+                        *resident_bytes = resident_bytes.saturating_sub(entry.tail.len());
+                        entry.tail.clear();
+                    }
+                }
+                entry.tail.extend_from_slice(&pair);
+                *resident_bytes += PAIR_BYTES;
+                update_bounds(&mut entry.bounds, x_raw, y);
+                entry.points += 1;
+                Ok(())
+            }
             SeriesSinkInner::Multi { store, .. } => {
                 store.push(key, label, color_group, x_raw, x_scaled, y)
+            }
+        }
+    }
+
+    /// Write a contiguous pre-serialized slice of LE `(x_scaled, y)` pairs for a single series.
+    pub(super) fn write_bytes_with_bounds(
+        &mut self,
+        bytes: &[u8],
+        chunk_bounds: Option<[(f64, f64); 2]>,
+        chunk_points: usize,
+    ) -> Result<(), String> {
+        if chunk_points == 0 {
+            return Ok(());
+        }
+        debug_assert_eq!(bytes.len(), chunk_points * PAIR_BYTES);
+        match &mut self.0 {
+            SeriesSinkInner::Single {
+                writer,
+                points,
+                bounds,
+                ..
+            } => {
+                writer.write_bytes(bytes).map_err(|e| e.to_string())?;
+                merge_bounds(bounds, chunk_bounds);
+                *points += chunk_points;
+                Ok(())
+            }
+            SeriesSinkInner::SingleConjugate {
+                entry,
+                spill,
+                resident_bytes,
+                ..
+            } => {
+                if *resident_bytes + bytes.len() > MULTI_SINK_MEM_BYTES {
+                    let s = match spill.as_mut() {
+                        Some(s) => s,
+                        None => spill.insert(SpillFile::create()?),
+                    };
+                    if !entry.tail.is_empty() {
+                        let offset = s.append(&entry.tail)?;
+                        entry.spilled_pages.push((offset, entry.tail.len()));
+                        *resident_bytes = resident_bytes.saturating_sub(entry.tail.len());
+                        entry.tail.clear();
+                    }
+                }
+                if bytes.len() > MULTI_SINK_MEM_BYTES {
+                    let s = match spill.as_mut() {
+                        Some(s) => s,
+                        None => spill.insert(SpillFile::create()?),
+                    };
+                    let offset = s.append(bytes)?;
+                    entry.spilled_pages.push((offset, bytes.len()));
+                } else {
+                    entry.tail.extend_from_slice(bytes);
+                    *resident_bytes += bytes.len();
+                }
+                merge_bounds(&mut entry.bounds, chunk_bounds);
+                entry.points += chunk_points;
+                Ok(())
+            }
+            SeriesSinkInner::Multi { .. } => {
+                Err("write_bytes_with_bounds requires a single-series sink".into())
             }
         }
     }
@@ -626,6 +720,28 @@ impl<'w> SeriesSink<'w> {
                     layer: make_layer(start, points),
                 }])
             }
+            SeriesSinkInner::SingleConjugate {
+                writer,
+                entry,
+                mut spill,
+                ..
+            } => {
+                let Some(bounds) = entry.bounds else {
+                    return Ok(Vec::new());
+                };
+                let mut copy_buf = Vec::new();
+                let start = writer.position();
+                write_entry_bytes(&entry, spill.as_mut(), writer, &mut copy_buf, false)?;
+                write_entry_bytes(&entry, spill.as_mut(), writer, &mut copy_buf, true)?;
+                let emitted_points = entry.points * 2;
+                Ok(vec![SeriesStats {
+                    label: entry.label,
+                    color_group: entry.color_group,
+                    points: emitted_points,
+                    bounds,
+                    layer: make_layer(start, emitted_points),
+                }])
+            }
             SeriesSinkInner::Multi {
                 writer,
                 store,
@@ -642,6 +758,21 @@ pub(super) fn update_bounds(bounds: &mut Option<[(f64, f64); 2]>, x: f64, y: f64
     if y.is_finite() {
         lo.1 = lo.1.min(y);
         hi.1 = hi.1.max(y);
+    }
+}
+
+pub(super) fn merge_bounds(dst: &mut Option<[(f64, f64); 2]>, src: Option<[(f64, f64); 2]>) {
+    let Some([s_lo, s_hi]) = src else {
+        return;
+    };
+    match dst {
+        None => *dst = Some([s_lo, s_hi]),
+        Some([d_lo, d_hi]) => {
+            d_lo.0 = d_lo.0.min(s_lo.0);
+            d_hi.0 = d_hi.0.max(s_hi.0);
+            d_lo.1 = d_lo.1.min(s_lo.1);
+            d_hi.1 = d_hi.1.max(s_hi.1);
+        }
     }
 }
 

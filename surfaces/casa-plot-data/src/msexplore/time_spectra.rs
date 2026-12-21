@@ -17,10 +17,10 @@ use super::plotms_time_baselines::{Integration, TimeBaselineRow, TimeBaselineSta
 use super::time_spectra_columns::{
     Batch, BlockColumns, BlockVis, DerivedOp, DirectOutcome, FallbackReader, PackedVis, Plan,
     RowWeightBufs, STREAM_BLOCK_ROWS, SeriesSink, Shape, physical_data_column,
-    push_finalized_panel, read_block_uvw, stream_block_rows,
+    push_finalized_panel, stream_block_rows,
 };
 use super::time_spectra_direct::try_stream_direct_unbounded_bucketed;
-use super::time_spectra_io::push_direct_derived_identity_row;
+use super::time_spectra_io::{push_direct_derived_identity_row, read_block_uvw_into};
 use super::time_spectra_spectral::{
     BatchSums, BatchSumsConfig, BufferTimeTracker, CachedConversion, FrameConversionCache,
     GroupSpectralAcc, MetaColumns, SpectralConfig, WeightedSum, eligible,
@@ -602,6 +602,129 @@ type BatchAccum = (
     GroupSpectralAcc,
 );
 
+type BatchChunkRead = (Option<Vec<[f64; 3]>>, BlockVis);
+
+fn read_batch_chunk(
+    ctx: &StreamCtx<'_>,
+    shape: &Shape,
+    chunk: &[(usize, usize)],
+    need_uvw: bool,
+    block_rows: &mut Vec<usize>,
+    uvw_buf: &mut Vec<f64>,
+) -> Result<BatchChunkRead, String> {
+    block_rows.clear();
+    block_rows.extend(chunk.iter().map(|&(slot, _)| ctx.input.row_order[slot]));
+    let block_uvw = if need_uvw {
+        let mut out = Vec::with_capacity(block_rows.len());
+        read_block_uvw_into(ctx.ms, block_rows, uvw_buf, &mut out)?;
+        Some(out)
+    } else {
+        None
+    };
+    let vis = BlockVis::read(ctx.ms, ctx.block_cols, block_rows, shape.ncorr, shape.nchan)?;
+    Ok((block_uvw, vis))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accumulate_batch_chunks(
+    ctx: &StreamCtx<'_>,
+    shape: &Shape,
+    slice: &[(usize, usize)],
+    need_uvw: bool,
+    sums: &mut BatchSums,
+    uvws: &mut Option<Vec<TimeUvwAverage>>,
+    frame_cache: &mut FrameConversionCache,
+    spec_acc: &mut GroupSpectralAcc,
+    buffer_tracker: &mut Option<BufferTimeTracker<'_>>,
+) -> Result<usize, String> {
+    let mut row_w = RowWeightBufs::default();
+    let mut fb_w = Vec::with_capacity(shape.ncorr);
+    let mut rows_out = 0usize;
+    let chunk_rows = stream_block_rows(shape.ncorr, shape.nchan);
+    let mut consume = |chunk: &[(usize, usize)],
+                       block_uvw: Option<Vec<[f64; 3]>>,
+                       vis: BlockVis|
+     -> Result<usize, String> {
+        match vis {
+            BlockVis::Packed(packed) => accumulate_packed_block(
+                ctx,
+                shape,
+                chunk,
+                &packed,
+                block_uvw.as_deref(),
+                &mut row_w,
+                sums,
+                uvws,
+                frame_cache,
+                spec_acc,
+                buffer_tracker,
+            ),
+            BlockVis::Fallback { rows } => accumulate_fallback_block(
+                ctx,
+                shape,
+                chunk,
+                &rows,
+                block_uvw.as_deref(),
+                &mut fb_w,
+                sums,
+                uvws,
+                frame_cache,
+                spec_acc,
+                buffer_tracker,
+            ),
+        }
+    };
+    if slice.len() <= chunk_rows {
+        let mut block_rows = Vec::with_capacity(slice.len());
+        let mut uvw_buf = Vec::new();
+        for chunk in slice.chunks(chunk_rows) {
+            let (block_uvw, vis) =
+                read_batch_chunk(ctx, shape, chunk, need_uvw, &mut block_rows, &mut uvw_buf)?;
+            rows_out += consume(chunk, block_uvw, vis)?;
+        }
+        return Ok(rows_out);
+    }
+    type ChunkItem<'c> = (&'c [(usize, usize)], Option<Vec<[f64; 3]>>, BlockVis);
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Result<ChunkItem<'_>, String>>(1);
+        let reader = scope.spawn(move || {
+            let mut block_rows = Vec::with_capacity(chunk_rows);
+            let mut uvw_buf = Vec::new();
+            for chunk in slice.chunks(chunk_rows) {
+                match read_batch_chunk(ctx, shape, chunk, need_uvw, &mut block_rows, &mut uvw_buf) {
+                    Ok((uvw, vis)) => {
+                        if tx.send(Ok((chunk, uvw, vis))).is_err() {
+                            return;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = tx.send(Err(err));
+                        return;
+                    }
+                }
+            }
+        });
+        let mut status = Ok(());
+        for item in rx {
+            match item {
+                Ok((chunk, uvw, vis)) => match consume(chunk, uvw, vis) {
+                    Ok(r) => rows_out += r,
+                    Err(err) => {
+                        status = Err(err);
+                        break;
+                    }
+                },
+                Err(err) => {
+                    status = Err(err);
+                    break;
+                }
+            }
+        }
+        let _ = reader.join();
+        status.map(|()| rows_out)
+    })
+}
+
 fn accumulate_batch_only(
     ctx: &StreamCtx<'_>,
     plan: &Plan,
@@ -629,54 +752,17 @@ fn accumulate_batch_only(
             .map(|_| TimeUvwAverage::default())
             .collect::<Vec<_>>()
     });
-    let mut row_w = RowWeightBufs::default();
-    let mut fb_w = Vec::with_capacity(shape.ncorr);
-    let mut rows_out = 0usize;
-    let slice = &plan.slots[batch.range.clone()];
-    let chunk_rows = stream_block_rows(shape.ncorr, shape.nchan);
-    let mut block_rows = Vec::with_capacity(chunk_rows);
-    for chunk in slice.chunks(chunk_rows) {
-        block_rows.clear();
-        block_rows.extend(chunk.iter().map(|&(slot, _)| ctx.input.row_order[slot]));
-        let block_uvw = need_uvw
-            .then(|| read_block_uvw(ctx.ms, &block_rows))
-            .transpose()?;
-        let vis = BlockVis::read(
-            ctx.ms,
-            ctx.block_cols,
-            &block_rows,
-            shape.ncorr,
-            shape.nchan,
-        )?;
-        rows_out += match vis {
-            BlockVis::Packed(packed) => accumulate_packed_block(
-                ctx,
-                shape,
-                chunk,
-                &packed,
-                block_uvw.as_deref(),
-                &mut row_w,
-                &mut sums,
-                &mut uvws,
-                &mut frame_cache,
-                &mut spec_acc,
-                &mut buffer_tracker,
-            )?,
-            BlockVis::Fallback { rows } => accumulate_fallback_block(
-                ctx,
-                shape,
-                chunk,
-                &rows,
-                block_uvw.as_deref(),
-                &mut fb_w,
-                &mut sums,
-                &mut uvws,
-                &mut frame_cache,
-                &mut spec_acc,
-                &mut buffer_tracker,
-            )?,
-        };
-    }
+    let rows_out = accumulate_batch_chunks(
+        ctx,
+        shape,
+        &plan.slots[batch.range.clone()],
+        need_uvw,
+        &mut sums,
+        &mut uvws,
+        &mut frame_cache,
+        &mut spec_acc,
+        &mut buffer_tracker,
+    )?;
     Ok((rows_out, sums, uvws, spec_acc))
 }
 
@@ -708,56 +794,17 @@ fn accumulate_direct_batch(
             .map(|_| TimeUvwAverage::default())
             .collect::<Vec<_>>()
     });
-    let mut row_w = RowWeightBufs::default();
-    let mut fb_w = Vec::with_capacity(shape.ncorr);
-    let mut rows_out = 0usize;
-    let slice = &plan.slots[batch.range.clone()];
-    let chunk_rows = stream_block_rows(shape.ncorr, shape.nchan);
-    let mut block_rows = Vec::with_capacity(chunk_rows);
-
-    for chunk in slice.chunks(chunk_rows) {
-        block_rows.clear();
-        block_rows.extend(chunk.iter().map(|&(slot, _)| ctx.input.row_order[slot]));
-        let block_uvw = need_uvw
-            .then(|| read_block_uvw(ctx.ms, &block_rows))
-            .transpose()?;
-        let vis = BlockVis::read(
-            ctx.ms,
-            ctx.block_cols,
-            &block_rows,
-            shape.ncorr,
-            shape.nchan,
-        )?;
-        rows_out += match vis {
-            BlockVis::Packed(packed) => accumulate_packed_block(
-                ctx,
-                shape,
-                chunk,
-                &packed,
-                block_uvw.as_deref(),
-                &mut row_w,
-                &mut sums,
-                &mut uvws,
-                frame_cache,
-                &mut spec_acc,
-                buffer_tracker,
-            )?,
-            BlockVis::Fallback { rows } => accumulate_fallback_block(
-                ctx,
-                shape,
-                chunk,
-                &rows,
-                block_uvw.as_deref(),
-                &mut fb_w,
-                &mut sums,
-                &mut uvws,
-                frame_cache,
-                &mut spec_acc,
-                buffer_tracker,
-            )?,
-        };
-    }
-
+    let rows_out = accumulate_batch_chunks(
+        ctx,
+        shape,
+        &plan.slots[batch.range.clone()],
+        need_uvw,
+        &mut sums,
+        &mut uvws,
+        frame_cache,
+        &mut spec_acc,
+        buffer_tracker,
+    )?;
     flush_direct_batch(
         ctx,
         shape,

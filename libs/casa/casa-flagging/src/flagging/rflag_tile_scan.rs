@@ -22,8 +22,8 @@ use super::rflag_fast::merge_rflag_histograms;
 use super::tfcrop::median_in_place;
 use super::tile_scan::{
     BitGrid, CompactFlagUpdate, PackedBlock, ScanEvent, build_compact_flag_update,
-    extend_bitpacked_baseline, probe_packed_complex32, resolve_spw_channels, visit_packed_blocks,
-    write_compact_updates,
+    dispatch_active_groups, extend_bitpacked_baseline, probe_packed_complex32,
+    resolve_spw_channels, visit_packed_blocks, write_compact_updates,
 };
 use super::{
     ChangeSet, ChannelSelection, FieldSpwKey, FlagDataRequest, FlagSummary, FlaggingError,
@@ -103,56 +103,6 @@ impl TimeStdScratch {
         let vi = self.sumsq_imag[k] / w - ai * ai;
         Some((vr.max(0.0) + vi.max(0.0)).sqrt())
     }
-}
-
-/// Dispatch `mapped` events in parallel to ONLY active groups, sorted by
-/// `(group_id, time_slot)` to minimize out-of-order staging inside each block.
-fn dispatch_active_groups<S: Send>(
-    states: &mut [S],
-    mapped: &[(usize, ScanEvent)],
-    sorted_buf: &mut Vec<(usize, ScanEvent)>,
-    ranges_buf: &mut Vec<(usize, std::ops::Range<usize>)>,
-    f: impl Fn(&mut S, &[(usize, ScanEvent)]) + Sync,
-) {
-    if mapped.is_empty() {
-        return;
-    }
-    sorted_buf.clear();
-    sorted_buf.extend_from_slice(mapped);
-    let cmp = |a: &(usize, ScanEvent), b: &(usize, ScanEvent)| {
-        a.1.group_id
-            .cmp(&b.1.group_id)
-            .then_with(|| a.1.time_slot.cmp(&b.1.time_slot))
-    };
-    if sorted_buf.len() >= 2_048 {
-        sorted_buf.par_sort_unstable_by(cmp);
-    } else {
-        sorted_buf.sort_unstable_by(cmp);
-    }
-    ranges_buf.clear();
-    let mut start = 0usize;
-    while start < sorted_buf.len() {
-        let gid = sorted_buf[start].1.group_id;
-        let mut end = start + 1;
-        while end < sorted_buf.len() && sorted_buf[end].1.group_id == gid {
-            end += 1;
-        }
-        ranges_buf.push((gid, start..end));
-        start = end;
-    }
-    let mut tasks: Vec<(&mut S, &[(usize, ScanEvent)])> = Vec::with_capacity(ranges_buf.len());
-    let mut rest = states;
-    let mut base_gid = 0usize;
-    for &(gid, ref range) in ranges_buf.iter() {
-        let (_skip, tail) = rest.split_at_mut(gid - base_gid);
-        let (state, after) = tail.split_first_mut().expect("valid group_id");
-        rest = after;
-        base_gid = gid + 1;
-        tasks.push((state, &sorted_buf[range.clone()]));
-    }
-    tasks
-        .into_par_iter()
-        .for_each(|(state, slice)| f(state, slice));
 }
 
 struct RflagGroupMeta {
@@ -518,8 +468,8 @@ impl Pass2GroupState {
         if self.extendflags {
             self.ms_rows[time_slot] = ms_row;
             let base = time_slot * n_corr * n_chan;
-            for c in 0..n_corr {
-                for k in 0..n_chan {
+            for k in 0..n_chan {
+                for c in 0..n_corr {
                     if block.flag(row_slot, c, k) {
                         self.orig_grid.set(base + c * n_chan + k);
                     }

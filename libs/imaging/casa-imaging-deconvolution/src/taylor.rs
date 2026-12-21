@@ -6,25 +6,59 @@
 use casa_numerics::invert_symmetric_positive_definite;
 
 use crate::Error;
-use crate::patch::PARALLEL_AREA_THRESHOLD;
 use crate::plane::{
-    PlaneShape, Support, TILE_SIDE, TileExtrema, beam_patch, subtract_window_bounds,
-    tile_extrema_bytes,
+    PlaneShape, Support, TileExtrema, beam_patch, subtract_window_bounds, tile_extrema_bytes,
 };
 use crate::scales::{
-    LANE_OVERHEAD_BYTES, PlaneFft, ScaleBank, active_lanes, owned_plan_bytes, plane_bytes,
-    planning_bytes, run_lanes, spectrum_bytes,
+    LANE_OVERHEAD_BYTES, PlaneFft, ScaleBank, active_lanes, owned_plan_bytes, planning_bytes,
+    run_lanes, spectrum_bytes,
 };
 use crate::solver::{Candidate, Delta, MinorCycleView, Next, Solver, StepEnd};
-use crate::taylor_window::{
-    solve_term_coeff, solve_tile_strip, spawn_rhs0_subtract, subtract_hessian_cols,
-    subtract_rhs0_serial,
+use crate::taylor_dispatch::{
+    build_rhs0_extrema_f32, eval_all_f32, eval_all_f64, sub_solve_window_f32, sub_solve_window_f64,
 };
+use crate::taylor_extrema::{TaylorExtremaF32, taylor_extrema_bytes};
+use crate::taylor_window::solve_term_coeff_f32;
 
 /// The scale-mask threshold of the multi-term cleaner (`setupUserMask`).
 const SCALE_MASK_THRESHOLD: f64 = 0.1;
 /// Mean ratio difference below which two Hessian rows count as dependent.
 const DEPENDENT_ROWS: f64 = 1.0e-4;
+
+/// Multi-term Hessian storage: `f32` for `terms >= 2` (matching CASA's
+/// `Matrix<Float>` `cubeA_p`) and `f64` for `terms == 1` (preserving the exact
+/// point-scale Högbom law).
+pub(crate) enum HessianPlanes {
+    F32(Vec<Vec<f32>>),
+    F64(Vec<Vec<f64>>),
+}
+
+impl HessianPlanes {
+    fn element_at(&self, index: usize, offset: usize) -> f64 {
+        match self {
+            Self::F32(v) => f64::from(v[index][offset]),
+            Self::F64(v) => v[index][offset],
+        }
+    }
+}
+
+/// Right-hand-side convolved residuals in scale-major order (`scale * terms + term`).
+pub(crate) enum RhsPlanes {
+    F32(Vec<Vec<f32>>),
+    F64(Vec<Vec<f64>>),
+}
+
+/// Tiled extrema state paired with [`RhsPlanes`] (with no retained `work` planes).
+pub(crate) enum ExtremaState {
+    F32 {
+        rhs0: TaylorExtremaF32,
+        work: Vec<TaylorExtremaF32>,
+    },
+    F64 {
+        rhs0: TileExtrema,
+        work: Vec<TileExtrema>,
+    },
+}
 
 /// Multi-term CLEAN of `terms` Taylor coefficients on one plane.
 ///
@@ -97,11 +131,13 @@ pub struct TaylorPrepared {
     fft_threads: usize,
     psf_peak: [usize; 2],
     bank: ScaleBank,
-    patch: usize,
+    pub(crate) patch: usize,
     /// `PSF_{t1+t2} ⊛ scale_s1 ⊛ scale_s2` patches, `patch × patch`.
-    pub(crate) hessian: Vec<Vec<f64>>,
-    /// Per scale, the inverse Hessian (row-major `terms × terms`).
-    inverse: Vec<Vec<f64>>,
+    pub(crate) hessian: HessianPlanes,
+    /// Per scale, the inverse Hessian (row-major `terms × terms`, kept in `f64`).
+    pub(crate) inverse: Vec<Vec<f64>>,
+    /// Per scale, `inverse[scale]` pre-cast to `f32` for multi-term solves.
+    pub(crate) inverse_f32: Vec<Vec<f32>>,
     /// First entry of the point-scale normal matrix.
     principal: f64,
 }
@@ -113,7 +149,7 @@ impl TaylorPrepared {
         taylor_prepared_bytes(&self.scales, self.shape, self.terms, self.fft_threads)
     }
 
-    fn scales(&self) -> usize {
+    pub(crate) fn scales(&self) -> usize {
         self.bank.len()
     }
 
@@ -135,6 +171,34 @@ fn filtered_scales(scales: &[f64], shape: PlaneShape) -> Vec<f64> {
         .collect()
 }
 
+fn rhs_elem_bytes(terms: usize) -> u64 {
+    if terms == 1 {
+        size_of::<f64>() as u64
+    } else {
+        size_of::<f32>() as u64
+    }
+}
+
+fn rhs_vec_header_bytes(terms: usize) -> u64 {
+    if terms == 1 {
+        size_of::<Vec<f64>>() as u64
+    } else {
+        size_of::<Vec<f32>>() as u64
+    }
+}
+
+fn extrema_struct_bytes(terms: usize) -> u64 {
+    if terms == 1 {
+        size_of::<TileExtrema>() as u64
+    } else {
+        size_of::<TaylorExtremaF32>() as u64
+    }
+}
+
+fn hessian_bytes(patches: u64, patch: u64, terms: usize) -> u64 {
+    patches * (patch * patch * rhs_elem_bytes(terms) + rhs_vec_header_bytes(terms))
+}
+
 fn taylor_prepared_bytes(
     scales: &[f64],
     shape: PlaneShape,
@@ -148,157 +212,138 @@ fn taylor_prepared_bytes(
         .last()
         .map_or(0, |largest| beam_patch(*largest, shape)) as u64;
     let patches = terms_u64 * (terms_u64 + 1) / 2 * scales_count * (scales_count + 1) / 2;
-    let hessian =
-        patches * (patch * patch * size_of::<f64>() as u64 + size_of::<Vec<f64>>() as u64);
+    let hessian = hessian_bytes(patches, patch, terms);
     let inverse = scales_count
-        * (terms_u64 * terms_u64 * size_of::<f64>() as u64 + size_of::<Vec<f64>>() as u64);
+        * (terms_u64 * terms_u64 * (size_of::<f64>() + size_of::<f32>()) as u64
+            + (size_of::<Vec<f64>>() + size_of::<Vec<f32>>()) as u64);
     let bank = ScaleBank::resident_bytes(&sizes, shape) + owned_plan_bytes(shape, fft_threads);
     bank + hessian + inverse + size_of_val(scales) as u64
 }
 
-/// Working state of one multi-term step.
+/// Working state of one multi-term step (with no retained `work` planes).
 pub struct TaylorState {
     shape: PlaneShape,
     terms: usize,
     threshold: f64,
-    /// Residual term `t` convolved with scale `s`, at `t · scales + s`.
-    rhs: Vec<Vec<f64>>,
-    /// `Σ_t c_t R_t` per scale.
-    work: Vec<Vec<f64>>,
+    /// Residual term `t` convolved with scale `s`, stored scale-major at `s · terms + t`.
+    pub(crate) rhs: RhsPlanes,
     /// Taylor coefficients for the winning `(scale, index)` chosen by `next`.
-    peak_coeffs: Vec<f64>,
+    pub(crate) peak_coeffs: Vec<f64>,
     /// `(scale, index)` corresponding to `peak_coeffs` for debug checks.
     peak_key: Option<(usize, usize)>,
-    masks: Vec<Support>,
-    /// Tiled extrema cache for `rhs[0]` under `masks[0]` (`principal_peak`).
-    rhs0_extrema: TileExtrema,
-    /// Tiled extrema cache for each `work[scale]` under `masks[scale]`.
-    work_extrema: Vec<TileExtrema>,
-    /// The region whose right-hand sides changed since `work` was last solved.
-    window: Option<([usize; 2], [usize; 2])>,
+    pub(crate) masks: Vec<Support>,
+    /// Tiled extrema caches for `rhs[0]` and per-scale work values.
+    pub(crate) extrema: ExtremaState,
+    /// True until the first `next()` populates `work` extrema after passing the threshold check.
+    needs_initial_eval: bool,
 }
 
 impl TaylorState {
     /// `checkConvergence`'s principal residual: the point-scale residual's
     /// masked peak over the Hessian's first entry.
     fn principal_peak(&self, prepared: &TaylorPrepared) -> f64 {
-        (self.rhs0_extrema.casacore_max_abs().1 / prepared.principal).abs()
+        let val = match &self.extrema {
+            ExtremaState::F32 { rhs0, .. } => f64::from(rhs0.casacore_max_abs().1),
+            ExtremaState::F64 { rhs0, .. } => rhs0.casacore_max_abs().1,
+        };
+        (val / prepared.principal).abs()
     }
 
-    /// Recompute `work` and `work_extrema` over `[low, high]` (inclusive) for
-    /// all scales in one fused pass (and one rayon dispatch when parallel).
-    fn solve_window(
+    /// Populate all per-scale work extrema directly from `rhs` in one scope.
+    fn eval_all(&mut self, prepared: &TaylorPrepared, lanes: usize) {
+        if self.shape.is_empty() {
+            return;
+        }
+        match (&self.rhs, &mut self.extrema) {
+            (RhsPlanes::F32(rhs), ExtremaState::F32 { work, .. }) => {
+                eval_all_f32(
+                    self.shape,
+                    self.terms,
+                    prepared,
+                    rhs,
+                    work,
+                    &self.masks,
+                    lanes,
+                );
+            }
+            (RhsPlanes::F64(rhs), ExtremaState::F64 { work, .. }) => {
+                eval_all_f64(self.shape, prepared, rhs, work, &self.masks, lanes);
+            }
+            _ => unreachable!("rhs and extrema precision always match"),
+        }
+    }
+
+    /// Fused Hessian subtraction + in-register work evaluation + extrema
+    /// update for all scales in a single rayon scope (zero `work` traffic).
+    #[allow(clippy::too_many_arguments)]
+    fn sub_solve_window(
         &mut self,
         prepared: &TaylorPrepared,
         low: [usize; 2],
         high: [usize; 2],
+        win_scale: usize,
+        gain: f64,
         lanes: usize,
     ) {
         let shape = self.shape;
-        if shape.is_empty() || low[0] > high[0] || low[1] > high[1] {
-            return;
-        }
-        let scales = prepared.scales();
-        let terms = self.terms;
-        let ny = shape.ny;
-        let x_len = high[0] - low[0] + 1;
-        let y_len = high[1] - low[1] + 1;
-        let area = x_len.saturating_mul(y_len);
-        let total_area = scales.saturating_mul(area);
-        let tx0 = low[0] / TILE_SIDE;
-        let tx1 = high[0] / TILE_SIDE;
-        let tx_count = tx1 - tx0 + 1;
-        let active = active_lanes(lanes, scales.saturating_mul(tx_count));
-        let x_start = tx0 * TILE_SIDE;
-        let x_end = ((tx1 + 1) * TILE_SIDE).min(shape.nx);
-        let start = x_start * ny;
-        let end = x_end * ny;
-        let rhs_all = &self.rhs;
-        let masks = &self.masks;
-        let inverses = &prepared.inverse;
-        if total_area >= PARALLEL_AREA_THRESHOLD && active > 1 {
-            let strips = if area >= 65_536 {
-                (2 * active).div_ceil(scales).clamp(1, tx_count)
-            } else if scales < active {
-                active.div_ceil(scales).clamp(1, tx_count)
-            } else {
-                1
-            };
-            let strip_tx = tx_count.div_ceil(strips);
-            rayon::in_place_scope(|scope| {
-                for (scale, (work_plane, extrema)) in self
-                    .work
-                    .iter_mut()
-                    .zip(self.work_extrema.iter_mut())
-                    .enumerate()
-                {
-                    let support = &masks[scale];
-                    if support.is_empty() {
-                        extrema.fill_empty_window(low, high);
-                        continue;
-                    }
-                    let inverse = &inverses[scale];
-                    let unmasked = support.count() == shape.len();
-                    let sup_slice = support.as_slice();
-                    let tiles_y = extrema.tiles_y();
-                    let mut rem_work = &mut work_plane[start..end];
-                    let mut rem_tiles = extrema.tile_strip_mut(tx0, tx1);
-                    let mut s_tx0 = tx0;
-                    while s_tx0 <= tx1 {
-                        let s_tx1 = (s_tx0 + strip_tx - 1).min(tx1);
-                        let s_x_start = s_tx0 * TILE_SIDE;
-                        let s_x_end = ((s_tx1 + 1) * TILE_SIDE).min(shape.nx);
-                        let w_len = (s_x_end - s_x_start) * ny;
-                        let t_len = (s_tx1 - s_tx0 + 1) * tiles_y;
-                        let (work_chunk, work_rest) = rem_work.split_at_mut(w_len);
-                        let (tile_chunk, tile_rest) = rem_tiles.split_at_mut(t_len);
-                        rem_work = work_rest;
-                        rem_tiles = tile_rest;
-                        let sup = (!unmasked).then_some(&sup_slice[s_x_start * ny..s_x_end * ny]);
-                        let stx0 = s_tx0;
-                        scope.spawn(move |_| {
-                            solve_tile_strip(
-                                shape, terms, scales, scale, inverse, rhs_all, low, high, stx0,
-                                s_tx1, work_chunk, sup, tile_chunk, tiles_y,
-                            );
-                        });
-                        s_tx0 = s_tx1 + 1;
-                    }
-                }
-            });
-        } else {
-            for (scale, (work_plane, extrema)) in self
-                .work
-                .iter_mut()
-                .zip(self.work_extrema.iter_mut())
-                .enumerate()
-            {
-                let support = &masks[scale];
-                if support.is_empty() {
-                    extrema.fill_empty_window(low, high);
-                    continue;
-                }
-                let inverse = &inverses[scale];
-                let unmasked = support.count() == shape.len();
-                let sup = (!unmasked).then_some(&support.as_slice()[start..end]);
-                let tiles_y = extrema.tiles_y();
-                solve_tile_strip(
+        let peak_xy = shape.pixel(self.peak_key.expect("peak set").1);
+        let half = prepared.patch / 2;
+        let sx0 = half - (peak_xy[0] - low[0]);
+        let sy0 = half - (peak_xy[1] - low[1]);
+        match (&mut self.rhs, &mut self.extrema, &prepared.hessian) {
+            (
+                RhsPlanes::F32(rhs),
+                ExtremaState::F32 {
+                    rhs0: rhs0_ext,
+                    work: work_ext,
+                },
+                HessianPlanes::F32(hessian),
+            ) => {
+                sub_solve_window_f32(
                     shape,
-                    terms,
-                    scales,
-                    scale,
-                    inverse,
-                    rhs_all,
+                    self.terms,
+                    prepared,
+                    hessian,
+                    rhs,
+                    rhs0_ext,
+                    work_ext,
+                    &self.masks,
+                    &self.peak_coeffs,
                     low,
                     high,
-                    tx0,
-                    tx1,
-                    &mut work_plane[start..end],
-                    sup,
-                    extrema.tile_strip_mut(tx0, tx1),
-                    tiles_y,
+                    sx0,
+                    sy0,
+                    win_scale,
+                    gain,
+                    lanes,
                 );
             }
+            (
+                RhsPlanes::F64(rhs),
+                ExtremaState::F64 {
+                    rhs0: rhs0_ext,
+                    work: work_ext,
+                },
+                HessianPlanes::F64(hessian),
+            ) => {
+                sub_solve_window_f64(
+                    shape,
+                    prepared,
+                    hessian,
+                    rhs,
+                    rhs0_ext,
+                    work_ext,
+                    &self.masks,
+                    gain * self.peak_coeffs[0],
+                    low,
+                    high,
+                    sx0,
+                    sy0,
+                    win_scale,
+                    lanes,
+                );
+            }
+            _ => unreachable!("rhs, extrema, and hessian precision always match"),
         }
     }
 }
@@ -353,36 +398,78 @@ impl Solver for Taylor {
                 }
             }
         }
-        let cut_patch = |real: &[f64], stride: usize, norm: f64| {
-            let mut cut = vec![0.0; patch_shape.len()];
-            for x in 0..patch {
-                let sx = (px + shape.nx + x - patch / 2) % shape.nx;
-                let real_row = &real[sx * stride..];
-                let dst = &mut cut[x * patch..][..patch];
-                for (y, out) in dst.iter_mut().enumerate() {
-                    let sy = (py + shape.ny + y - patch / 2) % shape.ny;
-                    *out = real_row[sy] * norm;
+        let hessian = if terms == 1 {
+            let cut_patch = |real: &[f64], stride: usize, norm: f64| {
+                let mut cut = vec![0.0_f64; patch_shape.len()];
+                for x in 0..patch {
+                    let sx = (px + shape.nx + x - patch / 2) % shape.nx;
+                    let real_row = &real[sx * stride..];
+                    let dst = &mut cut[x * patch..][..patch];
+                    for (y, out) in dst.iter_mut().enumerate() {
+                        let sy = (py + shape.ny + y - patch / 2) % shape.ny;
+                        *out = real_row[sy] * norm;
+                    }
                 }
-            }
-            cut
-        };
-        let hessian = if active_lanes(self.convolution_lanes, jobs.len()) > 1 {
-            run_lanes(
-                self.convolution_lanes,
-                jobs.len(),
-                || PlaneFft::new(shape, 1),
-                |lane_fft, job| {
-                    let (psf_idx, s1, s2) = jobs[job];
-                    bank.convolve_real(lane_fft, &psf_spectra[psf_idx], &[s1, s2], cut_patch)
-                },
-            )?
+                cut
+            };
+            let patches = if active_lanes(self.convolution_lanes, jobs.len()) > 1 {
+                run_lanes(
+                    self.convolution_lanes,
+                    jobs.len(),
+                    || PlaneFft::new(shape, 1),
+                    |lane_fft, job| {
+                        let (psf_idx, s1, s2) = jobs[job];
+                        bank.convolve_real(lane_fft, &psf_spectra[psf_idx], &[s1, s2], cut_patch)
+                    },
+                )?
+            } else {
+                let mut patches = Vec::with_capacity(jobs.len());
+                for (psf_idx, s1, s2) in jobs {
+                    patches.push(bank.convolve_self_real(
+                        &psf_spectra[psf_idx],
+                        &[s1, s2],
+                        cut_patch,
+                    )?);
+                }
+                patches
+            };
+            HessianPlanes::F64(patches)
         } else {
-            let mut hessian = Vec::with_capacity(jobs.len());
-            for (psf_idx, s1, s2) in jobs {
-                let cut = bank.convolve_self_real(&psf_spectra[psf_idx], &[s1, s2], cut_patch)?;
-                hessian.push(cut);
-            }
-            hessian
+            let cut_patch = |real: &[f64], stride: usize, norm: f64| {
+                let mut cut = vec![0.0_f32; patch_shape.len()];
+                for x in 0..patch {
+                    let sx = (px + shape.nx + x - patch / 2) % shape.nx;
+                    let real_row = &real[sx * stride..];
+                    let dst = &mut cut[x * patch..][..patch];
+                    for (y, out) in dst.iter_mut().enumerate() {
+                        let sy = (py + shape.ny + y - patch / 2) % shape.ny;
+                        *out = (real_row[sy] * norm) as f32;
+                    }
+                }
+                cut
+            };
+            let patches = if active_lanes(self.convolution_lanes, jobs.len()) > 1 {
+                run_lanes(
+                    self.convolution_lanes,
+                    jobs.len(),
+                    || PlaneFft::new(shape, 1),
+                    |lane_fft, job| {
+                        let (psf_idx, s1, s2) = jobs[job];
+                        bank.convolve_real(lane_fft, &psf_spectra[psf_idx], &[s1, s2], cut_patch)
+                    },
+                )?
+            } else {
+                let mut patches = Vec::with_capacity(jobs.len());
+                for (psf_idx, s1, s2) in jobs {
+                    patches.push(bank.convolve_self_real(
+                        &psf_spectra[psf_idx],
+                        &[s1, s2],
+                        cut_patch,
+                    )?);
+                }
+                patches
+            };
+            HessianPlanes::F32(patches)
         };
         // The spectra served only the Hessian ([`Solver::working_bytes`]).
         drop(psf_spectra);
@@ -397,6 +484,7 @@ impl Solver for Taylor {
             patch,
             hessian,
             inverse: Vec::with_capacity(scales),
+            inverse_f32: Vec::with_capacity(scales),
             principal: 0.0,
         };
         let centre = patch_shape.index(patch / 2, patch / 2);
@@ -404,13 +492,16 @@ impl Solver for Taylor {
             let mut normal = vec![0.0; terms * terms];
             for t1 in 0..terms {
                 for t2 in 0..terms {
-                    normal[t1 * terms + t2] =
-                        prepared.hessian[prepared.hessian_index(t1, t2, scale, scale)][centre];
+                    normal[t1 * terms + t2] = prepared
+                        .hessian
+                        .element_at(prepared.hessian_index(t1, t2, scale, scale), centre);
                 }
             }
+            let inv = invert_taylor_hessian(&normal, terms)?;
             prepared
-                .inverse
-                .push(invert_taylor_hessian(&normal, terms)?);
+                .inverse_f32
+                .push(inv.iter().map(|&v| v as f32).collect());
+            prepared.inverse.push(inv);
             if scale == 0 {
                 prepared.principal = normal[0];
             }
@@ -442,47 +533,83 @@ impl Solver for Taylor {
         let terms = self.terms;
         let scales = prepared.scales();
         let rhs_jobs = terms * scales;
-        let rhs = if active_lanes(self.convolution_lanes, rhs_jobs) > 1 {
-            let residual_spectra = if active_lanes(self.convolution_lanes, terms) > 1 {
-                run_lanes(
+        let rhs = if terms == 1 {
+            let planes = if active_lanes(self.convolution_lanes, rhs_jobs) > 1 {
+                let residual_spectrum = prepared.bank.fft.forward(&residual[0])?;
+                let out = run_lanes(
+                    self.convolution_lanes,
+                    scales,
+                    || PlaneFft::new(shape, 1),
+                    |lane_fft, scale| {
+                        prepared
+                            .bank
+                            .convolve_with(lane_fft, &residual_spectrum, &[scale])
+                    },
+                )?;
+                drop(residual_spectrum);
+                out
+            } else {
+                let spectrum = prepared.bank.fft.forward(&residual[0])?;
+                (0..scales)
+                    .map(|scale| prepared.bank.convolve(&spectrum, &[scale]))
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            RhsPlanes::F64(planes)
+        } else {
+            let copy_f32 = |real: &[f64], stride: usize, norm: f64| {
+                let mut plane = vec![0.0_f32; shape.len()];
+                for x in 0..shape.nx {
+                    let dst_row = &mut plane[x * shape.ny..][..shape.ny];
+                    let src_row = &real[x * stride..][..shape.ny];
+                    for (dst, &sample) in dst_row.iter_mut().zip(src_row) {
+                        *dst = (sample * norm) as f32;
+                    }
+                }
+                plane
+            };
+            let planes = if active_lanes(self.convolution_lanes, rhs_jobs) > 1 {
+                let residual_spectra = run_lanes(
                     self.convolution_lanes,
                     terms,
                     || PlaneFft::new(shape, 1),
                     |lane_fft, t| lane_fft.forward(&residual[t]),
-                )?
+                )?;
+                // Scale-major order: `scale * terms + term`.
+                let out = run_lanes(
+                    self.convolution_lanes,
+                    rhs_jobs,
+                    || PlaneFft::new(shape, 1),
+                    |lane_fft, job| {
+                        let scale = job / terms;
+                        let term = job % terms;
+                        prepared.bank.convolve_real(
+                            lane_fft,
+                            &residual_spectra[term],
+                            &[scale],
+                            copy_f32,
+                        )
+                    },
+                )?;
+                drop(residual_spectra);
+                out
             } else {
-                residual
-                    .iter()
-                    .map(|term| prepared.bank.fft.forward(term))
-                    .collect::<Result<Vec<_>, _>>()?
+                let mut spectra = Vec::with_capacity(terms);
+                for term in residual {
+                    spectra.push(prepared.bank.fft.forward(term)?);
+                }
+                let mut out = Vec::with_capacity(rhs_jobs);
+                for scale in 0..scales {
+                    for spectrum in &spectra {
+                        out.push(
+                            prepared
+                                .bank
+                                .convolve_self_real(spectrum, &[scale], copy_f32)?,
+                        );
+                    }
+                }
+                out
             };
-            let rhs = run_lanes(
-                self.convolution_lanes,
-                rhs_jobs,
-                || PlaneFft::new(shape, 1),
-                |lane_fft, job| {
-                    let term = job / scales;
-                    let scale = job % scales;
-                    prepared
-                        .bank
-                        .convolve_with(lane_fft, &residual_spectra[term], &[scale])
-                },
-            )?;
-            drop(residual_spectra);
-            rhs
-        } else {
-            residual
-                .iter()
-                .map(|term| {
-                    let spectrum = prepared.bank.fft.forward(term)?;
-                    (0..scales)
-                        .map(|scale| prepared.bank.convolve(&spectrum, &[scale]))
-                        .collect::<Result<Vec<_>, Error>>()
-                })
-                .collect::<Result<Vec<_>, _>>()?
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
+            RhsPlanes::F32(planes)
         };
         let masks = prepared.bank.masks(
             view.support,
@@ -490,24 +617,32 @@ impl Solver for Taylor {
             true,
             self.convolution_lanes,
         )?;
-        let rhs0_extrema = TileExtrema::new(&rhs[0], &masks[0], self.convolution_lanes);
-        let work_extrema = masks
-            .iter()
-            .map(|mask| TileExtrema::unpopulated(shape, mask))
-            .collect();
-        let window = (!shape.is_empty()).then_some(([0, 0], [shape.nx - 1, shape.ny - 1]));
+        let extrema = match &rhs {
+            RhsPlanes::F32(planes) => ExtremaState::F32 {
+                rhs0: build_rhs0_extrema_f32(shape, &planes[0], &masks[0], self.convolution_lanes),
+                work: masks
+                    .iter()
+                    .map(|mask| TaylorExtremaF32::unpopulated(shape, mask))
+                    .collect(),
+            },
+            RhsPlanes::F64(planes) => ExtremaState::F64 {
+                rhs0: TileExtrema::new(&planes[0], &masks[0], self.convolution_lanes),
+                work: masks
+                    .iter()
+                    .map(|mask| TileExtrema::unpopulated(shape, mask))
+                    .collect(),
+            },
+        };
         Ok(TaylorState {
             shape,
             terms,
             threshold,
             rhs,
-            work: vec![vec![0.0; shape.len()]; scales],
             peak_coeffs: vec![0.0; terms],
             peak_key: None,
             masks,
-            rhs0_extrema,
-            work_extrema,
-            window,
+            extrema,
+            needs_initial_eval: !shape.is_empty(),
         })
     }
 
@@ -525,30 +660,50 @@ impl Solver for Taylor {
         if peak < state.threshold {
             return Ok(Next::Stop);
         }
-        if let Some((low, high)) = state.window.take() {
-            state.solve_window(prepared, low, high, self.convolution_lanes);
+        if state.needs_initial_eval {
+            state.needs_initial_eval = false;
+            state.eval_all(prepared, self.convolution_lanes);
         }
         let mut best = (-1.0e10_f64, 0_usize, 0_usize);
-        for scale in 0..prepared.scales() {
-            let (index, value) = state.work_extrema[scale].casacore_max_abs();
-            if value * prepared.bank.bias[scale] > best.0 {
-                best = (value * prepared.bank.bias[scale], scale, index);
+        match &state.extrema {
+            ExtremaState::F32 { work, .. } => {
+                for (scale, ext) in work.iter().enumerate() {
+                    let (index, value) = ext.casacore_max_abs();
+                    let weighted = f64::from(value) * prepared.bank.bias[scale];
+                    if weighted > best.0 {
+                        best = (weighted, scale, index);
+                    }
+                }
+            }
+            ExtremaState::F64 { work, .. } => {
+                for (scale, ext) in work.iter().enumerate() {
+                    let (index, value) = ext.casacore_max_abs();
+                    let weighted = value * prepared.bank.bias[scale];
+                    if weighted > best.0 {
+                        best = (weighted, scale, index);
+                    }
+                }
             }
         }
         let (_, scale, index) = best;
-        let scales = prepared.scales();
         let inverse = &prepared.inverse[scale];
         state.peak_coeffs.clear();
-        for t1 in 0..state.terms {
-            state.peak_coeffs.push(solve_term_coeff(
-                state.terms,
-                inverse,
-                &state.rhs,
-                scales,
-                scale,
-                index,
-                t1,
-            ));
+        match &state.rhs {
+            RhsPlanes::F32(rhs) => {
+                let scale_rhs = &rhs[scale * state.terms..(scale + 1) * state.terms];
+                for t1 in 0..state.terms {
+                    state.peak_coeffs.push(solve_term_coeff_f32(
+                        state.terms,
+                        inverse,
+                        scale_rhs,
+                        index,
+                        t1,
+                    ));
+                }
+            }
+            RhsPlanes::F64(rhs) => {
+                state.peak_coeffs.push(inverse[0] * rhs[scale][index]);
+            }
         }
         state.peak_key = Some((scale, index));
         let strength = state.peak_coeffs[0];
@@ -587,12 +742,13 @@ impl Solver for Taylor {
         let Candidate::Pixel { index, scale, .. } = candidate;
         debug_assert_eq!(state.peak_key, Some((scale, index)));
         let shape = state.shape;
-        let terms = state.terms;
-        let scales = prepared.scales();
         let half = prepared.patch / 2;
         let [x, y] = shape.pixel(index);
         let coefficients = state.peak_coeffs.as_slice();
-        if coefficients.iter().any(|&c| !(gain * c).is_finite()) {
+        if coefficients.iter().any(|&c| {
+            let scaled = gain * c;
+            !scaled.is_finite() || (state.terms > 1 && !(scaled as f32).is_finite())
+        }) {
             return Err(Error::NonFinite);
         }
         let in_patch = |at: usize, d: isize, extent: usize| {
@@ -615,125 +771,7 @@ impl Solver for Taylor {
         else {
             return Ok(());
         };
-        let x_count = high[0] - low[0] + 1;
-        let y_len = high[1] - low[1] + 1;
-        let area = x_count.saturating_mul(y_len);
-        let sx0 = half - (x - low[0]);
-        let sy0 = half - (y - low[1]);
-        let ny = shape.ny;
-        let patch_ny = patch_shape.ny;
-        let planes = terms * scales;
-        let tx0 = low[0] / TILE_SIDE;
-        let tx1 = high[0] / TILE_SIDE;
-        let tx_count = tx1 - tx0 + 1;
-        let active = active_lanes(self.convolution_lanes, planes.saturating_mul(tx_count));
-        if planes.saturating_mul(area) >= PARALLEL_AREA_THRESHOLD && active > 1 {
-            let rhs0_strips = if area >= 32_768 && tx_count > 1 {
-                active.min(tx_count).max(1)
-            } else {
-                1
-            };
-            let other_strips = if area >= 65_536 && planes < active {
-                active.div_ceil(planes).clamp(1, tx_count)
-            } else {
-                1
-            };
-            let prepared_ref: &TaylorPrepared = prepared;
-            let (rhs0, rest_rhs) = state.rhs.split_first_mut().expect("at least one rhs plane");
-            let extrema = &mut state.rhs0_extrema;
-            let mask0 = &state.masks[0];
-            rayon::in_place_scope(|scope| {
-                spawn_rhs0_subtract(
-                    scope,
-                    prepared_ref,
-                    rhs0,
-                    extrema,
-                    mask0,
-                    shape,
-                    patch_shape,
-                    low,
-                    high,
-                    sx0,
-                    sy0,
-                    scale,
-                    gain,
-                    coefficients,
-                    rhs0_strips,
-                );
-                let block_cols = x_count.div_ceil(other_strips);
-                for (offset, plane) in rest_rhs.iter_mut().enumerate() {
-                    let plane_idx = offset + 1;
-                    let t1 = plane_idx / scales;
-                    let other = plane_idx % scales;
-                    let mut rem = &mut plane[low[0] * ny..(low[0] + x_count) * ny];
-                    let mut c = low[0];
-                    while !rem.is_empty() {
-                        let take_cols = block_cols.min(rem.len() / ny);
-                        let (chunk, rest) = rem.split_at_mut(take_cols * ny);
-                        rem = rest;
-                        let cs = c;
-                        c += take_cols;
-                        scope.spawn(move |_| {
-                            subtract_hessian_cols(
-                                prepared_ref,
-                                chunk,
-                                ny,
-                                patch_ny,
-                                low,
-                                y_len,
-                                sx0,
-                                sy0,
-                                cs,
-                                t1,
-                                other,
-                                scale,
-                                gain,
-                                coefficients,
-                            );
-                        });
-                    }
-                }
-            });
-        } else {
-            let (rhs0, rest_rhs) = state.rhs.split_first_mut().expect("at least one rhs plane");
-            subtract_rhs0_serial(
-                prepared,
-                rhs0,
-                &mut state.rhs0_extrema,
-                &state.masks[0],
-                shape,
-                patch_shape,
-                low,
-                high,
-                sx0,
-                sy0,
-                scale,
-                gain,
-                coefficients,
-            );
-            for (offset, plane) in rest_rhs.iter_mut().enumerate() {
-                let plane_idx = offset + 1;
-                let t1 = plane_idx / scales;
-                let other = plane_idx % scales;
-                subtract_hessian_cols(
-                    prepared,
-                    &mut plane[low[0] * ny..(low[0] + x_count) * ny],
-                    ny,
-                    patch_ny,
-                    low,
-                    y_len,
-                    sx0,
-                    sy0,
-                    low[0],
-                    t1,
-                    other,
-                    scale,
-                    gain,
-                    coefficients,
-                );
-            }
-        }
-        state.window = Some((low, high));
+        state.sub_solve_window(prepared, low, high, scale, gain, self.convolution_lanes);
         Ok(())
     }
 
@@ -746,11 +784,19 @@ impl Solver for Taylor {
         _: &Delta,
     ) -> Result<StepEnd, Error> {
         let peak = state.principal_peak(prepared);
-        let scales = prepared.scales();
         // The point-scale right-hand sides are the residuals the cleaner
         // leaves (`mtclean` copies them back).
-        for (term, plane) in residual.iter_mut().enumerate() {
-            std::mem::swap(plane, &mut state.rhs[term * scales]);
+        match &mut state.rhs {
+            RhsPlanes::F32(rhs) => {
+                for (term, plane) in residual.iter_mut().enumerate() {
+                    for (dst, &src) in plane.iter_mut().zip(&rhs[term]) {
+                        *dst = f64::from(src);
+                    }
+                }
+            }
+            RhsPlanes::F64(rhs) => {
+                std::mem::swap(&mut residual[0], &mut rhs[0]);
+            }
         }
         Ok(StepEnd { peak, refreshes: 0 })
     }
@@ -764,8 +810,7 @@ impl Solver for Taylor {
             .last()
             .map_or(0, |largest| beam_patch(*largest, shape)) as u64;
         let patches = terms_u64 * (terms_u64 + 1) / 2 * scales * (scales + 1) / 2;
-        let hessian =
-            patches * (patch * patch * size_of::<f64>() as u64 + size_of::<Vec<f64>>() as u64);
+        let hessian = hessian_bytes(patches, patch, terms);
         let spectrum = spectrum_bytes(shape);
         let bank =
             ScaleBank::resident_bytes(&sizes, shape) + owned_plan_bytes(shape, self.fft_threads);
@@ -789,21 +834,25 @@ impl Solver for Taylor {
     }
 
     /// Peak per-step working state beyond an already-built `TaylorPrepared`:
-    /// - building `T·S` right-hand sides beside the residual spectra and active
-    ///   lane product spectra;
+    /// - building `T·S` right-hand sides (`f32` for `T >= 2`, `f64` for `T == 1`)
+    ///   beside the residual spectra and active lane product spectra;
     /// - building `S` masks beside the right-hand sides;
-    /// - the step: masks plus `T·S + S` right-hand-side and work planes (no
-    ///   per-pixel coefficient planes), `peak_coeffs` (`T` entries), and
-    ///   `1 + S` tiled extrema caches.
+    /// - the step: masks plus `T·S` right-hand-side planes (zero `work` planes),
+    ///   `peak_coeffs` (`T` entries), and `1 + S` tiled extrema caches.
     fn working_bytes_prepared(&self, shape: PlaneShape, terms: usize) -> u64 {
         let sizes = self.sizes(shape);
         let (scales, terms_u64) = (sizes.len() as u64, terms as u64);
-        let (plane, spectrum) = (plane_bytes(shape), spectrum_bytes(shape));
+        let rhs_plane = shape.len() as u64 * rhs_elem_bytes(terms);
+        let spectrum = spectrum_bytes(shape);
         let masks = scales * shape.len() as u64;
-        let extrema = (1 + scales) * tile_extrema_bytes(shape);
-        let vec_headers = terms_u64 * scales * size_of::<Vec<f64>>() as u64
-            + scales
-                * (size_of::<Vec<f64>>() + size_of::<Support>() + size_of::<TileExtrema>()) as u64
+        let extrema = if terms == 1 {
+            (1 + scales) * tile_extrema_bytes(shape)
+        } else {
+            (1 + scales) * taylor_extrema_bytes(shape)
+        };
+        let vec_headers = terms_u64 * scales * rhs_vec_header_bytes(terms)
+            + scales * size_of::<Support>() as u64
+            + (1 + scales) * extrema_struct_bytes(terms)
             + terms_u64 * size_of::<f64>() as u64;
         let lanes = self.convolution_lanes.max(1);
         let rhs_jobs = terms_u64 * scales;
@@ -811,7 +860,7 @@ impl Solver for Taylor {
         let rhs_spectra = if lanes > 1 && rhs_jobs > 1 {
             terms_u64 + active_rhs
         } else {
-            2
+            terms_u64 + 1
         };
         let lane_extra = if lanes > 1 {
             (lanes as u64) * LANE_OVERHEAD_BYTES
@@ -819,9 +868,11 @@ impl Solver for Taylor {
             0
         };
         [
-            terms_u64 * scales * plane + rhs_spectra * spectrum + lane_extra,
-            terms_u64 * scales * plane + ScaleBank::masks_bytes(shape, sizes.len(), lanes) + masks,
-            masks + (terms_u64 * scales + scales) * plane + extrema + lane_extra,
+            terms_u64 * scales * rhs_plane + rhs_spectra * spectrum + lane_extra,
+            terms_u64 * scales * rhs_plane
+                + ScaleBank::masks_bytes(shape, sizes.len(), lanes)
+                + masks,
+            masks + terms_u64 * scales * rhs_plane + extrema + lane_extra,
         ]
         .into_iter()
         .max()
@@ -1071,151 +1122,10 @@ mod tests {
     }
 
     #[test]
-    fn fused_solve_window_matches_f32_reference_and_extrema_bit_for_bit() {
-        use super::{Taylor, TaylorState};
+    fn taylor_parallel_step_matches_serial_and_uses_f32_without_work_planes() {
+        use super::{Taylor, taylor_extrema_bytes};
         use crate::PsfSummary;
-        use crate::plane::{Support, TileExtrema};
-        use crate::solver::{MinorCycleView, Solver};
-
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(4)
-            .build()
-            .unwrap();
-        let shape = PlaneShape::new(258, 259);
-        let center = shape.index(129, 129);
-        let full = Support::full(shape);
-        let partial = Support::new(
-            shape,
-            (0..shape.len())
-                .map(|i| {
-                    let [x, y] = shape.pixel(i);
-                    (x * 3 + y) % 11 != 0
-                })
-                .collect(),
-        );
-        let empty = Support::new(shape, vec![false; shape.len()]);
-        // Verify 1, 2, 3, and 5 terms across full/partial/empty masks and border windows.
-        for terms in [1_usize, 2, 3, 5] {
-            let psfs: Vec<Vec<f64>> = (0..(2 * terms - 1))
-                .map(|m| {
-                    let mut p = vec![0.0; shape.len()];
-                    for x in 0..shape.nx {
-                        for y in 0..shape.ny {
-                            let dx = x as f64 - 129.0;
-                            let dy = y as f64 - 129.0;
-                            let scale = 1.0 + 0.1 * m as f64;
-                            p[shape.index(x, y)] = (-(dx * dx + dy * dy) / (4.0 * scale)).exp()
-                                * (0.5_f64).powi(m as i32);
-                        }
-                    }
-                    p[center] = 1.0 / (m as f64 + 1.0);
-                    p
-                })
-                .collect();
-            let summary = PsfSummary::new(&psfs[0], shape).unwrap();
-            let residuals: Vec<Vec<f64>> = (0..terms)
-                .map(|t| {
-                    (0..shape.len())
-                        .map(|i| {
-                            ((((i as f64 * (0.13 + 0.07 * t as f64)).sin()) * 8.0).round()) * 0.25
-                        })
-                        .collect()
-                })
-                .collect();
-            for (mask_name, support) in [("full", &full), ("partial", &partial), ("empty", &empty)]
-            {
-                let view = MinorCycleView {
-                    shape,
-                    residual: &residuals,
-                    psf: &psfs,
-                    summary: &summary,
-                    support,
-                };
-                let solver = Taylor::new(terms, vec![0.0], 0.6).with_convolution_lanes(4);
-                let mut prepared = solver.prepare(&view).unwrap();
-                let mut state: TaylorState = solver
-                    .initialize(&mut prepared, &view, &residuals, 0.0)
-                    .unwrap();
-                let scales = prepared.scales();
-                let mut ref_work = state.work.clone();
-                let mut ref_extrema: Vec<TileExtrema> = state
-                    .masks
-                    .iter()
-                    .map(|m| TileExtrema::unpopulated(shape, m))
-                    .collect();
-                for &(low, high) in &[
-                    ([0, 0], [shape.nx - 1, shape.ny - 1]),
-                    ([62, 62], [195, 195]),
-                    ([0, 200], [50, 258]),
-                ] {
-                    pool.install(|| state.solve_window(&prepared, low, high, 4));
-                    for scale in 0..scales {
-                        let inv = &prepared.inverse[scale];
-                        for x in low[0]..=high[0] {
-                            for y in low[1]..=high[1] {
-                                let idx = shape.index(x, y);
-                                let mut work = 0.0;
-                                for t1 in 0..terms {
-                                    let coeff = if terms == 1 {
-                                        inv[0] * state.rhs[scale][idx]
-                                    } else {
-                                        f64::from(
-                                            (0..terms)
-                                                .map(|t2| {
-                                                    inv[t1 * terms + t2] as f32
-                                                        * state.rhs[t2 * scales + scale][idx] as f32
-                                                })
-                                                .sum::<f32>(),
-                                        )
-                                    };
-                                    assert_eq!(
-                                        crate::taylor_window::solve_term_coeff(
-                                            terms, inv, &state.rhs, scales, scale, idx, t1
-                                        )
-                                        .to_bits(),
-                                        coeff.to_bits(),
-                                        "coeff mismatch terms={terms} mask={mask_name}"
-                                    );
-                                    work += coeff * state.rhs[t1 * scales + scale][idx];
-                                }
-                                ref_work[scale][idx] = work;
-                                if state.masks[scale].contains(idx) {
-                                    assert_eq!(
-                                        state.work[scale][idx].to_bits(),
-                                        work.to_bits(),
-                                        "work mismatch terms={terms} mask={mask_name} idx={idx}"
-                                    );
-                                }
-                            }
-                        }
-                        ref_extrema[scale].update_window(
-                            &ref_work[scale],
-                            &state.masks[scale],
-                            low,
-                            high,
-                            1,
-                        );
-                        assert_eq!(
-                            state.work_extrema[scale].casacore_max_abs(),
-                            ref_extrema[scale].casacore_max_abs(),
-                            "extrema mismatch terms={terms} mask={mask_name}"
-                        );
-                        assert_eq!(
-                            state.work_extrema[scale].first_peak(),
-                            ref_extrema[scale].first_peak(),
-                            "first_peak mismatch terms={terms} mask={mask_name}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn taylor_parallel_step_matches_serial_and_drops_coefficient_planes() {
-        use super::Taylor;
-        use crate::PsfSummary;
-        use crate::plane::{Support, beam_patch, tile_extrema_bytes};
+        use crate::plane::{Support, beam_patch};
         use crate::scales::{plane_bytes, spectrum_bytes};
         use crate::solver::{Delta, MinorCycleView, Next, Solver};
 
@@ -1225,28 +1135,31 @@ mod tests {
         let t_one = Taylor::new(terms, scales.clone(), 0.6);
         let scales_u64 = scales.len() as u64;
         let terms_u64 = terms as u64;
-        let plane = plane_bytes(large);
+        let plane_f64 = plane_bytes(large);
+        let plane_f32 = (large.len() * size_of::<f32>()) as u64;
         let masks = scales_u64 * large.len() as u64;
-        let extrema = (1 + scales_u64) * tile_extrema_bytes(large);
-        let old_step = masks + (2 * terms_u64 * scales_u64 + scales_u64) * plane + extrema;
-        let new_step = masks + (terms_u64 * scales_u64 + scales_u64) * plane + extrema;
-        assert_eq!(old_step - new_step, terms_u64 * scales_u64 * plane);
-        let masks_peak = terms_u64 * scales_u64 * plane
+        let extrema = (1 + scales_u64) * taylor_extrema_bytes(large);
+        let old_step = masks + (terms_u64 * scales_u64 + scales_u64) * plane_f64 + extrema;
+        let new_step = masks + terms_u64 * scales_u64 * plane_f32 + extrema;
+        assert_eq!(
+            old_step - new_step,
+            (terms_u64 * scales_u64 + scales_u64) * plane_f32 + scales_u64 * plane_f32
+        );
+        let masks_peak = terms_u64 * scales_u64 * plane_f32
             + crate::scales::ScaleBank::masks_bytes(large, scales.len(), 1)
             + masks;
         assert_eq!(
             t_one.working_bytes_prepared(large, terms),
             new_step
-                .max(terms_u64 * scales_u64 * plane + 2 * spectrum_bytes(large))
+                .max(terms_u64 * scales_u64 * plane_f32 + (terms_u64 + 1) * spectrum_bytes(large))
                 .max(masks_peak)
-                + terms_u64 * scales_u64 * size_of::<Vec<f64>>() as u64
-                + scales_u64
-                    * (size_of::<Vec<f64>>()
-                        + size_of::<Support>()
-                        + size_of::<crate::plane::TileExtrema>()) as u64
+                + terms_u64 * scales_u64 * size_of::<Vec<f32>>() as u64
+                + scales_u64 * size_of::<Support>() as u64
+                + (1 + scales_u64) * size_of::<crate::taylor_extrema::TaylorExtremaF32>() as u64
                 + terms_u64 * size_of::<f64>() as u64
         );
         assert_eq!(beam_patch(10.0, large), 214);
+        assert_eq!(beam_patch(30.0, large), 604);
 
         // End-to-end step parity (lanes=1 vs lanes=4) for 1, 2, 3, and 5 terms.
         let pool = rayon::ThreadPoolBuilder::new()

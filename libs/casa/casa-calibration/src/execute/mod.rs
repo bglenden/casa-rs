@@ -80,6 +80,7 @@ mod gain_arrays;
 mod gain_validity;
 mod initialization;
 mod ordered_gain;
+mod pipelined_apply;
 mod staging;
 use gain_validity::correcting_gain;
 pub use staging::{

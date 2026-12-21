@@ -33,6 +33,11 @@ pub enum WeightSlots<'a> {
     StoredCube(&'a [f32]),
 }
 
+/// Sentinel stored in a cube-density [`WeightSlots::DirectCache`] slot when a
+/// visited channel evaluated to a non-positive imaging weight, distinguishing
+/// a computed zero from an unvisited slot (`0`).
+pub(super) const ZERO_WEIGHT_BITS: u32 = (-0.0_f32).to_bits();
+
 impl WeightSlots<'_> {
     pub(super) fn cached_weight(self, channel: usize) -> Option<f32> {
         match self {
@@ -52,6 +57,40 @@ impl WeightSlots<'_> {
             && weight > 0.0
         {
             slots[channel].store(weight.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Cached per-native-channel weight for a cube-density pass; `None` when
+    /// unfilled or when pass 1 did not visit `channel` (`0`).
+    pub(super) fn cached_cube_weight(self, channel: usize) -> Option<f32> {
+        match self {
+            Self::DirectCache {
+                slots,
+                filled: true,
+            } => match slots[channel].load(Ordering::Relaxed) {
+                0 => None,
+                ZERO_WEIGHT_BITS => Some(0.0),
+                bits => Some(f32::from_bits(bits)),
+            },
+            Self::DirectCache { filled: false, .. } | Self::StoredCube(_) => None,
+        }
+    }
+
+    /// Record a cube-density channel weight during an unfilled pass, encoding
+    /// non-positive weights as [`ZERO_WEIGHT_BITS`] so filled passes do not
+    /// recompute them.
+    pub(super) fn keep_cached_cube(self, channel: usize, weight: f32) {
+        if let Self::DirectCache {
+            slots,
+            filled: false,
+        } = self
+        {
+            let bits = if weight > 0.0 {
+                weight.to_bits()
+            } else {
+                ZERO_WEIGHT_BITS
+            };
+            slots[channel].store(bits, Ordering::Relaxed);
         }
     }
 }

@@ -464,6 +464,10 @@ pub(super) fn hanning_filter_noise_strip(
     outputs.sigma_spec.resize(inputs.dims.n * out_row_len, 0.0);
 
     let contiguous_unit = bins_are_contiguous_unit(inputs.bins, inputs.dims.span_start);
+    let scalar_uniform = inputs.weight_spec.is_none()
+        && inputs.sigma_spec.is_none()
+        && contiguous_unit
+        && !matches!(inputs.source, HanningNoiseSource::CalibratedAndObserved);
     if let Some(chunk_rows) = hanning_chunk_rows(inputs.dims.n, out_row_len) {
         outputs
             .weight
@@ -481,7 +485,19 @@ pub(super) fn hanning_filter_noise_strip(
                     .zip(ss_chunk.chunks_exact_mut(out_row_len))
                     .enumerate()
                 {
-                    filter_row_pair(inputs, base_row + offset, contiguous_unit, w_s, s_s, ws, ss);
+                    if scalar_uniform {
+                        filter_row_scalar_uniform(inputs, base_row + offset, w_s, s_s, ws, ss);
+                    } else {
+                        filter_row_pair(
+                            inputs,
+                            base_row + offset,
+                            contiguous_unit,
+                            w_s,
+                            s_s,
+                            ws,
+                            ss,
+                        );
+                    }
                 }
             });
     } else {
@@ -493,8 +509,91 @@ pub(super) fn hanning_filter_noise_strip(
             .zip(outputs.sigma_spec.chunks_exact_mut(out_row_len))
             .enumerate()
         {
-            filter_row_pair(inputs, row, contiguous_unit, w_s, s_s, ws, ss);
+            if scalar_uniform {
+                filter_row_scalar_uniform(inputs, row, w_s, s_s, ws, ss);
+            } else {
+                filter_row_pair(inputs, row, contiguous_unit, w_s, s_s, ws, ss);
+            }
         }
+    }
+}
+
+/// Bit-exact fast path when every channel in a row shares one weight/sigma
+/// (no `WEIGHT_SPECTRUM` or `SIGMA_SPECTRUM`, contiguous unit bins, single
+/// noise source). Hoists the triplet division out of the channel loop.
+fn filter_row_scalar_uniform(
+    inputs: &HanningNoiseInputs<'_>,
+    row: usize,
+    out_w_scalar: &mut [f32],
+    out_s_scalar: &mut [f32],
+    out_w_spec: &mut [f32],
+    out_s_spec: &mut [f32],
+) {
+    let dims = inputs.dims;
+    let out_chans = inputs.bins.len();
+    let out_corr = dims.out_corr;
+    if out_chans == 0 {
+        out_w_scalar.fill(0.0);
+        out_s_scalar.fill(0.0);
+        return;
+    }
+    let in_corr = dims.in_corr;
+    let in_row_len = dims.span_len * in_corr;
+    let flag_row = &inputs.flags[row * in_row_len..(row + 1) * in_row_len];
+    let sw_row = &inputs.scalar_weight[row * out_corr..(row + 1) * out_corr];
+    let ss_row = &inputs.scalar_sigma[row * out_corr..(row + 1) * out_corr];
+    for c in 0..out_corr {
+        let in_c = inputs.corr_axes.map_or(c, |axes| axes[c]);
+        let w = match inputs.source {
+            HanningNoiseSource::CalibratedOnly => sw_row[c],
+            HanningNoiseSource::ObservedOnly => weight_from_sigma(ss_row[c]),
+            HanningNoiseSource::Unit => 1.0,
+            HanningNoiseSource::CalibratedAndObserved => unreachable!("guarded by scalar_uniform"),
+        };
+        let edge_s = sigma_from_weight(w);
+        let (w_nonpos, interior_w) = filter_triplet([w, w, w], [false, false, false]);
+        let interior_s = sigma_from_weight(interior_w);
+        let (mut w_sum, mut w_usum, mut w_ucnt) = (0.0_f32, 0.0_f32, 0_usize);
+        let (mut s_sum, mut s_usum, mut s_ucnt) = (0.0_f32, 0.0_f32, 0_usize);
+        out_w_spec[c] = w;
+        out_s_spec[c] = edge_s;
+        w_sum += w;
+        s_sum += edge_s;
+        if out_chans > 1 {
+            let mut fl = flag_row[in_c];
+            let mut fc = flag_row[in_corr + in_c];
+            for ch in 1..(out_chans - 1) {
+                let fn_flag = flag_row[(ch + 1) * in_corr + in_c];
+                let dst = ch * out_corr + c;
+                out_w_spec[dst] = interior_w;
+                out_s_spec[dst] = interior_s;
+                w_sum += interior_w;
+                s_sum += interior_s;
+                if !(w_nonpos || fl || fc || fn_flag) {
+                    w_usum += interior_w;
+                    w_ucnt += 1;
+                    s_usum += interior_s;
+                    s_ucnt += 1;
+                }
+                fl = fc;
+                fc = fn_flag;
+            }
+            let last = (out_chans - 1) * out_corr + c;
+            out_w_spec[last] = w;
+            out_s_spec[last] = edge_s;
+            w_sum += w;
+            s_sum += edge_s;
+        }
+        out_w_scalar[c] = if w_ucnt == 0 {
+            w_sum / out_chans as f32
+        } else {
+            w_usum / w_ucnt as f32
+        };
+        out_s_scalar[c] = if s_ucnt == 0 {
+            s_sum / out_chans as f32
+        } else {
+            s_usum / s_ucnt as f32
+        };
     }
 }
 

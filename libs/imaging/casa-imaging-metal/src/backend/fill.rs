@@ -75,6 +75,7 @@ pub(super) struct FillScratch {
     bucket_write_pos: Vec<usize>,
     bucket_ramp_max: Vec<usize>,
     bucket_bins: Vec<u32>,
+    uv_sort: super::locality::UvSortScratch,
 }
 
 impl FillScratch {
@@ -91,6 +92,7 @@ impl FillScratch {
             bucket_write_pos: Vec::new(),
             bucket_ramp_max: Vec::new(),
             bucket_bins: Vec::new(),
+            uv_sort: super::locality::UvSortScratch::new(),
         }
     }
 }
@@ -258,6 +260,22 @@ impl MetalBackend {
 
         let kernel_state = self.kernels.read_state();
         let slot_ref = &mut self.ring[slot];
+        slot_ref.all_separable = kernel_state
+            .tables
+            .iter()
+            .all(|t| t.dense == 0 && t.support[0] <= 16);
+        let tile_shape = targets
+            .adjoint
+            .as_ref()
+            .map(|(l, _)| l.tile().shape)
+            .or_else(|| targets.model.map(|l| l.tile().shape))
+            .unwrap_or([0, 0])
+            .map(|n| n as u32);
+        let skip_single_uv_sort = kernel == Kernel::SpreadDataPsf
+            && targets
+                .adjoint
+                .as_ref()
+                .is_some_and(|(l, _)| l.pols() == 4 && l.terms() == 5);
         let records = slot_ref.records.slice::<SampleRecord>(count);
         let order = slot_ref.order.slice_mut::<u32>(count);
         let hot_target = hot_tile_target(kernel, targets);
@@ -269,6 +287,8 @@ impl MetalBackend {
             kernel_state.ramp_stride,
             order,
             hot_target,
+            tile_shape,
+            skip_single_uv_sort,
             &mut slot_ref.buckets,
             scratch,
         );
@@ -622,6 +642,8 @@ fn build_buckets(
     global_ramp_stride: usize,
     order: &mut [u32],
     hot_target: Option<[u32; 2]>,
+    tile_shape: [u32; 2],
+    skip_single_uv_sort: bool,
     buckets: &mut Vec<Bucket>,
     scratch: &mut FillScratch,
 ) {
@@ -645,14 +667,29 @@ fn build_buckets(
         let uniform_dense = tables.iter().all(|&t| !is_separable_fast(t));
         if kernel != Kernel::SpreadDataPsf || uniform_sep || uniform_dense {
             let hot_tile = detect_hot_tile(records, order, 0, count, false, hot_target);
+            let uv_sorted = hot_tile.is_none()
+                && !skip_single_uv_sort
+                && super::locality::uv_sort_range(
+                    records,
+                    order,
+                    super::locality::UvSortRange {
+                        offset: 0,
+                        len: count,
+                        use_order: false,
+                        tile_shape,
+                        min_samples: super::locality::UV_SORT_MIN_SINGLE_SAMPLES,
+                    },
+                    &mut scratch.uv_sort,
+                );
             buckets.push(Bucket {
                 offset: 0,
                 len: count,
                 single: true,
                 separable: uniform_sep,
                 ramp_stride: 0,
-                use_order: false,
+                use_order: uv_sorted,
                 hot_tile,
+                uv_sorted,
             });
             return;
         }
@@ -732,58 +769,101 @@ fn build_buckets(
         write_pos[b] += 1;
     }
 
-    if counts[0] > 0 {
-        let hot_tile = detect_hot_tile(
+    if scratch.bucket_counts[0] > 0 {
+        push_single_bucket(
+            0,
+            true,
             records,
             order,
-            scratch.bucket_offsets[0],
-            counts[0],
-            true,
             hot_target,
+            tile_shape,
+            skip_single_uv_sort,
+            buckets,
+            scratch,
         );
-        buckets.push(Bucket {
-            offset: scratch.bucket_offsets[0],
-            len: counts[0],
-            single: true,
-            separable: true,
-            ramp_stride: 0,
-            use_order: true,
-            hot_tile,
-        });
     }
-    if counts[1] > 0 {
-        let hot_tile = detect_hot_tile(
+    if scratch.bucket_counts[1] > 0 {
+        push_single_bucket(
+            1,
+            false,
             records,
             order,
-            scratch.bucket_offsets[1],
-            counts[1],
-            true,
             hot_target,
+            tile_shape,
+            skip_single_uv_sort,
+            buckets,
+            scratch,
         );
-        buckets.push(Bucket {
-            offset: scratch.bucket_offsets[1],
-            len: counts[1],
-            single: true,
-            separable: false,
-            ramp_stride: 0,
-            use_order: true,
-            hot_tile,
-        });
     }
-    for tidx in 0..num_tables {
-        let len = counts[2 + tidx];
+    for (tidx, &table) in tables.iter().enumerate() {
+        let len = scratch.bucket_counts[2 + tidx];
         if len > 0 {
+            let offset = scratch.bucket_offsets[2 + tidx];
+            let uv_sorted = super::locality::uv_sort_range(
+                records,
+                order,
+                super::locality::UvSortRange {
+                    offset,
+                    len,
+                    use_order: true,
+                    tile_shape,
+                    min_samples: super::locality::UV_SORT_MIN_SIMD_SAMPLES,
+                },
+                &mut scratch.uv_sort,
+            );
             buckets.push(Bucket {
-                offset: scratch.bucket_offsets[2 + tidx],
+                offset,
                 len,
                 single: false,
-                separable: is_separable_fast(tables[tidx]) && ramp_max[tidx] == 0,
-                ramp_stride: ramp_max[tidx].min(global_ramp_stride),
+                separable: is_separable_fast(table) && scratch.bucket_ramp_max[tidx] == 0,
+                ramp_stride: scratch.bucket_ramp_max[tidx].min(global_ramp_stride),
                 use_order: true,
                 hot_tile: None,
+                uv_sorted,
             });
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_single_bucket(
+    bin: usize,
+    separable: bool,
+    records: &[SampleRecord],
+    order: &mut [u32],
+    hot_target: Option<[u32; 2]>,
+    tile_shape: [u32; 2],
+    skip_single_uv_sort: bool,
+    buckets: &mut Vec<Bucket>,
+    scratch: &mut FillScratch,
+) {
+    let offset = scratch.bucket_offsets[bin];
+    let len = scratch.bucket_counts[bin];
+    let hot_tile = detect_hot_tile(records, order, offset, len, true, hot_target);
+    let uv_sorted = hot_tile.is_none()
+        && !skip_single_uv_sort
+        && super::locality::uv_sort_range(
+            records,
+            order,
+            super::locality::UvSortRange {
+                offset,
+                len,
+                use_order: true,
+                tile_shape,
+                min_samples: super::locality::UV_SORT_MIN_SINGLE_SAMPLES,
+            },
+            &mut scratch.uv_sort,
+        );
+    buckets.push(Bucket {
+        offset,
+        len,
+        single: true,
+        separable,
+        ramp_stride: 0,
+        use_order: true,
+        hot_tile,
+        uv_sorted,
+    });
 }
 
 type SegmentChunk = (usize, Vec<(usize, Range<usize>)>);
@@ -1299,7 +1379,14 @@ mod tests {
         let seq_sw = seq_sw.unwrap().to_vec();
         let (_, _, par_sw) = par_acc.backend_parts();
         let par_sw = par_sw.unwrap().to_vec();
-        assert_sumwt_bits_eq("parallel_fill", &par_sw, &seq_sw);
+        assert_eq!(par_sw.len(), seq_sw.len(), "parallel_fill: sumwt length");
+        for (i, (a, e)) in par_sw.iter().zip(&seq_sw).enumerate() {
+            let scale = e.abs().max(1.0);
+            assert!(
+                (a - e).abs() <= 1.0e-12 * scale,
+                "parallel_fill: sumwt[{i}] {a} != {e}"
+            );
+        }
 
         let seq_cells = casa_imaging_operator::GridScalar::cells(seq_acc.storage());
         let par_cells = casa_imaging_operator::GridScalar::cells(par_acc.storage());

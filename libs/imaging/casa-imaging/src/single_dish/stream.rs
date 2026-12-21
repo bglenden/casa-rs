@@ -35,10 +35,13 @@ pub(super) fn grid(
     ),
     TotalPowerError,
 > {
-    let workers = context
-        .policy
-        .workers(&context.host)
-        .min(request.channels.len());
+    let workers = context.policy.workers(&context.host).min(
+        request
+            .channels
+            .len()
+            .saturating_mul(request.size[1])
+            .max(1),
+    );
     // Two traversal buffers, real values, flags, weights and row/pixel maps,
     // one bounded POINTING window and its input buffers. Pointing splines,
     // projected rows and retained sampling have separate reservations.

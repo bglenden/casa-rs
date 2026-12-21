@@ -3,19 +3,17 @@
 use std::collections::BTreeMap;
 use std::ops::{AddAssign, Div, Mul, RangeInclusive};
 
-use casa_tables::{TableColumn, TileReadSession};
 use num_complex::Complex32;
 use rayon::prelude::*;
 
 use super::fast_hanning::{
     self, HanningNoiseInputs, HanningNoiseOutputs, HanningNoiseSource, PARALLEL_ROWS, StripDims,
 };
+use super::strip_reader::{
+    ChannelBinsMap, FastStripAccessors, StripInputBuffers, StripPlan, StripShape, VisInput,
+    plan_next_strip, strip_row_limit,
+};
 use super::*;
-
-const MIN_STRIP_ROWS: usize = 1_024;
-const MAX_STRIP_ROWS: usize = 16_384;
-const STRIP_TARGET_BYTES: usize = 32 * 1024 * 1024;
-type ChannelBinsMap = BTreeMap<i32, Vec<Vec<usize>>>;
 
 pub(super) struct FastArrayConfig<'a> {
     pub(super) writes_rows: bool,
@@ -67,49 +65,15 @@ enum ScalarNoiseAlign {
     Split,
 }
 
-enum VisBuffers {
-    Complex {
-        input: Vec<Complex32>,
-        output: Vec<Complex32>,
-    },
-    Float {
-        input: Vec<f32>,
-        output: Vec<f32>,
-    },
-}
-
-impl VisBuffers {
-    fn input_cells_mut(&mut self) -> SelectedArray2DCellsMut<'_> {
-        match self {
-            Self::Complex { input, .. } => SelectedArray2DCellsMut::RowChannelComplex32(input),
-            Self::Float { input, .. } => SelectedArray2DCellsMut::RowChannelFloat32(input),
-        }
-    }
-
-    fn input_len(&self) -> usize {
-        match self {
-            Self::Complex { input, .. } => input.len(),
-            Self::Float { input, .. } => input.len(),
-        }
-    }
+enum VisOutput {
+    Complex(Vec<Complex32>),
+    Float(Vec<f32>),
 }
 
 struct FastVisCol {
     source: OptionalMainColumn,
     output_id: ArrayColumnId,
-    buffers: VisBuffers,
-    session: TileReadSession,
-}
-
-pub(super) struct FastStripAccessors<'a> {
-    flag: TableColumn<'a>,
-    uvw: TableColumn<'a>,
-    weight: TableColumn<'a>,
-    sigma: TableColumn<'a>,
-    weight_spec: Option<TableColumn<'a>>,
-    sigma_spec: Option<TableColumn<'a>>,
-    vis: Vec<TableColumn<'a>>,
-    row_tile_hint: Option<usize>,
+    output: VisOutput,
 }
 
 pub(super) struct FastArrayPath {
@@ -130,36 +94,19 @@ pub(super) struct FastArrayPath {
     uvw_id: ArrayColumnId,
     weight_id: ArrayColumnId,
     sigma_id: ArrayColumnId,
-    flag_session: TileReadSession,
-    uvw_session: TileReadSession,
-    weight_session: TileReadSession,
-    sigma_session: TileReadSession,
-    weight_spec_session: TileReadSession,
-    sigma_spec_session: TileReadSession,
     vis_cols: Vec<FastVisCol>,
-    flag_in: Vec<bool>,
+    front: StripInputBuffers,
+    back: Option<StripInputBuffers>,
     flag_out: Vec<bool>,
-    uvw_in: Vec<f64>,
-    weight_in: Vec<f32>,
-    sigma_in: Vec<f32>,
     weight_out: Vec<f32>,
     sigma_out: Vec<f32>,
     w_scalar_out: Vec<f32>,
     s_scalar_out: Vec<f32>,
-    weight_spec_in: Vec<f32>,
-    sigma_spec_in: Vec<f32>,
     weight_spec_out: Vec<f32>,
     sigma_spec_out: Vec<f32>,
-    row_flags_in: Vec<bool>,
     bin_flagged: Vec<bool>,
     bin_weights: Vec<[f32; 3]>,
     legacy_totals: Vec<f64>,
-}
-
-struct StripShape {
-    dims: StripDims,
-    single_channel: bool,
-    contiguous_unit: bool,
 }
 
 impl FastArrayPath {
@@ -233,31 +180,27 @@ impl FastArrayPath {
         }
 
         let mut vis_cols = Vec::with_capacity(copies.len());
+        let mut vis_kinds = Vec::with_capacity(copies.len());
         let mut vis_bytes_per_sample = 0usize;
         for copy in copies {
             let output_id = write_session.array_column(copy.output.name()).ok()?;
-            let buffers = match copy.value_type() {
+            let kind = copy.value_type();
+            let output = match kind {
                 StreamedTiledShapeValueType::Complex32 => {
                     vis_bytes_per_sample += std::mem::size_of::<Complex32>();
-                    VisBuffers::Complex {
-                        input: Vec::new(),
-                        output: Vec::new(),
-                    }
+                    VisOutput::Complex(Vec::new())
                 }
                 StreamedTiledShapeValueType::Float32 => {
                     vis_bytes_per_sample += std::mem::size_of::<f32>();
-                    VisBuffers::Float {
-                        input: Vec::new(),
-                        output: Vec::new(),
-                    }
+                    VisOutput::Float(Vec::new())
                 }
                 _ => return None,
             };
+            vis_kinds.push(kind);
             vis_cols.push(FastVisCol {
                 source: copy.source,
                 output_id,
-                buffers,
-                session: TileReadSession::new(),
+                output,
             });
         }
 
@@ -321,27 +264,16 @@ impl FastArrayPath {
             uvw_id,
             weight_id,
             sigma_id,
-            flag_session: TileReadSession::new(),
-            uvw_session: TileReadSession::new(),
-            weight_session: TileReadSession::new(),
-            sigma_session: TileReadSession::new(),
-            weight_spec_session: TileReadSession::new(),
-            sigma_spec_session: TileReadSession::new(),
             vis_cols,
-            flag_in: Vec::new(),
+            front: StripInputBuffers::new(&vis_kinds),
+            back: Some(StripInputBuffers::new(&vis_kinds)),
             flag_out: Vec::new(),
-            uvw_in: Vec::new(),
-            weight_in: Vec::new(),
-            sigma_in: Vec::new(),
             weight_out: Vec::new(),
             sigma_out: Vec::new(),
             w_scalar_out: Vec::new(),
             s_scalar_out: Vec::new(),
-            weight_spec_in: Vec::new(),
-            sigma_spec_in: Vec::new(),
             weight_spec_out: Vec::new(),
             sigma_spec_out: Vec::new(),
-            row_flags_in: Vec::new(),
             bin_flagged: Vec::new(),
             bin_weights: Vec::new(),
             legacy_totals: Vec::new(),
@@ -391,24 +323,6 @@ impl FastArrayPath {
         })
     }
 
-    fn strip_row_limit(&self, span_len: usize, row_tile_hint: Option<usize>) -> usize {
-        let bytes_per_sample = 1
-            + 4 * (usize::from(self.read_weight_spec) + usize::from(self.read_sigma_spec))
-            + self.vis_bytes_per_sample;
-        let row_bytes = span_len
-            .saturating_mul(self.last_corr.unwrap_or(4).max(1))
-            .saturating_mul(bytes_per_sample)
-            .max(1);
-        let raw = (STRIP_TARGET_BYTES / row_bytes).clamp(MIN_STRIP_ROWS, MAX_STRIP_ROWS);
-        if let Some(tile) = row_tile_hint.filter(|&t| t <= raw) {
-            let aligned = (raw / tile) * tile;
-            if aligned >= MIN_STRIP_ROWS {
-                return aligned;
-            }
-        }
-        raw
-    }
-
     pub(super) fn stage_batch(
         &mut self,
         (table, accessors): (&Table, &FastStripAccessors<'_>),
@@ -416,268 +330,197 @@ impl FastArrayPath {
         (ddid_to_spw, channel_bins): (&BTreeMap<i32, i32>, &ChannelBinsMap),
         (correlations, visibility): (Option<&CorrelationSelection>, &VisibilityColumns),
         touched_spws: &mut BTreeSet<i32>,
-        (write_session, output_path): (&mut MeasurementSetWriteSession, &Path),
+        (write_session, output_path, check_cancelled): (
+            &mut MeasurementSetWriteSession,
+            &Path,
+            &dyn Fn() -> Result<(), MsTransformError>,
+        ),
     ) -> Result<usize, MsTransformError> {
-        let mut offset = 0;
-        while offset < input_rows.len() {
-            let ddid = descriptions[offset];
-            let Some(&spw_id) = ddid_to_spw.get(&ddid) else {
-                break;
-            };
-            let Some(bins) = channel_bins.get(&spw_id) else {
-                break;
-            };
-            if bins.is_empty() || bins.iter().any(Vec::is_empty) {
-                break;
-            }
-            let single_channel = bins_are_single_channel(bins);
-            if matches!(self.mode, FastMode::Direct | FastMode::Hanning(_)) && !single_channel {
-                break;
-            }
-            let Some(span_start) = bins.iter().flatten().copied().min() else {
-                break;
-            };
-            let Some(span_end_inc) = bins.iter().flatten().copied().max() else {
-                break;
-            };
-            let span_len = span_end_inc - span_start + 1;
-            let strip_limit = self.strip_row_limit(span_len, accessors.row_tile_hint);
-            let max_end = (offset + strip_limit).min(input_rows.len());
-            let mut strip_end = offset + 1;
-            while strip_end < max_end && descriptions[strip_end] == ddid {
-                strip_end += 1;
-            }
-            let contiguous_unit = single_channel
-                && span_len == bins.len()
-                && bins
-                    .iter()
-                    .enumerate()
-                    .all(|(i, bin)| bin[0] == span_start + i);
-            let strip = &input_rows[offset..strip_end];
-            let raw_axes = correlations.and_then(|sel| sel.axes(ddid));
-            let Some(in_corr) = self.read_and_validate_strip(
-                table,
-                accessors,
-                strip,
-                span_start,
-                span_len,
-                raw_axes,
-                matches!(self.mode, FastMode::LegacyAverage) && !single_channel,
-            ) else {
-                break;
-            };
-            self.last_corr = Some(in_corr);
-            let corr_axes = raw_axes.filter(|axes| {
-                !(axes.len() == in_corr && axes.iter().enumerate().all(|(i, &c)| i == c))
-            });
-            let out_corr = corr_axes.map_or(in_corr, |axes| axes.len());
-            let shape = StripShape {
-                dims: StripDims {
-                    n: strip.len(),
-                    span_start,
-                    span_len,
-                    in_corr,
-                    out_corr,
+        let single_channel_only = matches!(self.mode, FastMode::Direct | FastMode::Hanning(_));
+        let legacy_mode = matches!(self.mode, FastMode::LegacyAverage);
+        let (read_ws, read_ss, vis_bps, row_tile_hint) = (
+            self.read_weight_spec,
+            self.read_sigma_spec,
+            self.vis_bytes_per_sample,
+            accessors.row_tile_hint,
+        );
+        let plan_at = |offset: usize, last_corr: Option<usize>| {
+            plan_next_strip(
+                offset,
+                descriptions,
+                ddid_to_spw,
+                channel_bins,
+                correlations,
+                single_channel_only,
+                |span_len| {
+                    strip_row_limit(
+                        span_len,
+                        last_corr,
+                        read_ws,
+                        read_ss,
+                        vis_bps,
+                        row_tile_hint,
+                    )
                 },
-                single_channel,
-                contiguous_unit,
+            )
+        };
+        let Some(mut current_plan) = plan_at(0, self.last_corr) else {
+            return Ok(0);
+        };
+        let Some(mut current_corr) = self.front.read_and_validate(
+            table,
+            accessors,
+            &input_rows[current_plan.start..current_plan.end],
+            current_plan.span_start,
+            current_plan.span_len,
+            current_plan.raw_axes,
+            legacy_mode && !current_plan.single_channel,
+        ) else {
+            return Ok(0);
+        };
+        self.last_corr = Some(current_corr);
+        let mut offset;
+        loop {
+            check_cancelled()?;
+            let next_plan = plan_at(current_plan.end, self.last_corr);
+            let (stage_res, next_corr) = if let Some(next) = &next_plan {
+                let mut back = self.back.take().expect("double buffer present");
+                let (stage_res, next_corr) = std::thread::scope(|scope| {
+                    let reader = scope.spawn(|| {
+                        let got = back.read_and_validate(
+                            table,
+                            accessors,
+                            &input_rows[next.start..next.end],
+                            next.span_start,
+                            next.span_len,
+                            next.raw_axes,
+                            legacy_mode && !next.single_channel,
+                        );
+                        (back, got)
+                    });
+                    let stage_res = self.stage_current_strip(
+                        &current_plan,
+                        current_corr,
+                        visibility,
+                        touched_spws,
+                        write_session,
+                        output_path,
+                    );
+                    let (back, next_corr) = reader.join().expect("strip reader thread panicked");
+                    self.back = Some(back);
+                    (stage_res, next_corr)
+                });
+                (stage_res, next_corr)
+            } else {
+                let stage_res = self.stage_current_strip(
+                    &current_plan,
+                    current_corr,
+                    visibility,
+                    touched_spws,
+                    write_session,
+                    output_path,
+                );
+                (stage_res, None)
             };
-            match self.mode {
-                FastMode::Hanning(source) => {
-                    let smooth_spw = self.hanning_windows.is_empty()
-                        || self
-                            .hanning_windows
-                            .iter()
-                            .any(|range| range.contains(&spw_id));
-                    if smooth_spw {
-                        self.stage_hanning(
-                            bins,
-                            corr_axes,
-                            &shape,
-                            source,
-                            write_session,
-                            output_path,
-                        )?
-                    } else {
-                        self.stage_direct(
-                            bins,
-                            corr_axes,
-                            &shape,
-                            visibility,
-                            write_session,
-                            output_path,
-                        )?
-                    }
-                }
-                FastMode::TaskAverage {
-                    main,
-                    has_data,
-                    has_corrected,
-                    has_model,
-                    propagate_weights,
-                } => self.stage_task_average(
-                    bins,
-                    corr_axes,
-                    &shape,
-                    (main, has_data, has_corrected, has_model, propagate_weights),
-                    write_session,
-                    output_path,
-                )?,
-                FastMode::LegacyAverage if !shape.single_channel => self.stage_legacy_average(
-                    bins,
-                    corr_axes,
-                    &shape,
-                    visibility,
-                    write_session,
-                    output_path,
-                )?,
-                FastMode::LegacyAverage | FastMode::Direct => self.stage_direct(
-                    bins,
-                    corr_axes,
-                    &shape,
-                    visibility,
-                    write_session,
-                    output_path,
-                )?,
+            stage_res?;
+            offset = current_plan.end;
+            let (Some(next), Some(in_corr)) = (next_plan, next_corr) else {
+                break;
+            };
+            if let Some(back) = self.back.as_mut() {
+                std::mem::swap(&mut self.front, back);
             }
-            touched_spws.insert(spw_id);
-            offset = strip_end;
+            self.last_corr = Some(in_corr);
+            current_plan = next;
+            current_corr = in_corr;
         }
         Ok(offset)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn read_and_validate_strip(
+    fn stage_current_strip(
         &mut self,
-        table: &Table,
-        accessors: &FastStripAccessors<'_>,
-        strip: &[usize],
-        span_start: usize,
-        span_len: usize,
-        corr_axes: Option<&[usize]>,
-        need_row_flags: bool,
-    ) -> Option<usize> {
-        let n = strip.len();
-        let flag_shape = accessors
-            .flag
-            .fill_array_cells_2d_channel_range_typed_uncached_with_session(
-                strip,
-                span_start,
-                span_len,
-                SelectedArray2DCellsMut::RowChannelBool(&mut self.flag_in),
-                &mut self.flag_session,
-            )
-            .ok()??;
-        let corr = flag_shape.axis0_count;
-        if corr == 0
-            || flag_shape.row_count != n
-            || flag_shape.channel_count != span_len
-            || self.flag_in.len() != n * span_len * corr
-            || corr_axes.is_some_and(|axes| axes.is_empty() || axes.iter().any(|&c| c >= corr))
-        {
-            return None;
-        }
-
-        let uvw_shape = accessors
-            .uvw
-            .fill_array_cells_1d_typed_uncached_with_session(
-                strip,
-                SelectedArray1DCellsMut::Float64(&mut self.uvw_in),
-                &mut self.uvw_session,
-            )
-            .ok()?;
-        if uvw_shape.row_count != n || uvw_shape.axis0_count != 3 || self.uvw_in.len() != n * 3 {
-            return None;
-        }
-
-        for (col, buf, session) in [
-            (
-                &accessors.weight,
-                &mut self.weight_in,
-                &mut self.weight_session,
-            ),
-            (
-                &accessors.sigma,
-                &mut self.sigma_in,
-                &mut self.sigma_session,
-            ),
-        ] {
-            let shape = col
-                .fill_array_cells_1d_typed_uncached_with_session(
-                    strip,
-                    SelectedArray1DCellsMut::Float32(buf),
-                    session,
-                )
-                .ok()?;
-            if shape.row_count != n || shape.axis0_count != corr || buf.len() != n * corr {
-                return None;
+        plan: &StripPlan<'_>,
+        in_corr: usize,
+        visibility: &VisibilityColumns,
+        touched_spws: &mut BTreeSet<i32>,
+        write_session: &mut MeasurementSetWriteSession,
+        output_path: &Path,
+    ) -> Result<(), MsTransformError> {
+        let corr_axes = plan.raw_axes.filter(|axes| {
+            !(axes.len() == in_corr && axes.iter().enumerate().all(|(i, &c)| i == c))
+        });
+        let out_corr = corr_axes.map_or(in_corr, |axes| axes.len());
+        let shape = StripShape {
+            dims: StripDims {
+                n: plan.end - plan.start,
+                span_start: plan.span_start,
+                span_len: plan.span_len,
+                in_corr,
+                out_corr,
+            },
+            single_channel: plan.single_channel,
+            contiguous_unit: plan.contiguous_unit,
+        };
+        match self.mode {
+            FastMode::Hanning(source) => {
+                let smooth_spw = self.hanning_windows.is_empty()
+                    || self
+                        .hanning_windows
+                        .iter()
+                        .any(|range| range.contains(&plan.spw_id));
+                if smooth_spw {
+                    self.stage_hanning(
+                        plan.bins,
+                        corr_axes,
+                        &shape,
+                        source,
+                        write_session,
+                        output_path,
+                    )?;
+                } else {
+                    self.stage_direct(
+                        plan.bins,
+                        corr_axes,
+                        &shape,
+                        visibility,
+                        write_session,
+                        output_path,
+                    )?;
+                }
             }
+            FastMode::TaskAverage {
+                main,
+                has_data,
+                has_corrected,
+                has_model,
+                propagate_weights,
+            } => self.stage_task_average(
+                plan.bins,
+                corr_axes,
+                &shape,
+                (main, has_data, has_corrected, has_model, propagate_weights),
+                write_session,
+                output_path,
+            )?,
+            FastMode::LegacyAverage if !shape.single_channel => self.stage_legacy_average(
+                plan.bins,
+                corr_axes,
+                &shape,
+                visibility,
+                write_session,
+                output_path,
+            )?,
+            FastMode::LegacyAverage | FastMode::Direct => self.stage_direct(
+                plan.bins,
+                corr_axes,
+                &shape,
+                visibility,
+                write_session,
+                output_path,
+            )?,
         }
-
-        for (col, buf, session) in [
-            (
-                accessors.weight_spec.as_ref(),
-                &mut self.weight_spec_in,
-                &mut self.weight_spec_session,
-            ),
-            (
-                accessors.sigma_spec.as_ref(),
-                &mut self.sigma_spec_in,
-                &mut self.sigma_spec_session,
-            ),
-        ] {
-            let Some(col) = col else { continue };
-            let shape = col
-                .fill_array_cells_2d_channel_range_typed_uncached_with_session(
-                    strip,
-                    span_start,
-                    span_len,
-                    SelectedArray2DCellsMut::RowChannelFloat32(buf),
-                    session,
-                )
-                .ok()??;
-            if shape.row_count != n
-                || shape.axis0_count != corr
-                || shape.channel_count != span_len
-                || buf.len() != n * span_len * corr
-            {
-                return None;
-            }
-        }
-
-        if need_row_flags {
-            let mut dests = [RequiredScalarColumnDestination::new(
-                "FLAG_ROW",
-                RequiredScalarColumnValuesMut::Bool(&mut self.row_flags_in),
-            )];
-            table
-                .required_scalar_columns_for_rows_into(strip, &mut dests)
-                .ok()?;
-            if self.row_flags_in.len() != n {
-                return None;
-            }
-        }
-
-        for (vis, col) in self.vis_cols.iter_mut().zip(&accessors.vis) {
-            let shape = col
-                .fill_array_cells_2d_channel_range_typed_uncached_with_session(
-                    strip,
-                    span_start,
-                    span_len,
-                    vis.buffers.input_cells_mut(),
-                    &mut vis.session,
-                )
-                .ok()??;
-            if shape.row_count != n
-                || shape.axis0_count != corr
-                || shape.channel_count != span_len
-                || vis.buffers.input_len() != n * span_len * corr
-            {
-                return None;
-            }
-        }
-
-        Some(corr)
+        touched_spws.insert(plan.spw_id);
+        Ok(())
     }
 
     fn selected_scalar_noise<'a>(
@@ -688,7 +531,7 @@ impl FastArrayPath {
     ) -> (&'a mut [f32], &'a mut [f32]) {
         if let Some(axes) = corr_axes {
             fast_hanning::gather_1d_strip(
-                &self.weight_in,
+                &self.front.weight_in,
                 &mut self.weight_out,
                 axes,
                 n,
@@ -696,7 +539,7 @@ impl FastArrayPath {
                 0.0,
             );
             fast_hanning::gather_1d_strip(
-                &self.sigma_in,
+                &self.front.sigma_in,
                 &mut self.sigma_out,
                 axes,
                 n,
@@ -705,7 +548,7 @@ impl FastArrayPath {
             );
             (&mut self.weight_out, &mut self.sigma_out)
         } else {
-            (&mut self.weight_in, &mut self.sigma_in)
+            (&mut self.front.weight_in, &mut self.front.sigma_in)
         }
     }
 
@@ -722,7 +565,7 @@ impl FastArrayPath {
         let out_chans = bins.len();
         if let Some(axes) = corr_axes {
             fast_hanning::gather_1d_strip(
-                &self.weight_in,
+                &self.front.weight_in,
                 &mut self.weight_out,
                 axes,
                 dims.n,
@@ -730,7 +573,7 @@ impl FastArrayPath {
                 0.0,
             );
             fast_hanning::gather_1d_strip(
-                &self.sigma_in,
+                &self.front.sigma_in,
                 &mut self.sigma_out,
                 axes,
                 dims.n,
@@ -741,18 +584,18 @@ impl FastArrayPath {
         let (scalar_weight, scalar_sigma) = if corr_axes.is_some() {
             (&self.weight_out[..], &self.sigma_out[..])
         } else {
-            (&self.weight_in[..], &self.sigma_in[..])
+            (&self.front.weight_in[..], &self.front.sigma_in[..])
         };
         let inputs = HanningNoiseInputs {
             scalar_weight,
             scalar_sigma,
             weight_spec: self
                 .read_weight_spec
-                .then_some(self.weight_spec_in.as_slice()),
+                .then_some(self.front.weight_spec_in.as_slice()),
             sigma_spec: self
                 .read_sigma_spec
-                .then_some(self.sigma_spec_in.as_slice()),
-            flags: &self.flag_in,
+                .then_some(self.front.sigma_spec_in.as_slice()),
+            flags: &self.front.flag_in,
             bins,
             corr_axes,
             dims,
@@ -766,9 +609,9 @@ impl FastArrayPath {
         };
         fast_hanning::hanning_filter_noise_strip(&inputs, &mut outputs);
 
-        for vis in &mut self.vis_cols {
-            match &mut vis.buffers {
-                VisBuffers::Complex { input, output } => {
+        for (vis, vis_in) in self.vis_cols.iter_mut().zip(&self.front.vis_in) {
+            match (&mut vis.output, vis_in) {
+                (VisOutput::Complex(output), VisInput::Complex(input)) => {
                     fast_hanning::hanning_smooth_strip(
                         input,
                         output,
@@ -786,7 +629,7 @@ impl FastArrayPath {
                         )
                         .map_err(|err| write_err(output_path, err))?;
                 }
-                VisBuffers::Float { input, output } => {
+                (VisOutput::Float(output), VisInput::Float(input)) => {
                     fast_hanning::hanning_smooth_strip(
                         input, output, bins, corr_axes, dims, 0.0_f32,
                     );
@@ -794,9 +637,16 @@ impl FastArrayPath {
                         .push_f32_rows(vis.output_id, &[dims.out_corr, out_chans], dims.n, output)
                         .map_err(|err| write_err(output_path, err))?;
                 }
+                _ => unreachable!("vis input/output types match"),
             }
         }
-        fast_hanning::hanning_flag_strip(&self.flag_in, &mut self.flag_out, bins, corr_axes, dims);
+        fast_hanning::hanning_flag_strip(
+            &self.front.flag_in,
+            &mut self.flag_out,
+            bins,
+            corr_axes,
+            dims,
+        );
         write_session
             .push_bool_rows(
                 self.flag_id,
@@ -809,7 +659,7 @@ impl FastArrayPath {
             .push_undefined_rows(self.flag_category_id, dims.n)
             .map_err(|err| write_err(output_path, err))?;
         write_session
-            .push_f64_rows(self.uvw_id, &[3], dims.n, &self.uvw_in)
+            .push_f64_rows(self.uvw_id, &[3], dims.n, &self.front.uvw_in)
             .map_err(|err| write_err(output_path, err))?;
         write_session
             .push_f32_rows(self.weight_id, &[dims.out_corr], dims.n, &self.w_scalar_out)
@@ -894,11 +744,11 @@ impl FastArrayPath {
         let out_row_len = out_chans * out_corr;
         let run_row =
             |(row, ((((f_out, w_out), s_out), bf_out), bw_out)): (usize, TaskAvgRow<'_>)| {
-                let f_in = &self.flag_in[row * in_row_len..(row + 1) * in_row_len];
+                let f_in = &self.front.flag_in[row * in_row_len..(row + 1) * in_row_len];
                 for c in 0..out_corr {
                     let in_c = corr_axes.map_or(c, |axes| axes[c]);
-                    let obs_w = weight_from_sigma(self.sigma_in[row * in_corr + in_c]);
-                    let cal_w = self.weight_in[row * in_corr + in_c];
+                    let obs_w = weight_from_sigma(self.front.sigma_in[row * in_corr + in_c]);
+                    let cal_w = self.front.weight_in[row * in_corr + in_c];
                     let mut sums_w = [0.0_f32; 2];
                     let mut counts_w = [0_usize; 2];
                     let mut sums_s = [0.0_f32; 2];
@@ -950,20 +800,20 @@ impl FastArrayPath {
                 .for_each(run_row);
         }
 
-        for vis in &mut self.vis_cols {
+        for (vis, vis_in) in self.vis_cols.iter_mut().zip(&self.front.vis_in) {
             let kind = if !propagate_weights {
                 WeightKind::Unit
             } else {
                 visibility_weight_kind(vis.source, has_data, has_corrected, false)
             };
-            match &mut vis.buffers {
-                VisBuffers::Complex { input, output } => {
+            match (&mut vis.output, vis_in) {
+                (VisOutput::Complex(output), VisInput::Complex(input)) => {
                     average_task_vis(
                         input,
                         output,
-                        (&self.flag_in, bins, corr_axes),
+                        (&self.front.flag_in, bins, corr_axes),
                         (&self.bin_flagged, &self.bin_weights),
-                        (&self.weight_in, &self.sigma_in),
+                        (&self.front.weight_in, &self.front.sigma_in),
                         dims,
                         kind,
                     );
@@ -971,13 +821,13 @@ impl FastArrayPath {
                         .push_complex32_rows(vis.output_id, &[out_corr, out_chans], n, output)
                         .map_err(|source| write_err(output_path, source))?;
                 }
-                VisBuffers::Float { input, output } => {
+                (VisOutput::Float(output), VisInput::Float(input)) => {
                     average_task_vis(
                         input,
                         output,
-                        (&self.flag_in, bins, corr_axes),
+                        (&self.front.flag_in, bins, corr_axes),
                         (&self.bin_flagged, &self.bin_weights),
-                        (&self.weight_in, &self.sigma_in),
+                        (&self.front.weight_in, &self.front.sigma_in),
                         dims,
                         kind,
                     );
@@ -985,6 +835,7 @@ impl FastArrayPath {
                         .push_f32_rows(vis.output_id, &[out_corr, out_chans], n, output)
                         .map_err(|source| write_err(output_path, source))?;
                 }
+                _ => unreachable!("vis input/output types match"),
             }
         }
         write_session
@@ -994,7 +845,7 @@ impl FastArrayPath {
             .push_undefined_rows(self.flag_category_id, n)
             .map_err(|source| write_err(output_path, source))?;
         write_session
-            .push_f64_rows(self.uvw_id, &[3], n, &self.uvw_in)
+            .push_f64_rows(self.uvw_id, &[3], n, &self.front.uvw_in)
             .map_err(|source| write_err(output_path, source))?;
         write_session
             .push_f32_rows(self.weight_id, &[out_corr], n, &self.weight_out)
@@ -1024,8 +875,8 @@ impl FastArrayPath {
         self.legacy_totals.resize(n * out_row_len, 0.0);
 
         let run_row = |(row, (f_out, tot_out)): (usize, (&mut [bool], &mut [f64]))| {
-            let flag_row = self.row_flags_in[row];
-            let f_in = &self.flag_in[row * in_row_len..(row + 1) * in_row_len];
+            let flag_row = self.front.row_flags_in[row];
+            let f_in = &self.front.flag_in[row * in_row_len..(row + 1) * in_row_len];
             for (out_c, bin) in bins.iter().enumerate() {
                 for c in 0..out_corr {
                     let in_c = corr_axes.map_or(c, |axes| axes[c]);
@@ -1064,13 +915,13 @@ impl FastArrayPath {
         }
         legacy_split::align_row_noise_slices(visibility, weights, sigmas);
 
-        for vis in &mut self.vis_cols {
-            match &mut vis.buffers {
-                VisBuffers::Complex { input, output } => {
+        for (vis, vis_in) in self.vis_cols.iter_mut().zip(&self.front.vis_in) {
+            match (&mut vis.output, vis_in) {
+                (VisOutput::Complex(output), VisInput::Complex(input)) => {
                     average_legacy_vis(
                         input,
                         output,
-                        &self.flag_in,
+                        &self.front.flag_in,
                         &self.legacy_totals,
                         bins,
                         corr_axes,
@@ -1080,11 +931,11 @@ impl FastArrayPath {
                         .push_complex32_rows(vis.output_id, &[out_corr, out_chans], n, output)
                         .map_err(|source| write_err(output_path, source))?;
                 }
-                VisBuffers::Float { input, output } => {
+                (VisOutput::Float(output), VisInput::Float(input)) => {
                     average_legacy_vis(
                         input,
                         output,
-                        &self.flag_in,
+                        &self.front.flag_in,
                         &self.legacy_totals,
                         bins,
                         corr_axes,
@@ -1094,6 +945,7 @@ impl FastArrayPath {
                         .push_f32_rows(vis.output_id, &[out_corr, out_chans], n, output)
                         .map_err(|source| write_err(output_path, source))?;
                 }
+                _ => unreachable!("vis input/output types match"),
             }
         }
         write_session
@@ -1103,12 +955,12 @@ impl FastArrayPath {
             .push_undefined_rows(self.flag_category_id, n)
             .map_err(|source| write_err(output_path, source))?;
         write_session
-            .push_f64_rows(self.uvw_id, &[3], n, &self.uvw_in)
+            .push_f64_rows(self.uvw_id, &[3], n, &self.front.uvw_in)
             .map_err(|source| write_err(output_path, source))?;
         let (w_slice, s_slice) = if corr_axes.is_some() {
             (&self.weight_out[..], &self.sigma_out[..])
         } else {
-            (&self.weight_in[..], &self.sigma_in[..])
+            (&self.front.weight_in[..], &self.front.sigma_in[..])
         };
         write_session
             .push_f32_rows(self.weight_id, &[out_corr], n, w_slice)
@@ -1145,9 +997,9 @@ impl FastArrayPath {
             }
         }
 
-        for vis in &mut self.vis_cols {
-            match &mut vis.buffers {
-                VisBuffers::Complex { input, output } => {
+        for (vis, vis_in) in self.vis_cols.iter_mut().zip(&self.front.vis_in) {
+            match (&mut vis.output, vis_in) {
+                (VisOutput::Complex(output), VisInput::Complex(input)) => {
                     let values: &[Complex32] = if zero_copy {
                         input
                     } else {
@@ -1165,7 +1017,7 @@ impl FastArrayPath {
                         .push_complex32_rows(vis.output_id, &[out_corr, out_chans], n, values)
                         .map_err(|source| write_err(output_path, source))?;
                 }
-                VisBuffers::Float { input, output } => {
+                (VisOutput::Float(output), VisInput::Float(input)) => {
                     let values: &[f32] = if zero_copy {
                         input
                     } else {
@@ -1178,14 +1030,15 @@ impl FastArrayPath {
                         .push_f32_rows(vis.output_id, &[out_corr, out_chans], n, values)
                         .map_err(|source| write_err(output_path, source))?;
                 }
+                _ => unreachable!("vis input/output types match"),
             }
         }
 
         let flags: &[bool] = if zero_copy {
-            &self.flag_in
+            &self.front.flag_in
         } else {
             fast_hanning::gather_2d_strip(
-                &self.flag_in,
+                &self.front.flag_in,
                 &mut self.flag_out,
                 bins,
                 corr_axes,
@@ -1201,12 +1054,12 @@ impl FastArrayPath {
             .push_undefined_rows(self.flag_category_id, n)
             .map_err(|source| write_err(output_path, source))?;
         write_session
-            .push_f64_rows(self.uvw_id, &[3], n, &self.uvw_in)
+            .push_f64_rows(self.uvw_id, &[3], n, &self.front.uvw_in)
             .map_err(|source| write_err(output_path, source))?;
         let (w_slice, s_slice) = if corr_axes.is_some() {
             (&self.weight_out[..], &self.sigma_out[..])
         } else {
-            (&self.weight_in[..], &self.sigma_in[..])
+            (&self.front.weight_in[..], &self.front.sigma_in[..])
         };
         write_session
             .push_f32_rows(self.weight_id, &[out_corr], n, w_slice)
@@ -1246,15 +1099,15 @@ impl FastArrayPath {
                 let (w_slice, s_slice) = if corr_axes.is_some() {
                     (&self.weight_out[..], &self.sigma_out[..])
                 } else {
-                    (&self.weight_in[..], &self.sigma_in[..])
+                    (&self.front.weight_in[..], &self.front.sigma_in[..])
                 };
                 fast_hanning::build_unaveraged_spectra(
                     w_slice,
                     s_slice,
                     self.read_weight_spec
-                        .then_some(self.weight_spec_in.as_slice()),
+                        .then_some(self.front.weight_spec_in.as_slice()),
                     self.read_sigma_spec
-                        .then_some(self.sigma_spec_in.as_slice()),
+                        .then_some(self.front.sigma_spec_in.as_slice()),
                     bins,
                     corr_axes,
                     dims,
@@ -1288,13 +1141,13 @@ impl FastArrayPath {
             (
                 self.write_weight_spec,
                 self.read_weight_spec,
-                &self.weight_spec_in,
+                &self.front.weight_spec_in,
                 &mut self.weight_spec_out,
             ),
             (
                 self.write_sigma_spec,
                 self.read_sigma_spec,
-                &self.sigma_spec_in,
+                &self.front.sigma_spec_in,
                 &mut self.sigma_spec_out,
             ),
         ] {

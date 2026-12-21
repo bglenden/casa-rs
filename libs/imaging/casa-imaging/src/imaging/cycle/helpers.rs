@@ -19,8 +19,8 @@ use super::super::{ImagingError, setup};
 use super::{Forms, ImagingInputs};
 
 /// The samples and bytes of the imaging weights a run keeps across its
-/// passes: one image domain placed a channel at a
-/// time, `channels` per row, whose slots take at most a sixteenth of
+/// passes: one image domain placed directly or through a per-channel cube
+/// density grid, `channels` per row, whose slots take at most an eighth of
 /// `free`; `None` when the run weighs every pass instead.
 pub(super) fn kept_weight_bytes(
     problem: &CompiledProblem,
@@ -28,10 +28,12 @@ pub(super) fn kept_weight_bytes(
     channels: usize,
     free: u64,
 ) -> Option<(usize, u64)> {
-    if setup::uses_per_field_cube_weights(problem)
-        || domains.len() != 1
-        || !domains[0].resampler.is_direct()
-    {
+    if setup::uses_per_field_cube_weights(problem) || domains.len() != 1 {
+        return None;
+    }
+    let cube_density = problem.weighting().scheme().uses_density()
+        && problem.weighting().casa_cube_density_padding().is_some();
+    if !domains[0].resampler.is_direct() && !cube_density {
         return None;
     }
     let rows = problem
@@ -42,7 +44,7 @@ pub(super) fn kept_weight_bytes(
         .sum::<u64>();
     let samples = usize::try_from(rows).ok()?.checked_mul(channels)?;
     let bytes = WeightCache::bytes(samples);
-    (bytes <= free / 16).then_some((samples, bytes))
+    (bytes <= free / 8).then_some((samples, bytes))
 }
 
 /// Every image domain's operator, resampler and partition: planes split

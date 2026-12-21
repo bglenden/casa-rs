@@ -111,7 +111,7 @@ struct Params {
     uint psf_term_count;    // PSF term count for a fused data+PSF spread (0 otherwise)
     uint bucket_offset;     // starting offset into `order` for the active bucket
     uint use_order;         // 1: indirect sample index through `order[bucket_offset + pos]`
-    uint _pad;
+    uint ilv28;             // 1: 28-u32/cell interleaved fixed-point layout (gpols=4, 2+3 terms)
 };
 
 #define NO_CELL 0xffffffffu
@@ -291,6 +291,34 @@ static inline float2 tap_value_base(Table t, device const float *rows, device co
     }
     uint sx = t.support.x;
     uint sy = t.support.y;
+    if (t.dense == 2u) {
+        // 8-fold symmetric folded W-plane tiles: (ox <= oy <= os / 2).
+        uint os = uint(t.oversampling);
+        uint h = os >> 1u;
+        uint ox = uint(s.fine.x);
+        uint oy = uint(s.fine.y);
+        uint rx = (FC_HALF_PLANE && reverse_taps) ? (sx - 1u - ix) : ix;
+        uint ry = (FC_HALF_PLANE && reverse_taps) ? (sy - 1u - iy) : iy;
+        if (ox > h) {
+            ox = os - ox;
+            rx = sx - 1u - rx;
+        }
+        if (oy > h) {
+            oy = os - oy;
+            ry = sx - 1u - ry;
+        }
+        if (ox > oy) {
+            uint tmp = ox;
+            ox = oy;
+            oy = tmp;
+            tmp = rx;
+            rx = ry;
+            ry = tmp;
+        }
+        uint sym_tile = (oy * (oy + 1u)) >> 1u;
+        float2 tap = dense[ulong(t.offset) + ulong(sym_tile + ox) * ulong(sx * sx) + ulong(ry * sx + rx)];
+        return conjugate ? cconj(tap) : tap;
+    }
     uint rx = (FC_HALF_PLANE && reverse_taps) ? (sx - 1u - ix) : ix;
     uint ry = (FC_HALF_PLANE && reverse_taps) ? (sy - 1u - iy) : iy;
     uint fine_centre = (uint(t.oversampling) + 1u) / 2u;
@@ -358,7 +386,7 @@ struct FoldParams {
     uint term_base;
     uint active_terms;
     uint tile_count;
-    uint _pad;
+    uint ilv28;
 };
 
 kernel void fold_grid_tiles(device float *grid [[buffer(0)]],
@@ -473,7 +501,7 @@ struct BlockRectParams {
     uint height;
     uint delta;
     float inv_scale;
-    uint _pad;
+    uint ilv28_slot; // 0: planar SoA; 1..=28: 1 + (gpol * 7 + slot) in ilv28 layout.
 };
 
 // Right-shift a fixed-point block's `(hi, lo)` accumulators by `p.delta` bits
@@ -485,9 +513,14 @@ kernel void rescale_fixed_block(device uint *lo [[buffer(0)]],
     if (pos.x >= p.width || pos.y >= p.height || p.delta == 0u) {
         return;
     }
-    ulong at = p.block_offset
-             + ulong(p.y0 + pos.y) * ulong(p.row_stride)
-             + ulong(2u * p.x0 + pos.x);
+    ulong at = (p.ilv28_slot != 0u)
+                   ? ((p.block_offset
+                       + ulong(p.y0 + pos.y) * ulong(p.row_stride)
+                       + ulong(p.x0 + pos.x)) * 28UL
+                      + ulong(p.ilv28_slot - 1u))
+                   : (p.block_offset
+                      + ulong(p.y0 + pos.y) * ulong(p.row_stride)
+                      + ulong(2u * p.x0 + pos.x));
     if (p.delta >= 64u) {
         lo[at] = 0u;
         hi[at] = 0;
@@ -566,8 +599,22 @@ kernel void publish_fixed_to_f32(device float *grid [[buffer(0)]],
     ulong index = ulong(block) * ulong(f.block_stride)
                 + ulong(t.y0 + pos.y) * ulong(f.row_stride)
                 + ulong(2u * t.x0 + pos.x);
-    long hi64 = long(hi[index]);
-    ulong lo64 = ulong(lo[index]);
+    ulong src = index;
+    if (f.ilv28 != 0u) {
+        uint comp = pos.x & 1u;
+        if (term >= 2u && comp != 0u) {
+            grid[index] = 0.0f;
+            return;
+        }
+        uint slot = (term < 2u) ? (2u * term + comp) : (term + 2u);
+        uint cx = t.x0 + (pos.x >> 1u);
+        uint cy = t.y0 + pos.y;
+        ulong tile_cells = ulong(f.block_stride >> 1u);
+        src = (ulong(t.plane) * tile_cells + ulong(cy) * ulong(f.row_stride >> 1u) + ulong(cx)) * 28UL
+            + ulong(gpol) * 7UL + ulong(slot);
+    }
+    long hi64 = long(hi[src]);
+    ulong lo64 = ulong(lo[src]);
     ulong bits = (ulong(hi64) << 32) | lo64;
     bool neg = hi64 < 0L;
     ulong mag = neg ? (0UL - bits) : bits;
@@ -576,6 +623,59 @@ kernel void publish_fixed_to_f32(device float *grid [[buffer(0)]],
         val = -val;
     }
     grid[index] = val * inv_scale;
+}
+
+// Losslessly unpack an entire `ilv28` fixed-point grid (`gpols=4, terms=5`)
+// into planar TwoSum `[pub | tmp_lo | tmp_hi]` before falling back to TwoSum.
+kernel void ilv28_to_twosum(device float *grid [[buffer(0)]],
+                            device const uint *src_lo [[buffer(1)]],
+                            device const int *src_hi [[buffer(2)]],
+                            device uint *dst_lo [[buffer(3)]],
+                            device int *dst_hi [[buffer(4)]],
+                            device const float *inv_scales [[buffer(5)]],
+                            constant FoldParams &f [[buffer(6)]],
+                            uint3 pos [[thread_position_in_grid]]) {
+    uint nx = f.row_stride;
+    uint ny = f.block_stride / nx;
+    if (pos.x >= nx || pos.y >= ny || pos.z >= f.active_terms) {
+        return;
+    }
+    ulong tile_cells = ulong(f.block_stride);
+    ulong cell = ulong(pos.y) * ulong(nx) + ulong(pos.x);
+    ulong cell_base = (ulong(pos.z) * tile_cells + cell) * 28UL;
+    for (uint gpol = 0u; gpol < 4u; ++gpol) {
+        ulong bbase = ulong(pos.z * 4u + gpol) * 5UL;
+        for (uint term = 0u; term < 5u; ++term) {
+            float inv = inv_scales[bbase + ulong(term)];
+            ulong out_cell = 2UL * ((bbase + ulong(term)) * tile_cells + cell);
+            uint comps = (term < 2u) ? 2u : 1u;
+            for (uint c = 0u; c < 2u; ++c) {
+                ulong dst = out_cell + ulong(c);
+                if (inv == 0.0f || c >= comps) {
+                    dst_lo[dst] = 0u;
+                    dst_hi[dst] = 0;
+                    continue;
+                }
+                uint slot = (term < 2u) ? (2u * term + c) : (term + 2u);
+                ulong src = cell_base + ulong(gpol) * 7UL + ulong(slot);
+                long hi64 = long(src_hi[src]);
+                ulong lo64 = ulong(src_lo[src]);
+                ulong bits = (ulong(hi64) << 32) | lo64;
+                bool neg = hi64 < 0L;
+                ulong mag = neg ? (0UL - bits) : bits;
+                float f_hi = float(mag);
+                ulong f_hi_u = ulong(f_hi);
+                float f_lo = (mag >= f_hi_u) ? float(mag - f_hi_u) : -float(f_hi_u - mag);
+                if (neg) {
+                    f_hi = -f_hi;
+                    f_lo = -f_lo;
+                }
+                grid[dst] = f_hi * inv;
+                dst_lo[dst] = as_type<uint>(f_lo * inv);
+                dst_hi[dst] = 0;
+            }
+        }
+    }
 }
 
 static inline void accumulate_terms_real(AccCtx acc, ulong at, ulong block_base, ulong tile_cells,
@@ -890,6 +990,32 @@ static inline void spread_single_values(Sample s, Table t, thread const float2 *
                         ulong at = 2 * (block_base * tile_cells + cell);
                         accumulate_terms_real(acc, at, block_base, tile_cells, carried[r].x * tap,
                                               s.spectral, nterms, powers);
+                    }
+                }
+            }
+        } else if (FC_FIXED_POINT && FC_NTERMS == 2u && p.ilv28 != 0u) {
+            float sc0[MAX_ROUTES];
+            float sc1[MAX_ROUTES];
+            for (uint r = 0; r < used; ++r) {
+                ulong bb = ulong(s.plane * 4u + uint(gpols_arr[r])) * 5UL;
+                sc0[r] = acc.scales[bb];
+                sc1[r] = acc.scales[bb + 1UL];
+            }
+            ulong plane_off = ulong(s.plane) * tile_cells;
+            for (int iy = y0; iy < y1; ++iy) {
+                float wy = rows[oy_base + ulong(iy)];
+                ulong row_cell = plane_off + ulong(s.origin.y + iy) * ulong(p.tile_shape.x) + ulong(s.origin.x);
+                for (int ix = x0; ix < x1; ++ix) {
+                    float tap = rx[ix] * wy;
+                    ulong base_at = (row_cell + ulong(ix)) * 28UL;
+                    for (uint r = 0; r < used; ++r) {
+                        ulong at = base_at + ulong(gpols_arr[r]) * 7UL;
+                        float2 v0 = carried[r] * tap;
+                        float2 v1 = v0 * s.spectral;
+                        accumulate_fp(acc.lo, acc.hi, acc.overflow_flag, at, v0.x, sc0[r]);
+                        accumulate_fp(acc.lo, acc.hi, acc.overflow_flag, at + 1UL, v0.y, sc0[r]);
+                        accumulate_fp(acc.lo, acc.hi, acc.overflow_flag, at + 2UL, v1.x, sc1[r]);
+                        accumulate_fp(acc.lo, acc.hi, acc.overflow_flag, at + 3UL, v1.y, sc1[r]);
                     }
                 }
             }
@@ -1374,6 +1500,42 @@ kernel void spread_single_data_psf(device const Sample *samples [[buffer(0)]],
     ulong oy_base = ulong(t.offset) + ulong(s.fine.y) * ulong(sx);
     for (int ix = x0; ix < x1; ++ix) {
         rx[ix] = rows[ox_base + ulong(ix)];
+    }
+    if (FC_FIXED_POINT && p.ilv28 != 0u) {
+        float sc0[MAX_ROUTES], sc1[MAX_ROUTES], sc2[MAX_ROUTES], sc3[MAX_ROUTES], sc4[MAX_ROUTES];
+        for (uint r = 0; r < used; ++r) {
+            ulong pb = ulong(s.plane * 4u + uint(gpols_arr[r])) * 5UL;
+            sc0[r] = acc.scales[pb];
+            sc1[r] = acc.scales[pb + 1UL];
+            sc2[r] = acc.scales[pb + 2UL];
+            sc3[r] = acc.scales[pb + 3UL];
+            sc4[r] = acc.scales[pb + 4UL];
+        }
+        ulong plane_off = ulong(s.plane) * tile_cells;
+        float sp = s.spectral;
+        float sp2 = powers[2];
+        for (int iy = y0; iy < y1; ++iy) {
+            float wy = rows[oy_base + ulong(iy)];
+            ulong row_cell = plane_off + ulong(s.origin.y + iy) * ulong(p.tile_shape.x) + ulong(s.origin.x);
+            for (int ix = x0; ix < x1; ++ix) {
+                float tap = rx[ix] * wy;
+                ulong base_at = (row_cell + ulong(ix)) * 28UL;
+                for (uint r = 0; r < used; ++r) {
+                    ulong at = base_at + ulong(gpols_arr[r]) * 7UL;
+                    float2 dv0 = carried_data[r] * tap;
+                    float2 dv1 = dv0 * sp;
+                    float pv0 = carried_psf[r] * tap;
+                    accumulate_fp(acc.lo, acc.hi, acc.overflow_flag, at, dv0.x, sc0[r]);
+                    accumulate_fp(acc.lo, acc.hi, acc.overflow_flag, at + 1UL, dv0.y, sc0[r]);
+                    accumulate_fp(acc.lo, acc.hi, acc.overflow_flag, at + 2UL, dv1.x, sc1[r]);
+                    accumulate_fp(acc.lo, acc.hi, acc.overflow_flag, at + 3UL, dv1.y, sc1[r]);
+                    accumulate_fp(acc.lo, acc.hi, acc.overflow_flag, at + 4UL, pv0, sc2[r]);
+                    accumulate_fp(acc.lo, acc.hi, acc.overflow_flag, at + 5UL, pv0 * sp, sc3[r]);
+                    accumulate_fp(acc.lo, acc.hi, acc.overflow_flag, at + 6UL, pv0 * sp2, sc4[r]);
+                }
+            }
+        }
+        return;
     }
     for (int iy = y0; iy < y1; ++iy) {
         float wy = rows[oy_base + ulong(iy)];
@@ -1964,7 +2126,7 @@ kernel void residual(device const Sample *samples [[buffer(0)]],
         carried0 = simd_broadcast(carried0, 0u);
         any0 = simd_broadcast(any0, 0u);
         mueller0 = simd_broadcast(mueller0, 0u);
-        if (FC_RAMPED && ramped && (s.table != s.prediction_table || rev_adj != rev_fwd)) {
+        if (FC_RAMPED && ramped && (s.table != s.prediction_table || s.fine.x != s.prediction_fine.x || s.fine.y != s.prediction_fine.y || rev_adj != rev_fwd)) {
             ramped = fill_axis_ramp(s, t, simd_lane, simd_width, tg_rx, rev_adj);
         }
         if (any0 != 0u) {
@@ -1985,7 +2147,7 @@ kernel void residual(device const Sample *samples [[buffer(0)]],
             build_spread_state(s, res, weights, index, p, *st);
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
-        if (FC_RAMPED && ramped && (s.table != s.prediction_table || rev_adj != rev_fwd)) {
+        if (FC_RAMPED && ramped && (s.table != s.prediction_table || s.fine.x != s.prediction_fine.x || s.fine.y != s.prediction_fine.y || rev_adj != rev_fwd)) {
             ramped = fill_axis_ramp(s, t, simd_lane, simd_width, tg_rx, rev_adj);
         }
         spread_simd_from_state(s, t, rows, dense, acc, p,
@@ -2032,7 +2194,7 @@ kernel void residual_single(device const Sample *samples [[buffer(0)]],
             residuals[index * p.npol + vpol] = res[vpol];
         }
     }
-    if (FC_RAMPED && ramp.active && (s.table != s.prediction_table || rev_adj != rev_fwd)) {
+    if (FC_RAMPED && ramp.active && (s.table != s.prediction_table || s.fine.x != s.prediction_fine.x || s.fine.y != s.prediction_fine.y || rev_adj != rev_fwd)) {
         ramp = init_single_ramp(s, t, rev_adj);
     }
     spread_single_values(s, t, res, weights, index, rows, dense, acc, p, ramp);
@@ -2102,7 +2264,7 @@ kernel void predict_and_grid_residual(device const Sample *samples [[buffer(0)]]
         carried0 = simd_broadcast(carried0, 0u);
         any0 = simd_broadcast(any0, 0u);
         mueller0 = simd_broadcast(mueller0, 0u);
-        if (FC_RAMPED && ramped && (s.table != s.prediction_table || rev_adj != rev_fwd)) {
+        if (FC_RAMPED && ramped && (s.table != s.prediction_table || s.fine.x != s.prediction_fine.x || s.fine.y != s.prediction_fine.y || rev_adj != rev_fwd)) {
             ramped = fill_axis_ramp(s, t, simd_lane, simd_width, tg_rx, rev_adj);
         }
         if (any0 != 0u) {
@@ -2125,7 +2287,7 @@ kernel void predict_and_grid_residual(device const Sample *samples [[buffer(0)]]
             build_spread_state(s, pred, weights, index, p, *st);
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
-        if (FC_RAMPED && ramped && (s.table != s.prediction_table || rev_adj != rev_fwd)) {
+        if (FC_RAMPED && ramped && (s.table != s.prediction_table || s.fine.x != s.prediction_fine.x || s.fine.y != s.prediction_fine.y || rev_adj != rev_fwd)) {
             ramped = fill_axis_ramp(s, t, simd_lane, simd_width, tg_rx, rev_adj);
         }
         spread_simd_from_state(s, t, rows, dense, acc, p,
@@ -2176,7 +2338,7 @@ kernel void predict_and_grid_residual_single(device const Sample *samples [[buff
     for (uint vpol = 0; vpol < p.npol; ++vpol) {
         pred[vpol] = values[index * p.npol + vpol] - pred[vpol] * weights[index * p.npol + vpol];
     }
-    if (FC_RAMPED && ramp.active && (s.table != s.prediction_table || rev_adj != rev_fwd)) {
+    if (FC_RAMPED && ramp.active && (s.table != s.prediction_table || s.fine.x != s.prediction_fine.x || s.fine.y != s.prediction_fine.y || rev_adj != rev_fwd)) {
         ramp = init_single_ramp(s, t, rev_adj);
     }
     spread_single_values(s, t, pred, weights, index, rows, dense, acc, p, ramp);

@@ -237,7 +237,57 @@ struct ChunkTableCache {
     header: Option<(i32, usize, i32, f64)>,
     cal_ref_freq_hz: f64,
     applies_chunk: bool,
+    spw_available: bool,
+    applicable_cursor: usize,
+    unavailable_cursor: usize,
+    last_row_index: usize,
     antennas: Vec<Option<CachedAntenna>>,
+}
+
+impl ChunkTableCache {
+    /// Check membership in a sorted ascending row-index slice with an O(1)
+    /// monotonic cursor, falling back to binary search for out-of-order rows.
+    pub(super) fn contains_sorted_row(
+        rows: &[usize],
+        row_index: usize,
+        cursor: &mut usize,
+        last_row_index: usize,
+    ) -> bool {
+        if rows.is_empty() {
+            return false;
+        }
+        if row_index < last_row_index || *cursor > rows.len() {
+            return match rows.binary_search(&row_index) {
+                Ok(pos) => {
+                    *cursor = pos;
+                    true
+                }
+                Err(pos) => {
+                    *cursor = pos;
+                    false
+                }
+            };
+        }
+        let mut steps = 0usize;
+        while *cursor < rows.len() && rows[*cursor] < row_index {
+            *cursor += 1;
+            steps += 1;
+            if steps == 8 {
+                let tail = &rows[*cursor..];
+                return match tail.binary_search(&row_index) {
+                    Ok(rel) => {
+                        *cursor += rel;
+                        true
+                    }
+                    Err(rel) => {
+                        *cursor += rel;
+                        false
+                    }
+                };
+            }
+        }
+        *cursor < rows.len() && rows[*cursor] == row_index
+    }
 }
 
 pub(crate) struct ChunkContext {
@@ -256,6 +306,10 @@ impl ChunkContext {
                     header: None,
                     cal_ref_freq_hz: 0.0,
                     applies_chunk: false,
+                    spw_available: false,
+                    applicable_cursor: 0,
+                    unavailable_cursor: 0,
+                    last_row_index: 0,
                     antennas: Vec::new(),
                 })
                 .collect(),
@@ -313,6 +367,7 @@ impl ChunkContext {
                             || usize::try_from(row.field_id)
                                 .is_ok_and(|id| id < lib.field_map.len()))
                 });
+            tc.spw_available = availability::table_spw_available(row.data_spw_id, tp);
             if let Some(&(cal_spw_id, cal_spw_idx)) = chain.table_spw_maps[ti].get(&row.data_spw_id)
             {
                 let cal_spw = &tp.calibration_spectral_windows[cal_spw_idx];

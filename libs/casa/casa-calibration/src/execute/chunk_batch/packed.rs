@@ -77,12 +77,27 @@ pub(super) fn prepare_packed_steps<const FORWARD: bool>(
             continue;
         };
         let tp = &plan.calibration_tables[ti];
-        let applies = chunk.tables[ti].applies_chunk
-            && tp
-                .applicable_row_indices
-                .as_ref()
-                .is_none_or(|rows| rows.binary_search(&row.row_index).is_ok())
-            && (!FORWARD || availability::table_available(row, tp));
+        let tc = &mut chunk.tables[ti];
+        let last_row = tc.last_row_index;
+        let applicable = tc.applies_chunk
+            && tp.applicable_row_indices.as_ref().is_none_or(|rows| {
+                ChunkTableCache::contains_sorted_row(
+                    rows,
+                    row.row_index,
+                    &mut tc.applicable_cursor,
+                    last_row,
+                )
+            });
+        let available = !FORWARD
+            || (tc.spw_available
+                && !ChunkTableCache::contains_sorted_row(
+                    &tp.unavailable_row_indices,
+                    row.row_index,
+                    &mut tc.unavailable_cursor,
+                    last_row,
+                ));
+        tc.last_row_index = row.row_index;
+        let applies = applicable && available;
         if !applies {
             continue;
         }
