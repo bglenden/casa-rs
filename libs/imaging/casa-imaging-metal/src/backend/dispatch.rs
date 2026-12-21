@@ -316,6 +316,7 @@ fn encode_bucket(
         half_plane,
         single_route,
         fixed_point,
+        params.ilv28 != 0,
     );
     let pipeline = device.pipeline(key);
     params.samples = bucket.len as u32;

@@ -426,25 +426,13 @@ fn upload_cell(
             oversampling,
             mueller_planes,
             ..
-        } => {
-            if let Some(sym8) = try_pack_sym8_dense(data, support, oversampling, mueller_planes) {
-                TableRecord {
-                    offset: state.dense.append(device, &sym8, reserve.taps)?,
-                    support,
-                    oversampling,
-                    mueller_planes: 1,
-                    dense: 2,
-                }
-            } else {
-                TableRecord {
-                    offset: state.dense.append(device, data, reserve.taps)?,
-                    support,
-                    oversampling,
-                    mueller_planes: u16::from(mueller_planes),
-                    dense: 1,
-                }
-            }
-        }
+        } => TableRecord {
+            offset: state.dense.append(device, data, reserve.taps)?,
+            support,
+            oversampling,
+            mueller_planes: u16::from(mueller_planes),
+            dense: 1,
+        },
     };
     state.widest = state
         .widest
@@ -481,142 +469,7 @@ fn flush_new_tables(
     Ok(())
 }
 
-/// Losslessly fold a square, single-Mueller, even-oversampled dense kernel
-/// (`support >= 45`) into its `(half + 1)(half + 2) / 2` canonical 8-fold
-/// symmetric tiles (`TableRecord::dense == 2`) when every entry matches bitwise.
-fn try_pack_sym8_dense(
-    data: &[num_complex::Complex32],
-    support: [u16; 2],
-    oversampling: u16,
-    mueller_planes: u8,
-) -> Option<Vec<num_complex::Complex32>> {
-    let sx = usize::from(support[0]);
-    if mueller_planes != 1
-        || support[0] != support[1]
-        || sx < 45
-        || oversampling < 2
-        || !oversampling.is_multiple_of(2)
-    {
-        return None;
-    }
-    let os = usize::from(oversampling);
-    let half = os / 2;
-    let fine_rows = os + 1;
-    let tile_elems = sx * sx;
-    if data.len() != fine_rows * fine_rows * tile_elems {
-        return None;
-    }
-    for oy in 0..fine_rows {
-        for ox in 0..fine_rows {
-            let src_tile = (oy * fine_rows + ox) * tile_elems;
-            let (mut mx, mut my, flip_x, flip_y) = if ox > half {
-                (os - ox, oy, true, false)
-            } else {
-                (ox, oy, false, false)
-            };
-            let flip_y = if my > half {
-                my = os - my;
-                true
-            } else {
-                flip_y
-            };
-            let swap = mx > my;
-            if swap {
-                std::mem::swap(&mut mx, &mut my);
-            }
-            if mx == ox && my == oy && !flip_x && !flip_y && !swap {
-                continue;
-            }
-            let ref_tile = (my * fine_rows + mx) * tile_elems;
-            for iy in 0..sx {
-                let ry0 = if flip_y { sx - 1 - iy } else { iy };
-                for ix in 0..sx {
-                    let rx0 = if flip_x { sx - 1 - ix } else { ix };
-                    let (rx, ry) = if swap { (ry0, rx0) } else { (rx0, ry0) };
-                    let a = data[src_tile + iy * sx + ix];
-                    let b = data[ref_tile + ry * sx + rx];
-                    if a.re.to_bits() != b.re.to_bits() || a.im.to_bits() != b.im.to_bits() {
-                        return None;
-                    }
-                }
-            }
-        }
-    }
-    let sym_tiles = (half + 1) * (half + 2) / 2;
-    let mut out = Vec::with_capacity(sym_tiles * tile_elems);
-    for my in 0..=half {
-        for mx in 0..=my {
-            let src = (my * fine_rows + mx) * tile_elems;
-            out.extend_from_slice(&data[src..src + tile_elems]);
-        }
-    }
-    Some(out)
-}
-
 const _: fn() = || {
     fn assert_sync<T: Send + Sync + 'static>() {}
     assert_sync::<DeviceKernels>();
 };
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use num_complex::Complex32;
-
-    #[test]
-    fn sym8_packs_square_symmetric_dense_kernel_losslessly_and_rejects_asymmetric() {
-        let sx = 45_usize;
-        let os = 4_usize;
-        let half = os / 2;
-        let fine_rows = os + 1;
-        let tile = sx * sx;
-        let mut data = vec![Complex32::default(); fine_rows * fine_rows * tile];
-        for oy in 0..fine_rows {
-            let off_y = oy as i64 - half as i64;
-            for ox in 0..fine_rows {
-                let off_x = ox as i64 - half as i64;
-                for iy in 0..sx {
-                    let y = ((iy as i64 - (sx / 2) as i64) * os as i64 + off_y).unsigned_abs();
-                    for ix in 0..sx {
-                        let x = ((ix as i64 - (sx / 2) as i64) * os as i64 + off_x).unsigned_abs();
-                        let a = x.min(y) as f32;
-                        let b = x.max(y) as f32;
-                        data[(oy * fine_rows + ox) * tile + iy * sx + ix] =
-                            Complex32::new(a * 0.01 + b * 0.001, a * 0.002 - b * 0.0005);
-                    }
-                }
-            }
-        }
-        let packed = try_pack_sym8_dense(&data, [sx as u16, sx as u16], os as u16, 1)
-            .expect("exact 8-fold symmetric kernel packs");
-        assert_eq!(packed.len(), ((half + 1) * (half + 2) / 2) * tile);
-        for oy in 0..fine_rows {
-            for ox in 0..fine_rows {
-                for iy in 0..sx {
-                    for ix in 0..sx {
-                        let (mut mx, mut my, mut rx, mut ry) = (ox, oy, ix, iy);
-                        if mx > half {
-                            mx = os - mx;
-                            rx = sx - 1 - rx;
-                        }
-                        if my > half {
-                            my = os - my;
-                            ry = sx - 1 - ry;
-                        }
-                        if mx > my {
-                            std::mem::swap(&mut mx, &mut my);
-                            std::mem::swap(&mut rx, &mut ry);
-                        }
-                        let st = my * (my + 1) / 2 + mx;
-                        let got = packed[st * tile + ry * sx + rx];
-                        let want = data[(oy * fine_rows + ox) * tile + iy * sx + ix];
-                        assert_eq!(got.re.to_bits(), want.re.to_bits());
-                        assert_eq!(got.im.to_bits(), want.im.to_bits());
-                    }
-                }
-            }
-        }
-        data[7] += Complex32::new(1.0e-3, 0.0);
-        assert!(try_pack_sym8_dense(&data, [sx as u16, sx as u16], os as u16, 1).is_none());
-    }
-}

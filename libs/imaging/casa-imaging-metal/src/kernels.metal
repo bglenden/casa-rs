@@ -16,6 +16,8 @@
 //   - FC_FIXED_POINT (true = carry-only signed 64-bit fixed-point SoA
 //     (lo: atomic_uint, hi: atomic_int) with 32-bit single-sample headroom
 //     (#991); false = TwoSum atomic_float fallback for non-finite/extreme inputs).
+//   - FC_ILV28 (true = 28-u32/cell interleaved fixed-point layout for
+//     gpols=4, 2+3 terms; false = dead-code eliminated with zero register cost).
 //
 // Grids occupy 24 B/cell: [published f32 | lo atomic_uint | hi atomic_int] in
 // fixed-point mode (published once from dirty 128x128 tiles via
@@ -31,6 +33,7 @@ constant bool FC_RAMPED [[function_constant(2)]];
 constant bool FC_HALF_PLANE [[function_constant(3)]];
 constant bool FC_SINGLE_ROUTE [[function_constant(4)]];
 constant bool FC_FIXED_POINT [[function_constant(5)]];
+constant bool FC_ILV28 [[function_constant(6)]];
 
 #define MAX_TERMS 16
 #define MAX_POLS 4
@@ -291,34 +294,6 @@ static inline float2 tap_value_base(Table t, device const float *rows, device co
     }
     uint sx = t.support.x;
     uint sy = t.support.y;
-    if (t.dense == 2u) {
-        // 8-fold symmetric folded W-plane tiles: (ox <= oy <= os / 2).
-        uint os = uint(t.oversampling);
-        uint h = os >> 1u;
-        uint ox = uint(s.fine.x);
-        uint oy = uint(s.fine.y);
-        uint rx = (FC_HALF_PLANE && reverse_taps) ? (sx - 1u - ix) : ix;
-        uint ry = (FC_HALF_PLANE && reverse_taps) ? (sy - 1u - iy) : iy;
-        if (ox > h) {
-            ox = os - ox;
-            rx = sx - 1u - rx;
-        }
-        if (oy > h) {
-            oy = os - oy;
-            ry = sx - 1u - ry;
-        }
-        if (ox > oy) {
-            uint tmp = ox;
-            ox = oy;
-            oy = tmp;
-            tmp = rx;
-            rx = ry;
-            ry = tmp;
-        }
-        uint sym_tile = (oy * (oy + 1u)) >> 1u;
-        float2 tap = dense[ulong(t.offset) + ulong(sym_tile + ox) * ulong(sx * sx) + ulong(ry * sx + rx)];
-        return conjugate ? cconj(tap) : tap;
-    }
     uint rx = (FC_HALF_PLANE && reverse_taps) ? (sx - 1u - ix) : ix;
     uint ry = (FC_HALF_PLANE && reverse_taps) ? (sy - 1u - iy) : iy;
     uint fine_centre = (uint(t.oversampling) + 1u) / 2u;
@@ -993,7 +968,7 @@ static inline void spread_single_values(Sample s, Table t, thread const float2 *
                     }
                 }
             }
-        } else if (FC_FIXED_POINT && FC_NTERMS == 2u && p.ilv28 != 0u) {
+        } else if (FC_FIXED_POINT && FC_NTERMS == 2u && FC_ILV28) {
             float sc0[MAX_ROUTES];
             float sc1[MAX_ROUTES];
             for (uint r = 0; r < used; ++r) {
@@ -1501,7 +1476,7 @@ kernel void spread_single_data_psf(device const Sample *samples [[buffer(0)]],
     for (int ix = x0; ix < x1; ++ix) {
         rx[ix] = rows[ox_base + ulong(ix)];
     }
-    if (FC_FIXED_POINT && p.ilv28 != 0u) {
+    if (FC_FIXED_POINT && FC_ILV28) {
         float sc0[MAX_ROUTES], sc1[MAX_ROUTES], sc2[MAX_ROUTES], sc3[MAX_ROUTES], sc4[MAX_ROUTES];
         for (uint r = 0; r < used; ++r) {
             ulong pb = ulong(s.plane * 4u + uint(gpols_arr[r])) * 5UL;

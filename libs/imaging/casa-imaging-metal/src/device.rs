@@ -84,9 +84,13 @@ pub(crate) struct PsoKey {
     /// True for carry-only signed 64-bit fixed-point accumulation (#991);
     /// false for TwoSum `atomic_float` fallback on non-finite/extreme inputs.
     pub fixed_point: bool,
+    /// True for the 28-`u32`/cell interleaved fixed-point layout (`gpols == 4`,
+    /// 2+3 terms); compiled out completely for all other PSOs.
+    pub ilv28: bool,
 }
 
 impl PsoKey {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) const fn new(
         kind: KernelKind,
         gpols: u32,
@@ -95,6 +99,7 @@ impl PsoKey {
         half_plane: bool,
         single_route: bool,
         fixed_point: bool,
+        ilv28: bool,
     ) -> Self {
         let fc_gpols = match gpols {
             1 => 1,
@@ -114,6 +119,7 @@ impl PsoKey {
             half_plane,
             single_route: fc_gpols == 1 && single_route,
             fixed_point,
+            ilv28: fixed_point && ilv28,
         }
     }
 }
@@ -253,8 +259,9 @@ impl Device {
         let half_plane = key.half_plane;
         let single_route = key.single_route;
         let fixed_point = key.fixed_point;
+        let ilv28 = key.ilv28;
         // SAFETY: each pointer refers to a stack value of the exact Metal type
-        // matching `[[function_constant(0..=5)]]` in `kernels.metal`; Metal
+        // matching `[[function_constant(0..=6)]]` in `kernels.metal`; Metal
         // copies the value during the call.
         unsafe {
             constants.setConstantValue_type_atIndex(
@@ -286,6 +293,11 @@ impl Device {
                 NonNull::from(&fixed_point).cast(),
                 MTLDataType::Bool,
                 5,
+            );
+            constants.setConstantValue_type_atIndex(
+                NonNull::from(&ilv28).cast(),
+                MTLDataType::Bool,
+                6,
             );
         }
         let name = key.kind.function_name();

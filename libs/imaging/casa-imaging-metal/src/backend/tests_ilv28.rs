@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Focused GPU parity tests for M13 `ilv28` (4-pol, 2+3-term MT-MFS) and
-//! `sym8` (8-fold symmetric wide W-plane dense CF) paths.
+//! Focused GPU parity tests for M13 `ilv28` (4-pol, 2+3-term MT-MFS) path.
 
 use casa_core::Correlation;
 use casa_imaging_model::PolarizationCoordinate;
 use casa_imaging_operator::{
     Basis, CfKey, CpuBackend, GridBackend, GridGeometry, GridPadding, GridPrecision, GridScalar,
     ImageExtent, MeasurementOperator, Mode, ModeSet, ModelImages, ModelPlane, ModelPrescale,
-    PaddingFactor, Placement, PlaneRange, PolarizationRouting, RowContext, SampleBuffer,
-    Spheroidal, WPlaneCount, WPlanes, Work,
+    PaddingFactor, Placement, PlaneRange, PolarizationRouting, SampleBuffer, Spheroidal, Work,
 };
 use ndarray::Array2;
 use num_complex::Complex32;
@@ -313,103 +311,4 @@ fn ilv28_matches_cpu_across_data_psf_rescale_residual_and_twosum_exit() {
     assert!(!grid.lock_meta().ilv28, "fallback must exit ilv28");
     let cells: &[Complex32] = GridScalar::cells(metal_res.storage());
     assert!(cells.iter().all(|c| c.re.is_finite() && c.im.is_finite()));
-}
-
-#[test]
-fn wplanes_sym8_gpu_lookup_matches_cpu() {
-    if !crate::available() {
-        return;
-    }
-    let geometry = GridGeometry::new(
-        ImageExtent {
-            shape: [384, 384],
-            increment_rad: [-1.5e-3, 1.5e-3],
-            reference_pixel: [192, 192],
-        },
-        GridPadding::CasaComposite(PaddingFactor::TCLEAN),
-    )
-    .unwrap();
-    let routing = PolarizationRouting::compile(
-        &[Correlation::XX, Correlation::YY],
-        &[PolarizationCoordinate::StokesI],
-    )
-    .unwrap();
-    let cf = WPlanes::new(&geometry, &routing, WPlaneCount::Fixed(8)).unwrap();
-    let max_w = 0.25 / 1.5e-3;
-    let op = MeasurementOperator::new(
-        geometry,
-        Basis::Constant,
-        routing,
-        Box::new(cf),
-        GridPrecision::F32,
-    );
-    let ctx = RowContext {
-        native_frequency_ratio: 1.0,
-        original_uvw_m: None,
-        time_s: 0.0,
-        antennas: [0, 1],
-        antenna_types: [0, 0],
-        parallactic_angle_rad: [0.0; 2],
-        field: 0,
-        spectral_window: 0,
-    };
-    let mut buf = SampleBuffer::new(2);
-    for i in 0..200_usize {
-        let w = ((i as f64 / 199.0) * 2.0 - 1.0) * max_w * 0.9;
-        let key = op.cf().key(&ctx, 1.0e9, w);
-        let u = ((i * 73) % 100) as f64 * 0.4 - 20.0;
-        let v = ((i * 41) % 100) as f64 * 0.4 - 20.0;
-        buf.push(
-            Placement {
-                u,
-                v,
-                w,
-                phase: 0.0,
-                plane: 0,
-                spectral: 0.0,
-                cf: key,
-                gradient: [0.0; 2],
-                prediction_w_positive: w > 0.0,
-            },
-            &[Complex32::new(1.2, -0.7), Complex32::new(0.8, 0.5)],
-            &[1.0, 1.0],
-        );
-    }
-    let blk = buf.block();
-    let layout = op.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA);
-    let mut cpu = CpuBackend::new();
-    let mut cpu_acc = op.accumulator(PlaneRange::single(0), None, ModeSet::DATA);
-    cpu.apply(
-        &blk,
-        op.cf(),
-        Work::Grid {
-            mode: Mode::Data,
-            acc: &mut cpu_acc,
-        },
-    )
-    .unwrap();
-    let mut metal = MetalBackend::new(op.cf(), false).unwrap();
-    let mut metal_acc = MetalBackend::accumulator(layout).unwrap();
-    metal
-        .apply_parts(
-            &[blk],
-            op.cf(),
-            Work::Grid {
-                mode: Mode::Data,
-                acc: &mut metal_acc,
-            },
-        )
-        .unwrap();
-    metal.complete().unwrap();
-    let tables = metal.kernels.read_state().tables.clone();
-    let sym8_count = tables.iter().filter(|t| t.dense == 2).count();
-    assert!(
-        sym8_count > 0,
-        "expected at least one W-plane with support >= 45 packed as sym8"
-    );
-    assert_close(
-        "wplanes sym8",
-        GridScalar::cells(metal_acc.storage()),
-        GridScalar::cells(cpu_acc.storage()),
-    );
 }
