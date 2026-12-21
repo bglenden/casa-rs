@@ -2,6 +2,7 @@
 
 use super::*;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_rflag_flags(
     ms: &mut MeasurementSet,
     selected_rows: &[usize],
@@ -10,6 +11,7 @@ pub(super) fn apply_rflag_flags(
     calculate: bool,
     model_factory: Option<FlagDataModelFactory>,
     averaging: AveragedAgentInput<'_>,
+    direct_persist: bool,
 ) -> Result<ChangeSet, FlaggingError> {
     let AveragedAgentInput {
         time: averaged_time,
@@ -73,6 +75,7 @@ pub(super) fn apply_rflag_flags(
             active,
             widths,
             averaged_time,
+            direct_persist,
         );
     }
     let loaded = load_automatic_samples(

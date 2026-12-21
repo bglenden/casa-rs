@@ -12,10 +12,11 @@
 //! - antennas, fields and correlations are keyed by name, the others by id.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use casa_core::ArrayValue;
 use casa_core::cancellation::Cancellation;
+use casa_tables::{RequiredScalarColumnDestination, RequiredScalarColumnValuesMut};
 use ndarray::ArrayD;
 use rayon::prelude::*;
 use schemars::JsonSchema;
@@ -265,6 +266,75 @@ impl BlockIds {
     fn read(ms: &MeasurementSet, rows: &[usize], calibration: bool) -> Result<Self, FlaggingError> {
         let table = ms.main_table();
         let path = display_ms_path(ms);
+        let has_obs = !calibration
+            || table
+                .schema()
+                .is_none_or(|schema| schema.contains_column("OBSERVATION_ID"));
+        let mut antenna1 = Vec::new();
+        let mut antenna2 = Vec::new();
+        let mut array = Vec::new();
+        let mut field = Vec::new();
+        let mut observation = Vec::new();
+        let mut scan = Vec::new();
+        let mut ddid = Vec::new();
+        let filled = {
+            let mut dests = vec![
+                RequiredScalarColumnDestination::new(
+                    "ANTENNA1",
+                    RequiredScalarColumnValuesMut::Int32(&mut antenna1),
+                ),
+                RequiredScalarColumnDestination::new(
+                    "ANTENNA2",
+                    RequiredScalarColumnValuesMut::Int32(&mut antenna2),
+                ),
+                RequiredScalarColumnDestination::new(
+                    "FIELD_ID",
+                    RequiredScalarColumnValuesMut::Int32(&mut field),
+                ),
+                RequiredScalarColumnDestination::new(
+                    "SCAN_NUMBER",
+                    RequiredScalarColumnValuesMut::Int32(&mut scan),
+                ),
+                RequiredScalarColumnDestination::new(
+                    if calibration {
+                        "SPECTRAL_WINDOW_ID"
+                    } else {
+                        "DATA_DESC_ID"
+                    },
+                    RequiredScalarColumnValuesMut::Int32(&mut ddid),
+                ),
+            ];
+            if !calibration {
+                dests.push(RequiredScalarColumnDestination::new(
+                    "ARRAY_ID",
+                    RequiredScalarColumnValuesMut::Int32(&mut array),
+                ));
+            }
+            if has_obs {
+                dests.push(RequiredScalarColumnDestination::new(
+                    "OBSERVATION_ID",
+                    RequiredScalarColumnValuesMut::Int32(&mut observation),
+                ));
+            }
+            table.required_scalar_columns_for_rows_into(rows, &mut dests)
+        };
+        if filled.is_ok() {
+            if calibration {
+                array.resize(rows.len(), -1);
+            }
+            if !has_obs {
+                observation.resize(rows.len(), 0);
+            }
+            return Ok(Self {
+                antenna1,
+                antenna2,
+                array,
+                field,
+                observation,
+                scan,
+                ddid,
+            });
+        }
         let column = |name: &str| load_i32_cells(table, rows, name, &path);
         Ok(Self {
             antenna1: column("ANTENNA1")?,
@@ -276,11 +346,7 @@ impl BlockIds {
             },
             field: column("FIELD_ID")?,
             // CASA's pre-v4.1 calibration table reader supplies observation 0.
-            observation: if calibration
-                && table
-                    .schema()
-                    .is_some_and(|schema| !schema.contains_column("OBSERVATION_ID"))
-            {
+            observation: if !has_obs {
                 vec![0; rows.len()]
             } else {
                 column("OBSERVATION_ID")?
@@ -380,28 +446,66 @@ fn summarize(
             if selected.is_empty() {
                 continue;
             }
-            let cells = flags
-                .array_cells_owned_uncached(&selected)
-                .map_err(|source| invalid(ms, source.to_string()))?;
             let chunk_size = 512usize;
-            let slot_chunks: Vec<_> = slots.chunks(chunk_size).collect();
-            let row_chunks: Vec<_> = selected.chunks(chunk_size).collect();
-            let cell_chunks: Vec<_> = cells.chunks(chunk_size).collect();
-            let results: Vec<Result<SummaryChunkResult, FlaggingError>> = (0..cell_chunks.len())
-                .into_par_iter()
-                .map(|ci| {
-                    summarize_chunk(
-                        ms,
-                        &lookup,
-                        &ids,
-                        slot_chunks[ci],
-                        row_chunks[ci],
-                        cell_chunks[ci],
-                        channel_selections,
-                        options,
-                    )
-                })
-                .collect();
+            let results: Vec<Result<SummaryChunkResult, FlaggingError>> =
+                if let Some(ArrayValue::Bool(packed)) = flags
+                    .packed_2d_cells_uncached(&selected)
+                    .map_err(|source| invalid(ms, source.to_string()))?
+                    && packed.ndim() == 3
+                    && packed.shape()[2] == selected.len()
+                    && let Some(flat) = packed.as_slice_memory_order()
+                    && {
+                        let nc = packed.shape()[0];
+                        let nk = packed.shape()[1];
+                        packed.strides() == [1isize, nc as isize, (nc * nk) as isize]
+                    }
+                {
+                    let n_corr = packed.shape()[0];
+                    let n_chan = packed.shape()[1];
+                    let row_len = n_corr * n_chan;
+                    let slot_chunks: Vec<_> = slots.chunks(chunk_size).collect();
+                    let row_chunks: Vec<_> = selected.chunks(chunk_size).collect();
+                    let data_chunks: Vec<_> = flat.chunks(chunk_size * row_len).collect();
+                    (0..data_chunks.len())
+                        .into_par_iter()
+                        .map(|ci| {
+                            summarize_packed_chunk(
+                                ms,
+                                &lookup,
+                                &ids,
+                                slot_chunks[ci],
+                                row_chunks[ci],
+                                data_chunks[ci],
+                                n_corr,
+                                n_chan,
+                                channel_selections,
+                                options,
+                            )
+                        })
+                        .collect()
+                } else {
+                    let cells = flags
+                        .array_cells_owned_uncached(&selected)
+                        .map_err(|source| invalid(ms, source.to_string()))?;
+                    let slot_chunks: Vec<_> = slots.chunks(chunk_size).collect();
+                    let row_chunks: Vec<_> = selected.chunks(chunk_size).collect();
+                    let cell_chunks: Vec<_> = cells.chunks(chunk_size).collect();
+                    (0..cell_chunks.len())
+                        .into_par_iter()
+                        .map(|ci| {
+                            summarize_chunk(
+                                ms,
+                                &lookup,
+                                &ids,
+                                slot_chunks[ci],
+                                row_chunks[ci],
+                                cell_chunks[ci],
+                                channel_selections,
+                                options,
+                            )
+                        })
+                        .collect()
+                };
             for res in results {
                 match res? {
                     SummaryChunkResult::Combined(part) => {
@@ -470,6 +574,166 @@ enum SummaryChunkResult {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn summarize_packed_chunk(
+    ms: &MeasurementSet,
+    lookup: &Lookup<'_>,
+    ids: &BlockIds,
+    slots: &[usize],
+    rows: &[usize],
+    flat: &[bool],
+    n_corr: usize,
+    n_chan: usize,
+    channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
+    options: FlagSummaryOptions,
+) -> Result<SummaryChunkResult, FlaggingError> {
+    let mut single = (!options.fieldcnt).then(|| SummaryAcc::new(lookup, options));
+    let mut by_field = options.fieldcnt.then(BTreeMap::<i32, SummaryAcc>::new);
+    let mut chan_cache = HashMap::<(i32, usize), (Vec<usize>, bool)>::new();
+    let row_len = n_corr * n_chan;
+    let mut plane_flagged = vec![0u64; n_corr];
+
+    for ((&slot, &row), row_slice) in slots.iter().zip(rows).zip(flat.chunks_exact(row_len)) {
+        let fid = ids.field[slot];
+        lookup.field_name(ms, row, fid)?;
+        let target = match &mut by_field {
+            Some(map) => map
+                .entry(fid)
+                .or_insert_with(|| SummaryAcc::new(lookup, options)),
+            None => single.as_mut().expect("single accumulator"),
+        };
+        let ddid = ids.ddid[slot];
+        let spw = if lookup.calibration {
+            ddid
+        } else {
+            lookup.ddid_to_spw.get(&ddid).copied().ok_or_else(|| {
+                invalid(
+                    ms,
+                    format!("row {row}: DATA_DESC_ID {ddid} has no spectral window"),
+                )
+            })?
+        };
+        let (selected, contiguous) =
+            resolve_chan_cache(ms, spw, n_chan, channel_selections, &mut chan_cache)?;
+        let planes = lookup
+            .correlation_selection
+            .map(|selection| selection.planes(ddid));
+        let all_planes = planes.is_none()
+            || planes
+                .is_some_and(|p| p.len() == n_corr && p.iter().enumerate().all(|(i, &v)| i == v));
+        let ddid_key = if lookup.calibration { -1 } else { ddid };
+
+        let mut row_counts = FlagCounts::default();
+        if contiguous && all_planes {
+            plane_flagged.fill(0);
+            if let Some(spw_channel) = &mut target.spw_channel {
+                let vec = spw_channel.entry(spw).or_default();
+                if vec.len() < n_chan {
+                    vec.resize(n_chan, FlagCounts::default());
+                }
+                let total = n_corr as u64;
+                for (ch, ch_slice) in row_slice.chunks_exact(n_corr).enumerate() {
+                    let mut ch_fl = 0u64;
+                    for (plane, &b) in ch_slice.iter().enumerate() {
+                        let bit = u64::from(b);
+                        plane_flagged[plane] += bit;
+                        ch_fl += bit;
+                    }
+                    vec[ch].flagged += ch_fl;
+                    vec[ch].total += total;
+                }
+            } else {
+                for ch_slice in row_slice.chunks_exact(n_corr) {
+                    for (plane, &b) in ch_slice.iter().enumerate() {
+                        plane_flagged[plane] += u64::from(b);
+                    }
+                }
+            }
+            for (plane, &flagged) in plane_flagged.iter().enumerate() {
+                let counts = FlagCounts {
+                    flagged,
+                    total: n_chan as u64,
+                };
+                if let Some(spw_corr) = &mut target.spw_correlation {
+                    spw_corr
+                        .entry((spw, ddid_key, plane))
+                        .or_default()
+                        .add(counts);
+                }
+                target.add_correlation(ddid_key, plane, counts);
+                row_counts.add(counts);
+            }
+        } else {
+            let active_planes: Vec<usize> = (0..n_corr)
+                .filter(|plane| planes.is_none_or(|p| p.binary_search(plane).is_ok()))
+                .collect();
+            for &plane in &active_planes {
+                let flagged = selected
+                    .iter()
+                    .filter(|&&ch| row_slice[ch * n_corr + plane])
+                    .count() as u64;
+                let counts = FlagCounts {
+                    flagged,
+                    total: selected.len() as u64,
+                };
+                if let Some(spw_corr) = &mut target.spw_correlation {
+                    spw_corr
+                        .entry((spw, ddid_key, plane))
+                        .or_default()
+                        .add(counts);
+                }
+                target.add_correlation(ddid_key, plane, counts);
+                row_counts.add(counts);
+            }
+            if let Some(spw_channel) = &mut target.spw_channel {
+                let vec = spw_channel.entry(spw).or_default();
+                if vec.len() < selected.len() {
+                    vec.resize(selected.len(), FlagCounts::default());
+                }
+                let total = active_planes.len() as u64;
+                for (dst, &ch) in vec[..selected.len()].iter_mut().zip(selected.iter()) {
+                    let flagged = active_planes
+                        .iter()
+                        .filter(|&&p| row_slice[ch * n_corr + p])
+                        .count() as u64;
+                    dst.flagged += flagged;
+                    dst.total += total;
+                }
+            }
+        }
+        record_row_ids(ms, lookup, ids, (slot, row), spw, row_counts, target)?;
+    }
+
+    Ok(match by_field {
+        Some(map) => SummaryChunkResult::ByField(map),
+        None => SummaryChunkResult::Combined(Box::new(single.expect("single accumulator"))),
+    })
+}
+
+fn resolve_chan_cache<'a>(
+    ms: &MeasurementSet,
+    spw: i32,
+    channels: usize,
+    channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
+    chan_cache: &'a mut HashMap<(i32, usize), (Vec<usize>, bool)>,
+) -> Result<(&'a [usize], bool), FlaggingError> {
+    if let std::collections::hash_map::Entry::Vacant(entry) = chan_cache.entry((spw, channels)) {
+        let (indices, contiguous) = match channel_selections.and_then(|s| s.get(&spw)) {
+            Some(selection) => {
+                let idx = selection.indices(channels).map_err(|source| {
+                    invalid(ms, format!("resolve SPW {spw} channels: {source}"))
+                })?;
+                let contig = idx.len() == channels && idx.iter().enumerate().all(|(i, &c)| i == c);
+                (idx, contig)
+            }
+            None => ((0..channels).collect(), true),
+        };
+        entry.insert((indices, contiguous));
+    }
+    let (selected, contiguous) = &chan_cache[&(spw, channels)];
+    Ok((selected.as_slice(), *contiguous))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn summarize_chunk(
     ms: &MeasurementSet,
     lookup: &Lookup<'_>,
@@ -482,7 +746,7 @@ fn summarize_chunk(
 ) -> Result<SummaryChunkResult, FlaggingError> {
     let mut single = (!options.fieldcnt).then(|| SummaryAcc::new(lookup, options));
     let mut by_field = options.fieldcnt.then(BTreeMap::<i32, SummaryAcc>::new);
-    let mut chan_cache = BTreeMap::<(i32, usize), (Vec<usize>, bool)>::new();
+    let mut chan_cache = HashMap::<(i32, usize), (Vec<usize>, bool)>::new();
 
     for ((&slot, &row), cell) in slots.iter().zip(rows).zip(cells) {
         let Some(ArrayValue::Bool(flags)) = cell else {
@@ -517,19 +781,62 @@ fn summarize_chunk(
     })
 }
 
+#[derive(Default)]
+struct FlatIdCounts {
+    dense: Vec<FlagCounts>,
+    extra: BTreeMap<i32, FlagCounts>,
+}
+
+impl FlatIdCounts {
+    fn add(&mut self, id: i32, counts: FlagCounts) {
+        if id >= 0 && (id as usize) < 4096 {
+            let idx = id as usize;
+            if self.dense.len() <= idx {
+                self.dense.resize(idx + 1, FlagCounts::default());
+            }
+            self.dense[idx].add(counts);
+        } else {
+            self.extra.entry(id).or_default().add(counts);
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        if self.dense.len() < other.dense.len() {
+            self.dense.resize(other.dense.len(), FlagCounts::default());
+        }
+        for (dst, src) in self.dense.iter_mut().zip(other.dense) {
+            dst.add(src);
+        }
+        for (k, v) in other.extra {
+            self.extra.entry(k).or_default().add(v);
+        }
+    }
+
+    fn write_into(self, out: &mut BTreeMap<String, FlagCounts>) {
+        for (idx, counts) in self.dense.into_iter().enumerate() {
+            if counts.total > 0 {
+                out.insert(idx.to_string(), counts);
+            }
+        }
+        for (k, v) in self.extra {
+            out.insert(k.to_string(), v);
+        }
+    }
+}
+
 struct SummaryAcc {
     antenna: Vec<FlagCounts>,
-    antenna_scan: Option<BTreeMap<(usize, i32), FlagCounts>>,
-    array: BTreeMap<i32, FlagCounts>,
-    baseline: Option<BTreeMap<(usize, usize), FlagCounts>>,
-    correlation: BTreeMap<(i32, usize), FlagCounts>,
+    antenna_scan: Option<HashMap<(usize, i32), FlagCounts>>,
+    array: FlatIdCounts,
+    baseline: Option<HashMap<(usize, usize), FlagCounts>>,
+    correlation: HashMap<(i32, usize), FlagCounts>,
     field: Vec<FlagCounts>,
     calib_neg1_field: FlagCounts,
-    observation: BTreeMap<i32, FlagCounts>,
-    scan: BTreeMap<i32, FlagCounts>,
-    spw: BTreeMap<i32, FlagCounts>,
+    observation: FlatIdCounts,
+    scan: FlatIdCounts,
+    spw: FlatIdCounts,
     spw_channel: Option<BTreeMap<i32, Vec<FlagCounts>>>,
-    spw_correlation: Option<BTreeMap<(i32, i32, usize), FlagCounts>>,
+    spw_correlation: Option<HashMap<(i32, i32, usize), FlagCounts>>,
     overall: FlagCounts,
 }
 
@@ -537,19 +844,27 @@ impl SummaryAcc {
     fn new(lookup: &Lookup<'_>, options: FlagSummaryOptions) -> Self {
         Self {
             antenna: vec![FlagCounts::default(); lookup.antenna.len()],
-            antenna_scan: options.basecnt.then(BTreeMap::new),
-            array: BTreeMap::new(),
-            baseline: options.basecnt.then(BTreeMap::new),
-            correlation: BTreeMap::new(),
+            antenna_scan: options.basecnt.then(HashMap::new),
+            array: FlatIdCounts::default(),
+            baseline: options.basecnt.then(HashMap::new),
+            correlation: HashMap::new(),
             field: vec![FlagCounts::default(); lookup.field.len()],
             calib_neg1_field: FlagCounts::default(),
-            observation: BTreeMap::new(),
-            scan: BTreeMap::new(),
-            spw: BTreeMap::new(),
+            observation: FlatIdCounts::default(),
+            scan: FlatIdCounts::default(),
+            spw: FlatIdCounts::default(),
             spw_channel: options.spwchan.then(BTreeMap::new),
-            spw_correlation: options.spwcorr.then(BTreeMap::new),
+            spw_correlation: options.spwcorr.then(HashMap::new),
             overall: FlagCounts::default(),
         }
+    }
+
+    #[inline]
+    fn add_correlation(&mut self, ddid_key: i32, plane: usize, counts: FlagCounts) {
+        self.correlation
+            .entry((ddid_key, plane))
+            .or_default()
+            .add(counts);
     }
 
     fn merge(&mut self, other: Self) {
@@ -561,9 +876,7 @@ impl SummaryAcc {
                 dst.entry(k).or_default().add(v);
             }
         }
-        for (k, v) in other.array {
-            self.array.entry(k).or_default().add(v);
-        }
+        self.array.merge(other.array);
         if let (Some(dst), Some(src)) = (&mut self.baseline, other.baseline) {
             for (k, v) in src {
                 dst.entry(k).or_default().add(v);
@@ -576,15 +889,9 @@ impl SummaryAcc {
             dst.add(src);
         }
         self.calib_neg1_field.add(other.calib_neg1_field);
-        for (k, v) in other.observation {
-            self.observation.entry(k).or_default().add(v);
-        }
-        for (k, v) in other.scan {
-            self.scan.entry(k).or_default().add(v);
-        }
-        for (k, v) in other.spw {
-            self.spw.entry(k).or_default().add(v);
-        }
+        self.observation.merge(other.observation);
+        self.scan.merge(other.scan);
+        self.spw.merge(other.spw);
         if let (Some(dst), Some(src)) = (&mut self.spw_channel, other.spw_channel) {
             for (spw, vec_src) in src {
                 let vec_dst = dst.entry(spw).or_default();
@@ -625,9 +932,7 @@ impl SummaryAcc {
                     .add(counts);
             }
         }
-        for (k, v) in self.array {
-            out.array.insert(k.to_string(), v);
-        }
+        self.array.write_into(&mut out.array);
         if let (Some(dst), Some(src)) = (&mut out.baseline, self.baseline) {
             for ((a1, a2), counts) in src {
                 dst.entry(format!("{}&&{}", lookup.antenna[a1], lookup.antenna[a2]))
@@ -669,15 +974,9 @@ impl SummaryAcc {
                 .or_default()
                 .add(self.calib_neg1_field);
         }
-        for (k, v) in self.observation {
-            out.observation.insert(k.to_string(), v);
-        }
-        for (k, v) in self.scan {
-            out.scan.insert(k.to_string(), v);
-        }
-        for (k, v) in self.spw {
-            out.spw.insert(k.to_string(), v);
-        }
+        self.observation.write_into(&mut out.observation);
+        self.scan.write_into(&mut out.scan);
+        self.spw.write_into(&mut out.spw);
         if let (Some(dst), Some(src)) = (&mut out.spw_channel, self.spw_channel) {
             for (spw, chans) in src {
                 for (index, counts) in chans.into_iter().enumerate() {
@@ -732,7 +1031,7 @@ fn add_row_acc(
     (slot, row): (usize, usize),
     flags: &ArrayD<bool>,
     channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
-    chan_cache: &mut BTreeMap<(i32, usize), (Vec<usize>, bool)>,
+    chan_cache: &mut HashMap<(i32, usize), (Vec<usize>, bool)>,
     summary: &mut SummaryAcc,
 ) -> Result<(), FlaggingError> {
     let shape = flags.shape();
@@ -748,20 +1047,8 @@ fn add_row_acc(
             )
         })?
     };
-    if let std::collections::btree_map::Entry::Vacant(entry) = chan_cache.entry((spw, channels)) {
-        let (indices, contiguous) = match channel_selections.and_then(|s| s.get(&spw)) {
-            Some(selection) => {
-                let idx = selection.indices(channels).map_err(|source| {
-                    invalid(ms, format!("resolve SPW {spw} channels: {source}"))
-                })?;
-                let contig = idx.len() == channels && idx.iter().enumerate().all(|(i, &c)| i == c);
-                (idx, contig)
-            }
-            None => ((0..channels).collect(), true),
-        };
-        entry.insert((indices, contiguous));
-    }
-    let (selected, contiguous) = &chan_cache[&(spw, channels)];
+    let (selected, contiguous) =
+        resolve_chan_cache(ms, spw, channels, channel_selections, chan_cache)?;
     let planes = lookup
         .correlation_selection
         .map(|selection| selection.planes(ddid));
@@ -772,7 +1059,7 @@ fn add_row_acc(
     let flat = flags.as_slice();
 
     let mut row_counts = FlagCounts::default();
-    if *contiguous
+    if contiguous
         && all_planes
         && let Some(flat) = flat
     {
@@ -789,11 +1076,7 @@ fn add_row_acc(
                     .or_default()
                     .add(counts);
             }
-            summary
-                .correlation
-                .entry((ddid_key, plane))
-                .or_default()
-                .add(counts);
+            summary.add_correlation(ddid_key, plane, counts);
             row_counts.add(counts);
         }
         if let Some(spw_channel) = &mut summary.spw_channel {
@@ -831,11 +1114,7 @@ fn add_row_acc(
                     .or_default()
                     .add(counts);
             }
-            summary
-                .correlation
-                .entry((ddid_key, plane))
-                .or_default()
-                .add(counts);
+            summary.add_correlation(ddid_key, plane, counts);
             row_counts.add(counts);
         }
         if let Some(spw_channel) = &mut summary.spw_channel {
@@ -851,7 +1130,18 @@ fn add_row_acc(
             }
         }
     }
+    record_row_ids(ms, lookup, ids, (slot, row), spw, row_counts, summary)
+}
 
+fn record_row_ids(
+    ms: &MeasurementSet,
+    lookup: &Lookup<'_>,
+    ids: &BlockIds,
+    (slot, row): (usize, usize),
+    spw: i32,
+    row_counts: FlagCounts,
+    summary: &mut SummaryAcc,
+) -> Result<(), FlaggingError> {
     let ant_idx = |id: i32| -> Result<usize, FlaggingError> {
         usize::try_from(id)
             .ok()
@@ -888,22 +1178,10 @@ fn add_row_acc(
             .ok_or_else(|| invalid(ms, format!("row {row}: no field {fid}")))?;
         summary.field[f_idx].add(row_counts);
     }
-    summary
-        .array
-        .entry(ids.array[slot])
-        .or_default()
-        .add(row_counts);
-    summary
-        .observation
-        .entry(ids.observation[slot])
-        .or_default()
-        .add(row_counts);
-    summary
-        .scan
-        .entry(ids.scan[slot])
-        .or_default()
-        .add(row_counts);
-    summary.spw.entry(spw).or_default().add(row_counts);
+    summary.array.add(ids.array[slot], row_counts);
+    summary.observation.add(ids.observation[slot], row_counts);
+    summary.scan.add(ids.scan[slot], row_counts);
+    summary.spw.add(spw, row_counts);
     summary.overall.add(row_counts);
     Ok(())
 }

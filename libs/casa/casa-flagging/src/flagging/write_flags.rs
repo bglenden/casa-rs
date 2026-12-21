@@ -68,8 +68,37 @@ pub(super) fn set_selected_flags(
     row_policy: SelectedFlagRowPolicy,
     cancellation: Option<&Cancellation>,
 ) -> Result<ChangeSet, FlaggingError> {
+    set_selected_flags_with_summary(
+        ms,
+        selected_rows,
+        channel_selections,
+        correlations,
+        flag,
+        row_policy,
+        false,
+        cancellation,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn set_selected_flags_with_summary(
+    ms: &mut MeasurementSet,
+    selected_rows: &[usize],
+    channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
+    correlations: Option<&CorrelationSelection>,
+    flag: bool,
+    row_policy: SelectedFlagRowPolicy,
+    compute_summary: bool,
+    cancellation: Option<&Cancellation>,
+) -> Result<ChangeSet, FlaggingError> {
     if selected_rows.is_empty() {
-        return Ok(ChangeSet::default());
+        return Ok(ChangeSet {
+            summary: compute_summary.then_some(FlagSummary {
+                flagged_samples: 0,
+                total_samples: 0,
+            }),
+            ..ChangeSet::default()
+        });
     }
     let row_policy = if is_calibration_table(ms) {
         SelectedFlagRowPolicy::Preserve
@@ -77,9 +106,18 @@ pub(super) fn set_selected_flags(
         row_policy
     };
     if channel_selections.is_none() && correlations.is_none() {
-        return set_whole_row_flags(ms, selected_rows, flag, row_policy, cancellation);
+        return set_whole_row_flags(
+            ms,
+            selected_rows,
+            flag,
+            row_policy,
+            compute_summary,
+            cancellation,
+        );
     }
     let unique_rows = unique_selected_rows(selected_rows);
+    let want_summary = compute_summary && unique_rows.len() == selected_rows.len();
+    let mut all_summarized = want_summary;
     let mut total = ChangeSet::default();
     for batch in unique_rows.chunks(WRITE_FLAG_BATCH_ROWS) {
         let part = set_selected_flags_batch(
@@ -89,13 +127,19 @@ pub(super) fn set_selected_flags(
             correlations,
             flag,
             row_policy,
+            want_summary,
             cancellation,
         )?;
+        all_summarized &= part.summary.is_some();
         merge_autoflag_changes(&mut total, part);
+    }
+    if !all_summarized {
+        total.summary = None;
     }
     Ok(total)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn set_selected_flags_batch(
     ms: &mut MeasurementSet,
     selected_rows: &[usize],
@@ -103,6 +147,7 @@ fn set_selected_flags_batch(
     correlations: Option<&CorrelationSelection>,
     flag: bool,
     row_policy: SelectedFlagRowPolicy,
+    compute_summary: bool,
     cancellation: Option<&Cancellation>,
 ) -> Result<ChangeSet, FlaggingError> {
     let loaded = load_samples(
@@ -136,6 +181,18 @@ fn set_selected_flags_batch(
             changed.changed_samples += 1;
             touched_rows.insert(sample.row);
         }
+    }
+    if compute_summary && updates.len() == selected_rows.len() {
+        let mut flagged_samples = 0usize;
+        let mut total_samples = 0usize;
+        for flags in updates.values() {
+            total_samples += flags.len();
+            flagged_samples += flags.iter().filter(|&&v| v).count();
+        }
+        changed.summary = Some(FlagSummary {
+            flagged_samples,
+            total_samples,
+        });
     }
     let mut preloaded_flag_rows = None;
     if row_policy == SelectedFlagRowPolicy::AllSelectedRows {
@@ -188,13 +245,21 @@ fn set_whole_row_flags(
     selected_rows: &[usize],
     flag: bool,
     row_policy: SelectedFlagRowPolicy,
+    compute_summary: bool,
     cancellation: Option<&Cancellation>,
 ) -> Result<ChangeSet, FlaggingError> {
     let unique_rows = unique_selected_rows(selected_rows);
+    let want_summary = compute_summary && unique_rows.len() == selected_rows.len();
+    let mut all_summarized = want_summary;
     let mut total = ChangeSet::default();
     for batch in unique_rows.chunks(WRITE_FLAG_BATCH_ROWS) {
-        let part = set_whole_row_flags_batch(ms, batch, flag, row_policy, cancellation)?;
+        let part =
+            set_whole_row_flags_batch(ms, batch, flag, row_policy, want_summary, cancellation)?;
+        all_summarized &= part.summary.is_some();
         merge_autoflag_changes(&mut total, part);
+    }
+    if !all_summarized {
+        total.summary = None;
     }
     Ok(total)
 }
@@ -204,6 +269,7 @@ fn set_whole_row_flags_batch(
     selected_rows: &[usize],
     flag: bool,
     row_policy: SelectedFlagRowPolicy,
+    compute_summary: bool,
     cancellation: Option<&Cancellation>,
 ) -> Result<ChangeSet, FlaggingError> {
     let path = display_ms_path(ms);
@@ -227,12 +293,21 @@ fn set_whole_row_flags_batch(
     let mut touched_rows = std::collections::BTreeSet::new();
     let mut changed = ChangeSet::default();
     let mut seen_rows = std::collections::HashSet::with_capacity(selected_rows.len());
+    let mut total_samples = 0usize;
+    let mut flagged_samples = 0usize;
     for (index, (&row, mut flags)) in selected_rows.iter().zip(flag_cells).enumerate() {
         if index % 1024 == 0 {
             check_cancelled(cancellation)?;
         }
         if !seen_rows.insert(row) || flags.is_empty() {
             continue;
+        }
+        if compute_summary {
+            let n = flags.len();
+            total_samples += n;
+            if flag {
+                flagged_samples += n;
+            }
         }
         let flipped = flags.iter().filter(|&&v| v != flag).count();
         if flipped > 0 {
@@ -248,6 +323,12 @@ fn set_whole_row_flags_batch(
             touched_rows.insert(row);
             updates.insert(row, flags);
         }
+    }
+    if compute_summary {
+        changed.summary = Some(FlagSummary {
+            flagged_samples,
+            total_samples,
+        });
     }
 
     stage_touched_flag_updates_inner(

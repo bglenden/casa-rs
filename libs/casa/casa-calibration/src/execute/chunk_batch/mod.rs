@@ -3,6 +3,10 @@
 
 use super::*;
 
+mod packed;
+pub(in crate::execute) use packed::{PackedStep, apply_packed_row_for_prior};
+use packed::{execute_packed_steps, prepare_packed_steps};
+
 #[derive(Clone, Copy)]
 pub(super) struct TableStepMeta {
     pub(super) is_spline: bool,
@@ -12,13 +16,15 @@ pub(super) struct TableStepMeta {
     pub(super) is_bandpass: bool,
     pub(super) is_epower_curve: bool,
     pub(super) position_angle: bool,
+    pub(super) pol_matrix: Option<polarization::JonesMatrix>,
+    pub(super) is_ionosphere: bool,
     pub(super) bounded_frequency_cache: bool,
     pub(super) resample_frequency: bool,
     pub(super) first_receptor_only_subtype: bool,
     pub(super) ordered_tsys: bool,
     pub(super) ordered_gains: bool,
     pub(super) calibrate_weights: bool,
-    pub(super) fast_pair_subtype_ok: bool,
+    pub(super) packed_step_ok: bool,
 }
 
 impl TableStepMeta {
@@ -65,16 +71,10 @@ impl TableStepMeta {
             && table_plan.calwt
             && loaded_table.supports_calwt
             && subtype != "TfOpac";
-        let is_pol = polarization::JonesMatrix::from_subtype(subtype).is_some();
-        let fast_pair_subtype_ok = !forward_model
-            && !is_x_mueller
-            && !loaded_table.baseline
-            && !is_sky
-            && !is_pol
-            && !position_angle
-            && loaded_table.ionosphere.is_none()
-            && !is_tsys
-            && !ordered_gains;
+        let pol_matrix = polarization::JonesMatrix::from_subtype(subtype);
+        let is_ionosphere = loaded_table.ionosphere.is_some();
+        let packed_step_ok =
+            !is_x_mueller && !loaded_table.baseline && !is_sky && !is_tsys && !ordered_gains;
         Self {
             is_spline,
             is_tsys,
@@ -83,13 +83,15 @@ impl TableStepMeta {
             is_bandpass,
             is_epower_curve,
             position_angle,
+            pol_matrix,
+            is_ionosphere,
             bounded_frequency_cache,
             resample_frequency,
             first_receptor_only_subtype,
             ordered_tsys,
             ordered_gains,
             calibrate_weights,
-            fast_pair_subtype_ok,
+            packed_step_ok,
         }
     }
 
@@ -238,14 +240,14 @@ struct ChunkTableCache {
     antennas: Vec<Option<CachedAntenna>>,
 }
 
-pub(super) struct ChunkContext {
+pub(crate) struct ChunkContext {
     key: Option<ChunkKey>,
     pub(super) data_spw_idx: Option<usize>,
     tables: Vec<ChunkTableCache>,
 }
 
 impl ChunkContext {
-    pub(super) fn new(table_count: usize) -> Self {
+    pub(crate) fn new(table_count: usize) -> Self {
         Self {
             key: None,
             data_spw_idx: None,
@@ -258,6 +260,14 @@ impl ChunkContext {
                 })
                 .collect(),
         }
+    }
+
+    pub(super) fn antenna_missing(&self, table_index: usize, ant_id: i32) -> bool {
+        usize::try_from(ant_id)
+            .ok()
+            .filter(|&i| i < MAX_CACHED_ANTENNA_ID)
+            .and_then(|i| self.tables[table_index].antennas.get(i)?.as_ref())
+            .is_some_and(|e| e.looked_up.is_none())
     }
 
     pub(super) fn table_header(&self, table_index: usize) -> Option<(i32, usize, i32, f64)> {
@@ -512,7 +522,7 @@ impl ChunkContext {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn resolve_fast_pair(
+    fn resolve_fast_pair<const FORWARD: bool>(
         &mut self,
         table_index: usize,
         row: &ApplyRowPlan,
@@ -523,6 +533,9 @@ impl ChunkContext {
         meta: TableStepMeta,
         cache: &mut RowGeometryCache,
     ) -> Result<FastStepOutcome, ApplyExecutionError> {
+        if FORWARD && meta.calibrate_weights {
+            return Ok(FastStepOutcome::Fallback);
+        }
         let Some((_, cal_spw_idx, _, _)) = self.tables[table_index].header else {
             return Ok(FastStepOutcome::Fallback);
         };
@@ -601,6 +614,9 @@ impl ChunkContext {
                 }
             }
             (CalibrationGrid::GainCurve(_), CalibrationGrid::GainCurve(_)) => {
+                if FORWARD {
+                    return Ok(FastStepOutcome::Fallback);
+                }
                 let (Some(Some(g1)), Some(Some(g2))) = (a1.3, a2.3) else {
                     return Ok(FastStepOutcome::Fallback);
                 };
@@ -614,6 +630,9 @@ impl ChunkContext {
                 FastGainPair::GainCurve { ant1: g1, ant2: g2 }
             }
             (CalibrationGrid::Opacity(o1), CalibrationGrid::Opacity(o2)) => {
+                if FORWARD {
+                    return Ok(FastStepOutcome::Fallback);
+                }
                 let (Some(v1), Some(v2)) = (a1.4, a2.4) else {
                     return Ok(FastStepOutcome::Fallback);
                 };
@@ -718,66 +737,17 @@ pub(super) fn apply_packed_row_in_place(
     let n_corr = corr_types.len();
     let n_chan = data_slice.len() / n_corr;
     chunk.prepare_row(row, plan, chain, step_meta);
-    let can_try_fast = n_corr <= FAST_GAIN_RECEPTOR_LIMIT
-        && chain.legacy_scans.is_empty()
-        && chain.steps.iter().all(|s| match *s {
-            ApplyStep::Table(ti) => {
-                step_meta[ti].fast_pair_subtype_ok && !step_meta[ti].first_receptor_only(n_corr)
-            }
-            ApplyStep::ParallacticAngle => false,
-        });
-    let mut use_fast = can_try_fast;
-    let mut flag_all = false;
-    scratch.fast_gain_pairs.clear();
-    scratch.weight_factor_passes.clear();
-    if can_try_fast && let Some(data_spw_idx) = chunk.data_spw_idx {
-        let data_spw = &plan.measurement_set_spectral_windows[data_spw_idx];
-        for &step in &chain.steps {
-            let ApplyStep::Table(ti) = step else {
-                unreachable!()
-            };
-            let tp = &plan.calibration_tables[ti];
-            let applies = chunk.tables[ti].applies_chunk
-                && tp
-                    .applicable_row_indices
-                    .as_ref()
-                    .is_none_or(|rows| rows.binary_search(&row.row_index).is_ok());
-            if !applies {
-                continue;
-            }
-            match chunk.resolve_fast_pair(
-                ti,
-                row,
-                corr_types,
-                data_spw,
-                tp,
-                &chain.tables[ti],
-                step_meta[ti],
-                cache,
-            )? {
-                FastStepOutcome::Pair(pair, wf) => {
-                    scratch.fast_gain_pairs.push(pair);
-                    if let Some(f) = wf {
-                        scratch.weight_factor_passes.push(f);
-                    }
-                }
-                FastStepOutcome::MissingAntenna => {
-                    if flag_slice.is_some() && !scratch.fast_gain_pairs.is_empty() {
-                        use_fast = false;
-                        break;
-                    }
-                    flag_all = true;
-                }
-                FastStepOutcome::Fallback => {
-                    use_fast = false;
-                    break;
-                }
-            }
-        }
-    } else {
-        use_fast = false;
-    }
-    if !use_fast {
+    if !prepare_packed_steps::<false>(
+        row,
+        corr_types,
+        flag_slice.is_some(),
+        plan,
+        chain,
+        step_meta,
+        cache,
+        scratch,
+        chunk,
+    )? {
         if any_calwt
             && has_weight_spectrum
             && !has_sigma_spectrum
@@ -803,33 +773,17 @@ pub(super) fn apply_packed_row_in_place(
             Some(step_meta),
         );
     }
-    let mut newly_flagged = 0usize;
-    let data_spw = &plan.measurement_set_spectral_windows[chunk.data_spw_idx.expect("spw")];
-    if !scratch.fast_gain_pairs.is_empty() {
-        apply_complex_gain_pairs_fast_fortran::<false>(
-            &scratch.fast_gain_pairs,
-            row.data_desc_id,
-            corr_types,
-            DataChannelGrid::all(&data_spw.channel_frequencies_hz),
-            n_corr,
-            n_chan,
-            data_slice,
-            if flag_all {
-                None
-            } else {
-                flag_slice.as_deref_mut()
-            },
-            &mut newly_flagged,
-        )?;
-    }
-    if flag_all && let Some(flags) = flag_slice.as_deref_mut() {
-        for flag in flags.iter_mut() {
-            if !*flag {
-                *flag = true;
-                newly_flagged += 1;
-            }
-        }
-    }
+    let newly_flagged = execute_packed_steps::<false>(
+        row,
+        corr_types,
+        data_slice,
+        flag_slice.as_deref_mut(),
+        plan,
+        chain,
+        cache,
+        scratch,
+        chunk,
+    )?;
     if any_calwt && let Some(w_dst) = weight_slice {
         if let Some(ws) = ws_slice {
             if !has_sigma_spectrum {
@@ -1178,8 +1132,9 @@ pub(super) fn build_balanced_chunk_ranges_impl(
         return Vec::new();
     }
     let threads = num_threads.max(1);
-    let run_limit = len.div_ceil(threads * 3).clamp(32, 512);
-    let target = len.div_ceil(threads * 8).clamp(16, 256);
+    let coalesce_limit = len.div_ceil(threads * 3).clamp(384, 2048);
+    let split_limit = coalesce_limit.max(512);
+    let target = len.div_ceil(threads * 2).clamp(256, 1024);
     let mut ranges = Vec::new();
     let mut start = 0;
     while start < len {
@@ -1188,7 +1143,7 @@ pub(super) fn build_balanced_chunk_ranges_impl(
         while end < len && key_at(end) == key {
             end += 1;
         }
-        if end - start > run_limit {
+        if end - start > split_limit {
             let mut pos = start;
             while pos < end {
                 let next = (pos + target).min(end);
@@ -1204,7 +1159,7 @@ pub(super) fn build_balanced_chunk_ranges_impl(
             while next_end < len && key_at(next_end) == next_key {
                 next_end += 1;
             }
-            if next_end - start > run_limit {
+            if next_end - start > coalesce_limit {
                 break;
             }
             end = next_end;

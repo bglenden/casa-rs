@@ -556,13 +556,14 @@ impl TableImpl {
         )
     }
 
-    pub(crate) fn array_cells_2d_channel_range_typed_uncached_into(
+    pub(crate) fn array_cells_2d_channel_range_typed_uncached_into_with_session(
         &self,
         row_indices: &[usize],
         column: &str,
         channel_start: usize,
         channel_count: usize,
         destination: SelectedArray2DCellsMut<'_>,
+        session: &mut crate::storage::TileReadSession,
     ) -> Result<Option<SelectedArray2DShape>, TableError> {
         if self.loaded_rows.get().is_some() {
             return Err(TableError::Storage(format!(
@@ -579,13 +580,50 @@ impl TableImpl {
                 "{column} typed selected channel reads require a lazy disk-backed table"
             )));
         };
-        Self::fill_array_column_rows_2d_channel_range_typed_now(
+        Self::fill_array_column_rows_2d_channel_range_typed_now_with_session(
             source,
             column,
             row_indices,
             channel_start,
             channel_count,
             destination,
+            session,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn array_cells_2d_channel_range_slice_uncached_into_with_session(
+        &self,
+        row_indices: &[usize],
+        column: &str,
+        channel_start: usize,
+        channel_count: usize,
+        destination: crate::storage::RowChannelSliceMut<'_>,
+        session: &mut crate::storage::TileReadSession,
+    ) -> Result<Option<SelectedArray2DShape>, TableError> {
+        if self.loaded_rows.get().is_some() {
+            return Err(TableError::Storage(format!(
+                "{column} typed selected channel reads require a lazy disk-backed table"
+            )));
+        }
+        if self.pending_array_cells.by_column.contains_key(column) {
+            return Err(TableError::Storage(format!(
+                "{column} typed selected channel reads do not support pending array-cell overrides"
+            )));
+        }
+        let Some(source) = &self.lazy_rows else {
+            return Err(TableError::Storage(format!(
+                "{column} typed selected channel reads require a lazy disk-backed table"
+            )));
+        };
+        Self::fill_array_column_rows_2d_channel_range_slice_now_with_session(
+            source,
+            column,
+            row_indices,
+            channel_start,
+            channel_count,
+            destination,
+            session,
         )
     }
 
@@ -613,11 +651,12 @@ impl TableImpl {
         Self::load_array_column_rows_1d_typed_now(source, column, row_indices)
     }
 
-    pub(crate) fn array_cells_1d_typed_uncached_into(
+    pub(crate) fn array_cells_1d_typed_uncached_into_with_session(
         &self,
         row_indices: &[usize],
         column: &str,
         destination: SelectedArray1DCellsMut<'_>,
+        session: &mut crate::storage::TileReadSession,
     ) -> Result<SelectedArray1DShape, TableError> {
         if self.loaded_rows.get().is_some() {
             return Err(TableError::Storage(format!(
@@ -634,6 +673,12 @@ impl TableImpl {
                 "{column} typed selected 1-D reads require a lazy disk-backed table"
             )));
         };
-        Self::fill_array_column_rows_1d_typed_now(source, column, row_indices, destination)
+        Self::fill_array_column_rows_1d_typed_now_with_session(
+            source,
+            column,
+            row_indices,
+            destination,
+            session,
+        )
     }
 }

@@ -136,9 +136,9 @@ pub(super) struct ScopeDims {
 }
 
 impl ScopeDims {
-    pub(super) fn new(use_field: bool, use_scan: bool) -> Self {
+    pub(super) fn new(use_field: bool, use_scan: bool, use_baseline: bool) -> Self {
         Self {
-            active: [true, use_field, use_scan, true, true],
+            active: [true, use_field, use_scan, use_baseline, use_baseline],
             bounds: [(i32::MAX, i32::MIN); 5],
         }
     }
@@ -203,8 +203,10 @@ impl ScopeLayout {
     }
 
     #[inline]
-    pub(super) fn decode(&self, mut idx: usize) -> (i32, i32, i32) {
+    pub(super) fn decode(&self, mut idx: usize) -> (i32, i32, i32, i32, i32) {
+        let a2i = idx % self.spans[4];
         idx /= self.spans[4];
+        let a1i = idx % self.spans[3];
         idx /= self.spans[3];
         let si = idx % self.spans[2];
         idx /= self.spans[2];
@@ -217,7 +219,13 @@ impl ScopeLayout {
                 0
             }
         };
-        (coord(0, idx), coord(1, fi), coord(2, si))
+        (
+            coord(0, idx),
+            coord(1, fi),
+            coord(2, si),
+            coord(3, a1i),
+            coord(4, a2i),
+        )
     }
 }
 
@@ -1023,6 +1031,8 @@ pub(super) enum BatchSums {
 pub(super) struct MetaColumns {
     pub(super) fields: Option<Vec<i32>>,
     pub(super) scans: Option<Vec<i32>>,
+    pub(super) ant1: Option<Vec<i32>>,
+    pub(super) ant2: Option<Vec<i32>>,
     pub(super) observations: Option<Vec<i32>>,
     pub(super) times: Option<Vec<f64>>,
     pub(super) intervals: Option<Vec<f64>>,
@@ -1050,7 +1060,9 @@ impl MetaColumns {
         let need_scan = (bucketed && !plot.averaging.avgscan)
             || plot.averaging.avgbaseline
             || plot.color_by == MsColorAxis::Scan;
-        let need_baseline = plot.averaging.avgbaseline;
+        let need_ant1 = matches!(plot.color_by, MsColorAxis::Antenna1 | MsColorAxis::Baseline);
+        let need_ant2 = matches!(plot.color_by, MsColorAxis::Antenna2 | MsColorAxis::Baseline);
+        let need_baseline = plot.averaging.avgbaseline && !bucketed;
         let need_time = (bucketed && (!inf_avgtime || spectral.need_freq_transform))
             || need_baseline
             || need_buffer_times;
@@ -1061,6 +1073,12 @@ impl MetaColumns {
                 .transpose()?,
             scans: need_scan
                 .then(|| selected_i32_values(table, "SCAN_NUMBER", rows))
+                .transpose()?,
+            ant1: need_ant1
+                .then(|| selected_i32_values(table, "ANTENNA1", rows))
+                .transpose()?,
+            ant2: need_ant2
+                .then(|| selected_i32_values(table, "ANTENNA2", rows))
                 .transpose()?,
             observations: need_baseline
                 .then(|| selected_i32_values(table, "OBSERVATION_ID", rows))
@@ -1133,6 +1151,13 @@ impl BatchSums {
     pub(super) fn direct_single_mut(&mut self) -> Option<&mut [TimeSum32]> {
         match self {
             Self::DirectSingle(slots) => Some(slots.as_mut_slice()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn direct_mut(&mut self) -> Option<&mut [Option<TimeProjection>]> {
+        match self {
+            Self::Direct(slots) => Some(slots.as_mut_slice()),
             _ => None,
         }
     }
@@ -1366,20 +1391,25 @@ pub(super) fn eligible(ms: &MeasurementSet, plot: &MsPlotSpec, input: &PlotMsInp
         return false;
     }
     if plot.averaging.avgbaseline {
+        let spans = plot.averaging.avgscan || plot.averaging.avgfield;
+        let mode_ok = input.time_bins.is_some() || (spans && derived.is_none());
         return !input.extended_derived
-            && input.time_bins.is_some()
+            && mode_ok
             && !avgchannel_gt1
             && !has_freqframe
             && matches!(plot.x_axis, MsAxis::Channel | MsAxis::Frequency)
             && matches!(
                 plot.color_by,
                 MsColorAxis::None | MsColorAxis::Correlation | MsColorAxis::SpectralWindow
-            )
-            && !plot.averaging.avgscan
-            && !plot.averaging.avgfield;
+            );
     }
     let color_ok = match plot.color_by {
-        MsColorAxis::None | MsColorAxis::Correlation | MsColorAxis::SpectralWindow => true,
+        MsColorAxis::None
+        | MsColorAxis::Correlation
+        | MsColorAxis::SpectralWindow
+        | MsColorAxis::Antenna1
+        | MsColorAxis::Antenna2
+        | MsColorAxis::Baseline => true,
         MsColorAxis::Field => !plot.averaging.avgfield,
         MsColorAxis::Scan => !plot.averaging.avgscan,
         _ => false,
@@ -1402,24 +1432,6 @@ pub(super) fn eligible(ms: &MeasurementSet, plot: &MsPlotSpec, input: &PlotMsInp
             MsAxis::Channel | MsAxis::Frequency | MsAxis::Velocity
         )
     }
-}
-
-pub(super) struct CompactScope {
-    pub(super) dd: usize,
-    pub(super) dd_slot: usize,
-    pub(super) local_group: usize,
-    pub(super) field: i32,
-    pub(super) scan: i32,
-    pub(super) panel_idx: usize,
-}
-
-pub(super) struct DirectPlan {
-    pub(super) layout: ScopeLayout,
-    pub(super) flat_to_compact: Vec<u32>,
-    pub(super) scopes: Vec<CompactScope>,
-    pub(super) dd_meta: Vec<(usize, usize)>,
-    pub(super) panels: Vec<(i32, Range<usize>)>,
-    pub(super) chunk_rows: usize,
 }
 
 pub(super) fn for_each_meta_chunk(

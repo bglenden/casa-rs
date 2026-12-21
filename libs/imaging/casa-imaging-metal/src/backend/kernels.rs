@@ -288,10 +288,10 @@ impl DeviceKernels {
             let mut last = None;
             pairs[range.clone()].iter().any(|pair| {
                 (0..2).any(|leg| {
-                    if pair.plane[leg] == casa_imaging_operator::NO_CELL {
+                    if pair.plane[leg] == crate::LinearCubePair::UNUSED_PLANE {
                         return false;
                     }
-                    let key = pair.cf[leg];
+                    let key = pair.cf_key(leg);
                     if last == Some(key) {
                         return false;
                     }
@@ -314,10 +314,10 @@ impl DeviceKernels {
         let reserve = self.inner.reserve;
         for pair in &pairs[range] {
             for leg in 0..2 {
-                if pair.plane[leg] == casa_imaging_operator::NO_CELL {
+                if pair.plane[leg] == crate::LinearCubePair::UNUSED_PLANE {
                     continue;
                 }
-                let key = pair.cf[leg];
+                let key = pair.cf_key(leg);
                 if last == Some(key) {
                     continue;
                 }

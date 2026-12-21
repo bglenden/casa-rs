@@ -30,8 +30,10 @@ const THREADGROUP_THREADS: usize = 128;
 pub(crate) enum KernelKind {
     Spread,
     SpreadSingle,
+    SpreadSingleTg40,
     SpreadSingleDataPsf,
     SpreadSingleDenseDataPsf,
+    SpreadSingleDenseDataPsfTg32,
     SpreadSimdDataPsf,
     Predict,
     PredictSingle,
@@ -48,8 +50,10 @@ impl KernelKind {
         match self {
             Self::Spread => "spread",
             Self::SpreadSingle => "spread_single",
+            Self::SpreadSingleTg40 => "spread_single_tg40",
             Self::SpreadSingleDataPsf => "spread_single_data_psf",
             Self::SpreadSingleDenseDataPsf => "spread_single_dense_data_psf",
+            Self::SpreadSingleDenseDataPsfTg32 => "spread_single_dense_data_psf_tg32",
             Self::SpreadSimdDataPsf => "spread_simd_data_psf",
             Self::Predict => "predict",
             Self::PredictSingle => "predict_single",

@@ -22,7 +22,7 @@ use super::tfcrop::{
 use super::tile_scan::{
     BitGrid, CompactFlagUpdate, PackedBlock, PackedBlockBuffers, ScanEvent,
     build_compact_flag_update, extend_bitpacked_baseline, probe_packed_complex32,
-    resolve_spw_channels, visit_packed_blocks, write_compact_updates_batched,
+    resolve_spw_channels, visit_packed_blocks, write_compact_updates,
 };
 use super::{
     ChangeSet, ChannelSelection, FlagDataRequest, FlagSummary, FlaggingError,
@@ -76,25 +76,28 @@ impl TfcropGroupData {
         let n_chan = self.meta.n_chan;
         let n_sel_chan = self.meta.selected_chans.as_ref().map_or(n_chan, Vec::len);
         let base_bit = t * n_corr * n_chan;
-        for c in 0..n_corr {
-            for k in 0..n_chan {
-                if block.flag(row_slot, c, k) {
-                    self.orig_flags.set(base_bit + c * n_chan + k);
-                }
-            }
-        }
-        for c in 0..n_corr {
-            if let Some(chans) = &self.meta.selected_chans {
-                for &k in chans {
-                    self.total_samples += 1;
+        if let Some(chans) = &self.meta.selected_chans {
+            for c in 0..n_corr {
+                let c_base = base_bit + c * n_chan;
+                for k in 0..n_chan {
                     if block.flag(row_slot, c, k) {
+                        self.orig_flags.set(c_base + k);
+                    }
+                }
+                self.total_samples += chans.len();
+                for &k in chans {
+                    if self.orig_flags.get(c_base + k) {
                         self.orig_flagged_samples += 1;
                     }
                 }
-            } else {
+            }
+        } else {
+            self.total_samples += n_corr * n_chan;
+            for c in 0..n_corr {
+                let c_base = base_bit + c * n_chan;
                 for k in 0..n_chan {
-                    self.total_samples += 1;
                     if block.flag(row_slot, c, k) {
+                        self.orig_flags.set(c_base + k);
                         self.orig_flagged_samples += 1;
                     }
                 }
@@ -259,6 +262,7 @@ fn fit_direction(
         TfcropDirection::Freq => (n_sel_chan, n_times),
         TfcropDirection::Time => (n_times, n_sel_chan),
     };
+    let _ = n1;
     let (write_corr, other_corr) = match proj {
         ClipProjection::Stored(c) => (c, None),
         ClipProjection::Stokes(l, r, _) => (l, Some(r)),
@@ -284,21 +288,59 @@ fn fit_direction(
     let mut avg_dat = vec![0.0f32; n0];
     let mut avg_flag = vec![false; n0];
     let mut all_zeros = true;
-    for i0 in 0..n0 {
-        let mut sum = 0.0f32;
-        let mut count = 0usize;
-        for i1 in 0..n1 {
-            let (t, ki) = coords(i0, i1);
-            if !is_flagged(t, ki, mod_flags) {
-                sum += amps[t * n_sel_chan + ki];
-                count += 1;
+    match direction {
+        TfcropDirection::Freq => {
+            // Walk `t` outer / `ki` inner for unit-stride reads of `amps`,
+            // preserving exact ascending-`t` `f32` sum order per channel.
+            let mut sums = vec![0.0f32; n_sel_chan];
+            let mut counts = vec![0usize; n_sel_chan];
+            for t in 0..n_times {
+                let a_row = &amps[t * n_sel_chan..(t + 1) * n_sel_chan];
+                if selected_chans.is_none() && other_corr.is_none() {
+                    let base = t * row_stride + write_corr * n_chan;
+                    for ki in 0..n_sel_chan {
+                        let bit = base + ki;
+                        if !(orig_flags.get(bit) || mod_flags.get(bit)) {
+                            sums[ki] += a_row[ki];
+                            counts[ki] += 1;
+                        }
+                    }
+                } else {
+                    for ki in 0..n_sel_chan {
+                        if !is_flagged(t, ki, mod_flags) {
+                            sums[ki] += a_row[ki];
+                            counts[ki] += 1;
+                        }
+                    }
+                }
+            }
+            for ki in 0..n_sel_chan {
+                if counts[ki] > 0 {
+                    avg_dat[ki] = sums[ki] / counts[ki] as f32;
+                    all_zeros = false;
+                } else {
+                    avg_flag[ki] = true;
+                }
             }
         }
-        if count > 0 {
-            avg_dat[i0] = sum / count as f32;
-            all_zeros = false;
-        } else {
-            avg_flag[i0] = true;
+        TfcropDirection::Time => {
+            for t in 0..n_times {
+                let a_row = &amps[t * n_sel_chan..(t + 1) * n_sel_chan];
+                let mut sum = 0.0f32;
+                let mut count = 0usize;
+                for (ki, &amp) in a_row.iter().enumerate() {
+                    if !is_flagged(t, ki, mod_flags) {
+                        sum += amp;
+                        count += 1;
+                    }
+                }
+                if count > 0 {
+                    avg_dat[t] = sum / count as f32;
+                    all_zeros = false;
+                } else {
+                    avg_flag[t] = true;
+                }
+            }
         }
     }
     if all_zeros {
@@ -452,6 +494,7 @@ fn build_passes(
 
 /// Attempt ascending-row packed tile-scan `tfcrop`.
 /// Returns `Ok(None)` when the request is ineligible and the caller should fall back.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn try_tfcrop_tile_scan(
     ms: &mut MeasurementSet,
     cols: PackedVisColumns,
@@ -460,8 +503,9 @@ pub(super) fn try_tfcrop_tile_scan(
     request: &FlagDataRequest,
     options: &TfcropOptions,
     correlations: Option<&TfcropCorrelations>,
+    direct_persist: bool,
 ) -> Result<Option<ChangeSet>, FlaggingError> {
-    try_tfcrop_tile_scan_with_budget(
+    try_tfcrop_tile_scan_impl(
         ms,
         cols,
         timed,
@@ -470,9 +514,11 @@ pub(super) fn try_tfcrop_tile_scan(
         options,
         correlations,
         TFCROP_PASS_BUDGET_BYTES,
+        direct_persist,
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_tfcrop_tile_scan_with_budget(
     ms: &mut MeasurementSet,
@@ -483,6 +529,31 @@ pub(super) fn try_tfcrop_tile_scan_with_budget(
     options: &TfcropOptions,
     correlations: Option<&TfcropCorrelations>,
     pass_budget_bytes: usize,
+) -> Result<Option<ChangeSet>, FlaggingError> {
+    try_tfcrop_tile_scan_impl(
+        ms,
+        cols,
+        timed,
+        channel_selections,
+        request,
+        options,
+        correlations,
+        pass_budget_bytes,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_tfcrop_tile_scan_impl(
+    ms: &mut MeasurementSet,
+    cols: PackedVisColumns,
+    timed: &[ClipTimedRow],
+    channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
+    request: &FlagDataRequest,
+    options: &TfcropOptions,
+    correlations: Option<&TfcropCorrelations>,
+    pass_budget_bytes: usize,
+    direct_persist: bool,
 ) -> Result<Option<ChangeSet>, FlaggingError> {
     if timed.is_empty() {
         return Ok(None);
@@ -565,11 +636,12 @@ pub(super) fn try_tfcrop_tile_scan_with_budget(
     }
     // Defer all table mutations until every read pass has finished so
     // `packed_2d_cells_uncached` never sees pending FLAG edits mid-scan.
-    let mut total = write_compact_updates_batched(
+    let mut total = write_compact_updates(
         ms,
         deferred_updates,
         total_changed_samples,
         false,
+        direct_persist,
         request.cancellation.as_ref(),
     )?;
     total.summary = Some(FlagSummary {

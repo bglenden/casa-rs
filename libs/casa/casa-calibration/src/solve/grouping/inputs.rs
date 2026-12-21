@@ -3,11 +3,14 @@
 
 use crate::solve::control::SolveControl;
 
-use casa_core::ArrayValue;
-use casa_ms::{MeasurementSet, MsSelection};
+use std::borrow::Cow;
+
+use casa_core::{ArrayValue, Complex32};
+use casa_ms::{ChannelSelection, MeasurementSet, MsSelection, ResolvedMsSelectionRow};
+use casa_tables::RequiredScalarColumnValues;
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 
-use super::{GainSolveError, main_cell, ms_read_error};
+use super::{GainSolveError, SelectedSolveRow, main_cell, ms_read_error};
 
 use crate::apply::ApplyCalibrationTableSpec;
 use crate::execute::{
@@ -176,22 +179,122 @@ pub(crate) fn load_preapplied_rows(
     })
 }
 
+/// Storage for one batched solve input column. Homogeneous 2D columns remain
+/// packed flat across the batch, avoiding per-row `ArrayD` heap allocations.
+pub(super) enum SolveInputColumn {
+    Owned(Vec<Option<ArrayValue>>),
+    PackedComplex32 {
+        shape: [usize; 2],
+        values: Vec<Complex32>,
+    },
+    PackedBool {
+        shape: [usize; 2],
+        values: Vec<bool>,
+    },
+    PackedFloat32 {
+        shape: [usize; 2],
+        values: Vec<f32>,
+    },
+}
+
+impl SolveInputColumn {
+    fn cell_shape(&self, index: usize) -> Option<[usize; 2]> {
+        match self {
+            Self::Owned(rows) => match rows.get(index)?.as_ref()? {
+                ArrayValue::Complex32(arr) if arr.ndim() == 2 => {
+                    Some([arr.shape()[0], arr.shape()[1]])
+                }
+                _ => None,
+            },
+            Self::PackedComplex32 { shape, .. }
+            | Self::PackedBool { shape, .. }
+            | Self::PackedFloat32 { shape, .. } => Some(*shape),
+        }
+    }
+}
+
 /// Array payloads live for one batch, without filling the table's row cache.
 pub(crate) struct SolveInputBatch {
-    pub(super) columns: Vec<(&'static str, Vec<Option<ArrayValue>>)>,
+    pub(super) columns: Vec<(&'static str, SolveInputColumn)>,
     pub(super) spectral_weights: Vec<bool>,
 }
 
 impl SolveInputBatch {
-    pub(super) fn polynomial_bin_weights(&self, index: usize) -> Option<&ArrayValue> {
-        self.cell("WEIGHT_SPECTRUM", index)
+    pub(super) fn polynomial_bin_weights(&self, index: usize) -> Option<Cow<'_, ArrayValue>> {
+        self.cell_cow("WEIGHT_SPECTRUM", index)
     }
 
-    pub(super) fn cell(&self, name: &str, index: usize) -> Option<&ArrayValue> {
+    pub(super) fn cell(&self, name: &str, index: usize) -> Option<Cow<'_, ArrayValue>> {
+        self.cell_cow(name, index)
+    }
+
+    pub(super) fn cell_shape(&self, name: &str, index: usize) -> Option<[usize; 2]> {
         self.columns
             .iter()
             .find(|(column, _)| *column == name)
-            .and_then(|(_, rows)| rows[index].as_ref())
+            .and_then(|(_, col)| col.cell_shape(index))
+    }
+
+    pub(super) fn packed_complex32(
+        &self,
+        name: &str,
+        index: usize,
+    ) -> Option<([usize; 2], &[Complex32])> {
+        let (_, SolveInputColumn::PackedComplex32 { shape, values }) =
+            self.columns.iter().find(|(column, _)| *column == name)?
+        else {
+            return None;
+        };
+        let len = shape[0].checked_mul(shape[1])?;
+        let start = index.checked_mul(len)?;
+        Some((*shape, values.get(start..start + len)?))
+    }
+
+    pub(super) fn packed_bool(&self, name: &str, index: usize) -> Option<([usize; 2], &[bool])> {
+        let (_, SolveInputColumn::PackedBool { shape, values }) =
+            self.columns.iter().find(|(column, _)| *column == name)?
+        else {
+            return None;
+        };
+        let len = shape[0].checked_mul(shape[1])?;
+        let start = index.checked_mul(len)?;
+        Some((*shape, values.get(start..start + len)?))
+    }
+
+    pub(super) fn packed_float32(&self, name: &str, index: usize) -> Option<([usize; 2], &[f32])> {
+        let (_, SolveInputColumn::PackedFloat32 { shape, values }) =
+            self.columns.iter().find(|(column, _)| *column == name)?
+        else {
+            return None;
+        };
+        let len = shape[0].checked_mul(shape[1])?;
+        let start = index.checked_mul(len)?;
+        Some((*shape, values.get(start..start + len)?))
+    }
+
+    fn cell_cow(&self, name: &str, index: usize) -> Option<Cow<'_, ArrayValue>> {
+        let (_, col) = self.columns.iter().find(|(column, _)| *column == name)?;
+        match col {
+            SolveInputColumn::Owned(rows) => rows[index].as_ref().map(Cow::Borrowed),
+            SolveInputColumn::PackedComplex32 { shape, values } => {
+                let len = shape[0].checked_mul(shape[1])?;
+                let slice = values.get(index * len..(index + 1) * len)?;
+                let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), slice.to_vec()).ok()?;
+                Some(Cow::Owned(ArrayValue::Complex32(arr)))
+            }
+            SolveInputColumn::PackedBool { shape, values } => {
+                let len = shape[0].checked_mul(shape[1])?;
+                let slice = values.get(index * len..(index + 1) * len)?;
+                let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), slice.to_vec()).ok()?;
+                Some(Cow::Owned(ArrayValue::Bool(arr)))
+            }
+            SolveInputColumn::PackedFloat32 { shape, values } => {
+                let len = shape[0].checked_mul(shape[1])?;
+                let slice = values.get(index * len..(index + 1) * len)?;
+                let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), slice.to_vec()).ok()?;
+                Some(Cow::Owned(ArrayValue::Float32(arr)))
+            }
+        }
     }
 }
 
@@ -263,7 +366,7 @@ fn read_column_inputs(
     name: &str,
     kind: Option<casa_core::PrimitiveType>,
     rows: &[usize],
-) -> Result<Vec<Option<ArrayValue>>, casa_tables::TableError> {
+) -> Result<SolveInputColumn, casa_tables::TableError> {
     if !matches!(name, "SIGMA" | "UVW")
         && let Ok(shapes) = column.array_shapes_uncached(rows)
         && let Some(Some(shape)) = shapes.first()
@@ -273,51 +376,65 @@ fn read_column_inputs(
     {
         use casa_core::PrimitiveType;
         use casa_tables::SelectedArray2DCellsMut;
-        let values = match kind {
-            Some(PrimitiveType::Complex32) => read_row_packed(
-                column,
-                rows,
-                shape[1],
-                |values| SelectedArray2DCellsMut::RowChannelComplex32(values),
-                ArrayValue::Complex32,
-            )?,
-            Some(PrimitiveType::Bool) => read_row_packed(
-                column,
-                rows,
-                shape[1],
-                |values| SelectedArray2DCellsMut::RowChannelBool(values),
-                ArrayValue::Bool,
-            )?,
-            Some(PrimitiveType::Float32) => read_row_packed(
-                column,
-                rows,
-                shape[1],
-                |values| SelectedArray2DCellsMut::RowChannelFloat32(values),
-                ArrayValue::Float32,
-            )?,
+        let packed = match kind {
+            Some(PrimitiveType::Complex32) => {
+                let mut values = Vec::new();
+                read_row_packed_into(
+                    column,
+                    rows,
+                    shape[1],
+                    |buf| SelectedArray2DCellsMut::RowChannelComplex32(buf),
+                    &mut values,
+                )?
+                .map(|s| SolveInputColumn::PackedComplex32 { shape: s, values })
+            }
+            Some(PrimitiveType::Bool) => {
+                let mut values = Vec::new();
+                read_row_packed_into(
+                    column,
+                    rows,
+                    shape[1],
+                    |buf| SelectedArray2DCellsMut::RowChannelBool(buf),
+                    &mut values,
+                )?
+                .map(|s| SolveInputColumn::PackedBool { shape: s, values })
+            }
+            Some(PrimitiveType::Float32) => {
+                let mut values = Vec::new();
+                read_row_packed_into(
+                    column,
+                    rows,
+                    shape[1],
+                    |buf| SelectedArray2DCellsMut::RowChannelFloat32(buf),
+                    &mut values,
+                )?
+                .map(|s| SolveInputColumn::PackedFloat32 { shape: s, values })
+            }
             _ => None,
         };
-        if let Some(values) = values {
-            return Ok(values);
+        if let Some(column) = packed {
+            return Ok(column);
         }
     }
-    column.array_cells_owned_uncached(rows)
+    column
+        .array_cells_owned_uncached(rows)
+        .map(SolveInputColumn::Owned)
 }
 
-/// Request contiguous row cells directly, avoiding a channel/row transpose.
-fn read_row_packed<T: Clone>(
+/// Request contiguous row cells directly, avoiding a channel/row transpose and
+/// per-row `ArrayD` heap allocations.
+fn read_row_packed_into<T>(
     column: &casa_tables::TableColumn<'_>,
     rows: &[usize],
     channels: usize,
     destination: for<'a> fn(&'a mut Vec<T>) -> casa_tables::SelectedArray2DCellsMut<'a>,
-    wrap: fn(ArrayD<T>) -> ArrayValue,
-) -> Result<Option<Vec<Option<ArrayValue>>>, casa_tables::TableError> {
-    let mut values = Vec::new();
+    values: &mut Vec<T>,
+) -> Result<Option<[usize; 2]>, casa_tables::TableError> {
     let packed = column.fill_array_cells_2d_channel_range_typed_uncached(
         rows,
         0,
         channels,
-        destination(&mut values),
+        destination(values),
     );
     // Old storage managers can provide an owned cell batch through their
     // whole-column reader. The typed channel reader deliberately declines it.
@@ -333,15 +450,10 @@ fn read_row_packed<T: Clone>(
     let capacity = shape[0].checked_mul(shape[1]).ok_or_else(|| {
         casa_tables::TableError::Storage("solve input cell size overflows".to_string())
     })?;
-    values
-        .chunks_exact(capacity)
-        .map(|row| {
-            ArrayD::from_shape_vec(IxDyn(&shape).f(), row.to_vec())
-                .map(|array| Some(wrap(array)))
-                .map_err(|e| casa_tables::TableError::Storage(e.to_string()))
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Some)
+    if values.len() != capacity.saturating_mul(rows.len()) {
+        return Ok(None);
+    }
+    Ok(Some(shape))
 }
 
 pub(super) fn input_cell<'a>(
@@ -349,9 +461,9 @@ pub(super) fn input_cell<'a>(
     row: usize,
     inputs: (&'a SolveInputBatch, usize),
     column: &str,
-) -> Result<&'a ArrayValue, GainSolveError> {
-    if let Some((_, values)) = inputs.0.columns.iter().find(|(name, _)| *name == column) {
-        return values[inputs.1].as_ref().ok_or_else(|| {
+) -> Result<Cow<'a, ArrayValue>, GainSolveError> {
+    if inputs.0.columns.iter().any(|(name, _)| *name == column) {
+        return inputs.0.cell_cow(column, inputs.1).ok_or_else(|| {
             ms_read_error(
                 ms,
                 casa_tables::TableError::ColumnNotFound {
@@ -361,5 +473,77 @@ pub(super) fn input_cell<'a>(
             )
         });
     }
-    main_cell(ms, row, column)
+    main_cell(ms, row, column).map(Cow::Borrowed)
+}
+
+pub(super) fn collect_selected_rows_batched(
+    ms: &MeasurementSet,
+    rows: Vec<ResolvedMsSelectionRow>,
+    channel_selection: impl Fn(&ResolvedMsSelectionRow) -> Option<ChannelSelection>,
+) -> Result<Vec<SelectedSolveRow>, GainSolveError> {
+    let row_indices: Vec<usize> = rows.iter().map(|r| r.row_index).collect();
+    if let Ok(cols) = ms.main_table().required_scalar_columns_owned_for_rows(
+        &[
+            "ARRAY_ID",
+            "OBSERVATION_ID",
+            "TIME_CENTROID",
+            "INTERVAL",
+            "SCAN_NUMBER",
+        ],
+        &row_indices,
+    ) && let (
+        Some(RequiredScalarColumnValues::Int32(array_ids)),
+        Some(RequiredScalarColumnValues::Int32(obs_ids)),
+        Some(time_centroids),
+        Some(intervals),
+        Some(RequiredScalarColumnValues::Int32(scan_numbers)),
+    ) = (
+        cols.get("ARRAY_ID"),
+        cols.get("OBSERVATION_ID"),
+        cols.get("TIME_CENTROID"),
+        cols.get("INTERVAL"),
+        cols.get("SCAN_NUMBER"),
+    ) && let (Some(tc_f64), Some(iv_f64)) =
+        (as_f64_slice(time_centroids), as_f64_slice(intervals))
+    {
+        return Ok(rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let chan_sel = channel_selection(&row);
+                SelectedSolveRow {
+                    row_index: row.row_index,
+                    array_id: array_ids[i],
+                    field_id: row.field_id,
+                    observation_id: obs_ids[i],
+                    data_desc_id: row.data_desc_id,
+                    data_spw_id: row.spectral_window_id,
+                    channel_selection: chan_sel,
+                    antenna1: row.antenna1_id,
+                    antenna2: row.antenna2_id,
+                    time_seconds: row.time_mjd_seconds,
+                    time_centroid_seconds: tc_f64[i],
+                    interval_seconds: iv_f64[i],
+                    scan_number: scan_numbers[i],
+                    flag_row: row.flag_row,
+                }
+            })
+            .collect());
+    }
+    rows.into_iter()
+        .map(|row| {
+            let chan_sel = channel_selection(&row);
+            super::selected_solve_row(ms, &row, chan_sel)
+        })
+        .collect()
+}
+
+fn as_f64_slice(values: &RequiredScalarColumnValues) -> Option<Cow<'_, [f64]>> {
+    match values {
+        RequiredScalarColumnValues::Float64(v) => Some(Cow::Borrowed(v.as_slice())),
+        RequiredScalarColumnValues::Float32(v) => {
+            Some(Cow::Owned(v.iter().map(|&x| f64::from(x)).collect()))
+        }
+        _ => None,
+    }
 }

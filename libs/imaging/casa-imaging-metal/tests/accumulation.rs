@@ -1053,3 +1053,115 @@ fn fixed_point_deferred_read_without_complete_publishes_on_cpu() {
         "post-deferred complete: rel_l2={l2_second:e} max={max_second:e}"
     );
 }
+
+#[test]
+fn tg40_and_tg32_hotspot_kernels_match_f64_cpu() {
+    for (label, kind) in [
+        ("spheroidal", Kernels::Spheroidal),
+        ("dense", Kernels::Dense),
+    ] {
+        let mut rng = Rng::new(77);
+        let f64_op = operator_with_precision(kind, Basis::Constant, GridPrecision::F64, &mut rng);
+        let mut rng = Rng::new(77);
+        let f32_op = operator_with_precision(kind, Basis::Constant, GridPrecision::F32, &mut rng);
+        let Some(mut backend) = metal(&f32_op) else {
+            return;
+        };
+        let mut cpu = CpuBackend::new();
+        let [sx, sy] = f32_op.geometry().scale();
+        let mut samples = SampleBuffer::with_capacity(2, 8_192);
+        let mut rng = Rng::new(9912);
+        for i in 0..8_192_usize {
+            // Cluster 85% within +-24 cells of DC so `detect_hot_tile` triggers,
+            // and place 15% beyond +-24 cells to exercise the global spill branch.
+            let span = if i % 20 < 17 { 24.0 } else { 42.0 };
+            let u = rng.signed() * span / sx.abs();
+            let v = rng.signed() * span / sy.abs();
+            let grad = if matches!(kind, Kernels::Dense) {
+                [rng.signed() as f32 * 0.15, rng.signed() as f32 * 0.15]
+            } else {
+                [0.0; 2]
+            };
+            samples.push(
+                Placement {
+                    u,
+                    v,
+                    w: rng.signed() * 2.0,
+                    phase: 0.0,
+                    plane: 0,
+                    spectral: 0.0,
+                    cf: CfKey::new(0, 0),
+                    gradient: grad,
+                    prediction_w_positive: false,
+                },
+                &[
+                    Complex32::new(rng.signed() as f32 * 2.0, rng.signed() as f32 * 2.0),
+                    Complex32::new(rng.signed() as f32 * 2.0, rng.signed() as f32 * 2.0),
+                ],
+                &[rng.unit() as f32 + 0.1, rng.unit() as f32 + 0.1],
+            );
+        }
+        let block = samples.block();
+
+        // 1. SpreadSingleTg40 (`Work::Grid { Mode::Data }`)
+        let data_layout = f32_op.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA);
+        let mut ref_data = f64_op.accumulator(PlaneRange::single(0), None, ModeSet::DATA);
+        let mut act_data = MetalBackend::accumulator(data_layout).unwrap();
+        cpu.apply(
+            &block,
+            f64_op.cf(),
+            Work::Grid {
+                mode: Mode::Data,
+                acc: &mut ref_data,
+            },
+        )
+        .unwrap();
+        backend
+            .apply(
+                &block,
+                f32_op.cf(),
+                Work::Grid {
+                    mode: Mode::Data,
+                    acc: &mut act_data,
+                },
+            )
+            .unwrap();
+        backend.complete().unwrap();
+        let (l2, max) = common::comparison::grid_error_vs_f64(
+            f32::cells(act_data.storage()),
+            f64::cells(ref_data.storage()),
+        );
+        assert!(
+            l2 <= 1.0e-5 && max <= 1.0e-5,
+            "{label} tg40 Data: rel_l2={l2:e} max={max:e}"
+        );
+
+        // 2. SpreadSingleDenseDataPsfTg32 (`apply_data_and_psf_parts`)
+        let dp_layout = f32_op.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA_PSF);
+        let mut ref_dp = f64_op.accumulator(PlaneRange::single(0), None, ModeSet::DATA_PSF);
+        let mut act_dp = MetalBackend::accumulator(dp_layout).unwrap();
+        for mode in [Mode::Data, Mode::Psf] {
+            cpu.apply(
+                &block,
+                f64_op.cf(),
+                Work::Grid {
+                    mode,
+                    acc: &mut ref_dp,
+                },
+            )
+            .unwrap();
+        }
+        backend
+            .apply_data_and_psf_parts(std::slice::from_ref(&block), f32_op.cf(), &mut act_dp, None)
+            .unwrap();
+        backend.complete().unwrap();
+        let (l2, max) = common::comparison::grid_error_vs_f64(
+            f32::cells(act_dp.storage()),
+            f64::cells(ref_dp.storage()),
+        );
+        assert!(
+            l2 <= 1.0e-5 && max <= 1.0e-5,
+            "{label} tg32 Data+PSF: rel_l2={l2:e} max={max:e}"
+        );
+    }
+}

@@ -253,6 +253,7 @@ fn grouped_flags(
                 request,
                 None,
                 super::AveragedAgentInput::default(),
+                false,
             )?,
             (FlagDataMode::Rflag, true) => apply_rflag_flags(
                 table,
@@ -262,6 +263,7 @@ fn grouped_flags(
                 request.rflag_calculate.unwrap_or(calculate),
                 None,
                 super::AveragedAgentInput::default(),
+                false,
             )?,
             (FlagDataMode::Tfcrop, false) => return Err(FlaggingError::MissingTfcropColumn),
             _ => return Err(FlaggingError::UnsupportedCalibrationAgent("rflag")),
@@ -275,7 +277,7 @@ fn grouped_flags(
     } else if request.mode == FlagDataMode::Quack {
         apply_quack_flags(table, &selected.rows, channels, None, request)?
     } else {
-        extend::apply(table, &selected.rows, channels, None, request, &path)?
+        extend::apply(table, &selected.rows, channels, None, request, &path, false)?
     };
     let mut report = summary::report(
         table,

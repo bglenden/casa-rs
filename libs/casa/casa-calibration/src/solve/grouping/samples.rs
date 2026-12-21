@@ -495,22 +495,34 @@ impl DirectGainGather {
 }
 
 pub(super) fn channel_flags(samples: &SolveSamples<'_>) -> Vec<bool> {
+    let mut out = Vec::new();
+    fill_channel_flags(samples, &mut out);
+    out
+}
+
+pub(super) fn fill_channel_flags(samples: &SolveSamples<'_>, out: &mut Vec<bool>) {
+    out.clear();
     let correlations = samples.flags.shape()[0];
     if correlations > 0
         && samples.flags.strides()[0] == 1
         && usize::try_from(samples.flags.strides()[1]) == Ok(correlations)
         && let Some(flags) = samples.flags.as_slice_memory_order()
     {
-        return flags
-            .chunks_exact(correlations)
-            .map(|channel| channel.iter().any(|flag| *flag))
-            .collect();
+        out.reserve(flags.len() / correlations);
+        out.extend(
+            flags
+                .chunks_exact(correlations)
+                .map(|channel| channel.iter().any(|&flag| flag)),
+        );
+        return;
     }
-    samples
-        .flags
-        .axis_iter(Axis(1))
-        .map(|channel| channel.iter().any(|flag| *flag))
-        .collect()
+    out.reserve(samples.flags.ncols());
+    out.extend(
+        samples
+            .flags
+            .axis_iter(Axis(1))
+            .map(|channel| channel.iter().any(|&flag| flag)),
+    );
 }
 
 pub(super) struct SampleAccumulation<'a> {

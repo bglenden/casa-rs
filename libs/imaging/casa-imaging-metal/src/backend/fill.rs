@@ -13,14 +13,14 @@ use casa_imaging_operator::{
 use num_complex::{Complex32, Complex64};
 
 use super::bounds::{BoundsSpec, BoundsTracker};
-use super::fixed::{BlockBounds, table_bound_lut};
+use super::fixed::BlockBounds;
 use super::linear_cube::prepare_linear_cube;
 use super::state::Bucket;
 use super::{Kernel, MetalBackend, ParallelFor, Readback, THREAD_TAPS, device_cells};
 use crate::LinearCubePair;
 use crate::records::{
-    DirtyBatch, LinearPairRecord, MAX_TERMS, P1_PREDICTS, PREDICTS, Params, PredictOutRecord,
-    SampleRecord, TableRecord, Targets, prepare,
+    DirtyBatch, KnownTables, LinearPairRecord, MAX_TERMS, P1_PREDICTS, PREDICTS, Params,
+    PredictOutRecord, SampleRecord, TableRecord, Targets, prepare,
 };
 
 /// Minimum sample count in a ring sub-block before fanning out `prepare`
@@ -40,14 +40,80 @@ struct ChunkBuffers<'a> {
     sources: Option<&'a mut [NativeSource]>,
     pred_out: Option<&'a mut [PredictOutRecord]>,
     pair_out: Option<&'a mut [LinearPairRecord]>,
-    segments: Vec<(usize, Range<usize>)>,
+    segments: &'a [(usize, Range<usize>)],
 }
 
-struct ChunkOutcome {
+/// Reusable per-chunk scratch buffers hoisted out of `fill_chunk`.
+struct ChunkScratch {
     dirty: DirtyBatch,
     bounds: BlockBounds,
-    sumwt: Option<Vec<f64>>,
+    sumwt: Vec<f64>,
     copy: Duration,
+}
+
+impl ChunkScratch {
+    fn new() -> Self {
+        Self {
+            dirty: DirtyBatch::empty(),
+            bounds: BlockBounds::empty(),
+            sumwt: Vec::new(),
+            copy: Duration::ZERO,
+        }
+    }
+}
+
+/// Reusable host preparation and bucketing scratch owned by [`MetalBackend`].
+pub(super) struct FillScratch {
+    lut: Vec<(f32, f32, bool)>,
+    lut_known_len: usize,
+    plan: Vec<SegmentChunk>,
+    chunks: Vec<Mutex<ChunkScratch>>,
+    pub(super) merged_dirty: DirtyBatch,
+    pub(super) merged_bounds: BlockBounds,
+    bucket_counts: Vec<usize>,
+    bucket_offsets: Vec<usize>,
+    bucket_write_pos: Vec<usize>,
+    bucket_ramp_max: Vec<usize>,
+    bucket_bins: Vec<u32>,
+}
+
+impl FillScratch {
+    pub(super) fn new() -> Self {
+        Self {
+            lut: Vec::new(),
+            lut_known_len: 0,
+            plan: Vec::new(),
+            chunks: Vec::new(),
+            merged_dirty: DirtyBatch::empty(),
+            merged_bounds: BlockBounds::empty(),
+            bucket_counts: Vec::new(),
+            bucket_offsets: Vec::new(),
+            bucket_write_pos: Vec::new(),
+            bucket_ramp_max: Vec::new(),
+            bucket_bins: Vec::new(),
+        }
+    }
+}
+
+fn update_table_bound_lut(
+    lut: &mut Vec<(f32, f32, bool)>,
+    lut_known_len: &mut usize,
+    known: &KnownTables,
+) {
+    if *lut_known_len == known.len() {
+        return;
+    }
+    let len = known
+        .values()
+        .map(|t| t.index as usize + 1)
+        .max()
+        .unwrap_or(0);
+    lut.clear();
+    lut.resize(len, (0.0_f32, 0.0_f32, false));
+    for t in known.values() {
+        lut[t.index as usize] = (t.max_tap_abs, t.max_tap_l1, t.dense);
+    }
+    *lut_known_len = known.len();
 }
 
 /// Optional fixed-point bound-scanning configuration passed into `fill`.
@@ -61,7 +127,8 @@ impl MetalBackend {
     /// Write the records, values, weights, inverse norms, and optional native
     /// sources or prediction output records of `segments` into ring slot
     /// `slot`, optionally fanning chunks across `parallel`, and build the
-    /// sub-block's W-plane support buckets.
+    /// sub-block's W-plane support buckets. Results land in
+    /// `self.fill_scratch.merged_dirty` and `self.fill_scratch.merged_bounds`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn fill(
         &mut self,
@@ -73,26 +140,14 @@ impl MetalBackend {
         linear_pairs: Option<&[&[LinearCubePair]]>,
         segments: &[(usize, Range<usize>)],
         targets: &Targets<'_>,
-        mut sumwt: Option<&mut [f64]>,
+        sumwt: Option<&mut [f64]>,
         scan: Option<FillScan<'_>>,
         parallel: Option<ParallelFor<'_>>,
-    ) -> Result<(DirtyBatch, BlockBounds), OperatorError> {
+    ) -> Result<(), OperatorError> {
         let npol = parts[0].npol;
         let count = segments.iter().map(|(_, range)| range.len()).sum::<usize>();
+        ensure_slot_capacity(self.device, &mut self.ring[slot], count, npol)?;
         let slot_ref = &mut self.ring[slot];
-        if slot_ref.capacity < count || slot_ref.npol != npol {
-            let capacity = count.max(slot_ref.capacity);
-            let device = self.device;
-            slot_ref.records = device.buffer(capacity * size_of::<SampleRecord>())?;
-            slot_ref.values = device.buffer(capacity * npol * size_of::<Complex32>())?;
-            slot_ref.weights = device.buffer(capacity * npol * size_of::<f32>())?;
-            slot_ref.norms = device.buffer(capacity * npol * size_of::<Complex32>())?;
-            slot_ref.out = device.buffer(capacity * npol * size_of::<Complex32>())?;
-            slot_ref.sources = device.buffer(capacity * size_of::<NativeSource>())?;
-            slot_ref.order = device.buffer(capacity * size_of::<u32>())?;
-            slot_ref.capacity = capacity;
-            slot_ref.npol = npol;
-        }
         let forward = matches!(
             kernel,
             Kernel::Predict
@@ -101,10 +156,10 @@ impl MetalBackend {
                 | Kernel::PredictAndGridResidual
         );
         let records = slot_ref.records.slice_mut::<SampleRecord>(count);
-        let mut norms = forward.then(|| slot_ref.norms.slice_mut::<Complex32>(count * npol));
+        let norms = forward.then(|| slot_ref.norms.slice_mut::<Complex32>(count * npol));
         let values = slot_ref.values.slice_mut::<Complex32>(count * npol);
         let weights = slot_ref.weights.slice_mut::<f32>(count * npol);
-        let (mut sources, mut pred_out, mut pair_out) = match kernel {
+        let (sources, pred_out, pair_out) = match kernel {
             Kernel::NativeResidual => (
                 Some(slot_ref.sources.slice_mut::<NativeSource>(count)),
                 None,
@@ -125,99 +180,52 @@ impl MetalBackend {
         let kernel_cf = cf;
         let stage_timing = self.stage_timing;
         let scan_ref = scan.as_ref();
+        let scratch = &mut self.fill_scratch;
 
         let sumwt_len = sumwt.as_ref().map_or(0, |s| s.len());
-        let plan = parallel
+        let parallel_plan = parallel
             .filter(|_| count >= PARALLEL_FILL_MIN_SAMPLES)
-            .map(|pf| (pf, split_segments(segments, count, sumwt_len)))
-            .filter(|(_, p)| p.len() > 1);
-        let (dirty, bounds) = if let Some((parallel_for, plan)) = plan {
-            let values_per_sample = if kernel == Kernel::PredictNative {
-                1
-            } else {
-                npol
-            };
-            let mut chunks = carve_chunk_buffers(
-                &plan,
+            .and_then(|pf| {
+                let n = split_segments_into(segments, count, sumwt_len, &mut scratch.plan);
+                (n > 1).then_some((pf, n))
+            });
+        let copy = if let Some((parallel_for, chunk_count)) = parallel_plan {
+            fill_parallel(
+                &self.kernels,
+                parallel_for,
+                chunk_count,
+                kernel_cf,
+                kernel,
+                parts,
+                cell_indices,
+                linear_pairs,
+                targets,
+                sumwt,
+                sumwt_len,
                 records,
-                norms.as_deref_mut(),
+                norms,
                 values,
                 weights,
-                sources.as_deref_mut(),
-                pred_out.as_deref_mut(),
-                pair_out.as_deref_mut(),
+                sources,
+                pred_out,
+                pair_out,
                 npol,
-                values_per_sample,
-            );
-            let outcomes: Vec<Mutex<Option<ChunkOutcome>>> =
-                (0..chunks.len()).map(|_| Mutex::new(None)).collect();
-            let slots: Vec<Mutex<Option<ChunkBuffers<'_>>>> =
-                chunks.drain(..).map(|c| Mutex::new(Some(c))).collect();
-            self.kernels.with_known(|known| {
-                let lut = scan_ref.map(|_| table_bound_lut(known));
-                let lut_slice = lut.as_deref();
-                parallel_for(slots.len(), &|idx| {
-                    let mut buf = slots[idx]
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .take()
-                        .expect("each parallel fill chunk runs once");
-                    let mut local_sumwt = (sumwt_len > 0).then(|| vec![0.0_f64; sumwt_len]);
-                    let (dirty, bounds, copy) = fill_chunk(
-                        kernel_cf,
-                        known,
-                        kernel,
-                        parts,
-                        cell_indices,
-                        linear_pairs,
-                        &buf.segments,
-                        targets,
-                        local_sumwt.as_deref_mut(),
-                        buf.records,
-                        buf.norms.as_deref_mut(),
-                        buf.values,
-                        buf.weights,
-                        buf.sources.as_deref_mut(),
-                        buf.pred_out.as_deref_mut(),
-                        buf.pair_out.as_deref_mut(),
-                        npol,
-                        scan_ref,
-                        lut_slice,
-                        stage_timing,
-                    );
-                    *outcomes[idx].lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some(ChunkOutcome {
-                            dirty,
-                            bounds,
-                            sumwt: local_sumwt,
-                            copy,
-                        });
-                });
-            });
-            let mut merged = DirtyBatch::empty();
-            let mut merged_bounds = BlockBounds::empty();
-            let mut max_copy = Duration::ZERO;
-            for outcome in outcomes {
-                let outcome = outcome
-                    .into_inner()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .expect("every parallel fill chunk completed");
-                merged.merge(&outcome.dirty);
-                merged_bounds.merge(&outcome.bounds);
-                max_copy = max_copy.max(outcome.copy);
-                if let (Some(dst), Some(src)) = (sumwt.as_deref_mut(), outcome.sumwt) {
-                    for (acc, value) in dst.iter_mut().zip(src) {
-                        *acc += value;
-                    }
-                }
-            }
-            if stage_timing {
-                self.usage.copy += max_copy;
-            }
-            (merged, merged_bounds)
+                scan_ref,
+                stage_timing,
+                scratch,
+            )
         } else {
-            let (dirty, bounds, copy) = self.kernels.with_known(|known| {
-                let lut = scan_ref.map(|_| table_bound_lut(known));
+            let lut_vec = &mut scratch.lut;
+            let lut_known_len = &mut scratch.lut_known_len;
+            let merged_dirty = &mut scratch.merged_dirty;
+            let merged_bounds = &mut scratch.merged_bounds;
+            self.kernels.with_known(|known| {
+                let lut_slice = if scan_ref.is_some() {
+                    update_table_bound_lut(lut_vec, lut_known_len, known);
+                    Some(lut_vec.as_slice())
+                } else {
+                    None
+                };
                 fill_chunk(
                     kernel_cf,
                     known,
@@ -237,20 +245,22 @@ impl MetalBackend {
                     pair_out,
                     npol,
                     scan_ref,
-                    lut.as_deref(),
+                    lut_slice,
                     stage_timing,
+                    merged_dirty,
+                    merged_bounds,
                 )
-            });
-            if stage_timing {
-                self.usage.copy += copy;
-            }
-            (dirty, bounds)
+            })
         };
+        if stage_timing {
+            self.usage.copy += copy;
+        }
 
         let kernel_state = self.kernels.read_state();
         let slot_ref = &mut self.ring[slot];
         let records = slot_ref.records.slice::<SampleRecord>(count);
         let order = slot_ref.order.slice_mut::<u32>(count);
+        let hot_target = hot_tile_target(kernel, targets);
         build_buckets(
             kernel,
             records,
@@ -258,9 +268,11 @@ impl MetalBackend {
             kernel_state.widest,
             kernel_state.ramp_stride,
             order,
+            hot_target,
             &mut slot_ref.buckets,
+            scratch,
         );
-        Ok((dirty, bounds))
+        Ok(())
     }
 
     /// Grid both `Mode::Data` and `Mode::Psf` from `parts` into `acc`, fusing
@@ -373,6 +385,223 @@ impl MetalBackend {
     }
 }
 
+/// Minimum samples in a single-lane bucket before probing for a central
+/// `40×40` hotspot tile (`>= 25%` of strided samples centred in the tile).
+const HOT_TILE_MIN_SAMPLES: usize = 4096;
+const HOT_TILE_PROBES: usize = 1024;
+
+#[allow(clippy::too_many_arguments)]
+fn fill_parallel(
+    kernels: &super::kernels::DeviceKernels,
+    parallel_for: ParallelFor<'_>,
+    chunk_count: usize,
+    kernel_cf: &dyn ConvolutionFunctionSet,
+    kernel: Kernel,
+    parts: &[SampleBlock<'_>],
+    cell_indices: Option<&[&[u32]]>,
+    linear_pairs: Option<&[&[LinearCubePair]]>,
+    targets: &Targets<'_>,
+    mut sumwt: Option<&mut [f64]>,
+    sumwt_len: usize,
+    records: &mut [SampleRecord],
+    norms: Option<&mut [Complex32]>,
+    values: &mut [Complex32],
+    weights: &mut [f32],
+    sources: Option<&mut [NativeSource]>,
+    pred_out: Option<&mut [PredictOutRecord]>,
+    pair_out: Option<&mut [LinearPairRecord]>,
+    npol: usize,
+    scan_ref: Option<&FillScan<'_>>,
+    stage_timing: bool,
+    scratch: &mut FillScratch,
+) -> Duration {
+    let values_per_sample = if kernel == Kernel::PredictNative {
+        1
+    } else {
+        npol
+    };
+    while scratch.chunks.len() < chunk_count {
+        scratch.chunks.push(Mutex::new(ChunkScratch::new()));
+    }
+    let plan_slice = &scratch.plan[..chunk_count];
+    let mut chunks = carve_chunk_buffers(
+        plan_slice,
+        records,
+        norms,
+        values,
+        weights,
+        sources,
+        pred_out,
+        pair_out,
+        npol,
+        values_per_sample,
+    );
+    let slots: Vec<Mutex<Option<ChunkBuffers<'_>>>> =
+        chunks.drain(..).map(|c| Mutex::new(Some(c))).collect();
+    let chunk_scratch = &scratch.chunks[..chunk_count];
+    let lut_vec = &mut scratch.lut;
+    let lut_known_len = &mut scratch.lut_known_len;
+    kernels.with_known(|known| {
+        let lut_slice = if scan_ref.is_some() {
+            update_table_bound_lut(lut_vec, lut_known_len, known);
+            Some(lut_vec.as_slice())
+        } else {
+            None
+        };
+        parallel_for(slots.len(), &|idx| {
+            let mut buf = slots[idx]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+                .expect("each parallel fill chunk runs once");
+            let mut sc = chunk_scratch[idx]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let ChunkScratch {
+                dirty,
+                bounds,
+                sumwt: sc_sumwt,
+                copy,
+            } = &mut *sc;
+            let local_sumwt = if sumwt_len > 0 {
+                sc_sumwt.clear();
+                sc_sumwt.resize(sumwt_len, 0.0_f64);
+                Some(sc_sumwt.as_mut_slice())
+            } else {
+                None
+            };
+            *copy = fill_chunk(
+                kernel_cf,
+                known,
+                kernel,
+                parts,
+                cell_indices,
+                linear_pairs,
+                buf.segments,
+                targets,
+                local_sumwt,
+                buf.records,
+                buf.norms.as_deref_mut(),
+                buf.values,
+                buf.weights,
+                buf.sources.as_deref_mut(),
+                buf.pred_out.as_deref_mut(),
+                buf.pair_out.as_deref_mut(),
+                npol,
+                scan_ref,
+                lut_slice,
+                stage_timing,
+                dirty,
+                bounds,
+            );
+        });
+    });
+    reset_merged_targets(
+        targets,
+        scan_ref,
+        &mut scratch.merged_dirty,
+        &mut scratch.merged_bounds,
+    );
+    let mut max_copy = Duration::ZERO;
+    for sc_mutex in &mut scratch.chunks[..chunk_count] {
+        let sc = sc_mutex.get_mut().unwrap_or_else(PoisonError::into_inner);
+        scratch.merged_dirty.merge(&sc.dirty);
+        scratch.merged_bounds.merge(&sc.bounds);
+        max_copy = max_copy.max(sc.copy);
+        if let Some(dst) = sumwt.as_deref_mut() {
+            for (acc, &value) in dst.iter_mut().zip(&sc.sumwt) {
+                *acc += value;
+            }
+        }
+    }
+    max_copy
+}
+
+fn ensure_slot_capacity(
+    device: &crate::device::Device,
+    slot_ref: &mut super::state::Slot,
+    count: usize,
+    npol: usize,
+) -> Result<(), OperatorError> {
+    if slot_ref.capacity < count || slot_ref.npol != npol {
+        let capacity = count.max(slot_ref.capacity);
+        slot_ref.records = device.buffer(capacity * size_of::<SampleRecord>())?;
+        slot_ref.values = device.buffer(capacity * npol * size_of::<Complex32>())?;
+        slot_ref.weights = device.buffer(capacity * npol * size_of::<f32>())?;
+        slot_ref.norms = device.buffer(capacity * npol * size_of::<Complex32>())?;
+        slot_ref.out = device.buffer(capacity * npol * size_of::<Complex32>())?;
+        slot_ref.sources = device.buffer(capacity * size_of::<NativeSource>())?;
+        slot_ref.order = device.buffer(capacity * size_of::<u32>())?;
+        slot_ref.capacity = capacity;
+        slot_ref.npol = npol;
+    }
+    Ok(())
+}
+
+fn hot_tile_target(kernel: Kernel, targets: &Targets<'_>) -> Option<[u32; 2]> {
+    if !matches!(kernel, Kernel::Spread | Kernel::SpreadDataPsf) {
+        return None;
+    }
+    let (layout, terms) = targets.adjoint.as_ref()?;
+    let tile = layout.tile();
+    let grid_shape = layout.geometry().grid_shape();
+    let psf_ok =
+        kernel != Kernel::SpreadDataPsf || targets.psf_terms.as_ref().is_some_and(|p| p.len() == 1);
+    if layout.planes().len() != 1
+        || layout.pols() != 1
+        || terms.len() != 1
+        || !psf_ok
+        || tile.shape[0] < 40
+        || tile.shape[1] < 40
+    {
+        return None;
+    }
+    let dc_x = (grid_shape[0] / 2) as i64 - tile.origin[0] as i64;
+    let dc_y = (grid_shape[1] / 2) as i64 - tile.origin[1] as i64;
+    Some([
+        (dc_x - 20).clamp(0, tile.shape[0] as i64 - 40) as u32,
+        (dc_y - 20).clamp(0, tile.shape[1] as i64 - 40) as u32,
+    ])
+}
+
+fn detect_hot_tile(
+    records: &[SampleRecord],
+    order: &[u32],
+    offset: usize,
+    len: usize,
+    use_order: bool,
+    candidate: Option<[u32; 2]>,
+) -> Option<[u32; 2]> {
+    let [tx0, ty0] = candidate?;
+    if len < HOT_TILE_MIN_SAMPLES {
+        return None;
+    }
+    let step = (len / HOT_TILE_PROBES).max(1);
+    let mut sampled = 0_usize;
+    let mut hits = 0_usize;
+    let mut pos = 0_usize;
+    while pos < len {
+        let idx = if use_order {
+            order[offset + pos] as usize
+        } else {
+            offset + pos
+        };
+        let rec = &records[idx];
+        // Check approximate tap centre (`origin + 3`) inside `[tx0..tx0+40, ty0..ty0+40]`.
+        let cx = rec.origin[0].wrapping_add(3);
+        let cy = rec.origin[1].wrapping_add(3);
+        if rec.plane == 0
+            && (cx.wrapping_sub(tx0 as i32) as u32) < 40
+            && (cy.wrapping_sub(ty0 as i32) as u32) < 40
+        {
+            hits += 1;
+        }
+        sampled += 1;
+        pos += step;
+    }
+    (hits * 4 >= sampled).then_some([tx0, ty0])
+}
+
 /// Partition `records` into support buckets:
 /// - Fast path: if every uploaded table fits in single-lane (`widest <= THREAD_TAPS`)
 ///   and (for `SpreadDataPsf`) all tables share the same separable/dense class,
@@ -384,6 +613,7 @@ impl MetalBackend {
 ///   3. One SIMD-group bucket per distinct large-support `table` (`max_taps > 81`)
 ///      so every threadgroup runs homogeneous W-plane supports with hot L2 CF reuse
 ///      and preserves golden-ratio `permutation_stride` within each bucket.
+#[allow(clippy::too_many_arguments)]
 fn build_buckets(
     kernel: Kernel,
     records: &[SampleRecord],
@@ -391,7 +621,9 @@ fn build_buckets(
     widest: usize,
     global_ramp_stride: usize,
     order: &mut [u32],
+    hot_target: Option<[u32; 2]>,
     buckets: &mut Vec<Bucket>,
+    scratch: &mut FillScratch,
 ) {
     buckets.clear();
     let count = records.len();
@@ -412,6 +644,7 @@ fn build_buckets(
         let uniform_sep = tables.iter().all(|&t| is_separable_fast(t));
         let uniform_dense = tables.iter().all(|&t| !is_separable_fast(t));
         if kernel != Kernel::SpreadDataPsf || uniform_sep || uniform_dense {
+            let hot_tile = detect_hot_tile(records, order, 0, count, false, hot_target);
             buckets.push(Bucket {
                 offset: 0,
                 len: count,
@@ -419,6 +652,7 @@ fn build_buckets(
                 separable: uniform_sep,
                 ramp_stride: 0,
                 use_order: false,
+                hot_tile,
             });
             return;
         }
@@ -432,8 +666,13 @@ fn build_buckets(
     let num_tables = tables.len();
     // Bucket IDs: 0 = small separable, 1 = small dense, 2 + table_idx = large table bucket.
     let total_bins = 2 + num_tables;
-    let mut counts = vec![0_usize; total_bins];
-    let mut ramp_max = vec![0_usize; num_tables];
+    scratch.bucket_counts.clear();
+    scratch.bucket_counts.resize(total_bins, 0);
+    scratch.bucket_ramp_max.clear();
+    scratch.bucket_ramp_max.resize(num_tables, 0);
+    if scratch.bucket_bins.len() < count {
+        scratch.bucket_bins.resize(count, 0);
+    }
 
     let classify = |rec: &SampleRecord| -> (usize, usize) {
         let t = tables[rec.table as usize];
@@ -462,8 +701,12 @@ fn build_buckets(
         }
     };
 
-    for rec in records {
+    let counts = &mut scratch.bucket_counts;
+    let ramp_max = &mut scratch.bucket_ramp_max;
+    let bins = &mut scratch.bucket_bins[..count];
+    for (i, rec) in records.iter().enumerate() {
         let (bin, r_stride) = classify(rec);
+        bins[i] = bin as u32;
         counts[bin] += 1;
         if bin >= 2 {
             let tidx = bin - 2;
@@ -471,49 +714,73 @@ fn build_buckets(
         }
     }
 
-    let mut offsets = vec![0_usize; total_bins];
+    scratch.bucket_offsets.clear();
+    scratch.bucket_offsets.resize(total_bins, 0);
     let mut cursor = 0_usize;
-    for bin in 0..total_bins {
-        offsets[bin] = cursor;
-        cursor += counts[bin];
+    for (offset, &bin_count) in scratch.bucket_offsets.iter_mut().zip(counts.iter()) {
+        *offset = cursor;
+        cursor += bin_count;
     }
-    let mut write_pos = offsets.clone();
-    for (i, rec) in records.iter().enumerate() {
-        let (bin, _) = classify(rec);
-        order[write_pos[bin]] = i as u32;
-        write_pos[bin] += 1;
+    scratch.bucket_write_pos.clear();
+    scratch
+        .bucket_write_pos
+        .extend_from_slice(&scratch.bucket_offsets);
+    let write_pos = &mut scratch.bucket_write_pos;
+    for (i, &bin) in bins.iter().enumerate() {
+        let b = bin as usize;
+        order[write_pos[b]] = i as u32;
+        write_pos[b] += 1;
     }
 
     if counts[0] > 0 {
+        let hot_tile = detect_hot_tile(
+            records,
+            order,
+            scratch.bucket_offsets[0],
+            counts[0],
+            true,
+            hot_target,
+        );
         buckets.push(Bucket {
-            offset: offsets[0],
+            offset: scratch.bucket_offsets[0],
             len: counts[0],
             single: true,
             separable: true,
             ramp_stride: 0,
             use_order: true,
+            hot_tile,
         });
     }
     if counts[1] > 0 {
+        let hot_tile = detect_hot_tile(
+            records,
+            order,
+            scratch.bucket_offsets[1],
+            counts[1],
+            true,
+            hot_target,
+        );
         buckets.push(Bucket {
-            offset: offsets[1],
+            offset: scratch.bucket_offsets[1],
             len: counts[1],
             single: true,
             separable: false,
             ramp_stride: 0,
             use_order: true,
+            hot_tile,
         });
     }
     for tidx in 0..num_tables {
         let len = counts[2 + tidx];
         if len > 0 {
             buckets.push(Bucket {
-                offset: offsets[2 + tidx],
+                offset: scratch.bucket_offsets[2 + tidx],
                 len,
                 single: false,
                 separable: is_separable_fast(tables[tidx]) && ramp_max[tidx] == 0,
                 ramp_stride: ramp_max[tidx].min(global_ramp_stride),
                 use_order: true,
+                hot_tile: None,
             });
         }
     }
@@ -522,40 +789,71 @@ fn build_buckets(
 type SegmentChunk = (usize, Vec<(usize, Range<usize>)>);
 
 /// Partition `segments` (whose total length is `total`) into balanced
-/// `(chunk_sample_count, chunk_segments)` entries.
-fn split_segments(
+/// `(chunk_sample_count, chunk_segments)` entries inside `plan`, reusing inner
+/// segment `Vec` capacities across calls; returns the active chunk count.
+fn split_segments_into(
     segments: &[(usize, Range<usize>)],
     total: usize,
     sumwt_len: usize,
-) -> Vec<SegmentChunk> {
+    plan: &mut Vec<SegmentChunk>,
+) -> usize {
     let max_chunks = if sumwt_len > LARGE_SUMWT_LEN { 4 } else { 8 };
     let target = (total / PARALLEL_CHUNK_SAMPLES).clamp(2, max_chunks);
     let chunk_size = total.div_ceil(target);
-    let mut plan = Vec::with_capacity(target);
+    if plan.len() < target {
+        plan.resize_with(target, || (0, Vec::new()));
+    }
+    let mut chunk_idx = 0_usize;
     let mut cur_len = 0_usize;
-    let mut cur_segs = Vec::new();
+    plan[0].1.clear();
     for (part, range) in segments {
         let mut start = range.start;
         while start < range.end {
             let take = (range.end - start).min(chunk_size - cur_len);
-            cur_segs.push((*part, start..start + take));
+            plan[chunk_idx].1.push((*part, start..start + take));
             cur_len += take;
             start += take;
             if cur_len == chunk_size {
-                plan.push((cur_len, std::mem::take(&mut cur_segs)));
+                plan[chunk_idx].0 = cur_len;
+                chunk_idx += 1;
                 cur_len = 0;
+                if chunk_idx == plan.len() {
+                    plan.push((0, Vec::new()));
+                } else {
+                    plan[chunk_idx].1.clear();
+                }
             }
         }
     }
     if cur_len > 0 {
-        plan.push((cur_len, cur_segs));
+        plan[chunk_idx].0 = cur_len;
+        chunk_idx += 1;
     }
-    plan
+    chunk_idx
+}
+
+fn reset_merged_targets(
+    targets: &Targets<'_>,
+    scan: Option<&FillScan<'_>>,
+    dirty: &mut DirtyBatch,
+    bounds: &mut BlockBounds,
+) {
+    match &targets.adjoint {
+        Some((layout, _)) => {
+            dirty.reset_for(layout.planes().len(), layout.tile().shape.map(|n| n as u32));
+        }
+        None => dirty.reset_for(0, [0, 0]),
+    }
+    if let Some(sc) = scan {
+        bounds.reset_for(sc.num_blocks);
+    } else {
+        bounds.reset_for(0);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn carve_chunk_buffers<'a>(
-    plan: &[SegmentChunk],
+    plan: &'a [SegmentChunk],
     mut records: &'a mut [SampleRecord],
     mut norms: Option<&'a mut [Complex32]>,
     mut values: &'a mut [Complex32],
@@ -603,7 +901,7 @@ fn carve_chunk_buffers<'a>(
             sources: src,
             pred_out: po,
             pair_out: lp,
-            segments: segs.clone(),
+            segments: segs.as_slice(),
         });
     }
     out
@@ -612,7 +910,7 @@ fn carve_chunk_buffers<'a>(
 #[allow(clippy::too_many_arguments)]
 fn fill_chunk(
     kernel_cf: &dyn ConvolutionFunctionSet,
-    known: &crate::records::KnownTables,
+    known: &KnownTables,
     kernel: Kernel,
     parts: &[SampleBlock<'_>],
     cell_indices: Option<&[&[u32]]>,
@@ -631,14 +929,10 @@ fn fill_chunk(
     scan: Option<&FillScan<'_>>,
     lut: Option<&[(f32, f32, bool)]>,
     stage_timing: bool,
-) -> (DirtyBatch, BlockBounds, Duration) {
-    let mut dirty = match &targets.adjoint {
-        Some((layout, _)) => {
-            DirtyBatch::new(layout.planes().len(), layout.tile().shape.map(|n| n as u32))
-        }
-        None => DirtyBatch::empty(),
-    };
-    let mut bounds = scan.map_or_else(BlockBounds::empty, |sc| BlockBounds::new(sc.num_blocks));
+    dirty: &mut DirtyBatch,
+    bounds: &mut BlockBounds,
+) -> Duration {
+    reset_merged_targets(targets, scan, dirty, bounds);
     let mut tracker = match (scan, lut) {
         (Some(sc), Some(lut)) => {
             let p = sc.params;
@@ -658,7 +952,7 @@ fn fill_chunk(
                     model_info: sc.model_info,
                     lut,
                 },
-                &mut bounds,
+                bounds,
             ))
         }
         _ => None,
@@ -679,7 +973,7 @@ fn fill_chunk(
                 sumwt.as_deref_mut(),
                 &mut records[here.clone()],
                 &mut pair_out.as_deref_mut().expect("linear cube pair buffer")[here.clone()],
-                &mut dirty,
+                dirty,
                 tracker.as_mut(),
             );
         } else {
@@ -692,7 +986,7 @@ fn fill_chunk(
                 sumwt.as_deref_mut(),
                 &mut records[here.clone()],
                 norms.as_deref_mut().map(|norms| &mut norms[cells.clone()]),
-                &mut dirty,
+                dirty,
                 tracker.as_mut(),
             );
         }
@@ -770,7 +1064,7 @@ fn fill_chunk(
     if let Some(tracker) = tracker {
         tracker.finish();
     }
-    (dirty, bounds, copy)
+    copy
 }
 
 #[cfg(test)]

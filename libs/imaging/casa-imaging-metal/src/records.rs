@@ -1173,6 +1173,17 @@ pub(crate) fn accumulate_sumwt(
 ) {
     let max_terms = terms.len().max(psf_terms.map_or(0, Range::len));
     spectral_powers(powers, placement.spectral, max_terms);
+    let mut hold = CellHold::new();
+    let clipped_taps = if kept.is_some() && routes.iter().any(|r| weights[r.vpol] != 0.0) {
+        Some(
+            TapUse::Grid(mode)
+                .taps(cf, placement.cf, &mut hold)
+                .expect("a sectioned set lends the taps it grids with"),
+        )
+    } else {
+        None
+    };
+    let mut last_clipped_sum: Option<(u8, Complex64)> = None;
     for &Route {
         gpol,
         vpol,
@@ -1184,13 +1195,15 @@ pub(crate) fn accumulate_sumwt(
             continue;
         }
         let sum = match kept {
-            Some(cells) => {
-                let mut hold = CellHold::new();
-                let taps = TapUse::Grid(mode)
-                    .taps(cf, placement.cf, &mut hold)
-                    .expect("a sectioned set lends the taps it grids with");
-                clipped_kernel_sum(&taps, location, cells, m, conjugate)
-            }
+            Some(cells) => match last_clipped_sum {
+                Some((prev_m, prev_sum)) if prev_m == m => prev_sum,
+                _ => {
+                    let taps = clipped_taps.as_ref().expect("fetched for nonzero weight");
+                    let s = clipped_kernel_sum(taps, location, cells, m, conjugate);
+                    last_clipped_sum = Some((m, s));
+                    s
+                }
+            },
             None => table.norm(location, m, conjugate),
         };
         let norm = match rule {

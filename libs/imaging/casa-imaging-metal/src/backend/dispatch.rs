@@ -247,6 +247,20 @@ fn bind_common_buffers(
     }
 }
 
+/// Per-threadgroup hotspot tile coordinates passed via `setBytes(..., 17)`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct HotTileParams {
+    tile_x0: u32,
+    tile_y0: u32,
+    chunk_iters: u32,
+    _pad: u32,
+}
+
+const HOT_TILE_CHUNK_ITERS: u32 = 4;
+const TG40_BYTES: usize = 40 * 40 * 2 * size_of::<u32>();
+const TG32_BYTES: usize = 32 * 32 * 2 * size_of::<u32>();
+
 #[allow(clippy::too_many_arguments)]
 fn encode_bucket(
     device: &crate::device::Device,
@@ -260,7 +274,24 @@ fn encode_bucket(
     fixed_point: bool,
     accumulating: bool,
 ) -> Result<(), OperatorError> {
-    let kind = match (kernel, bucket.single, bucket.separable) {
+    let hot_tile = bucket.hot_tile.filter(|_| {
+        fixed_point
+            && single_route
+            && params.term_count == 1
+            && params.native == 0
+            && (kernel == Kernel::Spread
+                || (kernel == Kernel::SpreadDataPsf && params.psf_term_count == 1))
+    });
+    let hot_kind = hot_tile.and(match (kernel, bucket.single) {
+        (Kernel::Spread, true) if TG40_BYTES <= device.max_tg_bytes => {
+            Some(KernelKind::SpreadSingleTg40)
+        }
+        (Kernel::SpreadDataPsf, true) if 2 * TG32_BYTES <= device.max_tg_bytes => {
+            Some(KernelKind::SpreadSingleDenseDataPsfTg32)
+        }
+        _ => None,
+    });
+    let kind = hot_kind.unwrap_or(match (kernel, bucket.single, bucket.separable) {
         (Kernel::Spread | Kernel::NativeResidual, true, _) => KernelKind::SpreadSingle,
         (Kernel::Spread | Kernel::NativeResidual, false, _) => KernelKind::Spread,
         (Kernel::SpreadDataPsf, true, true) => KernelKind::SpreadSingleDataPsf,
@@ -275,7 +306,7 @@ fn encode_bucket(
         (Kernel::LinearCubeResidual, true, _) => KernelKind::LinearCubeResidualSingle,
         (Kernel::LinearCubeResidual, false, _) => KernelKind::LinearCubeResidual,
         (Kernel::NativeModel, _, _) => unreachable!("handled by caller"),
-    };
+    });
     let bucket_ramped = has_ramp && !bucket.separable;
     let key = PsoKey::new(
         kind,
@@ -298,7 +329,20 @@ fn encode_bucket(
 
     let (lanes, samples_per_group, threads, ramp_bytes, state_bytes) = if bucket.single {
         params.ramp_stride = 0;
-        (1, pipeline.threads, pipeline.threads, None, None)
+        let (spg, b0, b1) = match hot_kind {
+            Some(KernelKind::SpreadSingleTg40) => (
+                pipeline.threads * HOT_TILE_CHUNK_ITERS as usize,
+                Some(TG40_BYTES),
+                None,
+            ),
+            Some(KernelKind::SpreadSingleDenseDataPsfTg32) => (
+                pipeline.threads * HOT_TILE_CHUNK_ITERS as usize,
+                Some(TG32_BYTES),
+                Some(TG32_BYTES),
+            ),
+            _ => (pipeline.threads, None, None),
+        };
+        (1, spg, pipeline.threads, b0, b1)
     } else {
         let stride = if bucket_ramped {
             bucket.ramp_stride.max(1)
@@ -349,6 +393,27 @@ fn encode_bucket(
 
     encoder.setComputePipelineState(&pipeline.state);
     set_params(encoder, &params);
+    if let (Some(kind), Some([tx0, ty0])) = (hot_kind, hot_tile) {
+        let shift = if kind == KernelKind::SpreadSingleDenseDataPsfTg32 {
+            4
+        } else {
+            0
+        };
+        let ht = HotTileParams {
+            tile_x0: tx0 + shift,
+            tile_y0: ty0 + shift,
+            chunk_iters: HOT_TILE_CHUNK_ITERS,
+            _pad: 0,
+        };
+        // SAFETY: Metal copies the 16-byte `HotTileParams` during the call.
+        unsafe {
+            encoder.setBytes_length_atIndex(
+                std::ptr::NonNull::from(&ht).cast(),
+                size_of::<HotTileParams>(),
+                17,
+            );
+        }
+    }
     if let Some(bytes) = ramp_bytes {
         // SAFETY: multi-lane ramped PSOs use `[[threadgroup(0)]]`, and `bytes`
         // is nonzero and 16-byte aligned.

@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use casa_imaging_metal::LinearCubePair;
-use casa_imaging_operator::{CpuBackend, KernelNormalisation, SampleBuffer};
+use casa_imaging_operator::{CpuBackend, HermitianSymmetry, KernelNormalisation, SampleBuffer};
 use num_complex::Complex32;
 
 use super::CHUNKS_PER_WORKER;
@@ -294,6 +294,9 @@ pub(in crate::pass) fn uses_fused_linear_metal_residual(
             domains,
             [domain]
                 if domain.operator.cf().normalisation() != KernelNormalisation::KernelSum
+                    && !domain.operator.cf().pointing_ramp()
+                    && domain.operator.cf().hermitian_symmetry() == HermitianSymmetry::Even
+                    && domain.operator.basis().planes() < u32::from(LinearCubePair::UNUSED_PLANE)
                     && domain
                         .resampler
                         .supports_fused_linear_residual(native_spacing_hz)

@@ -2,12 +2,33 @@
 
 use super::*;
 
-pub(super) struct IonosphereAntennaSpectrum {
-    pub(super) delay_cs: Vec<(f64, f64)>,
-    pub(super) rot_sc: Vec<(f32, f32)>,
+pub(super) enum IonosphereAntennaSpectrum {
+    Linear {
+        delay_cs: Vec<(f64, f64)>,
+        rot_sc: Vec<(f32, f32)>,
+    },
+    Circular {
+        receptor_cs: Vec<[(f64, f64); 2]>,
+    },
 }
 
-type IonosphereSpectrumKey = (usize, i32, i32, i32, u64, bool, u64, u64);
+impl IonosphereAntennaSpectrum {
+    fn byte_len(&self) -> usize {
+        match self {
+            Self::Linear { delay_cs, rot_sc } => {
+                delay_cs.len() * std::mem::size_of::<(f64, f64)>()
+                    + rot_sc.len() * std::mem::size_of::<(f32, f32)>()
+            }
+            Self::Circular { receptor_cs } => {
+                receptor_cs.len() * std::mem::size_of::<[(f64, f64); 2]>()
+            }
+        }
+    }
+}
+
+/// `(table_ptr, data_spw_id, field_id, antenna, time_bits, mode_bits, tec_bits, height_bits)`
+/// where `mode_bits` packs `forward` (bit 0) and `circular` (bit 1).
+type IonosphereSpectrumKey = (usize, i32, i32, i32, u64, u8, u64, u64);
 
 pub(super) struct CachedMaterializedGrid {
     source: Arc<CalibrationGrid>,
@@ -40,7 +61,8 @@ pub(crate) struct RowGeometryCache {
 // wide spectral-line datasets.
 const BOUNDED_GEOMETRY_CACHE_CAP: usize = 16_384;
 const BOUNDED_GRID_CACHE_CAP: usize = 2_048;
-const BOUNDED_IONOSPHERE_SPECTRUM_CAP: usize = 256;
+const BOUNDED_IONOSPHERE_SPECTRUM_CAP: usize = 4_096;
+const BOUNDED_IONOSPHERE_SPECTRUM_MAX_BYTES: usize = 24 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct GeometryCachePool(std::sync::Mutex<Vec<RowGeometryCache>>);
@@ -360,7 +382,10 @@ impl RowGeometryCache {
             return Ok(Arc::clone(spec));
         }
         let spec = Arc::new(compute()?);
-        if self.ionosphere_spectra.len() >= BOUNDED_IONOSPHERE_SPECTRUM_CAP {
+        let entry_bytes = spec.byte_len().max(1);
+        let cap = (BOUNDED_IONOSPHERE_SPECTRUM_MAX_BYTES / entry_bytes)
+            .clamp(256, BOUNDED_IONOSPHERE_SPECTRUM_CAP);
+        if self.ionosphere_spectra.len() >= cap {
             self.ionosphere_spectra.clear();
         }
         self.ionosphere_spectra.insert(key, Arc::clone(&spec));

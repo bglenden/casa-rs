@@ -219,6 +219,28 @@ impl<'a> TableColumn<'a> {
         )
     }
 
+    /// Fill a caller-owned typed 2-D selected-channel vector without
+    /// populating the table-level row cache, reusing `session`'s open tile
+    /// handles and read-ahead buffer across repeated calls.
+    pub fn fill_array_cells_2d_channel_range_typed_uncached_with_session(
+        &self,
+        row_indices: &[usize],
+        channel_start: usize,
+        channel_count: usize,
+        destination: SelectedArray2DCellsMut<'_>,
+        session: &mut crate::TileReadSession,
+    ) -> Result<Option<SelectedArray2DShape>, TableError> {
+        self.table
+            .fill_array_cells_2d_channel_range_typed_uncached_with_session(
+                &self.column,
+                row_indices,
+                channel_start,
+                channel_count,
+                destination,
+                session,
+            )
+    }
+
     /// Returns typed 1-D array cells for selected rows without populating the
     /// table-level row cache.
     ///
@@ -231,6 +253,27 @@ impl<'a> TableColumn<'a> {
             .get_array_cells_1d_typed_uncached(&self.column, row_indices)
     }
 
+    /// Fill a caller-owned pre-sized row-major `[row][channel][corr]` slice
+    /// without populating the table-level row cache, reusing `session`.
+    pub fn fill_array_cells_2d_channel_range_slice_uncached_with_session(
+        &self,
+        row_indices: &[usize],
+        channel_start: usize,
+        channel_count: usize,
+        destination: crate::RowChannelSliceMut<'_>,
+        session: &mut crate::TileReadSession,
+    ) -> Result<Option<SelectedArray2DShape>, TableError> {
+        self.table
+            .fill_array_cells_2d_channel_range_slice_uncached_with_session(
+                &self.column,
+                row_indices,
+                channel_start,
+                channel_count,
+                destination,
+                session,
+            )
+    }
+
     /// Fill a caller-owned typed 1-D selected-row vector without populating
     /// the table-level row cache.
     pub fn fill_array_cells_1d_typed_uncached(
@@ -240,6 +283,23 @@ impl<'a> TableColumn<'a> {
     ) -> Result<SelectedArray1DShape, TableError> {
         self.table
             .fill_array_cells_1d_typed_uncached(&self.column, row_indices, destination)
+    }
+
+    /// Fill a caller-owned typed 1-D selected-row vector without populating
+    /// the table-level row cache, reusing `session`'s open tile handles and
+    /// recent-tile cache across repeated calls.
+    pub fn fill_array_cells_1d_typed_uncached_with_session(
+        &self,
+        row_indices: &[usize],
+        destination: SelectedArray1DCellsMut<'_>,
+        session: &mut crate::TileReadSession,
+    ) -> Result<SelectedArray1DShape, TableError> {
+        self.table.fill_array_cells_1d_typed_uncached_with_session(
+            &self.column,
+            row_indices,
+            destination,
+            session,
+        )
     }
 }
 

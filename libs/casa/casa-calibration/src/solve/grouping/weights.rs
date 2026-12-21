@@ -7,7 +7,7 @@ use crate::solve::control::SolveControl;
 use casa_core::ArrayValue;
 use casa_ms::MeasurementSet;
 use casa_tables::{TableColumn, TableError};
-use ndarray::{ArrayD, Axis};
+use ndarray::{ArrayD, Axis, ShapeBuilder};
 
 use super::{
     BucketedRow, GainSolveCombine, GainSolveError, SolveBucketKey, SolveInputBatch, input_cell,
@@ -222,7 +222,7 @@ fn defined_cells(column: &TableColumn<'_>, rows: &[usize]) -> Result<Vec<bool>, 
 pub(super) fn solve_weights(
     ms: &MeasurementSet,
     row_index: usize,
-    shape: &[usize],
+    shape_expected: &[usize],
     inputs: (&SolveInputBatch, usize),
 ) -> Result<ArrayD<f32>, GainSolveError> {
     let inverse_square = |sigma: f32| {
@@ -233,17 +233,31 @@ pub(super) fn solve_weights(
         }
     };
     if inputs.0.spectral_weights[inputs.1] {
+        if let Some((shape, slice)) = inputs.0.packed_float32("SIGMA_SPECTRUM", inputs.1) {
+            if shape.as_slice() != shape_expected {
+                return Err(GainSolveError::UnsupportedParameterShape {
+                    path: "<measurement-set SIGMA_SPECTRUM>".to_string(),
+                    shape: shape.to_vec(),
+                });
+            }
+            let out: Vec<f32> = slice.iter().copied().map(inverse_square).collect();
+            return Ok(
+                ArrayD::from_shape_vec(ndarray::IxDyn(&shape).f(), out).expect("weight shape")
+            );
+        }
         let sigma = input_cell(ms, row_index, inputs, "SIGMA_SPECTRUM")?;
-        return match sigma {
-            ArrayValue::Float32(sigma) if sigma.shape() == shape => Ok(sigma.mapv(inverse_square)),
+        return match sigma.as_ref() {
+            ArrayValue::Float32(sigma) if sigma.shape() == shape_expected => {
+                Ok(sigma.mapv(inverse_square))
+            }
             other => Err(unsupported_shape("SIGMA_SPECTRUM", other)),
         };
     }
     let sigma = input_cell(ms, row_index, inputs, "SIGMA")?;
-    let ArrayValue::Float32(sigma) = sigma else {
-        return Err(unsupported_shape("SIGMA", sigma));
+    let ArrayValue::Float32(sigma) = sigma.as_ref() else {
+        return Err(unsupported_shape("SIGMA", sigma.as_ref()));
     };
-    if sigma.ndim() != 1 || sigma.shape()[0] != shape[0] {
+    if sigma.ndim() != 1 || sigma.shape()[0] != shape_expected[0] {
         return Err(GainSolveError::UnsupportedParameterShape {
             path: "<measurement-set SIGMA>".to_string(),
             shape: sigma.shape().to_vec(),

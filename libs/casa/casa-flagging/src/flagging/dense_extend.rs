@@ -29,6 +29,7 @@ pub(super) fn apply_batched_extend(
     correlations: Option<&CorrelationSelection>,
     request: &FlagDataRequest,
     path: &str,
+    direct_persist: bool,
 ) -> Result<ChangeSet, FlaggingError> {
     let mut changed = ChangeSet::default();
     if !valid_request(request) {
@@ -42,6 +43,7 @@ pub(super) fn apply_batched_extend(
         correlations,
         request,
         path,
+        direct_persist,
     )? {
         return Ok(result);
     }

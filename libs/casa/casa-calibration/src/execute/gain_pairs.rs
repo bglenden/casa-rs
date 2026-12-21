@@ -221,10 +221,20 @@ impl<'a> PreparedChannelPair<'a> {
     }
 }
 
-fn prepare_channel_pairs(pairs: &[FastGainPair]) -> Vec<PreparedChannelPair<'_>> {
-    let mut out = Vec::with_capacity(pairs.len());
+struct ChannelPairs<'a> {
+    inline: [Option<PreparedChannelPair<'a>>; MAX_INLINE_CHANNEL_PAIRS],
+    inline_len: usize,
+    heap: Vec<PreparedChannelPair<'a>>,
+}
+
+const MAX_INLINE_CHANNEL_PAIRS: usize = 4;
+
+fn prepare_channel_pairs_inline(pairs: &[FastGainPair]) -> ChannelPairs<'_> {
+    let mut inline = [const { None }; MAX_INLINE_CHANNEL_PAIRS];
+    let mut inline_len = 0usize;
+    let mut heap = Vec::new();
     for pair in pairs {
-        match pair {
+        let prepared = match pair {
             FastGainPair::Complex(ant1, ant2) => {
                 if let (CalibrationGrid::Complex(g1), CalibrationGrid::Complex(g2)) =
                     (ant1.as_ref(), ant2.as_ref())
@@ -235,7 +245,7 @@ fn prepare_channel_pairs(pairs: &[FastGainPair]) -> Vec<PreparedChannelPair<'_>>
                     if let (Some((vals1, flags1)), Some((vals2, flags2))) =
                         (g1.as_fortran_slices(), g2.as_fortran_slices())
                     {
-                        out.push(PreparedChannelPair::ComplexSlice(FastChannelComplexPair {
+                        PreparedChannelPair::ComplexSlice(FastChannelComplexPair {
                             vals1,
                             flags1,
                             rc1: g1.receptor_count,
@@ -244,18 +254,93 @@ fn prepare_channel_pairs(pairs: &[FastGainPair]) -> Vec<PreparedChannelPair<'_>>
                             flags2,
                             rc2: g2.receptor_count,
                             ch2: g2.channel_count,
-                        }));
-                        continue;
+                        })
+                    } else {
+                        PreparedChannelPair::Generic(pair)
                     }
+                } else {
+                    PreparedChannelPair::Generic(pair)
                 }
-                out.push(PreparedChannelPair::Generic(pair));
             }
             FastGainPair::SwitchedPower { .. }
             | FastGainPair::GainCurve { .. }
-            | FastGainPair::Opacity { .. } => {}
+            | FastGainPair::Opacity { .. } => continue,
+        };
+        if !heap.is_empty() {
+            heap.push(prepared);
+        } else if inline_len < MAX_INLINE_CHANNEL_PAIRS {
+            inline[inline_len] = Some(prepared);
+            inline_len += 1;
+        } else {
+            heap.reserve(pairs.len());
+            for item in &mut inline {
+                if let Some(prev) = item.take() {
+                    heap.push(prev);
+                }
+            }
+            inline_len = 0;
+            heap.push(prepared);
         }
     }
-    out
+    ChannelPairs {
+        inline,
+        inline_len,
+        heap,
+    }
+}
+
+fn prepare_channel_pairs(pairs: &[FastGainPair]) -> Vec<PreparedChannelPair<'_>> {
+    let mut out = prepare_channel_pairs_inline(pairs);
+    if !out.heap.is_empty() {
+        return out.heap;
+    }
+    out.inline[..out.inline_len]
+        .iter_mut()
+        .filter_map(Option::take)
+        .collect()
+}
+
+#[inline]
+fn channel_pair_sample<const FORWARD: bool>(
+    pair: &PreparedChannelPair<'_>,
+    receptors: (usize, usize),
+    chan_index: usize,
+    orig_chan: usize,
+    data_channels: DataChannelGrid<'_>,
+) -> Option<FastGainSample> {
+    match pair {
+        PreparedChannelPair::ComplexSlice(p) => {
+            let r1 = receptors.0.min(p.rc1.saturating_sub(1));
+            let r2 = receptors.1.min(p.rc2.saturating_sub(1));
+            let idx1 = if p.ch1 <= 1 {
+                r1
+            } else {
+                r1 + orig_chan.min(p.ch1 - 1) * p.rc1
+            };
+            let idx2 = if p.ch2 <= 1 {
+                r2
+            } else {
+                r2 + orig_chan.min(p.ch2 - 1) * p.rc2
+            };
+            let (gain1, flag1) = if FORWARD {
+                gain_validity::forward_gain(p.vals1[idx1], p.flags1[idx1])
+            } else {
+                correcting_gain(p.vals1[idx1], p.flags1[idx1])
+            };
+            let (gain2, flag2) = if FORWARD {
+                gain_validity::forward_gain(p.vals2[idx2], p.flags2[idx2])
+            } else {
+                correcting_gain(p.vals2[idx2], p.flags2[idx2])
+            };
+            Some(FastGainSample {
+                denom: gain1 * gain2.conj(),
+                flagged: flag1 || flag2,
+            })
+        }
+        PreparedChannelPair::Generic(pair) => {
+            pair.channel_sample::<FORWARD>(receptors, chan_index, data_channels)
+        }
+    }
 }
 
 pub(super) fn apply_complex_gain_pairs_fast(
@@ -393,10 +478,25 @@ pub(super) fn apply_complex_gain_pairs_fast_fortran<const FORWARD: bool>(
         &heap_receptors
     };
 
-    let chan_pairs = prepare_channel_pairs(pairs);
-
+    let mut stack_denoms = [Complex32::ONE; FAST_GAIN_RECEPTOR_LIMIT];
+    let mut stack_invalid = [false; FAST_GAIN_RECEPTOR_LIMIT];
+    let mut heap_denoms = Vec::new();
+    let mut heap_invalid = Vec::new();
+    let (scalar_denoms, scalar_invalid): (&mut [Complex32], &mut [bool]) =
+        if corr_count <= FAST_GAIN_RECEPTOR_LIMIT {
+            (
+                &mut stack_denoms[..corr_count],
+                &mut stack_invalid[..corr_count],
+            )
+        } else {
+            heap_denoms.resize(corr_count, Complex32::ONE);
+            heap_invalid.resize(corr_count, false);
+            (&mut heap_denoms, &mut heap_invalid)
+        };
+    let mut any_scalar_invalid = false;
     for (corr_index, &receptors) in receptors_slice.iter().enumerate() {
-        let mut scalar_denom = Complex32::new(1.0, 0.0);
+        let mut scalar_denom = Complex32::ONE;
+        let mut corr_invalid = false;
         for pair in pairs {
             let Some(sample) = pair.scalar_sample::<FORWARD>(receptors) else {
                 continue;
@@ -406,56 +506,171 @@ pub(super) fn apply_complex_gain_pairs_fast_fortran<const FORWARD: bool>(
             } else {
                 fast_gain_sample_invalid(sample)
             };
-            if invalid && let Some(flags) = flags.as_deref_mut() {
-                flag_all_channels_fortran(
-                    flags,
-                    corr_index,
-                    corr_count,
-                    channel_count,
-                    newly_flagged_samples,
-                );
-            }
-            if FORWARD || sample.denom != Complex32::new(0., 0.) {
+            corr_invalid |= invalid;
+            if FORWARD || sample.denom != Complex32::ZERO {
                 scalar_denom *= sample.denom;
             }
         }
+        scalar_denoms[corr_index] = scalar_denom;
+        scalar_invalid[corr_index] = corr_invalid;
+        any_scalar_invalid |= corr_invalid;
+    }
 
-        if chan_pairs.is_empty() {
-            if FORWARD {
-                for chan_index in 0..channel_count {
-                    corrected[corr_index + chan_index * corr_count] *= scalar_denom;
-                }
-            } else {
-                for chan_index in 0..channel_count {
-                    corrected[corr_index + chan_index * corr_count] /= scalar_denom;
+    let chan_pairs = prepare_channel_pairs_inline(pairs);
+    if chan_pairs.inline_len == 0 && chan_pairs.heap.is_empty() {
+        if any_scalar_invalid && let Some(flag_slice) = flags.as_deref_mut() {
+            for chan_flags in flag_slice.chunks_exact_mut(corr_count).take(channel_count) {
+                for corr_index in 0..corr_count {
+                    if scalar_invalid[corr_index] && !chan_flags[corr_index] {
+                        chan_flags[corr_index] = true;
+                        *newly_flagged_samples += 1;
+                    }
                 }
             }
-            continue;
         }
-
-        for chan_index in 0..channel_count {
-            let offset = corr_index + chan_index * corr_count;
-            let mut denom = scalar_denom;
-            for pair in &chan_pairs {
-                let Some(sample) = pair.sample::<FORWARD>(receptors, chan_index, data_channels)
-                else {
-                    continue;
-                };
-                let invalid = if FORWARD {
-                    sample.flagged
-                } else {
-                    fast_gain_sample_invalid(sample)
-                };
-                if invalid
-                    && let Some(flags) = flags.as_deref_mut()
-                    && !flags[offset]
+        if corr_count == 4 {
+            let [d0, d1, d2, d3] = [
+                scalar_denoms[0],
+                scalar_denoms[1],
+                scalar_denoms[2],
+                scalar_denoms[3],
+            ];
+            if FORWARD {
+                for chunk in corrected
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .take(channel_count)
                 {
-                    flags[offset] = true;
-                    *newly_flagged_samples += 1;
+                    chunk[0] *= d0;
+                    chunk[1] *= d1;
+                    chunk[2] *= d2;
+                    chunk[3] *= d3;
                 }
-                if FORWARD || sample.denom != Complex32::new(0., 0.) {
-                    denom *= sample.denom;
+            } else {
+                for chunk in corrected
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .take(channel_count)
+                {
+                    chunk[0] /= d0;
+                    chunk[1] /= d1;
+                    chunk[2] /= d2;
+                    chunk[3] /= d3;
                 }
+            }
+        } else if FORWARD {
+            for chunk in corrected.chunks_exact_mut(corr_count).take(channel_count) {
+                for (dst, &denom) in chunk.iter_mut().zip(scalar_denoms.iter()) {
+                    *dst *= denom;
+                }
+            }
+        } else {
+            for chunk in corrected.chunks_exact_mut(corr_count).take(channel_count) {
+                for (dst, &denom) in chunk.iter_mut().zip(scalar_denoms.iter()) {
+                    *dst /= denom;
+                }
+            }
+        }
+        return Ok(());
+    }
+    let pairs_view = if chan_pairs.heap.is_empty() {
+        EitherChannelPairs::Inline(&chan_pairs.inline[..chan_pairs.inline_len])
+    } else {
+        EitherChannelPairs::Slice(chan_pairs.heap.as_slice())
+    };
+    apply_channel_pairs_fortran::<FORWARD>(
+        pairs_view,
+        receptors_slice,
+        scalar_denoms,
+        scalar_invalid,
+        data_channels,
+        corr_count,
+        channel_count,
+        corrected,
+        flags,
+        newly_flagged_samples,
+    )
+}
+
+enum EitherChannelPairs<'a, 'b> {
+    Inline(&'a [Option<PreparedChannelPair<'b>>]),
+    Slice(&'a [PreparedChannelPair<'b>]),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_channel_pairs_fortran<const FORWARD: bool>(
+    chan_pairs: EitherChannelPairs<'_, '_>,
+    receptors_slice: &[(usize, usize)],
+    scalar_denoms: &[Complex32],
+    scalar_invalid: &[bool],
+    data_channels: DataChannelGrid<'_>,
+    corr_count: usize,
+    channel_count: usize,
+    corrected: &mut [Complex32],
+    mut flags: Option<&mut [bool]>,
+    newly_flagged_samples: &mut usize,
+) -> Result<(), ApplyExecutionError> {
+    // Channel-major traversal matches Fortran `[corr, chan]` memory layout so
+    // visibilities, flags, and multi-channel calibration grids stream unit-stride.
+    for chan_index in 0..channel_count {
+        let base = chan_index * corr_count;
+        let orig_chan = data_channels.original_index(chan_index);
+        for (corr_index, &receptors) in receptors_slice.iter().enumerate() {
+            let offset = base + corr_index;
+            let mut denom = scalar_denoms[corr_index];
+            let mut invalid = scalar_invalid[corr_index];
+            match chan_pairs {
+                EitherChannelPairs::Inline(items) => {
+                    for pair in items.iter().flatten() {
+                        if let Some(sample) = channel_pair_sample::<FORWARD>(
+                            pair,
+                            receptors,
+                            chan_index,
+                            orig_chan,
+                            data_channels,
+                        ) {
+                            let sample_invalid = if FORWARD {
+                                sample.flagged
+                            } else {
+                                fast_gain_sample_invalid(sample)
+                            };
+                            invalid |= sample_invalid;
+                            if FORWARD || sample.denom != Complex32::ZERO {
+                                denom *= sample.denom;
+                            }
+                        }
+                    }
+                }
+                EitherChannelPairs::Slice(items) => {
+                    for pair in items {
+                        if let Some(sample) = channel_pair_sample::<FORWARD>(
+                            pair,
+                            receptors,
+                            chan_index,
+                            orig_chan,
+                            data_channels,
+                        ) {
+                            let sample_invalid = if FORWARD {
+                                sample.flagged
+                            } else {
+                                fast_gain_sample_invalid(sample)
+                            };
+                            invalid |= sample_invalid;
+                            if FORWARD || sample.denom != Complex32::ZERO {
+                                denom *= sample.denom;
+                            }
+                        }
+                    }
+                }
+            }
+            if invalid
+                && let Some(flag_slice) = flags.as_deref_mut()
+                && !flag_slice[offset]
+            {
+                flag_slice[offset] = true;
+                *newly_flagged_samples += 1;
             }
             if FORWARD {
                 corrected[offset] *= denom;
@@ -464,7 +679,6 @@ pub(super) fn apply_complex_gain_pairs_fast_fortran<const FORWARD: bool>(
             }
         }
     }
-
     Ok(())
 }
 
@@ -501,22 +715,6 @@ pub(super) fn flag_all_channels_generic(
     for flag_chan_index in 0..channel_count {
         if !flags[[corr_index, flag_chan_index]] {
             flags[[corr_index, flag_chan_index]] = true;
-            *newly_flagged_samples += 1;
-        }
-    }
-}
-
-pub(super) fn flag_all_channels_fortran(
-    flags: &mut [bool],
-    corr_index: usize,
-    corr_count: usize,
-    channel_count: usize,
-    newly_flagged_samples: &mut usize,
-) {
-    for flag_chan_index in 0..channel_count {
-        let flag_offset = corr_index + flag_chan_index * corr_count;
-        if !flags[flag_offset] {
-            flags[flag_offset] = true;
             *newly_flagged_samples += 1;
         }
     }

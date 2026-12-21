@@ -23,6 +23,7 @@ pub(super) fn stream_rflag_batches(
     active: bool,
     widths: Option<&[u32]>,
     averaged_time: Option<&TimeSelection>,
+    direct_persist: bool,
 ) -> Result<ChangeSet, FlaggingError> {
     stream_rflag_batches_impl(
         ms,
@@ -36,6 +37,7 @@ pub(super) fn stream_rflag_batches(
         widths,
         averaged_time,
         true,
+        direct_persist,
     )
 }
 
@@ -52,6 +54,7 @@ pub(super) fn stream_rflag_batches_impl(
     widths: Option<&[u32]>,
     averaged_time: Option<&TimeSelection>,
     use_tile_scan: bool,
+    direct_persist: bool,
 ) -> Result<ChangeSet, FlaggingError> {
     let path = display_ms_path(ms);
     let timed = clip_time::ordered_baseline_chunks(
@@ -77,6 +80,7 @@ pub(super) fn stream_rflag_batches_impl(
                 request,
                 true,
                 correlations,
+                false,
             )?
         {
             return Ok(done);
@@ -118,6 +122,7 @@ pub(super) fn stream_rflag_batches_impl(
                 request,
                 false,
                 correlations,
+                direct_persist,
             )?
         {
             return Ok(done);

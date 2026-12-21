@@ -291,10 +291,10 @@ pub use storage::table_control::{read_table_record_file, write_table_record_file
 #[doc(hidden)]
 pub use storage::virtual_compress::{ComplexCompression, ComplexScale};
 pub use storage::{
-    DEFAULT_TILE_IO_BYTES, DEFAULT_TILED_ARRAY_CACHE_BYTES, DataManagerInfo, StorageError,
-    TableInfo, TileLayoutError, TileLayoutPlan, TileLayoutPlanner, TilePixel, TiledArrayStorage,
-    TiledArrayStorageLayout, TiledFileIoStats, set_table_cache_budget_bytes,
-    streamed_scalar_columns_resident_bytes, table_cache_budget_bytes,
+    DEFAULT_TILE_IO_BYTES, DEFAULT_TILED_ARRAY_CACHE_BYTES, DataManagerInfo, RowChannelSliceMut,
+    StorageError, TableInfo, TileLayoutError, TileLayoutPlan, TileLayoutPlanner, TilePixel,
+    TileReadSession, TiledArrayStorage, TiledArrayStorageLayout, TiledFileIoStats,
+    set_table_cache_budget_bytes, streamed_scalar_columns_resident_bytes, table_cache_budget_bytes,
 };
 #[doc(hidden)]
 pub use storage::{TiledComplex32Fill, TiledComplex32WindowPatch};

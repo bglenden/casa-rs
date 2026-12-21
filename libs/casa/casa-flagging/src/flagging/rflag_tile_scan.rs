@@ -23,12 +23,137 @@ use super::tfcrop::median_in_place;
 use super::tile_scan::{
     BitGrid, CompactFlagUpdate, PackedBlock, ScanEvent, build_compact_flag_update,
     extend_bitpacked_baseline, probe_packed_complex32, resolve_spw_channels, visit_packed_blocks,
-    write_compact_updates_batched,
+    write_compact_updates,
 };
 use super::{
     ChangeSet, ChannelSelection, FieldSpwKey, FlagDataRequest, FlagSummary, FlaggingError,
     data_description_spw_map, display_ms_path,
 };
+
+/// Cap on cached Pass-1 `(avg_r, avg_i, std_r, std_i)` stats across all groups (512 MiB).
+const MAX_CACHED_SPECTRAL_STATS_BYTES: usize = 512 * 1024 * 1024;
+
+#[derive(Default)]
+struct TimeStdScratch {
+    count: Vec<usize>,
+    sum_real: Vec<f64>,
+    sum_imag: Vec<f64>,
+    sumsq_real: Vec<f64>,
+    sumsq_imag: Vec<f64>,
+}
+
+impl TimeStdScratch {
+    fn reset(&mut self, len: usize) {
+        self.count.clear();
+        self.count.resize(len, 0);
+        self.sum_real.clear();
+        self.sum_real.resize(len, 0.0);
+        self.sum_imag.clear();
+        self.sum_imag.resize(len, 0.0);
+        self.sumsq_real.clear();
+        self.sumsq_real.resize(len, 0.0);
+        self.sumsq_imag.clear();
+        self.sumsq_imag.resize(len, 0.0);
+    }
+
+    /// Accumulate `[start..=stop]` with `t` outer / `k` inner, preserving exact
+    /// ascending-`t` `f64` sum order per channel.
+    #[allow(clippy::too_many_arguments)]
+    fn accumulate_ring(
+        &mut self,
+        data: &[Complex32],
+        flags: &[bool],
+        ring_cap: usize,
+        n_corr: usize,
+        n_chan: usize,
+        corr: usize,
+        start: usize,
+        stop: usize,
+    ) {
+        self.reset(n_chan);
+        let row_stride = n_corr * n_chan;
+        let corr_off = corr * n_chan;
+        for t in start..=stop {
+            let base = (t % ring_cap) * row_stride + corr_off;
+            let d_slice = &data[base..base + n_chan];
+            let f_slice = &flags[base..base + n_chan];
+            for k in 0..n_chan {
+                if !f_slice[k] {
+                    let v = d_slice[k];
+                    self.count[k] += 1;
+                    self.sum_real[k] += f64::from(v.re);
+                    self.sum_imag[k] += f64::from(v.im);
+                    self.sumsq_real[k] += f64::from(v.re * v.re);
+                    self.sumsq_imag[k] += f64::from(v.im * v.im);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn dev_at(&self, k: usize) -> Option<f64> {
+        let count = self.count[k];
+        if count == 0 {
+            return None;
+        }
+        let w = count as f64;
+        let ar = self.sum_real[k] / w;
+        let ai = self.sum_imag[k] / w;
+        let vr = self.sumsq_real[k] / w - ar * ar;
+        let vi = self.sumsq_imag[k] / w - ai * ai;
+        Some((vr.max(0.0) + vi.max(0.0)).sqrt())
+    }
+}
+
+/// Dispatch `mapped` events in parallel to ONLY active groups, sorted by
+/// `(group_id, time_slot)` to minimize out-of-order staging inside each block.
+fn dispatch_active_groups<S: Send>(
+    states: &mut [S],
+    mapped: &[(usize, ScanEvent)],
+    sorted_buf: &mut Vec<(usize, ScanEvent)>,
+    ranges_buf: &mut Vec<(usize, std::ops::Range<usize>)>,
+    f: impl Fn(&mut S, &[(usize, ScanEvent)]) + Sync,
+) {
+    if mapped.is_empty() {
+        return;
+    }
+    sorted_buf.clear();
+    sorted_buf.extend_from_slice(mapped);
+    let cmp = |a: &(usize, ScanEvent), b: &(usize, ScanEvent)| {
+        a.1.group_id
+            .cmp(&b.1.group_id)
+            .then_with(|| a.1.time_slot.cmp(&b.1.time_slot))
+    };
+    if sorted_buf.len() >= 2_048 {
+        sorted_buf.par_sort_unstable_by(cmp);
+    } else {
+        sorted_buf.sort_unstable_by(cmp);
+    }
+    ranges_buf.clear();
+    let mut start = 0usize;
+    while start < sorted_buf.len() {
+        let gid = sorted_buf[start].1.group_id;
+        let mut end = start + 1;
+        while end < sorted_buf.len() && sorted_buf[end].1.group_id == gid {
+            end += 1;
+        }
+        ranges_buf.push((gid, start..end));
+        start = end;
+    }
+    let mut tasks: Vec<(&mut S, &[(usize, ScanEvent)])> = Vec::with_capacity(ranges_buf.len());
+    let mut rest = states;
+    let mut base_gid = 0usize;
+    for &(gid, ref range) in ranges_buf.iter() {
+        let (_skip, tail) = rest.split_at_mut(gid - base_gid);
+        let (state, after) = tail.split_first_mut().expect("valid group_id");
+        rest = after;
+        base_gid = gid + 1;
+        tasks.push((state, &sorted_buf[range.clone()]));
+    }
+    tasks
+        .into_par_iter()
+        .for_each(|(state, slice)| f(state, slice));
+}
 
 struct RflagGroupMeta {
     chunk_id: usize,
@@ -51,14 +176,18 @@ struct Pass1GroupState {
     next_center: usize,
     ring_data: Vec<Complex32>,
     ring_flags: Vec<bool>,
-    pending: BTreeMap<usize, (usize, Vec<Complex32>, Vec<bool>)>,
+    pending: BTreeMap<usize, (Vec<Complex32>, Vec<bool>)>,
+    free_bufs: Vec<(Vec<Complex32>, Vec<bool>)>,
+    cache_stats: bool,
+    spectral_stats: Vec<[f64; 4]>,
     hist: RFlagHistograms,
     real_buf: Vec<f64>,
     imag_buf: Vec<f64>,
+    time_scratch: TimeStdScratch,
 }
 
 impl Pass1GroupState {
-    fn new(meta: RflagGroupMeta, window_size: usize) -> Self {
+    fn new(meta: RflagGroupMeta, window_size: usize, cache_stats: bool) -> Self {
         let effective = meta.n_times.min(window_size);
         let delta = effective.saturating_sub(1) / 2;
         let ring_cap = (2 * delta + 1).max(1);
@@ -79,9 +208,13 @@ impl Pass1GroupState {
             ring_data: Vec::new(),
             ring_flags: Vec::new(),
             pending: BTreeMap::new(),
+            free_bufs: Vec::new(),
+            cache_stats,
+            spectral_stats: Vec::new(),
             hist: RFlagHistograms::default(),
             real_buf: Vec::new(),
             imag_buf: Vec::new(),
+            time_scratch: TimeStdScratch::default(),
         }
     }
 
@@ -96,6 +229,10 @@ impl Pass1GroupState {
         let slots = self.ring_cap * n_sel_corr * n_sel_chan;
         self.ring_data.resize(slots, Complex32::new(0.0, 0.0));
         self.ring_flags.resize(slots, true);
+        if self.cache_stats && n_sel_corr > 0 && n_sel_chan > 0 {
+            self.spectral_stats
+                .resize(self.meta.n_times * n_sel_corr, [0.0; 4]);
+        }
         self.real_buf.reserve(n_sel_chan);
         self.imag_buf.reserve(n_sel_chan);
     }
@@ -114,13 +251,19 @@ impl Pass1GroupState {
         if time_slot == self.next_time {
             self.ingest_direct(time_slot, row_slot, block);
             self.next_time += 1;
-            while let Some((_dummy, data, flags)) = self.pending.remove(&self.next_time) {
+            while let Some((data, flags)) = self.pending.remove(&self.next_time) {
                 self.ingest_owned(self.next_time, &data, &flags);
+                self.free_bufs.push((data, flags));
                 self.next_time += 1;
             }
         } else {
-            let mut data = Vec::with_capacity(n_sel_corr * n_sel_chan);
-            let mut flags = Vec::with_capacity(n_sel_corr * n_sel_chan);
+            let need = n_sel_corr * n_sel_chan;
+            let (mut data, mut flags) = self
+                .free_bufs
+                .pop()
+                .unwrap_or_else(|| (Vec::with_capacity(need), Vec::with_capacity(need)));
+            data.clear();
+            flags.clear();
             for &c in &self.meta.corrs {
                 if let Some(chans) = &self.meta.selected_chans {
                     for &k in chans {
@@ -134,7 +277,7 @@ impl Pass1GroupState {
                     }
                 }
             }
-            self.pending.insert(time_slot, (0, data, flags));
+            self.pending.insert(time_slot, (data, flags));
         }
     }
 
@@ -189,8 +332,16 @@ impl Pass1GroupState {
             let start = row_base + ci * n_sel_chan;
             let data = &self.ring_data[start..start + n_sel_chan];
             let flags = &self.ring_flags[start..start + n_sel_chan];
-            let (avg_r, avg_i, _, _, has_data) =
-                spectral_stats_slice(data, flags, &mut self.real_buf, &mut self.imag_buf);
+            let (avg_r, avg_i, std_r, std_i, has_data) = spectral_stats_slice(
+                data,
+                flags,
+                &mut self.real_buf,
+                &mut self.imag_buf,
+                self.cache_stats,
+            );
+            if self.cache_stats {
+                self.spectral_stats[t * n_sel_corr + ci] = [avg_r, avg_i, std_r, std_i];
+            }
             if has_data {
                 for k in 0..n_sel_chan {
                     if !flags[k] {
@@ -212,18 +363,18 @@ impl Pass1GroupState {
                 .entry(key)
                 .or_insert_with(|| ChannelHistogram::new(n_sel_chan));
             for ci in 0..n_sel_corr {
+                self.time_scratch.accumulate_ring(
+                    &self.ring_data,
+                    &self.ring_flags,
+                    self.ring_cap,
+                    n_sel_corr,
+                    n_sel_chan,
+                    ci,
+                    start,
+                    stop,
+                );
                 for k in 0..n_sel_chan {
-                    if let Some(dev) = time_std_ring(
-                        &self.ring_data,
-                        &self.ring_flags,
-                        self.ring_cap,
-                        n_sel_corr,
-                        n_sel_chan,
-                        ci,
-                        k,
-                        start,
-                        stop,
-                    ) {
+                    if let Some(dev) = self.time_scratch.dev_at(k) {
                         time_hist.add(k, dev);
                     }
                 }
@@ -252,6 +403,8 @@ struct Pass2GroupState {
     ring_orig: Vec<bool>,
     ring_mod: Vec<bool>,
     pending: BTreeMap<usize, (usize, Vec<Complex32>, Vec<bool>)>,
+    free_bufs: Vec<(Vec<Complex32>, Vec<bool>)>,
+    cached_stats: Vec<[f64; 4]>,
     /// Used only when `extendflags` is true.
     orig_grid: BitGrid,
     mod_grid: BitGrid,
@@ -263,6 +416,7 @@ struct Pass2GroupState {
     orig_flagged_samples: usize,
     real_buf: Vec<f64>,
     imag_buf: Vec<f64>,
+    time_scratch: TimeStdScratch,
 }
 
 impl Pass2GroupState {
@@ -271,6 +425,7 @@ impl Pass2GroupState {
         thresholds: &RFlagThresholds,
         request: &FlagDataRequest,
         window_size: usize,
+        cached_stats: Vec<[f64; 4]>,
     ) -> Self {
         let key = (meta.field, meta.spw);
         let timedev = thresholds
@@ -311,6 +466,8 @@ impl Pass2GroupState {
             ring_orig: Vec::new(),
             ring_mod: Vec::new(),
             pending: BTreeMap::new(),
+            free_bufs: Vec::new(),
+            cached_stats,
             orig_grid: BitGrid::new(0),
             mod_grid: BitGrid::new(0),
             ms_rows: Vec::new(),
@@ -320,6 +477,7 @@ impl Pass2GroupState {
             orig_flagged_samples: 0,
             real_buf: Vec::new(),
             imag_buf: Vec::new(),
+            time_scratch: TimeStdScratch::default(),
         }
     }
 
@@ -340,8 +498,10 @@ impl Pass2GroupState {
             self.mod_grid = BitGrid::new(total_bits);
             self.ms_rows.resize(self.meta.n_times, 0);
         }
-        self.real_buf.reserve(n_sel_chan);
-        self.imag_buf.reserve(n_sel_chan);
+        if self.cached_stats.is_empty() {
+            self.real_buf.reserve(n_sel_chan);
+            self.imag_buf.reserve(n_sel_chan);
+        }
     }
 
     fn push_block_row(
@@ -372,11 +532,17 @@ impl Pass2GroupState {
             self.next_time += 1;
             while let Some((p_row, data, flags)) = self.pending.remove(&self.next_time) {
                 self.ingest_owned(self.next_time, p_row, &data, &flags, n_sel_corr, n_sel_chan);
+                self.free_bufs.push((data, flags));
                 self.next_time += 1;
             }
         } else {
-            let mut data = Vec::with_capacity(n_corr * n_sel_chan);
-            let mut flags = Vec::with_capacity(n_corr * n_sel_chan);
+            let need = n_corr * n_sel_chan;
+            let (mut data, mut flags) = self
+                .free_bufs
+                .pop()
+                .unwrap_or_else(|| (Vec::with_capacity(need), Vec::with_capacity(need)));
+            data.clear();
+            flags.clear();
             for c in 0..n_corr {
                 if let Some(chans) = &self.meta.selected_chans {
                     for &k in chans {
@@ -460,12 +626,23 @@ impl Pass2GroupState {
             }
         }
         if self.freqdev >= 0.0 && n_sel_chan > 0 {
-            for &c in &self.meta.corrs {
+            let n_sel_corr = self.meta.corrs.len();
+            for (ci, &c) in self.meta.corrs.iter().enumerate() {
                 let start = base + c * n_sel_chan;
                 let data = &self.ring_data[start..start + n_sel_chan];
                 let flags = &self.ring_orig[start..start + n_sel_chan];
-                let (avg_r, avg_i, std_r, std_i, _) =
-                    spectral_stats_slice(data, flags, &mut self.real_buf, &mut self.imag_buf);
+                let [avg_r, avg_i, std_r, std_i] = if !self.cached_stats.is_empty() {
+                    self.cached_stats[t * n_sel_corr + ci]
+                } else {
+                    let (ar, ai, sr, si, _) = spectral_stats_slice(
+                        data,
+                        flags,
+                        &mut self.real_buf,
+                        &mut self.imag_buf,
+                        true,
+                    );
+                    [ar, ai, sr, si]
+                };
                 let flag_all = std_r > self.spectral_max
                     || std_i > self.spectral_max
                     || std_r < self.spectral_min
@@ -494,19 +671,21 @@ impl Pass2GroupState {
                     break;
                 }
                 for &c in &self.meta.corrs {
+                    self.time_scratch.accumulate_ring(
+                        &self.ring_data,
+                        &self.ring_orig,
+                        self.ring_cap,
+                        self.n_corr,
+                        n_sel_chan,
+                        c,
+                        start,
+                        stop,
+                    );
                     for ki in 0..n_sel_chan {
-                        if time_std_ring(
-                            &self.ring_data,
-                            &self.ring_orig,
-                            self.ring_cap,
-                            self.n_corr,
-                            n_sel_chan,
-                            c,
-                            ki,
-                            start,
-                            stop,
-                        )
-                        .is_some_and(|dev| dev > self.timedev)
+                        if self
+                            .time_scratch
+                            .dev_at(ki)
+                            .is_some_and(|dev| dev > self.timedev)
                         {
                             for s in start..=stop {
                                 let idx = (s % self.ring_cap) * row_stride + c * n_sel_chan + ki;
@@ -635,54 +814,12 @@ impl Pass2GroupState {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-#[inline]
-fn time_std_ring(
-    data: &[Complex32],
-    flags: &[bool],
-    ring_cap: usize,
-    n_corr: usize,
-    n_chan: usize,
-    corr: usize,
-    chan: usize,
-    start: usize,
-    stop: usize,
-) -> Option<f64> {
-    let stride = n_corr * n_chan;
-    let base = corr * n_chan + chan;
-    let mut count = 0usize;
-    let mut sum_real = 0.0f64;
-    let mut sum_imag = 0.0f64;
-    let mut sumsq_real = 0.0f64;
-    let mut sumsq_imag = 0.0f64;
-    for t in start..=stop {
-        let idx = (t % ring_cap) * stride + base;
-        if flags[idx] {
-            continue;
-        }
-        count += 1;
-        let v = data[idx];
-        sum_real += f64::from(v.re);
-        sum_imag += f64::from(v.im);
-        sumsq_real += f64::from(v.re * v.re);
-        sumsq_imag += f64::from(v.im * v.im);
-    }
-    if count == 0 {
-        return None;
-    }
-    let w = count as f64;
-    let ar = sum_real / w;
-    let ai = sum_imag / w;
-    let vr = sumsq_real / w - ar * ar;
-    let vi = sumsq_imag / w - ai * ai;
-    Some((vr.max(0.0) + vi.max(0.0)).sqrt())
-}
-
 fn spectral_stats_slice(
     data: &[Complex32],
     flags: &[bool],
     real_buf: &mut Vec<f64>,
     imag_buf: &mut Vec<f64>,
+    compute_std: bool,
 ) -> (f64, f64, f64, f64, bool) {
     real_buf.clear();
     imag_buf.clear();
@@ -697,6 +834,9 @@ fn spectral_stats_slice(
     }
     let avg_r = median_in_place(real_buf);
     let avg_i = median_in_place(imag_buf);
+    if !compute_std {
+        return (avg_r, avg_i, 0.0, 0.0, true);
+    }
     for v in real_buf.iter_mut() {
         *v -= avg_r;
     }
@@ -829,7 +969,11 @@ fn build_plan(
             selected_chans,
         });
     }
-    events.sort_unstable_by_key(|ev| ev.ms_row);
+    if events.len() >= 16_384 {
+        events.par_sort_unstable_by_key(|ev| ev.ms_row);
+    } else {
+        events.sort_unstable_by_key(|ev| ev.ms_row);
+    }
     Ok(Some(RflagPlan {
         metas,
         events,
@@ -849,6 +993,7 @@ pub(super) fn try_rflag_tile_scan(
     request: &FlagDataRequest,
     calculate: bool,
     correlations: Option<&RflagCorrelations>,
+    direct_persist: bool,
 ) -> Result<Option<ChangeSet>, FlaggingError> {
     let Some(window_size) = request.rflag_window else {
         return Ok(None);
@@ -875,7 +1020,17 @@ pub(super) fn try_rflag_tile_scan(
         return Ok(None);
     };
 
-    // Pass 1: single ascending sequential scan computing per-chunk histograms.
+    let stats_bytes = metas.iter().fold(0usize, |acc, m| {
+        acc.saturating_add(
+            m.n_times
+                .saturating_mul(m.corrs.len())
+                .saturating_mul(std::mem::size_of::<[f64; 4]>()),
+        )
+    });
+    let cache_stats = !calculate && stats_bytes <= MAX_CACHED_SPECTRAL_STATS_BYTES;
+
+    // Pass 1: single ascending sequential scan computing per-chunk histograms
+    // and (when Pass 2 will run within budget) caching `(avg_r, avg_i, std_r, std_i)`.
     let mut pass1_states: Vec<Pass1GroupState> = metas
         .iter()
         .map(|m| {
@@ -890,10 +1045,12 @@ pub(super) fn try_rflag_tile_scan(
                     selected_chans: m.selected_chans.clone(),
                 },
                 window_size,
+                cache_stats,
             )
         })
         .collect();
-    let mut buckets: Vec<Vec<(usize, usize)>> = vec![Vec::new(); pass1_states.len()];
+    let mut sorted_buf = Vec::new();
+    let mut ranges_buf = Vec::new();
     let ok = visit_packed_blocks(
         ms,
         cols,
@@ -901,21 +1058,17 @@ pub(super) fn try_rflag_tile_scan(
         &group_ddids,
         request.cancellation.as_ref(),
         |mapped, block| {
-            for &(row_slot, ev) in mapped {
-                buckets[ev.group_id].push((ev.time_slot, row_slot));
-            }
-            pass1_states
-                .par_iter_mut()
-                .zip(buckets.par_iter_mut())
-                .for_each(|(state, rows)| {
-                    if rows.is_empty() {
-                        return;
+            dispatch_active_groups(
+                &mut pass1_states,
+                mapped,
+                &mut sorted_buf,
+                &mut ranges_buf,
+                |state, slice| {
+                    for &(row_slot, ev) in slice {
+                        state.push_block_row(ev.time_slot, row_slot, &block);
                     }
-                    for &(time_slot, row_slot) in rows.iter() {
-                        state.push_block_row(time_slot, row_slot, &block);
-                    }
-                    rows.clear();
-                });
+                },
+            );
             Ok(())
         },
     )?;
@@ -941,12 +1094,14 @@ pub(super) fn try_rflag_tile_scan(
 
     let mut chunk_hists: Vec<RFlagHistograms> =
         (0..n_chunks).map(|_| RFlagHistograms::default()).collect();
+    let mut cached_by_group: Vec<Vec<[f64; 4]>> = Vec::with_capacity(pass1_states.len());
     for state in pass1_states {
         debug_assert!(
             state.pending.is_empty(),
             "out-of-order rflag pass1 staging not drained"
         );
         merge_rflag_histograms(&mut chunk_hists[state.meta.chunk_id], state.hist);
+        cached_by_group.push(state.spectral_stats);
     }
     let chunk_thresholds: Vec<RFlagThresholds> = chunk_hists
         .into_iter()
@@ -960,12 +1115,12 @@ pub(super) fn try_rflag_tile_scan(
     // Pass 2: single ascending sequential scan applying thresholds + optional extend.
     let mut pass2_states: Vec<Pass2GroupState> = metas
         .into_iter()
-        .map(|m| {
+        .zip(cached_by_group)
+        .map(|(m, stats)| {
             let t = &chunk_thresholds[m.chunk_id];
-            Pass2GroupState::new(m, t, request, window_size)
+            Pass2GroupState::new(m, t, request, window_size, stats)
         })
         .collect();
-    let mut buckets2: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); pass2_states.len()];
     let ok = visit_packed_blocks(
         ms,
         cols,
@@ -973,21 +1128,17 @@ pub(super) fn try_rflag_tile_scan(
         &group_ddids,
         request.cancellation.as_ref(),
         |mapped, block| {
-            for &(row_slot, ev) in mapped {
-                buckets2[ev.group_id].push((ev.time_slot, ev.ms_row, row_slot));
-            }
-            pass2_states
-                .par_iter_mut()
-                .zip(buckets2.par_iter_mut())
-                .for_each(|(state, rows)| {
-                    if rows.is_empty() {
-                        return;
+            dispatch_active_groups(
+                &mut pass2_states,
+                mapped,
+                &mut sorted_buf,
+                &mut ranges_buf,
+                |state, slice| {
+                    for &(row_slot, ev) in slice {
+                        state.push_block_row(ev.time_slot, ev.ms_row, row_slot, &block);
                     }
-                    for &(time_slot, ms_row, row_slot) in rows.iter() {
-                        state.push_block_row(time_slot, ms_row, row_slot, &block);
-                    }
-                    rows.clear();
-                });
+                },
+            );
             Ok(())
         },
     )?;
@@ -1008,11 +1159,12 @@ pub(super) fn try_rflag_tile_scan(
         orig_flagged_samples += state.orig_flagged_samples;
         all_updates.extend(state.updates);
     }
-    let mut changes = write_compact_updates_batched(
+    let mut changes = write_compact_updates(
         ms,
         all_updates,
         changed_samples,
         false,
+        direct_persist,
         request.cancellation.as_ref(),
     )?;
     changes.summary = Some(FlagSummary {

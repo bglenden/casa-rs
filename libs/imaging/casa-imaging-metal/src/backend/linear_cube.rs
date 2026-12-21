@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use casa_imaging_operator::{
     AccumulatorLayout, CellBox, CellLocation, CfKey, ConvolutionFunctionSet, GridAccumulator,
-    GridEdge, GridGeometry, HermitianSymmetry, KernelNormalisation, Mode, NO_CELL, OperatorError,
+    GridEdge, GridGeometry, HermitianSymmetry, KernelNormalisation, Mode, OperatorError,
     PlaneRange, PreparedModelGrids, Reach, SampleBlock, TapUse,
 };
 
@@ -64,12 +64,12 @@ fn resolve_leg<'a>(
     leg: usize,
     ctx: &LegContext<'_>,
 ) -> ResolvedLeg {
-    let plane_global = pair.plane[leg];
+    let plane_global = pair.plane_index(leg);
     let alpha = pair.alpha[leg];
     if !ctx.model_planes.contains(plane_global) || (alpha[0] == 0.0 && alpha[1] == 0.0) {
         return ResolvedLeg::default();
     }
-    let key = pair.cf[leg];
+    let key = pair.cf_key(leg);
     let (forward, fwd_conj_tbl) = match *last_fwd {
         Some((k, tbl, conj)) if k == key => (tbl, conj),
         _ => {
@@ -82,17 +82,19 @@ fn resolve_leg<'a>(
             (tbl, conj)
         }
     };
-    let freq_scale = pair.freq_scale[leg];
-    let location =
-        if freq_scale == 1.0 && forward.oversampling == adj_oversampling && ctx.same_geometry {
-            adj_location
-        } else {
-            ctx.model_geometry.locate(
-                placement_u * freq_scale,
-                placement_v * freq_scale,
-                forward.oversampling,
-            )
-        };
+    let freq_scale = pair.freq_scale(leg);
+    let location = if pair.freq_delta[leg] == 0.0
+        && forward.oversampling == adj_oversampling
+        && ctx.same_geometry
+    {
+        adj_location
+    } else {
+        ctx.model_geometry.locate(
+            placement_u * freq_scale,
+            placement_v * freq_scale,
+            forward.oversampling,
+        )
+    };
     if !ctx.model_geometry.fits(location, forward.half_support) {
         return ResolvedLeg::default();
     }
@@ -105,7 +107,7 @@ fn resolve_leg<'a>(
         reflect_even_location(location, ctx.shape, forward.oversampling)
     };
     let origin = tile_origin(ctx.model_layout, loc_use, forward.half_support, true);
-    let w_positive = (pair.flags[leg] & 1) != 0;
+    let w_positive = pair.w_positive(leg);
     let conj_forward = fwd_conj_tbl[usize::from(w_positive)] ^ reflect;
     ResolvedLeg {
         predicts: true,
@@ -272,7 +274,7 @@ fn prepare_linear_cube_standard(
         let [clip_low, clip_high] = if whole { tile_full_clip } else { [[0; 2]; 2] };
         let w_positive = placement.w > 0.0;
         let adj_conj = adj_conj_tbl[usize::from(w_positive)];
-        let l0 = if pair.plane[0] == NO_CELL {
+        let l0 = if pair.plane[0] == LinearCubePair::UNUSED_PLANE {
             ResolvedLeg::default()
         } else {
             resolve_leg(
@@ -288,7 +290,7 @@ fn prepare_linear_cube_standard(
                 &leg_ctx,
             )
         };
-        let l1 = if pair.plane[1] == NO_CELL {
+        let l1 = if pair.plane[1] == LinearCubePair::UNUSED_PLANE {
             ResolvedLeg::default()
         } else {
             resolve_leg(
@@ -473,7 +475,7 @@ fn prepare_linear_cube_general(
         };
         let w_positive = placement.w > 0.0;
         let adj_conj = adj_conj_tbl[usize::from(w_positive)];
-        let l0 = if pair.plane[0] == NO_CELL {
+        let l0 = if pair.plane[0] == LinearCubePair::UNUSED_PLANE {
             ResolvedLeg::default()
         } else {
             resolve_leg(
@@ -489,7 +491,7 @@ fn prepare_linear_cube_general(
                 &leg_ctx,
             )
         };
-        let l1 = if pair.plane[1] == NO_CELL {
+        let l1 = if pair.plane[1] == LinearCubePair::UNUSED_PLANE {
             ResolvedLeg::default()
         } else {
             resolve_leg(

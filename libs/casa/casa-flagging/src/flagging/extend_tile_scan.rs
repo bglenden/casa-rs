@@ -14,11 +14,12 @@ use super::dense_extend::{
     apply_neighbor_growth, apply_percentage_growth, apply_pol_extension, has_overlapping_channels,
 };
 use super::tile_scan::{
-    BitGrid, CompactFlagUpdate, ScanEvent, visit_packed_flag_blocks, write_compact_updates_batched,
+    BitGrid, CompactFlagUpdate, ScanEvent, extend_bitpacked_with_thresholds,
+    visit_packed_flag_blocks, write_compact_updates,
 };
 use super::{
-    ChangeSet, ChannelSelection, CorrelationSelection, FLAG_COLUMN, FlagDataRequest, FlaggingError,
-    MeasurementSet, data_description_spw_map, is_calibration_table,
+    ChangeSet, ChannelSelection, CorrelationSelection, FLAG_COLUMN, FlagDataRequest, FlagSummary,
+    FlaggingError, MeasurementSet, data_description_spw_map, is_calibration_table,
 };
 
 /// Default pass memory budget for bitpacked baseline flags (512 MiB = ~4 billion flag bits).
@@ -34,16 +35,62 @@ struct BaselineExtendState {
 }
 
 impl BaselineExtendState {
-    fn process(&self, request: &FlagDataRequest, value: bool) -> (Vec<CompactFlagUpdate>, usize) {
+    fn process(
+        &self,
+        request: &FlagDataRequest,
+        value: bool,
+    ) -> (Vec<CompactFlagUpdate>, usize, usize, usize) {
         let nt = self.ms_rows.len();
         let sc = self.planes.len();
         let sk = self.chans.len();
         if nt == 0 || sc == 0 || sk == 0 {
-            return (Vec::new(), 0);
+            return (Vec::new(), 0, 0, 0);
         }
         let n_corr = self.n_corr;
         let n_chan = self.n_chan;
         let row_stride = n_corr * n_chan;
+        let total_samples = nt * row_stride;
+        let orig_flagged = self.grid.count_ones();
+        let full_planes = sc == n_corr && self.planes.iter().enumerate().all(|(i, &p)| i == p);
+        let full_chans = sk == n_chan && self.chans.iter().enumerate().all(|(i, &k)| i == k);
+        if value
+            && !request.growaround
+            && !request.flagneartime
+            && !request.flagnearfreq
+            && full_planes
+            && full_chans
+        {
+            let mut modified = BitGrid::new(nt * row_stride);
+            extend_bitpacked_with_thresholds(
+                nt,
+                n_corr,
+                n_chan,
+                &self.planes,
+                None,
+                None,
+                request.growfreq,
+                request.growtime,
+                request.extendpols,
+                &self.grid,
+                &mut modified,
+            );
+            let mut updates = Vec::new();
+            let mut changed_samples = 0usize;
+            for (t, &ms_row) in self.ms_rows.iter().enumerate() {
+                if let Some((update, changed)) = super::tile_scan::build_compact_flag_update(
+                    ms_row,
+                    n_corr,
+                    n_chan,
+                    &self.grid,
+                    &modified,
+                    t * row_stride,
+                ) {
+                    changed_samples += changed;
+                    updates.push(update);
+                }
+            }
+            return (updates, changed_samples, orig_flagged, total_samples);
+        }
         let mut orig = vec![false; nt * sc * sk];
         for t in 0..nt {
             let base = t * row_stride;
@@ -92,11 +139,7 @@ impl BaselineExtendState {
                 continue;
             }
             let mut bits = vec![0u64; row_stride.div_ceil(64)];
-            for i in 0..row_stride {
-                if self.grid.get(base + i) {
-                    bits[i >> 6] |= 1u64 << (i & 63);
-                }
-            }
+            self.grid.copy_range_to(base, row_stride, &mut bits);
             for (ci, &corr) in self.planes.iter().enumerate() {
                 let mask_slice = &cur[(t * sc + ci) * sk..(t * sc + ci + 1) * sk];
                 for (ki, &ch) in self.chans.iter().enumerate() {
@@ -119,7 +162,7 @@ impl BaselineExtendState {
                 bits,
             });
         }
-        (updates, changed_samples)
+        (updates, changed_samples, orig_flagged, total_samples)
     }
 }
 
@@ -140,8 +183,9 @@ pub(super) fn try_apply_extend_tile_scan(
     correlations: Option<&CorrelationSelection>,
     request: &FlagDataRequest,
     path: &str,
+    direct_persist: bool,
 ) -> Result<Option<ChangeSet>, FlaggingError> {
-    try_apply_extend_tile_scan_with_budget(
+    try_apply_extend_tile_scan_impl(
         ms,
         selected,
         channels,
@@ -149,9 +193,11 @@ pub(super) fn try_apply_extend_tile_scan(
         request,
         path,
         EXTEND_TILE_SCAN_BUDGET_BYTES,
+        direct_persist,
     )
 }
 
+#[cfg(test)]
 pub(super) fn try_apply_extend_tile_scan_with_budget(
     ms: &mut MeasurementSet,
     selected: &[usize],
@@ -160,6 +206,29 @@ pub(super) fn try_apply_extend_tile_scan_with_budget(
     request: &FlagDataRequest,
     path: &str,
     budget_bytes: usize,
+) -> Result<Option<ChangeSet>, FlaggingError> {
+    try_apply_extend_tile_scan_impl(
+        ms,
+        selected,
+        channels,
+        correlations,
+        request,
+        path,
+        budget_bytes,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_apply_extend_tile_scan_impl(
+    ms: &mut MeasurementSet,
+    selected: &[usize],
+    channels: Option<&BTreeMap<i32, ChannelSelection>>,
+    correlations: Option<&CorrelationSelection>,
+    request: &FlagDataRequest,
+    path: &str,
+    budget_bytes: usize,
+    direct_persist: bool,
 ) -> Result<Option<ChangeSet>, FlaggingError> {
     if selected.is_empty() || is_calibration_table(ms) {
         return Ok(None);
@@ -258,6 +327,9 @@ pub(super) fn try_apply_extend_tile_scan_with_budget(
     let value = request.action.value();
     let mut deferred_updates = Vec::new();
     let mut total_changed_samples = 0usize;
+    let mut total_orig_flagged = 0usize;
+    let mut total_samples = 0usize;
+    let mut summary_exact = selected.windows(2).all(|w| w[0] < w[1]);
     for pass_plans in passes {
         request.check_cancelled()?;
         let mut group_ddid = Vec::with_capacity(pass_plans.len());
@@ -312,22 +384,38 @@ pub(super) fn try_apply_extend_tile_scan_with_budget(
             return Ok(None);
         }
 
-        let results: Vec<(Vec<CompactFlagUpdate>, usize)> = states
+        let results: Vec<(Vec<CompactFlagUpdate>, usize, usize, usize)> = states
             .par_iter()
             .map(|st| st.process(request, value))
             .collect();
-        for (updates, changed) in results {
+        for (updates, changed, orig_flagged, samples) in results {
+            if samples == 0 {
+                summary_exact = false;
+            }
             total_changed_samples += changed;
+            total_orig_flagged += orig_flagged;
+            total_samples += samples;
             deferred_updates.extend(updates);
         }
     }
 
-    let changed = write_compact_updates_batched(
+    let mut changed = write_compact_updates(
         ms,
         deferred_updates,
         total_changed_samples,
         !request.casa_row_selection,
+        direct_persist,
         request.cancellation.as_ref(),
     )?;
+    if summary_exact {
+        changed.summary = Some(FlagSummary {
+            flagged_samples: if value {
+                total_orig_flagged + total_changed_samples
+            } else {
+                total_orig_flagged.saturating_sub(total_changed_samples)
+            },
+            total_samples,
+        });
+    }
     Ok(Some(changed))
 }

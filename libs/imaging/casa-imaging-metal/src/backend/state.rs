@@ -115,6 +115,9 @@ pub(super) struct Bucket {
     pub(super) ramp_stride: usize,
     /// Whether the kernel reads sample indices indirectly through `slot.order`.
     pub(super) use_order: bool,
+    /// Optional tile-relative `[x0, y0]` origin of a `40×40` hot centre for
+    /// single-lane fixed-point TG hotspot accumulation.
+    pub(super) hot_tile: Option<[u32; 2]>,
 }
 
 /// One ring slot: the buffers of one sub-block and the command using them.

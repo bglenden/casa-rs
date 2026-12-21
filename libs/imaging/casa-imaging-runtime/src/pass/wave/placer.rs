@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use casa_imaging_metal::LinearCubePair;
 use casa_imaging_operator::{
-    Basis, CellHold, CfKey, ConvolutionFunctionSet, GridEdge, GridGeometry, NO_CELL, NativeRow,
-    Placement, PlaneRange, SampleBuffer, WeightSlots,
+    Basis, CellHold, CfKey, ConvolutionFunctionSet, GridEdge, GridGeometry, NativeRow, Placement,
+    PlaneRange, SampleBuffer, WeightSlots,
 };
 use num_complex::Complex32;
 
@@ -540,23 +540,19 @@ type LinearLeg = Option<(u32, f64, Complex32, casa_imaging_operator::CfKey, bool
 
 #[inline]
 fn pack_linear_pair(legs: [LinearLeg; 2]) -> LinearCubePair {
-    let mut pair = LinearCubePair {
-        plane: [NO_CELL; 2],
-        ..LinearCubePair::default()
-    };
-    if let Some((plane, freq_scale, alpha, cf, w_positive)) = legs[0] {
-        pair.freq_scale[0] = freq_scale;
-        pair.alpha[0] = [alpha.re, alpha.im];
-        pair.plane[0] = plane;
-        pair.cf[0] = cf;
-        pair.flags[0] = u16::from(w_positive);
-    }
-    if let Some((plane, freq_scale, alpha, cf, w_positive)) = legs[1] {
-        pair.freq_scale[1] = freq_scale;
-        pair.alpha[1] = [alpha.re, alpha.im];
-        pair.plane[1] = plane;
-        pair.cf[1] = cf;
-        pair.flags[1] = u16::from(w_positive);
+    let mut pair = LinearCubePair::default();
+    for (slot, leg) in legs.into_iter().enumerate() {
+        if let Some((plane, freq_scale, alpha, cf, w_positive)) = leg {
+            let (delta, alpha, plane, cf_word) =
+                LinearCubePair::pack_leg(plane, freq_scale, [alpha.re, alpha.im], cf, w_positive)
+                    .expect(
+                        "fused linear cube leg fits packed LinearCubePair (plane < u16::MAX, cube == 0, w_plane == 0, group < 32768)",
+                    );
+            pair.freq_delta[slot] = delta;
+            pair.alpha[slot] = alpha;
+            pair.plane[slot] = plane;
+            pair.cf_group[slot] = cf_word;
+        }
     }
     pair
 }

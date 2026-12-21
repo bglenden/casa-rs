@@ -85,6 +85,8 @@ pub struct MetalBackend {
     /// Per-plane dirty rectangles and `128×128` tile bitsets for deferred
     /// compensated folds (#991) on TwoSum fallback blocks.
     fold_tracker: FoldTracker,
+    /// Reusable host preparation and bucketing scratch buffers.
+    fill_scratch: fill::FillScratch,
     /// Committed `fold_grid_tiles` / rescale / conversion commands pending completion.
     fold_commands: Vec<Command>,
     /// Active fixed-point accumulator pending GPU `publish_fixed_to_f32` (#991).
@@ -198,6 +200,7 @@ impl MetalBackend {
             defer_grid: false,
             batch: device.buffer(0)?,
             fold_tracker: FoldTracker::new(),
+            fill_scratch: fill::FillScratch::new(),
             fold_commands: Vec::new(),
             publish_tracker: PublishTracker::new(),
             publish_scales: device.buffer(0)?,
@@ -790,32 +793,46 @@ impl MetalBackend {
                     parallel,
                 );
                 self.usage.prepare += started.elapsed();
-                let (dirty, bounds) = filled?;
+                filled?;
+                let dirty = std::mem::replace(
+                    &mut self.fill_scratch.merged_dirty,
+                    crate::records::DirtyBatch::empty(),
+                );
+                let bounds = std::mem::replace(
+                    &mut self.fill_scratch.merged_bounds,
+                    fixed::BlockBounds::empty(),
+                );
                 if let (Some(grid), Some(sw)) = (grid, sumwt.as_deref()) {
                     grid.lock_meta().record_sumwt(sw);
                 }
-                let use_fixed = if let Some(grid) = grid {
-                    self.prepare_fixed_for_dispatch(slot, grid, &dirty, &bounds, &params)?
-                } else {
-                    false
-                };
-                self.commit(
-                    slot,
-                    kernel,
-                    grid.map(Arc::as_ref),
-                    model_buf,
-                    native,
-                    params,
-                    start..start + count,
-                    dirty.has_ramp,
-                    half_plane,
-                    use_fixed,
-                )?;
-                self.ring[slot].reads_back = reads_back;
-                if grid.is_some() && !use_fixed {
-                    used_twosum = true;
-                    self.record_and_maybe_fold(&dirty)?;
-                }
+                let step = (|| -> Result<bool, OperatorError> {
+                    let use_fixed = if let Some(grid) = grid {
+                        self.prepare_fixed_for_dispatch(slot, grid, &dirty, &bounds, &params)?
+                    } else {
+                        false
+                    };
+                    self.commit(
+                        slot,
+                        kernel,
+                        grid.map(Arc::as_ref),
+                        model_buf,
+                        native,
+                        params,
+                        start..start + count,
+                        dirty.has_ramp,
+                        half_plane,
+                        use_fixed,
+                    )?;
+                    self.ring[slot].reads_back = reads_back;
+                    if grid.is_some() && !use_fixed {
+                        used_twosum = true;
+                        self.record_and_maybe_fold(&dirty)?;
+                    }
+                    Ok(use_fixed)
+                })();
+                self.fill_scratch.merged_dirty = dirty;
+                self.fill_scratch.merged_bounds = bounds;
+                step?;
                 start += count;
             }
             if grid.is_some() && !defer {

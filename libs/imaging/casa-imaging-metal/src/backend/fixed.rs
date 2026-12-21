@@ -19,7 +19,7 @@ use super::compensation::{FoldParams, FoldTile, MAX_TILES_PER_DISPATCH};
 use super::state::Command;
 use crate::FOLD_TILE_SIDE;
 use crate::device::Buffer;
-use crate::records::{DirtyBatch, KnownTables, PlaneDirty};
+use crate::records::{DirtyBatch, PlaneDirty};
 
 /// Inclusive bounds on the block exponent `exp` (`value < 2^exp`) so both
 /// `scale = 2^(30 - exp)` and `inv_scale = 2^(exp - 30)` remain strictly
@@ -138,6 +138,10 @@ pub(super) struct FixedMeta {
     words_per_plane: usize,
     planes: Vec<PlaneDirty>,
     tile_bits: Vec<u64>,
+    /// Cumulative per-block dirty `128×128` tile bitsets (`num_blocks * words_per_plane`)
+    /// so `rescale_fixed_block` and `fixed_to_twosum` skip empty tiles inside
+    /// sparse `ever_low..ever_high` bounding boxes.
+    ever_tile_bits: Vec<u64>,
     pub(super) write_gen: u64,
     pub(super) published_gen: u64,
     /// Index of a previously observed non-zero `sumwt` entry, used to detect
@@ -157,6 +161,7 @@ impl FixedMeta {
             words_per_plane,
             planes: vec![PlaneDirty::EMPTY; dims.planes],
             tile_bits: vec![0_u64; dims.planes * words_per_plane],
+            ever_tile_bits: vec![0_u64; dims.num_blocks() * words_per_plane],
             write_gen: 0,
             published_gen: 0,
             nonzero_sumwt_idx: None,
@@ -167,6 +172,7 @@ impl FixedMeta {
         self.blocks.fill(BlockState::EMPTY);
         self.planes.fill(PlaneDirty::EMPTY);
         self.tile_bits.fill(0);
+        self.ever_tile_bits.fill(0);
         self.write_gen = 0;
         self.published_gen = 0;
         self.nonzero_sumwt_idx = None;
@@ -198,6 +204,37 @@ impl FixedMeta {
             let base = p * self.words_per_plane;
             for w in 0..self.words_per_plane {
                 self.tile_bits[base + w] |= batch.tile_bits[base + w];
+            }
+        }
+    }
+
+    fn push_block_tiles(
+        &self,
+        block: usize,
+        low: [u32; 2],
+        high: [u32; 2],
+        op: BlockOp,
+        out: &mut Vec<(usize, [u32; 2], [u32; 2], BlockOp)>,
+    ) {
+        let tile_side = FOLD_TILE_SIDE as u32;
+        let tiles_x = self.tiles_x;
+        let words = self.words_per_plane;
+        let base = block * words;
+        for w in 0..words {
+            let mut bits = self.ever_tile_bits[base + w];
+            while bits != 0 {
+                let tz = bits.trailing_zeros();
+                bits &= bits - 1;
+                let tile_id = (w as u32) * 64 + tz;
+                let tx = tile_id % tiles_x;
+                let ty = tile_id / tiles_x;
+                let x0 = (tx * tile_side).max(low[0]);
+                let x1 = ((tx + 1) * tile_side).min(high[0]);
+                let y0 = (ty * tile_side).max(low[1]);
+                let y1 = ((ty + 1) * tile_side).min(high[1]);
+                if x0 < x1 && y0 < y1 {
+                    out.push((block, [x0, y0], [x1, y1], op));
+                }
             }
         }
     }
@@ -411,11 +448,33 @@ pub(super) enum BoundsStorage {
 }
 
 impl BoundsStorage {
+    #[cfg(test)]
     fn new(num_blocks: usize) -> Self {
         if num_blocks <= DENSE_BOUNDS_LIMIT {
             Self::Dense(vec![0.0_f32; num_blocks])
         } else {
             Self::Sparse(HashMap::new())
+        }
+    }
+
+    fn reset_for(&mut self, num_blocks: usize) {
+        if num_blocks <= DENSE_BOUNDS_LIMIT {
+            match self {
+                Self::Dense(vec) => {
+                    if vec.len() != num_blocks {
+                        vec.clear();
+                        vec.resize(num_blocks, 0.0_f32);
+                    } else {
+                        vec.fill(0.0_f32);
+                    }
+                }
+                Self::Sparse(_) => *self = Self::Dense(vec![0.0_f32; num_blocks]),
+            }
+        } else {
+            match self {
+                Self::Sparse(map) => map.clear(),
+                Self::Dense(_) => *self = Self::Sparse(HashMap::new()),
+            }
         }
     }
 
@@ -493,12 +552,19 @@ impl BlockBounds {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn new(num_blocks: usize) -> Self {
         Self {
             has_nonfinite: false,
             storage: BoundsStorage::new(num_blocks),
             safety: BoundsStorage::new(num_blocks),
         }
+    }
+
+    pub(super) fn reset_for(&mut self, num_blocks: usize) {
+        self.has_nonfinite = false;
+        self.storage.reset_for(num_blocks);
+        self.safety.reset_for(num_blocks);
     }
 
     pub(super) fn merge(&mut self, other: &Self) {
@@ -520,21 +586,6 @@ impl BlockBounds {
         self.storage.merge(&other.storage);
         self.safety.merge(&other.safety);
     }
-}
-
-/// Compact per-table `(max_tap_abs, max_tap_l1, dense)` lookup built once per
-/// sub-block from `KnownTables` so inner loops avoid hashing.
-pub(super) fn table_bound_lut(known: &KnownTables) -> Vec<(f32, f32, bool)> {
-    let len = known
-        .values()
-        .map(|t| t.index as usize + 1)
-        .max()
-        .unwrap_or(0);
-    let mut lut = vec![(0.0_f32, 0.0_f32, false); len];
-    for t in known.values() {
-        lut[t.index as usize] = (t.max_tap_abs, t.max_tap_l1, t.dense);
-    }
-    lut
 }
 
 /// Active accumulator tracked for deferred `publish_fixed_to_f32` at
@@ -711,12 +762,15 @@ impl MetalBackend {
                         let b = base + t;
                         if let BlockMode::Fixed { exp } = meta.blocks[b].mode {
                             if meta.blocks[b].has_ever_dirty() {
-                                convert_jobs.push((
+                                let (low, high) =
+                                    (meta.blocks[b].ever_low, meta.blocks[b].ever_high);
+                                meta.push_block_tiles(
                                     b,
-                                    meta.blocks[b].ever_low,
-                                    meta.blocks[b].ever_high,
+                                    low,
+                                    high,
                                     BlockOp::ToTwoSum(inv_scale_for_exp(exp)),
-                                ));
+                                    &mut convert_jobs,
+                                );
                             }
                             meta.blocks[b].mode = BlockMode::TwoSum;
                             meta.blocks[b].pending_publish = false;
@@ -737,33 +791,40 @@ impl MetalBackend {
         // Fixed-point path: initialize Empty blocks, rescale Fixed blocks whose exp increased.
         let mut rescale_jobs = Vec::new();
         for (b, new_exp) in needed_exps {
-            let state = &mut meta.blocks[b];
-            match state.mode {
-                BlockMode::Empty => state.mode = BlockMode::Fixed { exp: new_exp },
-                BlockMode::Fixed { exp: old_exp } if new_exp > old_exp => {
-                    let delta = (new_exp - old_exp) as u32;
-                    if state.has_ever_dirty() {
-                        rescale_jobs.push((
-                            b,
-                            state.ever_low,
-                            state.ever_high,
-                            BlockOp::Rescale(delta),
-                        ));
+            let (mode, has_dirty, low, high) = {
+                let state = &mut meta.blocks[b];
+                match state.mode {
+                    BlockMode::Empty => {
+                        state.mode = BlockMode::Fixed { exp: new_exp };
+                        (None, false, [0; 2], [0; 2])
                     }
-                    state.mode = BlockMode::Fixed { exp: new_exp };
+                    BlockMode::Fixed { exp: old_exp } if new_exp > old_exp => {
+                        let delta = (new_exp - old_exp) as u32;
+                        let dirty_flag = state.has_ever_dirty();
+                        let (lo, hi) = (state.ever_low, state.ever_high);
+                        state.mode = BlockMode::Fixed { exp: new_exp };
+                        (Some(delta), dirty_flag, lo, hi)
+                    }
+                    BlockMode::Fixed { .. } => (None, false, [0; 2], [0; 2]),
+                    BlockMode::TwoSum => unreachable!("checked above"),
                 }
-                BlockMode::Fixed { .. } => {}
-                BlockMode::TwoSum => unreachable!("checked above"),
+            };
+            if let Some(delta) = mode
+                && has_dirty
+            {
+                meta.push_block_tiles(b, low, high, BlockOp::Rescale(delta), &mut rescale_jobs);
             }
         }
-        // Record touched blocks as pending publish and update cumulative dirty bounds.
+        // Record touched blocks as pending publish and update cumulative dirty bounds & tiles.
         let mut touched_any = false;
+        let words = meta.words_per_plane;
         for &plane_u32 in &dirty.touched {
             let p = plane_u32 as usize;
             let pd = dirty.planes[p];
             if pd.is_empty() {
                 continue;
             }
+            let src_base = p * words;
             for gpol in 0..dims.gpols {
                 let base = (p * dims.gpols + gpol) * dims.terms;
                 let terms_iter = active_data
@@ -775,6 +836,10 @@ impl MetalBackend {
                     if matches!(state.mode, BlockMode::Fixed { .. }) {
                         state.include_plane(pd);
                         state.pending_publish = true;
+                        let dst_base = b * words;
+                        for w in 0..words {
+                            meta.ever_tile_bits[dst_base + w] |= dirty.tile_bits[src_base + w];
+                        }
                         touched_any = true;
                     }
                 }
@@ -1046,5 +1111,31 @@ impl MetalBackend {
             }));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_block_tiles_emits_only_active_diagonal_tiles() {
+        let dims = GridDims {
+            cells: 512 * 512,
+            planes: 1,
+            gpols: 1,
+            terms: 1,
+            tile_shape: [512, 512],
+        };
+        let mut meta = FixedMeta::new(dims);
+        // 4x4 grid of 128x128 tiles: mark only tile (0, 0) and tile (3, 3).
+        meta.ever_tile_bits[0] = (1_u64 << 0) | (1_u64 << 15);
+        let mut jobs = Vec::new();
+        meta.push_block_tiles(0, [20, 30], [490, 500], BlockOp::Rescale(2), &mut jobs);
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0].1, [20, 30]);
+        assert_eq!(jobs[0].2, [128, 128]);
+        assert_eq!(jobs[1].1, [384, 384]);
+        assert_eq!(jobs[1].2, [490, 500]);
     }
 }

@@ -2,19 +2,26 @@
 //! Shared ascending-row packed tile-scan helpers for `rflag` and `tfcrop`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use casa_core::{ArrayValue, Complex32};
-use casa_ms::MeasurementSet;
+use casa_core::cancellation::Cancellation;
+use casa_core::{ArrayValue, Complex32, ScalarValue};
+use casa_ms::{
+    MeasurementSet, MeasurementSetColumnStorage, MeasurementSetColumnWriteMode,
+    MeasurementSetMutationBatch, MeasurementSetMutationColumnBatch,
+    MeasurementSetMutationColumnValues, MeasurementSetWriteColumnPlan, MeasurementSetWritePlan,
+    MeasurementSetWriteResources,
+};
 use casa_tables::Table;
-use ndarray::{ArrayD, IxDyn};
+use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+use rayon::prelude::*;
 
 use super::autoflag_stream::{WRITE_FLAG_BATCH_ROWS, merge_autoflag_changes};
 use super::clip_columns::PackedVisColumns;
 use super::{
-    ChangeSet, ChannelSelection, FLAG_COLUMN, FlaggingError, check_cancelled, display_ms_path,
-    write_touched_flag_updates,
+    ChangeSet, ChannelSelection, FLAG_COLUMN, FLAG_ROW_COLUMN, FlaggingError, check_cancelled,
+    display_ms_path, load_bool_cells, start_flag_mutation, write_touched_flag_updates,
 };
-use casa_core::cancellation::Cancellation;
 
 /// Contiguous ascending row block size for sequential packed tile scans.
 pub(super) const TILE_SCAN_BLOCK_ROWS: usize = 8_192;
@@ -102,8 +109,19 @@ impl PackedBlockBuffers {
             ) else {
                 return Ok(None);
             };
-            for (d, &m) in d_slice.iter_mut().zip(m_slice) {
-                *d -= m;
+            if d_slice.len() >= 65_536 {
+                d_slice
+                    .par_chunks_mut(16_384)
+                    .zip(m_slice.par_chunks(16_384))
+                    .for_each(|(dc, mc)| {
+                        for (d, &m) in dc.iter_mut().zip(mc) {
+                            *d -= m;
+                        }
+                    });
+            } else {
+                for (d, &m) in d_slice.iter_mut().zip(m_slice) {
+                    *d -= m;
+                }
             }
         }
         let flag_arr = table
@@ -184,6 +202,89 @@ impl BitGrid {
     pub(super) fn set(&mut self, bit: usize) {
         self.words[bit >> 6] |= 1u64 << (bit & 63);
     }
+
+    #[inline]
+    pub(super) fn count_ones(&self) -> usize {
+        self.words.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
+    #[inline]
+    fn word_at(&self, bit_start: usize, bit_len: usize) -> u64 {
+        let word_idx = bit_start >> 6;
+        let shift = bit_start & 63;
+        let mut w = self.words[word_idx] >> shift;
+        if shift != 0 && bit_len > 64 - shift {
+            w |= self.words[word_idx + 1] << (64 - shift);
+        }
+        if bit_len < 64 {
+            w &= (1u64 << bit_len) - 1;
+        }
+        w
+    }
+
+    /// Copy `len` bits starting at `start_bit` into `dst` (bit 0..len), masking tail bits.
+    pub(super) fn copy_range_to(&self, start_bit: usize, len: usize, dst: &mut [u64]) {
+        let n_words = len.div_ceil(64);
+        let mut rem = len;
+        for (i, slot) in dst[..n_words].iter_mut().enumerate() {
+            let take = rem.min(64);
+            *slot = self.word_at(start_bit + i * 64, take);
+            rem -= take;
+        }
+    }
+
+    /// Write `self[start_bit..start_bit+len] | other[start_bit..start_bit+len]` into `dst`.
+    pub(super) fn copy_range_or_to(
+        &self,
+        other: &Self,
+        start_bit: usize,
+        len: usize,
+        dst: &mut [u64],
+    ) {
+        let n_words = len.div_ceil(64);
+        let mut rem = len;
+        for (i, slot) in dst[..n_words].iter_mut().enumerate() {
+            let take = rem.min(64);
+            let off = start_bit + i * 64;
+            *slot = self.word_at(off, take) | other.word_at(off, take);
+            rem -= take;
+        }
+    }
+
+    /// Bitwise OR `src[0..len]` into `self[start_bit..start_bit+len]`.
+    pub(super) fn or_range_from(&mut self, start_bit: usize, len: usize, src: &[u64]) {
+        let n_words = len.div_ceil(64);
+        let mut rem = len;
+        for (i, &raw) in src[..n_words].iter().enumerate() {
+            let take = rem.min(64);
+            let w = if take < 64 {
+                raw & ((1u64 << take) - 1)
+            } else {
+                raw
+            };
+            let off = start_bit + i * 64;
+            let word_idx = off >> 6;
+            let shift = off & 63;
+            self.words[word_idx] |= w << shift;
+            if shift != 0 && take > 64 - shift {
+                self.words[word_idx + 1] |= w >> (64 - shift);
+            }
+            rem -= take;
+        }
+    }
+}
+
+#[inline]
+fn fill_all_ones_masked(dst: &mut [u64], bit_len: usize) {
+    let n_words = bit_len.div_ceil(64);
+    if n_words == 0 {
+        return;
+    }
+    dst[..n_words].fill(!0u64);
+    let tail = bit_len & 63;
+    if tail != 0 {
+        dst[n_words - 1] = (1u64 << tail) - 1;
+    }
 }
 
 /// Apply CASA's `extendflags` rule (80% across channels, 50% across time, across pols)
@@ -201,6 +302,37 @@ pub(super) fn extend_bitpacked_baseline(
     active_corrs: &[usize],
     selected_chans: Option<&[usize]>,
     restrict_corrs: Option<&[usize]>,
+    orig: &BitGrid,
+    modified: &mut BitGrid,
+) {
+    extend_bitpacked_with_thresholds(
+        n_times,
+        n_corr,
+        n_chan,
+        active_corrs,
+        selected_chans,
+        restrict_corrs,
+        80.0,
+        50.0,
+        true,
+        orig,
+        modified,
+    );
+}
+
+/// Word-level `u64` extension helper parameterized by `(growfreq, growtime, extendpols)`.
+/// When `!extendpols`, updates each correlation plane independently.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn extend_bitpacked_with_thresholds(
+    n_times: usize,
+    n_corr: usize,
+    n_chan: usize,
+    active_corrs: &[usize],
+    selected_chans: Option<&[usize]>,
+    restrict_corrs: Option<&[usize]>,
+    growfreq: f64,
+    growtime: f64,
+    extendpols: bool,
     orig: &BitGrid,
     modified: &mut BitGrid,
 ) {
@@ -222,22 +354,27 @@ pub(super) fn extend_bitpacked_baseline(
     }
     let nc_cnt = count_corrs.len();
     let row_stride = n_corr * n_chan;
+    let chan_words = n_chan.div_ceil(64);
     let mut row_counts = vec![0usize; n_times * nc_cnt];
     let mut chan_counts = vec![0usize; nc_cnt * n_chan];
-    let mut orig_or_mod = vec![false; n_times * nc_cnt * n_chan];
+    let mut orig_or_mod = vec![0u64; n_times * nc_cnt * chan_words];
 
     for t in 0..n_times {
         let base = t * row_stride;
         for (ci, &c) in count_corrs.iter().enumerate() {
+            let o_start = (t * nc_cnt + ci) * chan_words;
+            let row_words = &mut orig_or_mod[o_start..o_start + chan_words];
+            orig.copy_range_or_to(modified, base + c * n_chan, n_chan, row_words);
             let mut rsum = 0usize;
-            let o_base = (t * nc_cnt + ci) * n_chan;
-            for k in 0..n_chan {
-                let bit = base + c * n_chan + k;
-                let flagged = orig.get(bit) || modified.get(bit);
-                orig_or_mod[o_base + k] = flagged;
-                if flagged {
-                    rsum += 1;
-                    chan_counts[ci * n_chan + k] += 1;
+            let c_counts = &mut chan_counts[ci * n_chan..(ci + 1) * n_chan];
+            for (wi, &w0) in row_words.iter().enumerate() {
+                rsum += w0.count_ones() as usize;
+                let mut w = w0;
+                let k_base = wi * 64;
+                while w != 0 {
+                    let b = w.trailing_zeros() as usize;
+                    c_counts[k_base + b] += 1;
+                    w &= w - 1;
                 }
             }
             row_counts[t * nc_cnt + ci] = rsum;
@@ -246,48 +383,78 @@ pub(super) fn extend_bitpacked_baseline(
 
     let row_hit: Vec<bool> = row_counts
         .iter()
-        .map(|&f| 100.0 * f as f64 / n_chan as f64 >= 80.0)
+        .map(|&f| growfreq > 0.0 && 100.0 * f as f64 / n_chan as f64 >= growfreq)
         .collect();
-    let chan_hit: Vec<bool> = chan_counts
-        .iter()
-        .map(|&f| 100.0 * f as f64 / n_times as f64 >= 50.0)
-        .collect();
-
-    let mut pol_any = vec![false; n_times * n_chan];
-    for t in 0..n_times {
-        let p_base = t * n_chan;
+    let mut chan_hit_words = vec![0u64; nc_cnt * chan_words];
+    if growtime > 0.0 {
         for ci in 0..nc_cnt {
-            if row_hit[t * nc_cnt + ci] {
-                pol_any[p_base..p_base + n_chan].fill(true);
-                continue;
-            }
-            let c_hits = &chan_hit[ci * n_chan..(ci + 1) * n_chan];
-            let o_slice = &orig_or_mod[(t * nc_cnt + ci) * n_chan..(t * nc_cnt + ci + 1) * n_chan];
-            for k in 0..n_chan {
-                if o_slice[k] || c_hits[k] {
-                    pol_any[p_base + k] = true;
+            let c_counts = &chan_counts[ci * n_chan..(ci + 1) * n_chan];
+            let hit_words = &mut chan_hit_words[ci * chan_words..(ci + 1) * chan_words];
+            for (k, &f) in c_counts.iter().enumerate() {
+                if 100.0 * f as f64 / n_times as f64 >= growtime {
+                    hit_words[k >> 6] |= 1u64 << (k & 63);
                 }
             }
         }
     }
 
     let write_corrs = restrict_corrs.unwrap_or(active_corrs);
+    if !extendpols {
+        for t in 0..n_times {
+            let base = t * row_stride;
+            for (ci, &c) in count_corrs.iter().enumerate() {
+                if !write_corrs.contains(&c) {
+                    continue;
+                }
+                let o_start = (t * nc_cnt + ci) * chan_words;
+                let o_words = &orig_or_mod[o_start..o_start + chan_words];
+                let hit_words = &chan_hit_words[ci * chan_words..(ci + 1) * chan_words];
+                if row_hit[t * nc_cnt + ci] {
+                    let mut all_ones = vec![0u64; chan_words];
+                    fill_all_ones_masked(&mut all_ones, n_chan);
+                    modified.or_range_from(base + c * n_chan, n_chan, &all_ones);
+                } else {
+                    let merged: Vec<u64> = o_words
+                        .iter()
+                        .zip(hit_words)
+                        .map(|(&a, &b)| a | b)
+                        .collect();
+                    modified.or_range_from(base + c * n_chan, n_chan, &merged);
+                }
+            }
+        }
+        return;
+    }
+
+    let mut pol_any = vec![0u64; n_times * chan_words];
+    for t in 0..n_times {
+        let p_words = &mut pol_any[t * chan_words..(t + 1) * chan_words];
+        for ci in 0..nc_cnt {
+            if row_hit[t * nc_cnt + ci] {
+                fill_all_ones_masked(p_words, n_chan);
+                break;
+            }
+            let c_hits = &chan_hit_words[ci * chan_words..(ci + 1) * chan_words];
+            let o_start = (t * nc_cnt + ci) * chan_words;
+            let o_words = &orig_or_mod[o_start..o_start + chan_words];
+            for ((dst, &o), &h) in p_words.iter_mut().zip(o_words).zip(c_hits) {
+                *dst |= o | h;
+            }
+        }
+    }
+
     for t in 0..n_times {
         let base = t * row_stride;
-        let p_base = t * n_chan;
+        let p_words = &pol_any[t * chan_words..(t + 1) * chan_words];
         for &c in write_corrs {
             if let Some(chans) = selected_chans {
                 for &k in chans {
-                    if pol_any[p_base + k] {
+                    if (p_words[k >> 6] & (1u64 << (k & 63))) != 0 {
                         modified.set(base + c * n_chan + k);
                     }
                 }
             } else {
-                for k in 0..n_chan {
-                    if pol_any[p_base + k] {
-                        modified.set(base + c * n_chan + k);
-                    }
-                }
+                modified.or_range_from(base + c * n_chan, n_chan, p_words);
             }
         }
     }
@@ -368,15 +535,47 @@ pub(super) struct CompactFlagUpdate {
 
 impl CompactFlagUpdate {
     pub(super) fn into_array(self) -> ArrayD<bool> {
-        let mut arr = ArrayD::from_elem(IxDyn(&[self.n_corr, self.n_chan]), false);
-        let mut bit = 0usize;
-        for c in 0..self.n_corr {
-            for k in 0..self.n_chan {
-                arr[[c, k]] = (self.bits[bit >> 6] & (1u64 << (bit & 63))) != 0;
-                bit += 1;
+        let mut data = vec![false; self.n_corr * self.n_chan];
+        self.unpack_fortran_into(&mut data);
+        ArrayD::from_shape_vec(IxDyn(&[self.n_corr, self.n_chan]).f(), data)
+            .expect("exact CompactFlagUpdate shape")
+    }
+
+    pub(super) fn unpack_fortran_into(&self, out: &mut [bool]) {
+        let n_corr = self.n_corr;
+        let n_chan = self.n_chan;
+        if n_corr == 1 || n_chan == 1 {
+            let total = n_corr * n_chan;
+            for (wi, &w) in self.bits.iter().enumerate() {
+                let base = wi * 64;
+                let rem = (total - base).min(64);
+                for b in 0..rem {
+                    out[base + b] = ((w >> b) & 1) != 0;
+                }
+            }
+            return;
+        }
+        for c in 0..n_corr {
+            let c_base = c * n_chan;
+            for k in 0..n_chan {
+                let bit = c_base + k;
+                out[k * n_corr + c] = (self.bits[bit >> 6] & (1u64 << (bit & 63))) != 0;
             }
         }
-        arr
+    }
+
+    fn all_set(&self) -> bool {
+        let total = self.n_corr * self.n_chan;
+        let n_words = total.div_ceil(64);
+        if n_words == 0 {
+            return true;
+        }
+        if self.bits[..n_words - 1].iter().any(|&w| w != !0u64) {
+            return false;
+        }
+        let tail = total & 63;
+        let mask = if tail == 0 { !0u64 } else { (1u64 << tail) - 1 };
+        (self.bits[n_words - 1] & mask) == mask
     }
 }
 
@@ -499,6 +698,190 @@ where
     Ok(true)
 }
 
+/// Persist compact bitpacked flag updates directly as `BoolGrid` batches via
+/// `MeasurementSetWriteSession`, bypassing `Table` pending cells and per-row
+/// `table_flag_len` / `clone_flag_matrix`. Falls back to staged writes when
+/// `direct_persist` is false or the MS is memory-backed.
+pub(super) fn write_compact_updates(
+    ms: &mut MeasurementSet,
+    updates: Vec<CompactFlagUpdate>,
+    changed_samples: usize,
+    update_flag_row: bool,
+    direct_persist: bool,
+    cancellation: Option<&Cancellation>,
+) -> Result<ChangeSet, FlaggingError> {
+    if direct_persist && ms.path().is_some() {
+        return write_compact_updates_direct(
+            ms,
+            updates,
+            changed_samples,
+            update_flag_row,
+            cancellation,
+        );
+    }
+    write_compact_updates_batched(ms, updates, changed_samples, update_flag_row, cancellation)
+}
+
+fn write_compact_updates_direct(
+    ms: &mut MeasurementSet,
+    mut updates: Vec<CompactFlagUpdate>,
+    changed_samples: usize,
+    update_flag_row: bool,
+    cancellation: Option<&Cancellation>,
+) -> Result<ChangeSet, FlaggingError> {
+    let mut total = ChangeSet {
+        changed_samples,
+        already_persisted: true,
+        ..ChangeSet::default()
+    };
+    if updates.is_empty() {
+        return Ok(total);
+    }
+    let ms_path = display_ms_path(ms);
+    if updates.len() >= 16_384 {
+        updates.par_sort_unstable_by_key(|u| u.ms_row);
+    } else {
+        updates.sort_unstable_by_key(|u| u.ms_row);
+    }
+    let plan_rows: Vec<usize> = updates.iter().map(|u| u.ms_row).collect();
+    let max_flag_bytes = updates
+        .iter()
+        .map(|u| u.n_corr * u.n_chan)
+        .max()
+        .unwrap_or(0);
+    let new_flag_rows = if update_flag_row {
+        let current = load_bool_cells(ms.main_table(), &plan_rows, FLAG_ROW_COLUMN, &ms_path)?;
+        let next: Vec<bool> = updates.iter().map(CompactFlagUpdate::all_set).collect();
+        let changed = current.iter().zip(&next).filter(|(c, n)| c != n).count();
+        (changed > 0).then_some((next, changed))
+    } else {
+        None
+    };
+    let mut columns = vec![MeasurementSetWriteColumnPlan {
+        name: FLAG_COLUMN.to_string(),
+        bytes_per_row: max_flag_bytes,
+        mode: MeasurementSetColumnWriteMode::Replace,
+        storage_manager: MeasurementSetColumnStorage::Persisted,
+        tile_shape: None,
+        create_source_column: None,
+    }];
+    if new_flag_rows.is_some() {
+        columns.push(MeasurementSetWriteColumnPlan {
+            name: FLAG_ROW_COLUMN.to_string(),
+            bytes_per_row: 1,
+            mode: MeasurementSetColumnWriteMode::Replace,
+            storage_manager: MeasurementSetColumnStorage::Persisted,
+            tile_shape: None,
+            create_source_column: None,
+        });
+    }
+    let resources = MeasurementSetWriteResources::from_system_memory(2).map_err(|error| {
+        FlaggingError::MutateFlags {
+            path: ms_path.clone(),
+            reason: format!("plan direct FLAG mutation: {error}"),
+        }
+    })?;
+    let write_plan =
+        MeasurementSetWritePlan::selected_row_mutation(plan_rows.clone(), columns, resources)
+            .map_err(|error| FlaggingError::MutateFlags {
+                path: ms_path.clone(),
+                reason: format!("plan direct FLAG mutation: {error}"),
+            })?;
+    let batch_rows = write_plan.batch_rows();
+    #[cfg(feature = "flagdata-test-hooks")]
+    super::test_hooks::observe(super::test_hooks::Checkpoint::BeforeCommit);
+    check_cancelled(cancellation)?;
+    let mut write_session = start_flag_mutation(ms, write_plan, &ms_path, cancellation)?;
+    let mut offset = 0usize;
+    let flag_row_vals = new_flag_rows.as_ref().map(|(vals, _)| vals.as_slice());
+    while offset < updates.len() {
+        check_cancelled(cancellation)?;
+        let chunk_end = (offset + batch_rows).min(updates.len());
+        let chunk = &updates[offset..chunk_end];
+        let shape = (chunk[0].n_corr, chunk[0].n_chan);
+        let run_end = offset
+            + chunk
+                .iter()
+                .position(|u| (u.n_corr, u.n_chan) != shape)
+                .unwrap_or(chunk.len());
+        let (batch_slice, batch_range) = if run_end - offset >= 64 || run_end == chunk_end {
+            (&updates[offset..run_end], offset..run_end)
+        } else {
+            (chunk, offset..chunk_end)
+        };
+        let uniform =
+            batch_slice.iter().all(|u| (u.n_corr, u.n_chan) == shape) && shape.0 > 0 && shape.1 > 0;
+        let flag_values = if uniform {
+            let cell_len = shape.0 * shape.1;
+            let mut packed = vec![false; batch_slice.len() * cell_len];
+            for (i, u) in batch_slice.iter().enumerate() {
+                u.unpack_fortran_into(&mut packed[i * cell_len..(i + 1) * cell_len]);
+            }
+            MeasurementSetMutationColumnValues::BoolGrid {
+                cell_shape: [shape.0, shape.1],
+                values: Arc::new(packed),
+            }
+        } else {
+            let arrays = batch_slice
+                .iter()
+                .map(|u| {
+                    let mut buf = vec![false; u.n_corr * u.n_chan];
+                    u.unpack_fortran_into(&mut buf);
+                    ArrayValue::Bool(
+                        ArrayD::from_shape_vec(IxDyn(&[u.n_corr, u.n_chan]).f(), buf)
+                            .expect("exact CompactFlagUpdate shape"),
+                    )
+                })
+                .collect();
+            MeasurementSetMutationColumnValues::Arrays(arrays)
+        };
+        let mut batch_columns = vec![MeasurementSetMutationColumnBatch {
+            name: FLAG_COLUMN.to_string(),
+            values: flag_values,
+        }];
+        if let Some(vals) = flag_row_vals {
+            let scalars = vals[batch_range.clone()]
+                .iter()
+                .copied()
+                .map(ScalarValue::Bool)
+                .collect();
+            batch_columns.push(MeasurementSetMutationColumnBatch {
+                name: FLAG_ROW_COLUMN.to_string(),
+                values: MeasurementSetMutationColumnValues::Scalars(scalars),
+            });
+        }
+        write_session
+            .write_mutation_batch(
+                ms,
+                MeasurementSetMutationBatch {
+                    row_indices: plan_rows[batch_range].to_vec(),
+                    columns: batch_columns,
+                },
+            )
+            .map_err(|error| FlaggingError::MutateFlags {
+                path: ms_path.clone(),
+                reason: format!("write direct FLAG batch: {error}"),
+            })?;
+        offset = if run_end - offset >= 64 || run_end == chunk_end {
+            run_end
+        } else {
+            chunk_end
+        };
+    }
+    write_session
+        .finish_mutation()
+        .map_err(|error| FlaggingError::MutateFlags {
+            path: ms_path.clone(),
+            reason: format!("save direct FLAG rows: {error}"),
+        })?;
+    #[cfg(feature = "flagdata-test-hooks")]
+    super::test_hooks::observe(super::test_hooks::Checkpoint::MainCommitted);
+    total.changed_rows = plan_rows.len();
+    total.changed_row_indices = plan_rows;
+    total.changed_flag_row_rows = new_flag_rows.map_or(0, |(_, count)| count);
+    Ok(total)
+}
+
 /// Write compact bitpacked flag updates in ascending `WRITE_FLAG_BATCH_ROWS` batches.
 pub(super) fn write_compact_updates_batched(
     ms: &mut MeasurementSet,
@@ -545,20 +928,21 @@ pub(super) fn build_compact_flag_update(
     base_bit: usize,
 ) -> Option<(CompactFlagUpdate, usize)> {
     let total = n_corr * n_chan;
+    let n_words = total.div_ceil(64);
     let mut changed = 0usize;
-    for i in 0..total {
-        if modified.get(base_bit + i) && !orig.get(base_bit + i) {
-            changed += 1;
-        }
+    let mut bits = vec![0u64; n_words];
+    let mut rem = total;
+    for (wi, slot) in bits.iter_mut().enumerate() {
+        let take = rem.min(64);
+        let off = base_bit + wi * 64;
+        let orig_w = orig.word_at(off, take);
+        let mod_w = modified.word_at(off, take);
+        changed += (mod_w & !orig_w).count_ones() as usize;
+        *slot = orig_w | mod_w;
+        rem -= take;
     }
     if changed == 0 {
         return None;
-    }
-    let mut bits = vec![0u64; total.div_ceil(64)];
-    for i in 0..total {
-        if orig.get(base_bit + i) || modified.get(base_bit + i) {
-            bits[i >> 6] |= 1u64 << (i & 63);
-        }
     }
     Some((
         CompactFlagUpdate {

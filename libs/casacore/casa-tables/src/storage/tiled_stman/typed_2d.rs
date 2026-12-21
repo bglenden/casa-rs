@@ -2,6 +2,215 @@
 
 use super::*;
 
+/// Caller-owned pre-sized slice destination for a row-major
+/// `[row][channel][corr]` 2-D typed tiled read.
+pub enum RowChannelSliceMut<'a> {
+    /// Boolean flag slice (`[row][channel][corr]`).
+    Bool(&'a mut [bool]),
+    /// Real float32 slice (`[row][channel][corr]`).
+    Float32(&'a mut [f32]),
+    /// Complex32 visibility slice (`[row][channel][corr]`).
+    Complex32(&'a mut [Complex32]),
+}
+
+impl RowChannelSliceMut<'_> {
+    fn primitive_type(&self) -> PrimitiveType {
+        match self {
+            Self::Bool(_) => PrimitiveType::Bool,
+            Self::Float32(_) => PrimitiveType::Float32,
+            Self::Complex32(_) => PrimitiveType::Complex32,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fill_tiled_column_rows_2d_channel_range_slice_with_session(
+    table_path: &Path,
+    read_metadata: &TiledReadMetadata,
+    dm: &DataManagerEntry,
+    table_desc: &TableDescContents,
+    bound_cols: &[(usize, &PlainColumnEntry)],
+    target_desc_idx: usize,
+    selected_rows: &[usize],
+    channel_start: usize,
+    channel_count: usize,
+    destination: RowChannelSliceMut<'_>,
+    session: &mut TileReadSession,
+) -> Result<Option<SelectedArray2DShape>, StorageError> {
+    let TiledReadHeader {
+        variant, header, ..
+    } = read_metadata.header(dm.seq_nr)?;
+    let (tile_header, target_col_idx) = tile_target(
+        variant,
+        Cow::Borrowed(header),
+        table_desc,
+        bound_cols,
+        target_desc_idx,
+        (dm.seq_nr, selected_rows),
+    )?;
+    let header = &*tile_header;
+    let col_desc = &table_desc.columns[target_desc_idx];
+    let dt = header.col_data_types[target_col_idx];
+    let elem_size = tile_element_size(dt);
+    if elem_size == 0 {
+        return Err(StorageError::FormatMismatch(format!(
+            "typed selected 2-D read does not support zero-sized element type for column {}",
+            col_desc.col_name
+        )));
+    }
+    let TiledVariant::Shape {
+        nr_used_row_map,
+        row_map,
+        cube_map,
+        pos_map,
+        ..
+    } = variant
+    else {
+        return Err(StorageError::FormatMismatch(format!(
+            "typed selected 2-D channel reads for column {} require TiledShapeStMan Shape variant",
+            col_desc.col_name
+        )));
+    };
+    let mapping = ShapeRowMapping {
+        nr_used_row_map: *nr_used_row_map,
+        row_map,
+        cube_map,
+        pos_map,
+    };
+    if mapping.nr_used_row_map == 0 {
+        return Ok(None);
+    }
+    let (patches_by_cube, corr_count) = collect_2d_patches_and_corr(
+        header,
+        col_desc,
+        selected_rows,
+        &mapping,
+        channel_start,
+        channel_count,
+    )?;
+    let sample_count = channel_count
+        .saturating_mul(selected_rows.len())
+        .saturating_mul(corr_count);
+    let fill_plan = TypedSelected2DFillPlan {
+        table_path,
+        dm_seq_nr: dm.seq_nr,
+        header,
+        target_col_idx,
+        column_name: &col_desc.col_name,
+        dt,
+        elem_size,
+        patches_by_cube: &patches_by_cube,
+        row_count: selected_rows.len(),
+        corr_count,
+        channel_start,
+        channel_count,
+        reuse_sparse_tiles: false,
+        row_major: true,
+    };
+    match (dt, destination) {
+        (CasacoreDataType::TpBool, RowChannelSliceMut::Bool(values))
+            if values.len() == sample_count =>
+        {
+            let unpacked = patches_by_cube
+                .keys()
+                .all(|&cube| header.cubes[cube].tile_shape.iter().product::<usize>() > 1);
+            if unpacked {
+                fill_typed_selected_2d_rows_by_copy(fill_plan, session, values)?;
+            } else {
+                fill_typed_selected_2d_rows(fill_plan, session, values, |bytes, _| bytes[0] != 0)?;
+            }
+        }
+        (CasacoreDataType::TpFloat, RowChannelSliceMut::Float32(values))
+            if values.len() == sample_count =>
+        {
+            fill_typed_selected_2d_rows_by_copy(fill_plan, session, values)?;
+        }
+        (CasacoreDataType::TpComplex, RowChannelSliceMut::Complex32(values))
+            if values.len() == sample_count =>
+        {
+            fill_typed_selected_2d_rows_by_copy(fill_plan, session, values)?;
+        }
+        (actual, dest) => {
+            return Err(StorageError::FormatMismatch(format!(
+                "typed selected 2-D slice destination {:?} does not match {actual:?} or expected {sample_count} elements for column {}",
+                dest.primitive_type(),
+                col_desc.col_name
+            )));
+        }
+    }
+    Ok(Some(SelectedArray2DShape {
+        row_count: selected_rows.len(),
+        axis0_count: corr_count,
+        channel_count,
+    }))
+}
+
+fn collect_2d_patches_and_corr(
+    header: &TiledStManHeader,
+    col_desc: &ColumnDescContents,
+    selected_rows: &[usize],
+    mapping: &ShapeRowMapping<'_>,
+    channel_start: usize,
+    channel_count: usize,
+) -> Result<
+    (
+        std::collections::BTreeMap<usize, Vec<SelectedCubeRow>>,
+        usize,
+    ),
+    StorageError,
+> {
+    let mut patches_by_cube = std::collections::BTreeMap::<usize, Vec<SelectedCubeRow>>::new();
+    let mut mapped_rows = 0usize;
+    for (out_idx, &row_idx) in selected_rows.iter().enumerate() {
+        let Some((cube_idx, pos_in_cube)) = shape_row_location(header, mapping, row_idx)? else {
+            continue;
+        };
+        patches_by_cube
+            .entry(cube_idx)
+            .or_default()
+            .push(SelectedCubeRow {
+                out_idx,
+                pos_in_cube,
+            });
+        mapped_rows += 1;
+    }
+    if mapped_rows != selected_rows.len() {
+        return Err(StorageError::FormatMismatch(format!(
+            "typed selected read for {} mapped {} of {} requested rows",
+            col_desc.col_name,
+            mapped_rows,
+            selected_rows.len()
+        )));
+    }
+    let mut corr_count = None::<usize>;
+    for (&cube_idx, patches) in &patches_by_cube {
+        if patches.is_empty() {
+            continue;
+        }
+        let cube = header.cubes.get(cube_idx).ok_or_else(|| {
+            StorageError::FormatMismatch(format!("typed selected read missing cube {cube_idx}"))
+        })?;
+        let shape = typed_2d_cube_shape(cube, channel_start, channel_count)?;
+        match corr_count {
+            Some(expected) if expected != shape.corr_count => {
+                return Err(StorageError::FormatMismatch(format!(
+                    "typed selected read for {} found mixed axis-0 lengths: {} and {expected}",
+                    col_desc.col_name, shape.corr_count
+                )));
+            }
+            None => corr_count = Some(shape.corr_count),
+            _ => {}
+        }
+    }
+    let corr_count = corr_count.ok_or_else(|| {
+        StorageError::FormatMismatch(format!(
+            "typed selected read for {} found no selected rows",
+            col_desc.col_name
+        ))
+    })?;
+    Ok((patches_by_cube, corr_count))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn load_tiled_column_rows_2d_channel_range_typed(
     table_path: &Path,
@@ -13,6 +222,34 @@ pub(crate) fn load_tiled_column_rows_2d_channel_range_typed(
     selected_rows: &[usize],
     channel_start: usize,
     channel_count: usize,
+) -> Result<Option<SelectedArray2DCells>, StorageError> {
+    let mut session = TileReadSession::default();
+    load_tiled_column_rows_2d_channel_range_typed_with_session(
+        table_path,
+        read_metadata,
+        dm,
+        table_desc,
+        bound_cols,
+        target_desc_idx,
+        selected_rows,
+        channel_start,
+        channel_count,
+        &mut session,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_tiled_column_rows_2d_channel_range_typed_with_session(
+    table_path: &Path,
+    read_metadata: &TiledReadMetadata,
+    dm: &DataManagerEntry,
+    table_desc: &TableDescContents,
+    bound_cols: &[(usize, &PlainColumnEntry)],
+    target_desc_idx: usize,
+    selected_rows: &[usize],
+    channel_start: usize,
+    channel_count: usize,
+    session: &mut TileReadSession,
 ) -> Result<Option<SelectedArray2DCells>, StorageError> {
     let TiledReadHeader {
         variant, header, ..
@@ -43,7 +280,7 @@ pub(crate) fn load_tiled_column_rows_2d_channel_range_typed(
             cube_map,
             pos_map,
             ..
-        } => load_tiled_column_rows_shape_variant_2d_channel_range_typed(
+        } => load_tiled_column_rows_shape_variant_2d_channel_range_typed_with_session(
             table_path,
             dm.seq_nr,
             header,
@@ -60,6 +297,7 @@ pub(crate) fn load_tiled_column_rows_2d_channel_range_typed(
             },
             channel_start,
             channel_count,
+            session,
         ),
         _ => Err(StorageError::FormatMismatch(format!(
             "typed selected 2-D channel reads for column {} require TiledShapeStMan Shape variant",
@@ -80,6 +318,36 @@ pub(crate) fn fill_tiled_column_rows_2d_channel_range_typed(
     channel_start: usize,
     channel_count: usize,
     destination: SelectedArray2DCellsMut<'_>,
+) -> Result<Option<SelectedArray2DShape>, StorageError> {
+    let mut session = TileReadSession::default();
+    fill_tiled_column_rows_2d_channel_range_typed_with_session(
+        table_path,
+        read_metadata,
+        dm,
+        table_desc,
+        bound_cols,
+        target_desc_idx,
+        selected_rows,
+        channel_start,
+        channel_count,
+        destination,
+        &mut session,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fill_tiled_column_rows_2d_channel_range_typed_with_session(
+    table_path: &Path,
+    read_metadata: &TiledReadMetadata,
+    dm: &DataManagerEntry,
+    table_desc: &TableDescContents,
+    bound_cols: &[(usize, &PlainColumnEntry)],
+    target_desc_idx: usize,
+    selected_rows: &[usize],
+    channel_start: usize,
+    channel_count: usize,
+    destination: SelectedArray2DCellsMut<'_>,
+    session: &mut TileReadSession,
 ) -> Result<Option<SelectedArray2DShape>, StorageError> {
     let TiledReadHeader {
         variant, header, ..
@@ -109,7 +377,7 @@ pub(crate) fn fill_tiled_column_rows_2d_channel_range_typed(
             cube_map,
             pos_map,
             ..
-        } => fill_tiled_column_rows_shape_variant_2d_channel_range_typed(
+        } => fill_tiled_column_rows_shape_variant_2d_channel_range_typed_with_session(
             table_path,
             dm.seq_nr,
             header,
@@ -129,6 +397,7 @@ pub(crate) fn fill_tiled_column_rows_2d_channel_range_typed(
             destination,
             false,
             false,
+            session,
         ),
         _ => Err(StorageError::FormatMismatch(format!(
             "typed selected 2-D channel reads for column {} require TiledShapeStMan Shape variant",
@@ -150,6 +419,38 @@ pub(super) fn load_tiled_column_rows_shape_variant_2d_channel_range_typed(
     mapping: &ShapeRowMapping<'_>,
     channel_start: usize,
     channel_count: usize,
+) -> Result<Option<SelectedArray2DCells>, StorageError> {
+    let mut session = TileReadSession::default();
+    load_tiled_column_rows_shape_variant_2d_channel_range_typed_with_session(
+        table_path,
+        dm_seq_nr,
+        header,
+        target_col_idx,
+        col_desc,
+        dt,
+        elem_size,
+        selected_rows,
+        mapping,
+        channel_start,
+        channel_count,
+        &mut session,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn load_tiled_column_rows_shape_variant_2d_channel_range_typed_with_session(
+    table_path: &Path,
+    dm_seq_nr: u32,
+    header: &TiledStManHeader,
+    target_col_idx: usize,
+    col_desc: &ColumnDescContents,
+    dt: CasacoreDataType,
+    elem_size: usize,
+    selected_rows: &[usize],
+    mapping: &ShapeRowMapping<'_>,
+    channel_start: usize,
+    channel_count: usize,
+    session: &mut TileReadSession,
 ) -> Result<Option<SelectedArray2DCells>, StorageError> {
     let n_intervals = mapping.nr_used_row_map as usize;
     if n_intervals == 0 {
@@ -230,7 +531,7 @@ pub(super) fn load_tiled_column_rows_shape_variant_2d_channel_range_typed(
     match dt {
         CasacoreDataType::TpBool => {
             let mut values = vec![false; sample_count];
-            fill_typed_selected_2d_rows(fill_plan, &mut values, |bytes, _| bytes[0] != 0)?;
+            fill_typed_selected_2d_rows(fill_plan, session, &mut values, |bytes, _| bytes[0] != 0)?;
             Ok(Some(SelectedArray2DCells::Bool(SelectedArray2D::new(
                 selected_rows.len(),
                 corr_count,
@@ -240,7 +541,7 @@ pub(super) fn load_tiled_column_rows_shape_variant_2d_channel_range_typed(
         }
         CasacoreDataType::TpFloat => {
             let mut values = vec![0.0f32; sample_count];
-            fill_typed_selected_2d_rows_by_copy(fill_plan, &mut values)?;
+            fill_typed_selected_2d_rows_by_copy(fill_plan, session, &mut values)?;
             Ok(Some(SelectedArray2DCells::Float32(SelectedArray2D::new(
                 selected_rows.len(),
                 corr_count,
@@ -250,7 +551,7 @@ pub(super) fn load_tiled_column_rows_shape_variant_2d_channel_range_typed(
         }
         CasacoreDataType::TpDouble => {
             let mut values = vec![0.0f64; sample_count];
-            fill_typed_selected_2d_rows_by_copy(fill_plan, &mut values)?;
+            fill_typed_selected_2d_rows_by_copy(fill_plan, session, &mut values)?;
             Ok(Some(SelectedArray2DCells::Float64(SelectedArray2D::new(
                 selected_rows.len(),
                 corr_count,
@@ -260,7 +561,7 @@ pub(super) fn load_tiled_column_rows_shape_variant_2d_channel_range_typed(
         }
         CasacoreDataType::TpComplex => {
             let mut values = vec![Complex32::new(0.0, 0.0); sample_count];
-            fill_typed_selected_2d_rows_by_copy(fill_plan, &mut values)?;
+            fill_typed_selected_2d_rows_by_copy(fill_plan, session, &mut values)?;
             Ok(Some(SelectedArray2DCells::Complex32(SelectedArray2D::new(
                 selected_rows.len(),
                 corr_count,
@@ -270,7 +571,7 @@ pub(super) fn load_tiled_column_rows_shape_variant_2d_channel_range_typed(
         }
         CasacoreDataType::TpDComplex => {
             let mut values = vec![Complex64::new(0.0, 0.0); sample_count];
-            fill_typed_selected_2d_rows_by_copy(fill_plan, &mut values)?;
+            fill_typed_selected_2d_rows_by_copy(fill_plan, session, &mut values)?;
             Ok(Some(SelectedArray2DCells::Complex64(SelectedArray2D::new(
                 selected_rows.len(),
                 corr_count,
@@ -301,6 +602,44 @@ pub(super) fn fill_tiled_column_rows_shape_variant_2d_channel_range_typed(
     destination: SelectedArray2DCellsMut<'_>,
     widen_complex: bool,
     reuse_sparse_tiles: bool,
+) -> Result<Option<SelectedArray2DShape>, StorageError> {
+    let mut session = TileReadSession::default();
+    fill_tiled_column_rows_shape_variant_2d_channel_range_typed_with_session(
+        table_path,
+        dm_seq_nr,
+        header,
+        target_col_idx,
+        col_desc,
+        dt,
+        elem_size,
+        selected_rows,
+        mapping,
+        channel_start,
+        channel_count,
+        destination,
+        widen_complex,
+        reuse_sparse_tiles,
+        &mut session,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn fill_tiled_column_rows_shape_variant_2d_channel_range_typed_with_session(
+    table_path: &Path,
+    dm_seq_nr: u32,
+    header: &TiledStManHeader,
+    target_col_idx: usize,
+    col_desc: &ColumnDescContents,
+    dt: CasacoreDataType,
+    elem_size: usize,
+    selected_rows: &[usize],
+    mapping: &ShapeRowMapping<'_>,
+    channel_start: usize,
+    channel_count: usize,
+    destination: SelectedArray2DCellsMut<'_>,
+    widen_complex: bool,
+    reuse_sparse_tiles: bool,
+    session: &mut TileReadSession,
 ) -> Result<Option<SelectedArray2DShape>, StorageError> {
     let n_intervals = mapping.nr_used_row_map as usize;
     if n_intervals == 0 {
@@ -395,9 +734,9 @@ pub(super) fn fill_tiled_column_rows_shape_variant_2d_channel_range_typed(
                 // bool representations, so the typed copy can place them
                 // directly in the destination. A one-pixel tile can instead
                 // contain its packed byte and must be decoded below.
-                fill_typed_selected_2d_rows_by_copy(fill_plan, values)?;
+                fill_typed_selected_2d_rows_by_copy(fill_plan, session, values)?;
             } else {
-                fill_typed_selected_2d_rows(fill_plan, values, |bytes, _| bytes[0] != 0)?;
+                fill_typed_selected_2d_rows(fill_plan, session, values, |bytes, _| bytes[0] != 0)?;
             }
         }
         (
@@ -406,11 +745,11 @@ pub(super) fn fill_tiled_column_rows_shape_variant_2d_channel_range_typed(
             | SelectedArray2DCellsMut::RowChannelFloat32(values),
         ) => {
             values.resize(sample_count, 0.0);
-            fill_typed_selected_2d_rows_by_copy(fill_plan, values)?;
+            fill_typed_selected_2d_rows_by_copy(fill_plan, session, values)?;
         }
         (CasacoreDataType::TpDouble, SelectedArray2DCellsMut::Float64(values)) => {
             values.resize(sample_count, 0.0);
-            fill_typed_selected_2d_rows_by_copy(fill_plan, values)?;
+            fill_typed_selected_2d_rows_by_copy(fill_plan, session, values)?;
         }
         (
             CasacoreDataType::TpComplex,
@@ -418,20 +757,20 @@ pub(super) fn fill_tiled_column_rows_shape_variant_2d_channel_range_typed(
             | SelectedArray2DCellsMut::RowChannelComplex32(values),
         ) => {
             values.resize(sample_count, Complex32::new(0.0, 0.0));
-            fill_typed_selected_2d_rows_by_copy(fill_plan, values)?;
+            fill_typed_selected_2d_rows_by_copy(fill_plan, session, values)?;
         }
         (CasacoreDataType::TpComplex, SelectedArray2DCellsMut::Complex64(values))
             if widen_complex =>
         {
             values.resize(sample_count, Complex64::default());
-            fill_typed_selected_2d_rows(fill_plan, values, |bytes, big| {
+            fill_typed_selected_2d_rows(fill_plan, session, values, |bytes, big| {
                 let value = decode_complex32_scalar(bytes, big);
                 Complex64::new(f64::from(value.re), f64::from(value.im))
             })?;
         }
         (CasacoreDataType::TpDComplex, SelectedArray2DCellsMut::Complex64(values)) => {
             values.resize(sample_count, Complex64::new(0.0, 0.0));
-            fill_typed_selected_2d_rows_by_copy(fill_plan, values)?;
+            fill_typed_selected_2d_rows_by_copy(fill_plan, session, values)?;
         }
         (actual, destination) => {
             return Err(StorageError::FormatMismatch(format!(
@@ -589,6 +928,7 @@ pub(super) fn typed_2d_cube_shape(
 /// channel's correlations from every tile along axis 0 that holds a part.
 pub(super) fn fill_typed_selected_2d_rows<T: Copy>(
     plan: TypedSelected2DFillPlan<'_>,
+    session: &mut TileReadSession,
     values: &mut [T],
     decode: fn(&[u8], bool) -> T,
 ) -> Result<(), StorageError> {
@@ -600,72 +940,81 @@ pub(super) fn fill_typed_selected_2d_rows<T: Copy>(
     let mut profile_decode = Duration::ZERO;
     let elem_size = plan.elem_size;
     let channel_end = plan.channel_start + plan.channel_count;
-    for (&cube_idx, patches) in plan.patches_by_cube {
-        let Some((tiles, shape)) = plan.tiles(cube_idx)? else {
-            continue;
-        };
-        let mut session = TileReadSession::default();
-        let mut streamed_tile = Vec::new();
-        let (first_channel_tile, last_channel_tile) = plan.channel_tiles(shape.tile_channel_count);
-        let rows_by_tile = tiles.rows_by_tile(patches);
-        // No channel selected leaves the last tile before the first.
-        let channel_tile_count = (last_channel_tile + 1).saturating_sub(first_channel_tile);
-        let stream_tiles = plan.stream_tiles(
-            &tiles,
-            rows_by_tile.len(),
-            channel_tile_count,
-            patches.len(),
-        );
+    let mut streamed_tile = std::mem::take(&mut session.streamed_tile);
+    let result = (|| -> Result<(), StorageError> {
+        for (&cube_idx, patches) in plan.patches_by_cube {
+            let Some((tiles, shape)) = plan.tiles(cube_idx)? else {
+                continue;
+            };
+            let (first_channel_tile, last_channel_tile) =
+                plan.channel_tiles(shape.tile_channel_count);
+            let rows_by_tile = tiles.rows_by_tile(patches);
+            // No channel selected leaves the last tile before the first.
+            let channel_tile_count = (last_channel_tile + 1).saturating_sub(first_channel_tile);
+            let stream_tiles = plan.stream_tiles(
+                &tiles,
+                rows_by_tile.len(),
+                channel_tile_count,
+                patches.len(),
+            );
 
-        for (row_tile, row_patches) in rows_by_tile {
-            for channel_tile in first_channel_tile..=last_channel_tile {
-                let tile_channel_start = channel_tile * shape.tile_channel_count;
-                let overlap_start = std::cmp::max(plan.channel_start, tile_channel_start);
-                let overlap_end =
-                    std::cmp::min(channel_end, tile_channel_start + shape.tile_channel_count);
-                if overlap_start >= overlap_end {
-                    continue;
-                }
-                for span in tiles.axis0_spans() {
-                    let read_started = profile.then(Instant::now);
-                    let run = stream_tiles
-                        .then(|| tiles.run_from(span, last_channel_tile - channel_tile));
-                    let shared_tile = tiles.load(
-                        tiles.tile_index(&[span.tile, channel_tile, row_tile]),
-                        run,
-                        &mut session,
-                        &mut streamed_tile,
-                    )?;
-                    let tile = shared_tile.as_deref().unwrap_or(&streamed_tile);
-                    if let Some(started) = read_started {
-                        profile_read += started.elapsed();
-                        profile_tile_calls += 1;
-                        profile_tile_bytes = profile_tile_bytes.saturating_add(tile.len());
+            for (row_tile, row_patches) in rows_by_tile {
+                for channel_tile in first_channel_tile..=last_channel_tile {
+                    let tile_channel_start = channel_tile * shape.tile_channel_count;
+                    let overlap_start = std::cmp::max(plan.channel_start, tile_channel_start);
+                    let overlap_end =
+                        std::cmp::min(channel_end, tile_channel_start + shape.tile_channel_count);
+                    if overlap_start >= overlap_end {
+                        continue;
                     }
+                    for span in tiles.axis0_spans() {
+                        let read_started = profile.then(Instant::now);
+                        let run = stream_tiles
+                            .then(|| tiles.run_from(span, last_channel_tile - channel_tile));
+                        let shared_tile = tiles.load(
+                            tiles.tile_index(&[span.tile, channel_tile, row_tile]),
+                            run,
+                            session,
+                            &mut streamed_tile,
+                        )?;
+                        let tile = shared_tile.as_deref().unwrap_or(&streamed_tile);
+                        if let Some(started) = read_started {
+                            profile_read += started.elapsed();
+                            profile_tile_calls += 1;
+                            profile_tile_bytes = profile_tile_bytes.saturating_add(tile.len());
+                        }
 
-                    let decode_started = profile.then(Instant::now);
-                    for &selected in &row_patches {
-                        let row = tiles.row_offset(selected);
-                        for channel in overlap_start..overlap_end {
-                            let src = row + (channel - tile_channel_start) * tiles.tile_axis0_count;
-                            let dst = plan.output_sample(selected.out_idx, channel)
-                                * plan.corr_count
-                                + span.start;
-                            for (corr, value) in values[dst..dst + span.len].iter_mut().enumerate()
-                            {
-                                let byte = (src + corr) * elem_size;
-                                *value =
-                                    decode(&tile[byte..byte + elem_size], SHARED_TILE_BIG_ENDIAN);
+                        let decode_started = profile.then(Instant::now);
+                        for &selected in &row_patches {
+                            let row = tiles.row_offset(selected);
+                            for channel in overlap_start..overlap_end {
+                                let src =
+                                    row + (channel - tile_channel_start) * tiles.tile_axis0_count;
+                                let dst = plan.output_sample(selected.out_idx, channel)
+                                    * plan.corr_count
+                                    + span.start;
+                                for (corr, value) in
+                                    values[dst..dst + span.len].iter_mut().enumerate()
+                                {
+                                    let byte = (src + corr) * elem_size;
+                                    *value = decode(
+                                        &tile[byte..byte + elem_size],
+                                        SHARED_TILE_BIG_ENDIAN,
+                                    );
+                                }
                             }
                         }
-                    }
-                    if let Some(started) = decode_started {
-                        profile_decode += started.elapsed();
+                        if let Some(started) = decode_started {
+                            profile_decode += started.elapsed();
+                        }
                     }
                 }
             }
         }
-    }
+        Ok(())
+    })();
+    session.streamed_tile = streamed_tile;
+    result?;
     if let Some(started) = profile_started {
         tracing::debug!(
             target: TYPED_2D_READ_PROFILE,
@@ -690,6 +1039,7 @@ pub(super) fn fill_typed_selected_2d_rows<T: Copy>(
 /// correlations a run from every tile along axis 0 that holds a part.
 pub(super) fn fill_typed_selected_2d_rows_by_copy<T: TilePixel>(
     plan: TypedSelected2DFillPlan<'_>,
+    session: &mut TileReadSession,
     values: &mut [T],
 ) -> Result<(), StorageError> {
     debug_assert_eq!(plan.elem_size, T::ELEM_SIZE);
@@ -702,93 +1052,113 @@ pub(super) fn fill_typed_selected_2d_rows_by_copy<T: TilePixel>(
     let elem_size = plan.elem_size;
     let channel_end = plan.channel_start + plan.channel_count;
     let values_bytes = tile_values_as_bytes_mut(values);
-    for (&cube_idx, patches) in plan.patches_by_cube {
-        let Some((tiles, shape)) = plan.tiles(cube_idx)? else {
-            continue;
-        };
-        let mut session = TileReadSession::default();
-        let mut streamed_tile = Vec::new();
-        let (first_channel_tile, last_channel_tile) = plan.channel_tiles(shape.tile_channel_count);
-        let rows_by_tile = tiles.rows_by_tile(patches);
-        // No channel selected leaves the last tile before the first.
-        let channel_tile_count = (last_channel_tile + 1).saturating_sub(first_channel_tile);
-        let stream_tiles = plan.stream_tiles(
-            &tiles,
-            rows_by_tile.len(),
-            channel_tile_count,
-            patches.len(),
-        );
-        // A tile exactly as long as axis 0 holds a row's channels as one
-        // run of whole cells.
-        let whole_cells = tiles.tile_axis0_count == plan.corr_count;
+    let mut streamed_tile = std::mem::take(&mut session.streamed_tile);
+    let result = (|| -> Result<(), StorageError> {
+        for (&cube_idx, patches) in plan.patches_by_cube {
+            let Some((tiles, shape)) = plan.tiles(cube_idx)? else {
+                continue;
+            };
+            let (first_channel_tile, last_channel_tile) =
+                plan.channel_tiles(shape.tile_channel_count);
+            let rows_by_tile = tiles.rows_by_tile(patches);
+            // No channel selected leaves the last tile before the first.
+            let channel_tile_count = (last_channel_tile + 1).saturating_sub(first_channel_tile);
+            let stream_tiles = plan.stream_tiles(
+                &tiles,
+                rows_by_tile.len(),
+                channel_tile_count,
+                patches.len(),
+            );
+            // A tile exactly as long as axis 0 holds a row's channels as one
+            // run of whole cells.
+            let whole_cells = tiles.tile_axis0_count == plan.corr_count;
 
-        for (row_tile, row_patches) in rows_by_tile {
-            for channel_tile in first_channel_tile..=last_channel_tile {
-                let tile_channel_start = channel_tile * shape.tile_channel_count;
-                let overlap_start = std::cmp::max(plan.channel_start, tile_channel_start);
-                let overlap_end =
-                    std::cmp::min(channel_end, tile_channel_start + shape.tile_channel_count);
-                if overlap_start >= overlap_end {
-                    continue;
-                }
-                for span in tiles.axis0_spans() {
-                    let read_started = profile.then(Instant::now);
-                    let run = stream_tiles
-                        .then(|| tiles.run_from(span, last_channel_tile - channel_tile));
-                    let shared_tile = tiles.load(
-                        tiles.tile_index(&[span.tile, channel_tile, row_tile]),
-                        run,
-                        &mut session,
-                        &mut streamed_tile,
-                    )?;
-                    let tile = shared_tile.as_deref().unwrap_or(&streamed_tile);
-                    if let Some(started) = read_started {
-                        profile_read += started.elapsed();
-                        profile_tile_calls += 1;
-                        profile_tile_bytes = profile_tile_bytes.saturating_add(tile.len());
+            for (row_tile, row_patches) in rows_by_tile {
+                for channel_tile in first_channel_tile..=last_channel_tile {
+                    let tile_channel_start = channel_tile * shape.tile_channel_count;
+                    let overlap_start = std::cmp::max(plan.channel_start, tile_channel_start);
+                    let overlap_end =
+                        std::cmp::min(channel_end, tile_channel_start + shape.tile_channel_count);
+                    if overlap_start >= overlap_end {
+                        continue;
                     }
+                    for span in tiles.axis0_spans() {
+                        let read_started = profile.then(Instant::now);
+                        let run = stream_tiles
+                            .then(|| tiles.run_from(span, last_channel_tile - channel_tile));
+                        let shared_tile = tiles.load(
+                            tiles.tile_index(&[span.tile, channel_tile, row_tile]),
+                            run,
+                            session,
+                            &mut streamed_tile,
+                        )?;
+                        let tile = shared_tile.as_deref().unwrap_or(&streamed_tile);
+                        if let Some(started) = read_started {
+                            profile_read += started.elapsed();
+                            profile_tile_calls += 1;
+                            profile_tile_bytes = profile_tile_bytes.saturating_add(tile.len());
+                        }
 
-                    let copy_started = profile.then(Instant::now);
-                    let channel_bytes = tiles.tile_axis0_count * elem_size;
-                    let byte = |sample: usize| (sample * plan.corr_count + span.start) * elem_size;
-                    if !plan.row_major {
-                        for channel in overlap_start..overlap_end {
-                            let source_offset = (channel - tile_channel_start) * channel_bytes;
-                            for &selected in &row_patches {
-                                let src_byte =
-                                    tiles.row_offset(selected) * elem_size + source_offset;
-                                let dst_byte = byte(plan.output_sample(selected.out_idx, channel));
-                                copy_pixels::<T>(values_bytes, dst_byte, tile, src_byte, span.len);
-                            }
-                        }
-                    } else if whole_cells {
-                        let run_bytes = (overlap_end - overlap_start) * channel_bytes;
-                        for &selected in &row_patches {
-                            let src_byte = tiles.row_offset(selected) * elem_size
-                                + (overlap_start - tile_channel_start) * channel_bytes;
-                            let dst_byte =
-                                byte(plan.output_sample(selected.out_idx, overlap_start));
-                            values_bytes[dst_byte..dst_byte + run_bytes]
-                                .copy_from_slice(&tile[src_byte..src_byte + run_bytes]);
-                        }
-                    } else {
-                        for &selected in &row_patches {
-                            let row_byte = tiles.row_offset(selected) * elem_size;
+                        let copy_started = profile.then(Instant::now);
+                        let channel_bytes = tiles.tile_axis0_count * elem_size;
+                        let byte =
+                            |sample: usize| (sample * plan.corr_count + span.start) * elem_size;
+                        if !plan.row_major {
                             for channel in overlap_start..overlap_end {
-                                let src_byte =
-                                    row_byte + (channel - tile_channel_start) * channel_bytes;
-                                let dst_byte = byte(plan.output_sample(selected.out_idx, channel));
-                                copy_pixels::<T>(values_bytes, dst_byte, tile, src_byte, span.len);
+                                let source_offset = (channel - tile_channel_start) * channel_bytes;
+                                for &selected in &row_patches {
+                                    let src_byte =
+                                        tiles.row_offset(selected) * elem_size + source_offset;
+                                    let dst_byte =
+                                        byte(plan.output_sample(selected.out_idx, channel));
+                                    copy_pixels::<T>(
+                                        values_bytes,
+                                        dst_byte,
+                                        tile,
+                                        src_byte,
+                                        span.len,
+                                    );
+                                }
+                            }
+                        } else if whole_cells {
+                            let run_bytes = (overlap_end - overlap_start) * channel_bytes;
+                            for &selected in &row_patches {
+                                let src_byte = tiles.row_offset(selected) * elem_size
+                                    + (overlap_start - tile_channel_start) * channel_bytes;
+                                let dst_byte =
+                                    byte(plan.output_sample(selected.out_idx, overlap_start));
+                                values_bytes[dst_byte..dst_byte + run_bytes]
+                                    .copy_from_slice(&tile[src_byte..src_byte + run_bytes]);
+                            }
+                        } else {
+                            for &selected in &row_patches {
+                                let row_byte = tiles.row_offset(selected) * elem_size;
+                                for channel in overlap_start..overlap_end {
+                                    let src_byte =
+                                        row_byte + (channel - tile_channel_start) * channel_bytes;
+                                    let dst_byte =
+                                        byte(plan.output_sample(selected.out_idx, channel));
+                                    copy_pixels::<T>(
+                                        values_bytes,
+                                        dst_byte,
+                                        tile,
+                                        src_byte,
+                                        span.len,
+                                    );
+                                }
                             }
                         }
-                    }
-                    if let Some(started) = copy_started {
-                        profile_copy += started.elapsed();
+                        if let Some(started) = copy_started {
+                            profile_copy += started.elapsed();
+                        }
                     }
                 }
             }
         }
-    }
+        Ok(())
+    })();
+    session.streamed_tile = streamed_tile;
+    result?;
     if let Some(started) = profile_started {
         tracing::debug!(
             target: TYPED_2D_READ_PROFILE,

@@ -8,9 +8,8 @@ use crate::m9_parity::{PolKind, assert_grid_vs_f64, random_model, spheroidal_op,
 use casa_imaging_metal::MetalBackend;
 use casa_imaging_operator::{
     Basis, CfKey, CpuBackend, GridBackend, GridPrecision, GridScalar, MeasurementOperator, ModeSet,
-    ModelImages, ModelPrescale, NO_CELL, NativeModel, NativeRow, PlaneRange, PredictionScratch,
-    RowContext, SampleBuffer, SpectralAxis, SpectralKernel, SpectralResampler, WeightingGeneration,
-    Work,
+    ModelImages, ModelPrescale, NativeModel, NativeRow, PlaneRange, PredictionScratch, RowContext,
+    SampleBuffer, SpectralAxis, SpectralKernel, SpectralResampler, WeightingGeneration, Work,
 };
 use common::{Rng, metal};
 use num_complex::{Complex32, Complex64};
@@ -100,17 +99,21 @@ fn build_linear_rows(
 }
 
 fn pack_pair(legs: [LinearLeg; 2]) -> casa_imaging_metal::LinearCubePair {
-    let mut out = casa_imaging_metal::LinearCubePair {
-        plane: [NO_CELL; 2],
-        ..casa_imaging_metal::LinearCubePair::default()
-    };
+    let mut out = casa_imaging_metal::LinearCubePair::default();
     for (slot, leg) in legs.into_iter().enumerate() {
         if let Some((plane, freq_scale, alpha, cf, w_pos)) = leg {
-            out.freq_scale[slot] = freq_scale;
-            out.alpha[slot] = [alpha.re, alpha.im];
+            let (delta, alpha, plane, cf_word) = casa_imaging_metal::LinearCubePair::pack_leg(
+                plane,
+                freq_scale,
+                [alpha.re, alpha.im],
+                cf,
+                w_pos,
+            )
+            .expect("test leg fits packed LinearCubePair");
+            out.freq_delta[slot] = delta;
+            out.alpha[slot] = alpha;
             out.plane[slot] = plane;
-            out.cf[slot] = cf;
-            out.flags[slot] = u16::from(w_pos);
+            out.cf_group[slot] = cf_word;
         }
     }
     out

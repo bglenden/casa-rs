@@ -750,6 +750,7 @@ dependencies = [
  "flate2",
  "ndarray",
  "num-complex",
+ "rayon",
  "schemars",
  "serde",
  "serde_json",
