@@ -93,6 +93,57 @@ impl Default for StreamedPlotCase<'_> {
     }
 }
 
+type PanelView<'a> = (&'a str, &'a [casa_plot_data::msexplore::MsScatterSeries]);
+
+struct ExtractedPayload<'a> {
+    headers: &'a [String],
+    x_label: &'a str,
+    y_label: &'a str,
+    fixed_x: Option<(f64, f64)>,
+    fixed_y: Option<(f64, f64)>,
+    panels: Vec<PanelView<'a>>,
+}
+
+fn extract_panels<'a>(
+    payload: &'a casa_plot_data::msexplore::MsPlotPayload,
+    name: &str,
+) -> ExtractedPayload<'a> {
+    use casa_plot_data::msexplore::MsPlotPayload;
+    match payload {
+        MsPlotPayload::Scatter(plot) => ExtractedPayload {
+            headers: &plot.header_lines,
+            x_label: &plot.x_label,
+            y_label: &plot.y_label,
+            fixed_x: plot.fixed_x_bounds,
+            fixed_y: plot.fixed_y_bounds,
+            panels: vec![(plot.summary.as_str(), plot.series.as_slice())],
+        },
+        MsPlotPayload::ScatterGrid(grid) => ExtractedPayload {
+            headers: &grid.header_lines,
+            x_label: &grid.x_label,
+            y_label: &grid.y_label,
+            fixed_x: grid.fixed_x_bounds,
+            fixed_y: grid.fixed_y_bounds,
+            panels: grid
+                .panels
+                .iter()
+                .map(|p| (p.summary.as_str(), p.series.as_slice()))
+                .collect(),
+        },
+        _ => panic!("{name}: expected Scatter or ScatterGrid"),
+    }
+}
+
+fn rel_diff(g: f64, e: f64) -> f64 {
+    if (g.is_nan() && e.is_nan())
+        || (g.is_infinite() && e.is_infinite() && g.is_sign_positive() == e.is_sign_positive())
+    {
+        0.0
+    } else {
+        (g - e).abs() / e.abs().max(1.0)
+    }
+}
+
 pub fn assert_streamed_plotms_case(
     ms: &MeasurementSet,
     path: &std::path::Path,
@@ -100,7 +151,7 @@ pub fn assert_streamed_plotms_case(
     case: StreamedPlotCase<'_>,
 ) {
     use casa_ms::{MeasurementSetSummaryOutputFormat, MsSelection};
-    use casa_plot_data::{PlotLayerData, msexplore::*};
+    use casa_plot_data::{msexplore::*, PlotLayerData};
 
     let columns = || PlotMsColumnSelection {
         x: None,
@@ -113,40 +164,6 @@ pub fn assert_streamed_plotms_case(
         extended_derived: case.extended_derived,
         implicit_derived_model: false,
     };
-    type PanelView<'a> = (&'a str, &'a [MsScatterSeries]);
-    struct ExtractedPayload<'a> {
-        headers: &'a [String],
-        x_label: &'a str,
-        y_label: &'a str,
-        fixed_x: Option<(f64, f64)>,
-        fixed_y: Option<(f64, f64)>,
-        panels: Vec<PanelView<'a>>,
-    }
-    fn extract_panels<'a>(payload: &'a MsPlotPayload, name: &str) -> ExtractedPayload<'a> {
-        match payload {
-            MsPlotPayload::Scatter(plot) => ExtractedPayload {
-                headers: &plot.header_lines,
-                x_label: &plot.x_label,
-                y_label: &plot.y_label,
-                fixed_x: plot.fixed_x_bounds,
-                fixed_y: plot.fixed_y_bounds,
-                panels: vec![(plot.summary.as_str(), plot.series.as_slice())],
-            },
-            MsPlotPayload::ScatterGrid(grid) => ExtractedPayload {
-                headers: &grid.header_lines,
-                x_label: &grid.x_label,
-                y_label: &grid.y_label,
-                fixed_x: grid.fixed_x_bounds,
-                fixed_y: grid.fixed_y_bounds,
-                panels: grid
-                    .panels
-                    .iter()
-                    .map(|p| (p.summary.as_str(), p.series.as_slice()))
-                    .collect(),
-            },
-            _ => panic!("{name}: expected Scatter or ScatterGrid"),
-        }
-    }
 
     let name = case.name;
     let mut plot = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsChannel);
@@ -223,15 +240,6 @@ pub fn assert_streamed_plotms_case(
         "{name}: spectra panel count"
     );
     let bytes = std::fs::read(&dest).unwrap();
-    let rel_diff = |g: f64, e: f64| {
-        if (g.is_nan() && e.is_nan())
-            || (g.is_infinite() && e.is_infinite() && g.is_sign_positive() == e.is_sign_positive())
-        {
-            0.0
-        } else {
-            (g - e).abs() / e.abs().max(1.0)
-        }
-    };
     for (p_idx, ((i_sum, i_series), (s_sum, s_series))) in
         inline_panels.iter().zip(&stream_panels).enumerate()
     {
