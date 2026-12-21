@@ -5,9 +5,9 @@
 use std::ops::Range;
 
 use casa_imaging_operator::{
-    AccumulatorLayout, CellBox, ConvolutionFunctionSet, GridAccumulator, GridEdge,
-    HermitianSymmetry, KernelNormalisation, Mode, NO_CELL, OperatorError, PreparedModelGrids,
-    Reach, SampleBlock, TapUse,
+    AccumulatorLayout, CellBox, CellLocation, CfKey, ConvolutionFunctionSet, GridAccumulator,
+    GridEdge, GridGeometry, HermitianSymmetry, KernelNormalisation, Mode, NO_CELL, OperatorError,
+    PlaneRange, PreparedModelGrids, Reach, SampleBlock, TapUse,
 };
 
 use super::{Kernel, MetalBackend, ParallelFor, Readback, device_cells};
@@ -38,56 +38,83 @@ struct ResolvedLeg {
     alpha: [f32; 2],
 }
 
-#[allow(clippy::too_many_arguments)]
-fn resolve_leg(
-    cf: &dyn ConvolutionFunctionSet,
-    known: &KnownTables,
-    placement_u: f64,
-    placement_v: f64,
-    pair: &LinearCubePair,
-    leg: usize,
-    model_layout: &AccumulatorLayout,
+struct LegContext<'a> {
+    model_layout: &'a AccumulatorLayout,
+    model_geometry: &'a GridGeometry,
+    model_planes: PlaneRange,
+    model_hp: bool,
+    same_geometry: bool,
     is_general: bool,
     cx: i64,
     shape: [usize; 2],
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn resolve_leg<'a>(
+    cf: &dyn ConvolutionFunctionSet,
+    known: &'a KnownTables,
+    last_fwd: &mut Option<(CfKey, &'a KnownTable, [bool; 2])>,
+    placement_u: f64,
+    placement_v: f64,
+    adj_location: CellLocation,
+    adj_oversampling: u16,
+    pair: &LinearCubePair,
+    leg: usize,
+    ctx: &LegContext<'_>,
 ) -> ResolvedLeg {
     let plane_global = pair.plane[leg];
     let alpha = pair.alpha[leg];
-    if plane_global == NO_CELL
-        || !model_layout.planes().contains(plane_global)
-        || (alpha[0] == 0.0 && alpha[1] == 0.0)
-    {
+    if !ctx.model_planes.contains(plane_global) || (alpha[0] == 0.0 && alpha[1] == 0.0) {
         return ResolvedLeg::default();
     }
     let key = pair.cf[leg];
-    let forward: &KnownTable = &known[&cf.tap_id(key, TapUse::Predict)];
-    let geometry = model_layout.geometry();
-    let u = placement_u * pair.freq_scale[leg];
-    let v = placement_v * pair.freq_scale[leg];
-    let location = geometry.locate(u, v, forward.oversampling);
-    if !geometry.fits(location, forward.half_support) {
+    let (forward, fwd_conj_tbl) = match *last_fwd {
+        Some((k, tbl, conj)) if k == key => (tbl, conj),
+        _ => {
+            let tbl = &known[&cf.tap_id(key, TapUse::Predict)];
+            let conj = [
+                cf.prediction_conjugates(key, false),
+                cf.prediction_conjugates(key, true),
+            ];
+            *last_fwd = Some((key, tbl, conj));
+            (tbl, conj)
+        }
+    };
+    let freq_scale = pair.freq_scale[leg];
+    let location =
+        if freq_scale == 1.0 && forward.oversampling == adj_oversampling && ctx.same_geometry {
+            adj_location
+        } else {
+            ctx.model_geometry.locate(
+                placement_u * freq_scale,
+                placement_v * freq_scale,
+                forward.oversampling,
+            )
+        };
+    if !ctx.model_geometry.fits(location, forward.half_support) {
         return ResolvedLeg::default();
     }
-    let reflect = model_layout.is_half_plane() && location.x < cx;
+    let reflect = ctx.model_hp && location.x < ctx.cx;
     let loc_use = if !reflect {
         location
-    } else if is_general {
-        reflect_anchor(location, shape)
+    } else if ctx.is_general {
+        reflect_anchor(location, ctx.shape)
     } else {
-        reflect_even_location(location, shape, forward.oversampling)
+        reflect_even_location(location, ctx.shape, forward.oversampling)
     };
-    let origin = tile_origin(model_layout, loc_use, forward.half_support, true);
+    let origin = tile_origin(ctx.model_layout, loc_use, forward.half_support, true);
     let w_positive = (pair.flags[leg] & 1) != 0;
-    let conj_forward = cf.prediction_conjugates(key, w_positive) ^ reflect;
+    let conj_forward = fwd_conj_tbl[usize::from(w_positive)] ^ reflect;
     ResolvedLeg {
         predicts: true,
         w_positive,
         conj_forward,
         conj_predicted: reflect,
-        reverse_taps: reflect && is_general,
+        reverse_taps: reflect && ctx.is_general,
         dense: forward.dense,
         table: forward.index,
-        plane: model_layout.planes().local(plane_global) as u32,
+        plane: ctx.model_planes.local(plane_global) as u32,
         fine: [loc_use.ox, loc_use.oy],
         origin,
         alpha,
@@ -121,8 +148,19 @@ pub(super) fn prepare_linear_cube(
     );
     let is_general = symmetry == HermitianSymmetry::General;
     let geometry = adj_layout.geometry();
+    let model_geometry = model_layout.geometry();
     let shape = geometry.grid_shape();
     let cx = (shape[0] / 2) as i64;
+    let leg_ctx = LegContext {
+        model_layout,
+        model_geometry,
+        model_planes: model_layout.planes(),
+        model_hp,
+        same_geometry: std::ptr::eq(model_geometry, geometry) || model_geometry == geometry,
+        is_general,
+        cx,
+        shape,
+    };
     let tile = adj_layout.tile();
     let tile_full_clip = [[0; 2], tile.shape.map(tile_extent)];
     let mueller = cf.mueller();
@@ -130,7 +168,8 @@ pub(super) fn prepare_linear_cube(
         [false, true].map(|w_positive| Routes::of(mueller.table(w_positive, false)));
     let mut dirty = DirtyBatch::new(adj_layout.planes().len(), tile.shape.map(|n| n as u32));
     let mut powers = [0.0_f64; MAX_TERMS];
-    let mut last_adj: Option<(casa_imaging_operator::CfKey, &KnownTable, [bool; 2], bool)> = None;
+    let mut last_adj: Option<(CfKey, &KnownTable, [bool; 2], bool)> = None;
+    let mut last_fwd: Option<(CfKey, &KnownTable, [bool; 2])> = None;
 
     for (local, index) in range.enumerate() {
         let placement = &block.placements[index];
@@ -196,30 +235,38 @@ pub(super) fn prepare_linear_cube(
         };
         let w_positive = placement.w > 0.0;
         let adj_conj = adj_conj_tbl[usize::from(w_positive)];
-        let l0 = resolve_leg(
-            cf,
-            known,
-            placement.u,
-            placement.v,
-            pair,
-            0,
-            model_layout,
-            is_general,
-            cx,
-            shape,
-        );
-        let l1 = resolve_leg(
-            cf,
-            known,
-            placement.u,
-            placement.v,
-            pair,
-            1,
-            model_layout,
-            is_general,
-            cx,
-            shape,
-        );
+        let l0 = if pair.plane[0] == NO_CELL {
+            ResolvedLeg::default()
+        } else {
+            resolve_leg(
+                cf,
+                known,
+                &mut last_fwd,
+                placement.u,
+                placement.v,
+                location,
+                table.oversampling,
+                pair,
+                0,
+                &leg_ctx,
+            )
+        };
+        let l1 = if pair.plane[1] == NO_CELL {
+            ResolvedLeg::default()
+        } else {
+            resolve_leg(
+                cf,
+                known,
+                &mut last_fwd,
+                placement.u,
+                placement.v,
+                location,
+                table.oversampling,
+                pair,
+                1,
+                &leg_ctx,
+            )
+        };
         if placement.gradient != [0.0; 2] && (table.dense || l0.dense || l1.dense) {
             dirty.has_ramp = true;
         }

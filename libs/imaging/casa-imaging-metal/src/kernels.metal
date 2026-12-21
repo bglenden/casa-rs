@@ -14,11 +14,9 @@
 //   - FC_SINGLE_ROUTE (true when FC_GPOLS == 1 and <= 1 route: simd_broadcast
 //     register state without threadgroup(1) SimdSpreadState).
 //
-// Grids store `tail` (`[re_t, im_t]`, published as contiguous `[Complex32; cells]`
-// on wave end / `complete()`) in `[0..count)` and interleaved `[re_h, im_h, re_l, im_l]`
-// (`float4`, 16 B/cell) in `[count..3*count)`, updated with relaxed atomic adds
-// and TwoSum compensated accumulation (#991), folded per dirty 128x128 tile via
-// `fold_grid_tiles`.
+// Grids are interleaved complex f32 in [plane][pol][term][y][x], updated with
+// relaxed atomic adds and TwoSum compensated accumulation (#991), folded per
+// dirty 128x128 tile via `fold_grid_tiles`.
 
 #include <metal_stdlib>
 using namespace metal;
@@ -314,28 +312,25 @@ static inline void spectral_powers(float spectral, uint count, thread float *pow
 }
 
 // Each atomic add returns the preceding sum. TwoSum recovers that add's
-// rounding loss, independently of the interleaving of other threads. Hot
-// `[re_h, im_h, re_l, im_l]` sit in one 16-byte line at
-// `correction + (at & ~1) * 2 + (at & 1)`; rare third-limb `tail` overflows
-// live at `grid[at]`. No reassociation/FMA.
+// rounding loss, independently of the interleaving of other threads. A second
+// f32 grid collects these much smaller corrections. No reassociation/FMA.
 static inline void accumulate(device atomic_float *grid, ulong at, float value, ulong correction) {
 #pragma clang fp contract(off)
 #pragma clang fp reassociate(off)
     if (value == 0.0f) {
         return;
     }
-    ulong hl = correction + ((at & ~1ul) << 1ul) + (at & 1ul);
-    float previous = atomic_fetch_add_explicit(&grid[hl], value, memory_order_relaxed);
+    float previous = atomic_fetch_add_explicit(&grid[at], value, memory_order_relaxed);
     float sum = previous + value;
     float part = sum - previous;
     float error = (previous - (sum - part)) + (value - part);
     if (isfinite(error) && error != 0.0f) {
-        float low = atomic_fetch_add_explicit(&grid[hl + 2ul], error, memory_order_relaxed);
+        float low = atomic_fetch_add_explicit(&grid[correction + at], error, memory_order_relaxed);
         float low_sum = low + error;
         float low_part = low_sum - low;
         float low_error = (low - (low_sum - low_part)) + (error - low_part);
         if (isfinite(low_error) && low_error != 0.0f) {
-            atomic_fetch_add_explicit(&grid[at], low_error, memory_order_relaxed);
+            atomic_fetch_add_explicit(&grid[2 * correction + at], low_error, memory_order_relaxed);
         }
     }
 }
@@ -358,7 +353,7 @@ struct FoldParams {
     uint term_base;
     uint active_terms;
     uint tile_count;
-    uint publish;
+    uint _pad;
 };
 
 kernel void fold_grid_tiles(device float *grid [[buffer(0)]],
@@ -386,10 +381,9 @@ kernel void fold_grid_tiles(device float *grid [[buffer(0)]],
                 + ulong(t.y0 + pos.y) * ulong(f.row_stride)
                 + ulong(2u * t.x0 + pos.x);
     ulong count = f.count;
-    ulong hl = count + ((index & ~1ul) << 1ul) + (index & 1ul);
-    float high = grid[hl];
-    float low = grid[hl + 2ul];
-    float tail = grid[index];
+    float high = grid[index];
+    float low = grid[count + index];
+    float tail = grid[2 * count + index];
     float sum = high + low;
     float part = sum - high;
     float error = (high - (sum - part)) + (low - part);
@@ -399,13 +393,11 @@ kernel void fold_grid_tiles(device float *grid [[buffer(0)]],
     float remainder = error + tail_error;
     float remainder_part = remainder - error;
     float remainder_error = (error - (remainder - remainder_part)) + (tail_error - remainder_part);
-    grid[hl] = total;
+    grid[index] = total;
     // Preserve the fold's loss across applies. Clearing it here makes the
     // result depend on row/chunk boundaries even with exact inner sums.
-    // On publish (`f.publish != 0`), expose contiguous `total` at `grid[index]`
-    // for host/FFT reads.
-    grid[hl + 2ul] = isfinite(total) ? remainder : 0.0f;
-    grid[index] = (f.publish != 0u) ? total : (isfinite(total) ? remainder_error : 0.0f);
+    grid[count + index] = isfinite(total) ? remainder : 0.0f;
+    grid[2 * count + index] = isfinite(total) ? remainder_error : 0.0f;
 }
 
 static inline void accumulate_terms_real(device atomic_float *grid, ulong at, ulong tile_cells,
@@ -1970,7 +1962,7 @@ static inline void gather_model_single(Sample s, Table t, int2 model_origin, uin
 // Fused 2-plane linear-cube residual (SIMD-group): gathers up to two output
 // planes directly from `model` at their plane-centre `(u_p, v_p)` locations
 // with `alpha_p = β_p · e^{i(φ_sample - φ_p)}` and spreads the residual into
-// the Wave 1 interleaved `[re_h, im_h, re_l, im_l]` + `tail` accumulator.
+// the SoA `[high | low | tail]` `#991` compensated accumulator.
 kernel void linear_cube_residual(device const Sample *samples [[buffer(0)]],
                                  device const float2 *values [[buffer(1)]],
                                  device const float *weights [[buffer(2)]],

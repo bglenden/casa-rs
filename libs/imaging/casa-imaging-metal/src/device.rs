@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use casa_imaging_operator::{DeviceFailure, OperatorError};
 use casa_numerics::cell_noise;
@@ -291,11 +291,7 @@ impl Device {
         // command uses it yet.
         unsafe { raw.contents().cast::<u8>().as_ptr().write_bytes(0, length) };
         LIVE_BYTES.fetch_add(length as u64, Ordering::Relaxed);
-        Ok(Buffer {
-            raw,
-            bytes: length,
-            publish: None,
-        })
+        Ok(Buffer { raw, bytes: length })
     }
 }
 
@@ -343,10 +339,6 @@ fn qualifies(device: &ProtocolObject<dyn MTLDevice>) -> bool {
 pub(crate) struct Buffer {
     pub raw: Retained<ProtocolObject<dyn MTLBuffer>>,
     pub bytes: usize,
-    /// Shared compensated-grid publish state; `Some` only on accumulator
-    /// buffers created by `MetalBackend::accumulator` (0 B heap overhead on
-    /// ring, model, native, noise, and kernel buffers).
-    pub publish: Option<Arc<Mutex<crate::backend::GridPublishState>>>,
 }
 
 // SAFETY: `MTLBuffer` objects are thread-safe, and a command buffer retains
@@ -391,19 +383,5 @@ impl Buffer {
     /// Start of the contents.
     pub(crate) fn contents(&self) -> NonNull<c_void> {
         self.raw.contents()
-    }
-
-    /// Enable shared compensated-grid publish tracking on an accumulator buffer.
-    pub(crate) fn enable_grid_publish(&mut self) {
-        self.publish = Some(Arc::new(
-            Mutex::new(crate::backend::GridPublishState::new()),
-        ));
-    }
-
-    /// Shared publish state for an accumulator buffer.
-    pub(crate) fn grid_publish(&self) -> &Arc<Mutex<crate::backend::GridPublishState>> {
-        self.publish
-            .as_ref()
-            .expect("Metal accumulator buffer holds grid publish state")
     }
 }

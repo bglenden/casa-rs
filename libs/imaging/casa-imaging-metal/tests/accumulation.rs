@@ -516,8 +516,8 @@ fn deferred_mode_switches_and_overlapping_terms_publish_exact_cells() {
 }
 
 /// Repeated `apply -> complete() -> apply -> complete()` without `reset()`
-/// blit-zeros `tail` (`[0..count)`) while keeping `hl` intact, preserving
-/// previously published modes and `<= 1e-6` NRMS vs `f64` and single-apply sum.
+/// preserves previously published modes and `<= 1e-6` NRMS vs `f64` and
+/// single-apply sum.
 #[test]
 fn repeated_apply_and_complete_without_reset_preserves_published_cells() {
     let mut rng = Rng::new(4);

@@ -681,51 +681,61 @@ fn spread_dense_dp_fixed<const ND: usize, const NP: usize, const RAMPED: bool, c
                             orient_spread::<CONJ>(r1, hi_mask),
                         )
                     };
-                    let a_d0 = cmul_fma_splat(d_re, d_im, w0, lo_mask);
-                    let a_d1 = cmul_fma_splat(d_re, d_im, w1, lo_mask);
-                    store_c64(
-                        d_ptrs[0].add(i),
-                        vaddq_f64(load_c64(d_ptrs[0].add(i)), a_d0),
-                    );
-                    store_c64(
-                        d_ptrs[0].add(i + 1),
-                        vaddq_f64(load_c64(d_ptrs[0].add(i + 1)), a_d1),
-                    );
-                    for t in 1..ND {
-                        store_c64(
-                            d_ptrs[t].add(i),
-                            vfmaq_f64(load_c64(d_ptrs[t].add(i)), a_d0, d_scales[t]),
-                        );
-                        store_c64(
-                            d_ptrs[t].add(i + 1),
-                            vfmaq_f64(load_c64(d_ptrs[t].add(i + 1)), a_d1, d_scales[t]),
-                        );
-                    }
-                    let (a_p0, a_p1) = if RAMPED {
-                        (
-                            cmul_fma_splat(p_re, p_im, w0, lo_mask),
-                            cmul_fma_splat(p_re, p_im, w1, lo_mask),
-                        )
+                    if ND == 1 {
+                        fma_accum_c64(d_ptrs[0].add(i), d_re, d_im, w0, lo_mask);
+                        fma_accum_c64(d_ptrs[0].add(i + 1), d_re, d_im, w1, lo_mask);
                     } else {
-                        (vmulq_f64(p_re, w0), vmulq_f64(p_re, w1))
-                    };
-                    store_c64(
-                        p_ptrs[0].add(i),
-                        vaddq_f64(load_c64(p_ptrs[0].add(i)), a_p0),
-                    );
-                    store_c64(
-                        p_ptrs[0].add(i + 1),
-                        vaddq_f64(load_c64(p_ptrs[0].add(i + 1)), a_p1),
-                    );
-                    for t in 1..NP {
+                        let a_d0 = cmul_fma_splat(d_re, d_im, w0, lo_mask);
+                        let a_d1 = cmul_fma_splat(d_re, d_im, w1, lo_mask);
                         store_c64(
-                            p_ptrs[t].add(i),
-                            vfmaq_f64(load_c64(p_ptrs[t].add(i)), a_p0, p_scales[t]),
+                            d_ptrs[0].add(i),
+                            vaddq_f64(load_c64(d_ptrs[0].add(i)), a_d0),
                         );
                         store_c64(
-                            p_ptrs[t].add(i + 1),
-                            vfmaq_f64(load_c64(p_ptrs[t].add(i + 1)), a_p1, p_scales[t]),
+                            d_ptrs[0].add(i + 1),
+                            vaddq_f64(load_c64(d_ptrs[0].add(i + 1)), a_d1),
                         );
+                        for t in 1..ND {
+                            store_c64(
+                                d_ptrs[t].add(i),
+                                vfmaq_f64(load_c64(d_ptrs[t].add(i)), a_d0, d_scales[t]),
+                            );
+                            store_c64(
+                                d_ptrs[t].add(i + 1),
+                                vfmaq_f64(load_c64(d_ptrs[t].add(i + 1)), a_d1, d_scales[t]),
+                            );
+                        }
+                    }
+                    if NP == 1 {
+                        fma_accum_c64(p_ptrs[0].add(i), p_re, p_im, w0, lo_mask);
+                        fma_accum_c64(p_ptrs[0].add(i + 1), p_re, p_im, w1, lo_mask);
+                    } else {
+                        let (a_p0, a_p1) = if RAMPED {
+                            (
+                                cmul_fma_splat(p_re, p_im, w0, lo_mask),
+                                cmul_fma_splat(p_re, p_im, w1, lo_mask),
+                            )
+                        } else {
+                            (vmulq_f64(p_re, w0), vmulq_f64(p_re, w1))
+                        };
+                        store_c64(
+                            p_ptrs[0].add(i),
+                            vaddq_f64(load_c64(p_ptrs[0].add(i)), a_p0),
+                        );
+                        store_c64(
+                            p_ptrs[0].add(i + 1),
+                            vaddq_f64(load_c64(p_ptrs[0].add(i + 1)), a_p1),
+                        );
+                        for t in 1..NP {
+                            store_c64(
+                                p_ptrs[t].add(i),
+                                vfmaq_f64(load_c64(p_ptrs[t].add(i)), a_p0, p_scales[t]),
+                            );
+                            store_c64(
+                                p_ptrs[t].add(i + 1),
+                                vfmaq_f64(load_c64(p_ptrs[t].add(i + 1)), a_p1, p_scales[t]),
+                            );
+                        }
                     }
                 }
                 i += 2;
@@ -738,10 +748,12 @@ fn spread_dense_dp_fixed<const ND: usize, const NP: usize, const RAMPED: bool, c
                 };
                 let d0 = d_start * w;
                 let p0 = p_start * w;
-                for t in 0..ND {
+                data_grids[0][base + offset + i] += d0;
+                for t in 1..ND {
                     data_grids[t][base + offset + i] += d0 * data_powers[t];
                 }
-                for t in 0..NP {
+                psf_grids[0][base + offset + i] += p0;
+                for t in 1..NP {
                     psf_grids[t][base + offset + i] += p0 * psf_powers[t];
                 }
             }

@@ -236,8 +236,20 @@ impl DeviceKernels {
         pairs: &[crate::LinearCubePair],
         range: Range<usize>,
     ) -> Result<u64, OperatorError> {
+        if range.is_empty() {
+            return Ok(0);
+        }
         let missing = {
             let state = self.read_state();
+            let single_key = cf.uniform_key().or_else(|| {
+                (self.inner.reserve.tables == size_of::<TableRecord>())
+                    .then(casa_imaging_operator::CfKey::default)
+            });
+            if let Some(key) = single_key
+                && state.known.contains_key(&cf.tap_id(key, TapUse::Predict))
+            {
+                return Ok(0);
+            }
             let mut last = None;
             pairs[range.clone()].iter().any(|pair| {
                 (0..2).any(|leg| {

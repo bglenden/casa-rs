@@ -13,6 +13,7 @@
 //! bypasses interpolation and maps like `nearest`.
 
 mod fine_grid;
+mod linear_pair;
 mod prediction;
 #[cfg(test)]
 mod reporting_axis_tests;
@@ -883,7 +884,7 @@ impl SpectralResampler {
             weighting,
             row,
             (false, slots),
-            |placement, values, weights, _, _| {
+            |placement, values, weights, _, _, _| {
                 sample(placement, values, weights);
             },
         )
@@ -911,7 +912,7 @@ impl SpectralResampler {
             weighting,
             row,
             (true, slots),
-            |placement, values, weights, source, scale| {
+            |placement, values, weights, source, scale, _| {
                 sample(
                     placement,
                     values,
@@ -922,16 +923,17 @@ impl SpectralResampler {
         )
     }
 
-    /// [`Self::place_each`], with each sample's native source and its
-    /// `W·e^{iφ}` in `f32`; with `narrow_scale` the values are scaled by
-    /// that `f32` factor rather than in `f64`.
+    /// [`Self::place_each`], with each sample's native source, its
+    /// `W·e^{iφ}` in `f32`, and its interpolation-frame frequency in Hz; with
+    /// `narrow_scale` the values are scaled by that `f32` factor rather than
+    /// in `f64`.
     fn place_with(
         &self,
         operator: &MeasurementOperator,
         weighting: &WeightingGeneration,
         row: &NativeRow<'_>,
         (narrow_scale, slots): (bool, Option<WeightSlots<'_>>),
-        mut sample: impl FnMut(Placement, &[Complex32], &[f32], Source, Complex32),
+        mut sample: impl FnMut(Placement, &[Complex32], &[f32], Source, Complex32, f64),
     ) -> Result<(), OperatorError> {
         let npol = operator.polarization().correlations().len();
         self.validate_row(operator, row, npol)?;
@@ -1056,7 +1058,7 @@ impl SpectralResampler {
                 };
                 weights[pol] = weight;
             }
-            sample(placement, values, weights, source, scale);
+            sample(placement, values, weights, source, scale, frequency_hz);
         });
         Ok(())
     }

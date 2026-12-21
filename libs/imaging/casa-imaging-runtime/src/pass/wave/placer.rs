@@ -116,6 +116,11 @@ impl Placer<'_, '_, '_> {
         if let Some(rows) = grid_rows {
             chunk.row_work.resize(rows, 0);
         }
+        let model_planes = fused_linear_metal.then(|| {
+            target
+                .resampler
+                .model_planes(planes, pass.native_spacing_hz)
+        });
         for position in chunk.rows.clone() {
             let row_index = row_at(block, ordered, position);
             let native = block.row(index, row_index);
@@ -211,9 +216,7 @@ impl Placer<'_, '_, '_> {
                     }
                 }
             } else if fused_linear_metal {
-                let model_planes = target
-                    .resampler
-                    .model_planes(planes, pass.native_spacing_hz);
+                let model_planes = model_planes.expect("fused linear metal computes model planes");
                 let ok = target.resampler.place_each_linear_pair(
                     target.operator,
                     pass.weighting,
@@ -280,19 +283,25 @@ impl Placer<'_, '_, '_> {
 
 type LinearLeg = Option<(u32, f64, Complex32, casa_imaging_operator::CfKey, bool)>;
 
+#[inline]
 fn pack_linear_pair(legs: [LinearLeg; 2]) -> LinearCubePair {
     let mut pair = LinearCubePair {
         plane: [NO_CELL; 2],
         ..LinearCubePair::default()
     };
-    for (slot, leg) in legs.into_iter().enumerate() {
-        if let Some((plane, freq_scale, alpha, cf, w_positive)) = leg {
-            pair.freq_scale[slot] = freq_scale;
-            pair.alpha[slot] = [alpha.re, alpha.im];
-            pair.plane[slot] = plane;
-            pair.cf[slot] = cf;
-            pair.flags[slot] = u16::from(w_positive);
-        }
+    if let Some((plane, freq_scale, alpha, cf, w_positive)) = legs[0] {
+        pair.freq_scale[0] = freq_scale;
+        pair.alpha[0] = [alpha.re, alpha.im];
+        pair.plane[0] = plane;
+        pair.cf[0] = cf;
+        pair.flags[0] = u16::from(w_positive);
+    }
+    if let Some((plane, freq_scale, alpha, cf, w_positive)) = legs[1] {
+        pair.freq_scale[1] = freq_scale;
+        pair.alpha[1] = [alpha.re, alpha.im];
+        pair.plane[1] = plane;
+        pair.cf[1] = cf;
+        pair.flags[1] = u16::from(w_positive);
     }
     pair
 }

@@ -25,7 +25,6 @@ use objc2_metal::{
 };
 
 use self::compensation::FoldTracker;
-pub(crate) use self::compensation::GridPublishState;
 pub use self::kernels::DeviceKernels;
 pub(super) use self::state::{Command, ring_host_bytes};
 use self::state::{Slot, Usage};
@@ -252,7 +251,7 @@ impl MetalBackend {
     ///
     /// [`OperatorError::Device`] when a dispatch failed on the device.
     pub fn complete(&mut self) -> Result<(), OperatorError> {
-        let mut result = self.publish_tracked_grid().map(|_| ());
+        let mut result = self.flush_folds(true).map(|_| ());
         for slot in 0..RING {
             let waited = self.wait(slot).map(|_| ());
             if result.is_ok() {
@@ -306,7 +305,7 @@ impl MetalBackend {
             self.fold_tracker.clear();
             Ok(())
         } else {
-            self.publish_tracked_grid().map(|_| ())
+            self.flush_folds(true).map(|_| ())
         };
         for slot in 0..RING {
             let waited = self.wait(slot).map(|_| ());
@@ -327,14 +326,6 @@ impl MetalBackend {
             result = noise;
         }
         for acc in accumulators {
-            if let Some(publish) = acc
-                .storage()
-                .device()
-                .and_then(|c| c.owner().downcast_ref::<Buffer>())
-                .and_then(|b| b.publish.as_ref())
-            {
-                publish.lock().expect("grid publish state poisoned").clear();
-            }
             acc.reset();
         }
         self.last_committed = None;
@@ -535,8 +526,7 @@ impl MetalBackend {
                 bytes: Self::grid_bytes(&layout),
             }));
         }
-        let mut buffer = device.buffer(cells * size_of::<Complex32>() + extra)?;
-        buffer.enable_grid_publish();
+        let buffer = device.buffer(cells * size_of::<Complex32>() + extra)?;
         let pointer = buffer.contents().cast::<Complex32>();
         // SAFETY: the buffer holds `cells` zeroed, 16-byte aligned complex
         // values plus `extra` bytes of zeroed compensation scratch and lives
@@ -759,7 +749,7 @@ impl MetalBackend {
                 start += count;
             }
             if grid.is_some() && !defer {
-                self.publish_tracked_grid()?;
+                self.flush_folds(true)?;
             }
             Ok::<_, OperatorError>(())
         }));
@@ -769,25 +759,15 @@ impl MetalBackend {
         if defer && matches!(dispatched, Ok(Ok(()))) {
             if let Some(command) = self.last_committed.clone() {
                 let cells = cells.expect("deferred work has cells");
-                let grid = grid.expect("deferred work has grid");
                 // SAFETY: every command that writes these cells goes to the
                 // shared queue in commit order; waiting on the latest
-                // committed command ensures all prior writes completed, and
-                // `deferred_wait` publishes any untouched wave snapshot if the
-                // host reads before `complete()`.
-                unsafe {
-                    cells.defer(compensation::deferred_wait(
-                        self.device,
-                        &grid.raw,
-                        grid.grid_publish(),
-                        command,
-                    ));
-                }
+                // committed command ensures all prior writes completed.
+                unsafe { cells.defer(Box::new(move || command.wait_until_completed())) };
             }
             return Ok(());
         }
-        if dispatched.is_err() && grid.is_some() {
-            let _ = self.publish_tracked_grid();
+        if dispatched.is_err() {
+            self.fold_tracker.clear();
         }
         let mut drained = Ok(());
         for slot in 0..RING {
