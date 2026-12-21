@@ -881,9 +881,10 @@ impl BoundedSource for ObservationSource<'_> {
         if mutates_read {
             self.cache.clear();
         }
+        let effective_restrict = restrict && planes != PlaneRange::new(0, self.planes);
         let key = CacheKey {
             planes,
-            restrict,
+            restrict: effective_restrict,
             field_filter: None,
         };
         if values && !writing && !prediction && !mutates_read {
@@ -991,9 +992,10 @@ impl BoundedSource for ObservationSource<'_> {
         if mutates_read {
             self.cache.clear();
         }
+        let effective_restrict = restrict && planes != PlaneRange::new(0, self.planes);
         let key = CacheKey {
             planes,
-            restrict,
+            restrict: effective_restrict,
             field_filter: Some(field_id.0),
         };
         if content == SampleContent::Visibilities && !mutates_read {

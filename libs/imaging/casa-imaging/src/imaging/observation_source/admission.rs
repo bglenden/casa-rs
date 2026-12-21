@@ -477,7 +477,11 @@ fn select_cache_budget(estimated_cache_bytes: u64, headroom_budget: u64) -> usiz
     if estimated_cache_bytes == 0 || estimated_cache_bytes > headroom_budget {
         0
     } else {
-        usize::try_from(estimated_cache_bytes).unwrap_or(0)
+        let slack = estimated_cache_bytes / 64;
+        let budget = estimated_cache_bytes
+            .saturating_add(slack)
+            .min(headroom_budget);
+        usize::try_from(budget).unwrap_or(0)
     }
 }
 
@@ -507,7 +511,7 @@ pub(super) fn compact_partition_upper_bound(
     let ch = channels as u64;
     let corr = correlations as u64;
     let cells_per_row = ch.saturating_mul(corr);
-    let blocks = times.div_ceil(times_per_batch.max(1)) as u64;
+    let blocks = (times as u64).max(times.div_ceil(times_per_batch.max(1)) as u64);
     let rows = (times as u64).saturating_mul(baselines as u64);
     let per_row = (size_of::<NativeRowHeader>() as u64)
         .saturating_add((domains as u64).saturating_mul(size_of::<DomainProjection>() as u64))
@@ -804,7 +808,7 @@ impl BlockCache {
 
     fn note_spill(&mut self, reason: &'static str, projected_bytes: usize) {
         self.spills += 1;
-        tracing::info!(
+        tracing::trace!(
             reason,
             projected_bytes,
             budget_bytes = self.budget_bytes,
@@ -833,8 +837,7 @@ impl BlockCache {
 
     fn entries_commit_peak(&self) -> usize {
         if self.entries.len() == self.entries.capacity() {
-            let old = self.entries.capacity() * size_of::<CachedTraversal>();
-            old.saturating_add((self.entries.capacity() + 1) * size_of::<CachedTraversal>())
+            (self.entries.capacity() + 1) * size_of::<CachedTraversal>()
         } else {
             0
         }
@@ -871,8 +874,7 @@ impl BlockCache {
         let need = CompactBlock::estimate_bytes(block);
         let needs_grow = rec.blocks.len() == rec.blocks.capacity();
         let vec_peak = if needs_grow {
-            let old = rec.blocks.capacity() * size_of::<CompactBlock>();
-            old.saturating_add((rec.blocks.capacity() + 1) * size_of::<CompactBlock>())
+            (rec.blocks.capacity() + 1) * size_of::<CompactBlock>()
         } else {
             0
         };
@@ -921,7 +923,7 @@ impl BlockCache {
         let cached_blocks = rec.blocks.len();
         let cached_bytes = rec.bytes;
         self.entries.push(rec);
-        tracing::info!(
+        tracing::trace!(
             cached_blocks,
             cached_bytes,
             total_cached_bytes = self.used_bytes(),
@@ -941,7 +943,7 @@ impl BlockCache {
 
     pub(super) fn clear(&mut self) {
         if !self.entries.is_empty() || self.recording.is_some() {
-            tracing::info!(
+            tracing::trace!(
                 cleared_entries = self.entries.len(),
                 cleared_bytes = self.used_bytes(),
                 "visibility block cache cleared"
@@ -1371,9 +1373,33 @@ mod tests {
     #[test]
     fn select_cache_budget_spills_when_estimate_exceeds_headroom() {
         assert_eq!(select_cache_budget(0, 1 << 30), 0);
-        assert_eq!(select_cache_budget(600 << 20, 4 << 30), 600 << 20);
+        let est = 600_u64 << 20;
+        assert_eq!(select_cache_budget(est, 4 << 30), (est + est / 64) as usize);
         assert_eq!(select_cache_budget(4 << 30, 4 << 30), 4 << 30);
         // 3C75-class dataset (~13 GiB raw beside 9.2 GiB peak footprint) spills cleanly.
         assert_eq!(select_cache_budget(13 << 30, 4 << 30), 0);
+    }
+
+    #[test]
+    fn block_cache_handles_many_small_split_blocks_without_spilling() {
+        let block = sample_block(1, 16, 4, 1);
+        let est = CACHE_ENTRIES_OVERHEAD + compact_partition_upper_bound(64, 1, 16, 4, 1, 16);
+        let budget = select_cache_budget(est, est * 2);
+        let key = CacheKey {
+            planes: PlaneRange::new(0, 1),
+            restrict: false,
+            field_filter: None,
+        };
+        let mut cache = BlockCache::new(budget);
+        assert!(cache.begin_recording(key));
+        for _ in 0..64 {
+            assert!(cache.record_block(&block));
+        }
+        cache.finish_recording();
+        assert_eq!(cache.stats().spills, 0);
+        assert_eq!(cache.stats().entries, 1);
+        assert_eq!(cache.stats().cached_blocks, 64);
+        assert!(cache.used_bytes() <= budget);
+        assert!(cache.find(key).is_some());
     }
 }

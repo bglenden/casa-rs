@@ -135,11 +135,13 @@ impl Error for ImplementationUnavailable {}
 /// request the device cannot run). `auto` takes the GPU where [`check`]
 /// admits the problem there and the GPU route has been compared with the
 /// CPU's end to end (`gpu_checked`), and the CPU otherwise: off macOS,
-/// without a device, for the W, AW, and AWP2 kernel sets, for conjugate
-/// mosaic beams, for `IQUV` Taylor or `IQUV` visibility writes, for an
-/// explicit `gridprecision = f64`, and for combinations outside the T1 Metal
-/// laws. A mosaic goes to the GPU since its Metal laws landed (#787; the owner
-/// kept `auto`'s rule, 2026-10-19).
+/// without a device, for the AW and AWP2 kernel sets, for conjugate
+/// mosaic beams, for an explicit `gridprecision = f64`, and for combinations
+/// outside the T1 Metal laws. A mosaic goes to the GPU since its Metal laws
+/// landed (#787; the owner kept `auto`'s rule, 2026-10-19). Single-domain
+/// `WPlanes` and standard `IQUV` `Taylor` / `MODEL_DATA` writes route to
+/// Metal under `auto` since M11 `FP-32hd` fixed-point accumulation beat
+/// balanced CPU `f64` on M4.
 #[must_use]
 pub fn resolve_backend(
     problem: &CompiledProblem,
@@ -164,13 +166,13 @@ pub fn resolve_backend(
 /// Metal beats balanced CPU `f64`. Single-domain Stokes I without visibility
 /// writes covers all admitted bases (including faceted standard imaging);
 /// non-faceted single-domain runs also route to Metal for Stokes I
-/// `Constant`/`Taylor` with optional `MODEL_DATA` writes (standard and
-/// non-conjugate mosaic) and for standard full-Stokes (`IQUV`)
-/// `Constant`/`ChannelLocal` without visibility writes. A two-domain standard
-/// natural Stokes I Högbom MFS outlier run (#822) also routes to Metal;
-/// `IQUV` `Taylor` and `IQUV` `MODEL_DATA` writes, single-polarization non-I
-/// (`StokesQ`, `CircularRl`), other outlier runs, `W`, `AW`/`AWP2`, and
-/// conjugate mosaic beams stay on the CPU under `auto`.
+/// `Constant`/`Taylor` with optional `MODEL_DATA` writes (standard,
+/// non-conjugate mosaic, and `WPlanes`) and for standard full-Stokes (`IQUV`)
+/// `Constant`/`ChannelLocal`/`Taylor` with optional `MODEL_DATA` writes. A
+/// two-domain standard natural Stokes I Högbom MFS outlier run (#822) also
+/// routes to Metal; single-polarization non-I (`StokesQ`, `CircularRl`), other
+/// outlier runs, `AW`/`AWP2`, and conjugate mosaic beams stay on the CPU under
+/// `auto`.
 fn gpu_checked(problem: &CompiledProblem) -> bool {
     use PolarizationCoordinate::{StokesI, StokesQ, StokesU, StokesV};
     use ReconstructionBasis::{ChannelLocal, Constant, Taylor};
@@ -198,10 +200,10 @@ fn gpu_checked(problem: &CompiledProblem) -> bool {
         if allow_writes && coordinates == [StokesI] && matches!(basis, Constant | Taylor { .. }) {
             return true;
         }
-        if writes.is_empty()
+        if allow_writes
             && coordinates == [StokesI, StokesQ, StokesU, StokesV]
             && crate::imaging::standard_kernel_set(problem)
-            && matches!(basis, Constant | ChannelLocal { .. })
+            && matches!(basis, Constant | ChannelLocal { .. } | Taylor { .. })
         {
             return true;
         }

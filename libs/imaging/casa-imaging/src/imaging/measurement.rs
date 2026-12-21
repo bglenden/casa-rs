@@ -270,8 +270,10 @@ pub(crate) fn polarized_taylor_kernel_set(problem: &CompiledProblem) -> bool {
     })
 }
 
-/// Keep explicit wide-field requests separate from automatic selection
-/// until representative timing rows beat balanced CPU `f64` execution.
+/// Keep explicit `AW`/`AWP2` wide-field requests separate from automatic
+/// selection until representative timing rows beat balanced CPU `f64`
+/// execution; single-domain `WPlanes` uses Metal under `auto` (backed by M4
+/// `FP-32hd` probes and T1 laws).
 pub(crate) fn metal_kernel_set(problem: &CompiledProblem, request: BackendRequest) -> bool {
     let domains = problem.geometry().domains();
     domains
@@ -279,7 +281,8 @@ pub(crate) fn metal_kernel_set(problem: &CompiledProblem, request: BackendReques
         .all(|domain| match domain_kernel_set_kind(problem, domain) {
             KernelSetKind::Standard => true,
             KernelSetKind::Mosaic => !mosaic_conjugate_beams(problem),
-            KernelSetKind::WPlanes | KernelSetKind::Aw | KernelSetKind::Awp2 => {
+            KernelSetKind::WPlanes => domains.len() == 1,
+            KernelSetKind::Aw | KernelSetKind::Awp2 => {
                 request == BackendRequest::Gpu && domains.len() == 1
             }
         })

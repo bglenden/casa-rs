@@ -409,12 +409,12 @@ fn assert_auto_wide_field_and_mosaic_routes() {
     use BackendChoice::Metal;
 
     let w_constant = with_w_projection(ProblemFixture::standard()).compile();
-    assert_auto_cpu(&w_constant);
+    assert_auto_metal(&w_constant);
     let asked_w = resolve_backend(&w_constant, BackendRequest::Gpu, None, &host(true));
     assert_eq!(asked_w, Metal);
     check(&w_constant, asked_w, None, &host(true)).expect("wproject constant on explicit Metal");
 
-    assert_auto_cpu(
+    assert_auto_metal(
         &with_w_projection(ProblemFixture {
             model_column_write: ModelColumnWrite::SelectedSamples,
             ..ProblemFixture::standard()
@@ -432,7 +432,7 @@ fn assert_auto_wide_field_and_mosaic_routes() {
         ..ProblemFixture::standard()
     })
     .compile();
-    assert_auto_cpu(&w_taylor_write);
+    assert_auto_metal(&w_taylor_write);
     let asked_w_mtmfs = resolve_backend(&w_taylor_write, BackendRequest::Gpu, None, &host(true));
     assert_eq!(asked_w_mtmfs, Metal);
     check(&w_taylor_write, asked_w_mtmfs, None, &host(true))
@@ -612,7 +612,7 @@ fn auto_takes_the_gpu_where_it_runs_the_problem_and_the_cpu_otherwise() {
         ..ProblemFixture::standard()
     }
     .compile();
-    assert_auto_cpu(&iquv_hogbom_write);
+    assert_auto_metal(&iquv_hogbom_write);
     assert_eq!(
         resolve(&iquv_hogbom_write, BackendRequest::Gpu, None, true),
         Metal
@@ -645,7 +645,7 @@ fn auto_takes_the_gpu_where_it_runs_the_problem_and_the_cpu_otherwise() {
         ..ProblemFixture::standard()
     }
     .compile();
-    assert_auto_cpu(&iquv_taylor_write);
+    assert_auto_metal(&iquv_taylor_write);
     assert_eq!(
         resolve(&iquv_taylor_write, BackendRequest::Gpu, None, true),
         Metal
