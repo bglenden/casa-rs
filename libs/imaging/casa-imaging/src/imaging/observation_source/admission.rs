@@ -683,28 +683,29 @@ impl CompactBlock {
             &self.correlation_indices,
         );
         out.set_partition(self.partition);
-        let channels = self.channel_indices.len();
-        let cells = channels * self.correlation_indices.len();
-        let mut row_idx = 0usize;
-        for (spec_idx, &run_len) in self.freq_run_lens.iter().enumerate() {
-            let freqs = &self.freq_spectra[spec_idx * channels..(spec_idx + 1) * channels];
-            for _ in 0..run_len {
-                let projs = &self.projections[row_idx * self.domains..(row_idx + 1) * self.domains];
-                let cell_start = row_idx * cells;
-                let vals = &self.values[cell_start..cell_start + cells];
-                let wgts = &self.weights[cell_start..cell_start + cells];
-                out.push_row_with(self.rows[row_idx], projs, freqs, |v_out, w_out, f_out| {
-                    v_out.copy_from_slice(vals);
-                    w_out.copy_from_slice(wgts);
-                    unpack_bits(&self.flags_bits, cell_start, f_out);
-                    Ok::<_, std::convert::Infallible>(())
-                })
-                .unwrap_or_else(|never| match never {});
-                row_idx += 1;
-            }
-        }
+        out.extend_rows_bulk(
+            &self.rows,
+            &self.projections,
+            (&self.freq_spectra, &self.freq_run_lens),
+            (&self.values, &self.weights),
+            |flags| unpack_bits_onto_zeroed(&self.flags_bits, flags),
+        );
     }
 }
+
+const BYTE_FLAGS: [[bool; 8]; 256] = {
+    let mut table = [[false; 8]; 256];
+    let mut byte = 0usize;
+    while byte < 256 {
+        let mut bit = 0usize;
+        while bit < 8 {
+            table[byte][bit] = (byte & (1 << bit)) != 0;
+            bit += 1;
+        }
+        byte += 1;
+    }
+    table
+};
 
 fn pack_bits(flags: &[bool], words: &mut [u64], start_bit: usize) {
     let mut bit = start_bit;
@@ -725,18 +726,43 @@ fn pack_bits(flags: &[bool], words: &mut [u64], start_bit: usize) {
     }
 }
 
-fn unpack_bits(words: &[u64], start_bit: usize, out: &mut [bool]) {
-    let mut bit = start_bit;
-    let mut remaining = out;
-    while !remaining.is_empty() {
-        let mut bits = words[bit >> 6] >> (bit & 63);
-        let take = (64 - (bit & 63)).min(remaining.len());
-        for flag in &mut remaining[..take] {
-            *flag = (bits & 1) != 0;
-            bits >>= 1;
+/// Unpack `out.len()` LSB-first flag bits starting at bit 0 of `words` into
+/// `out`, which the caller guarantees is initialized to `false`.
+fn unpack_bits_onto_zeroed(words: &[u64], out: &mut [bool]) {
+    let (full_out, tail_out) = out.as_chunks_mut::<64>();
+    for (&word, dst) in words[..full_out.len()].iter().zip(full_out.iter_mut()) {
+        if word == 0 {
+            continue;
         }
-        bit += take;
-        remaining = &mut remaining[take..];
+        if word == u64::MAX {
+            dst.fill(true);
+        } else {
+            let bytes = word.to_le_bytes();
+            let (dst8s, _) = dst.as_chunks_mut::<8>();
+            for (byte, dst8) in bytes.into_iter().zip(dst8s.iter_mut()) {
+                *dst8 = BYTE_FLAGS[byte as usize];
+            }
+        }
+    }
+    if !tail_out.is_empty() {
+        let tail = words[full_out.len()];
+        if tail == 0 {
+            return;
+        }
+        if tail == u64::MAX {
+            tail_out.fill(true);
+            return;
+        }
+        let bytes = tail.to_le_bytes();
+        let mut rem = tail_out;
+        for byte in bytes {
+            if rem.is_empty() {
+                break;
+            }
+            let take = rem.len().min(8);
+            rem[..take].copy_from_slice(&BYTE_FLAGS[byte as usize][..take]);
+            rem = &mut rem[take..];
+        }
     }
 }
 
@@ -754,8 +780,8 @@ pub(super) struct BlockCache {
     pub(super) hits: usize,
     pub(super) misses: usize,
     pub(super) ms_blocks_packed: usize,
-    #[cfg(test)]
     spills: usize,
+    replay_time: std::time::Duration,
 }
 
 impl BlockCache {
@@ -767,16 +793,25 @@ impl BlockCache {
             hits: 0,
             misses: 0,
             ms_blocks_packed: 0,
-            #[cfg(test)]
             spills: 0,
+            replay_time: std::time::Duration::ZERO,
         }
     }
 
-    fn note_spill(&mut self) {
-        #[cfg(test)]
-        {
-            self.spills += 1;
-        }
+    pub(super) fn note_replay(&mut self, elapsed: std::time::Duration) {
+        self.replay_time += elapsed;
+    }
+
+    fn note_spill(&mut self, reason: &'static str, projected_bytes: usize) {
+        self.spills += 1;
+        tracing::info!(
+            reason,
+            projected_bytes,
+            budget_bytes = self.budget_bytes,
+            cached_bytes = self.used_bytes(),
+            spills = self.spills,
+            "visibility block cache spill"
+        );
     }
 
     fn entries_bytes(&self) -> usize {
@@ -811,8 +846,9 @@ impl BlockCache {
             return false;
         }
         let entries_peak = self.entries_commit_peak();
-        if self.entries_bytes().saturating_add(entries_peak) > self.budget_bytes {
-            self.note_spill();
+        let projected = self.entries_bytes().saturating_add(entries_peak);
+        if projected > self.budget_bytes {
+            self.note_spill("entries_capacity", projected);
             return false;
         }
         self.recording = Some(CachedTraversal {
@@ -829,7 +865,7 @@ impl BlockCache {
         };
         if block.len() > u32::MAX as usize {
             self.abort_recording();
-            self.note_spill();
+            self.note_spill("row_count_overflow", 0);
             return false;
         }
         let need = CompactBlock::estimate_bytes(block);
@@ -848,7 +884,7 @@ impl BlockCache {
             .saturating_add(vec_peak);
         if projected > self.budget_bytes {
             self.abort_recording();
-            self.note_spill();
+            self.note_spill("block_budget", projected);
             return false;
         }
         let rec = self.recording.as_mut().expect("checked recording");
@@ -872,13 +908,12 @@ impl BlockCache {
         };
         if self.entries.len() == self.entries.capacity() {
             let peak = self.entries_commit_peak();
-            if self
+            let projected = self
                 .entries_bytes()
                 .saturating_add(rec.bytes)
-                .saturating_add(peak)
-                > self.budget_bytes
-            {
-                self.note_spill();
+                .saturating_add(peak);
+            if projected > self.budget_bytes {
+                self.note_spill("commit_entries_capacity", projected);
                 return;
             }
             self.entries.reserve_exact(1);
@@ -886,11 +921,16 @@ impl BlockCache {
         let cached_blocks = rec.blocks.len();
         let cached_bytes = rec.bytes;
         self.entries.push(rec);
-        tracing::debug!(
+        tracing::info!(
             cached_blocks,
             cached_bytes,
             total_cached_bytes = self.used_bytes(),
             budget_bytes = self.budget_bytes,
+            entries = self.entries.len(),
+            hits = self.hits,
+            misses = self.misses,
+            spills = self.spills,
+            ms_blocks_packed = self.ms_blocks_packed,
             "visibility block cache populated"
         );
     }
@@ -900,8 +940,34 @@ impl BlockCache {
     }
 
     pub(super) fn clear(&mut self) {
+        if !self.entries.is_empty() || self.recording.is_some() {
+            tracing::info!(
+                cleared_entries = self.entries.len(),
+                cleared_bytes = self.used_bytes(),
+                "visibility block cache cleared"
+            );
+        }
         self.recording = None;
         self.entries.clear();
+    }
+
+    pub(super) fn log_summary(&self) {
+        if self.budget_bytes == 0 && self.hits == 0 && self.misses == 0 && self.spills == 0 {
+            return;
+        }
+        let cached_blocks: usize = self.entries.iter().map(|entry| entry.blocks.len()).sum();
+        tracing::info!(
+            budget_bytes = self.budget_bytes,
+            cached_bytes = self.used_bytes(),
+            cached_blocks,
+            entries = self.entries.len(),
+            hits = self.hits,
+            misses = self.misses,
+            spills = self.spills,
+            ms_blocks_packed = self.ms_blocks_packed,
+            replay_seconds = self.replay_time.as_secs_f64(),
+            "visibility block cache summary"
+        );
     }
 
     #[cfg(test)]
@@ -987,6 +1053,211 @@ mod tests {
         block
     }
 
+    fn assert_block_bitwise_equal(original: &NativeBlock, replayed: &NativeBlock) {
+        assert_eq!(replayed.partition(), original.partition());
+        assert_eq!(replayed.len(), original.len());
+        assert_eq!(replayed.domains(), original.domains());
+        assert_eq!(replayed.channel_indices(), original.channel_indices());
+        assert_eq!(
+            replayed.correlation_indices(),
+            original.correlation_indices()
+        );
+        for row in 0..original.len() {
+            let (oh, rh) = (original.header(row), replayed.header(row));
+            assert_eq!(rh.field_row, oh.field_row);
+            assert_eq!(rh.row_flag, oh.row_flag);
+            assert_eq!(rh.address, oh.address);
+            assert_eq!(
+                rh.selection_centres_hz.map(|s| s.map(f64::to_bits)),
+                oh.selection_centres_hz.map(|s| s.map(f64::to_bits))
+            );
+            assert_eq!(rh.context.time_s.to_bits(), oh.context.time_s.to_bits());
+            assert_eq!(rh.context.antennas, oh.context.antennas);
+            assert_eq!(rh.context.antenna_types, oh.context.antenna_types);
+            assert_eq!(
+                rh.context.native_frequency_ratio.to_bits(),
+                oh.context.native_frequency_ratio.to_bits()
+            );
+            assert_eq!(
+                rh.context.original_uvw_m.map(|v| v.map(f64::to_bits)),
+                oh.context.original_uvw_m.map(|v| v.map(f64::to_bits))
+            );
+            assert_eq!(
+                rh.context.parallactic_angle_rad.map(f64::to_bits),
+                oh.context.parallactic_angle_rad.map(f64::to_bits)
+            );
+            assert_eq!(rh.context.field, oh.context.field);
+            assert_eq!(rh.context.spectral_window, oh.context.spectral_window);
+            for domain in 0..original.domains() {
+                let (a, b) = (original.row(domain, row), replayed.row(domain, row));
+                assert_eq!(
+                    a.uvw_m.map(f64::to_bits),
+                    b.uvw_m.map(f64::to_bits),
+                    "row {row} domain {domain}"
+                );
+                assert_eq!(a.phase_shift_m.to_bits(), b.phase_shift_m.to_bits());
+                assert_eq!(
+                    a.pointing_offset_rad.map(f64::to_bits),
+                    b.pointing_offset_rad.map(f64::to_bits)
+                );
+                assert_eq!(
+                    a.frequencies_hz
+                        .iter()
+                        .copied()
+                        .map(f64::to_bits)
+                        .collect::<Vec<_>>(),
+                    b.frequencies_hz
+                        .iter()
+                        .copied()
+                        .map(f64::to_bits)
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    a.values
+                        .iter()
+                        .map(|v| (v.re.to_bits(), v.im.to_bits()))
+                        .collect::<Vec<_>>(),
+                    b.values
+                        .iter()
+                        .map(|v| (v.re.to_bits(), v.im.to_bits()))
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    a.weights
+                        .iter()
+                        .copied()
+                        .map(f32::to_bits)
+                        .collect::<Vec<_>>(),
+                    b.weights
+                        .iter()
+                        .copied()
+                        .map(f32::to_bits)
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(a.flags, b.flags);
+                assert_eq!(a.row_flag, b.row_flag);
+            }
+        }
+    }
+
+    fn build_run_pattern_block(
+        run_lengths: &[usize],
+        channels: usize,
+        correlations: usize,
+    ) -> (NativeBlock, BlockShape) {
+        let total_rows: usize = run_lengths.iter().sum();
+        let cells = channels * correlations;
+        let shape = BlockShape {
+            rows: total_rows,
+            spectrum: casa_imaging_operator::RowSpectrum::evenly_spaced(channels),
+            correlations,
+            domains: 2,
+        };
+        let mut block = NativeBlock::with_capacity(shape);
+        let chan_idx = (0..channels as u32).collect::<Vec<_>>();
+        let corr_idx = (0..correlations as u32).collect::<Vec<_>>();
+        block.reset(2, &chan_idx, &corr_idx);
+        block.set_partition(7);
+        let mut row_idx = 0usize;
+        for (run_idx, &run_len) in run_lengths.iter().enumerate() {
+            let freqs = (0..channels)
+                .map(|c| 2.0e9 + run_idx as f64 * 5.0e6 + c as f64 * 1.25e4)
+                .collect::<Vec<_>>();
+            for local in 0..run_len {
+                let values = (0..cells)
+                    .map(|c| {
+                        if row_idx == 0 && c == 0 {
+                            Complex32::new(f32::from_bits(0x7fc0_1234), -0.0)
+                        } else {
+                            Complex32::new((row_idx * cells + c) as f32, -(c as f32))
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let weights = (0..cells)
+                    .map(|c| {
+                        if c % 11 == 0 {
+                            -0.0
+                        } else {
+                            0.25 + (row_idx + c) as f32
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let flags = (0..cells)
+                    .map(|c| match (row_idx * cells + c) / 64 {
+                        0 => false,
+                        1 => true,
+                        2 => false,
+                        3 => true,
+                        _ => ((row_idx * 13 + c * 7) & 3) == 1,
+                    })
+                    .collect::<Vec<_>>();
+                let projs = (0..2)
+                    .map(|d| DomainProjection {
+                        row_flag: false,
+                        uvw_m: [row_idx as f64, d as f64 + 0.5, -1.25],
+                        phase_shift_m: 0.125 * d as f64,
+                        pointing_offset_rad: [0.01 * row_idx as f64, -0.02 * d as f64],
+                    })
+                    .collect::<Vec<_>>();
+                let header = NativeRowHeader {
+                    selection_centres_hz: Some([freqs[0], freqs[channels.min(2) - 1]]),
+                    row_flag: local % 4 == 0,
+                    context: RowContext {
+                        native_frequency_ratio: 1.0 + row_idx as f64 * 1e-6,
+                        original_uvw_m: Some([row_idx as f64, 2.0, 3.0]),
+                        time_s: run_idx as f64,
+                        antennas: [0, (total_rows - row_idx) as u32],
+                        antenna_types: [0, 1],
+                        parallactic_angle_rad: [0.1, 0.2],
+                        field: run_idx as u32,
+                        spectral_window: 2,
+                    },
+                    field_row: row_idx as u64,
+                    address: RowAddress {
+                        physical_row: row_idx as u64,
+                        data_description: 1,
+                    },
+                };
+                block.push_row(header, &projs, &freqs, &values, &weights, &flags);
+                row_idx += 1;
+            }
+        }
+        (block, shape)
+    }
+
+    fn dirty_block_like(template: &NativeBlock, shape: BlockShape) -> NativeBlock {
+        let mut dst = NativeBlock::with_capacity(shape);
+        let channels = template.channels();
+        let cells = channels * template.correlations();
+        dst.reset(
+            template.domains(),
+            template.channel_indices(),
+            template.correlation_indices(),
+        );
+        dst.set_partition(99);
+        let dirty_projs = vec![
+            DomainProjection {
+                row_flag: false,
+                uvw_m: [9.0; 3],
+                phase_shift_m: 9.0,
+                pointing_offset_rad: [9.0; 2],
+            };
+            template.domains()
+        ];
+        for r in 0..template.len() {
+            dst.push_row(
+                *template.header(r),
+                &dirty_projs,
+                &vec![9.0; channels],
+                &vec![Complex32::new(9.0, 9.0); cells],
+                &vec![9.0; cells],
+                &vec![true; cells],
+            );
+        }
+        dst.order_rows_by_baseline();
+        dst
+    }
+
     #[test]
     fn compact_block_round_trips_unaligned_flags_and_counts_exact_bytes() {
         let original = sample_block(5, 17, 2, 2);
@@ -1004,36 +1275,45 @@ mod tests {
         };
         let mut replayed = NativeBlock::with_capacity(shape);
         compact.replay_into(&mut replayed);
-        assert_eq!(replayed.partition(), 3);
-        assert_eq!(replayed.len(), original.len());
-        assert_eq!(replayed.channel_indices(), original.channel_indices());
-        assert_eq!(
-            replayed.correlation_indices(),
-            original.correlation_indices()
-        );
-        for row in 0..original.len() {
-            assert_eq!(
-                replayed.header(row).field_row,
-                original.header(row).field_row
-            );
-            assert_eq!(
-                replayed.header(row).selection_centres_hz,
-                original.header(row).selection_centres_hz
-            );
-            for domain in 0..original.domains() {
-                let (a, b) = (original.row(domain, row), replayed.row(domain, row));
-                assert_eq!(a.uvw_m, b.uvw_m);
-                assert_eq!(a.phase_shift_m, b.phase_shift_m);
-                assert_eq!(a.pointing_offset_rad, b.pointing_offset_rad);
-                assert_eq!(a.frequencies_hz, b.frequencies_hz);
-                assert_eq!(a.values, b.values);
-                assert_eq!(a.weights, b.weights);
-                assert_eq!(a.flags, b.flags);
-                assert_eq!(a.row_flag, b.row_flag);
-            }
-        }
+        assert_block_bitwise_equal(&original, &replayed);
         assert!(replayed.capacity_bytes() <= shape.bytes());
         assert!(compact.heap_bytes() as u64 <= compact_partition_upper_bound(3, 2, 17, 2, 2, 3));
+
+        // Cover aligned/unaligned flag words (all-zero, all-ones, mixed),
+        // multiple frequency runs (1, 5, 2, 11), flagged NaN payloads, and
+        // replay into a dirty pre-ordered block.
+        let run_lengths = [1usize, 5, 2, 11];
+        for &(channels, correlations) in &[(16usize, 4usize), (17, 2), (7, 3), (3, 1)] {
+            let (block, case_shape) = build_run_pattern_block(&run_lengths, channels, correlations);
+            let compact = CompactBlock::from_block(&block);
+            assert_eq!(compact.heap_bytes(), CompactBlock::estimate_bytes(&block));
+            assert_eq!(compact.freq_run_lens.as_ref(), &[1, 5, 2, 11]);
+            let mut dst = dirty_block_like(&block, case_shape);
+            compact.replay_into(&mut dst);
+            assert_eq!(dst.ordered_row(1), 1, "replay clears locality order");
+            assert_block_bitwise_equal(&block, &dst);
+            assert!(dst.capacity_bytes() <= case_shape.bytes());
+        }
+    }
+
+    #[test]
+    fn unpack_bits_onto_zeroed_matches_pack_across_word_boundaries() {
+        for len in [0usize, 1, 7, 8, 9, 63, 64, 65, 127, 128, 129, 255] {
+            for pattern in 0..3 {
+                let flags: Vec<bool> = (0..len)
+                    .map(|i| match pattern {
+                        0 => false,
+                        1 => true,
+                        _ => (i * 5 + i / 7) % 3 == 0,
+                    })
+                    .collect();
+                let mut words = vec![0u64; len.div_ceil(64)];
+                pack_bits(&flags, &mut words, 0);
+                let mut unpacked = vec![false; len];
+                unpack_bits_onto_zeroed(&words, &mut unpacked);
+                assert_eq!(unpacked, flags, "len={len} pattern={pattern}");
+            }
+        }
     }
 
     #[test]

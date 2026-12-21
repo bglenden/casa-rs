@@ -34,6 +34,8 @@ mod backend;
 #[cfg(all(target_os = "macos", not(coverage)))]
 mod device;
 #[cfg(all(target_os = "macos", not(coverage)))]
+mod dirty;
+#[cfg(all(target_os = "macos", not(coverage)))]
 mod records;
 #[cfg(not(all(target_os = "macos", not(coverage))))]
 mod unavailable;

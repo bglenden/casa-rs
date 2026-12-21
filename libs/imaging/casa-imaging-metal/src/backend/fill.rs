@@ -12,7 +12,8 @@ use casa_imaging_operator::{
 };
 use num_complex::{Complex32, Complex64};
 
-use super::fixed::{BlockBounds, ScanSpec, scan_segment_bounds, table_bound_lut};
+use super::bounds::{BoundsSpec, BoundsTracker};
+use super::fixed::{BlockBounds, table_bound_lut};
 use super::linear_cube::prepare_linear_cube;
 use super::state::Bucket;
 use super::{Kernel, MetalBackend, ParallelFor, Readback, THREAD_TAPS, device_cells};
@@ -631,14 +632,43 @@ fn fill_chunk(
     lut: Option<&[(f32, f32, bool)]>,
     stage_timing: bool,
 ) -> (DirtyBatch, BlockBounds, Duration) {
-    let mut dirty = DirtyBatch::empty();
-    let mut bounds = BlockBounds::empty();
+    let mut dirty = match &targets.adjoint {
+        Some((layout, _)) => {
+            DirtyBatch::new(layout.planes().len(), layout.tile().shape.map(|n| n as u32))
+        }
+        None => DirtyBatch::empty(),
+    };
+    let mut bounds = scan.map_or_else(BlockBounds::empty, |sc| BlockBounds::new(sc.num_blocks));
+    let mut tracker = match (scan, lut) {
+        (Some(sc), Some(lut)) => {
+            let p = sc.params;
+            Some(BoundsTracker::new(
+                BoundsSpec {
+                    kernel,
+                    npol,
+                    gpols: p.gpols as usize,
+                    terms: p.terms as usize,
+                    term_base: p.term_base as usize,
+                    term_count: p.term_count as usize,
+                    psf_term_base: p.psf_term_base as usize,
+                    psf_term_count: p.psf_term_count as usize,
+                    model_terms: p.model_terms as usize,
+                    weighted: p.weighted != 0,
+                    adjoint: &p.adjoint,
+                    model_info: sc.model_info,
+                    lut,
+                },
+                &mut bounds,
+            ))
+        }
+        _ => None,
+    };
     let mut copy = Duration::ZERO;
     let mut at = 0;
     for (part, range) in segments {
         let block = &parts[*part];
         let (here, cells) = (at..at + range.len(), at * npol..(at + range.len()) * npol);
-        let seg_dirty = if kernel == Kernel::LinearCubeResidual {
+        if kernel == Kernel::LinearCubeResidual {
             prepare_linear_cube(
                 kernel_cf,
                 known,
@@ -649,7 +679,9 @@ fn fill_chunk(
                 sumwt.as_deref_mut(),
                 &mut records[here.clone()],
                 &mut pair_out.as_deref_mut().expect("linear cube pair buffer")[here.clone()],
-            )
+                &mut dirty,
+                tracker.as_mut(),
+            );
         } else {
             prepare(
                 kernel_cf,
@@ -660,21 +692,29 @@ fn fill_chunk(
                 sumwt.as_deref_mut(),
                 &mut records[here.clone()],
                 norms.as_deref_mut().map(|norms| &mut norms[cells.clone()]),
-            )
-        };
-        dirty.merge(&seg_dirty);
+                &mut dirty,
+                tracker.as_mut(),
+            );
+        }
         match kernel {
             Kernel::Predict | Kernel::NativeModel => {}
             Kernel::PredictNative => {
+                let mut prev_phase: Option<f64> = None;
+                let mut prev_phasor = Complex32::new(1.0, 0.0);
                 for (phasor, placement) in values[here.clone()]
                     .iter_mut()
                     .zip(&block.placements[range.clone()])
                 {
                     if placement.phase == 0.0 {
                         *phasor = Complex32::new(1.0, 0.0);
+                    } else if prev_phase == Some(placement.phase) {
+                        *phasor = prev_phasor;
                     } else {
                         let value = Complex64::from_polar(1.0, -placement.phase);
-                        *phasor = Complex32::new(value.re as f32, value.im as f32);
+                        let p = Complex32::new(value.re as f32, value.im as f32);
+                        prev_phase = Some(placement.phase);
+                        prev_phasor = p;
+                        *phasor = p;
                     }
                 }
             }
@@ -695,6 +735,8 @@ fn fill_chunk(
                 } else if kernel == Kernel::PredictAndGridResidual
                     && let (Some(dst), Some(indices)) = (pred_out.as_deref_mut(), cell_indices)
                 {
+                    let mut prev_phase: Option<f64> = None;
+                    let mut prev_phasor = [1.0_f32, 0.0_f32];
                     for ((out_rec, placement), &cell) in dst[here.clone()]
                         .iter_mut()
                         .zip(&block.placements[range.clone()])
@@ -702,9 +744,14 @@ fn fill_chunk(
                     {
                         let phasor = if cell == NO_CELL || placement.phase == 0.0 {
                             [1.0_f32, 0.0_f32]
+                        } else if prev_phase == Some(placement.phase) {
+                            prev_phasor
                         } else {
                             let value = Complex64::from_polar(1.0, -placement.phase);
-                            [value.re as f32, value.im as f32]
+                            let p = [value.re as f32, value.im as f32];
+                            prev_phase = Some(placement.phase);
+                            prev_phasor = p;
+                            p
                         };
                         *out_rec = PredictOutRecord {
                             cell,
@@ -713,39 +760,15 @@ fn fill_chunk(
                         };
                     }
                 }
-                if let (Some(sc), Some(lut)) = (scan, lut) {
-                    let p = sc.params;
-                    let seg_bounds = scan_segment_bounds(
-                        ScanSpec {
-                            kernel,
-                            npol,
-                            gpols: p.gpols as usize,
-                            terms: p.terms as usize,
-                            term_base: p.term_base as usize,
-                            term_count: p.term_count as usize,
-                            psf_term_base: p.psf_term_base as usize,
-                            psf_term_count: p.psf_term_count as usize,
-                            model_terms: p.model_terms as usize,
-                            weighted: p.weighted != 0,
-                            num_blocks: sc.num_blocks,
-                            adjoint: &p.adjoint,
-                            model_info: sc.model_info,
-                            lut,
-                        },
-                        &records[here.clone()],
-                        norms.as_deref().map(|n| &n[cells.clone()]),
-                        &values[cells.clone()],
-                        &weights[cells],
-                        pair_out.as_deref().map(|lp| &lp[here]),
-                    );
-                    bounds.merge(&seg_bounds);
-                }
                 if let Some(t) = start {
                     copy += t.elapsed();
                 }
             }
         }
         at += range.len();
+    }
+    if let Some(tracker) = tracker {
+        tracker.finish();
     }
     (dirty, bounds, copy)
 }

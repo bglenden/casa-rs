@@ -48,9 +48,10 @@ pub(super) struct Chunk {
     /// correlations (some correlations flagged, others unflagged), which
     /// requires masking flagged entries in host predictions before writing.
     pub(super) has_partial_flags: bool,
-    /// Block row indices in this chunk whose unflagged channel count exceeded
-    /// placed gridding samples (partial-pol flags, zero-weight unflagged
-    /// channels, or off-grid channels) during single-pass Metal `savemodel`.
+    /// Block row indices in this chunk that require CPU `predict_row` fallback
+    /// during single-pass Metal `savemodel` (non-direct resamplers with fewer
+    /// placed samples than unflagged channels, or direct rows whose
+    /// `prediction_key` differs from `key`).
     pub(super) missed_rows: Vec<usize>,
 }
 

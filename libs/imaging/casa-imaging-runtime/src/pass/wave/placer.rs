@@ -5,8 +5,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use casa_imaging_metal::LinearCubePair;
-use casa_imaging_operator::{NO_CELL, Placement, PlaneRange, SampleBuffer, WeightSlots};
+use casa_imaging_operator::{
+    Basis, CellHold, CfKey, ConvolutionFunctionSet, GridEdge, GridGeometry, NO_CELL, NativeRow,
+    Placement, PlaneRange, SampleBuffer, WeightSlots,
+};
 use num_complex::Complex32;
+
+const SPEED_OF_LIGHT_M_PER_S: f64 = 299_792_458.0;
+const ZERO_VALUES: [Complex32; 4] = [Complex32::new(0.0, 0.0); 4];
+const ZERO_WEIGHTS: [f32; 4] = [0.0; 4];
 
 use super::PlacingStages;
 use super::chunk::{Chunk, ChunkShape};
@@ -183,38 +190,19 @@ impl Placer<'_, '_, '_> {
                 Some(owner)
             };
             if direct_metal_savemodel {
-                target.resampler.place_each_sourced(
-                    target.operator,
-                    pass.weighting,
+                debug_assert_eq!(owners, 1, "direct Metal savemodel is single-owner");
+                self.place_direct_metal_row(
                     &native,
-                    cell_of(position, channels),
                     slots,
-                    |placement, values, weights, source| {
-                        if let Some(owner) = keep(&placement, values, weights) {
-                            owned[owner].push(placement, values, weights);
-                            cell_indices.push(source.cells[0]);
-                        }
-                    },
+                    position,
+                    row_index,
+                    channels,
+                    &mut keep,
+                    owned,
+                    cell_indices,
+                    has_partial_flags,
+                    missed_rows,
                 )?;
-                if !native.row_flag && native.context.antennas[0] != native.context.antennas[1] {
-                    let npol = shape.npol;
-                    let mut unflagged_ch = 0usize;
-                    for ch in 0..channels {
-                        let flagged = native.flags[ch * npol..(ch + 1) * npol]
-                            .iter()
-                            .filter(|&&flag| flag)
-                            .count();
-                        if flagged > 0 && flagged < npol {
-                            *has_partial_flags = true;
-                        }
-                        if flagged < npol {
-                            unflagged_ch += 1;
-                        }
-                    }
-                    if row_samples < unflagged_ch {
-                        missed_rows.push(row_index);
-                    }
-                }
             } else if fused_linear_metal {
                 let model_planes = model_planes.expect("fused linear metal computes model planes");
                 let ok = target.resampler.place_each_linear_pair(
@@ -278,6 +266,273 @@ impl Placer<'_, '_, '_> {
             "a chunk places within the placements it was allocated for"
         );
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn place_direct_metal_row(
+        &self,
+        native: &NativeRow<'_>,
+        slots: Option<WeightSlots<'_>>,
+        position: usize,
+        row_index: usize,
+        channels: usize,
+        keep: &mut impl FnMut(&Placement, &[Complex32], &[f32]) -> Option<usize>,
+        owned: &mut [SampleBuffer],
+        cell_indices: &mut Vec<u32>,
+        has_partial_flags: &mut bool,
+        missed_rows: &mut Vec<usize>,
+    ) -> Result<(), PassError> {
+        let first_cell = cell_of(position, channels);
+        if self.target.resampler.is_direct() {
+            let active_row =
+                !native.row_flag && native.context.antennas[0] != native.context.antennas[1];
+            let mut next_ch = 0usize;
+            let mut miss_placer: Option<Option<DirectMissPlacer>> = None;
+            let mut fell_back = false;
+            let mut miss_ctx = DirectMissContext {
+                target: self.target,
+                native,
+                planes: self.planes,
+                npol: self.shape.npol,
+                row_index,
+                first_cell,
+                active_row,
+                miss_placer: &mut miss_placer,
+                fell_back: &mut fell_back,
+            };
+            self.target.resampler.place_each_sourced(
+                self.target.operator,
+                self.pass.weighting,
+                native,
+                first_cell,
+                slots,
+                |placement, values, weights, source| {
+                    let ch = (source.cells[0] - first_cell) as usize;
+                    miss_ctx.emit_skipped(
+                        next_ch..ch,
+                        owned,
+                        cell_indices,
+                        has_partial_flags,
+                        missed_rows,
+                    );
+                    next_ch = ch + 1;
+                    if let Some(owner) = keep(&placement, values, weights) {
+                        owned[owner].push(placement, values, weights);
+                        cell_indices.push(source.cells[0]);
+                    }
+                },
+            )?;
+            miss_ctx.emit_skipped(
+                next_ch..channels,
+                owned,
+                cell_indices,
+                has_partial_flags,
+                missed_rows,
+            );
+            return Ok(());
+        }
+        let mut placed_here = 0usize;
+        self.target.resampler.place_each_sourced(
+            self.target.operator,
+            self.pass.weighting,
+            native,
+            first_cell,
+            slots,
+            |placement, values, weights, source| {
+                placed_here += 1;
+                if let Some(owner) = keep(&placement, values, weights) {
+                    owned[owner].push(placement, values, weights);
+                    cell_indices.push(source.cells[0]);
+                }
+            },
+        )?;
+        if !native.row_flag && native.context.antennas[0] != native.context.antennas[1] {
+            let npol = self.shape.npol;
+            let mut unflagged_ch = 0usize;
+            for ch in 0..channels {
+                let flagged = native.flags[ch * npol..(ch + 1) * npol]
+                    .iter()
+                    .filter(|&&flag| flag)
+                    .count();
+                if flagged > 0 && flagged < npol {
+                    *has_partial_flags = true;
+                }
+                if flagged < npol {
+                    unflagged_ch += 1;
+                }
+            }
+            if placed_here < unflagged_ch {
+                missed_rows.push(row_index);
+            }
+        }
+        Ok(())
+    }
+}
+
+struct DirectMissContext<'a, 'p> {
+    target: &'p PassDomain<'p>,
+    native: &'a NativeRow<'a>,
+    planes: PlaneRange,
+    npol: usize,
+    row_index: usize,
+    first_cell: u32,
+    active_row: bool,
+    miss_placer: &'a mut Option<Option<DirectMissPlacer>>,
+    fell_back: &'a mut bool,
+}
+
+impl DirectMissContext<'_, '_> {
+    fn emit_skipped(
+        &mut self,
+        range: std::ops::Range<usize>,
+        owned: &mut [SampleBuffer],
+        cell_indices: &mut Vec<u32>,
+        has_partial_flags: &mut bool,
+        missed_rows: &mut Vec<usize>,
+    ) {
+        if !self.active_row || *self.fell_back || !self.planes.contains(0) || range.is_empty() {
+            return;
+        }
+        let cf = self.target.operator.cf();
+        let geometry = self.target.operator.geometry();
+        let basis = self.target.operator.basis();
+        let npol = self.npol;
+        for skip_ch in range {
+            let flagged = self.native.flags[skip_ch * npol..(skip_ch + 1) * npol]
+                .iter()
+                .filter(|&&flag| flag)
+                .count();
+            if flagged == npol {
+                continue;
+            }
+            let placer = self
+                .miss_placer
+                .get_or_insert_with(|| DirectMissPlacer::new(cf, geometry, self.native));
+            let Some(placer) = placer.as_mut() else {
+                *self.fell_back = true;
+                return;
+            };
+            match placer.locate(cf, geometry, basis, self.native, skip_ch) {
+                DirectMiss::Place(placement) => {
+                    if flagged > 0 {
+                        *has_partial_flags = true;
+                    }
+                    owned[0].push(placement, &ZERO_VALUES[..npol], &ZERO_WEIGHTS[..npol]);
+                    cell_indices.push(self.first_cell + skip_ch as u32);
+                }
+                DirectMiss::Skip => {}
+                DirectMiss::Fallback => {
+                    missed_rows.push(self.row_index);
+                    *self.fell_back = true;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+enum DirectMiss {
+    Place(Placement),
+    Skip,
+    Fallback,
+}
+
+/// Lazily matches `casa-imaging-operator`'s `locate_sample` rules for direct
+/// single-domain Metal `savemodel` channels skipped by `place_each_sourced`
+/// (partial-pol flags or zero imaging weight), emitting zero-weight
+/// prediction-only placements so the GPU predicts them in-pass without falling
+/// back to CPU `predict_row`.
+struct DirectMissPlacer {
+    hold: CellHold,
+    gradient: [f32; 2],
+    uniform: Option<CfKey>,
+    key: Option<CfKey>,
+    oversampling: u16,
+    half_support: [u16; 2],
+}
+
+impl DirectMissPlacer {
+    fn new(
+        cf: &dyn ConvolutionFunctionSet,
+        geometry: &GridGeometry,
+        row: &NativeRow<'_>,
+    ) -> Option<Self> {
+        let gradient = if cf.pointing_ramp() {
+            if !cf.admits_pointing(geometry, row.pointing_offset_rad) {
+                return None;
+            }
+            geometry.pointing_gradient(row.pointing_offset_rad)
+        } else {
+            [0.0, 0.0]
+        };
+        Some(Self {
+            hold: CellHold::new(),
+            gradient,
+            uniform: cf.uniform_key(),
+            key: None,
+            oversampling: 0,
+            half_support: [0, 0],
+        })
+    }
+
+    fn locate(
+        &mut self,
+        cf: &dyn ConvolutionFunctionSet,
+        geometry: &GridGeometry,
+        basis: Basis,
+        row: &NativeRow<'_>,
+        channel: usize,
+    ) -> DirectMiss {
+        let frequency_hz = row.frequencies_hz[channel];
+        let scale = frequency_hz / SPEED_OF_LIGHT_M_PER_S;
+        let w = row.uvw_m[2] * scale;
+        let key = match self.uniform {
+            Some(key) => key,
+            None if cf.admits(w) => {
+                let key = cf.key(&row.context, frequency_hz, w);
+                if cf.prediction_key(&row.context, frequency_hz, w, channel) != key {
+                    return DirectMiss::Fallback;
+                }
+                key
+            }
+            None => return DirectMiss::Skip,
+        };
+        if self.key != Some(key) {
+            self.key = Some(key);
+            self.oversampling = cf.gridding_oversampling(key);
+            if !cf.weighs_samples_off_the_grid() {
+                self.half_support = cf.placement_half_support(key, &mut self.hold);
+            }
+        }
+        let (u, v) = (row.uvw_m[0] * scale, row.uvw_m[1] * scale);
+        let location = geometry.locate(u, v, self.oversampling);
+        let gridded = match cf.grid_edge() {
+            GridEdge::Whole => {
+                cf.weighs_samples_off_the_grid() || geometry.fits(location, self.half_support)
+            }
+            GridEdge::Clipped | GridEdge::Sectioned => {
+                geometry.reaches(location, self.half_support)
+            }
+        };
+        if !gridded {
+            return DirectMiss::Skip;
+        }
+        let phase = std::f64::consts::TAU * row.phase_shift_m * scale;
+        DirectMiss::Place(Placement {
+            u,
+            v,
+            w,
+            prediction_w_positive: if self.uniform.is_some() {
+                w > 0.0
+            } else {
+                cf.prediction_w(&row.context, frequency_hz, w) > 0.0
+            },
+            phase,
+            plane: 0,
+            spectral: basis.spectral(frequency_hz),
+            cf: key,
+            gradient: self.gradient,
+        })
     }
 }
 

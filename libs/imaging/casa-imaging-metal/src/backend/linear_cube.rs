@@ -10,15 +10,16 @@ use casa_imaging_operator::{
     PlaneRange, PreparedModelGrids, Reach, SampleBlock, TapUse,
 };
 
+use super::bounds::BoundsTracker;
 use super::{Kernel, MetalBackend, ParallelFor, Readback, device_cells};
 use crate::LinearCubePair;
 use crate::records::{
     CONJUGATE_ADJOINT, CONJUGATE_FORWARD, CONJUGATE_PREDICTED, CONJUGATE_VALUE, DirtyBatch,
     KnownTable, KnownTables, LinearPairRecord, MAX_TERMS, P1_CONJUGATE_FORWARD,
     P1_CONJUGATE_PREDICTED, P1_PREDICTS, P1_REVERSE_TAPS_FORWARD, P1_W_POSITIVE, PREDICTS,
-    REVERSE_TAPS_ADJOINT, REVERSE_TAPS_FORWARD, Routes, SHIFT_POINTING_ORIGIN, SampleRecord,
-    Targets, accumulate_sumwt, reach_for_edge, reflect_anchor, reflect_cell_box,
-    reflect_even_location, tile_extent, tile_origin,
+    PlaneDirtyRun, REVERSE_TAPS_ADJOINT, REVERSE_TAPS_FORWARD, Routes, SHIFT_POINTING_ORIGIN,
+    SampleRecord, SingleSumwtRun, Targets, accumulate_sumwt, reach_for_edge, reflect_anchor,
+    reflect_cell_box, reflect_even_location, tile_extent, tile_origin,
 };
 
 /// Resolved forward gather state for one output-plane leg of a
@@ -122,7 +123,8 @@ fn resolve_leg<'a>(
 }
 
 /// Fill `records[j]` and `pair_out[j]` for samples `range` of `block` and
-/// `pairs`, accumulating `sumwt` in `f64` and recording per-plane dirty tiles.
+/// `pairs`, accumulating `sumwt` in `f64`, updating `dirty`, and recording
+/// fixed-point bounds inline through `bounds`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare_linear_cube(
     cf: &dyn ConvolutionFunctionSet,
@@ -131,10 +133,12 @@ pub(super) fn prepare_linear_cube(
     pairs: &[LinearCubePair],
     range: Range<usize>,
     targets: &Targets<'_>,
-    mut sumwt: Option<&mut [f64]>,
+    sumwt: Option<&mut [f64]>,
     records: &mut [SampleRecord],
     pair_out: &mut [LinearPairRecord],
-) -> DirtyBatch {
+    dirty: &mut DirtyBatch,
+    bounds: Option<&mut BoundsTracker<'_>>,
+) {
     let grid_edge = cf.grid_edge();
     let symmetry = cf.hermitian_symmetry();
     let rule = cf.normalisation();
@@ -146,6 +150,240 @@ pub(super) fn prepare_linear_cube(
         !(adjoint_hp || model_hp) || symmetry != HermitianSymmetry::None,
         "half-plane Metal grids require Hermitian symmetry"
     );
+    let geometry = adj_layout.geometry();
+    let model_geometry = model_layout.geometry();
+    let same_geometry = std::ptr::eq(model_geometry, geometry) || model_geometry == geometry;
+    if grid_edge == GridEdge::Whole
+        && symmetry == HermitianSymmetry::Even
+        && same_geometry
+        && rule == KernelNormalisation::UnitSum
+    {
+        prepare_linear_cube_standard(
+            cf,
+            known,
+            block,
+            pairs,
+            range,
+            adj_layout,
+            terms.start,
+            model_layout,
+            sumwt,
+            records,
+            pair_out,
+            dirty,
+            bounds,
+            adjoint_hp,
+            model_hp,
+        );
+        return;
+    }
+    prepare_linear_cube_general(
+        cf,
+        known,
+        block,
+        pairs,
+        range,
+        adj_layout,
+        terms,
+        model_layout,
+        sumwt,
+        records,
+        pair_out,
+        dirty,
+        bounds,
+        grid_edge,
+        symmetry,
+        rule,
+        same_geometry,
+        adjoint_hp,
+        model_hp,
+    );
+}
+
+/// Fast monomorphized path for `LinearCubeResidual` when `grid_edge == Whole`,
+/// `symmetry == Even`, `same_geometry`, and `rule == UnitSum`.
+#[allow(clippy::too_many_arguments)]
+fn prepare_linear_cube_standard(
+    cf: &dyn ConvolutionFunctionSet,
+    known: &KnownTables,
+    block: &SampleBlock<'_>,
+    pairs: &[LinearCubePair],
+    range: Range<usize>,
+    adj_layout: &AccumulatorLayout,
+    term: usize,
+    model_layout: &AccumulatorLayout,
+    mut sumwt: Option<&mut [f64]>,
+    records: &mut [SampleRecord],
+    pair_out: &mut [LinearPairRecord],
+    dirty: &mut DirtyBatch,
+    mut bounds: Option<&mut BoundsTracker<'_>>,
+    adjoint_hp: bool,
+    model_hp: bool,
+) {
+    let geometry = adj_layout.geometry();
+    let model_geometry = model_layout.geometry();
+    let shape = geometry.grid_shape();
+    let cx = (shape[0] / 2) as i64;
+    let leg_ctx = LegContext {
+        model_layout,
+        model_geometry,
+        model_planes: model_layout.planes(),
+        model_hp,
+        same_geometry: true,
+        is_general: false,
+        cx,
+        shape,
+    };
+    let tile = adj_layout.tile();
+    let tile_full_clip = [[0; 2], tile.shape.map(tile_extent)];
+    let mueller = cf.mueller();
+    let adjoint_routes =
+        [false, true].map(|w_positive| Routes::of(mueller.table(w_positive, false)));
+    let mut dirty_run = PlaneDirtyRun::new(dirty);
+    let mut sumwt_run = SingleSumwtRun::new(mueller.grid_pols());
+    let mut last_adj: Option<(CfKey, &KnownTable, [bool; 2], bool)> = None;
+    let mut last_fwd: Option<(CfKey, &KnownTable, [bool; 2])> = None;
+
+    for (local, index) in range.enumerate() {
+        let placement = &block.placements[index];
+        let pair = &pairs[index];
+        let (table, adj_conj_tbl, pointing_shift) = match last_adj {
+            Some((k, tbl, conj, shift)) if k == placement.cf => (tbl, conj, shift),
+            _ => {
+                let tbl = &known[&cf.tap_id(placement.cf, TapUse::Grid(Mode::Data))];
+                let conj = [
+                    cf.adjoint_conjugates(placement.cf, Mode::Data, false),
+                    cf.adjoint_conjugates(placement.cf, Mode::Data, true),
+                ];
+                let shift = cf.pointing_origin_shift(placement.cf, false);
+                last_adj = Some((placement.cf, tbl, conj, shift));
+                (tbl, conj, shift)
+            }
+        };
+        let location = geometry.locate(placement.u, placement.v, table.oversampling);
+        let whole = geometry.fits(location, table.half_support);
+        let adj_reflect = adjoint_hp && location.x < cx;
+        let loc_use = if adj_reflect {
+            reflect_even_location(location, shape, table.oversampling)
+        } else {
+            location
+        };
+        let origin = tile_origin(adj_layout, loc_use, table.half_support, whole);
+        let [clip_low, clip_high] = if whole { tile_full_clip } else { [[0; 2]; 2] };
+        let w_positive = placement.w > 0.0;
+        let adj_conj = adj_conj_tbl[usize::from(w_positive)];
+        let l0 = if pair.plane[0] == NO_CELL {
+            ResolvedLeg::default()
+        } else {
+            resolve_leg(
+                cf,
+                known,
+                &mut last_fwd,
+                placement.u,
+                placement.v,
+                location,
+                table.oversampling,
+                pair,
+                0,
+                &leg_ctx,
+            )
+        };
+        let l1 = if pair.plane[1] == NO_CELL {
+            ResolvedLeg::default()
+        } else {
+            resolve_leg(
+                cf,
+                known,
+                &mut last_fwd,
+                placement.u,
+                placement.v,
+                location,
+                table.oversampling,
+                pair,
+                1,
+                &leg_ctx,
+            )
+        };
+        if placement.gradient != [0.0; 2] && (table.dense || l0.dense || l1.dense) {
+            dirty.has_ramp = true;
+        }
+        let plane = adj_layout.planes().local(placement.plane) as u32;
+        let (record_val, pair_val) = pack_linear_sample(
+            origin,
+            loc_use,
+            plane,
+            table.index,
+            placement.gradient,
+            clip_low,
+            clip_high,
+            (w_positive, adj_conj, adj_reflect, false, pointing_shift),
+            l0,
+            l1,
+        );
+        records[local] = record_val;
+        pair_out[local] = pair_val;
+        if whole {
+            let lo_x = origin[0] as u32;
+            let lo_y = origin[1] as u32;
+            let hi_x = lo_x + 2 * u32::from(table.half_support[0]) + 1;
+            let hi_y = lo_y + 2 * u32::from(table.half_support[1]) + 1;
+            dirty_run.include_rect(dirty, plane, lo_x, lo_y, hi_x, hi_y);
+            let weights = block.weights_of(index);
+            if let Some(sw) = sumwt.as_deref_mut() {
+                sumwt_run.add(
+                    plane as usize,
+                    w_positive,
+                    weights,
+                    &adjoint_routes,
+                    adj_layout,
+                    term,
+                    sw,
+                );
+            }
+            if let Some(tracker) = bounds.as_deref_mut()
+                && tracker.is_active()
+            {
+                tracker.record_linear_cube(
+                    plane as usize,
+                    w_positive,
+                    table.index,
+                    placement.gradient,
+                    (l0.predicts, l0.table, l0.alpha),
+                    (l1.predicts, l1.table, l1.alpha),
+                    block.values_of(index),
+                    weights,
+                );
+            }
+        }
+    }
+    dirty_run.flush(dirty);
+    if let Some(sw) = sumwt {
+        sumwt_run.flush(adj_layout, term, sw);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_linear_cube_general(
+    cf: &dyn ConvolutionFunctionSet,
+    known: &KnownTables,
+    block: &SampleBlock<'_>,
+    pairs: &[LinearCubePair],
+    range: Range<usize>,
+    adj_layout: &AccumulatorLayout,
+    terms: &Range<usize>,
+    model_layout: &AccumulatorLayout,
+    mut sumwt: Option<&mut [f64]>,
+    records: &mut [SampleRecord],
+    pair_out: &mut [LinearPairRecord],
+    dirty: &mut DirtyBatch,
+    mut bounds: Option<&mut BoundsTracker<'_>>,
+    grid_edge: GridEdge,
+    symmetry: HermitianSymmetry,
+    rule: KernelNormalisation,
+    same_geometry: bool,
+    adjoint_hp: bool,
+    model_hp: bool,
+) {
     let is_general = symmetry == HermitianSymmetry::General;
     let geometry = adj_layout.geometry();
     let model_geometry = model_layout.geometry();
@@ -156,7 +394,7 @@ pub(super) fn prepare_linear_cube(
         model_geometry,
         model_planes: model_layout.planes(),
         model_hp,
-        same_geometry: std::ptr::eq(model_geometry, geometry) || model_geometry == geometry,
+        same_geometry,
         is_general,
         cx,
         shape,
@@ -166,7 +404,7 @@ pub(super) fn prepare_linear_cube(
     let mueller = cf.mueller();
     let adjoint_routes =
         [false, true].map(|w_positive| Routes::of(mueller.table(w_positive, false)));
-    let mut dirty = DirtyBatch::new(adj_layout.planes().len(), tile.shape.map(|n| n as u32));
+    let mut dirty_run = PlaneDirtyRun::new(dirty);
     let mut powers = [0.0_f64; MAX_TERMS];
     let mut last_adj: Option<(CfKey, &KnownTable, [bool; 2], bool)> = None;
     let mut last_fwd: Option<(CfKey, &KnownTable, [bool; 2])> = None;
@@ -289,11 +527,11 @@ pub(super) fn prepare_linear_cube(
             l0,
             l1,
         );
-        let record = &mut records[local];
-        *record = record_val;
+        records[local] = record_val;
         pair_out[local] = pair_val;
+        let weights = block.weights_of(index);
         if reach != Reach::Off {
-            dirty.include(record, table.half_support);
+            dirty_run.include_record(dirty, &record_val, table.half_support);
         }
         if let (Some(sumwt), true) = (sumwt.as_deref_mut(), weighs) {
             accumulate_sumwt(
@@ -306,7 +544,7 @@ pub(super) fn prepare_linear_cube(
                 adj_conj,
                 rule,
                 &adjoint_routes[usize::from(w_positive)],
-                block.weights_of(index),
+                weights,
                 adj_layout,
                 plane as usize,
                 terms,
@@ -315,8 +553,24 @@ pub(super) fn prepare_linear_cube(
                 sumwt,
             );
         }
+        if let Some(tracker) = bounds.as_deref_mut()
+            && tracker.is_active()
+            && clip_low[0] < clip_high[0]
+            && clip_low[1] < clip_high[1]
+        {
+            tracker.record_linear_cube(
+                plane as usize,
+                w_positive,
+                table.index,
+                placement.gradient,
+                (l0.predicts, l0.table, l0.alpha),
+                (l1.predicts, l1.table, l1.alpha),
+                block.values_of(index),
+                weights,
+            );
+        }
     }
-    dirty
+    dirty_run.flush(dirty);
 }
 
 #[allow(clippy::too_many_arguments)]

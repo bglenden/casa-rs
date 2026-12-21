@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use std::sync::Arc;
 
+mod bounds;
 mod compensation;
 mod dispatch;
 mod fill;
@@ -27,6 +28,7 @@ use objc2_metal::{
     MTLCommandQueue, MTLComputeCommandEncoder, MTLSize,
 };
 
+pub(super) use self::bounds::BoundsTracker;
 use self::compensation::FoldTracker;
 use self::fixed::{MetalGrid, ModelCopy, PublishTracker};
 pub use self::kernels::DeviceKernels;

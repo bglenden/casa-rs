@@ -14,15 +14,12 @@ use objc2_metal::{
     MTLComputeCommandEncoder, MTLSize,
 };
 
+use super::MetalBackend;
 use super::compensation::{FoldParams, FoldTile, MAX_TILES_PER_DISPATCH};
 use super::state::Command;
-use super::{Kernel, MetalBackend};
 use crate::FOLD_TILE_SIDE;
 use crate::device::Buffer;
-use crate::records::{
-    DirtyBatch, KnownTables, LinearPairRecord, P1_PREDICTS, PREDICTS, PlaneDirty, RouteTable,
-    SampleRecord,
-};
+use crate::records::{DirtyBatch, KnownTables, PlaneDirty};
 
 /// Inclusive bounds on the block exponent `exp` (`value < 2^exp`) so both
 /// `scale = 2^(30 - exp)` and `inv_scale = 2^(exp - 30)` remain strictly
@@ -35,9 +32,9 @@ const EXP_MAX: i32 = 120;
 const HEADROOM_BITS: i32 = 30;
 /// Multiplicative headroom for `Residual`/`LinearCubeResidual` estimates
 /// relative to scanned `values`/`model` bounds.
-const RESIDUAL_HEADROOM: f32 = 4.0;
+pub(super) const RESIDUAL_HEADROOM: f32 = 4.0;
 /// Ramp factor upper bound for unit-magnitude complex phase ramp `cmul`.
-const SQRT2_BOUND: f32 = std::f32::consts::SQRT_2;
+pub(super) const SQRT2_BOUND: f32 = std::f32::consts::SQRT_2;
 /// Max `num_blocks` kept in a flat `Vec` inside [`BlockBounds`] before
 /// switching to a sparse map for large cubes.
 const DENSE_BOUNDS_LIMIT: usize = 1024;
@@ -422,7 +419,7 @@ impl BoundsStorage {
         }
     }
 
-    fn record(&mut self, block: usize, value: f32) {
+    pub(super) fn record(&mut self, block: usize, value: f32) {
         if value <= 0.0 {
             return;
         }
@@ -496,6 +493,14 @@ impl BlockBounds {
         }
     }
 
+    pub(super) fn new(num_blocks: usize) -> Self {
+        Self {
+            has_nonfinite: false,
+            storage: BoundsStorage::new(num_blocks),
+            safety: BoundsStorage::new(num_blocks),
+        }
+    }
+
     pub(super) fn merge(&mut self, other: &Self) {
         if self.has_nonfinite {
             return;
@@ -530,265 +535,6 @@ pub(super) fn table_bound_lut(known: &KnownTables) -> Vec<(f32, f32, bool)> {
         lut[t.index as usize] = (t.max_tap_abs, t.max_tap_l1, t.dense);
     }
     lut
-}
-
-/// Dispatch layout facts needed by [`scan_segment_bounds`].
-#[derive(Clone, Copy)]
-pub(super) struct ScanSpec<'a> {
-    pub(super) kernel: Kernel,
-    pub(super) npol: usize,
-    pub(super) gpols: usize,
-    pub(super) terms: usize,
-    pub(super) term_base: usize,
-    pub(super) term_count: usize,
-    pub(super) psf_term_base: usize,
-    pub(super) psf_term_count: usize,
-    pub(super) model_terms: usize,
-    pub(super) weighted: bool,
-    pub(super) num_blocks: usize,
-    pub(super) adjoint: &'a [RouteTable; 2],
-    pub(super) model_info: Option<(f32, bool)>,
-    pub(super) lut: &'a [(f32, f32, bool)],
-}
-
-/// Scan one prepared segment's records, values, weights, norms, and linear
-/// pairs to compute sound per-`(plane, gpol, term)` contribution bounds and
-/// detect any non-finite input.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn scan_segment_bounds(
-    spec: ScanSpec<'_>,
-    records: &[SampleRecord],
-    norms: Option<&[Complex32]>,
-    values: &[Complex32],
-    weights: &[f32],
-    pair_out: Option<&[LinearPairRecord]>,
-) -> BlockBounds {
-    let mut out = BlockBounds {
-        has_nonfinite: false,
-        storage: BoundsStorage::new(spec.num_blocks),
-        safety: BoundsStorage::new(spec.num_blocks),
-    };
-    if matches!(spec.kernel, Kernel::NativeResidual) {
-        out.has_nonfinite = true;
-        return out;
-    }
-    let (model_max, is_residual) = match spec.model_info {
-        Some((m, nonfin)) => {
-            if nonfin || !m.is_finite() {
-                out.has_nonfinite = true;
-                return out;
-            }
-            (
-                m,
-                matches!(
-                    spec.kernel,
-                    Kernel::Residual | Kernel::PredictAndGridResidual | Kernel::LinearCubeResidual
-                ),
-            )
-        }
-        None => (0.0, false),
-    };
-    let is_linear_cube = spec.kernel == Kernel::LinearCubeResidual;
-    let is_data_psf = spec.kernel == Kernel::SpreadDataPsf;
-    let npol = spec.npol;
-    for (local, rec) in records.iter().enumerate() {
-        if rec.clip_low[0] >= rec.clip_high[0] || rec.clip_low[1] >= rec.clip_high[1] {
-            continue;
-        }
-        if !is_linear_cube && !rec.spectral.is_finite() {
-            out.has_nonfinite = true;
-            return out;
-        }
-        let (tap_abs, _, adj_dense) = spec.lut[rec.table as usize];
-        if !tap_abs.is_finite() {
-            out.has_nonfinite = true;
-            return out;
-        }
-        let base_idx = local * npol;
-        let w_slice = &weights[base_idx..base_idx + npol];
-        let v_slice = &values[base_idx..base_idx + npol];
-        let mut max_norm = 0.0_f32;
-        for vpol in 0..npol {
-            let w = w_slice[vpol];
-            if !w.is_finite() {
-                out.has_nonfinite = true;
-                return out;
-            }
-            if w != 0.0 {
-                if (!spec.weighted || is_data_psf)
-                    && !(v_slice[vpol].re.is_finite() && v_slice[vpol].im.is_finite())
-                {
-                    out.has_nonfinite = true;
-                    return out;
-                }
-                if let Some(n_all) = norms {
-                    let n = n_all[base_idx + vpol];
-                    if !(n.re.is_finite() && n.im.is_finite()) {
-                        out.has_nonfinite = true;
-                        return out;
-                    }
-                    max_norm = max_norm.max(n.re.abs()).max(n.im.abs());
-                }
-            }
-        }
-        let (pred_amp, pred_est) = if is_residual && model_max > 0.0 {
-            if is_linear_cube {
-                let lp = pair_out.expect("linear cube pair bounds")[local];
-                let mut amp = 0.0_f32;
-                let mut est = 0.0_f32;
-                if (rec.flags & PREDICTS) != 0 {
-                    let (_, l1, d) = spec.lut[rec.prediction_table as usize];
-                    let ramp = if d && rec.gradient != [0.0; 2] {
-                        SQRT2_BOUND
-                    } else {
-                        1.0
-                    };
-                    let a = lp.p0_alpha[0].abs() + lp.p0_alpha[1].abs();
-                    amp += model_max * l1 * ramp * a;
-                    est += model_max * a;
-                }
-                if (rec.flags & P1_PREDICTS) != 0 {
-                    let t1 = rec.spectral.to_bits() as usize;
-                    let (_, l1, d) = spec.lut[t1];
-                    let ramp = if d && rec.gradient != [0.0; 2] {
-                        SQRT2_BOUND
-                    } else {
-                        1.0
-                    };
-                    let a = lp.p1_alpha[0].abs() + lp.p1_alpha[1].abs();
-                    amp += model_max * l1 * ramp * a;
-                    est += model_max * a;
-                }
-                (amp * 2.0, est)
-            } else if (rec.flags & PREDICTS) != 0 {
-                let (_, l1, d) = spec.lut[rec.prediction_table as usize];
-                let ramp = if d && rec.gradient != [0.0; 2] {
-                    SQRT2_BOUND
-                } else {
-                    1.0
-                };
-                let mut taylor = 1.0_f32;
-                let mut p = rec.spectral.abs();
-                for _ in 1..spec.model_terms {
-                    taylor += p;
-                    p *= rec.spectral.abs();
-                }
-                (
-                    model_max * l1 * ramp * 2.0 * max_norm * 2.0 * taylor,
-                    model_max * max_norm * taylor,
-                )
-            } else {
-                (0.0, 0.0)
-            }
-        } else {
-            (0.0, 0.0)
-        };
-        if !pred_amp.is_finite() || !pred_est.is_finite() {
-            out.has_nonfinite = true;
-            return out;
-        }
-        let ramp_factor = if adj_dense && rec.gradient != [0.0; 2] {
-            SQRT2_BOUND
-        } else {
-            1.0
-        };
-        let cmul_data = if adj_dense || is_residual { 2.0 } else { 1.0 };
-        let cmul_psf = if adj_dense { 2.0 } else { 1.0 };
-        let routes = &spec.adjoint[(rec.flags & 1) as usize];
-        let plane = rec.plane as usize;
-        for r in 0..(routes.count as usize) {
-            let mask = routes.vpols[r];
-            let mut data_sum = 0.0_f32;
-            let mut psf_sum = 0.0_f32;
-            for vpol in 0..npol {
-                let w = w_slice[vpol];
-                if ((mask >> vpol) & 1) != 0 && w != 0.0 {
-                    psf_sum += w.abs();
-                    if !spec.weighted || is_data_psf {
-                        data_sum += v_slice[vpol].re.abs().max(v_slice[vpol].im.abs());
-                    }
-                }
-            }
-            if psf_sum == 0.0 {
-                continue;
-            }
-            let pol_base = (plane * spec.gpols + usize::from(routes.gpol[r])) * spec.terms;
-            if spec.weighted {
-                let base_val = psf_sum * tap_abs * ramp_factor * cmul_psf;
-                record_terms(
-                    &mut out,
-                    pol_base + spec.term_base,
-                    spec.term_count,
-                    base_val,
-                    base_val,
-                    rec.spectral,
-                );
-            } else {
-                let (carried, safety_carried) = if is_residual {
-                    // Size `block_exp` tightly to the typical residual scale so
-                    // residuals keep full ~29-bit precision; track the sound
-                    // upper bound separately to guard the 2^54 GPU limit.
-                    (
-                        data_sum.max(pred_est * psf_sum),
-                        (data_sum + pred_amp * psf_sum) * RESIDUAL_HEADROOM,
-                    )
-                } else {
-                    (data_sum, data_sum)
-                };
-                let base_val = carried * tap_abs * ramp_factor * cmul_data;
-                let safety_val = safety_carried * tap_abs * ramp_factor * cmul_data;
-                let spec_arg = if is_linear_cube { 0.0 } else { rec.spectral };
-                record_terms(
-                    &mut out,
-                    pol_base + spec.term_base,
-                    spec.term_count,
-                    base_val,
-                    safety_val,
-                    spec_arg,
-                );
-                if is_data_psf {
-                    let psf_val = psf_sum * tap_abs * ramp_factor * cmul_psf;
-                    record_terms(
-                        &mut out,
-                        pol_base + spec.psf_term_base,
-                        spec.psf_term_count,
-                        psf_val,
-                        psf_val,
-                        rec.spectral,
-                    );
-                }
-            }
-        }
-    }
-    out
-}
-
-#[inline]
-fn record_terms(
-    out: &mut BlockBounds,
-    block_base: usize,
-    count: usize,
-    base: f32,
-    safety: f32,
-    spectral: f32,
-) {
-    if !base.is_finite() || !safety.is_finite() {
-        out.has_nonfinite = true;
-        return;
-    }
-    let mut power = 1.0_f32;
-    let abs_s = spectral.abs();
-    for t in 0..count {
-        let v = base * power;
-        let sv = safety * power;
-        if !v.is_finite() || !sv.is_finite() {
-            out.has_nonfinite = true;
-            return;
-        }
-        out.storage.record(block_base + t, v);
-        out.safety.record(block_base + t, sv);
-        power *= abs_s;
-    }
 }
 
 /// Active accumulator tracked for deferred `publish_fixed_to_f32` at

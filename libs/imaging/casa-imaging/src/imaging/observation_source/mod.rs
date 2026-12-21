@@ -700,7 +700,9 @@ impl<'a> ObservationSource<'a> {
             let Some(block) = self.cache.get_block(*entry, *next) else {
                 return Ok(false);
             };
+            let started = std::time::Instant::now();
             block.replay_into(out);
+            self.cache.note_replay(started.elapsed());
             *next += 1;
             return Ok(true);
         }
@@ -844,6 +846,12 @@ impl<'a> ObservationSource<'a> {
             }
             return Ok(true);
         }
+    }
+}
+
+impl Drop for ObservationSource<'_> {
+    fn drop(&mut self) {
+        self.cache.log_summary();
     }
 }
 

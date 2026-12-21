@@ -80,36 +80,17 @@ fn build(
         .collect::<Result<Vec<_>, _>>()?;
     let scratch = columns::validated_union(&sources)?;
     let first = &sources[0];
-    let mut mappings = Vec::with_capacity(sources.len());
-    mappings.push(first.identity()?);
-    let mut prepared_donors = Vec::new();
-    let scratch_and_dest = || -> Result<(), ObservationError> {
-        copy_locked_table_tree(first.path(), destination).map_err(storage)?;
-        columns::invalidate_sort(destination)?;
-        columns::complete(destination, scratch)?;
-        columns::scale(destination, first.input.weight_scale as f32)
-    };
-    if sources.len() >= 2 {
-        // Double-buffer staging: prepare donor[1] while destination is copied
-        // and normalized, keeping at most one extra private donor tree on disk.
-        let next_path = sources[1].path();
-        let (dest_result, first_donor) = std::thread::scope(|scope| {
-            let donor_handle = scope.spawn(move || prepare_donor(parent, next_path, scratch));
-            let dest_result = scratch_and_dest();
-            let first_donor = donor_handle
-                .join()
-                .map_err(|_| invalid("physical concat donor staging thread panicked"))?;
-            Ok::<_, ObservationError>((dest_result, first_donor))
-        })?;
-        dest_result?;
-        prepared_donors.push(first_donor?);
-    } else {
-        scratch_and_dest()?;
-    }
+    copy_locked_table_tree(first.path(), destination).map_err(storage)?;
+    columns::invalidate_sort(destination)?;
+    columns::complete(destination, scratch)?;
+    columns::scale(destination, first.input.weight_scale as f32)?;
     ephemeris::combine(destination, &sources, &request.forcesingleephemfield)?;
-    for idx in 1..sources.len() {
-        let (_private, donor) = prepared_donors.pop().expect("prefetched donor");
-        let source = &sources[idx];
+    let mut mappings = vec![first.identity()?];
+    for source in &sources[1..] {
+        let private = tempfile::tempdir_in(parent).map_err(storage)?;
+        let donor = private.path().join("donor.ms");
+        copy_locked_table_tree(source.path(), &donor).map_err(storage)?;
+        columns::complete(&donor, scratch)?;
         let settings = PhysicalConcatenation {
             metadata: TestConcatenation {
                 frequency_hz: tolerance.frequency_hz,
@@ -125,29 +106,8 @@ fn build(
             handling: 2,
             output: None,
         };
-        let (map_result, next_donor) = if let Some(next_source) = sources.get(idx + 1) {
-            let next_path = next_source.path();
-            std::thread::scope(|scope| {
-                let donor_handle = scope.spawn(move || prepare_donor(parent, next_path, scratch));
-                let map_result =
-                    append_physical(destination, &donor, &settings, &mut BTreeMap::new())
-                        .map_err(storage);
-                let next_donor = donor_handle
-                    .join()
-                    .map_err(|_| invalid("physical concat donor staging thread panicked"))?;
-                Ok::<_, ObservationError>((map_result, Some(next_donor)))
-            })?
-        } else {
-            (
-                append_physical(destination, &donor, &settings, &mut BTreeMap::new())
-                    .map_err(storage),
-                None,
-            )
-        };
-        let map = map_result?;
-        if let Some(next_donor) = next_donor {
-            prepared_donors.push(next_donor?);
-        }
+        let map = append_physical(destination, &donor, &settings, &mut BTreeMap::new())
+            .map_err(storage)?;
         mappings.push(Msv2InputMapping::new(
             source.path(),
             &source.main,
@@ -180,18 +140,6 @@ fn build(
         batches: sources.len(),
         notices: Vec::new(),
     })
-}
-
-fn prepare_donor(
-    parent: &Path,
-    source_path: &Path,
-    scratch: [bool; 2],
-) -> Result<(tempfile::TempDir, std::path::PathBuf), ObservationError> {
-    let private = tempfile::tempdir_in(parent).map_err(storage)?;
-    let donor = private.path().join("donor.ms");
-    copy_locked_table_tree(source_path, &donor).map_err(storage)?;
-    columns::complete(&donor, scratch)?;
-    Ok((private, donor))
 }
 
 fn ids(values: Vec<usize>) -> Result<Vec<i32>, ObservationError> {

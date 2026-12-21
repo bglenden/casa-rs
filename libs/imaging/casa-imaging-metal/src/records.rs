@@ -21,7 +21,8 @@ use casa_imaging_operator::{
 };
 use num_complex::{Complex32, Complex64};
 
-use crate::FOLD_TILE_SIDE;
+use crate::backend::BoundsTracker;
+pub(crate) use crate::dirty::{DirtyBatch, PlaneDirty, PlaneDirtyRun, SingleSumwtRun, SumwtRun};
 
 /// Terms one dispatch may spread or gather (`MAX_TERMS` in the kernels).
 pub(crate) const MAX_TERMS: usize = 16;
@@ -455,136 +456,6 @@ impl Targets<'_> {
     }
 }
 
-/// Per-plane dirty bounding box and sample counter for `fold_grid_tiles`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PlaneDirty {
-    pub low: [u32; 2],
-    pub high: [u32; 2],
-    pub samples: u32,
-}
-
-impl PlaneDirty {
-    pub(crate) const EMPTY: Self = Self {
-        low: [u32::MAX; 2],
-        high: [0; 2],
-        samples: 0,
-    };
-
-    pub(crate) const fn is_empty(self) -> bool {
-        self.samples == 0 || self.low[0] >= self.high[0] || self.low[1] >= self.high[1]
-    }
-}
-
-/// Per-plane dirty rectangles, `128×128` tile bitsets, and ramp presence
-/// gathered during one chunk/sub-block of host preparation.
-#[derive(Clone, Debug)]
-pub(crate) struct DirtyBatch {
-    pub tiles_x: u32,
-    pub words_per_plane: usize,
-    pub planes: Vec<PlaneDirty>,
-    pub tile_bits: Vec<u64>,
-    pub touched: Vec<u32>,
-    pub has_ramp: bool,
-}
-
-impl DirtyBatch {
-    pub(crate) fn new(plane_count: usize, tile_shape: [u32; 2]) -> Self {
-        let tile_side = FOLD_TILE_SIDE as u32;
-        let tiles_x = tile_shape[0].div_ceil(tile_side);
-        let tiles_y = tile_shape[1].div_ceil(tile_side);
-        let words_per_plane = ((tiles_x as usize) * (tiles_y as usize)).div_ceil(64);
-        Self {
-            tiles_x,
-            words_per_plane,
-            planes: vec![PlaneDirty::EMPTY; plane_count],
-            tile_bits: vec![0_u64; plane_count * words_per_plane],
-            touched: Vec::new(),
-            has_ramp: false,
-        }
-    }
-
-    pub(crate) fn empty() -> Self {
-        Self {
-            tiles_x: 0,
-            words_per_plane: 0,
-            planes: Vec::new(),
-            tile_bits: Vec::new(),
-            touched: Vec::new(),
-            has_ramp: false,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn include(&mut self, record: &SampleRecord, half: [u16; 2]) {
-        let mut lo = [0_u32; 2];
-        let mut hi = [0_u32; 2];
-        for (axis, radius) in half.into_iter().enumerate() {
-            let start = record.origin[axis];
-            let l = start.max(record.clip_low[axis]);
-            let h = start
-                .saturating_add(2 * i32::from(radius) + 1)
-                .min(record.clip_high[axis]);
-            if h <= l {
-                return;
-            }
-            lo[axis] = l as u32;
-            hi[axis] = h as u32;
-        }
-        let plane = record.plane as usize;
-        let entry = &mut self.planes[plane];
-        if entry.samples == 0 {
-            self.touched.push(record.plane);
-        }
-        entry.samples = entry.samples.saturating_add(1);
-        entry.low[0] = entry.low[0].min(lo[0]);
-        entry.low[1] = entry.low[1].min(lo[1]);
-        entry.high[0] = entry.high[0].max(hi[0]);
-        entry.high[1] = entry.high[1].max(hi[1]);
-
-        let tx0 = lo[0] / FOLD_TILE_SIDE as u32;
-        let tx1 = (hi[0] - 1) / FOLD_TILE_SIDE as u32;
-        let ty0 = lo[1] / FOLD_TILE_SIDE as u32;
-        let ty1 = (hi[1] - 1) / FOLD_TILE_SIDE as u32;
-        let base = plane * self.words_per_plane;
-        let tiles_x = self.tiles_x;
-        for ty in ty0..=ty1 {
-            let row_tile = ty * tiles_x;
-            for tx in tx0..=tx1 {
-                let bit = (row_tile + tx) as usize;
-                self.tile_bits[base + (bit >> 6)] |= 1_u64 << (bit & 63);
-            }
-        }
-    }
-
-    pub(crate) fn merge(&mut self, other: &Self) {
-        self.has_ramp |= other.has_ramp;
-        if other.touched.is_empty() {
-            return;
-        }
-        if self.planes.is_empty() {
-            *self = other.clone();
-            return;
-        }
-        for &plane_u32 in &other.touched {
-            let p = plane_u32 as usize;
-            let src = other.planes[p];
-            let dst = &mut self.planes[p];
-            if dst.samples == 0 {
-                self.touched.push(plane_u32);
-            }
-            dst.samples = dst.samples.saturating_add(src.samples);
-            dst.low[0] = dst.low[0].min(src.low[0]);
-            dst.low[1] = dst.low[1].min(src.low[1]);
-            dst.high[0] = dst.high[0].max(src.high[0]);
-            dst.high[1] = dst.high[1].max(src.high[1]);
-            let base = p * self.words_per_plane;
-            for w in 0..self.words_per_plane {
-                self.tile_bits[base + w] |= other.tile_bits[base + w];
-            }
-        }
-    }
-}
-
 /// Half-plane reflection of an even-symmetric sample location `(x, y, ox, oy)`
 /// across `(nx / 2, ny / 2)`.
 #[inline]
@@ -735,7 +606,7 @@ impl<'a> CachedKey<'a> {
 
 /// Fill `records[j]` for samples `range` of `block` and, for a forward
 /// transform, `inverse_norms`; add the adjoint's `W·s^t·n` to `sumwt` in `f64`,
-/// and collect per-plane dirty rectangles + `128×128` tile bitsets.
+/// update `dirty`, and record fixed-point bounds inline through `bounds`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare(
     cf: &dyn ConvolutionFunctionSet,
@@ -746,7 +617,9 @@ pub(crate) fn prepare(
     sumwt: Option<&mut [f64]>,
     records: &mut [SampleRecord],
     inverse_norms: Option<&mut [Complex32]>,
-) -> DirtyBatch {
+    dirty: &mut DirtyBatch,
+    bounds: Option<&mut BoundsTracker<'_>>,
+) {
     let grid_edge = cf.grid_edge();
     let symmetry = cf.hermitian_symmetry();
     let rule = cf.normalisation();
@@ -766,7 +639,7 @@ pub(crate) fn prepare(
         && mode != Mode::Weight
         && symmetry == HermitianSymmetry::Even
     {
-        return prepare_standard(
+        prepare_standard(
             cf,
             known,
             block,
@@ -775,9 +648,12 @@ pub(crate) fn prepare(
             sumwt,
             records,
             inverse_norms,
+            dirty,
+            bounds,
             adjoint_hp,
             model_hp,
         );
+        return;
     }
 
     prepare_general(
@@ -789,12 +665,14 @@ pub(crate) fn prepare(
         sumwt,
         records,
         inverse_norms,
+        dirty,
+        bounds,
         grid_edge,
         symmetry,
         rule,
         adjoint_hp,
         model_hp,
-    )
+    );
 }
 
 /// Fast monomorphized path for `Standard` (`GridEdge::Whole`, `UnitSum`,
@@ -810,10 +688,13 @@ fn prepare_standard(
     mut sumwt: Option<&mut [f64]>,
     records: &mut [SampleRecord],
     inverse_norms: Option<&mut [Complex32]>,
+    dirty: &mut DirtyBatch,
+    mut bounds: Option<&mut BoundsTracker<'_>>,
     adjoint_hp: bool,
     model_hp: bool,
-) -> DirtyBatch {
+) {
     let npol = block.npol;
+    let has_inverse_norms = inverse_norms.is_some();
     if let Some(inverse) = inverse_norms {
         inverse[..range.len() * npol].fill(Complex32::new(1.0, 0.0));
     }
@@ -829,13 +710,14 @@ fn prepare_standard(
     let tile_full_clip = [[0; 2], tile.shape.map(tile_extent)];
     let adjoint_routes =
         [false, true].map(|w_positive| Routes::of(mueller.table(w_positive, false)));
-    let mut dirty = match &targets.adjoint {
-        Some((layout, _)) => {
-            DirtyBatch::new(layout.planes().len(), layout.tile().shape.map(|n| n as u32))
-        }
-        None => DirtyBatch::empty(),
-    };
-    let mut powers = [0.0_f64; MAX_TERMS];
+    let (data_terms, psf_term_len) = targets.adjoint.as_ref().map_or((0, 0), |(_, terms)| {
+        (
+            terms.len(),
+            targets.psf_terms.as_ref().map_or(0, Range::len),
+        )
+    });
+    let mut dirty_run = PlaneDirtyRun::new(dirty);
+    let mut sumwt_run = SumwtRun::new(mueller.grid_pols(), data_terms, psf_term_len);
     let mut last: Option<CachedKey<'_>> = None;
     let has_adjoint = targets.adjoint.is_some();
     let has_model = targets.model.is_some();
@@ -905,8 +787,7 @@ fn prepare_standard(
             } else {
                 0
             };
-        let record = &mut records[local];
-        *record = SampleRecord {
+        records[local] = SampleRecord {
             origin,
             fine: [loc_use.ox, loc_use.oy],
             plane,
@@ -921,34 +802,48 @@ fn prepare_standard(
             clip_high,
         };
         if has_adjoint && whole {
-            dirty.include(record, table.half_support);
-        }
-        if let (Some((layout, terms)), Some(sumwt), true) =
-            (&targets.adjoint, sumwt.as_deref_mut(), whole)
-        {
-            let max_terms = terms
-                .len()
-                .max(targets.psf_terms.as_ref().map_or(0, Range::len));
-            spectral_powers(&mut powers, placement.spectral, max_terms);
+            let lo_x = origin[0] as u32;
+            let lo_y = origin[1] as u32;
+            let hi_x = lo_x + 2 * u32::from(table.half_support[0]) + 1;
+            let hi_y = lo_y + 2 * u32::from(table.half_support[1]) + 1;
+            dirty_run.include_rect(dirty, plane, lo_x, lo_y, hi_x, hi_y);
             let weights = block.weights_of(index);
-            for &Route { gpol, vpol, .. } in adjoint_routes[usize::from(w_positive)].iter() {
-                let weight = weights[vpol];
-                if weight == 0.0 {
-                    continue;
-                }
-                let first = layout.block_index(plane as usize, gpol, 0);
-                for (power, term) in powers.iter().zip(terms.clone()) {
-                    sumwt[first + term] += f64::from(weight) * power;
-                }
-                if let Some(psf_terms) = &targets.psf_terms {
-                    for (power, term) in powers.iter().zip(psf_terms.clone()) {
-                        sumwt[first + term] += f64::from(weight) * power;
-                    }
-                }
+            if let (Some((layout, terms)), Some(sw)) = (&targets.adjoint, sumwt.as_deref_mut()) {
+                sumwt_run.add(
+                    plane as usize,
+                    w_positive,
+                    placement.spectral,
+                    weights,
+                    &adjoint_routes,
+                    layout,
+                    terms,
+                    targets.psf_terms.as_ref(),
+                    sw,
+                );
+            }
+            if let Some(tracker) = bounds.as_deref_mut()
+                && tracker.is_active()
+            {
+                tracker.record_sample(
+                    plane as usize,
+                    w_positive,
+                    table.index,
+                    forward.index,
+                    predicts,
+                    placement.gradient,
+                    placement.spectral,
+                    has_inverse_norms,
+                    None,
+                    block.values_of(index),
+                    weights,
+                );
             }
         }
     }
-    dirty
+    dirty_run.flush(dirty);
+    if let (Some((layout, terms)), Some(sw)) = (&targets.adjoint, sumwt) {
+        sumwt_run.flush(layout, terms, targets.psf_terms.as_ref(), sw);
+    }
 }
 
 /// General preparation path supporting `Whole`, `Clipped`, and `Sectioned`
@@ -964,12 +859,14 @@ fn prepare_general(
     mut sumwt: Option<&mut [f64]>,
     records: &mut [SampleRecord],
     inverse_norms: Option<&mut [Complex32]>,
+    dirty: &mut DirtyBatch,
+    mut bounds: Option<&mut BoundsTracker<'_>>,
     grid_edge: GridEdge,
     symmetry: HermitianSymmetry,
     rule: KernelNormalisation,
     adjoint_hp: bool,
     model_hp: bool,
-) -> DirtyBatch {
+) {
     let npol = block.npol;
     let mueller = cf.mueller();
     let geometry = targets.geometry();
@@ -986,6 +883,7 @@ fn prepare_general(
         [false, true].map(|w_positive| Routes::of(mueller.table(w_positive, false)));
     let forward_routes =
         [false, true].map(|w_positive| Routes::of(mueller.table(w_positive, true)));
+    let has_inverse_norms = inverse_norms.is_some();
     let mut inverse_norms = inverse_norms.map(|inverse| {
         let inverse = &mut inverse[..range.len() * npol];
         inverse.fill(if rule == KernelNormalisation::KernelSum {
@@ -995,16 +893,12 @@ fn prepare_general(
         });
         inverse
     });
-    let mut dirty = match &targets.adjoint {
-        Some((layout, _)) => {
-            DirtyBatch::new(layout.planes().len(), layout.tile().shape.map(|n| n as u32))
-        }
-        None => DirtyBatch::empty(),
-    };
+    let mut dirty_run = PlaneDirtyRun::new(dirty);
     let mut last: Option<CachedKey<'_>> = None;
     let mode = targets.mode;
     let has_adjoint = targets.adjoint.is_some();
     let is_general = symmetry == HermitianSymmetry::General;
+    let unit_inverse = rule != KernelNormalisation::KernelSum;
 
     for (local, index) in range.enumerate() {
         let placement = &block.placements[index];
@@ -1053,10 +947,9 @@ fn prepare_general(
             shape,
         );
         let plane = record_val.plane as usize;
-        let record = &mut records[local];
-        *record = record_val;
+        records[local] = record_val;
         if has_adjoint {
-            dirty.include(record, table.half_support);
+            dirty_run.include_record(dirty, &record_val, table.half_support);
         }
         if let (Some((layout, terms)), Some(sumwt), true) =
             (&targets.adjoint, sumwt.as_deref_mut(), weighs)
@@ -1080,19 +973,42 @@ fn prepare_general(
                 sumwt,
             );
         }
+        let mut norm_slice = None;
         if rule == KernelNormalisation::KernelSum
             && let Some(inverse) = inverse_norms.as_deref_mut()
         {
+            let slice = &mut inverse[local * npol..(local + 1) * npol];
             fill_inverse_norms(
-                &mut inverse[local * npol..(local + 1) * npol],
+                slice,
                 &forward_routes[usize::from(prediction_w_positive)],
                 forward,
                 prediction,
                 prediction_conjugate,
             );
+            norm_slice = Some(&*slice);
+        }
+        if let Some(tracker) = bounds.as_deref_mut()
+            && tracker.is_active()
+            && record_val.clip_low[0] < record_val.clip_high[0]
+            && record_val.clip_low[1] < record_val.clip_high[1]
+        {
+            let has_unit_norm = unit_inverse && has_inverse_norms;
+            tracker.record_sample(
+                plane,
+                w_positive,
+                table.index,
+                forward.index,
+                (record_val.flags & PREDICTS) != 0,
+                placement.gradient,
+                placement.spectral,
+                has_unit_norm,
+                norm_slice,
+                block.values_of(index),
+                block.weights_of(index),
+            );
         }
     }
-    dirty
+    dirty_run.flush(dirty);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1352,51 +1268,7 @@ pub(crate) fn tile_origin(
 
 #[cfg(test)]
 mod tests {
-    use super::{DirtyBatch, PlaneDirty, SampleRecord, permutation_stride};
-
-    #[test]
-    fn fold_bounds_cover_every_clipped_tap_and_merge_sub_blocks() {
-        let mut dirty = DirtyBatch::new(2, [256, 256]);
-        // Negative origins and empty support occur along tile boundaries.
-        let mut record = SampleRecord {
-            origin: [-2, 11],
-            clip_low: [0, 12],
-            clip_high: [18, 19],
-            plane: 0,
-            ..SampleRecord::default()
-        };
-        dirty.include(&record, [3, 1]);
-        assert_eq!(
-            dirty.planes[0],
-            PlaneDirty {
-                low: [0, 12],
-                high: [5, 14],
-                samples: 1,
-            }
-        );
-        assert_eq!(dirty.planes[1], PlaneDirty::EMPTY);
-        record.origin = [11, 2];
-        dirty.include(&record, [3, 1]);
-        assert_eq!(dirty.planes[0].samples, 1);
-
-        let mut second = DirtyBatch::new(2, [256, 256]);
-        record.origin = [16, 1];
-        record.clip_low = [0, 0];
-        second.include(&record, [4, 5]);
-        dirty.merge(&second);
-        dirty.merge(&DirtyBatch::empty());
-        assert_eq!(
-            dirty.planes[0],
-            PlaneDirty {
-                low: [0, 1],
-                high: [18, 14],
-                samples: 2,
-            }
-        );
-        // Only tile (0, 0) on plane 0 should be marked dirty.
-        assert_eq!(dirty.tile_bits[0], 1);
-        assert_eq!(dirty.tile_bits[dirty.words_per_plane], 0);
-    }
+    use super::permutation_stride;
 
     #[test]
     fn the_stride_permutes_every_dispatch_size() {

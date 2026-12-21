@@ -178,6 +178,41 @@ impl DeviceKernels {
         range: Range<usize>,
         targets: &Targets<'_>,
     ) -> Result<u64, OperatorError> {
+        if range.is_empty() {
+            return Ok(0);
+        }
+        if let Some(key) = cf.uniform_key() {
+            {
+                let state = self.read_state();
+                if targets
+                    .uses()
+                    .all(|usage| state.known.contains_key(&cf.tap_id(key, usage)))
+                {
+                    return Ok(0);
+                }
+            }
+            let mut state = self
+                .inner
+                .state
+                .write()
+                .expect("metal kernel store lock poisoned");
+            let known_before = state.tables.len();
+            let device = self.inner.device;
+            let reserve = self.inner.reserve;
+            for usage in targets.uses() {
+                let id = cf.tap_id(key, usage);
+                if state.known.contains_key(&id) {
+                    continue;
+                }
+                let mut hold = CellHold::new();
+                upload_cell(&mut state, device, reserve, cf, key, usage, &mut hold)?;
+            }
+            let uploaded = (state.tables.len() - known_before) as u64;
+            if uploaded > 0 {
+                flush_new_tables(&mut state, device, reserve, known_before)?;
+            }
+            return Ok(uploaded);
+        }
         {
             let state = self.read_state();
             let mut last = None;
@@ -319,6 +354,17 @@ impl DeviceKernels {
             }
         }
         let state = self.read_state();
+        if let Some(key) = cf.uniform_key() {
+            let data_id = cf.tap_id(key, TapUse::Grid(Mode::Data));
+            let ok = data_id == cf.tap_id(key, TapUse::Grid(Mode::Psf))
+                && cf.adjoint_conjugates(key, Mode::Data, false)
+                    == cf.adjoint_conjugates(key, Mode::Psf, false)
+                && cf.adjoint_conjugates(key, Mode::Data, true)
+                    == cf.adjoint_conjugates(key, Mode::Psf, true)
+                && cf.pointing_origin_shift(key, false) == cf.pointing_origin_shift(key, true)
+                && state.known.contains_key(&data_id);
+            return Ok((ok, uploaded));
+        }
         let mut last = None;
         for block in parts {
             for placement in block.placements {

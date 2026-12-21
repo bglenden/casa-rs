@@ -866,3 +866,294 @@ fn metal_linear_cube_fallbacks_preserve_native_residual() {
         assert!(worst <= TOLERANCE, "{label}: {worst}");
     }
 }
+
+#[derive(Default)]
+struct DirectSavemodelLog(std::sync::Arc<std::sync::Mutex<Vec<(u64, u64, u64)>>>);
+
+#[derive(Default)]
+struct DirectSavemodelVisitor {
+    is_target: bool,
+    blocks: Option<u64>,
+    missed_rows: Option<u64>,
+    partial_flag_blocks: Option<u64>,
+}
+
+impl tracing::field::Visit for DirectSavemodelVisitor {
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        match field.name() {
+            "blocks" => self.blocks = Some(value),
+            "missed_rows" => self.missed_rows = Some(value),
+            "partial_flag_blocks" => self.partial_flag_blocks = Some(value),
+            _ => {}
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" && format!("{value:?}").contains("direct Metal savemodel") {
+            self.is_target = true;
+        }
+    }
+}
+
+impl tracing::Subscriber for DirectSavemodelLog {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::Id {
+        tracing::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut visitor = DirectSavemodelVisitor::default();
+        event.record(&mut visitor);
+        if visitor.is_target {
+            self.0.lock().expect("log lock").push((
+                visitor.blocks.unwrap_or(0),
+                visitor.missed_rows.unwrap_or(u64::MAX),
+                visitor.partial_flag_blocks.unwrap_or(0),
+            ));
+        }
+    }
+
+    fn enter(&self, _: &tracing::Id) {}
+
+    fn exit(&self, _: &tracing::Id) {}
+}
+
+/// Direct Metal `savemodel` with a filled `WeightCache` (MC1 -> MC2) handles
+/// partial flags, single zero-weight channels, zero-weight rows, all-flagged
+/// rows, `row_flag`, and off-grid samples entirely on the GPU (`missed_rows=0`)
+/// while matching CPU predictions, residual images, and sample counts.
+#[test]
+fn metal_direct_savemodel_filled_cache_and_edge_rows_avoid_cpu_fallback() {
+    use casa_imaging_runtime::pass::WeightCache;
+
+    if !available() {
+        return;
+    }
+    let operator = operator(GridPrecision::F32, Basis::Constant);
+    let resampler = SpectralResampler::direct(Basis::Constant).expect("direct");
+    let model = sparse_model(IMAGE, 1, 163);
+    let prepare = |_: usize, planes: PlaneRange| -> Result<_, PassError> {
+        Ok(window_of(&operator, &model, planes))
+    };
+    let mut rows = Rows::random(80, 167, operator.geometry());
+    rows.block_rows = 16;
+    for row in &mut rows.rows {
+        row.flags.fill(false);
+    }
+    // Partial polarization flags across several blocks.
+    rows.rows[2].flags[0] = true;
+    rows.rows[20].flags[5] = true;
+    rows.rows[50].flags[2] = true;
+    // Single unflagged zero-weight channel.
+    rows.rows[4].weights[2] = 0.0;
+    rows.rows[4].weights[3] = 0.0;
+    // Entire zero-weight unflagged row.
+    rows.rows[24].weights.fill(0.0);
+    // All-flagged row and row_flag row.
+    rows.rows[36].flags.fill(true);
+    rows.rows[40].projections[0].row_flag = true;
+    // Off-grid row (outside padded grid support).
+    rows.rows[55].projections[0].uvw_m = [1.0e6, 1.0e6, 0.0];
+
+    let domain = PassDomain {
+        operator: &operator,
+        resampler: &resampler,
+        partition: Partition::regions(&operator, 1),
+    };
+    let weighting = WeightingGeneration::Natural { taper: None };
+    let team = WorkerTeam::new(2).expect("team");
+    let mut run_mc1_mc2 = |backend| {
+        let cache = WeightCache::new(rows.rows.len() * super::fixture::CHANNELS);
+        let mc1 = MajorCyclePass {
+            domains: std::slice::from_ref(&domain),
+            weighting: &weighting,
+            modes: ModeSet::DATA_PSF,
+            refill_scalar_sum_weight: false,
+            model: None,
+            residency: Residency::All,
+            native_spacing_hz: super::fixture::WIDTH_HZ,
+            backend,
+            metal_stage_timing: false,
+            weights: Some(&cache),
+            cube_weights: None,
+            chunk_placements: CHUNK_PLACEMENTS,
+            chunk_sets: 1,
+        };
+        run_major_cycle_with_metal_cache(
+            &mc1,
+            &mut rows,
+            &team,
+            &Cancel::new(),
+            &mut |_, _| Ok(()),
+            None,
+            None,
+        )
+        .expect("mc1");
+        let mc2 = MajorCyclePass {
+            modes: ModeSet::DATA,
+            model: Some(&prepare),
+            ..mc1
+        };
+        let mut predicted = Vec::<Complex32>::new();
+        let mut write = |_block: &casa_imaging_runtime::pass::NativeBlock, preds: &[Complex32]| {
+            predicted.extend_from_slice(preds);
+            Ok::<_, casa_imaging_runtime::pass::SourceError>(())
+        };
+        let mut sink = VisibilitySink {
+            predictions: true,
+            write: &mut write,
+        };
+        let mut images = Vec::new();
+        let summary = run_major_cycle_with_metal_cache(
+            &mc2,
+            &mut rows,
+            &team,
+            &Cancel::new(),
+            &mut |_, img| {
+                images.push(img);
+                Ok(())
+            },
+            Some(&mut sink),
+            None,
+        )
+        .expect("mc2");
+        (images, predicted, summary)
+    };
+    let (cpu_img, cpu_pred, cpu_sum) = run_mc1_mc2(BackendChoice::Cpu);
+    let log = DirectSavemodelLog::default();
+    let captured = DirectSavemodelLog(std::sync::Arc::clone(&log.0));
+    let (metal_img, metal_pred, metal_sum) =
+        tracing::subscriber::with_default(captured, || run_mc1_mc2(BackendChoice::Metal));
+    let events = log.0.lock().expect("log lock").clone();
+    assert_eq!(events.len(), 1, "expected one direct savemodel log event");
+    let (blocks, missed_rows, partial_flag_blocks) = events[0];
+    assert_eq!(blocks, 5);
+    assert_eq!(missed_rows, 0, "expected zero CPU missed_rows fallback");
+    assert_eq!(partial_flag_blocks, 3, "expected 3 partial-flag blocks");
+    assert_eq!(metal_sum.samples, cpu_sum.samples);
+    assert_eq!(metal_pred.len(), cpu_pred.len());
+    let peak_pred = cpu_pred.iter().map(|c| c.norm()).fold(0.0_f32, f32::max);
+    let worst_pred = metal_pred
+        .iter()
+        .zip(&cpu_pred)
+        .map(|(m, c)| (m - c).norm())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        peak_pred > 0.0 && f64::from(worst_pred / peak_pred) <= TOLERANCE,
+        "mc2 pred rel diff {} > {TOLERANCE}",
+        worst_pred / peak_pred
+    );
+    let worst_img = worst_relative(&metal_img[0], &cpu_img[0]);
+    assert!(worst_img <= TOLERANCE, "mc2 residual diff {worst_img}");
+}
+
+/// Non-direct (`Nearest`) single-plane Metal `savemodel` exercises parallelized
+/// CPU `missed_rows` fallback and in-place partial-flag zeroing via
+/// `host_cells_mut()`, matching CPU predictions and residuals.
+#[test]
+fn metal_nearest_savemodel_parallel_missed_rows_matches_cpu() {
+    if !available() {
+        return;
+    }
+    let width_hz = super::fixture::WIDTH_HZ;
+    let axis = SpectralAxis::new(super::fixture::FIRST_HZ + 2.5 * width_hz, 6.0 * width_hz, 1)
+        .expect("axis");
+    let resampler = SpectralResampler::channel_local(axis, SpectralKernel::Nearest);
+    let operator = operator(GridPrecision::F32, resampler.basis());
+    let model = sparse_model(IMAGE, 1, 173);
+    let prepare = |_: usize, planes: PlaneRange| -> Result<_, PassError> {
+        Ok(window_of(&operator, &model, planes))
+    };
+    let mut rows = Rows::random(48, 179, operator.geometry());
+    rows.block_rows = 16;
+    for row in &mut rows.rows {
+        row.flags.fill(false);
+    }
+    for idx in [1usize, 3, 7, 9, 12, 19, 25, 33, 41] {
+        rows.rows[idx].weights.fill(0.0);
+    }
+    rows.rows[2].flags[0] = true;
+    rows.rows[22].flags[3] = true;
+
+    let domain = PassDomain {
+        operator: &operator,
+        resampler: &resampler,
+        partition: Partition::regions(&operator, 1),
+    };
+    let weighting = WeightingGeneration::Natural { taper: None };
+    let team = WorkerTeam::new(2).expect("team");
+    let mut run_case = |backend| {
+        let pass = MajorCyclePass {
+            domains: std::slice::from_ref(&domain),
+            weighting: &weighting,
+            modes: ModeSet::DATA,
+            refill_scalar_sum_weight: false,
+            model: Some(&prepare),
+            residency: Residency::All,
+            native_spacing_hz: width_hz,
+            backend,
+            metal_stage_timing: false,
+            weights: None,
+            cube_weights: None,
+            chunk_placements: CHUNK_PLACEMENTS,
+            chunk_sets: 1,
+        };
+        let mut predicted = Vec::<Complex32>::new();
+        let mut write = |_block: &casa_imaging_runtime::pass::NativeBlock, preds: &[Complex32]| {
+            predicted.extend_from_slice(preds);
+            Ok::<_, casa_imaging_runtime::pass::SourceError>(())
+        };
+        let mut sink = VisibilitySink {
+            predictions: true,
+            write: &mut write,
+        };
+        let mut images = Vec::new();
+        let summary = run_major_cycle_with_metal_cache(
+            &pass,
+            &mut rows,
+            &team,
+            &Cancel::new(),
+            &mut |_, img| {
+                images.push(img);
+                Ok(())
+            },
+            Some(&mut sink),
+            None,
+        )
+        .expect("nearest savemodel");
+        (images, predicted, summary)
+    };
+    let (cpu_img, cpu_pred, cpu_sum) = run_case(BackendChoice::Cpu);
+    let log = DirectSavemodelLog::default();
+    let captured = DirectSavemodelLog(std::sync::Arc::clone(&log.0));
+    let (metal_img, metal_pred, metal_sum) =
+        tracing::subscriber::with_default(captured, || run_case(BackendChoice::Metal));
+    let events = log.0.lock().expect("log lock").clone();
+    assert_eq!(events.len(), 1);
+    assert!(
+        events[0].1 > 0,
+        "expected missed_rows > 0 for nearest fallback"
+    );
+    assert_eq!(metal_sum.samples, cpu_sum.samples);
+    assert_eq!(metal_pred.len(), cpu_pred.len());
+    let peak_pred = cpu_pred.iter().map(|c| c.norm()).fold(0.0_f32, f32::max);
+    let worst_pred = metal_pred
+        .iter()
+        .zip(&cpu_pred)
+        .map(|(m, c)| (m - c).norm())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        peak_pred > 0.0 && f64::from(worst_pred / peak_pred) <= TOLERANCE,
+        "nearest pred rel diff {} > {TOLERANCE}",
+        worst_pred / peak_pred
+    );
+    let worst_img = worst_relative(&metal_img[0], &cpu_img[0]);
+    assert!(worst_img <= TOLERANCE, "nearest residual diff {worst_img}");
+}
