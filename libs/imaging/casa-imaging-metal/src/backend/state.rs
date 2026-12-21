@@ -118,9 +118,6 @@ pub(super) struct Bucket {
     /// Optional tile-relative `[x0, y0]` origin of a `40×40` hot centre for
     /// single-lane fixed-point TG hotspot accumulation.
     pub(super) hot_tile: Option<[u32; 2]>,
-    /// True when `slot.order[offset..offset + len]` is sorted by coarse UV
-    /// tile so accumulating dispatches can bypass `permutation_stride`.
-    pub(super) uv_sorted: bool,
 }
 
 /// One ring slot: the buffers of one sub-block and the command using them.

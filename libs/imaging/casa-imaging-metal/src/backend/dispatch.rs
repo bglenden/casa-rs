@@ -321,8 +321,7 @@ fn encode_bucket(
     params.samples = bucket.len as u32;
     params.bucket_offset = bucket.offset as u32;
     params.use_order = u32::from(bucket.use_order);
-    let skip_perm = bucket.uv_sorted && !(params.ilv28 != 0 && kernel == Kernel::SpreadDataPsf);
-    params.stride = if accumulating && !skip_perm {
+    params.stride = if accumulating {
         permutation_stride(bucket.len)
     } else {
         0

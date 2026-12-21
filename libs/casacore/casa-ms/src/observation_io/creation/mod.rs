@@ -33,6 +33,7 @@
 
 mod column_blocks;
 mod combine;
+mod direct_msv2;
 mod inputs;
 pub mod lockstep;
 pub mod losses;

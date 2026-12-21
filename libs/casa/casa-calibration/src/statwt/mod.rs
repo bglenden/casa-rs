@@ -346,53 +346,38 @@ fn estimate_in_batches(
     let mut unsaved_per_row = Vec::new();
     let mut pending_packed: Option<PackedUpdates> = None;
     let mut pending_flag_rows = Vec::new();
-    let mut read_states = [StatWtReadState::new(), StatWtReadState::new()];
+    let mut read_state = StatWtReadState::new();
     let mut write_scratch = StatWtWriteScratch::default();
     let mut offset = 0usize;
-    let mut step = 0usize;
-    let mut prefetched: Option<(usize, Option<OwnedSamples>)> = None;
     while offset < groups.len() {
         let remaining = &groups[offset..];
-        let (count, owned) = match prefetched.take() {
-            Some((count, owned)) => (count, owned),
-            None => {
-                let count = batch_len(
-                    remaining,
-                    &channel_plans,
-                    &correlation_count,
-                    cell_bytes,
-                    effective_batch_bytes,
-                )?;
-                let owned = read_samples(
-                    ms,
-                    &mut read_states[step & 1],
-                    options.data_column,
-                    models.as_deref(),
-                    &remaining[..count],
-                    &channel_plans,
-                    &correlation_count,
-                )?;
-                (count, owned)
-            }
-        };
+        let count = batch_len(
+            remaining,
+            &channel_plans,
+            &correlation_count,
+            cell_bytes,
+            effective_batch_bytes,
+        )?;
         let batch = &remaining[..count];
         let next_offset = offset + count;
         let next_min_row = suffix_min_row[next_offset];
         let frontier_tile =
             (next_min_row < usize::MAX && row_tile > 1).then_some(next_min_row / row_tile);
-        let cur_slot = step & 1;
-        let [state_a, state_b] = &mut read_states;
-        let (cur_state, next_state) = if cur_slot == 0 {
-            (state_a, state_b)
-        } else {
-            (state_b, state_a)
-        };
+        let owned = read_samples(
+            ms,
+            &mut read_state,
+            options.data_column,
+            models.as_deref(),
+            batch,
+            &channel_plans,
+            &correlation_count,
+        )?;
         let samples = match owned {
             None => SampleBatch::PackedRef {
                 shape: uniform_batch_shape(batch, &channel_plans, &correlation_count)
                     .expect("reused buffers imply uniform batch shape"),
-                values: &cur_state.data_buf,
-                flags: &cur_state.flag_buf,
+                values: &read_state.data_buf,
+                flags: &read_state.flag_buf,
             },
             Some(OwnedSamples::Packed {
                 shape,
@@ -415,13 +400,10 @@ fn estimate_in_batches(
         });
         let mut saving_per_row = std::mem::take(&mut unsaved_per_row);
         let flush_flags_now = pending_flag_rows.len() >= MAX_BATCH_ROWS;
-        let next_remaining = &groups[next_offset..];
         let mut evaluated = None;
-        let mut next_prefetched = None;
         // Save the finalized row-tile prefix of the previous batch on this
-        // thread while the pool evaluates this one, then prefetch the next
-        // batch once `&mut ms` is released; the table is never read and
-        // written at the same time.
+        // thread while the pool evaluates this one; the table is never read
+        // and written at the same time.
         let saved = rayon::in_place_scope(|scope| {
             scope.spawn(|_| {
                 evaluated = Some(compute::evaluate_batch(
@@ -444,29 +426,9 @@ fn estimate_in_batches(
                     ms.persist_flag_rows(&mut pending_flag_rows, locks)?;
                 }
             }
-            if !next_remaining.is_empty() {
-                let next_count = batch_len(
-                    next_remaining,
-                    &channel_plans,
-                    &correlation_count,
-                    cell_bytes,
-                    effective_batch_bytes,
-                )?;
-                let owned = read_samples(
-                    ms,
-                    next_state,
-                    options.data_column,
-                    models.as_deref(),
-                    &next_remaining[..next_count],
-                    &channel_plans,
-                    &correlation_count,
-                )?;
-                next_prefetched = Some((next_count, owned));
-            }
             Ok::<(), MsError>(())
         });
         saved?;
-        prefetched = next_prefetched;
         fold_batch_outcomes(
             evaluated.expect("evaluated batch")?,
             &mut summary,
@@ -480,7 +442,6 @@ fn estimate_in_batches(
             locks.as_deref_mut(),
         )?;
         offset = next_offset;
-        step += 1;
     }
     if let Some(locks) = locks {
         if let Some(mut pending) = pending_packed.take() {

@@ -187,7 +187,9 @@ pub(super) fn run_ms_single(
         time_selection,
         direct_persist,
     )?;
-    request.check_cancelled()?;
+    if !changes.already_persisted {
+        request.check_cancelled()?;
+    }
     let mut report_cancellation = request.cancellation.as_ref();
     if persist && !changes.already_persisted && !changes.changed_row_indices.is_empty() {
         persist_changed_flags(ms, &changes, &ms_path, report_cancellation)?;
@@ -405,7 +407,9 @@ pub fn flagdata_ms_program(
             &mut already_persisted,
         )?;
     }
-    check_cancelled(cancellation)?;
+    if !already_persisted {
+        check_cancelled(cancellation)?;
+    }
     if let Some(view) = shared
         && write_flags
     {
@@ -413,7 +417,9 @@ pub fn flagdata_ms_program(
         touched.extend(std::mem::take(&mut changes.changed_row_indices));
         changed_flag_row_rows += changes.changed_flag_row_rows;
     }
-    check_cancelled(cancellation)?;
+    if !already_persisted {
+        check_cancelled(cancellation)?;
+    }
     if write_flags && !already_persisted && !touched.is_empty() {
         let changes = ChangeSet {
             changed_row_indices: touched.into_iter().collect(),
@@ -754,7 +760,9 @@ fn finalize_selected_manual_or_other(
         changes,
         None,
         context.time_selection,
-        request.cancellation.as_ref(),
+        (!persisted)
+            .then_some(request.cancellation.as_ref())
+            .flatten(),
     )?;
     if let Some(entry) = summary_cache
         && entry.0.is_empty()
@@ -848,7 +856,7 @@ fn flush_pending_manual(
             changes,
             None,
             time_selection,
-            req.cancellation.as_ref(),
+            (!persisted).then_some(req.cancellation.as_ref()).flatten(),
         )?;
         if let Some(entry) = summary_cache
             && entry.0.is_empty()
@@ -990,7 +998,9 @@ fn stage_ms_program_request(
         changes,
         None,
         time_selection,
-        request.cancellation.as_ref(),
+        (!persisted)
+            .then_some(request.cancellation.as_ref())
+            .flatten(),
     )?;
     if let Some(entry) = summary_cache
         && entry.0.is_empty()

@@ -356,13 +356,42 @@ impl NativeBlock {
         samples: (&[Complex32], &[f32]),
         fill_flags: impl FnOnce(&mut [bool]),
     ) {
+        let (values, weights) = samples;
+        self.extend_rows_bulk_with(
+            rows,
+            projections,
+            frequencies,
+            values,
+            |weights_out| weights_out.extend_from_slice(weights),
+            fill_flags,
+        );
+    }
+
+    /// [`Self::extend_rows_bulk`] with a caller-supplied weight appender that
+    /// writes `rows.len() * channels * correlations` weights directly into the
+    /// reserved weight buffer without pre-zeroing it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the block uses shared rows, if frequency run lengths overflow
+    /// `usize`, if `fill_weights` does not append exactly
+    /// `rows.len() * channels * correlations` elements, or if any slice length
+    /// disagrees with `rows.len()`, `domains`, `channels`, and `correlations`.
+    pub fn extend_rows_bulk_with(
+        &mut self,
+        rows: &[NativeRowHeader],
+        projections: &[DomainProjection],
+        frequencies: (&[f64], &[u32]),
+        values: &[Complex32],
+        fill_weights: impl FnOnce(&mut Vec<f32>),
+        fill_flags: impl FnOnce(&mut [bool]),
+    ) {
         assert!(!self.shared, "a block of shared rows takes push_shared_row");
         let channels = self.channels();
         let cells = channels * self.correlations();
         let row_count = rows.len();
         let total_cells = row_count * cells;
         let (freq_spectra, freq_run_lens) = frequencies;
-        let (values, weights) = samples;
         assert_eq!(
             projections.len(),
             row_count * self.domains,
@@ -379,9 +408,12 @@ impl NativeBlock {
             .expect("frequency run lengths overflow usize");
         assert_eq!(run_rows, row_count, "frequency runs must cover every row");
         assert_eq!(values.len(), total_cells, "values must match rows × cells");
+        let weight_start = self.weights.len();
+        self.weights.reserve(total_cells);
+        fill_weights(&mut self.weights);
         assert_eq!(
-            weights.len(),
-            total_cells,
+            self.weights.len(),
+            weight_start + total_cells,
             "weights must match rows × cells"
         );
         let flag_start = self.flags.len();
@@ -392,7 +424,6 @@ impl NativeBlock {
         self.projections.extend_from_slice(projections);
         self.expand_frequency_runs(row_count, channels, freq_spectra, freq_run_lens);
         self.values.extend_from_slice(values);
-        self.weights.extend_from_slice(weights);
     }
 
     fn expand_frequency_runs(

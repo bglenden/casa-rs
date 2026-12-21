@@ -13,7 +13,6 @@ mod fill;
 mod fixed;
 mod kernels;
 mod linear_cube;
-mod locality;
 mod state;
 #[cfg(test)]
 mod tests_ilv28;

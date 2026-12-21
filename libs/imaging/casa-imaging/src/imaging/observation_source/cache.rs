@@ -214,6 +214,91 @@ impl CompactWeights {
             Self::Full(w) => w.len() * size_of::<f32>(),
         }
     }
+
+    fn fill_into(
+        &self,
+        channels: usize,
+        correlations: usize,
+        total_cells: usize,
+        out: &mut Vec<f32>,
+    ) {
+        if total_cells == 0 {
+            return;
+        }
+        let cells_per_row = channels * correlations;
+        match self {
+            Self::Uniform(bits) => {
+                out.resize(out.len() + total_cells, f32::from_bits(*bits));
+            }
+            Self::PerRow(rows) => {
+                for &bits in rows {
+                    out.resize(out.len() + cells_per_row, f32::from_bits(bits));
+                }
+            }
+            Self::PerRowPol(row_pol) => {
+                for src in row_pol.chunks_exact(correlations) {
+                    let row_start = out.len();
+                    match correlations {
+                        1 => out.resize(row_start + channels, f32::from_bits(src[0])),
+                        2 => {
+                            out.extend_from_slice(&[
+                                f32::from_bits(src[0]),
+                                f32::from_bits(src[1]),
+                            ]);
+                            fill_pattern_doubling(out, row_start, 2, cells_per_row);
+                        }
+                        4 => {
+                            out.extend_from_slice(&[
+                                f32::from_bits(src[0]),
+                                f32::from_bits(src[1]),
+                                f32::from_bits(src[2]),
+                                f32::from_bits(src[3]),
+                            ]);
+                            fill_pattern_doubling(out, row_start, 4, cells_per_row);
+                        }
+                        _ => {
+                            out.extend(src.iter().copied().map(f32::from_bits));
+                            fill_pattern_doubling(out, row_start, correlations, cells_per_row);
+                        }
+                    }
+                }
+            }
+            Self::PerChannel(per_ch) => match correlations {
+                1 => out.extend(per_ch.iter().copied().map(f32::from_bits)),
+                2 => {
+                    for &bits in per_ch {
+                        let v = f32::from_bits(bits);
+                        out.extend_from_slice(&[v, v]);
+                    }
+                }
+                4 => {
+                    for &bits in per_ch {
+                        let v = f32::from_bits(bits);
+                        out.extend_from_slice(&[v, v, v, v]);
+                    }
+                }
+                _ => {
+                    for &bits in per_ch {
+                        out.resize(out.len() + correlations, f32::from_bits(bits));
+                    }
+                }
+            },
+            Self::Rle { values, lens } => {
+                for (&bits, &len) in values.iter().zip(lens.iter()) {
+                    out.resize(out.len() + len as usize, f32::from_bits(bits));
+                }
+            }
+            Self::Full(weights) => out.extend_from_slice(weights),
+        }
+    }
+}
+
+fn fill_pattern_doubling(out: &mut Vec<f32>, row_start: usize, mut filled: usize, target: usize) {
+    while filled < target {
+        let take = filled.min(target - filled);
+        out.extend_from_within(row_start..row_start + take);
+        filled += take;
+    }
 }
 
 fn count_weight_runs(block: &NativeBlock, limit: usize) -> Option<usize> {
@@ -378,85 +463,20 @@ impl CompactBlock {
             &self.correlation_indices,
         );
         out.set_partition(self.partition);
-        if let CompactWeights::Full(weights) = &self.weights {
-            out.extend_rows_bulk(
-                &self.rows,
-                &self.projections,
-                (&self.freq_spectra, &self.freq_run_lens),
-                (&self.values, weights),
-                |flags| unpack_bits_onto_zeroed(&self.flags_bits, flags),
-            );
-            return;
-        }
         let channels = self.channel_indices.len();
         let correlations = self.correlation_indices.len();
-        let cells_per_row = channels * correlations;
-        let mut run_idx = 0usize;
-        let mut run_rem = 0usize;
-        let mut rle_idx = 0usize;
-        let mut rle_rem = 0usize;
-        for (row_idx, &header) in self.rows.iter().enumerate() {
-            while run_rem == 0 {
-                run_rem = self.freq_run_lens[run_idx] as usize;
-                if run_rem == 0 {
-                    run_idx += 1;
-                }
-            }
-            let freqs = &self.freq_spectra[run_idx * channels..(run_idx + 1) * channels];
-            run_rem -= 1;
-            if run_rem == 0 {
-                run_idx += 1;
-            }
-            let proj = &self.projections[row_idx * self.domains..(row_idx + 1) * self.domains];
-            let vals = &self.values[row_idx * cells_per_row..(row_idx + 1) * cells_per_row];
-            out.push_row_with(header, proj, freqs, |values_out, weights_out, flags_out| {
-                values_out.copy_from_slice(vals);
-                match &self.weights {
-                    CompactWeights::Uniform(bits) => weights_out.fill(f32::from_bits(*bits)),
-                    CompactWeights::PerRow(rows) => weights_out.fill(f32::from_bits(rows[row_idx])),
-                    CompactWeights::PerRowPol(row_pol) => {
-                        let src = &row_pol[row_idx * correlations..(row_idx + 1) * correlations];
-                        for (dst, &bits) in weights_out[..correlations].iter_mut().zip(src) {
-                            *dst = f32::from_bits(bits);
-                        }
-                        let mut filled = correlations;
-                        while filled < cells_per_row {
-                            let take = filled.min(cells_per_row - filled);
-                            weights_out.copy_within(0..take, filled);
-                            filled += take;
-                        }
-                    }
-                    CompactWeights::PerChannel(per_ch) => {
-                        let src = &per_ch[row_idx * channels..(row_idx + 1) * channels];
-                        for (dst, &bits) in weights_out.chunks_exact_mut(correlations).zip(src) {
-                            dst.fill(f32::from_bits(bits));
-                        }
-                    }
-                    CompactWeights::Rle { values, lens } => {
-                        let mut dst = weights_out;
-                        while !dst.is_empty() {
-                            while rle_rem == 0 {
-                                rle_rem = lens[rle_idx] as usize;
-                                if rle_rem == 0 {
-                                    rle_idx += 1;
-                                }
-                            }
-                            let take = rle_rem.min(dst.len());
-                            dst[..take].fill(f32::from_bits(values[rle_idx]));
-                            dst = &mut dst[take..];
-                            rle_rem -= take;
-                            if rle_rem == 0 {
-                                rle_idx += 1;
-                            }
-                        }
-                    }
-                    CompactWeights::Full(_) => unreachable!("handled above"),
-                }
-                unpack_bits_range_onto_zeroed(&self.flags_bits, row_idx * cells_per_row, flags_out);
-                Ok::<_, std::convert::Infallible>(())
-            })
-            .unwrap_or_else(|never| match never {});
-        }
+        let total_cells = self.rows.len() * channels * correlations;
+        out.extend_rows_bulk_with(
+            &self.rows,
+            &self.projections,
+            (&self.freq_spectra, &self.freq_run_lens),
+            &self.values,
+            |weights| {
+                self.weights
+                    .fill_into(channels, correlations, total_cells, weights);
+            },
+            |flags| unpack_bits_onto_zeroed(&self.flags_bits, flags),
+        );
     }
 }
 
@@ -490,43 +510,6 @@ fn pack_bits(flags: &[bool], words: &mut [u64], start_bit: usize) {
         words[word_index] |= mask << shift;
         bit += take;
         remaining = &remaining[take..];
-    }
-}
-
-/// Unpack `out.len()` LSB-first flag bits starting at `start_bit` of `words`
-/// into `out`, which the caller guarantees is initialized to `false`.
-fn unpack_bits_range_onto_zeroed(words: &[u64], start_bit: usize, out: &mut [bool]) {
-    let shift = start_bit & 63;
-    if shift == 0 {
-        unpack_bits_onto_zeroed(&words[start_bit >> 6..], out);
-        return;
-    }
-    let mut bit = start_bit;
-    let mut rem = out;
-    while !rem.is_empty() {
-        let word_idx = bit >> 6;
-        let bit_off = bit & 63;
-        let take = (64 - bit_off).min(rem.len());
-        let shifted = words[word_idx] >> bit_off;
-        let masked = if take == 64 {
-            shifted
-        } else {
-            shifted & ((1u64 << take) - 1)
-        };
-        if masked != 0 {
-            let bytes = masked.to_le_bytes();
-            let mut dst = &mut rem[..take];
-            for byte in bytes {
-                if dst.is_empty() {
-                    break;
-                }
-                let n = dst.len().min(8);
-                dst[..n].copy_from_slice(&BYTE_FLAGS[byte as usize][..n]);
-                dst = &mut dst[n..];
-            }
-        }
-        bit += take;
-        rem = &mut rem[take..];
     }
 }
 
@@ -1403,31 +1386,36 @@ mod tests {
                 "full" => assert!(matches!(compact.weights, CompactWeights::Full(_))),
                 _ => unreachable!(),
             }
-            let mut replayed = NativeBlock::with_capacity(shape);
+            let mut replayed = dirty_block_like(&block, shape);
+            compact.replay_into(&mut replayed);
+            assert_eq!(replayed.ordered_row(0), 0, "{name}: replay clears order");
+            assert_block_bitwise_equal(&block, &replayed);
+            assert!(replayed.capacity_bytes() <= shape.bytes(), "{name}");
+        }
+        for corr in [1usize, 2, 3, 4] {
+            let (block, shape) = make_with(3, 9, corr, &|r, c, p| {
+                if corr == 1 {
+                    0.5 + c as f32 + r as f32 * 10.0
+                } else {
+                    (r + 1) as f32 + p as f32 * 0.125
+                }
+            });
+            let compact = CompactBlock::from_block(&block);
+            let mut replayed = dirty_block_like(&block, shape);
             compact.replay_into(&mut replayed);
             assert_block_bitwise_equal(&block, &replayed);
+            assert!(replayed.capacity_bytes() <= shape.bytes());
+            let (ch_block, ch_shape) = make_with(3, 9, corr, &|r, c, _| 0.25 + (r * 13 + c) as f32);
+            let ch_compact = CompactBlock::from_block(&ch_block);
+            let mut ch_replayed = dirty_block_like(&ch_block, ch_shape);
+            ch_compact.replay_into(&mut ch_replayed);
+            assert_block_bitwise_equal(&ch_block, &ch_replayed);
+            assert!(ch_replayed.capacity_bytes() <= ch_shape.bytes());
         }
-    }
-
-    #[test]
-    fn unpack_bits_range_handles_unaligned_starts() {
-        let total = 257usize;
-        let flags: Vec<bool> = (0..total).map(|i| (i * 11 + i / 5) % 4 == 1).collect();
-        let mut words = vec![0u64; total.div_ceil(64)];
-        pack_bits(&flags, &mut words, 0);
-        for start in [0usize, 1, 7, 13, 63, 64, 65, 127, 131] {
-            for len in [0usize, 1, 7, 8, 9, 63, 64, 65, 90] {
-                if start + len > total {
-                    continue;
-                }
-                let mut dst = vec![false; len];
-                unpack_bits_range_onto_zeroed(&words, start, &mut dst);
-                assert_eq!(
-                    dst.as_slice(),
-                    &flags[start..start + len],
-                    "start={start} len={len}"
-                );
-            }
-        }
+        let (empty, empty_shape) = make_with(0, 4, 2, &|_, _, _| 1.0);
+        let empty_compact = CompactBlock::from_block(&empty);
+        let mut empty_replayed = NativeBlock::with_capacity(empty_shape);
+        empty_compact.replay_into(&mut empty_replayed);
+        assert_eq!(empty_replayed.len(), 0);
     }
 }

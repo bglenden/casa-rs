@@ -31,6 +31,8 @@ const CREATED_TABLES_BYTES: usize = 3 << 20;
 pub(super) struct Writing {
     pub(super) plan: MeasurementSetWritePlan,
     pub(super) charges: MemoryCharges,
+    /// Admitted pipeline buffer bytes (`batch + rows`) available to direct MSv2 streaming.
+    pub(super) direct_buffer_bytes: usize,
 }
 
 /// The batches writing reads.
@@ -172,5 +174,6 @@ pub(super) fn admit(
             least: planning.max(kept + least_writing),
             integration,
         },
+        direct_buffer_bytes: batch.saturating_add(rows),
     })
 }

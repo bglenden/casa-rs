@@ -369,38 +369,46 @@ fn fit_direction(
     if parallel_inner && direction == TfcropDirection::Freq && n1 >= 64 {
         let flagged_rows: Vec<Vec<usize>> = (0..n1)
             .into_par_iter()
-            .map(|i1| {
-                let mut normalized = vec![0.0f32; n0];
-                let mut flags = vec![false; n0];
-                for i0 in 0..n0 {
-                    let (t, ki) = coords(i0, i1);
-                    let flagged = is_flagged(t, ki, mod_flags);
-                    flags[i0] = flagged;
-                    if !flagged {
-                        normalized[i0] = amps[t * n_sel_chan + ki] / avg_fit[i0];
-                    }
-                }
-                let mut previous_sd = 0.0f32;
-                let mut sd = 0.0f32;
-                for _ in 0..5 {
-                    sd = tfcrop_std_about_mean(&normalized, &flags, 1.0);
+            .map_init(
+                || (vec![0.0f32; n0], vec![false; n0]),
+                |(normalized, flags), i1| {
+                    normalized.fill(0.0);
                     for i0 in 0..n0 {
-                        if !flags[i0] && (normalized[i0] - 1.0).abs() > cutoff as f32 * sd {
-                            flags[i0] = true;
+                        let (t, ki) = coords(i0, i1);
+                        let flagged = is_flagged(t, ki, mod_flags);
+                        flags[i0] = flagged;
+                        if !flagged {
+                            normalized[i0] = amps[t * n_sel_chan + ki] / avg_fit[i0];
                         }
                     }
-                    if (previous_sd - sd).abs() < 0.1 {
-                        break;
+                    let mut previous_sd = 0.0f32;
+                    let mut sd = 0.0f32;
+                    for _ in 0..5 {
+                        sd = tfcrop_std_about_mean(normalized, flags, 1.0);
+                        for i0 in 0..n0 {
+                            if !flags[i0] && (normalized[i0] - 1.0).abs() > cutoff as f32 * sd {
+                                flags[i0] = true;
+                            }
+                        }
+                        if (previous_sd - sd).abs() < 0.1 {
+                            break;
+                        }
+                        previous_sd = sd;
                     }
-                    previous_sd = sd;
-                }
-                tfcrop_window_flags(&normalized, None, &mut flags, options, cutoff as f32 * sd);
-                flags
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(i0, f)| f.then_some(i0))
-                    .collect()
-            })
+                    tfcrop_window_flags(normalized, None, flags, options, cutoff as f32 * sd);
+                    flags
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i0, &f)| {
+                            if !f {
+                                return None;
+                            }
+                            let (t, ki) = coords(i0, i1);
+                            (!is_flagged(t, ki, mod_flags)).then_some(i0)
+                        })
+                        .collect()
+                },
+            )
             .collect();
         for (i1, hits) in flagged_rows.into_iter().enumerate() {
             for i0 in hits {

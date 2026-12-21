@@ -324,6 +324,7 @@ struct Arrays {
     weight: ArrayColumnId,
     sigma: ArrayColumnId,
     spectra: Vec<(ArrayColumnId, &'static str)>,
+    spectra_names: Vec<&'static str>,
 }
 
 /// What every row of an output partition shares.
@@ -395,6 +396,7 @@ impl MainRows {
             uvw: arr("UVW")?,
             weight: arr("WEIGHT")?,
             sigma: arr("SIGMA")?,
+            spectra_names: spectra.clone(),
             spectra: spectra
                 .into_iter()
                 .map(|name| Ok((arr(name)?, name)))
@@ -678,35 +680,131 @@ impl MainRows {
         Ok(())
     }
 
+    /// Names of planned uncertainty spectrum columns in writer order.
+    pub(super) fn spectra_names(&self) -> &[&'static str] {
+        &self.arrays.spectra_names
+    }
+
+    /// Push one pre-read, pre-transformed batch directly from an MSv2 source
+    /// without going through `VisibilityBatch`, `StoredWeights`, or `Scratch`.
+    pub(super) fn push_direct(
+        &mut self,
+        placement: &Placement,
+        shape: [usize; 2],
+        batch: &super::direct_msv2::DirectBatch,
+        model_buf: &[Complex32],
+    ) -> Result<(), ObservationError> {
+        let count = batch.rows.len();
+        if count == 0 {
+            return Ok(());
+        }
+        let cell = shape[0].saturating_mul(shape[1]).max(1);
+        for (&(column, _), source) in self.arrays.data.iter().zip(&placement.columns) {
+            match source {
+                ColumnSource::Group(index) => {
+                    self.writer
+                        .session
+                        .push_complex32_rows(column, &shape, count, &batch.groups[*index])
+                        .map_err(storage)?;
+                }
+                ColumnSource::InitialModel => {
+                    let chunk_rows = (model_buf.len() / cell).max(1);
+                    let mut pushed = 0;
+                    while pushed < count {
+                        let rows = (count - pushed).min(chunk_rows);
+                        self.writer
+                            .session
+                            .push_complex32_rows(column, &shape, rows, &model_buf[..rows * cell])
+                            .map_err(storage)?;
+                        pushed += rows;
+                    }
+                }
+            }
+        }
+        self.writer
+            .session
+            .push_bool_rows(self.arrays.flag, &shape, count, &batch.flags)
+            .map_err(storage)?;
+        self.writer
+            .session
+            .push_undefined_rows(self.arrays.flag_category, count)
+            .map_err(storage)?;
+        self.writer
+            .session
+            .push_f64_rows(self.arrays.uvw, &[3], count, &batch.uvw)
+            .map_err(storage)?;
+        let correlations = [shape[0]];
+        self.writer
+            .session
+            .push_f32_rows(self.arrays.weight, &correlations, count, &batch.weights)
+            .map_err(storage)?;
+        self.writer
+            .session
+            .push_f32_rows(self.arrays.sigma, &correlations, count, &batch.sigmas)
+            .map_err(storage)?;
+        for (&(column, _), spectrum) in self.arrays.spectra.iter().zip(&batch.spectra) {
+            match spectrum {
+                super::direct_msv2::SpectrumBatch::Defined(values) => {
+                    self.writer
+                        .session
+                        .push_f32_rows(column, &shape, count, values)
+                        .map_err(storage)?;
+                }
+                super::direct_msv2::SpectrumBatch::AllUndefined => {
+                    self.writer
+                        .session
+                        .push_undefined_rows(column, count)
+                        .map_err(storage)?;
+                }
+            }
+        }
+        self.push_scalar_run(
+            placement,
+            count,
+            &batch.antenna1,
+            &batch.antenna2,
+            &batch.field,
+            &batch.scan,
+            &batch.state,
+            &batch.time,
+            &batch.row_flag,
+            &batch.centroid,
+            &batch.interval,
+            &batch.exposure,
+        )
+    }
+
     /// The batch's gathered keys, and its input partition's constant ones.
     fn push_keys(&mut self, placement: &Placement) -> Result<(), ObservationError> {
-        let keys = &self.keys;
-        let count = keys.antenna1.len();
+        let count = self.keys.antenna1.len();
         let scalars = &self.scalars;
         for (column, values) in [
             (
                 scalars.antenna1,
-                StreamedScalarValues::Int32(&keys.antenna1),
+                StreamedScalarValues::Int32(&self.keys.antenna1),
             ),
             (
                 scalars.antenna2,
-                StreamedScalarValues::Int32(&keys.antenna2),
+                StreamedScalarValues::Int32(&self.keys.antenna2),
             ),
-            (scalars.field, StreamedScalarValues::Int32(&keys.field)),
-            (scalars.scan, StreamedScalarValues::Int32(&keys.scan)),
-            (scalars.time, StreamedScalarValues::Float64(&keys.time)),
-            (scalars.row_flag, StreamedScalarValues::Bool(&keys.row_flag)),
+            (scalars.field, StreamedScalarValues::Int32(&self.keys.field)),
+            (scalars.scan, StreamedScalarValues::Int32(&self.keys.scan)),
+            (scalars.time, StreamedScalarValues::Float64(&self.keys.time)),
+            (
+                scalars.row_flag,
+                StreamedScalarValues::Bool(&self.keys.row_flag),
+            ),
             (
                 scalars.centroid,
-                StreamedScalarValues::Float64(&keys.centroid),
+                StreamedScalarValues::Float64(&self.keys.centroid),
             ),
             (
                 scalars.interval,
-                StreamedScalarValues::Float64(&keys.interval),
+                StreamedScalarValues::Float64(&self.keys.interval),
             ),
             (
                 scalars.exposure,
-                StreamedScalarValues::Float64(&keys.exposure),
+                StreamedScalarValues::Float64(&self.keys.exposure),
             ),
         ] {
             self.writer
@@ -714,39 +812,61 @@ impl MainRows {
                 .push_scalar_column(column, values)
                 .map_err(storage)?;
         }
-        let output = placement.output;
-        let [feed1, feed2] = self.outputs[output].feeds;
-        let constants = [
-            ScalarValue::Int32(0),
-            ScalarValue::Int32(self.layout.data_description[output]),
-            ScalarValue::Int32(feed1),
-            ScalarValue::Int32(feed2),
-            ScalarValue::Int32(self.outputs[output].observation),
-            ScalarValue::Int32(placement.processor),
-        ];
-        for (column, value) in scalars.constant.iter().zip(constants) {
+        push_constant_and_state_keys(
+            &mut self.writer,
+            &self.scalars,
+            &self.outputs,
+            &self.layout,
+            placement,
+            count,
+            &self.keys.state,
+        )?;
+        self.rows += count;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_scalar_run(
+        &mut self,
+        placement: &Placement,
+        count: usize,
+        antenna1: &[i32],
+        antenna2: &[i32],
+        field: &[i32],
+        scan: &[i32],
+        state: &[i32],
+        time: &[f64],
+        row_flag: &[bool],
+        centroid: &[f64],
+        interval: &[f64],
+        exposure: &[f64],
+    ) -> Result<(), ObservationError> {
+        let scalars = &self.scalars;
+        for (column, values) in [
+            (scalars.antenna1, StreamedScalarValues::Int32(antenna1)),
+            (scalars.antenna2, StreamedScalarValues::Int32(antenna2)),
+            (scalars.field, StreamedScalarValues::Int32(field)),
+            (scalars.scan, StreamedScalarValues::Int32(scan)),
+            (scalars.time, StreamedScalarValues::Float64(time)),
+            (scalars.row_flag, StreamedScalarValues::Bool(row_flag)),
+            (scalars.centroid, StreamedScalarValues::Float64(centroid)),
+            (scalars.interval, StreamedScalarValues::Float64(interval)),
+            (scalars.exposure, StreamedScalarValues::Float64(exposure)),
+        ] {
             self.writer
                 .session
-                .push_repeated_scalar(*column, Some(value), count)
+                .push_scalar_column(column, values)
                 .map_err(storage)?;
         }
-        let state = match placement.state {
-            StateIds::One(state) => Some(state),
-            StateIds::Intents => Some(self.layout.intent_states[output].unwrap_or(-1)),
-            StateIds::PerRow(_) => None,
-        };
-        match state {
-            Some(state) => self.writer.session.push_repeated_scalar(
-                scalars.state,
-                Some(ScalarValue::Int32(state)),
-                count,
-            ),
-            None => self
-                .writer
-                .session
-                .push_scalar_column(scalars.state, StreamedScalarValues::Int32(&keys.state)),
-        }
-        .map_err(storage)?;
+        push_constant_and_state_keys(
+            &mut self.writer,
+            &self.scalars,
+            &self.outputs,
+            &self.layout,
+            placement,
+            count,
+            state,
+        )?;
         self.rows += count;
         Ok(())
     }
@@ -771,6 +891,49 @@ impl MainRows {
         self.writer.finish_with_subtables(ms, generated)?;
         Ok(self.rows)
     }
+}
+
+fn push_constant_and_state_keys(
+    writer: &mut Msv2MainWriter,
+    scalars: &Scalars,
+    outputs: &[Output],
+    layout: &Layout,
+    placement: &Placement,
+    count: usize,
+    per_row_states: &[i32],
+) -> Result<(), ObservationError> {
+    let output = placement.output;
+    let [feed1, feed2] = outputs[output].feeds;
+    let constants = [
+        ScalarValue::Int32(0),
+        ScalarValue::Int32(layout.data_description[output]),
+        ScalarValue::Int32(feed1),
+        ScalarValue::Int32(feed2),
+        ScalarValue::Int32(outputs[output].observation),
+        ScalarValue::Int32(placement.processor),
+    ];
+    for (column, value) in scalars.constant.iter().zip(constants) {
+        writer
+            .session
+            .push_repeated_scalar(*column, Some(value), count)
+            .map_err(storage)?;
+    }
+    let state = match placement.state {
+        StateIds::One(state) => Some(state),
+        StateIds::Intents => Some(layout.intent_states[output].unwrap_or(-1)),
+        StateIds::PerRow(_) => None,
+    };
+    match state {
+        Some(state) => writer.session.push_repeated_scalar(
+            scalars.state,
+            Some(ScalarValue::Int32(state)),
+            count,
+        ),
+        None => writer
+            .session
+            .push_scalar_column(scalars.state, StreamedScalarValues::Int32(per_row_states)),
+    }
+    .map_err(storage)
 }
 
 /// Gather one row's `WEIGHT` and `SIGMA` into `scratch`, scaling and
@@ -1022,7 +1185,7 @@ fn push_spectrum_column(
 }
 
 /// Transposition is an involution, so each pair of hands is swapped once.
-fn swap_correlation_hands<T>(values: &mut [T], order: &[u8]) {
+pub(super) fn swap_correlation_hands<T>(values: &mut [T], order: &[u8]) {
     if order.is_empty() {
         return;
     }

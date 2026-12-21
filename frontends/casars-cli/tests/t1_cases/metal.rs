@@ -101,16 +101,75 @@ fn assert_products_agree(metal: &Products, cpu: &Products, label: &str) {
 }
 
 fn assert_masks_agree(metal: &Products, cpu: &Products) {
+    let alpha_band = if cpu.suffixes().contains(".image.tt0")
+        && cpu.suffixes().contains(".residual.tt0")
+        && metal.suffixes().contains(".image.tt0")
+    {
+        let cpu_image_tt0 = cpu
+            .get(".image.tt0")
+            .image
+            .get()
+            .expect("read CPU image.tt0");
+        let metal_image_tt0 = metal
+            .get(".image.tt0")
+            .image
+            .get()
+            .expect("read Metal image.tt0");
+        let cpu_residual_tt0 = cpu
+            .get(".residual.tt0")
+            .image
+            .get()
+            .expect("read CPU residual.tt0");
+        let pos_max = cpu_residual_tt0
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .fold(0.0_f64, |m, v| m.max(f64::from(v)));
+        let threshold = 0.1 * pos_max;
+        Some((cpu_image_tt0, metal_image_tt0, threshold))
+    } else {
+        None
+    };
     for suffix in cpu.suffixes() {
-        assert_eq!(
-            metal
-                .get(&suffix)
-                .image
-                .get_mask()
-                .expect("read Metal mask"),
-            cpu.get(&suffix).image.get_mask().expect("read CPU mask"),
-            "{suffix} validity"
-        );
+        let metal_mask = metal
+            .get(&suffix)
+            .image
+            .get_mask()
+            .expect("read Metal mask");
+        let cpu_mask = cpu.get(&suffix).image.get_mask().expect("read CPU mask");
+        if suffix.starts_with(".alpha")
+            && let Some((cpu_t0, metal_t0, threshold)) = &alpha_band
+            && *threshold > 0.0
+            && let (Some(metal_arr), Some(cpu_arr)) = (&metal_mask, &cpu_mask)
+        {
+            assert_eq!(
+                metal_arr.shape(),
+                cpu_arr.shape(),
+                "{suffix} validity shape"
+            );
+            // `.alpha` and `.alpha.error` are cut at `0.1 * positive_max(residual.tt0)`
+            // (`taylor/mod.rs`), so a pixel right on that threshold may flip by a few ULPs.
+            let margin = ALPHA_TOLERANCE * threshold;
+            for (idx, (((m, c), &ct_val), &mt_val)) in metal_arr
+                .iter()
+                .zip(cpu_arr.iter())
+                .zip(cpu_t0.iter())
+                .zip(metal_t0.iter())
+                .enumerate()
+            {
+                if m != c {
+                    let ct = f64::from(ct_val);
+                    let mt = f64::from(mt_val);
+                    assert!(
+                        (ct - threshold).abs() <= margin && (mt - threshold).abs() <= margin,
+                        "{suffix} validity mismatch away from cut at flat {idx}: \
+                         metal={m} ({mt:e}) cpu={c} ({ct:e}) threshold={threshold:e}"
+                    );
+                }
+            }
+            continue;
+        }
+        assert_eq!(metal_mask, cpu_mask, "{suffix} validity");
     }
 }
 

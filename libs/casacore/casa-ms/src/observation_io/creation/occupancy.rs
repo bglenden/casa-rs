@@ -401,16 +401,23 @@ fn msv2_grid_contributor(
     filled: &mut [u64],
     (earlier, input): (&[(usize, casa_observation::PartitionId)], usize),
 ) -> Result<usize, ObservationError> {
+    let view = source.grid_view(id);
+    if filled.is_empty() {
+        return Ok(view.rows);
+    }
+    let width = view.baselines.len();
     let mut count = 0;
-    for t in 0..grid.times_s.len() {
+    for t in 0..view.times_s.len() {
         let stored_time = seconds(grid, t);
-        for &baseline in &grid.baselines {
-            if source.main_row(id, stored_time, baseline).is_none() {
+        let time = combination.time(stored_time)?;
+        let row_cells = &view.cells[t * width..(t + 1) * width];
+        for (&baseline, &row) in view.baselines.iter().zip(row_cells) {
+            if row == crate::observation_io::msv2::NO_GRID_ROW {
                 continue;
             }
             count += 1;
-            mark_acquired_cell(
-                stored_time,
+            mark_acquired_at_time(
+                time,
                 baseline,
                 (combination, baselines, map),
                 filled,
@@ -432,6 +439,22 @@ fn mark_acquired_cell(
         return Ok(());
     }
     let time = combination.time(stored_time)?;
+    mark_acquired_at_time(
+        time,
+        baseline,
+        (combination, baselines, map),
+        filled,
+        (earlier, input),
+    )
+}
+
+fn mark_acquired_at_time(
+    time: usize,
+    baseline: OrderedBaseline,
+    (combination, baselines, map): (&Combination, &[OrderedBaseline], &RowMap),
+    filled: &mut [u64],
+    (earlier, input): (&[(usize, casa_observation::PartitionId)], usize),
+) -> Result<(), ObservationError> {
     let (remapped, _) = map.baseline(baseline);
     let b = baselines
         .binary_search(&remapped)
