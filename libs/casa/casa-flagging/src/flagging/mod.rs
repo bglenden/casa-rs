@@ -938,15 +938,15 @@ fn report_after(
     cancellation: Option<&Cancellation>,
 ) -> Result<FlagDataReport, FlaggingError> {
     let summary = match changes.summary {
-        Some(summary) if cfg!(not(feature = "flagdata-test-hooks")) => summary,
-        _ if request.casa_row_selection
+        Some(summary) => summary,
+        None if request.casa_row_selection
             && (time_selection != FlagTimeSelection::Global
                 || (request.selection.timerange.is_none()
                     && request.selection.msselect.is_none())) =>
         {
             summarize_flags(ms, rows, cancellation)?
         }
-        _ => {
+        None => {
             let summary_rows = selected_rows(ms, request, time_selection, None)?;
             summarize_flags(ms, &summary_rows.rows, cancellation)?
         }

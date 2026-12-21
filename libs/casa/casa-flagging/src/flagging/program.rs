@@ -195,6 +195,12 @@ pub(super) fn run_ms_single(
     } else if changes.already_persisted {
         report_cancellation = None;
     }
+    #[cfg(feature = "flagdata-test-hooks")]
+    let mut changes = changes;
+    #[cfg(feature = "flagdata-test-hooks")]
+    {
+        changes.summary = None;
+    }
     let report = report_after(
         ms,
         request,
@@ -660,6 +666,10 @@ fn stage_ms_program_request(
             time_selection,
             &mut changes,
         );
+        #[cfg(feature = "flagdata-test-hooks")]
+        {
+            changes.summary = None;
+        }
     }
     let changed_rows = std::mem::take(&mut changes.changed_row_indices);
     let changed_flag_rows = changes.changed_flag_row_rows;
