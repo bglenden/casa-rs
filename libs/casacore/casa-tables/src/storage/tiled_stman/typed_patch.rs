@@ -511,6 +511,27 @@ fn write_full_rows_tile_f32(
     }
 }
 
+/// Source payload for patching whole 2-D `Bool` cells in place.
+#[derive(Clone, Copy)]
+enum BoolPatchSource<'a> {
+    Unpacked(&'a [bool]),
+    Constant(bool),
+    RowConstants(&'a [bool]),
+    PackedBits { row_bytes: usize, bytes: &'a [u8] },
+}
+
+impl BoolPatchSource<'_> {
+    #[inline]
+    fn row_value(&self, sample: usize, elem: usize) -> bool {
+        match self {
+            Self::Unpacked(values) => values[sample + elem],
+            Self::Constant(value) => *value,
+            Self::RowConstants(rows) => rows[sample],
+            Self::PackedBits { .. } => unreachable!("packed source handled before element lookup"),
+        }
+    }
+}
+
 /// Direct in-place full-cell row patcher for single-column `TiledShapeStMan`
 /// and `TiledColumnStMan` 2-D `Bool` columns (e.g. `FLAG`).
 pub(crate) struct PreparedTiledBoolRowsPatch {
@@ -530,13 +551,41 @@ impl PreparedTiledBoolRowsPatch {
             values.len(),
             "Bool",
         )?;
+        self.apply_source(BoolPatchSource::Unpacked(values))
+    }
+
+    pub(crate) fn apply_constant(self, value: bool) -> Result<(), StorageError> {
+        self.apply_source(BoolPatchSource::Constant(value))
+    }
+
+    pub(crate) fn apply_row_constants(self, row_values: &[bool]) -> Result<(), StorageError> {
+        check_patch_len(1, self.expected_rows, row_values.len(), "BoolRowConstants")?;
+        self.apply_source(BoolPatchSource::RowConstants(row_values))
+    }
+
+    pub(crate) fn apply_packed_bits(
+        self,
+        row_bytes: usize,
+        bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        let min_row_bytes = (self.cell_shape[0] * self.cell_shape[1]).div_ceil(8);
+        if row_bytes != min_row_bytes {
+            return Err(StorageError::FormatMismatch(format!(
+                "tiled BoolPackedBits expected row_bytes={min_row_bytes}, got {row_bytes}"
+            )));
+        }
+        check_patch_len(row_bytes, self.expected_rows, bytes.len(), "BoolPackedBits")?;
+        self.apply_source(BoolPatchSource::PackedBits { row_bytes, bytes })
+    }
+
+    fn apply_source(self, source: BoolPatchSource<'_>) -> Result<(), StorageError> {
         for (cube, cube_patches) in self.cubes {
             patch_cube_full_rows_bool(
                 &self.table_path,
                 self.dm_seq_nr,
                 &cube,
                 &cube_patches,
-                values,
+                source,
                 self.max_run_bytes,
             )?;
         }
@@ -589,12 +638,158 @@ fn pack_bool_slice_aligned(dst: &mut [u8], src: &[bool]) {
     }
 }
 
+fn try_patch_bool_tile_packed_bytes(
+    tile_buf: &mut [u8],
+    source: BoolPatchSource<'_>,
+    row_patches: &[RowPatch],
+    skip_read: bool,
+    [n_corr, t_corr, t_chan, t_row, tile_ch_lo, actual_chan]: [usize; 6],
+) -> bool {
+    if t_corr != n_corr {
+        return false;
+    }
+    if let BoolPatchSource::Constant(value) = source
+        && skip_read
+    {
+        tile_buf.fill(if value { 0xFF } else { 0x00 });
+        return true;
+    }
+    if !(t_chan * t_corr).is_multiple_of(8) || !(actual_chan * n_corr).is_multiple_of(8) {
+        return false;
+    }
+    let dst_row_stride = (t_chan * t_corr) / 8;
+    let chunk_bytes = (actual_chan * n_corr) / 8;
+    match source {
+        BoolPatchSource::Constant(value) => {
+            let fill = if value { 0xFF } else { 0x00 };
+            for patch in row_patches {
+                let dst = (patch.pos_in_cube % t_row) * dst_row_stride;
+                tile_buf[dst..dst + chunk_bytes].fill(fill);
+            }
+            true
+        }
+        BoolPatchSource::RowConstants(row_values) => {
+            for patch in row_patches {
+                let fill = if row_values[patch.sample] { 0xFF } else { 0x00 };
+                let dst = (patch.pos_in_cube % t_row) * dst_row_stride;
+                tile_buf[dst..dst + chunk_bytes].fill(fill);
+            }
+            true
+        }
+        BoolPatchSource::PackedBits { row_bytes, bytes } => {
+            if !(tile_ch_lo * n_corr).is_multiple_of(8) {
+                return false;
+            }
+            let src_chan_off = (tile_ch_lo * n_corr) / 8;
+            for patch in row_patches {
+                let src = patch.sample * row_bytes + src_chan_off;
+                let dst = (patch.pos_in_cube % t_row) * dst_row_stride;
+                tile_buf[dst..dst + chunk_bytes].copy_from_slice(&bytes[src..src + chunk_bytes]);
+            }
+            true
+        }
+        BoolPatchSource::Unpacked(_) => false,
+    }
+}
+
+fn patch_bool_tile_unpacked(
+    tile_buf: &mut [u8],
+    unpacked: &mut [u8],
+    source: BoolPatchSource<'_>,
+    row_patches: &[RowPatch],
+    skip_read: bool,
+    [
+        n_corr,
+        n_chan,
+        t_corr,
+        t_chan,
+        t_row,
+        tile_corr_lo,
+        tile_corr_hi,
+        tile_ch_lo,
+        actual_chan,
+    ]: [usize; 9],
+) {
+    if !skip_read {
+        unpack_bool_bits(tile_buf, unpacked);
+    }
+    if t_corr == n_corr {
+        let row_elems = actual_chan * n_corr;
+        for patch in row_patches {
+            let local_row = patch.pos_in_cube % t_row;
+            let dst_start = local_row * t_chan * t_corr;
+            match source {
+                BoolPatchSource::Unpacked(values) => {
+                    let src_start = (patch.sample * n_chan + tile_ch_lo) * n_corr;
+                    for (dst, &flag) in unpacked[dst_start..dst_start + row_elems]
+                        .iter_mut()
+                        .zip(&values[src_start..src_start + row_elems])
+                    {
+                        *dst = u8::from(flag);
+                    }
+                }
+                BoolPatchSource::Constant(value) => {
+                    unpacked[dst_start..dst_start + row_elems].fill(u8::from(value));
+                }
+                BoolPatchSource::RowConstants(row_values) => {
+                    unpacked[dst_start..dst_start + row_elems]
+                        .fill(u8::from(row_values[patch.sample]));
+                }
+                BoolPatchSource::PackedBits { row_bytes, bytes } => {
+                    let src_row = &bytes[patch.sample * row_bytes..(patch.sample + 1) * row_bytes];
+                    let bit_base = tile_ch_lo * n_corr;
+                    for (k, dst) in unpacked[dst_start..dst_start + row_elems]
+                        .iter_mut()
+                        .enumerate()
+                    {
+                        let bit = bit_base + k;
+                        *dst = (src_row[bit >> 3] >> (bit & 7)) & 1;
+                    }
+                }
+            }
+        }
+    } else {
+        let tile_ch_hi = tile_ch_lo + actual_chan;
+        for patch in row_patches {
+            let local_row = patch.pos_in_cube % t_row;
+            for ch in tile_ch_lo..tile_ch_hi {
+                let dst_base = (local_row * t_chan + (ch - tile_ch_lo)) * t_corr;
+                for corr in tile_corr_lo..tile_corr_hi {
+                    let val = match source {
+                        BoolPatchSource::PackedBits { row_bytes, bytes } => {
+                            let bit = ch * n_corr + corr;
+                            let src_row =
+                                &bytes[patch.sample * row_bytes..(patch.sample + 1) * row_bytes];
+                            (src_row[bit >> 3] >> (bit & 7)) & 1
+                        }
+                        other => {
+                            let elem = if matches!(other, BoolPatchSource::Unpacked(_)) {
+                                (ch * n_corr) + corr
+                            } else {
+                                0
+                            };
+                            let sample = if matches!(other, BoolPatchSource::Unpacked(_)) {
+                                patch.sample * n_chan * n_corr
+                            } else {
+                                patch.sample
+                            };
+                            u8::from(other.row_value(sample, elem))
+                        }
+                    };
+                    unpacked[dst_base + (corr - tile_corr_lo)] = val;
+                }
+            }
+        }
+    }
+    write_bool_bits_from_bytes(tile_buf, 0, unpacked);
+}
+
 fn patch_cube_full_rows_bool(
     table_path: &Path,
     dm_seq_nr: u32,
     cube: &TsmCubeInfo,
     cube_patches: &[RowPatch],
-    values: &[bool],
+    source: BoolPatchSource<'_>,
     max_run_bytes: usize,
 ) -> Result<(), StorageError> {
     let [n_corr, n_chan, n_rows] = [cube.cube_shape[0], cube.cube_shape[1], cube.cube_shape[2]];
@@ -613,7 +808,7 @@ fn patch_cube_full_rows_bool(
     } else {
         sorted_storage.as_slice()
     };
-    let mut unpacked = vec![0u8; nrpixels];
+    let mut unpacked = Vec::new();
     let mut writer = TileRunWriter::new(file, cube.file_offset as u64, bucket_size, max_run_bytes);
     let mut apply_tile = |work: FullTileWork, skip_read: bool, tile_buf: &mut [u8]| {
         let (_, ref range) = row_tiles[work.row_range_idx];
@@ -622,46 +817,47 @@ fn patch_cube_full_rows_bool(
         let actual_chan = (tile_ch_lo + t_chan).min(n_chan) - tile_ch_lo;
         let tile_corr_lo = work.corr_tile * t_corr;
         let tile_corr_hi = (tile_corr_lo + t_corr).min(n_corr);
-        let contiguous_samples = skip_read
-            && row_patches
-                .windows(2)
-                .all(|pair| pair[1].sample == pair[0].sample + 1);
-        if skip_read && contiguous_samples && t_corr == n_corr && t_chan == n_chan {
-            let start = row_patches[0].sample * n_chan * n_corr;
-            pack_bool_slice_aligned(tile_buf, &values[start..start + nrpixels]);
+        if try_patch_bool_tile_packed_bytes(
+            tile_buf,
+            source,
+            row_patches,
+            skip_read,
+            [n_corr, t_corr, t_chan, t_row, tile_ch_lo, actual_chan],
+        ) {
             return;
         }
-        if !skip_read {
-            unpack_bool_bits(tile_buf, &mut unpacked);
-        }
-        if t_corr == n_corr {
-            let row_elems = actual_chan * n_corr;
-            for patch in row_patches {
-                let local_row = patch.pos_in_cube % t_row;
-                let src_start = (patch.sample * n_chan + tile_ch_lo) * n_corr;
-                let dst_start = local_row * t_chan * t_corr;
-                for (dst, &flag) in unpacked[dst_start..dst_start + row_elems]
-                    .iter_mut()
-                    .zip(&values[src_start..src_start + row_elems])
-                {
-                    *dst = u8::from(flag);
-                }
-            }
-        } else {
-            let tile_ch_hi = tile_ch_lo + actual_chan;
-            for patch in row_patches {
-                let local_row = patch.pos_in_cube % t_row;
-                for ch in tile_ch_lo..tile_ch_hi {
-                    let dst_base = (local_row * t_chan + (ch - tile_ch_lo)) * t_corr;
-                    let src_base = (patch.sample * n_chan + ch) * n_corr;
-                    for corr in tile_corr_lo..tile_corr_hi {
-                        unpacked[dst_base + (corr - tile_corr_lo)] =
-                            u8::from(values[src_base + corr]);
-                    }
-                }
+        if let BoolPatchSource::Unpacked(values) = source {
+            let contiguous_samples = skip_read
+                && row_patches
+                    .windows(2)
+                    .all(|pair| pair[1].sample == pair[0].sample + 1);
+            if skip_read && contiguous_samples && t_corr == n_corr && t_chan == n_chan {
+                let start = row_patches[0].sample * n_chan * n_corr;
+                pack_bool_slice_aligned(tile_buf, &values[start..start + nrpixels]);
+                return;
             }
         }
-        write_bool_bits_from_bytes(tile_buf, 0, &unpacked);
+        if unpacked.len() != nrpixels {
+            unpacked.resize(nrpixels, 0);
+        }
+        patch_bool_tile_unpacked(
+            tile_buf,
+            &mut unpacked,
+            source,
+            row_patches,
+            skip_read,
+            [
+                n_corr,
+                n_chan,
+                t_corr,
+                t_chan,
+                t_row,
+                tile_corr_lo,
+                tile_corr_hi,
+                tile_ch_lo,
+                actual_chan,
+            ],
+        );
     };
     for (row_range_idx, &(row_tile_idx, ref range)) in row_tiles.iter().enumerate() {
         let row_patches = &patches[range.clone()];

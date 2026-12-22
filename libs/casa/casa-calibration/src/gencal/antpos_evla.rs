@@ -2,6 +2,7 @@
 //! The VLA baseline-correction archive and antenna move history.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use casa_core::{ArrayValue, ScalarValue, Value, quanta::time::MvTime};
@@ -59,13 +60,33 @@ pub(super) fn resolve(
     let agent = crate::calibration_service::agent(Duration::from_secs(30), ssl_cert_file)
         .map_err(invalid)?;
     let query = |scheme, year| agent.get(format!("{scheme}://{ARCHIVE}{year}")).call();
-    let scheme = match query("http", FIRST_EVLA_YEAR) {
-        Ok(_) => "http",
-        // Some institutional proxies permit CONNECT only for HTTPS. The
-        // archive serves the same data through the encrypted endpoint.
-        Err(ureq::Error::Io(_)) if query("https", FIRST_EVLA_YEAR).is_ok() => "https",
-        Err(_) => return Ok(None),
-    };
+    let (scheme, first_text) =
+        match query("http", FIRST_EVLA_YEAR) {
+            Ok(mut response) => {
+                let text = response.body_mut().read_to_string().map_err(|source| {
+                    GencalError::VlaArchive {
+                        url: format!("http://{ARCHIVE}{FIRST_EVLA_YEAR}"),
+                        source: Box::new(source),
+                    }
+                })?;
+                ("http", text)
+            }
+            // Some institutional proxies permit CONNECT only for HTTPS. The
+            // archive serves the same data through the encrypted endpoint.
+            Err(ureq::Error::Io(_)) => match query("https", FIRST_EVLA_YEAR) {
+                Ok(mut response) => {
+                    let text = response.body_mut().read_to_string().map_err(|source| {
+                        GencalError::VlaArchive {
+                            url: format!("https://{ARCHIVE}{FIRST_EVLA_YEAR}"),
+                            source: Box::new(source),
+                        }
+                    })?;
+                    ("https", text)
+                }
+                Err(_) => return Ok(None),
+            },
+            Err(_) => return Ok(None),
+        };
     let unix_seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(invalid)?
@@ -73,13 +94,23 @@ pub(super) fn resolve(
     let year = MvTime::from_mjd_seconds(unix_seconds + 40_587.0 * 86_400.0).year();
     // CASA's archive comparison is based on its whole-second YMD string.
     let observed = MvTime::from_mjd_seconds(start.as_mjd_seconds().round());
-    for correction_year in FIRST_EVLA_YEAR..=year {
+    accumulate(
+        &mut antennas,
+        observed,
+        time_limit,
+        FIRST_EVLA_YEAR,
+        &first_text,
+    )?;
+    let remaining_years: Vec<i32> = ((FIRST_EVLA_YEAR + 1)..=year).collect();
+    let fetched = fetch_archive_years(&remaining_years, |correction_year| {
         let failure = |source| GencalError::VlaArchive {
             url: format!("{scheme}://{ARCHIVE}{correction_year}"),
             source: Box::new(source),
         };
         let mut response = query(scheme, correction_year).map_err(failure)?;
-        let text = response.body_mut().read_to_string().map_err(failure)?;
+        response.body_mut().read_to_string().map_err(failure)
+    })?;
+    for (correction_year, text) in fetched {
         accumulate(&mut antennas, observed, time_limit, correction_year, &text)?;
     }
     let mut selected = Vec::new();
@@ -247,6 +278,50 @@ fn parse_date(year: i32, date: &str, clock: &str) -> Option<MvTime> {
     ))
 }
 
+fn fetch_archive_years(
+    years: &[i32],
+    fetch: impl Fn(i32) -> Result<String, GencalError> + Sync,
+) -> Result<Vec<(i32, String)>, GencalError> {
+    if years.is_empty() {
+        return Ok(Vec::new());
+    }
+    let next = AtomicUsize::new(0);
+    let workers = years.len().min(18);
+    let chunks: Vec<Vec<(usize, Result<String, GencalError>)>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        if idx >= years.len() {
+                            break;
+                        }
+                        local.push((idx, fetch(years[idx])));
+                    }
+                    local
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("archive fetch thread panicked"))
+            .collect()
+    });
+    let mut ordered: Vec<Option<Result<String, GencalError>>> =
+        (0..years.len()).map(|_| None).collect();
+    for chunk in chunks {
+        for (idx, result) in chunk {
+            ordered[idx] = Some(result);
+        }
+    }
+    let mut out = Vec::with_capacity(years.len());
+    for (&year, entry) in years.iter().zip(ordered) {
+        out.push((year, entry.expect("every year fetched")?));
+    }
+    Ok(out)
+}
+
 fn invalid(detail: impl std::fmt::Display) -> GencalError {
     GencalError::InvalidRequest(format!("VLA baseline corrections: {detail}"))
 }
@@ -281,5 +356,42 @@ mod tests {
     fn parses_the_live_archives_posting_times_past_midnight() {
         let extended = parse_date(2016, "SEP26", "25:51").unwrap();
         assert_eq!(extended, parse_date(2016, "SEP27", "01:51").unwrap());
+    }
+
+    #[test]
+    fn fetch_archive_years_runs_in_parallel_and_preserves_order() {
+        assert!(
+            fetch_archive_years(&[], |_| panic!("unused"))
+                .unwrap()
+                .is_empty()
+        );
+        let years: Vec<i32> = (2011..=2014).collect();
+        let barrier = std::sync::Barrier::new(years.len());
+        let fetched = fetch_archive_years(&years, |year| {
+            barrier.wait();
+            Ok(format!("year={year}"))
+        })
+        .unwrap();
+        assert_eq!(
+            fetched,
+            years
+                .into_iter()
+                .map(|year| (year, format!("year={year}")))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn fetch_archive_years_returns_first_error_in_ascending_year_order() {
+        let years: Vec<i32> = (2011..=2016).collect();
+        let err = fetch_archive_years(&years, |year| {
+            if year == 2013 || year == 2015 {
+                Err(invalid(format!("boom {year}")))
+            } else {
+                Ok(String::new())
+            }
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("boom 2013"), "got {err}");
     }
 }

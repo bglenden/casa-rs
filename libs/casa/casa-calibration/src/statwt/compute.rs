@@ -101,6 +101,11 @@ pub(super) enum SampleBatch<'a> {
         values: &'a [Complex32],
         flags: &'a [bool],
     },
+    PackedOwned {
+        shape: [usize; 2],
+        values: Vec<Complex32>,
+        flags: Vec<bool>,
+    },
     PerRow(Vec<Samples>),
 }
 
@@ -120,13 +125,26 @@ impl SampleBatch<'_> {
                     flags: &flags[rows.start * stride..rows.end * stride],
                 }
             }
+            Self::PackedOwned {
+                shape,
+                values,
+                flags,
+            } => {
+                let stride = shape[0] * shape[1];
+                GroupSamples::Packed {
+                    shape: *shape,
+                    stride,
+                    values: &values[rows.start * stride..rows.end * stride],
+                    flags: &flags[rows.start * stride..rows.end * stride],
+                }
+            }
             Self::PerRow(samples) => GroupSamples::PerRow(&samples[rows]),
         }
     }
 
     fn packed_shape(&self) -> Option<[usize; 2]> {
         match self {
-            Self::PackedRef { shape, .. } => Some(*shape),
+            Self::PackedRef { shape, .. } | Self::PackedOwned { shape, .. } => Some(*shape),
             Self::PerRow(_) => None,
         }
     }
@@ -269,6 +287,18 @@ impl PackedUpdates {
         frontier_tile: Option<usize>,
         row_tile: usize,
     ) -> Self {
+        self.drain_sorted_before_min(frontier_tile, row_tile, 0)
+    }
+
+    /// Like [`Self::drain_sorted_before`], but defers partial flushes with
+    /// fewer than `min_rows` rows so `TileRunWriter` writes large aligned runs
+    /// and `gather_indices` does not repeatedly copy a large tail.
+    pub(super) fn drain_sorted_before_min(
+        &mut self,
+        frontier_tile: Option<usize>,
+        row_tile: usize,
+        min_rows: usize,
+    ) -> Self {
         if self.rows.is_empty() {
             return Self::empty(self.shape);
         }
@@ -292,7 +322,7 @@ impl PackedUpdates {
             }
             _ => order.len(),
         };
-        if split == 0 {
+        if split == 0 || (split < order.len() && split < min_rows) {
             return Self::empty(self.shape);
         }
         if split == order.len() && sorted {

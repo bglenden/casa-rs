@@ -15,7 +15,7 @@ use crate::device::Buffer;
 /// drops if it was made with stage timing: the work is counted before it is
 /// dispatched, so after a failure the counts include work the device never
 /// did, and `failed` says so. `predicted` counts the samples of
-/// `Work::Predict` dispatches among `samples`. Also the host's
+/// prediction and residual dispatches among `samples`. Also the host's
 /// preparation time and its waits for the device, and the device's time.
 #[derive(Default)]
 pub(super) struct Usage {
@@ -118,6 +118,11 @@ pub(super) struct Bucket {
     /// Optional tile-relative `[x0, y0]` origin of a `40×40` hot centre for
     /// single-lane fixed-point TG hotspot accumulation.
     pub(super) hot_tile: Option<[u32; 2]>,
+    /// True when this bucket enables `FC_CACHE_TAP` (`threadgroup(2)` CF tap
+    /// caching across `gather -> spread` in `residual` / `predict_and_grid_residual`).
+    pub(super) cache_tap: bool,
+    /// Per-SIMD-group `float2` slot stride for `threadgroup(2)` tap caching.
+    pub(super) tap_stride: usize,
 }
 
 /// One ring slot: the buffers of one sub-block and the command using them.
@@ -130,6 +135,12 @@ pub(super) struct Slot {
     pub(super) range: Range<usize>,
     pub(super) capacity: usize,
     pub(super) npol: usize,
+    /// True when every kernel table referenced in this sub-block is separable
+    /// real (`dense == 0`), allowing the `ilv28` fixed-point layout.
+    pub(super) all_separable: bool,
+    /// True when every kernel table is standard separable `7×7` (`os = 100`)
+    /// Spheroidal with `GridEdge::Whole`, `UnitSum`, and `Even` symmetry.
+    pub(super) all_spheroidal7: bool,
     pub(super) records: Buffer,
     pub(super) values: Buffer,
     pub(super) weights: Buffer,
@@ -141,11 +152,16 @@ pub(super) struct Slot {
     /// Bucketed sample index permutation (`u32` per sample) for W-plane
     /// support bucketing.
     pub(super) order: Buffer,
+    /// UV-tiled sample index scatter list (`u32` per `(sample, tile)` overlap),
+    /// allocated lazily only when UV-tiling activates.
+    pub(super) tile_order: Buffer,
     /// Per-`(plane, gpol, term)` fixed-point scale snapshot (`2^(30 - exp)`)
     /// retained for the duration of this slot's GPU command.
     pub(super) scales: Buffer,
     /// Reusable host staging for bucket descriptors of the active sub-block.
     pub(super) buckets: Vec<Bucket>,
+    /// Reusable UV-tiled dispatch plan for the active sub-block.
+    pub(super) tile_plan: super::tile::TilePlan,
 }
 
 /// Host staging headroom for per-slot bucket vectors, `fold_commands`, and

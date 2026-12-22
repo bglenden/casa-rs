@@ -37,17 +37,26 @@ mod device;
 mod dirty;
 #[cfg(all(target_os = "macos", not(coverage)))]
 mod records;
+mod svd_budget;
 #[cfg(not(all(target_os = "macos", not(coverage))))]
 mod unavailable;
 
 use casa_imaging_operator::{AccumulatorLayout, ConvolutionFunctionSet};
 
+pub use svd_budget::{svd22_extra_bytes, svd22_model_extra_bytes};
+
 #[cfg(all(target_os = "macos", not(coverage)))]
-pub use backend::{CommandToken, DeviceKernels, MetalBackend, ParallelFor};
+pub use backend::{
+    CommandToken, DeviceKernels, DirectFillScratch, DirectFillWork, DirectRingFiller, DirectSlice,
+    MetalBackend, MetalTuning, ParallelFor, uv_tile_order_max_bytes,
+};
 /// The rows and noise terms [`MetalBackend::add_cell_noise`] reads.
 pub use casa_numerics::cell_noise::{MetalNoiseRow, MetalNoiseTerm};
 #[cfg(not(all(target_os = "macos", not(coverage))))]
-pub use unavailable::{CommandToken, DeviceKernels, MetalBackend, ParallelFor};
+pub use unavailable::{
+    CommandToken, DeviceKernels, DirectFillScratch, DirectFillWork, DirectRingFiller, DirectSlice,
+    MetalBackend, MetalTuning, ParallelFor, uv_tile_order_max_bytes,
+};
 
 /// Two pre-scaled output-plane forward gathers for one placed sample of a
 /// fused linear-cube residual pass ([`MetalBackend::linear_cube_residual`]).

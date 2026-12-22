@@ -21,8 +21,8 @@ use super::tfcrop::{
 };
 use super::tile_scan::{
     BitGrid, CompactFlagUpdate, PackedBlock, PackedBlockBuffers, ScanEvent,
-    build_compact_flag_update, extend_bitpacked_baseline, probe_packed_complex32,
-    resolve_spw_channels, visit_packed_blocks, write_compact_updates,
+    adaptive_tile_scan_block_rows, build_compact_flag_update, extend_bitpacked_baseline,
+    probe_packed_complex32, resolve_spw_channels, visit_packed_blocks_sized, write_compact_updates,
 };
 use super::{
     ChangeSet, ChannelSelection, FlagDataRequest, FlagSummary, FlaggingError,
@@ -76,15 +76,56 @@ impl TfcropGroupData {
         let n_chan = self.meta.n_chan;
         let n_sel_chan = self.meta.selected_chans.as_ref().map_or(n_chan, Vec::len);
         let base_bit = t * n_corr * n_chan;
+        let proj_stride = self.meta.n_times * n_sel_chan;
+        let time_base = t * n_sel_chan;
+        if self.meta.selected_chans.is_none()
+            && self.meta.projections.len() == n_corr
+            && self
+                .meta
+                .projections
+                .iter()
+                .enumerate()
+                .all(|(i, &p)| matches!(p, ClipProjection::Stored(c) if c == i))
+        {
+            self.total_samples += n_corr * n_chan;
+            let (d_row, f_row) = block.row_slices(row_slot);
+            let metric = self.meta.metric;
+            for k in 0..n_chan {
+                let row_off = k * n_corr;
+                for c in 0..n_corr {
+                    if f_row[row_off + c] {
+                        self.orig_flags.set(base_bit + c * n_chan + k);
+                        self.orig_flagged_samples += 1;
+                    }
+                    let v = d_row[row_off + c];
+                    let re = f64::from(v.re);
+                    let im = f64::from(v.im);
+                    let amp = match metric {
+                        Some(ClipMetric::Amplitude) | None => {
+                            if re.is_finite() && im.is_finite() {
+                                (re * re + im * im).sqrt()
+                            } else {
+                                re.hypot(im)
+                            }
+                        }
+                        Some(m) => m.apply64(Complex64::new(re, im)),
+                    };
+                    self.amps[c * proj_stride + time_base + k] = amp as f32;
+                }
+            }
+            return;
+        }
         if let Some(chans) = &self.meta.selected_chans {
-            for c in 0..n_corr {
-                let c_base = base_bit + c * n_chan;
-                for k in 0..n_chan {
+            for k in 0..n_chan {
+                for c in 0..n_corr {
                     if block.flag(row_slot, c, k) {
-                        self.orig_flags.set(c_base + k);
+                        self.orig_flags.set(base_bit + c * n_chan + k);
                     }
                 }
-                self.total_samples += chans.len();
+            }
+            self.total_samples += n_corr * chans.len();
+            for c in 0..n_corr {
+                let c_base = base_bit + c * n_chan;
                 for &k in chans {
                     if self.orig_flags.get(c_base + k) {
                         self.orig_flagged_samples += 1;
@@ -93,18 +134,15 @@ impl TfcropGroupData {
             }
         } else {
             self.total_samples += n_corr * n_chan;
-            for c in 0..n_corr {
-                let c_base = base_bit + c * n_chan;
-                for k in 0..n_chan {
+            for k in 0..n_chan {
+                for c in 0..n_corr {
                     if block.flag(row_slot, c, k) {
-                        self.orig_flags.set(c_base + k);
+                        self.orig_flags.set(base_bit + c * n_chan + k);
                         self.orig_flagged_samples += 1;
                     }
                 }
             }
         }
-        let proj_stride = self.meta.n_times * n_sel_chan;
-        let time_base = t * n_sel_chan;
         for (p_idx, &proj) in self.meta.projections.iter().enumerate() {
             let dst = &mut self.amps
                 [p_idx * proj_stride + time_base..p_idx * proj_stride + time_base + n_sel_chan];
@@ -120,7 +158,12 @@ impl TfcropGroupData {
         }
     }
 
-    fn fit_and_extend(&mut self, options: &TfcropOptions, request: &FlagDataRequest) {
+    fn fit_and_extend(
+        &mut self,
+        options: &TfcropOptions,
+        request: &FlagDataRequest,
+        parallel_inner: bool,
+    ) {
         let n_times = self.meta.n_times;
         let n_corr = self.meta.n_corr;
         let n_chan = self.meta.n_chan;
@@ -148,6 +191,7 @@ impl TfcropGroupData {
                     direction,
                     cutoff,
                     options,
+                    parallel_inner,
                     &self.orig_flags,
                     &mut self.mod_flags,
                 );
@@ -255,6 +299,7 @@ fn fit_direction(
     direction: TfcropDirection,
     cutoff: f64,
     options: &TfcropOptions,
+    parallel_inner: bool,
     orig_flags: &BitGrid,
     mod_flags: &mut BitGrid,
 ) {
@@ -357,6 +402,60 @@ fn fit_direction(
             tfcrop_fit_piecewise_poly(&avg_dat, &mut avg_flag, options.max_pieces, 4, true)
         }
     };
+
+    if parallel_inner && n1 >= 64 {
+        let flagged_rows: Vec<Vec<usize>> = (0..n1)
+            .into_par_iter()
+            .map_init(
+                || (vec![0.0f32; n0], vec![false; n0]),
+                |(normalized, flags), i1| {
+                    normalized.fill(0.0);
+                    for i0 in 0..n0 {
+                        let (t, ki) = coords(i0, i1);
+                        let flagged = is_flagged(t, ki, mod_flags);
+                        flags[i0] = flagged;
+                        if !flagged {
+                            normalized[i0] = amps[t * n_sel_chan + ki] / avg_fit[i0];
+                        }
+                    }
+                    let mut previous_sd = 0.0f32;
+                    let mut sd = 0.0f32;
+                    for _ in 0..5 {
+                        sd = tfcrop_std_about_mean(normalized, flags, 1.0);
+                        for i0 in 0..n0 {
+                            if !flags[i0] && (normalized[i0] - 1.0).abs() > cutoff as f32 * sd {
+                                flags[i0] = true;
+                            }
+                        }
+                        if (previous_sd - sd).abs() < 0.1 {
+                            break;
+                        }
+                        previous_sd = sd;
+                    }
+                    tfcrop_window_flags(normalized, None, flags, options, cutoff as f32 * sd);
+                    flags
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i0, &f)| {
+                            if !f {
+                                return None;
+                            }
+                            let (t, ki) = coords(i0, i1);
+                            (!is_flagged(t, ki, mod_flags)).then_some(i0)
+                        })
+                        .collect()
+                },
+            )
+            .collect();
+        for (i1, hits) in flagged_rows.into_iter().enumerate() {
+            for i0 in hits {
+                let (t, ki) = coords(i0, i1);
+                let k = selected_chans.map_or(ki, |ch| ch[ki]);
+                mod_flags.set(t * row_stride + write_corr * n_chan + k);
+            }
+        }
+        return;
+    }
 
     let mut normalized = vec![0.0f32; n0];
     let mut flags = vec![false; n0];
@@ -593,45 +692,82 @@ pub(super) fn try_tfcrop_tile_scan_impl(
             }
         }
         events.sort_unstable_by_key(|ev| ev.ms_row);
+        let block_rows = pass_metas
+            .first()
+            .map_or(super::tile_scan::TILE_SCAN_BLOCK_ROWS, |m| {
+                adaptive_tile_scan_block_rows(m.n_corr, m.n_chan, cols.subtract.is_some())
+            });
         let mut groups: Vec<TfcropGroupData> =
             pass_metas.into_iter().map(TfcropGroupData::new).collect();
         let mut buckets: Vec<Vec<(usize, usize)>> = vec![Vec::new(); groups.len()];
-        let ok = visit_packed_blocks(
+        let mut active_gids: Vec<usize> = Vec::new();
+        let ok = visit_packed_blocks_sized(
             ms,
             cols,
             &events,
             &group_ddids,
+            block_rows,
             request.cancellation.as_ref(),
             |mapped, block| {
+                active_gids.clear();
                 for &(row_slot, ev) in mapped {
-                    buckets[ev.group_id].push((ev.time_slot, row_slot));
+                    let b = &mut buckets[ev.group_id];
+                    if b.is_empty() {
+                        active_gids.push(ev.group_id);
+                    }
+                    b.push((ev.time_slot, row_slot));
                 }
-                groups
-                    .par_iter_mut()
-                    .zip(buckets.par_iter_mut())
-                    .for_each(|(group, rows)| {
-                        if rows.is_empty() {
-                            return;
-                        }
-                        for &(time_slot, row_slot) in rows.iter() {
-                            group.ingest_row(time_slot, row_slot, &block);
-                        }
-                        rows.clear();
-                    });
+                active_gids.sort_unstable();
+                let mut tasks: Vec<(&mut TfcropGroupData, &mut Vec<(usize, usize)>)> =
+                    Vec::with_capacity(active_gids.len());
+                let mut g_rest = groups.as_mut_slice();
+                let mut b_rest = buckets.as_mut_slice();
+                let mut base = 0usize;
+                for &gid in &active_gids {
+                    let (_gs, gt) = g_rest.split_at_mut(gid - base);
+                    let (g, ga) = gt.split_first_mut().expect("valid gid");
+                    g_rest = ga;
+                    let (_bs, bt) = b_rest.split_at_mut(gid - base);
+                    let (b, ba) = bt.split_first_mut().expect("valid gid");
+                    b_rest = ba;
+                    base = gid + 1;
+                    tasks.push((g, b));
+                }
+                tasks.into_par_iter().for_each(|(group, rows)| {
+                    for &(time_slot, row_slot) in rows.iter() {
+                        group.ingest_row(time_slot, row_slot, &block);
+                    }
+                    rows.clear();
+                });
                 Ok(())
             },
         )?;
         if !ok {
             return Ok(None);
         }
+        let parallel_inner = groups.len() < rayon::current_num_threads() * 2;
         groups
             .par_iter_mut()
-            .for_each(|group| group.fit_and_extend(options, request));
+            .for_each(|group| group.fit_and_extend(options, request, parallel_inner));
 
-        for group in &groups {
-            total_samples += group.total_samples;
-            orig_flagged_samples += group.orig_flagged_samples;
-            total_changed_samples += group.collect_updates(&mut deferred_updates);
+        let collected: Vec<(usize, usize, usize, Vec<CompactFlagUpdate>)> = groups
+            .par_iter()
+            .map(|group| {
+                let mut local = Vec::new();
+                let changed = group.collect_updates(&mut local);
+                (
+                    group.total_samples,
+                    group.orig_flagged_samples,
+                    changed,
+                    local,
+                )
+            })
+            .collect();
+        for (samples, orig_flagged, changed, updates) in collected {
+            total_samples += samples;
+            orig_flagged_samples += orig_flagged;
+            total_changed_samples += changed;
+            deferred_updates.extend(updates);
         }
     }
     // Defer all table mutations until every read pass has finished so

@@ -7,7 +7,9 @@ pub(super) mod catalogue;
 #[cfg(feature = "msv4")]
 pub(super) mod creation_metadata;
 mod cursor;
+mod grid_view;
 pub(super) mod held;
+pub(in crate::observation_io) use grid_view::{GridView, NO_GRID_ROW};
 mod index;
 pub(super) mod integrations;
 mod main_rows;

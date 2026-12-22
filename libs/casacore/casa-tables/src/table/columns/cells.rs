@@ -132,6 +132,29 @@ impl<'a> TableColumn<'a> {
         self.read_packed_2d_cells(row_indices, false)
     }
 
+    /// Read a uniform two-dimensional `Bool` column selection directly in
+    /// casacore's LSB-first packed bit layout (`[axis0, channel]` per row,
+    /// byte-aligned rows) without unpacking to `Vec<bool>` or populating the
+    /// row cache.
+    ///
+    /// Returns `Ok(None)` when the storage manager is not `TiledShapeStMan`,
+    /// the column is not `Bool`, the table has pending edits, cells differ in
+    /// shape, or row/channel tile bit widths are not byte-aligned.
+    ///
+    /// # Errors
+    /// A selected row is out of bounds or the storage read fails.
+    pub fn read_packed_bool_bits_uncached(
+        &self,
+        row_indices: &[usize],
+    ) -> Result<Option<PackedBoolBits2D>, TableError> {
+        for &row in row_indices {
+            self.table.require_row_index_without_loading_rows(row)?;
+        }
+        self.table
+            .inner
+            .read_packed_bool_bits_uncached(&self.column, row_indices)
+    }
+
     /// Read as in [`Self::packed_2d_cells_uncached`], but decode Complex32
     /// storage directly into a Complex64 result. Other supported element
     /// types retain their normal representation.

@@ -446,8 +446,8 @@ pub(super) struct HanningNoiseInputs<'a> {
 pub(super) struct HanningNoiseOutputs<'a> {
     pub(super) weight: &'a mut Vec<f32>,
     pub(super) sigma: &'a mut Vec<f32>,
-    pub(super) weight_spec: &'a mut Vec<f32>,
-    pub(super) sigma_spec: &'a mut Vec<f32>,
+    pub(super) weight_spec: Option<&'a mut Vec<f32>>,
+    pub(super) sigma_spec: Option<&'a mut Vec<f32>>,
 }
 
 /// Filter calibrated weight and observed sigma per row matching `hanning::statistics` bit-for-bit.
@@ -458,43 +458,247 @@ pub(super) fn hanning_filter_noise_strip(
     let out_chans = inputs.bins.len();
     let out_corr = inputs.dims.out_corr;
     let out_row_len = out_chans * out_corr;
-    outputs.weight.resize(inputs.dims.n * out_corr, 0.0);
-    outputs.sigma.resize(inputs.dims.n * out_corr, 0.0);
-    outputs.weight_spec.resize(inputs.dims.n * out_row_len, 0.0);
-    outputs.sigma_spec.resize(inputs.dims.n * out_row_len, 0.0);
+    let n = inputs.dims.n;
+    outputs.weight.resize(n * out_corr, 0.0);
+    outputs.sigma.resize(n * out_corr, 0.0);
+    let need_ws = outputs.weight_spec.is_some();
+    let need_ss = outputs.sigma_spec.is_some();
+    if let Some(ws) = outputs.weight_spec.as_deref_mut() {
+        ws.resize(n * out_row_len, 0.0);
+    }
+    if let Some(ss) = outputs.sigma_spec.as_deref_mut() {
+        ss.resize(n * out_row_len, 0.0);
+    }
 
     let contiguous_unit = bins_are_contiguous_unit(inputs.bins, inputs.dims.span_start);
-    if let Some(chunk_rows) = hanning_chunk_rows(inputs.dims.n, out_row_len) {
-        outputs
-            .weight
-            .par_chunks_mut(chunk_rows * out_corr)
-            .zip(outputs.sigma.par_chunks_mut(chunk_rows * out_corr))
-            .zip(outputs.weight_spec.par_chunks_mut(chunk_rows * out_row_len))
-            .zip(outputs.sigma_spec.par_chunks_mut(chunk_rows * out_row_len))
-            .enumerate()
-            .for_each(|(chunk_idx, (((w_chunk, s_chunk), ws_chunk), ss_chunk))| {
-                let base_row = chunk_idx * chunk_rows;
-                for (offset, (((w_s, s_s), ws), ss)) in w_chunk
-                    .chunks_exact_mut(out_corr)
-                    .zip(s_chunk.chunks_exact_mut(out_corr))
-                    .zip(ws_chunk.chunks_exact_mut(out_row_len))
-                    .zip(ss_chunk.chunks_exact_mut(out_row_len))
-                    .enumerate()
-                {
-                    filter_row_pair(inputs, base_row + offset, contiguous_unit, w_s, s_s, ws, ss);
-                }
-            });
+    let scalar_uniform = inputs.weight_spec.is_none()
+        && inputs.sigma_spec.is_none()
+        && contiguous_unit
+        && !matches!(inputs.source, HanningNoiseSource::CalibratedAndObserved);
+    let run_row = |row: usize,
+                   w_s: &mut [f32],
+                   s_s: &mut [f32],
+                   ws: Option<&mut [f32]>,
+                   ss: Option<&mut [f32]>| {
+        if scalar_uniform {
+            filter_row_scalar_uniform(inputs, row, w_s, s_s, ws, ss);
+        } else {
+            filter_row_pair(inputs, row, contiguous_unit, w_s, s_s, ws, ss);
+        }
+    };
+    let parallel_elements = if need_ws || need_ss {
+        out_row_len
     } else {
-        for (row, (((w_s, s_s), ws), ss)) in outputs
+        out_corr
+    };
+    if let Some(chunk_rows) = hanning_chunk_rows(n, parallel_elements) {
+        let ws_opt = outputs.weight_spec.as_deref_mut();
+        let ss_opt = outputs.sigma_spec.as_deref_mut();
+        match (ws_opt, ss_opt) {
+            (Some(ws_all), Some(ss_all)) => {
+                outputs
+                    .weight
+                    .par_chunks_mut(chunk_rows * out_corr)
+                    .zip(outputs.sigma.par_chunks_mut(chunk_rows * out_corr))
+                    .zip(ws_all.par_chunks_mut(chunk_rows * out_row_len))
+                    .zip(ss_all.par_chunks_mut(chunk_rows * out_row_len))
+                    .enumerate()
+                    .for_each(|(chunk_idx, (((w_chunk, s_chunk), ws_chunk), ss_chunk))| {
+                        let base_row = chunk_idx * chunk_rows;
+                        for (offset, (((w_s, s_s), ws), ss)) in w_chunk
+                            .chunks_exact_mut(out_corr)
+                            .zip(s_chunk.chunks_exact_mut(out_corr))
+                            .zip(ws_chunk.chunks_exact_mut(out_row_len))
+                            .zip(ss_chunk.chunks_exact_mut(out_row_len))
+                            .enumerate()
+                        {
+                            run_row(base_row + offset, w_s, s_s, Some(ws), Some(ss));
+                        }
+                    });
+            }
+            (Some(ws_all), None) => {
+                outputs
+                    .weight
+                    .par_chunks_mut(chunk_rows * out_corr)
+                    .zip(outputs.sigma.par_chunks_mut(chunk_rows * out_corr))
+                    .zip(ws_all.par_chunks_mut(chunk_rows * out_row_len))
+                    .enumerate()
+                    .for_each(|(chunk_idx, ((w_chunk, s_chunk), ws_chunk))| {
+                        let base_row = chunk_idx * chunk_rows;
+                        for (offset, ((w_s, s_s), ws)) in w_chunk
+                            .chunks_exact_mut(out_corr)
+                            .zip(s_chunk.chunks_exact_mut(out_corr))
+                            .zip(ws_chunk.chunks_exact_mut(out_row_len))
+                            .enumerate()
+                        {
+                            run_row(base_row + offset, w_s, s_s, Some(ws), None);
+                        }
+                    });
+            }
+            (None, Some(ss_all)) => {
+                outputs
+                    .weight
+                    .par_chunks_mut(chunk_rows * out_corr)
+                    .zip(outputs.sigma.par_chunks_mut(chunk_rows * out_corr))
+                    .zip(ss_all.par_chunks_mut(chunk_rows * out_row_len))
+                    .enumerate()
+                    .for_each(|(chunk_idx, ((w_chunk, s_chunk), ss_chunk))| {
+                        let base_row = chunk_idx * chunk_rows;
+                        for (offset, ((w_s, s_s), ss)) in w_chunk
+                            .chunks_exact_mut(out_corr)
+                            .zip(s_chunk.chunks_exact_mut(out_corr))
+                            .zip(ss_chunk.chunks_exact_mut(out_row_len))
+                            .enumerate()
+                        {
+                            run_row(base_row + offset, w_s, s_s, None, Some(ss));
+                        }
+                    });
+            }
+            (None, None) => {
+                outputs
+                    .weight
+                    .par_chunks_mut(chunk_rows * out_corr)
+                    .zip(outputs.sigma.par_chunks_mut(chunk_rows * out_corr))
+                    .enumerate()
+                    .for_each(|(chunk_idx, (w_chunk, s_chunk))| {
+                        let base_row = chunk_idx * chunk_rows;
+                        for (offset, (w_s, s_s)) in w_chunk
+                            .chunks_exact_mut(out_corr)
+                            .zip(s_chunk.chunks_exact_mut(out_corr))
+                            .enumerate()
+                        {
+                            run_row(base_row + offset, w_s, s_s, None, None);
+                        }
+                    });
+            }
+        }
+    } else {
+        let mut ws_opt = outputs.weight_spec.as_deref_mut();
+        let mut ss_opt = outputs.sigma_spec.as_deref_mut();
+        for (row, (w_s, s_s)) in outputs
             .weight
             .chunks_exact_mut(out_corr)
             .zip(outputs.sigma.chunks_exact_mut(out_corr))
-            .zip(outputs.weight_spec.chunks_exact_mut(out_row_len))
-            .zip(outputs.sigma_spec.chunks_exact_mut(out_row_len))
             .enumerate()
         {
-            filter_row_pair(inputs, row, contiguous_unit, w_s, s_s, ws, ss);
+            let ws = ws_opt
+                .as_deref_mut()
+                .map(|buf| &mut buf[row * out_row_len..(row + 1) * out_row_len]);
+            let ss = ss_opt
+                .as_deref_mut()
+                .map(|buf| &mut buf[row * out_row_len..(row + 1) * out_row_len]);
+            run_row(row, w_s, s_s, ws, ss);
         }
+    }
+}
+
+/// Bit-exact fast path when every channel in a row shares one weight/sigma
+/// (no `WEIGHT_SPECTRUM` or `SIGMA_SPECTRUM`, contiguous unit bins, single
+/// noise source). Hoists the triplet division out of the channel loop.
+fn filter_row_scalar_uniform(
+    inputs: &HanningNoiseInputs<'_>,
+    row: usize,
+    out_w_scalar: &mut [f32],
+    out_s_scalar: &mut [f32],
+    mut out_w_spec: Option<&mut [f32]>,
+    mut out_s_spec: Option<&mut [f32]>,
+) {
+    let dims = inputs.dims;
+    let out_chans = inputs.bins.len();
+    let out_corr = dims.out_corr;
+    if out_chans == 0 {
+        out_w_scalar.fill(0.0);
+        out_s_scalar.fill(0.0);
+        return;
+    }
+    let in_corr = dims.in_corr;
+    let in_row_len = dims.span_len * in_corr;
+    let flag_row = &inputs.flags[row * in_row_len..(row + 1) * in_row_len];
+    let sw_row = &inputs.scalar_weight[row * out_corr..(row + 1) * out_corr];
+    let ss_row = &inputs.scalar_sigma[row * out_corr..(row + 1) * out_corr];
+    for c in 0..out_corr {
+        let in_c = inputs.corr_axes.map_or(c, |axes| axes[c]);
+        let w = match inputs.source {
+            HanningNoiseSource::CalibratedOnly => sw_row[c],
+            HanningNoiseSource::ObservedOnly => weight_from_sigma(ss_row[c]),
+            HanningNoiseSource::Unit => 1.0,
+            HanningNoiseSource::CalibratedAndObserved => unreachable!("guarded by scalar_uniform"),
+        };
+        let edge_s = sigma_from_weight(w);
+        let (w_nonpos, interior_w) = filter_triplet([w, w, w], [false, false, false]);
+        let interior_s = sigma_from_weight(interior_w);
+        let (mut w_sum, mut w_usum, mut w_ucnt) = (0.0_f32, 0.0_f32, 0_usize);
+        let (mut s_sum, mut s_usum, mut s_ucnt) = (0.0_f32, 0.0_f32, 0_usize);
+        if let Some(ws) = out_w_spec.as_deref_mut() {
+            ws[c] = w;
+        }
+        if let Some(ss) = out_s_spec.as_deref_mut() {
+            ss[c] = edge_s;
+        }
+        w_sum += w;
+        s_sum += edge_s;
+        if out_chans > 1 {
+            let mut fl = flag_row[in_c];
+            let mut fc = flag_row[in_corr + in_c];
+            let has_spec = out_w_spec.is_some() || out_s_spec.is_some();
+            if has_spec {
+                for ch in 1..(out_chans - 1) {
+                    let fn_flag = flag_row[(ch + 1) * in_corr + in_c];
+                    let dst = ch * out_corr + c;
+                    if let Some(ws) = out_w_spec.as_deref_mut() {
+                        ws[dst] = interior_w;
+                    }
+                    if let Some(ss) = out_s_spec.as_deref_mut() {
+                        ss[dst] = interior_s;
+                    }
+                    w_sum += interior_w;
+                    s_sum += interior_s;
+                    if !(w_nonpos || fl || fc || fn_flag) {
+                        w_usum += interior_w;
+                        w_ucnt += 1;
+                        s_usum += interior_s;
+                        s_ucnt += 1;
+                    }
+                    fl = fc;
+                    fc = fn_flag;
+                }
+            } else {
+                // No spectral outputs requested: avoid per-channel writes and
+                // accumulate the exact unflagged interior count in order.
+                for ch in 1..(out_chans - 1) {
+                    let fn_flag = flag_row[(ch + 1) * in_corr + in_c];
+                    w_sum += interior_w;
+                    s_sum += interior_s;
+                    if !(w_nonpos || fl || fc || fn_flag) {
+                        w_usum += interior_w;
+                        w_ucnt += 1;
+                        s_usum += interior_s;
+                        s_ucnt += 1;
+                    }
+                    fl = fc;
+                    fc = fn_flag;
+                }
+            }
+            let last = (out_chans - 1) * out_corr + c;
+            if let Some(ws) = out_w_spec.as_deref_mut() {
+                ws[last] = w;
+            }
+            if let Some(ss) = out_s_spec.as_deref_mut() {
+                ss[last] = edge_s;
+            }
+            w_sum += w;
+            s_sum += edge_s;
+        }
+        out_w_scalar[c] = if w_ucnt == 0 {
+            w_sum / out_chans as f32
+        } else {
+            w_usum / w_ucnt as f32
+        };
+        out_s_scalar[c] = if s_ucnt == 0 {
+            s_sum / out_chans as f32
+        } else {
+            s_usum / s_ucnt as f32
+        };
     }
 }
 
@@ -504,8 +708,8 @@ fn filter_row_pair(
     contiguous_unit: bool,
     out_w_scalar: &mut [f32],
     out_s_scalar: &mut [f32],
-    out_w_spec: &mut [f32],
-    out_s_spec: &mut [f32],
+    mut out_w_spec: Option<&mut [f32]>,
+    mut out_s_spec: Option<&mut [f32]>,
 ) {
     let dims = inputs.dims;
     let out_chans = inputs.bins.len();
@@ -589,8 +793,12 @@ fn filter_row_pair(
                 sigma_from_weight(o_out)
             };
             let dst = ch * out_corr + c;
-            out_w_spec[dst] = w_out;
-            out_s_spec[dst] = s_out;
+            if let Some(ws) = out_w_spec.as_deref_mut() {
+                ws[dst] = w_out;
+            }
+            if let Some(ss) = out_s_spec.as_deref_mut() {
+                ss[dst] = s_out;
+            }
             w_sum += w_out;
             s_sum += s_out;
             wl = wc;
@@ -766,10 +974,38 @@ mod tests {
                 &mut HanningNoiseOutputs {
                     weight: &mut w_out,
                     sigma: &mut s_out,
-                    weight_spec: &mut ws_out,
-                    sigma_spec: &mut ss_out,
+                    weight_spec: Some(&mut ws_out),
+                    sigma_spec: Some(&mut ss_out),
                 },
             );
+            let (mut w_scalar_only, mut s_scalar_only) = (Vec::new(), Vec::new());
+            hanning_filter_noise_strip(
+                &HanningNoiseInputs {
+                    scalar_weight: &sw_sel,
+                    scalar_sigma: &ss_sel,
+                    weight_spec: with_spectra.then_some(weight_spec_in.as_slice()),
+                    sigma_spec: with_spectra.then_some(sigma_spec_in.as_slice()),
+                    flags: &flag_in,
+                    bins: &bins,
+                    corr_axes,
+                    dims,
+                    source,
+                },
+                &mut HanningNoiseOutputs {
+                    weight: &mut w_scalar_only,
+                    sigma: &mut s_scalar_only,
+                    weight_spec: None,
+                    sigma_spec: None,
+                },
+            );
+            assert_eq!(w_scalar_only.len(), w_out.len());
+            assert_eq!(s_scalar_only.len(), s_out.len());
+            for (got, exp) in w_scalar_only.iter().zip(&w_out) {
+                assert_eq!(got.to_bits(), exp.to_bits());
+            }
+            for (got, exp) in s_scalar_only.iter().zip(&s_out) {
+                assert_eq!(got.to_bits(), exp.to_bits());
+            }
             let mut vis_out = Vec::new();
             hanning_smooth_strip(
                 &vis_in,

@@ -179,6 +179,11 @@ pub(super) fn check_payload(
             MeasurementSetMutationColumnValues::BoolGrid { cell_shape, .. } => {
                 check_cell_bytes(cell_shape[0].saturating_mul(cell_shape[1]))?;
             }
+            MeasurementSetMutationColumnValues::BoolConstant { cell_shape, .. }
+            | MeasurementSetMutationColumnValues::BoolRowConstants { cell_shape, .. }
+            | MeasurementSetMutationColumnValues::BoolPackedGrid { cell_shape, .. } => {
+                check_cell_bytes(cell_shape[0].saturating_mul(cell_shape[1]).div_ceil(8))?;
+            }
             MeasurementSetMutationColumnValues::Float32Vec1D { cell_len, .. } => {
                 check_cell_bytes(cell_len.saturating_mul(size_of::<f32>()))?;
             }

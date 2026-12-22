@@ -45,7 +45,8 @@ pub(super) struct FoldParams {
     pub(super) term_base: u32,
     pub(super) active_terms: u32,
     pub(super) tile_count: u32,
-    pub(super) _pad: u32,
+    /// `1` when reading `lo`/`hi` from the `ilv28` cell-interleaved layout.
+    pub(super) ilv28: u32,
 }
 
 const _: () = {
@@ -328,7 +329,7 @@ impl MetalBackend {
                     term_base: key.term_base,
                     active_terms: key.active_terms,
                     tile_count: chunk.len() as u32,
-                    _pad: 0,
+                    ilv28: 0,
                 };
                 // SAFETY: Metal copies both `params` and `chunk` bytes during
                 // the call (`chunk` <= 256 * 16 = 4,096 B).

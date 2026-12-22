@@ -93,7 +93,7 @@ const _: () = {
     assert!(size_of::<SampleRecord>() == crate::SAMPLE_BYTES);
     assert!(size_of::<TableRecord>() == 16);
     assert!(size_of::<RouteTable>() == 52);
-    assert!(size_of::<Params>() == 336);
+    assert!(size_of::<Params>() == 360);
     assert!(size_of::<PredictOutRecord>() == 16);
     assert!(size_of::<PredictOutRecord>() <= crate::SOURCE_BYTES);
     assert!(size_of::<LinearPairRecord>() == crate::SOURCE_BYTES);
@@ -221,7 +221,17 @@ pub(crate) struct Params {
     pub bucket_offset: u32,
     /// 1: indirect sample index through `order[bucket_offset + pos]`.
     pub use_order: u32,
-    pub _pad: u32,
+    /// Fixed-point layout: `0` planar SoA, `1` `ilv28` (4-pol, 2+3 terms),
+    /// `2` `ilv46` (1-pol, `ilv4` data + `ilv6` PSF).
+    pub ilv28: u32,
+    /// Inclusive low `[x, y]` UV-tile clip corner when `FC_TILED` is true.
+    pub uv_clip_low: [u32; 2],
+    /// Exclusive high `[x, y]` UV-tile clip corner when `FC_TILED` is true.
+    pub uv_clip_high: [u32; 2],
+    /// Per-SIMD-group `float2` tap-cache stride when `FC_CACHE_TAP` is true.
+    pub tap_cache_stride: u32,
+    /// Explicit trailing padding keeping `Params` 8-byte aligned (360 bytes).
+    pub _pad_tile: u32,
 }
 
 /// The [`Params::stride`] that spreads an accumulating dispatch of
@@ -675,6 +685,109 @@ pub(crate) fn prepare(
     );
 }
 
+/// Cached per-table invariants for [`prepare_standard_one`], eliminating
+/// `HashMap` lookups and virtual calls when filling from a uniform kernel set.
+#[derive(Clone, Copy)]
+pub(crate) struct StandardTableInfo {
+    pub index: u32,
+    pub oversampling: u16,
+    pub half_support: [u16; 2],
+    pub dense: bool,
+    pub adj_conj: [bool; 2],
+    pub pred_conj: [bool; 2],
+}
+
+/// Build one `Standard` (`GridEdge::Whole`, `UnitSum`,
+/// `HermitianSymmetry::Even`, `Mode::Data | Mode::Psf`) [`SampleRecord`],
+/// reusing `located` when supplied instead of re-running
+/// [`GridGeometry::locate`].
+///
+/// Returns `(record, whole, predicts, has_ramp)`.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_standard_one(
+    geometry: &GridGeometry,
+    shape: [usize; 2],
+    cx: i64,
+    origin_layout: &AccumulatorLayout,
+    tile_full_clip: [[i32; 2]; 2],
+    adjoint_hp: bool,
+    model_hp: bool,
+    has_adjoint: bool,
+    has_model: bool,
+    plane: u32,
+    model_plane: u32,
+    placement: &Placement,
+    located: Option<CellLocation>,
+    table: StandardTableInfo,
+    forward_index: u32,
+    forward_oversampling: u16,
+    forward_half_support: [u16; 2],
+    forward_dense: bool,
+) -> (SampleRecord, bool, bool, bool) {
+    let has_ramp = placement.gradient != [0.0; 2] && (table.dense || forward_dense);
+    let location =
+        located.unwrap_or_else(|| geometry.locate(placement.u, placement.v, table.oversampling));
+    let prediction = if table.oversampling == forward_oversampling {
+        location
+    } else {
+        geometry.locate(placement.u, placement.v, forward_oversampling)
+    };
+    let w_positive = placement.w > 0.0;
+    let prediction_w_positive = placement.prediction_w_positive;
+    let whole = geometry.fits(location, table.half_support);
+    let predicts = has_model && geometry.fits(prediction, forward_half_support);
+
+    let adj_reflect = adjoint_hp && location.x < cx;
+    let pred_reflect = model_hp && prediction.x < cx;
+    let origin_reflect = if has_adjoint {
+        adj_reflect
+    } else {
+        pred_reflect
+    };
+    let loc_use = if origin_reflect {
+        reflect_even_location(location, shape, table.oversampling)
+    } else {
+        location
+    };
+    let pred_loc_use = if pred_reflect {
+        reflect_even_location(prediction, shape, forward_oversampling)
+    } else {
+        prediction
+    };
+    let adj_conj = table.adj_conj[usize::from(w_positive)] ^ adj_reflect;
+    let pred_conj = table.pred_conj[usize::from(prediction_w_positive)] ^ pred_reflect;
+    let origin = tile_origin(origin_layout, loc_use, table.half_support, whole);
+    let [clip_low, clip_high] = if whole { tile_full_clip } else { [[0; 2]; 2] };
+    let flags = u32::from(w_positive)
+        | (u32::from(prediction_w_positive) << 1)
+        | if predicts { PREDICTS } else { 0 }
+        | if adj_conj { CONJUGATE_ADJOINT } else { 0 }
+        | if pred_conj { CONJUGATE_FORWARD } else { 0 }
+        | if adj_reflect { CONJUGATE_VALUE } else { 0 }
+        | if pred_reflect { CONJUGATE_PREDICTED } else { 0 }
+        | if has_adjoint && has_model && (adj_reflect != pred_reflect) {
+            REFLECT_PREDICTION_ANCHOR
+        } else {
+            0
+        };
+    let record = SampleRecord {
+        origin,
+        fine: [loc_use.ox, loc_use.oy],
+        plane,
+        model_plane,
+        table: table.index,
+        prediction_table: forward_index,
+        prediction_fine: [pred_loc_use.ox, pred_loc_use.oy],
+        spectral: placement.spectral,
+        flags,
+        gradient: placement.gradient,
+        clip_low,
+        clip_high,
+    };
+    (record, whole, predicts, has_ramp)
+}
+
 /// Fast monomorphized path for `Standard` (`GridEdge::Whole`, `UnitSum`,
 /// `HermitianSymmetry::Even`, `Mode::Data | Mode::Psf`): zero virtual calls
 /// per sample, no norm lookups, no clipped-kernel recomputation.
@@ -734,73 +847,45 @@ fn prepare_standard(
         };
         let table = cached.table;
         let forward = cached.forward;
-        if placement.gradient != [0.0; 2] && (table.dense || forward.dense) {
-            dirty.has_ramp = true;
-        }
-        let location = geometry.locate(placement.u, placement.v, table.oversampling);
-        let prediction = if table.oversampling == forward.oversampling {
-            location
-        } else {
-            geometry.locate(placement.u, placement.v, forward.oversampling)
-        };
         let w_positive = placement.w > 0.0;
-        let prediction_w_positive = placement.prediction_w_positive;
-        let whole = geometry.fits(location, table.half_support);
-        let predicts = has_model && geometry.fits(prediction, forward.half_support);
-
-        let adj_reflect = adjoint_hp && location.x < cx;
-        let pred_reflect = model_hp && prediction.x < cx;
-        let origin_reflect = if has_adjoint {
-            adj_reflect
-        } else {
-            pred_reflect
-        };
-        let loc_use = if origin_reflect {
-            reflect_even_location(location, shape, table.oversampling)
-        } else {
-            location
-        };
-        let pred_loc_use = if pred_reflect {
-            reflect_even_location(prediction, shape, forward.oversampling)
-        } else {
-            prediction
-        };
-        let adj_conj = cached.adj_conj[usize::from(w_positive)] ^ adj_reflect;
-        let pred_conj = cached.pred_conj[usize::from(prediction_w_positive)] ^ pred_reflect;
-        let origin = tile_origin(origin_layout, loc_use, table.half_support, whole);
-        let [clip_low, clip_high] = if whole { tile_full_clip } else { [[0; 2]; 2] };
         let plane = targets.adjoint.as_ref().map_or(0, |(layout, _)| {
             layout.planes().local(placement.plane) as u32
         });
         let model_plane = targets
             .model
             .map_or(0, |layout| layout.planes().local(placement.plane) as u32);
-        let flags = u32::from(w_positive)
-            | (u32::from(prediction_w_positive) << 1)
-            | if predicts { PREDICTS } else { 0 }
-            | if adj_conj { CONJUGATE_ADJOINT } else { 0 }
-            | if pred_conj { CONJUGATE_FORWARD } else { 0 }
-            | if adj_reflect { CONJUGATE_VALUE } else { 0 }
-            | if pred_reflect { CONJUGATE_PREDICTED } else { 0 }
-            | if has_adjoint && has_model && (adj_reflect != pred_reflect) {
-                REFLECT_PREDICTION_ANCHOR
-            } else {
-                0
-            };
-        records[local] = SampleRecord {
-            origin,
-            fine: [loc_use.ox, loc_use.oy],
+        let (record_val, whole, predicts, has_ramp) = prepare_standard_one(
+            geometry,
+            shape,
+            cx,
+            origin_layout,
+            tile_full_clip,
+            adjoint_hp,
+            model_hp,
+            has_adjoint,
+            has_model,
             plane,
             model_plane,
-            table: table.index,
-            prediction_table: forward.index,
-            prediction_fine: [pred_loc_use.ox, pred_loc_use.oy],
-            spectral: placement.spectral,
-            flags,
-            gradient: placement.gradient,
-            clip_low,
-            clip_high,
-        };
+            placement,
+            None,
+            StandardTableInfo {
+                index: table.index,
+                oversampling: table.oversampling,
+                half_support: table.half_support,
+                dense: table.dense,
+                adj_conj: cached.adj_conj,
+                pred_conj: cached.pred_conj,
+            },
+            forward.index,
+            forward.oversampling,
+            forward.half_support,
+            forward.dense,
+        );
+        if has_ramp {
+            dirty.has_ramp = true;
+        }
+        let origin = record_val.origin;
+        records[local] = record_val;
         if has_adjoint && whole {
             let lo_x = origin[0] as u32;
             let lo_y = origin[1] as u32;
@@ -894,6 +979,14 @@ fn prepare_general(
         inverse
     });
     let mut dirty_run = PlaneDirtyRun::new(dirty);
+    let (data_terms, psf_term_len) = targets.adjoint.as_ref().map_or((0, 0), |(_, terms)| {
+        (
+            terms.len(),
+            targets.psf_terms.as_ref().map_or(0, Range::len),
+        )
+    });
+    let mut sumwt_run = (rule == KernelNormalisation::UnitSum)
+        .then(|| SumwtRun::new(mueller.grid_pols(), data_terms, psf_term_len));
     let mut last: Option<CachedKey<'_>> = None;
     let mode = targets.mode;
     let has_adjoint = targets.adjoint.is_some();
@@ -954,24 +1047,43 @@ fn prepare_general(
         if let (Some((layout, terms)), Some(sumwt), true) =
             (&targets.adjoint, sumwt.as_deref_mut(), weighs)
         {
-            accumulate_sumwt(
-                cf,
-                placement,
-                mode,
-                location,
-                table,
-                kept,
-                conjugate,
-                rule,
-                &adjoint_routes[usize::from(w_positive)],
-                block.weights_of(index),
-                layout,
-                plane,
-                terms,
-                targets.psf_terms.as_ref(),
-                &mut powers,
-                sumwt,
-            );
+            if let Some(run) = sumwt_run.as_mut()
+                && kept.is_none()
+            {
+                run.add(
+                    plane,
+                    w_positive,
+                    placement.spectral,
+                    block.weights_of(index),
+                    &adjoint_routes,
+                    layout,
+                    terms,
+                    targets.psf_terms.as_ref(),
+                    sumwt,
+                );
+            } else {
+                if let Some(run) = sumwt_run.as_mut() {
+                    run.flush(layout, terms, targets.psf_terms.as_ref(), sumwt);
+                }
+                accumulate_sumwt(
+                    cf,
+                    placement,
+                    mode,
+                    location,
+                    table,
+                    kept,
+                    conjugate,
+                    rule,
+                    &adjoint_routes[usize::from(w_positive)],
+                    block.weights_of(index),
+                    layout,
+                    plane,
+                    terms,
+                    targets.psf_terms.as_ref(),
+                    &mut powers,
+                    sumwt,
+                );
+            }
         }
         let mut norm_slice = None;
         if rule == KernelNormalisation::KernelSum
@@ -1009,6 +1121,11 @@ fn prepare_general(
         }
     }
     dirty_run.flush(dirty);
+    if let (Some(mut run), Some((layout, terms)), Some(sumwt)) =
+        (sumwt_run, &targets.adjoint, sumwt)
+    {
+        run.flush(layout, terms, targets.psf_terms.as_ref(), sumwt);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

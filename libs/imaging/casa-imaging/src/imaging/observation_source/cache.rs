@@ -40,6 +40,296 @@ pub(crate) struct CacheStats {
     pub(crate) spills: usize,
 }
 
+/// Bitwise-exact compact weight storage for a [`CompactBlock`].
+enum CompactWeights {
+    Uniform(u32),
+    PerRow(Box<[u32]>),
+    PerRowPol(Box<[u32]>),
+    PerChannel(Box<[u32]>),
+    Rle {
+        values: Box<[u32]>,
+        lens: Box<[u32]>,
+    },
+    Full(Box<[f32]>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WeightPlan {
+    Uniform(u32),
+    PerRow,
+    PerRowPol,
+    PerChannel,
+    Rle(usize),
+    Full,
+}
+
+impl WeightPlan {
+    fn heap_bytes(self, rows: usize, channels: usize, correlations: usize) -> usize {
+        match self {
+            Self::Uniform(_) => 0,
+            Self::PerRow => rows * size_of::<u32>(),
+            Self::PerRowPol => rows * correlations * size_of::<u32>(),
+            Self::PerChannel => rows * channels * size_of::<u32>(),
+            Self::Rle(runs) => runs * 2 * size_of::<u32>(),
+            Self::Full => rows * channels * correlations * size_of::<f32>(),
+        }
+    }
+}
+
+impl CompactWeights {
+    fn classify(block: &NativeBlock) -> WeightPlan {
+        let rows = block.len();
+        let channels = block.channels();
+        let correlations = block.correlations();
+        let total_cells = rows * channels * correlations;
+        if total_cells == 0 {
+            return WeightPlan::Uniform(0);
+        }
+        let first_bits = block.row(0, 0).weights[0].to_bits();
+        let (mut uniform, mut per_row, mut per_row_pol, mut per_channel) = (true, true, true, true);
+        for row_idx in 0..rows {
+            let rw = block.row(0, row_idx).weights;
+            let row_first = rw[0].to_bits();
+            uniform &= row_first == first_bits;
+            for ch in 0..channels {
+                let base = ch * correlations;
+                let ch_first = rw[base].to_bits();
+                per_row &= ch_first == row_first;
+                for pol in 0..correlations {
+                    let bits = rw[base + pol].to_bits();
+                    uniform &= bits == first_bits;
+                    per_row &= bits == row_first;
+                    per_row_pol &= bits == rw[pol].to_bits();
+                    per_channel &= bits == ch_first;
+                }
+            }
+            if !uniform && !per_row && !per_row_pol && !per_channel {
+                break;
+            }
+        }
+        if uniform {
+            return WeightPlan::Uniform(first_bits);
+        }
+        if per_row {
+            return WeightPlan::PerRow;
+        }
+        if per_row_pol {
+            return WeightPlan::PerRowPol;
+        }
+        let best_bytes = if per_channel {
+            rows * channels * size_of::<u32>()
+        } else {
+            total_cells * size_of::<f32>()
+        };
+        let runs = count_weight_runs(block, best_bytes / (2 * size_of::<u32>()));
+        if let Some(runs) = runs
+            && runs * 2 * size_of::<u32>() < best_bytes
+        {
+            return WeightPlan::Rle(runs);
+        }
+        if per_channel {
+            WeightPlan::PerChannel
+        } else {
+            WeightPlan::Full
+        }
+    }
+
+    fn from_block(block: &NativeBlock, plan: WeightPlan) -> Self {
+        let rows = block.len();
+        let channels = block.channels();
+        let correlations = block.correlations();
+        let total_cells = rows * channels * correlations;
+        match plan {
+            WeightPlan::Uniform(bits) => Self::Uniform(bits),
+            WeightPlan::PerRow => {
+                let mut out = Vec::with_capacity(rows);
+                for row_idx in 0..rows {
+                    out.push(block.row(0, row_idx).weights[0].to_bits());
+                }
+                Self::PerRow(out.into_boxed_slice())
+            }
+            WeightPlan::PerRowPol => {
+                let mut out = Vec::with_capacity(rows * correlations);
+                for row_idx in 0..rows {
+                    let rw = block.row(0, row_idx).weights;
+                    out.extend(rw[..correlations].iter().map(|w| w.to_bits()));
+                }
+                Self::PerRowPol(out.into_boxed_slice())
+            }
+            WeightPlan::PerChannel => {
+                let mut out = Vec::with_capacity(rows * channels);
+                for row_idx in 0..rows {
+                    let rw = block.row(0, row_idx).weights;
+                    for ch in 0..channels {
+                        out.push(rw[ch * correlations].to_bits());
+                    }
+                }
+                Self::PerChannel(out.into_boxed_slice())
+            }
+            WeightPlan::Rle(runs) => {
+                let mut values = Vec::with_capacity(runs);
+                let mut lens = Vec::with_capacity(runs);
+                let mut cur_bits = block.row(0, 0).weights[0].to_bits();
+                let mut cur_len = 0u32;
+                for row_idx in 0..rows {
+                    for &w in block.row(0, row_idx).weights {
+                        let bits = w.to_bits();
+                        if cur_len > 0 && (bits != cur_bits || cur_len == u32::MAX) {
+                            values.push(cur_bits);
+                            lens.push(cur_len);
+                            cur_bits = bits;
+                            cur_len = 1;
+                        } else {
+                            cur_bits = bits;
+                            cur_len += 1;
+                        }
+                    }
+                }
+                if cur_len > 0 {
+                    values.push(cur_bits);
+                    lens.push(cur_len);
+                }
+                Self::Rle {
+                    values: values.into_boxed_slice(),
+                    lens: lens.into_boxed_slice(),
+                }
+            }
+            WeightPlan::Full => {
+                let mut out = Vec::with_capacity(total_cells);
+                for row_idx in 0..rows {
+                    out.extend_from_slice(block.row(0, row_idx).weights);
+                }
+                Self::Full(out.into_boxed_slice())
+            }
+        }
+    }
+
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Uniform(_) => 0,
+            Self::PerRow(w) | Self::PerRowPol(w) | Self::PerChannel(w) => {
+                w.len() * size_of::<u32>()
+            }
+            Self::Rle { values, lens } => (values.len() + lens.len()) * size_of::<u32>(),
+            Self::Full(w) => w.len() * size_of::<f32>(),
+        }
+    }
+
+    fn fill_into(
+        &self,
+        channels: usize,
+        correlations: usize,
+        total_cells: usize,
+        out: &mut Vec<f32>,
+    ) {
+        if total_cells == 0 {
+            return;
+        }
+        let cells_per_row = channels * correlations;
+        match self {
+            Self::Uniform(bits) => {
+                out.resize(out.len() + total_cells, f32::from_bits(*bits));
+            }
+            Self::PerRow(rows) => {
+                for &bits in rows {
+                    out.resize(out.len() + cells_per_row, f32::from_bits(bits));
+                }
+            }
+            Self::PerRowPol(row_pol) => {
+                for src in row_pol.chunks_exact(correlations) {
+                    let row_start = out.len();
+                    match correlations {
+                        1 => out.resize(row_start + channels, f32::from_bits(src[0])),
+                        2 => {
+                            out.extend_from_slice(&[
+                                f32::from_bits(src[0]),
+                                f32::from_bits(src[1]),
+                            ]);
+                            fill_pattern_doubling(out, row_start, 2, cells_per_row);
+                        }
+                        4 => {
+                            out.extend_from_slice(&[
+                                f32::from_bits(src[0]),
+                                f32::from_bits(src[1]),
+                                f32::from_bits(src[2]),
+                                f32::from_bits(src[3]),
+                            ]);
+                            fill_pattern_doubling(out, row_start, 4, cells_per_row);
+                        }
+                        _ => {
+                            out.extend(src.iter().copied().map(f32::from_bits));
+                            fill_pattern_doubling(out, row_start, correlations, cells_per_row);
+                        }
+                    }
+                }
+            }
+            Self::PerChannel(per_ch) => match correlations {
+                1 => out.extend(per_ch.iter().copied().map(f32::from_bits)),
+                2 => {
+                    for &bits in per_ch {
+                        let v = f32::from_bits(bits);
+                        out.extend_from_slice(&[v, v]);
+                    }
+                }
+                4 => {
+                    for &bits in per_ch {
+                        let v = f32::from_bits(bits);
+                        out.extend_from_slice(&[v, v, v, v]);
+                    }
+                }
+                _ => {
+                    for &bits in per_ch {
+                        out.resize(out.len() + correlations, f32::from_bits(bits));
+                    }
+                }
+            },
+            Self::Rle { values, lens } => {
+                for (&bits, &len) in values.iter().zip(lens.iter()) {
+                    out.resize(out.len() + len as usize, f32::from_bits(bits));
+                }
+            }
+            Self::Full(weights) => out.extend_from_slice(weights),
+        }
+    }
+}
+
+fn fill_pattern_doubling(out: &mut Vec<f32>, row_start: usize, mut filled: usize, target: usize) {
+    while filled < target {
+        let take = filled.min(target - filled);
+        out.extend_from_within(row_start..row_start + take);
+        filled += take;
+    }
+}
+
+fn count_weight_runs(block: &NativeBlock, limit: usize) -> Option<usize> {
+    if limit == 0 {
+        return None;
+    }
+    let mut runs = 0usize;
+    let mut cur_bits = 0u32;
+    let mut cur_len = 0u32;
+    for row_idx in 0..block.len() {
+        for &w in block.row(0, row_idx).weights {
+            let bits = w.to_bits();
+            if cur_len == 0 {
+                cur_bits = bits;
+                cur_len = 1;
+                runs = 1;
+            } else if bits == cur_bits && cur_len < u32::MAX {
+                cur_len += 1;
+            } else {
+                runs += 1;
+                if runs >= limit {
+                    return None;
+                }
+                cur_bits = bits;
+                cur_len = 1;
+            }
+        }
+    }
+    Some(runs)
+}
+
 /// Exact-sized compact representation of a read-only [`NativeBlock`].
 pub(super) struct CompactBlock {
     partition: u32,
@@ -51,7 +341,7 @@ pub(super) struct CompactBlock {
     freq_spectra: Box<[f64]>,
     freq_run_lens: Box<[u32]>,
     values: Box<[Complex32]>,
-    weights: Box<[f32]>,
+    weights: CompactWeights,
     flags_bits: Box<[u64]>,
 }
 
@@ -69,21 +359,30 @@ impl CompactBlock {
         runs
     }
 
+    #[cfg(test)]
     pub(super) fn estimate_bytes(block: &NativeBlock) -> usize {
+        Self::estimate_bytes_with_plan(block).0
+    }
+
+    fn estimate_bytes_with_plan(block: &NativeBlock) -> (usize, WeightPlan) {
         let rows = block.len();
         let domains = block.domains();
         let channels = block.channels();
         let correlations = block.correlations();
         let total_cells = rows * channels * correlations;
         let runs = Self::count_freq_runs(block);
-        channels * size_of::<u32>()
+        let plan = CompactWeights::classify(block);
+        let weight_bytes = plan.heap_bytes(rows, channels, correlations);
+        let bytes = channels * size_of::<u32>()
             + correlations * size_of::<u32>()
             + rows * size_of::<NativeRowHeader>()
             + rows * domains * size_of::<DomainProjection>()
             + runs * channels * size_of::<f64>()
             + runs * size_of::<u32>()
-            + total_cells * (size_of::<Complex32>() + size_of::<f32>())
-            + total_cells.div_ceil(64) * size_of::<u64>()
+            + total_cells * size_of::<Complex32>()
+            + weight_bytes
+            + total_cells.div_ceil(64) * size_of::<u64>();
+        (bytes, plan)
     }
 
     fn heap_bytes(&self) -> usize {
@@ -94,11 +393,17 @@ impl CompactBlock {
             + self.freq_spectra.len() * size_of::<f64>()
             + self.freq_run_lens.len() * size_of::<u32>()
             + self.values.len() * size_of::<Complex32>()
-            + self.weights.len() * size_of::<f32>()
+            + self.weights.heap_bytes()
             + self.flags_bits.len() * size_of::<u64>()
     }
 
+    #[cfg(test)]
     fn from_block(block: &NativeBlock) -> Self {
+        let plan = CompactWeights::classify(block);
+        Self::from_block_with_plan(block, plan)
+    }
+
+    fn from_block_with_plan(block: &NativeBlock, weight_plan: WeightPlan) -> Self {
         let rows_len = block.len();
         let domains = block.domains();
         let channels = block.channels();
@@ -111,7 +416,6 @@ impl CompactBlock {
         let mut freq_spectra = Vec::with_capacity(runs * channels);
         let mut freq_run_lens = Vec::with_capacity(runs);
         let mut values = Vec::with_capacity(total_cells);
-        let mut weights = Vec::with_capacity(total_cells);
         let mut flags_bits = vec![0u64; total_cells.div_ceil(64)];
         let mut prev_freqs: Option<&[f64]> = None;
         for row_idx in 0..rows_len {
@@ -135,7 +439,6 @@ impl CompactBlock {
             }
             rows.push(header);
             values.extend_from_slice(row0.values);
-            weights.extend_from_slice(row0.weights);
             pack_bits(row0.flags, &mut flags_bits, row_idx * cells_per_row);
         }
         Self {
@@ -148,11 +451,30 @@ impl CompactBlock {
             freq_spectra: freq_spectra.into_boxed_slice(),
             freq_run_lens: freq_run_lens.into_boxed_slice(),
             values: values.into_boxed_slice(),
-            weights: weights.into_boxed_slice(),
+            weights: CompactWeights::from_block(block, weight_plan),
             flags_bits: flags_bits.into_boxed_slice(),
         }
     }
 
+    /// Zero-copy view of the block's 1-bit LSB-first packed flags.
+    ///
+    /// Bit `row * (channels * correlations) + ch * correlations + pol` is `1`
+    /// when flagged. Intended both for [`Self::replay_into`] and for a direct
+    /// `CompactBlock -> Metal ring fill` bypass (Wave 2B) that reads
+    /// `values`, `weights`, `freq_spectra`/`freq_run_lens`, and `packed_flags`
+    /// without inflating flags 8× into `Vec<bool>` or expanding frequencies
+    /// per row.
+    #[inline]
+    pub(super) fn packed_flags(&self) -> PackedFlags<'_> {
+        PackedFlags(self.flags_bits.as_ref())
+    }
+
+    /// Inflate this compact block back into a reusable [`NativeBlock`] buffer.
+    ///
+    /// Callers that only need placement + Metal ring upload can avoid the 8×
+    /// `bool` flag expansion and per-row `freq_spectra` expansion by reading
+    /// [`Self::packed_flags`], `freq_spectra`/`freq_run_lens`, and
+    /// `CompactWeights` directly.
     pub(super) fn replay_into(&self, out: &mut NativeBlock) {
         out.reset(
             self.domains,
@@ -160,13 +482,69 @@ impl CompactBlock {
             &self.correlation_indices,
         );
         out.set_partition(self.partition);
-        out.extend_rows_bulk(
+        let channels = self.channel_indices.len();
+        let correlations = self.correlation_indices.len();
+        let total_cells = self.rows.len() * channels * correlations;
+        let flags_view = self.packed_flags();
+        out.extend_rows_bulk_with(
             &self.rows,
             &self.projections,
             (&self.freq_spectra, &self.freq_run_lens),
-            (&self.values, &self.weights),
-            |flags| unpack_bits_onto_zeroed(&self.flags_bits, flags),
+            &self.values,
+            |weights| {
+                self.weights
+                    .fill_into(channels, correlations, total_cells, weights);
+            },
+            |flags| flags_view.unpack_into_zeroed(flags),
         );
+    }
+}
+
+/// Read-only view over [`CompactBlock`]'s LSB-first 1-bit packed flags.
+///
+/// Layout: `word = bit >> 6`, `mask = 1u64 << (bit & 63)` where
+/// `bit = row * (channels * correlations) + ch * correlations + pol`.
+/// Exposed as the contract for a direct `CompactBlock -> Metal ring fill`
+/// bypass (Wave 2B) without unpacking into `Vec<bool>`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PackedFlags<'a>(&'a [u64]);
+
+impl<'a> PackedFlags<'a> {
+    /// Unpack `out.len()` flag bits starting at bit 0 into zero-initialized `out`.
+    pub(super) fn unpack_into_zeroed(self, out: &mut [bool]) {
+        unpack_bits_onto_zeroed(self.0, out);
+    }
+
+    /// Return whether cell `bit` is flagged.
+    #[cfg(test)]
+    #[inline]
+    pub(super) fn is_flagged(self, bit: usize) -> bool {
+        (self.0[bit >> 6] & (1u64 << (bit & 63))) != 0
+    }
+
+    /// Return whether any correlation of `channel` in a row starting at
+    /// `row_cell_base = row * channels * correlations` is flagged.
+    #[cfg(test)]
+    #[inline]
+    pub(super) fn channel_any_flagged(
+        self,
+        row_cell_base: usize,
+        channel: usize,
+        correlations: usize,
+    ) -> bool {
+        let start = row_cell_base + channel * correlations;
+        let word = self.0[start >> 6];
+        let shift = start & 63;
+        if shift + correlations <= 64 {
+            let mask = if correlations == 64 {
+                u64::MAX
+            } else {
+                (1u64 << correlations) - 1
+            };
+            (word & (mask << shift)) != 0
+        } else {
+            (start..start + correlations).any(|bit| self.is_flagged(bit))
+        }
     }
 }
 
@@ -412,7 +790,7 @@ impl BlockCache {
             self.note_spill("row_count_overflow", 0);
             return false;
         }
-        let need = CompactBlock::estimate_bytes(block);
+        let (need, weight_plan) = CompactBlock::estimate_bytes_with_plan(block);
         let needs_grow = rec.blocks.len() == rec.blocks.capacity();
         let vec_peak = if needs_grow {
             (rec.blocks.capacity() + 1) * size_of::<CompactBlock>()
@@ -451,7 +829,7 @@ impl BlockCache {
             let added = rec.blocks.capacity().saturating_sub(before) * size_of::<CompactBlock>();
             rec.bytes = rec.bytes.saturating_add(added);
         }
-        let compact = CompactBlock::from_block(block);
+        let compact = CompactBlock::from_block_with_plan(block, weight_plan);
         let actual = compact.heap_bytes();
         debug_assert_eq!(actual, need);
         rec.blocks.push(compact);
@@ -558,415 +936,5 @@ impl BlockCache {
 }
 
 #[cfg(test)]
-mod tests {
-    use casa_imaging_operator::RowContext;
-    use casa_imaging_runtime::pass::{BlockShape, RowAddress};
-
-    use super::super::admission::{compact_partition_upper_bound, select_cache_budget};
-    use super::*;
-
-    fn sample_block(
-        rows: usize,
-        channels: usize,
-        correlations: usize,
-        domains: usize,
-    ) -> NativeBlock {
-        let shape = BlockShape {
-            rows,
-            spectrum: casa_imaging_operator::RowSpectrum::evenly_spaced(channels),
-            correlations,
-            domains,
-        };
-        let mut block = NativeBlock::with_capacity(shape);
-        let chan_idx = (0..channels as u32).collect::<Vec<_>>();
-        let corr_idx = (0..correlations as u32).collect::<Vec<_>>();
-        block.reset(domains, &chan_idx, &corr_idx);
-        block.set_partition(3);
-        let cells = channels * correlations;
-        for row in 0..rows {
-            let time_group = row / 2;
-            let freqs = (0..channels)
-                .map(|c| 1.0e9 + time_group as f64 * 1.0e6 + c as f64 * 1.0e4)
-                .collect::<Vec<_>>();
-            let values = (0..cells)
-                .map(|c| Complex32::new((row * cells + c) as f32, -(c as f32)))
-                .collect::<Vec<_>>();
-            let weights = (0..cells)
-                .map(|c| 0.5 + (row + c) as f32)
-                .collect::<Vec<_>>();
-            let flags = (0..cells)
-                .map(|c| (row * 7 + c) % 5 == 0)
-                .collect::<Vec<_>>();
-            let projs = (0..domains)
-                .map(|d| DomainProjection {
-                    row_flag: false,
-                    uvw_m: [row as f64, d as f64 + 0.5, -1.25],
-                    phase_shift_m: 0.125 * d as f64,
-                    pointing_offset_rad: [0.01 * row as f64, -0.02 * d as f64],
-                })
-                .collect::<Vec<_>>();
-            let header = NativeRowHeader {
-                selection_centres_hz: Some([freqs[0], freqs[channels.min(2) - 1]]),
-                row_flag: row % 3 == 0,
-                context: RowContext {
-                    native_frequency_ratio: 1.0 + row as f64 * 1e-5,
-                    original_uvw_m: Some([row as f64, 2.0, 3.0]),
-                    time_s: time_group as f64,
-                    antennas: [0, row as u32 + 1],
-                    antenna_types: [0, 1],
-                    parallactic_angle_rad: [0.1, 0.2],
-                    field: 1,
-                    spectral_window: 2,
-                },
-                field_row: row as u64,
-                address: RowAddress::UNADDRESSED,
-            };
-            block.push_row(header, &projs, &freqs, &values, &weights, &flags);
-        }
-        block
-    }
-
-    fn assert_block_bitwise_equal(original: &NativeBlock, replayed: &NativeBlock) {
-        assert_eq!(replayed.partition(), original.partition());
-        assert_eq!(replayed.len(), original.len());
-        assert_eq!(replayed.domains(), original.domains());
-        assert_eq!(replayed.channel_indices(), original.channel_indices());
-        assert_eq!(
-            replayed.correlation_indices(),
-            original.correlation_indices()
-        );
-        for row in 0..original.len() {
-            let (oh, rh) = (original.header(row), replayed.header(row));
-            assert_eq!(rh.field_row, oh.field_row);
-            assert_eq!(rh.row_flag, oh.row_flag);
-            assert_eq!(rh.address, oh.address);
-            assert_eq!(
-                rh.selection_centres_hz.map(|s| s.map(f64::to_bits)),
-                oh.selection_centres_hz.map(|s| s.map(f64::to_bits))
-            );
-            assert_eq!(rh.context.time_s.to_bits(), oh.context.time_s.to_bits());
-            assert_eq!(rh.context.antennas, oh.context.antennas);
-            assert_eq!(rh.context.antenna_types, oh.context.antenna_types);
-            assert_eq!(
-                rh.context.native_frequency_ratio.to_bits(),
-                oh.context.native_frequency_ratio.to_bits()
-            );
-            assert_eq!(
-                rh.context.original_uvw_m.map(|v| v.map(f64::to_bits)),
-                oh.context.original_uvw_m.map(|v| v.map(f64::to_bits))
-            );
-            assert_eq!(
-                rh.context.parallactic_angle_rad.map(f64::to_bits),
-                oh.context.parallactic_angle_rad.map(f64::to_bits)
-            );
-            assert_eq!(rh.context.field, oh.context.field);
-            assert_eq!(rh.context.spectral_window, oh.context.spectral_window);
-            for domain in 0..original.domains() {
-                let (a, b) = (original.row(domain, row), replayed.row(domain, row));
-                assert_eq!(
-                    a.uvw_m.map(f64::to_bits),
-                    b.uvw_m.map(f64::to_bits),
-                    "row {row} domain {domain}"
-                );
-                assert_eq!(a.phase_shift_m.to_bits(), b.phase_shift_m.to_bits());
-                assert_eq!(
-                    a.pointing_offset_rad.map(f64::to_bits),
-                    b.pointing_offset_rad.map(f64::to_bits)
-                );
-                assert_eq!(
-                    a.frequencies_hz
-                        .iter()
-                        .copied()
-                        .map(f64::to_bits)
-                        .collect::<Vec<_>>(),
-                    b.frequencies_hz
-                        .iter()
-                        .copied()
-                        .map(f64::to_bits)
-                        .collect::<Vec<_>>()
-                );
-                assert_eq!(
-                    a.values
-                        .iter()
-                        .map(|v| (v.re.to_bits(), v.im.to_bits()))
-                        .collect::<Vec<_>>(),
-                    b.values
-                        .iter()
-                        .map(|v| (v.re.to_bits(), v.im.to_bits()))
-                        .collect::<Vec<_>>()
-                );
-                assert_eq!(
-                    a.weights
-                        .iter()
-                        .copied()
-                        .map(f32::to_bits)
-                        .collect::<Vec<_>>(),
-                    b.weights
-                        .iter()
-                        .copied()
-                        .map(f32::to_bits)
-                        .collect::<Vec<_>>()
-                );
-                assert_eq!(a.flags, b.flags);
-                assert_eq!(a.row_flag, b.row_flag);
-            }
-        }
-    }
-
-    fn build_run_pattern_block(
-        run_lengths: &[usize],
-        channels: usize,
-        correlations: usize,
-    ) -> (NativeBlock, BlockShape) {
-        let total_rows: usize = run_lengths.iter().sum();
-        let cells = channels * correlations;
-        let shape = BlockShape {
-            rows: total_rows,
-            spectrum: casa_imaging_operator::RowSpectrum::evenly_spaced(channels),
-            correlations,
-            domains: 2,
-        };
-        let mut block = NativeBlock::with_capacity(shape);
-        let chan_idx = (0..channels as u32).collect::<Vec<_>>();
-        let corr_idx = (0..correlations as u32).collect::<Vec<_>>();
-        block.reset(2, &chan_idx, &corr_idx);
-        block.set_partition(7);
-        let mut row_idx = 0usize;
-        for (run_idx, &run_len) in run_lengths.iter().enumerate() {
-            let freqs = (0..channels)
-                .map(|c| 2.0e9 + run_idx as f64 * 5.0e6 + c as f64 * 1.25e4)
-                .collect::<Vec<_>>();
-            for local in 0..run_len {
-                let values = (0..cells)
-                    .map(|c| {
-                        if row_idx == 0 && c == 0 {
-                            Complex32::new(f32::from_bits(0x7fc0_1234), -0.0)
-                        } else {
-                            Complex32::new((row_idx * cells + c) as f32, -(c as f32))
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                let weights = (0..cells)
-                    .map(|c| {
-                        if c % 11 == 0 {
-                            -0.0
-                        } else {
-                            0.25 + (row_idx + c) as f32
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                let flags = (0..cells)
-                    .map(|c| match (row_idx * cells + c) / 64 {
-                        0 => false,
-                        1 => true,
-                        2 => false,
-                        3 => true,
-                        _ => ((row_idx * 13 + c * 7) & 3) == 1,
-                    })
-                    .collect::<Vec<_>>();
-                let projs = (0..2)
-                    .map(|d| DomainProjection {
-                        row_flag: false,
-                        uvw_m: [row_idx as f64, d as f64 + 0.5, -1.25],
-                        phase_shift_m: 0.125 * d as f64,
-                        pointing_offset_rad: [0.01 * row_idx as f64, -0.02 * d as f64],
-                    })
-                    .collect::<Vec<_>>();
-                let header = NativeRowHeader {
-                    selection_centres_hz: Some([freqs[0], freqs[channels.min(2) - 1]]),
-                    row_flag: local % 4 == 0,
-                    context: RowContext {
-                        native_frequency_ratio: 1.0 + row_idx as f64 * 1e-6,
-                        original_uvw_m: Some([row_idx as f64, 2.0, 3.0]),
-                        time_s: run_idx as f64,
-                        antennas: [0, (total_rows - row_idx) as u32],
-                        antenna_types: [0, 1],
-                        parallactic_angle_rad: [0.1, 0.2],
-                        field: run_idx as u32,
-                        spectral_window: 2,
-                    },
-                    field_row: row_idx as u64,
-                    address: RowAddress {
-                        physical_row: row_idx as u64,
-                        data_description: 1,
-                    },
-                };
-                block.push_row(header, &projs, &freqs, &values, &weights, &flags);
-                row_idx += 1;
-            }
-        }
-        (block, shape)
-    }
-
-    fn dirty_block_like(template: &NativeBlock, shape: BlockShape) -> NativeBlock {
-        let mut dst = NativeBlock::with_capacity(shape);
-        let channels = template.channels();
-        let cells = channels * template.correlations();
-        dst.reset(
-            template.domains(),
-            template.channel_indices(),
-            template.correlation_indices(),
-        );
-        dst.set_partition(99);
-        let dirty_projs = vec![
-            DomainProjection {
-                row_flag: false,
-                uvw_m: [9.0; 3],
-                phase_shift_m: 9.0,
-                pointing_offset_rad: [9.0; 2],
-            };
-            template.domains()
-        ];
-        for r in 0..template.len() {
-            dst.push_row(
-                *template.header(r),
-                &dirty_projs,
-                &vec![9.0; channels],
-                &vec![Complex32::new(9.0, 9.0); cells],
-                &vec![9.0; cells],
-                &vec![true; cells],
-            );
-        }
-        dst.order_rows_by_baseline();
-        dst
-    }
-
-    #[test]
-    fn compact_block_round_trips_unaligned_flags_and_counts_exact_bytes() {
-        let original = sample_block(5, 17, 2, 2);
-        let compact = CompactBlock::from_block(&original);
-        assert_eq!(
-            compact.heap_bytes(),
-            CompactBlock::estimate_bytes(&original)
-        );
-        assert_eq!(compact.freq_run_lens.as_ref(), &[2, 2, 1]);
-        let shape = BlockShape {
-            rows: 5,
-            spectrum: casa_imaging_operator::RowSpectrum::evenly_spaced(17),
-            correlations: 2,
-            domains: 2,
-        };
-        let mut replayed = NativeBlock::with_capacity(shape);
-        compact.replay_into(&mut replayed);
-        assert_block_bitwise_equal(&original, &replayed);
-        assert!(replayed.capacity_bytes() <= shape.bytes());
-        assert!(
-            compact.heap_bytes() as u64
-                <= compact_partition_upper_bound(3, 2, 17, 2, 2, 3, 0.0, 0, true)
-        );
-
-        let run_lengths = [1usize, 5, 2, 11];
-        for &(channels, correlations) in &[(16usize, 4usize), (17, 2), (7, 3), (3, 1)] {
-            let (block, case_shape) = build_run_pattern_block(&run_lengths, channels, correlations);
-            let compact = CompactBlock::from_block(&block);
-            assert_eq!(compact.heap_bytes(), CompactBlock::estimate_bytes(&block));
-            assert_eq!(compact.freq_run_lens.as_ref(), &[1, 5, 2, 11]);
-            let mut dst = dirty_block_like(&block, case_shape);
-            compact.replay_into(&mut dst);
-            assert_eq!(dst.ordered_row(1), 1, "replay clears locality order");
-            assert_block_bitwise_equal(&block, &dst);
-            assert!(dst.capacity_bytes() <= case_shape.bytes());
-        }
-    }
-
-    #[test]
-    fn unpack_bits_onto_zeroed_matches_pack_across_word_boundaries() {
-        for len in [0usize, 1, 7, 8, 9, 63, 64, 65, 127, 128, 129, 255] {
-            for pattern in 0..3 {
-                let flags: Vec<bool> = (0..len)
-                    .map(|i| match pattern {
-                        0 => false,
-                        1 => true,
-                        _ => (i * 5 + i / 7) % 3 == 0,
-                    })
-                    .collect();
-                let mut words = vec![0u64; len.div_ceil(64)];
-                pack_bits(&flags, &mut words, 0);
-                let mut unpacked = vec![false; len];
-                unpack_bits_onto_zeroed(&words, &mut unpacked);
-                assert_eq!(unpacked, flags, "len={len} pattern={pattern}");
-            }
-        }
-    }
-
-    #[test]
-    fn block_cache_spills_cleanly_when_over_budget_without_partial_entry() {
-        let block = sample_block(4, 9, 2, 1);
-        let one_block = CompactBlock::estimate_bytes(&block);
-        let key = CacheKey {
-            planes: PlaneRange::new(0, 1),
-            restrict: false,
-            field_filter: None,
-        };
-        let tight = size_of::<CachedTraversal>() + one_block + size_of::<CompactBlock>() * 2;
-        let mut cache = BlockCache::new(tight);
-        assert!(cache.begin_recording(key));
-        assert!(cache.record_block(&block));
-        assert!(cache.used_bytes() <= tight);
-        assert!(!cache.record_block(&block));
-        assert_eq!(cache.stats().spills, 1);
-        assert_eq!(cache.stats().entries, 0);
-        assert_eq!(cache.stats().cached_blocks, 0);
-        assert!(cache.find(key).is_none());
-    }
-
-    #[test]
-    fn block_cache_retains_prefix_and_resume_when_partial_enabled() {
-        let block = sample_block(4, 9, 2, 1);
-        let one_block = CompactBlock::estimate_bytes(&block);
-        let resume_bytes = 4 * size_of::<u64>();
-        let budget = size_of::<CachedTraversal>()
-            + 2 * one_block
-            + 3 * size_of::<CompactBlock>()
-            + resume_bytes;
-        let key = CacheKey {
-            planes: PlaneRange::new(0, 1),
-            restrict: false,
-            field_filter: None,
-        };
-        let mut cache = BlockCache::with_policy(budget, true, resume_bytes);
-        assert!(cache.begin_recording(key));
-        assert!(cache.record_block(&block));
-        cache.set_recording_resume(0, Some(10.0), &[4, 0, 0, 0]);
-        assert!(cache.record_block(&block));
-        cache.set_recording_resume(0, Some(20.0), &[8, 0, 0, 0]);
-        assert!(!cache.record_block(&block));
-        assert!(cache.has_pending_recording());
-        cache.finish_recording();
-        let stats = cache.stats();
-        assert_eq!(stats.spills, 0);
-        assert_eq!(stats.entries, 1);
-        assert_eq!(stats.cached_blocks, 2);
-        assert!(stats.cached_bytes <= budget);
-        let entry = cache.find(key).expect("partial entry");
-        let resume = cache.entry_resume(entry).expect("resume point");
-        assert_eq!(resume.window_index, 0);
-        assert_eq!(resume.after_time_s, Some(20.0));
-        assert_eq!(resume.field_rows.as_slice(), &[8, 0, 0, 0]);
-    }
-
-    #[test]
-    fn block_cache_handles_many_small_split_blocks_without_spilling() {
-        let block = sample_block(1, 16, 4, 1);
-        let est = CACHE_ENTRIES_OVERHEAD
-            + compact_partition_upper_bound(64, 1, 16, 4, 1, 16, 0.0, 64, false);
-        let (budget, partial) = select_cache_budget(est, est * 2);
-        assert!(!partial);
-        let key = CacheKey {
-            planes: PlaneRange::new(0, 1),
-            restrict: false,
-            field_filter: None,
-        };
-        let mut cache = BlockCache::new(budget);
-        assert!(cache.begin_recording(key));
-        for _ in 0..64 {
-            assert!(cache.record_block(&block));
-        }
-        cache.finish_recording();
-        assert_eq!(cache.stats().spills, 0);
-        assert_eq!(cache.stats().entries, 1);
-        assert_eq!(cache.stats().cached_blocks, 64);
-        assert!(cache.used_bytes() <= budget);
-        assert!(cache.find(key).is_some());
-    }
-}
+#[path = "cache_tests.rs"]
+mod tests;

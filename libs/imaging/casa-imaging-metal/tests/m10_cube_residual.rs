@@ -133,9 +133,13 @@ fn run_linear_cube_parity_case(case: LinearCubeCase<'_>, rng: &mut Rng) {
     } else {
         spheroidal_op(case.pol, basis, GridPrecision::F32)
     };
-    let Some(mut metal_be) = metal(&f32_op) else {
+    let Some(metal_be) = metal(&f32_op) else {
         return;
     };
+    let mut metal_be = metal_be.with_tuning(casa_imaging_metal::MetalTuning {
+        enable_svd_spheroidal: false,
+        ..casa_imaging_metal::MetalTuning::default()
+    });
     let row_count = 64;
     let LinearRows {
         uvws,

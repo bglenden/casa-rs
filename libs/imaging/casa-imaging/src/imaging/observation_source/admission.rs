@@ -3,7 +3,9 @@
 //! and the charge of everything the source and the passes' blocks hold,
 //! admitted before the run opens the source.
 
-use casa_imaging_model::{CompiledProblem, GeometryPlan, MsColumnKind, SpectralKernel};
+use casa_imaging_model::{
+    CompiledProblem, GeometryPlan, MsColumnKind, SpectralKernel, WeightColumn,
+};
 use casa_imaging_runtime::pass::{
     BlockShape, DomainProjection, NativeRowHeader, OVERLAPPED_BLOCKS, RowSamples,
     chunk_bytes_per_row, source_block_bytes,
@@ -471,8 +473,13 @@ fn estimate_cache_bytes(
     let mut total = CACHE_ENTRIES_OVERHEAD;
     let mut any_rows = false;
     let mut batch_iter = batches.iter().copied();
-    for store in stores {
+    for (store_index, store) in stores.iter().enumerate() {
         let extra_splits = store.observation.catalogue().fields.len();
+        let channel_constant_weights = problem
+            .observation()
+            .sources()
+            .get(store_index)
+            .is_some_and(|src| src.columns().weights() == WeightColumn::Weight);
         for partition in &store.selection.partitions {
             let Some((cost, times_per_batch)) = batch_iter.next() else {
                 return 0;
@@ -498,6 +505,7 @@ fn estimate_cache_bytes(
                 cost.padded_fraction,
                 extra_splits,
                 single_time || reporting_freq,
+                channel_constant_weights,
             ));
         }
     }
@@ -545,6 +553,7 @@ pub(super) fn compact_partition_upper_bound(
     padded_fraction: f64,
     extra_split_blocks: usize,
     time_varying_freq: bool,
+    channel_constant_weights: bool,
 ) -> u64 {
     let ch = channels as u64;
     let corr = correlations as u64;
@@ -561,11 +570,15 @@ pub(super) fn compact_partition_upper_bound(
     } else {
         grid_rows
     };
+    let weight_bytes_per_row = if channel_constant_weights {
+        corr.saturating_mul(size_of::<f32>() as u64)
+    } else {
+        cells_per_row.saturating_mul(size_of::<f32>() as u64)
+    };
     let per_row = (size_of::<NativeRowHeader>() as u64)
         .saturating_add((domains as u64).saturating_mul(size_of::<DomainProjection>() as u64))
-        .saturating_add(
-            cells_per_row.saturating_mul((size_of::<Complex32>() + size_of::<f32>()) as u64),
-        );
+        .saturating_add(cells_per_row.saturating_mul(size_of::<Complex32>() as u64))
+        .saturating_add(weight_bytes_per_row);
     let flag_bytes = rows
         .saturating_mul(cells_per_row)
         .div_ceil(8)
@@ -640,9 +653,11 @@ mod tests {
 
     #[test]
     fn compact_bound_uses_padding_and_block_splits() {
-        let dense = compact_partition_upper_bound(100, 100, 64, 4, 1, 20, 0.0, 0, false);
-        let sparse = compact_partition_upper_bound(100, 100, 64, 4, 1, 20, 0.75, 0, false);
+        let dense = compact_partition_upper_bound(100, 100, 64, 4, 1, 20, 0.0, 0, false, false);
+        let sparse = compact_partition_upper_bound(100, 100, 64, 4, 1, 20, 0.75, 0, false, false);
+        let row_wt = compact_partition_upper_bound(100, 100, 64, 4, 1, 20, 0.0, 0, false, true);
         assert!(sparse * 3 < dense);
         assert!(sparse * 5 > dense);
+        assert_eq!(dense - row_wt, 10_000 * 63 * 4 * size_of::<f32>() as u64);
     }
 }

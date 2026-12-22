@@ -17,6 +17,9 @@ const SERIES_COPY_BYTES: usize = 256 * 1024;
 const MULTI_SINK_MEM_BYTES: usize = 32 * 1024 * 1024;
 const SPILL_MIN_TAIL_BYTES: usize = 4 * 1024;
 const PAIR_BYTES: usize = 16;
+const PAGE_DESCRIPTOR_BYTES: usize = std::mem::size_of::<(u64, usize)>();
+const MAX_TAIL_POOL_BYTES: usize = 2 * 1024 * 1024;
+const MAX_POOLED_TAIL_CAP_BYTES: usize = 64 * 1024;
 
 /// Batched 1-D row-array block avoiding per-row `ArrayD` heap allocations on
 /// lazy disk-backed tables while preserving a fallback for in-memory/edited tables.
@@ -134,14 +137,6 @@ pub(super) fn extract_weight_slice(
     Ok(())
 }
 
-/// Read a batch of `UVW[3]` cells without per-row `ArrayD` heap allocations.
-pub(super) fn read_block_uvw(ms: &MeasurementSet, rows: &[usize]) -> Result<Vec<[f64; 3]>, String> {
-    let mut buf = Vec::new();
-    let mut out = Vec::with_capacity(rows.len());
-    read_block_uvw_into(ms, rows, &mut buf, &mut out)?;
-    Ok(out)
-}
-
 /// Read a batch of `UVW[3]` cells into caller-owned reusable buffers.
 pub(super) fn read_block_uvw_into(
     ms: &MeasurementSet,
@@ -257,16 +252,153 @@ impl BufferedSeries {
     }
 }
 
+#[derive(Default)]
+struct TailBufferPool {
+    buffers: Vec<Vec<u8>>,
+    bytes: usize,
+}
+
+impl TailBufferPool {
+    fn take(&mut self) -> Option<Vec<u8>> {
+        let buf = self.buffers.pop()?;
+        self.bytes = self.bytes.saturating_sub(buf.capacity());
+        Some(buf)
+    }
+
+    fn recycle(&mut self, mut buf: Vec<u8>, max_pool_bytes: usize, max_buf_cap: usize) {
+        buf.clear();
+        let cap = buf.capacity();
+        if cap == 0 || cap > max_buf_cap || self.bytes.saturating_add(cap) > max_pool_bytes {
+            return;
+        }
+        self.bytes = self.bytes.saturating_add(cap);
+        self.buffers.push(buf);
+    }
+
+    fn trim_to(&mut self, max_pool_bytes: usize) {
+        while self.bytes > max_pool_bytes {
+            let Some(buf) = self.buffers.pop() else {
+                self.bytes = 0;
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(buf.capacity());
+        }
+    }
+}
+
+fn effective_tail_budget(mem_limit_bytes: usize, descriptor_bytes: usize) -> usize {
+    let min_budget = SPILL_MIN_TAIL_BYTES.min(mem_limit_bytes).max(PAIR_BYTES);
+    mem_limit_bytes
+        .saturating_sub(descriptor_bytes)
+        .max(min_budget)
+}
+
+fn tail_pool_limits(tail_budget: usize) -> (usize, usize, usize) {
+    let pool_budget = (tail_budget / 8).min(MAX_TAIL_POOL_BYTES);
+    let max_pooled_cap = (tail_budget / 4).clamp(PAIR_BYTES, MAX_POOLED_TAIL_CAP_BYTES);
+    let min_tail = SPILL_MIN_TAIL_BYTES.min(tail_budget / 4).max(PAIR_BYTES);
+    (pool_budget, max_pooled_cap, min_tail)
+}
+
+fn append_tail_bytes(
+    entry: &mut BufferedSeries,
+    bytes: &[u8],
+    pool: &mut TailBufferPool,
+    tail_capacity_bytes: &mut usize,
+) {
+    if entry.tail.capacity() == 0
+        && let Some(buf) = pool.take()
+    {
+        *tail_capacity_bytes = tail_capacity_bytes.saturating_add(buf.capacity());
+        entry.tail = buf;
+    }
+    let before = entry.tail.capacity();
+    entry.tail.extend_from_slice(bytes);
+    let after = entry.tail.capacity();
+    *tail_capacity_bytes = tail_capacity_bytes.saturating_add(after.saturating_sub(before));
+}
+
+fn push_spilled_page(
+    entry: &mut BufferedSeries,
+    offset: u64,
+    len: usize,
+    descriptor_bytes: &mut usize,
+) {
+    let before = entry.spilled_pages.capacity();
+    entry.spilled_pages.push((offset, len));
+    let after = entry.spilled_pages.capacity();
+    *descriptor_bytes = descriptor_bytes.saturating_add(
+        after
+            .saturating_sub(before)
+            .saturating_mul(PAGE_DESCRIPTOR_BYTES),
+    );
+}
+
+fn spill_entry_tail(
+    entry: &mut BufferedSeries,
+    spill: &mut SpillFile,
+    pool: &mut TailBufferPool,
+    tail_capacity_bytes: &mut usize,
+    descriptor_bytes: &mut usize,
+    pool_budget: usize,
+    max_pooled_cap: usize,
+) -> Result<(), String> {
+    let tail = std::mem::take(&mut entry.tail);
+    let cap = tail.capacity();
+    *tail_capacity_bytes = tail_capacity_bytes.saturating_sub(cap);
+    if !tail.is_empty() {
+        let offset = spill.append(&tail)?;
+        push_spilled_page(entry, offset, tail.len(), descriptor_bytes);
+    }
+    pool.recycle(tail, pool_budget, max_pooled_cap);
+    Ok(())
+}
+
 /// Multi-series coordinate store backed by memory up to `MULTI_SINK_MEM_BYTES`
 /// and at most ONE shared temporary spill file regardless of series count.
-#[derive(Default)]
 pub(super) struct PagedSeriesStore {
     series: BTreeMap<String, BufferedSeries>,
     spill: Option<SpillFile>,
-    resident_bytes: usize,
+    pool: TailBufferPool,
+    tail_capacity_bytes: usize,
+    descriptor_bytes: usize,
+    mem_limit_bytes: usize,
+}
+
+impl Default for PagedSeriesStore {
+    fn default() -> Self {
+        Self::with_mem_limit(MULTI_SINK_MEM_BYTES)
+    }
 }
 
 impl PagedSeriesStore {
+    fn with_mem_limit(mem_limit_bytes: usize) -> Self {
+        Self {
+            series: BTreeMap::new(),
+            spill: None,
+            pool: TailBufferPool::default(),
+            tail_capacity_bytes: 0,
+            descriptor_bytes: 0,
+            mem_limit_bytes: mem_limit_bytes.max(PAIR_BYTES),
+        }
+    }
+
+    #[cfg(test)]
+    fn resident_bytes(&self) -> usize {
+        self.tail_capacity_bytes
+            .saturating_add(self.pool.bytes)
+            .saturating_add(self.descriptor_bytes)
+    }
+
+    #[cfg(test)]
+    fn total_tail_capacity_bytes(&self) -> usize {
+        self.series
+            .values()
+            .map(|entry| entry.tail.capacity())
+            .sum::<usize>()
+            .saturating_add(self.pool.bytes)
+    }
+
     pub(super) fn push(
         &mut self,
         key: &str,
@@ -279,7 +411,13 @@ impl PagedSeriesStore {
         let mut pair = [0u8; PAIR_BYTES];
         pair[..8].copy_from_slice(&x_scaled.to_le_bytes());
         pair[8..].copy_from_slice(&y.to_le_bytes());
-        if self.resident_bytes + PAIR_BYTES > MULTI_SINK_MEM_BYTES {
+        let tail_budget = effective_tail_budget(self.mem_limit_bytes, self.descriptor_bytes);
+        if self
+            .tail_capacity_bytes
+            .saturating_add(self.pool.bytes)
+            .saturating_add(PAIR_BYTES)
+            > tail_budget
+        {
             self.spill_tails()?;
         }
         let entry = match self.series.get_mut(key) {
@@ -289,8 +427,7 @@ impl PagedSeriesStore {
                 .entry(key.to_string())
                 .or_insert_with(|| BufferedSeries::new(label.to_string(), color_group.to_string())),
         };
-        entry.tail.extend_from_slice(&pair);
-        self.resident_bytes += PAIR_BYTES;
+        append_tail_bytes(entry, &pair, &mut self.pool, &mut self.tail_capacity_bytes);
         update_bounds(&mut entry.bounds, x_raw, y);
         entry.points += 1;
         Ok(())
@@ -301,32 +438,96 @@ impl PagedSeriesStore {
             Some(spill) => spill,
             None => self.spill.insert(SpillFile::create()?),
         };
-        let mut flushed = 0usize;
+        let tail_budget = effective_tail_budget(self.mem_limit_bytes, self.descriptor_bytes);
+        let (pool_budget, max_pooled_cap, min_tail) = tail_pool_limits(tail_budget);
+        self.pool.trim_to(pool_budget);
         for entry in self.series.values_mut() {
-            if entry.tail.len() >= SPILL_MIN_TAIL_BYTES {
-                let offset = spill.append(&entry.tail)?;
-                entry.spilled_pages.push((offset, entry.tail.len()));
-                flushed += entry.tail.len();
-                entry.tail.clear();
+            if entry.tail.len() >= min_tail {
+                spill_entry_tail(
+                    entry,
+                    spill,
+                    &mut self.pool,
+                    &mut self.tail_capacity_bytes,
+                    &mut self.descriptor_bytes,
+                    pool_budget,
+                    max_pooled_cap,
+                )?;
             }
         }
-        if flushed == 0 {
-            let max_key = self
+        let target_tail_bytes =
+            effective_tail_budget(self.mem_limit_bytes, self.descriptor_bytes) / 2;
+        if self.tail_capacity_bytes.saturating_add(self.pool.bytes) > target_tail_bytes {
+            self.pool.trim_to(0);
+        }
+        if self.tail_capacity_bytes > target_tail_bytes {
+            let mut candidates: Vec<(usize, String)> = self
                 .series
                 .iter()
-                .max_by_key(|(_, entry)| entry.tail.len())
-                .map(|(k, _)| k.clone());
-            if let Some(key) = max_key
-                && let Some(entry) = self.series.get_mut(&key)
-                && !entry.tail.is_empty()
-            {
-                let offset = spill.append(&entry.tail)?;
-                entry.spilled_pages.push((offset, entry.tail.len()));
-                flushed += entry.tail.len();
-                entry.tail.clear();
+                .filter(|(_, entry)| entry.tail.capacity() > 0)
+                .map(|(k, entry)| (entry.tail.capacity(), k.clone()))
+                .collect();
+            candidates.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.0));
+            for (_, key) in candidates {
+                if self.tail_capacity_bytes <= target_tail_bytes {
+                    break;
+                }
+                if let Some(entry) = self.series.get_mut(&key) {
+                    spill_entry_tail(
+                        entry,
+                        spill,
+                        &mut self.pool,
+                        &mut self.tail_capacity_bytes,
+                        &mut self.descriptor_bytes,
+                        0,
+                        0,
+                    )?;
+                }
             }
         }
-        self.resident_bytes = self.resident_bytes.saturating_sub(flushed);
+        Ok(())
+    }
+
+    pub(super) fn push_bytes_with_bounds(
+        &mut self,
+        key: &str,
+        label: &str,
+        color_group: &str,
+        bytes: &[u8],
+        chunk_bounds: Option<[(f64, f64); 2]>,
+        chunk_points: usize,
+    ) -> Result<(), String> {
+        if chunk_points == 0 {
+            return Ok(());
+        }
+        debug_assert_eq!(bytes.len(), chunk_points * PAIR_BYTES);
+        let tail_budget = effective_tail_budget(self.mem_limit_bytes, self.descriptor_bytes);
+        if self
+            .tail_capacity_bytes
+            .saturating_add(self.pool.bytes)
+            .saturating_add(bytes.len())
+            > tail_budget
+        {
+            self.spill_tails()?;
+        }
+        let entry = match self.series.get_mut(key) {
+            Some(entry) => entry,
+            None => self
+                .series
+                .entry(key.to_string())
+                .or_insert_with(|| BufferedSeries::new(label.to_string(), color_group.to_string())),
+        };
+        if bytes.len() > self.mem_limit_bytes {
+            let spill = match &mut self.spill {
+                Some(spill) => spill,
+                None => self.spill.insert(SpillFile::create()?),
+            };
+            let offset = spill.append(bytes)?;
+            push_spilled_page(entry, offset, bytes.len(), &mut self.descriptor_bytes);
+        } else {
+            append_tail_bytes(entry, bytes, &mut self.pool, &mut self.tail_capacity_bytes);
+        }
+        merge_bounds(&mut entry.bounds, chunk_bounds);
+        entry.points += chunk_points;
         Ok(())
     }
 
@@ -369,16 +570,43 @@ impl PagedSeriesStore {
 pub(super) struct PagedPanelSeriesStore<P> {
     panels: BTreeMap<P, BTreeMap<String, BufferedSeries>>,
     spill: Option<SpillFile>,
-    resident_bytes: usize,
+    pool: TailBufferPool,
+    tail_capacity_bytes: usize,
+    descriptor_bytes: usize,
+    mem_limit_bytes: usize,
 }
 
 impl<P: Ord + Copy> PagedPanelSeriesStore<P> {
     pub(super) fn new() -> Self {
+        Self::with_mem_limit(MULTI_SINK_MEM_BYTES)
+    }
+
+    fn with_mem_limit(mem_limit_bytes: usize) -> Self {
         Self {
             panels: BTreeMap::new(),
             spill: None,
-            resident_bytes: 0,
+            pool: TailBufferPool::default(),
+            tail_capacity_bytes: 0,
+            descriptor_bytes: 0,
+            mem_limit_bytes: mem_limit_bytes.max(PAIR_BYTES),
         }
+    }
+
+    #[cfg(test)]
+    fn resident_bytes(&self) -> usize {
+        self.tail_capacity_bytes
+            .saturating_add(self.pool.bytes)
+            .saturating_add(self.descriptor_bytes)
+    }
+
+    #[cfg(test)]
+    fn total_tail_capacity_bytes(&self) -> usize {
+        self.panels
+            .values()
+            .flat_map(|series| series.values())
+            .map(|entry| entry.tail.capacity())
+            .sum::<usize>()
+            .saturating_add(self.pool.bytes)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -395,7 +623,13 @@ impl<P: Ord + Copy> PagedPanelSeriesStore<P> {
         let mut pair = [0u8; PAIR_BYTES];
         pair[..8].copy_from_slice(&x_scaled.to_le_bytes());
         pair[8..].copy_from_slice(&y.to_le_bytes());
-        if self.resident_bytes + PAIR_BYTES > MULTI_SINK_MEM_BYTES {
+        let tail_budget = effective_tail_budget(self.mem_limit_bytes, self.descriptor_bytes);
+        if self
+            .tail_capacity_bytes
+            .saturating_add(self.pool.bytes)
+            .saturating_add(PAIR_BYTES)
+            > tail_budget
+        {
             self.spill_tails()?;
         }
         let series = self.panels.entry(panel).or_default();
@@ -405,8 +639,7 @@ impl<P: Ord + Copy> PagedPanelSeriesStore<P> {
                 .entry(key.to_string())
                 .or_insert_with(|| BufferedSeries::new(label.to_string(), color_group.to_string())),
         };
-        entry.tail.extend_from_slice(&pair);
-        self.resident_bytes += PAIR_BYTES;
+        append_tail_bytes(entry, &pair, &mut self.pool, &mut self.tail_capacity_bytes);
         update_bounds(&mut entry.bounds, x_raw, y);
         entry.points += 1;
         Ok(())
@@ -417,35 +650,58 @@ impl<P: Ord + Copy> PagedPanelSeriesStore<P> {
             Some(spill) => spill,
             None => self.spill.insert(SpillFile::create()?),
         };
-        let mut flushed = 0usize;
+        let tail_budget = effective_tail_budget(self.mem_limit_bytes, self.descriptor_bytes);
+        let (pool_budget, max_pooled_cap, min_tail) = tail_pool_limits(tail_budget);
+        self.pool.trim_to(pool_budget);
         for series in self.panels.values_mut() {
             for entry in series.values_mut() {
-                if entry.tail.len() >= SPILL_MIN_TAIL_BYTES {
-                    let offset = spill.append(&entry.tail)?;
-                    entry.spilled_pages.push((offset, entry.tail.len()));
-                    flushed += entry.tail.len();
-                    entry.tail.clear();
+                if entry.tail.len() >= min_tail {
+                    spill_entry_tail(
+                        entry,
+                        spill,
+                        &mut self.pool,
+                        &mut self.tail_capacity_bytes,
+                        &mut self.descriptor_bytes,
+                        pool_budget,
+                        max_pooled_cap,
+                    )?;
                 }
             }
         }
-        if flushed == 0 {
-            let max_loc = self
+        let target_tail_bytes =
+            effective_tail_budget(self.mem_limit_bytes, self.descriptor_bytes) / 2;
+        if self.tail_capacity_bytes.saturating_add(self.pool.bytes) > target_tail_bytes {
+            self.pool.trim_to(0);
+        }
+        if self.tail_capacity_bytes > target_tail_bytes {
+            let mut candidates: Vec<(usize, P, String)> = self
                 .panels
                 .iter()
-                .flat_map(|(&p, series)| series.iter().map(move |(k, e)| (p, k, e.tail.len())))
-                .max_by_key(|(_, _, len)| *len)
-                .map(|(p, k, _)| (p, k.clone()));
-            if let Some((panel, key)) = max_loc
-                && let Some(entry) = self.panels.get_mut(&panel).and_then(|s| s.get_mut(&key))
-                && !entry.tail.is_empty()
-            {
-                let offset = spill.append(&entry.tail)?;
-                entry.spilled_pages.push((offset, entry.tail.len()));
-                flushed += entry.tail.len();
-                entry.tail.clear();
+                .flat_map(|(&p, series)| {
+                    series
+                        .iter()
+                        .filter(|(_, entry)| entry.tail.capacity() > 0)
+                        .map(move |(k, entry)| (entry.tail.capacity(), p, k.clone()))
+                })
+                .collect();
+            candidates.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.0));
+            for (_, panel, key) in candidates {
+                if self.tail_capacity_bytes <= target_tail_bytes {
+                    break;
+                }
+                if let Some(entry) = self.panels.get_mut(&panel).and_then(|s| s.get_mut(&key)) {
+                    spill_entry_tail(
+                        entry,
+                        spill,
+                        &mut self.pool,
+                        &mut self.tail_capacity_bytes,
+                        &mut self.descriptor_bytes,
+                        0,
+                        0,
+                    )?;
+                }
             }
         }
-        self.resident_bytes = self.resident_bytes.saturating_sub(flushed);
         Ok(())
     }
 
@@ -546,6 +802,12 @@ enum SeriesSinkInner<'w> {
         points: usize,
         bounds: Option<[(f64, f64); 2]>,
     },
+    SingleConjugate {
+        writer: &'w mut PlotPayloadWriter,
+        entry: BufferedSeries,
+        spill: Option<SpillFile>,
+        descriptor_bytes: usize,
+    },
     Multi {
         writer: &'w mut PlotPayloadWriter,
         store: PagedSeriesStore,
@@ -563,11 +825,18 @@ impl<'w> SeriesSink<'w> {
         multi: bool,
         conjugate: bool,
     ) -> Self {
-        Self(if multi || conjugate {
+        Self(if multi {
             SeriesSinkInner::Multi {
                 writer,
                 store: PagedSeriesStore::default(),
                 conjugate,
+            }
+        } else if conjugate {
+            SeriesSinkInner::SingleConjugate {
+                writer,
+                entry: BufferedSeries::new("All data".into(), "all".into()),
+                spill: None,
+                descriptor_bytes: 0,
             }
         } else {
             let start = writer.position();
@@ -601,8 +870,117 @@ impl<'w> SeriesSink<'w> {
                 *points += 1;
                 Ok(())
             }
+            SeriesSinkInner::SingleConjugate {
+                entry,
+                spill,
+                descriptor_bytes,
+                ..
+            } => {
+                let mut pair = [0u8; PAIR_BYTES];
+                pair[..8].copy_from_slice(&x_scaled.to_le_bytes());
+                pair[8..].copy_from_slice(&y.to_le_bytes());
+                let tail_budget = effective_tail_budget(MULTI_SINK_MEM_BYTES, *descriptor_bytes);
+                if entry.tail.len().saturating_add(PAIR_BYTES) > tail_budget {
+                    let s = match spill.as_mut() {
+                        Some(s) => s,
+                        None => spill.insert(SpillFile::create()?),
+                    };
+                    if !entry.tail.is_empty() {
+                        let offset = s.append(&entry.tail)?;
+                        push_spilled_page(entry, offset, entry.tail.len(), descriptor_bytes);
+                        entry.tail.clear();
+                    }
+                }
+                entry.tail.extend_from_slice(&pair);
+                update_bounds(&mut entry.bounds, x_raw, y);
+                entry.points += 1;
+                Ok(())
+            }
             SeriesSinkInner::Multi { store, .. } => {
                 store.push(key, label, color_group, x_raw, x_scaled, y)
+            }
+        }
+    }
+
+    /// Write a contiguous pre-serialized slice of LE `(x_scaled, y)` pairs for a single series.
+    pub(super) fn write_bytes_with_bounds(
+        &mut self,
+        bytes: &[u8],
+        chunk_bounds: Option<[(f64, f64); 2]>,
+        chunk_points: usize,
+    ) -> Result<(), String> {
+        if chunk_points == 0 {
+            return Ok(());
+        }
+        debug_assert_eq!(bytes.len(), chunk_points * PAIR_BYTES);
+        match &mut self.0 {
+            SeriesSinkInner::Single {
+                writer,
+                points,
+                bounds,
+                ..
+            } => {
+                writer.write_bytes(bytes).map_err(|e| e.to_string())?;
+                merge_bounds(bounds, chunk_bounds);
+                *points += chunk_points;
+                Ok(())
+            }
+            SeriesSinkInner::SingleConjugate {
+                entry,
+                spill,
+                descriptor_bytes,
+                ..
+            } => {
+                let tail_budget = effective_tail_budget(MULTI_SINK_MEM_BYTES, *descriptor_bytes);
+                if entry.tail.len().saturating_add(bytes.len()) > tail_budget {
+                    let s = match spill.as_mut() {
+                        Some(s) => s,
+                        None => spill.insert(SpillFile::create()?),
+                    };
+                    if !entry.tail.is_empty() {
+                        let offset = s.append(&entry.tail)?;
+                        push_spilled_page(entry, offset, entry.tail.len(), descriptor_bytes);
+                        entry.tail.clear();
+                    }
+                }
+                if bytes.len() > MULTI_SINK_MEM_BYTES {
+                    let s = match spill.as_mut() {
+                        Some(s) => s,
+                        None => spill.insert(SpillFile::create()?),
+                    };
+                    let offset = s.append(bytes)?;
+                    push_spilled_page(entry, offset, bytes.len(), descriptor_bytes);
+                } else {
+                    entry.tail.extend_from_slice(bytes);
+                }
+                merge_bounds(&mut entry.bounds, chunk_bounds);
+                entry.points += chunk_points;
+                Ok(())
+            }
+            SeriesSinkInner::Multi { .. } => {
+                Err("write_bytes_with_bounds requires a single-series sink".into())
+            }
+        }
+    }
+
+    /// Append a pre-serialized LE `(x_scaled, y)` chunk to a named series on a multi-series sink.
+    pub(super) fn write_series_bytes_with_bounds(
+        &mut self,
+        key: &str,
+        label: &str,
+        bytes: &[u8],
+        chunk_bounds: Option<[(f64, f64); 2]>,
+        chunk_points: usize,
+    ) -> Result<(), String> {
+        if chunk_points == 0 {
+            return Ok(());
+        }
+        match &mut self.0 {
+            SeriesSinkInner::Multi { store, .. } => {
+                store.push_bytes_with_bounds(key, label, key, bytes, chunk_bounds, chunk_points)
+            }
+            SeriesSinkInner::Single { .. } | SeriesSinkInner::SingleConjugate { .. } => {
+                self.write_bytes_with_bounds(bytes, chunk_bounds, chunk_points)
             }
         }
     }
@@ -626,6 +1004,28 @@ impl<'w> SeriesSink<'w> {
                     layer: make_layer(start, points),
                 }])
             }
+            SeriesSinkInner::SingleConjugate {
+                writer,
+                entry,
+                mut spill,
+                ..
+            } => {
+                let Some(bounds) = entry.bounds else {
+                    return Ok(Vec::new());
+                };
+                let mut copy_buf = Vec::new();
+                let start = writer.position();
+                write_entry_bytes(&entry, spill.as_mut(), writer, &mut copy_buf, false)?;
+                write_entry_bytes(&entry, spill.as_mut(), writer, &mut copy_buf, true)?;
+                let emitted_points = entry.points * 2;
+                Ok(vec![SeriesStats {
+                    label: entry.label,
+                    color_group: entry.color_group,
+                    points: emitted_points,
+                    bounds,
+                    layer: make_layer(start, emitted_points),
+                }])
+            }
             SeriesSinkInner::Multi {
                 writer,
                 store,
@@ -642,6 +1042,21 @@ pub(super) fn update_bounds(bounds: &mut Option<[(f64, f64); 2]>, x: f64, y: f64
     if y.is_finite() {
         lo.1 = lo.1.min(y);
         hi.1 = hi.1.max(y);
+    }
+}
+
+pub(super) fn merge_bounds(dst: &mut Option<[(f64, f64); 2]>, src: Option<[(f64, f64); 2]>) {
+    let Some([s_lo, s_hi]) = src else {
+        return;
+    };
+    match dst {
+        None => *dst = Some([s_lo, s_hi]),
+        Some([d_lo, d_hi]) => {
+            d_lo.0 = d_lo.0.min(s_lo.0);
+            d_hi.0 = d_hi.0.max(s_hi.0);
+            d_lo.1 = d_lo.1.min(s_lo.1);
+            d_hi.1 = d_hi.1.max(s_hi.1);
+        }
     }
 }
 
@@ -709,4 +1124,159 @@ pub(super) fn push_direct_derived_identity_row(
         }
     }
     contributed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotating_panels_with_spills_keep_capacity_bounded_and_match_no_spill() {
+        let mem_limit = 64 * 1024;
+        let num_panels = 600usize;
+        let points_per_panel = 320usize; // 5,120 B/panel -> ~3 MiB total across 600 panels
+        let mut spilled = PagedPanelSeriesStore::<usize>::with_mem_limit(mem_limit);
+        let mut unspilled = PagedPanelSeriesStore::<usize>::with_mem_limit(usize::MAX);
+        let mut peak_tail_cap = 0usize;
+
+        for panel in 0..num_panels {
+            let key = if panel % 2 == 0 { "s0" } else { "s1" };
+            for pt in 0..points_per_panel {
+                let x_raw = (panel * points_per_panel + pt) as f64 * 0.25;
+                let x_scaled = x_raw * 2.0;
+                let y = if pt % 17 == 0 {
+                    f64::NAN
+                } else {
+                    (panel as f64) * 0.1 - (pt as f64) * 0.01
+                };
+                spilled
+                    .push(panel, key, key, key, x_raw, x_scaled, y)
+                    .expect("spilled push");
+                unspilled
+                    .push(panel, key, key, key, x_raw, x_scaled, y)
+                    .expect("unspilled push");
+                let cap = spilled.total_tail_capacity_bytes();
+                assert_eq!(
+                    cap,
+                    spilled.tail_capacity_bytes + spilled.pool.bytes,
+                    "incremental tail capacity tracking must be exact"
+                );
+                peak_tail_cap = peak_tail_cap.max(cap);
+            }
+        }
+
+        // Confirm spills happened, page descriptors are accounted for in resident_bytes,
+        // and total retained tail + pool capacity stayed tightly bounded near mem_limit.
+        assert!(spilled.spill.is_some(), "expected spills to occur");
+        assert!(
+            spilled.descriptor_bytes > 0,
+            "page descriptors must be tracked"
+        );
+        assert_eq!(
+            spilled.resident_bytes(),
+            spilled.total_tail_capacity_bytes() + spilled.descriptor_bytes
+        );
+        assert!(
+            peak_tail_cap <= mem_limit * 2,
+            "peak tail capacity {peak_tail_cap} leaked far above budget {mem_limit}"
+        );
+        // Empty spilled panels must retain 0 tail capacity.
+        let empty_retained: usize = spilled
+            .panels
+            .values()
+            .flat_map(|s| s.values())
+            .filter(|e| e.tail.is_empty())
+            .map(|e| e.tail.capacity())
+            .sum();
+        assert_eq!(
+            empty_retained, 0,
+            "empty spilled panels must drop tail buffers"
+        );
+
+        // Compare emitted payload bytes, bounds, point counts, and layer views identically.
+        let file_spilled = tempfile::NamedTempFile::new().expect("temp spilled");
+        let file_unspilled = tempfile::NamedTempFile::new().expect("temp unspilled");
+        let stats_spilled = {
+            let mut w = PlotPayloadWriter::open(file_spilled.path()).expect("writer spilled");
+            let stats = spilled.finish_into(&mut w, true).expect("finish spilled");
+            w.finish().expect("flush spilled");
+            stats
+        };
+        let stats_unspilled = {
+            let mut w = PlotPayloadWriter::open(file_unspilled.path()).expect("writer unspilled");
+            let stats = unspilled
+                .finish_into(&mut w, true)
+                .expect("finish unspilled");
+            w.finish().expect("flush unspilled");
+            stats
+        };
+        assert_eq!(stats_spilled.len(), stats_unspilled.len());
+        for ((p1, s1), (p2, s2)) in stats_spilled.iter().zip(stats_unspilled.iter()) {
+            assert_eq!(p1, p2);
+            assert_eq!(s1.len(), s2.len());
+            for (a, b) in s1.iter().zip(s2.iter()) {
+                assert_eq!(a.label, b.label);
+                assert_eq!(a.color_group, b.color_group);
+                assert_eq!(a.points, b.points);
+                assert_eq!(a.bounds, b.bounds);
+            }
+        }
+        assert_eq!(
+            std::fs::read(file_spilled.path()).expect("read spilled"),
+            std::fs::read(file_unspilled.path()).expect("read unspilled"),
+            "spilled coordinate payload bytes must match no-spill run bit-for-bit"
+        );
+    }
+
+    #[test]
+    fn paged_series_store_releases_spilled_tail_capacity_across_many_series() {
+        let mem_limit = 32 * 1024;
+        let mut spilled = PagedSeriesStore::with_mem_limit(mem_limit);
+        let mut unspilled = PagedSeriesStore::with_mem_limit(usize::MAX);
+        let mut peak_tail_cap = 0usize;
+        for s in 0..400usize {
+            let key = format!("series-{s:04}");
+            for pt in 0..200usize {
+                let x = (s * 200 + pt) as f64;
+                let y = (pt as f64).sin();
+                spilled.push(&key, &key, &key, x, x, y).unwrap();
+                unspilled.push(&key, &key, &key, x, x, y).unwrap();
+                peak_tail_cap = peak_tail_cap.max(spilled.total_tail_capacity_bytes());
+            }
+        }
+        assert!(spilled.spill.is_some());
+        assert!(spilled.descriptor_bytes > 0);
+        assert_eq!(
+            spilled.resident_bytes(),
+            spilled.total_tail_capacity_bytes() + spilled.descriptor_bytes
+        );
+        assert!(peak_tail_cap <= mem_limit * 2, "peak={peak_tail_cap}");
+        let empty_retained: usize = spilled
+            .series
+            .values()
+            .filter(|e| e.tail.is_empty())
+            .map(|e| e.tail.capacity())
+            .sum();
+        assert_eq!(empty_retained, 0);
+
+        let f1 = tempfile::NamedTempFile::new().unwrap();
+        let f2 = tempfile::NamedTempFile::new().unwrap();
+        {
+            let mut w1 = PlotPayloadWriter::open(f1.path()).unwrap();
+            let mut w2 = PlotPayloadWriter::open(f2.path()).unwrap();
+            let r1 = spilled.finish_into(&mut w1, false).unwrap();
+            let r2 = unspilled.finish_into(&mut w2, false).unwrap();
+            w1.finish().unwrap();
+            w2.finish().unwrap();
+            assert_eq!(r1.len(), r2.len());
+            for (a, b) in r1.iter().zip(r2.iter()) {
+                assert_eq!(a.points, b.points);
+                assert_eq!(a.bounds, b.bounds);
+            }
+        }
+        assert_eq!(
+            std::fs::read(f1.path()).unwrap(),
+            std::fs::read(f2.path()).unwrap()
+        );
+    }
 }

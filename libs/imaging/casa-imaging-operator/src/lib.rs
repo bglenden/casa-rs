@@ -60,6 +60,7 @@ mod resample;
 mod runner;
 mod sample;
 mod spheroidal;
+mod spheroidal_svd;
 mod weighting;
 mod wplanes;
 
@@ -101,12 +102,15 @@ pub use operator::{
 };
 pub use polarization::{FeedBasis, GridPolarization, PolarizationRouting, SumwtSource};
 pub use resample::{
-    CubeWeightEvaluator, NativeRow, PlacedRow, PredictionScratch, RowSpectrum, SpectralAxis,
-    SpectralKernel, SpectralResampler, WeightSlots,
+    CubeWeightEvaluator, NativeRow, PlaceStats, PlacedRow, PredictionScratch, RowSpectrum,
+    SpectralAxis, SpectralKernel, SpectralResampler, WeightSlots,
 };
 pub use runner::TaskRunner;
 pub use sample::{CfKey, Placement, SampleBlock, SampleBuffer};
 pub use spheroidal::{SPHEROIDAL_OVERSAMPLING, SPHEROIDAL_SUPPORT, Spheroidal, grdsf};
+pub use spheroidal_svd::{
+    EY21_MODES, SPHEROIDAL_SVD_EY21_MODES, SPHEROIDAL_SVD_RANK, SpheroidalSvd,
+};
 pub use weighting::{
     BandwidthTaper, DensityCellRule, DensityFieldKeys, DensityGrid, DensityGridShape, DensityUv,
     RobustFactors, Taper, WeightingGeneration, build_density_grid,

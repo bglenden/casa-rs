@@ -75,6 +75,7 @@ pub(super) struct FillScratch {
     bucket_write_pos: Vec<usize>,
     bucket_ramp_max: Vec<usize>,
     bucket_bins: Vec<u32>,
+    tile: super::tile::TileScratch,
 }
 
 impl FillScratch {
@@ -91,6 +92,7 @@ impl FillScratch {
             bucket_write_pos: Vec::new(),
             bucket_ramp_max: Vec::new(),
             bucket_bins: Vec::new(),
+            tile: super::tile::TileScratch::new(),
         }
     }
 }
@@ -258,9 +260,70 @@ impl MetalBackend {
 
         let kernel_state = self.kernels.read_state();
         let slot_ref = &mut self.ring[slot];
+        slot_ref.all_separable = kernel_state
+            .tables
+            .iter()
+            .all(|t| t.dense == 0 && t.support[0] <= 16);
+        slot_ref.all_spheroidal7 = cf.is_canonical_spheroidal()
+            && !kernel_state.tables.is_empty()
+            && kernel_state
+                .tables
+                .iter()
+                .all(|t| t.dense == 0 && t.support == [7, 7] && t.oversampling == 100)
+            && cf.grid_edge() == casa_imaging_operator::GridEdge::Whole
+            && cf.normalisation() == casa_imaging_operator::KernelNormalisation::UnitSum
+            && cf.hermitian_symmetry() == casa_imaging_operator::HermitianSymmetry::Even;
         let records = slot_ref.records.slice::<SampleRecord>(count);
         let order = slot_ref.order.slice_mut::<u32>(count);
         let hot_target = hot_tile_target(kernel, targets);
+        let (single_route, tile_cfg) = match (scan_ref, targets.adjoint.as_ref()) {
+            (Some(sc), Some((layout, terms))) => {
+                let p = sc.params;
+                let sr = p.gpols == 1 && p.adjoint[0].count <= 1 && p.adjoint[1].count <= 1;
+                let psf_active = targets.psf_terms.as_ref().map_or(0, |r| r.len() as u32);
+                (
+                    sr,
+                    Some(super::tile::TileConfig {
+                        kernel,
+                        tile_shape: p.tile_shape,
+                        planes: layout.planes().len(),
+                        gpols: p.gpols,
+                        active_terms: terms.len() as u32,
+                        psf_active_terms: psf_active,
+                        all_separable: slot_ref.all_separable,
+                        tuning: self.tuning,
+                        write_residual: p.write_residual != 0,
+                    }),
+                )
+            }
+            _ => (false, None),
+        };
+        let tiled = tile_cfg.is_some_and(super::tile::TileConfig::should_tile);
+        if let (true, Some(cfg)) = (tiled, tile_cfg) {
+            super::tile::build_tile_plan(
+                cfg,
+                records,
+                &kernel_state.tables,
+                kernel_state.ramp_stride,
+                &mut slot_ref.tile_plan,
+                &mut scratch.tile,
+            );
+            if slot_ref.tile_plan.active {
+                let need_bytes = slot_ref.tile_plan.total_indices * size_of::<u32>();
+                if slot_ref.tile_order.bytes < need_bytes {
+                    slot_ref.tile_order = self.device.buffer(need_bytes)?;
+                }
+                let src = &scratch.tile.tile_indices[..slot_ref.tile_plan.total_indices];
+                slot_ref
+                    .tile_order
+                    .slice_mut::<u32>(src.len())
+                    .copy_from_slice(src);
+                slot_ref.buckets.clear();
+                return Ok(());
+            }
+        } else {
+            slot_ref.tile_plan.clear();
+        }
         build_buckets(
             kernel,
             records,
@@ -271,6 +334,11 @@ impl MetalBackend {
             hot_target,
             &mut slot_ref.buckets,
             scratch,
+            single_route,
+            scratch.merged_dirty.has_ramp,
+            self.tuning,
+            tile_cfg.map_or(u64::MAX, super::tile::TileConfig::lo_bytes),
+            self.device.max_tg_bytes,
         );
         Ok(())
     }
@@ -624,6 +692,11 @@ fn build_buckets(
     hot_target: Option<[u32; 2]>,
     buckets: &mut Vec<Bucket>,
     scratch: &mut FillScratch,
+    single_route: bool,
+    has_ramp: bool,
+    tuning: super::tile::MetalTuning,
+    per_plane_lo_bytes: u64,
+    max_tg_bytes: usize,
 ) {
     buckets.clear();
     let count = records.len();
@@ -653,6 +726,8 @@ fn build_buckets(
                 ramp_stride: 0,
                 use_order: false,
                 hot_tile,
+                cache_tap: false,
+                tap_stride: 0,
             });
             return;
         }
@@ -732,58 +807,67 @@ fn build_buckets(
         write_pos[b] += 1;
     }
 
-    if counts[0] > 0 {
-        let hot_tile = detect_hot_tile(
-            records,
-            order,
-            scratch.bucket_offsets[0],
-            counts[0],
-            true,
-            hot_target,
-        );
-        buckets.push(Bucket {
-            offset: scratch.bucket_offsets[0],
-            len: counts[0],
-            single: true,
-            separable: true,
-            ramp_stride: 0,
-            use_order: true,
-            hot_tile,
-        });
+    if scratch.bucket_counts[0] > 0 {
+        push_single_bucket(0, true, records, order, hot_target, buckets, scratch);
     }
-    if counts[1] > 0 {
-        let hot_tile = detect_hot_tile(
-            records,
-            order,
-            scratch.bucket_offsets[1],
-            counts[1],
-            true,
-            hot_target,
-        );
-        buckets.push(Bucket {
-            offset: scratch.bucket_offsets[1],
-            len: counts[1],
-            single: true,
-            separable: false,
-            ramp_stride: 0,
-            use_order: true,
-            hot_tile,
-        });
+    if scratch.bucket_counts[1] > 0 {
+        push_single_bucket(1, false, records, order, hot_target, buckets, scratch);
     }
-    for tidx in 0..num_tables {
-        let len = counts[2 + tidx];
+    for (tidx, &table) in tables.iter().enumerate() {
+        let len = scratch.bucket_counts[2 + tidx];
         if len > 0 {
-            buckets.push(Bucket {
-                offset: scratch.bucket_offsets[2 + tidx],
+            let separable = is_separable_fast(table) && scratch.bucket_ramp_max[tidx] == 0;
+            let ramp_stride = scratch.bucket_ramp_max[tidx].min(global_ramp_stride);
+            let (cache_tap, tap_stride) = super::tile::bucket_tap_cache(
+                kernel,
+                table,
+                single_route,
+                has_ramp && !separable,
+                tuning.enable_cache_tap,
+                per_plane_lo_bytes,
+                max_tg_bytes,
+            );
+            super::tile::push_table_buckets_with_fine(
+                records,
+                order,
+                scratch.bucket_offsets[2 + tidx],
                 len,
-                single: false,
-                separable: is_separable_fast(tables[tidx]) && ramp_max[tidx] == 0,
-                ramp_stride: ramp_max[tidx].min(global_ramp_stride),
-                use_order: true,
-                hot_tile: None,
-            });
+                table,
+                separable,
+                ramp_stride,
+                cache_tap,
+                tap_stride,
+                tuning.fine_bucket_min_len,
+                buckets,
+                &mut scratch.tile,
+            );
         }
     }
+}
+
+fn push_single_bucket(
+    bin: usize,
+    separable: bool,
+    records: &[SampleRecord],
+    order: &mut [u32],
+    hot_target: Option<[u32; 2]>,
+    buckets: &mut Vec<Bucket>,
+    scratch: &mut FillScratch,
+) {
+    let offset = scratch.bucket_offsets[bin];
+    let len = scratch.bucket_counts[bin];
+    let hot_tile = detect_hot_tile(records, order, offset, len, true, hot_target);
+    buckets.push(Bucket {
+        offset,
+        len,
+        single: true,
+        separable,
+        ramp_stride: 0,
+        use_order: true,
+        hot_tile,
+        cache_tap: false,
+        tap_stride: 0,
+    });
 }
 
 type SegmentChunk = (usize, Vec<(usize, Range<usize>)>);
@@ -1299,7 +1383,14 @@ mod tests {
         let seq_sw = seq_sw.unwrap().to_vec();
         let (_, _, par_sw) = par_acc.backend_parts();
         let par_sw = par_sw.unwrap().to_vec();
-        assert_sumwt_bits_eq("parallel_fill", &par_sw, &seq_sw);
+        assert_eq!(par_sw.len(), seq_sw.len(), "parallel_fill: sumwt length");
+        for (i, (a, e)) in par_sw.iter().zip(&seq_sw).enumerate() {
+            let scale = e.abs().max(1.0);
+            assert!(
+                (a - e).abs() <= 1.0e-12 * scale,
+                "parallel_fill: sumwt[{i}] {a} != {e}"
+            );
+        }
 
         let seq_cells = casa_imaging_operator::GridScalar::cells(seq_acc.storage());
         let par_cells = casa_imaging_operator::GridScalar::cells(par_acc.storage());

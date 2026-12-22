@@ -965,3 +965,60 @@ fn raw_stream_iteraxis_baseline_color_spw_handles_fully_flagged_baseline() {
     };
     assert_streamed_plotms_case(&ms_bl, &bl_path, temp.path(), case);
 }
+
+#[test]
+fn raw_stream_parallel_single_series_and_iteraxis_spw_match_inline() {
+    use casa_plot_data::msexplore::*;
+
+    // `mssel_test_small_multifield_spw.ms` has > 256 rows so `raw_stream` exercises
+    // parallel single-series `Visibility`, parallel `UvPlane` (`SingleConjugate`),
+    // and wave-based `iteraxis=spw` direct streaming with parallel scope projection.
+    let (temp, path) = unpack_fixture_ms("mssel_test_small_multifield_spw.ms.tgz");
+    let ms = MeasurementSet::open(&path).unwrap();
+    assert!(
+        ms.row_count() >= 256,
+        "fixture must exceed parallel raw_stream threshold (got {})",
+        ms.row_count()
+    );
+    for case in [
+        StreamedPlotCase {
+            name: "raw_par_freq_amp_none",
+            x_axis: MsAxis::Frequency,
+            y_axis: MsAxis::Amplitude,
+            x_scale: 1e9,
+            tol: 1e-10,
+            check_stream_bounds: true,
+            ..Default::default()
+        },
+        StreamedPlotCase {
+            name: "raw_par_uvdist_amp_none",
+            x_axis: MsAxis::UvDistance,
+            y_axis: MsAxis::Amplitude,
+            tol: 1e-10,
+            check_stream_bounds: true,
+            ..Default::default()
+        },
+        StreamedPlotCase {
+            name: "direct_wave_iter_spw_chan_amp_avgscan",
+            x_axis: MsAxis::Channel,
+            y_axis: MsAxis::Amplitude,
+            avgtime: Some(1e8),
+            avgscan: true,
+            iteraxis: Some(MsIterationAxis::SpectralWindow),
+            tol: 1e-10,
+            check_stream_bounds: true,
+            ..Default::default()
+        },
+    ] {
+        assert_streamed_plotms_case(&ms, &path, temp.path(), case);
+    }
+    assert_streamed_uv_plane_case(
+        &ms,
+        &path,
+        temp.path(),
+        "raw_par_uwave_vwave_none_single_conjugate",
+        MsAxis::UWave,
+        MsAxis::VWave,
+        MsColorAxis::None,
+    );
+}

@@ -8,6 +8,7 @@ use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, ScalarValue
 use casa_ms::MeasurementSet;
 use casa_tables::{ColumnType, RequiredScalarColumnValues, Table, TableOptions};
 use ndarray::{ArrayD, IxDyn};
+use rayon::prelude::*;
 
 use super::{GencalError, GencalType, PriorCalRow, get_f64};
 use crate::constants::{
@@ -62,51 +63,84 @@ pub(super) fn rows(
     let labels = visibility_labels(ms, selection)?;
     let noise = noise_temperatures(&noise, antennas, windows)?;
     let mut samples = load_power_samples(&power, windows, antennas)?;
-    samples.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    samples
+        .par_sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.3.cmp(&b.3)));
     let prefetched = prefetch_power_receptors(&power);
-
-    let mut output = Vec::new();
-    let mut gains = vec![([1.0; 4], false); antennas];
-    for group in samples.chunk_by(|a, b| a.0 == b.0 && a.1 == b.1) {
-        let (time, window, _, _) = group[0];
-        gains.fill(([1.0; 4], false));
-        for &(_, _, antenna, row) in group {
-            let temperature = noise
-                .get(&(window, antenna))
-                .copied()
-                .unwrap_or(MISSING_NOISE);
-            gains[antenna] = match prefetched.get(row).and_then(|entry| *entry) {
-                Some((sum, diff, rq)) => {
-                    compute_power_parameters(sum, diff, rq, temperature, caltype)
-                }
-                None => power_parameters(&power, row, temperature, caltype)?,
-            };
-        }
-        let (field, scan) = labels_at(&labels, time);
-        for (antenna, &(values, good)) in gains.iter().enumerate() {
-            let flags = ArrayD::from_elem(IxDyn(&[4, 1]), !good);
-            output.push(PriorCalRow {
-                time_seconds: time,
-                interval_seconds: 0.0,
-                field_id: field,
-                spw_id: window as i32,
-                antenna_id: antenna as i32,
-                observation_id: -1,
-                scan_number: scan,
-                parameters: ArrayValue::Float32(
-                    ArrayD::from_shape_vec(IxDyn(&[4, 1]), values.to_vec())
-                        .expect("four parameters"),
-                ),
-                snr_value: 1.0,
-                preserved: Some(RecordValue::new(vec![RecordField::new(
-                    COL_FLAG,
-                    Value::Array(ArrayValue::Bool(flags)),
-                )])),
-            });
-        }
-    }
+    let groups: Vec<&[(f64, usize, usize, usize)]> =
+        samples.chunk_by(|a, b| a.0 == b.0 && a.1 == b.1).collect();
+    let output = build_power_rows(
+        &groups,
+        &power,
+        &noise,
+        &prefetched,
+        &labels,
+        antennas,
+        caltype,
+    )?;
     if output.is_empty() {
         return Err(invalid("SYSPOWER contains no switched-power samples"));
+    }
+    Ok(output)
+}
+
+fn build_power_rows(
+    groups: &[&[(f64, usize, usize, usize)]],
+    power: &Table,
+    noise: &HashMap<(usize, usize), [f32; 2]>,
+    prefetched: &[Option<PowerReceptorTriplet>],
+    labels: &VisibilityLabels,
+    antennas: usize,
+    caltype: GencalType,
+) -> Result<Vec<PriorCalRow>, GencalError> {
+    let build_group =
+        |group: &[(f64, usize, usize, usize)]| -> Result<Vec<PriorCalRow>, GencalError> {
+            let (time, window, _, _) = group[0];
+            let mut gains = vec![([1.0; 4], false); antennas];
+            for &(_, _, antenna, row) in group {
+                let temperature = noise
+                    .get(&(window, antenna))
+                    .copied()
+                    .unwrap_or(MISSING_NOISE);
+                gains[antenna] = match prefetched.get(row).and_then(|entry| *entry) {
+                    Some((sum, diff, rq)) => {
+                        compute_power_parameters(sum, diff, rq, temperature, caltype)
+                    }
+                    None => power_parameters(power, row, temperature, caltype)?,
+                };
+            }
+            let (field, scan) = labels_at(labels, time);
+            let mut rows = Vec::with_capacity(antennas);
+            for (antenna, (values, good)) in gains.into_iter().enumerate() {
+                let flags = ArrayD::from_elem(IxDyn(&[4, 1]), !good);
+                rows.push(PriorCalRow {
+                    time_seconds: time,
+                    interval_seconds: 0.0,
+                    field_id: field,
+                    spw_id: window as i32,
+                    antenna_id: antenna as i32,
+                    observation_id: -1,
+                    scan_number: scan,
+                    parameters: ArrayValue::Float32(
+                        ArrayD::from_shape_vec(IxDyn(&[4, 1]), values.to_vec())
+                            .expect("four parameters"),
+                    ),
+                    snr_value: 1.0,
+                    preserved: Some(RecordValue::new(vec![RecordField::new(
+                        COL_FLAG,
+                        Value::Array(ArrayValue::Bool(flags)),
+                    )])),
+                });
+            }
+            Ok(rows)
+        };
+    let per_group: Result<Vec<Vec<PriorCalRow>>, GencalError> = if groups.len() >= 16 {
+        groups.par_iter().map(|group| build_group(group)).collect()
+    } else {
+        groups.iter().map(|group| build_group(group)).collect()
+    };
+    let mut output = Vec::with_capacity(groups.len().saturating_mul(antennas));
+    for chunk in per_group? {
+        output.extend(chunk);
     }
     Ok(output)
 }
@@ -288,11 +322,16 @@ fn prefetch_power_receptors(power: &Table) -> Vec<Option<PowerReceptorTriplet>> 
     for start in (0..row_count).step_by(SYSPOWER_BATCH_ROWS) {
         let end = (start + SYSPOWER_BATCH_ROWS).min(row_count);
         let rows: Vec<usize> = (start..end).collect();
-        let (Ok(sums), Ok(diffs), Ok(rqs)) = (
-            sum_col.array_cells_owned_uncached(&rows),
-            diff_col.array_cells_owned_uncached(&rows),
-            rq_col.array_cells_owned_uncached(&rows),
-        ) else {
+        let (sums, (diffs, rqs)) = rayon::join(
+            || sum_col.array_cells_owned_uncached(&rows),
+            || {
+                rayon::join(
+                    || diff_col.array_cells_owned_uncached(&rows),
+                    || rq_col.array_cells_owned_uncached(&rows),
+                )
+            },
+        );
+        let (Ok(sums), Ok(diffs), Ok(rqs)) = (sums, diffs, rqs) else {
             return Vec::new();
         };
         for ((s, d), r) in sums.iter().zip(&diffs).zip(&rqs) {
@@ -455,4 +494,56 @@ fn labels_at(labels: &VisibilityLabels, time: f64) -> (i32, i32) {
 
 fn invalid(detail: impl std::fmt::Display) -> GencalError {
     GencalError::InvalidRequest(format!("Error in Calibrater::specifycal. {detail}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_build_power_rows_preserves_group_and_antenna_order() {
+        let mut samples = Vec::new();
+        let mut prefetched = Vec::new();
+        let mut noise = HashMap::new();
+        for g in 0..20usize {
+            let time = 100.0 + g as f64;
+            for ant in 0..2usize {
+                noise.entry((0, ant)).or_insert([1.5, 2.0]);
+                let row = prefetched.len();
+                let rq = 1.0 + g as f32 * 0.1 + ant as f32 * 0.05;
+                prefetched.push(Some(([4.0, 4.0], [1.0, 1.0], [rq, rq * 1.1])));
+                samples.push((time, 0, ant, row));
+            }
+        }
+        let groups: Vec<_> = samples.chunk_by(|a, b| a.0 == b.0 && a.1 == b.1).collect();
+        let labels = VisibilityLabels {
+            fields_by_time: vec![(100.0, 3), (110.0, 7)],
+            scan_limits: vec![(1, (99.0, 109.5)), (2, (109.5, 130.0))],
+        };
+        let dummy = Table::with_schema(casa_tables::TableSchema::new(vec![]).unwrap());
+        let parallel = build_power_rows(
+            &groups,
+            &dummy,
+            &noise,
+            &prefetched,
+            &labels,
+            2,
+            GencalType::Rq,
+        )
+        .unwrap();
+        assert_eq!(parallel.len(), 40);
+        for (idx, row) in parallel.iter().enumerate() {
+            let g = idx / 2;
+            let ant = idx % 2;
+            assert_eq!(row.time_seconds, 100.0 + g as f64);
+            assert_eq!(row.antenna_id, ant as i32);
+            let rq = 1.0 + g as f32 * 0.1 + ant as f32 * 0.05;
+            let digital = (CORRELATOR_EFFICIENCY * FRINGE_ROTATION_SCALE).sqrt();
+            let ArrayValue::Float32(params) = &row.parameters else {
+                panic!("expected Float32");
+            };
+            assert!((params[[0, 0]] - rq * digital).abs() < 1e-6);
+            assert!((params[[2, 0]] - rq * 1.1 * digital).abs() < 1e-6);
+        }
+    }
 }

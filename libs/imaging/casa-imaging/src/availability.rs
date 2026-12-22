@@ -168,11 +168,14 @@ pub fn resolve_backend(
 /// non-faceted single-domain runs also route to Metal for Stokes I
 /// `Constant`/`Taylor` with optional `MODEL_DATA` writes (standard,
 /// non-conjugate mosaic, and `WPlanes`) and for standard full-Stokes (`IQUV`)
-/// `Constant`/`ChannelLocal`/`Taylor` with optional `MODEL_DATA` writes. A
-/// two-domain standard natural Stokes I Högbom MFS outlier run (#822) also
-/// routes to Metal; single-polarization non-I (`StokesQ`, `CircularRl`), other
-/// outlier runs, `AW`/`AWP2`, and conjugate mosaic beams stay on the CPU under
-/// `auto`.
+/// `Constant`/`ChannelLocal`/`Taylor` with optional `MODEL_DATA` writes.
+/// Multi-domain standard Stokes I `Constant` MFS outlier runs (`#822`, and
+/// `g55` call #13 `SNR.MS.MFS-Main` verified CPU-vs-Metal `<= 1.11e-5` peak /
+/// `<= 2.96e-6` NRMS across all 3 domains and `MODEL_DATA`) also route to Metal
+/// for `Natural`/`Briggs` weighting and `Hogbom`/`Multiscale` deconvolution
+/// with optional `MODEL_DATA` writes. Single-polarization non-I (`StokesQ`,
+/// `CircularRl`), other outlier runs (including `Dirty`), `AW`/`AWP2`, and
+/// conjugate mosaic beams stay on the CPU under `auto`.
 fn gpu_checked(problem: &CompiledProblem) -> bool {
     use PolarizationCoordinate::{StokesI, StokesQ, StokesU, StokesV};
     use ReconstructionBasis::{ChannelLocal, Constant, Taylor};
@@ -209,16 +212,19 @@ fn gpu_checked(problem: &CompiledProblem) -> bool {
         }
     }
 
-    let standard_hogbom_mfs = crate::imaging::standard_kernel_set(problem)
+    let standard_mfs_outlier = crate::imaging::standard_kernel_set(problem)
         && problem.observation().sources().len() == 1
-        && problem.weighting().scheme() == WeightingScheme::Natural
+        && matches!(
+            problem.weighting().scheme(),
+            WeightingScheme::Natural | WeightingScheme::Briggs { .. }
+        )
         && matches!(basis, Constant)
         && matches!(
             problem.reconstruction().algorithm(),
-            ReconstructionAlgorithm::Hogbom
+            ReconstructionAlgorithm::Hogbom | ReconstructionAlgorithm::Multiscale { .. }
         )
         && !faceted;
-    standard_hogbom_mfs && domains == 2 && coordinates == [StokesI] && writes.is_empty()
+    standard_mfs_outlier && domains >= 2 && coordinates == [StokesI] && allow_writes
 }
 
 /// Require the installed implementation to run `problem` on `backend` at

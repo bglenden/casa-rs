@@ -107,6 +107,15 @@ pub(super) fn apply_clip_flags(
         }
         .apply(ms, selected_rows, &mut columns, &ddid_to_spw, read_plan);
     }
+    if !average
+        && channel_selections.is_none()
+        && correlations.is_none()
+        && let Some(packed_cols) = columns.packed_vis_columns()
+        && let Some(done) =
+            try_clip_packed_complex32(ms, selected_rows, packed_cols, options, request, &path)?
+    {
+        return Ok(done);
+    }
     let batch_rows = read_plan.rows_per_block.max(1);
     #[cfg(feature = "flagdata-test-hooks")]
     let batch_rows = test_hooks::clip_batch_rows(batch_rows);
@@ -292,6 +301,224 @@ fn finalize_clip_changes(
         total_samples,
     });
     Ok(())
+}
+
+type ClipChunkResult = (usize, usize, usize, Vec<tile_scan::CompactFlagUpdate>);
+
+fn eval_clip_packed_chunk(
+    rows: &[usize],
+    block: tile_scan::PackedBlock<'_>,
+    options: ClipOptions<'_>,
+    flag_value: bool,
+) -> ClipChunkResult {
+    use rayon::prelude::*;
+    let n_corr = block.n_corr;
+    let n_chan = block.n_chan;
+    let row_len = n_corr * n_chan;
+    let bounds = options.bounds;
+    let outside = options.outside;
+    let zeros = options.zeros;
+    let hits = |v: Complex32| {
+        is_casa_clip_complex32(v, zeros)
+            || bounds.is_some_and(|[lo, hi]| {
+                let amp = f64::from(v.norm());
+                if outside {
+                    amp < lo || amp > hi
+                } else {
+                    amp >= lo && amp <= hi
+                }
+            })
+    };
+    let parts: Vec<ClipChunkResult> = rows
+        .par_chunks(256)
+        .enumerate()
+        .map(|(ci, sub_rows)| {
+            let base_slot = ci * 256;
+            let mut total = 0usize;
+            let mut flagged = 0usize;
+            let mut changed = 0usize;
+            let mut updates = Vec::new();
+            for (offset, &ms_row) in sub_rows.iter().enumerate() {
+                let (d_row, f_row) = block.row_slices(base_slot + offset);
+                total += row_len;
+                flagged += tile_scan::count_true_bools(f_row);
+                let mut row_changed = 0usize;
+                let mut bits: Option<Vec<u64>> = None;
+                for (idx, (&v, &orig)) in d_row.iter().zip(f_row).enumerate() {
+                    let flip = if flag_value {
+                        !orig && hits(v)
+                    } else {
+                        orig && hits(v)
+                    };
+                    if flip {
+                        let buf = bits.get_or_insert_with(|| {
+                            let mut b = vec![0u64; row_len.div_ceil(64)];
+                            for (k, &fl) in f_row.iter().enumerate() {
+                                if fl {
+                                    let bit = (k % n_corr) * n_chan + (k / n_corr);
+                                    b[bit >> 6] |= 1u64 << (bit & 63);
+                                }
+                            }
+                            b
+                        });
+                        let bit = (idx % n_corr) * n_chan + (idx / n_corr);
+                        if flag_value {
+                            buf[bit >> 6] |= 1u64 << (bit & 63);
+                        } else {
+                            buf[bit >> 6] &= !(1u64 << (bit & 63));
+                        }
+                        row_changed += 1;
+                    }
+                }
+                if row_changed > 0 {
+                    changed += row_changed;
+                    updates.push(tile_scan::CompactFlagUpdate {
+                        ms_row,
+                        n_corr,
+                        n_chan,
+                        bits: bits.expect("allocated on flip"),
+                    });
+                }
+            }
+            (total, flagged, changed, updates)
+        })
+        .collect();
+    let (mut total, mut flagged, mut changed) = (0usize, 0usize, 0usize);
+    let mut updates = Vec::new();
+    for (t, f, c, u) in parts {
+        total += t;
+        flagged += f;
+        changed += c;
+        updates.extend(u);
+    }
+    (total, flagged, changed, updates)
+}
+
+/// Fast path for unaveraged whole-row `clip` on packed `Complex32` visibility
+/// columns: double-buffers ascending packed tile reads against Rayon clip
+/// evaluation and defers bitpacked `FLAG` writes until all reads complete.
+fn try_clip_packed_complex32(
+    ms: &mut MeasurementSet,
+    selected_rows: &[usize],
+    cols: clip_columns::PackedVisColumns,
+    options: ClipOptions<'_>,
+    request: &FlagDataRequest,
+    path: &str,
+) -> Result<Option<ChangeSet>, FlaggingError> {
+    if selected_rows.is_empty()
+        || options.projections.is_some()
+        || options.metric.is_some()
+        || !selected_rows.windows(2).all(|w| w[0] < w[1])
+    {
+        return Ok(None);
+    }
+    #[cfg(feature = "flagdata-test-hooks")]
+    if test_hooks::clip_batch_rows(usize::MAX) != usize::MAX {
+        return Ok(None);
+    }
+    let Some(probe) =
+        tile_scan::PackedBlockBuffers::read(ms.main_table(), cols, &[selected_rows[0]], path)?
+    else {
+        return Ok(None);
+    };
+    let pv = probe.view();
+    if pv.n_corr == 0 || pv.n_chan == 0 {
+        return Ok(None);
+    }
+    let block_rows =
+        tile_scan::adaptive_tile_scan_block_rows(pv.n_corr, pv.n_chan, cols.subtract.is_some());
+    drop(probe);
+
+    let flag_value = request.action.value();
+    let table = ms.main_table();
+    let mut total_samples = 0usize;
+    let mut orig_flagged = 0usize;
+    let mut changed_samples = 0usize;
+    let mut all_updates = Vec::new();
+    let ok = if selected_rows.len() <= block_rows {
+        let mut good = true;
+        for chunk in selected_rows.chunks(block_rows) {
+            request.check_cancelled()?;
+            let Some(buf) = tile_scan::PackedBlockBuffers::read(table, cols, chunk, path)? else {
+                good = false;
+                break;
+            };
+            let (t, f, c, u) = eval_clip_packed_chunk(chunk, buf.view(), options, flag_value);
+            total_samples += t;
+            orig_flagged += f;
+            changed_samples += c;
+            all_updates.extend(u);
+        }
+        good
+    } else {
+        let cancellation = request.cancellation.as_ref();
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let reader = scope.spawn(move || {
+                for chunk in selected_rows.chunks(block_rows) {
+                    if let Err(err) = check_cancelled(cancellation) {
+                        let _ = tx.send(Err(err));
+                        return;
+                    }
+                    let item = tile_scan::PackedBlockBuffers::read(table, cols, chunk, path)
+                        .map(|opt| opt.map(|buf| (chunk, buf)));
+                    let stop = !matches!(&item, Ok(Some(_)));
+                    if tx.send(item).is_err() || stop {
+                        return;
+                    }
+                }
+            });
+            let mut status = Ok(true);
+            for item in rx {
+                match item {
+                    Ok(Some((chunk, buf))) => {
+                        let (t, f, c, u) =
+                            eval_clip_packed_chunk(chunk, buf.view(), options, flag_value);
+                        total_samples += t;
+                        orig_flagged += f;
+                        changed_samples += c;
+                        all_updates.extend(u);
+                    }
+                    Ok(None) => {
+                        status = Ok(false);
+                        break;
+                    }
+                    Err(err) => {
+                        status = Err(err);
+                        break;
+                    }
+                }
+            }
+            let _ = reader.join();
+            status
+        })?
+    };
+    if !ok {
+        return Ok(None);
+    }
+    let mut changed = tile_scan::write_compact_updates(
+        ms,
+        all_updates,
+        changed_samples,
+        !flag_value,
+        false,
+        request.cancellation.as_ref(),
+    )?;
+    let flagged_samples = if flag_value {
+        orig_flagged + changed_samples
+    } else {
+        orig_flagged.saturating_sub(changed_samples)
+    };
+    finalize_clip_changes(
+        ms,
+        selected_rows,
+        request,
+        path,
+        &mut changed,
+        flagged_samples,
+        total_samples,
+    )?;
+    Ok(Some(changed))
 }
 
 pub(super) fn set_clip_coordinates(

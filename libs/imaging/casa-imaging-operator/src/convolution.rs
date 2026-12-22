@@ -883,6 +883,17 @@ pub trait ConvolutionFunctionSet: Send + Sync {
     fn weight_image_magnitude(&self) -> bool {
         false
     }
+
+    /// Whether this kernel set is the canonical CASA `7×7`,
+    /// `oversampling = 100` prolate-spheroidal set ([`crate::Spheroidal`])
+    /// whose taps match [`crate::SpheroidalSvd`].
+    ///
+    /// Backends that accelerate gridding or model gathers with precomputed
+    /// Spheroidal SVD tables MUST check this method rather than inferring
+    /// Spheroidal identity from tap shape alone.
+    fn is_canonical_spheroidal(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

@@ -2,17 +2,19 @@
 //! SimplePBConvFunc: one common telescope beam, fine FFT sampling,
 //! last-frequency scaling and integral normalization over the cropped plane.
 use super::{
-    MosaicPb, MosaicRules, MosaicWindow, cells::FrequencyCells, frequency_cell_bytes,
-    screen::PairLattices,
+    MosaicPb, MosaicRules, MosaicWindow,
+    cells::FrequencyCells,
+    frequency_cell_bytes,
+    screen::{PairLattices, trim_imaging_support},
 };
 use crate::convolution::{DenseCell, ImageCorrection, MuellerRouting};
 use crate::dense::{OversampledPlane, dense_cell, dense_cell_bytes};
 use crate::error::OperatorError;
 use crate::fft::PlaneFft;
-use crate::geometry::next_larger_even_composite;
+use crate::geometry::{CellLocation, next_larger_even_composite};
 use crate::{GridGeometry, PolarizationRouting};
 use casa_numerics::PrimaryBeam;
-use num_complex::Complex32;
+use num_complex::{Complex32, Complex64};
 
 struct Layout {
     side: usize,
@@ -72,6 +74,7 @@ pub struct SimpleMosaicScreens {
     layout: Layout,
     planes: Vec<Vec<PairLattices>>,
     support: Vec<usize>,
+    imaging_support: Vec<usize>,
     grid: [usize; 2],
     mueller: MuellerRouting,
 }
@@ -112,11 +115,20 @@ impl MosaicPb {
     ) -> Result<u64, OperatorError> {
         let layout = Layout::new(geometry, windows, rules)?;
         let pixels = layout.side * layout.side;
+        // Upper bound on the `trim_imaging_support` scratch FFT when trimming
+        // the imaging cell below the weight support (`crop / sampling` grid).
+        let max_trim_side = (2 * (layout.crop / usize::from(layout.sampling)) + 2)
+            .next_power_of_two()
+            .max(64);
+        let trim_pixels = max_trim_side * max_trim_side;
         Ok((pixels * size_of::<Complex32>()
             + (layout.cells + 2) * 2 * layout.crop * layout.crop * size_of::<Complex32>()
-            + layout.windows.len() * (size_of::<Vec<PairLattices>>() + size_of::<usize>())
-            + layout.cells * size_of::<PairLattices>()) as u64
+            + layout.windows.len() * (size_of::<Vec<PairLattices>>() + 2 * size_of::<usize>())
+            + layout.cells * size_of::<PairLattices>()
+            + trim_pixels * (size_of::<Complex32>() + 2 * size_of::<Complex64>()))
+            as u64
             + casa_fft::planning_bytes::<f32>(pixels)
+            + casa_fft::planning_bytes::<f64>(trim_pixels)
             + casa_numerics::BeamPattern::BYTES
             + frequency_cell_bytes(&layout.windows)
             + MuellerRouting::MAXIMUM_BYTES)
@@ -253,6 +265,7 @@ impl MosaicPb {
         let mut plane = vec![Complex32::default(); layout.side * layout.side];
         let mut planes = Vec::with_capacity(layout.windows.len());
         let mut support = Vec::with_capacity(layout.windows.len());
+        let mut imaging_support = Vec::with_capacity(layout.windows.len());
         for window in &layout.windows {
             let last = *window.frequencies_hz.last().expect("a nonempty beam axis");
             let mut transform = |weight: bool| {
@@ -277,10 +290,17 @@ impl MosaicPb {
                     weight: scale_frequency(&weight, layout.crop, frequency / last),
                 })
                 .collect();
-            support.push(find_support(
+            let weight_half = find_support(
                 &lattices.last().expect("a beam cell").weight,
                 layout.crop,
                 usize::from(layout.sampling),
+            )?;
+            support.push(weight_half);
+            imaging_support.push(simple_imaging_support(
+                &lattices.last().expect("a beam cell").imaging,
+                layout.crop,
+                layout.sampling,
+                weight_half,
             )?);
             planes.push(lattices);
         }
@@ -288,6 +308,7 @@ impl MosaicPb {
             layout,
             planes,
             support,
+            imaging_support,
             grid: geometry.grid_shape(),
             mueller: MuellerRouting::scalar(polarization.pol_map(), polarization.grid_pols()),
         })
@@ -296,11 +317,17 @@ impl MosaicPb {
 
 impl SimpleMosaicScreens {
     /// Bytes allocated beside these planes while producing the retained cells.
+    /// Weight cells hold the full `support`; imaging cells hold their trimmed
+    /// support, saving
+    /// `cells * fine_rows² * ((2w+1)² - (2i+1)²) * 8` bytes.
     #[must_use]
     pub fn kernel_bytes(&self) -> u64 {
         let sampling = self.layout.sampling;
         let half = *self.support.iter().max().expect("a window") as u16;
-        let cells = 2 * self.layout.cells as u64 * dense_cell_bytes(1, sampling, [half; 2]);
+        let imaging_half = *self.imaging_support.iter().max().expect("a window") as u16;
+        let cells = self.layout.cells as u64
+            * (dense_cell_bytes(1, sampling, [imaging_half; 2])
+                + dense_cell_bytes(1, sampling, [half; 2]));
         let crop = self
             .layout
             .crop
@@ -311,11 +338,14 @@ impl SimpleMosaicScreens {
             + ImageCorrection::bytes(self.grid)
     }
 
-    /// Crop, normalize by the full fine-plane integral and pack dense cells.
+    /// Crop, normalize by the full fine-plane integral and pack dense cells
+    /// (imaging at its trimmed half-support, weight at the full support).
     pub fn finish(self) -> Result<MosaicPb, OperatorError> {
         let sampling = self.layout.sampling;
         let half = u16::try_from(*self.support.iter().max().expect("a window"))
             .map_err(|_| invalid("simple mosaic support exceeds u16"))?;
+        let imaging_half = u16::try_from(*self.imaging_support.iter().max().expect("a window"))
+            .map_err(|_| invalid("simple mosaic imaging support exceeds u16"))?;
         let side = self
             .layout
             .crop
@@ -338,7 +368,7 @@ impl SimpleMosaicScreens {
                     .iter_mut()
                     .chain(&mut second)
                     .for_each(|v| *v *= factor);
-                let cell = |values: &[Complex32]| {
+                let cell = |values: &[Complex32], support: u16| {
                     dense_cell(
                         &[OversampledPlane {
                             values,
@@ -346,11 +376,11 @@ impl SimpleMosaicScreens {
                             centre: [side / 2; 2],
                             sampling,
                         }],
-                        [half; 2],
+                        [support; 2],
                     )
                 };
-                imaging.push(cell(&first));
-                weight.push(cell(&second));
+                imaging.push(cell(&first, imaging_half));
+                weight.push(cell(&second, half));
             }
         }
         Ok(MosaicPb {
@@ -400,6 +430,50 @@ fn scale_frequency(values: &[Complex32], side: usize, ratio: f64) -> Vec<Complex
     result
 }
 
+/// Trim a `SimplePBConvFunc` window's imaging half-support on its grid-stride
+/// centre taps using the same primary-beam criterion as `HetArrayConvFunc`.
+fn simple_imaging_support(
+    plane: &[Complex32],
+    crop_side: usize,
+    sampling: u16,
+    weight_half: usize,
+) -> Result<usize, OperatorError> {
+    let step = usize::from(sampling);
+    let fine_margin = usize::from(CellLocation::fine_centre(sampling));
+    let max_h = crop_side
+        .min(2 * (weight_half + 2) * step)
+        .checked_div(2)
+        .map_or(0, |mid| mid.saturating_sub(fine_margin) / step)
+        .min(weight_half);
+    if max_h <= 1 {
+        return Ok(weight_half);
+    }
+    let fft_side = (4 * max_h + 2).next_power_of_two().max(64);
+    let src_centre = crop_side / 2;
+    let dst_centre = fft_side / 2;
+    let mut grid = vec![Complex32::default(); fft_side * fft_side];
+    for ky in -(max_h as isize)..=max_h as isize {
+        let sy = (src_centre as isize + ky * step as isize) as usize;
+        let dy = (dst_centre as isize + ky) as usize;
+        for kx in -(max_h as isize)..=max_h as isize {
+            let sx = (src_centre as isize + kx * step as isize) as usize;
+            let dx = (dst_centre as isize + kx) as usize;
+            grid[dy * fft_side + dx] = plane[sy * crop_side + sx];
+        }
+    }
+    let mut fft = PlaneFft::<f64>::new([fft_side, fft_side], true)?;
+    let mut ref_buf = vec![Complex64::default(); fft_side * fft_side];
+    let mut work_buf = vec![Complex64::default(); fft_side * fft_side];
+    trim_imaging_support(
+        &grid,
+        fft_side,
+        max_h,
+        &mut fft,
+        &mut ref_buf,
+        &mut work_buf,
+    )
+}
+
 fn find_support(
     values: &[Complex32],
     side: usize,
@@ -432,4 +506,33 @@ fn find_support(
 
 fn invalid(reason: &'static str) -> OperatorError {
     OperatorError::ConvolutionFunction { reason }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simple_imaging_support_trims_only_within_beam_tolerance() {
+        let sampling = 10_u16;
+        let step = usize::from(sampling);
+        let weight_half = 8_usize;
+        let crop_side = 2 * (weight_half + 2) * step;
+        let centre = crop_side / 2;
+        let mut plane = vec![Complex32::default(); crop_side * crop_side];
+        let sigma = 2.0_f64;
+        for y in 0..crop_side {
+            let dy = (y as f64 - centre as f64) / step as f64;
+            for x in 0..crop_side {
+                let dx = (x as f64 - centre as f64) / step as f64;
+                plane[y * crop_side + x] = Complex32::new(
+                    (-(dx * dx + dy * dy) / (2.0 * sigma * sigma)).exp() as f32,
+                    0.0,
+                );
+            }
+        }
+        let trimmed =
+            simple_imaging_support(&plane, crop_side, sampling, weight_half).expect("trimmed");
+        assert!(trimmed >= 1 && trimmed < weight_half);
+    }
 }

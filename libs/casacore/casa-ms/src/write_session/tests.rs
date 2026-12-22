@@ -556,3 +556,395 @@ fn variable_array_batches_stay_near_target_under_large_budget() {
         plan.maximum_resident_bytes
     );
 }
+
+fn create_four_row_2x4_ms(dir: &Path, name: &str) -> (PathBuf, Vec<Complex32>) {
+    use crate::MeasurementSetBuilder;
+
+    let path = dir.join(name);
+    let plan = MeasurementSetWritePlan::visibility_creation(
+        4,
+        2,
+        4,
+        "VLA",
+        MeasurementSetWriteResources {
+            available_bytes: 32 * 1024 * 1024,
+            maximum_live_batches: 2,
+            tiled_column_buffer_bytes: 4096,
+        },
+    )
+    .expect("plan");
+    let target = MeasurementSetCreateTarget::prepare(&path, false).expect("target");
+    let mut ms = MeasurementSet::create(
+        target.staging_path(),
+        MeasurementSetBuilder::new()
+            .with_main_column(crate::schema::main_table::OptionalMainColumn::Data),
+    )
+    .expect("ms");
+    fs::create_dir_all(target.staging_path()).expect("staging dir");
+    let mut session =
+        MeasurementSetWriteSession::start(target.staging_path(), plan).expect("start");
+    for (column, value) in [
+        ("ANTENNA1", ScalarValue::Int32(0)),
+        ("ANTENNA2", ScalarValue::Int32(1)),
+        ("ARRAY_ID", ScalarValue::Int32(0)),
+        ("DATA_DESC_ID", ScalarValue::Int32(0)),
+        ("EXPOSURE", ScalarValue::Float64(1.0)),
+        ("FEED1", ScalarValue::Int32(0)),
+        ("FEED2", ScalarValue::Int32(0)),
+        ("FIELD_ID", ScalarValue::Int32(0)),
+        ("FLAG_ROW", ScalarValue::Bool(false)),
+        ("INTERVAL", ScalarValue::Float64(1.0)),
+        ("OBSERVATION_ID", ScalarValue::Int32(0)),
+        ("PROCESSOR_ID", ScalarValue::Int32(0)),
+        ("SCAN_NUMBER", ScalarValue::Int32(1)),
+        ("STATE_ID", ScalarValue::Int32(0)),
+        ("TIME", ScalarValue::Float64(10.0)),
+        ("TIME_CENTROID", ScalarValue::Float64(10.0)),
+    ] {
+        let id = session.scalar_column(column).expect("scalar column");
+        session
+            .push_repeated_scalar(id, Some(value), 4)
+            .expect("push scalar");
+    }
+    let data: Vec<Complex32> = (0..32)
+        .map(|i| Complex32::new(10.0 + i as f32, -(i as f32)))
+        .collect();
+    session
+        .send_visibility_columns(VisibilityColumns {
+            data: data.clone(),
+            flag_row: vec![false; 4],
+            uvw: vec![[0.0; 3]; 4],
+            ..VisibilityColumns::default()
+        })
+        .expect("send");
+    let mut overrides = ColumnOverrides::for_row_count(4);
+    for column in ["DATA", "FLAG", "FLAG_CATEGORY", "UVW", "WEIGHT", "SIGMA"] {
+        overrides.insert_deferred(column);
+    }
+    session.save_and_finish(&mut ms, &overrides).expect("save");
+    target.commit().expect("commit");
+    (path, data)
+}
+
+fn add_corrected_data_schema(ms: &mut MeasurementSet) {
+    use crate::schema::main_table::VisibilityDataColumn;
+
+    let col_def = *VisibilityDataColumn::CorrectedData
+        .optional_column()
+        .column_def();
+    let schema = crate::build_table_schema(&[col_def]).expect("schema");
+    let col = schema
+        .column("CORRECTED_DATA")
+        .expect("CORRECTED_DATA")
+        .clone();
+    ms.main_table_mut().add_column(col, None).expect("add col");
+}
+
+fn corrected_data_create_plan(rows: Vec<usize>) -> MeasurementSetWritePlan {
+    MeasurementSetWritePlan::selected_row_mutation(
+        rows,
+        vec![MeasurementSetWriteColumnPlan {
+            name: "CORRECTED_DATA".to_string(),
+            bytes_per_row: 64,
+            mode: MeasurementSetColumnWriteMode::Create,
+            storage_manager: MeasurementSetColumnStorage::TiledShape,
+            tile_shape: None,
+            create_source_column: Some("DATA".to_string()),
+        }],
+        MeasurementSetWriteResources {
+            available_bytes: 32 * 1024 * 1024,
+            maximum_live_batches: 2,
+            tiled_column_buffer_bytes: 4096,
+        },
+    )
+    .expect("plan")
+    .with_skip_create_source_copy(true)
+}
+
+fn list_table_files_excluding_lock(path: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(path)
+        .expect("read_dir")
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name().into_string().ok()?;
+            (name != "table.lock").then_some(name)
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn skip_create_source_copy_preserves_partial_and_overwrites_full_selection() {
+    use casa_core::ArrayValue;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (partial_path, orig) = create_four_row_2x4_ms(dir.path(), "partial.ms");
+    let mut partial_ms = MeasurementSet::open(&partial_path).expect("open");
+    add_corrected_data_schema(&mut partial_ms);
+    MeasurementSetWriteSession::mutate_selected_rows(
+        &mut partial_ms,
+        corrected_data_create_plan(vec![0]),
+        None,
+        |e| e,
+        |session, ms| {
+            session.write_mutation_batch(
+                ms,
+                MeasurementSetMutationBatch {
+                    row_indices: vec![0],
+                    columns: vec![MeasurementSetMutationColumnBatch {
+                        name: "CORRECTED_DATA".to_string(),
+                        values: MeasurementSetMutationColumnValues::Complex32Grid {
+                            cell_shape: [2, 4],
+                            values: Arc::new(vec![Complex32::new(99.0, -1.0); 8]),
+                        },
+                    }],
+                },
+            )
+        },
+    )
+    .expect("partial mutate");
+    let row0 = partial_ms
+        .main_table()
+        .column_accessor("CORRECTED_DATA")
+        .unwrap()
+        .array_cells_owned_uncached(&[0, 1])
+        .unwrap();
+    let Some(ArrayValue::Complex32(r0)) = &row0[0] else {
+        panic!("missing row 0");
+    };
+    let Some(ArrayValue::Complex32(r1)) = &row0[1] else {
+        panic!("missing row 1");
+    };
+    assert!(r0.iter().all(|&v| v == Complex32::new(99.0, -1.0)));
+    assert_eq!(r1.as_slice_memory_order().unwrap(), &orig[8..16]);
+
+    let (full_path, _) = create_four_row_2x4_ms(dir.path(), "full.ms");
+    let mut full_ms = MeasurementSet::open(&full_path).expect("open");
+    add_corrected_data_schema(&mut full_ms);
+    let full_vals: Vec<Complex32> = (0..32)
+        .map(|i| Complex32::new(200.0 + i as f32, i as f32))
+        .collect();
+    MeasurementSetWriteSession::mutate_selected_rows(
+        &mut full_ms,
+        corrected_data_create_plan(vec![0, 1, 2, 3]),
+        None,
+        |e| e,
+        |session, ms| {
+            session.write_mutation_batch(
+                ms,
+                MeasurementSetMutationBatch {
+                    row_indices: vec![0, 1, 2, 3],
+                    columns: vec![MeasurementSetMutationColumnBatch {
+                        name: "CORRECTED_DATA".to_string(),
+                        values: MeasurementSetMutationColumnValues::Complex32Grid {
+                            cell_shape: [2, 4],
+                            values: Arc::new(full_vals.clone()),
+                        },
+                    }],
+                },
+            )
+        },
+    )
+    .expect("full mutate");
+    let all = full_ms
+        .main_table()
+        .column_accessor("CORRECTED_DATA")
+        .unwrap()
+        .packed_2d_cells_uncached(&[0, 1, 2, 3])
+        .unwrap()
+        .unwrap();
+    let ArrayValue::Complex32(arr) = all else {
+        panic!("expected Complex32");
+    };
+    assert_eq!(arr.as_slice_memory_order().unwrap(), full_vals.as_slice());
+}
+
+#[test]
+fn skip_create_source_copy_rolls_back_on_error_and_unfinished_drop() {
+    use casa_core::ArrayValue;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (err_path, orig) = create_four_row_2x4_ms(dir.path(), "inject_err.ms");
+    let before_files = list_table_files_excluding_lock(&err_path);
+
+    // 1. Astra's exact 4-row [2, 4] failure injection: write row 0 as 99 - 1i,
+    // return Err, drop, reopen -> CORRECTED_DATA must be absent (NOT [99, 0, 0, 0]).
+    {
+        let mut ms = MeasurementSet::open(&err_path).expect("open");
+        add_corrected_data_schema(&mut ms);
+        let result: Result<((), _), String> = MeasurementSetWriteSession::mutate_selected_rows(
+            &mut ms,
+            corrected_data_create_plan(vec![0, 1, 2, 3]),
+            None,
+            |e| e.to_string(),
+            |session, ms| {
+                session
+                    .write_mutation_batch(
+                        ms,
+                        MeasurementSetMutationBatch {
+                            row_indices: vec![0],
+                            columns: vec![MeasurementSetMutationColumnBatch {
+                                name: "CORRECTED_DATA".to_string(),
+                                values: MeasurementSetMutationColumnValues::Complex32Grid {
+                                    cell_shape: [2, 4],
+                                    values: Arc::new(vec![Complex32::new(99.0, -1.0); 8]),
+                                },
+                            }],
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                Err("injected failure after row 0".to_string())
+            },
+        );
+        assert!(result.is_err());
+        assert!(
+            !ms.main_table()
+                .schema()
+                .expect("schema")
+                .contains_column("CORRECTED_DATA"),
+            "live handle must resync and drop rolled-back CORRECTED_DATA"
+        );
+    }
+    let reopened = MeasurementSet::open(&err_path).expect("reopen after err");
+    assert!(
+        !reopened
+            .main_table()
+            .schema()
+            .expect("schema")
+            .contains_column("CORRECTED_DATA"),
+        "CORRECTED_DATA must not be persisted with [99, 0, 0, 0] after Err"
+    );
+    assert_eq!(list_table_files_excluding_lock(&err_path), before_files);
+    let ArrayValue::Complex32(data_arr) = reopened
+        .main_table()
+        .column_accessor("DATA")
+        .unwrap()
+        .packed_2d_cells_uncached(&[0, 1, 2, 3])
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected Complex32 DATA");
+    };
+    assert_eq!(data_arr.as_slice_memory_order().unwrap(), orig.as_slice());
+
+    // 2. Unfinished Drop without calling finish_mutation rolls back cleanly.
+    {
+        let mut ms = MeasurementSet::open(&err_path).expect("open for drop");
+        add_corrected_data_schema(&mut ms);
+        let mut session = MeasurementSetWriteSession::start_selected_row_mutation(
+            &mut ms,
+            corrected_data_create_plan(vec![0, 1, 2, 3]),
+        )
+        .expect("start");
+        session
+            .write_mutation_batch(
+                &mut ms,
+                MeasurementSetMutationBatch {
+                    row_indices: vec![0],
+                    columns: vec![MeasurementSetMutationColumnBatch {
+                        name: "CORRECTED_DATA".to_string(),
+                        values: MeasurementSetMutationColumnValues::Complex32Grid {
+                            cell_shape: [2, 4],
+                            values: Arc::new(vec![Complex32::new(99.0, -1.0); 8]),
+                        },
+                    }],
+                },
+            )
+            .expect("write row 0");
+        drop(session);
+    }
+    let reopened_drop = MeasurementSet::open(&err_path).expect("reopen after drop");
+    assert!(
+        !reopened_drop
+            .main_table()
+            .schema()
+            .expect("schema")
+            .contains_column("CORRECTED_DATA")
+    );
+    assert_eq!(list_table_files_excluding_lock(&err_path), before_files);
+
+    // 3. Fallback Arrays write followed by Err rolls back early-published column too.
+    {
+        let mut ms = MeasurementSet::open(&err_path).expect("open for fallback err");
+        add_corrected_data_schema(&mut ms);
+        let row0_arr = ArrayValue::Complex32(
+            ArrayD::from_shape_vec(IxDyn(&[2, 4]).f(), vec![Complex32::new(99.0, -1.0); 8])
+                .expect("arr"),
+        );
+        let res: Result<((), _), String> = MeasurementSetWriteSession::mutate_selected_rows(
+            &mut ms,
+            corrected_data_create_plan(vec![0, 1, 2, 3]),
+            None,
+            |e| e.to_string(),
+            |session, ms| {
+                session
+                    .write_mutation_batch(
+                        ms,
+                        MeasurementSetMutationBatch {
+                            row_indices: vec![0],
+                            columns: vec![MeasurementSetMutationColumnBatch {
+                                name: "CORRECTED_DATA".to_string(),
+                                values: MeasurementSetMutationColumnValues::Arrays(vec![row0_arr]),
+                            }],
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                Err("injected fallback failure".to_string())
+            },
+        );
+        assert!(res.is_err());
+    }
+    let reopened_fb = MeasurementSet::open(&err_path).expect("reopen after fallback err");
+    assert!(
+        !reopened_fb
+            .main_table()
+            .schema()
+            .expect("schema")
+            .contains_column("CORRECTED_DATA")
+    );
+    assert_eq!(list_table_files_excluding_lock(&err_path), before_files);
+
+    // 4. Happy path after rollbacks produces exact CORRECTED_DATA without copying DATA.
+    let full_vals: Vec<Complex32> = (0..32)
+        .map(|i| Complex32::new(300.0 + i as f32, -(i as f32) * 2.0))
+        .collect();
+    let mut ms = MeasurementSet::open(&err_path).expect("open for happy path");
+    add_corrected_data_schema(&mut ms);
+    MeasurementSetWriteSession::mutate_selected_rows(
+        &mut ms,
+        corrected_data_create_plan(vec![0, 1, 2, 3]),
+        None,
+        |e| e,
+        |session, ms| {
+            session.write_mutation_batch(
+                ms,
+                MeasurementSetMutationBatch {
+                    row_indices: vec![0, 1, 2, 3],
+                    columns: vec![MeasurementSetMutationColumnBatch {
+                        name: "CORRECTED_DATA".to_string(),
+                        values: MeasurementSetMutationColumnValues::Complex32Grid {
+                            cell_shape: [2, 4],
+                            values: Arc::new(full_vals.clone()),
+                        },
+                    }],
+                },
+            )
+        },
+    )
+    .expect("happy path full mutate");
+    let reopened_ok = MeasurementSet::open(&err_path).expect("reopen happy path");
+    let ArrayValue::Complex32(got_arr) = reopened_ok
+        .main_table()
+        .column_accessor("CORRECTED_DATA")
+        .unwrap()
+        .packed_2d_cells_uncached(&[0, 1, 2, 3])
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected Complex32");
+    };
+    assert_eq!(
+        got_arr.as_slice_memory_order().unwrap(),
+        full_vals.as_slice()
+    );
+}

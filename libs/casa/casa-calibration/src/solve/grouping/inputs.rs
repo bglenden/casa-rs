@@ -4,10 +4,11 @@
 use crate::solve::control::SolveControl;
 
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use casa_core::{ArrayValue, Complex32};
 use casa_ms::{ChannelSelection, MeasurementSet, MsSelection, ResolvedMsSelectionRow};
-use casa_tables::RequiredScalarColumnValues;
+use casa_tables::{RequiredScalarColumnValues, SelectedArray1DCellsMut, TileReadSession};
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 
 use super::{GainSolveError, SelectedSolveRow, main_cell, ms_read_error};
@@ -73,6 +74,13 @@ pub(crate) fn load_preapplied_rows(
     let linear_parang = parang && has_linear_full_pol(ms);
     if prior_calibration_tables.is_empty() && (!parang || (legacy_rotate && !linear_parang)) {
         return Ok(None);
+    }
+    let cache_key =
+        super::prior_cache::build_key(ms, selection, prior_calibration_tables, parang, &mode);
+    if let Some(key) = cache_key.as_ref()
+        && let Some(cached) = super::prior_cache::try_get(key)
+    {
+        return Ok(Some(cached));
     }
     let mut plan = plan_apply(
         ms,
@@ -171,12 +179,19 @@ pub(crate) fn load_preapplied_rows(
             control,
         ),
     };
-    preapplied.map(Some).map_err(|source| match source {
+    let preapplied = preapplied.map_err(|source| match source {
         crate::apply::ApplyExecutionError::Interrupted => GainSolveError::Interrupted,
         source => GainSolveError::PriorCalibrationApply {
             source: Box::new(source),
         },
-    })
+    })?;
+    if let Some(key) = cache_key {
+        return super::prior_cache::populate_or_passthrough(
+            key, ms, selection, preapplied, control,
+        )
+        .map(Some);
+    }
+    Ok(Some(preapplied))
 }
 
 /// Storage for one batched solve input column. Homogeneous 2D columns remain
@@ -195,6 +210,10 @@ pub(super) enum SolveInputColumn {
         shape: [usize; 2],
         values: Vec<f32>,
     },
+    Packed1DFloat32 {
+        len: usize,
+        values: Vec<f32>,
+    },
 }
 
 impl SolveInputColumn {
@@ -209,6 +228,7 @@ impl SolveInputColumn {
             Self::PackedComplex32 { shape, .. }
             | Self::PackedBool { shape, .. }
             | Self::PackedFloat32 { shape, .. } => Some(*shape),
+            Self::Packed1DFloat32 { .. } => None,
         }
     }
 }
@@ -272,6 +292,16 @@ impl SolveInputBatch {
         Some((*shape, values.get(start..start + len)?))
     }
 
+    pub(super) fn packed_1d_float32(&self, name: &str, index: usize) -> Option<&[f32]> {
+        let (_, SolveInputColumn::Packed1DFloat32 { len, values }) =
+            self.columns.iter().find(|(column, _)| *column == name)?
+        else {
+            return None;
+        };
+        let start = index.checked_mul(*len)?;
+        values.get(start..start + *len)
+    }
+
     fn cell_cow(&self, name: &str, index: usize) -> Option<Cow<'_, ArrayValue>> {
         let (_, col) = self.columns.iter().find(|(column, _)| *column == name)?;
         match col {
@@ -294,14 +324,48 @@ impl SolveInputBatch {
                 let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), slice.to_vec()).ok()?;
                 Some(Cow::Owned(ArrayValue::Float32(arr)))
             }
+            SolveInputColumn::Packed1DFloat32 { len, values } => {
+                let slice = values.get(index * len..(index + 1) * len)?;
+                let arr = ArrayD::from_shape_vec(IxDyn(&[*len]), slice.to_vec()).ok()?;
+                Some(Cow::Owned(ArrayValue::Float32(arr)))
+            }
         }
     }
 }
 
+/// Target roughly 64 MiB per pipelined input batch, shrinking automatically
+/// for wide spectral windows while amortizing read/shape overhead on narrow SPWs.
+pub(super) fn solve_batch_rows(ms: &MeasurementSet, ordered: &[super::BucketedRow<'_>]) -> usize {
+    const TARGET_BATCH_BYTES: usize = 64 * 1024 * 1024;
+    let Some((first, _, _)) = ordered.first() else {
+        return 2048;
+    };
+    let nchan = ms
+        .spectral_window()
+        .ok()
+        .and_then(|spw| spw.num_chan(first.data_spw_id as usize).ok())
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(64);
+    let est_row_bytes = nchan.saturating_mul(4).saturating_mul(20).max(1);
+    (TARGET_BATCH_BYTES / est_row_bytes).clamp(512, 8192)
+}
+
+/// Persistent tiled-read handles and discovered column shapes reused across
+/// consecutive batches of a solve.
+#[derive(Default)]
+pub(super) struct SolveInputReader {
+    sessions: HashMap<&'static str, TileReadSession>,
+    uniform_shapes: HashMap<&'static str, [usize; 2]>,
+    mixed_columns: HashSet<&'static str>,
+}
+
 /// Read selected arrays together so headers and tiles are shared by a batch;
 /// release the payloads after accumulation instead of retaining the whole MS.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn read_input_batch(
     ms: &MeasurementSet,
+    reader: &mut SolveInputReader,
     rows: &[usize],
     (read_visibilities, read_model_flags): (bool, bool),
     read_model_column: bool,
@@ -345,6 +409,7 @@ pub(super) fn read_input_batch(
             .and_then(|accessor| {
                 read_column_inputs(
                     &accessor,
+                    reader,
                     column,
                     schema
                         .and_then(|s| s.column(column))
@@ -358,67 +423,116 @@ pub(super) fn read_input_batch(
     Ok(inputs)
 }
 
-/// Homogeneous cells use the typed selected reader, avoiding reconstruction
-/// of complete tiled cubes. Mixed shapes and pending edits use the ordinary
-/// owned-cell reader, preserving their existing validation and semantics.
+/// Homogeneous cells use the typed selected reader with a persistent
+/// `TileReadSession`, avoiding repeated shape probes, open handles, and
+/// per-row `ArrayD` heap allocations.
 fn read_column_inputs(
     column: &casa_tables::TableColumn<'_>,
-    name: &str,
+    reader: &mut SolveInputReader,
+    name: &'static str,
     kind: Option<casa_core::PrimitiveType>,
     rows: &[usize],
 ) -> Result<SolveInputColumn, casa_tables::TableError> {
-    if !matches!(name, "SIGMA" | "UVW")
-        && let Ok(shapes) = column.array_shapes_uncached(rows)
-        && let Some(Some(shape)) = shapes.first()
-        && shape.len() == 2
-        && shape.iter().all(|n| *n > 0)
-        && shapes.iter().all(|other| other.as_ref() == Some(shape))
+    use casa_core::PrimitiveType;
+
+    if name == "SIGMA"
+        && kind == Some(PrimitiveType::Float32)
+        && !reader.mixed_columns.contains(name)
     {
-        use casa_core::PrimitiveType;
-        use casa_tables::SelectedArray2DCellsMut;
-        let packed = match kind {
-            Some(PrimitiveType::Complex32) => {
-                let mut values = Vec::new();
-                read_row_packed_into(
-                    column,
-                    rows,
-                    shape[1],
-                    |buf| SelectedArray2DCellsMut::RowChannelComplex32(buf),
-                    &mut values,
-                )?
-                .map(|s| SolveInputColumn::PackedComplex32 { shape: s, values })
-            }
-            Some(PrimitiveType::Bool) => {
-                let mut values = Vec::new();
-                read_row_packed_into(
-                    column,
-                    rows,
-                    shape[1],
-                    |buf| SelectedArray2DCellsMut::RowChannelBool(buf),
-                    &mut values,
-                )?
-                .map(|s| SolveInputColumn::PackedBool { shape: s, values })
-            }
-            Some(PrimitiveType::Float32) => {
-                let mut values = Vec::new();
-                read_row_packed_into(
-                    column,
-                    rows,
-                    shape[1],
-                    |buf| SelectedArray2DCellsMut::RowChannelFloat32(buf),
-                    &mut values,
-                )?
-                .map(|s| SolveInputColumn::PackedFloat32 { shape: s, values })
-            }
-            _ => None,
-        };
-        if let Some(column) = packed {
-            return Ok(column);
+        let session = reader.sessions.entry(name).or_default();
+        let mut values = Vec::new();
+        if let Ok(shape) = column.fill_array_cells_1d_typed_uncached_with_session(
+            rows,
+            SelectedArray1DCellsMut::Float32(&mut values),
+            session,
+        ) && shape.row_count == rows.len()
+            && shape.axis0_count > 0
+            && values.len() == rows.len().saturating_mul(shape.axis0_count)
+        {
+            return Ok(SolveInputColumn::Packed1DFloat32 {
+                len: shape.axis0_count,
+                values,
+            });
         }
+        reader.mixed_columns.insert(name);
+    }
+
+    if !matches!(name, "SIGMA" | "UVW") && !reader.mixed_columns.contains(name) {
+        let session = reader.sessions.entry(name).or_default();
+        if let Some(&cached_shape) = reader.uniform_shapes.get(name) {
+            if let Some(col) = try_read_packed_2d(column, kind, rows, cached_shape[1], session)? {
+                return Ok(col);
+            }
+            reader.uniform_shapes.remove(name);
+        }
+        if let Ok(shapes) = column.array_shapes_uncached(rows)
+            && let Some(Some(shape)) = shapes.first()
+            && shape.len() == 2
+            && shape.iter().all(|n| *n > 0)
+            && shapes.iter().all(|other| other.as_ref() == Some(shape))
+        {
+            let shape_2d = [shape[0], shape[1]];
+            if let Some(col) = try_read_packed_2d(column, kind, rows, shape_2d[1], session)? {
+                reader.uniform_shapes.insert(name, shape_2d);
+                return Ok(col);
+            }
+        }
+        reader.mixed_columns.insert(name);
     }
     column
         .array_cells_owned_uncached(rows)
         .map(SolveInputColumn::Owned)
+}
+
+fn try_read_packed_2d(
+    column: &casa_tables::TableColumn<'_>,
+    kind: Option<casa_core::PrimitiveType>,
+    rows: &[usize],
+    channels: usize,
+    session: &mut TileReadSession,
+) -> Result<Option<SolveInputColumn>, casa_tables::TableError> {
+    use casa_core::PrimitiveType;
+    use casa_tables::SelectedArray2DCellsMut;
+    let packed = match kind {
+        Some(PrimitiveType::Complex32) => {
+            let mut values = Vec::new();
+            read_row_packed_into(
+                column,
+                rows,
+                channels,
+                |buf| SelectedArray2DCellsMut::RowChannelComplex32(buf),
+                &mut values,
+                session,
+            )?
+            .map(|s| SolveInputColumn::PackedComplex32 { shape: s, values })
+        }
+        Some(PrimitiveType::Bool) => {
+            let mut values = Vec::new();
+            read_row_packed_into(
+                column,
+                rows,
+                channels,
+                |buf| SelectedArray2DCellsMut::RowChannelBool(buf),
+                &mut values,
+                session,
+            )?
+            .map(|s| SolveInputColumn::PackedBool { shape: s, values })
+        }
+        Some(PrimitiveType::Float32) => {
+            let mut values = Vec::new();
+            read_row_packed_into(
+                column,
+                rows,
+                channels,
+                |buf| SelectedArray2DCellsMut::RowChannelFloat32(buf),
+                &mut values,
+                session,
+            )?
+            .map(|s| SolveInputColumn::PackedFloat32 { shape: s, values })
+        }
+        _ => None,
+    };
+    Ok(packed)
 }
 
 /// Request contiguous row cells directly, avoiding a channel/row transpose and
@@ -429,12 +543,14 @@ fn read_row_packed_into<T>(
     channels: usize,
     destination: for<'a> fn(&'a mut Vec<T>) -> casa_tables::SelectedArray2DCellsMut<'a>,
     values: &mut Vec<T>,
+    session: &mut TileReadSession,
 ) -> Result<Option<[usize; 2]>, casa_tables::TableError> {
-    let packed = column.fill_array_cells_2d_channel_range_typed_uncached(
+    let packed = column.fill_array_cells_2d_channel_range_typed_uncached_with_session(
         rows,
         0,
         channels,
         destination(values),
+        session,
     );
     // Old storage managers can provide an owned cell batch through their
     // whole-column reader. The typed channel reader deliberately declines it.

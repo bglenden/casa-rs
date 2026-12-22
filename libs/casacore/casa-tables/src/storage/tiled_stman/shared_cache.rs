@@ -239,6 +239,7 @@ impl TableCacheGeneration {
 }
 
 pub(crate) fn advance_table_cache_write_generation(table_path: &Path) {
+    crate::bump_write_epoch();
     if let Some(slot) = invalidation_slot(table_path) {
         INVALIDATIONS[slot].fetch_add(1, std::sync::atomic::Ordering::Release);
     }

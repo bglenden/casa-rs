@@ -47,7 +47,9 @@ pub use cube_weights::{
     CubeDensityRule, CubeWeightBacking, CubeWeightStore, per_field_cube_weight_pass_bytes,
     run_per_field_cube_weight_pass,
 };
-pub use partition::{PLACEMENT_WORK, Partition, Region, Residency, WEIGHT_SUM_WORK, WaveDemand};
+pub use partition::{
+    MetalSvdAdmission, PLACEMENT_WORK, Partition, Region, Residency, WEIGHT_SUM_WORK, WaveDemand,
+};
 pub use prediction::{BlockPredictor, DeviceNoise, DomainModel, PredictionDomain};
 pub use row_work::{
     MeasuredRowWork, ModeWork, needs_row_work, row_work_pass_bytes, run_row_work_pass,
@@ -279,6 +281,8 @@ pub struct MajorCyclePass<'a> {
     /// Whether each Metal owner logs its timing when the pass ends
     /// ([`crate::Diagnostics::metal_stage_timing`]).
     pub metal_stage_timing: bool,
+    /// Admitted Metal `svd22` / `FC_SVD22_MODEL` budget tier for this pass.
+    pub metal_svd: MetalSvdAdmission,
     /// The run's kept imaging weights, which a single-wave pass over one
     /// image domain fills or reads ([`WeightCache`]).
     pub weights: Option<&'a WeightCache>,
@@ -448,8 +452,20 @@ pub fn run_major_cycle_with_metal_cache(
     let native_residuals = !direct_metal_savemodel
         && !fused_linear_metal
         && (pass.native_residuals() || (pass.model.is_some() && sink_predictions));
+    let max_block = source.maximum_block();
     let mut summary = PassSummary::default();
     for planes in pass.residency.waves(total) {
+        let direct_fill_skip_reason = wave::direct_fill_skip_reason(
+            pass.domains,
+            pass.backend,
+            pass.modes,
+            planes.len() as u32,
+            pass.model.is_some(),
+            native_residuals,
+            sink_predictions,
+            fused_linear_metal,
+            max_block,
+        );
         source
             .begin(planes, restrict, SampleContent::Visibilities)
             .map_err(PassError::Source)?;
@@ -477,8 +493,9 @@ pub fn run_major_cycle_with_metal_cache(
             native_residuals,
             direct_metal_savemodel,
             fused_linear_metal,
+            direct_fill_skip_reason,
             metal_cache.as_deref_mut(),
-            source.maximum_block(),
+            max_block,
             team.workers(),
         )?
         .checking_spacing((!restrict || fused_linear_metal) && pass.residency != Residency::All);
