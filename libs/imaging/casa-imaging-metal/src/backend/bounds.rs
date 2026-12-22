@@ -6,11 +6,166 @@
 //! flushing through `adjoint_routes` once per run into a single chunk-local
 //! [`BlockBounds`].
 
+use std::collections::HashMap;
+
 use num_complex::Complex32;
 
 use super::Kernel;
-use super::fixed::{BlockBounds, RESIDUAL_HEADROOM, SQRT2_BOUND};
+use super::fixed::{RESIDUAL_HEADROOM, SQRT2_BOUND};
 use crate::records::{MAX_POLS, RouteTable};
+
+/// Max `num_blocks` kept in a flat `Vec` inside [`BlockBounds`] before
+/// switching to a sparse map for large cubes.
+const DENSE_BOUNDS_LIMIT: usize = 1024;
+
+/// Per-block maximum contribution bounds gathered in `fill.rs` without
+/// `unsafe` or `rayon`.
+#[derive(Clone, Debug)]
+pub(super) enum BoundsStorage {
+    Dense(Vec<f32>),
+    Sparse(HashMap<usize, f32>),
+}
+
+impl BoundsStorage {
+    #[cfg(test)]
+    pub(super) fn new(num_blocks: usize) -> Self {
+        if num_blocks <= DENSE_BOUNDS_LIMIT {
+            Self::Dense(vec![0.0_f32; num_blocks])
+        } else {
+            Self::Sparse(HashMap::new())
+        }
+    }
+
+    fn reset_for(&mut self, num_blocks: usize) {
+        if num_blocks <= DENSE_BOUNDS_LIMIT {
+            match self {
+                Self::Dense(vec) => {
+                    if vec.len() != num_blocks {
+                        vec.clear();
+                        vec.resize(num_blocks, 0.0_f32);
+                    } else {
+                        vec.fill(0.0_f32);
+                    }
+                }
+                Self::Sparse(_) => *self = Self::Dense(vec![0.0_f32; num_blocks]),
+            }
+        } else {
+            match self {
+                Self::Sparse(map) => map.clear(),
+                Self::Dense(_) => *self = Self::Sparse(HashMap::new()),
+            }
+        }
+    }
+
+    pub(super) fn record(&mut self, block: usize, value: f32) {
+        if value <= 0.0 {
+            return;
+        }
+        match self {
+            Self::Dense(vec) => {
+                if value > vec[block] {
+                    vec[block] = value;
+                }
+            }
+            Self::Sparse(map) => {
+                let entry = map.entry(block).or_insert(0.0);
+                if value > *entry {
+                    *entry = value;
+                }
+            }
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        match (self, other) {
+            (Self::Dense(dst), Self::Dense(src)) => {
+                for (d, &s) in dst.iter_mut().zip(src) {
+                    if s > *d {
+                        *d = s;
+                    }
+                }
+            }
+            (Self::Sparse(dst), Self::Sparse(src)) => {
+                for (&k, &v) in src {
+                    let entry = dst.entry(k).or_insert(0.0);
+                    if v > *entry {
+                        *entry = v;
+                    }
+                }
+            }
+            _ => unreachable!("all chunks share the accumulator block count"),
+        }
+    }
+
+    pub(super) fn iter_nonzero(&self) -> Vec<(usize, f32)> {
+        match self {
+            Self::Dense(vec) => vec
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &v)| (v > 0.0).then_some((i, v)))
+                .collect(),
+            Self::Sparse(map) => map
+                .iter()
+                .filter_map(|(&i, &v)| (v > 0.0).then_some((i, v)))
+                .collect(),
+        }
+    }
+}
+
+/// Host-scanned finiteness and per-block contribution bounds for one sub-block.
+#[derive(Clone, Debug)]
+pub(super) struct BlockBounds {
+    pub(super) has_nonfinite: bool,
+    pub(super) storage: BoundsStorage,
+    /// Sound upper bound on peak residual/sample contribution magnitude for
+    /// overflow-safety checks against the `2^54` 64-bit fast-path limit.
+    pub(super) safety: BoundsStorage,
+}
+
+impl BlockBounds {
+    pub(super) fn empty() -> Self {
+        Self {
+            has_nonfinite: false,
+            storage: BoundsStorage::Dense(Vec::new()),
+            safety: BoundsStorage::Dense(Vec::new()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn new(num_blocks: usize) -> Self {
+        Self {
+            has_nonfinite: false,
+            storage: BoundsStorage::new(num_blocks),
+            safety: BoundsStorage::new(num_blocks),
+        }
+    }
+
+    pub(super) fn reset_for(&mut self, num_blocks: usize) {
+        self.has_nonfinite = false;
+        self.storage.reset_for(num_blocks);
+        self.safety.reset_for(num_blocks);
+    }
+
+    pub(super) fn merge(&mut self, other: &Self) {
+        if self.has_nonfinite {
+            return;
+        }
+        if other.has_nonfinite {
+            self.has_nonfinite = true;
+            return;
+        }
+        if matches!(&self.storage, BoundsStorage::Dense(v) if v.is_empty()) {
+            self.storage = other.storage.clone();
+            self.safety = other.safety.clone();
+            return;
+        }
+        if matches!(&other.storage, BoundsStorage::Dense(v) if v.is_empty()) {
+            return;
+        }
+        self.storage.merge(&other.storage);
+        self.safety.merge(&other.safety);
+    }
+}
 
 /// Immutable dispatch layout parameters needed by [`BoundsTracker`].
 #[derive(Clone, Copy)]

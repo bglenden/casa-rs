@@ -351,3 +351,147 @@ fn heterogeneous_mosaic_stays_within_its_admission() {
 
     assert!(breaches.is_empty(), "{breaches:#?}");
 }
+
+fn full_stokes_spheroidal_ms(root: &Path) -> PathBuf {
+    use casa_simulation::synthetic::{PolarizationBasis, PolarizationSetup};
+
+    let measurement_set = root.join("full-stokes-svd22.ms");
+    let mut antennas = tutorial_vla_a_antennas();
+    antennas.truncate(12);
+    let mut request =
+        ObservationRequest::vla_ppdisk(root.join("unused.fits"), &measurement_set, antennas);
+    request.duration_seconds = 180.0;
+    request.integration_seconds = 30.0;
+    request.spectral_windows = vec![SpectralSetup {
+        name: "spw-0".to_string(),
+        start_frequency_hz: 44.0e9,
+        channel_width_hz: 128.0e6,
+        channel_count: 8,
+    }];
+    request.polarization_setup = PolarizationSetup {
+        basis: PolarizationBasis::Linear,
+        correlation_count: 4,
+        source_stokes_fractional_quv: [0.2, 0.3, 0.4],
+    };
+    let cell_rad = (CELL_ARCSEC / 3_600.0_f64).to_radians();
+    request.model = Some(SkyModel::AnalyticComponents {
+        path: None,
+        schema_version: Some(1),
+        name: Some("full-stokes-svd22".to_string()),
+        components: vec![AnalyticComponent::Point {
+            name: Some("point".to_string()),
+            l_rad: -12.0 * cell_rad,
+            m_rad: 8.0 * cell_rad,
+            spectrum: AnalyticSpectrum {
+                flux_jy: 1.0,
+                spectral_index: -1.5,
+                reference_frequency_hz: Some(44.5e9),
+                line_peak_jy: 0.0,
+                line_center_fraction: 0.5,
+                line_sigma_fraction: 0.1,
+                absorption_peak_jy: 0.0,
+                absorption_center_fraction: 0.5,
+                absorption_sigma_fraction: 0.1,
+            },
+        }],
+    });
+    generate(&request).expect("synthesise full-Stokes MS");
+    measurement_set
+}
+
+/// `>= 480^2` (`imsize = 480`, padded `576^2`) full-Stokes `mtmfs` `nterms = 2`
+/// standard Spheroidal Metal run admits `svd22` + `FC_SVD22_MODEL` under ample
+/// memory and cleanly declines them under a tight `ResourcePolicy::Explicit`
+/// budget so `device_bytes()` folded into heap accounting never breaches
+/// admitted memory.
+#[test]
+fn standard_spheroidal_svd22_stays_within_admission() {
+    if !alone("metal::standard_spheroidal_svd22_stays_within_admission") {
+        return;
+    }
+    if !casa_imaging_metal::available() {
+        eprintln!("skipped: no Metal device");
+        return;
+    }
+    let root = tempfile::tempdir().expect("test root");
+    let ms = full_stokes_spheroidal_ms(root.path());
+    warm_with(&ms, root.path(), true);
+
+    let make_req = |name: &str| {
+        request(
+            &ms,
+            &root.path().join(name),
+            480,
+            json!({
+                "backend": "gpu",
+                "gridder": "standard",
+                "stokes": "IQUV",
+                "deconvolver": "mtmfs",
+                "nterms": 2,
+                "scales": [0, 5],
+                "weighting": "natural",
+                "niter": 30,
+                "cycleniter": 15,
+                "gain": 0.2,
+                "threshold": "1mJy",
+            }),
+        )
+    };
+
+    let mut breaches = Vec::new();
+    let (ample_peak, ample_reserved) = {
+        let ample = check_on(
+            &mut breaches,
+            "metal svd22 480 ample",
+            &make_req("svd22-ample"),
+            2,
+            AMPLE,
+            true,
+        );
+        let ample_out = ample.outcome.expect("ample 480^2 svd22 Metal run succeeds");
+        assert_eq!(ample_out.summary.backend, BackendChoice::Metal);
+        assert!(
+            !ample_out.minor_cycles.is_empty(),
+            "expected >= 1 minor cycle so both MC1 svd22 and MC2 FC_SVD22_MODEL run"
+        );
+        // 576^2 IQUV nterms=2 svd22 + svd_model adds ~922 MiB to the pass peak.
+        assert!(
+            ample.peak > (800_i64 << 20),
+            "expected ample run to activate svd22 (>800 MiB peak), got {} B",
+            ample.peak
+        );
+        (ample.peak, ample.reserved)
+    };
+
+    // Tight explicit ceiling below svd22 (~922 MiB extra) yet well above non-SVD base:
+    // Metal must cleanly decline svd22/svd_model pre-dispatch and still succeed.
+    let tight_budget = held_by_process() + ample_reserved.saturating_sub(750 << 20);
+    {
+        let tight = check_on(
+            &mut breaches,
+            "metal svd22 480 tight",
+            &make_req("svd22-tight"),
+            2,
+            tight_budget,
+            true,
+        );
+        let tight_out = tight
+            .outcome
+            .expect("tight explicit budget must decline svd22 cleanly and still succeed on Metal");
+        assert_eq!(tight_out.summary.backend, BackendChoice::Metal);
+        assert!(
+            tight.reserved + (500 << 20) < ample_reserved,
+            "tight budget must step down svd22 reservation: tight={} ample={}",
+            tight.reserved,
+            ample_reserved
+        );
+        assert!(
+            tight.peak + (500_i64 << 20) < ample_peak,
+            "tight budget must decline svd22 device allocation: tight={} ample={}",
+            tight.peak,
+            ample_peak
+        );
+    }
+
+    assert!(breaches.is_empty(), "{breaches:#?}");
+}

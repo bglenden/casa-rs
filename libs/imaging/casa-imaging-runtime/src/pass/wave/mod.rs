@@ -40,7 +40,7 @@ use casa_imaging_operator::{
 use num_complex::Complex32;
 
 use super::cube_weights::BlockChannelMapping;
-use super::partition::Router;
+use super::partition::{MetalSvdAdmission, Router};
 use super::prediction::{BlockPrediction, PredictionDomain};
 use super::{
     BackendChoice, BlockShape, MajorCyclePass, NativeBlock, Partition, PassDomain, PassError,
@@ -502,45 +502,17 @@ where
                                 busy: std::time::Duration::ZERO,
                                 weights,
                             },
-                            BackendChoice::Metal => {
-                                assert_eq!(
-                                    operator.precision(),
-                                    GridPrecision::F32,
-                                    "Metal grids are f32 (D2)"
-                                );
-                                let kernels = domain_kernels
-                                    .expect("Metal waves create shared DeviceKernels");
-                                let backend = match (single_owner, metal_cache.as_deref_mut()) {
-                                    (true, Some(cache)) => match cache.take_owner(index)? {
-                                        Some(cached) => cached,
-                                        None => MetalBackend::with_kernels(
-                                            kernels,
-                                            pass.metal_stage_timing,
-                                        )?
-                                        .with_deferred_grid_completion(),
-                                    },
-                                    _ => MetalBackend::with_kernels(
-                                        kernels,
-                                        pass.metal_stage_timing,
-                                    )?
-                                    .with_deferred_grid_completion(),
-                                };
-                                Owner {
-                                    acc: Some(pass.summing(MetalBackend::accumulator(
-                                        if half_plane {
-                                            operator.accumulator_layout_half_plane(
-                                                range, tile, pass.modes,
-                                            )
-                                        } else {
-                                            operator.accumulator_layout(range, tile, pass.modes)
-                                        },
-                                    )?)),
-                                    backend: OwnerBackend::Metal(Box::new(backend)),
-                                    images: None,
-                                    busy: std::time::Duration::ZERO,
-                                    weights,
-                                }
-                            }
+                            BackendChoice::Metal => build_metal_owner(
+                                pass,
+                                operator,
+                                index,
+                                (range, tile, half_plane),
+                                single_owner,
+                                domain_kernels.expect("Metal waves create shared DeviceKernels"),
+                                metal_cache.as_deref_mut(),
+                                models.map(|m| m[index].layout()),
+                                weights,
+                            )?,
                         })
                     })
                     .collect::<Result<_, PassError>>()?;
@@ -1319,6 +1291,74 @@ fn accumulate(
         })?;
     }
     Ok(())
+}
+
+/// Construct or check out a Metal owner backend and accumulator for one
+/// domain owner with its admitted `svd22` budget configured.
+#[allow(clippy::too_many_arguments)]
+fn build_metal_owner(
+    pass: &MajorCyclePass<'_>,
+    operator: &casa_imaging_operator::MeasurementOperator,
+    domain_index: usize,
+    (range, tile, half_plane): (PlaneRange, Option<casa_imaging_operator::Tile>, bool),
+    single_owner: bool,
+    kernels: &DeviceKernels,
+    metal_cache: Option<&mut MetalPassCache>,
+    model_layout: Option<&casa_imaging_operator::AccumulatorLayout>,
+    weights: Option<WeightSums>,
+) -> Result<Owner, PassError> {
+    assert_eq!(
+        operator.precision(),
+        GridPrecision::F32,
+        "Metal grids are f32 (D2)"
+    );
+    let mut backend = match (single_owner, metal_cache) {
+        (true, Some(cache)) => match cache.take_owner(domain_index)? {
+            Some(cached) => cached,
+            None => MetalBackend::with_kernels(kernels, pass.metal_stage_timing)?
+                .with_deferred_grid_completion(),
+        },
+        _ => MetalBackend::with_kernels(kernels, pass.metal_stage_timing)?
+            .with_deferred_grid_completion(),
+    };
+    let acc_layout = if half_plane {
+        operator.accumulator_layout_half_plane(range, tile, pass.modes)
+    } else {
+        operator.accumulator_layout(range, tile, pass.modes)
+    };
+    let svd_budget = owner_svd_budget(pass.metal_svd, operator.cf(), &acc_layout, model_layout);
+    backend.set_svd_budget(Some(svd_budget));
+    Ok(Owner {
+        acc: Some(pass.summing(MetalBackend::accumulator(acc_layout)?)),
+        backend: OwnerBackend::Metal(Box::new(backend)),
+        images: None,
+        busy: std::time::Duration::ZERO,
+        weights,
+    })
+}
+
+/// Admitted Metal `svd22` device-byte cap for one owner accumulator and
+/// optional prepared model under `admission`.
+fn owner_svd_budget(
+    admission: MetalSvdAdmission,
+    cf: &dyn ConvolutionFunctionSet,
+    acc_layout: &casa_imaging_operator::AccumulatorLayout,
+    model_layout: Option<&casa_imaging_operator::AccumulatorLayout>,
+) -> u64 {
+    let tuning = casa_imaging_metal::MetalTuning::default();
+    match admission {
+        MetalSvdAdmission::None => 0,
+        MetalSvdAdmission::GridOnly => {
+            casa_imaging_metal::svd22_extra_bytes(cf, acc_layout, tuning)
+        }
+        MetalSvdAdmission::GridAndModel => {
+            let grid = casa_imaging_metal::svd22_extra_bytes(cf, acc_layout, tuning);
+            let model = model_layout.map_or(0, |ml| {
+                casa_imaging_metal::svd22_model_extra_bytes(cf, acc_layout, ml, tuning)
+            });
+            grid.saturating_add(model)
+        }
+    }
 }
 
 /// Join per-owner images of consecutive plane ranges.

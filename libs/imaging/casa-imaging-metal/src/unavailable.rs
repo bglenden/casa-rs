@@ -48,8 +48,6 @@ pub struct MetalTuning {
     pub tile_dim: u32,
     /// Minimum per-plane active `lo` byte size before UV-tiling activates.
     pub tile_threshold_bytes: u64,
-    /// Target active `lo` bytes per concurrent UV-tile wave in SLC.
-    pub slc_wave_bytes: u64,
     /// Minimum samples in a large-support table bucket before `(table, fine)`
     /// sub-bucketing (`usize::MAX` disables sub-bucketing).
     pub fine_bucket_min_len: usize,
@@ -75,7 +73,6 @@ impl Default for MetalTuning {
         Self {
             tile_dim: 512,
             tile_threshold_bytes: 32 * 1024 * 1024,
-            slc_wave_bytes: u64::MAX,
             fine_bucket_min_len: 4096,
             enable_cache_tap: true,
             enable_ilv28: true,
@@ -335,6 +332,17 @@ impl MetalBackend {
     /// Unreachable: no backend exists on this host.
     #[must_use]
     pub fn with_tuning(self, _tuning: MetalTuning) -> Self {
+        match self.never {}
+    }
+
+    /// Unreachable: no backend exists on this host.
+    #[must_use]
+    pub fn with_svd_budget(self, _bytes: Option<u64>) -> Self {
+        match self.never {}
+    }
+
+    /// Unreachable: no backend exists on this host.
+    pub fn set_svd_budget(&mut self, _bytes: Option<u64>) {
         match self.never {}
     }
 

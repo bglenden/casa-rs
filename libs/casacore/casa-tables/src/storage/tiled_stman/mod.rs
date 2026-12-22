@@ -385,6 +385,60 @@ pub(crate) fn clone_tiled_manager_files(
     Ok(())
 }
 
+/// Clone an existing single-column tiled manager's header and create same-sized
+/// sparse `.tsm` payload files without copying the source payload bytes.
+///
+/// Intended for full-column overwrites where the caller defers publishing the
+/// new column in `table.dat` until every row has been written and deletes the
+/// staged files on failure.
+pub(crate) fn clone_tiled_manager_sparse(
+    table_path: &Path,
+    source_dm_seq_nr: u32,
+    target_dm_seq_nr: u32,
+    target_dm_name: &str,
+) -> Result<(), StorageError> {
+    let source_header_path = table_path.join(format!("table.f{source_dm_seq_nr}"));
+    let target_header_path = table_path.join(format!("table.f{target_dm_seq_nr}"));
+    let (variant, mut header) = read_tiled_header(&source_header_path)?;
+
+    if header.col_data_types.len() != 1 {
+        return Err(StorageError::UnsupportedDataManager(format!(
+            "tiled data manager {source_dm_seq_nr} has {} columns; clone_tiled_manager_sparse supports single-column managers",
+            header.col_data_types.len()
+        )));
+    }
+
+    let mut created = Vec::new();
+    let result = (|| -> Result<(), StorageError> {
+        for file_info in header.files.iter().flatten() {
+            let source_data_path = tsm_data_path(table_path, source_dm_seq_nr, file_info.seq_nr);
+            let target_data_path = tsm_data_path(table_path, target_dm_seq_nr, file_info.seq_nr);
+            let source_len = std::fs::metadata(&source_data_path)?.len();
+            let header_len = u64::try_from(file_info.length).unwrap_or(0);
+            let target_len = source_len.max(header_len);
+            let file = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&target_data_path)?;
+            created.push(target_data_path);
+            file.set_len(target_len)?;
+        }
+
+        header.seq_nr = target_dm_seq_nr;
+        header.hypercolumn_name = target_dm_name.to_string();
+        created.push(target_header_path.clone());
+        write_tiled_header(&target_header_path, &variant, &header)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        for path in created {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    result
+}
+
 mod sparse_write_bytes;
 
 fn checked_storage_product(values: &[usize], what: &str) -> Result<usize, StorageError> {

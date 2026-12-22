@@ -506,7 +506,6 @@ fn m15_single_pass_tiled_residual_and_pgr_match_untiled_and_cpu() {
         let tiled = MetalTuning {
             tile_dim: 128,
             tile_threshold_bytes: 0,
-            slc_wave_bytes: u64::MAX,
             enable_ilv46,
             ..MetalTuning::default()
         };
