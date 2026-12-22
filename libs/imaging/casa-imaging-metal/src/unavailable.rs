@@ -63,7 +63,7 @@ pub struct MetalTuning {
 impl Default for MetalTuning {
     fn default() -> Self {
         Self {
-            tile_dim: 256,
+            tile_dim: 0,
             tile_threshold_bytes: 32 * 1024 * 1024,
             slc_wave_bytes: u64::MAX,
             fine_bucket_min_len: 4096,

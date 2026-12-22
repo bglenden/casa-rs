@@ -239,8 +239,11 @@ pub(super) fn resolve_kept_weights(
     residency: Residency,
     has_cube_weights: bool,
 ) {
-    let Some(KeptWeights::Reserved { samples, charge }) = slot.take() else {
+    if !matches!(slot, Some(KeptWeights::Reserved { .. })) {
         return;
+    }
+    let Some(KeptWeights::Reserved { samples, charge }) = slot.take() else {
+        unreachable!("checked Reserved above");
     };
     if residency == Residency::All && !has_cube_weights {
         let bytes = WeightCache::bytes(samples);
@@ -489,9 +492,12 @@ mod tests {
     use super::*;
 
     const GB: u64 = 1_000_000_000;
+    // Process-global reservation tracking is shared across parallel unit tests.
+    static RESERVATION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn kept_weights_survive_post_cache_free_drop() {
+        let _guard = RESERVATION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let host = HostResources {
             threads: 8,
             performance_cores: 4,
@@ -536,10 +542,14 @@ mod tests {
 
         resolve_kept_weights(&mut slot, Residency::All, false);
         assert!(slot.as_ref().and_then(KeptWeights::cache).is_some());
+        // Calling resolve_kept_weights again on later major cycles must keep Active alive.
+        resolve_kept_weights(&mut slot, Residency::All, false);
+        assert!(slot.as_ref().and_then(KeptWeights::cache).is_some());
     }
 
     #[test]
     fn kept_weights_release_on_waves_or_cube_weights() {
+        let _guard = RESERVATION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let host = HostResources {
             threads: 8,
             performance_cores: 4,
@@ -586,6 +596,203 @@ mod tests {
         assert_eq!(
             cache_headroom_bytes(u64::MAX),
             ((u64::MAX / 4) * 3) + ((u64::MAX % 4) * 3 / 4)
+        );
+    }
+
+    fn synth_cube_iquv_ms(root: &std::path::Path) -> std::path::PathBuf {
+        let ms = root.join("cube_iquv.ms");
+        let mut antennas = casa_simulation::synthetic::tutorial_vla_a_antennas();
+        antennas.truncate(10);
+        let mut syn = casa_simulation::synthetic::ObservationRequest::vla_ppdisk(
+            root.join("unused.fits"),
+            &ms,
+            antennas,
+        );
+        syn.telescope_name = "VLA".to_string();
+        syn.duration_seconds = 120.0;
+        syn.integration_seconds = 60.0;
+        syn.polarization_setup = casa_simulation::synthetic::PolarizationSetup::new(
+            casa_simulation::synthetic::PolarizationBasis::Circular,
+            4,
+        )
+        .unwrap();
+        syn.spectral_windows = (0..8)
+            .map(|w| casa_simulation::synthetic::SpectralSetup {
+                name: format!("spw-{w}"),
+                start_frequency_hz: 2.5e9 + w as f64 * 128.0e6,
+                channel_width_hz: 2.0e6,
+                channel_count: 64,
+            })
+            .collect();
+        let cell_rad = (3.4_f64 / 3600.0).to_radians();
+        syn.model = Some(casa_simulation::synthetic::SkyModel::AnalyticComponents {
+            path: None,
+            schema_version: Some(1),
+            name: Some("iquv".to_string()),
+            components: vec![casa_simulation::synthetic::AnalyticComponent::Point {
+                name: Some("p".to_string()),
+                l_rad: -5.0 * cell_rad,
+                m_rad: 5.0 * cell_rad,
+                spectrum: casa_simulation::synthetic::AnalyticSpectrum {
+                    flux_jy: 1.0,
+                    spectral_index: -0.5,
+                    reference_frequency_hz: Some(3.0e9),
+                    line_peak_jy: 0.0,
+                    line_center_fraction: 0.5,
+                    line_sigma_fraction: 0.1,
+                    absorption_peak_jy: 0.0,
+                    absorption_center_fraction: 0.5,
+                    absorption_sigma_fraction: 0.1,
+                },
+            }],
+        });
+        casa_simulation::synthetic::generate(&syn).expect("synthesise 3C75-like MS");
+        ms
+    }
+
+    #[test]
+    fn cube_linear_briggs_iquv_metal_uses_iquv_fast() {
+        use std::sync::{Arc, Mutex};
+        use tracing::Subscriber;
+        use tracing::field::{Field, Visit};
+
+        #[derive(Clone, Default)]
+        struct Capture(Arc<Mutex<Vec<String>>>);
+
+        struct LineVisit(String);
+        impl Visit for LineVisit {
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                self.0.push_str(&format!(" {}={value:?}", field.name()));
+            }
+            fn record_u64(&mut self, field: &Field, value: u64) {
+                self.0.push_str(&format!(" {}={value}", field.name()));
+            }
+            fn record_i64(&mut self, field: &Field, value: i64) {
+                self.0.push_str(&format!(" {}={value}", field.name()));
+            }
+        }
+        impl Subscriber for Capture {
+            fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
+                *meta.level() <= tracing::Level::INFO
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::Id {
+                tracing::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                let mut v = LineVisit(String::new());
+                event.record(&mut v);
+                if v.0.contains("placement path counts") || v.0.contains("kept imaging weights") {
+                    self.0.lock().unwrap().push(v.0);
+                }
+            }
+            fn enter(&self, _: &tracing::Id) {}
+            fn exit(&self, _: &tracing::Id) {}
+        }
+
+        if !casa_imaging_metal::available() {
+            return;
+        }
+        let _guard = RESERVATION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = tempfile::tempdir().expect("tempdir");
+        let ms = synth_cube_iquv_ms(root.path());
+        let req = crate::counting_heap::request(serde_json::json!({
+            "vis": ms,
+            "imagename": root.path().join("cube_iquv"),
+            "imsize": 128,
+            "cell": "3.4arcsec",
+            "stokes": "IQUV",
+            "specmode": "cube",
+            "nchan": -1,
+            "width": 64,
+            "outframe": "LSRK",
+            "interpolation": "linear",
+            "gridder": "standard",
+            "mosweight": true,
+            "pblimit": -0.0001,
+            "normtype": "flatnoise",
+            "deconvolver": "multiscale",
+            "scales": [0, 6],
+            "nterms": 1,
+            "weighting": "briggs",
+            "robust": 0.5,
+            "niter": 20,
+            "cycleniter": 2,
+            "cyclefactor": 1.0,
+            "savemodel": "none",
+            "calcres": true,
+            "calcpsf": true,
+            "backend": "gpu",
+        }));
+        let ctx = crate::RunContext {
+            host: HostResources {
+                threads: 4,
+                performance_cores: 4,
+                available_memory: 16 * GB,
+                metal: true,
+            },
+            ..crate::counting_heap::context(ResourcePolicy::Explicit {
+                workers: 4,
+                memory: 8 * GB,
+            })
+        };
+        let capture = Capture::default();
+        let outcome = tracing::subscriber::with_default(capture.clone(), || {
+            crate::execute(&req, ctx).expect("execute")
+        });
+        let lines = capture.0.lock().unwrap().clone();
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.contains("kept imaging weights: activated"))
+                .count(),
+            1,
+            "expected one kept-weights activation: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains("kept imaging weights: dropped")),
+            "kept weights must not be dropped across major cycles: {lines:?}"
+        );
+        let counts: Vec<&str> = lines
+            .iter()
+            .filter(|line| line.contains("placement path counts"))
+            .map(String::as_str)
+            .collect();
+        assert!(
+            counts.len() >= 2,
+            "expected MC1 + MC2+ placement logs: {lines:?}"
+        );
+        for line in &counts[1..] {
+            let field = |name: &str| -> u64 {
+                line.split_whitespace()
+                    .find_map(|tok| tok.strip_prefix(&format!("{name}=")))
+                    .unwrap_or_else(|| panic!("missing {name} in {line}"))
+                    .parse()
+                    .unwrap()
+            };
+            assert!(field("iquv_fast") > 0, "expected iquv_fast > 0: {line}");
+            assert!(
+                field("iquv_fast_rows") > 0,
+                "expected iquv_fast_rows > 0: {line}"
+            );
+            assert_eq!(
+                field("fallback_no_stored"),
+                0,
+                "expected fallback_no_stored == 0: {line}"
+            );
+            assert_eq!(
+                field("linear_fallback_rows"),
+                0,
+                "expected linear_fallback_rows == 0: {line}"
+            );
+        }
+        assert!(
+            outcome.major_cycle_count >= 2,
+            "mc={}",
+            outcome.major_cycle_count
         );
     }
 }

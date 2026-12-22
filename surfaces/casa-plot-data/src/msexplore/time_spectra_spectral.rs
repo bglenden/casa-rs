@@ -21,6 +21,9 @@ use super::plotms_ordinates::{
 use super::plotms_time_baselines::Integration;
 use super::spectral::{mean_bin_frequency_hz, parse_frequency_frame, parse_velocity_definition};
 use super::time_spectra_columns::DerivedOp;
+pub(super) use super::time_spectra_wave::{
+    TimeSumSoa32, TimeSumSoa32Mut, push_direct_single_identity_row,
+};
 use super::{
     ChannelBin, MsAxis, MsColorAxis, MsPlotSpec, PlotMsInput, VisibilityColumnProjection,
     parse_rest_frequency_hz, selected_f64_values, selected_i32_values,
@@ -36,59 +39,10 @@ const DEFAULT_BATCH_SLOTS: usize = 1_048_576;
 
 pub(super) fn batch_slot_budget(use_time_channel: bool, use_direct_single: bool) -> usize {
     if !use_time_channel && use_direct_single {
-        (DIRECT_SINGLE_ACC_BYTES / size_of::<TimeSum32>()).max(1)
+        // TimeSumSoa32 uses 12.125 B/cell (97/8 B/cell).
+        ((DIRECT_SINGLE_ACC_BYTES / 97) * 8).max(1)
     } else {
         DEFAULT_BATCH_SLOTS
-    }
-}
-
-/// Single-operand float32 time accumulator matching `Option<TimeProjection>`
-/// with `projection == None` in half the memory (16 B vs 32 B per cell).
-#[derive(Clone, Copy, Default)]
-pub(super) struct TimeSum32 {
-    sum: Complex32,
-    weight: f32,
-    present: bool,
-}
-
-impl TimeSum32 {
-    #[inline]
-    pub(super) fn push(&mut self, value: Complex32, weight: f32) {
-        let ws = value * weight;
-        if self.present {
-            self.sum += ws;
-            self.weight += weight;
-        } else {
-            self.sum = ws;
-            self.weight = weight;
-            self.present = true;
-        }
-    }
-
-    #[inline]
-    pub(super) fn push_unflagged(&mut self, value: Complex32, weight: f32) {
-        let ws = value * weight;
-        let p = self.present;
-        self.sum = if p { self.sum + ws } else { ws };
-        self.weight = if p { self.weight + weight } else { weight };
-        self.present = true;
-    }
-
-    #[inline]
-    pub(super) fn project(self, axis: MsAxis) -> Option<f64> {
-        if !self.present {
-            return None;
-        }
-        // AveragingTvi2 keeps the accumulated value for a nonpositive weight.
-        let mean = if self.weight > 0.0 {
-            self.sum / self.weight
-        } else {
-            self.sum
-        };
-        Some(VisibilityColumnProjection::vector_axis_value(
-            axis,
-            Complex64::new(f64::from(mean.re), f64::from(mean.im)),
-        ))
     }
 }
 
@@ -235,110 +189,6 @@ impl ScopeLayout {
             coord(3, a1i),
             coord(4, a2i),
         )
-    }
-}
-
-#[inline]
-fn push_direct_single_slice(
-    dst: &mut [TimeSum32],
-    d_row: &[Complex32],
-    f_row: &[bool],
-    len: usize,
-    weight: impl Fn(usize) -> f32,
-) -> bool {
-    let mut contributed = false;
-    let mut i = 0usize;
-    while i + 8 <= len {
-        let mask = u64::from_ne_bytes([
-            u8::from(f_row[i]),
-            u8::from(f_row[i + 1]),
-            u8::from(f_row[i + 2]),
-            u8::from(f_row[i + 3]),
-            u8::from(f_row[i + 4]),
-            u8::from(f_row[i + 5]),
-            u8::from(f_row[i + 6]),
-            u8::from(f_row[i + 7]),
-        ]);
-        if mask == 0 {
-            contributed = true;
-            for k in 0..8 {
-                dst[i + k].push_unflagged(d_row[i + k], weight(i + k));
-            }
-        } else if mask != 0x0101_0101_0101_0101 {
-            for k in 0..8 {
-                if !f_row[i + k] {
-                    contributed = true;
-                    dst[i + k].push_unflagged(d_row[i + k], weight(i + k));
-                }
-            }
-        }
-        i += 8;
-    }
-    while i < len {
-        if !f_row[i] {
-            contributed = true;
-            dst[i].push_unflagged(d_row[i], weight(i));
-        }
-        i += 1;
-    }
-    contributed
-}
-
-fn push_direct_single_scalar_corr(
-    dst: &mut [TimeSum32],
-    d_row: &[Complex32],
-    f_row: &[bool],
-    len: usize,
-    weights: &[f32],
-    n_corr: usize,
-) -> bool {
-    match n_corr {
-        1 => {
-            let w0 = weights[0];
-            push_direct_single_slice(dst, d_row, f_row, len, |_| w0)
-        }
-        2 => {
-            let w = [weights[0], weights[1]];
-            push_direct_single_slice(dst, d_row, f_row, len, |idx| w[idx & 1])
-        }
-        4 => {
-            let w = [weights[0], weights[1], weights[2], weights[3]];
-            push_direct_single_slice(dst, d_row, f_row, len, |idx| w[idx & 3])
-        }
-        _ => push_direct_single_slice(dst, d_row, f_row, len, |idx| weights[idx % n_corr]),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn push_direct_single_identity_row(
-    dst: &mut [TimeSum32],
-    d_row: &[Complex32],
-    f_row: &[bool],
-    n_corr: usize,
-    n_chan: usize,
-    kind: casa_mstransform::WeightKind,
-    w_row: Option<&[f32]>,
-    s_row: Option<&[f32]>,
-    cal: &[f32],
-    obs: &[f32],
-) -> bool {
-    use casa_mstransform::WeightKind;
-    let len = n_corr * n_chan;
-    match (kind, w_row, s_row) {
-        (WeightKind::Unit, _, _) => push_direct_single_slice(dst, d_row, f_row, len, |_| 1.0),
-        (WeightKind::Calibrated, Some(ws), _) => {
-            push_direct_single_slice(dst, d_row, f_row, len, |idx| ws[idx])
-        }
-        (WeightKind::Calibrated, None, _) if n_corr > 0 => {
-            push_direct_single_scalar_corr(dst, d_row, f_row, len, cal, n_corr)
-        }
-        (WeightKind::Observed, _, Some(ss)) => {
-            push_direct_single_slice(dst, d_row, f_row, len, |idx| weight_from_sigma(ss[idx]))
-        }
-        (WeightKind::Observed, _, None) if n_corr > 0 => {
-            push_direct_single_scalar_corr(dst, d_row, f_row, len, obs, n_corr)
-        }
-        _ => false,
     }
 }
 
@@ -1059,7 +909,7 @@ pub(super) struct BatchSumsConfig {
 }
 
 pub(super) enum BatchSums {
-    DirectSingle(Vec<TimeSum32>),
+    DirectSingle(TimeSumSoa32),
     Direct(Vec<Option<TimeProjection>>),
     TimeChannel {
         slots: Vec<TimeChannelSlot>,
@@ -1179,10 +1029,7 @@ impl BatchSums {
                 equal_channel_means: cfg.equal_channel_means,
             }
         } else if cfg.use_time_projection && cfg.projection.is_none() {
-            Self::DirectSingle(vec![
-                TimeSum32::default();
-                groups * shape.bins.len() * n_sel_corr
-            ])
+            Self::DirectSingle(TimeSumSoa32::new(groups, shape.bins.len() * n_sel_corr))
         } else if cfg.use_time_projection {
             Self::Direct(vec![None; groups * shape.bins.len() * n_sel_corr])
         } else {
@@ -1193,9 +1040,16 @@ impl BatchSums {
         }
     }
 
-    pub(super) fn direct_single_mut(&mut self) -> Option<&mut [TimeSum32]> {
+    pub(super) fn direct_single_ref(&self) -> Option<&TimeSumSoa32> {
         match self {
-            Self::DirectSingle(slots) => Some(slots.as_mut_slice()),
+            Self::DirectSingle(slots) => Some(slots),
+            _ => None,
+        }
+    }
+
+    pub(super) fn direct_single_mut(&mut self) -> Option<TimeSumSoa32Mut<'_>> {
+        match self {
+            Self::DirectSingle(slots) => Some(slots.as_mut_view()),
             _ => None,
         }
     }
@@ -1265,8 +1119,13 @@ impl BatchSums {
                     Some(op) => op.combine_pre_average(obs, model.expect("derived cell has model")),
                     None => obs,
                 };
-                let offset = (group * n_bins + bin_idx) * n_sel_corr + corr_idx;
-                sums[offset].push(Complex32::new(sample.re as f32, sample.im as f32), w_data);
+                let cell = bin_idx * n_sel_corr + corr_idx;
+                sums.push_cell(
+                    group,
+                    cell,
+                    Complex32::new(sample.re as f32, sample.im as f32),
+                    w_data,
+                );
             }
             Self::Direct(sums) => {
                 let offset = (group * n_bins + bin_idx) * n_sel_corr + corr_idx;
@@ -1326,7 +1185,9 @@ impl BatchSums {
     ) -> Option<f64> {
         let offset = (group * shape.bins.len() + bin_idx) * n_sel_corr + corr_idx;
         match self {
-            Self::DirectSingle(sums) => sums[offset].project(axis),
+            Self::DirectSingle(sums) => {
+                sums.project_cell(group, bin_idx * n_sel_corr + corr_idx, axis)
+            }
             Self::Direct(sums) => sums[offset].as_ref().and_then(|s| s.project(axis)),
             Self::Weighted(sums) => sums[offset].project(axis, zero_invalid_weight),
             Self::TimeChannel {

@@ -344,6 +344,7 @@ impl MetalBackend {
             single_route,
             scratch.merged_dirty.has_ramp,
             self.tuning,
+            tile_cfg.map_or(u64::MAX, super::tile::TileConfig::lo_bytes),
             self.device.max_tg_bytes,
         );
         Ok(())
@@ -701,6 +702,7 @@ fn build_buckets(
     single_route: bool,
     has_ramp: bool,
     tuning: super::tile::MetalTuning,
+    per_plane_lo_bytes: u64,
     max_tg_bytes: usize,
 ) {
     buckets.clear();
@@ -829,6 +831,7 @@ fn build_buckets(
                 single_route,
                 has_ramp && !separable,
                 tuning.enable_cache_tap,
+                per_plane_lo_bytes,
                 max_tg_bytes,
             );
             super::tile::push_table_buckets_with_fine(

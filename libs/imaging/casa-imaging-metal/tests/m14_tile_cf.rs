@@ -684,12 +684,13 @@ fn m14_cache_tap_matches_uncached_and_cpu_across_supports_ramps_and_routes() {
     if !casa_imaging_metal::available() {
         return;
     }
-    // 11x11 (1.0 KB, cached), 15x15 (1.8 KB, cached), 25x25 (4.9 KB, capped off),
-    // 63x63 (31.0 KB, capped off), 65x65 (> 32 KB, capped off).
+    // 11x11 (1.0 KB, cached), 15x15 (1.8 KB, cached), 19x19 (2.8 KB, cached),
+    // 25x25 (4.9 KB, capped off), 63x63 (31.0 KB, capped off), 65x65 (> 32 KB, capped off).
     for (sup, ramped) in [
         (11u16, true),
         (15u16, false),
         (15u16, true),
+        (19u16, true),
         (25u16, false),
         (63u16, false),
         (65u16, true),
@@ -807,7 +808,7 @@ fn m14_cache_tap_matches_uncached_and_cpu_across_supports_ramps_and_routes() {
         }
     }
 
-    // Multi-route (`gpols=4, mueller_planes=1`) ramped `cache_tap` (11x11 fits 2 KiB cap).
+    // Multi-route (`gpols=4, mueller_planes=1`) ramped `cache_tap` (11x11 fits 4 KiB cap).
     let cf = MultiDenseCf::new_quad_pol_shared_mueller(128, 11, 4, 777);
     let op = make_op(128, Box::new(cf), stokes_iquv_routing(), 2);
     let model = op

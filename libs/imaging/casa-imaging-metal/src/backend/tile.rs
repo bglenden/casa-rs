@@ -10,11 +10,18 @@ use crate::records::{P1_PREDICTS, PREDICTS, SampleRecord, TableRecord};
 const MAX_FINE_ROWS: usize = 5;
 const MAX_FINE_BINS: usize = MAX_FINE_ROWS * MAX_FINE_ROWS;
 
-/// Default square UV-tile side length in complex cells (`256 × 256`).
-pub const DEFAULT_TILE_DIM: u32 = 256;
+/// Default square UV-tile side length in complex cells (`0` disables UV-tiling
+/// by default; set via [`MetalTuning::tile_dim`] to experiment).
+///
+/// Real `159_3c129` tracks regressed `MC1` (`spread_data_psf`) `71.3/73.2s →
+/// 92.6/91.4s` (`+39.5s`) with `tile_dim = 256`, while untiled `uint_addr` +
+/// `ilv46` beat M13 on `MC6` (`50.0/46.9s` vs `54.2/51.1s`) and `-10% to -11%`
+/// on `m14_ab_probe`. Keep `FC_TILED` implemented behind [`MetalTuning`].
+pub const DEFAULT_TILE_DIM: u32 = 0;
 
-/// Default per-plane active `lo` accumulator byte threshold before UV-tiling
-/// activates (`32 MiB`, keeping SLC-resident grids on the untiled path).
+/// Default per-plane active `lo` accumulator byte threshold (`32 MiB`) used to
+/// keep UV-tiling gated on large grids and `FC_CACHE_TAP` gated on
+/// SLC-resident grids.
 pub const DEFAULT_TILE_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Default active grid byte budget per concurrent UV-tile wave (`u64::MAX` =
@@ -33,7 +40,7 @@ pub const DEFAULT_FINE_BUCKET_MIN_LEN: usize = 4096;
 
 /// Runtime specialization and UV-tiling knobs for [`super::MetalBackend`].
 ///
-/// Defaults match the M14 Wave 1 configuration. Callers (such as Gate 0
+/// Defaults match the M14 Wave 2B configuration. Callers (such as Gate 0
 /// probes) may override fields via [`super::MetalBackend::with_tuning`] to A/B
 /// test each optimization independently without environment variables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,11 +158,11 @@ pub(super) fn fine_rows_for_table(t: TableRecord) -> usize {
 /// Maximum `threadgroup` bytes needed to cache `t`'s dense complex taps for one
 /// SIMD group (`16`-byte aligned), or `None` when caching is ineligible.
 ///
-/// Caps total per-SIMD-group TG memory at `max_tg_bytes / 16` (`2 KiB` per
-/// SIMD group / `8 KiB` per 4-SIMD-group threadgroup on Apple M4's `32 KiB`
-/// limit), guaranteeing `samples_per_group == 4` and >= 4 resident threadgroups
-/// per core. Gate 0 M14 Wave 2A measured `1.19–4.37×` regressions above `~2 KiB`
-/// (`31²–63²`), vs `0.73×` at `11²` cold mosaic and `0.92×` at `15²` `3c129`.
+/// Caps total per-SIMD-group TG memory at `max_tg_bytes / 8` (`4 KiB` per
+/// SIMD group / `16 KiB` per 4-SIMD-group threadgroup on Apple M4's `32 KiB`
+/// limit), preserving `samples_per_group == 4` and enabling `19²` (`2.83 KiB`
+/// taps + `304 B` ramp = `3.13 KiB` on `sunspot`, `-11.6% to -18.0%` in M4
+/// micro-probes and `34.4s` vs `48.1s` `acc` on `148` vs `157_sunspot`).
 #[inline]
 pub(super) fn tap_cache_bytes(
     t: TableRecord,
@@ -190,14 +197,36 @@ pub(super) fn tap_cache_bytes(
     } else {
         super::SIMD_SPREAD_STATE_BYTES
     };
-    let per_simd_budget = max_tg_bytes / 16;
+    let per_simd_budget = max_tg_bytes / 8;
     if tap_bytes + ramp_bytes + state_bytes > per_simd_budget {
         return None;
     }
     Some((stride_elems, tap_bytes))
 }
 
+/// Per-plane active `lo` accumulator byte footprint (`cells * gpols * terms * 8`).
+#[inline]
+pub(super) fn per_plane_lo_bytes(
+    tile_shape: [u32; 2],
+    gpols: u32,
+    active_terms: u32,
+    psf_active_terms: u32,
+) -> u64 {
+    let tile_cells = u64::from(tile_shape[0]).saturating_mul(u64::from(tile_shape[1]));
+    let total_active_terms = u64::from(active_terms).saturating_add(u64::from(psf_active_terms));
+    tile_cells
+        .saturating_mul(u64::from(gpols))
+        .saturating_mul(total_active_terms)
+        .saturating_mul(8)
+}
+
 /// Compute `cache_tap` and aligned `tap_stride` for one large-support table bucket.
+///
+/// Restricted to SLC-resident grids (`per_plane_lo_bytes <=
+/// DEFAULT_TILE_THRESHOLD_BYTES`) so `sunspot` (`~2–4 MiB`) and `3c391`
+/// (`~1–2 MiB`) keep CF-tap caching enabled while DRAM-bound grids like
+/// `3c129` (`~267 MiB`) stay uncached.
+#[allow(clippy::too_many_arguments)]
 #[inline]
 pub(super) fn bucket_tap_cache(
     kernel: super::Kernel,
@@ -205,9 +234,11 @@ pub(super) fn bucket_tap_cache(
     single_route: bool,
     ramped: bool,
     enable_cache_tap: bool,
+    per_plane_lo_bytes: u64,
     max_tg_bytes: usize,
 ) -> (bool, usize) {
     if !enable_cache_tap
+        || per_plane_lo_bytes > DEFAULT_TILE_THRESHOLD_BYTES
         || !matches!(
             kernel,
             super::Kernel::Residual | super::Kernel::PredictAndGridResidual
@@ -333,6 +364,16 @@ pub(super) struct TileConfig {
 }
 
 impl TileConfig {
+    /// Per-plane active `lo` accumulator byte footprint for this config.
+    pub(super) fn lo_bytes(self) -> u64 {
+        per_plane_lo_bytes(
+            self.tile_shape,
+            self.gpols,
+            self.active_terms,
+            self.psf_active_terms,
+        )
+    }
+
     /// Returns `true` when this dispatch should run through the UV-tiled path.
     pub(super) fn should_tile(self) -> bool {
         if self.tuning.tile_dim == 0
@@ -355,10 +396,7 @@ impl TileConfig {
         if self.tuning.tile_threshold_bytes > 0 && self.all_separable {
             return false;
         }
-        let tile_cells = u64::from(self.tile_shape[0]) * u64::from(self.tile_shape[1]);
-        let total_active_terms = u64::from(self.active_terms + self.psf_active_terms);
-        let per_plane_lo_bytes = tile_cells * u64::from(self.gpols) * total_active_terms * 8;
-        per_plane_lo_bytes > self.tuning.tile_threshold_bytes
+        self.lo_bytes() > self.tuning.tile_threshold_bytes
     }
 
     fn wave_tiles(self) -> usize {
@@ -824,16 +862,83 @@ mod tests {
     }
 
     #[test]
-    fn tap_cache_bytes_enforces_quarter_tg_occupancy_cap() {
+    fn tap_cache_bytes_enforces_eighth_tg_occupancy_cap() {
         let max_tg = 32 * 1024;
-        assert!(tap_cache_bytes(dense_table(11), true, true, max_tg).is_some());
-        assert!(tap_cache_bytes(dense_table(11), false, true, max_tg).is_some());
-        assert!(tap_cache_bytes(dense_table(15), true, false, max_tg).is_some());
-        assert!(tap_cache_bytes(dense_table(15), true, true, max_tg).is_some());
-        for sup in [17, 25, 31, 33, 45, 47, 63, 65] {
+        for sup in [11, 15, 19] {
+            assert!(tap_cache_bytes(dense_table(sup), true, false, max_tg).is_some());
+            assert!(tap_cache_bytes(dense_table(sup), true, true, max_tg).is_some());
+            assert!(tap_cache_bytes(dense_table(sup), false, true, max_tg).is_some());
+        }
+        // 21^2 fits single-route (3872 B <= 4096 B) but exceeds cap with SimdSpreadState (4112 B).
+        assert!(tap_cache_bytes(dense_table(21), true, false, max_tg).is_some());
+        assert!(tap_cache_bytes(dense_table(21), true, true, max_tg).is_some());
+        assert!(tap_cache_bytes(dense_table(21), false, true, max_tg).is_none());
+        for sup in [23, 25, 31, 33, 45, 47, 63, 65] {
             assert!(
                 tap_cache_bytes(dense_table(sup), true, false, max_tg).is_none(),
                 "sup={sup} must stay uncached to preserve spg=4 occupancy"
+            );
+        }
+    }
+
+    #[test]
+    fn default_tile_dim_disabled_and_bucket_tap_cache_gates_slc() {
+        assert_eq!(DEFAULT_TILE_DIM, 0);
+        assert_eq!(MetalTuning::default().tile_dim, 0);
+        let max_tg = 32 * 1024;
+        let sunspot_lo = per_plane_lo_bytes([270, 513], 1, 2, 0);
+        let c391_lo = per_plane_lo_bytes([247, 481], 1, 2, 0);
+        let c129_lo = per_plane_lo_bytes([3004, 5833], 1, 2, 0);
+        assert!(sunspot_lo <= DEFAULT_TILE_THRESHOLD_BYTES);
+        assert!(c391_lo <= DEFAULT_TILE_THRESHOLD_BYTES);
+        assert!(c129_lo > DEFAULT_TILE_THRESHOLD_BYTES);
+        for kernel in [
+            super::super::Kernel::Residual,
+            super::super::Kernel::PredictAndGridResidual,
+        ] {
+            assert!(
+                bucket_tap_cache(
+                    kernel,
+                    dense_table(19),
+                    true,
+                    true,
+                    true,
+                    sunspot_lo,
+                    max_tg
+                )
+                .0
+            );
+            assert!(bucket_tap_cache(kernel, dense_table(11), true, true, true, c391_lo, max_tg).0);
+            for sup in [11, 15, 19] {
+                assert!(
+                    !bucket_tap_cache(kernel, dense_table(sup), true, false, true, c129_lo, max_tg)
+                        .0,
+                    "DRAM-bound 3c129 grid must disable cache_tap for sup={sup}"
+                );
+            }
+            assert!(
+                bucket_tap_cache(
+                    kernel,
+                    dense_table(19),
+                    true,
+                    false,
+                    true,
+                    DEFAULT_TILE_THRESHOLD_BYTES,
+                    max_tg
+                )
+                .0
+            );
+            assert!(
+                !bucket_tap_cache(
+                    kernel,
+                    dense_table(19),
+                    true,
+                    false,
+                    true,
+                    DEFAULT_TILE_THRESHOLD_BYTES + 1,
+                    max_tg
+                )
+                .0
             );
         }
     }
@@ -849,14 +954,17 @@ mod tests {
             psf_active_terms: 3,
             all_separable: false,
             is_ilv46: true,
-            tuning: MetalTuning::default(),
+            tuning: MetalTuning {
+                tile_dim: 256,
+                ..MetalTuning::default()
+            },
             write_residual: false,
         };
         assert_eq!(cfg.wave_tiles(), usize::MAX);
         let limited = TileConfig {
             tuning: MetalTuning {
                 slc_wave_bytes: 5 * 1024 * 1024,
-                ..MetalTuning::default()
+                ..cfg.tuning
             },
             ..cfg
         };

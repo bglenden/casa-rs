@@ -207,27 +207,21 @@ pub(super) enum BlockVis {
     Fallback { rows: Vec<usize> },
 }
 
-fn read_optional_packed_f32(
-    table: &casa_tables::Table,
-    col: &str,
-    rows: &[usize],
+fn validate_optional_packed_f32(
+    arr: Option<ArrayValue>,
     expected_shape: [usize; 3],
     expected_strides: [isize; 3],
-) -> Result<Result<Option<ArrayD<f32>>, ()>, String> {
-    let arr = table
-        .column_accessor(col)
-        .and_then(|c| c.packed_2d_cells_uncached(rows))
-        .map_err(|e| e.to_string())?;
+) -> Result<Option<ArrayD<f32>>, ()> {
     match arr {
-        None => Ok(Ok(None)),
+        None => Ok(None),
         Some(ArrayValue::Float32(spec))
             if spec.shape() == expected_shape
                 && spec.strides() == expected_strides
                 && spec.as_slice_memory_order().is_some() =>
         {
-            Ok(Ok(Some(spec)))
+            Ok(Some(spec))
         }
-        Some(_) => Ok(Err(())),
+        Some(_) => Err(()),
     }
 }
 
@@ -248,20 +242,33 @@ impl BlockVis {
                 .and_then(|c| c.packed_2d_cells_uncached(rows))
                 .map_err(|e| e.to_string())
         };
-        let (data_res, flag_res, model_res) = if rows.len() >= 128 {
+        let (data_res, flag_res, model_res, wspec_res, sspec_res) = if rows.len() >= 128 {
             std::thread::scope(|s| {
                 let h_flag = s.spawn(|| read_col("FLAG"));
                 let h_model = cols.model.map(|col| s.spawn(move || read_col(col)));
+                let h_wspec = cols
+                    .has_weight_spectrum
+                    .then(|| s.spawn(|| read_col("WEIGHT_SPECTRUM")));
+                let h_sspec = cols
+                    .has_sigma_spectrum
+                    .then(|| s.spawn(|| read_col("SIGMA_SPECTRUM")));
                 let data_res = read_col(cols.data);
                 let flag_res = h_flag.join().expect("packed FLAG reader thread");
                 let model_res = h_model.map(|h| h.join().expect("packed MODEL reader thread"));
-                (data_res, flag_res, model_res)
+                let wspec_res =
+                    h_wspec.map(|h| h.join().expect("packed WEIGHT_SPECTRUM reader thread"));
+                let sspec_res =
+                    h_sspec.map(|h| h.join().expect("packed SIGMA_SPECTRUM reader thread"));
+                (data_res, flag_res, model_res, wspec_res, sspec_res)
             })
         } else {
             (
                 read_col(cols.data),
                 read_col("FLAG"),
                 cols.model.map(read_col),
+                cols.has_weight_spectrum
+                    .then(|| read_col("WEIGHT_SPECTRUM")),
+                cols.has_sigma_spectrum.then(|| read_col("SIGMA_SPECTRUM")),
             )
         };
         let (Some(ArrayValue::Complex32(data)), Some(ArrayValue::Bool(flags))) =
@@ -299,41 +306,31 @@ impl BlockVis {
             },
             None => None,
         };
-        let weight_spectrum = if cols.has_weight_spectrum {
-            match read_optional_packed_f32(
-                table,
-                "WEIGHT_SPECTRUM",
-                rows,
-                expected_shape,
-                expected_strides,
-            )? {
-                Ok(spec) => spec,
-                Err(()) => {
-                    return Ok(Self::Fallback {
-                        rows: rows.to_vec(),
-                    });
+        let weight_spectrum = match wspec_res {
+            Some(res) => {
+                match validate_optional_packed_f32(res?, expected_shape, expected_strides) {
+                    Ok(spec) => spec,
+                    Err(()) => {
+                        return Ok(Self::Fallback {
+                            rows: rows.to_vec(),
+                        });
+                    }
                 }
             }
-        } else {
-            None
+            None => None,
         };
-        let sigma_spectrum = if cols.has_sigma_spectrum {
-            match read_optional_packed_f32(
-                table,
-                "SIGMA_SPECTRUM",
-                rows,
-                expected_shape,
-                expected_strides,
-            )? {
-                Ok(spec) => spec,
-                Err(()) => {
-                    return Ok(Self::Fallback {
-                        rows: rows.to_vec(),
-                    });
+        let sigma_spectrum = match sspec_res {
+            Some(res) => {
+                match validate_optional_packed_f32(res?, expected_shape, expected_strides) {
+                    Ok(spec) => spec,
+                    Err(()) => {
+                        return Ok(Self::Fallback {
+                            rows: rows.to_vec(),
+                        });
+                    }
                 }
             }
-        } else {
-            None
+            None => None,
         };
         let weights = if cols.need_calibrated {
             Packed1D::read(table, "WEIGHT", rows)?
