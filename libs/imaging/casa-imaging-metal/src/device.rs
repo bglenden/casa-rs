@@ -19,7 +19,17 @@ use objc2_metal::{
     MTLLanguageVersion, MTLLibrary, MTLResourceOptions,
 };
 
-const SOURCE: &str = include_str!("kernels.metal");
+const SOURCE: &str = concat!(
+    include_str!("kernels/common.metal"),
+    "\n",
+    include_str!("kernels/spread.metal"),
+    "\n",
+    include_str!("kernels/predict_residual.metal"),
+    "\n",
+    include_str!("kernels/hot_tile.metal"),
+    "\n",
+    include_str!("kernels/svd22.metal"),
+);
 
 /// Threads per threadgroup; each serves one sample, or each SIMD group of it
 /// does.
@@ -358,8 +368,8 @@ impl Device {
         let svd22_has_hi = key.svd22_has_hi;
         let svd22_model = key.svd22_model;
         // SAFETY: each pointer refers to a stack value of the exact Metal type
-        // matching `[[function_constant(0..=13)]]` in `kernels.metal`; Metal
-        // copies the value during the call.
+        // matching `[[function_constant(0..=13)]]` in `kernels/common.metal`;
+        // Metal copies the value during the call.
         unsafe {
             constants.setConstantValue_type_atIndex(
                 NonNull::from(&gpols).cast(),
