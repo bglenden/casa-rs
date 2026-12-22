@@ -28,8 +28,17 @@ pub(super) fn apply(
     correlations: Option<&CorrelationSelection>,
     request: &FlagDataRequest,
     path: &str,
+    direct_persist: bool,
 ) -> Result<ChangeSet, FlaggingError> {
-    super::dense_extend::apply_batched_extend(ms, selected, channels, correlations, request, path)
+    super::dense_extend::apply_batched_extend(
+        ms,
+        selected,
+        channels,
+        correlations,
+        request,
+        path,
+        direct_persist,
+    )
 }
 
 pub(crate) fn valid_request(request: &FlagDataRequest) -> bool {

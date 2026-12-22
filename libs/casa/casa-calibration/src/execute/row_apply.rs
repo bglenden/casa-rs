@@ -9,8 +9,9 @@ pub(super) enum WsInput<'a> {
 }
 
 #[derive(Default)]
-pub(super) struct RowScratch {
+pub(crate) struct RowScratch {
     pub(super) fast_gain_pairs: Vec<FastGainPair>,
+    pub(super) packed_steps: Vec<super::chunk_batch::PackedStep>,
     pub(super) median_scratch: Vec<f32>,
     pub(super) weight_factor_passes: Vec<[f32; FAST_GAIN_RECEPTOR_LIMIT]>,
     pub(super) corrected: Option<ArrayD<Complex32>>,

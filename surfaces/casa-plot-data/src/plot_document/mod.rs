@@ -38,7 +38,7 @@ pub use convert::{label_unit, series_y_bounds};
 pub fn plotms_visibility_document(payload: &MsPlotPayload) -> PlotDocument {
     let preset = MsPlotPreset::AmplitudeVsTime;
     let metadata = plot_payload_metadata(payload, preset, u64::MAX);
-    let mut document = plot_document(payload, &metadata, preset);
+    let mut document = plot_document(payload, &metadata, preset, false);
     document.id = "plotms-visibility".into();
     document.subtitle.clear();
     document
@@ -248,7 +248,7 @@ pub fn build_measurement_set_plot(
     let mut metadata = plot_payload_metadata(&payload, request.preset, max_plot_points as u64);
     let metadata_elapsed = metadata_started.elapsed();
     let document_started = Instant::now();
-    let document = plot_document(&payload, &metadata, request.preset);
+    let document = plot_document(&payload, &metadata, request.preset, true);
     let document_elapsed = document_started.elapsed();
     metadata.sampling.diagnostics.push(format!(
         "timing: payload={} ms, metadata={} ms, document={} ms",

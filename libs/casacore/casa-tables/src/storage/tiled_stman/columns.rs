@@ -173,6 +173,30 @@ pub(crate) fn load_tiled_column_rows(
     selected_rows: &[usize],
     retained: Option<&TiledReadMetadata>,
 ) -> Result<Vec<Option<ArrayValue>>, StorageError> {
+    let mut session = TileReadSession::default();
+    load_tiled_column_rows_with_session(
+        table_path,
+        dm,
+        table_desc,
+        bound_cols,
+        target_desc_idx,
+        selected_rows,
+        retained,
+        &mut session,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_tiled_column_rows_with_session(
+    table_path: &Path,
+    dm: &DataManagerEntry,
+    table_desc: &TableDescContents,
+    bound_cols: &[(usize, &PlainColumnEntry)],
+    target_desc_idx: usize,
+    selected_rows: &[usize],
+    retained: Option<&TiledReadMetadata>,
+    session: &mut TileReadSession,
+) -> Result<Vec<Option<ArrayValue>>, StorageError> {
     let header_path = table_path.join(format!("table.f{}", dm.seq_nr));
     let current = retained.and_then(|metadata| metadata.current_header(dm.seq_nr, &header_path));
     let owned_variant;
@@ -224,7 +248,7 @@ pub(crate) fn load_tiled_column_rows(
     }
 
     match variant {
-        TiledVariant::Column { .. } => load_tiled_column_rows_column_variant(
+        TiledVariant::Column { .. } => load_tiled_column_rows_column_variant_with_session(
             table_path,
             dm.seq_nr,
             header,
@@ -233,6 +257,7 @@ pub(crate) fn load_tiled_column_rows(
             dt,
             elem_size,
             selected_rows,
+            session,
         ),
         TiledVariant::Shape {
             nr_used_row_map,
@@ -240,7 +265,7 @@ pub(crate) fn load_tiled_column_rows(
             cube_map,
             pos_map,
             ..
-        } => load_tiled_column_rows_shape_variant(
+        } => load_tiled_column_rows_shape_variant_with_session(
             table_path,
             dm.seq_nr,
             header,
@@ -255,8 +280,9 @@ pub(crate) fn load_tiled_column_rows(
                 cube_map,
                 pos_map,
             },
+            session,
         ),
-        TiledVariant::Cell { .. } => load_tiled_column_rows_cell_variant(
+        TiledVariant::Cell { .. } => load_tiled_column_rows_cell_variant_with_session(
             table_path,
             dm.seq_nr,
             header,
@@ -265,13 +291,14 @@ pub(crate) fn load_tiled_column_rows(
             dt,
             elem_size,
             selected_rows,
+            session,
         ),
         TiledVariant::Data {
             row_map,
             cube_map,
             pos_map,
             ..
-        } => load_tiled_column_rows_data_variant(
+        } => load_tiled_column_rows_data_variant_with_session(
             table_path,
             dm.seq_nr,
             header,
@@ -283,6 +310,7 @@ pub(crate) fn load_tiled_column_rows(
             row_map,
             cube_map,
             pos_map,
+            session,
         ),
     }
 }
@@ -414,6 +442,32 @@ pub(super) fn load_tiled_column_rows_column_variant(
     elem_size: usize,
     selected_rows: &[usize],
 ) -> Result<Vec<Option<ArrayValue>>, StorageError> {
+    let mut session = TileReadSession::default();
+    load_tiled_column_rows_column_variant_with_session(
+        table_path,
+        dm_seq_nr,
+        header,
+        target_col_idx,
+        col_desc,
+        dt,
+        elem_size,
+        selected_rows,
+        &mut session,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn load_tiled_column_rows_column_variant_with_session(
+    table_path: &Path,
+    dm_seq_nr: u32,
+    header: &TiledStManHeader,
+    target_col_idx: usize,
+    col_desc: &ColumnDescContents,
+    dt: CasacoreDataType,
+    elem_size: usize,
+    selected_rows: &[usize],
+    session: &mut TileReadSession,
+) -> Result<Vec<Option<ArrayValue>>, StorageError> {
     if header.cubes.is_empty() {
         return Ok(vec![None; selected_rows.len()]);
     }
@@ -434,7 +488,7 @@ pub(super) fn load_tiled_column_rows_column_variant(
             .collect(),
     ))
     .collect();
-    load_selected_rows_from_touched_cubes(
+    load_selected_rows_from_touched_cubes_with_session(
         table_path,
         dm_seq_nr,
         header,
@@ -444,6 +498,7 @@ pub(super) fn load_tiled_column_rows_column_variant(
         elem_size,
         selected_rows.len(),
         patches_by_cube,
+        session,
     )
 }
 
@@ -683,6 +738,34 @@ pub(super) fn load_tiled_column_rows_shape_variant(
     selected_rows: &[usize],
     mapping: &ShapeRowMapping<'_>,
 ) -> Result<Vec<Option<ArrayValue>>, StorageError> {
+    let mut session = TileReadSession::default();
+    load_tiled_column_rows_shape_variant_with_session(
+        table_path,
+        dm_seq_nr,
+        header,
+        target_col_idx,
+        col_desc,
+        dt,
+        elem_size,
+        selected_rows,
+        mapping,
+        &mut session,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn load_tiled_column_rows_shape_variant_with_session(
+    table_path: &Path,
+    dm_seq_nr: u32,
+    header: &TiledStManHeader,
+    target_col_idx: usize,
+    col_desc: &ColumnDescContents,
+    dt: CasacoreDataType,
+    elem_size: usize,
+    selected_rows: &[usize],
+    mapping: &ShapeRowMapping<'_>,
+    session: &mut TileReadSession,
+) -> Result<Vec<Option<ArrayValue>>, StorageError> {
     let n_intervals = mapping.nr_used_row_map as usize;
     if n_intervals == 0 {
         return Ok(vec![None; selected_rows.len()]);
@@ -717,7 +800,7 @@ pub(super) fn load_tiled_column_rows_shape_variant(
                 pos_in_cube,
             });
     }
-    load_selected_rows_from_touched_cubes(
+    load_selected_rows_from_touched_cubes_with_session(
         table_path,
         dm_seq_nr,
         header,
@@ -727,6 +810,7 @@ pub(super) fn load_tiled_column_rows_shape_variant(
         elem_size,
         selected_rows.len(),
         patches_by_cube,
+        session,
     )
 }
 
@@ -917,6 +1001,38 @@ pub(super) fn load_tiled_column_rows_data_variant(
     cube_map: &[u32],
     pos_map: &[u32],
 ) -> Result<Vec<Option<ArrayValue>>, StorageError> {
+    let mut session = TileReadSession::default();
+    load_tiled_column_rows_data_variant_with_session(
+        table_path,
+        dm_seq_nr,
+        header,
+        target_col_idx,
+        col_desc,
+        dt,
+        elem_size,
+        selected_rows,
+        row_map,
+        cube_map,
+        pos_map,
+        &mut session,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn load_tiled_column_rows_data_variant_with_session(
+    table_path: &Path,
+    dm_seq_nr: u32,
+    header: &TiledStManHeader,
+    target_col_idx: usize,
+    col_desc: &ColumnDescContents,
+    dt: CasacoreDataType,
+    elem_size: usize,
+    selected_rows: &[usize],
+    row_map: &[u64],
+    cube_map: &[u32],
+    pos_map: &[u32],
+    session: &mut TileReadSession,
+) -> Result<Vec<Option<ArrayValue>>, StorageError> {
     let mut patches_by_cube: std::collections::BTreeMap<usize, Vec<SelectedCubeRow>> =
         std::collections::BTreeMap::new();
     let n_chunks = row_map.len();
@@ -947,7 +1063,7 @@ pub(super) fn load_tiled_column_rows_data_variant(
                 pos_in_cube,
             });
     }
-    load_selected_rows_from_touched_cubes(
+    load_selected_rows_from_touched_cubes_with_session(
         table_path,
         dm_seq_nr,
         header,
@@ -957,6 +1073,7 @@ pub(super) fn load_tiled_column_rows_data_variant(
         elem_size,
         selected_rows.len(),
         patches_by_cube,
+        session,
     )
 }
 
@@ -1066,8 +1183,33 @@ pub(super) fn load_tiled_column_rows_cell_variant(
     elem_size: usize,
     selected_rows: &[usize],
 ) -> Result<Vec<Option<ArrayValue>>, StorageError> {
-    let mut outputs = vec![None; selected_rows.len()];
     let mut read_session = TileReadSession::default();
+    load_tiled_column_rows_cell_variant_with_session(
+        table_path,
+        dm_seq_nr,
+        header,
+        target_col_idx,
+        col_desc,
+        dt,
+        elem_size,
+        selected_rows,
+        &mut read_session,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn load_tiled_column_rows_cell_variant_with_session(
+    table_path: &Path,
+    dm_seq_nr: u32,
+    header: &TiledStManHeader,
+    target_col_idx: usize,
+    col_desc: &ColumnDescContents,
+    dt: CasacoreDataType,
+    elem_size: usize,
+    selected_rows: &[usize],
+    read_session: &mut TileReadSession,
+) -> Result<Vec<Option<ArrayValue>>, StorageError> {
+    let mut outputs = vec![None; selected_rows.len()];
 
     for (out_idx, &row_idx) in selected_rows.iter().enumerate() {
         let Some(cube) = header.cubes.get(row_idx) else {
@@ -1086,7 +1228,7 @@ pub(super) fn load_tiled_column_rows_cell_variant(
             col_desc,
             dt,
             elem_size,
-            &mut read_session,
+            read_session,
         )?;
     }
     Ok(outputs)

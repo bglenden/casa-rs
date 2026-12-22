@@ -23,6 +23,7 @@ pub(in crate::execute) struct StagedRows {
     spill: Option<BufWriter<File>>,
     spill_dir: Option<PathBuf>,
     columns: Vec<String>,
+    encode_scratch: Vec<u8>,
 }
 
 impl StagedRows {
@@ -57,32 +58,33 @@ impl StagedRows {
             }
         };
         let row_count = batch.row_indices.len();
+        let encode_scratch = &mut self.encode_scratch;
         for column in batch.columns {
             match column.values {
                 MeasurementSetMutationColumnValues::Arrays(values) => {
                     writer.write_all(&[TAG_ARRAYS])?;
                     for value in values {
-                        write_array(writer, &column.name, value)?;
+                        write_array(writer, &column.name, value, encode_scratch)?;
                     }
                 }
                 MeasurementSetMutationColumnValues::Complex32Grid { cell_shape, values } => {
                     write_packed_2d_header(writer, TAG_COMPLEX32_GRID, cell_shape)?;
-                    write_values(writer, &values, encode_complex32)?;
+                    write_values(writer, &values, encode_scratch, encode_complex32)?;
                 }
                 MeasurementSetMutationColumnValues::Float32Grid { cell_shape, values } => {
                     write_packed_2d_header(writer, TAG_FLOAT32_GRID, cell_shape)?;
-                    write_values(writer, &values, f32::to_le_bytes)?;
+                    write_values(writer, &values, encode_scratch, f32::to_le_bytes)?;
                 }
                 MeasurementSetMutationColumnValues::BoolGrid { cell_shape, values } => {
                     write_packed_2d_header(writer, TAG_BOOL_GRID, cell_shape)?;
-                    write_values(writer, &values, |v| [u8::from(v)])?;
+                    write_values(writer, &values, encode_scratch, |v| [u8::from(v)])?;
                 }
                 MeasurementSetMutationColumnValues::Float32Vec1D { cell_len, values } => {
                     writer.write_all(&[TAG_FLOAT32_VEC1D])?;
                     let dim = u32::try_from(cell_len)
                         .map_err(|_| invalid("staged array dimension exceeds u32"))?;
                     writer.write_all(&dim.to_le_bytes())?;
-                    write_values(writer, &values, f32::to_le_bytes)?;
+                    write_values(writer, &values, encode_scratch, f32::to_le_bytes)?;
                 }
                 MeasurementSetMutationColumnValues::Complex32Constant {
                     cell_shape,
@@ -98,7 +100,14 @@ impl StagedRows {
                         .ok_or_else(|| invalid("staged constant shape overflows"))?;
                     write_packed_2d_header(writer, TAG_COMPLEX32_GRID, cell_shape)?;
                     let repeated = vec![value; cell_elems];
-                    write_values(writer, &repeated, encode_complex32)?;
+                    write_values(writer, &repeated, encode_scratch, encode_complex32)?;
+                }
+                MeasurementSetMutationColumnValues::BoolConstant { .. }
+                | MeasurementSetMutationColumnValues::BoolRowConstants { .. }
+                | MeasurementSetMutationColumnValues::BoolPackedGrid { .. } => {
+                    return Err(invalid(
+                        "staged packed bool mutation is not supported by applycal spool",
+                    ));
                 }
                 MeasurementSetMutationColumnValues::Scalars(_) => {
                     return Err(invalid("expected staged array column"));
@@ -375,6 +384,9 @@ fn reserve_column_values(values: &mut MeasurementSetMutationColumnValues, extra_
             }
         }
         MeasurementSetMutationColumnValues::Complex32Constant { .. }
+        | MeasurementSetMutationColumnValues::BoolConstant { .. }
+        | MeasurementSetMutationColumnValues::BoolRowConstants { .. }
+        | MeasurementSetMutationColumnValues::BoolPackedGrid { .. }
         | MeasurementSetMutationColumnValues::Scalars(_) => {}
     }
 }
@@ -569,7 +581,12 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn write_array(writer: &mut impl Write, name: &str, value: ArrayValue) -> io::Result<()> {
+fn write_array(
+    writer: &mut impl Write,
+    name: &str,
+    value: ArrayValue,
+    scratch: &mut Vec<u8>,
+) -> io::Result<()> {
     let rank = if name == "WEIGHT" { 1 } else { 2 };
     if value.shape().len() != rank {
         return Err(invalid("unexpected staged array rank"));
@@ -584,7 +601,7 @@ fn write_array(writer: &mut impl Write, name: &str, value: ArrayValue) -> io::Re
         ("CORRECTED_DATA", ArrayValue::Complex32(array)) => {
             let array = array.reversed_axes();
             if let Some(slice) = array.as_slice() {
-                write_values(writer, slice, encode_complex32)
+                write_values(writer, slice, scratch, encode_complex32)
             } else {
                 write_values(
                     writer,
@@ -592,6 +609,7 @@ fn write_array(writer: &mut impl Write, name: &str, value: ArrayValue) -> io::Re
                         .as_standard_layout()
                         .as_slice()
                         .expect("standard layout"),
+                    scratch,
                     encode_complex32,
                 )
             }
@@ -599,7 +617,7 @@ fn write_array(writer: &mut impl Write, name: &str, value: ArrayValue) -> io::Re
         ("WEIGHT" | "WEIGHT_SPECTRUM", ArrayValue::Float32(array)) => {
             let array = array.reversed_axes();
             if let Some(slice) = array.as_slice() {
-                write_values(writer, slice, f32::to_le_bytes)
+                write_values(writer, slice, scratch, f32::to_le_bytes)
             } else {
                 write_values(
                     writer,
@@ -607,6 +625,7 @@ fn write_array(writer: &mut impl Write, name: &str, value: ArrayValue) -> io::Re
                         .as_standard_layout()
                         .as_slice()
                         .expect("standard layout"),
+                    scratch,
                     f32::to_le_bytes,
                 )
             }
@@ -615,7 +634,7 @@ fn write_array(writer: &mut impl Write, name: &str, value: ArrayValue) -> io::Re
             let array = array.reversed_axes();
             let encode = |value: bool| [u8::from(value)];
             if let Some(slice) = array.as_slice() {
-                write_values(writer, slice, encode)
+                write_values(writer, slice, scratch, encode)
             } else {
                 write_values(
                     writer,
@@ -623,6 +642,7 @@ fn write_array(writer: &mut impl Write, name: &str, value: ArrayValue) -> io::Re
                         .as_standard_layout()
                         .as_slice()
                         .expect("standard layout"),
+                    scratch,
                     encode,
                 )
             }
@@ -634,10 +654,13 @@ fn write_array(writer: &mut impl Write, name: &str, value: ArrayValue) -> io::Re
 fn write_values<T: Copy, const N: usize>(
     writer: &mut impl Write,
     values: &[T],
+    scratch: &mut Vec<u8>,
     encode: impl Fn(T) -> [u8; N],
 ) -> io::Result<()> {
-    let mut encoded = vec![0u8; CHUNK_BYTES];
-    let slots = encoded.as_chunks_mut::<N>().0;
+    if scratch.len() < CHUNK_BYTES {
+        scratch.resize(CHUNK_BYTES, 0);
+    }
+    let slots = scratch.as_chunks_mut::<N>().0;
     for chunk in values.chunks(slots.len()) {
         for (value, slot) in chunk.iter().zip(slots.iter_mut()) {
             *slot = encode(*value);

@@ -6,11 +6,166 @@
 //! flushing through `adjoint_routes` once per run into a single chunk-local
 //! [`BlockBounds`].
 
+use std::collections::HashMap;
+
 use num_complex::Complex32;
 
 use super::Kernel;
-use super::fixed::{BlockBounds, RESIDUAL_HEADROOM, SQRT2_BOUND};
+use super::fixed::{RESIDUAL_HEADROOM, SQRT2_BOUND};
 use crate::records::{MAX_POLS, RouteTable};
+
+/// Max `num_blocks` kept in a flat `Vec` inside [`BlockBounds`] before
+/// switching to a sparse map for large cubes.
+const DENSE_BOUNDS_LIMIT: usize = 1024;
+
+/// Per-block maximum contribution bounds gathered in `fill.rs` without
+/// `unsafe` or `rayon`.
+#[derive(Clone, Debug)]
+pub(super) enum BoundsStorage {
+    Dense(Vec<f32>),
+    Sparse(HashMap<usize, f32>),
+}
+
+impl BoundsStorage {
+    #[cfg(test)]
+    pub(super) fn new(num_blocks: usize) -> Self {
+        if num_blocks <= DENSE_BOUNDS_LIMIT {
+            Self::Dense(vec![0.0_f32; num_blocks])
+        } else {
+            Self::Sparse(HashMap::new())
+        }
+    }
+
+    fn reset_for(&mut self, num_blocks: usize) {
+        if num_blocks <= DENSE_BOUNDS_LIMIT {
+            match self {
+                Self::Dense(vec) => {
+                    if vec.len() != num_blocks {
+                        vec.clear();
+                        vec.resize(num_blocks, 0.0_f32);
+                    } else {
+                        vec.fill(0.0_f32);
+                    }
+                }
+                Self::Sparse(_) => *self = Self::Dense(vec![0.0_f32; num_blocks]),
+            }
+        } else {
+            match self {
+                Self::Sparse(map) => map.clear(),
+                Self::Dense(_) => *self = Self::Sparse(HashMap::new()),
+            }
+        }
+    }
+
+    pub(super) fn record(&mut self, block: usize, value: f32) {
+        if value <= 0.0 {
+            return;
+        }
+        match self {
+            Self::Dense(vec) => {
+                if value > vec[block] {
+                    vec[block] = value;
+                }
+            }
+            Self::Sparse(map) => {
+                let entry = map.entry(block).or_insert(0.0);
+                if value > *entry {
+                    *entry = value;
+                }
+            }
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        match (self, other) {
+            (Self::Dense(dst), Self::Dense(src)) => {
+                for (d, &s) in dst.iter_mut().zip(src) {
+                    if s > *d {
+                        *d = s;
+                    }
+                }
+            }
+            (Self::Sparse(dst), Self::Sparse(src)) => {
+                for (&k, &v) in src {
+                    let entry = dst.entry(k).or_insert(0.0);
+                    if v > *entry {
+                        *entry = v;
+                    }
+                }
+            }
+            _ => unreachable!("all chunks share the accumulator block count"),
+        }
+    }
+
+    pub(super) fn iter_nonzero(&self) -> Vec<(usize, f32)> {
+        match self {
+            Self::Dense(vec) => vec
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &v)| (v > 0.0).then_some((i, v)))
+                .collect(),
+            Self::Sparse(map) => map
+                .iter()
+                .filter_map(|(&i, &v)| (v > 0.0).then_some((i, v)))
+                .collect(),
+        }
+    }
+}
+
+/// Host-scanned finiteness and per-block contribution bounds for one sub-block.
+#[derive(Clone, Debug)]
+pub(super) struct BlockBounds {
+    pub(super) has_nonfinite: bool,
+    pub(super) storage: BoundsStorage,
+    /// Sound upper bound on peak residual/sample contribution magnitude for
+    /// overflow-safety checks against the `2^54` 64-bit fast-path limit.
+    pub(super) safety: BoundsStorage,
+}
+
+impl BlockBounds {
+    pub(super) fn empty() -> Self {
+        Self {
+            has_nonfinite: false,
+            storage: BoundsStorage::Dense(Vec::new()),
+            safety: BoundsStorage::Dense(Vec::new()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn new(num_blocks: usize) -> Self {
+        Self {
+            has_nonfinite: false,
+            storage: BoundsStorage::new(num_blocks),
+            safety: BoundsStorage::new(num_blocks),
+        }
+    }
+
+    pub(super) fn reset_for(&mut self, num_blocks: usize) {
+        self.has_nonfinite = false;
+        self.storage.reset_for(num_blocks);
+        self.safety.reset_for(num_blocks);
+    }
+
+    pub(super) fn merge(&mut self, other: &Self) {
+        if self.has_nonfinite {
+            return;
+        }
+        if other.has_nonfinite {
+            self.has_nonfinite = true;
+            return;
+        }
+        if matches!(&self.storage, BoundsStorage::Dense(v) if v.is_empty()) {
+            self.storage = other.storage.clone();
+            self.safety = other.safety.clone();
+            return;
+        }
+        if matches!(&other.storage, BoundsStorage::Dense(v) if v.is_empty()) {
+            return;
+        }
+        self.storage.merge(&other.storage);
+        self.safety.merge(&other.safety);
+    }
+}
 
 /// Immutable dispatch layout parameters needed by [`BoundsTracker`].
 #[derive(Clone, Copy)]
@@ -35,7 +190,6 @@ pub(crate) struct BoundsSpec<'a> {
 struct RunBounds {
     valid: bool,
     plane: usize,
-    w_positive: bool,
     v_max: [f32; MAX_POLS],
     w_max: [f32; MAX_POLS],
     max_data_factor: f32,
@@ -49,7 +203,6 @@ impl RunBounds {
     const EMPTY: Self = Self {
         valid: false,
         plane: 0,
-        w_positive: false,
         v_max: [0.0; MAX_POLS],
         w_max: [0.0; MAX_POLS],
         max_data_factor: 0.0,
@@ -63,6 +216,9 @@ impl RunBounds {
 /// Register-buffered fixed-point contribution bound accumulator updated
 /// inline during record preparation (zero unified-memory re-reads and zero
 /// per-sample `routes × npol` inner loops).
+///
+/// Keeps separate active slots for `w_positive = false` and `true` so
+/// oscillating `w` signs within a plane never trigger premature flushes.
 pub(crate) struct BoundsTracker<'a> {
     active: bool,
     npol: usize,
@@ -82,7 +238,7 @@ pub(crate) struct BoundsTracker<'a> {
     adjoint: &'a [RouteTable; 2],
     lut: &'a [(f32, f32, bool)],
     bounds: &'a mut BlockBounds,
-    run: RunBounds,
+    runs: [RunBounds; 2],
 }
 
 impl<'a> BoundsTracker<'a> {
@@ -132,7 +288,7 @@ impl<'a> BoundsTracker<'a> {
             adjoint: spec.adjoint,
             lut: spec.lut,
             bounds,
-            run: RunBounds::EMPTY,
+            runs: [RunBounds::EMPTY; 2],
         }
     }
 
@@ -145,7 +301,8 @@ impl<'a> BoundsTracker<'a> {
     fn fail_nonfinite(&mut self) {
         self.bounds.has_nonfinite = true;
         self.active = false;
-        self.run.valid = false;
+        self.runs[0].valid = false;
+        self.runs[1].valid = false;
     }
 
     /// Record one non-clipped standard/general sample using `values` and
@@ -324,8 +481,9 @@ impl<'a> BoundsTracker<'a> {
         values: &[Complex32],
         weights: &[f32],
     ) {
-        if self.run.valid && (self.run.plane != plane || self.run.w_positive != w_positive) {
-            self.flush();
+        let slot = usize::from(w_positive);
+        if self.runs[slot].valid && self.runs[slot].plane != plane {
+            self.flush_slot(slot);
             if !self.active {
                 return;
             }
@@ -342,13 +500,13 @@ impl<'a> BoundsTracker<'a> {
                         return;
                     }
                     let vm = v.re.abs().max(v.im.abs());
-                    if vm > self.run.v_max[vpol] {
-                        self.run.v_max[vpol] = vm;
+                    if vm > self.runs[slot].v_max[vpol] {
+                        self.runs[slot].v_max[vpol] = vm;
                     }
                 }
                 let wa = w.abs();
-                if wa > self.run.w_max[vpol] {
-                    self.run.w_max[vpol] = wa;
+                if wa > self.runs[slot].w_max[vpol] {
+                    self.runs[slot].w_max[vpol] = wa;
                 }
                 any_nonzero = true;
             }
@@ -356,10 +514,10 @@ impl<'a> BoundsTracker<'a> {
         if !any_nonzero {
             return;
         }
-        if !self.run.valid {
-            self.run.valid = true;
-            self.run.plane = plane;
-            self.run.w_positive = w_positive;
+        let run = &mut self.runs[slot];
+        if !run.valid {
+            run.valid = true;
+            run.plane = plane;
         }
         let ramp_factor = if adj_dense && gradient != [0.0; 2] {
             SQRT2_BOUND
@@ -376,32 +534,38 @@ impl<'a> BoundsTracker<'a> {
         let f_psf = tap_abs * ramp_factor * cmul_psf;
         let est_f = pred_est * f_data;
         let amp_f = pred_amp * f_data;
-        if f_data > self.run.max_data_factor {
-            self.run.max_data_factor = f_data;
+        if f_data > run.max_data_factor {
+            run.max_data_factor = f_data;
         }
-        if f_psf > self.run.max_psf_factor {
-            self.run.max_psf_factor = f_psf;
+        if f_psf > run.max_psf_factor {
+            run.max_psf_factor = f_psf;
         }
-        if est_f > self.run.max_pred_est_factor {
-            self.run.max_pred_est_factor = est_f;
+        if est_f > run.max_pred_est_factor {
+            run.max_pred_est_factor = est_f;
         }
-        if amp_f > self.run.max_pred_amp_factor {
-            self.run.max_pred_amp_factor = amp_f;
+        if amp_f > run.max_pred_amp_factor {
+            run.max_pred_amp_factor = amp_f;
         }
-        if abs_spectral > self.run.max_abs_spectral {
-            self.run.max_abs_spectral = abs_spectral;
+        if abs_spectral > run.max_abs_spectral {
+            run.max_abs_spectral = abs_spectral;
         }
     }
 
-    /// Flush the active `(plane, w_positive)` run into [`BlockBounds`].
+    /// Flush both `w_positive` run slots into [`BlockBounds`].
     pub(crate) fn flush(&mut self) {
-        if !self.active || !self.run.valid {
-            self.run = RunBounds::EMPTY;
+        self.flush_slot(0);
+        self.flush_slot(1);
+    }
+
+    /// Flush one `w_positive` run slot into [`BlockBounds`].
+    fn flush_slot(&mut self, slot: usize) {
+        if !self.active || !self.runs[slot].valid {
+            self.runs[slot] = RunBounds::EMPTY;
             return;
         }
-        let run = self.run;
-        self.run = RunBounds::EMPTY;
-        let routes = &self.adjoint[usize::from(run.w_positive)];
+        let run = self.runs[slot];
+        self.runs[slot] = RunBounds::EMPTY;
+        let routes = &self.adjoint[slot];
         let spec_arg = if self.is_linear_cube {
             0.0
         } else {
@@ -636,5 +800,61 @@ mod tests {
         assert_eq!(safety.get(&0), Some(&164.0));
         assert!(storage.contains_key(&4));
         assert!(safety[&4] >= storage[&4]);
+    }
+
+    #[test]
+    fn tracker_buffers_both_w_signs_on_same_plane_without_losing_bounds() {
+        let mut r_neg = RouteTable {
+            count: 1,
+            ..RouteTable::default()
+        };
+        r_neg.gpol[0] = 0;
+        r_neg.vpols[0] = 0b0001;
+        let mut r_pos = RouteTable {
+            count: 1,
+            ..RouteTable::default()
+        };
+        r_pos.gpol[0] = 1;
+        r_pos.vpols[0] = 0b0001;
+        let routes = [r_neg, r_pos];
+        let lut = [(0.5_f32, 1.0_f32, false)];
+        let mut bounds = BlockBounds::new(4);
+        let spec = BoundsSpec {
+            kernel: Kernel::Spread,
+            npol: 1,
+            gpols: 2,
+            terms: 1,
+            term_base: 0,
+            term_count: 1,
+            psf_term_base: 0,
+            psf_term_count: 0,
+            model_terms: 0,
+            weighted: false,
+            adjoint: &routes,
+            model_info: None,
+            lut: &lut,
+        };
+        let mut tracker = BoundsTracker::new(spec, &mut bounds);
+        for (w_pos, amp) in [(false, 1.0_f32), (true, 4.0), (false, 3.0), (true, 2.0)] {
+            tracker.record_sample(
+                0,
+                w_pos,
+                0,
+                0,
+                false,
+                [0.0; 2],
+                0.0,
+                false,
+                None,
+                &[Complex32::new(amp, 0.0)],
+                &[1.0],
+            );
+        }
+        assert!(tracker.runs[0].valid && tracker.runs[1].valid);
+        tracker.finish();
+        let entries: std::collections::HashMap<_, _> =
+            bounds.storage.iter_nonzero().into_iter().collect();
+        assert_eq!(entries.get(&0), Some(&1.5));
+        assert_eq!(entries.get(&1), Some(&2.0));
     }
 }

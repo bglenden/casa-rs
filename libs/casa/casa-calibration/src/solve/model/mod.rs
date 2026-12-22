@@ -8,9 +8,9 @@ mod single_dish;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
-use casa_components::{ComponentList, Polarisation};
+use casa_components::{ComponentList, Polarisation, ShapeTransform};
 use casa_core::measures::direction::MDirection;
 use casa_core::measures::frequency::FrequencyRef;
 use casa_core::measures::{MEpoch, MeasFrame, UvwMachine};
@@ -47,6 +47,72 @@ pub(super) struct ModelInputs {
     single_dish_pointings: HashMap<PointingQuery, BTreeMap<usize, MDirection>>,
     single_dish_feeds: FeedOffsets,
     component_voltage: Option<ComponentVoltageCache>,
+    static_field_directions: BTreeMap<i32, MDirection>,
+    component_cache: ComponentCache,
+}
+
+type ComponentCacheKey = (usize, i32, u8, Option<i32>);
+
+struct PrecomputedComponent {
+    flux_by_channel: Option<Vec<[Complex64; 4]>>,
+    transform: Option<ShapeTransform>,
+    same_ref_uvw: Option<UvwMachine>,
+}
+
+#[derive(Default)]
+struct ComponentCache {
+    entries: RwLock<HashMap<ComponentCacheKey, Arc<[PrecomputedComponent]>>>,
+}
+
+impl ComponentCache {
+    fn get_or_build(
+        &self,
+        key: ComponentCacheKey,
+        components: &ComponentList,
+        frequencies: &[f64],
+        basis: Polarisation,
+        static_field: Option<&MDirection>,
+        include_flux: bool,
+    ) -> Result<Arc<[PrecomputedComponent]>, GainSolveError> {
+        if let Some(cached) = self
+            .entries
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&key)
+            .cloned()
+        {
+            return Ok(cached);
+        }
+        let mut built = Vec::with_capacity(components.len());
+        for component in components.iter() {
+            let flux_by_channel = if include_flux {
+                let mut fluxes = Vec::with_capacity(frequencies.len());
+                for &frequency in frequencies {
+                    fluxes.push(component.flux_in(frequency, basis).map_err(model_error)?);
+                }
+                Some(fluxes)
+            } else {
+                None
+            };
+            let transform = component.transform().ok();
+            let same_ref_uvw = static_field.and_then(|field| {
+                let reference = component.shape().reference_direction();
+                (reference.refer() == field.refer()).then(|| UvwMachine::new(reference, field))
+            });
+            built.push(PrecomputedComponent {
+                flux_by_channel,
+                transform,
+                same_ref_uvw,
+            });
+        }
+        let arc: Arc<[PrecomputedComponent]> = built.into();
+        self.entries
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .entry(key)
+            .or_insert_with(|| Arc::clone(&arc));
+        Ok(arc)
+    }
 }
 
 struct ModelBuffer {
@@ -196,6 +262,8 @@ impl ModelInputs {
             single_dish_pointings: HashMap::new(),
             single_dish_feeds: FeedOffsets::default(),
             component_voltage: None,
+            static_field_directions: BTreeMap::new(),
+            component_cache: ComponentCache::default(),
         }
     }
 
@@ -257,6 +325,12 @@ impl ModelInputs {
                         > 0
                 {
                     self.dynamic_fields.insert(id);
+                } else {
+                    self.static_field_directions.insert(
+                        id,
+                        raw_field_phase_direction(ms, index)
+                            .map_err(|source| read_error(ms, source))?,
+                    );
                 }
             }
             self.geometry = Some(engine);
@@ -512,6 +586,28 @@ impl ModelInputs {
         scratch_model: bool,
         uvw_cell: Option<&ArrayValue>,
     ) -> Result<Option<ArrayD<Complex32>>, GainSolveError> {
+        self.predict_model_with_uvw(
+            ms,
+            row,
+            correlations,
+            (raw_flags, previous),
+            scratch_model,
+            uvw_cell,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn predict_model_with_uvw(
+        &self,
+        ms: &MeasurementSet,
+        row: &SelectedSolveRow,
+        correlations: &[i32],
+        (raw_flags, previous): (&ArrayD<bool>, Option<ArrayD<Complex32>>),
+        scratch_model: bool,
+        uvw_cell: Option<&ArrayValue>,
+        uvw_override: Option<[f64; 3]>,
+    ) -> Result<Option<ArrayD<Complex32>>, GainSolveError> {
         if let Some(error) = self.virtual_refusal(row.field_id) {
             return Err(error);
         }
@@ -558,8 +654,18 @@ impl ModelInputs {
                     .unwrap_or(row.time_seconds);
                 (row.field_id, time)
             });
-        let field = field_direction(ms, engine, phase_field as usize, phase_time)
-            .map_err(|source| read_error(ms, source))?;
+        let field_cow;
+        let field: &MDirection = if let Some(static_dir) = self
+            .static_field_directions
+            .get(&phase_field)
+            .filter(|_| !self.dynamic_fields.contains(&phase_field))
+        {
+            static_dir
+        } else {
+            field_cow = field_direction(ms, engine, phase_field as usize, phase_time)
+                .map_err(|source| read_error(ms, source))?;
+            &field_cow
+        };
         let frame = if self.component_voltage.is_some() {
             engine
                 .spectral_frame_observatory_direction(row.time_seconds, field.clone())
@@ -573,9 +679,10 @@ impl ModelInputs {
                 .with_position(engine.observatory_position().clone())
                 .with_direction(field.clone())
         };
-        let uvw = match uvw_cell {
-            Some(cell) => uvw_coordinates(cell)?,
-            None => uvw(ms, row.row_index, self.uncached_main_reads)?,
+        let uvw = match (uvw_override, uvw_cell) {
+            (Some(uvw), _) => uvw,
+            (None, Some(cell)) => uvw_coordinates(cell)?,
+            (None, None) => uvw(ms, row.row_index, self.uncached_main_reads)?,
         };
         let (frequencies, frequency_ref) = &self.frequencies[&row.data_spw_id];
         let shape = [correlations.len(), frequencies.len()];
@@ -606,7 +713,7 @@ impl ModelInputs {
                 raw_flags,
                 frequency_ref: *frequency_ref,
                 engine,
-                field: &field,
+                field,
                 phase_time,
                 frame: &frame,
                 uvw,
@@ -641,7 +748,7 @@ impl ModelInputs {
                                 .direction;
                             Some(&corrected)
                         }
-                        None => Some(&field),
+                        None => Some(field),
                     };
                     if let Some(direction) = pointing {
                         dish.predict(&grid_row(), direction, &mut model)?;
@@ -719,19 +826,60 @@ impl ModelInputs {
         } else {
             None
         };
-        for (index, component) in components.iter().enumerate() {
-            let projection = UvwMachine::with_frame(
-                component.shape().reference_direction(),
-                field,
-                projection_frame,
+        let static_field_id = (!self.dynamic_fields.contains(&row.field_id)
+            && !self.plot_phase_references.contains_key(&row.row_index)
+            && self.static_field_directions.contains_key(&row.field_id))
+        .then_some(row.field_id);
+        let static_field = static_field_id.and_then(|id| self.static_field_directions.get(&id));
+        let precomputed = self.component_cache.get_or_build(
+            (
+                components as *const ComponentList as usize,
+                row.data_spw_id,
+                offset as u8,
+                static_field_id,
+            ),
+            components,
+            frequencies,
+            basis,
+            static_field,
+            self.component_voltage.is_none(),
+        )?;
+        enum ModelTarget<'a> {
+            Packed(&'a mut [Complex32], usize),
+            Strided(&'a mut ArrayD<Complex32>),
+        }
+        let mut target = if model.ndim() == 2 && model.t().is_standard_layout() {
+            ModelTarget::Packed(
+                model.as_slice_memory_order_mut().expect("fortran layout"),
+                correlations.len(),
             )
-            .map_err(model_error)?;
+        } else {
+            ModelTarget::Strided(model)
+        };
+        for (index, (component, cached)) in components.iter().zip(precomputed.iter()).enumerate() {
+            let owned_projection;
+            let projection = match cached.same_ref_uvw.as_ref() {
+                Some(machine) => machine,
+                None => {
+                    owned_projection = UvwMachine::with_frame(
+                        component.shape().reference_direction(),
+                        field,
+                        projection_frame,
+                    )
+                    .map_err(model_error)?;
+                    &owned_projection
+                }
+            };
             let (rotated, phase) = projection.convert_projected([-uvw[0], -uvw[1], uvw[2]]);
             let baseline = [-rotated[0], -rotated[1], rotated[2]];
             let apparent = spectra
                 .as_ref()
                 .map(|spectra| {
-                    let shape = component.transform()?.at_baseline(baseline);
+                    let transform = match cached.transform {
+                        Some(t) => t,
+                        None => component.transform()?,
+                    };
+                    let shape = transform.at_baseline(baseline);
                     Ok::<_, casa_components::ComponentError>((
                         spectra.component(index, frequencies.len()),
                         shape,
@@ -739,23 +887,54 @@ impl ModelInputs {
                 })
                 .transpose()
                 .map_err(model_error)?;
+            let cached_shape = if apparent.is_none() {
+                Some(match cached.transform {
+                    Some(t) => t.at_baseline(baseline),
+                    None => component
+                        .transform()
+                        .map_err(model_error)?
+                        .at_baseline(baseline),
+                })
+            } else {
+                None
+            };
+            let zero_phase = phase == 0.0;
+            let phase_scale = std::f64::consts::TAU * phase / 299_792_458.0;
             for (channel, &frequency) in frequencies.iter().enumerate() {
                 let visibility = if let Some((flux, shape)) = &apparent {
                     let scale = shape.at_frequency(frequency).map_err(model_error)?;
                     flux[channel].map(|value| value * scale)
+                } else if let (Some(fluxes), Some(shape)) =
+                    (cached.flux_by_channel.as_deref(), cached_shape.as_ref())
+                {
+                    let scale = shape.at_frequency(frequency).map_err(model_error)?;
+                    fluxes[channel].map(|value| value * scale)
                 } else {
                     component
                         .visibility(baseline, frequency, basis)
                         .map_err(model_error)?
                 };
-                let rotation = Complex64::from_polar(
-                    1.0,
-                    std::f64::consts::TAU * phase * frequency / 299_792_458.0,
-                );
-                for (correlation, &code) in correlations.iter().enumerate() {
-                    let value = visibility[(code - offset) as usize] * rotation;
-                    model[[correlation, channel]] +=
-                        Complex32::new(value.re as f32, value.im as f32);
+                let rotation = if zero_phase {
+                    Complex64::new(1.0, 0.0)
+                } else {
+                    Complex64::from_polar(1.0, phase_scale * frequency)
+                };
+                match &mut target {
+                    ModelTarget::Packed(slice, ncorr) => {
+                        let base = channel * *ncorr;
+                        for (correlation, &code) in correlations.iter().enumerate() {
+                            let value = visibility[(code - offset) as usize] * rotation;
+                            slice[base + correlation] +=
+                                Complex32::new(value.re as f32, value.im as f32);
+                        }
+                    }
+                    ModelTarget::Strided(array) => {
+                        for (correlation, &code) in correlations.iter().enumerate() {
+                            let value = visibility[(code - offset) as usize] * rotation;
+                            array[[correlation, channel]] +=
+                                Complex32::new(value.re as f32, value.im as f32);
+                        }
+                    }
                 }
             }
         }

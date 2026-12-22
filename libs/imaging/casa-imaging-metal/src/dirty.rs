@@ -44,6 +44,7 @@ pub(crate) struct DirtyBatch {
 }
 
 impl DirtyBatch {
+    #[cfg(test)]
     pub(crate) fn new(plane_count: usize, tile_shape: [u32; 2]) -> Self {
         let tile_side = FOLD_TILE_SIDE as u32;
         let tiles_x = tile_shape[0].div_ceil(tile_side);
@@ -68,6 +69,33 @@ impl DirtyBatch {
             touched: Vec::new(),
             has_ramp: false,
         }
+    }
+
+    /// Reset for reuse on a grid of `(plane_count, tile_shape)` without
+    /// reallocating when already sized to match.
+    pub(crate) fn reset_for(&mut self, plane_count: usize, tile_shape: [u32; 2]) {
+        let tile_side = FOLD_TILE_SIDE as u32;
+        let tiles_x = tile_shape[0].div_ceil(tile_side);
+        let tiles_y = tile_shape[1].div_ceil(tile_side);
+        let words_per_plane = ((tiles_x as usize) * (tiles_y as usize)).div_ceil(64);
+        let bits_len = plane_count * words_per_plane;
+        if self.planes.len() != plane_count || self.tile_bits.len() != bits_len {
+            self.planes.clear();
+            self.planes.resize(plane_count, PlaneDirty::EMPTY);
+            self.tile_bits.clear();
+            self.tile_bits.resize(bits_len, 0);
+        } else {
+            for &plane_u32 in &self.touched {
+                let p = plane_u32 as usize;
+                self.planes[p] = PlaneDirty::EMPTY;
+                let base = p * words_per_plane;
+                self.tile_bits[base..base + words_per_plane].fill(0);
+            }
+        }
+        self.tiles_x = tiles_x;
+        self.words_per_plane = words_per_plane;
+        self.touched.clear();
+        self.has_ramp = false;
     }
 
     #[cfg(test)]

@@ -2,6 +2,7 @@
 
 use super::*;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_tfcrop_flags(
     ms: &mut MeasurementSet,
     selected_rows: &[usize],
@@ -9,6 +10,7 @@ pub(super) fn apply_tfcrop_flags(
     request: &FlagDataRequest,
     model_factory: Option<FlagDataModelFactory>,
     averaging: AveragedAgentInput<'_>,
+    direct_persist: bool,
 ) -> Result<ChangeSet, FlaggingError> {
     let AveragedAgentInput {
         time: averaged_time,
@@ -77,6 +79,7 @@ pub(super) fn apply_tfcrop_flags(
             options,
             widths,
             averaged_time,
+            direct_persist,
         );
     }
     let loaded = load_automatic_samples(
@@ -1093,28 +1096,34 @@ pub(crate) fn tfcrop_fit_piecewise_poly(
     casa_arithmetic: bool,
 ) -> Vec<f32> {
     let mut tdata = data.to_vec();
-    for i in 0..tdata.len() {
+    let n = tdata.len();
+    let (mut last_nz, mut next_nz, mut scan) = (None, None, 1usize);
+    for i in 0..n {
         if tdata[i] != 0.0 {
+            last_nz = Some(i);
             continue;
         }
+        if scan <= i {
+            scan = i + 1;
+        }
+        if next_nz.is_none_or(|r| r <= i) {
+            next_nz = (scan..n).find(|&idx| tdata[idx] != 0.0);
+            scan = next_nz.map_or(n, |r| r + 1);
+        }
         if i == 0 {
-            if let Some((index, _)) = tdata
-                .iter()
-                .enumerate()
-                .skip(1)
-                .find(|(_, value)| **value != 0.0)
-            {
-                tdata[i] = tdata[index];
+            if let Some(right) = next_nz {
+                tdata[i] = tdata[right];
             }
         } else {
-            let left = (0..=i).rev().find(|index| tdata[*index] != 0.0);
-            let right = (i + 1..tdata.len()).find(|index| tdata[*index] != 0.0);
-            match (left, right) {
+            match (last_nz, next_nz) {
                 (Some(left), Some(right)) => tdata[i] = (tdata[left] + tdata[right]) / 2.0,
                 (Some(left), None) => tdata[i] = tdata[left],
                 (None, Some(right)) => tdata[i] = tdata[right],
                 (None, None) => {}
             }
+        }
+        if tdata[i] != 0.0 {
+            last_nz = Some(i);
         }
     }
     for (index, value) in tdata.iter().enumerate() {
@@ -1137,6 +1146,7 @@ pub(crate) fn tfcrop_fit_piecewise_poly(
         let piece_size = tdata.len() / npieces;
         let leftover = tdata.len() % npieces;
         let leftover_front = leftover / 2;
+        let mut cached_line_stats: Option<(f32, f32)> = None;
         for piece in 0..npieces {
             let (left, right) = if npieces > 1 {
                 let mut left = leftover_front + piece * piece_size;
@@ -1153,9 +1163,22 @@ pub(crate) fn tfcrop_fit_piecewise_poly(
                 (0, tdata.len() - 1)
             };
             if degree == 1 {
-                tfcrop_line_fit(&tdata, flag, &mut fitted, left, right, casa_arithmetic);
+                let (mean, sd) = *cached_line_stats.get_or_insert_with(|| {
+                    let mean = tfcrop_mean(&tdata, flag);
+                    (mean, tfcrop_std_about_mean(&tdata, flag, mean))
+                });
+                tfcrop_line_fit_with_stats(
+                    &tdata,
+                    flag,
+                    &mut fitted,
+                    left,
+                    right,
+                    casa_arithmetic,
+                    mean,
+                    sd,
+                );
             } else {
-                tfcrop_poly_fit(
+                tfcrop_poly_fit_with_stats(
                     &tdata,
                     flag,
                     &mut fitted,
@@ -1163,6 +1186,7 @@ pub(crate) fn tfcrop_fit_piecewise_poly(
                     right,
                     degree,
                     casa_arithmetic,
+                    &mut cached_line_stats,
                 );
             }
         }
@@ -1193,6 +1217,7 @@ pub(crate) fn tfcrop_fit_piecewise_poly(
     fitted
 }
 
+#[cfg(test)]
 pub(super) fn tfcrop_line_fit(
     data: &[f32],
     flag: &[bool],
@@ -1203,6 +1228,20 @@ pub(super) fn tfcrop_line_fit(
 ) {
     let mean = tfcrop_mean(data, flag);
     let sd = tfcrop_std_about_mean(data, flag, mean);
+    tfcrop_line_fit_with_stats(data, flag, fit, left, right, casa_arithmetic, mean, sd);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tfcrop_line_fit_with_stats(
+    data: &[f32],
+    flag: &[bool],
+    fit: &mut [f32],
+    left: usize,
+    right: usize,
+    casa_arithmetic: bool,
+    mean: f32,
+    sd: f32,
+) {
     if !casa_arithmetic && (!sd.is_finite() || sd <= f32::EPSILON) {
         for fitted in fit.iter_mut().take(right + 1).skip(left) {
             *fitted = mean;
@@ -1249,6 +1288,7 @@ pub(super) fn tfcrop_line_fit(
     }
 }
 
+#[cfg(test)]
 pub(super) fn tfcrop_poly_fit(
     data: &[f32],
     flag: &[bool],
@@ -1257,6 +1297,30 @@ pub(super) fn tfcrop_poly_fit(
     right: usize,
     degree: usize,
     casa_arithmetic: bool,
+) {
+    let mut cached_line_stats = None;
+    tfcrop_poly_fit_with_stats(
+        data,
+        flag,
+        fit,
+        left,
+        right,
+        degree,
+        casa_arithmetic,
+        &mut cached_line_stats,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tfcrop_poly_fit_with_stats(
+    data: &[f32],
+    flag: &[bool],
+    fit: &mut [f32],
+    left: usize,
+    right: usize,
+    degree: usize,
+    casa_arithmetic: bool,
+    cached_line_stats: &mut Option<(f32, f32)>,
 ) {
     // CASA's LinearFit forms a small normal system before solving it. The
     // degrees used by the CASA-shaped fit need only three or four terms.
@@ -1279,12 +1343,19 @@ pub(super) fn tfcrop_poly_fit(
             (basis, f64::from(data[index]), 1.0)
         })
         .collect::<Vec<_>>();
+    let mut fallback = || {
+        let (mean, sd) = *cached_line_stats.get_or_insert_with(|| {
+            let mean = tfcrop_mean(data, flag);
+            (mean, tfcrop_std_about_mean(data, flag, mean))
+        });
+        tfcrop_line_fit_with_stats(data, flag, fit, left, right, casa_arithmetic, mean, sd);
+    };
     if rows.len() <= degree {
-        tfcrop_line_fit(data, flag, fit, left, right, casa_arithmetic);
+        fallback();
         return;
     }
     let Some(solution) = solve_weighted_least_squares(&rows, degree + 1) else {
-        tfcrop_line_fit(data, flag, fit, left, right, casa_arithmetic);
+        fallback();
         return;
     };
     for (i, fitted) in fit.iter_mut().enumerate().take(right + 1).skip(left) {

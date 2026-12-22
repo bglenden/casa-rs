@@ -21,6 +21,9 @@ use super::plotms_ordinates::{
 use super::plotms_time_baselines::Integration;
 use super::spectral::{mean_bin_frequency_hz, parse_frequency_frame, parse_velocity_definition};
 use super::time_spectra_columns::DerivedOp;
+pub(super) use super::time_spectra_wave::{
+    TimeSumSoa32, TimeSumSoa32Mut, push_direct_single_identity_row,
+};
 use super::{
     ChannelBin, MsAxis, MsColorAxis, MsPlotSpec, PlotMsInput, VisibilityColumnProjection,
     parse_rest_frequency_hz, selected_f64_values, selected_i32_values,
@@ -36,50 +39,10 @@ const DEFAULT_BATCH_SLOTS: usize = 1_048_576;
 
 pub(super) fn batch_slot_budget(use_time_channel: bool, use_direct_single: bool) -> usize {
     if !use_time_channel && use_direct_single {
-        (DIRECT_SINGLE_ACC_BYTES / size_of::<TimeSum32>()).max(1)
+        // TimeSumSoa32 uses 12.125 B/cell (97/8 B/cell).
+        ((DIRECT_SINGLE_ACC_BYTES / 97) * 8).max(1)
     } else {
         DEFAULT_BATCH_SLOTS
-    }
-}
-
-/// Single-operand float32 time accumulator matching `Option<TimeProjection>`
-/// with `projection == None` in half the memory (16 B vs 32 B per cell).
-#[derive(Clone, Copy, Default)]
-pub(super) struct TimeSum32 {
-    sum: Complex32,
-    weight: f32,
-    present: bool,
-}
-
-impl TimeSum32 {
-    #[inline]
-    pub(super) fn push(&mut self, value: Complex32, weight: f32) {
-        let ws = value * weight;
-        if self.present {
-            self.sum += ws;
-            self.weight += weight;
-        } else {
-            self.sum = ws;
-            self.weight = weight;
-            self.present = true;
-        }
-    }
-
-    #[inline]
-    pub(super) fn project(self, axis: MsAxis) -> Option<f64> {
-        if !self.present {
-            return None;
-        }
-        // AveragingTvi2 keeps the accumulated value for a nonpositive weight.
-        let mean = if self.weight > 0.0 {
-            self.sum / self.weight
-        } else {
-            self.sum
-        };
-        Some(VisibilityColumnProjection::vector_axis_value(
-            axis,
-            Complex64::new(f64::from(mean.re), f64::from(mean.im)),
-        ))
     }
 }
 
@@ -136,9 +99,9 @@ pub(super) struct ScopeDims {
 }
 
 impl ScopeDims {
-    pub(super) fn new(use_field: bool, use_scan: bool) -> Self {
+    pub(super) fn new(use_field: bool, use_scan: bool, use_baseline: bool) -> Self {
         Self {
-            active: [true, use_field, use_scan, true, true],
+            active: [true, use_field, use_scan, use_baseline, use_baseline],
             bounds: [(i32::MAX, i32::MIN); 5],
         }
     }
@@ -203,8 +166,10 @@ impl ScopeLayout {
     }
 
     #[inline]
-    pub(super) fn decode(&self, mut idx: usize) -> (i32, i32, i32) {
+    pub(super) fn decode(&self, mut idx: usize) -> (i32, i32, i32, i32, i32) {
+        let a2i = idx % self.spans[4];
         idx /= self.spans[4];
+        let a1i = idx % self.spans[3];
         idx /= self.spans[3];
         let si = idx % self.spans[2];
         idx /= self.spans[2];
@@ -217,76 +182,14 @@ impl ScopeLayout {
                 0
             }
         };
-        (coord(0, idx), coord(1, fi), coord(2, si))
+        (
+            coord(0, idx),
+            coord(1, fi),
+            coord(2, si),
+            coord(3, a1i),
+            coord(4, a2i),
+        )
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn push_direct_single_identity_row(
-    dst: &mut [TimeSum32],
-    d_row: &[Complex32],
-    f_row: &[bool],
-    n_corr: usize,
-    n_chan: usize,
-    kind: casa_mstransform::WeightKind,
-    w_row: Option<&[f32]>,
-    s_row: Option<&[f32]>,
-    cal: &[f32],
-    obs: &[f32],
-) -> bool {
-    use casa_mstransform::WeightKind;
-    let mut contributed = false;
-    match (kind, w_row, s_row) {
-        (WeightKind::Unit, _, _) => {
-            for idx in 0..n_corr * n_chan {
-                if !f_row[idx] {
-                    contributed = true;
-                    dst[idx].push(d_row[idx], 1.0);
-                }
-            }
-        }
-        (WeightKind::Calibrated, Some(ws), _) => {
-            for idx in 0..n_corr * n_chan {
-                if !f_row[idx] {
-                    contributed = true;
-                    dst[idx].push(d_row[idx], ws[idx]);
-                }
-            }
-        }
-        (WeightKind::Calibrated, None, _) => {
-            for chan in 0..n_chan {
-                let base = chan * n_corr;
-                for (corr, &w) in cal.iter().enumerate().take(n_corr) {
-                    let idx = base + corr;
-                    if !f_row[idx] {
-                        contributed = true;
-                        dst[idx].push(d_row[idx], w);
-                    }
-                }
-            }
-        }
-        (WeightKind::Observed, _, Some(ss)) => {
-            for idx in 0..n_corr * n_chan {
-                if !f_row[idx] {
-                    contributed = true;
-                    dst[idx].push(d_row[idx], weight_from_sigma(ss[idx]));
-                }
-            }
-        }
-        (WeightKind::Observed, _, None) => {
-            for chan in 0..n_chan {
-                let base = chan * n_corr;
-                for (corr, &w) in obs.iter().enumerate().take(n_corr) {
-                    let idx = base + corr;
-                    if !f_row[idx] {
-                        contributed = true;
-                        dst[idx].push(d_row[idx], w);
-                    }
-                }
-            }
-        }
-    }
-    contributed
 }
 
 pub(super) fn push_weighted_identity_row(
@@ -1006,7 +909,7 @@ pub(super) struct BatchSumsConfig {
 }
 
 pub(super) enum BatchSums {
-    DirectSingle(Vec<TimeSum32>),
+    DirectSingle(TimeSumSoa32),
     Direct(Vec<Option<TimeProjection>>),
     TimeChannel {
         slots: Vec<TimeChannelSlot>,
@@ -1023,6 +926,8 @@ pub(super) enum BatchSums {
 pub(super) struct MetaColumns {
     pub(super) fields: Option<Vec<i32>>,
     pub(super) scans: Option<Vec<i32>>,
+    pub(super) ant1: Option<Vec<i32>>,
+    pub(super) ant2: Option<Vec<i32>>,
     pub(super) observations: Option<Vec<i32>>,
     pub(super) times: Option<Vec<f64>>,
     pub(super) intervals: Option<Vec<f64>>,
@@ -1050,7 +955,9 @@ impl MetaColumns {
         let need_scan = (bucketed && !plot.averaging.avgscan)
             || plot.averaging.avgbaseline
             || plot.color_by == MsColorAxis::Scan;
-        let need_baseline = plot.averaging.avgbaseline;
+        let need_ant1 = matches!(plot.color_by, MsColorAxis::Antenna1 | MsColorAxis::Baseline);
+        let need_ant2 = matches!(plot.color_by, MsColorAxis::Antenna2 | MsColorAxis::Baseline);
+        let need_baseline = plot.averaging.avgbaseline && !bucketed;
         let need_time = (bucketed && (!inf_avgtime || spectral.need_freq_transform))
             || need_baseline
             || need_buffer_times;
@@ -1061,6 +968,12 @@ impl MetaColumns {
                 .transpose()?,
             scans: need_scan
                 .then(|| selected_i32_values(table, "SCAN_NUMBER", rows))
+                .transpose()?,
+            ant1: need_ant1
+                .then(|| selected_i32_values(table, "ANTENNA1", rows))
+                .transpose()?,
+            ant2: need_ant2
+                .then(|| selected_i32_values(table, "ANTENNA2", rows))
                 .transpose()?,
             observations: need_baseline
                 .then(|| selected_i32_values(table, "OBSERVATION_ID", rows))
@@ -1116,10 +1029,7 @@ impl BatchSums {
                 equal_channel_means: cfg.equal_channel_means,
             }
         } else if cfg.use_time_projection && cfg.projection.is_none() {
-            Self::DirectSingle(vec![
-                TimeSum32::default();
-                groups * shape.bins.len() * n_sel_corr
-            ])
+            Self::DirectSingle(TimeSumSoa32::new(groups, shape.bins.len() * n_sel_corr))
         } else if cfg.use_time_projection {
             Self::Direct(vec![None; groups * shape.bins.len() * n_sel_corr])
         } else {
@@ -1130,9 +1040,23 @@ impl BatchSums {
         }
     }
 
-    pub(super) fn direct_single_mut(&mut self) -> Option<&mut [TimeSum32]> {
+    pub(super) fn direct_single_ref(&self) -> Option<&TimeSumSoa32> {
         match self {
-            Self::DirectSingle(slots) => Some(slots.as_mut_slice()),
+            Self::DirectSingle(slots) => Some(slots),
+            _ => None,
+        }
+    }
+
+    pub(super) fn direct_single_mut(&mut self) -> Option<TimeSumSoa32Mut<'_>> {
+        match self {
+            Self::DirectSingle(slots) => Some(slots.as_mut_view()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn direct_mut(&mut self) -> Option<&mut [Option<TimeProjection>]> {
+        match self {
+            Self::Direct(slots) => Some(slots.as_mut_slice()),
             _ => None,
         }
     }
@@ -1195,8 +1119,13 @@ impl BatchSums {
                     Some(op) => op.combine_pre_average(obs, model.expect("derived cell has model")),
                     None => obs,
                 };
-                let offset = (group * n_bins + bin_idx) * n_sel_corr + corr_idx;
-                sums[offset].push(Complex32::new(sample.re as f32, sample.im as f32), w_data);
+                let cell = bin_idx * n_sel_corr + corr_idx;
+                sums.push_cell(
+                    group,
+                    cell,
+                    Complex32::new(sample.re as f32, sample.im as f32),
+                    w_data,
+                );
             }
             Self::Direct(sums) => {
                 let offset = (group * n_bins + bin_idx) * n_sel_corr + corr_idx;
@@ -1256,7 +1185,9 @@ impl BatchSums {
     ) -> Option<f64> {
         let offset = (group * shape.bins.len() + bin_idx) * n_sel_corr + corr_idx;
         match self {
-            Self::DirectSingle(sums) => sums[offset].project(axis),
+            Self::DirectSingle(sums) => {
+                sums.project_cell(group, bin_idx * n_sel_corr + corr_idx, axis)
+            }
             Self::Direct(sums) => sums[offset].as_ref().and_then(|s| s.project(axis)),
             Self::Weighted(sums) => sums[offset].project(axis, zero_invalid_weight),
             Self::TimeChannel {
@@ -1366,20 +1297,25 @@ pub(super) fn eligible(ms: &MeasurementSet, plot: &MsPlotSpec, input: &PlotMsInp
         return false;
     }
     if plot.averaging.avgbaseline {
+        let spans = plot.averaging.avgscan || plot.averaging.avgfield;
+        let mode_ok = input.time_bins.is_some() || (spans && derived.is_none());
         return !input.extended_derived
-            && input.time_bins.is_some()
+            && mode_ok
             && !avgchannel_gt1
             && !has_freqframe
             && matches!(plot.x_axis, MsAxis::Channel | MsAxis::Frequency)
             && matches!(
                 plot.color_by,
                 MsColorAxis::None | MsColorAxis::Correlation | MsColorAxis::SpectralWindow
-            )
-            && !plot.averaging.avgscan
-            && !plot.averaging.avgfield;
+            );
     }
     let color_ok = match plot.color_by {
-        MsColorAxis::None | MsColorAxis::Correlation | MsColorAxis::SpectralWindow => true,
+        MsColorAxis::None
+        | MsColorAxis::Correlation
+        | MsColorAxis::SpectralWindow
+        | MsColorAxis::Antenna1
+        | MsColorAxis::Antenna2
+        | MsColorAxis::Baseline => true,
         MsColorAxis::Field => !plot.averaging.avgfield,
         MsColorAxis::Scan => !plot.averaging.avgscan,
         _ => false,
@@ -1404,68 +1340,4 @@ pub(super) fn eligible(ms: &MeasurementSet, plot: &MsPlotSpec, input: &PlotMsInp
     }
 }
 
-pub(super) struct CompactScope {
-    pub(super) dd: usize,
-    pub(super) dd_slot: usize,
-    pub(super) local_group: usize,
-    pub(super) field: i32,
-    pub(super) scan: i32,
-    pub(super) panel_idx: usize,
-}
-
-pub(super) struct DirectPlan {
-    pub(super) layout: ScopeLayout,
-    pub(super) flat_to_compact: Vec<u32>,
-    pub(super) scopes: Vec<CompactScope>,
-    pub(super) dd_meta: Vec<(usize, usize)>,
-    pub(super) panels: Vec<(i32, Range<usize>)>,
-    pub(super) chunk_rows: usize,
-}
-
-pub(super) fn for_each_meta_chunk(
-    table: &casa_tables::Table,
-    rows: &[usize],
-    chunk_rows: usize,
-    mut f: impl FnMut(usize, &[usize], &[i32], &[bool], &[i32], &[i32]) -> Result<(), String>,
-) -> Result<(), String> {
-    for (ci, chunk) in rows.chunks(chunk_rows).enumerate() {
-        let ids = selected_i32_values(table, "DATA_DESC_ID", chunk)?;
-        let flags = super::selected_bool_values(table, "FLAG_ROW", chunk)?;
-        let ant1 = selected_i32_values(table, "ANTENNA1", chunk)?;
-        let ant2 = selected_i32_values(table, "ANTENNA2", chunk)?;
-        f(ci * chunk_rows, chunk, &ids, &flags, &ant1, &ant2)?;
-    }
-    Ok(())
-}
-
-pub(super) fn order_groups_by_panel(group_count: &[u32], group_panel: &[i32]) -> Vec<usize> {
-    let mut panel_ids: Vec<i32> = group_count
-        .iter()
-        .zip(group_panel)
-        .filter_map(|(&cnt, &p)| (cnt > 0).then_some(p))
-        .collect();
-    panel_ids.sort_unstable();
-    panel_ids.dedup();
-    let pos = |p: i32| panel_ids.binary_search(&p).expect("present");
-    let mut counts = vec![0usize; panel_ids.len()];
-    for (&cnt, &panel) in group_count.iter().zip(group_panel) {
-        if cnt > 0 {
-            counts[pos(panel)] += 1;
-        }
-    }
-    let mut cursor = vec![0usize; panel_ids.len()];
-    let mut total = 0usize;
-    for (dst, &c) in cursor.iter_mut().zip(&counts) {
-        *dst = total;
-        total += c;
-    }
-    let mut ordered = vec![0usize; total];
-    for (g, (&cnt, &panel)) in group_count.iter().zip(group_panel).enumerate() {
-        if cnt > 0 {
-            let pi = pos(panel);
-            ordered[cursor[pi]] = g;
-            cursor[pi] += 1;
-        }
-    }
-    ordered
-}
+pub(super) use super::time_spectra_wave::{for_each_meta_chunk, order_groups_by_panel};

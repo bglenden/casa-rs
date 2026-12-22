@@ -6,6 +6,7 @@ use ndarray::Array2;
 use super::bpoly::fit_bpoly_row;
 use super::*;
 use crate::solve::grouping::{SolveSampleRow, SolveSamples};
+use crate::solve::kernel::solve_graphs;
 
 const CHANNELS: usize = 40;
 

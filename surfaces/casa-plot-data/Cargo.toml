@@ -21,6 +21,7 @@ ms = [
     "dep:casa-core",
     "dep:ndarray",
     "dep:num-complex",
+    "dep:rayon",
     "dep:serde_json",
     "dep:tempfile",
     "dep:tracing",
@@ -61,6 +62,7 @@ casa-tables = { workspace = true, optional = true }
 casa-core = { workspace = true, optional = true }
 ndarray = { workspace = true, optional = true }
 num-complex = { workspace = true, optional = true }
+rayon = { version = "1", optional = true }
 schemars = { version = "0.8", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", optional = true }

@@ -451,14 +451,41 @@ trait BatchWriter: Send {
     fn send(&mut self, batch: VisibilityColumns) -> SimulatorResult<()>;
 }
 
-/// MAIN's write session and the scalar runs of the integration being
-/// pushed.
+/// A constant scalar column value buffered across integrations until it changes.
+#[derive(Clone, Copy)]
+enum ConstantValue {
+    Int32(i32),
+    Float64(f64),
+}
+
+impl ConstantValue {
+    fn same(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Int32(a), Self::Int32(b)) => a == b,
+            (Self::Float64(a), Self::Float64(b)) => a.to_bits() == b.to_bits(),
+            _ => false,
+        }
+    }
+
+    fn into_scalar(self) -> ScalarValue {
+        match self {
+            Self::Int32(value) => ScalarValue::Int32(value),
+            Self::Float64(value) => ScalarValue::Float64(value),
+        }
+    }
+}
+
+/// MAIN's write session, cached baseline indices, and run-length coalesced
+/// scalar runs across integrations and batches.
 struct MainWriter {
     session: Msv2MainWriter,
     columns: ScalarColumns,
     antenna1: Vec<i32>,
     antenna2: Vec<i32>,
     flag_row: Vec<bool>,
+    cached_baselines: Option<(usize, bool)>,
+    pending_flag_row: Option<(bool, usize)>,
+    pending_constants: [Option<(ConstantValue, usize)>; 11],
     variable: Option<(usize, usize)>,
     _reservation: casa_imaging_runtime::Reservation,
 }
@@ -526,16 +553,36 @@ impl MainWriter {
             antenna1: Vec::new(),
             antenna2: Vec::new(),
             flag_row: Vec::new(),
+            cached_baselines: None,
+            pending_flag_row: None,
+            pending_constants: [None; 11],
             variable: None,
             _reservation: casa_imaging_runtime::Reservation::none(),
         })
     }
 
     fn finish(
-        self,
+        mut self,
         ms: &mut MeasurementSet,
         generated: &casa_ms::SubtableColumnOverrides,
     ) -> SimulatorResult<MeasurementSetWriteTelemetry> {
+        let error = creation_error("MAIN scalars");
+        if let Some((flagged, count)) = self.pending_flag_row.take() {
+            self.session
+                .push_repeated_scalar(self.columns.flag_row, ScalarValue::Bool(flagged), count)
+                .map_err(&error)?;
+        }
+        for (slot, (column, _)) in self
+            .pending_constants
+            .iter_mut()
+            .zip(self.columns.constants)
+        {
+            if let Some((value, count)) = slot.take() {
+                self.session
+                    .push_repeated_scalar(column, value.into_scalar(), count)
+                    .map_err(&error)?;
+            }
+        }
         self.session
             .finish_with_subtables(ms, generated)
             .map_err(creation_error("finish the MAIN write"))
@@ -545,6 +592,11 @@ impl MainWriter {
 impl BatchWriter for MainWriter {
     /// Append the scalar columns of one integration of `scan` at stored
     /// TIME `time_s`, whose rows are `rows`.
+    ///
+    /// Baseline indices are reused while `(antenna_count, has_autocorrelations)`
+    /// stays unchanged, and uniform `FLAG_ROW` and constant metadata columns are
+    /// run-length coalesced across integrations and batches until their value
+    /// changes or [`Self::finish`] flushes them.
     fn push_scalars(
         &mut self,
         PlannedScan {
@@ -554,15 +606,28 @@ impl BatchWriter for MainWriter {
         time_s: f64,
         rows: &[RowGeometry],
     ) -> SimulatorResult<()> {
-        self.antenna1.clear();
-        self.antenna2.clear();
-        self.flag_row.clear();
-        for row in rows {
-            self.antenna1.push(row.antenna1 as i32);
-            self.antenna2.push(row.antenna2 as i32);
-            self.flag_row.push(row.flagged);
-        }
         let count = rows.len();
+        if count == 0 {
+            return Ok(());
+        }
+        let baseline_key = (planned.antenna_count, planned.autocorrelation_weight > 0.0);
+        if self.cached_baselines != Some(baseline_key) || self.antenna1.len() != count {
+            self.antenna1.clear();
+            self.antenna2.clear();
+            self.antenna1.reserve(count);
+            self.antenna2.reserve(count);
+            for row in rows {
+                self.antenna1.push(row.antenna1 as i32);
+                self.antenna2.push(row.antenna2 as i32);
+            }
+            self.cached_baselines = Some(baseline_key);
+        }
+        debug_assert!(
+            rows.iter()
+                .zip(&self.antenna1)
+                .zip(&self.antenna2)
+                .all(|((row, &a1), &a2)| row.antenna1 as i32 == a1 && row.antenna2 as i32 == a2)
+        );
         let error = creation_error("MAIN scalars");
         let columns = &self.columns;
         let session = &mut self.session;
@@ -578,30 +643,61 @@ impl BatchWriter for MainWriter {
                 StreamedScalarValues::Int32(&self.antenna2),
             )
             .map_err(&error)?;
-        session
-            .push_scalar_column(columns.flag_row, StreamedScalarValues::Bool(&self.flag_row))
-            .map_err(&error)?;
+        let first_flag = rows[0].flagged;
+        if rows[1..].iter().all(|row| row.flagged == first_flag) {
+            match self.pending_flag_row {
+                Some((current, ref mut pending)) if current == first_flag => *pending += count,
+                Some((current, pending)) => {
+                    session
+                        .push_repeated_scalar(columns.flag_row, ScalarValue::Bool(current), pending)
+                        .map_err(&error)?;
+                    self.pending_flag_row = Some((first_flag, count));
+                }
+                None => self.pending_flag_row = Some((first_flag, count)),
+            }
+        } else {
+            if let Some((current, pending)) = self.pending_flag_row.take() {
+                session
+                    .push_repeated_scalar(columns.flag_row, ScalarValue::Bool(current), pending)
+                    .map_err(&error)?;
+            }
+            self.flag_row.clear();
+            self.flag_row.reserve(count);
+            for row in rows {
+                self.flag_row.push(row.flagged);
+            }
+            session
+                .push_scalar_column(columns.flag_row, StreamedScalarValues::Bool(&self.flag_row))
+                .map_err(&error)?;
+        }
         for column in [columns.time, columns.time_centroid] {
             session
                 .push_repeated_scalar(column, ScalarValue::Float64(time_s), count)
                 .map_err(&error)?;
         }
-        for (column, name) in columns.constants {
+        for (slot, (column, name)) in self.pending_constants.iter_mut().zip(columns.constants) {
             let value = match name {
-                "ARRAY_ID" => ScalarValue::Int32(planned.array_id),
-                "DATA_DESC_ID" => ScalarValue::Int32(scan.data_description_id as i32),
-                "EXPOSURE" | "INTERVAL" => ScalarValue::Float64(planned.integration_s),
-                "FIELD_ID" => ScalarValue::Int32(scan.field_id as i32),
-                "OBSERVATION_ID" => ScalarValue::Int32(planned.observation_id),
-                "SCAN_NUMBER" => ScalarValue::Int32(scan.scan_number),
-                "STATE_ID" => ScalarValue::Int32(planned.state_id as i32),
-                "FEED1" | "FEED2" => ScalarValue::Int32(planned.feed_id),
+                "ARRAY_ID" => ConstantValue::Int32(planned.array_id),
+                "DATA_DESC_ID" => ConstantValue::Int32(scan.data_description_id as i32),
+                "EXPOSURE" | "INTERVAL" => ConstantValue::Float64(planned.integration_s),
+                "FIELD_ID" => ConstantValue::Int32(scan.field_id as i32),
+                "OBSERVATION_ID" => ConstantValue::Int32(planned.observation_id),
+                "SCAN_NUMBER" => ConstantValue::Int32(scan.scan_number),
+                "STATE_ID" => ConstantValue::Int32(planned.state_id as i32),
+                "FEED1" | "FEED2" => ConstantValue::Int32(planned.feed_id),
                 // PROCESSOR_ID.
-                _ => ScalarValue::Int32(0),
+                _ => ConstantValue::Int32(0),
             };
-            session
-                .push_repeated_scalar(column, value, count)
-                .map_err(&error)?;
+            match *slot {
+                Some((current, ref mut pending)) if current.same(value) => *pending += count,
+                Some((current, pending)) => {
+                    session
+                        .push_repeated_scalar(column, current.into_scalar(), pending)
+                        .map_err(&error)?;
+                    *slot = Some((value, count));
+                }
+                None => *slot = Some((value, count)),
+            }
         }
         Ok(())
     }

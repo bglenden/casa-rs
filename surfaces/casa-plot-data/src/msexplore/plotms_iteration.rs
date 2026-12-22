@@ -53,6 +53,14 @@ impl PanelId {
     }
 }
 
+pub(super) fn baseline_panel_label(
+    antenna: &MsAntenna<'_>,
+    left: i32,
+    right: i32,
+) -> Result<(String, String), String> {
+    PanelId::Baseline(left, right).label(antenna, &[])
+}
+
 pub(super) fn partition(
     ms: &MeasurementSet,
     axis: MsIterationAxis,

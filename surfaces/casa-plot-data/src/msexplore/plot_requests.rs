@@ -296,9 +296,22 @@ pub fn build_uncalibrated_plotms_figure(
     clock_labels: bool,
     arrays: Option<&Path>,
 ) -> Result<PlotMsFigureData, String> {
-    let mut selected =
+    let selected =
         casa_ms::selection::resolve_casa_selection_with_system_budget(ms, &spec.selection)
             .map_err(|error| error.to_string())?;
+    if let Some(arrays) = arrays
+        && let Some(data) = time_spectra_direct::try_stream_direct_spw_channel(
+            ms,
+            spec,
+            &selected.selected_rows,
+            &columns,
+            prefer_float_data,
+            arrays,
+        )?
+    {
+        return Ok(data);
+    }
+    let mut selected = selected;
     let header_row = selected.selected_rows.first().map(|row| row.row_index);
     let plot = spec.plots.first();
     let extended_derived = columns.extended_derived;
@@ -387,39 +400,18 @@ pub fn build_uncalibrated_plotms_figure(
         .transpose()?;
     let spw_model_references = needs_model_references && spw_average;
     let ordered_spw_references = spw_model_references && !time_spw;
-    let (row_order, starts_visibility_buffer, phase_reference_rows) = if (vector_baselines
-        && !time_baselines)
-        || scalar_average
-        || (spw_average && !time_spw)
-        || (antenna_average && !time_antenna)
-    {
-        let rows = selected
-            .selected_rows
-            .iter()
-            .map(|row| (row.row_index, row.data_desc_id));
-        let ordered = casa_mstransform::selected_plotms_integration_order(
-            ms,
-            rows,
-            spw_average,
-            ordered_spw_references,
-        )
-        .map_err(|error| error.to_string())?;
-        (
-            ordered.rows,
-            ordered.starts_visibility_buffer,
-            ordered.phase_reference_rows,
-        )
-    } else {
-        (
-            selected
-                .selected_rows
-                .iter()
-                .map(|row| row.row_index)
-                .collect(),
-            Vec::new(),
-            Vec::new(),
-        )
-    };
+    let (row_order, starts_visibility_buffer, phase_reference_rows) = resolve_plotms_row_order(
+        ms,
+        &selected.selected_rows,
+        vector_baselines,
+        time_baselines,
+        scalar_average,
+        spw_average,
+        time_spw,
+        antenna_average,
+        time_antenna,
+        ordered_spw_references,
+    )?;
     let spw = spec
         .selection
         .spw
@@ -495,6 +487,50 @@ pub fn build_uncalibrated_plotms_figure(
         .map(|row| row.time_mjd_seconds);
     let reference = clock_labels.then(|| reference_midnight(times)).flatten();
     build_plotms_figure(ms, spec, &input, arrays, reference)
+}
+
+type PlotMsRowOrder = (Vec<usize>, Vec<bool>, Vec<usize>);
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_plotms_row_order(
+    ms: &MeasurementSet,
+    selected_rows: &[casa_ms::selection::ResolvedMsSelectionRow],
+    vector_baselines: bool,
+    time_baselines: bool,
+    scalar_average: bool,
+    spw_average: bool,
+    time_spw: bool,
+    antenna_average: bool,
+    time_antenna: bool,
+    ordered_spw_references: bool,
+) -> Result<PlotMsRowOrder, String> {
+    if (vector_baselines && !time_baselines)
+        || scalar_average
+        || (spw_average && !time_spw)
+        || (antenna_average && !time_antenna)
+    {
+        let rows = selected_rows
+            .iter()
+            .map(|row| (row.row_index, row.data_desc_id));
+        let ordered = casa_mstransform::selected_plotms_integration_order(
+            ms,
+            rows,
+            spw_average,
+            ordered_spw_references,
+        )
+        .map_err(|error| error.to_string())?;
+        Ok((
+            ordered.rows,
+            ordered.starts_visibility_buffer,
+            ordered.phase_reference_rows,
+        ))
+    } else {
+        Ok((
+            selected_rows.iter().map(|row| row.row_index).collect(),
+            Vec::new(),
+            Vec::new(),
+        ))
+    }
 }
 
 fn build_plotms_figure(

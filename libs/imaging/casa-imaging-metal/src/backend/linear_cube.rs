@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use casa_imaging_operator::{
     AccumulatorLayout, CellBox, CellLocation, CfKey, ConvolutionFunctionSet, GridAccumulator,
-    GridEdge, GridGeometry, HermitianSymmetry, KernelNormalisation, Mode, NO_CELL, OperatorError,
+    GridEdge, GridGeometry, HermitianSymmetry, KernelNormalisation, Mode, OperatorError,
     PlaneRange, PreparedModelGrids, Reach, SampleBlock, TapUse,
 };
 
@@ -64,12 +64,12 @@ fn resolve_leg<'a>(
     leg: usize,
     ctx: &LegContext<'_>,
 ) -> ResolvedLeg {
-    let plane_global = pair.plane[leg];
+    let plane_global = pair.plane_index(leg);
     let alpha = pair.alpha[leg];
     if !ctx.model_planes.contains(plane_global) || (alpha[0] == 0.0 && alpha[1] == 0.0) {
         return ResolvedLeg::default();
     }
-    let key = pair.cf[leg];
+    let key = pair.cf_key(leg);
     let (forward, fwd_conj_tbl) = match *last_fwd {
         Some((k, tbl, conj)) if k == key => (tbl, conj),
         _ => {
@@ -82,17 +82,19 @@ fn resolve_leg<'a>(
             (tbl, conj)
         }
     };
-    let freq_scale = pair.freq_scale[leg];
-    let location =
-        if freq_scale == 1.0 && forward.oversampling == adj_oversampling && ctx.same_geometry {
-            adj_location
-        } else {
-            ctx.model_geometry.locate(
-                placement_u * freq_scale,
-                placement_v * freq_scale,
-                forward.oversampling,
-            )
-        };
+    let freq_scale = pair.freq_scale(leg);
+    let location = if pair.freq_delta[leg] == 0.0
+        && forward.oversampling == adj_oversampling
+        && ctx.same_geometry
+    {
+        adj_location
+    } else {
+        ctx.model_geometry.locate(
+            placement_u * freq_scale,
+            placement_v * freq_scale,
+            forward.oversampling,
+        )
+    };
     if !ctx.model_geometry.fits(location, forward.half_support) {
         return ResolvedLeg::default();
     }
@@ -105,7 +107,7 @@ fn resolve_leg<'a>(
         reflect_even_location(location, ctx.shape, forward.oversampling)
     };
     let origin = tile_origin(ctx.model_layout, loc_use, forward.half_support, true);
-    let w_positive = (pair.flags[leg] & 1) != 0;
+    let w_positive = pair.w_positive(leg);
     let conj_forward = fwd_conj_tbl[usize::from(w_positive)] ^ reflect;
     ResolvedLeg {
         predicts: true,
@@ -272,7 +274,7 @@ fn prepare_linear_cube_standard(
         let [clip_low, clip_high] = if whole { tile_full_clip } else { [[0; 2]; 2] };
         let w_positive = placement.w > 0.0;
         let adj_conj = adj_conj_tbl[usize::from(w_positive)];
-        let l0 = if pair.plane[0] == NO_CELL {
+        let l0 = if pair.plane[0] == LinearCubePair::UNUSED_PLANE {
             ResolvedLeg::default()
         } else {
             resolve_leg(
@@ -288,7 +290,7 @@ fn prepare_linear_cube_standard(
                 &leg_ctx,
             )
         };
-        let l1 = if pair.plane[1] == NO_CELL {
+        let l1 = if pair.plane[1] == LinearCubePair::UNUSED_PLANE {
             ResolvedLeg::default()
         } else {
             resolve_leg(
@@ -473,7 +475,7 @@ fn prepare_linear_cube_general(
         };
         let w_positive = placement.w > 0.0;
         let adj_conj = adj_conj_tbl[usize::from(w_positive)];
-        let l0 = if pair.plane[0] == NO_CELL {
+        let l0 = if pair.plane[0] == LinearCubePair::UNUSED_PLANE {
             ResolvedLeg::default()
         } else {
             resolve_leg(
@@ -489,7 +491,7 @@ fn prepare_linear_cube_general(
                 &leg_ctx,
             )
         };
-        let l1 = if pair.plane[1] == NO_CELL {
+        let l1 = if pair.plane[1] == LinearCubePair::UNUSED_PLANE {
             ResolvedLeg::default()
         } else {
             resolve_leg(
@@ -571,6 +573,182 @@ fn prepare_linear_cube_general(
         }
     }
     dirty_run.flush(dirty);
+}
+
+/// Pre-resolved uniform table metadata for [`pack_linear_sample_located`].
+#[derive(Clone, Copy)]
+pub(super) struct LinearTableInfo {
+    pub(super) index: u32,
+    pub(super) oversampling: u16,
+    pub(super) half_support: [u16; 2],
+    pub(super) dense: bool,
+    pub(super) conj: [bool; 2],
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn resolve_uniform_leg(
+    model_layout: &AccumulatorLayout,
+    model_geometry: &GridGeometry,
+    model_planes: PlaneRange,
+    model_hp: bool,
+    cx: i64,
+    shape: [usize; 2],
+    placement_u: f64,
+    placement_v: f64,
+    adj_location: CellLocation,
+    adj_oversampling: u16,
+    fwd: LinearTableInfo,
+    pair: &LinearCubePair,
+    leg: usize,
+) -> ResolvedLeg {
+    let plane_global = pair.plane_index(leg);
+    let alpha = pair.alpha[leg];
+    if !model_planes.contains(plane_global) || (alpha[0] == 0.0 && alpha[1] == 0.0) {
+        return ResolvedLeg::default();
+    }
+    let freq_scale = pair.freq_scale(leg);
+    let location = if pair.freq_delta[leg] == 0.0 && fwd.oversampling == adj_oversampling {
+        adj_location
+    } else {
+        model_geometry.locate(
+            placement_u * freq_scale,
+            placement_v * freq_scale,
+            fwd.oversampling,
+        )
+    };
+    if !model_geometry.fits(location, fwd.half_support) {
+        return ResolvedLeg::default();
+    }
+    let reflect = model_hp && location.x < cx;
+    let loc_use = if reflect {
+        reflect_even_location(location, shape, fwd.oversampling)
+    } else {
+        location
+    };
+    let origin = tile_origin(model_layout, loc_use, fwd.half_support, true);
+    let w_positive = pair.w_positive(leg);
+    let conj_forward = fwd.conj[usize::from(w_positive)] ^ reflect;
+    ResolvedLeg {
+        predicts: true,
+        w_positive,
+        conj_forward,
+        conj_predicted: reflect,
+        reverse_taps: false,
+        dense: fwd.dense,
+        table: fwd.index,
+        plane: model_planes.local(plane_global) as u32,
+        fine: [loc_use.ox, loc_use.oy],
+        origin,
+        alpha,
+    }
+}
+
+/// Result of [`pack_linear_sample_located`].
+pub(super) struct PackedLinearSample {
+    pub(super) record: SampleRecord,
+    pub(super) pair: LinearPairRecord,
+    pub(super) whole: bool,
+    pub(super) l0: (bool, u32, [f32; 2]),
+    pub(super) l1: (bool, u32, [f32; 2]),
+    pub(super) has_ramp: bool,
+}
+
+/// Pack one `Standard` (`GridEdge::Whole`, `UnitSum`, `HermitianSymmetry::Even`,
+/// `same_geometry`) linear-cube residual sample from a precomputed adjoint
+/// [`CellLocation`], skipping duplicate `geometry.locate` when leg
+/// `freq_delta == 0.0` and oversampling matches.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn pack_linear_sample_located(
+    adj_layout: &AccumulatorLayout,
+    model_layout: &AccumulatorLayout,
+    tile_full_clip: [[i32; 2]; 2],
+    adjoint_hp: bool,
+    model_hp: bool,
+    pointing_shift: bool,
+    adj_table: LinearTableInfo,
+    fwd_table: LinearTableInfo,
+    placement: &casa_imaging_operator::Placement,
+    located: CellLocation,
+    pair: &LinearCubePair,
+) -> PackedLinearSample {
+    let geometry = adj_layout.geometry();
+    let model_geometry = model_layout.geometry();
+    let shape = geometry.grid_shape();
+    let cx = (shape[0] / 2) as i64;
+    let model_planes = model_layout.planes();
+    let whole = geometry.fits(located, adj_table.half_support);
+    let adj_reflect = adjoint_hp && located.x < cx;
+    let loc_use = if adj_reflect {
+        reflect_even_location(located, shape, adj_table.oversampling)
+    } else {
+        located
+    };
+    let origin = tile_origin(adj_layout, loc_use, adj_table.half_support, whole);
+    let [clip_low, clip_high] = if whole { tile_full_clip } else { [[0; 2]; 2] };
+    let w_positive = placement.w > 0.0;
+    let adj_conj = adj_table.conj[usize::from(w_positive)];
+    let l0 = if pair.plane[0] == LinearCubePair::UNUSED_PLANE {
+        ResolvedLeg::default()
+    } else {
+        resolve_uniform_leg(
+            model_layout,
+            model_geometry,
+            model_planes,
+            model_hp,
+            cx,
+            shape,
+            placement.u,
+            placement.v,
+            located,
+            adj_table.oversampling,
+            fwd_table,
+            pair,
+            0,
+        )
+    };
+    let l1 = if pair.plane[1] == LinearCubePair::UNUSED_PLANE {
+        ResolvedLeg::default()
+    } else {
+        resolve_uniform_leg(
+            model_layout,
+            model_geometry,
+            model_planes,
+            model_hp,
+            cx,
+            shape,
+            placement.u,
+            placement.v,
+            located,
+            adj_table.oversampling,
+            fwd_table,
+            pair,
+            1,
+        )
+    };
+    let has_ramp = placement.gradient != [0.0; 2] && (adj_table.dense || l0.dense || l1.dense);
+    let plane = adj_layout.planes().local(placement.plane) as u32;
+    let (record_val, pair_val) = pack_linear_sample(
+        origin,
+        loc_use,
+        plane,
+        adj_table.index,
+        placement.gradient,
+        clip_low,
+        clip_high,
+        (w_positive, adj_conj, adj_reflect, false, pointing_shift),
+        l0,
+        l1,
+    );
+    PackedLinearSample {
+        record: record_val,
+        pair: pair_val,
+        whole,
+        l0: (l0.predicts, l0.table, l0.alpha),
+        l1: (l1.predicts, l1.table, l1.alpha),
+        has_ramp,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

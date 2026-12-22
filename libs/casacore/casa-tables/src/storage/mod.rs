@@ -27,11 +27,11 @@ mod tile_layout;
 pub(crate) mod tiled_stman;
 pub use tile_layout::{DEFAULT_TILE_IO_BYTES, TileLayoutError, TileLayoutPlan, TileLayoutPlanner};
 pub use tiled_stman::{
-    DEFAULT_TILED_ARRAY_CACHE_BYTES, STREAMING_TILED_COLUMN_BUFFER_BYTES,
+    DEFAULT_TILED_ARRAY_CACHE_BYTES, RowChannelSliceMut, STREAMING_TILED_COLUMN_BUFFER_BYTES,
     StreamedTiledPrimitiveColumn, StreamedTiledPrimitiveType, StreamedTiledShapeColumn,
     StreamedTiledShapeComplex32Column, StreamedTiledShapeCubeLayout, StreamedTiledShapeValueType,
     StreamingTiledPrimitiveWriter, StreamingTiledShapeComplex32Writer, StreamingTiledShapeWriter,
-    TilePixel, TiledArrayStorage, TiledArrayStorageLayout, TiledFileIoStats,
+    TilePixel, TileReadSession, TiledArrayStorage, TiledArrayStorageLayout, TiledFileIoStats,
     install_streamed_tiled_column, install_streamed_tiled_column_primitive_column,
     install_streamed_tiled_shape_column, install_streamed_tiled_shape_complex32_column,
     install_streamed_tiled_shape_primitive_column, install_undefined_tiled_shape_column,

@@ -9,7 +9,7 @@ use crate::plane::{
 };
 
 /// Minimum window area before engaging rayon workers in the active pool.
-const PARALLEL_AREA_THRESHOLD: usize = 65_536;
+pub(crate) const PARALLEL_AREA_THRESHOLD: usize = 16_384;
 
 fn current_pool_lanes() -> usize {
     if rayon::current_thread_index().is_some() {
@@ -54,7 +54,7 @@ pub(crate) fn subtract_window(
 
 /// Parallel version of [`subtract_window`] across disjoint column strips of
 /// `target` inside the current rayon pool when `lanes > 1` and the updated
-/// box covers at least `65_536` elements.
+/// box covers at least [`PARALLEL_AREA_THRESHOLD`] elements.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn subtract_window_parallel(
@@ -83,11 +83,16 @@ pub(crate) fn subtract_window_parallel(
 }
 
 #[inline]
-fn subtract_segment_only(row: &mut [f64], sources: &[(&[f64], f64)], src_offset: usize) {
+pub(crate) fn subtract_segment_only(row: &mut [f64], sources: &[(&[f64], f64)], src_offset: usize) {
     let len = row.len();
     match *sources {
         [(k0, s0)] => {
             let k0 = &k0[src_offset..src_offset + len];
+            #[cfg(target_arch = "aarch64")]
+            {
+                crate::neon::sub1_f64(row, k0, s0);
+            }
+            #[cfg(not(target_arch = "aarch64"))]
             for (dst, &a) in row.iter_mut().zip(k0) {
                 *dst -= s0 * a;
             }
@@ -95,6 +100,11 @@ fn subtract_segment_only(row: &mut [f64], sources: &[(&[f64], f64)], src_offset:
         [(k0, s0), (k1, s1)] => {
             let k0 = &k0[src_offset..src_offset + len];
             let k1 = &k1[src_offset..src_offset + len];
+            #[cfg(target_arch = "aarch64")]
+            {
+                crate::neon::sub2_f64(row, k0, s0, k1, s1);
+            }
+            #[cfg(not(target_arch = "aarch64"))]
             for ((dst, &a), &b) in row.iter_mut().zip(k0).zip(k1) {
                 *dst = *dst - s0 * a - s1 * b;
             }
@@ -103,6 +113,11 @@ fn subtract_segment_only(row: &mut [f64], sources: &[(&[f64], f64)], src_offset:
             let k0 = &k0[src_offset..src_offset + len];
             let k1 = &k1[src_offset..src_offset + len];
             let k2 = &k2[src_offset..src_offset + len];
+            #[cfg(target_arch = "aarch64")]
+            {
+                crate::neon::sub3_f64(row, k0, s0, k1, s1, k2, s2);
+            }
+            #[cfg(not(target_arch = "aarch64"))]
             for (((dst, &a), &b), &c) in row.iter_mut().zip(k0).zip(k1).zip(k2) {
                 *dst = *dst - s0 * a - s1 * b - s2 * c;
             }
@@ -133,6 +148,11 @@ fn subtract_segment_minmax_unmasked(
     match *sources {
         [(k0, s0)] => {
             let k0 = &k0[src_offset..src_offset + len];
+            #[cfg(target_arch = "aarch64")]
+            {
+                crate::neon::sub1_minmax_unmasked_f64(row, k0, s0, &mut mx, &mut mn);
+            }
+            #[cfg(not(target_arch = "aarch64"))]
             for (dst, &a) in row.iter_mut().zip(k0) {
                 let value = *dst - s0 * a;
                 *dst = value;
@@ -147,6 +167,11 @@ fn subtract_segment_minmax_unmasked(
         [(k0, s0), (k1, s1)] => {
             let k0 = &k0[src_offset..src_offset + len];
             let k1 = &k1[src_offset..src_offset + len];
+            #[cfg(target_arch = "aarch64")]
+            {
+                crate::neon::sub2_minmax_unmasked_f64(row, k0, s0, k1, s1, &mut mx, &mut mn);
+            }
+            #[cfg(not(target_arch = "aarch64"))]
             for ((dst, &a), &b) in row.iter_mut().zip(k0).zip(k1) {
                 let value = *dst - s0 * a - s1 * b;
                 *dst = value;
@@ -162,6 +187,13 @@ fn subtract_segment_minmax_unmasked(
             let k0 = &k0[src_offset..src_offset + len];
             let k1 = &k1[src_offset..src_offset + len];
             let k2 = &k2[src_offset..src_offset + len];
+            #[cfg(target_arch = "aarch64")]
+            {
+                crate::neon::sub3_minmax_unmasked_f64(
+                    row, k0, s0, k1, s1, k2, s2, &mut mx, &mut mn,
+                );
+            }
+            #[cfg(not(target_arch = "aarch64"))]
             for (((dst, &a), &b), &c) in row.iter_mut().zip(k0).zip(k1).zip(k2) {
                 let value = *dst - s0 * a - s1 * b - s2 * c;
                 *dst = value;
@@ -208,6 +240,11 @@ fn subtract_segment_minmax_masked(
     match *sources {
         [(k0, s0)] => {
             let k0 = &k0[src_offset..src_offset + len];
+            #[cfg(target_arch = "aarch64")]
+            {
+                crate::neon::sub1_minmax_masked_f64(row, row_sup, k0, s0, &mut mx, &mut mn);
+            }
+            #[cfg(not(target_arch = "aarch64"))]
             for ((dst, &supported), &a) in row.iter_mut().zip(row_sup).zip(k0) {
                 let value = *dst - s0 * a;
                 *dst = value;
@@ -224,6 +261,11 @@ fn subtract_segment_minmax_masked(
         [(k0, s0), (k1, s1)] => {
             let k0 = &k0[src_offset..src_offset + len];
             let k1 = &k1[src_offset..src_offset + len];
+            #[cfg(target_arch = "aarch64")]
+            {
+                crate::neon::sub2_minmax_masked_f64(row, row_sup, k0, s0, k1, s1, &mut mx, &mut mn);
+            }
+            #[cfg(not(target_arch = "aarch64"))]
             for (((dst, &supported), &a), &b) in row.iter_mut().zip(row_sup).zip(k0).zip(k1) {
                 let value = *dst - s0 * a - s1 * b;
                 *dst = value;
@@ -241,6 +283,13 @@ fn subtract_segment_minmax_masked(
             let k0 = &k0[src_offset..src_offset + len];
             let k1 = &k1[src_offset..src_offset + len];
             let k2 = &k2[src_offset..src_offset + len];
+            #[cfg(target_arch = "aarch64")]
+            {
+                crate::neon::sub3_minmax_masked_f64(
+                    row, row_sup, k0, s0, k1, s1, k2, s2, &mut mx, &mut mn,
+                );
+            }
+            #[cfg(not(target_arch = "aarch64"))]
             for ((((dst, &supported), &a), &b), &c) in
                 row.iter_mut().zip(row_sup).zip(k0).zip(k1).zip(k2)
             {
@@ -278,8 +327,31 @@ fn subtract_segment_minmax_masked(
     *col_min = mn;
 }
 
+/// Subtract `sources` across columns `col_start..col_start + cols` of `target_block`
+/// (which starts at target column `col_start`, aligned to `target_shape.ny`).
 #[allow(clippy::too_many_arguments)]
-fn subtract_strip_extrema(
+pub(crate) fn subtract_cols_only(
+    target_block: &mut [f64],
+    col_stride: usize,
+    src_stride: usize,
+    low: [usize; 2],
+    y_len: usize,
+    sx0: usize,
+    sy0: usize,
+    col_start: usize,
+    sources: &[(&[f64], f64)],
+) {
+    let cols = target_block.len() / col_stride;
+    let ty = low[1];
+    let sx_base = sx0 + (col_start - low[0]);
+    for col in 0..cols {
+        let row = &mut target_block[col * col_stride + ty..][..y_len];
+        subtract_segment_only(row, sources, (sx_base + col) * src_stride + sy0);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn subtract_strip_extrema(
     target_shape: PlaneShape,
     source_shape: PlaneShape,
     sources: &[(&[f64], f64)],
@@ -586,7 +658,7 @@ pub(crate) fn subtract_multi_window_extrema(
 
 /// Subtract `flux ×` the PSF shifted from its peak to `at`, over `hclean`'s
 /// box of half the plane on each side, parallelizing across the active rayon
-/// pool when the updated box covers at least `65_536` elements.
+/// pool when the updated box covers at least [`PARALLEL_AREA_THRESHOLD`] elements.
 #[cfg(test)]
 pub(crate) fn subtract_shifted(
     residual: &mut [f64],
@@ -915,5 +987,104 @@ mod tests {
         );
         assert_eq!(fused_ext.first_peak(), ref_ext.first_peak());
         assert_eq!(fused_ext.casacore_max_abs(), ref_ext.casacore_max_abs());
+    }
+
+    #[test]
+    fn subtract_segment_kernels_match_scalar_bit_for_bit_on_edge_values() {
+        let specials = [
+            0.0_f64,
+            -0.0,
+            1.25,
+            -3.5,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            1.0e-300,
+            -1.0e150,
+            0.333_333_333_333_333_3,
+            -0.125,
+            42.0,
+            -7.75,
+            3.25,
+            0.0,
+            -0.0,
+            9.5,
+        ];
+        let k0: Vec<f64> = (0..17)
+            .map(|i| specials[(i * 3) % specials.len()])
+            .collect();
+        let k1: Vec<f64> = (0..17)
+            .map(|i| specials[(i * 5 + 1) % specials.len()])
+            .collect();
+        let k2: Vec<f64> = (0..17)
+            .map(|i| specials[(i * 7 + 2) % specials.len()])
+            .collect();
+        let sup: Vec<bool> = (0..17).map(|i| i % 3 != 1).collect();
+        let scalars = [0.7_f64, -0.3, 1.1];
+        for len in 0..=17 {
+            for count in 1..=3 {
+                let srcs: Vec<(&[f64], f64)> = match count {
+                    1 => vec![(&k0[..len], scalars[0])],
+                    2 => vec![(&k0[..len], scalars[0]), (&k1[..len], scalars[1])],
+                    _ => vec![
+                        (&k0[..len], scalars[0]),
+                        (&k1[..len], scalars[1]),
+                        (&k2[..len], scalars[2]),
+                    ],
+                };
+                let mut ref_only = specials[..len].to_vec();
+                let mut got_only = ref_only.clone();
+                let mut ref_unm = ref_only.clone();
+                let mut got_unm = ref_only.clone();
+                let mut ref_msk = ref_only.clone();
+                let mut got_msk = ref_only.clone();
+                let (mut r_ux, mut r_un) = (f64::NEG_INFINITY, f64::INFINITY);
+                let (mut g_ux, mut g_un) = (f64::NEG_INFINITY, f64::INFINITY);
+                let (mut r_mx, mut r_mn) = (f64::NEG_INFINITY, f64::INFINITY);
+                let (mut g_mx, mut g_mn) = (f64::NEG_INFINITY, f64::INFINITY);
+                for i in 0..len {
+                    let mut v = ref_only[i];
+                    for &(k, s) in &srcs {
+                        v -= s * k[i];
+                    }
+                    ref_only[i] = v;
+                    ref_unm[i] = v;
+                    ref_msk[i] = v;
+                    if v > r_ux {
+                        r_ux = v;
+                    }
+                    if v < r_un {
+                        r_un = v;
+                    }
+                    let mx_c = if sup[i] { v } else { f64::NEG_INFINITY };
+                    let mn_c = if sup[i] { v } else { f64::INFINITY };
+                    if mx_c > r_mx {
+                        r_mx = mx_c;
+                    }
+                    if mn_c < r_mn {
+                        r_mn = mn_c;
+                    }
+                }
+                subtract_segment_only(&mut got_only, &srcs, 0);
+                subtract_segment_minmax_unmasked(&mut got_unm, &srcs, 0, &mut g_ux, &mut g_un);
+                subtract_segment_minmax_masked(
+                    &mut got_msk,
+                    &sup[..len],
+                    &srcs,
+                    0,
+                    &mut g_mx,
+                    &mut g_mn,
+                );
+                for i in 0..len {
+                    assert_eq!(got_only[i].to_bits(), ref_only[i].to_bits());
+                    assert_eq!(got_unm[i].to_bits(), ref_unm[i].to_bits());
+                    assert_eq!(got_msk[i].to_bits(), ref_msk[i].to_bits());
+                }
+                assert_eq!(g_ux.to_bits(), r_ux.to_bits());
+                assert_eq!(g_un.to_bits(), r_un.to_bits());
+                assert_eq!(g_mx.to_bits(), r_mx.to_bits());
+                assert_eq!(g_mn.to_bits(), r_mn.to_bits());
+            }
+        }
     }
 }

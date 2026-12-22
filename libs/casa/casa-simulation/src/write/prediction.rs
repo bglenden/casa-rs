@@ -787,26 +787,35 @@ impl<'s> PredictionStage<'s> {
         noise: impl Fn(usize) -> &'n [NoiseApplication],
     ) -> SimulatorResult<()> {
         let samples = self.correlations * self.channels;
-        for &(scan, start, count) in runs {
-            let Some(segment) = self.segment_for_scan(scan) else {
+        let mut run_index = 0;
+        while run_index < runs.len() {
+            let (scan_index, start, mut count) = runs[run_index];
+            run_index += 1;
+            let Some(segment) = self.segment_for_scan(scan_index) else {
                 continue;
             };
-            self.noise_terms.clear();
-            if self.noises_on_device(noise(scan)) {
-                // A term of σ = 0 adds nothing on either side.
-                self.noise_terms.extend(
-                    noise(scan)
-                        .iter()
-                        .filter_map(NoiseApplication::uniform)
-                        .filter(|noise| noise.sigma() != 0.0)
-                        .map(|noise| MetalNoiseTerm {
-                            key: noise.key(),
-                            sigma: noise.sigma(),
-                        }),
-                );
+            self.fill_noise_terms(noise(scan_index));
+            // Coalesce contiguous runs that share the same static segment,
+            // spectral window, data description, and device noise terms so
+            // single-pointing schedules with one Scan per integration do not
+            // dispatch tiny per-integration GPU/CPU blocks.
+            let scan = &scans[scan_index];
+            if self.can_coalesce_segment(segment) {
+                while run_index < runs.len() {
+                    let (next_scan_index, next_start, next_count) = runs[run_index];
+                    let next_scan = &scans[next_scan_index];
+                    if next_start != start + count
+                        || self.segment_for_scan(next_scan_index) != Some(segment)
+                        || next_scan.spectral_window_id != scan.spectral_window_id
+                        || next_scan.data_description_id != scan.data_description_id
+                        || !self.noise_terms_match(noise(next_scan_index))
+                    {
+                        break;
+                    }
+                    count += next_count;
+                    run_index += 1;
+                }
             }
-            let scan_index = scan;
-            let scan = &scans[scan];
             let end = start + count;
             let mut block_start = start;
             while block_start < end {
@@ -854,6 +863,52 @@ impl<'s> PredictionStage<'s> {
             }
         }
         Ok(())
+    }
+
+    fn fill_noise_terms(&mut self, noise: &[NoiseApplication]) {
+        self.noise_terms.clear();
+        if self.noises_on_device(noise) {
+            // A term of σ = 0 adds nothing on either side.
+            self.noise_terms.extend(
+                noise
+                    .iter()
+                    .filter_map(NoiseApplication::uniform)
+                    .filter(|noise| noise.sigma() != 0.0)
+                    .map(|noise| MetalNoiseTerm {
+                        key: noise.key(),
+                        sigma: noise.sigma(),
+                    }),
+            );
+        }
+    }
+
+    fn noise_terms_match(&self, noise: &[NoiseApplication]) -> bool {
+        if !self.noises_on_device(noise) {
+            return self.noise_terms.is_empty();
+        }
+        let mut iter = noise
+            .iter()
+            .filter_map(NoiseApplication::uniform)
+            .filter(|noise| noise.sigma() != 0.0);
+        for expected in &self.noise_terms {
+            let Some(actual) = iter.next() else {
+                return false;
+            };
+            if actual.key() != expected.key || actual.sigma().to_bits() != expected.sigma.to_bits()
+            {
+                return false;
+            }
+        }
+        iter.next().is_none()
+    }
+
+    fn can_coalesce_segment(&self, segment: usize) -> bool {
+        let seg = &self.segments[segment];
+        !seg.timed_grids
+            && seg.steps.iter().all(|&step| {
+                let prediction = self.predictions[step];
+                !prediction.has_timed_mosaic() && prediction.tangent.refer() == DirectionRef::J2000
+            })
     }
 
     /// Keep one beam orientation in a prediction block. Static grids retain

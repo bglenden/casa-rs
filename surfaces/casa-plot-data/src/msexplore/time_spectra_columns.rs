@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Packed block reading and bounded-memory series sinks for streamed PlotMS figures.
 
-use std::collections::{BTreeMap, HashMap};
-use std::fs::File;
-use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
+use std::collections::HashMap;
 use std::ops::Range;
 
 use casa_core::{ArrayValue, Complex32, Complex64};
@@ -14,6 +12,7 @@ use casa_mstransform::{PlotTimeGroups, WeightKind};
 use ndarray::ArrayD;
 
 use super::plotms_columns;
+pub(super) use super::time_spectra_io::{Packed1D, SeriesSink, SeriesStats};
 use super::time_spectra_spectral::{
     BucketCols, ChannelShape, DENSE_BUCKET_LIMIT, MetaColumns, ScopeDims, TimeBounds,
     batch_slot_budget, order_groups_by_panel,
@@ -27,11 +26,10 @@ use super::{
     select_correlation_slots, selected_bool_values, selected_i32_values,
     selected_plot_weight_spectrum, time_average_bucket,
 };
-use crate::{PlotArrayDtype, PlotLayerData, PlotPayloadWriter, plot_array_view};
+use crate::PlotLayerData;
 
 pub(super) const STREAM_BLOCK_ROWS: usize = 4_096;
 const STREAM_BLOCK_DATA_BYTES: usize = 64 * 1024 * 1024;
-const SERIES_BUFFER_BYTES: usize = 256 * 1024;
 
 /// Bounded block row count keeping packed `DATA` reads near ~64 MiB while
 /// remaining within `[64, STREAM_BLOCK_ROWS]`.
@@ -96,6 +94,7 @@ pub(super) fn is_streamable_column(
     };
     match col {
         MsDataColumn::Data | MsDataColumn::Corrected => true,
+        MsDataColumn::Model => input.models.is_none() && has("MODEL_DATA"),
         MsDataColumn::DataMinusModel | MsDataColumn::DataDivModel => {
             input.models.is_none() && has("DATA") && has("MODEL_DATA")
         }
@@ -112,8 +111,8 @@ pub(super) struct PackedVis {
     pub(super) flags: ArrayD<bool>,
     pub(super) weight_spectrum: Option<ArrayD<f32>>,
     pub(super) sigma_spectrum: Option<ArrayD<f32>>,
-    pub(super) weights: Vec<Option<ArrayValue>>,
-    pub(super) sigmas: Vec<Option<ArrayValue>>,
+    pub(super) weights: Packed1D,
+    pub(super) sigmas: Packed1D,
     pub(super) n_corr: usize,
     pub(super) n_chan: usize,
 }
@@ -127,20 +126,12 @@ pub(super) struct RowWeightBufs {
 impl RowWeightBufs {
     pub(super) fn load(&mut self, vis: &PackedVis, r_idx: usize) -> Result<(), String> {
         if !vis.weights.is_empty() {
-            extract_weight_slice(
-                vis.weights[r_idx].as_ref(),
-                vis.n_corr,
-                false,
-                &mut self.calibrated,
-            )?;
+            vis.weights
+                .extract_weight_slice(r_idx, vis.n_corr, false, &mut self.calibrated)?;
         }
         if !vis.sigmas.is_empty() {
-            extract_weight_slice(
-                vis.sigmas[r_idx].as_ref(),
-                vis.n_corr,
-                true,
-                &mut self.observed,
-            )?;
+            vis.sigmas
+                .extract_weight_slice(r_idx, vis.n_corr, true, &mut self.observed)?;
         }
         Ok(())
     }
@@ -216,27 +207,21 @@ pub(super) enum BlockVis {
     Fallback { rows: Vec<usize> },
 }
 
-fn read_optional_packed_f32(
-    table: &casa_tables::Table,
-    col: &str,
-    rows: &[usize],
+fn validate_optional_packed_f32(
+    arr: Option<ArrayValue>,
     expected_shape: [usize; 3],
     expected_strides: [isize; 3],
-) -> Result<Result<Option<ArrayD<f32>>, ()>, String> {
-    let arr = table
-        .column_accessor(col)
-        .and_then(|c| c.packed_2d_cells_uncached(rows))
-        .map_err(|e| e.to_string())?;
+) -> Result<Option<ArrayD<f32>>, ()> {
     match arr {
-        None => Ok(Ok(None)),
+        None => Ok(None),
         Some(ArrayValue::Float32(spec))
             if spec.shape() == expected_shape
                 && spec.strides() == expected_strides
                 && spec.as_slice_memory_order().is_some() =>
         {
-            Ok(Ok(Some(spec)))
+            Ok(Some(spec))
         }
-        Some(_) => Ok(Err(())),
+        Some(_) => Err(()),
     }
 }
 
@@ -251,16 +236,43 @@ impl BlockVis {
         let table = ms.main_table();
         let expected_shape = [n_corr, n_chan, rows.len()];
         let expected_strides = [1isize, n_corr as isize, (n_corr * n_chan) as isize];
-        let data_arr = table
-            .column_accessor(cols.data)
-            .and_then(|c| c.packed_2d_cells_uncached(rows))
-            .map_err(|e| e.to_string())?;
-        let flag_arr = table
-            .column_accessor("FLAG")
-            .and_then(|c| c.packed_2d_cells_uncached(rows))
-            .map_err(|e| e.to_string())?;
+        let read_col = |name: &str| {
+            table
+                .column_accessor(name)
+                .and_then(|c| c.packed_2d_cells_uncached(rows))
+                .map_err(|e| e.to_string())
+        };
+        let (data_res, flag_res, model_res, wspec_res, sspec_res) = if rows.len() >= 128 {
+            std::thread::scope(|s| {
+                let h_flag = s.spawn(|| read_col("FLAG"));
+                let h_model = cols.model.map(|col| s.spawn(move || read_col(col)));
+                let h_wspec = cols
+                    .has_weight_spectrum
+                    .then(|| s.spawn(|| read_col("WEIGHT_SPECTRUM")));
+                let h_sspec = cols
+                    .has_sigma_spectrum
+                    .then(|| s.spawn(|| read_col("SIGMA_SPECTRUM")));
+                let data_res = read_col(cols.data);
+                let flag_res = h_flag.join().expect("packed FLAG reader thread");
+                let model_res = h_model.map(|h| h.join().expect("packed MODEL reader thread"));
+                let wspec_res =
+                    h_wspec.map(|h| h.join().expect("packed WEIGHT_SPECTRUM reader thread"));
+                let sspec_res =
+                    h_sspec.map(|h| h.join().expect("packed SIGMA_SPECTRUM reader thread"));
+                (data_res, flag_res, model_res, wspec_res, sspec_res)
+            })
+        } else {
+            (
+                read_col(cols.data),
+                read_col("FLAG"),
+                cols.model.map(read_col),
+                cols.has_weight_spectrum
+                    .then(|| read_col("WEIGHT_SPECTRUM")),
+                cols.has_sigma_spectrum.then(|| read_col("SIGMA_SPECTRUM")),
+            )
+        };
         let (Some(ArrayValue::Complex32(data)), Some(ArrayValue::Bool(flags))) =
-            (data_arr, flag_arr)
+            (data_res?, flag_res?)
         else {
             return Ok(Self::Fallback {
                 rows: rows.to_vec(),
@@ -277,21 +289,28 @@ impl BlockVis {
                 rows: rows.to_vec(),
             });
         }
-        let model = match cols.model {
-            Some(col) => {
-                let arr = table
-                    .column_accessor(col)
-                    .and_then(|c| c.packed_2d_cells_uncached(rows))
-                    .map_err(|e| e.to_string())?;
-                match arr {
-                    Some(ArrayValue::Complex32(m))
-                        if m.shape() == expected_shape
-                            && m.strides() == expected_strides
-                            && m.as_slice_memory_order().is_some() =>
-                    {
-                        Some(m)
-                    }
-                    _ => {
+        let model = match model_res {
+            Some(res) => match res? {
+                Some(ArrayValue::Complex32(m))
+                    if m.shape() == expected_shape
+                        && m.strides() == expected_strides
+                        && m.as_slice_memory_order().is_some() =>
+                {
+                    Some(m)
+                }
+                _ => {
+                    return Ok(Self::Fallback {
+                        rows: rows.to_vec(),
+                    });
+                }
+            },
+            None => None,
+        };
+        let weight_spectrum = match wspec_res {
+            Some(res) => {
+                match validate_optional_packed_f32(res?, expected_shape, expected_strides) {
+                    Ok(spec) => spec,
+                    Err(()) => {
                         return Ok(Self::Fallback {
                             rows: rows.to_vec(),
                         });
@@ -300,57 +319,34 @@ impl BlockVis {
             }
             None => None,
         };
-        let weight_spectrum = if cols.has_weight_spectrum {
-            match read_optional_packed_f32(
-                table,
-                "WEIGHT_SPECTRUM",
-                rows,
-                expected_shape,
-                expected_strides,
-            )? {
-                Ok(spec) => spec,
-                Err(()) => {
-                    return Ok(Self::Fallback {
-                        rows: rows.to_vec(),
-                    });
+        let sigma_spectrum = match sspec_res {
+            Some(res) => {
+                match validate_optional_packed_f32(res?, expected_shape, expected_strides) {
+                    Ok(spec) => spec,
+                    Err(()) => {
+                        return Ok(Self::Fallback {
+                            rows: rows.to_vec(),
+                        });
+                    }
                 }
             }
-        } else {
-            None
-        };
-        let sigma_spectrum = if cols.has_sigma_spectrum {
-            match read_optional_packed_f32(
-                table,
-                "SIGMA_SPECTRUM",
-                rows,
-                expected_shape,
-                expected_strides,
-            )? {
-                Ok(spec) => spec,
-                Err(()) => {
-                    return Ok(Self::Fallback {
-                        rows: rows.to_vec(),
-                    });
-                }
-            }
-        } else {
-            None
+            None => None,
         };
         let weights = if cols.need_calibrated {
-            table
-                .column_accessor("WEIGHT")
-                .and_then(|c| c.array_cells_owned_uncached(rows))
-                .map_err(|e| e.to_string())?
+            Packed1D::read(table, "WEIGHT", rows)?
         } else {
-            Vec::new()
+            Packed1D::Float32 {
+                values: Vec::new(),
+                axis0: 0,
+            }
         };
         let sigmas = if cols.need_observed {
-            table
-                .column_accessor("SIGMA")
-                .and_then(|c| c.array_cells_owned_uncached(rows))
-                .map_err(|e| e.to_string())?
+            Packed1D::read(table, "SIGMA", rows)?
         } else {
-            Vec::new()
+            Packed1D::Float32 {
+                values: Vec::new(),
+                axis0: 0,
+            }
         };
         Ok(Self::Packed(Box::new(PackedVis {
             data,
@@ -366,54 +362,9 @@ impl BlockVis {
     }
 }
 
-pub(super) fn read_block_uvw(ms: &MeasurementSet, rows: &[usize]) -> Result<Vec<[f64; 3]>, String> {
-    let cells = ms
-        .main_table()
-        .column_accessor("UVW")
-        .and_then(|c| c.array_cells_owned_uncached(rows))
-        .map_err(|e| e.to_string())?;
-    cells
-        .into_iter()
-        .zip(rows.iter().copied())
-        .map(|(cell, row)| match cell {
-            Some(ArrayValue::Float64(arr)) => {
-                let slice = arr
-                    .as_slice()
-                    .ok_or_else(|| format!("non-contiguous UVW cell at row {row}"))?;
-                if slice.len() != 3 {
-                    return Err(format!("expected UVW[3] at row {row}, got {}", slice.len()));
-                }
-                Ok([slice[0], slice[1], slice[2]])
-            }
-            _ => Err(format!("missing DOUBLE UVW cell at row {row}")),
-        })
-        .collect()
-}
-
-pub(super) fn extract_weight_slice(
-    cell: Option<&ArrayValue>,
-    n_corr: usize,
-    observed: bool,
-    out: &mut Vec<f32>,
-) -> Result<(), String> {
-    out.clear();
-    let Some(cell) = cell else {
-        return Err("missing PlotMS WEIGHT/SIGMA cell".into());
-    };
-    let values = float_axis_values(cell, n_corr, if observed { "SIGMA" } else { "WEIGHT" })?;
-    for v in values {
-        let w = if observed {
-            casa_mstransform::weight_from_sigma(v as f32)
-        } else {
-            v as f32
-        };
-        out.push(w);
-    }
-    Ok(())
-}
-
 pub(super) fn physical_data_column(ms: &MeasurementSet, col: MsDataColumn) -> &'static str {
     match col {
+        MsDataColumn::Model => "MODEL_DATA",
         MsDataColumn::Corrected
         | MsDataColumn::CorrectedMinusModel
         | MsDataColumn::CorrectedDivModel
@@ -545,220 +496,26 @@ impl<'a> FallbackReader<'a> {
                     .weight
                     .as_ref()
                     .ok_or_else(|| "missing PlotMS WEIGHT column".to_string())?;
-                extract_weight_slice(Some(&*col.get(slot)?), n_corr, false, out)
+                super::time_spectra_io::extract_weight_slice(
+                    Some(&*col.get(slot)?),
+                    n_corr,
+                    false,
+                    out,
+                )
             }
             WeightKind::Observed => {
                 let col = self
                     .sigma
                     .as_ref()
                     .ok_or_else(|| "missing PlotMS SIGMA column".to_string())?;
-                extract_weight_slice(Some(&*col.get(slot)?), n_corr, true, out)
+                super::time_spectra_io::extract_weight_slice(
+                    Some(&*col.get(slot)?),
+                    n_corr,
+                    true,
+                    out,
+                )
             }
         }
-    }
-}
-
-pub(super) struct SeriesStats {
-    pub(super) label: String,
-    pub(super) color_group: String,
-    pub(super) points: usize,
-    pub(super) bounds: [(f64, f64); 2],
-    pub(super) layer: PlotLayerData,
-}
-
-struct TempSeries {
-    label: String,
-    color_group: String,
-    writer: BufWriter<File>,
-    points: usize,
-    bounds: Option<[(f64, f64); 2]>,
-}
-
-impl TempSeries {
-    fn new(label: String, color_group: String) -> Result<Self, String> {
-        let file = tempfile::tempfile().map_err(|e| e.to_string())?;
-        Ok(Self {
-            label,
-            color_group,
-            writer: BufWriter::with_capacity(SERIES_BUFFER_BYTES, file),
-            points: 0,
-            bounds: None,
-        })
-    }
-
-    fn push(&mut self, x_raw: f64, x_scaled: f64, y: f64) -> Result<(), String> {
-        self.writer
-            .write_all(&x_scaled.to_le_bytes())
-            .and_then(|()| self.writer.write_all(&y.to_le_bytes()))
-            .map_err(|e| e.to_string())?;
-        update_bounds(&mut self.bounds, x_raw, y);
-        self.points += 1;
-        Ok(())
-    }
-}
-
-pub(super) struct SeriesSink<'w>(SeriesSinkInner<'w>);
-
-enum SeriesSinkInner<'w> {
-    Single {
-        writer: &'w mut PlotPayloadWriter,
-        start: u64,
-        points: usize,
-        bounds: Option<[(f64, f64); 2]>,
-    },
-    Multi {
-        writer: &'w mut PlotPayloadWriter,
-        series: BTreeMap<String, TempSeries>,
-    },
-}
-
-impl<'w> SeriesSink<'w> {
-    pub(super) fn new(writer: &'w mut PlotPayloadWriter, multi: bool) -> Self {
-        Self(if multi {
-            SeriesSinkInner::Multi {
-                writer,
-                series: BTreeMap::new(),
-            }
-        } else {
-            let start = writer.position();
-            SeriesSinkInner::Single {
-                writer,
-                start,
-                points: 0,
-                bounds: None,
-            }
-        })
-    }
-
-    pub(super) fn write_point(
-        &mut self,
-        key: &str,
-        label: &str,
-        color_group: &str,
-        x_raw: f64,
-        x_scaled: f64,
-        y: f64,
-    ) -> Result<(), String> {
-        match &mut self.0 {
-            SeriesSinkInner::Single {
-                writer,
-                points,
-                bounds,
-                ..
-            } => {
-                writer
-                    .f64(x_scaled)
-                    .and_then(|()| writer.f64(y))
-                    .map_err(|e| e.to_string())?;
-                update_bounds(bounds, x_raw, y);
-                *points += 1;
-                Ok(())
-            }
-            SeriesSinkInner::Multi { series, .. } => {
-                let entry = match series.get_mut(key) {
-                    Some(entry) => entry,
-                    None => series
-                        .entry(key.to_string())
-                        .or_insert(TempSeries::new(label.to_string(), color_group.to_string())?),
-                };
-                entry.push(x_raw, x_scaled, y)
-            }
-        }
-    }
-
-    pub(super) fn finish(self) -> Result<Vec<SeriesStats>, String> {
-        match self.0 {
-            SeriesSinkInner::Single {
-                start,
-                points,
-                bounds,
-                ..
-            } => {
-                let Some(bounds) = bounds else {
-                    return Ok(Vec::new());
-                };
-                Ok(vec![SeriesStats {
-                    label: "All data".into(),
-                    color_group: "all".into(),
-                    points,
-                    bounds,
-                    layer: make_layer(start, points),
-                }])
-            }
-            SeriesSinkInner::Multi { writer, series } => {
-                let mut out = Vec::new();
-                let mut copy_buf = vec![0u8; SERIES_BUFFER_BYTES];
-                for (_, entry) in series {
-                    let Some(bounds) = entry.bounds else {
-                        continue;
-                    };
-                    let mut file = entry
-                        .writer
-                        .into_inner()
-                        .map_err(|e| e.into_error().to_string())?;
-                    file.rewind().map_err(|e| e.to_string())?;
-                    let mut reader = BufReader::with_capacity(SERIES_BUFFER_BYTES, file);
-                    let start = writer.position();
-                    loop {
-                        let read = reader.read(&mut copy_buf).map_err(|e| e.to_string())?;
-                        if read == 0 {
-                            break;
-                        }
-                        write_bytes(writer, &copy_buf[..read])?;
-                    }
-                    out.push(SeriesStats {
-                        color_group: entry.color_group,
-                        label: entry.label,
-                        points: entry.points,
-                        bounds,
-                        layer: make_layer(start, entry.points),
-                    });
-                }
-                Ok(out)
-            }
-        }
-    }
-}
-
-fn write_bytes(writer: &mut PlotPayloadWriter, bytes: &[u8]) -> Result<(), String> {
-    let (chunks, rem) = bytes.as_chunks::<8>();
-    if !rem.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unaligned streamed coordinate buffer",
-        )
-        .to_string());
-    }
-    for &word in chunks {
-        writer
-            .f64(f64::from_le_bytes(word))
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-fn update_bounds(bounds: &mut Option<[(f64, f64); 2]>, x: f64, y: f64) {
-    let [lo, hi] = bounds.get_or_insert([(x, f64::NAN); 2]);
-    lo.0 = lo.0.min(x);
-    hi.0 = hi.0.max(x);
-    if y.is_finite() {
-        lo.1 = lo.1.min(y);
-        hi.1 = hi.1.max(y);
-    }
-}
-
-fn make_layer(start: u64, points: usize) -> PlotLayerData {
-    let view = |offset| {
-        plot_array_view(
-            start + offset,
-            vec![points as u64],
-            vec![16],
-            PlotArrayDtype::F64Le,
-        )
-    };
-    PlotLayerData::Points {
-        x: view(0),
-        y: view(8),
     }
 }
 
@@ -1170,15 +927,27 @@ impl Plan {
         let plot = &spec.plots[0];
         let avgtime = plot.averaging.avgtime.expect("checked by eligible");
         let inf_avgtime = avgtime.is_infinite() && avgtime.is_sign_positive();
-        let (use_field, use_scan) = (!plot.averaging.avgfield, !plot.averaging.avgscan);
+        let (use_field, use_scan, use_baseline) = (
+            !plot.averaging.avgfield,
+            !plot.averaging.avgscan,
+            !plot.averaging.avgbaseline,
+        );
         let iter_spw = plot.iteration.iteraxis.is_some();
         let slot_budget = batch_slot_budget(false, false);
         let table = ms.main_table();
         let rows = input.row_order;
         let ids = selected_i32_values(table, "DATA_DESC_ID", rows)?;
         let flags = selected_bool_values(table, "FLAG_ROW", rows)?;
-        let ant1 = selected_i32_values(table, "ANTENNA1", rows)?;
-        let ant2 = selected_i32_values(table, "ANTENNA2", rows)?;
+        let ant1 = if use_baseline {
+            selected_i32_values(table, "ANTENNA1", rows)?
+        } else {
+            vec![0; rows.len()]
+        };
+        let ant2 = if use_baseline {
+            selected_i32_values(table, "ANTENNA2", rows)?
+        } else {
+            vec![0; rows.len()]
+        };
         let cols = BucketCols {
             ids: &ids,
             flags: &flags,
@@ -1190,7 +959,7 @@ impl Plan {
         };
         let mut loader = ShapeLoader::new(ms, spec, need_freq, false)?;
         let (mut shapes, mut dd_info) = (HashMap::new(), Vec::new());
-        let mut dims = ScopeDims::new(use_field, use_scan);
+        let mut dims = ScopeDims::new(use_field, use_scan, use_baseline);
         let mut tbounds = TimeBounds::default();
         let mut valid_rows = 0usize;
         for (slot, &id) in ids.iter().enumerate() {

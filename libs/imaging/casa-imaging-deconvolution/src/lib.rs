@@ -43,6 +43,10 @@ mod mem;
 mod model_lifecycle;
 mod model_storage;
 mod multiscale;
+#[cfg(target_arch = "aarch64")]
+mod neon;
+#[cfg(target_arch = "aarch64")]
+mod neon_taylor;
 mod noise;
 mod normal_state;
 mod normal_values;
@@ -53,6 +57,10 @@ mod refresh;
 mod scales;
 mod solver;
 mod taylor;
+mod taylor_dispatch;
+mod taylor_extrema;
+mod taylor_f64;
+mod taylor_window;
 
 pub use major_cycle::{
     FinalNormalDomainState, FinalNormalState, FinalNormalStateCoefficientTerm,

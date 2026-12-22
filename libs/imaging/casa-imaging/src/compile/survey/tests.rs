@@ -94,12 +94,44 @@ fn a_survey_charges_the_selected_pb_antenna_bitmap() {
     };
     let ordinary = run(false);
     let tracked = run(true);
+    let uvw_staging = observation
+        .estimate(&AccessRequest {
+            partitions: vec![id],
+            data_group: "base".into(),
+            roles: Roles {
+                values: false,
+                flags: false,
+                weights: false,
+                uvw: true,
+                time_centroid: false,
+                interval: false,
+                exposure: false,
+                scan: false,
+            },
+            weights: WeightRequest::Stored,
+            channels: 0..1,
+            times: TimeSelection::All,
+            fields: casa_observation::FieldSelection::All,
+            correlations: CorrelationRequest {
+                deliver: Deliver::All,
+                flags_from: FlagsFrom::Delivered,
+            },
+            grouping: Grouping::None,
+            batch_bytes: usize::MAX,
+        })
+        .unwrap()
+        .partitions[0]
+        .io_staging_bytes;
     assert_eq!(ordinary.value.pb_antennas.capacity(), 0);
     assert_eq!(tracked.value.pb_antennas.len(), catalogue.antennas.len());
     assert!(tracked.value.pb_antennas.iter().any(|selected| *selected));
     let extra = tracked.reservation.memory() - ordinary.reservation.memory();
     let held = tracked.value.pb_antennas.capacity() * size_of::<bool>();
-    assert_eq!(extra, held as u64, "the survey charges its retained bitmap");
+    assert_eq!(
+        extra,
+        (held + uvw_staging) as u64,
+        "the survey charges its retained bitmap and UVW decode staging"
+    );
 }
 
 /// A stored row's NaN coordinates are invalid input, not evidence of

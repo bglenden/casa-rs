@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use casa_core::Complex32;
 use casa_tables::Table;
+use ndarray::ShapeBuilder;
 
 use crate::execute::{
     ApplyExecutionError, CalibrationGrid, CalibrationSolution, DelayGrid, GainGrid,
@@ -173,13 +174,35 @@ impl ComplexSolution {
     }
 
     pub(crate) fn into_gain_grid(self) -> GainGrid {
-        let shape = ndarray::IxDyn(&[self.receptors, self.channels]);
+        let (receptors, channels) = (self.receptors, self.channels);
+        let shape = ndarray::IxDyn(&[receptors, channels]).f();
+        if receptors <= 1 || channels <= 1 {
+            return GainGrid {
+                receptor_count: receptors,
+                channel_count: channels,
+                values: ndarray::ArrayD::from_shape_vec(shape.clone(), self.values)
+                    .expect("gain dimensions"),
+                flags: ndarray::ArrayD::from_shape_vec(shape, self.flags).expect("flag dimensions"),
+            };
+        }
+        // `ComplexSolution` stores `[receptor * channels + channel]`; transpose
+        // into Fortran layout `[receptor + channel * receptors]` so
+        // `GainGrid::as_fortran_slices()` succeeds on multi-channel grids.
+        let mut values = Vec::with_capacity(receptors * channels);
+        let mut flags = Vec::with_capacity(receptors * channels);
+        for channel in 0..channels {
+            for receptor in 0..receptors {
+                let index = receptor * channels + channel;
+                values.push(self.values[index]);
+                flags.push(self.flags[index]);
+            }
+        }
         GainGrid {
-            receptor_count: self.receptors,
-            channel_count: self.channels,
-            values: ndarray::ArrayD::from_shape_vec(shape.clone(), self.values)
+            receptor_count: receptors,
+            channel_count: channels,
+            values: ndarray::ArrayD::from_shape_vec(shape.clone(), values)
                 .expect("gain dimensions"),
-            flags: ndarray::ArrayD::from_shape_vec(shape, self.flags).expect("flag dimensions"),
+            flags: ndarray::ArrayD::from_shape_vec(shape, flags).expect("flag dimensions"),
         }
     }
 
