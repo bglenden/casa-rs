@@ -260,6 +260,20 @@ pub enum Residency {
     },
 }
 
+/// How much optional Metal `M = 22` Spheroidal SVD device memory (`svd_lo +
+/// 32 MiB hi_hash` and `FC_SVD22_MODEL`) a pass admits within `OwnerBytes`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MetalSvdAdmission {
+    /// Decline `svd22` and `FC_SVD22_MODEL` pre-dispatch (`0` extra SVD bytes).
+    None,
+    /// Admit `svd22` grid accumulators (`svd_lo + 32 MiB hi_hash + table`)
+    /// without pre-convolving `FC_SVD22_MODEL`.
+    GridOnly,
+    /// Admit both `svd22` grid accumulators and `FC_SVD22_MODEL` when eligible.
+    #[default]
+    GridAndModel,
+}
+
 /// What one wave of a pass holds in memory, for [`Residency::plan`].
 #[derive(Clone, Copy)]
 pub struct WaveDemand<'a> {
@@ -338,18 +352,48 @@ impl WaveDemand<'_> {
     /// ([`super::source_block_bytes`]).
     #[must_use]
     pub fn bytes(&self, planes: u32) -> u64 {
-        self.owners(planes).total()
+        self.bytes_with_svd(planes, MetalSvdAdmission::GridAndModel)
+    }
+
+    /// Bytes a wave of `planes` planes holds under an explicit Metal `svd22`
+    /// admission tier (`svd`).
+    #[must_use]
+    pub fn bytes_with_svd(&self, planes: u32, svd: MetalSvdAdmission) -> u64 {
+        self.owners_with_svd(planes, svd).total()
+    }
+
+    /// Largest [`MetalSvdAdmission`] tier whose [`Self::bytes_with_svd`] fits
+    /// `budget` (`MetalSvdAdmission::None` on CPU passes).
+    #[must_use]
+    pub fn plan_metal_svd(&self, planes: u32, budget: u64) -> MetalSvdAdmission {
+        if self.backend != BackendChoice::Metal {
+            return MetalSvdAdmission::None;
+        }
+        if self.bytes_with_svd(planes, MetalSvdAdmission::GridAndModel) <= budget {
+            MetalSvdAdmission::GridAndModel
+        } else if self.bytes_with_svd(planes, MetalSvdAdmission::GridOnly) <= budget {
+            MetalSvdAdmission::GridOnly
+        } else {
+            MetalSvdAdmission::None
+        }
     }
 
     /// Charge the owners of the largest simultaneous stage. Sequential
     /// stages reuse one admission, so their individual maxima cannot be added.
     #[must_use]
     pub fn owners(&self, planes: u32) -> crate::OwnerBytes {
+        self.owners_with_svd(planes, MetalSvdAdmission::GridAndModel)
+    }
+
+    /// Charge the owners of the largest simultaneous stage under an explicit
+    /// Metal `svd22` admission tier (`svd`).
+    #[must_use]
+    pub fn owners_with_svd(&self, planes: u32, svd: MetalSvdAdmission) -> crate::OwnerBytes {
         use crate::OwnerBytes;
         let per_domain = self
             .domains
             .iter()
-            .map(|domain| self.domain_demand(domain, planes))
+            .map(|domain| self.domain_demand(domain, planes, svd))
             .collect::<Vec<_>>();
         let row_work_all: u64 = per_domain.iter().map(|d| d.row_work).sum();
         let preparing = OwnerBytes {
@@ -409,7 +453,12 @@ impl WaveDemand<'_> {
         };
         let gridding = OwnerBytes {
             workers: workers + row_work_all,
-            grids: tiles + preparing.grids + per_domain.iter().map(|d| d.weight_sums).sum::<u64>(),
+            grids: tiles
+                + preparing.grids
+                + per_domain
+                    .iter()
+                    .map(|d| d.svd_model + d.weight_sums)
+                    .sum::<u64>(),
             visibilities: chunks + direct_savemodel_bytes,
             ..Default::default()
         };
@@ -470,6 +519,18 @@ impl WaveDemand<'_> {
     ///   default chunks therefore never fails for want of more.
     #[must_use]
     pub fn plan_chunks(&self, planes: u32, budget: u64, sink: bool) -> (usize, usize) {
+        self.plan_chunks_with_svd(planes, budget, sink, MetalSvdAdmission::GridAndModel)
+    }
+
+    /// As [`Self::plan_chunks`], evaluating wave bytes under `svd`.
+    #[must_use]
+    pub fn plan_chunks_with_svd(
+        &self,
+        planes: u32,
+        budget: u64,
+        sink: bool,
+        svd: MetalSvdAdmission,
+    ) -> (usize, usize) {
         let default = (super::CHUNK_PLACEMENTS, 1);
         if !self
             .domains
@@ -500,15 +561,87 @@ impl WaveDemand<'_> {
                     chunk_sets,
                     ..*self
                 }
-                .bytes(planes)
+                .bytes_with_svd(planes, svd)
                     <= budget
             })
             .unwrap_or(default)
     }
 
+    /// Actual initial Metal `svd22` grid bytes (`svd_lo + 32 MiB hi_hash + table`)
+    /// and pre-convolved `FC_SVD22_MODEL` bytes for `domain` over `planes` planes
+    /// under `svd`.
+    fn domain_svd_bytes(
+        &self,
+        domain: &PassDomain<'_>,
+        planes: u32,
+        acc_half_plane: bool,
+        model_half_plane: bool,
+        svd: MetalSvdAdmission,
+    ) -> (u64, u64) {
+        if self.backend != BackendChoice::Metal || svd == MetalSvdAdmission::None || planes == 0 {
+            return (0, 0);
+        }
+        let operator = domain.operator;
+        let cf = operator.cf();
+        let tuning = casa_imaging_metal::MetalTuning::default();
+        let model_layout = (self.with_model && svd == MetalSvdAdmission::GridAndModel).then(|| {
+            let model_planes = planes
+                .saturating_add(2 * domain.resampler.model_halo(self.native_spacing_hz))
+                .min(self.planes());
+            let range = PlaneRange::new(0, model_planes);
+            if model_half_plane {
+                operator.accumulator_layout_half_plane(range, None, ModeSet::DATA)
+            } else {
+                operator.accumulator_layout(range, None, ModeSet::DATA)
+            }
+        });
+        let mut svd_grid = 0_u64;
+        let mut svd_model = 0_u64;
+        let mut charge_owner = |range: PlaneRange, tile: Option<Tile>| {
+            let layout = if acc_half_plane {
+                operator.accumulator_layout_half_plane(range, tile, self.modes)
+            } else {
+                operator.accumulator_layout(range, tile, self.modes)
+            };
+            svd_grid =
+                svd_grid.saturating_add(casa_imaging_metal::svd22_extra_bytes(cf, &layout, tuning));
+            if let Some(ml) = model_layout.as_ref() {
+                svd_model = svd_model.max(casa_imaging_metal::svd22_model_extra_bytes(
+                    cf, &layout, ml, tuning,
+                ));
+            }
+        };
+        match &domain.partition {
+            Partition::Planes { owners } => {
+                let p = planes as usize;
+                let effective = (*owners).clamp(1, p);
+                for owner in 0..effective {
+                    let start = (owner * p / effective) as u32;
+                    let end = ((owner + 1) * p / effective) as u32;
+                    charge_owner(PlaneRange::new(start, end), None);
+                }
+            }
+            Partition::Regions { regions, halo } => {
+                let range = PlaneRange::new(0, planes);
+                for region in regions {
+                    charge_owner(
+                        range,
+                        Some(region_tile(operator, region, *halo, acc_half_plane)),
+                    );
+                }
+            }
+        }
+        (svd_grid, svd_model)
+    }
+
     /// What `domain` holds at each stage of a wave of `planes` planes
     /// ([`Self::bytes`]).
-    fn domain_demand(&self, domain: &PassDomain<'_>, planes: u32) -> DomainDemand {
+    fn domain_demand(
+        &self,
+        domain: &PassDomain<'_>,
+        planes: u32,
+        svd: MetalSvdAdmission,
+    ) -> DomainDemand {
         let operator = domain.operator;
         let precision = operator.precision();
         let one = PlaneRange::single(0);
@@ -538,6 +671,8 @@ impl WaveDemand<'_> {
                     cpu_extra(tile)
                 }
         };
+        let (svd_grid, svd_model) =
+            self.domain_svd_bytes(domain, planes, acc_half_plane, model_half_plane, svd);
         let extra = if self.backend == BackendChoice::Metal {
             let extra = |tile| {
                 let layout = acc_layout(tile);
@@ -551,6 +686,7 @@ impl WaveDemand<'_> {
                     .map(|region| extra(Some(region_tile(operator, region, *halo, acc_half_plane))))
                     .sum(),
             }) * planes_u64
+                + svd_grid
         } else {
             0
         };
@@ -671,6 +807,7 @@ impl WaveDemand<'_> {
             keep_transform_workers,
             row_work,
             models,
+            svd_model,
             model_prepare_scratch,
             owner_scratch,
             weight_sums,
@@ -779,6 +916,7 @@ struct DomainDemand {
     keep_transform_workers: bool,
     row_work: u64,
     models: u64,
+    svd_model: u64,
     model_prepare_scratch: u64,
     owner_scratch: u64,
     weight_sums: u64,

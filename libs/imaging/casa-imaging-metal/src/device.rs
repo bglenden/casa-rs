@@ -313,7 +313,10 @@ impl Device {
             return Ok((buf, *ratio));
         }
         let (table, ratio) = crate::backend::svd_grid::build_svd_tables_and_ratio();
-        let mut buf = self.buffer(size_of_val(&table))?;
+        // Process-singleton immutable constant table (2,448 B) lives for the
+        // process alongside `MTLLibrary` and PSOs, so it is excluded from
+        // per-run `LIVE_BYTES` (`device_bytes()`).
+        let mut buf = self.alloc_buffer(size_of_val(&table), false)?;
         buf.slice_mut::<crate::backend::svd_grid::SvdTablesGpu>(1)[0] = table;
         let (buf, ratio) = self.svd_tables.get_or_init(|| (buf, ratio));
         Ok((buf, *ratio))
@@ -440,6 +443,10 @@ impl Device {
     /// A zeroed buffer of at least `bytes` (never empty) in memory the host
     /// and the device share.
     pub(crate) fn buffer(&self, bytes: usize) -> Result<Buffer, OperatorError> {
+        self.alloc_buffer(bytes, true)
+    }
+
+    fn alloc_buffer(&self, bytes: usize, tracked: bool) -> Result<Buffer, OperatorError> {
         let length = bytes.max(16);
         let failure = OperatorError::Device(DeviceFailure::Allocation {
             bytes: length as u64,
@@ -454,8 +461,14 @@ impl Device {
         // SAFETY: the buffer was just allocated with `length` bytes and no
         // command uses it yet.
         unsafe { raw.contents().cast::<u8>().as_ptr().write_bytes(0, length) };
-        LIVE_BYTES.fetch_add(length as u64, Ordering::Relaxed);
-        Ok(Buffer { raw, bytes: length })
+        if tracked {
+            LIVE_BYTES.fetch_add(length as u64, Ordering::Relaxed);
+        }
+        Ok(Buffer {
+            raw,
+            bytes: length,
+            tracked,
+        })
     }
 }
 
@@ -503,6 +516,7 @@ fn qualifies(device: &ProtocolObject<dyn MTLDevice>) -> bool {
 pub(crate) struct Buffer {
     pub raw: Retained<ProtocolObject<dyn MTLBuffer>>,
     pub bytes: usize,
+    tracked: bool,
 }
 
 // SAFETY: `MTLBuffer` objects are thread-safe, and a command buffer retains
@@ -517,7 +531,9 @@ unsafe impl Sync for Buffer {}
 
 impl Drop for Buffer {
     fn drop(&mut self) {
-        LIVE_BYTES.fetch_sub(self.bytes as u64, Ordering::Relaxed);
+        if self.tracked {
+            LIVE_BYTES.fetch_sub(self.bytes as u64, Ordering::Relaxed);
+        }
     }
 }
 

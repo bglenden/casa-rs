@@ -43,6 +43,9 @@ use fixture::{
     prediction_rows_at, prediction_shape, sparse_model, try_run_on, window_of_for,
 };
 
+#[path = "pass_memory_cases/metal_svd22.rs"]
+mod metal_svd22;
+
 #[global_allocator]
 static HEAP: CountingHeap = CountingHeap;
 
@@ -51,6 +54,8 @@ struct CountingHeap;
 
 static LIVE: AtomicU64 = AtomicU64::new(0);
 static PEAK: AtomicU64 = AtomicU64::new(0);
+static PEAK_DEVICE: AtomicU64 = AtomicU64::new(0);
+static PEAK_COMBINED: AtomicU64 = AtomicU64::new(0);
 static MEASURING: AtomicBool = AtomicBool::new(false);
 
 // SAFETY: every method forwards to `System` with the caller's arguments and
@@ -106,6 +111,9 @@ fn grow(bytes: u64) {
 fn observe(live: u64) {
     if MEASURING.load(Ordering::Relaxed) {
         PEAK.fetch_max(live, Ordering::Relaxed);
+        let dev = casa_imaging_metal::device_bytes();
+        PEAK_DEVICE.fetch_max(dev, Ordering::Relaxed);
+        PEAK_COMBINED.fetch_max(live.saturating_add(dev), Ordering::Relaxed);
     }
 }
 
@@ -1038,6 +1046,7 @@ fn per_field_cube_weight_counting_law(axis: SpectralAxis, padding: u32) {
             native_spacing_hz: 1.0e4,
             backend: BackendChoice::Cpu,
             metal_stage_timing: false,
+            metal_svd: casa_imaging_runtime::pass::MetalSvdAdmission::GridAndModel,
             weights: None,
             cube_weights: None,
             chunk_placements: CHUNK_PLACEMENTS,
@@ -1162,6 +1171,7 @@ fn verify_stored_cube_wave(
         native_spacing_hz: 1.0e4,
         backend: BackendChoice::Cpu,
         metal_stage_timing: false,
+        metal_svd: casa_imaging_runtime::pass::MetalSvdAdmission::GridAndModel,
         weights: None,
         cube_weights: Some(store),
         chunk_placements: CHUNK_PLACEMENTS,
@@ -1353,6 +1363,7 @@ fn measure_writing_pass(
         native_spacing_hz: 1.0e4,
         backend,
         metal_stage_timing: false,
+        metal_svd: casa_imaging_runtime::pass::MetalSvdAdmission::GridAndModel,
         weights: None,
         cube_weights: None,
         chunk_placements,

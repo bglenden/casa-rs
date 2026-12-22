@@ -61,10 +61,13 @@ kept in git at the location above as a record, not a binding document.
    factors) live in the operator's kernel contract: the `Placement`,
    `SampleBlock` and `GridBackend` rustdoc (the plan's section 5.3 records
    the design as landed).
-2. **One pass.** Every major cycle re-traverses the selected MeasurementSet
-   through `MajorCyclePass` and grids residual samples. No replay cache of
-   visibility-independent factors is retained; a bounded tap-plan cache may be
-   added later only as a measured execution strategy over the same operator.
+2. **One pass.** Every major cycle executes through `MajorCyclePass` over the
+   same `MeasurementOperator` and grids residual samples. As a measured
+   execution strategy, bounded cross-cycle `BlockCache` (compact observation
+   blocks) and `WeightCache` (kept imaging weights) may retain visibility and
+   weight state in RAM across major cycles within the `HostResources` /
+   `OwnerBytes` admission budget, falling back cleanly to streaming when
+   unadmitted.
 3. **One driver.** `casa-imaging-deconvolution` owns the minor-cycle driver,
    the controller (thresholds, `cycleniter`, convergence and divergence rules)
    and a `Solver` trait with Hogbom, Clark, multiscale and Taylor

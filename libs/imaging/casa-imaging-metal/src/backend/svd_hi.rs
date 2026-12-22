@@ -14,19 +14,16 @@ use super::svd_grid::{
     M22_MODES, SVD22_MODES, SvdBuffers, SvdGridState, SvdLayout, SvdPublishInfo,
 };
 use crate::device::Buffer;
+use crate::svd_budget::SVD22_TABLES_BYTES;
+pub(super) use crate::svd_budget::{SVD22_HI_HASH_BYTES, SVD22_HI_HASH_SLOTS};
 
 const TAPS: usize = SPHEROIDAL_SUPPORT as usize;
 const TWO_POW_32_F64: f64 = 4_294_967_296.0;
 
 /// Byte cap for lazy promotion to a dense `hi` buffer (`8.0 GiB`, matching M15 W1).
 pub(super) const SVD22_DENSE_HI_TOTAL_CAP: u64 = 8 * 1024 * 1024 * 1024;
-/// Slot count of the sparse atomic `hi` hash table (must match `kernels.metal`).
-pub(super) const SVD22_HI_HASH_SLOTS: usize = 1 << 22;
 /// Promote sparse `hi_hash` to dense `hi` at 50% load when memory caps allow.
 pub(super) const SVD22_HI_PROMOTE_SLOTS: usize = SVD22_HI_HASH_SLOTS / 2;
-/// Total device bytes of `(hi_keys, hi_vals, hi_meta)` (`32 MiB + 16 B`).
-pub(super) const SVD22_HI_HASH_BYTES: u64 =
-    (SVD22_HI_HASH_SLOTS * 2 * size_of::<u32>() + 16) as u64;
 
 /// High-word storage for the signed `V = hi * 2^32 + lo` (`lo: i32`) SVD accumulator.
 pub(super) enum SvdHiBuffers {
@@ -83,16 +80,17 @@ pub(super) fn drain_hi_log(svd_state: &mut SvdGridState) -> Result<bool, Operato
     }
     let keys_s = keys.slice_mut::<u32>(SVD22_HI_HASH_SLOTS);
     let vals_s = vals.slice_mut::<i32>(SVD22_HI_HASH_SLOTS);
-    merge_and_zero_hi_hash(keys_s, vals_s, &mut svd_state.sparse_hi);
+    let merge_res = merge_and_zero_hi_hash(keys_s, vals_s, &mut svd_state.sparse_hi);
     meta_s[0] = 0;
     meta_s[1] = 0;
     tracing::info!(
         used,
         overflow,
+        host_overflow = merge_res.is_err(),
         sparse_entries = svd_state.sparse_hi.len(),
         "metal svd22 drained sparse hi"
     );
-    if overflow != 0 {
+    if overflow != 0 || merge_res.is_err() {
         svd_state.hi_overflowed = true;
         return Err(svd_hi_overflow_err());
     }
@@ -123,46 +121,62 @@ fn drain_hi_log_shared(
     let vals_s = unsafe {
         std::slice::from_raw_parts_mut(vals.contents().cast::<i32>().as_ptr(), SVD22_HI_HASH_SLOTS)
     };
-    merge_and_zero_hi_hash(keys_s, vals_s, sparse_hi);
+    let merge_res = merge_and_zero_hi_hash(keys_s, vals_s, sparse_hi);
     meta_s[0] = 0;
     meta_s[1] = 0;
     tracing::info!(
         used,
         overflow,
+        host_overflow = merge_res.is_err(),
         sparse_entries = sparse_hi.len(),
         shared = true,
         "metal svd22 drained sparse hi"
     );
-    if overflow != 0 {
+    if overflow != 0 || merge_res.is_err() {
         return Err(svd_hi_overflow_err());
     }
     Ok(true)
 }
 
-fn merge_and_zero_hi_hash(keys: &mut [u32], vals: &mut [i32], sparse_hi: &mut HashMap<u32, i64>) {
+fn merge_and_zero_hi_hash(
+    keys: &mut [u32],
+    vals: &mut [i32],
+    sparse_hi: &mut HashMap<u32, i64>,
+) -> Result<(), OperatorError> {
+    let mut overflowed = false;
     for (k, v) in keys.iter_mut().zip(vals.iter_mut()) {
         if *k != 0 {
             let idx = *k - 1;
             let delta = i64::from(*v);
             *k = 0;
             *v = 0;
-            if delta != 0 {
+            if delta != 0 && !overflowed {
                 let entry = sparse_hi.entry(idx).or_insert(0);
-                *entry = entry.saturating_add(delta);
-                if *entry == 0 {
-                    sparse_hi.remove(&idx);
+                match entry.checked_add(delta) {
+                    Some(0) => {
+                        sparse_hi.remove(&idx);
+                    }
+                    Some(sum) => *entry = sum,
+                    None => overflowed = true,
                 }
             }
         }
     }
+    if overflowed {
+        return Err(svd_hi_overflow_err());
+    }
+    Ok(())
 }
 
 /// Promote a busy `Sparse` `hi_hash` accumulator to a dense `hi: atomic_int`
-/// buffer without reallocating or copying `lo`, if byte and working-set caps allow.
+/// buffer without reallocating or copying `lo`, if byte, admitted, and
+/// working-set caps allow.
 pub(super) fn try_promote_to_dense(
     device: &crate::device::Device,
     dims: GridDims,
     svd_state: &mut SvdGridState,
+    svd_budget: Option<u64>,
+    active_model_bytes: u64,
 ) -> Result<bool, OperatorError> {
     if svd_state.buffers.has_dense_hi() {
         return Ok(false);
@@ -173,7 +187,12 @@ pub(super) fn try_promote_to_dense(
     let allocated = device.device.currentAllocatedSize() as u64;
     let max_buf = device.device.maxBufferLength() as u64;
     let over_ws = working_set > 0 && allocated.saturating_add(lo_bytes) > (working_set * 3) / 4;
-    if total_bytes > SVD22_DENSE_HI_TOTAL_CAP || lo_bytes > max_buf || over_ws {
+    let peak_with_dense = total_bytes
+        .saturating_add(SVD22_HI_HASH_BYTES)
+        .saturating_add(SVD22_TABLES_BYTES)
+        .saturating_add(active_model_bytes);
+    let over_admitted = svd_budget.is_some_and(|budget| peak_with_dense > budget);
+    if total_bytes > SVD22_DENSE_HI_TOTAL_CAP || lo_bytes > max_buf || over_ws || over_admitted {
         tracing::info!(
             kind = ?svd_state.kind,
             planes = dims.planes,
@@ -184,7 +203,12 @@ pub(super) fn try_promote_to_dense(
             allocated,
             working_set,
             max_buf,
-            reason = "memory_budget",
+            admitted_svd_budget = svd_budget,
+            reason = if over_admitted {
+                "admitted_budget"
+            } else {
+                "memory_budget"
+            },
             "metal svd22 dense hi promotion skipped"
         );
         return Ok(false);
@@ -335,6 +359,8 @@ pub(super) fn finish_svd_publish(
     device: &crate::device::Device,
     grid: &Arc<MetalGrid>,
     info: SvdPublishInfo,
+    svd_budget: Option<u64>,
+    active_model_bytes: u64,
 ) -> Result<(), OperatorError> {
     let dims = grid.dims;
     let SvdPublishInfo {
@@ -360,7 +386,7 @@ pub(super) fn finish_svd_publish(
                 &bboxes,
             );
             if svd_state.sparse_hi.len() >= SVD22_HI_PROMOTE_SLOTS {
-                try_promote_to_dense(device, dims, svd_state)?;
+                try_promote_to_dense(device, dims, svd_state, svd_budget, active_model_bytes)?;
             }
         }
     } else if svd_state.hi_overflowed {
@@ -437,6 +463,7 @@ mod tests {
             gpols: 4,
             terms,
             tile_shape: [w as u32, h as u32],
+            is_full_grid: true,
         }
     }
 
@@ -449,14 +476,33 @@ mod tests {
         keys[3] = 99;
         vals[3] = -1;
         let mut map = HashMap::new();
-        merge_and_zero_hi_hash(&mut keys, &mut vals, &mut map);
+        merge_and_zero_hi_hash(&mut keys, &mut vals, &mut map).unwrap();
         assert_eq!(map.get(&41), Some(&2));
         assert_eq!(map.get(&98), Some(&-1));
         assert!(keys.iter().all(|&k| k == 0) && vals.iter().all(|&v| v == 0));
         keys[2] = 42;
         vals[2] = -2;
-        merge_and_zero_hi_hash(&mut keys, &mut vals, &mut map);
+        merge_and_zero_hi_hash(&mut keys, &mut vals, &mut map).unwrap();
         assert!(!map.contains_key(&41));
+
+        // Checked host `hi` overflow returns a typed error instead of saturating.
+        let mut ovf_map = HashMap::new();
+        ovf_map.insert(7, i64::MAX);
+        keys[0] = 8;
+        vals[0] = 1;
+        assert_eq!(
+            merge_and_zero_hi_hash(&mut keys, &mut vals, &mut ovf_map),
+            Err(svd_hi_overflow_err())
+        );
+        assert!(keys[0] == 0 && vals[0] == 0);
+
+        ovf_map.insert(9, i64::MIN);
+        keys[1] = 10;
+        vals[1] = -1;
+        assert_eq!(
+            merge_and_zero_hi_hash(&mut keys, &mut vals, &mut ovf_map),
+            Err(svd_hi_overflow_err())
+        );
 
         let d = mk_dims(16, 16, 1);
         let idx = ((8 * 16 + 8) * 8 * 22) as u32;
@@ -504,11 +550,16 @@ mod tests {
         };
         let d = mk_dims(16, 16, 1);
         let kind = SvdLayout::Dense { terms: 1 };
-        let mut state = super::super::svd_grid::try_allocate_svd_state(device, d, kind).unwrap();
+        let mut state =
+            super::super::svd_grid::try_allocate_svd_state(device, d, kind, None).unwrap();
         let idx = ((8 * 16 + 8) * 8 * 22) as u32;
         state.sparse_hi.insert(idx, 7);
         state.sparse_hi.insert(idx + 5, -3);
-        let promoted = try_promote_to_dense(device, d, &mut state).unwrap();
+        // Tight admitted budget cleanly skips dense promotion.
+        let skipped = try_promote_to_dense(device, d, &mut state, Some(1), 0).unwrap();
+        assert!(!skipped);
+        assert!(!state.buffers.has_dense_hi());
+        let promoted = try_promote_to_dense(device, d, &mut state, None, 0).unwrap();
         assert!(promoted);
         assert!(state.buffers.has_dense_hi());
         assert!(state.sparse_hi.is_empty());

@@ -108,7 +108,8 @@ impl MeasurementSetWriteSession<'_> {
             | MeasurementSetWriteSessionState::VariableArrayCreation { scalar_writers, .. } => {
                 scalar_writers.id(column)
             }
-            MeasurementSetWriteSessionState::Mutation { .. } => Err(not_creation()),
+            MeasurementSetWriteSessionState::Mutation { .. }
+            | MeasurementSetWriteSessionState::Finalized => Err(not_creation()),
         }
     }
 
@@ -167,7 +168,8 @@ impl MeasurementSetWriteSession<'_> {
             | MeasurementSetWriteSessionState::VariableArrayCreation { scalar_writers, .. } => {
                 Ok(scalar_writers)
             }
-            MeasurementSetWriteSessionState::Mutation { .. } => Err(not_creation()),
+            MeasurementSetWriteSessionState::Mutation { .. }
+            | MeasurementSetWriteSessionState::Finalized => Err(not_creation()),
         }
     }
 }

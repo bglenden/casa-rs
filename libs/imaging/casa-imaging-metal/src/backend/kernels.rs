@@ -72,6 +72,8 @@ struct SharedKernels {
     /// Heap address of the [`ConvolutionFunctionSet`] this store was built
     /// for, used to verify callers pass the same set across major cycles.
     cf_addr: usize,
+    /// True only when the underlying set is the canonical CASA `Spheroidal` CF.
+    is_canonical_spheroidal: bool,
     reserve: Reserve,
     state: RwLock<KernelState>,
 }
@@ -100,6 +102,7 @@ impl DeviceKernels {
     pub fn new(kernels: &dyn ConvolutionFunctionSet) -> Result<Self, OperatorError> {
         let device = Device::shared()?;
         let cf_addr = std::ptr::from_ref(kernels).cast::<()>() as usize;
+        let is_canonical_spheroidal = kernels.is_canonical_spheroidal();
         let footprint = kernels.tap_footprint();
         let reserve = Reserve {
             taps: usize::try_from(footprint.tap_bytes).expect("a kernel set's taps fit usize"),
@@ -124,6 +127,7 @@ impl DeviceKernels {
             inner: Arc::new(SharedKernels {
                 device,
                 cf_addr,
+                is_canonical_spheroidal,
                 reserve,
                 state: RwLock::new(state),
             }),
@@ -150,6 +154,10 @@ impl DeviceKernels {
 
     pub(super) fn matches_cf(&self, cf: &dyn ConvolutionFunctionSet) -> bool {
         std::ptr::from_ref(cf).cast::<()>() as usize == self.inner.cf_addr
+    }
+
+    pub(super) fn is_canonical_spheroidal(&self) -> bool {
+        self.inner.is_canonical_spheroidal
     }
 
     pub(super) fn device(&self) -> &'static Device {

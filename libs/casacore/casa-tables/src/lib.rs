@@ -311,6 +311,8 @@ pub mod streamed_tiled {
         install_streamed_tiled_shape_primitive_column, install_undefined_tiled_shape_column,
     };
 }
+#[doc(hidden)]
+pub use table::StagedTiledColumnClone;
 pub use table::{
     ArrayProbeError, ColumnAddition, ColumnBinding, ColumnCellIter, ColumnCellRef, ColumnChunkIter,
     ColumnOverride, ColumnOverrides, CompressedComplexArray, DataManagerKind, EncodedArrayAppend,
@@ -334,6 +336,22 @@ pub use table_path::{add_directory, lexical_absolute, strip_directory};
 /// of memory for an array in Fortran layout.
 fn casacore_order<T>(array: &ndarray::ArrayD<T>) -> impl Iterator<Item = &T> {
     array.t().into_iter()
+}
+
+static WRITE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Monotonic process-local epoch incremented on table and storage-manager writes.
+///
+/// Caches keyed by on-disk table state can include this epoch alongside
+/// directory fingerprints so same-millisecond in-process mutations always
+/// invalidate cached entries.
+pub fn write_epoch() -> u64 {
+    WRITE_EPOCH.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Advance the process-local table write epoch.
+pub fn bump_write_epoch() {
+    WRITE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
 /// Read the outer object type tag from a table directory's `table.dat`.
