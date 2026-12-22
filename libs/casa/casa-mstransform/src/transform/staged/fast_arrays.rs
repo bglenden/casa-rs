@@ -109,45 +109,82 @@ pub(super) struct FastArrayPath {
     legacy_totals: Vec<f64>,
 }
 
+fn rejection_reason(config: &FastArrayConfig<'_>) -> Option<&'static str> {
+    let standard_only = |names: &[&'static str]| {
+        names
+            .iter()
+            .all(|&name| name == "WEIGHT_SPECTRUM" || name == "SIGMA_SPECTRUM")
+    };
+    let has_spectra = !config.spectra_source.is_empty() || !config.spectra_output.is_empty();
+    if !config.writes_rows {
+        Some("writes_rows=false")
+    } else if config.copies_per_row != 1 {
+        Some("copies_per_row!=1")
+    } else if config.averaging_time {
+        Some("averaging_time")
+    } else if config.has_combination {
+        Some("has_combination")
+    } else if config.has_combined_grid {
+        Some("has_combined_grid")
+    } else if config.has_regrid {
+        Some("has_regrid")
+    } else if config.has_legacy_grid {
+        Some("has_legacy_grid")
+    } else if config.legacy_direct_band {
+        Some("legacy_direct_band")
+    } else if config.has_operation {
+        Some("has_operation")
+    } else if config.has_continuum {
+        Some("has_continuum")
+    } else if config.has_polarization {
+        Some("has_polarization")
+    } else if config.has_input_view {
+        Some("has_input_view")
+    } else if config.float_convolution {
+        Some("float_convolution")
+    } else if config.read_spectral_weights {
+        Some("read_spectral_weights")
+    } else if config.flag_category_defined {
+        Some("flag_category_defined")
+    } else if !standard_only(&config.spectra_source) {
+        Some("non_standard_spectra_source")
+    } else if !standard_only(&config.spectra_output) {
+        Some("non_standard_spectra_output")
+    } else if (config.task_average || config.legacy_channel_averaging) && has_spectra {
+        Some("channel_averaging_with_spectra")
+    } else if config.hanning
+        && (config.task_average
+            || config.legacy_channel_averaging
+            || config.legacy
+            || config.grammar != RowGrammar::Transform)
+    {
+        Some("hanning_unsupported_mode")
+    } else if config.task_average && config.legacy_channel_averaging {
+        Some("task_average_and_legacy_channel_averaging")
+    } else if config.task_average && config.splitting {
+        Some("task_average_and_splitting")
+    } else {
+        None
+    }
+}
+
 impl FastArrayPath {
     pub(super) fn try_new(
         config: &FastArrayConfig<'_>,
         visibility: &VisibilityColumns,
         write_session: &MeasurementSetWriteSession,
     ) -> Option<Self> {
-        let standard_only = |names: &[&'static str]| {
-            names
-                .iter()
-                .all(|&name| name == "WEIGHT_SPECTRUM" || name == "SIGMA_SPECTRUM")
+        let reject = |reason: &'static str| -> Option<Self> {
+            tracing::info!(
+                hanning = config.hanning,
+                flag_category_defined = config.flag_category_defined,
+                reason,
+                "mstransform FastArrayPath rejected"
+            );
+            None
         };
-        let has_spectra = !config.spectra_source.is_empty() || !config.spectra_output.is_empty();
-        if !config.writes_rows
-            || config.copies_per_row != 1
-            || config.averaging_time
-            || config.has_combination
-            || config.has_combined_grid
-            || config.has_regrid
-            || config.has_legacy_grid
-            || config.legacy_direct_band
-            || config.has_operation
-            || config.has_continuum
-            || config.has_polarization
-            || config.has_input_view
-            || config.float_convolution
-            || config.read_spectral_weights
-            || config.flag_category_defined
-            || !standard_only(&config.spectra_source)
-            || !standard_only(&config.spectra_output)
-            || ((config.task_average || config.legacy_channel_averaging) && has_spectra)
-            || (config.hanning
-                && (config.task_average
-                    || config.legacy_channel_averaging
-                    || config.legacy
-                    || config.grammar != RowGrammar::Transform))
-            || (config.task_average && config.legacy_channel_averaging)
-            || (config.task_average && config.splitting)
-        {
-            return None;
+        if let Some(reason) = rejection_reason(config) {
+            return reject(reason);
         }
         let copies = visibility.copies();
         if copies.is_empty()
@@ -155,7 +192,7 @@ impl FastArrayPath {
                 .iter()
                 .any(|copy| copy.source == OptionalMainColumn::LagData)
         {
-            return None;
+            return reject("empty_or_lag_data_copies");
         }
         let flag_id = write_session.array_column("FLAG").ok()?;
         let flag_category_id = write_session.array_column("FLAG_CATEGORY").ok()?;
@@ -168,7 +205,7 @@ impl FastArrayPath {
             .then(|| write_session.array_column("WEIGHT_SPECTRUM").ok())
             .flatten();
         if config.spectra_output.contains(&"WEIGHT_SPECTRUM") && write_weight_spec.is_none() {
-            return None;
+            return reject("missing_output_weight_spectrum");
         }
         let write_sigma_spec = config
             .spectra_output
@@ -176,7 +213,7 @@ impl FastArrayPath {
             .then(|| write_session.array_column("SIGMA_SPECTRUM").ok())
             .flatten();
         if config.spectra_output.contains(&"SIGMA_SPECTRUM") && write_sigma_spec.is_none() {
-            return None;
+            return reject("missing_output_sigma_spectrum");
         }
 
         let mut vis_cols = Vec::with_capacity(copies.len());
@@ -365,6 +402,10 @@ impl FastArrayPath {
             )
         };
         let Some(mut current_plan) = plan_at(0, self.last_corr) else {
+            tracing::info!(
+                batch_rows = input_rows.len(),
+                "mstransform FastArrayPath plan_next_strip returned None at offset 0"
+            );
             return Ok(0);
         };
         let Some(mut current_corr) = self.front.read_and_validate(
@@ -376,28 +417,60 @@ impl FastArrayPath {
             current_plan.raw_axes,
             legacy_mode && !current_plan.single_channel,
         ) else {
+            tracing::info!(
+                strip_rows = current_plan.end - current_plan.start,
+                span_len = current_plan.span_len,
+                "mstransform FastArrayPath read_and_validate returned None at offset 0"
+            );
             return Ok(0);
         };
         self.last_corr = Some(current_corr);
         let mut offset;
+        let mut strip_count = 0usize;
+        let mut min_strip_rows = usize::MAX;
+        let mut max_strip_rows = 0usize;
+        let mut early_exit: Option<&'static str> = None;
         loop {
             check_cancelled()?;
+            let current_rows = current_plan.end - current_plan.start;
+            strip_count += 1;
+            min_strip_rows = min_strip_rows.min(current_rows);
+            max_strip_rows = max_strip_rows.max(current_rows);
             let next_plan = plan_at(current_plan.end, self.last_corr);
+            let overlap = next_plan.as_ref().is_some_and(|next| {
+                current_rows >= PARALLEL_ROWS || next.end - next.start >= PARALLEL_ROWS
+            });
             let (stage_res, next_corr) = if let Some(next) = &next_plan {
-                let mut back = self.back.take().expect("double buffer present");
-                let (stage_res, next_corr) = std::thread::scope(|scope| {
-                    let reader = scope.spawn(|| {
-                        let got = back.read_and_validate(
-                            table,
-                            accessors,
-                            &input_rows[next.start..next.end],
-                            next.span_start,
-                            next.span_len,
-                            next.raw_axes,
-                            legacy_mode && !next.single_channel,
+                if overlap {
+                    let mut back = self.back.take().expect("double buffer present");
+                    let (stage_res, next_corr) = std::thread::scope(|scope| {
+                        let reader = scope.spawn(|| {
+                            let got = back.read_and_validate(
+                                table,
+                                accessors,
+                                &input_rows[next.start..next.end],
+                                next.span_start,
+                                next.span_len,
+                                next.raw_axes,
+                                legacy_mode && !next.single_channel,
+                            );
+                            (back, got)
+                        });
+                        let stage_res = self.stage_current_strip(
+                            &current_plan,
+                            current_corr,
+                            visibility,
+                            touched_spws,
+                            write_session,
+                            output_path,
                         );
-                        (back, got)
+                        let (back, next_corr) =
+                            reader.join().expect("strip reader thread panicked");
+                        self.back = Some(back);
+                        (stage_res, next_corr)
                     });
+                    (stage_res, next_corr)
+                } else {
                     let stage_res = self.stage_current_strip(
                         &current_plan,
                         current_corr,
@@ -406,11 +479,21 @@ impl FastArrayPath {
                         write_session,
                         output_path,
                     );
-                    let (back, next_corr) = reader.join().expect("strip reader thread panicked");
-                    self.back = Some(back);
+                    let next_corr = self
+                        .back
+                        .as_mut()
+                        .expect("double buffer present")
+                        .read_and_validate(
+                            table,
+                            accessors,
+                            &input_rows[next.start..next.end],
+                            next.span_start,
+                            next.span_len,
+                            next.raw_axes,
+                            legacy_mode && !next.single_channel,
+                        );
                     (stage_res, next_corr)
-                });
-                (stage_res, next_corr)
+                }
             } else {
                 let stage_res = self.stage_current_strip(
                     &current_plan,
@@ -424,7 +507,14 @@ impl FastArrayPath {
             };
             stage_res?;
             offset = current_plan.end;
-            let (Some(next), Some(in_corr)) = (next_plan, next_corr) else {
+            let Some(next) = next_plan else {
+                if offset < input_rows.len() {
+                    early_exit = Some("plan_next_strip_none");
+                }
+                break;
+            };
+            let Some(in_corr) = next_corr else {
+                early_exit = Some("read_and_validate_none");
                 break;
             };
             if let Some(back) = self.back.as_mut() {
@@ -433,6 +523,26 @@ impl FastArrayPath {
             self.last_corr = Some(in_corr);
             current_plan = next;
             current_corr = in_corr;
+        }
+        if early_exit.is_some() || min_strip_rows < PARALLEL_ROWS {
+            tracing::info!(
+                strips = strip_count,
+                min_strip_rows,
+                max_strip_rows,
+                processed_rows = offset,
+                total_rows = input_rows.len(),
+                early_exit = early_exit.unwrap_or("none"),
+                "mstransform FastArrayPath strip stats"
+            );
+        } else {
+            tracing::debug!(
+                strips = strip_count,
+                min_strip_rows,
+                max_strip_rows,
+                processed_rows = offset,
+                total_rows = input_rows.len(),
+                "mstransform FastArrayPath strip stats"
+            );
         }
         Ok(offset)
     }
@@ -589,11 +699,9 @@ impl FastArrayPath {
         let inputs = HanningNoiseInputs {
             scalar_weight,
             scalar_sigma,
-            weight_spec: self
-                .read_weight_spec
+            weight_spec: (self.read_weight_spec && self.front.has_weight_spec)
                 .then_some(self.front.weight_spec_in.as_slice()),
-            sigma_spec: self
-                .read_sigma_spec
+            sigma_spec: (self.read_sigma_spec && self.front.has_sigma_spec)
                 .then_some(self.front.sigma_spec_in.as_slice()),
             flags: &self.front.flag_in,
             bins,
@@ -604,8 +712,10 @@ impl FastArrayPath {
         let mut outputs = HanningNoiseOutputs {
             weight: &mut self.w_scalar_out,
             sigma: &mut self.s_scalar_out,
-            weight_spec: &mut self.weight_spec_out,
-            sigma_spec: &mut self.sigma_spec_out,
+            weight_spec: (self.write_weight_spec.is_some() && self.fill_standard)
+                .then_some(&mut self.weight_spec_out),
+            sigma_spec: (self.write_sigma_spec.is_some() && self.fill_standard)
+                .then_some(&mut self.sigma_spec_out),
         };
         fast_hanning::hanning_filter_noise_strip(&inputs, &mut outputs);
 
@@ -1104,9 +1214,9 @@ impl FastArrayPath {
                 fast_hanning::build_unaveraged_spectra(
                     w_slice,
                     s_slice,
-                    self.read_weight_spec
+                    (self.read_weight_spec && self.front.has_weight_spec)
                         .then_some(self.front.weight_spec_in.as_slice()),
-                    self.read_sigma_spec
+                    (self.read_sigma_spec && self.front.has_sigma_spec)
                         .then_some(self.front.sigma_spec_in.as_slice()),
                     bins,
                     corr_axes,
@@ -1140,13 +1250,13 @@ impl FastArrayPath {
         for (id, has_source, input, output) in [
             (
                 self.write_weight_spec,
-                self.read_weight_spec,
+                self.read_weight_spec && self.front.has_weight_spec,
                 &self.front.weight_spec_in,
                 &mut self.weight_spec_out,
             ),
             (
                 self.write_sigma_spec,
-                self.read_sigma_spec,
+                self.read_sigma_spec && self.front.has_sigma_spec,
                 &self.front.sigma_spec_in,
                 &mut self.sigma_spec_out,
             ),

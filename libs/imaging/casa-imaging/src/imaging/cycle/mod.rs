@@ -23,8 +23,8 @@ use casa_imaging_products::{
 };
 use casa_imaging_runtime::pass::{
     BackendChoice, BoundedSource, CHUNK_PLACEMENTS, Cancel, CubeWeightStore, MajorCyclePass,
-    MeasuredRowWork, MetalPassCache, ModelPreparation, PassError, PassSummary, Residency,
-    VisibilitySink, WaveDemand, WeightCache, WorkerTeams, model_uses_half_plane, needs_row_work,
+    MeasuredRowWork, MetalPassCache, MetalSvdAdmission, ModelPreparation, PassError, PassSummary,
+    Residency, VisibilitySink, WaveDemand, WorkerTeams, model_uses_half_plane, needs_row_work,
     row_work_pass_bytes, run_major_cycle_with_metal_cache, run_row_work_pass,
 };
 use casa_imaging_runtime::{
@@ -54,8 +54,9 @@ pub(crate) use helpers::pass_domains;
 #[cfg(test)]
 pub(crate) use helpers::plane_bounds;
 use helpers::{
-    domain_scales, initial_modes, kept_weight_bytes, next_masks, open_domains, plane_bounds_for,
-    write_pass, writes_initially,
+    KeptWeights, cache_headroom_bytes, domain_scales, initial_modes, log_kept_weight_plan,
+    next_masks, open_domains, plan_kept_weights, plane_bounds_for, reserve_kept_weights,
+    resolve_kept_weights, write_pass, writes_initially,
 };
 pub(crate) use separate_psf::{SeparatePsf, form as form_separate_psf};
 mod seeding;
@@ -221,8 +222,9 @@ struct Run<'a> {
     /// normal state and model), held while it lives.
     retained: Reservation,
     /// The imaging weights the run keeps for its samples across passes,
-    /// with their charge, once a pass has admitted them ([`Run::keep_weights`]).
-    kept_weights: Option<(WeightCache, Reservation)>,
+    /// reserved once after weighting and promoted lazily on the first
+    /// single-wave pass ([`resolve_kept_weights`]).
+    kept_weights: Option<KeptWeights>,
     /// The first pass's gridding work by anchor row of each region-split
     /// domain, and its work in each mode when a row-work pass measured it,
     /// with their charge: passes cut their strips to equal shares of it
@@ -246,6 +248,7 @@ struct PassPlan {
     residency: Residency,
     chunk_placements: usize,
     chunk_sets: usize,
+    metal_svd: MetalSvdAdmission,
 }
 
 /// One reconciled major cycle.
@@ -612,6 +615,15 @@ impl<'a> Run<'a> {
         };
         let reseed = seeding::reseed_response(inputs.start_model.as_ref(), inputs.image_response);
         let replaces_cube_model = reseed.is_some() || inputs.mvc.is_some();
+        let demand_free = free_memory(&host, &policy);
+        let kept_plan = plan_kept_weights(
+            problem,
+            &domains,
+            source.maximum_block().channels(),
+            demand_free,
+        );
+        log_kept_weight_plan(&kept_plan, demand_free);
+        let kept_bytes = kept_plan.admitted();
         let demand = SetupDemand {
             problem,
             domains: &domains,
@@ -641,16 +653,10 @@ impl<'a> Run<'a> {
             weight_image,
             minor,
             refresh,
-            kept_weights: kept_weight_bytes(
-                problem,
-                &domains,
-                source.maximum_block().channels(),
-                free_memory(&host, &policy),
-            )
-            .map_or(0, |(_, bytes)| bytes),
+            kept_weights: kept_bytes.map_or(0, |(_, bytes)| bytes),
             products: inputs.products.0,
             source: inputs.products.1,
-            free: free_memory(&host, &policy),
+            free: demand_free,
         };
         let cancel = inputs.cancel;
         let (choice, unraised) =
@@ -666,6 +672,7 @@ impl<'a> Run<'a> {
             .sum();
         let plan_free = demand.free.saturating_sub(kernels);
         let extra_residency = demand.all_planes_extra(choice.cores);
+        let extra_svd = demand.metal_svd_extras(choice.cores);
         let demand_free = demand.free;
         let mut spare = unraised;
         for domain in &mut domains {
@@ -676,8 +683,10 @@ impl<'a> Run<'a> {
         } else {
             spare / 2
         };
-        let usable_spare = spare.saturating_sub(for_residency);
-        let cache_headroom = (usable_spare * 3 / 4).min(demand_free / 2);
+        let for_svd =
+            SetupDemand::hold_for_metal_svd(extra_svd, spare.saturating_sub(for_residency));
+        let usable_spare = spare.saturating_sub(for_residency).saturating_sub(for_svd);
+        let cache_headroom = cache_headroom_bytes(usable_spare);
         source.admit_cache(&host, &policy, cache_headroom, &mut spare)?;
         let raised = unraised.saturating_sub(spare);
         let streaming = teams.streaming();
@@ -695,6 +704,15 @@ impl<'a> Run<'a> {
             "imaging weights: {} workers, {:.2} s",
             streaming.workers(),
             started.elapsed().as_secs_f64()
+        );
+        // Claim the kept-weights reservation once weighting drops its
+        // density-pass transient and before `cube_state` sizes its cache.
+        let kept_weights = reserve_kept_weights(
+            kept_bytes,
+            cube_weights.is_some(),
+            &host,
+            &policy,
+            demand_free,
         );
         // The minor cycles, the widest team, access the cube state's planes.
         let cube = channel_local
@@ -749,7 +767,7 @@ impl<'a> Run<'a> {
             start_model_flux: Vec::new(),
             weight_image,
             retained: facet_weights,
-            kept_weights: None,
+            kept_weights,
             row_work: None,
             metal_cache: None,
             keep_metal_cache: false,
@@ -887,24 +905,17 @@ impl<'a> Run<'a> {
         let resident = major.completion.resident_bytes()? + self.stitch.weight_bytes();
         if let Some((cache, old_charge)) = self.metal_cache.take() {
             pass.join(old_charge);
-            let needed = cache.admitted_bytes();
-            if self.keep_metal_cache && !cache.is_empty() && needed > 0 {
-                let total_held = self.retained.memory() + pass.memory();
-                let headroom = free_memory(&self.host, &self.policy)
-                    .saturating_add(total_held.saturating_sub(resident));
-                if needed <= headroom / 4 && pass.memory() >= needed {
-                    let mut metal_charge = pass.split(needed);
-                    metal_charge.reassign(casa_imaging_runtime::OwnerBytes {
-                        workers: needed,
-                        ..Default::default()
-                    });
-                    self.metal_cache = Some((cache, metal_charge));
-                } else {
-                    drop(cache);
-                }
-            } else {
-                drop(cache);
-            }
+            let total_held = self.retained.memory() + pass.memory();
+            let headroom = free_memory(&self.host, &self.policy)
+                .saturating_add(total_held.saturating_sub(resident));
+            self.metal_cache = retain_metal_cache(
+                cache,
+                self.keep_metal_cache,
+                &mut pass,
+                self.retained.memory(),
+                resident,
+                headroom,
+            );
         }
         self.retained.join(pass);
         debug_assert!(
@@ -1066,9 +1077,14 @@ impl<'a> Run<'a> {
         // Region owners pipeline over a second set of chunks, and share
         // larger slices more evenly; take what fits beside the waves just
         // planned (#736, #449).
-        let minimum = demand.bytes(if writes { demand.planes() } else { 1 });
-        (demand.chunk_placements, demand.chunk_sets) = demand.plan_chunks(planes, free, writes);
-        let mut owners = demand.owners(planes);
+        let metal_svd = demand.plan_metal_svd(planes, free);
+        let minimum = demand.bytes_with_svd(
+            if writes { demand.planes() } else { 1 },
+            MetalSvdAdmission::None,
+        );
+        (demand.chunk_placements, demand.chunk_sets) =
+            demand.plan_chunks_with_svd(planes, free, writes, metal_svd);
+        let mut owners = demand.owners_with_svd(planes, metal_svd);
         let wave = owners.total();
         owners.scratch += besides;
         let total_demand = wave + besides;
@@ -1097,33 +1113,10 @@ impl<'a> Run<'a> {
                 residency,
                 chunk_placements: demand.chunk_placements,
                 chunk_sets: demand.chunk_sets,
+                metal_svd,
             },
             reservation,
         })
-    }
-
-    /// Keep the imaging weights of every sample across passes (#659) when a
-    /// single-wave pass places one image domain's rows a channel at a time
-    /// and the slots, four bytes per selected (row, channel), take at most a
-    /// sixteenth of the free memory; charged before they are allocated.
-    /// Wider runs weigh every pass.
-    fn keep_weights(&self, residency: Residency) -> Option<(WeightCache, Reservation)> {
-        if residency != Residency::All || self.cube_weights.is_some() {
-            return None;
-        }
-        let (samples, bytes) = kept_weight_bytes(
-            self.problem,
-            &self.domains,
-            self.source.maximum_block().channels(),
-            free_memory(&self.host, &self.policy),
-        )?;
-        let charge = casa_imaging_runtime::OwnerBytes {
-            visibilities: bytes,
-            ..Default::default()
-        }
-        .admit(&self.host, &self.policy, "kept imaging weights")
-        .ok()?;
-        Some((WeightCache::new(samples), charge))
     }
 
     /// Measure each region-split domain's gridding work by anchor row before
@@ -1211,10 +1204,13 @@ impl<'a> Run<'a> {
             residency,
             chunk_placements,
             chunk_sets,
+            metal_svd,
         } = plan;
-        if self.kept_weights.is_none() {
-            self.kept_weights = self.keep_weights(residency);
-        }
+        resolve_kept_weights(
+            &mut self.kept_weights,
+            residency,
+            self.cube_weights.is_some(),
+        );
         let has_w_kernels = self
             .problem
             .science()
@@ -1276,7 +1272,8 @@ impl<'a> Run<'a> {
             native_spacing_hz: self.native_spacing_hz,
             backend: self.backend,
             metal_stage_timing: self.metal_stage_timing,
-            weights: self.kept_weights.as_ref().map(|(cache, _)| cache),
+            metal_svd,
+            weights: self.kept_weights.as_ref().and_then(KeptWeights::cache),
             cube_weights: self.cube_weights.as_ref(),
             chunk_placements,
             chunk_sets,
@@ -1350,5 +1347,148 @@ impl<'a> Run<'a> {
         );
         self.metal_cache = metal_cache_slot;
         Ok(result?)
+    }
+}
+
+/// Keep `cache` across the next major cycle only when its admitted charge fits
+/// inside a quarter of `headroom`, fits inside `pass`, and leaves enough bytes
+/// across `retained_memory + pass.memory()` to cover `resident` (#497).
+fn retain_metal_cache(
+    cache: MetalPassCache,
+    keep: bool,
+    pass: &mut Reservation,
+    retained_memory: u64,
+    resident: u64,
+    headroom: u64,
+) -> Option<(MetalPassCache, Reservation)> {
+    let charge = split_metal_cache_charge(
+        keep,
+        !cache.is_empty(),
+        cache.admitted_bytes(),
+        pass,
+        retained_memory,
+        resident,
+        headroom,
+    );
+    match charge {
+        Some(metal_charge) => Some((cache, metal_charge)),
+        None => {
+            drop(cache);
+            None
+        }
+    }
+}
+
+/// Split `needed` bytes from `pass` for a reusable `MetalPassCache` only when
+/// it fits inside a quarter of `headroom`, fits inside `pass`, and leaves
+/// enough bytes across `retained_memory + pass.memory()` to cover `resident`
+/// (#497).
+fn split_metal_cache_charge(
+    keep: bool,
+    non_empty: bool,
+    needed: u64,
+    pass: &mut Reservation,
+    retained_memory: u64,
+    resident: u64,
+    headroom: u64,
+) -> Option<Reservation> {
+    let total_held = retained_memory + pass.memory();
+    if keep
+        && non_empty
+        && needed > 0
+        && needed <= headroom / 4
+        && pass.memory() >= needed
+        && total_held.saturating_sub(resident) >= needed
+    {
+        let mut metal_charge = pass.split(needed);
+        metal_charge.reassign(casa_imaging_runtime::OwnerBytes {
+            workers: needed,
+            ..Default::default()
+        });
+        Some(metal_charge)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retain_metal_cache_guard_never_drops_below_resident() {
+        let host = HostResources::detect().expect("host");
+        let policy = ResourcePolicy::Balanced;
+        let admit_bytes = |bytes: u64| {
+            casa_imaging_runtime::OwnerBytes {
+                scratch: bytes,
+                ..Default::default()
+            }
+            .admit(&host, &policy, "retain test")
+            .expect("admit")
+        };
+
+        // Case 1: `needed <= headroom / 4` and `pass.memory() >= needed`,
+        // but splitting `needed` would leave `retained + pass < resident`.
+        let mut retained = admit_bytes(100);
+        let mut pass = admit_bytes(400);
+        let resident = 350;
+        let needed = 200; // spare above resident is 500 - 350 = 150 < 200
+        let headroom = 10_000;
+        let kept = split_metal_cache_charge(
+            true,
+            true,
+            needed,
+            &mut pass,
+            retained.memory(),
+            resident,
+            headroom,
+        );
+        assert!(
+            kept.is_none(),
+            "must drop cache instead of dipping below resident"
+        );
+        retained.join(pass);
+        assert!(retained.memory() >= resident);
+        drop(retained);
+
+        // Case 2: spare above resident covers `needed` exactly.
+        let mut retained = admit_bytes(100);
+        let mut pass = admit_bytes(400);
+        let resident = 300;
+        let needed = 200; // spare above resident is 500 - 300 = 200 == needed
+        let kept = split_metal_cache_charge(
+            true,
+            true,
+            needed,
+            &mut pass,
+            retained.memory(),
+            resident,
+            headroom,
+        )
+        .expect("cache should be retained when spare covers needed");
+        assert_eq!(kept.memory(), needed);
+        retained.join(pass);
+        assert_eq!(retained.memory(), resident);
+        drop((kept, retained));
+
+        // Case 3: `total_held < resident` already — must not split anything.
+        let mut retained = admit_bytes(50);
+        let mut pass = admit_bytes(200);
+        let resident = 400;
+        let needed = 100;
+        let kept = split_metal_cache_charge(
+            true,
+            true,
+            needed,
+            &mut pass,
+            retained.memory(),
+            resident,
+            headroom,
+        );
+        assert!(kept.is_none());
+        retained.join(pass);
+        assert_eq!(retained.memory(), 250);
+        drop(retained);
     }
 }

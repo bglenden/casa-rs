@@ -842,25 +842,53 @@ pub(super) fn apply_packed_row_in_place(
     if any_calwt && let Some(w_dst) = weight_slice {
         if let Some(ws) = ws_slice {
             if !has_sigma_spectrum {
-                for ch in ws.chunks_exact_mut(n_corr) {
-                    for (c, slot) in ch.iter_mut().enumerate() {
-                        let mut v = w_dst[c];
-                        for f in &scratch.weight_factor_passes {
-                            v *= f[c];
-                        }
-                        *slot = v;
+                let mut scaled = [0.0_f32; FAST_GAIN_RECEPTOR_LIMIT];
+                for c in 0..n_corr {
+                    let mut v = w_dst[c];
+                    for f in &scratch.weight_factor_passes {
+                        v *= f[c];
                     }
+                    scaled[c] = v;
                 }
-                w_dst.copy_from_slice(&ws[..n_corr]);
+                let row_weights = &scaled[..n_corr];
+                for ch in ws.chunks_exact_mut(n_corr) {
+                    ch.copy_from_slice(row_weights);
+                }
+                w_dst.copy_from_slice(row_weights);
             } else {
-                if !scratch.weight_factor_passes.is_empty() {
-                    for ch in ws.chunks_exact_mut(n_corr) {
-                        for (c, slot) in ch.iter_mut().enumerate() {
-                            let mut v = *slot;
-                            for f in &scratch.weight_factor_passes {
-                                v *= f[c];
+                let passes = scratch.weight_factor_passes.as_slice();
+                match passes {
+                    [] => {}
+                    [f0] => {
+                        for ch in ws.chunks_exact_mut(n_corr) {
+                            for (c, slot) in ch.iter_mut().enumerate() {
+                                *slot *= f0[c];
                             }
-                            *slot = v;
+                        }
+                    }
+                    [f0, f1] => {
+                        for ch in ws.chunks_exact_mut(n_corr) {
+                            for (c, slot) in ch.iter_mut().enumerate() {
+                                *slot = (*slot * f0[c]) * f1[c];
+                            }
+                        }
+                    }
+                    [f0, f1, f2] => {
+                        for ch in ws.chunks_exact_mut(n_corr) {
+                            for (c, slot) in ch.iter_mut().enumerate() {
+                                *slot = ((*slot * f0[c]) * f1[c]) * f2[c];
+                            }
+                        }
+                    }
+                    _ => {
+                        for ch in ws.chunks_exact_mut(n_corr) {
+                            for (c, slot) in ch.iter_mut().enumerate() {
+                                let mut v = *slot;
+                                for f in passes {
+                                    v *= f[c];
+                                }
+                                *slot = v;
+                            }
                         }
                     }
                 }

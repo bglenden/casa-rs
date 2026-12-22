@@ -244,19 +244,36 @@ pub(super) fn cube_channel_weight(
     npol: usize,
     channel: usize,
     density_axis: &SpectralAxis,
-    (density_wavelength_scale, rest_aw_density): (f64, bool),
+    ctx: (f64, bool),
 ) -> f32 {
     let input = unpolarized_weight(row, npol, channel);
     if !input.is_finite() {
         return 0.0;
     }
-    let frequency_hz = row.frequencies_hz[channel];
-    let Some(plane) = density_axis
-        .nearest_channel(frequency_hz)
-        .and_then(|plane| weighting.density_plane(plane, row.context.field))
+    let density_plane = density_axis.nearest_channel(row.frequencies_hz[channel]);
+    cube_channel_weight_with_plane(weighting, row, channel, input, density_plane, ctx)
+}
+
+/// Cube density imaging weight of one native `channel` given its precomputed
+/// `density_plane` on the padded density axis (avoiding a redundant
+/// `nearest_channel` lookup when the caller already computed it).
+pub(super) fn cube_channel_weight_with_plane(
+    weighting: &WeightingGeneration,
+    row: &NativeRow<'_>,
+    channel: usize,
+    input: f32,
+    density_plane: Option<u32>,
+    (density_wavelength_scale, rest_aw_density): (f64, bool),
+) -> f32 {
+    if !input.is_finite() {
+        return 0.0;
+    }
+    let Some(plane) =
+        density_plane.and_then(|plane| weighting.density_plane(plane, row.context.field))
     else {
         return 0.0;
     };
+    let frequency_hz = row.frequencies_hz[channel];
     let scale = frequency_hz / SPEED_OF_LIGHT_M_PER_S;
     let uvw_m = row.uvw_m;
     let native = Placement {
@@ -284,6 +301,11 @@ pub(super) fn cube_channel_weight(
         DensityUv::casa(uvw_m, frequency_hz)
     };
     weighting.imaging_weight(&native, density_uv, input)
+}
+
+/// CASA's unpolarized input weight `(w_first + w_last)/2` of a native channel.
+pub(super) fn unpolarized_channel_weight(row: &NativeRow<'_>, npol: usize, channel: usize) -> f32 {
+    unpolarized_weight(row, npol, channel)
 }
 
 /// The imaging weight of an unflagged sample at `placement`.

@@ -267,10 +267,10 @@ pub(super) fn accumulate_packed_block(
         row_w.load(vis, r_idx)?;
         let r_base = r_idx * row_stride;
         let contributed = if fast_direct {
-            let slots = sums.direct_single_mut().expect("checked");
-            let g_base = group * row_stride;
+            let mut slots = sums.direct_single_mut().expect("checked");
             push_direct_single_identity_row(
-                &mut slots[g_base..g_base + row_stride],
+                &mut slots,
+                group,
                 &d_slice[r_base..r_base + row_stride],
                 &f_slice[r_base..r_base + row_stride],
                 n_corr,

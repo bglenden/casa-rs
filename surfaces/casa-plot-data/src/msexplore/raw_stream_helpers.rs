@@ -796,18 +796,223 @@ pub(super) fn uv_any_clear(
     correlations: &[usize],
     bin: Option<&ChannelBin>,
 ) -> bool {
-    match bin {
-        Some(bin) => bin.channels().any(|ch| {
+    let all_corrs =
+        correlations.len() == n_corr && correlations.iter().enumerate().all(|(i, &c)| i == c);
+    match (bin, all_corrs) {
+        (None, true) => {
+            let row = &f_slice[r_base..r_base + n_chan * n_corr];
+            row.iter().any(|&f| !f)
+        }
+        (Some(bin), true) if bin.stride == 1 => {
+            let end = bin.end.min(n_chan);
+            let start = bin.start.min(end);
+            f_slice[r_base + start * n_corr..r_base + end * n_corr]
+                .iter()
+                .any(|&f| !f)
+        }
+        (Some(bin), _) => bin.channels().any(|ch| {
             ch < n_chan
                 && correlations
                     .iter()
                     .any(|&c| !f_slice[r_base + ch * n_corr + c])
         }),
-        None => (0..n_chan).any(|ch| {
+        (None, false) => (0..n_chan).any(|ch| {
             let ch_base = r_base + ch * n_corr;
             correlations.iter().any(|&c| !f_slice[ch_base + c])
         }),
     }
+}
+
+/// Precomputed per-row UVW coordinates hoisted outside `(corr, bin)` inner loops.
+#[derive(Clone, Copy)]
+pub(super) struct RowUvw {
+    pub(super) raw_m: f64,
+    pub(super) div_c: f64,
+}
+
+impl RowUvw {
+    const SPEED_OF_LIGHT_M_S: f64 = 299_792_458.0;
+
+    #[inline]
+    pub(super) fn from_axis(axis: MsAxis, uvw: Option<[f64; 3]>) -> Option<Self> {
+        if !axis.uses_uvw() {
+            return None;
+        }
+        let raw_m = super::uvw_metres_coordinate(axis, uvw?);
+        Some(Self {
+            raw_m,
+            div_c: raw_m / Self::SPEED_OF_LIGHT_M_S,
+        })
+    }
+
+    #[inline]
+    pub(super) fn coord(self, axis: MsAxis, freq_hz: f64) -> (f64, f64) {
+        let v = if axis.uses_wavelengths() {
+            self.div_c * freq_hz
+        } else {
+            self.raw_m
+        };
+        (v, v)
+    }
+}
+
+pub(super) type MultiSeriesChunk =
+    BTreeMap<String, (String, Vec<u8>, Option<[(f64, f64); 2]>, usize)>;
+
+#[inline]
+pub(super) fn push_multi_chunk_point(
+    map: &mut MultiSeriesChunk,
+    key: &str,
+    label: &str,
+    x_raw: f64,
+    x_scaled: f64,
+    y: f64,
+) {
+    let entry = map
+        .entry(key.to_string())
+        .or_insert_with(|| (label.to_string(), Vec::new(), None, 0));
+    entry.1.extend_from_slice(&x_scaled.to_le_bytes());
+    entry.1.extend_from_slice(&y.to_le_bytes());
+    super::time_spectra_io::update_bounds(&mut entry.2, x_raw, y);
+    entry.3 += 1;
+}
+
+/// Parallel projection of a packed UV-plane block into single- or multi-series
+/// pre-serialized chunks, hoisted with per-row `RowUvw` coordinates.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_uv_plane_parallel_impl(
+    plot: &MsPlotSpec,
+    meta: &MetaCols,
+    field: &MsField<'_>,
+    windows: &MsSpectralWindow<'_>,
+    shape: &Shape,
+    slots: &[usize],
+    f_slice: &[bool],
+    block_uvw: Option<&[[f64; 3]]>,
+    per_channel: bool,
+    coord_fn: impl Fn(MsAxis, &Shape, usize, usize, Option<[f64; 3]>) -> (f64, f64) + Sync,
+    sink: &mut super::time_spectra_columns::SeriesSink<'_>,
+) -> Result<(usize, usize), String> {
+    use rayon::prelude::*;
+    let (n_corr, n_chan) = (shape.ncorr, shape.nchan);
+    let row_stride = n_corr * n_chan;
+    let n_bins = if per_channel { shape.bins.len() } else { 1 };
+    let multi = plot.color_by != MsColorAxis::None;
+    let (x_axis, y_axis) = (plot.x_axis, plot.y_axis());
+    let sub_chunks: Vec<(&[usize], usize)> = slots
+        .chunks(256)
+        .enumerate()
+        .map(|(i, s)| (s, i * 256))
+        .collect();
+    if !multi {
+        let projected: Vec<_> = sub_chunks
+            .par_iter()
+            .map(|&(sub_slots, start_r)| {
+                let mut bytes = Vec::with_capacity(sub_slots.len() * n_bins.min(16) * 16);
+                let mut bounds = None;
+                let (mut r_out, mut p_out) = (0usize, 0usize);
+                for (offset, &slot) in sub_slots.iter().enumerate() {
+                    let r_idx = start_r + offset;
+                    let r_base = r_idx * row_stride;
+                    let uvw = block_uvw.map(|u| u[r_idx]);
+                    let rx = RowUvw::from_axis(x_axis, uvw);
+                    let ry = RowUvw::from_axis(y_axis, uvw);
+                    let mut contributed = false;
+                    for bi in 0..n_bins {
+                        if !uv_any_clear(
+                            f_slice,
+                            r_base,
+                            n_corr,
+                            n_chan,
+                            &shape.correlations,
+                            per_channel.then_some(&shape.bins[bi]),
+                        ) {
+                            continue;
+                        }
+                        let freq = shape.bin_freq_hz[bi];
+                        let (x_raw, x_scaled) = match rx {
+                            Some(r) => r.coord(x_axis, freq),
+                            None => coord_fn(x_axis, shape, bi, slot, uvw),
+                        };
+                        let (_, y_value) = match ry {
+                            Some(r) => r.coord(y_axis, freq),
+                            None => coord_fn(y_axis, shape, bi, slot, uvw),
+                        };
+                        bytes.extend_from_slice(&x_scaled.to_le_bytes());
+                        bytes.extend_from_slice(&y_value.to_le_bytes());
+                        super::time_spectra_io::update_bounds(&mut bounds, x_raw, y_value);
+                        contributed = true;
+                        p_out += 1;
+                    }
+                    if contributed {
+                        r_out += 1;
+                    }
+                }
+                (bytes, bounds, r_out, p_out)
+            })
+            .collect();
+        let (mut rows_out, mut points_out) = (0usize, 0usize);
+        for (bytes, bounds, r, p) in projected {
+            sink.write_bytes_with_bounds(&bytes, bounds, p)?;
+            rows_out += r;
+            points_out += p;
+        }
+        return Ok((rows_out, points_out));
+    }
+    let projected: Vec<_> = sub_chunks
+        .par_iter()
+        .map(|&(sub_slots, start_r)| {
+            let mut series = MultiSeriesChunk::new();
+            let mut cache = SeriesCache::default();
+            let (mut r_out, mut p_out) = (0usize, 0usize);
+            for (offset, &slot) in sub_slots.iter().enumerate() {
+                let r_idx = start_r + offset;
+                let r_base = r_idx * row_stride;
+                let uvw = block_uvw.map(|u| u[r_idx]);
+                let rx = RowUvw::from_axis(x_axis, uvw);
+                let ry = RowUvw::from_axis(y_axis, uvw);
+                let mut contributed = false;
+                for bi in 0..n_bins {
+                    if !uv_any_clear(
+                        f_slice,
+                        r_base,
+                        n_corr,
+                        n_chan,
+                        &shape.correlations,
+                        per_channel.then_some(&shape.bins[bi]),
+                    ) {
+                        continue;
+                    }
+                    let freq = shape.bin_freq_hz[bi];
+                    let (x_raw, x_scaled) = match rx {
+                        Some(r) => r.coord(x_axis, freq),
+                        None => coord_fn(x_axis, shape, bi, slot, uvw),
+                    };
+                    let (_, y_value) = match ry {
+                        Some(r) => r.coord(y_axis, freq),
+                        None => coord_fn(y_axis, shape, bi, slot, uvw),
+                    };
+                    let (k, l) = cache.get(plot.color_by, shape, meta, field, windows, slot, 0, bi);
+                    push_multi_chunk_point(&mut series, k, l, x_raw, x_scaled, y_value);
+                    contributed = true;
+                    p_out += 1;
+                }
+                if contributed {
+                    r_out += 1;
+                }
+            }
+            (series, r_out, p_out)
+        })
+        .collect();
+    let (mut rows_out, mut points_out) = (0usize, 0usize);
+    for (series, r, p) in projected {
+        for (key, (label, bytes, bounds, pts)) in series {
+            sink.write_series_bytes_with_bounds(&key, &label, &bytes, bounds, pts)?;
+        }
+        rows_out += r;
+        points_out += p;
+    }
+    Ok((rows_out, points_out))
 }
 
 pub(super) fn split_series(

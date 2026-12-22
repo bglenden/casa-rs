@@ -20,9 +20,10 @@ use super::plotms_ordinates::channel_visibility_mean;
 use super::plotms_row_axes;
 use super::raw_output::RawScatterOutput;
 use super::raw_stream_helpers::{
-    MetaBlock, MetaCols, PanelKey, RawMode, SeriesCache, Shape, avg_derived_packed,
-    avg_single_packed, block_columns, build_shapes_and_runs, classify, prepare_elevation_engine,
-    project_complex, project_unaveraged_y, split_series, uv_any_clear,
+    MetaBlock, MetaCols, MultiSeriesChunk, PanelKey, RawMode, RowUvw, SeriesCache, Shape,
+    avg_derived_packed, avg_single_packed, block_columns, build_shapes_and_runs, classify,
+    emit_uv_plane_parallel_impl, prepare_elevation_engine, project_complex, project_unaveraged_y,
+    push_multi_chunk_point, split_series, uv_any_clear,
 };
 use super::time_spectra::PlotMsFigureData;
 use super::time_spectra_columns::{
@@ -160,20 +161,6 @@ impl EmitTarget<'_, '_> {
         Ok(())
     }
 
-    fn write_bytes_with_bounds(
-        &mut self,
-        bytes: &[u8],
-        bounds: Option<[(f64, f64); 2]>,
-        points: usize,
-    ) -> Result<(), String> {
-        match self {
-            Self::Single(sink) => sink.write_bytes_with_bounds(bytes, bounds, points),
-            Self::ByPanel { .. } => {
-                Err("write_bytes_with_bounds requires EmitTarget::Single".into())
-            }
-        }
-    }
-
     fn note_corr_row(&mut self, corr_code: i32) {
         if let Self::ByPanel {
             row_counts,
@@ -275,10 +262,7 @@ fn emit_vis_packed(
     cache: &mut SeriesCache,
     target: &mut EmitTarget<'_, '_>,
 ) -> Result<(usize, usize), String> {
-    if matches!(target, EmitTarget::Single(_))
-        && ctx.plot.color_by == MsColorAxis::None
-        && slots.len() >= 256
-    {
+    if matches!(target, EmitTarget::Single(_)) && slots.len() >= 256 {
         return emit_vis_packed_parallel(ctx, shape, slots, vis, block_uvw, target);
     }
     let d_slice = vis.data.as_slice_memory_order().expect("checked layout");
@@ -360,6 +344,9 @@ fn emit_vis_packed_parallel(
     block_uvw: Option<&[[f64; 3]]>,
     target: &mut EmitTarget<'_, '_>,
 ) -> Result<(usize, usize), String> {
+    let EmitTarget::Single(sink) = target else {
+        unreachable!("checked by caller");
+    };
     let d_slice = vis.data.as_slice_memory_order().expect("checked layout");
     let m_slice = vis.model.as_ref().and_then(|m| m.as_slice_memory_order());
     let f_slice = vis.flags.as_slice_memory_order().expect("checked layout");
@@ -377,27 +364,32 @@ fn emit_vis_packed_parallel(
         && (ctx.data_weight_kind != WeightKind::Unit
             || ctx.model_weight_kind != WeightKind::Unit
             || ctx.primary_weight_kind != WeightKind::Unit);
+    let multi = ctx.plot.color_by != MsColorAxis::None;
+    let x_axis = ctx.plot.x_axis;
     let sub_chunks: Vec<(&[usize], usize)> = slots
-        .chunks(128)
+        .chunks(256)
         .enumerate()
-        .map(|(i, s)| (s, i * 128))
+        .map(|(i, s)| (s, i * 256))
         .collect();
     let projected: Vec<_> = sub_chunks
         .par_iter()
         .map(|&(sub_slots, start_r)| {
-            let mut bytes = Vec::new();
-            let mut bounds = None;
+            let mut single_bytes = Vec::new();
+            let mut single_bounds = None;
+            let mut multi_map = MultiSeriesChunk::new();
+            let mut cache = SeriesCache::default();
             let (mut r_out, mut p_out) = (0usize, 0usize);
             let mut local_w = RowWeightBufs::default();
             for (offset, &slot) in sub_slots.iter().enumerate() {
                 let r_idx = start_r + offset;
                 let r_base = r_idx * row_stride;
                 let uvw = block_uvw.map(|u| u[r_idx]);
+                let row_x = RowUvw::from_axis(x_axis, uvw);
                 if need_w {
                     local_w.load(vis, r_idx)?;
                 }
                 let mut contributed = false;
-                for &corr in &shape.correlations {
+                for (ki, &corr) in shape.correlations.iter().enumerate() {
                     for (bi, bin) in shape.bins.iter().enumerate() {
                         let Some(y_value) = eval_vis_packed_y(
                             ctx, bin, n_chan, n_corr, r_base, corr, d_slice, m_slice, f_slice,
@@ -405,10 +397,27 @@ fn emit_vis_packed_parallel(
                         ) else {
                             continue;
                         };
-                        let (x_raw, x_scaled) = ctx.x_coords(shape, bi, slot, uvw, None);
-                        bytes.extend_from_slice(&x_scaled.to_le_bytes());
-                        bytes.extend_from_slice(&y_value.to_le_bytes());
-                        update_bounds(&mut bounds, x_raw, y_value);
+                        let (x_raw, x_scaled) = match row_x {
+                            Some(rx) => rx.coord(x_axis, shape.bin_freq_hz[bi]),
+                            None => ctx.x_coords(shape, bi, slot, uvw, None),
+                        };
+                        if multi {
+                            let (k, l) = cache.get(
+                                ctx.plot.color_by,
+                                shape,
+                                ctx.meta,
+                                ctx.field,
+                                ctx.windows,
+                                slot,
+                                ki,
+                                bi,
+                            );
+                            push_multi_chunk_point(&mut multi_map, k, l, x_raw, x_scaled, y_value);
+                        } else {
+                            single_bytes.extend_from_slice(&x_scaled.to_le_bytes());
+                            single_bytes.extend_from_slice(&y_value.to_le_bytes());
+                            update_bounds(&mut single_bounds, x_raw, y_value);
+                        }
                         contributed = true;
                         p_out += 1;
                     }
@@ -417,13 +426,19 @@ fn emit_vis_packed_parallel(
                     r_out += 1;
                 }
             }
-            Ok::<_, String>((bytes, bounds, r_out, p_out))
+            Ok::<_, String>((single_bytes, single_bounds, multi_map, r_out, p_out))
         })
         .collect();
     let (mut rows_out, mut points_out) = (0usize, 0usize);
     for res in projected {
-        let (bytes, bounds, r, p) = res?;
-        target.write_bytes_with_bounds(&bytes, bounds, p)?;
+        let (bytes, bounds, multi_map, r, p) = res?;
+        if multi {
+            for (k, (l, b, mb, mp)) in multi_map {
+                sink.write_series_bytes_with_bounds(&k, &l, &b, mb, mp)?;
+            }
+        } else {
+            sink.write_bytes_with_bounds(&bytes, bounds, p)?;
+        }
         rows_out += r;
         points_out += p;
     }
@@ -619,18 +634,21 @@ fn emit_non_vis_packed(
     let (mut rows_out, mut points_out) = (0usize, 0usize);
 
     if let RawMode::UvPlane { per_channel } = ctx.mode
-        && matches!(target, EmitTarget::Single(_))
-        && ctx.plot.color_by == MsColorAxis::None
+        && let EmitTarget::Single(sink) = target
         && slots.len() >= 256
     {
-        return emit_uv_plane_parallel(
-            ctx,
+        return emit_uv_plane_parallel_impl(
+            ctx.plot,
+            ctx.meta,
+            ctx.field,
+            ctx.windows,
             shape,
             slots,
             f_slice.expect("checked layout"),
             block_uvw,
             per_channel,
-            target,
+            |ax, sh, bi, sl, uvw| ctx.coord(ax, sh, bi, sl, uvw, None),
+            sink,
         );
     }
 
@@ -778,69 +796,6 @@ fn emit_non_vis_packed(
             rows_out += 1;
             target.note_panel_row(ctx.panel_key(slot, 0));
         }
-    }
-    Ok((rows_out, points_out))
-}
-
-fn emit_uv_plane_parallel(
-    ctx: &StreamCtx<'_>,
-    shape: &Shape,
-    slots: &[usize],
-    f_slice: &[bool],
-    block_uvw: Option<&[[f64; 3]]>,
-    per_channel: bool,
-    target: &mut EmitTarget<'_, '_>,
-) -> Result<(usize, usize), String> {
-    let (n_corr, n_chan) = (shape.ncorr, shape.nchan);
-    let row_stride = n_corr * n_chan;
-    let n_bins = if per_channel { shape.bins.len() } else { 1 };
-    let sub_chunks: Vec<(&[usize], usize)> = slots
-        .chunks(128)
-        .enumerate()
-        .map(|(i, s)| (s, i * 128))
-        .collect();
-    let projected: Vec<_> = sub_chunks
-        .par_iter()
-        .map(|&(sub_slots, start_r)| {
-            let mut bytes = Vec::new();
-            let mut bounds = None;
-            let (mut r_out, mut p_out) = (0usize, 0usize);
-            for (offset, &slot) in sub_slots.iter().enumerate() {
-                let r_idx = start_r + offset;
-                let r_base = r_idx * row_stride;
-                let uvw = block_uvw.map(|u| u[r_idx]);
-                let mut contributed = false;
-                for bi in 0..n_bins {
-                    if !uv_any_clear(
-                        f_slice,
-                        r_base,
-                        n_corr,
-                        n_chan,
-                        &shape.correlations,
-                        per_channel.then_some(&shape.bins[bi]),
-                    ) {
-                        continue;
-                    }
-                    let (x_raw, x_scaled) = ctx.x_coords(shape, bi, slot, uvw, None);
-                    let (_, y_value) = ctx.coord(ctx.plot.y_axis(), shape, bi, slot, uvw, None);
-                    bytes.extend_from_slice(&x_scaled.to_le_bytes());
-                    bytes.extend_from_slice(&y_value.to_le_bytes());
-                    update_bounds(&mut bounds, x_raw, y_value);
-                    contributed = true;
-                    p_out += 1;
-                }
-                if contributed {
-                    r_out += 1;
-                }
-            }
-            (bytes, bounds, r_out, p_out)
-        })
-        .collect();
-    let (mut rows_out, mut points_out) = (0usize, 0usize);
-    for (bytes, bounds, r, p) in projected {
-        target.write_bytes_with_bounds(&bytes, bounds, p)?;
-        rows_out += r;
-        points_out += p;
     }
     Ok((rows_out, points_out))
 }
@@ -1016,32 +971,43 @@ fn read_raw_chunk(
 ) -> Result<RawChunkRead, String> {
     block_rows.clear();
     block_rows.extend(chunk.iter().map(|&slot| ctx.input.row_order[slot]));
-    let block_uvw = if need_uvw {
-        let mut out = Vec::with_capacity(block_rows.len());
-        read_block_uvw_into(ctx.ms, block_rows, uvw_buf, &mut out)?;
-        Some(out)
-    } else {
-        None
+    let read_data = || {
+        if ctx.mode == RawMode::Visibility {
+            BlockVis::read(ctx.ms, ctx.block_cols, block_rows, shape.ncorr, shape.nchan)
+                .map(RawBlockData::Vis)
+        } else {
+            MetaBlock::read(
+                ctx.ms,
+                block_rows,
+                shape.ncorr,
+                shape.nchan,
+                need_flags,
+                weight_col,
+            )
+            .map(RawBlockData::Meta)
+        }
     };
-    let data = if ctx.mode == RawMode::Visibility {
-        RawBlockData::Vis(BlockVis::read(
-            ctx.ms,
-            ctx.block_cols,
-            block_rows,
-            shape.ncorr,
-            shape.nchan,
-        )?)
+    let (block_uvw, data) = if need_uvw && block_rows.len() >= 128 {
+        let rows_ref = block_rows.as_slice();
+        std::thread::scope(|s| {
+            let h_uvw = s.spawn(|| {
+                let mut out = Vec::with_capacity(rows_ref.len());
+                read_block_uvw_into(ctx.ms, rows_ref, uvw_buf, &mut out).map(|()| out)
+            });
+            let data = read_data();
+            let uvw = h_uvw.join().expect("UVW reader thread");
+            (uvw.map(Some), data)
+        })
     } else {
-        RawBlockData::Meta(MetaBlock::read(
-            ctx.ms,
-            block_rows,
-            shape.ncorr,
-            shape.nchan,
-            need_flags,
-            weight_col,
-        )?)
+        let uvw = if need_uvw {
+            let mut out = Vec::with_capacity(block_rows.len());
+            read_block_uvw_into(ctx.ms, block_rows, uvw_buf, &mut out).map(|()| Some(out))
+        } else {
+            Ok(None)
+        };
+        (uvw, read_data())
     };
-    Ok((block_uvw, data))
+    Ok((block_uvw?, data?))
 }
 
 #[allow(clippy::too_many_arguments)]

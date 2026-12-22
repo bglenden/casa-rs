@@ -23,8 +23,67 @@ use super::{
     display_ms_path, load_bool_cells, start_flag_mutation, write_touched_flag_updates,
 };
 
-/// Contiguous ascending row block size for sequential packed tile scans.
+/// Contiguous ascending row block size floor for sequential packed tile scans.
 pub(super) const TILE_SCAN_BLOCK_ROWS: usize = 8_192;
+const TILE_SCAN_TARGET_BYTES: usize = 64 * 1024 * 1024;
+const TILE_SCAN_MAX_ROWS: usize = 65_536;
+
+/// Choose an ascending-row block size near ~64 MiB of `(data + flag)` bytes
+/// within `[TILE_SCAN_BLOCK_ROWS, TILE_SCAN_MAX_ROWS]` so low-channel datasets
+/// avoid excessive block barriers and high-channel datasets stay memory-bounded.
+pub(super) fn adaptive_tile_scan_block_rows(
+    n_corr: usize,
+    n_chan: usize,
+    has_subtract: bool,
+) -> usize {
+    let elem_bytes = size_of::<Complex32>() * (1 + usize::from(has_subtract)) + size_of::<bool>();
+    let row_bytes = n_corr
+        .saturating_mul(n_chan)
+        .saturating_mul(elem_bytes)
+        .max(1);
+    (TILE_SCAN_TARGET_BYTES / row_bytes).clamp(TILE_SCAN_BLOCK_ROWS, TILE_SCAN_MAX_ROWS)
+}
+
+/// Choose a flag-only scan chunk size near ~32 MiB of unpacked `bool` cells
+/// within `[TILE_SCAN_BLOCK_ROWS, 131_072]`.
+pub(super) fn adaptive_flag_scan_block_rows(n_corr: usize, n_chan: usize) -> usize {
+    let row_bytes = n_corr.saturating_mul(n_chan).max(1);
+    ((32 * 1024 * 1024) / row_bytes).clamp(TILE_SCAN_BLOCK_ROWS, 131_072)
+}
+
+/// Choose a 1-bit packed flag scan chunk size near ~32 MiB of packed bytes
+/// (256 MiB of logical flags) within `[TILE_SCAN_BLOCK_ROWS, 262_144]`.
+pub(super) fn adaptive_flag_bits_scan_block_rows(n_corr: usize, n_chan: usize) -> usize {
+    let row_bytes = n_corr.saturating_mul(n_chan).div_ceil(8).max(1);
+    ((32 * 1024 * 1024) / row_bytes).clamp(TILE_SCAN_BLOCK_ROWS, 262_144)
+}
+
+/// Count `true` entries in a `bool` slice using word-level byte summation.
+#[inline]
+pub(super) fn count_true_bools(flags: &[bool]) -> usize {
+    let (chunks, rem) = flags.as_chunks::<8>();
+    let mut total = 0usize;
+    let mut group_idx = 0usize;
+    while group_idx < chunks.len() {
+        let end = (group_idx + 255).min(chunks.len());
+        let mut acc = 0u64;
+        for c in &chunks[group_idx..end] {
+            acc += u64::from_ne_bytes([
+                u8::from(c[0]),
+                u8::from(c[1]),
+                u8::from(c[2]),
+                u8::from(c[3]),
+                u8::from(c[4]),
+                u8::from(c[5]),
+                u8::from(c[6]),
+                u8::from(c[7]),
+            ]);
+        }
+        total += acc.to_ne_bytes().iter().map(|&b| b as usize).sum::<usize>();
+        group_idx = end;
+    }
+    total + rem.iter().filter(|&&v| v).count()
+}
 
 /// One row read scheduled in ascending MS row order.
 #[derive(Clone, Copy)]
@@ -51,6 +110,13 @@ impl<'a> PackedBlock<'a> {
     #[inline]
     pub(super) fn flag(&self, row_slot: usize, corr: usize, chan: usize) -> bool {
         self.flags[(row_slot * self.n_chan + chan) * self.n_corr + corr]
+    }
+
+    #[inline]
+    pub(super) fn row_slices(&self, row_slot: usize) -> (&'a [Complex32], &'a [bool]) {
+        let len = self.n_corr * self.n_chan;
+        let base = row_slot * len;
+        (&self.data[base..base + len], &self.flags[base..base + len])
     }
 }
 
@@ -572,21 +638,23 @@ fn read_packed_chunk(
 
 /// Read an ascending block of events, splitting by `ddid` only if mixed shapes occur.
 /// Double-buffers disk reads against `on_subblock` compute when multiple blocks exist.
-pub(super) fn visit_packed_blocks<F>(
+pub(super) fn visit_packed_blocks_sized<F>(
     ms: &MeasurementSet,
     cols: PackedVisColumns,
     events: &[ScanEvent],
     group_ddid: &[i32],
+    block_rows: usize,
     cancellation: Option<&Cancellation>,
     mut on_subblock: F,
 ) -> Result<bool, FlaggingError>
 where
     F: FnMut(&[(usize, ScanEvent)], PackedBlock<'_>) -> Result<(), FlaggingError>,
 {
+    let block_rows = block_rows.max(1);
     let path = display_ms_path(ms);
     let table = ms.main_table();
-    if events.len() <= TILE_SCAN_BLOCK_ROWS {
-        for chunk in events.chunks(TILE_SCAN_BLOCK_ROWS) {
+    if events.len() <= block_rows {
+        for chunk in events.chunks(block_rows) {
             check_cancelled(cancellation)?;
             let Some(subblocks) = read_packed_chunk(table, cols, chunk, group_ddid, &path)? else {
                 return Ok(false);
@@ -602,7 +670,7 @@ where
             std::sync::mpsc::sync_channel::<Result<Option<Vec<PackedSubblock>>, FlaggingError>>(1);
         let path_ref = &path;
         let reader = scope.spawn(move || {
-            for chunk in events.chunks(TILE_SCAN_BLOCK_ROWS) {
+            for chunk in events.chunks(block_rows) {
                 if let Err(err) = check_cancelled(cancellation) {
                     let _ = tx.send(Err(err));
                     return;
@@ -713,6 +781,20 @@ impl<'a> PackedFlagBlock<'a> {
     pub(super) fn flag(&self, row_slot: usize, corr: usize, chan: usize) -> bool {
         self.flags[(row_slot * self.n_chan + chan) * self.n_corr + corr]
     }
+}
+
+pub(super) fn read_packed_flag_bits_block(
+    table: &Table,
+    rows: &[usize],
+    path: &str,
+) -> Result<Option<casa_tables::PackedBoolBits2D>, FlaggingError> {
+    table
+        .column_accessor(FLAG_COLUMN)
+        .and_then(|acc| acc.read_packed_bool_bits_uncached(rows))
+        .map_err(|e| FlaggingError::MutateFlags {
+            path: path.to_string(),
+            reason: format!("read packed {FLAG_COLUMN} bits: {e}"),
+        })
 }
 
 pub(super) fn read_packed_flag_block(

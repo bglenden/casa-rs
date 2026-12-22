@@ -8,6 +8,7 @@ mod grouping;
 mod legacy;
 mod observation;
 mod output;
+mod parallel_io;
 mod robust;
 mod storage;
 #[cfg(test)]
@@ -21,7 +22,7 @@ use std::path::PathBuf;
 use casa_core::quanta::{Quantity, Unit};
 use casa_core::{ArrayValue, Complex32, ScalarValue, Value};
 use casa_ms::{MsError, MsResult, ResolvedMsSelectionRow};
-use casa_tables::{RowChannelSliceMut, Table, TableWriteLock, TileReadSession};
+use casa_tables::{Table, TableWriteLock, TileReadSession};
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 use rayon::prelude::*;
 
@@ -316,20 +317,12 @@ fn estimate_in_batches(
     let output = ms.output(selection, options, locks.as_deref_mut())?;
     let columns = output.columns();
     let row_tile = if locks.is_some() {
-        ms.output_row_tile(&columns)
+        ms.output_row_tile(&output, &columns)
     } else {
         1
     };
-    let mut suffix_min_row = vec![usize::MAX; groups.len() + 1];
-    for idx in (0..groups.len()).rev() {
-        let group_min = groups[idx]
-            .rows
-            .iter()
-            .map(|row| row.row_index)
-            .min()
-            .unwrap_or(usize::MAX);
-        suffix_min_row[idx] = suffix_min_row[idx + 1].min(group_min);
-    }
+    let mut parallel_io = ms.open_parallel_io(&output, locks.as_deref())?;
+    let suffix_min_row = parallel_io::build_suffix_min_rows(&groups);
     let polarizations = ms.metadata().polarization()?;
     let correlation_count = (0..polarizations.row_count())
         .map(|row| polarizations.num_corr(row).map(|count| count as usize))
@@ -342,95 +335,125 @@ fn estimate_in_batches(
     } else {
         batch_bytes
     };
+    let pending_hard_limit = effective_batch_bytes.saturating_mul(4);
     let mut summary = Moments::default();
     let mut unsaved_per_row = Vec::new();
     let mut pending_packed: Option<PackedUpdates> = None;
     let mut pending_flag_rows = Vec::new();
-    let mut read_state = StatWtReadState::new();
+    let mut read_states = [StatWtReadState::new(), StatWtReadState::new()];
     let mut write_scratch = StatWtWriteScratch::default();
     let mut offset = 0usize;
-    while offset < groups.len() {
-        let remaining = &groups[offset..];
+    let mut cur_slot = 0usize;
+    let mut cur_owned = if offset < groups.len() {
         let count = batch_len(
-            remaining,
+            &groups[offset..],
             &channel_plans,
             &correlation_count,
             cell_bytes,
             effective_batch_bytes,
         )?;
-        let batch = &remaining[..count];
-        let next_offset = offset + count;
-        let next_min_row = suffix_min_row[next_offset];
-        let frontier_tile =
-            (next_min_row < usize::MAX && row_tile > 1).then_some(next_min_row / row_tile);
+        let batch = &groups[offset..offset + count];
         let owned = read_samples(
             ms,
-            &mut read_state,
+            &mut read_states[cur_slot],
             options.data_column,
             models.as_deref(),
             batch,
             &channel_plans,
             &correlation_count,
         )?;
-        let samples = match owned {
-            None => SampleBatch::PackedRef {
-                shape: uniform_batch_shape(batch, &channel_plans, &correlation_count)
-                    .expect("reused buffers imply uniform batch shape"),
-                values: &read_state.data_buf,
-                flags: &read_state.flag_buf,
-            },
-            Some(OwnedSamples::Packed {
-                shape,
-                values,
-                flags,
-            }) => SampleBatch::PackedOwned {
-                shape,
-                values,
-                flags,
-            },
-            Some(OwnedSamples::PerRow(rows)) => SampleBatch::PerRow(rows),
-        };
-        let mut saving_packed = pending_packed.as_mut().and_then(|pending| {
-            let flush = if pending.byte_len() >= effective_batch_bytes {
-                pending.drain_sorted_before(None, row_tile)
-            } else {
-                pending.drain_sorted_before(frontier_tile, row_tile)
-            };
-            (!flush.is_empty()).then_some(flush)
-        });
+        Some((count, owned))
+    } else {
+        None
+    };
+    while let Some((count, owned)) = cur_owned.take() {
+        let batch = &groups[offset..offset + count];
+        let next_offset = offset + count;
+        let next_min_row = suffix_min_row[next_offset];
+        let frontier_tile =
+            (next_min_row < usize::MAX && row_tile > 1).then_some(next_min_row / row_tile);
+        let mut saving_packed = parallel_io::plan_pending_flush(
+            pending_packed.as_mut(),
+            frontier_tile,
+            row_tile,
+            effective_batch_bytes,
+            pending_hard_limit,
+        );
         let mut saving_per_row = std::mem::take(&mut unsaved_per_row);
         let flush_flags_now = pending_flag_rows.len() >= MAX_BATCH_ROWS;
-        let mut evaluated = None;
-        // Save the finalized row-tile prefix of the previous batch on this
-        // thread while the pool evaluates this one; the table is never read
-        // and written at the same time.
-        let saved = rayon::in_place_scope(|scope| {
-            scope.spawn(|_| {
-                evaluated = Some(compute::evaluate_batch(
-                    batch,
-                    &samples,
-                    &channel_plans,
-                    &output,
-                    options,
-                    persist,
-                ));
-            });
-            if let Some(locks) = locks.as_deref_mut() {
-                if let Some(mut packed) = saving_packed.take() {
-                    ms.persist_packed(&output, &mut packed, &mut write_scratch, locks)?;
-                }
-                if !saving_per_row.is_empty() {
-                    ms.persist(&columns, &mut saving_per_row, locks)?;
-                }
-                if flush_flags_now {
-                    ms.persist_flag_rows(&mut pending_flag_rows, locks)?;
-                }
-            }
-            Ok::<(), MsError>(())
+        let next_slot = cur_slot ^ 1;
+        let next_count = if next_offset < groups.len() {
+            Some(batch_len(
+                &groups[next_offset..],
+                &channel_plans,
+                &correlation_count,
+                cell_bytes,
+                effective_batch_bytes,
+            )?)
+        } else {
+            None
+        };
+        let next_batch = next_count.map(|n| &groups[next_offset..next_offset + n]);
+        let next_packed_shape = next_batch.and_then(|nb| {
+            parallel_io::next_batch_packed_shape(
+                ms,
+                models.as_deref(),
+                nb,
+                &channel_plans,
+                &correlation_count,
+            )
         });
-        saved?;
+        let can_overlap_read = parallel_io::can_overlap_statwt_read(
+            parallel_io.as_ref(),
+            next_batch,
+            next_packed_shape,
+            saving_per_row.is_empty(),
+            saving_packed.as_ref(),
+        );
+        let [state_a, state_b] = &mut read_states;
+        let (cur_state, next_state) = if cur_slot == 0 {
+            (state_a, state_b)
+        } else {
+            (state_b, state_a)
+        };
+        let samples = parallel_io::sample_batch_view(
+            owned,
+            batch,
+            cur_state,
+            &channel_plans,
+            &correlation_count,
+        );
+        let (evaluated, prefetched, save_err) = run_statwt_step(
+            batch,
+            &samples,
+            &channel_plans,
+            &output,
+            options,
+            persist,
+            ms,
+            &columns,
+            &mut saving_packed,
+            &mut saving_per_row,
+            flush_flags_now,
+            &mut pending_flag_rows,
+            &mut write_scratch,
+            parallel_io.as_mut(),
+            locks.as_deref_mut(),
+            can_overlap_read.then(|| {
+                (
+                    next_batch.expect("next_batch"),
+                    next_packed_shape.expect("shape"),
+                    next_state,
+                )
+            }),
+            models.is_some(),
+        );
+        save_err?;
+        let mut writers = parallel_io
+            .as_mut()
+            .map(parallel_io::ParallelIo::writers_mut);
         fold_batch_outcomes(
-            evaluated.expect("evaluated batch")?,
+            evaluated?,
             &mut summary,
             &mut pending_packed,
             &mut unsaved_per_row,
@@ -439,26 +462,135 @@ fn estimate_in_batches(
             &output,
             row_tile,
             &mut write_scratch,
+            writers.as_mut(),
             locks.as_deref_mut(),
         )?;
+        if let Some(n) = next_count {
+            let nb = &groups[next_offset..next_offset + n];
+            let next_owned = parallel_io::resolve_next_owned(
+                prefetched,
+                ms,
+                &mut read_states[next_slot],
+                options.data_column,
+                models.as_deref(),
+                nb,
+                &channel_plans,
+                &correlation_count,
+            )?;
+            cur_slot = next_slot;
+            cur_owned = Some((n, next_owned));
+        }
         offset = next_offset;
     }
     if let Some(locks) = locks {
-        if let Some(mut pending) = pending_packed.take() {
-            let mut flush = pending.drain_sorted_before(None, row_tile);
-            ms.persist_packed(&output, &mut flush, &mut write_scratch, locks)?;
-        }
-        if !unsaved_per_row.is_empty() {
-            ms.persist(&columns, &mut unsaved_per_row, locks)?;
-        }
-        if !pending_flag_rows.is_empty() {
-            ms.persist_flag_rows(&mut pending_flag_rows, locks)?;
-        }
+        parallel_io::flush_remaining_outputs(
+            ms,
+            &output,
+            &columns,
+            row_tile,
+            pending_packed.take(),
+            &mut unsaved_per_row,
+            &mut pending_flag_rows,
+            &mut write_scratch,
+            parallel_io.as_mut(),
+            locks,
+        )?;
     }
     Ok(StatWtSummary {
         mean: summary.mean(),
         variance: summary.sample_variance(),
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_statwt_step(
+    batch: &[Group<'_>],
+    samples: &SampleBatch<'_>,
+    channel_plans: &BTreeMap<i32, Channels>,
+    output: &Output,
+    options: &StatWtOptions,
+    persist: bool,
+    ms: &mut StatWtMs,
+    columns: &[&str],
+    saving_packed: &mut Option<PackedUpdates>,
+    saving_per_row: &mut Vec<RowUpdate>,
+    flush_flags_now: bool,
+    pending_flag_rows: &mut Vec<(usize, bool)>,
+    write_scratch: &mut StatWtWriteScratch,
+    mut parallel_io: Option<&mut parallel_io::ParallelIo>,
+    mut locks: Option<&mut BTreeMap<PathBuf, TableWriteLock>>,
+    prefetch: Option<(&[Group<'_>], [usize; 2], &mut StatWtReadState)>,
+    read_model: bool,
+) -> (
+    MsResult<Vec<compute::GroupOutcome>>,
+    Option<MsResult<bool>>,
+    MsResult<()>,
+) {
+    let mut evaluated = None;
+    let mut save_res = Ok(());
+    let mut run_compute_and_save = |mut writers: Option<parallel_io::ParallelWriters<'_>>| {
+        // Save the finalized row-tile prefix of the previous batch on this
+        // thread while the pool evaluates this one; the table is never read
+        // and written at the same time on overlapping tiles.
+        let saved = rayon::in_place_scope(|scope| {
+            scope.spawn(|_| {
+                evaluated = Some(compute::evaluate_batch(
+                    batch,
+                    samples,
+                    channel_plans,
+                    output,
+                    options,
+                    persist,
+                ));
+            });
+            if let Some(locks) = locks.as_deref_mut() {
+                if let Some(mut packed) = saving_packed.take() {
+                    ms.persist_packed(output, &mut packed, write_scratch, writers.as_mut(), locks)?;
+                }
+                if !saving_per_row.is_empty() {
+                    ms.persist(columns, saving_per_row, locks)?;
+                }
+                if flush_flags_now {
+                    ms.persist_flag_rows(pending_flag_rows, locks)?;
+                }
+            }
+            Ok::<(), MsError>(())
+        });
+        save_res = saved;
+    };
+    let prefetched = if let (Some((next_batch, next_shape, next_state)), Some(pio)) =
+        (prefetch, parallel_io.as_mut())
+    {
+        // Overlap `read(i+1)` on an OS thread outside `rayon::in_place_scope`
+        // so tile I/O never contends with Rayon compute workers.
+        let (read_table, writers) = pio.split_mut();
+        let data_column = options.data_column.visibility_column();
+        let read_res = std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                next_state.indices_buf.clear();
+                next_state.indices_buf.extend(
+                    next_batch
+                        .iter()
+                        .flat_map(|g| g.rows.iter().map(|r| r.row_index)),
+                );
+                parallel_io::read_packed_samples_on_table(
+                    read_table,
+                    next_state,
+                    data_column,
+                    read_model,
+                    next_shape,
+                    true,
+                )
+            });
+            run_compute_and_save(Some(writers));
+            reader.join().expect("statwt prefetch thread panicked")
+        });
+        Some(read_res)
+    } else {
+        run_compute_and_save(parallel_io.map(parallel_io::ParallelIo::writers_mut));
+        None
+    };
+    (evaluated.expect("evaluated batch"), prefetched, save_res)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -472,6 +604,7 @@ fn fold_batch_outcomes(
     output: &Output,
     row_tile: usize,
     write_scratch: &mut StatWtWriteScratch,
+    mut writers: Option<&mut parallel_io::ParallelWriters<'_>>,
     mut locks: Option<&mut BTreeMap<PathBuf, TableWriteLock>>,
 ) -> MsResult<()> {
     for outcome in outcomes {
@@ -488,7 +621,13 @@ fn fold_batch_outcomes(
                     } else {
                         if let Some(locks) = locks.as_deref_mut() {
                             let mut flush = pending.drain_sorted_before(None, row_tile);
-                            ms.persist_packed(output, &mut flush, write_scratch, locks)?;
+                            ms.persist_packed(
+                                output,
+                                &mut flush,
+                                write_scratch,
+                                writers.as_deref_mut(),
+                                locks,
+                            )?;
                         }
                         *pending = group_packed;
                     }
@@ -637,6 +776,7 @@ fn persist_packed_updates(
     output: &Output,
     packed: &mut PackedUpdates,
     scratch: &mut StatWtWriteScratch,
+    writers: Option<&mut parallel_io::ParallelWriters<'_>>,
     lock: &mut TableWriteLock,
 ) -> MsResult<()> {
     if packed.is_empty() {
@@ -646,53 +786,60 @@ fn persist_packed_updates(
     let shape = packed.shape;
     let [corr, chans] = shape;
     let cell_len = corr * chans;
-    let mut fallback_cols: Vec<&'static str> = Vec::new();
-    if output.has_weight() {
-        let applied = table
-            .prepare_patch()?
-            .using_write_lock(Some(lock))
-            .patch_tiled_float32_vec1d_rows("WEIGHT", rows, corr, &packed.scalar_weights)?;
-        if applied {
-            lock.record_write();
-        } else {
-            fallback_cols.push("WEIGHT");
+    let (fallback_cols, flag_needs_fallback) = if let Some(writers) = writers
+        && writers.has_parallel_writers()
+    {
+        writers.patch_packed_parallel(output, packed, scratch, lock)?
+    } else {
+        let mut fallback_cols: Vec<&'static str> = Vec::new();
+        if output.has_weight() {
+            let applied = table
+                .prepare_patch()?
+                .using_write_lock(Some(lock))
+                .patch_tiled_float32_vec1d_rows("WEIGHT", rows, corr, &packed.scalar_weights)?;
+            if applied {
+                lock.record_write();
+            } else {
+                fallback_cols.push("WEIGHT");
+            }
         }
-    }
-    if output.has_sigma() {
-        fill_sigma_buffer(&packed.scalar_weights, &mut scratch.sigma_scalar);
-        let applied = table
-            .prepare_patch()?
-            .using_write_lock(Some(lock))
-            .patch_tiled_float32_vec1d_rows("SIGMA", rows, corr, &scratch.sigma_scalar)?;
-        if applied {
-            lock.record_write();
-        } else {
-            fallback_cols.push("SIGMA");
+        if output.has_sigma() {
+            fill_sigma_buffer(&packed.scalar_weights, &mut scratch.sigma_scalar);
+            let applied = table
+                .prepare_patch()?
+                .using_write_lock(Some(lock))
+                .patch_tiled_float32_vec1d_rows("SIGMA", rows, corr, &scratch.sigma_scalar)?;
+            if applied {
+                lock.record_write();
+            } else {
+                fallback_cols.push("SIGMA");
+            }
         }
-    }
-    if output.has_weight_spectrum() {
-        let applied = table
-            .prepare_patch()?
-            .using_write_lock(Some(lock))
-            .patch_tiled_float32_rows("WEIGHT_SPECTRUM", rows, shape, &packed.spectra)?;
-        if applied {
-            lock.record_write();
-        } else {
-            fallback_cols.push("WEIGHT_SPECTRUM");
+        if output.has_weight_spectrum() {
+            let applied = table
+                .prepare_patch()?
+                .using_write_lock(Some(lock))
+                .patch_tiled_float32_rows("WEIGHT_SPECTRUM", rows, shape, &packed.spectra)?;
+            if applied {
+                lock.record_write();
+            } else {
+                fallback_cols.push("WEIGHT_SPECTRUM");
+            }
         }
-    }
-    if output.has_sigma_spectrum() {
-        fill_sigma_buffer(&packed.spectra, &mut scratch.sigma_spec);
-        let applied = table
-            .prepare_patch()?
-            .using_write_lock(Some(lock))
-            .patch_tiled_float32_rows("SIGMA_SPECTRUM", rows, shape, &scratch.sigma_spec)?;
-        if applied {
-            lock.record_write();
-        } else {
-            fallback_cols.push("SIGMA_SPECTRUM");
+        if output.has_sigma_spectrum() {
+            fill_sigma_buffer(&packed.spectra, &mut scratch.sigma_spec);
+            let applied = table
+                .prepare_patch()?
+                .using_write_lock(Some(lock))
+                .patch_tiled_float32_rows("SIGMA_SPECTRUM", rows, shape, &scratch.sigma_spec)?;
+            if applied {
+                lock.record_write();
+            } else {
+                fallback_cols.push("SIGMA_SPECTRUM");
+            }
         }
-    }
+        (fallback_cols, !packed.flag_rows.is_empty())
+    };
     if !fallback_cols.is_empty() {
         for &col in &fallback_cols {
             table.reserve_array_cell_updates(col, rows.len());
@@ -751,7 +898,7 @@ fn persist_packed_updates(
         drop(writer);
         save_and_discard(table, &fallback_cols, rows, lock)?;
     }
-    if !packed.flag_rows.is_empty() {
+    if flag_needs_fallback && !packed.flag_rows.is_empty() {
         let applied = table
             .prepare_patch()?
             .using_write_lock(Some(lock))
@@ -1073,64 +1220,18 @@ fn read_packed_samples_into_state(
     read_model: bool,
     shape: [usize; 2],
 ) -> MsResult<bool> {
-    if read_model && !ms.has_single_part_column("MODEL_DATA") {
+    if !ms.is_single_part() || read_state.indices_buf.is_empty() {
         return Ok(false);
     }
-    let rows = read_state.indices_buf.as_slice();
-    let total_elems = shape[0] * shape[1] * rows.len();
-    read_state
-        .data_buf
-        .resize(total_elems, Complex32::default());
-    read_state.flag_buf.resize(total_elems, false);
-    if read_model {
-        read_state
-            .model_buf
-            .resize(total_elems, Complex32::default());
-    }
-    let (data_ok, (model_ok, flag_ok)) = rayon::join(
-        || {
-            ms.fill_packed_2d_slice(
-                data_column,
-                rows,
-                shape,
-                RowChannelSliceMut::Complex32(&mut read_state.data_buf),
-                &mut read_state.data_session,
-            )
-        },
-        || {
-            rayon::join(
-                || {
-                    if read_model {
-                        ms.fill_packed_2d_slice(
-                            "MODEL_DATA",
-                            rows,
-                            shape,
-                            RowChannelSliceMut::Complex32(&mut read_state.model_buf),
-                            &mut read_state.model_session,
-                        )
-                    } else {
-                        Ok(true)
-                    }
-                },
-                || {
-                    ms.fill_packed_2d_slice(
-                        "FLAG",
-                        rows,
-                        shape,
-                        RowChannelSliceMut::Bool(&mut read_state.flag_buf),
-                        &mut read_state.flag_session,
-                    )
-                },
-            )
-        },
-    );
-    if !(data_ok? && model_ok? && flag_ok?) {
-        return Ok(false);
-    }
-    if read_model {
-        subtract_model_in_place(&mut read_state.data_buf, &read_state.model_buf);
-    }
-    Ok(true)
+    let (_, physical_ms, _) = ms.by_row(read_state.indices_buf[0]);
+    parallel_io::read_packed_samples_on_table(
+        physical_ms.main_table(),
+        read_state,
+        data_column,
+        read_model,
+        shape,
+        false,
+    )
 }
 
 fn uniform_batch_shape(

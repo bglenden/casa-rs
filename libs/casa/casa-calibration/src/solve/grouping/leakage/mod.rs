@@ -810,8 +810,10 @@ impl LeakageInputs<'_> {
             .iter()
             .map(|(row, _, _)| row.row_index)
             .collect::<Vec<_>>();
+        let mut reader = super::inputs::SolveInputReader::default();
         read_input_batch(
             self.ms,
+            &mut reader,
             &indices,
             (
                 self.preapplied.is_none_or(|prior| prior.data.is_empty()),

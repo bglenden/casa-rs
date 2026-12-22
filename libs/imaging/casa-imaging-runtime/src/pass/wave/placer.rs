@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use casa_imaging_metal::LinearCubePair;
 use casa_imaging_operator::{
-    Basis, CellHold, CfKey, ConvolutionFunctionSet, GridEdge, GridGeometry, NativeRow, Placement,
-    PlaneRange, SampleBuffer, WeightSlots,
+    Basis, CellHold, CellLocation, CfKey, ConvolutionFunctionSet, GridEdge, GridGeometry,
+    NativeRow, Placement, PlaneRange, SampleBuffer, WeightSlots,
 };
 use num_complex::Complex32;
 
@@ -149,6 +149,7 @@ impl Placer<'_, '_, '_> {
                 partial_flag_cells,
                 partial_flag_overflow,
                 missed_rows,
+                place_stats,
             ) = (
                 &mut chunk.owned,
                 &mut chunk.weight_owned,
@@ -161,6 +162,7 @@ impl Placer<'_, '_, '_> {
                 &mut chunk.partial_flag_cells,
                 &mut chunk.partial_flag_overflow,
                 &mut chunk.missed_rows,
+                &mut chunk.place_stats,
             );
             let slots = if let Some(store) = cube_weights {
                 let row_slice = if store.is_spilled() {
@@ -217,15 +219,17 @@ impl Placer<'_, '_, '_> {
                     partial_flag_cells,
                     partial_flag_overflow,
                     missed_rows,
+                    place_stats,
                 )?;
             } else if fused_linear_metal {
                 let model_planes = model_planes.expect("fused linear metal computes model planes");
-                let ok = target.resampler.place_each_linear_pair(
+                let ok = target.resampler.place_each_linear_pair_counted(
                     target.operator,
                     pass.weighting,
                     &native,
                     model_planes,
                     slots,
+                    Some(place_stats),
                     |placement, values, weights, legs| {
                         if let Some(owner) = keep(&placement, values, weights) {
                             owned[owner].push(placement, values, weights);
@@ -246,12 +250,13 @@ impl Placer<'_, '_, '_> {
                     });
                 }
             } else if native_residuals {
-                target.resampler.place_each_sourced(
+                target.resampler.place_each_sourced_counted(
                     target.operator,
                     pass.weighting,
                     &native,
                     cell_of(position, channels),
                     slots,
+                    Some(place_stats),
                     |placement, values, weights, source| {
                         if let Some(owner) = keep(&placement, values, weights) {
                             owned[owner].push_sourced(placement, values, weights, source);
@@ -259,11 +264,12 @@ impl Placer<'_, '_, '_> {
                     },
                 )?;
             } else {
-                target.resampler.place_each(
+                target.resampler.place_each_counted(
                     target.operator,
                     pass.weighting,
                     &native,
                     slots,
+                    Some(place_stats),
                     |placement, values, weights| {
                         if let Some(owner) = keep(&placement, values, weights) {
                             owned[owner].push(placement, values, weights);
@@ -298,6 +304,7 @@ impl Placer<'_, '_, '_> {
         partial_flag_cells: &mut Vec<(u32, u8)>,
         partial_flag_overflow: &mut bool,
         missed_rows: &mut Vec<usize>,
+        place_stats: &mut casa_imaging_operator::PlaceStats,
     ) -> Result<(), PassError> {
         let first_cell = cell_of(position, channels);
         if self.target.resampler.is_direct() {
@@ -317,12 +324,13 @@ impl Placer<'_, '_, '_> {
                 miss_placer: &mut miss_placer,
                 fell_back: &mut fell_back,
             };
-            self.target.resampler.place_each_sourced(
+            self.target.resampler.place_each_sourced_counted(
                 self.target.operator,
                 self.pass.weighting,
                 native,
                 first_cell,
                 slots,
+                Some(place_stats),
                 |placement, values, weights, source| {
                     let ch = (source.cells[0] - first_cell) as usize;
                     miss_ctx.emit_skipped(
@@ -353,12 +361,13 @@ impl Placer<'_, '_, '_> {
             return Ok(());
         }
         let mut placed_here = 0usize;
-        self.target.resampler.place_each_sourced(
+        self.target.resampler.place_each_sourced_counted(
             self.target.operator,
             self.pass.weighting,
             native,
             first_cell,
             slots,
+            Some(place_stats),
             |placement, values, weights, source| {
                 placed_here += 1;
                 if let Some(owner) = keep(&placement, values, weights) {
@@ -447,7 +456,7 @@ impl DirectMissContext<'_, '_> {
                 return;
             };
             match placer.locate(cf, geometry, basis, self.native, skip_ch) {
-                DirectMiss::Place(placement) => {
+                DirectMiss::Place(placement, _location) => {
                     let cell = self.first_cell + skip_ch as u32;
                     if flagged > 0 {
                         *has_partial_flags = true;
@@ -476,7 +485,7 @@ impl DirectMissContext<'_, '_> {
 }
 
 enum DirectMiss {
-    Place(Placement),
+    Place(Placement, CellLocation),
     Skip,
     Fallback,
 }
@@ -562,28 +571,31 @@ impl DirectMissPlacer {
             return DirectMiss::Skip;
         }
         let phase = std::f64::consts::TAU * row.phase_shift_m * scale;
-        DirectMiss::Place(Placement {
-            u,
-            v,
-            w,
-            prediction_w_positive: if self.uniform.is_some() {
-                w > 0.0
-            } else {
-                cf.prediction_w(&row.context, frequency_hz, w) > 0.0
+        DirectMiss::Place(
+            Placement {
+                u,
+                v,
+                w,
+                prediction_w_positive: if self.uniform.is_some() {
+                    w > 0.0
+                } else {
+                    cf.prediction_w(&row.context, frequency_hz, w) > 0.0
+                },
+                phase,
+                plane: 0,
+                spectral: basis.spectral(frequency_hz),
+                cf: key,
+                gradient: self.gradient,
             },
-            phase,
-            plane: 0,
-            spectral: basis.spectral(frequency_hz),
-            cf: key,
-            gradient: self.gradient,
-        })
+            location,
+        )
     }
 }
 
-type LinearLeg = Option<(u32, f64, Complex32, casa_imaging_operator::CfKey, bool)>;
+pub(super) type LinearLeg = Option<(u32, f64, Complex32, casa_imaging_operator::CfKey, bool)>;
 
 #[inline]
-fn pack_linear_pair(legs: [LinearLeg; 2]) -> LinearCubePair {
+pub(super) fn pack_linear_pair(legs: [LinearLeg; 2]) -> LinearCubePair {
     let mut pair = LinearCubePair::default();
     for (slot, leg) in legs.into_iter().enumerate() {
         if let Some((plane, freq_scale, alpha, cf, w_positive)) = leg {

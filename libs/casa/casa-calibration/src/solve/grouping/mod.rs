@@ -7,6 +7,7 @@ pub mod leakage;
 mod legacy_baseline;
 mod parallel;
 pub(crate) mod polynomial;
+mod prior_cache;
 mod samples;
 mod spectra;
 mod time;
@@ -34,7 +35,7 @@ pub(crate) use crate::median::median_with_even_mean;
 use crate::session::{resolve_calibration_selection, resolve_casa_calibration_selection};
 use crate::solve::kernel::{RobustSample, SolveGraph};
 pub(crate) use inputs::{PriorCalibrationMode, SolveInputBatch, load_preapplied_rows};
-use inputs::{input_cell, read_input_batch};
+use inputs::{SolveInputReader, input_cell, read_input_batch, solve_batch_rows};
 use samples::{
     SolveAccumulationKey, SolveEdgeAccumulation, SolveRowInputs, SolveRowLayout, SolveRowLayouts,
     two_dimensional,
@@ -144,7 +145,7 @@ pub(crate) fn build_solve_groups_with_control(
             SpectralWeights::new(ms, &ordered, options.combine)?
         };
     let pipelined = overlap_inputs(ordered.len(), control.max_workers);
-    let batch_rows = 2048;
+    let batch_rows = solve_batch_rows(ms, &ordered);
     #[cfg(feature = "solve-test-hooks")]
     let batch_rows = if crate::solve_test_hooks::small_batches() {
         32
@@ -157,7 +158,7 @@ pub(crate) fn build_solve_groups_with_control(
         if pipelined { 2 } else { 1 }
     );
     let read_uncalibrated_data = preapplied_rows.is_none_or(|rows| rows.data.is_empty());
-    let read = |batch: &[BucketedRow<'_>]| {
+    let read = |reader: &mut SolveInputReader, batch: &[BucketedRow<'_>]| {
         control.check()?;
         let _phase = crate::timing::Phase::start("solve_read_decode");
         let indices = batch
@@ -166,6 +167,7 @@ pub(crate) fn build_solve_groups_with_control(
             .collect::<Vec<_>>();
         read_input_batch(
             ms,
+            reader,
             &indices,
             (
                 read_uncalibrated_data,
@@ -187,6 +189,7 @@ pub(crate) fn build_solve_groups_with_control(
         )
     };
     let prior_pool = parallel::SolvePriorPool::new(preapplied_rows);
+    let mut persistent_shards = parallel::PersistentBaselineShards::default();
     let mut consume = |_batch_index: usize, batch: &[BucketedRow<'_>], inputs: SolveInputBatch| {
         control.check()?;
         #[cfg(feature = "solve-test-hooks")]
@@ -206,7 +209,9 @@ pub(crate) fn build_solve_groups_with_control(
             seed_combined_g,
             control.max_workers,
             &prior_pool,
+            &mut persistent_shards,
         )? {
+            persistent_shards.flush_all(&mut groups, options.gain_type)?;
             consume_batch_sequential(
                 ms,
                 batch,
@@ -235,8 +240,9 @@ pub(crate) fn build_solve_groups_with_control(
             let dispatch = &dispatch;
             scope.spawn(move || {
                 tracing::dispatcher::with_default(dispatch, || {
+                    let mut reader = SolveInputReader::default();
                     for batch in producer_rows.chunks(batch_rows) {
-                        let input = read(batch);
+                        let input = read(&mut reader, batch);
                         let failed = input.is_err();
                         if sender.send(input).is_err() || failed {
                             break;
@@ -255,10 +261,12 @@ pub(crate) fn build_solve_groups_with_control(
             })()
         })?;
     } else {
+        let mut reader = SolveInputReader::default();
         for (index, batch) in ordered.chunks(batch_rows).enumerate() {
-            consume(index, batch, read(batch)?)?;
+            consume(index, batch, read(&mut reader, batch)?)?;
         }
     }
+    persistent_shards.flush_all(&mut groups, options.gain_type)?;
 
     control.check()?;
     Ok(groups)

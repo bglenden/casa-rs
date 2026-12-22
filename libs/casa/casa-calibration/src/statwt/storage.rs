@@ -244,18 +244,25 @@ impl StatWtMs {
             .packed_2d_cells_uncached(rows)?)
     }
 
-    pub(super) fn fill_packed_2d_slice(
+    pub(super) fn open_parallel_io(
         &self,
+        output: &Output,
+        locks: Option<&BTreeMap<PathBuf, TableWriteLock>>,
+    ) -> MsResult<Option<super::parallel_io::ParallelIo>> {
+        let [part] = self.parts.as_slice() else {
+            return Ok(None);
+        };
+        super::parallel_io::open_if_single_part(&part.path, part.ms.main_table(), output, locks)
+    }
+
+    pub(super) fn fill_packed_2d_slice_on_table(
+        table: &Table,
         column: &str,
         rows: &[usize],
         shape: [usize; 2],
         dest: RowChannelSliceMut<'_>,
         session: &mut TileReadSession,
     ) -> MsResult<bool> {
-        let [part] = self.parts.as_slice() else {
-            return Ok(false);
-        };
-        let table = part.ms.main_table();
         if column == "MODEL_DATA" && !has_column(table, column) {
             return Ok(false);
         }
@@ -273,25 +280,44 @@ impl StatWtMs {
         }
     }
 
-    pub(super) fn output_row_tile(&self, columns: &[&str]) -> usize {
+    pub(super) fn output_row_tile(&self, output: &Output, columns: &[&str]) -> usize {
+        const MAX_ALIGNED_ROW_TILE: usize = 8_192;
         let [part] = self.parts.as_slice() else {
             return 1;
         };
         let table = part.ms.main_table();
-        let candidates = ["WEIGHT_SPECTRUM", "SIGMA_SPECTRUM", "FLAG"];
-        for name in candidates.into_iter().chain(columns.iter().copied()) {
-            if let Ok(Some(shape)) = table.array_column_tile_shape(name)
-                && let Some(&rows) = shape.last()
-                && rows > 1
-            {
-                return rows;
+        let tile_rows = |name: &str| {
+            table
+                .array_column_tile_shape(name)
+                .ok()
+                .flatten()
+                .and_then(|shape| shape.last().copied())
+                .filter(|&rows| rows > 1 && rows <= MAX_ALIGNED_ROW_TILE)
+                .unwrap_or(1)
+        };
+        let primary: Vec<&str> = if output.spectral {
+            let mut v = Vec::new();
+            if output.has_weight_spectrum() {
+                v.push("WEIGHT_SPECTRUM");
             }
+            if output.has_sigma_spectrum() {
+                v.push("SIGMA_SPECTRUM");
+            }
+            v
+        } else {
+            columns.to_vec()
+        };
+        let max_tile = primary.into_iter().map(tile_rows).max().unwrap_or(1);
+        if max_tile > 1 {
+            max_tile
+        } else {
+            ["WEIGHT_SPECTRUM", "SIGMA_SPECTRUM", "FLAG"]
+                .into_iter()
+                .chain(columns.iter().copied())
+                .map(tile_rows)
+                .find(|&rows| rows > 1)
+                .unwrap_or(1)
         }
-        1
-    }
-
-    pub(super) fn has_single_part_column(&self, column: &str) -> bool {
-        matches!(self.parts.as_slice(), [part] if has_column(part.ms.main_table(), column))
     }
 
     pub(super) fn array_cells(
@@ -540,6 +566,7 @@ impl StatWtMs {
         output: &Output,
         packed: &mut PackedUpdates,
         scratch: &mut StatWtWriteScratch,
+        writers: Option<&mut super::parallel_io::ParallelWriters<'_>>,
         locks: &mut BTreeMap<PathBuf, TableWriteLock>,
     ) -> MsResult<()> {
         if packed.is_empty() {
@@ -553,7 +580,14 @@ impl StatWtMs {
         let lock = locks
             .get_mut(&part.path)
             .ok_or_else(|| invalid("missing statwt write lock"))?;
-        persist_packed_updates(part.ms.main_table_mut(), output, packed, scratch, lock)
+        persist_packed_updates(
+            part.ms.main_table_mut(),
+            output,
+            packed,
+            scratch,
+            writers,
+            lock,
+        )
     }
 
     pub(super) fn persist_flag_rows(

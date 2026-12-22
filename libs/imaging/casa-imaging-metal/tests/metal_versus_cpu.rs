@@ -79,14 +79,14 @@ fn the_mosaic_sets_cells_differ_in_support_but_share_it_across_modes() {
             .weight_taps(key, &mut hold)
             .expect("mosaic weight taps")
             .half_support();
-        assert_eq!(
-            (psf, prediction, weight),
-            (imaging, imaging, imaging),
-            "{key:?}"
+        assert_eq!((psf, prediction), (imaging, imaging), "{key:?}");
+        assert!(
+            weight[0] >= imaging[0] && weight[1] >= imaging[1],
+            "{key:?}: weight {weight:?} < imaging {imaging:?}"
         );
         assert_eq!(
             cf.placement_half_support(key, &mut hold),
-            imaging,
+            [imaging[0].max(weight[0]), imaging[1].max(weight[1])],
             "{key:?}"
         );
         eprintln!("mosaic {key:?}: half support {imaging:?}");

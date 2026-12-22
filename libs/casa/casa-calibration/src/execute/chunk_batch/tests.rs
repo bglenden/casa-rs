@@ -1075,3 +1075,127 @@ fn parang_slice_and_corrupt_slice_match_array_path_bitwise() {
         }
     }
 }
+
+#[test]
+fn fused_multi_table_quad_and_dual_channel_gains_match_generic_path() {
+    let n_chan = 16;
+    let freqs: Vec<f64> = (0..n_chan).map(|c| 1.4e9 + c as f64 * 1e6).collect();
+    let make_custom = |vals: Vec<Complex32>, flags: Vec<bool>| {
+        Arc::new(CalibrationGrid::Complex(GainGrid {
+            receptor_count: 2,
+            channel_count: n_chan,
+            values: ArrayD::from_shape_vec(IxDyn(&[2, n_chan]).f(), vals).unwrap(),
+            flags: ArrayD::from_shape_vec(IxDyn(&[2, n_chan]).f(), flags).unwrap(),
+        }))
+    };
+    let mut pairs = vec![
+        FastGainPair::Complex(
+            make_gain_grid(2, 1, 1.25, false),
+            make_gain_grid(2, 1, 0.85, false),
+        ),
+        FastGainPair::Complex(
+            make_gain_grid(2, 1, 0.95, false),
+            make_gain_grid(2, 1, 1.15, false),
+        ),
+    ];
+    for k in 0..5 {
+        pairs.push(FastGainPair::Complex(
+            make_gain_grid(2, n_chan, 1.0 + 0.08 * k as f32, k == 2),
+            make_gain_grid(2, n_chan, 1.1 + 0.04 * k as f32, k == 4),
+        ));
+    }
+    // Inject a zero gain, an extreme-magnitude gain, and a flagged cell.
+    let mut vals1 = vec![Complex32::new(1.2, -0.3); 2 * n_chan];
+    let mut vals2 = vec![Complex32::new(0.9, 0.25); 2 * n_chan];
+    let mut flags1 = vec![false; 2 * n_chan];
+    let flags2 = vec![false; 2 * n_chan];
+    vals1[2 * 3] = Complex32::ZERO;
+    vals1[2 * 5] = Complex32::new(1e6, 0.0);
+    vals2[2 * 5 + 1] = Complex32::new(1e-6, 0.0);
+    flags1[2 * 7 + 1] = true;
+    pairs.push(FastGainPair::Complex(
+        make_custom(vals1, flags1),
+        make_custom(vals2, flags2),
+    ));
+
+    for corr_types in [vec![5_i32, 6, 7, 8], vec![5_i32, 8]] {
+        let n_corr = corr_types.len();
+        for forward in [false, true] {
+            let data_vec: Vec<Complex32> = (0..n_corr * n_chan)
+                .map(|i| Complex32::new(0.4 + i as f32 * 0.21, -0.8 + i as f32 * 0.13))
+                .collect();
+            let flags_vec: Vec<bool> = (0..n_corr * n_chan).map(|i| i % 11 == 0).collect();
+
+            let mut gen_data = ArrayD::from_elem(IxDyn(&[n_corr, n_chan]), Complex32::ZERO);
+            let mut gen_flags = ArrayD::from_elem(IxDyn(&[n_corr, n_chan]), false);
+            for ch in 0..n_chan {
+                for c in 0..n_corr {
+                    gen_data[[c, ch]] = data_vec[ch * n_corr + c];
+                    gen_flags[[c, ch]] = flags_vec[ch * n_corr + c];
+                }
+            }
+            let mut gen_nf = 0usize;
+            apply_complex_gain_pairs_fast(
+                &pairs,
+                forward,
+                &mut ApplyBuffer {
+                    data_desc_id: 0,
+                    correlation_types: &corr_types,
+                    data_channels: DataChannelGrid::all(&freqs),
+                    corrected: &mut gen_data,
+                    flags: &mut gen_flags,
+                    propagate_flags: true,
+                    newly_flagged_samples: &mut gen_nf,
+                },
+            )
+            .unwrap();
+
+            let mut fast_data = data_vec;
+            let mut fast_flags = flags_vec;
+            let mut fast_nf = 0usize;
+            if forward {
+                apply_complex_gain_pairs_fast_fortran::<true>(
+                    &pairs,
+                    0,
+                    &corr_types,
+                    DataChannelGrid::all(&freqs),
+                    n_corr,
+                    n_chan,
+                    &mut fast_data,
+                    Some(&mut fast_flags),
+                    &mut fast_nf,
+                )
+                .unwrap();
+            } else {
+                apply_complex_gain_pairs_fast_fortran::<false>(
+                    &pairs,
+                    0,
+                    &corr_types,
+                    DataChannelGrid::all(&freqs),
+                    n_corr,
+                    n_chan,
+                    &mut fast_data,
+                    Some(&mut fast_flags),
+                    &mut fast_nf,
+                )
+                .unwrap();
+            }
+            assert_eq!(fast_nf, gen_nf);
+            let (mut err_sq, mut ref_sq) = (0.0_f64, 0.0_f64);
+            for ch in 0..n_chan {
+                for c in 0..n_corr {
+                    let off = ch * n_corr + c;
+                    assert_eq!(fast_flags[off], gen_flags[[c, ch]]);
+                    let d = fast_data[off] - gen_data[[c, ch]];
+                    err_sq += f64::from(d.norm_sqr());
+                    ref_sq += f64::from(gen_data[[c, ch]].norm_sqr());
+                }
+            }
+            let nrms = (err_sq / ref_sq.max(1e-30)).sqrt();
+            assert!(
+                nrms <= 1e-6,
+                "n_corr={n_corr} forward={forward} nrms={nrms}"
+            );
+        }
+    }
+}
