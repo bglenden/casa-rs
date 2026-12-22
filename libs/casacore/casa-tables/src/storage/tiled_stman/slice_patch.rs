@@ -94,7 +94,27 @@ pub(crate) struct PreparedTiledComplex32RowsPatch {
 }
 
 impl PreparedTiledComplex32RowsPatch {
+    pub(crate) fn max_tile_bytes(&self) -> usize {
+        self.cubes
+            .iter()
+            .map(|(cube, _)| cube.tile_shape.iter().product::<usize>().saturating_mul(8))
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn set_max_run_bytes(&mut self, bytes: usize) {
+        self.max_run_bytes = bytes;
+    }
+
     pub(crate) fn apply_slice(self, values: &[Complex32]) -> Result<(), StorageError> {
+        self.apply_slice_with_cache(values, None)
+    }
+
+    pub(crate) fn apply_slice_with_cache(
+        self,
+        values: &[Complex32],
+        mut cache: Option<&mut super::typed_patch::TiledPatchFileCache>,
+    ) -> Result<(), StorageError> {
         let Some(expected_samples) = self.cell_shape[0]
             .checked_mul(self.cell_shape[1])
             .and_then(|cell| cell.checked_mul(self.expected_rows))
@@ -118,12 +138,21 @@ impl PreparedTiledComplex32RowsPatch {
                 &cube_patches,
                 values,
                 self.max_run_bytes,
+                cache.as_deref_mut(),
             )?;
         }
         Ok(())
     }
 
     pub(crate) fn apply_constant(self, value: Complex32) -> Result<(), StorageError> {
+        self.apply_constant_with_cache(value, None)
+    }
+
+    pub(crate) fn apply_constant_with_cache(
+        self,
+        value: Complex32,
+        mut cache: Option<&mut super::typed_patch::TiledPatchFileCache>,
+    ) -> Result<(), StorageError> {
         let mut elem_bytes = [0u8; 8];
         write_complex32_component_bytes(&mut elem_bytes, value, self.big_endian);
         for (cube, cube_patches) in self.cubes {
@@ -134,6 +163,7 @@ impl PreparedTiledComplex32RowsPatch {
                 &cube_patches,
                 elem_bytes,
                 self.max_run_bytes,
+                cache.as_deref_mut(),
             )?;
         }
         Ok(())
@@ -433,8 +463,10 @@ fn patch_cube_window(
     };
 
     let tsm_path = tsm_data_path(table_path, dm_seq_nr, cube.file_seq_nr as u32);
-    let file = OpenOptions::new().read(true).write(true).open(&tsm_path)?;
-    let file_len = file.metadata()?.len();
+    let mut file = OpenOptions::new().read(true).write(true).open(&tsm_path)?;
+    let mut file_len = file.metadata()?.len();
+    let initial_len = file_len;
+    let mut run_buf = Vec::new();
     let t_ch_start = plan.ch_start / t_chan;
     let t_ch_end = (plan.ch_end - 1) / t_chan + 1;
     let active_corr_tiles: Vec<usize> = (0..corr_tiles)
@@ -445,8 +477,10 @@ fn patch_cube_window(
         })
         .collect();
 
-    let mut writer = super::typed_patch::TileRunWriter::new(
-        file,
+    let mut writer = super::typed_patch::TileRunWriter::with_borrowed(
+        &mut file,
+        &mut file_len,
+        &mut run_buf,
         cube.file_offset as u64,
         bucket_size,
         max_run_bytes,
@@ -497,7 +531,7 @@ fn patch_cube_window(
                     && actual_chan_extent == t_chan
                     && tile_ch_lo >= plan.ch_start
                     && tile_ch_hi <= plan.ch_end
-                    && file_len.saturating_sub(tile_start) >= bucket_size as u64
+                    && initial_len.saturating_sub(tile_start) >= bucket_size as u64
                     && all_corrs_covered(plan.product_for_corr, tile_corr_lo..tile_corr_hi)
                     && tile_fully_written(
                         plan,
@@ -642,9 +676,42 @@ pub(super) fn is_full_row_tile(
             .all(|(local, patch)| patch.pos_in_cube == row_tile_idx * t_row + local)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn patch_cube_full_rows(
     table_path: &Path,
     dm_seq_nr: u32,
+    big_endian: bool,
+    cube: &TsmCubeInfo,
+    cube_patches: &[RowPatch],
+    values: &[Complex32],
+    max_run_bytes: usize,
+    cache: Option<&mut super::typed_patch::TiledPatchFileCache>,
+) -> Result<(), StorageError> {
+    super::typed_patch::with_tsm_file(
+        cache,
+        table_path,
+        dm_seq_nr,
+        cube.file_seq_nr as u32,
+        |file, file_len, run_buf| {
+            patch_cube_full_rows_on_file(
+                file,
+                file_len,
+                run_buf,
+                big_endian,
+                cube,
+                cube_patches,
+                values,
+                max_run_bytes,
+            )
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn patch_cube_full_rows_on_file(
+    file: &mut File,
+    file_len: &mut u64,
+    run_buf: &mut Vec<u8>,
     big_endian: bool,
     cube: &TsmCubeInfo,
     cube_patches: &[RowPatch],
@@ -656,9 +723,7 @@ fn patch_cube_full_rows(
     let corr_tiles = n_corr.div_ceil(t_corr);
     let chan_tiles = n_chan.div_ceil(t_chan);
     let (bucket_size, _) = compute_tile_layout(&[CasacoreDataType::TpComplex], &cube.tile_shape);
-    let tsm_path = tsm_data_path(table_path, dm_seq_nr, cube.file_seq_nr as u32);
-    let file = OpenOptions::new().read(true).write(true).open(&tsm_path)?;
-    let file_len = file.metadata()?.len();
+    let initial_len = *file_len;
     let native_endian = big_endian == cfg!(target_endian = "big");
     let (sorted_storage, row_tiles) = super::typed_patch::partition_row_tiles(cube_patches, t_row);
     let patches = if sorted_storage.is_empty() {
@@ -666,8 +731,10 @@ fn patch_cube_full_rows(
     } else {
         sorted_storage.as_slice()
     };
-    let mut writer = super::typed_patch::TileRunWriter::new(
+    let mut writer = super::typed_patch::TileRunWriter::with_borrowed(
         file,
+        file_len,
+        run_buf,
         cube.file_offset as u64,
         bucket_size,
         max_run_bytes,
@@ -713,7 +780,7 @@ fn patch_cube_full_rows(
                 let can_skip_read = full_row_tile
                     && tile_corr_hi - tile_corr_lo == t_corr
                     && actual_chan == t_chan
-                    && file_len.saturating_sub(tile_start) >= bucket_size as u64;
+                    && initial_len.saturating_sub(tile_start) >= bucket_size as u64;
                 writer.push(
                     tile_idx,
                     can_skip_read,
@@ -774,9 +841,40 @@ fn write_full_rows_tile(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn patch_cube_constant(
     table_path: &Path,
     dm_seq_nr: u32,
+    cube: &TsmCubeInfo,
+    cube_patches: &[RowPatch],
+    elem_bytes: [u8; 8],
+    max_run_bytes: usize,
+    cache: Option<&mut super::typed_patch::TiledPatchFileCache>,
+) -> Result<(), StorageError> {
+    super::typed_patch::with_tsm_file(
+        cache,
+        table_path,
+        dm_seq_nr,
+        cube.file_seq_nr as u32,
+        |file, file_len, run_buf| {
+            patch_cube_constant_on_file(
+                file,
+                file_len,
+                run_buf,
+                cube,
+                cube_patches,
+                elem_bytes,
+                max_run_bytes,
+            )
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn patch_cube_constant_on_file(
+    file: &mut File,
+    file_len: &mut u64,
+    run_buf: &mut Vec<u8>,
     cube: &TsmCubeInfo,
     cube_patches: &[RowPatch],
     elem_bytes: [u8; 8],
@@ -787,17 +885,17 @@ fn patch_cube_constant(
     let corr_tiles = n_corr.div_ceil(t_corr);
     let chan_tiles = n_chan.div_ceil(t_chan);
     let (bucket_size, _) = compute_tile_layout(&[CasacoreDataType::TpComplex], &cube.tile_shape);
-    let tsm_path = tsm_data_path(table_path, dm_seq_nr, cube.file_seq_nr as u32);
-    let file = OpenOptions::new().read(true).write(true).open(&tsm_path)?;
-    let file_len = file.metadata()?.len();
+    let initial_len = *file_len;
     let (sorted_storage, row_tiles) = super::typed_patch::partition_row_tiles(cube_patches, t_row);
     let patches = if sorted_storage.is_empty() {
         cube_patches
     } else {
         sorted_storage.as_slice()
     };
-    let mut writer = super::typed_patch::TileRunWriter::new(
+    let mut writer = super::typed_patch::TileRunWriter::with_borrowed(
         file,
+        file_len,
+        run_buf,
         cube.file_offset as u64,
         bucket_size,
         max_run_bytes,
@@ -843,7 +941,7 @@ fn patch_cube_constant(
                 let can_skip_read = full_row_tile
                     && tile_corr_hi - tile_corr_lo == t_corr
                     && actual_chan == t_chan
-                    && file_len.saturating_sub(tile_start) >= bucket_size as u64;
+                    && initial_len.saturating_sub(tile_start) >= bucket_size as u64;
                 writer.push(
                     tile_idx,
                     can_skip_read,
@@ -854,4 +952,440 @@ fn patch_cube_constant(
         }
     }
     writer.finish(&mut apply_tile)
+}
+
+/// Lock-free private `.tsm` staging writer for newly created `Complex32`
+/// single-column tiled managers (e.g. `applycal` creating `CORRECTED_DATA`).
+///
+/// Writes into a private `TempDir` inside the table directory so the files sit
+/// on the same filesystem for O(1) atomic rename on commit while `Drop` cleans
+/// up automatically on cancellation, error, or snapshot rejection.
+pub(crate) struct StagedTiledComplex32Files {
+    pub(crate) table_path: PathBuf,
+    pub(crate) source_column: String,
+    pub(crate) target_column: String,
+    pub(crate) target_dm_name: String,
+    pub(crate) source_dm_seq_nr: u32,
+    pub(crate) dm_type_name: String,
+    variant: TiledVariant,
+    header: TiledStManHeader,
+    stage_dir: tempfile::TempDir,
+    files: HashMap<u32, (File, u64)>,
+    run_buf: Vec<u8>,
+    max_run_bytes: usize,
+    written_rows: usize,
+    expected_rows: usize,
+}
+
+impl std::fmt::Debug for StagedTiledComplex32Files {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StagedTiledComplex32Files")
+            .field("table_path", &self.table_path)
+            .field("source_column", &self.source_column)
+            .field("target_column", &self.target_column)
+            .field("source_dm_seq_nr", &self.source_dm_seq_nr)
+            .field("written_rows", &self.written_rows)
+            .field("expected_rows", &self.expected_rows)
+            .finish()
+    }
+}
+
+impl StagedTiledComplex32Files {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare(
+        table_path: &Path,
+        source_column: &str,
+        target_column: &str,
+        target_dm_name: &str,
+        source_dm_seq_nr: u32,
+        dm_type_name: &str,
+        expected_rows: usize,
+        max_run_bytes: usize,
+    ) -> Result<Option<Self>, StorageError> {
+        if !matches!(dm_type_name, "TiledShapeStMan" | "TiledColumnStMan") || expected_rows == 0 {
+            return Ok(None);
+        }
+        let source_header_path = table_path.join(format!("table.f{source_dm_seq_nr}"));
+        let (variant, header) = read_tiled_header(&source_header_path)?;
+        if header.col_data_types.as_slice() != [CasacoreDataType::TpComplex]
+            || header.nrrow != expected_rows as u64
+            || header.files.iter().flatten().next().is_none()
+        {
+            return Ok(None);
+        }
+        let stage_dir = tempfile::Builder::new()
+            .prefix(".casa-rs-staged-tsm-")
+            .tempdir_in(table_path)?;
+        let mut files = HashMap::new();
+        for file_info in header.files.iter().flatten() {
+            let source_data_path = tsm_data_path(table_path, source_dm_seq_nr, file_info.seq_nr);
+            let source_len = std::fs::metadata(&source_data_path)?.len();
+            let header_len = u64::try_from(file_info.length).unwrap_or(0);
+            let target_len = source_len.max(header_len);
+            let staged_path = stage_dir.path().join(format!("tsm_{}", file_info.seq_nr));
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&staged_path)?;
+            file.set_len(target_len)?;
+            files.insert(file_info.seq_nr, (file, target_len));
+        }
+        Ok(Some(Self {
+            table_path: table_path.to_path_buf(),
+            source_column: source_column.to_string(),
+            target_column: target_column.to_string(),
+            target_dm_name: target_dm_name.to_string(),
+            source_dm_seq_nr,
+            dm_type_name: dm_type_name.to_string(),
+            variant,
+            header,
+            stage_dir,
+            files,
+            run_buf: Vec::new(),
+            max_run_bytes,
+            written_rows: 0,
+            expected_rows,
+        }))
+    }
+
+    pub(crate) fn write_rows(
+        &mut self,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        values: &[Complex32],
+    ) -> Result<bool, StorageError> {
+        if rows.is_empty() {
+            return Ok(true);
+        }
+        let Some(expected_samples) = cell_shape[0]
+            .checked_mul(cell_shape[1])
+            .and_then(|cell| cell.checked_mul(rows.len()))
+        else {
+            return Err(StorageError::FormatMismatch(
+                "staged Complex32 write size overflowed".to_string(),
+            ));
+        };
+        if values.len() != expected_samples {
+            return Err(StorageError::FormatMismatch(format!(
+                "staged Complex32 write expected {expected_samples} samples, got {}",
+                values.len()
+            )));
+        }
+        let Some(cubes) = group_present_by_cube(
+            &self.dm_type_name,
+            &self.variant,
+            &self.header,
+            rows.iter().copied().enumerate(),
+            cell_shape[0],
+            cell_shape[1],
+            rows.len(),
+        )?
+        else {
+            return Ok(false);
+        };
+        for (cube, cube_patches) in cubes {
+            let file_seq = cube.file_seq_nr as u32;
+            let Some((file, file_len)) = self.files.get_mut(&file_seq) else {
+                return Ok(false);
+            };
+            patch_cube_full_rows_on_file(
+                file,
+                file_len,
+                &mut self.run_buf,
+                self.header.big_endian,
+                &cube,
+                &cube_patches,
+                values,
+                self.max_run_bytes,
+            )?;
+        }
+        self.written_rows += rows.len();
+        Ok(true)
+    }
+
+    pub(crate) fn write_constant(
+        &mut self,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        value: Complex32,
+    ) -> Result<bool, StorageError> {
+        if rows.is_empty() {
+            return Ok(true);
+        }
+        let Some(cubes) = group_present_by_cube(
+            &self.dm_type_name,
+            &self.variant,
+            &self.header,
+            rows.iter().copied().enumerate(),
+            cell_shape[0],
+            cell_shape[1],
+            rows.len(),
+        )?
+        else {
+            return Ok(false);
+        };
+        let mut elem_bytes = [0u8; 8];
+        write_complex32_component_bytes(&mut elem_bytes, value, self.header.big_endian);
+        for (cube, cube_patches) in cubes {
+            let file_seq = cube.file_seq_nr as u32;
+            let Some((file, file_len)) = self.files.get_mut(&file_seq) else {
+                return Ok(false);
+            };
+            patch_cube_constant_on_file(
+                file,
+                file_len,
+                &mut self.run_buf,
+                &cube,
+                &cube_patches,
+                elem_bytes,
+                self.max_run_bytes,
+            )?;
+        }
+        self.written_rows += rows.len();
+        Ok(true)
+    }
+
+    /// Close all open `.tsm` handles, verify row coverage, write the staged
+    /// header for `target_dm_seq_nr`, and return `(staged_path, final_name)` pairs.
+    pub(crate) fn prepare_commit_files(
+        &mut self,
+        target_dm_seq_nr: u32,
+    ) -> Result<Vec<(PathBuf, PathBuf)>, StorageError> {
+        self.files.clear();
+        if self.written_rows != self.expected_rows {
+            return Err(StorageError::FormatMismatch(format!(
+                "staged column \"{}\" wrote {} rows, expected {}",
+                self.target_column, self.written_rows, self.expected_rows
+            )));
+        }
+        let mut header = self.header.clone();
+        header.seq_nr = target_dm_seq_nr;
+        header.hypercolumn_name = self.target_dm_name.clone();
+        let staged_header = self.stage_dir.path().join("header");
+        write_tiled_header(&staged_header, &self.variant, &header)?;
+        let mut moves = Vec::with_capacity(header.files.len() + 1);
+        for file_info in header.files.iter().flatten() {
+            let src = self
+                .stage_dir
+                .path()
+                .join(format!("tsm_{}", file_info.seq_nr));
+            let dst = tsm_data_path(&self.table_path, target_dm_seq_nr, file_info.seq_nr);
+            moves.push((src, dst));
+        }
+        moves.push((
+            staged_header,
+            self.table_path.join(format!("table.f{target_dm_seq_nr}")),
+        ));
+        Ok(moves)
+    }
+}
+
+pub(crate) type Tiled2dShapeHistogram = Vec<([usize; 2], usize)>;
+
+/// Compute a 2-D cell-shape histogram in O(cubes + row-map intervals) from a
+/// single-column `TiledShapeStMan` or `TiledColumnStMan` header when every row
+/// in `0..expected_rows` has a defined 2-D cell.
+pub(crate) fn tiled_2d_shape_histogram(
+    table_path: &Path,
+    dm_seq_nr: u32,
+    dm_type_name: &str,
+    read_metadata: &TiledReadMetadata,
+    expected_rows: usize,
+) -> Result<Option<Tiled2dShapeHistogram>, StorageError> {
+    if !matches!(dm_type_name, "TiledShapeStMan" | "TiledColumnStMan") || expected_rows == 0 {
+        return Ok(None);
+    }
+    let mut owned_header = None;
+    let (variant, header) =
+        resolve_header(table_path, dm_seq_nr, read_metadata, &mut owned_header)?;
+    tiled_2d_shape_histogram_from_header(dm_type_name, variant, header, expected_rows)
+}
+
+fn tiled_2d_shape_histogram_from_header(
+    dm_type_name: &str,
+    variant: &TiledVariant,
+    header: &TiledStManHeader,
+    expected_rows: usize,
+) -> Result<Option<Tiled2dShapeHistogram>, StorageError> {
+    if header.col_data_types.len() != 1 || header.nrrow != expected_rows as u64 {
+        return Ok(None);
+    }
+    let mut histogram: BTreeMap<[usize; 2], usize> = BTreeMap::new();
+    match (dm_type_name, variant) {
+        ("TiledColumnStMan", TiledVariant::Column { .. }) => {
+            let Some(cube) = header.cubes.first() else {
+                return Ok(None);
+            };
+            if cube.file_seq_nr < 0
+                || cube.file_offset < 0
+                || cube.cube_shape.len() != 3
+                || cube.tile_shape.len() != 3
+                || cube.cube_shape.contains(&0)
+                || cube.tile_shape.contains(&0)
+                || cube.cube_shape[2] != expected_rows
+            {
+                return Ok(None);
+            }
+            histogram.insert([cube.cube_shape[0], cube.cube_shape[1]], expected_rows);
+        }
+        (
+            "TiledShapeStMan",
+            TiledVariant::Shape {
+                nr_used_row_map,
+                row_map,
+                cube_map,
+                pos_map,
+                ..
+            },
+        ) => {
+            let intervals = *nr_used_row_map as usize;
+            if intervals == 0
+                || intervals > row_map.len()
+                || intervals > cube_map.len()
+                || intervals > pos_map.len()
+            {
+                return Ok(None);
+            }
+            let mut next_row = 0usize;
+            for idx in 0..intervals {
+                let end_row = row_map[idx] as usize;
+                if end_row < next_row || end_row >= expected_rows {
+                    return Ok(None);
+                }
+                let cube_idx = cube_map[idx] as usize;
+                if cube_idx == 0 || cube_idx >= header.cubes.len() {
+                    return Ok(None);
+                }
+                let cube = &header.cubes[cube_idx];
+                if cube.file_seq_nr < 0
+                    || cube.file_offset < 0
+                    || cube.cube_shape.len() != 3
+                    || cube.tile_shape.len() != 3
+                    || cube.cube_shape.contains(&0)
+                    || cube.tile_shape.contains(&0)
+                {
+                    return Ok(None);
+                }
+                let count = end_row - next_row + 1;
+                if (pos_map[idx] as usize) >= cube.cube_shape[2]
+                    || (pos_map[idx] as usize) + 1 < count
+                {
+                    return Ok(None);
+                }
+                *histogram
+                    .entry([cube.cube_shape[0], cube.cube_shape[1]])
+                    .or_insert(0) += count;
+                next_row = end_row + 1;
+            }
+            if next_row != expected_rows {
+                return Ok(None);
+            }
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(histogram.into_iter().collect()))
+}
+
+pub(crate) fn can_clone_tiled_bool_manager(
+    table_path: &Path,
+    dm_seq_nr: u32,
+    dm_type_name: &str,
+    read_metadata: &TiledReadMetadata,
+    expected_rows: usize,
+) -> Result<bool, StorageError> {
+    if !matches!(dm_type_name, "TiledShapeStMan" | "TiledColumnStMan")
+        || expected_rows == 0
+        || expected_rows > u32::MAX as usize
+    {
+        return Ok(false);
+    }
+    let mut owned_header = None;
+    let (variant, header) =
+        resolve_header(table_path, dm_seq_nr, read_metadata, &mut owned_header)?;
+    if header.col_data_types.as_slice() != [CasacoreDataType::TpBool]
+        || header.files.iter().flatten().next().is_none()
+    {
+        return Ok(false);
+    }
+    Ok(
+        tiled_2d_shape_histogram_from_header(dm_type_name, variant, header, expected_rows)?
+            .is_some(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn clone_tiled_bool_manager_to_dir(
+    source_table_path: &Path,
+    source_dm_seq_nr: u32,
+    source_dm_type: &str,
+    read_metadata: &TiledReadMetadata,
+    expected_rows: usize,
+    dest_dir: &Path,
+    dest_dm_seq_nr: u32,
+    dest_dm_name: &str,
+    dest_big_endian: bool,
+) -> Result<bool, StorageError> {
+    if !can_clone_tiled_bool_manager(
+        source_table_path,
+        source_dm_seq_nr,
+        source_dm_type,
+        read_metadata,
+        expected_rows,
+    )? {
+        return Ok(false);
+    }
+    let mut owned_header = None;
+    let (variant, header) = resolve_header(
+        source_table_path,
+        source_dm_seq_nr,
+        read_metadata,
+        &mut owned_header,
+    )?;
+    for file_info in header.files.iter().flatten() {
+        let src = tsm_data_path(source_table_path, source_dm_seq_nr, file_info.seq_nr);
+        let dst = tsm_data_path(dest_dir, dest_dm_seq_nr, file_info.seq_nr);
+        clone_or_copy_file(&src, &dst)?;
+    }
+    let (target_variant, mut target_header) = match (source_dm_type, variant) {
+        ("TiledShapeStMan", TiledVariant::Shape { .. }) => (variant.clone(), header.clone()),
+        ("TiledColumnStMan", TiledVariant::Column { .. }) => {
+            let mut cube0 = header.cubes[0].clone();
+            cube0.extensible = true;
+            let default_tile_shape = cube0.tile_shape.iter().map(|&d| d as i32).collect();
+            let last_row = (expected_rows - 1) as u32;
+            let sentinel = TsmCubeInfo {
+                values: RecordValue::default(),
+                extensible: false,
+                cube_shape: Vec::new(),
+                tile_shape: Vec::new(),
+                file_seq_nr: -1,
+                file_offset: 0,
+            };
+            let mut target_header = header.clone();
+            target_header.cubes = vec![sentinel, cube0];
+            (
+                TiledVariant::Shape {
+                    default_tile_shape,
+                    nr_used_row_map: 1,
+                    row_map: vec![last_row],
+                    cube_map: vec![1],
+                    pos_map: vec![last_row],
+                },
+                target_header,
+            )
+        }
+        _ => return Ok(false),
+    };
+    target_header.seq_nr = dest_dm_seq_nr;
+    target_header.hypercolumn_name = dest_dm_name.to_string();
+    target_header.big_endian = dest_big_endian;
+    write_tiled_header(
+        &dest_dir.join(format!("table.f{dest_dm_seq_nr}")),
+        &target_variant,
+        &target_header,
+    )?;
+    invalidate_shared_tile_cache_for_table(dest_dir);
+    Ok(true)
 }

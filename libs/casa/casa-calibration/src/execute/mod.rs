@@ -67,7 +67,8 @@ use crate::plan::{
 
 mod availability;
 use availability::execute as execute_apply_plan;
-pub(crate) use workflow::fortran_2d_shape;
+mod batch_pack;
+pub(crate) use batch_pack::fortran_2d_shape;
 mod observation_apply;
 pub(crate) use observation_apply::plan_apply_msv4_from_path;
 mod fields;

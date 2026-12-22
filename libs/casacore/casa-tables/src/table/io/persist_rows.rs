@@ -15,9 +15,9 @@ pub(crate) enum TiledComplex32RowFill<'a> {
 }
 
 /// Retire edited managers after publication or a partial write failure.
-struct TileManagerInvalidation<'a> {
-    table: &'a Path,
-    managers: &'a [crate::storage::DataManagerInfo],
+pub(super) struct TileManagerInvalidation<'a> {
+    pub(super) table: &'a Path,
+    pub(super) managers: &'a [crate::storage::DataManagerInfo],
 }
 
 impl Drop for TileManagerInvalidation<'_> {
@@ -411,6 +411,26 @@ impl<'a> TablePatch<'a> {
             rows,
             cell_len,
             values,
+            self.write_lock,
+            self.max_run_bytes,
+        )
+    }
+
+    /// Directly patch multiple single-column tiled columns in one batch,
+    /// reusing persistent `.tsm` file handles and running independent column
+    /// writes concurrently. Returns one `bool` per spec indicating whether the
+    /// direct tiled path handled that column.
+    #[doc(hidden)]
+    pub fn patch_tiled_columns_batch(
+        &mut self,
+        rows: &[usize],
+        specs: &[super::TiledColumnPatchSpec<'_>],
+        caches: &mut std::collections::HashMap<String, crate::TiledPatchFileCache>,
+    ) -> Result<Vec<bool>, TableError> {
+        self.table.patch_tiled_columns_batch_in_place(
+            rows,
+            specs,
+            caches,
             self.write_lock,
             self.max_run_bytes,
         )
@@ -1019,7 +1039,7 @@ impl Table {
         )
     }
 
-    fn validate_unique_selected_rows(
+    pub(super) fn validate_unique_selected_rows(
         &self,
         rows: impl Iterator<Item = usize> + Clone,
         count: usize,

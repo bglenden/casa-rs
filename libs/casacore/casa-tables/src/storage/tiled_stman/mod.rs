@@ -166,8 +166,11 @@ pub(crate) use shared_cache::{
     invalidate_shared_tile_cache_for_manager, invalidate_shared_tile_cache_for_table,
 };
 pub use slice_patch::TiledComplex32WindowPatch;
-pub(crate) use slice_patch::prepare_tiled_column_complex32_rows;
-pub(crate) use slice_patch::prepare_tiled_column_complex32_window;
+pub(crate) use slice_patch::{
+    PreparedTiledComplex32RowsPatch, StagedTiledComplex32Files, can_clone_tiled_bool_manager,
+    clone_tiled_bool_manager_to_dir, prepare_tiled_column_complex32_rows,
+    prepare_tiled_column_complex32_window, tiled_2d_shape_histogram,
+};
 pub(crate) use sparse_rows::save_tiled_columns_sparse_rows_in_place;
 pub(crate) use sparse_rows::save_tiled_single_column_rows_in_place;
 use sparse_rows::*;
@@ -201,9 +204,12 @@ pub use typed_array::TiledArrayStorage;
 pub use typed_array::TiledArrayStorageLayout;
 use typed_array::*;
 pub(crate) use typed_patch::MAX_COALESCED_RUN_BYTES;
-pub(crate) use typed_patch::prepare_tiled_column_float32_rows;
-pub(crate) use typed_patch::prepare_tiled_column_float32_vec1d_rows;
-pub(crate) use typed_patch::{PreparedTiledBoolRowsPatch, prepare_tiled_column_bool_rows};
+pub use typed_patch::TiledPatchFileCache;
+pub(crate) use typed_patch::{
+    PreparedTiledBoolRowsPatch, PreparedTiledFloat32RowsPatch, PreparedTiledFloat32Vec1DRowsPatch,
+    prepare_tiled_column_bool_rows, prepare_tiled_column_float32_rows,
+    prepare_tiled_column_float32_vec1d_rows,
+};
 
 /// Pixel types supported by the generic tile I/O path.
 ///

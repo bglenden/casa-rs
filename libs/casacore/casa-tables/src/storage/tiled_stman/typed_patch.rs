@@ -21,21 +21,150 @@ struct QueuedTile<T> {
     item: T,
 }
 
+/// Persistent open `.tsm` file handles and reusable coalesced-run buffer for
+/// multi-batch in-place tiled column patching.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct TiledPatchFileCache {
+    table_path: Option<PathBuf>,
+    files: HashMap<(u32, u32), (File, u64)>,
+    run_buf: Vec<u8>,
+}
+
+impl std::fmt::Debug for TiledPatchFileCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TiledPatchFileCache")
+            .field("table_path", &self.table_path)
+            .field("open_files", &self.files.len())
+            .field("run_buf_cap", &self.run_buf.capacity())
+            .finish()
+    }
+}
+
+impl TiledPatchFileCache {
+    /// Create an empty cache with no open file handles.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Close all cached `.tsm` file handles and release the run buffer.
+    pub fn clear(&mut self) {
+        self.files.clear();
+        self.table_path = None;
+        self.run_buf = Vec::new();
+    }
+
+    /// Release the scratch run buffer while keeping open `.tsm` file handles.
+    pub(crate) fn release_run_buf(&mut self) {
+        self.run_buf = Vec::new();
+    }
+
+    pub(super) fn open_tsm_file(
+        &mut self,
+        table_path: &Path,
+        dm_seq_nr: u32,
+        file_seq_nr: u32,
+    ) -> Result<(&mut File, &mut u64, &mut Vec<u8>), StorageError> {
+        if self.table_path.as_deref() != Some(table_path) {
+            self.files.clear();
+            self.table_path = Some(table_path.to_path_buf());
+        }
+        let key = (dm_seq_nr, file_seq_nr);
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.files.entry(key) {
+            let tsm_path = tsm_data_path(table_path, dm_seq_nr, file_seq_nr);
+            let file = OpenOptions::new().read(true).write(true).open(&tsm_path)?;
+            let len = file.metadata()?.len();
+            entry.insert((file, len));
+        }
+        let (file, len) = self.files.get_mut(&key).expect("just inserted");
+        Ok((file, len, &mut self.run_buf))
+    }
+}
+
+pub(super) fn with_tsm_file<R>(
+    cache: Option<&mut TiledPatchFileCache>,
+    table_path: &Path,
+    dm_seq_nr: u32,
+    file_seq_nr: u32,
+    f: impl FnOnce(&mut File, &mut u64, &mut Vec<u8>) -> Result<R, StorageError>,
+) -> Result<R, StorageError> {
+    if let Some(cache) = cache {
+        let (file, file_len, run_buf) = cache.open_tsm_file(table_path, dm_seq_nr, file_seq_nr)?;
+        f(file, file_len, run_buf)
+    } else {
+        let tsm_path = tsm_data_path(table_path, dm_seq_nr, file_seq_nr);
+        let mut file = OpenOptions::new().read(true).write(true).open(&tsm_path)?;
+        let mut file_len = file.metadata()?.len();
+        let mut run_buf = Vec::new();
+        f(&mut file, &mut file_len, &mut run_buf)
+    }
+}
+
+enum TileRunTarget<'a> {
+    Owned {
+        file: File,
+        run_buf: Vec<u8>,
+    },
+    Borrowed {
+        file: &'a mut File,
+        file_len: &'a mut u64,
+        run_buf: &'a mut Vec<u8>,
+    },
+}
+
 /// Groups consecutive touched tiles (ascending `tile_idx`, matching
 /// `can_skip_read`, bounded by [`MAX_COALESCED_RUN_BYTES`]) into single
 /// contiguous `seek + read_exact` / `seek + write_all` operations.
-pub(super) struct TileRunWriter<T> {
-    file: File,
+pub(super) struct TileRunWriter<'a, T> {
+    target: TileRunTarget<'a>,
     file_offset: u64,
     bucket_size: usize,
     max_run_tiles: usize,
     run: Vec<QueuedTile<T>>,
-    run_buf: Vec<u8>,
 }
 
-impl<T> TileRunWriter<T> {
+impl<T> TileRunWriter<'static, T> {
     pub(super) fn new(
         file: File,
+        file_offset: u64,
+        bucket_size: usize,
+        max_run_bytes: usize,
+    ) -> Self {
+        Self::with_target(
+            TileRunTarget::Owned {
+                file,
+                run_buf: Vec::new(),
+            },
+            file_offset,
+            bucket_size,
+            max_run_bytes,
+        )
+    }
+}
+
+impl<'a, T> TileRunWriter<'a, T> {
+    pub(super) fn with_borrowed(
+        file: &'a mut File,
+        file_len: &'a mut u64,
+        run_buf: &'a mut Vec<u8>,
+        file_offset: u64,
+        bucket_size: usize,
+        max_run_bytes: usize,
+    ) -> Self {
+        Self::with_target(
+            TileRunTarget::Borrowed {
+                file,
+                file_len,
+                run_buf,
+            },
+            file_offset,
+            bucket_size,
+            max_run_bytes,
+        )
+    }
+
+    fn with_target(
+        target: TileRunTarget<'a>,
         file_offset: u64,
         bucket_size: usize,
         max_run_bytes: usize,
@@ -47,12 +176,11 @@ impl<T> TileRunWriter<T> {
         };
         let max_run_tiles = limit.checked_div(bucket_size).unwrap_or(1).max(1);
         Self {
-            file,
+            target,
             file_offset,
             bucket_size,
             max_run_tiles,
             run: Vec::with_capacity(max_run_tiles.min(128)),
-            run_buf: Vec::new(),
         }
     }
 
@@ -95,21 +223,35 @@ impl<T> TileRunWriter<T> {
         let run_start = self.file_offset + (first.tile_idx * self.bucket_size) as u64;
         let skip_read = first.can_skip_read;
         let byte_len = count * self.bucket_size;
-        if self.run_buf.len() < byte_len {
-            self.run_buf.resize(byte_len, 0);
+        let (file, file_len_opt, run_buf) = match &mut self.target {
+            TileRunTarget::Owned { file, run_buf } => (file, None, run_buf),
+            TileRunTarget::Borrowed {
+                file,
+                file_len,
+                run_buf,
+            } => (&mut **file, Some(&mut **file_len), &mut **run_buf),
+        };
+        if run_buf.len() < byte_len {
+            run_buf.resize(byte_len, 0);
         }
-        let buf = &mut self.run_buf[..byte_len];
+        let buf = &mut run_buf[..byte_len];
         if !skip_read {
-            self.file.seek(SeekFrom::Start(run_start))?;
-            self.file.read_exact(buf)?;
+            file.seek(SeekFrom::Start(run_start))?;
+            file.read_exact(buf)?;
         }
         for (slot, queued) in self.run.drain(..).enumerate() {
             let start = slot * self.bucket_size;
             let end = start + self.bucket_size;
             patch(queued.item, skip_read, &mut buf[start..end]);
         }
-        self.file.seek(SeekFrom::Start(run_start))?;
-        self.file.write_all(buf)?;
+        file.seek(SeekFrom::Start(run_start))?;
+        file.write_all(buf)?;
+        if let Some(file_len) = file_len_opt {
+            let run_end = run_start + byte_len as u64;
+            if run_end > *file_len {
+                *file_len = run_end;
+            }
+        }
         Ok(())
     }
 }
@@ -317,7 +459,27 @@ pub(crate) struct PreparedTiledFloat32RowsPatch {
 }
 
 impl PreparedTiledFloat32RowsPatch {
+    pub(crate) fn max_tile_bytes(&self) -> usize {
+        self.cubes
+            .iter()
+            .map(|(cube, _)| cube.tile_shape.iter().product::<usize>().saturating_mul(4))
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn set_max_run_bytes(&mut self, bytes: usize) {
+        self.max_run_bytes = bytes;
+    }
+
     pub(crate) fn apply_slice(self, values: &[f32]) -> Result<(), StorageError> {
+        self.apply_slice_with_cache(values, None)
+    }
+
+    pub(crate) fn apply_slice_with_cache(
+        self,
+        values: &[f32],
+        mut cache: Option<&mut TiledPatchFileCache>,
+    ) -> Result<(), StorageError> {
         check_patch_len(
             self.cell_shape[0] * self.cell_shape[1],
             self.expected_rows,
@@ -333,6 +495,7 @@ impl PreparedTiledFloat32RowsPatch {
                 &cube_patches,
                 values,
                 self.max_run_bytes,
+                cache.as_deref_mut(),
             )?;
         }
         Ok(())
@@ -380,6 +543,7 @@ fn write_f32_elem(dst: &mut [u8], value: f32, big_endian: bool) {
     dst[..4].copy_from_slice(&bytes);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn patch_cube_full_rows_float32(
     table_path: &Path,
     dm_seq_nr: u32,
@@ -388,15 +552,13 @@ fn patch_cube_full_rows_float32(
     cube_patches: &[RowPatch],
     values: &[f32],
     max_run_bytes: usize,
+    cache: Option<&mut TiledPatchFileCache>,
 ) -> Result<(), StorageError> {
     let [n_corr, n_chan, n_rows] = [cube.cube_shape[0], cube.cube_shape[1], cube.cube_shape[2]];
     let [t_corr, t_chan, t_row] = [cube.tile_shape[0], cube.tile_shape[1], cube.tile_shape[2]];
     let corr_tiles = n_corr.div_ceil(t_corr);
     let chan_tiles = n_chan.div_ceil(t_chan);
     let (bucket_size, _) = compute_tile_layout(&[CasacoreDataType::TpFloat], &cube.tile_shape);
-    let tsm_path = tsm_data_path(table_path, dm_seq_nr, cube.file_seq_nr as u32);
-    let file = OpenOptions::new().read(true).write(true).open(&tsm_path)?;
-    let file_len = file.metadata()?.len();
     let native_endian = big_endian == cfg!(target_endian = "big");
     let (sorted_storage, row_tiles) = partition_row_tiles(cube_patches, t_row);
     let patches = if sorted_storage.is_empty() {
@@ -404,63 +566,84 @@ fn patch_cube_full_rows_float32(
     } else {
         sorted_storage.as_slice()
     };
-    let mut writer = TileRunWriter::new(file, cube.file_offset as u64, bucket_size, max_run_bytes);
-    let mut apply_tile = |work: FullTileWork, _skip: bool, tile_buf: &mut [u8]| {
-        let (_, ref range) = row_tiles[work.row_range_idx];
-        let row_patches = &patches[range.clone()];
-        let tile_ch_lo = work.chan_tile * t_chan;
-        let actual_chan = (tile_ch_lo + t_chan).min(n_chan) - tile_ch_lo;
-        let tile_corr_lo = work.corr_tile * t_corr;
-        let tile_corr_hi = (tile_corr_lo + t_corr).min(n_corr);
-        let full_row_tile =
-            super::slice_patch::is_full_row_tile(n_rows, work.row_tile_idx, t_row, row_patches);
-        let contiguous_samples = full_row_tile
-            && row_patches
-                .windows(2)
-                .all(|pair| pair[1].sample == pair[0].sample + 1);
-        write_full_rows_tile_f32(
-            tile_buf,
-            values,
-            [n_corr, n_chan],
-            [t_corr, t_chan, t_row],
-            [tile_corr_lo, tile_corr_hi, tile_ch_lo, actual_chan],
-            row_patches,
-            contiguous_samples && actual_chan == t_chan,
-            native_endian,
-            big_endian,
-        );
-    };
-    for (row_range_idx, &(row_tile_idx, ref range)) in row_tiles.iter().enumerate() {
-        let row_patches = &patches[range.clone()];
-        let full_row_tile =
-            super::slice_patch::is_full_row_tile(n_rows, row_tile_idx, t_row, row_patches);
-        for chan_tile in 0..chan_tiles {
-            let tile_ch_lo = chan_tile * t_chan;
-            let actual_chan = (tile_ch_lo + t_chan).min(n_chan) - tile_ch_lo;
-            for corr_tile in 0..corr_tiles {
-                let tile_corr_lo = corr_tile * t_corr;
+    with_tsm_file(
+        cache,
+        table_path,
+        dm_seq_nr,
+        cube.file_seq_nr as u32,
+        |file, file_len, run_buf| {
+            let initial_len = *file_len;
+            let mut writer = TileRunWriter::with_borrowed(
+                file,
+                file_len,
+                run_buf,
+                cube.file_offset as u64,
+                bucket_size,
+                max_run_bytes,
+            );
+            let mut apply_tile = |work: FullTileWork, _skip: bool, tile_buf: &mut [u8]| {
+                let (_, ref range) = row_tiles[work.row_range_idx];
+                let row_patches = &patches[range.clone()];
+                let tile_ch_lo = work.chan_tile * t_chan;
+                let actual_chan = (tile_ch_lo + t_chan).min(n_chan) - tile_ch_lo;
+                let tile_corr_lo = work.corr_tile * t_corr;
                 let tile_corr_hi = (tile_corr_lo + t_corr).min(n_corr);
-                let tile_idx = (row_tile_idx * chan_tiles + chan_tile) * corr_tiles + corr_tile;
-                let tile_start = cube.file_offset as u64 + (tile_idx * bucket_size) as u64;
-                let can_skip_read = full_row_tile
-                    && tile_corr_hi - tile_corr_lo == t_corr
-                    && actual_chan == t_chan
-                    && file_len.saturating_sub(tile_start) >= bucket_size as u64;
-                writer.push(
-                    tile_idx,
-                    can_skip_read,
-                    FullTileWork {
-                        row_tile_idx,
-                        row_range_idx,
-                        chan_tile,
-                        corr_tile,
-                    },
-                    &mut apply_tile,
-                )?;
+                let full_row_tile = super::slice_patch::is_full_row_tile(
+                    n_rows,
+                    work.row_tile_idx,
+                    t_row,
+                    row_patches,
+                );
+                let contiguous_samples = full_row_tile
+                    && row_patches
+                        .windows(2)
+                        .all(|pair| pair[1].sample == pair[0].sample + 1);
+                write_full_rows_tile_f32(
+                    tile_buf,
+                    values,
+                    [n_corr, n_chan],
+                    [t_corr, t_chan, t_row],
+                    [tile_corr_lo, tile_corr_hi, tile_ch_lo, actual_chan],
+                    row_patches,
+                    contiguous_samples && actual_chan == t_chan,
+                    native_endian,
+                    big_endian,
+                );
+            };
+            for (row_range_idx, &(row_tile_idx, ref range)) in row_tiles.iter().enumerate() {
+                let row_patches = &patches[range.clone()];
+                let full_row_tile =
+                    super::slice_patch::is_full_row_tile(n_rows, row_tile_idx, t_row, row_patches);
+                for chan_tile in 0..chan_tiles {
+                    let tile_ch_lo = chan_tile * t_chan;
+                    let actual_chan = (tile_ch_lo + t_chan).min(n_chan) - tile_ch_lo;
+                    for corr_tile in 0..corr_tiles {
+                        let tile_corr_lo = corr_tile * t_corr;
+                        let tile_corr_hi = (tile_corr_lo + t_corr).min(n_corr);
+                        let tile_idx =
+                            (row_tile_idx * chan_tiles + chan_tile) * corr_tiles + corr_tile;
+                        let tile_start = cube.file_offset as u64 + (tile_idx * bucket_size) as u64;
+                        let can_skip_read = full_row_tile
+                            && tile_corr_hi - tile_corr_lo == t_corr
+                            && actual_chan == t_chan
+                            && initial_len.saturating_sub(tile_start) >= bucket_size as u64;
+                        writer.push(
+                            tile_idx,
+                            can_skip_read,
+                            FullTileWork {
+                                row_tile_idx,
+                                row_range_idx,
+                                chan_tile,
+                                corr_tile,
+                            },
+                            &mut apply_tile,
+                        )?;
+                    }
+                }
             }
-        }
-    }
-    writer.finish(&mut apply_tile)
+            writer.finish(&mut apply_tile)
+        },
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -544,29 +727,74 @@ pub(crate) struct PreparedTiledBoolRowsPatch {
 }
 
 impl PreparedTiledBoolRowsPatch {
+    pub(crate) fn max_tile_bytes(&self) -> usize {
+        self.cubes
+            .iter()
+            .map(|(cube, _)| cube.tile_shape.iter().product::<usize>().div_ceil(8))
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn set_max_run_bytes(&mut self, bytes: usize) {
+        self.max_run_bytes = bytes;
+    }
+
     pub(crate) fn apply_slice(self, values: &[bool]) -> Result<(), StorageError> {
+        self.apply_slice_with_cache(values, None)
+    }
+
+    pub(crate) fn apply_slice_with_cache(
+        self,
+        values: &[bool],
+        cache: Option<&mut TiledPatchFileCache>,
+    ) -> Result<(), StorageError> {
         check_patch_len(
             self.cell_shape[0] * self.cell_shape[1],
             self.expected_rows,
             values.len(),
             "Bool",
         )?;
-        self.apply_source(BoolPatchSource::Unpacked(values))
+        self.apply_source(BoolPatchSource::Unpacked(values), cache)
     }
 
     pub(crate) fn apply_constant(self, value: bool) -> Result<(), StorageError> {
-        self.apply_source(BoolPatchSource::Constant(value))
+        self.apply_constant_with_cache(value, None)
+    }
+
+    pub(crate) fn apply_constant_with_cache(
+        self,
+        value: bool,
+        cache: Option<&mut TiledPatchFileCache>,
+    ) -> Result<(), StorageError> {
+        self.apply_source(BoolPatchSource::Constant(value), cache)
     }
 
     pub(crate) fn apply_row_constants(self, row_values: &[bool]) -> Result<(), StorageError> {
+        self.apply_row_constants_with_cache(row_values, None)
+    }
+
+    pub(crate) fn apply_row_constants_with_cache(
+        self,
+        row_values: &[bool],
+        cache: Option<&mut TiledPatchFileCache>,
+    ) -> Result<(), StorageError> {
         check_patch_len(1, self.expected_rows, row_values.len(), "BoolRowConstants")?;
-        self.apply_source(BoolPatchSource::RowConstants(row_values))
+        self.apply_source(BoolPatchSource::RowConstants(row_values), cache)
     }
 
     pub(crate) fn apply_packed_bits(
         self,
         row_bytes: usize,
         bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        self.apply_packed_bits_with_cache(row_bytes, bytes, None)
+    }
+
+    pub(crate) fn apply_packed_bits_with_cache(
+        self,
+        row_bytes: usize,
+        bytes: &[u8],
+        cache: Option<&mut TiledPatchFileCache>,
     ) -> Result<(), StorageError> {
         let min_row_bytes = (self.cell_shape[0] * self.cell_shape[1]).div_ceil(8);
         if row_bytes != min_row_bytes {
@@ -575,10 +803,14 @@ impl PreparedTiledBoolRowsPatch {
             )));
         }
         check_patch_len(row_bytes, self.expected_rows, bytes.len(), "BoolPackedBits")?;
-        self.apply_source(BoolPatchSource::PackedBits { row_bytes, bytes })
+        self.apply_source(BoolPatchSource::PackedBits { row_bytes, bytes }, cache)
     }
 
-    fn apply_source(self, source: BoolPatchSource<'_>) -> Result<(), StorageError> {
+    fn apply_source(
+        self,
+        source: BoolPatchSource<'_>,
+        mut cache: Option<&mut TiledPatchFileCache>,
+    ) -> Result<(), StorageError> {
         for (cube, cube_patches) in self.cubes {
             patch_cube_full_rows_bool(
                 &self.table_path,
@@ -587,6 +819,7 @@ impl PreparedTiledBoolRowsPatch {
                 &cube_patches,
                 source,
                 self.max_run_bytes,
+                cache.as_deref_mut(),
             )?;
         }
         Ok(())
@@ -791,6 +1024,7 @@ fn patch_cube_full_rows_bool(
     cube_patches: &[RowPatch],
     source: BoolPatchSource<'_>,
     max_run_bytes: usize,
+    cache: Option<&mut TiledPatchFileCache>,
 ) -> Result<(), StorageError> {
     let [n_corr, n_chan, n_rows] = [cube.cube_shape[0], cube.cube_shape[1], cube.cube_shape[2]];
     let [t_corr, t_chan, t_row] = [cube.tile_shape[0], cube.tile_shape[1], cube.tile_shape[2]];
@@ -799,9 +1033,6 @@ fn patch_cube_full_rows_bool(
     let nrpixels = t_corr * t_chan * t_row;
     let byte_aligned_tile = nrpixels.is_multiple_of(8);
     let (bucket_size, _) = compute_tile_layout(&[CasacoreDataType::TpBool], &cube.tile_shape);
-    let tsm_path = tsm_data_path(table_path, dm_seq_nr, cube.file_seq_nr as u32);
-    let file = OpenOptions::new().read(true).write(true).open(&tsm_path)?;
-    let file_len = file.metadata()?.len();
     let (sorted_storage, row_tiles) = partition_row_tiles(cube_patches, t_row);
     let patches = if sorted_storage.is_empty() {
         cube_patches
@@ -809,88 +1040,105 @@ fn patch_cube_full_rows_bool(
         sorted_storage.as_slice()
     };
     let mut unpacked = Vec::new();
-    let mut writer = TileRunWriter::new(file, cube.file_offset as u64, bucket_size, max_run_bytes);
-    let mut apply_tile = |work: FullTileWork, skip_read: bool, tile_buf: &mut [u8]| {
-        let (_, ref range) = row_tiles[work.row_range_idx];
-        let row_patches = &patches[range.clone()];
-        let tile_ch_lo = work.chan_tile * t_chan;
-        let actual_chan = (tile_ch_lo + t_chan).min(n_chan) - tile_ch_lo;
-        let tile_corr_lo = work.corr_tile * t_corr;
-        let tile_corr_hi = (tile_corr_lo + t_corr).min(n_corr);
-        if try_patch_bool_tile_packed_bytes(
-            tile_buf,
-            source,
-            row_patches,
-            skip_read,
-            [n_corr, t_corr, t_chan, t_row, tile_ch_lo, actual_chan],
-        ) {
-            return;
-        }
-        if let BoolPatchSource::Unpacked(values) = source {
-            let contiguous_samples = skip_read
-                && row_patches
-                    .windows(2)
-                    .all(|pair| pair[1].sample == pair[0].sample + 1);
-            if skip_read && contiguous_samples && t_corr == n_corr && t_chan == n_chan {
-                let start = row_patches[0].sample * n_chan * n_corr;
-                pack_bool_slice_aligned(tile_buf, &values[start..start + nrpixels]);
-                return;
-            }
-        }
-        if unpacked.len() != nrpixels {
-            unpacked.resize(nrpixels, 0);
-        }
-        patch_bool_tile_unpacked(
-            tile_buf,
-            &mut unpacked,
-            source,
-            row_patches,
-            skip_read,
-            [
-                n_corr,
-                n_chan,
-                t_corr,
-                t_chan,
-                t_row,
-                tile_corr_lo,
-                tile_corr_hi,
-                tile_ch_lo,
-                actual_chan,
-            ],
-        );
-    };
-    for (row_range_idx, &(row_tile_idx, ref range)) in row_tiles.iter().enumerate() {
-        let row_patches = &patches[range.clone()];
-        let full_row_tile =
-            super::slice_patch::is_full_row_tile(n_rows, row_tile_idx, t_row, row_patches);
-        for chan_tile in 0..chan_tiles {
-            let tile_ch_lo = chan_tile * t_chan;
-            let actual_chan = (tile_ch_lo + t_chan).min(n_chan) - tile_ch_lo;
-            for corr_tile in 0..corr_tiles {
-                let tile_corr_lo = corr_tile * t_corr;
+    with_tsm_file(
+        cache,
+        table_path,
+        dm_seq_nr,
+        cube.file_seq_nr as u32,
+        |file, file_len, run_buf| {
+            let initial_len = *file_len;
+            let mut writer = TileRunWriter::with_borrowed(
+                file,
+                file_len,
+                run_buf,
+                cube.file_offset as u64,
+                bucket_size,
+                max_run_bytes,
+            );
+            let mut apply_tile = |work: FullTileWork, skip_read: bool, tile_buf: &mut [u8]| {
+                let (_, ref range) = row_tiles[work.row_range_idx];
+                let row_patches = &patches[range.clone()];
+                let tile_ch_lo = work.chan_tile * t_chan;
+                let actual_chan = (tile_ch_lo + t_chan).min(n_chan) - tile_ch_lo;
+                let tile_corr_lo = work.corr_tile * t_corr;
                 let tile_corr_hi = (tile_corr_lo + t_corr).min(n_corr);
-                let tile_idx = (row_tile_idx * chan_tiles + chan_tile) * corr_tiles + corr_tile;
-                let tile_start = cube.file_offset as u64 + (tile_idx * bucket_size) as u64;
-                let can_skip_read = byte_aligned_tile
-                    && full_row_tile
-                    && tile_corr_hi - tile_corr_lo == t_corr
-                    && actual_chan == t_chan
-                    && file_len.saturating_sub(tile_start) >= bucket_size as u64;
-                writer.push(
-                    tile_idx,
-                    can_skip_read,
-                    FullTileWork {
-                        row_tile_idx,
-                        row_range_idx,
-                        chan_tile,
-                        corr_tile,
-                    },
-                    &mut apply_tile,
-                )?;
+                if try_patch_bool_tile_packed_bytes(
+                    tile_buf,
+                    source,
+                    row_patches,
+                    skip_read,
+                    [n_corr, t_corr, t_chan, t_row, tile_ch_lo, actual_chan],
+                ) {
+                    return;
+                }
+                if let BoolPatchSource::Unpacked(values) = source {
+                    let contiguous_samples = skip_read
+                        && row_patches
+                            .windows(2)
+                            .all(|pair| pair[1].sample == pair[0].sample + 1);
+                    if skip_read && contiguous_samples && t_corr == n_corr && t_chan == n_chan {
+                        let start = row_patches[0].sample * n_chan * n_corr;
+                        pack_bool_slice_aligned(tile_buf, &values[start..start + nrpixels]);
+                        return;
+                    }
+                }
+                if unpacked.len() != nrpixels {
+                    unpacked.resize(nrpixels, 0);
+                }
+                patch_bool_tile_unpacked(
+                    tile_buf,
+                    &mut unpacked,
+                    source,
+                    row_patches,
+                    skip_read,
+                    [
+                        n_corr,
+                        n_chan,
+                        t_corr,
+                        t_chan,
+                        t_row,
+                        tile_corr_lo,
+                        tile_corr_hi,
+                        tile_ch_lo,
+                        actual_chan,
+                    ],
+                );
+            };
+            for (row_range_idx, &(row_tile_idx, ref range)) in row_tiles.iter().enumerate() {
+                let row_patches = &patches[range.clone()];
+                let full_row_tile =
+                    super::slice_patch::is_full_row_tile(n_rows, row_tile_idx, t_row, row_patches);
+                for chan_tile in 0..chan_tiles {
+                    let tile_ch_lo = chan_tile * t_chan;
+                    let actual_chan = (tile_ch_lo + t_chan).min(n_chan) - tile_ch_lo;
+                    for corr_tile in 0..corr_tiles {
+                        let tile_corr_lo = corr_tile * t_corr;
+                        let tile_corr_hi = (tile_corr_lo + t_corr).min(n_corr);
+                        let tile_idx =
+                            (row_tile_idx * chan_tiles + chan_tile) * corr_tiles + corr_tile;
+                        let tile_start = cube.file_offset as u64 + (tile_idx * bucket_size) as u64;
+                        let can_skip_read = byte_aligned_tile
+                            && full_row_tile
+                            && tile_corr_hi - tile_corr_lo == t_corr
+                            && actual_chan == t_chan
+                            && initial_len.saturating_sub(tile_start) >= bucket_size as u64;
+                        writer.push(
+                            tile_idx,
+                            can_skip_read,
+                            FullTileWork {
+                                row_tile_idx,
+                                row_range_idx,
+                                chan_tile,
+                                corr_tile,
+                            },
+                            &mut apply_tile,
+                        )?;
+                    }
+                }
             }
-        }
-    }
-    writer.finish(&mut apply_tile)
+            writer.finish(&mut apply_tile)
+        },
+    )
 }
 
 /// Direct in-place full-cell row patcher for single-column `TiledShapeStMan`
@@ -906,7 +1154,27 @@ pub(crate) struct PreparedTiledFloat32Vec1DRowsPatch {
 }
 
 impl PreparedTiledFloat32Vec1DRowsPatch {
+    pub(crate) fn max_tile_bytes(&self) -> usize {
+        self.cubes
+            .iter()
+            .map(|(cube, _)| cube.tile_shape.iter().product::<usize>().saturating_mul(4))
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn set_max_run_bytes(&mut self, bytes: usize) {
+        self.max_run_bytes = bytes;
+    }
+
     pub(crate) fn apply_slice(self, values: &[f32]) -> Result<(), StorageError> {
+        self.apply_slice_with_cache(values, None)
+    }
+
+    pub(crate) fn apply_slice_with_cache(
+        self,
+        values: &[f32],
+        mut cache: Option<&mut TiledPatchFileCache>,
+    ) -> Result<(), StorageError> {
         check_patch_len(
             self.cell_len,
             self.expected_rows,
@@ -922,6 +1190,7 @@ impl PreparedTiledFloat32Vec1DRowsPatch {
                 &cube_patches,
                 values,
                 self.max_run_bytes,
+                cache.as_deref_mut(),
             )?;
         }
         Ok(())
@@ -979,6 +1248,7 @@ pub(crate) fn prepare_tiled_column_float32_vec1d_rows(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn patch_cube_full_rows_float32_1d(
     table_path: &Path,
     dm_seq_nr: u32,
@@ -987,14 +1257,12 @@ fn patch_cube_full_rows_float32_1d(
     cube_patches: &[RowPatch],
     values: &[f32],
     max_run_bytes: usize,
+    cache: Option<&mut TiledPatchFileCache>,
 ) -> Result<(), StorageError> {
     let [n_corr, n_rows] = [cube.cube_shape[0], cube.cube_shape[1]];
     let [t_corr, t_row] = [cube.tile_shape[0], cube.tile_shape[1]];
     let corr_tiles = n_corr.div_ceil(t_corr);
     let (bucket_size, _) = compute_tile_layout(&[CasacoreDataType::TpFloat], &cube.tile_shape);
-    let tsm_path = tsm_data_path(table_path, dm_seq_nr, cube.file_seq_nr as u32);
-    let file = OpenOptions::new().read(true).write(true).open(&tsm_path)?;
-    let file_len = file.metadata()?.len();
     let native_endian = big_endian == cfg!(target_endian = "big");
     let (sorted_storage, row_tiles) = partition_row_tiles(cube_patches, t_row);
     let patches = if sorted_storage.is_empty() {
@@ -1002,68 +1270,90 @@ fn patch_cube_full_rows_float32_1d(
     } else {
         sorted_storage.as_slice()
     };
-    let mut writer = TileRunWriter::new(file, cube.file_offset as u64, bucket_size, max_run_bytes);
-    let mut apply_tile = |work: FullTileWork, _skip: bool, tile_buf: &mut [u8]| {
-        let (_, ref range) = row_tiles[work.row_range_idx];
-        let row_patches = &patches[range.clone()];
-        let tile_corr_lo = work.corr_tile * t_corr;
-        let tile_corr_hi = (tile_corr_lo + t_corr).min(n_corr);
-        let full_row_tile =
-            super::slice_patch::is_full_row_tile(n_rows, work.row_tile_idx, t_row, row_patches);
-        let contiguous_samples = full_row_tile
-            && row_patches
-                .windows(2)
-                .all(|pair| pair[1].sample == pair[0].sample + 1);
-        if native_endian && t_corr == n_corr {
-            if contiguous_samples {
-                let start = row_patches[0].sample * n_corr;
-                let src_bytes = tile_values_as_bytes(&values[start..start + t_row * t_corr]);
-                tile_buf.copy_from_slice(src_bytes);
-                return;
+    with_tsm_file(
+        cache,
+        table_path,
+        dm_seq_nr,
+        cube.file_seq_nr as u32,
+        |file, file_len, run_buf| {
+            let initial_len = *file_len;
+            let mut writer = TileRunWriter::with_borrowed(
+                file,
+                file_len,
+                run_buf,
+                cube.file_offset as u64,
+                bucket_size,
+                max_run_bytes,
+            );
+            let mut apply_tile = |work: FullTileWork, _skip: bool, tile_buf: &mut [u8]| {
+                let (_, ref range) = row_tiles[work.row_range_idx];
+                let row_patches = &patches[range.clone()];
+                let tile_corr_lo = work.corr_tile * t_corr;
+                let tile_corr_hi = (tile_corr_lo + t_corr).min(n_corr);
+                let full_row_tile = super::slice_patch::is_full_row_tile(
+                    n_rows,
+                    work.row_tile_idx,
+                    t_row,
+                    row_patches,
+                );
+                let contiguous_samples = full_row_tile
+                    && row_patches
+                        .windows(2)
+                        .all(|pair| pair[1].sample == pair[0].sample + 1);
+                if native_endian && t_corr == n_corr {
+                    if contiguous_samples {
+                        let start = row_patches[0].sample * n_corr;
+                        let src_bytes =
+                            tile_values_as_bytes(&values[start..start + t_row * t_corr]);
+                        tile_buf.copy_from_slice(src_bytes);
+                        return;
+                    }
+                    for patch in row_patches {
+                        let local_row = patch.pos_in_cube % t_row;
+                        let src_start = patch.sample * n_corr;
+                        let dst_start = local_row * t_corr * 4;
+                        let src_bytes =
+                            tile_values_as_bytes(&values[src_start..src_start + n_corr]);
+                        tile_buf[dst_start..dst_start + src_bytes.len()].copy_from_slice(src_bytes);
+                    }
+                    return;
+                }
+                for patch in row_patches {
+                    let local_row = patch.pos_in_cube % t_row;
+                    let dst_base = local_row * t_corr;
+                    let src_base = patch.sample * n_corr;
+                    for corr in tile_corr_lo..tile_corr_hi {
+                        let off = (dst_base + (corr - tile_corr_lo)) * 4;
+                        write_f32_elem(&mut tile_buf[off..], values[src_base + corr], big_endian);
+                    }
+                }
+            };
+            for (row_range_idx, &(row_tile_idx, ref range)) in row_tiles.iter().enumerate() {
+                let row_patches = &patches[range.clone()];
+                let full_row_tile =
+                    super::slice_patch::is_full_row_tile(n_rows, row_tile_idx, t_row, row_patches);
+                for corr_tile in 0..corr_tiles {
+                    let tile_corr_lo = corr_tile * t_corr;
+                    let tile_corr_hi = (tile_corr_lo + t_corr).min(n_corr);
+                    let tile_idx = row_tile_idx * corr_tiles + corr_tile;
+                    let tile_start = cube.file_offset as u64 + (tile_idx * bucket_size) as u64;
+                    let can_skip_read = full_row_tile
+                        && tile_corr_hi - tile_corr_lo == t_corr
+                        && initial_len.saturating_sub(tile_start) >= bucket_size as u64;
+                    writer.push(
+                        tile_idx,
+                        can_skip_read,
+                        FullTileWork {
+                            row_tile_idx,
+                            row_range_idx,
+                            chan_tile: 0,
+                            corr_tile,
+                        },
+                        &mut apply_tile,
+                    )?;
+                }
             }
-            for patch in row_patches {
-                let local_row = patch.pos_in_cube % t_row;
-                let src_start = patch.sample * n_corr;
-                let dst_start = local_row * t_corr * 4;
-                let src_bytes = tile_values_as_bytes(&values[src_start..src_start + n_corr]);
-                tile_buf[dst_start..dst_start + src_bytes.len()].copy_from_slice(src_bytes);
-            }
-            return;
-        }
-        for patch in row_patches {
-            let local_row = patch.pos_in_cube % t_row;
-            let dst_base = local_row * t_corr;
-            let src_base = patch.sample * n_corr;
-            for corr in tile_corr_lo..tile_corr_hi {
-                let off = (dst_base + (corr - tile_corr_lo)) * 4;
-                write_f32_elem(&mut tile_buf[off..], values[src_base + corr], big_endian);
-            }
-        }
-    };
-    for (row_range_idx, &(row_tile_idx, ref range)) in row_tiles.iter().enumerate() {
-        let row_patches = &patches[range.clone()];
-        let full_row_tile =
-            super::slice_patch::is_full_row_tile(n_rows, row_tile_idx, t_row, row_patches);
-        for corr_tile in 0..corr_tiles {
-            let tile_corr_lo = corr_tile * t_corr;
-            let tile_corr_hi = (tile_corr_lo + t_corr).min(n_corr);
-            let tile_idx = row_tile_idx * corr_tiles + corr_tile;
-            let tile_start = cube.file_offset as u64 + (tile_idx * bucket_size) as u64;
-            let can_skip_read = full_row_tile
-                && tile_corr_hi - tile_corr_lo == t_corr
-                && file_len.saturating_sub(tile_start) >= bucket_size as u64;
-            writer.push(
-                tile_idx,
-                can_skip_read,
-                FullTileWork {
-                    row_tile_idx,
-                    row_range_idx,
-                    chan_tile: 0,
-                    corr_tile,
-                },
-                &mut apply_tile,
-            )?;
-        }
-    }
-    writer.finish(&mut apply_tile)
+            writer.finish(&mut apply_tile)
+        },
+    )
 }

@@ -820,6 +820,7 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                 column_bytes_written: HashMap::new(),
                 started_at: Instant::now(),
                 staged_sparse_columns,
+                column_file_caches: HashMap::new(),
             },
         })
     }
@@ -862,6 +863,7 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
             bytes_written,
             column_bytes_written,
             staged_sparse_columns,
+            column_file_caches,
             ..
         } = &mut self.state
         else {
@@ -933,6 +935,14 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                     column.name
                 ))
             })?;
+            if matches!(column.values, MeasurementSetMutationColumnValues::Unchanged)
+                && plan_column.mode != MeasurementSetColumnWriteMode::Replace
+            {
+                return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                    "mutation column {} cannot skip writing a newly created column",
+                    column.name
+                )));
+            }
             column
                 .values
                 .validate_shape(&column.name, batch.row_indices.len())?;
@@ -968,9 +978,11 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
             &batch.row_indices,
             batch.columns,
             self.plan.tiled_column_buffer_bytes(),
+            column_file_caches,
         )?;
         if !fallback_columns.is_empty() {
             for col in &fallback_columns {
+                column_file_caches.remove(&col.name);
                 if let Some(staged) = staged_sparse_columns
                     .iter_mut()
                     .find(|s| s.column_name() == col.name)
@@ -1063,6 +1075,7 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                 write_lock,
                 next_selected_row,
                 staged_sparse_columns,
+                column_file_caches,
                 ..
             } => {
                 if *next_selected_row != self.plan.row_count {
@@ -1071,6 +1084,7 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                         self.plan.row_count
                     )));
                 }
+                column_file_caches.clear();
                 if !staged_sparse_columns.is_empty() {
                     let first_column = staged_sparse_columns[0].column_name().to_string();
                     casa_tables::StagedTiledColumnClone::publish_all(
@@ -1139,9 +1153,11 @@ impl Drop for MeasurementSetWriteSession<'_> {
     fn drop(&mut self) {
         if let MeasurementSetWriteSessionState::Mutation {
             staged_sparse_columns,
+            column_file_caches,
             ..
         } = &mut self.state
         {
+            column_file_caches.clear();
             for staged in staged_sparse_columns.iter_mut().rev() {
                 let _ = staged.rollback();
             }
@@ -1182,105 +1198,107 @@ fn push_fallback_arrays(
     });
 }
 
+fn direct_patch_values(
+    values: &MeasurementSetMutationColumnValues,
+) -> Option<casa_tables::TiledColumnPatchValues<'_>> {
+    Some(match values {
+        MeasurementSetMutationColumnValues::Complex32Grid { cell_shape, values } => {
+            casa_tables::TiledColumnPatchValues::Complex32Slice {
+                cell_shape: *cell_shape,
+                values,
+            }
+        }
+        MeasurementSetMutationColumnValues::Complex32Constant {
+            cell_shape, value, ..
+        } => casa_tables::TiledColumnPatchValues::Complex32Constant {
+            cell_shape: *cell_shape,
+            value: *value,
+        },
+        MeasurementSetMutationColumnValues::Float32Grid { cell_shape, values } => {
+            casa_tables::TiledColumnPatchValues::Float32Slice {
+                cell_shape: *cell_shape,
+                values,
+            }
+        }
+        MeasurementSetMutationColumnValues::BoolGrid { cell_shape, values } => {
+            casa_tables::TiledColumnPatchValues::BoolSlice {
+                cell_shape: *cell_shape,
+                values,
+            }
+        }
+        MeasurementSetMutationColumnValues::BoolConstant {
+            cell_shape, value, ..
+        } => casa_tables::TiledColumnPatchValues::BoolConstant {
+            cell_shape: *cell_shape,
+            value: *value,
+        },
+        MeasurementSetMutationColumnValues::BoolRowConstants {
+            cell_shape,
+            row_values,
+        } => casa_tables::TiledColumnPatchValues::BoolRowConstants {
+            cell_shape: *cell_shape,
+            row_values,
+        },
+        MeasurementSetMutationColumnValues::BoolPackedGrid {
+            cell_shape,
+            row_bytes,
+            bytes,
+        } => casa_tables::TiledColumnPatchValues::BoolPackedBits {
+            cell_shape: *cell_shape,
+            row_bytes: *row_bytes,
+            bytes,
+        },
+        MeasurementSetMutationColumnValues::Float32Vec1D { cell_len, values } => {
+            casa_tables::TiledColumnPatchValues::Float32Vec1DSlice {
+                cell_len: *cell_len,
+                values,
+            }
+        }
+        MeasurementSetMutationColumnValues::Scalars(_)
+        | MeasurementSetMutationColumnValues::Arrays(_)
+        | MeasurementSetMutationColumnValues::Unchanged => return None,
+    })
+}
+
 fn write_direct_tiled_mutation_columns(
     measurement_set: &mut MeasurementSet,
     guard: &TableWriteLock,
     row_indices: &[usize],
     columns: Vec<MeasurementSetMutationColumnBatch>,
     tiled_column_buffer_bytes: usize,
+    column_file_caches: &mut HashMap<String, casa_tables::TiledPatchFileCache>,
 ) -> Result<Vec<MeasurementSetMutationColumnBatch>, MeasurementSetWriteError> {
+    let mut direct_candidates = Vec::new();
     let mut fallback = Vec::new();
     for column in columns {
-        let name = column.name;
-        let values = column.values;
-        let applied = match &values {
-            MeasurementSetMutationColumnValues::Complex32Grid { cell_shape, values } => {
-                measurement_set
-                    .main_table_mut()
-                    .prepare_patch()
-                    .and_then(|patch| {
-                        configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
-                            .patch_tiled_complex32_rows(&name, row_indices, *cell_shape, values)
-                    })
-            }
-            MeasurementSetMutationColumnValues::Complex32Constant {
-                cell_shape, value, ..
-            } => measurement_set
-                .main_table_mut()
-                .prepare_patch()
-                .and_then(|patch| {
-                    configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
-                        .patch_tiled_complex32_constant(&name, row_indices, *cell_shape, *value)
-                }),
-            MeasurementSetMutationColumnValues::Float32Grid { cell_shape, values } => {
-                measurement_set
-                    .main_table_mut()
-                    .prepare_patch()
-                    .and_then(|patch| {
-                        configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
-                            .patch_tiled_float32_rows(&name, row_indices, *cell_shape, values)
-                    })
-            }
-            MeasurementSetMutationColumnValues::BoolGrid { cell_shape, values } => measurement_set
-                .main_table_mut()
-                .prepare_patch()
-                .and_then(|patch| {
-                    configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
-                        .patch_tiled_bool_rows(&name, row_indices, *cell_shape, values)
-                }),
-            MeasurementSetMutationColumnValues::BoolConstant {
-                cell_shape, value, ..
-            } => measurement_set
-                .main_table_mut()
-                .prepare_patch()
-                .and_then(|patch| {
-                    configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
-                        .patch_tiled_bool_constant(&name, row_indices, *cell_shape, *value)
-                }),
-            MeasurementSetMutationColumnValues::BoolRowConstants {
-                cell_shape,
-                row_values,
-            } => measurement_set
-                .main_table_mut()
-                .prepare_patch()
-                .and_then(|patch| {
-                    configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
-                        .patch_tiled_bool_row_constants(&name, row_indices, *cell_shape, row_values)
-                }),
-            MeasurementSetMutationColumnValues::BoolPackedGrid {
-                cell_shape,
-                row_bytes,
-                bytes,
-            } => measurement_set
-                .main_table_mut()
-                .prepare_patch()
-                .and_then(|patch| {
-                    configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
-                        .patch_tiled_bool_packed_bits(
-                            &name,
-                            row_indices,
-                            *cell_shape,
-                            *row_bytes,
-                            bytes,
-                        )
-                }),
-            MeasurementSetMutationColumnValues::Float32Vec1D { cell_len, values } => {
-                measurement_set
-                    .main_table_mut()
-                    .prepare_patch()
-                    .and_then(|patch| {
-                        configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
-                            .patch_tiled_float32_vec1d_rows(&name, row_indices, *cell_len, values)
-                    })
-            }
-            _ => {
-                fallback.push(MeasurementSetMutationColumnBatch { name, values });
-                continue;
-            }
+        match &column.values {
+            MeasurementSetMutationColumnValues::Unchanged => continue,
+            MeasurementSetMutationColumnValues::Scalars(_)
+            | MeasurementSetMutationColumnValues::Arrays(_) => fallback.push(column),
+            _ => direct_candidates.push(column),
         }
+    }
+    if direct_candidates.is_empty() {
+        return Ok(fallback);
+    }
+    let specs: Vec<casa_tables::TiledColumnPatchSpec<'_>> = direct_candidates
+        .iter()
+        .map(|column| casa_tables::TiledColumnPatchSpec {
+            column: column.name.as_str(),
+            values: direct_patch_values(&column.values).expect("direct tiled column"),
+        })
+        .collect();
+    let applied = measurement_set
+        .main_table_mut()
+        .prepare_patch()
+        .and_then(|patch| {
+            configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
+                .patch_tiled_columns_batch(row_indices, &specs, column_file_caches)
+        })
         .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-        if !applied {
-            push_fallback_arrays(&mut fallback, name, values);
+    for (column, was_applied) in direct_candidates.into_iter().zip(applied) {
+        if !was_applied {
+            push_fallback_arrays(&mut fallback, column.name, column.values);
         }
     }
     Ok(fallback)
@@ -1338,7 +1356,8 @@ fn write_fallback_mutation_columns(
             | MeasurementSetMutationColumnValues::BoolConstant { .. }
             | MeasurementSetMutationColumnValues::BoolRowConstants { .. }
             | MeasurementSetMutationColumnValues::BoolPackedGrid { .. }
-            | MeasurementSetMutationColumnValues::Float32Vec1D { .. } => {
+            | MeasurementSetMutationColumnValues::Float32Vec1D { .. }
+            | MeasurementSetMutationColumnValues::Unchanged => {
                 unreachable!("direct packed tiled columns already resolved")
             }
         }

@@ -38,7 +38,7 @@ pub use tiled_stman::{
     set_table_cache_budget_bytes, table_cache_budget_bytes,
 };
 #[doc(hidden)]
-pub use tiled_stman::{TiledComplex32Fill, TiledComplex32WindowPatch};
+pub use tiled_stman::{TiledComplex32Fill, TiledComplex32WindowPatch, TiledPatchFileCache};
 mod concat_projection;
 pub(crate) mod virtual_bitflags;
 pub(crate) mod virtual_compress;

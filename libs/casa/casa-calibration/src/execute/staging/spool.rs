@@ -12,17 +12,115 @@ const TAG_COMPLEX32_GRID: u8 = 1;
 const TAG_FLOAT32_GRID: u8 = 2;
 const TAG_BOOL_GRID: u8 = 3;
 const TAG_FLOAT32_VEC1D: u8 = 4;
+const TAG_BOOL_PACKED_GRID: u8 = 5;
+const TAG_UNCHANGED: u8 = 6;
+const TAG_BOOL_CONSTANT: u8 = 7;
+const TAG_BOOL_ROW_CONSTANTS: u8 = 8;
+const TAG_COMPLEX32_CONSTANT: u8 = 9;
+
+#[cfg(target_endian = "little")]
+const _: () = {
+    assert!(std::mem::size_of::<Complex32>() == 8);
+    assert!(std::mem::offset_of!(Complex32, re) == 0);
+    assert!(std::mem::offset_of!(Complex32, im) == 4);
+};
+
+const BOOL_UNPACK_LUT: [[bool; 8]; 256] = {
+    let mut table = [[false; 8]; 256];
+    let mut byte = 0usize;
+    while byte < 256 {
+        let mut bit = 0usize;
+        while bit < 8 {
+            table[byte][bit] = ((byte >> bit) & 1) != 0;
+            bit += 1;
+        }
+        byte += 1;
+    }
+    table
+};
 
 use super::*;
 
+/// Pack row-major `[row][channel][corr]` booleans into casacore's 1-bit
+/// LSB-first `BoolPackedGrid` layout (`row_bytes = ceil((n_corr * n_chan) / 8)`
+/// per row). Returns `row_bytes`.
+pub(in crate::execute) fn pack_bool_grid_rows(
+    cell_shape: [usize; 2],
+    flags: &[bool],
+    out: &mut Vec<u8>,
+) -> usize {
+    let cell_elems = cell_shape[0].saturating_mul(cell_shape[1]);
+    let row_bytes = cell_elems.div_ceil(8);
+    if cell_elems == 0 || flags.is_empty() {
+        out.clear();
+        return row_bytes;
+    }
+    let row_count = flags.len() / cell_elems;
+    debug_assert_eq!(flags.len(), row_count * cell_elems);
+    out.resize(row_count * row_bytes, 0);
+    for (row_idx, row_flags) in flags.chunks_exact(cell_elems).enumerate() {
+        let dst = &mut out[row_idx * row_bytes..(row_idx + 1) * row_bytes];
+        pack_bools_into_slice(row_flags, dst);
+    }
+    row_bytes
+}
+
+fn pack_bools_into_slice(bits: &[bool], dst: &mut [u8]) {
+    let (chunks, rem) = bits.as_chunks::<8>();
+    for (out_byte, chunk) in dst[..chunks.len()].iter_mut().zip(chunks) {
+        *out_byte = u8::from(chunk[0])
+            | (u8::from(chunk[1]) << 1)
+            | (u8::from(chunk[2]) << 2)
+            | (u8::from(chunk[3]) << 3)
+            | (u8::from(chunk[4]) << 4)
+            | (u8::from(chunk[5]) << 5)
+            | (u8::from(chunk[6]) << 6)
+            | (u8::from(chunk[7]) << 7);
+    }
+    if !rem.is_empty() {
+        let mut last = 0u8;
+        for (bit, &val) in rem.iter().enumerate() {
+            if val {
+                last |= 1u8 << bit;
+            }
+        }
+        dst[chunks.len()] = last;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SpoolChunkMeta {
+    row_count: usize,
+    unchanged_mask: u64,
+    spilled: bool,
+}
+
+fn batch_unchanged_mask(columns: &[MeasurementSetMutationColumnBatch]) -> (u64, bool) {
+    let mut mask = 0u64;
+    let mut all_unchanged = true;
+    for (idx, col) in columns.iter().enumerate() {
+        if matches!(col.values, MeasurementSetMutationColumnValues::Unchanged) {
+            if idx < 64 {
+                mask |= 1u64 << idx;
+            }
+        } else {
+            all_unchanged = false;
+        }
+    }
+    (mask, all_unchanged)
+}
+
 /// Retain the first bounded batch as-is. Larger selections spill only the
 /// subsequent calculated cells, in replay order, to an anonymous file.
+/// Batches whose columns are all [`MeasurementSetMutationColumnValues::Unchanged`]
+/// are tracked in metadata without allocating or touching disk.
 #[derive(Default)]
 pub(in crate::execute) struct StagedRows {
     first: Option<MeasurementSetMutationBatch>,
     spill: Option<BufWriter<File>>,
     spill_dir: Option<PathBuf>,
     columns: Vec<String>,
+    chunks: Vec<SpoolChunkMeta>,
     encode_scratch: Vec<u8>,
 }
 
@@ -38,13 +136,30 @@ impl StagedRows {
         &mut self,
         batch: MeasurementSetMutationBatch,
     ) -> io::Result<()> {
-        if self.first.is_none() {
+        let row_count = batch.row_indices.len();
+        let (unchanged_mask, all_unchanged) = batch_unchanged_mask(&batch.columns);
+        if self.chunks.is_empty() {
             self.columns = batch
                 .columns
                 .iter()
                 .map(|column| column.name.clone())
                 .collect();
-            self.first = Some(batch);
+            self.chunks.push(SpoolChunkMeta {
+                row_count,
+                unchanged_mask,
+                spilled: false,
+            });
+            if !all_unchanged {
+                self.first = Some(batch);
+            }
+            return Ok(());
+        }
+        if all_unchanged {
+            self.chunks.push(SpoolChunkMeta {
+                row_count,
+                unchanged_mask,
+                spilled: false,
+            });
             return Ok(());
         }
         let writer = match &mut self.spill {
@@ -57,63 +172,21 @@ impl StagedRows {
                 slot.insert(BufWriter::with_capacity(cap, file))
             }
         };
-        let row_count = batch.row_indices.len();
         let encode_scratch = &mut self.encode_scratch;
         for column in batch.columns {
-            match column.values {
-                MeasurementSetMutationColumnValues::Arrays(values) => {
-                    writer.write_all(&[TAG_ARRAYS])?;
-                    for value in values {
-                        write_array(writer, &column.name, value, encode_scratch)?;
-                    }
-                }
-                MeasurementSetMutationColumnValues::Complex32Grid { cell_shape, values } => {
-                    write_packed_2d_header(writer, TAG_COMPLEX32_GRID, cell_shape)?;
-                    write_values(writer, &values, encode_scratch, encode_complex32)?;
-                }
-                MeasurementSetMutationColumnValues::Float32Grid { cell_shape, values } => {
-                    write_packed_2d_header(writer, TAG_FLOAT32_GRID, cell_shape)?;
-                    write_values(writer, &values, encode_scratch, f32::to_le_bytes)?;
-                }
-                MeasurementSetMutationColumnValues::BoolGrid { cell_shape, values } => {
-                    write_packed_2d_header(writer, TAG_BOOL_GRID, cell_shape)?;
-                    write_values(writer, &values, encode_scratch, |v| [u8::from(v)])?;
-                }
-                MeasurementSetMutationColumnValues::Float32Vec1D { cell_len, values } => {
-                    writer.write_all(&[TAG_FLOAT32_VEC1D])?;
-                    let dim = u32::try_from(cell_len)
-                        .map_err(|_| invalid("staged array dimension exceeds u32"))?;
-                    writer.write_all(&dim.to_le_bytes())?;
-                    write_values(writer, &values, encode_scratch, f32::to_le_bytes)?;
-                }
-                MeasurementSetMutationColumnValues::Complex32Constant {
-                    cell_shape,
-                    value,
-                    row_count: count,
-                } => {
-                    if count != row_count {
-                        return Err(invalid("staged constant row count mismatch"));
-                    }
-                    let cell_elems = cell_shape[0]
-                        .checked_mul(cell_shape[1])
-                        .and_then(|c| c.checked_mul(count))
-                        .ok_or_else(|| invalid("staged constant shape overflows"))?;
-                    write_packed_2d_header(writer, TAG_COMPLEX32_GRID, cell_shape)?;
-                    let repeated = vec![value; cell_elems];
-                    write_values(writer, &repeated, encode_scratch, encode_complex32)?;
-                }
-                MeasurementSetMutationColumnValues::BoolConstant { .. }
-                | MeasurementSetMutationColumnValues::BoolRowConstants { .. }
-                | MeasurementSetMutationColumnValues::BoolPackedGrid { .. } => {
-                    return Err(invalid(
-                        "staged packed bool mutation is not supported by applycal spool",
-                    ));
-                }
-                MeasurementSetMutationColumnValues::Scalars(_) => {
-                    return Err(invalid("expected staged array column"));
-                }
-            }
+            write_column_values(
+                writer,
+                &column.name,
+                column.values,
+                row_count,
+                encode_scratch,
+            )?;
         }
+        self.chunks.push(SpoolChunkMeta {
+            row_count,
+            unchanged_mask,
+            spilled: true,
+        });
         Ok(())
     }
 
@@ -135,17 +208,175 @@ impl StagedRows {
             first: self.first,
             reader,
             columns: self.columns,
+            chunks: self.chunks,
+            next_chunk: 0,
         })
     }
+}
+
+fn write_column_values(
+    writer: &mut impl Write,
+    name: &str,
+    values: MeasurementSetMutationColumnValues,
+    row_count: usize,
+    encode_scratch: &mut Vec<u8>,
+) -> io::Result<()> {
+    match values {
+        MeasurementSetMutationColumnValues::Arrays(values) => {
+            writer.write_all(&[TAG_ARRAYS])?;
+            for value in values {
+                write_array(writer, name, value, encode_scratch)?;
+            }
+        }
+        MeasurementSetMutationColumnValues::Complex32Grid { cell_shape, values } => {
+            write_packed_2d_header(writer, TAG_COMPLEX32_GRID, cell_shape)?;
+            write_complex32_slice(writer, &values, encode_scratch)?;
+        }
+        MeasurementSetMutationColumnValues::Float32Grid { cell_shape, values } => {
+            write_packed_2d_header(writer, TAG_FLOAT32_GRID, cell_shape)?;
+            write_f32_slice(writer, &values, encode_scratch)?;
+        }
+        MeasurementSetMutationColumnValues::BoolGrid { cell_shape, values } => {
+            write_packed_2d_header(writer, TAG_BOOL_GRID, cell_shape)?;
+            write_bool_bits(writer, &values, encode_scratch)?;
+        }
+        MeasurementSetMutationColumnValues::BoolPackedGrid {
+            cell_shape,
+            row_bytes,
+            bytes,
+        } => {
+            write_packed_2d_header(writer, TAG_BOOL_PACKED_GRID, cell_shape)?;
+            let rb = u32::try_from(row_bytes)
+                .map_err(|_| invalid("staged packed bool row_bytes exceeds u32"))?;
+            writer.write_all(&rb.to_le_bytes())?;
+            writer.write_all(&bytes)?;
+        }
+        MeasurementSetMutationColumnValues::Float32Vec1D { cell_len, values } => {
+            writer.write_all(&[TAG_FLOAT32_VEC1D])?;
+            let dim = u32::try_from(cell_len)
+                .map_err(|_| invalid("staged array dimension exceeds u32"))?;
+            writer.write_all(&dim.to_le_bytes())?;
+            write_f32_slice(writer, &values, encode_scratch)?;
+        }
+        MeasurementSetMutationColumnValues::Complex32Constant {
+            cell_shape,
+            value,
+            row_count: count,
+        } => {
+            if count != row_count {
+                return Err(invalid("staged constant row count mismatch"));
+            }
+            write_packed_2d_header(writer, TAG_COMPLEX32_CONSTANT, cell_shape)?;
+            writer.write_all(&encode_complex32(value))?;
+        }
+        MeasurementSetMutationColumnValues::BoolConstant {
+            cell_shape,
+            value,
+            row_count: count,
+        } => {
+            if count != row_count {
+                return Err(invalid("staged bool constant row count mismatch"));
+            }
+            write_packed_2d_header(writer, TAG_BOOL_CONSTANT, cell_shape)?;
+            writer.write_all(&[u8::from(value)])?;
+        }
+        MeasurementSetMutationColumnValues::BoolRowConstants {
+            cell_shape,
+            row_values,
+        } => {
+            if row_values.len() != row_count {
+                return Err(invalid("staged bool row-constant count mismatch"));
+            }
+            write_packed_2d_header(writer, TAG_BOOL_ROW_CONSTANTS, cell_shape)?;
+            write_bool_bits(writer, &row_values, encode_scratch)?;
+        }
+        MeasurementSetMutationColumnValues::Unchanged => {
+            writer.write_all(&[TAG_UNCHANGED])?;
+        }
+        MeasurementSetMutationColumnValues::Scalars(_) => {
+            return Err(invalid("expected staged array column"));
+        }
+    }
+    Ok(())
 }
 
 pub(in crate::execute) struct ReplayRows {
     first: Option<MeasurementSetMutationBatch>,
     reader: Option<BufReader<File>>,
     columns: Vec<String>,
+    chunks: Vec<SpoolChunkMeta>,
+    next_chunk: usize,
 }
 
 impl ReplayRows {
+    /// True iff at least one staged batch has a changed column to publish.
+    pub(in crate::execute) fn has_any_changed_columns(&self) -> bool {
+        !self.columns.is_empty() && (self.first.is_some() || self.reader.is_some())
+    }
+
+    /// Read the next maximal run of changed chunks that share the same
+    /// `unchanged_mask` and fit within `max_rows`, skipping any completely
+    /// unchanged chunks in O(1) without allocating or reading disk.
+    pub(in crate::execute) fn next_coalesced_batch(
+        &mut self,
+        all_rows: &[usize],
+        row_offset: &mut usize,
+        max_rows: usize,
+    ) -> io::Result<Option<MeasurementSetMutationBatch>> {
+        while let Some(&meta) = self.chunks.get(self.next_chunk) {
+            let is_first_retained = self.next_chunk == 0 && self.first.is_some();
+            if !meta.spilled && !is_first_retained {
+                *row_offset += meta.row_count;
+                self.next_chunk += 1;
+                continue;
+            }
+            break;
+        }
+        let Some(&first_meta) = self.chunks.get(self.next_chunk) else {
+            return Ok(None);
+        };
+        let base_mask = first_meta.unchanged_mask;
+        let first_rows = &all_rows[*row_offset..*row_offset + first_meta.row_count];
+        let mut batch = if self.next_chunk == 0
+            && let Some(first) = self.first.take()
+        {
+            first
+        } else {
+            self.read_spill(first_rows)?
+        };
+        *row_offset += first_meta.row_count;
+        self.next_chunk += 1;
+
+        let mut extra_chunks = 0usize;
+        let mut extra_rows = 0usize;
+        for meta in &self.chunks[self.next_chunk..] {
+            if !meta.spilled || meta.unchanged_mask != base_mask {
+                break;
+            }
+            if batch.row_indices.len() + extra_rows + meta.row_count > max_rows {
+                break;
+            }
+            extra_chunks += 1;
+            extra_rows += meta.row_count;
+        }
+        if extra_chunks > 0 {
+            batch.row_indices.reserve_exact(extra_rows);
+            for column in &mut batch.columns {
+                reserve_column_values(&mut column.values, extra_rows);
+            }
+            let mut scratch = vec![0u8; CHUNK_BYTES];
+            for _ in 0..extra_chunks {
+                let meta = self.chunks[self.next_chunk];
+                let chunk_rows = &all_rows[*row_offset..*row_offset + meta.row_count];
+                self.append_spill_into(chunk_rows, &mut batch, &mut scratch)?;
+                *row_offset += meta.row_count;
+                self.next_chunk += 1;
+            }
+        }
+        Ok(Some(batch))
+    }
+
+    #[cfg(test)]
     pub(in crate::execute) fn read(
         &mut self,
         rows: &[usize],
@@ -184,131 +415,7 @@ impl ReplayRows {
         let row_count = rows.len();
         batch.row_indices.extend_from_slice(rows);
         for column in &mut batch.columns {
-            let mut tag = [0u8; 1];
-            reader.read_exact(&mut tag)?;
-            let name = &column.name;
-            match (&mut column.values, tag[0]) {
-                (
-                    MeasurementSetMutationColumnValues::Complex32Grid {
-                        cell_shape,
-                        values: dst_vals,
-                    },
-                    TAG_COMPLEX32_GRID,
-                ) => {
-                    let shape = read_packed_2d_header(reader)?;
-                    let count = checked_grid_count(shape, row_count)?;
-                    if *cell_shape == shape {
-                        read_values_into(
-                            reader,
-                            count,
-                            Arc::make_mut(dst_vals),
-                            scratch,
-                            decode_complex32,
-                        )?;
-                    } else {
-                        let vals = read_values_vec(reader, count, decode_complex32)?;
-                        merge_column_values(
-                            &mut column.values,
-                            MeasurementSetMutationColumnValues::Complex32Grid {
-                                cell_shape: shape,
-                                values: Arc::new(vals),
-                            },
-                        )?;
-                    }
-                }
-                (
-                    MeasurementSetMutationColumnValues::Float32Grid {
-                        cell_shape,
-                        values: dst_vals,
-                    },
-                    TAG_FLOAT32_GRID,
-                ) => {
-                    let shape = read_packed_2d_header(reader)?;
-                    let count = checked_grid_count(shape, row_count)?;
-                    if *cell_shape == shape {
-                        read_values_into(
-                            reader,
-                            count,
-                            Arc::make_mut(dst_vals),
-                            scratch,
-                            f32::from_le_bytes,
-                        )?;
-                    } else {
-                        let vals = read_values_vec(reader, count, f32::from_le_bytes)?;
-                        merge_column_values(
-                            &mut column.values,
-                            MeasurementSetMutationColumnValues::Float32Grid {
-                                cell_shape: shape,
-                                values: Arc::new(vals),
-                            },
-                        )?;
-                    }
-                }
-                (
-                    MeasurementSetMutationColumnValues::BoolGrid {
-                        cell_shape,
-                        values: dst_vals,
-                    },
-                    TAG_BOOL_GRID,
-                ) => {
-                    let shape = read_packed_2d_header(reader)?;
-                    let count = checked_grid_count(shape, row_count)?;
-                    if *cell_shape == shape {
-                        read_values_into(
-                            reader,
-                            count,
-                            Arc::make_mut(dst_vals),
-                            scratch,
-                            |[b]| b != 0,
-                        )?;
-                    } else {
-                        let vals = read_values_vec(reader, count, |[b]| b != 0)?;
-                        merge_column_values(
-                            &mut column.values,
-                            MeasurementSetMutationColumnValues::BoolGrid {
-                                cell_shape: shape,
-                                values: Arc::new(vals),
-                            },
-                        )?;
-                    }
-                }
-                (
-                    MeasurementSetMutationColumnValues::Float32Vec1D {
-                        cell_len,
-                        values: dst_vals,
-                    },
-                    TAG_FLOAT32_VEC1D,
-                ) => {
-                    let mut encoded = [0u8; 4];
-                    reader.read_exact(&mut encoded)?;
-                    let shape_len = u32::from_le_bytes(encoded) as usize;
-                    let count = shape_len
-                        .checked_mul(row_count)
-                        .ok_or_else(|| invalid("staged array shape overflows"))?;
-                    if *cell_len == shape_len {
-                        read_values_into(
-                            reader,
-                            count,
-                            Arc::make_mut(dst_vals),
-                            scratch,
-                            f32::from_le_bytes,
-                        )?;
-                    } else {
-                        let vals = read_values_vec(reader, count, f32::from_le_bytes)?;
-                        merge_column_values(
-                            &mut column.values,
-                            MeasurementSetMutationColumnValues::Float32Vec1D {
-                                cell_len: shape_len,
-                                values: Arc::new(vals),
-                            },
-                        )?;
-                    }
-                }
-                (_, tag_byte) => {
-                    let values = read_tagged_column(reader, name, row_count, tag_byte)?;
-                    merge_column_values(&mut column.values, values)?;
-                }
-            }
+            append_tagged_column(reader, &column.name, &mut column.values, row_count, scratch)?;
         }
         Ok(())
     }
@@ -336,6 +443,241 @@ impl ReplayRows {
             row_indices: rows.to_vec(),
             columns,
         })
+    }
+}
+
+fn append_tagged_column(
+    reader: &mut impl Read,
+    name: &str,
+    dst: &mut MeasurementSetMutationColumnValues,
+    row_count: usize,
+    scratch: &mut [u8],
+) -> io::Result<()> {
+    let mut tag = [0u8; 1];
+    reader.read_exact(&mut tag)?;
+    if matches!(
+        tag[0],
+        TAG_BOOL_GRID | TAG_BOOL_PACKED_GRID | TAG_BOOL_CONSTANT | TAG_BOOL_ROW_CONSTANTS
+    ) {
+        return append_bool_tagged_column(reader, name, dst, row_count, tag[0], scratch);
+    }
+    match (&mut *dst, tag[0]) {
+        (MeasurementSetMutationColumnValues::Unchanged, TAG_UNCHANGED) => Ok(()),
+        (
+            MeasurementSetMutationColumnValues::Complex32Grid {
+                cell_shape,
+                values: dst_vals,
+            },
+            TAG_COMPLEX32_GRID,
+        ) => {
+            let shape = read_packed_2d_header(reader)?;
+            let count = checked_grid_count(shape, row_count)?;
+            if *cell_shape == shape {
+                read_complex32_into(reader, count, Arc::make_mut(dst_vals), scratch)
+            } else {
+                let vals = read_complex32_vec(reader, count)?;
+                merge_column_values(
+                    dst,
+                    MeasurementSetMutationColumnValues::Complex32Grid {
+                        cell_shape: shape,
+                        values: Arc::new(vals),
+                    },
+                )
+            }
+        }
+        (
+            MeasurementSetMutationColumnValues::Float32Grid {
+                cell_shape,
+                values: dst_vals,
+            },
+            TAG_FLOAT32_GRID,
+        ) => {
+            let shape = read_packed_2d_header(reader)?;
+            let count = checked_grid_count(shape, row_count)?;
+            if *cell_shape == shape {
+                read_f32_into(reader, count, Arc::make_mut(dst_vals), scratch)
+            } else {
+                let vals = read_f32_vec(reader, count)?;
+                merge_column_values(
+                    dst,
+                    MeasurementSetMutationColumnValues::Float32Grid {
+                        cell_shape: shape,
+                        values: Arc::new(vals),
+                    },
+                )
+            }
+        }
+        (
+            MeasurementSetMutationColumnValues::Float32Vec1D {
+                cell_len,
+                values: dst_vals,
+            },
+            TAG_FLOAT32_VEC1D,
+        ) => {
+            let shape_len = read_u32_le(reader)? as usize;
+            let count = shape_len
+                .checked_mul(row_count)
+                .ok_or_else(|| invalid("staged array shape overflows"))?;
+            if *cell_len == shape_len {
+                read_f32_into(reader, count, Arc::make_mut(dst_vals), scratch)
+            } else {
+                let vals = read_f32_vec(reader, count)?;
+                merge_column_values(
+                    dst,
+                    MeasurementSetMutationColumnValues::Float32Vec1D {
+                        cell_len: shape_len,
+                        values: Arc::new(vals),
+                    },
+                )
+            }
+        }
+        (
+            MeasurementSetMutationColumnValues::Complex32Constant {
+                cell_shape,
+                value,
+                row_count: dst_rc,
+            },
+            TAG_COMPLEX32_CONSTANT,
+        ) => {
+            let shape = read_packed_2d_header(reader)?;
+            let mut raw = [0u8; 8];
+            reader.read_exact(&mut raw)?;
+            let val = decode_complex32(raw);
+            if *cell_shape == shape && *value == val {
+                *dst_rc += row_count;
+                Ok(())
+            } else {
+                merge_column_values(
+                    dst,
+                    MeasurementSetMutationColumnValues::Complex32Constant {
+                        cell_shape: shape,
+                        value: val,
+                        row_count,
+                    },
+                )
+            }
+        }
+        (_, tag_byte) => {
+            let values = read_tagged_column(reader, name, row_count, tag_byte)?;
+            merge_column_values(dst, values)
+        }
+    }
+}
+
+fn append_bool_tagged_column(
+    reader: &mut impl Read,
+    name: &str,
+    dst: &mut MeasurementSetMutationColumnValues,
+    row_count: usize,
+    tag: u8,
+    scratch: &mut [u8],
+) -> io::Result<()> {
+    match (&mut *dst, tag) {
+        (
+            MeasurementSetMutationColumnValues::BoolGrid {
+                cell_shape,
+                values: dst_vals,
+            },
+            TAG_BOOL_GRID,
+        ) => {
+            let shape = read_packed_2d_header(reader)?;
+            let count = checked_grid_count(shape, row_count)?;
+            if *cell_shape == shape {
+                read_bool_bits_into(reader, count, Arc::make_mut(dst_vals), scratch)
+            } else {
+                let vals = read_bool_bits_vec(reader, count)?;
+                merge_column_values(
+                    dst,
+                    MeasurementSetMutationColumnValues::BoolGrid {
+                        cell_shape: shape,
+                        values: Arc::new(vals),
+                    },
+                )
+            }
+        }
+        (
+            MeasurementSetMutationColumnValues::BoolPackedGrid {
+                cell_shape,
+                row_bytes,
+                bytes: dst_bytes,
+            },
+            TAG_BOOL_PACKED_GRID,
+        ) => {
+            let shape = read_packed_2d_header(reader)?;
+            let rb = read_u32_le(reader)? as usize;
+            let byte_count = rb
+                .checked_mul(row_count)
+                .ok_or_else(|| invalid("staged packed bool byte count overflows"))?;
+            if *cell_shape == shape && *row_bytes == rb {
+                let out = Arc::make_mut(dst_bytes);
+                out.try_reserve(byte_count).map_err(io::Error::other)?;
+                let old = out.len();
+                out.resize(old + byte_count, 0);
+                reader.read_exact(&mut out[old..])
+            } else {
+                let mut bytes = vec![0u8; byte_count];
+                reader.read_exact(&mut bytes)?;
+                merge_column_values(
+                    dst,
+                    MeasurementSetMutationColumnValues::BoolPackedGrid {
+                        cell_shape: shape,
+                        row_bytes: rb,
+                        bytes: Arc::new(bytes),
+                    },
+                )
+            }
+        }
+        (
+            MeasurementSetMutationColumnValues::BoolConstant {
+                cell_shape,
+                value,
+                row_count: dst_rc,
+            },
+            TAG_BOOL_CONSTANT,
+        ) => {
+            let shape = read_packed_2d_header(reader)?;
+            let mut flag = [0u8; 1];
+            reader.read_exact(&mut flag)?;
+            let val = flag[0] != 0;
+            if *cell_shape == shape && *value == val {
+                *dst_rc += row_count;
+                Ok(())
+            } else {
+                merge_column_values(
+                    dst,
+                    MeasurementSetMutationColumnValues::BoolConstant {
+                        cell_shape: shape,
+                        value: val,
+                        row_count,
+                    },
+                )
+            }
+        }
+        (
+            MeasurementSetMutationColumnValues::BoolRowConstants {
+                cell_shape,
+                row_values,
+            },
+            TAG_BOOL_ROW_CONSTANTS,
+        ) => {
+            let shape = read_packed_2d_header(reader)?;
+            if *cell_shape == shape {
+                read_bool_bits_into(reader, row_count, Arc::make_mut(row_values), scratch)
+            } else {
+                let vals = read_bool_bits_vec(reader, row_count)?;
+                merge_column_values(
+                    dst,
+                    MeasurementSetMutationColumnValues::BoolRowConstants {
+                        cell_shape: shape,
+                        row_values: Arc::new(vals),
+                    },
+                )
+            }
+        }
+        (_, tag_byte) => {
+            let values = read_tagged_column(reader, name, row_count, tag_byte)?;
+            merge_column_values(dst, values)
+        }
     }
 }
 
@@ -375,6 +717,16 @@ fn reserve_column_values(values: &mut MeasurementSetMutationColumnValues, extra_
                 Arc::make_mut(vals).reserve_exact(extra);
             }
         }
+        MeasurementSetMutationColumnValues::BoolPackedGrid {
+            row_bytes, bytes, ..
+        } => {
+            if let Some(extra) = row_bytes.checked_mul(extra_rows) {
+                Arc::make_mut(bytes).reserve_exact(extra);
+            }
+        }
+        MeasurementSetMutationColumnValues::BoolRowConstants { row_values, .. } => {
+            Arc::make_mut(row_values).reserve_exact(extra_rows);
+        }
         MeasurementSetMutationColumnValues::Float32Vec1D {
             cell_len,
             values: vals,
@@ -385,8 +737,7 @@ fn reserve_column_values(values: &mut MeasurementSetMutationColumnValues, extra_
         }
         MeasurementSetMutationColumnValues::Complex32Constant { .. }
         | MeasurementSetMutationColumnValues::BoolConstant { .. }
-        | MeasurementSetMutationColumnValues::BoolRowConstants { .. }
-        | MeasurementSetMutationColumnValues::BoolPackedGrid { .. }
+        | MeasurementSetMutationColumnValues::Unchanged
         | MeasurementSetMutationColumnValues::Scalars(_) => {}
     }
 }
@@ -407,7 +758,7 @@ fn read_tagged_column(
         TAG_COMPLEX32_GRID => {
             let shape = read_packed_2d_header(reader)?;
             let count = checked_grid_count(shape, row_count)?;
-            let vals = read_values_vec(reader, count, decode_complex32)?;
+            let vals = read_complex32_vec(reader, count)?;
             Ok(MeasurementSetMutationColumnValues::Complex32Grid {
                 cell_shape: shape,
                 values: Arc::new(vals),
@@ -416,7 +767,7 @@ fn read_tagged_column(
         TAG_FLOAT32_GRID => {
             let shape = read_packed_2d_header(reader)?;
             let count = checked_grid_count(shape, row_count)?;
-            let vals = read_values_vec(reader, count, f32::from_le_bytes)?;
+            let vals = read_f32_vec(reader, count)?;
             Ok(MeasurementSetMutationColumnValues::Float32Grid {
                 cell_shape: shape,
                 values: Arc::new(vals),
@@ -425,23 +776,64 @@ fn read_tagged_column(
         TAG_BOOL_GRID => {
             let shape = read_packed_2d_header(reader)?;
             let count = checked_grid_count(shape, row_count)?;
-            let vals = read_values_vec(reader, count, |[b]| b != 0)?;
+            let vals = read_bool_bits_vec(reader, count)?;
             Ok(MeasurementSetMutationColumnValues::BoolGrid {
                 cell_shape: shape,
                 values: Arc::new(vals),
             })
         }
+        TAG_BOOL_PACKED_GRID => {
+            let shape = read_packed_2d_header(reader)?;
+            let row_bytes = read_u32_le(reader)? as usize;
+            let byte_count = row_bytes
+                .checked_mul(row_count)
+                .ok_or_else(|| invalid("staged packed bool byte count overflows"))?;
+            let mut bytes = vec![0u8; byte_count];
+            reader.read_exact(&mut bytes)?;
+            Ok(MeasurementSetMutationColumnValues::BoolPackedGrid {
+                cell_shape: shape,
+                row_bytes,
+                bytes: Arc::new(bytes),
+            })
+        }
         TAG_FLOAT32_VEC1D => {
-            let mut encoded = [0u8; 4];
-            reader.read_exact(&mut encoded)?;
-            let cell_len = u32::from_le_bytes(encoded) as usize;
+            let cell_len = read_u32_le(reader)? as usize;
             let count = cell_len
                 .checked_mul(row_count)
                 .ok_or_else(|| invalid("staged array shape overflows"))?;
-            let vals = read_values_vec(reader, count, f32::from_le_bytes)?;
+            let vals = read_f32_vec(reader, count)?;
             Ok(MeasurementSetMutationColumnValues::Float32Vec1D {
                 cell_len,
                 values: Arc::new(vals),
+            })
+        }
+        TAG_UNCHANGED => Ok(MeasurementSetMutationColumnValues::Unchanged),
+        TAG_BOOL_CONSTANT => {
+            let shape = read_packed_2d_header(reader)?;
+            let mut flag = [0u8; 1];
+            reader.read_exact(&mut flag)?;
+            Ok(MeasurementSetMutationColumnValues::BoolConstant {
+                cell_shape: shape,
+                value: flag[0] != 0,
+                row_count,
+            })
+        }
+        TAG_BOOL_ROW_CONSTANTS => {
+            let shape = read_packed_2d_header(reader)?;
+            let row_values = read_bool_bits_vec(reader, row_count)?;
+            Ok(MeasurementSetMutationColumnValues::BoolRowConstants {
+                cell_shape: shape,
+                row_values: Arc::new(row_values),
+            })
+        }
+        TAG_COMPLEX32_CONSTANT => {
+            let shape = read_packed_2d_header(reader)?;
+            let mut raw = [0u8; 8];
+            reader.read_exact(&mut raw)?;
+            Ok(MeasurementSetMutationColumnValues::Complex32Constant {
+                cell_shape: shape,
+                value: decode_complex32(raw),
+                row_count,
             })
         }
         _ => Err(invalid("unexpected staged column tag")),
@@ -453,6 +845,14 @@ fn merge_column_values(
     src: MeasurementSetMutationColumnValues,
 ) -> io::Result<()> {
     match (&mut *dst, src) {
+        (
+            MeasurementSetMutationColumnValues::Unchanged,
+            MeasurementSetMutationColumnValues::Unchanged,
+        ) => Ok(()),
+        (MeasurementSetMutationColumnValues::Unchanged, _)
+        | (_, MeasurementSetMutationColumnValues::Unchanged) => Err(invalid(
+            "cannot coalesce Unchanged with changed staged batch",
+        )),
         (
             MeasurementSetMutationColumnValues::Arrays(arrays),
             MeasurementSetMutationColumnValues::Arrays(next),
@@ -500,6 +900,21 @@ fn merge_column_values(
             Ok(())
         }
         (
+            MeasurementSetMutationColumnValues::BoolPackedGrid {
+                cell_shape: a,
+                row_bytes: ra,
+                bytes: dst_bytes,
+            },
+            MeasurementSetMutationColumnValues::BoolPackedGrid {
+                cell_shape: b,
+                row_bytes: rb,
+                bytes: src_bytes,
+            },
+        ) if *a == b && *ra == rb => {
+            Arc::make_mut(dst_bytes).extend_from_slice(&src_bytes);
+            Ok(())
+        }
+        (
             MeasurementSetMutationColumnValues::Float32Vec1D {
                 cell_len: a,
                 values: dst_vals,
@@ -537,6 +952,12 @@ fn to_array_values(values: MeasurementSetMutationColumnValues) -> io::Result<Vec
             _ => Err(invalid("expected staged array column")),
         })
         .collect()
+}
+
+fn read_u32_le(reader: &mut impl Read) -> io::Result<u32> {
+    let mut encoded = [0u8; 4];
+    reader.read_exact(&mut encoded)?;
+    Ok(u32::from_le_bytes(encoded))
 }
 
 fn write_packed_2d_header(writer: &mut impl Write, tag: u8, shape: [usize; 2]) -> io::Result<()> {
@@ -577,6 +998,177 @@ fn decode_complex32([a, b, c, d, e, f, g, h]: [u8; 8]) -> Complex32 {
     )
 }
 
+#[allow(clippy::ptr_arg)]
+fn write_complex32_slice(
+    writer: &mut impl Write,
+    values: &[Complex32],
+    #[allow(unused_variables)] scratch: &mut Vec<u8>,
+) -> io::Result<()> {
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: compile-time assertions above verify `Complex32` is tightly
+        // packed as `[re: f32, im: f32]` (8 bytes, no padding) on little-endian.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values))
+        };
+        writer.write_all(bytes)
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        write_values(writer, values, scratch, encode_complex32)
+    }
+}
+
+#[allow(clippy::ptr_arg)]
+fn write_f32_slice(
+    writer: &mut impl Write,
+    values: &[f32],
+    #[allow(unused_variables)] scratch: &mut Vec<u8>,
+) -> io::Result<()> {
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: `f32` has no padding bits and native little-endian matches wire order.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values))
+        };
+        writer.write_all(bytes)
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        write_values(writer, values, scratch, f32::to_le_bytes)
+    }
+}
+
+fn read_complex32_into(
+    reader: &mut impl Read,
+    count: usize,
+    dst: &mut Vec<Complex32>,
+    #[allow(unused_variables)] scratch: &mut [u8],
+) -> io::Result<()> {
+    #[cfg(target_endian = "little")]
+    {
+        dst.try_reserve(count).map_err(io::Error::other)?;
+        let old = dst.len();
+        dst.resize(old + count, Complex32::default());
+        let byte_len = count
+            .checked_mul(8)
+            .ok_or_else(|| invalid("staged complex32 byte count overflows"))?;
+        // SAFETY: `dst[old..]` is initialized, tightly packed little-endian `(f32, f32)` pairs.
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(dst[old..].as_mut_ptr().cast::<u8>(), byte_len)
+        };
+        reader.read_exact(bytes)
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        read_values_into(reader, count, dst, scratch, decode_complex32)
+    }
+}
+
+fn read_f32_into(
+    reader: &mut impl Read,
+    count: usize,
+    dst: &mut Vec<f32>,
+    #[allow(unused_variables)] scratch: &mut [u8],
+) -> io::Result<()> {
+    #[cfg(target_endian = "little")]
+    {
+        dst.try_reserve(count).map_err(io::Error::other)?;
+        let old = dst.len();
+        dst.resize(old + count, 0.0);
+        let byte_len = count
+            .checked_mul(4)
+            .ok_or_else(|| invalid("staged f32 byte count overflows"))?;
+        // SAFETY: `dst[old..]` is initialized little-endian `f32` elements.
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(dst[old..].as_mut_ptr().cast::<u8>(), byte_len)
+        };
+        reader.read_exact(bytes)
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        read_values_into(reader, count, dst, scratch, f32::from_le_bytes)
+    }
+}
+
+fn read_complex32_vec(reader: &mut impl Read, count: usize) -> io::Result<Vec<Complex32>> {
+    let mut cells = Vec::new();
+    let mut scratch = Vec::new();
+    #[cfg(not(target_endian = "little"))]
+    {
+        scratch.resize(CHUNK_BYTES, 0);
+    }
+    read_complex32_into(reader, count, &mut cells, &mut scratch)?;
+    Ok(cells)
+}
+
+fn read_f32_vec(reader: &mut impl Read, count: usize) -> io::Result<Vec<f32>> {
+    let mut cells = Vec::new();
+    let mut scratch = Vec::new();
+    #[cfg(not(target_endian = "little"))]
+    {
+        scratch.resize(CHUNK_BYTES, 0);
+    }
+    read_f32_into(reader, count, &mut cells, &mut scratch)?;
+    Ok(cells)
+}
+
+fn write_bool_bits(
+    writer: &mut impl Write,
+    values: &[bool],
+    scratch: &mut Vec<u8>,
+) -> io::Result<()> {
+    if values.is_empty() {
+        return Ok(());
+    }
+    if scratch.len() < CHUNK_BYTES {
+        scratch.resize(CHUNK_BYTES, 0);
+    }
+    let bits_per_chunk = CHUNK_BYTES * 8;
+    for chunk in values.chunks(bits_per_chunk) {
+        let byte_len = chunk.len().div_ceil(8);
+        pack_bools_into_slice(chunk, &mut scratch[..byte_len]);
+        writer.write_all(&scratch[..byte_len])?;
+    }
+    Ok(())
+}
+
+fn read_bool_bits_into(
+    reader: &mut impl Read,
+    mut count: usize,
+    dst: &mut Vec<bool>,
+    scratch: &mut [u8],
+) -> io::Result<()> {
+    if count == 0 {
+        return Ok(());
+    }
+    dst.try_reserve(count).map_err(io::Error::other)?;
+    let max_bytes = scratch.len().max(1);
+    while count != 0 {
+        let chunk_bits = count.min(max_bytes * 8);
+        let chunk_bytes = chunk_bits.div_ceil(8);
+        reader.read_exact(&mut scratch[..chunk_bytes])?;
+        let full = chunk_bits / 8;
+        for &byte in &scratch[..full] {
+            dst.extend_from_slice(&BOOL_UNPACK_LUT[byte as usize]);
+        }
+        let rem = chunk_bits % 8;
+        if rem != 0 {
+            dst.extend_from_slice(&BOOL_UNPACK_LUT[scratch[full] as usize][..rem]);
+        }
+        count -= chunk_bits;
+    }
+    Ok(())
+}
+
+fn read_bool_bits_vec(reader: &mut impl Read, count: usize) -> io::Result<Vec<bool>> {
+    let mut cells = Vec::new();
+    cells.try_reserve_exact(count).map_err(io::Error::other)?;
+    let mut scratch = vec![0u8; CHUNK_BYTES.min(count.div_ceil(8).max(1))];
+    read_bool_bits_into(reader, count, &mut cells, &mut scratch)?;
+    Ok(cells)
+}
+
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -601,49 +1193,45 @@ fn write_array(
         ("CORRECTED_DATA", ArrayValue::Complex32(array)) => {
             let array = array.reversed_axes();
             if let Some(slice) = array.as_slice() {
-                write_values(writer, slice, scratch, encode_complex32)
+                write_complex32_slice(writer, slice, scratch)
             } else {
-                write_values(
+                write_complex32_slice(
                     writer,
                     array
                         .as_standard_layout()
                         .as_slice()
                         .expect("standard layout"),
                     scratch,
-                    encode_complex32,
                 )
             }
         }
         ("WEIGHT" | "WEIGHT_SPECTRUM", ArrayValue::Float32(array)) => {
             let array = array.reversed_axes();
             if let Some(slice) = array.as_slice() {
-                write_values(writer, slice, scratch, f32::to_le_bytes)
+                write_f32_slice(writer, slice, scratch)
             } else {
-                write_values(
+                write_f32_slice(
                     writer,
                     array
                         .as_standard_layout()
                         .as_slice()
                         .expect("standard layout"),
                     scratch,
-                    f32::to_le_bytes,
                 )
             }
         }
         ("FLAG", ArrayValue::Bool(array)) => {
             let array = array.reversed_axes();
-            let encode = |value: bool| [u8::from(value)];
             if let Some(slice) = array.as_slice() {
-                write_values(writer, slice, scratch, encode)
+                write_bool_bits(writer, slice, scratch)
             } else {
-                write_values(
+                write_bool_bits(
                     writer,
                     array
                         .as_standard_layout()
                         .as_slice()
                         .expect("standard layout"),
                     scratch,
-                    encode,
                 )
             }
         }
@@ -651,6 +1239,7 @@ fn write_array(
     }
 }
 
+#[cfg(not(target_endian = "little"))]
 fn write_values<T: Copy, const N: usize>(
     writer: &mut impl Write,
     values: &[T],
@@ -678,20 +1267,36 @@ fn read_array(reader: &mut impl Read, name: &str) -> io::Result<ArrayValue> {
         &mut shape[..]
     };
     for dim in &mut *shape {
-        let mut encoded = [0; 4];
-        reader.read_exact(&mut encoded)?;
-        *dim = u32::from_le_bytes(encoded) as usize;
+        *dim = read_u32_le(reader)? as usize;
     }
+    let count = shape
+        .iter()
+        .try_fold(1usize, |count, dim| count.checked_mul(*dim))
+        .ok_or_else(|| invalid("staged array shape overflows"))?;
     match name {
-        "CORRECTED_DATA" => read_values(reader, shape, decode_complex32).map(ArrayValue::Complex32),
-        "WEIGHT" | "WEIGHT_SPECTRUM" => {
-            read_values(reader, shape, f32::from_le_bytes).map(ArrayValue::Float32)
+        "CORRECTED_DATA" => {
+            let cells = read_complex32_vec(reader, count)?;
+            ArrayD::from_shape_vec(IxDyn(shape).f(), cells)
+                .map(ArrayValue::Complex32)
+                .map_err(io::Error::other)
         }
-        "FLAG" => read_values(reader, shape, |[value]| value != 0).map(ArrayValue::Bool),
+        "WEIGHT" | "WEIGHT_SPECTRUM" => {
+            let cells = read_f32_vec(reader, count)?;
+            ArrayD::from_shape_vec(IxDyn(shape).f(), cells)
+                .map(ArrayValue::Float32)
+                .map_err(io::Error::other)
+        }
+        "FLAG" => {
+            let cells = read_bool_bits_vec(reader, count)?;
+            ArrayD::from_shape_vec(IxDyn(shape).f(), cells)
+                .map(ArrayValue::Bool)
+                .map_err(io::Error::other)
+        }
         _ => Err(invalid("unexpected staged column")),
     }
 }
 
+#[cfg(not(target_endian = "little"))]
 fn read_values_into<T, const N: usize>(
     reader: &mut impl Read,
     mut count: usize,
@@ -710,178 +1315,6 @@ fn read_values_into<T, const N: usize>(
     Ok(())
 }
 
-fn read_values_vec<T, const N: usize>(
-    reader: &mut impl Read,
-    count: usize,
-    decode: impl Fn([u8; N]) -> T,
-) -> io::Result<Vec<T>> {
-    let mut cells = Vec::new();
-    cells.try_reserve_exact(count).map_err(io::Error::other)?;
-    let mut encoded = vec![0u8; CHUNK_BYTES];
-    read_values_into(reader, count, &mut cells, &mut encoded, decode)?;
-    Ok(cells)
-}
-
-fn read_values<T, const N: usize>(
-    reader: &mut impl Read,
-    shape: &[usize],
-    decode: impl Fn([u8; N]) -> T,
-) -> io::Result<ArrayD<T>> {
-    let count = shape
-        .iter()
-        .try_fold(1usize, |count, dim| count.checked_mul(*dim))
-        .ok_or_else(|| invalid("staged array shape overflows"))?;
-    let cells = read_values_vec(reader, count, decode)?;
-    ArrayD::from_shape_vec(IxDyn(shape).f(), cells).map_err(io::Error::other)
-}
-
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use casa_ms::{
-        MeasurementSetMutationBatch, MeasurementSetMutationColumnBatch,
-        MeasurementSetMutationColumnValues,
-    };
-    use num_complex::Complex32;
-
-    use super::StagedRows;
-
-    #[test]
-    fn staged_single_ms_spool_round_trips_packed_typed_batches_and_shape_change_fallback() {
-        let rows_per_batch = 16usize;
-        let mut staged = StagedRows::new(None);
-        let mut all_rows = Vec::new();
-        for b in 0..3usize {
-            let row_indices: Vec<usize> = (b * rows_per_batch..(b + 1) * rows_per_batch).collect();
-            all_rows.extend_from_slice(&row_indices);
-            let c: Vec<Complex32> = row_indices
-                .iter()
-                .flat_map(|&r| {
-                    (0..8).map(move |k| Complex32::new(r as f32 + k as f32 * 0.25, -(k as f32)))
-                })
-                .collect();
-            let f: Vec<bool> = row_indices
-                .iter()
-                .flat_map(|&r| (0..8).map(move |k| (r + k) % 3 == 0))
-                .collect();
-            let ws: Vec<f32> = row_indices
-                .iter()
-                .flat_map(|&r| (0..8).map(move |k| 1.0 + r as f32 + k as f32 * 0.5))
-                .collect();
-            let wt: Vec<f32> = row_indices
-                .iter()
-                .flat_map(|&r| (0..2).map(move |k| 2.0 + r as f32 + k as f32))
-                .collect();
-            staged
-                .push(MeasurementSetMutationBatch {
-                    row_indices,
-                    columns: vec![
-                        MeasurementSetMutationColumnBatch {
-                            name: "CORRECTED_DATA".into(),
-                            values: MeasurementSetMutationColumnValues::Complex32Grid {
-                                cell_shape: [2, 4],
-                                values: Arc::new(c),
-                            },
-                        },
-                        MeasurementSetMutationColumnBatch {
-                            name: "FLAG".into(),
-                            values: MeasurementSetMutationColumnValues::BoolGrid {
-                                cell_shape: [2, 4],
-                                values: Arc::new(f),
-                            },
-                        },
-                        MeasurementSetMutationColumnBatch {
-                            name: "WEIGHT_SPECTRUM".into(),
-                            values: MeasurementSetMutationColumnValues::Float32Grid {
-                                cell_shape: [2, 4],
-                                values: Arc::new(ws),
-                            },
-                        },
-                        MeasurementSetMutationColumnBatch {
-                            name: "WEIGHT".into(),
-                            values: MeasurementSetMutationColumnValues::Float32Vec1D {
-                                cell_len: 2,
-                                values: Arc::new(wt),
-                            },
-                        },
-                    ],
-                })
-                .unwrap();
-        }
-        let mut replay = staged.finish().unwrap();
-        let batch = replay.read(&all_rows, rows_per_batch).unwrap();
-        assert_eq!(batch.row_indices, all_rows);
-        let MeasurementSetMutationColumnValues::Complex32Grid {
-            cell_shape: [2, 4],
-            values: got_c,
-        } = &batch.columns[0].values
-        else {
-            panic!("expected Complex32Grid");
-        };
-        let MeasurementSetMutationColumnValues::BoolGrid {
-            cell_shape: [2, 4],
-            values: got_f,
-        } = &batch.columns[1].values
-        else {
-            panic!("expected BoolGrid");
-        };
-        let MeasurementSetMutationColumnValues::Float32Grid {
-            cell_shape: [2, 4],
-            values: got_ws,
-        } = &batch.columns[2].values
-        else {
-            panic!("expected Float32Grid");
-        };
-        let MeasurementSetMutationColumnValues::Float32Vec1D {
-            cell_len: 2,
-            values: got_wt,
-        } = &batch.columns[3].values
-        else {
-            panic!("expected Float32Vec1D");
-        };
-        assert_eq!(got_c.len(), 48 * 8);
-        assert_eq!(got_f.len(), 48 * 8);
-        assert_eq!(got_ws.len(), 48 * 8);
-        assert_eq!(got_wt.len(), 48 * 2);
-        assert_eq!(got_c[47 * 8 + 7], Complex32::new(47.0 + 7.0 * 0.25, -7.0));
-        assert_eq!(got_f[47 * 8 + 1], (47 + 1) % 3 == 0);
-        assert_eq!(got_ws[47 * 8 + 3], 1.0 + 47.0 + 3.0 * 0.5);
-        assert_eq!(got_wt[47 * 2 + 1], 2.0 + 47.0 + 1.0);
-
-        // Mixed shapes across spilled chunks fall back to Arrays cleanly.
-        let mut mixed = StagedRows::new(None);
-        mixed
-            .push(MeasurementSetMutationBatch {
-                row_indices: vec![0],
-                columns: vec![MeasurementSetMutationColumnBatch {
-                    name: "FLAG".into(),
-                    values: MeasurementSetMutationColumnValues::BoolGrid {
-                        cell_shape: [2, 2],
-                        values: Arc::new(vec![true, false, true, false]),
-                    },
-                }],
-            })
-            .unwrap();
-        mixed
-            .push(MeasurementSetMutationBatch {
-                row_indices: vec![1],
-                columns: vec![MeasurementSetMutationColumnBatch {
-                    name: "FLAG".into(),
-                    values: MeasurementSetMutationColumnValues::BoolGrid {
-                        cell_shape: [2, 3],
-                        values: Arc::new(vec![false; 6]),
-                    },
-                }],
-            })
-            .unwrap();
-        let mut replay = mixed.finish().unwrap();
-        let merged = replay.read(&[0, 1], 1).unwrap();
-        let MeasurementSetMutationColumnValues::Arrays(arrs) = &merged.columns[0].values else {
-            panic!("expected Arrays fallback on shape change");
-        };
-        assert_eq!(arrs.len(), 2);
-        assert_eq!(arrs[0].shape(), &[2, 2]);
-        assert_eq!(arrs[1].shape(), &[2, 3]);
-    }
-}
+#[path = "spool_tests.rs"]
+mod tests;

@@ -388,3 +388,124 @@ fn unavailable_windows_preserve_data_weights_and_only_strict_modes_flag() {
         }
     }
 }
+
+#[test]
+fn staged_tier2_single_pass_unavailable_passthrough_preserves_data_and_weights_and_flags_strict() {
+    for calwt in [false, true] {
+        for mode in [ApplyMode::CalFlag, ApplyMode::CalFlagStrict] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = common::create_apply_fixture_ms_with_options(dir.path(), false, true);
+            let mut ms = MeasurementSet::open(&path).unwrap();
+            let ArrayValue::Complex32(data0) = ms
+                .main_table()
+                .cell_accessor(0, "DATA")
+                .unwrap()
+                .array()
+                .unwrap()
+                .clone()
+            else {
+                panic!("DATA row 0");
+            };
+            let ArrayValue::Complex32(data1) = ms
+                .main_table()
+                .cell_accessor(1, "DATA")
+                .unwrap()
+                .array()
+                .unwrap()
+                .clone()
+            else {
+                panic!("DATA row 1");
+            };
+            for (name, value) in [
+                ("WEIGHT", ArrayValue::from_f32_vec(vec![3.0; 2])),
+                ("SIGMA", ArrayValue::from_f32_vec(vec![2.0; 2])),
+                (
+                    "WEIGHT_SPECTRUM",
+                    ArrayValue::Float32(ArrayD::from_elem(IxDyn(&[2, 2]), 99.0)),
+                ),
+            ] {
+                ms.main_table_mut()
+                    .cell_accessor_mut(1, name)
+                    .unwrap()
+                    .set(Value::Array(value))
+                    .unwrap();
+            }
+            ms.save().unwrap();
+            drop(ms);
+
+            // Calibration table only covers SPW 0, so row 1 (SPW 1) is unavailable.
+            let rows = [0, 1].map(
+                |antenna| common::synthetic_tables::SyntheticGainSolutionRow {
+                    time_seconds: 100.0,
+                    field_id: 0,
+                    spectral_window_id: 0,
+                    antenna_id: antenna,
+                    gains: vec![Complex32::new(2.0, 0.0); 2],
+                    flags: vec![false; 2],
+                },
+            );
+            let gain = common::synthetic_tables::create_apply_gain_caltable(
+                &dir.path().join("gain.gcal"),
+                &["TARGET0"],
+                &rows,
+            );
+            let mut spec = ApplyCalibrationTableSpec::new(gain);
+            spec.calwt = calwt;
+
+            let report = execute_apply_from_path(
+                &path,
+                &ApplyPlanRequest {
+                    selection: MsSelection::new(),
+                    apply_mode: mode,
+                    parang: false,
+                    calibration_tables: vec![spec],
+                },
+            )
+            .unwrap();
+
+            assert!(report.created_corrected_data_column);
+            let strict = mode == ApplyMode::CalFlagStrict;
+            assert_eq!(report.updated_row_count, if strict { 2 } else { 1 });
+            assert_eq!(report.flagged_row_count, usize::from(strict));
+            assert_eq!(report.flagged_sample_count, if strict { 4 } else { 0 });
+
+            // Zero private staging directories left behind.
+            for entry in std::fs::read_dir(&path).unwrap() {
+                let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+                assert!(
+                    !name.starts_with(".casa-rs-staged-tsm"),
+                    "unexpected leftover staging entry {name}"
+                );
+            }
+
+            let reopened = MeasurementSet::open(&path).unwrap();
+            let col = |row, name| {
+                reopened
+                    .main_table()
+                    .cell_accessor(row, name)
+                    .unwrap()
+                    .array()
+                    .unwrap()
+                    .clone()
+            };
+            // Row 0 (available): calibrated by g_i * conj(g_j) = 4.0.
+            let expected0 = data0.mapv(|v| v / Complex32::new(4.0, 0.0));
+            assert_eq!(col(0, "CORRECTED_DATA"), ArrayValue::Complex32(expected0));
+            // Row 1 (unavailable): exact DATA passthrough and preserved WEIGHT/WEIGHT_SPECTRUM.
+            assert_eq!(col(1, "CORRECTED_DATA"), ArrayValue::Complex32(data1));
+            assert_eq!(col(1, "WEIGHT"), ArrayValue::from_f32_vec(vec![3.0; 2]));
+            assert_eq!(
+                col(1, "WEIGHT_SPECTRUM"),
+                ArrayValue::Float32(ArrayD::from_elem(IxDyn(&[2, 2]), 99.0))
+            );
+            let ArrayValue::Bool(f0) = col(0, "FLAG") else {
+                panic!("FLAG row 0");
+            };
+            assert!(f0.iter().all(|&f| !f));
+            let ArrayValue::Bool(f1) = col(1, "FLAG") else {
+                panic!("FLAG row 1");
+            };
+            assert!(f1.iter().all(|&f| f == strict));
+        }
+    }
+}

@@ -159,14 +159,14 @@ impl Ionosphere {
                         let mut receptor_cs = Vec::with_capacity(nchan);
                         for &freq in context.data_channels.frequencies_hz.iter().take(nchan) {
                             if is_missing {
-                                receptor_cs.push([(1.0, 0.0), (1.0, 0.0)]);
+                                receptor_cs.push([(1.0_f32, 0.0_f32), (1.0_f32, 0.0_f32)]);
                             } else {
                                 let inv_freq = freq.recip();
                                 let delay = -8.4483e-7 * tec * inv_freq;
                                 let angle = rot * inv_freq * inv_freq;
                                 let (sr, cr) = (sign * (delay + angle)).sin_cos();
                                 let (sl, cl) = (sign * (delay - angle)).sin_cos();
-                                receptor_cs.push([(cr, sr), (cl, sl)]);
+                                receptor_cs.push([(cr as f32, sr as f32), (cl as f32, sl as f32)]);
                             }
                         }
                         Ok(IonosphereAntennaSpectrum::Circular { receptor_cs })
@@ -175,12 +175,12 @@ impl Ionosphere {
                         let mut rot_sc = Vec::with_capacity(nchan);
                         for &freq in context.data_channels.frequencies_hz.iter().take(nchan) {
                             if is_missing {
-                                delay_cs.push((1.0, 0.0));
+                                delay_cs.push((1.0_f32, 0.0_f32));
                                 rot_sc.push((0.0_f32, 1.0_f32));
                             } else {
                                 let inv_freq = freq.recip();
                                 let (s, c) = (sign * -8.4483e-7 * tec * inv_freq).sin_cos();
-                                delay_cs.push((c, s));
+                                delay_cs.push((c as f32, s as f32));
                                 rot_sc.push(((sign * rot * inv_freq * inv_freq) as f32).sin_cos());
                             }
                         }
@@ -297,61 +297,67 @@ impl Ionosphere {
             .len()
             .min(output.corrected.shape()[1]);
         let ncorr = output.correlation_types.len();
-        let specs = if let Some(order) = linear_order {
-            let mut build_linear =
-                |side: usize| -> Result<Arc<IonosphereAntennaSpectrum>, ApplyExecutionError> {
-                    let antenna = [row.antenna1, row.antenna2][side];
-                    let tec = values[side];
-                    let rot = rotation[side];
-                    let is_missing = missing[side];
-                    let compute = || {
+        let mut build_spec =
+            |side: usize| -> Result<Arc<IonosphereAntennaSpectrum>, ApplyExecutionError> {
+                let antenna = [row.antenna1, row.antenna2][side];
+                let tec = values[side];
+                let rot = rotation[side];
+                let is_missing = missing[side];
+                let compute = || {
+                    if circular {
+                        let mut receptor_cs = Vec::with_capacity(nchan);
+                        for &freq in context.data_channels.frequencies_hz.iter().take(nchan) {
+                            if is_missing {
+                                receptor_cs.push([(1.0_f32, 0.0_f32), (1.0_f32, 0.0_f32)]);
+                            } else {
+                                let inv_freq = freq.recip();
+                                let delay = -8.4483e-7 * tec * inv_freq;
+                                let angle = rot * inv_freq * inv_freq;
+                                let (sr, cr) = (sign * (delay + angle)).sin_cos();
+                                let (sl, cl) = (sign * (delay - angle)).sin_cos();
+                                receptor_cs.push([(cr as f32, sr as f32), (cl as f32, sl as f32)]);
+                            }
+                        }
+                        Ok(IonosphereAntennaSpectrum::Circular { receptor_cs })
+                    } else {
                         let mut delay_cs = Vec::with_capacity(nchan);
                         let mut rot_sc = Vec::with_capacity(nchan);
                         for &freq in context.data_channels.frequencies_hz.iter().take(nchan) {
-                            let (s, c) = if is_missing {
-                                (0.0, 1.0)
+                            if is_missing {
+                                delay_cs.push((1.0_f32, 0.0_f32));
+                                rot_sc.push((0.0_f32, 1.0_f32));
                             } else {
-                                (sign * -8.4483e-7 * tec / freq).sin_cos()
-                            };
-                            delay_cs.push((c, s));
-                            let sc = if is_missing {
-                                (0.0_f32, 1.0_f32)
-                            } else {
-                                ((sign * rot / freq / freq) as f32).sin_cos()
-                            };
-                            rot_sc.push(sc);
+                                let inv_freq = freq.recip();
+                                let (s, c) = (sign * -8.4483e-7 * tec * inv_freq).sin_cos();
+                                delay_cs.push((c as f32, s as f32));
+                                rot_sc.push(((sign * rot * inv_freq * inv_freq) as f32).sin_cos());
+                            }
                         }
                         Ok(IonosphereAntennaSpectrum::Linear { delay_cs, rot_sc })
-                    };
-                    if let Some(cache) = geometry_cache.as_deref_mut() {
-                        let key = (
-                            self as *const _ as usize,
-                            row.data_spw_id,
-                            row.field_id,
-                            antenna,
-                            row.time_seconds.to_bits(),
-                            u8::from(forward),
-                            tec.to_bits(),
-                            self.height_m.to_bits(),
-                        );
-                        cache.ionosphere_spectrum(key, compute)
-                    } else {
-                        compute().map(Arc::new)
                     }
                 };
-            Some((build_linear(0)?, build_linear(1)?, order))
-        } else {
-            None
-        };
-        for (channel, &frequency) in context
-            .data_channels
-            .frequencies_hz
-            .iter()
-            .enumerate()
-            .take(nchan)
-        {
+                if let Some(cache) = geometry_cache.as_deref_mut() {
+                    let mode_bits = u8::from(forward) | (u8::from(circular) << 1);
+                    let key = (
+                        self as *const _ as usize,
+                        row.data_spw_id,
+                        row.field_id,
+                        antenna,
+                        row.time_seconds.to_bits(),
+                        mode_bits,
+                        tec.to_bits(),
+                        self.height_m.to_bits(),
+                    );
+                    cache.ionosphere_spectrum(key, compute)
+                } else {
+                    compute().map(Arc::new)
+                }
+            };
+        let s0 = build_spec(0)?;
+        let s1 = build_spec(1)?;
+        for channel in 0..nchan {
             let mut invalid = missing.into_iter().any(|flag| flag);
-            if let Some((ref s0, ref s1, order)) = specs {
+            if let Some(order) = linear_order {
                 let (
                     IonosphereAntennaSpectrum::Linear {
                         delay_cs: d0,
@@ -367,10 +373,7 @@ impl Ionosphere {
                 };
                 let (c0, s0_d) = d0[channel];
                 let (c1, s1_d) = d1[channel];
-                let dispersion = Complex32::new(
-                    (c0 * c1 + s0_d * s1_d) as f32,
-                    (s0_d * c1 - c0 * s1_d) as f32,
-                );
+                let dispersion = Complex32::new(c0 * c1 + s0_d * s1_d, s0_d * c1 - c0 * s1_d);
                 let rotations = [r0[channel], r1[channel]];
                 let samples = order.map(|index| output.corrected[[index, channel]]);
                 for (index, value) in order
@@ -381,15 +384,21 @@ impl Ionosphere {
                     output.corrected[[index, channel]] = dispersion * value;
                 }
             } else {
-                let delay = values.map(|tec| -8.4483e-7 * tec / frequency);
-                let angle = rotation.map(|term| term / frequency / frequency);
-                let phases = std::array::from_fn::<_, 2, _>(|side| {
-                    [delay[side] + angle[side], delay[side] - angle[side]]
-                });
+                let (
+                    IonosphereAntennaSpectrum::Circular { receptor_cs: rc0 },
+                    IonosphereAntennaSpectrum::Circular { receptor_cs: rc1 },
+                ) = (s0.as_ref(), s1.as_ref())
+                else {
+                    unreachable!("circular mode caches circular spectra");
+                };
+                let p0 = rc0[channel];
+                let p1 = rc1[channel];
                 for (index, &code) in output.correlation_types.iter().enumerate() {
                     let (a, b) = correlation_receptors(code).expect("circular correlation");
+                    let (c0, s0_p) = p0[a];
+                    let (c1, s1_p) = p1[b];
                     output.corrected[[index, channel]] *=
-                        unit_phase(sign * (phases[0][a] - phases[1][b]));
+                        Complex32::new(c0 * c1 + s0_p * s1_p, s0_p * c1 - c0 * s1_p);
                 }
             }
             if invalid && write_flags {
@@ -437,10 +446,7 @@ fn apply_linear_slice(
         {
             let (c0, s0_d) = d0[channel];
             let (c1, s1_d) = d1[channel];
-            let dispersion = Complex32::new(
-                (c0 * c1 + s0_d * s1_d) as f32,
-                (s0_d * c1 - c0 * s1_d) as f32,
-            );
+            let dispersion = Complex32::new(c0 * c1 + s0_d * s1_d, s0_d * c1 - c0 * s1_d);
             let rotated = parang::rotate_linear(*chunk, [r0[channel], r1[channel]]);
             chunk[0] = dispersion * rotated[0];
             chunk[1] = dispersion * rotated[1];
@@ -448,12 +454,21 @@ fn apply_linear_slice(
             chunk[3] = dispersion * rotated[3];
         }
         if let Some(flags) = flag_slice.as_deref_mut() {
-            for flag_chunk in &mut flags.as_chunks_mut::<4>().0[..nchan] {
-                if any_missing || flag_chunk[0] || flag_chunk[1] || flag_chunk[2] || flag_chunk[3] {
-                    for flag in flag_chunk.iter_mut() {
-                        if !*flag {
-                            *flag = true;
-                            *newly_flagged_samples += 1;
+            if any_missing {
+                for flag in &mut flags[..nchan * 4] {
+                    if !*flag {
+                        *flag = true;
+                        *newly_flagged_samples += 1;
+                    }
+                }
+            } else {
+                for flag_chunk in &mut flags.as_chunks_mut::<4>().0[..nchan] {
+                    if flag_chunk[0] || flag_chunk[1] || flag_chunk[2] || flag_chunk[3] {
+                        for flag in flag_chunk.iter_mut() {
+                            if !*flag {
+                                *flag = true;
+                                *newly_flagged_samples += 1;
+                            }
                         }
                     }
                 }
@@ -465,10 +480,7 @@ fn apply_linear_slice(
         let base = channel * ncorr;
         let (c0, s0_d) = d0[channel];
         let (c1, s1_d) = d1[channel];
-        let dispersion = Complex32::new(
-            (c0 * c1 + s0_d * s1_d) as f32,
-            (s0_d * c1 - c0 * s1_d) as f32,
-        );
+        let dispersion = Complex32::new(c0 * c1 + s0_d * s1_d, s0_d * c1 - c0 * s1_d);
         let rotations = [r0[channel], r1[channel]];
         let samples = order.map(|index| data_slice[base + index]);
         let mut invalid = any_missing;
@@ -532,22 +544,10 @@ fn apply_circular_slice(
         {
             let [(c0a, s0a), (c0b, s0b)] = rc0[channel];
             let [(c1a, s1a), (c1b, s1b)] = rc1[channel];
-            chunk[0] *= Complex32::new(
-                (c0a * c1a + s0a * s1a) as f32,
-                (s0a * c1a - c0a * s1a) as f32,
-            );
-            chunk[1] *= Complex32::new(
-                (c0a * c1b + s0a * s1b) as f32,
-                (s0a * c1b - c0a * s1b) as f32,
-            );
-            chunk[2] *= Complex32::new(
-                (c0b * c1a + s0b * s1a) as f32,
-                (s0b * c1a - c0b * s1a) as f32,
-            );
-            chunk[3] *= Complex32::new(
-                (c0b * c1b + s0b * s1b) as f32,
-                (s0b * c1b - c0b * s1b) as f32,
-            );
+            chunk[0] *= Complex32::new(c0a * c1a + s0a * s1a, s0a * c1a - c0a * s1a);
+            chunk[1] *= Complex32::new(c0a * c1b + s0a * s1b, s0a * c1b - c0a * s1b);
+            chunk[2] *= Complex32::new(c0b * c1a + s0b * s1a, s0b * c1a - c0b * s1a);
+            chunk[3] *= Complex32::new(c0b * c1b + s0b * s1b, s0b * c1b - c0b * s1b);
         }
         if any_missing && let Some(flags) = flag_slice.as_deref_mut() {
             for flag in &mut flags[..nchan * 4] {
@@ -566,10 +566,8 @@ fn apply_circular_slice(
         for (index, &(a, b)) in receptors.iter().enumerate() {
             let (c0, s0_p) = p0[a];
             let (c1, s1_p) = p1[b];
-            data_slice[base + index] *= Complex32::new(
-                (c0 * c1 + s0_p * s1_p) as f32,
-                (s0_p * c1 - c0 * s1_p) as f32,
-            );
+            data_slice[base + index] *=
+                Complex32::new(c0 * c1 + s0_p * s1_p, s0_p * c1 - c0 * s1_p);
         }
         if any_missing && let Some(flags) = flag_slice.as_deref_mut() {
             for flag in &mut flags[base..base + ncorr] {
@@ -594,11 +592,6 @@ fn electrons(grid: &CalibrationGrid, path: &Path) -> Result<(f64, bool), ApplyEx
     };
     let invalid = grid.flags.first().copied().unwrap_or(true) || !gain.re.is_finite();
     Ok((if invalid { 0. } else { f64::from(gain.re) }, invalid))
-}
-
-fn unit_phase(angle: f64) -> Complex32 {
-    let (sin, cos) = angle.sin_cos();
-    Complex32::new(cos as f32, sin as f32)
 }
 
 fn invalid(path: &Path, message: &str) -> ApplyExecutionError {

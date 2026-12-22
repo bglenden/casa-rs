@@ -88,7 +88,10 @@ pub use access::TableColumnMut;
 pub use access::TableRow;
 pub use access::TableRowMut;
 pub use access::{TablePatch, TableWritePlan};
-pub use io::StagedTiledColumnClone;
+pub use io::{
+    StagedTiledColumnClone, StagedTiledComplex32Column, TiledColumnPatchSpec,
+    TiledColumnPatchValues,
+};
 pub use selected_arrays::PackedBoolBits2D;
 pub use selected_arrays::SelectedArray1D;
 pub use selected_arrays::SelectedArray1DCells;

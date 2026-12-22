@@ -550,6 +550,30 @@ impl MeasurementSetWritePlan {
         self.skip_create_source_copy = skip;
         self
     }
+
+    /// Whether newly created columns skip pre-cloning `create_source_column`.
+    #[doc(hidden)]
+    pub const fn skip_create_source_copy(&self) -> bool {
+        self.skip_create_source_copy
+    }
+
+    /// Return a copy of this selected-row mutation plan with `column` removed,
+    /// or `None` if no planned columns remain.
+    #[doc(hidden)]
+    pub fn without_column(&self, column: &str) -> Option<Self> {
+        let mut next = self.clone();
+        next.columns.retain(|col| col.name != column);
+        if next.columns.is_empty() {
+            return None;
+        }
+        next.bytes_per_row = next
+            .columns
+            .iter()
+            .fold(0usize, |acc, col| acc.saturating_add(col.bytes_per_row))
+            .max(1);
+        next.batch_bytes = next.batch_rows.saturating_mul(next.bytes_per_row);
+        Some(next)
+    }
 }
 
 fn streamed_shape_element_bytes(value_type: StreamedTiledShapeValueType) -> usize {

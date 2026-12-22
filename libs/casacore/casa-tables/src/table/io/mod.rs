@@ -8,7 +8,10 @@ mod full_save;
 mod group_write;
 mod persist_rows;
 mod tiled_clone;
-pub use tiled_clone::StagedTiledColumnClone;
+pub use tiled_clone::{
+    StagedTiledColumnClone, StagedTiledComplex32Column, TiledColumnPatchSpec,
+    TiledColumnPatchValues,
+};
 
 type SparseArrayColumns<'a> = Vec<Option<Vec<(usize, Option<&'a ArrayValue>)>>>;
 type SparseScalarRowValues = Vec<(usize, Option<ScalarValue>)>;

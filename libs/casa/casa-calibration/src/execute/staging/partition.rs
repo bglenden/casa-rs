@@ -187,6 +187,7 @@ pub(super) fn check_payload(
             MeasurementSetMutationColumnValues::Float32Vec1D { cell_len, .. } => {
                 check_cell_bytes(cell_len.saturating_mul(size_of::<f32>()))?;
             }
+            MeasurementSetMutationColumnValues::Unchanged => {}
             MeasurementSetMutationColumnValues::Scalars(_) => {
                 return Err(scratch_error("Multi-MS applycal expected staged arrays"));
             }
