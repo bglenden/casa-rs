@@ -125,6 +125,18 @@ fn ilv46_eligible(
     if !enable_ilv46 || !single_route || dims.gpols != 1 || params.weighted != 0 {
         return false;
     }
+    // Keep split `ilv4`/`ilv6` on SLC-resident grids (`<= 32 MiB` active `lo`).
+    // On large W-projection grids (e.g., `3c129 [3004, 5833]`), interleaved
+    // `ilv4`/`ilv6` cells regressed `MC1` (`SpreadDataPsf`) by `+50 s` vs planar.
+    if super::tile::per_plane_lo_bytes(
+        dims.tile_shape,
+        dims.gpols as u32,
+        params.term_count,
+        params.psf_term_count,
+    ) > super::tile::DEFAULT_TILE_THRESHOLD_BYTES
+    {
+        return false;
+    }
     match dims.terms {
         5 => match kernel {
             super::Kernel::SpreadDataPsf => {
