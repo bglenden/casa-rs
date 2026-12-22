@@ -101,6 +101,10 @@ impl ConvolutionFunctionSet for Spheroidal {
     fn hermitian_symmetry(&self) -> HermitianSymmetry {
         HermitianSymmetry::Even
     }
+
+    fn is_canonical_spheroidal(&self) -> bool {
+        true
+    }
 }
 
 /// One fractional-offset row per fine offset `o ∈ 0..=oversampling`, each

@@ -220,6 +220,7 @@ impl Wave<'_, '_, '_> {
     pub(in crate::pass) fn pipelines(&self, sink: bool, team: &WorkerTeam) -> bool {
         self.pass.chunk_sets > 1
             && !sink
+            && !self.direct_fill.active()
             && self.pass.cube_weights.is_none()
             && team.waits_off_team()
             && crate::pass::pipelines_owners(

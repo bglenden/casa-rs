@@ -307,7 +307,7 @@ impl BlockPrediction {
                 metal_kernels.expect("Metal prediction creates or receives shared kernels");
             let mut predictors = Vec::with_capacity(kernels.len());
             for (index, kernel) in kernels.iter().enumerate() {
-                let backend = match metal_cache
+                let mut backend = match metal_cache
                     .as_deref_mut()
                     .map(|cache| cache.take_predictor(index))
                     .transpose()?
@@ -316,6 +316,7 @@ impl BlockPrediction {
                     Some(cached) => cached,
                     None => MetalBackend::with_kernels(kernel, stage_timing)?,
                 };
+                backend.set_svd_budget(Some(0));
                 predictors.push(backend);
             }
             predictors

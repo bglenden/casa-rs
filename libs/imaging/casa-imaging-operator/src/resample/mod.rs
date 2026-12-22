@@ -14,6 +14,7 @@
 
 mod direct;
 mod fine_grid;
+mod linear_fast;
 mod linear_pair;
 mod prediction;
 #[cfg(test)]
@@ -955,13 +956,13 @@ impl SpectralResampler {
         stats: Option<&mut PlaceStats>,
         mut sample: impl FnMut(Placement, &[Complex32], &[f32]),
     ) -> Result<(), OperatorError> {
-        self.place_with(
+        self.place_with::<false>(
             operator,
             weighting,
             row,
             (false, slots),
             stats,
-            |placement, values, weights, _, _, _| {
+            |placement, _, values, weights, _, _, _| {
                 sample(placement, values, weights);
             },
         )
@@ -999,13 +1000,13 @@ impl SpectralResampler {
         stats: Option<&mut PlaceStats>,
         mut sample: impl FnMut(Placement, &[Complex32], &[f32], NativeSource),
     ) -> Result<(), OperatorError> {
-        self.place_with(
+        self.place_with::<false>(
             operator,
             weighting,
             row,
             (true, slots),
             stats,
-            |placement, values, weights, source, scale, _| {
+            |placement, _, values, weights, source, scale, _| {
                 sample(
                     placement,
                     values,
@@ -1020,14 +1021,22 @@ impl SpectralResampler {
     /// `W·e^{iφ}` in `f32`, and its interpolation-frame frequency in Hz; with
     /// `narrow_scale` the values are scaled by that `f32` factor rather than
     /// in `f64`.
-    fn place_with(
+    fn place_with<const WITH_LOC: bool>(
         &self,
         operator: &MeasurementOperator,
         weighting: &WeightingGeneration,
         row: &NativeRow<'_>,
         (narrow_scale, slots): (bool, Option<WeightSlots<'_>>),
         stats: Option<&mut PlaceStats>,
-        mut sample: impl FnMut(Placement, &[Complex32], &[f32], Source, Complex32, f64),
+        mut sample: impl FnMut(
+            Placement,
+            Option<CellLocation>,
+            &[Complex32],
+            &[f32],
+            Source,
+            Complex32,
+            f64,
+        ),
     ) -> Result<(), OperatorError> {
         let npol = operator.polarization().correlations().len();
         self.validate_row(operator, row, npol)?;
@@ -1069,8 +1078,9 @@ impl SpectralResampler {
             return Ok(());
         };
         let mut fast_count = 0u64;
+        let mut stats = stats;
         if stored_cube.is_none()
-            && self.try_place_uniform(
+            && self.try_place_uniform::<WITH_LOC>(
                 cf,
                 operator,
                 weighting,
@@ -1078,9 +1088,9 @@ impl SpectralResampler {
                 npol,
                 (narrow_scale, slots, density_axis.as_ref()),
                 &mut placing,
-                &mut |p, v, w, src, sc, f| {
+                &mut |p, loc, v, w, src, sc, f| {
                     fast_count += 1;
-                    sample(p, v, w, src, sc, f);
+                    sample(p, loc, v, w, src, sc, f);
                 },
             )
         {
@@ -1091,6 +1101,19 @@ impl SpectralResampler {
                     stats.nearest_uniform += fast_count;
                 }
             }
+            return Ok(());
+        }
+        if self.try_place_linear_uniform::<WITH_LOC>(
+            cf,
+            operator,
+            weighting,
+            row,
+            npol,
+            (narrow_scale, stored_cube),
+            &mut placing,
+            stats.as_deref_mut(),
+            &mut sample,
+        ) {
             return Ok(());
         }
         let mut scalar_count = 0u64;
@@ -1124,7 +1147,7 @@ impl SpectralResampler {
                 None if sample_flagged(row, npol, source) => return,
                 None => {}
             }
-            let Some((placement, _)) = locate_sample(
+            let Some((placement, location)) = locate_sample(
                 cf,
                 geometry,
                 self.basis,
@@ -1193,7 +1216,15 @@ impl SpectralResampler {
                 weights[pol] = weight;
             }
             scalar_count += 1;
-            sample(placement, values, weights, source, scale, frequency_hz);
+            sample(
+                placement,
+                WITH_LOC.then_some(location),
+                values,
+                weights,
+                source,
+                scale,
+                frequency_hz,
+            );
         });
         if let Some(stats) = stats {
             stats.scalar_fallback += scalar_count;
@@ -1451,36 +1482,5 @@ impl SpectralResampler {
             return None;
         }
         unflagged_weight(row, npol, source)
-    }
-
-    /// The value of a sample: its channel's, or the linear interpolation of
-    /// a pair, which takes the single end at an end point as casacore
-    /// `InterpolateArray1D` does, so the other channel's value (unchecked
-    /// there by [`sample_flagged`]) cannot reach the sample.
-    fn value(&self, row: &NativeRow<'_>, npol: usize, source: Source, pol: usize) -> Complex32 {
-        match source {
-            Source::Channel(channel) => row.values[channel * npol + pol],
-            Source::Pair { left, right_factor } if right_factor <= f64::EPSILON => {
-                row.values[left * npol + pol]
-            }
-            Source::Pair { left, right_factor } if right_factor >= 1.0 - f64::EPSILON => {
-                row.values[(left + 1) * npol + pol]
-            }
-            Source::Pair { left, right_factor } => {
-                let left_value = row.values[left * npol + pol];
-                let right_value = row.values[(left + 1) * npol + pol];
-                let left_factor = (1.0 - right_factor) as f32;
-                left_value * left_factor + right_value * right_factor as f32
-            }
-            // casacore fits every point, flagged or not; a non-finite
-            // flagged value, which would make the sample NaN, counts zero.
-            Source::Cubic { stencil, .. } => stencil
-                .terms()
-                .map(|(channel, factor)| (row.values[channel * npol + pol], factor))
-                .filter(|(value, _)| value.re.is_finite() && value.im.is_finite())
-                .fold(Complex32::default(), |sum, (value, factor)| {
-                    sum + value * factor as f32
-                }),
-        }
     }
 }

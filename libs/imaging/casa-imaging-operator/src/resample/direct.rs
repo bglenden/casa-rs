@@ -11,12 +11,26 @@ use super::weights::{
     ZERO_WEIGHT_BITS, cube_channel_weight_with_plane, sample_weight, unpolarized_channel_weight,
 };
 use super::{
-    NativeRow, RowPlacing, Sampling, Source, SpectralAxis, SpectralResampler, WeightSlots,
+    NativeRow, PlaceStats, RowPlacing, Sampling, Source, SpectralAxis, SpectralResampler,
+    WeightSlots,
 };
 use crate::convolution::{ConvolutionFunctionSet, GridEdge};
+use crate::error::OperatorError;
+use crate::geometry::CellLocation;
 use crate::operator::MeasurementOperator;
 use crate::sample::Placement;
 use crate::weighting::{SPEED_OF_LIGHT_M_PER_S, WeightingGeneration};
+
+struct Locate4 {
+    mask: u8,
+    us: [f64; 4],
+    vs: [f64; 4],
+    ws: [f64; 4],
+    xs: [i64; 4],
+    ys: [i64; 4],
+    oxs: [u16; 4],
+    oys: [u16; 4],
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct UniformBounds {
@@ -92,44 +106,58 @@ impl UniformBounds {
         }
     }
 
-    /// Complete a [`crate::geometry::CellLocation`] from coordinates already
-    /// rounded by [`Self::locate_one_xy`] without re-computing the anchor.
-    #[allow(dead_code, reason = "ready for Wave 2B direct Metal ring fill bypass")]
+    /// Like [`Self::locate_one_xy`], completing [`CellLocation`] in one pass
+    /// without recomputing `u * sx + hnx` and `v * sy + hny`.
     #[inline]
-    pub(super) fn finish_cell(
+    pub(super) fn locate_one_loc(
         self,
-        u: f64,
-        v: f64,
-        x: i64,
-        y: i64,
+        uvw: [f64; 3],
+        freq_hz: f64,
         oversampling: u16,
-    ) -> crate::geometry::CellLocation {
-        let fine_centre = f64::from(crate::geometry::CellLocation::fine_centre(oversampling));
-        let ov = f64::from(oversampling);
+    ) -> Option<(f64, f64, f64, CellLocation)> {
+        let scale = freq_hz / SPEED_OF_LIGHT_M_PER_S;
+        let u = uvw[0] * scale;
+        let v = uvw[1] * scale;
         let cx = u * self.sx + self.hnx;
         let cy = v * self.sy + self.hny;
-        let ox = ((x as f64 - cx) * ov).round() + fine_centre;
-        let oy = ((y as f64 - cy) * ov).round() + fine_centre;
-        crate::geometry::CellLocation {
-            x,
-            y,
-            ox: ox as u16,
-            oy: oy as u16,
+        let rx = cx.round();
+        let ry = cy.round();
+        if rx >= self.min_x && rx < self.max_x && ry >= self.min_y && ry < self.max_y {
+            let fine_centre = f64::from(CellLocation::fine_centre(oversampling));
+            let ov = f64::from(oversampling);
+            let ox = ((rx - cx) * ov).round() + fine_centre;
+            let oy = ((ry - cy) * ov).round() + fine_centre;
+            Some((
+                u,
+                v,
+                uvw[2] * scale,
+                CellLocation {
+                    x: rx as i64,
+                    y: ry as i64,
+                    ox: ox as u16,
+                    oy: oy as u16,
+                },
+            ))
+        } else {
+            None
         }
     }
 
     #[cfg(target_arch = "aarch64")]
     #[inline]
-    pub(super) fn locate_4(
+    fn locate_4_inner<const WITH_LOC: bool>(
         self,
         uvw: [f64; 3],
         freqs: &[f64; 4],
-    ) -> (u8, [f64; 4], [f64; 4], [f64; 4]) {
+        oversampling: u16,
+    ) -> Locate4 {
         use std::arch::aarch64::{
-            vaddq_f64, vandq_u64, vcgeq_f64, vcltq_f64, vdivq_f64, vdupq_n_f64, vgetq_lane_u64,
-            vld1q_f64, vmulq_f64, vrndaq_f64, vst1q_f64,
+            vaddq_f64, vandq_u64, vcgeq_f64, vcltq_f64, vdivq_f64, vdupq_n_f64, vgetq_lane_f64,
+            vgetq_lane_u64, vld1q_f64, vmulq_f64, vrndaq_f64, vst1q_f64, vsubq_f64,
         };
         let (mut us, mut vs, mut ws) = ([0.0; 4], [0.0; 4], [0.0; 4]);
+        let (mut xs, mut ys) = ([0i64; 4], [0i64; 4]);
+        let (mut oxs, mut oys) = ([0u16; 4], [0u16; 4]);
         let mut mask = 0u8;
         // SAFETY: NEON is mandatory on AArch64; input/output arrays hold 4 f64 lanes.
         unsafe {
@@ -145,6 +173,8 @@ impl UniformBounds {
             let max_x_v = vdupq_n_f64(self.max_x);
             let min_y_v = vdupq_n_f64(self.min_y);
             let max_y_v = vdupq_n_f64(self.max_y);
+            let ov_v = vdupq_n_f64(f64::from(oversampling));
+            let fc_v = vdupq_n_f64(f64::from(CellLocation::fine_centre(oversampling)));
             for half in 0..2 {
                 let off = half * 2;
                 let s = vdivq_f64(vld1q_f64(freqs.as_ptr().add(off)), c_v);
@@ -153,44 +183,124 @@ impl UniformBounds {
                 let w = vmulq_f64(wz_v, s);
                 // Non-FMA mul then add and FRINTA (`vrndaq_f64`, ties away from zero)
                 // match scalar `f64 * f64 + f64` and `f64::round()` bit-for-bit.
-                let rx = vrndaq_f64(vaddq_f64(vmulq_f64(u, sx_v), hnx_v));
-                let ry = vrndaq_f64(vaddq_f64(vmulq_f64(v, sy_v), hny_v));
+                let cx = vaddq_f64(vmulq_f64(u, sx_v), hnx_v);
+                let cy = vaddq_f64(vmulq_f64(v, sy_v), hny_v);
+                let rx = vrndaq_f64(cx);
+                let ry = vrndaq_f64(cy);
                 let ok_x = vandq_u64(vcgeq_f64(rx, min_x_v), vcltq_f64(rx, max_x_v));
                 let ok_y = vandq_u64(vcgeq_f64(ry, min_y_v), vcltq_f64(ry, max_y_v));
                 let ok = vandq_u64(ok_x, ok_y);
                 vst1q_f64(us.as_mut_ptr().add(off), u);
                 vst1q_f64(vs.as_mut_ptr().add(off), v);
                 vst1q_f64(ws.as_mut_ptr().add(off), w);
-                if vgetq_lane_u64::<0>(ok) != 0 {
-                    mask |= 1u8 << off;
-                }
-                if vgetq_lane_u64::<1>(ok) != 0 {
-                    mask |= 1u8 << (off + 1);
+                let (m0, m1) = (vgetq_lane_u64::<0>(ok) != 0, vgetq_lane_u64::<1>(ok) != 0);
+                if m0 || m1 {
+                    if WITH_LOC {
+                        let ox = vaddq_f64(vrndaq_f64(vmulq_f64(vsubq_f64(rx, cx), ov_v)), fc_v);
+                        let oy = vaddq_f64(vrndaq_f64(vmulq_f64(vsubq_f64(ry, cy), ov_v)), fc_v);
+                        if m0 {
+                            xs[off] = vgetq_lane_f64::<0>(rx) as i64;
+                            ys[off] = vgetq_lane_f64::<0>(ry) as i64;
+                            oxs[off] = vgetq_lane_f64::<0>(ox) as u16;
+                            oys[off] = vgetq_lane_f64::<0>(oy) as u16;
+                        }
+                        if m1 {
+                            xs[off + 1] = vgetq_lane_f64::<1>(rx) as i64;
+                            ys[off + 1] = vgetq_lane_f64::<1>(ry) as i64;
+                            oxs[off + 1] = vgetq_lane_f64::<1>(ox) as u16;
+                            oys[off + 1] = vgetq_lane_f64::<1>(oy) as u16;
+                        }
+                    }
+                    if m0 {
+                        mask |= 1u8 << off;
+                    }
+                    if m1 {
+                        mask |= 1u8 << (off + 1);
+                    }
                 }
             }
         }
-        (mask, us, vs, ws)
+        Locate4 {
+            mask,
+            us,
+            vs,
+            ws,
+            xs,
+            ys,
+            oxs,
+            oys,
+        }
     }
 
     #[cfg(not(target_arch = "aarch64"))]
     #[inline]
-    pub(super) fn locate_4(
+    fn locate_4_inner<const WITH_LOC: bool>(
         self,
         uvw: [f64; 3],
         freqs: &[f64; 4],
-    ) -> (u8, [f64; 4], [f64; 4], [f64; 4]) {
+        oversampling: u16,
+    ) -> Locate4 {
         let (mut us, mut vs, mut ws) = ([0.0; 4], [0.0; 4], [0.0; 4]);
+        let (mut xs, mut ys) = ([0i64; 4], [0i64; 4]);
+        let (mut oxs, mut oys) = ([0u16; 4], [0u16; 4]);
         let mut mask = 0u8;
         for i in 0..4 {
-            if let Some((u, v, w)) = self.locate_one(uvw, freqs[i]) {
+            if let Some((u, v, w, loc)) = self.locate_one_loc(uvw, freqs[i], oversampling) {
                 us[i] = u;
                 vs[i] = v;
                 ws[i] = w;
+                if WITH_LOC {
+                    xs[i] = loc.x;
+                    ys[i] = loc.y;
+                    oxs[i] = loc.ox;
+                    oys[i] = loc.oy;
+                }
                 mask |= 1u8 << i;
             }
         }
-        (mask, us, vs, ws)
+        Locate4 {
+            mask,
+            us,
+            vs,
+            ws,
+            xs,
+            ys,
+            oxs,
+            oys,
+        }
     }
+}
+
+/// Bit-exact non-FMA NEON 4-lane equivalent of
+/// `Basis::Taylor { reference_hz, .. }.spectral(freq_hz)`.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn spectral_4(reference_hz: f64, freqs: &[f64; 4]) -> [f32; 4] {
+    use std::arch::aarch64::{
+        vcvt_f32_f64, vcvt_f64_f32, vdivq_f64, vdupq_n_f64, vld1q_f64, vst1_f32, vsubq_f64,
+    };
+    let mut out = [0.0_f32; 4];
+    // SAFETY: NEON is mandatory on AArch64; `freqs` and `out` hold 4 lanes.
+    unsafe {
+        let ref_v = vdupq_n_f64(reference_hz);
+        for half in 0..2 {
+            let off = half * 2;
+            let f32_v = vcvt_f32_f64(vld1q_f64(freqs.as_ptr().add(off)));
+            let f64_v = vcvt_f64_f32(f32_v);
+            let s = vcvt_f32_f64(vdivq_f64(vsubq_f64(f64_v, ref_v), ref_v));
+            vst1_f32(out.as_mut_ptr().add(off), s);
+        }
+    }
+    out
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+#[inline]
+fn spectral_4(reference_hz: f64, freqs: &[f64; 4]) -> [f32; 4] {
+    std::array::from_fn(|i| {
+        let f = f64::from(freqs[i] as f32);
+        ((f - reference_hz) / reference_hz) as f32
+    })
 }
 
 /// Bit-exact non-FMA NEON 4-lane `((f - first_hz) / inc_hz + 0.5).floor()`
@@ -522,25 +632,40 @@ fn compute_uniform_weight(
     weight
 }
 
-/// Hoisted inner loop specialized on `(IS_NEAREST, HAS_DENSITY)` so
-/// `Sampling::Direct` compiles with zero `nearest_4` or cube-cache branches.
+/// Hoisted inner loop specialized on `(IS_NEAREST, HAS_DENSITY, WITH_LOC)` so
+/// `Sampling::Direct` compiles with zero `nearest_4`, cube-cache, or
+/// `finish_cell` overhead when unused.
 #[allow(clippy::too_many_arguments)]
 #[inline]
-fn run_uniform_loop<const IS_NEAREST: bool, const HAS_DENSITY: bool>(
+fn run_uniform_loop<const IS_NEAREST: bool, const HAS_DENSITY: bool, const WITH_LOC: bool>(
     basis: crate::operator::Basis,
     weighting: &WeightingGeneration,
     row: &NativeRow<'_>,
     npol: usize,
     narrow_scale: bool,
     key: crate::sample::CfKey,
+    oversampling: u16,
     gradient: [f32; 2],
     bounds: UniformBounds,
     axes: UniformAxes<'_>,
     cache: UniformCache<'_>,
     wt_ctx: (f64, bool),
-    sample: &mut impl FnMut(Placement, &[Complex32], &[f32], Source, Complex32, f64),
+    sample: &mut impl FnMut(
+        Placement,
+        Option<CellLocation>,
+        &[Complex32],
+        &[f32],
+        Source,
+        Complex32,
+        f64,
+    ),
 ) {
     let freqs = row.frequencies_hz;
+    let taylor_ref = match basis {
+        crate::operator::Basis::Taylor { reference_hz, .. } => Some(reference_hz),
+        crate::operator::Basis::Constant | crate::operator::Basis::ChannelLocal { .. } => None,
+    };
+    let filled_direct = matches!(cache, UniformCache::Direct { filled: true, .. });
     let mut values = [Complex32::default(); 4];
     let mut weights = [0.0_f32; 4];
     let (values, weights) = (&mut values[..npol], &mut weights[..npol]);
@@ -548,6 +673,8 @@ fn run_uniform_loop<const IS_NEAREST: bool, const HAS_DENSITY: bool>(
                             plane: u32,
                             d_plane: Option<u32>,
                             (u, v, w): (f64, f64, f64),
+                            loc: Option<CellLocation>,
+                            spectral: f32,
                             cached: Option<f32>| {
         let freq_hz = freqs[ch];
         let placement = Placement {
@@ -557,7 +684,7 @@ fn run_uniform_loop<const IS_NEAREST: bool, const HAS_DENSITY: bool>(
             prediction_w_positive: w > 0.0,
             phase: 0.0,
             plane,
-            spectral: basis.spectral(freq_hz),
+            spectral,
             cf: key,
             gradient,
         };
@@ -582,6 +709,7 @@ fn run_uniform_loop<const IS_NEAREST: bool, const HAS_DENSITY: bool>(
         weights.fill(weight);
         sample(
             placement,
+            loc,
             values,
             weights,
             Source::Channel(ch),
@@ -617,15 +745,7 @@ fn run_uniform_loop<const IS_NEAREST: bool, const HAS_DENSITY: bool>(
                     }
                 }
             }
-            (
-                skip,
-                if matches!(cache, UniformCache::Direct { filled: true, .. }) {
-                    0
-                } else {
-                    0x0f
-                },
-                active,
-            )
+            (skip, if filled_direct { 0 } else { 0x0f }, active)
         };
         if skip_mask == 0x0f {
             continue;
@@ -636,8 +756,8 @@ fn run_uniform_loop<const IS_NEAREST: bool, const HAS_DENSITY: bool>(
             freqs[base + 2],
             freqs[base + 3],
         ];
-        let (fit_mask, us, vs, ws) = bounds.locate_4(row.uvw_m, &f4);
-        let mut live = fit_mask & !skip_mask;
+        let loc4 = bounds.locate_4_inner::<WITH_LOC>(row.uvw_m, &f4, oversampling);
+        let mut live = loc4.mask & !skip_mask;
         if live == 0 {
             continue;
         }
@@ -652,6 +772,10 @@ fn run_uniform_loop<const IS_NEAREST: bool, const HAS_DENSITY: bool>(
                 continue;
             }
         }
+        let spectrals = match taylor_ref {
+            Some(ref_hz) => spectral_4(ref_hz, &f4),
+            None => [0.0; 4],
+        };
         let (d_mask, d_planes) = if HAS_DENSITY && (live & uncached_mask) != 0 {
             axes.density_chunk(&f4, plane_mask, planes)
         } else {
@@ -663,19 +787,26 @@ fn run_uniform_loop<const IS_NEAREST: bool, const HAS_DENSITY: bool>(
             let cached = if HAS_DENSITY {
                 (uncached_mask & (1u8 << k) == 0).then_some(active_weights[k])
             } else {
-                matches!(cache, UniformCache::Direct { filled: true, .. })
-                    .then_some(active_weights[k])
+                filled_direct.then_some(active_weights[k])
             };
             let d_plane = if HAS_DENSITY && (d_mask & (1u8 << k) != 0) {
                 Some(d_planes[k])
             } else {
                 None
             };
+            let loc = WITH_LOC.then_some(CellLocation {
+                x: loc4.xs[k],
+                y: loc4.ys[k],
+                ox: loc4.oxs[k],
+                oy: loc4.oys[k],
+            });
             emit_channel(
                 base + k,
                 if IS_NEAREST { planes[k] } else { 0 },
                 d_plane,
-                (us[k], vs[k], ws[k]),
+                (loc4.us[k], loc4.vs[k], loc4.ws[k]),
+                loc,
+                spectrals[k],
                 cached,
             );
         }
@@ -694,8 +825,16 @@ fn run_uniform_loop<const IS_NEAREST: bool, const HAS_DENSITY: bool>(
         } else {
             0
         };
-        let Some((u, v, w)) = bounds.locate_one(row.uvw_m, freq) else {
-            continue;
+        let (uvw, loc) = if WITH_LOC {
+            let Some((u, v, w, l)) = bounds.locate_one_loc(row.uvw_m, freq, oversampling) else {
+                continue;
+            };
+            ((u, v, w), Some(l))
+        } else {
+            let Some(uvw) = bounds.locate_one(row.uvw_m, freq) else {
+                continue;
+            };
+            (uvw, None)
         };
         let d_plane = if HAS_DENSITY && cached.is_none() {
             match axes.density {
@@ -706,11 +845,42 @@ fn run_uniform_loop<const IS_NEAREST: bool, const HAS_DENSITY: bool>(
         } else {
             None
         };
-        emit_channel(ch, plane, d_plane, (u, v, w), cached);
+        emit_channel(ch, plane, d_plane, uvw, loc, basis.spectral(freq), cached);
     }
 }
 
 impl SpectralResampler {
+    /// [`Self::place_each_counted`], also yielding each placed sample's
+    /// precomputed [`CellLocation`] (at `cf.gridding_oversampling(placement.cf)`)
+    /// so callers avoid allocating a [`SampleBuffer`](crate::SampleBuffer) or
+    /// calling [`GridGeometry::locate`](crate::GridGeometry::locate) a second time.
+    ///
+    /// # Errors
+    ///
+    /// Any row-validation or weighting error [`Self::place_each`] returns.
+    pub fn place_each_located_counted(
+        &self,
+        operator: &MeasurementOperator,
+        weighting: &WeightingGeneration,
+        row: &NativeRow<'_>,
+        slots: Option<WeightSlots<'_>>,
+        stats: Option<&mut PlaceStats>,
+        mut sample: impl FnMut(Placement, CellLocation, &[Complex32], &[f32]),
+    ) -> Result<(), OperatorError> {
+        self.place_with::<true>(
+            operator,
+            weighting,
+            row,
+            (false, slots),
+            stats,
+            |placement, loc, values, weights, _, _, _| {
+                if let Some(loc) = loc {
+                    sample(placement, loc, values, weights);
+                }
+            },
+        )
+    }
+
     /// Hoisted fast path for direct-sampling rows with a uniform whole-edge
     /// CF and zero phase shift: skips `ox`/`oy` fine-offset rounding, avoids
     /// per-channel CF vtable calls, and processes 4 channels per step with
@@ -728,7 +898,7 @@ impl SpectralResampler {
         placing: &mut RowPlacing,
         sample: &mut impl FnMut(Placement, &[Complex32], &[f32], Source, Complex32, f64),
     ) -> bool {
-        self.try_place_uniform(
+        self.try_place_uniform::<false>(
             cf,
             operator,
             weighting,
@@ -736,7 +906,7 @@ impl SpectralResampler {
             npol,
             (narrow_scale, slots, None),
             placing,
-            sample,
+            &mut |p, _, v, w, src, sc, f| sample(p, v, w, src, sc, f),
         )
     }
 
@@ -744,9 +914,9 @@ impl SpectralResampler {
     /// non-converted) `Sampling::Nearest` rows with a uniform whole-edge CF
     /// and zero phase shift. Eliminates the redundant `nearest_channel` lookup
     /// on cube-density nearest rows and processes 4 channels per step with
-    /// bit-exact non-FMA NEON `locate_4`, `nearest_4`, and scaling on AArch64.
+    /// bit-exact non-FMA NEON `locate_4_inner`, `nearest_4`, and scaling on AArch64.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn try_place_uniform(
+    pub(super) fn try_place_uniform<const WITH_LOC: bool>(
         &self,
         cf: &dyn ConvolutionFunctionSet,
         operator: &MeasurementOperator,
@@ -755,7 +925,15 @@ impl SpectralResampler {
         npol: usize,
         (narrow_scale, slots, density_axis): (bool, Option<WeightSlots<'_>>, Option<&SpectralAxis>),
         placing: &mut RowPlacing,
-        sample: &mut impl FnMut(Placement, &[Complex32], &[f32], Source, Complex32, f64),
+        sample: &mut impl FnMut(
+            Placement,
+            Option<CellLocation>,
+            &[Complex32],
+            &[f32],
+            Source,
+            Complex32,
+            f64,
+        ),
     ) -> bool {
         let out_axis = match &self.sampling {
             Sampling::Direct => None,
@@ -804,15 +982,16 @@ impl SpectralResampler {
         };
         let cache = uniform_cache_for(out_axis.is_some(), density_axis.is_some(), slots);
         let wt_ctx = (self.density_wavelength_scale, self.rest_aw_density);
-        let gradient = placing.gradient;
+        let (ov, gradient) = (placing.oversampling, placing.gradient);
         match (out_axis.is_some(), density_axis.is_some()) {
-            (false, false) => run_uniform_loop::<false, false>(
+            (false, false) => run_uniform_loop::<false, false, WITH_LOC>(
                 self.basis,
                 weighting,
                 row,
                 npol,
                 narrow_scale,
                 key,
+                ov,
                 gradient,
                 bounds,
                 axes,
@@ -820,13 +999,14 @@ impl SpectralResampler {
                 wt_ctx,
                 sample,
             ),
-            (true, false) => run_uniform_loop::<true, false>(
+            (true, false) => run_uniform_loop::<true, false, WITH_LOC>(
                 self.basis,
                 weighting,
                 row,
                 npol,
                 narrow_scale,
                 key,
+                ov,
                 gradient,
                 bounds,
                 axes,
@@ -834,13 +1014,14 @@ impl SpectralResampler {
                 wt_ctx,
                 sample,
             ),
-            (true, true) => run_uniform_loop::<true, true>(
+            (true, true) => run_uniform_loop::<true, true, WITH_LOC>(
                 self.basis,
                 weighting,
                 row,
                 npol,
                 narrow_scale,
                 key,
+                ov,
                 gradient,
                 bounds,
                 axes,
@@ -848,13 +1029,14 @@ impl SpectralResampler {
                 wt_ctx,
                 sample,
             ),
-            (false, true) => run_uniform_loop::<false, true>(
+            (false, true) => run_uniform_loop::<false, true, WITH_LOC>(
                 self.basis,
                 weighting,
                 row,
                 npol,
                 narrow_scale,
                 key,
+                ov,
                 gradient,
                 bounds,
                 axes,
@@ -864,6 +1046,43 @@ impl SpectralResampler {
             ),
         }
         true
+    }
+
+    /// The value of a sample: its channel's, or the linear interpolation of
+    /// a pair, which takes the single end at an end point as casacore
+    /// `InterpolateArray1D` does, so the other channel's value (unchecked
+    /// there by [`sample_flagged`]) cannot reach the sample.
+    pub(super) fn value(
+        &self,
+        row: &NativeRow<'_>,
+        npol: usize,
+        source: Source,
+        pol: usize,
+    ) -> Complex32 {
+        match source {
+            Source::Channel(channel) => row.values[channel * npol + pol],
+            Source::Pair { left, right_factor } if right_factor <= f64::EPSILON => {
+                row.values[left * npol + pol]
+            }
+            Source::Pair { left, right_factor } if right_factor >= 1.0 - f64::EPSILON => {
+                row.values[(left + 1) * npol + pol]
+            }
+            Source::Pair { left, right_factor } => {
+                let left_value = row.values[left * npol + pol];
+                let right_value = row.values[(left + 1) * npol + pol];
+                let left_factor = (1.0 - right_factor) as f32;
+                left_value * left_factor + right_value * right_factor as f32
+            }
+            // casacore fits every point, flagged or not; a non-finite
+            // flagged value, which would make the sample NaN, counts zero.
+            Source::Cubic { stencil, .. } => stencil
+                .terms()
+                .map(|(channel, factor)| (row.values[channel * npol + pol], factor))
+                .filter(|(value, _)| value.re.is_finite() && value.im.is_finite())
+                .fold(Complex32::default(), |sum, (value, factor)| {
+                    sum + value * factor as f32
+                }),
+        }
     }
 }
 

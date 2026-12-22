@@ -4,6 +4,7 @@
 //! transforms.
 
 mod chunk;
+mod direct_fill;
 mod direct_savemodel;
 mod metal_cache;
 mod pipeline;
@@ -12,8 +13,8 @@ mod weight_sums;
 
 use chunk::{Chunk, ChunkShape};
 pub(super) use chunk::{
-    chunk_bytes, chunks, prediction_bytes, uses_direct_metal_predict_and_residual,
-    uses_fused_linear_metal_residual,
+    chunk_bytes, chunks, direct_fill_skip_reason, prediction_bytes,
+    uses_direct_metal_predict_and_residual, uses_fused_linear_metal_residual,
 };
 pub use metal_cache::MetalPassCache;
 pub(super) use pipeline::pipeline_bytes;
@@ -33,13 +34,13 @@ use std::time::Duration;
 use casa_imaging_metal::{CommandToken, DeviceKernels, MetalBackend};
 use casa_imaging_operator::{
     ConvolutionFunctionSet, CpuBackend, DeviceNativeCells, GridAccumulator, GridBackend,
-    GridPrecision, Mode, NativeModel, NormalImages, PlaceStats, PlaneRange, PreparedModelGrids,
-    SampleBlock, Work,
+    GridPrecision, Mode, NativeModel, NormalImages, PlaneRange, PreparedModelGrids, SampleBlock,
+    Work,
 };
 use num_complex::Complex32;
 
 use super::cube_weights::BlockChannelMapping;
-use super::partition::Router;
+use super::partition::{MetalSvdAdmission, Router};
 use super::prediction::{BlockPrediction, PredictionDomain};
 use super::{
     BackendChoice, BlockShape, MajorCyclePass, NativeBlock, Partition, PassDomain, PassError,
@@ -341,6 +342,8 @@ pub(super) struct Wave<'w, 'm, 'p> {
     /// True when bypassing `BlockPrediction`, `NativeSource`, and
     /// `DeviceNativeCells` via fused 2-plane Metal `linear_cube_residual`.
     fused_linear_metal: bool,
+    /// Direct-to-ring-slot placement state and per-wave counters when active.
+    direct_fill: direct_fill::DirectFillState,
     check_spacing: bool,
     /// What each chunk was allocated for.
     shape: ChunkShape,
@@ -433,10 +436,12 @@ where
         native_residuals: bool,
         direct_metal_savemodel: bool,
         fused_linear_metal: bool,
+        direct_fill_skip_reason: Option<&'static str>,
         mut metal_cache: Option<&mut MetalPassCache>,
         block: BlockShape,
         workers: usize,
     ) -> Result<Self, PassError> {
+        let direct_fill_active = direct_fill_skip_reason.is_none();
         let count = chunks(workers);
         let shape = ChunkShape::new(
             pass.domains,
@@ -445,6 +450,7 @@ where
             native_residuals,
             direct_metal_savemodel,
             fused_linear_metal,
+            direct_fill_active,
             count,
             pass.chunk_placements,
         );
@@ -496,45 +502,17 @@ where
                                 busy: std::time::Duration::ZERO,
                                 weights,
                             },
-                            BackendChoice::Metal => {
-                                assert_eq!(
-                                    operator.precision(),
-                                    GridPrecision::F32,
-                                    "Metal grids are f32 (D2)"
-                                );
-                                let kernels = domain_kernels
-                                    .expect("Metal waves create shared DeviceKernels");
-                                let backend = match (single_owner, metal_cache.as_deref_mut()) {
-                                    (true, Some(cache)) => match cache.take_owner(index)? {
-                                        Some(cached) => cached,
-                                        None => MetalBackend::with_kernels(
-                                            kernels,
-                                            pass.metal_stage_timing,
-                                        )?
-                                        .with_deferred_grid_completion(),
-                                    },
-                                    _ => MetalBackend::with_kernels(
-                                        kernels,
-                                        pass.metal_stage_timing,
-                                    )?
-                                    .with_deferred_grid_completion(),
-                                };
-                                Owner {
-                                    acc: Some(pass.summing(MetalBackend::accumulator(
-                                        if half_plane {
-                                            operator.accumulator_layout_half_plane(
-                                                range, tile, pass.modes,
-                                            )
-                                        } else {
-                                            operator.accumulator_layout(range, tile, pass.modes)
-                                        },
-                                    )?)),
-                                    backend: OwnerBackend::Metal(Box::new(backend)),
-                                    images: None,
-                                    busy: std::time::Duration::ZERO,
-                                    weights,
-                                }
-                            }
+                            BackendChoice::Metal => build_metal_owner(
+                                pass,
+                                operator,
+                                index,
+                                (range, tile, half_plane),
+                                single_owner,
+                                domain_kernels.expect("Metal waves create shared DeviceKernels"),
+                                metal_cache.as_deref_mut(),
+                                models.map(|m| m[index].layout()),
+                                weights,
+                            )?,
                         })
                     })
                     .collect::<Result<_, PassError>>()?;
@@ -606,6 +584,15 @@ where
             ),
             None => (0, Vec::new(), Vec::new()),
         };
+        let direct_fill =
+            direct_fill::DirectFillState::new(direct_fill_skip_reason, workers, cube_row_channels);
+        let wave_chunks = if direct_fill_active {
+            Vec::new()
+        } else {
+            (0..count)
+                .map(|_| Chunk::with_cube_weights(shape, cube_row_channels))
+                .collect()
+        };
         Ok(Self {
             pass,
             planes,
@@ -613,11 +600,10 @@ where
             native_residuals,
             direct_predictions,
             fused_linear_metal,
+            direct_fill,
             check_spacing: false,
             shape,
-            chunks: (0..count)
-                .map(|_| Chunk::with_cube_weights(shape, cube_row_channels))
-                .collect(),
+            chunks: wave_chunks,
             predicted,
             prediction,
             predicted_samples,
@@ -695,8 +681,28 @@ where
         visibilities: Option<&mut VisibilitySink<'_>>,
     ) -> Result<(), PassError> {
         let rows = block.len();
-        self.prepare_block(block)?;
         let sink_predictions = visibilities.as_ref().is_some_and(|sink| sink.predictions);
+        if self.direct_fill.active() && !sink_predictions {
+            return if let Some(sink) = visibilities {
+                let (write_result, fill_result) = std::thread::scope(|scope| {
+                    let write_handle = scope.spawn(move || {
+                        (sink.write)(block, &[]).map_err(PassError::VisibilityWrite)
+                    });
+                    let fill_result = self.consume_direct_fill(block, team);
+                    let write_result = write_handle.join().unwrap_or_else(|_| {
+                        Err(PassError::VisibilityWrite(
+                            "visibility writer panicked".into(),
+                        ))
+                    });
+                    (write_result, fill_result)
+                });
+                write_result?;
+                fill_result
+            } else {
+                self.consume_direct_fill(block, team)
+            };
+        }
+        self.prepare_block(block)?;
         // Chunks take rows by position in the block's locality order, and
         // predictions are stored by position, unless the sink reads them in
         // the block's row order.
@@ -1017,6 +1023,8 @@ where
             mut domains,
             mut prediction,
             direct_predictions,
+            mut direct_fill,
+            samples,
             chunks,
             predicted,
             predicted_samples,
@@ -1035,7 +1043,7 @@ where
                 cache.put_predictor(index, backend)?;
             }
         }
-        let mut place_stats = PlaceStats::default();
+        let mut place_stats = direct_fill.place_stats;
         for chunk in &chunks {
             place_stats.merge(chunk.place_stats);
         }
@@ -1057,8 +1065,13 @@ where
                 "placement path counts"
             );
         }
+        if !direct_fill.active() {
+            direct_fill.sample_buffer_samples = samples;
+        }
+        direct_fill.log_wave();
         drop((
             chunks,
+            direct_fill,
             prediction,
             direct_predictions,
             predicted,
@@ -1278,6 +1291,74 @@ fn accumulate(
         })?;
     }
     Ok(())
+}
+
+/// Construct or check out a Metal owner backend and accumulator for one
+/// domain owner with its admitted `svd22` budget configured.
+#[allow(clippy::too_many_arguments)]
+fn build_metal_owner(
+    pass: &MajorCyclePass<'_>,
+    operator: &casa_imaging_operator::MeasurementOperator,
+    domain_index: usize,
+    (range, tile, half_plane): (PlaneRange, Option<casa_imaging_operator::Tile>, bool),
+    single_owner: bool,
+    kernels: &DeviceKernels,
+    metal_cache: Option<&mut MetalPassCache>,
+    model_layout: Option<&casa_imaging_operator::AccumulatorLayout>,
+    weights: Option<WeightSums>,
+) -> Result<Owner, PassError> {
+    assert_eq!(
+        operator.precision(),
+        GridPrecision::F32,
+        "Metal grids are f32 (D2)"
+    );
+    let mut backend = match (single_owner, metal_cache) {
+        (true, Some(cache)) => match cache.take_owner(domain_index)? {
+            Some(cached) => cached,
+            None => MetalBackend::with_kernels(kernels, pass.metal_stage_timing)?
+                .with_deferred_grid_completion(),
+        },
+        _ => MetalBackend::with_kernels(kernels, pass.metal_stage_timing)?
+            .with_deferred_grid_completion(),
+    };
+    let acc_layout = if half_plane {
+        operator.accumulator_layout_half_plane(range, tile, pass.modes)
+    } else {
+        operator.accumulator_layout(range, tile, pass.modes)
+    };
+    let svd_budget = owner_svd_budget(pass.metal_svd, operator.cf(), &acc_layout, model_layout);
+    backend.set_svd_budget(Some(svd_budget));
+    Ok(Owner {
+        acc: Some(pass.summing(MetalBackend::accumulator(acc_layout)?)),
+        backend: OwnerBackend::Metal(Box::new(backend)),
+        images: None,
+        busy: std::time::Duration::ZERO,
+        weights,
+    })
+}
+
+/// Admitted Metal `svd22` device-byte cap for one owner accumulator and
+/// optional prepared model under `admission`.
+fn owner_svd_budget(
+    admission: MetalSvdAdmission,
+    cf: &dyn ConvolutionFunctionSet,
+    acc_layout: &casa_imaging_operator::AccumulatorLayout,
+    model_layout: Option<&casa_imaging_operator::AccumulatorLayout>,
+) -> u64 {
+    let tuning = casa_imaging_metal::MetalTuning::default();
+    match admission {
+        MetalSvdAdmission::None => 0,
+        MetalSvdAdmission::GridOnly => {
+            casa_imaging_metal::svd22_extra_bytes(cf, acc_layout, tuning)
+        }
+        MetalSvdAdmission::GridAndModel => {
+            let grid = casa_imaging_metal::svd22_extra_bytes(cf, acc_layout, tuning);
+            let model = model_layout.map_or(0, |ml| {
+                casa_imaging_metal::svd22_model_extra_bytes(cf, acc_layout, ml, tuning)
+            });
+            grid.saturating_add(model)
+        }
+    }
 }
 
 /// Join per-owner images of consecutive plane ranges.

@@ -982,9 +982,13 @@ fn specialized_psos_cover_all_gpols_nterms_ramped_half_plane_combinations() {
             for half_plane in [false, true] {
                 let f64_op = spheroidal_op(pol, basis, GridPrecision::F64);
                 let f32_op = spheroidal_op(pol, basis, GridPrecision::F32);
-                let Some(mut backend) = metal(&f32_op) else {
+                let Some(backend) = metal(&f32_op) else {
                     return;
                 };
+                let mut backend = backend.with_tuning(casa_imaging_metal::MetalTuning {
+                    enable_svd_spheroidal: false,
+                    ..casa_imaging_metal::MetalTuning::default()
+                });
                 let keys = [CfKey::default()];
                 let placed = make_placements(&f32_op, &keys, 600, false, &mut rng);
                 let buf = make_block(&placed, pol.npol(), &mut rng);

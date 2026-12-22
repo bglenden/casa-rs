@@ -48,6 +48,13 @@ Developer and user guides are indexed in [`docs/README.md`](README.md).
   `ResourcePolicy::Balanced` host multithreading and memory admission,
   including when `parallel=False` (matching CASA C++ OpenMP threading when
   `parallel=False`).
+- **Imaging support and minor-cycle precision:** Mosaic gridding trims
+  visibility-imaging convolution functions at the `1e-2` support threshold
+  while keeping full `1e-3` support for `pb²` weight grids and conjugate-beam
+  cells (matching CASA `HetArrayConvFunc` / `MosaicFT` support conventions).
+  MT-MFS minor-cycle Taylor updates may run in `f32` while preserving the
+  `~0.001` normalized RMS scientific parity contract
+  ([ADR-0016](adr/0016-imaging-foundation.md)).
 - **Persistence and live oracles:** Visibility-column updates remain
   independent of staged image publication
   ([ADR-0014](adr/0014-trusted-product-generation-without-content-attestation.md),

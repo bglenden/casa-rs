@@ -753,3 +753,76 @@ fn metal_full_stokes_mtmfs_model_column_matches_the_cpu() {
     assert_masks_agree(&metal, &cpu);
     assert_model_data_agree(&metal_obs, &cpu_obs, "IQUV MT-MFS");
 }
+
+/// `>= 480^2` (`imsize = 480`, padded `576^2`) standard Spheroidal full-Stokes
+/// MT-MFS multi-major-cycle parity with `savemodel = "modelcolumn"`, exercising
+/// default-ON `svd22` (`MC1` `Ilv28`, `MC2+` `Dense{2}` + `FC_SVD22_MODEL`, and
+/// `MC9` `predict_and_grid_residual_svd22`) against CPU `f64`.
+#[test]
+fn metal_full_stokes_mtmfs_svd22_model_column_matches_the_cpu() {
+    use super::fixture::{CELL_ARCSEC, Geometry, Setup};
+    use casa_simulation::synthetic::{PolarizationBasis, PolarizationSetup};
+
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let make_obs = || {
+        let mut setup = Setup::vla_q_band(8);
+        setup.antennas.truncate(12);
+        setup.geometry = Geometry::square(480, CELL_ARCSEC);
+        // 22% fractional bandwidth centred around 45 GHz (standard wideband
+        // MT-MFS regime so the 2x2 Taylor Hessian is well-conditioned).
+        setup.spectral_windows[0].start_frequency_hz = 40.0e9;
+        setup.spectral_windows[0].channel_width_hz = 1.25e9;
+        Observation::synthesise_polarized(
+            setup,
+            PolarizationSetup {
+                basis: PolarizationBasis::Linear,
+                correlation_count: 4,
+                source_stokes_fractional_quv: [0.2, 0.3, 0.4],
+            },
+            &[("point", POINT)],
+        )
+    };
+    let metal_obs = make_obs();
+    let controls = json!({
+        "stokes": "IQUV",
+        "gridder": "standard",
+        "deconvolver": "mtmfs",
+        "nterms": 2,
+        "scales": [0, 5],
+        "weighting": "briggs",
+        "robust": 0.5,
+        "savemodel": "modelcolumn",
+        "cycleniter": 15,
+        "niter": 45,
+        "threshold": "0.01Jy",
+    });
+    let metal = metal_obs.try_image("metal-iquv-mtmfs-svd22-save", on_metal(controls.clone()));
+    if no_device(&metal) {
+        return;
+    }
+    let (metal_run, metal) = metal.expect("Metal IQUV MT-MFS svd22 MODEL_DATA");
+    let cpu_obs = make_obs();
+    let (cpu_run, cpu) = cpu_obs.image("cpu-iquv-mtmfs-svd22-save", controls);
+    assert_eq!(metal_run.planes, [1, 1, 4]);
+    assert_eq!(cpu_run.planes, metal_run.planes);
+    assert!(metal_run.actual_minor_iterations > 0);
+    assert!(
+        metal_run.major_cycles >= 2,
+        "expected >= 2 major cycles to exercise MC1 svd22 + MC2 FC_SVD22_MODEL, got {}",
+        metal_run.major_cycles
+    );
+    assert_eq!(cpu_run.major_cycles, metal_run.major_cycles);
+    assert_eq!(cpu_run.visibility_products, metal_run.visibility_products);
+    assert!(
+        cpu_run
+            .visibility_products
+            .expect("predicted visibilities")
+            .sample_count
+            > 0
+    );
+    assert_products_agree(&metal, &cpu, "IQUV MT-MFS svd22 MODEL_DATA");
+    assert_masks_agree(&metal, &cpu);
+    assert_model_data_agree(&metal_obs, &cpu_obs, "IQUV MT-MFS svd22");
+}

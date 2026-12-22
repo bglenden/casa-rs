@@ -435,7 +435,7 @@ fn assert_nearest_cube_case(
         let mut pl_f = RowPlacing::new(op.cf(), op.geometry(), row)
             .unwrap()
             .unwrap();
-        let used = res.try_place_uniform(
+        let used = res.try_place_uniform::<false>(
             op.cf(),
             op,
             &wt_cube,
@@ -450,7 +450,7 @@ fn assert_nearest_cube_case(
                 Some(&dax),
             ),
             &mut pl_f,
-            &mut |p, v, w, _, s, f| {
+            &mut |p, _, v, w, _, s, f| {
                 fast.push((
                     p.plane,
                     p.u.to_bits(),
@@ -544,7 +544,7 @@ fn assert_nearest_natural_case(
     let mut pl_f = RowPlacing::new(op.cf(), op.geometry(), row)
         .unwrap()
         .unwrap();
-    assert!(res.try_place_uniform(
+    assert!(res.try_place_uniform::<false>(
         op.cf(),
         op,
         &wt_nat,
@@ -552,7 +552,7 @@ fn assert_nearest_natural_case(
         npol,
         (narrow_scale, None, None),
         &mut pl_f,
-        &mut |p, v, w, _, s, f| {
+        &mut |p, _, v, w, _, s, f| {
             fast.push((
                 p.plane,
                 p.u.to_bits(),
@@ -799,4 +799,200 @@ fn micro_bench_nearest_uniform_mg0414_like() {
             scalar_ms / fast_ms.max(1e-9),
         );
     }
+}
+
+fn assert_located_matches_place_each_bitwise(
+    op: &MeasurementOperator,
+    res: &SpectralResampler,
+    wt: &WeightingGeneration,
+    row: &NativeRow<'_>,
+) {
+    let mut expected = Vec::new();
+    let mut stats_exp = PlaceStats::default();
+    res.place_each_counted(op, wt, row, None, Some(&mut stats_exp), |p, v, w| {
+        let ov = op.cf().gridding_oversampling(p.cf);
+        let loc = op.geometry().locate(p.u, p.v, ov);
+        expected.push((
+            p.u.to_bits(),
+            p.v.to_bits(),
+            p.w.to_bits(),
+            p.phase.to_bits(),
+            p.plane,
+            p.spectral.to_bits(),
+            p.cf,
+            p.prediction_w_positive,
+            loc,
+            v.iter()
+                .map(|z| (z.re.to_bits(), z.im.to_bits()))
+                .collect::<Vec<_>>(),
+            w.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+        ));
+    })
+    .unwrap();
+    let mut got = Vec::new();
+    let mut stats_got = PlaceStats::default();
+    res.place_each_located_counted(op, wt, row, None, Some(&mut stats_got), |p, loc, v, w| {
+        got.push((
+            p.u.to_bits(),
+            p.v.to_bits(),
+            p.w.to_bits(),
+            p.phase.to_bits(),
+            p.plane,
+            p.spectral.to_bits(),
+            p.cf,
+            p.prediction_w_positive,
+            loc,
+            v.iter()
+                .map(|z| (z.re.to_bits(), z.im.to_bits()))
+                .collect::<Vec<_>>(),
+            w.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+        ));
+    })
+    .unwrap();
+    assert!(!got.is_empty());
+    assert_eq!(got, expected);
+    assert_eq!(stats_got, stats_exp);
+}
+
+#[test]
+fn place_each_located_counted_matches_place_each_bitwise() {
+    let wt = WeightingGeneration::Natural { taper: None };
+    let ctx = RowContext {
+        antennas: [0, 1],
+        antenna_types: [0, 0],
+        time_s: 0.0,
+        field: 0,
+        spectral_window: 0,
+        parallactic_angle_rad: [0.0; 2],
+        native_frequency_ratio: 1.0,
+        original_uvw_m: None,
+    };
+    for npol in [1usize, 2, 4] {
+        let op = test_op(npol);
+        let res = SpectralResampler::direct(op.basis()).unwrap();
+        let channels = 67usize;
+        let freqs: Vec<f64> = (0..channels).map(|c| 2.0e9 + c as f64 * 2.0e7).collect();
+        let values: Vec<Complex32> = (0..channels * npol)
+            .map(|i| Complex32::new((i as f32 * 0.17).sin(), -(i as f32 * 0.23).cos()))
+            .collect();
+        let weights = vec![0.37_f32; channels * npol];
+        let mut flags = vec![false; channels * npol];
+        flags[4 * npol] = true;
+        flags[65 * npol] = true;
+        for phase_shift_m in [0.0, 0.025] {
+            let row = NativeRow {
+                uvw_m: [185.25, -240.75, 33.5],
+                phase_shift_m,
+                pointing_offset_rad: [0.0; 2],
+                frequencies_hz: &freqs,
+                selection_centres_hz: None,
+                values: &values,
+                weights: &weights,
+                flags: &flags,
+                row_flag: false,
+                context: ctx,
+            };
+            assert_located_matches_place_each_bitwise(&op, &res, &wt, &row);
+        }
+    }
+    for npol in [2usize, 4] {
+        let (op, res, freqs, values, weights, flags) = build_nearest_uniform_fixture(npol);
+        for phase_shift_m in [0.0, 0.025] {
+            let row = NativeRow {
+                uvw_m: [185.25, -240.75, 33.5],
+                phase_shift_m,
+                pointing_offset_rad: [0.0; 2],
+                frequencies_hz: &freqs,
+                selection_centres_hz: None,
+                values: &values,
+                weights: &weights,
+                flags: &flags,
+                row_flag: false,
+                context: ctx,
+            };
+            assert_located_matches_place_each_bitwise(&op, &res, &wt, &row);
+        }
+    }
+}
+
+#[test]
+fn micro_bench_located_uniform_direct_and_nearest() {
+    let op = test_op(4);
+    let res = SpectralResampler::direct(op.basis()).unwrap();
+    let channels = 64usize;
+    let rows = 4000usize;
+    let freqs: Vec<f64> = (0..channels).map(|c| 2.0e9 + c as f64 * 1.0e6).collect();
+    let values: Vec<Complex32> = (0..channels * 4)
+        .map(|i| Complex32::new((i as f32 * 0.1).sin(), (i as f32 * 0.13).cos()))
+        .collect();
+    let weights = vec![1.25_f32; channels * 4];
+    let flags = vec![false; channels * 4];
+    let slots: Vec<AtomicU32> = (0..rows * channels)
+        .map(|_| AtomicU32::new(0.85_f32.to_bits()))
+        .collect();
+    let weighting = WeightingGeneration::Natural { taper: None };
+    let uvws: Vec<[f64; 3]> = (0..rows)
+        .map(|r| {
+            let t = r as f64;
+            [
+                100.0 + (t * 0.7).sin() * 300.0,
+                -80.0 + (t * 0.5).cos() * 250.0,
+                15.0,
+            ]
+        })
+        .collect();
+    let ctx = RowContext {
+        antennas: [0, 1],
+        antenna_types: [0, 0],
+        time_s: 0.0,
+        field: 0,
+        spectral_window: 0,
+        parallactic_angle_rad: [0.0; 2],
+        native_frequency_ratio: 1.0,
+        original_uvw_m: None,
+    };
+    let (mut best_ms, mut cnt) = (f64::INFINITY, 0usize);
+    for pass in 0..4 {
+        let t0 = Instant::now();
+        let mut acc = 0usize;
+        for (r, &uvw) in uvws.iter().enumerate() {
+            let row = NativeRow {
+                uvw_m: uvw,
+                phase_shift_m: 0.0,
+                pointing_offset_rad: [0.0; 2],
+                frequencies_hz: &freqs,
+                selection_centres_hz: None,
+                values: &values,
+                weights: &weights,
+                flags: &flags,
+                row_flag: false,
+                context: ctx,
+            };
+            let sl = WeightSlots::DirectCache {
+                slots: &slots[r * channels..(r + 1) * channels],
+                filled: true,
+            };
+            res.place_each_located_counted(
+                &op,
+                &weighting,
+                &row,
+                Some(sl),
+                None,
+                |p, loc, v, w| {
+                    acc += 1;
+                    black_box((p.u, loc.x, loc.ox, v[0], w[0]));
+                },
+            )
+            .unwrap();
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        if pass > 0 {
+            best_ms = best_ms.min(ms);
+            cnt = acc;
+        }
+    }
+    eprintln!(
+        "direct_uniform_located 3c75_like ({cnt}): fast={best_ms:.2}ms ({:.1}ns)",
+        best_ms * 1e6 / cnt as f64,
+    );
 }

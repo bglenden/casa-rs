@@ -1056,7 +1056,11 @@ enum MeasurementSetWriteSessionState<'lock> {
         bytes_written: usize,
         column_bytes_written: HashMap<String, usize>,
         started_at: Instant,
+        /// Fresh sparse-initialized columns deferred from `table.dat` until
+        /// every planned row completes, and rolled back on error or drop.
+        staged_sparse_columns: Vec<casa_tables::StagedTiledColumnClone>,
     },
+    Finalized,
 }
 
 /// Stateful bounded columnar writer for creation or selected-row mutation.

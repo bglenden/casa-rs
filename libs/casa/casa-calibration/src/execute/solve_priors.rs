@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Place prior calibration on the correct side of a solve.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use ndarray::{ArrayD, IxDyn};
 
@@ -61,7 +61,7 @@ impl PriorSolveBoundary {
 }
 
 pub(crate) struct PreappliedRows {
-    pub(crate) data: HashMap<usize, EvaluatedApplyRow>,
+    pub(crate) data: Arc<HashMap<usize, EvaluatedApplyRow>>,
     pub(crate) data_prior: Option<SolvePriorApply>,
     pub(crate) model: Option<SolvePriorApply>,
     pub(crate) polarized: bool,
@@ -71,7 +71,7 @@ pub(crate) struct PreappliedRows {
 impl From<HashMap<usize, EvaluatedApplyRow>> for PreappliedRows {
     fn from(data: HashMap<usize, EvaluatedApplyRow>) -> Self {
         Self {
-            data,
+            data: Arc::new(data),
             data_prior: None,
             model: None,
             polarized: false,
@@ -656,7 +656,7 @@ pub(crate) fn evaluate_solve_priors(
             })
             .transpose()?;
         return Ok(PreappliedRows {
-            data: HashMap::new(),
+            data: Arc::new(HashMap::new()),
             data_prior,
             model: None,
             polarized,
@@ -709,7 +709,7 @@ pub(crate) fn evaluate_solve_priors(
     };
     if model_tables.is_empty() && !forward_parang {
         return Ok(PreappliedRows {
-            data: rows,
+            data: Arc::new(rows),
             data_prior,
             model: None,
             polarized,
@@ -732,7 +732,7 @@ pub(crate) fn evaluate_solve_priors(
             PriorCheckpoint::PriorBatch
         };
         return Ok(PreappliedRows {
-            data: rows,
+            data: Arc::new(rows),
             data_prior,
             model: Some(SolvePriorApply::new(
                 ms,

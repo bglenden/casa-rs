@@ -592,10 +592,10 @@ impl DirectMissPlacer {
     }
 }
 
-type LinearLeg = Option<(u32, f64, Complex32, casa_imaging_operator::CfKey, bool)>;
+pub(super) type LinearLeg = Option<(u32, f64, Complex32, casa_imaging_operator::CfKey, bool)>;
 
 #[inline]
-fn pack_linear_pair(legs: [LinearLeg; 2]) -> LinearCubePair {
+pub(super) fn pack_linear_pair(legs: [LinearLeg; 2]) -> LinearCubePair {
     let mut pair = LinearCubePair::default();
     for (slot, leg) in legs.into_iter().enumerate() {
         if let Some((plane, freq_scale, alpha, cf, w_positive)) = leg {
