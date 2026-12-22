@@ -17,6 +17,7 @@ mod linear_cube;
 mod state;
 pub(super) mod svd_grid;
 pub(super) mod svd_hi;
+pub(super) mod svd_model;
 #[cfg(test)]
 mod tests_ilv28;
 mod tile;
@@ -92,6 +93,14 @@ pub struct MetalBackend {
     /// Whether grid-only work may still run when `apply` returns.
     defer_grid: bool,
     tuning: MetalTuning,
+    /// Optional admitted device-byte budget capping `svd22` (`svd_lo + hi_hash`
+    /// + `svd_model` + dense promotion) from `ResourcePolicy` / `OwnerBytes`.
+    svd_budget: Option<u64>,
+    /// Largest pre-convolved `svd_model` buffer activated during the current pass.
+    active_svd_model_bytes: u64,
+    /// Pointer identity of a `ModelCopy` whose `svd_model` was skipped due to
+    /// `svd_budget`, avoiding repeated skip logs without tainting other backends.
+    svd_model_declined_for: Option<usize>,
     /// The predictions of a [`Work::PredictNative`] batch, which stay on
     /// the device for the native model.
     batch: Buffer,
@@ -110,20 +119,20 @@ pub struct MetalBackend {
     pending_publish: Option<(
         Command,
         Arc<MetalGrid>,
-        Option<svd_grid::SvdPublishGuard>,
+        Option<svd_grid::SvdPublishInfo>,
         u64,
     )>,
     /// Single 16-byte `atomic_uint` guard trapping unexpected GPU fixed-point overflow.
-    overflow_flag: Buffer,
+    overflow_flag: Arc<Buffer>,
     /// Chronologically latest grid-writing command committed to the shared
     /// queue (spread, rescale, fold, or publish), used by `DeviceCells::defer`.
     last_committed: Option<Command>,
     /// Last auxiliary command (e.g., `zero_native_cells` blit).
     aux_command: Option<Command>,
-    /// Bitmask per [`Kernel`] variant of `(tiled, cache_tap, ilv_mode,
-    /// uint_addr, write_residual)` combinations already logged at `INFO` for
-    /// this backend instance.
-    logged_dispatch_mask: [u128; KERNEL_COUNT],
+    /// Bitmask per `(svd_model, svd_has_hi, Kernel)` of `(tiled, cache_tap,
+    /// ilv_mode, uint_addr, write_residual)` combinations already logged at
+    /// `INFO` for this backend instance.
+    logged_dispatch_mask: [[u128; KERNEL_COUNT]; 4],
     /// The rows and terms of the last cell noise added
     /// ([`Self::add_cell_noise`]), made at the first and grown to the
     /// largest ([`crate::noise_bytes`]), and its command: the buffers are
@@ -228,6 +237,9 @@ impl MetalBackend {
             stage_timing,
             defer_grid: false,
             tuning: MetalTuning::default(),
+            svd_budget: None,
+            active_svd_model_bytes: 0,
+            svd_model_declined_for: None,
             batch: device.buffer(0)?,
             fold_tracker: FoldTracker::new(),
             fill_scratch: fill::FillScratch::new(),
@@ -235,10 +247,10 @@ impl MetalBackend {
             publish_tracker: PublishTracker::new(),
             publish_scales: device.buffer(0)?,
             pending_publish: None,
-            overflow_flag: device.buffer(0)?,
+            overflow_flag: Arc::new(device.buffer(0)?),
             last_committed: None,
             aux_command: None,
-            logged_dispatch_mask: [0; KERNEL_COUNT],
+            logged_dispatch_mask: [[0; KERNEL_COUNT]; 4],
             noise_rows: None,
             noise_terms: None,
             noise_command: None,
@@ -273,6 +285,22 @@ impl MetalBackend {
         self
     }
 
+    /// Cap total extra device bytes (`svd_lo + hi_hash + svd_model` and any
+    /// dense `hi` promotion) allocated for `svd22` to `bytes` (`None` uses
+    /// device working-set and static caps only).
+    #[must_use]
+    pub fn with_svd_budget(mut self, bytes: Option<u64>) -> Self {
+        self.set_svd_budget(bytes);
+        self
+    }
+
+    /// Update the admitted `svd22` device-byte budget for subsequent dispatches
+    /// (used when reusing cached backends across major cycles).
+    pub fn set_svd_budget(&mut self, bytes: Option<u64>) {
+        self.svd_budget = bytes;
+        self.svd_model_declined_for = None;
+    }
+
     /// Handle to the chronologically latest command committed to this
     /// backend's queue (compute, fold, or [`Self::zero_native_cells`] blit),
     /// if any command is still tracked since the last [`Self::complete`] or
@@ -302,48 +330,6 @@ impl MetalBackend {
             return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
         }
         Ok(())
-    }
-
-    /// Flush any deferred compensated folds, wait for every dispatch still
-    /// running, and report the first that failed.
-    ///
-    /// # Errors
-    ///
-    /// [`OperatorError::Device`] when a dispatch failed on the device.
-    pub fn complete(&mut self) -> Result<(), OperatorError> {
-        let mut result = self.flush_folds(true).map(|_| ());
-        if result.is_ok() {
-            result = self.flush_fixed_publishes();
-        }
-        for slot in 0..RING {
-            let waited = self.wait(slot).map(|_| ());
-            if result.is_ok() {
-                result = waited;
-            }
-        }
-        let folds = self.wait_folds();
-        if result.is_ok() {
-            result = folds;
-        }
-        let published = self.wait_publish();
-        if result.is_ok() {
-            result = published;
-        }
-        let aux = self.wait_aux();
-        if result.is_ok() {
-            result = aux;
-        }
-        let noise = self.wait_noise();
-        if result.is_ok() {
-            result = noise;
-        }
-        let overflow = self.check_overflow_flag();
-        if result.is_ok() {
-            result = overflow;
-        }
-        self.last_committed = None;
-        self.usage.failed |= result.is_err();
-        result
     }
 
     /// Drain pending GPU work, clear deferred fold-tracking state (skipping
@@ -394,10 +380,6 @@ impl MetalBackend {
         if result.is_ok() {
             result = folds;
         }
-        let published = self.wait_publish();
-        if result.is_ok() {
-            result = published;
-        }
         let aux = self.wait_aux();
         if result.is_ok() {
             result = aux;
@@ -406,7 +388,14 @@ impl MetalBackend {
         if result.is_ok() {
             result = noise;
         }
-        self.overflow_flag.slice_mut::<u32>(1)[0] = 0;
+        let published = self.wait_publish_with(result.is_ok());
+        if result.is_ok() {
+            result = published;
+        }
+        // SAFETY: all GPU commands referencing `overflow_flag` completed above.
+        unsafe {
+            *self.overflow_flag.contents().cast::<u32>().as_ptr() = 0;
+        }
         for acc in accumulators {
             acc.reset();
             if let Some(grid) = acc
@@ -418,6 +407,8 @@ impl MetalBackend {
             }
         }
         self.last_committed = None;
+        self.active_svd_model_bytes = 0;
+        self.svd_model_declined_for = None;
         self.usage.failed |= result.is_err();
         result
     }
@@ -469,41 +460,6 @@ impl MetalBackend {
                 let code = prev.0.error().map_or(-1, |e| e.code() as i64);
                 return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
             }
-        }
-        Ok(())
-    }
-
-    fn wait_aux(&mut self) -> Result<(), OperatorError> {
-        let Some(Command(command)) = self.aux_command.take() else {
-            return Ok(());
-        };
-        let started = std::time::Instant::now();
-        command.waitUntilCompleted();
-        self.usage.wait += started.elapsed();
-        if self.stage_timing {
-            self.usage.completed(&command, false);
-        }
-        if command.status() == MTLCommandBufferStatus::Error {
-            let code = command.error().map_or(-1, |error| error.code() as i64);
-            return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
-        }
-        Ok(())
-    }
-
-    /// Wait for the last cell noise's command, if any.
-    fn wait_noise(&mut self) -> Result<(), OperatorError> {
-        let Some(Command(command)) = self.noise_command.take() else {
-            return Ok(());
-        };
-        let started = std::time::Instant::now();
-        command.waitUntilCompleted();
-        self.usage.wait += started.elapsed();
-        if self.stage_timing {
-            self.usage.completed(&command, false);
-        }
-        if command.status() == MTLCommandBufferStatus::Error {
-            let code = command.error().map_or(-1, |error| error.code() as i64);
-            return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
         }
         Ok(())
     }
@@ -747,7 +703,6 @@ impl MetalBackend {
                 .downcast_ref::<Arc<MetalGrid>>()
                 .expect("the Metal backend grids into accumulators from MetalBackend::accumulator")
         });
-        let model_buf = model.map(|m| &m.buffer);
         let model_info = model.map(|m| (m.max_abs, m.has_nonfinite));
         let half_plane = targets
             .adjoint
@@ -856,7 +811,7 @@ impl MetalBackend {
                     slot,
                     kernel,
                     grid,
-                    model_buf,
+                    model,
                     native,
                     &dirty,
                     &bounds,
@@ -896,7 +851,7 @@ impl MetalBackend {
             self.fold_tracker.clear();
             let _ = self.flush_fixed_publishes();
         }
-        let drained = self.drain_run_slots(&parts[0], &mut readback);
+        let drained = self.drain_run_slots(&parts[0], &mut readback, grid);
         let result = match dispatched {
             Ok(outcome) => outcome.and(drained),
             Err(panic) => {
@@ -904,6 +859,11 @@ impl MetalBackend {
                 std::panic::resume_unwind(panic)
             }
         };
+        if let Err(err) = &result
+            && let Some(g) = grid
+        {
+            g.poison(err.clone());
+        }
         self.usage.failed |= result.is_err();
         result
     }
@@ -915,21 +875,23 @@ impl MetalBackend {
         grid_arc: Arc<MetalGrid>,
         target_gen: u64,
     ) {
+        let overflow_flag = Arc::clone(&self.overflow_flag);
         // SAFETY: every command that writes these cells goes to the shared
         // queue in commit order; waiting on the latest committed command
         // ensures all prior writes completed, and `publish_cpu_if_needed`
-        // publishes any deferred fixed-point tiles if cells are read directly.
+        // validates status/overflow and publishes any deferred fixed-point
+        // tiles if cells are read directly.
         unsafe {
             cells.defer(Box::new(move || {
                 command.wait_until_completed();
-                grid_arc.publish_cpu_if_needed(target_gen);
+                grid_arc.publish_cpu_if_needed(target_gen, &command, &overflow_flag);
             }));
         }
     }
 
     /// Wait for slot `slot`'s command, if any: the samples whose output it
     /// reads back, when it reads any.
-    fn wait(&mut self, slot: usize) -> Result<Option<Range<usize>>, OperatorError> {
+    pub(super) fn wait(&mut self, slot: usize) -> Result<Option<Range<usize>>, OperatorError> {
         let slot = &mut self.ring[slot];
         let Some(command) = slot.command.take() else {
             return Ok(None);
@@ -1010,9 +972,14 @@ impl MetalBackend {
         model: &'m PreparedModelGrids,
     ) -> Result<&'m ModelCopy, OperatorError> {
         let device = self.device;
+        let is_full_grid = model.layout().is_full_grid();
         model
             .device_copy(|storage| {
-                ModelCopy::scan_and_upload(device, <f32 as GridScalar>::cells(storage))
+                ModelCopy::scan_and_upload(
+                    device,
+                    <f32 as GridScalar>::cells(storage),
+                    is_full_grid,
+                )
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -1369,6 +1336,7 @@ impl MetalBackend {
             self.commit(
                 slot,
                 Kernel::NativeModel,
+                None,
                 None,
                 None,
                 Some(native),

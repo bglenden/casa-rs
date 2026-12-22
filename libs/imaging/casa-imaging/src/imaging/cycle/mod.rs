@@ -23,8 +23,8 @@ use casa_imaging_products::{
 };
 use casa_imaging_runtime::pass::{
     BackendChoice, BoundedSource, CHUNK_PLACEMENTS, Cancel, CubeWeightStore, MajorCyclePass,
-    MeasuredRowWork, MetalPassCache, ModelPreparation, PassError, PassSummary, Residency,
-    VisibilitySink, WaveDemand, WorkerTeams, model_uses_half_plane, needs_row_work,
+    MeasuredRowWork, MetalPassCache, MetalSvdAdmission, ModelPreparation, PassError, PassSummary,
+    Residency, VisibilitySink, WaveDemand, WorkerTeams, model_uses_half_plane, needs_row_work,
     row_work_pass_bytes, run_major_cycle_with_metal_cache, run_row_work_pass,
 };
 use casa_imaging_runtime::{
@@ -248,6 +248,7 @@ struct PassPlan {
     residency: Residency,
     chunk_placements: usize,
     chunk_sets: usize,
+    metal_svd: MetalSvdAdmission,
 }
 
 /// One reconciled major cycle.
@@ -671,6 +672,7 @@ impl<'a> Run<'a> {
             .sum();
         let plan_free = demand.free.saturating_sub(kernels);
         let extra_residency = demand.all_planes_extra(choice.cores);
+        let extra_svd = demand.metal_svd_extras(choice.cores);
         let demand_free = demand.free;
         let mut spare = unraised;
         for domain in &mut domains {
@@ -681,7 +683,9 @@ impl<'a> Run<'a> {
         } else {
             spare / 2
         };
-        let usable_spare = spare.saturating_sub(for_residency);
+        let for_svd =
+            SetupDemand::hold_for_metal_svd(extra_svd, spare.saturating_sub(for_residency));
+        let usable_spare = spare.saturating_sub(for_residency).saturating_sub(for_svd);
         let cache_headroom = cache_headroom_bytes(usable_spare);
         source.admit_cache(&host, &policy, cache_headroom, &mut spare)?;
         let raised = unraised.saturating_sub(spare);
@@ -1073,9 +1077,14 @@ impl<'a> Run<'a> {
         // Region owners pipeline over a second set of chunks, and share
         // larger slices more evenly; take what fits beside the waves just
         // planned (#736, #449).
-        let minimum = demand.bytes(if writes { demand.planes() } else { 1 });
-        (demand.chunk_placements, demand.chunk_sets) = demand.plan_chunks(planes, free, writes);
-        let mut owners = demand.owners(planes);
+        let metal_svd = demand.plan_metal_svd(planes, free);
+        let minimum = demand.bytes_with_svd(
+            if writes { demand.planes() } else { 1 },
+            MetalSvdAdmission::None,
+        );
+        (demand.chunk_placements, demand.chunk_sets) =
+            demand.plan_chunks_with_svd(planes, free, writes, metal_svd);
+        let mut owners = demand.owners_with_svd(planes, metal_svd);
         let wave = owners.total();
         owners.scratch += besides;
         let total_demand = wave + besides;
@@ -1104,6 +1113,7 @@ impl<'a> Run<'a> {
                 residency,
                 chunk_placements: demand.chunk_placements,
                 chunk_sets: demand.chunk_sets,
+                metal_svd,
             },
             reservation,
         })
@@ -1194,6 +1204,7 @@ impl<'a> Run<'a> {
             residency,
             chunk_placements,
             chunk_sets,
+            metal_svd,
         } = plan;
         resolve_kept_weights(
             &mut self.kept_weights,
@@ -1261,6 +1272,7 @@ impl<'a> Run<'a> {
             native_spacing_hz: self.native_spacing_hz,
             backend: self.backend,
             metal_stage_timing: self.metal_stage_timing,
+            metal_svd,
             weights: self.kept_weights.as_ref().and_then(KeptWeights::cache),
             cube_weights: self.cube_weights.as_ref(),
             chunk_placements,

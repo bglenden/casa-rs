@@ -398,3 +398,310 @@ fn enable_ilv28_false_stays_planar_and_matches_ilv28_and_cpu() {
         GridScalar::cells(ilv_acc.storage()),
     );
 }
+
+#[test]
+fn svd_decline_with_mixed_extreme_and_ordinary_block_transitions_to_twosum() {
+    if !crate::available() {
+        return;
+    }
+    let op = iquv_mtmfs_operator();
+    let (_, svd_ratio) = super::svd_grid::build_svd_tables_and_ratio();
+    assert!(
+        svd_ratio > 1.5,
+        "expected svd_ratio > 1.5 so 0.75 * 2^-89 straddles EXP_MIN, got {svd_ratio}"
+    );
+    let mut hold = casa_imaging_operator::CellHold::new();
+    let max_1d_tap = match op.cf().taps(CfKey::default(), &mut hold) {
+        casa_imaging_operator::TapLayout::SeparableReal { rows, .. } => {
+            rows.iter().fold(0.0_f32, |m, &v| m.max(v.abs()))
+        }
+        casa_imaging_operator::TapLayout::Dense { .. } => unreachable!("Spheroidal is separable"),
+    };
+    let tap_abs = max_1d_tap * max_1d_tap;
+    let extreme_bound = 0.75_f32 * 2.0_f32.powi(-89);
+    assert!(
+        super::fixed::exp_for_bound(extreme_bound).is_none(),
+        "unity bound must fall below EXP_MIN"
+    );
+    assert!(
+        super::fixed::exp_for_bound(extreme_bound * svd_ratio).is_some(),
+        "svd-inflated bound must pass initial fixed-point check"
+    );
+
+    let extreme_val = extreme_bound / tap_abs;
+    let mut buf = SampleBuffer::new(4);
+    for i in 0..8 {
+        let u = (i as f64 - 3.5) * 800.0;
+        let v = (i as f64 - 3.5) * -600.0;
+        buf.push(
+            Placement {
+                u,
+                v,
+                w: 0.0,
+                phase: 0.0,
+                plane: 0,
+                spectral: 0.0,
+                cf: CfKey::new(0, 0),
+                gradient: [0.0; 2],
+                prediction_w_positive: false,
+            },
+            &[
+                Complex32::new(extreme_val, 0.0),
+                Complex32::new(1.5, -0.75),
+                Complex32::new(-0.5, 2.0),
+                Complex32::new(0.8, 0.4),
+            ],
+            &[1.0; 4],
+        );
+    }
+    let blk = buf.block();
+    let layout = op.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA);
+
+    let mut cpu = CpuBackend::new();
+    let mut cpu_acc = op.accumulator(PlaneRange::single(0), None, ModeSet::DATA);
+    cpu.apply(
+        &blk,
+        op.cf(),
+        Work::Grid {
+            mode: Mode::Data,
+            acc: &mut cpu_acc,
+        },
+    )
+    .unwrap();
+
+    // Force SVD allocation decline with `svd_budget = Some(0)` while `svd_min_cells = 0`
+    // makes `svd_target` active on the initial check.
+    let mut metal = MetalBackend::new(op.cf(), false)
+        .unwrap()
+        .with_tuning(super::MetalTuning {
+            svd_min_cells: 0,
+            ..super::MetalTuning::default()
+        })
+        .with_svd_budget(Some(0));
+    let mut metal_acc = MetalBackend::accumulator(layout).unwrap();
+    metal
+        .apply(
+            &blk,
+            op.cf(),
+            Work::Grid {
+                mode: Mode::Data,
+                acc: &mut metal_acc,
+            },
+        )
+        .unwrap();
+    metal.complete().unwrap();
+
+    {
+        let (_, storage, _) = metal_acc.backend_parts();
+        let grid = device_cells(storage)
+            .owner()
+            .downcast_ref::<std::sync::Arc<MetalGrid>>()
+            .unwrap();
+        let meta = grid.lock_meta();
+        assert!(meta.svd.is_none(), "svd_budget=0 must decline svd22");
+        assert!(
+            meta.blocks
+                .iter()
+                .all(|b| b.mode == super::fixed::BlockMode::TwoSum),
+            "SVD decline with unity exp_for_bound==None must transition touched blocks to TwoSum, got {:?}",
+            meta.blocks.iter().map(|b| b.mode).collect::<Vec<_>>()
+        );
+    }
+
+    let metal_cells = GridScalar::cells(metal_acc.storage());
+    let cpu_cells = GridScalar::cells(cpu_acc.storage());
+    let nonzero_count = metal_cells
+        .iter()
+        .filter(|c| c.re != 0.0 || c.im != 0.0)
+        .count();
+    assert!(
+        nonzero_count > 0,
+        "ordinary blocks must not be silently dropped to all-zero fixed dispatch"
+    );
+    assert_close("svd decline -> TwoSum vs CPU", metal_cells, cpu_cells);
+}
+
+#[test]
+fn svd_hi_overflow_poisons_grid_and_fails_complete_and_deferred_read() {
+    if !crate::available() {
+        return;
+    }
+    let op = iquv_mtmfs_operator();
+    let batch = sample_batch(400, 91, 1.0);
+    let blk = batch.block();
+    let layout = op.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA_PSF);
+
+    // Path A: `complete()` checks hi_hash overflow, returns Err, poisons grid,
+    // does NOT advance published_gen, and rejects subsequent apply calls.
+    let mut metal = MetalBackend::new(op.cf(), false)
+        .unwrap()
+        .with_deferred_grid_completion()
+        .with_tuning(super::MetalTuning {
+            svd_min_cells: 0,
+            ..super::MetalTuning::default()
+        });
+    let mut acc = MetalBackend::accumulator(layout.clone()).unwrap();
+    metal
+        .apply_data_and_psf_parts(&[blk], op.cf(), &mut acc, None)
+        .unwrap();
+    // Wait for GPU slots to finish so mutating `hash_meta` has no GPU race,
+    // without publishing the grid yet.
+    for slot in 0..super::RING {
+        metal.wait(slot).unwrap();
+    }
+    let grid = {
+        let (_, storage, _) = acc.backend_parts();
+        std::sync::Arc::clone(
+            device_cells(storage)
+                .owner()
+                .downcast_ref::<std::sync::Arc<MetalGrid>>()
+                .unwrap(),
+        )
+    };
+    {
+        let meta = grid.lock_meta();
+        let svd = meta.svd.as_ref().expect("svd22 must be active");
+        match &svd.buffers.hi {
+            super::svd_hi::SvdHiBuffers::Sparse {
+                meta: hash_meta, ..
+            } => {
+                // SAFETY: all GPU slots referencing `hash_meta` completed above.
+                unsafe {
+                    let s = std::slice::from_raw_parts_mut(
+                        hash_meta.contents().cast::<u32>().as_ptr(),
+                        4,
+                    );
+                    s[1] = 1;
+                }
+            }
+            super::svd_hi::SvdHiBuffers::Dense { .. } => {
+                panic!("expected sparse hi_hash initially");
+            }
+        }
+    }
+    let err = metal
+        .complete()
+        .expect_err("hi_hash overflow must fail complete()");
+    assert!(
+        matches!(err, casa_imaging_operator::OperatorError::Device(_)),
+        "expected Device error, got {err:?}"
+    );
+    {
+        let meta = grid.lock_meta();
+        assert!(meta.poisoned.is_some(), "failed grid must be poisoned");
+        assert!(
+            meta.published_gen < meta.write_gen,
+            "failed generation must not advance published_gen"
+        );
+    }
+    let follow_up = metal.apply_data_and_psf_parts(&[blk], op.cf(), &mut acc, None);
+    assert!(
+        follow_up.is_err(),
+        "subsequent dispatch on poisoned grid must fail"
+    );
+
+    // Path B: direct deferred `cells()` read without calling `complete()` must
+    // panic rather than swallowing the overflow error and publishing corrupted cells.
+    let mut metal_b = MetalBackend::new(op.cf(), false)
+        .unwrap()
+        .with_deferred_grid_completion()
+        .with_tuning(super::MetalTuning {
+            svd_min_cells: 0,
+            ..super::MetalTuning::default()
+        });
+    let mut acc_b = MetalBackend::accumulator(layout).unwrap();
+    metal_b
+        .apply_data_and_psf_parts(&[blk], op.cf(), &mut acc_b, None)
+        .unwrap();
+    for slot in 0..super::RING {
+        metal_b.wait(slot).unwrap();
+    }
+    let grid_b = {
+        let (_, storage, _) = acc_b.backend_parts();
+        std::sync::Arc::clone(
+            device_cells(storage)
+                .owner()
+                .downcast_ref::<std::sync::Arc<MetalGrid>>()
+                .unwrap(),
+        )
+    };
+    {
+        let meta = grid_b.lock_meta();
+        let svd = meta.svd.as_ref().expect("svd22 must be active");
+        if let super::svd_hi::SvdHiBuffers::Sparse {
+            meta: hash_meta, ..
+        } = &svd.buffers.hi
+        {
+            // SAFETY: all GPU slots referencing `hash_meta` completed above.
+            unsafe {
+                let s =
+                    std::slice::from_raw_parts_mut(hash_meta.contents().cast::<u32>().as_ptr(), 4);
+                s[1] = 1;
+            }
+        }
+    }
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = <f32 as GridScalar>::cells(acc_b.storage());
+    }));
+    assert!(
+        panicked.is_err(),
+        "deferred cells() read must panic on hi_hash overflow instead of publishing corrupted grid"
+    );
+    assert!(grid_b.lock_meta().poisoned.is_some());
+    drop(acc_b);
+    let _ = metal_b.complete();
+}
+
+#[test]
+fn fixed_overflow_flag_poisons_deferred_read() {
+    if !crate::available() {
+        return;
+    }
+    let op = iquv_mtmfs_operator();
+    let batch = sample_batch(400, 97, 1.0);
+    let blk = batch.block();
+    let layout = op.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA_PSF);
+
+    let mut metal = MetalBackend::new(op.cf(), false)
+        .unwrap()
+        .with_deferred_grid_completion()
+        .with_tuning(super::MetalTuning {
+            enable_svd_spheroidal: false,
+            ..super::MetalTuning::default()
+        });
+    let mut acc = MetalBackend::accumulator(layout).unwrap();
+    metal
+        .apply_data_and_psf_parts(&[blk], op.cf(), &mut acc, None)
+        .unwrap();
+    for slot in 0..super::RING {
+        metal.wait(slot).unwrap();
+    }
+    let grid = {
+        let (_, storage, _) = acc.backend_parts();
+        std::sync::Arc::clone(
+            device_cells(storage)
+                .owner()
+                .downcast_ref::<std::sync::Arc<MetalGrid>>()
+                .unwrap(),
+        )
+    };
+    // SAFETY: all GPU commands referencing `overflow_flag` completed above.
+    unsafe {
+        *metal.overflow_flag.contents().cast::<u32>().as_ptr() = 1;
+    }
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = <f32 as GridScalar>::cells(acc.storage());
+    }));
+    // Reset before drop/complete.
+    // SAFETY: no GPU work in flight.
+    unsafe {
+        *metal.overflow_flag.contents().cast::<u32>().as_ptr() = 0;
+    }
+    assert!(
+        panicked.is_err(),
+        "deferred cells() read must panic when overflow_flag is set"
+    );
+    assert!(grid.lock_meta().poisoned.is_some());
+    drop(acc);
+    let _ = metal.complete();
+}

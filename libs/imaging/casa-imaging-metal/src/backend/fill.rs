@@ -264,7 +264,8 @@ impl MetalBackend {
             .tables
             .iter()
             .all(|t| t.dense == 0 && t.support[0] <= 16);
-        slot_ref.all_spheroidal7 = !kernel_state.tables.is_empty()
+        slot_ref.all_spheroidal7 = cf.is_canonical_spheroidal()
+            && !kernel_state.tables.is_empty()
             && kernel_state
                 .tables
                 .iter()
@@ -290,7 +291,6 @@ impl MetalBackend {
                         active_terms: terms.len() as u32,
                         psf_active_terms: psf_active,
                         all_separable: slot_ref.all_separable,
-                        is_ilv46: false,
                         tuning: self.tuning,
                         write_residual: p.write_residual != 0,
                     }),

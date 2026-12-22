@@ -189,6 +189,7 @@ impl TableDatCommit {
                 .persist_noclobber(&self.destination)
                 .map_err(|e| e.error)?;
         }
+        crate::bump_write_epoch();
         Ok(())
     }
 }

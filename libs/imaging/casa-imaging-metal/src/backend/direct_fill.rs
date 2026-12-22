@@ -453,7 +453,7 @@ impl<'a> DirectRingFiller<'a> {
             self.slot,
             self.kernel,
             Some(self.grid),
-            self.model_buf.map(|m| &m.buffer),
+            self.model_buf,
             None,
             &scratch.merged_dirty,
             &scratch.merged_bounds,
@@ -473,13 +473,20 @@ impl<'a> DirectRingFiller<'a> {
             if result.is_ok() {
                 result = folds;
             }
-            let published = self.backend.wait_publish();
+            let published = self.backend.wait_publish_with(result.is_ok());
             if result.is_ok() {
                 result = published;
+            }
+            let hi = self.backend.drain_grid_svd_hi(self.grid);
+            if result.is_ok() {
+                result = hi;
             }
             let overflow = self.backend.check_overflow_flag();
             if result.is_ok() {
                 result = overflow;
+            }
+            if let Err(err) = &result {
+                self.grid.poison(err.clone());
             }
             self.backend.usage.failed |= result.is_err();
             return result;
@@ -898,7 +905,7 @@ impl MetalBackend {
             fwd_conj: pred_conj,
             pointing_shift: cf.pointing_origin_shift(uniform_key, mode != Mode::Data),
             all_separable: adj_sep && (!has_model || fwd_sep),
-            all_spheroidal7: adj_sph7 && fwd_sph7,
+            all_spheroidal7: cf.is_canonical_spheroidal() && adj_sph7 && fwd_sph7,
         };
         Some((info, lut))
     }

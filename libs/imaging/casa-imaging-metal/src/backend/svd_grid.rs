@@ -25,24 +25,18 @@ use super::svd_hi::{
 use super::{Kernel, MetalBackend};
 use crate::device::Buffer;
 use crate::records::{DirtyBatch, Params};
+pub(super) use crate::svd_budget::{
+    SVD22_LO_BYTES_CAP, SVD22_MODES, SVD22_TABLES_BYTES, SVD22_TOTAL_BYTES_CAP,
+};
 
 const ROWS: usize = SPHEROIDAL_OVERSAMPLING as usize + 1;
 const TAPS: usize = SPHEROIDAL_SUPPORT as usize;
 const RANK: usize = SPHEROIDAL_SVD_RANK;
 
-/// Number of symmetric Eckart–Young Spheroidal SVD modes (`EY21` plus `(4, 2)`).
-pub(super) const SVD22_MODES: usize = SPHEROIDAL_SVD_EY21_MODES + 1;
 /// Layout code stored in `Params::ilv28` for `gpols = 4, terms = 5` (`2c + 3r`).
 pub(super) const SVD22_CODE_ILV28: u32 = 3;
 /// Layout code stored in `Params::ilv28` for `gpols = 4, terms = T` (`2T` floats).
 pub(super) const SVD22_CODE_DENSE: u32 = 4;
-/// Minimum per-plane tile cell count (`480 × 480 = 230,400`) before `svd22`
-/// activates, keeping small grids (e.g. `3c286` `300 × 300`) on `ilv28`/planar.
-pub(super) const SVD22_MIN_CELLS: usize = 480 * 480;
-/// Automatic activation cap on the hot `lo` accumulator buffer (`6.0 GiB`).
-pub(super) const SVD22_LO_BYTES_CAP: u64 = 6 * 1024 * 1024 * 1024;
-/// Automatic activation cap on `lo + sparse hi_hash` SVD buffers (`6.5 GiB`).
-pub(super) const SVD22_TOTAL_BYTES_CAP: u64 = (13 * 1024 * 1024 * 1024) / 2;
 /// Output tile dimensions of `post_convolve_svd22` in `kernels.metal`.
 const POST_TILE_W: u32 = 64;
 const POST_TILE_H: u32 = 32;
@@ -89,7 +83,7 @@ pub(crate) struct SvdTablesGpu {
     _pad: [u32; 3],
 }
 
-const _: () = assert!(size_of::<SvdTablesGpu>() == 2448);
+const _: () = assert!(size_of::<SvdTablesGpu>() == SVD22_TABLES_BYTES as usize);
 
 /// Matches `struct SvdRescaleParams` in `kernels.metal` (`56 B`).
 #[repr(C)]
@@ -270,6 +264,17 @@ pub(super) struct SvdGridState {
     pub(super) hi_overflowed: bool,
 }
 
+impl SvdGridState {
+    pub(super) fn device_bytes(&self) -> u64 {
+        let lo = self.buffers.lo.bytes as u64;
+        let hi = match &self.buffers.hi {
+            SvdHiBuffers::Sparse { .. } => SVD22_HI_HASH_BYTES,
+            SvdHiBuffers::Dense { hi } => hi.bytes as u64,
+        };
+        lo.saturating_add(hi).saturating_add(SVD22_TABLES_BYTES)
+    }
+}
+
 /// Snapshot kept inside `MetalBackend::pending_publish` so `lo`/`hi` outlive
 /// an in-flight `post_convolve_svd22` command buffer and sparse `hi` deltas
 /// can be applied after completion.
@@ -279,8 +284,6 @@ pub(super) struct SvdPublishInfo {
     pub(super) bboxes: Vec<(u32, u32, u32, u32, u32)>,
     pub(super) used_dense_hi: bool,
 }
-
-pub(super) type SvdPublishGuard = SvdPublishInfo;
 
 /// Compute `(lo_bytes, hi_bytes, lo_elems)` for `dims` and `kind` using sparse `hi_hash`.
 pub(super) fn svd22_bytes_for(dims: GridDims, kind: SvdLayout) -> Option<(u64, u64, usize)> {
@@ -312,6 +315,7 @@ pub(super) fn svd22_eligible(
 ) -> Option<SvdLayout> {
     if !enable
         || !all_spheroidal7
+        || !dims.is_full_grid
         || tiled
         || dims.gpols != 4
         || params.weighted != 0
@@ -324,11 +328,15 @@ pub(super) fn svd22_eligible(
     }
     if !matches!(
         kernel,
-        Kernel::Spread | Kernel::SpreadDataPsf | Kernel::Residual | Kernel::LinearCubeResidual
+        Kernel::Spread
+            | Kernel::SpreadDataPsf
+            | Kernel::Residual
+            | Kernel::PredictAndGridResidual
+            | Kernel::LinearCubeResidual
     ) {
         return None;
     }
-    match kernel {
+    let layout = match kernel {
         Kernel::SpreadDataPsf => {
             let ok = dims.terms == 5
                 && params.term_base == 0
@@ -357,7 +365,7 @@ pub(super) fn svd22_eligible(
                 Some(_) => None,
             }
         }
-        Kernel::Spread | Kernel::Residual => {
+        Kernel::Spread | Kernel::Residual | Kernel::PredictAndGridResidual => {
             if params.term_base != 0 || params.psf_term_count != 0 || params.term_count == 0 {
                 return None;
             }
@@ -374,15 +382,24 @@ pub(super) fn svd22_eligible(
             }
         }
         _ => None,
+    }?;
+    // Automatic activation (`min_cells > 0`) excludes `Dense { terms: 1 }` and
+    // multi-plane cubes (`3c75 #60` 8ch sparse 5.22 GB regressed +19.45s vs
+    // planar/ilv); explicit `min_cells == 0` overrides keep test coverage intact.
+    if min_cells > 0 && (dims.planes != 1 || matches!(layout, SvdLayout::Dense { terms: 1 })) {
+        return None;
     }
+    Some(layout)
 }
 
-/// Attempt to allocate `(svd_lo, sparse hi_hash)` within explicit byte and
-/// device working-set caps, logging one `INFO` line on activation or skip.
+/// Attempt to allocate `(svd_lo, sparse hi_hash)` within explicit byte,
+/// admitted `ResourcePolicy`, and device working-set caps, logging one `INFO`
+/// line on activation or skip.
 pub(super) fn try_allocate_svd_state(
     device: &crate::device::Device,
     dims: GridDims,
     kind: SvdLayout,
+    svd_budget: Option<u64>,
 ) -> Option<SvdGridState> {
     let Some((lo_bytes, hi_bytes, lo_elems)) = svd22_bytes_for(dims, kind) else {
         tracing::info!(
@@ -395,14 +412,17 @@ pub(super) fn try_allocate_svd_state(
         return None;
     };
     let total_bytes = lo_bytes.saturating_add(hi_bytes);
+    let required_budget = total_bytes.saturating_add(SVD22_TABLES_BYTES);
     let keys_bytes = (SVD22_HI_HASH_SLOTS * size_of::<u32>()) as u64;
     let working_set = device.device.recommendedMaxWorkingSetSize();
     let allocated = device.device.currentAllocatedSize() as u64;
     let max_buf = device.device.maxBufferLength() as u64;
     let over_ws = working_set > 0 && allocated.saturating_add(total_bytes) > (working_set * 3) / 4;
+    let over_admitted = svd_budget.is_some_and(|budget| required_budget > budget);
     if lo_bytes > SVD22_LO_BYTES_CAP
         || total_bytes > SVD22_TOTAL_BYTES_CAP
         || over_ws
+        || over_admitted
         || lo_bytes > max_buf
         || keys_bytes > max_buf
         || lo_elems >= u32::MAX as usize
@@ -417,7 +437,12 @@ pub(super) fn try_allocate_svd_state(
             allocated,
             working_set,
             max_buf,
-            reason = "memory_budget",
+            admitted_svd_budget = svd_budget,
+            reason = if over_admitted {
+                "admitted_budget"
+            } else {
+                "memory_budget"
+            },
             "metal svd22 skipped"
         );
         return None;
@@ -481,17 +506,21 @@ pub(super) fn try_allocate_svd_state(
 
 /// CPU fallback for `MetalGrid::publish_cpu_if_needed` when a caller reads a
 /// deferred `svd22` accumulator directly without calling `MetalBackend::complete`.
-pub(super) fn publish_svd_cpu(buffer: &Buffer, dims: GridDims, meta: &mut FixedMeta) {
+pub(super) fn publish_svd_cpu(
+    buffer: &Buffer,
+    dims: GridDims,
+    meta: &mut FixedMeta,
+) -> Result<(), OperatorError> {
     let Some(svd_state) = meta.svd.as_mut() else {
-        return;
+        return Ok(());
     };
-    if !svd_state.buffers.has_dense_hi()
-        && let Err(err) = drain_hi_log(svd_state)
-    {
-        tracing::error!(error = ?err, "metal svd22 sparse hi overflow during deferred CPU publish");
+    if !svd_state.buffers.has_dense_hi() {
+        drain_hi_log(svd_state)?;
+    } else if svd_state.hi_overflowed {
+        return Err(svd_hi_overflow_err());
     }
     let Some(svd_state) = meta.svd.as_ref() else {
-        return;
+        return Ok(());
     };
     let kind = svd_state.kind;
     let ncomp = kind.ncomp() as usize;
@@ -582,6 +611,7 @@ pub(super) fn publish_svd_cpu(buffer: &Buffer, dims: GridDims, meta: &mut FixedM
             state.pending_publish = false;
         }
     }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -755,12 +785,30 @@ impl MetalBackend {
                 let started = std::time::Instant::now();
                 last.wait_until_completed();
                 self.usage.wait += started.elapsed();
+                if last.0.status() == MTLCommandBufferStatus::Error {
+                    let code = last.0.error().map_or(-1, |e| e.code() as i64);
+                    let err = OperatorError::Device(DeviceFailure::CommandFailed { code });
+                    grid.poison(err.clone());
+                    return Err(err);
+                }
             }
             let mut meta = grid.lock_meta();
             let svd_state = meta.svd.as_mut().expect("svd state present");
-            drain_hi_log(svd_state)?;
-            if svd_state.sparse_hi.len() >= SVD22_HI_PROMOTE_SLOTS {
-                try_promote_to_dense(self.device, dims, svd_state)?;
+            if let Err(err) = drain_hi_log(svd_state) {
+                meta.poisoned = Some(err.clone());
+                return Err(err);
+            }
+            if svd_state.sparse_hi.len() >= SVD22_HI_PROMOTE_SLOTS
+                && let Err(err) = try_promote_to_dense(
+                    self.device,
+                    dims,
+                    svd_state,
+                    self.svd_budget,
+                    self.active_svd_model_bytes,
+                )
+            {
+                meta.poisoned = Some(err.clone());
+                return Err(err);
             }
         }
         let (buffers, kind, fixups, removals) = {
@@ -851,7 +899,9 @@ impl MetalBackend {
             }
             if command.0.status() == MTLCommandBufferStatus::Error {
                 let code = command.0.error().map_or(-1, |e| e.code() as i64);
-                return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
+                let err = OperatorError::Device(DeviceFailure::CommandFailed { code });
+                grid.poison(err.clone());
+                return Err(err);
             }
             let mut meta = grid.lock_meta();
             let svd_state = meta.svd.as_mut().expect("svd state present");
@@ -1123,10 +1173,15 @@ impl MetalBackend {
             }
             if post_cmd.0.status() == MTLCommandBufferStatus::Error {
                 let code = post_cmd.0.error().map_or(-1, |e| e.code() as i64);
-                return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
+                let err = OperatorError::Device(DeviceFailure::CommandFailed { code });
+                grid.poison(err.clone());
+                return Err(err);
             }
             if !svd_state.buffers.has_dense_hi() {
-                drain_hi_log(&mut svd_state)?;
+                if let Err(err) = drain_hi_log(&mut svd_state) {
+                    grid.poison(err.clone());
+                    return Err(err);
+                }
                 if !svd_state.sparse_hi.is_empty() {
                     apply_sparse_hi_to_pub(
                         &grid.buffer,
@@ -1138,7 +1193,9 @@ impl MetalBackend {
                     );
                 }
             } else if svd_state.hi_overflowed {
-                return Err(svd_hi_overflow_err());
+                let err = svd_hi_overflow_err();
+                grid.poison(err.clone());
+                return Err(err);
             }
         }
         let failed = OperatorError::Device(DeviceFailure::CommandFailed { code: -1 });
@@ -1162,7 +1219,9 @@ impl MetalBackend {
         }
         if zero_cmd.status() == MTLCommandBufferStatus::Error {
             let code = zero_cmd.error().map_or(-1, |e| e.code() as i64);
-            return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
+            let err = OperatorError::Device(DeviceFailure::CommandFailed { code });
+            grid.poison(err.clone());
+            return Err(err);
         }
         drop(svd_state);
         Ok((false, 0))
@@ -1198,9 +1257,10 @@ pub(super) fn compute_needed_exps(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::svd_budget::SVD22_MIN_CELLS;
 
     #[test]
-    fn m22_symmetry_and_3c75_byte_budgets() {
+    fn m22_symmetry_real_device_allocation_and_budget_gate() {
         assert_eq!(M22_MODES.len(), 22);
         for (i, &(r, c)) in M22_MODES.iter().enumerate() {
             assert!(M22_MODES.contains(&(c, r)), "missing twin ({c}, {r})");
@@ -1209,42 +1269,44 @@ mod tests {
                 "duplicate ({r}, {c})"
             );
         }
-        let dims = |planes, w, h, terms| GridDims {
-            cells: planes * w * h * 4 * terms,
-            planes,
-            gpols: 4,
-            terms,
-            tile_shape: [w as u32, h as u32],
+        let Ok(device) = crate::device::Device::shared() else {
+            return;
         };
-        // 3c75 #39 hp 289x576 (2c+3r): lo ~0.41 GB + 32 MiB sparse hi_hash
-        let (lo39, hi39, _) = svd22_bytes_for(dims(1, 289, 576, 5), SvdLayout::Ilv28).unwrap();
-        assert_eq!(lo39, 289 * 576 * 28 * 22 * 4);
-        assert_eq!(hi39, SVD22_HI_HASH_BYTES);
-        assert!(lo39 <= SVD22_LO_BYTES_CAP && lo39 + hi39 <= SVD22_TOTAL_BYTES_CAP);
-        // 3c75 #54 full 960x960 (2c+3r): lo ~2.27 GB + 32 MiB sparse hi_hash
-        let (lo54, hi54, _) = svd22_bytes_for(dims(1, 960, 960, 5), SvdLayout::Ilv28).unwrap();
-        assert_eq!(lo54, 960 * 960 * 28 * 22 * 4);
-        assert!(lo54 <= SVD22_LO_BYTES_CAP && lo54 + hi54 <= SVD22_TOTAL_BYTES_CAP);
-        // 3c75 #60 full 8ch x 960x960 (1c): lo ~5.19 GB + 32 MiB sparse hi_hash -> NOW ACTIVATES!
-        let (lo60f, hi60f, _) =
-            svd22_bytes_for(dims(8, 960, 960, 1), SvdLayout::Dense { terms: 1 }).unwrap();
-        assert_eq!(lo60f, 8 * 960 * 960 * 8 * 22 * 4);
-        assert_eq!(hi60f, SVD22_HI_HASH_BYTES);
-        assert!(lo60f <= SVD22_LO_BYTES_CAP && lo60f + hi60f <= SVD22_TOTAL_BYTES_CAP);
-        // Oversized 16ch x 960x960 (1c): lo ~10.38 GB -> still capped cleanly.
-        let (lo_big, hi_big, _) =
-            svd22_bytes_for(dims(16, 960, 960, 1), SvdLayout::Dense { terms: 1 }).unwrap();
-        assert!(lo_big + hi_big > SVD22_TOTAL_BYTES_CAP);
+        let d = GridDims {
+            cells: 32 * 32 * 4 * 5,
+            planes: 1,
+            gpols: 4,
+            terms: 5,
+            tile_shape: [32, 32],
+            is_full_grid: true,
+        };
+        let (lo_bytes, hi_bytes, _) = svd22_bytes_for(d, SvdLayout::Ilv28).unwrap();
+        let exact_budget = lo_bytes + hi_bytes + SVD22_TABLES_BYTES;
+        // Budget 1 byte short cleanly declines with zero device allocation.
+        let before_decline = crate::device_bytes();
+        assert!(
+            try_allocate_svd_state(device, d, SvdLayout::Ilv28, Some(exact_budget - 1)).is_none()
+        );
+        assert_eq!(crate::device_bytes(), before_decline);
+        // Exact budget allocates exactly `lo_bytes + hi_bytes` in `device_bytes()`.
+        let before_alloc = crate::device_bytes();
+        let state = try_allocate_svd_state(device, d, SvdLayout::Ilv28, Some(exact_budget))
+            .expect("exact budget must activate svd22");
+        assert_eq!(crate::device_bytes() - before_alloc, lo_bytes + hi_bytes);
+        assert_eq!(state.device_bytes(), exact_budget);
+        drop(state);
+        assert_eq!(crate::device_bytes(), before_alloc);
     }
 
     #[test]
-    fn svd22_min_cells_gate_and_sparse_hi_math() {
-        let mk_dims = |w: usize, h: usize, terms: usize| GridDims {
+    fn svd22_min_cells_and_full_grid_gates() {
+        let mk_dims = |w: usize, h: usize, terms: usize, is_full_grid: bool| GridDims {
             cells: w * h * 4 * terms,
             planes: 1,
             gpols: 4,
             terms,
             tile_shape: [w as u32, h as u32],
+            is_full_grid,
         };
         let params = Params {
             term_base: 0,
@@ -1254,10 +1316,9 @@ mod tests {
             write_residual: 0,
             ..Params::default()
         };
-        // 3c286 (300x300 = 90,000) skipped; 3c75 #39/#54/#60 activated.
         assert_eq!(
             svd22_eligible(
-                mk_dims(300, 300, 1),
+                mk_dims(300, 300, 1, true),
                 Kernel::Spread,
                 &params,
                 true,
@@ -1270,7 +1331,7 @@ mod tests {
         );
         assert_eq!(
             svd22_eligible(
-                mk_dims(576, 576, 1),
+                mk_dims(576, 576, 1, true),
                 Kernel::Spread,
                 &params,
                 true,
@@ -1279,11 +1340,19 @@ mod tests {
                 false,
                 None,
             ),
-            Some(SvdLayout::Dense { terms: 1 })
+            None
         );
+        let multi_plane_60 = GridDims {
+            cells: 8 * 960 * 960 * 4,
+            planes: 8,
+            gpols: 4,
+            terms: 1,
+            tile_shape: [960, 960],
+            is_full_grid: true,
+        };
         assert_eq!(
             svd22_eligible(
-                mk_dims(960, 960, 1),
+                multi_plane_60,
                 Kernel::LinearCubeResidual,
                 &params,
                 true,
@@ -1292,7 +1361,90 @@ mod tests {
                 false,
                 None,
             ),
+            None
+        );
+        assert_eq!(
+            svd22_eligible(
+                mk_dims(960, 960, 1, true),
+                Kernel::LinearCubeResidual,
+                &params,
+                true,
+                0,
+                true,
+                false,
+                None,
+            ),
             Some(SvdLayout::Dense { terms: 1 })
+        );
+        let taylor2_data = Params {
+            term_base: 0,
+            term_count: 2,
+            psf_term_count: 0,
+            weighted: 0,
+            write_residual: 0,
+            ..Params::default()
+        };
+        assert_eq!(
+            svd22_eligible(
+                mk_dims(576, 576, 2, true),
+                Kernel::PredictAndGridResidual,
+                &taylor2_data,
+                true,
+                SVD22_MIN_CELLS,
+                true,
+                false,
+                None,
+            ),
+            Some(SvdLayout::Dense { terms: 2 })
+        );
+        // Sub-tile region >= 480^2 is NOT svd22-eligible.
+        assert_eq!(
+            svd22_eligible(
+                mk_dims(576, 576, 2, false),
+                Kernel::PredictAndGridResidual,
+                &taylor2_data,
+                true,
+                SVD22_MIN_CELLS,
+                true,
+                false,
+                None,
+            ),
+            None
+        );
+        let taylor2_psf = Params {
+            term_base: 0,
+            term_count: 2,
+            psf_term_base: 2,
+            psf_term_count: 3,
+            weighted: 0,
+            write_residual: 0,
+            ..Params::default()
+        };
+        assert_eq!(
+            svd22_eligible(
+                mk_dims(576, 576, 5, true),
+                Kernel::SpreadDataPsf,
+                &taylor2_psf,
+                true,
+                SVD22_MIN_CELLS,
+                true,
+                false,
+                None,
+            ),
+            Some(SvdLayout::Ilv28)
+        );
+        assert_eq!(
+            svd22_eligible(
+                mk_dims(576, 576, 5, false),
+                Kernel::SpreadDataPsf,
+                &taylor2_psf,
+                true,
+                SVD22_MIN_CELLS,
+                true,
+                false,
+                None,
+            ),
+            None
         );
     }
 }

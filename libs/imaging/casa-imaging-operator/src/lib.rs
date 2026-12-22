@@ -109,7 +109,7 @@ pub use runner::TaskRunner;
 pub use sample::{CfKey, Placement, SampleBlock, SampleBuffer};
 pub use spheroidal::{SPHEROIDAL_OVERSAMPLING, SPHEROIDAL_SUPPORT, Spheroidal, grdsf};
 pub use spheroidal_svd::{
-    EY21_MODES, SPHEROIDAL_SVD_EY21_MODES, SPHEROIDAL_SVD_MODES, SPHEROIDAL_SVD_RANK, SpheroidalSvd,
+    EY21_MODES, SPHEROIDAL_SVD_EY21_MODES, SPHEROIDAL_SVD_RANK, SpheroidalSvd,
 };
 pub use weighting::{
     BandwidthTaper, DensityCellRule, DensityFieldKeys, DensityGrid, DensityGridShape, DensityUv,

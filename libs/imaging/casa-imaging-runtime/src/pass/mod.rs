@@ -47,7 +47,9 @@ pub use cube_weights::{
     CubeDensityRule, CubeWeightBacking, CubeWeightStore, per_field_cube_weight_pass_bytes,
     run_per_field_cube_weight_pass,
 };
-pub use partition::{PLACEMENT_WORK, Partition, Region, Residency, WEIGHT_SUM_WORK, WaveDemand};
+pub use partition::{
+    MetalSvdAdmission, PLACEMENT_WORK, Partition, Region, Residency, WEIGHT_SUM_WORK, WaveDemand,
+};
 pub use prediction::{BlockPredictor, DeviceNoise, DomainModel, PredictionDomain};
 pub use row_work::{
     MeasuredRowWork, ModeWork, needs_row_work, row_work_pass_bytes, run_row_work_pass,
@@ -279,6 +281,8 @@ pub struct MajorCyclePass<'a> {
     /// Whether each Metal owner logs its timing when the pass ends
     /// ([`crate::Diagnostics::metal_stage_timing`]).
     pub metal_stage_timing: bool,
+    /// Admitted Metal `svd22` / `FC_SVD22_MODEL` budget tier for this pass.
+    pub metal_svd: MetalSvdAdmission,
     /// The run's kept imaging weights, which a single-wave pass over one
     /// image domain fills or reads ([`WeightCache`]).
     pub weights: Option<&'a WeightCache>,

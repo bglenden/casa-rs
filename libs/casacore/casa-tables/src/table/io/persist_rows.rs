@@ -210,6 +210,23 @@ impl<'a> TablePatch<'a> {
         )
     }
 
+    /// Stage a newly added tiled column with same-sized sparse `.tsm` files
+    /// without publishing it in `table.dat` until the caller commits.
+    #[doc(hidden)]
+    pub fn stage_tiled_column_clone_sparse(
+        &mut self,
+        source_column: &str,
+        target_column: &str,
+        target_data_manager_name: &str,
+    ) -> Result<super::StagedTiledColumnClone, TableError> {
+        self.table.stage_added_tiled_column_clone_sparse(
+            source_column,
+            target_column,
+            target_data_manager_name,
+            self.write_lock,
+        )
+    }
+
     /// Directly patch a 2-D `Complex32` channel window in an eligible
     /// single-column `TiledShapeStMan` or `TiledColumnStMan` manager without
     /// allocating full-cell `ArrayValue` buffers or rewriting `table.dat`.

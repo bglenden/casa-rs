@@ -784,6 +784,7 @@ pub fn try_run_on(
         native_spacing_hz: run.native_spacing_hz,
         backend: run.backend,
         metal_stage_timing: false,
+        metal_svd: casa_imaging_runtime::pass::MetalSvdAdmission::GridAndModel,
         weights: run.weights,
         cube_weights: None,
         chunk_placements: run.chunk_placements,

@@ -18,7 +18,32 @@ fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> Result<(), Storage
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> Result<(), StorageError> {
+    use std::os::windows::fs::FileExt;
+
+    while !buf.is_empty() {
+        match file.seek_read(buf, offset) {
+            Ok(0) => {
+                return Err(StorageError::Io(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "failed to fill whole buffer",
+                )));
+            }
+            Ok(read) => {
+                offset = offset.checked_add(read as u64).ok_or_else(|| {
+                    StorageError::FormatMismatch("packed bool file offset overflowed".into())
+                })?;
+                buf = &mut buf[read..];
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(StorageError::Io(err)),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> Result<(), StorageError> {
     let mut handle = file;
     handle.seek(SeekFrom::Start(offset))?;
@@ -170,7 +195,7 @@ fn read_cube_packed_bools(
             let actual_chan = (ch_lo + t_chan).min(channels) - ch_lo;
             let chunk_bytes = (actual_chan * axis0) / 8;
             let dst_chan_off = (ch_lo * axis0) / 8;
-            if chan_tiles == 1 && tile_rows.len() == t_row {
+            if chan_tiles == 1 && tile_row_stride == row_bytes && tile_rows.len() == t_row {
                 let is_contiguous_out = tile_rows
                     .windows(2)
                     .all(|w| w[1].0 == w[0].0 + 1 && w[1].1 == w[0].1 + 1);
@@ -406,5 +431,111 @@ mod tests {
             after.as_slice_memory_order().unwrap(),
             &[true, true, true, false, false, false, true, true, true]
         );
+    }
+}
+
+#[cfg(test)]
+mod read_regression_tests {
+    use crate::schema::{ColumnSchema, TableSchema};
+    use crate::table::{DataManagerKind, Table, TableOptions};
+    use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, Value};
+    use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+
+    fn make_flag_table(
+        shape: [usize; 2],
+        tile: [usize; 3],
+        rows: usize,
+    ) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flags.table");
+        let schema = TableSchema::new(vec![ColumnSchema::array_variable(
+            "FLAG",
+            PrimitiveType::Bool,
+            Some(2),
+        )])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        let elems = shape[0] * shape[1];
+        for r in 0..rows {
+            let vals: Vec<bool> = (0..elems).map(|i| (13 * r + 7 * i) % 3 == 0).collect();
+            let arr = ArrayD::from_shape_vec(IxDyn(&shape).f(), vals).unwrap();
+            table
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "FLAG",
+                    Value::Array(ArrayValue::Bool(arr)),
+                )]))
+                .unwrap();
+        }
+        let opts = TableOptions::new(&path)
+            .with_data_manager(DataManagerKind::TiledShapeStMan)
+            .with_tile_shape(tile.to_vec());
+        table.save(opts).unwrap();
+        (dir, path)
+    }
+
+    fn unpack_row(row_bytes: &[u8], elems: usize) -> Vec<bool> {
+        (0..elems)
+            .map(|bit| ((row_bytes[bit >> 3] >> (bit & 7)) & 1) != 0)
+            .collect()
+    }
+
+    fn assert_packed_matches_unpacked(table: &Table, shape: [usize; 2], rows: &[usize]) {
+        let acc = table.column_accessor("FLAG").unwrap();
+        let packed = acc.read_packed_bool_bits_uncached(rows).unwrap().unwrap();
+        let Some(ArrayValue::Bool(unpacked)) = acc.packed_2d_cells_uncached(rows).unwrap() else {
+            panic!("expected unpacked Bool");
+        };
+        let elems = shape[0] * shape[1];
+        assert_eq!(packed.shape(), [shape[0], shape[1], rows.len()]);
+        assert_eq!(packed.row_bytes(), elems / 8);
+        let flat = unpacked.as_slice_memory_order().unwrap();
+        for slot in 0..rows.len() {
+            let expected = &flat[slot * elems..(slot + 1) * elems];
+            assert_eq!(
+                unpack_row(packed.row(slot), elems),
+                expected,
+                "mismatch at slot {slot} (row {}) for shape {shape:?}",
+                rows[slot]
+            );
+            assert_eq!(
+                packed.count_row_ones(slot),
+                expected.iter().filter(|&&b| b).count()
+            );
+        }
+    }
+
+    #[test]
+    fn packed_bool_read_handles_padded_channel_tile_exact_reproducer() {
+        let shape = [4, 8];
+        let (_dir, path) = make_flag_table(shape, [4, 16, 3], 6);
+        let table = Table::open(TableOptions::new(&path)).unwrap();
+        // Full contiguous tiles (previously corrupted row 1+ with tile padding).
+        assert_packed_matches_unpacked(&table, shape, &[0, 1, 2, 3, 4, 5]);
+        assert_packed_matches_unpacked(&table, shape, &[0, 1, 2]);
+        assert_packed_matches_unpacked(&table, shape, &[3, 4, 5]);
+        // Partial-tile, shuffled, duplicate, and end-tile subsets.
+        assert_packed_matches_unpacked(&table, shape, &[0, 1]);
+        assert_packed_matches_unpacked(&table, shape, &[4, 5]);
+        assert_packed_matches_unpacked(&table, shape, &[5, 2, 0, 4, 1, 3]);
+        assert_packed_matches_unpacked(&table, shape, &[0, 0, 1, 2, 2, 5, 5]);
+    }
+
+    #[test]
+    fn packed_bool_read_handles_wider_channel_tile_and_partial_end_tiles() {
+        for (shape, tile, nrows) in [
+            ([4, 16], [4, 32, 4], 10usize),
+            ([4, 10], [4, 4, 3], 8usize),
+            ([4, 16], [4, 16, 4], 10usize),
+        ] {
+            let (_dir, path) = make_flag_table(shape, tile, nrows);
+            let table = Table::open(TableOptions::new(&path)).unwrap();
+            let all_rows: Vec<usize> = (0..nrows).collect();
+            assert_packed_matches_unpacked(&table, shape, &all_rows);
+            assert_packed_matches_unpacked(&table, shape, &[0, 1]);
+            assert_packed_matches_unpacked(&table, shape, &[nrows - 2, nrows - 1]);
+            let shuffled: Vec<usize> = (0..nrows).rev().collect();
+            assert_packed_matches_unpacked(&table, shape, &shuffled);
+            assert_packed_matches_unpacked(&table, shape, &[0, 0, 2, 2, nrows - 1, 1, nrows - 1]);
+        }
     }
 }

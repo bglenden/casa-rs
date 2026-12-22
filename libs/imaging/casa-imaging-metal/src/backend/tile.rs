@@ -14,12 +14,9 @@ const MAX_FINE_BINS: usize = MAX_FINE_ROWS * MAX_FINE_ROWS;
 /// single-pass `FC_TILED` on large DRAM-bound grids above
 /// [`DEFAULT_TILE_THRESHOLD_BYTES`]).
 ///
-/// On `m14_ab_probe.rs` real inner-UV ring skew (`#488`, `ilv46=0`, zero
-/// barriers, zero `slot.out` roundtrip, `nrms=0.00e0`), `t512_wMAX` cut `MC1`
-/// by `-29.8%`, `MC2_Residual_1pass` by `-23.8%`, and `MC6_PredictAndGrid` by
-/// `-23.5%` (72 tiles, `1.47×` max overlap vs `2.02×` at `256²`). Keeping
-/// [`DEFAULT_TILE_THRESHOLD_BYTES`] at `32 MiB` keeps smaller grids untiled
-/// while `3c129` (`[3004, 5833]`) runs single-pass `512²`.
+/// Keeping [`DEFAULT_TILE_THRESHOLD_BYTES`] at `32 MiB` keeps smaller grids
+/// untiled while `3c129` (`[3004, 5833]`) runs single-pass `512²` with zero
+/// inter-tile barriers.
 pub const DEFAULT_TILE_DIM: u32 = 512;
 
 /// Default per-plane active `lo` accumulator byte threshold (`32 MiB`) used to
@@ -27,25 +24,15 @@ pub const DEFAULT_TILE_DIM: u32 = 512;
 /// SLC-resident grids.
 pub const DEFAULT_TILE_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
 
-/// Default active grid byte budget per concurrent UV-tile wave (`u64::MAX` =
-/// zero inter-tile barriers).
-///
-/// Spatially disjoint UV tiles never touch the same grid cell, so barriers
-/// between tile waves are only an SLC hint. Gate 0 M14 Wave 2A on Apple M4
-/// measured `t256_wMAX` (`0` barriers) `-17.5% to -18.6%` faster on `MC1`
-/// (`SpreadDataPsf`) and `-5.9% to -7.0%` faster on `MC2` (`Residual`) vs
-/// `5 MiB` (`wave_tiles = 2`) while preserving tile-ordered SLC locality.
-pub const DEFAULT_SLC_WAVE_BYTES: u64 = u64::MAX;
-
 /// Default minimum sample count in a large-support table bucket before
 /// splitting into up to 25 `(table, oy * fine_rows + ox)` sub-buckets.
 pub const DEFAULT_FINE_BUCKET_MIN_LEN: usize = 4096;
 
 /// Runtime specialization and UV-tiling knobs for [`super::MetalBackend`].
 ///
-/// Defaults match the M14 Wave 2B configuration. Callers (such as Gate 0
-/// probes) may override fields via [`super::MetalBackend::with_tuning`] to A/B
-/// test each optimization independently without environment variables.
+/// Defaults match the M14 Wave 2B configuration. Callers may override fields
+/// via [`super::MetalBackend::with_tuning`] to A/B test each optimization
+/// independently without environment variables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MetalTuning {
     /// Square UV-tile side length in complex cells (`0` disables UV-tiling).
@@ -53,8 +40,6 @@ pub struct MetalTuning {
     /// Minimum per-plane active `lo` byte size before UV-tiling activates.
     /// Setting `0` also permits UV-tiling on separable grids in tests.
     pub tile_threshold_bytes: u64,
-    /// Target active `lo` bytes per concurrent UV-tile wave in SLC.
-    pub slc_wave_bytes: u64,
     /// Minimum samples in a large-support table bucket before `(table, fine)`
     /// sub-bucketing (`usize::MAX` disables sub-bucketing).
     pub fine_bucket_min_len: usize,
@@ -83,14 +68,13 @@ impl Default for MetalTuning {
         Self {
             tile_dim: DEFAULT_TILE_DIM,
             tile_threshold_bytes: DEFAULT_TILE_THRESHOLD_BYTES,
-            slc_wave_bytes: DEFAULT_SLC_WAVE_BYTES,
             fine_bucket_min_len: DEFAULT_FINE_BUCKET_MIN_LEN,
             enable_cache_tap: true,
             enable_ilv28: true,
             enable_ilv46: true,
             enable_uint_addr: true,
             enable_svd_spheroidal: true,
-            svd_min_cells: super::svd_grid::SVD22_MIN_CELLS,
+            svd_min_cells: crate::svd_budget::SVD22_MIN_CELLS,
         }
     }
 }
@@ -98,7 +82,6 @@ impl Default for MetalTuning {
 /// One UV-tile dispatch bucket referencing `slot.tile_order[offset..offset + len]`.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct TileBucket {
-    pub(super) tile_id: u32,
     pub(super) clip_low: [u32; 2],
     pub(super) clip_high: [u32; 2],
     pub(super) bucket: Bucket,
@@ -108,7 +91,6 @@ pub(super) struct TileBucket {
 #[derive(Default)]
 pub(super) struct TilePlan {
     pub(super) active: bool,
-    pub(super) wave_tiles: usize,
     pub(super) total_indices: usize,
     pub(super) buckets: Vec<TileBucket>,
 }
@@ -116,7 +98,6 @@ pub(super) struct TilePlan {
 impl TilePlan {
     pub(super) fn clear(&mut self) {
         self.active = false;
-        self.wave_tiles = 1;
         self.total_indices = 0;
         self.buckets.clear();
     }
@@ -373,7 +354,6 @@ pub(super) struct TileConfig {
     pub(super) active_terms: u32,
     pub(super) psf_active_terms: u32,
     pub(super) all_separable: bool,
-    pub(super) is_ilv46: bool,
     pub(super) tuning: MetalTuning,
     pub(super) write_residual: bool,
 }
@@ -413,26 +393,6 @@ impl TileConfig {
             return false;
         }
         self.lo_bytes() > self.tuning.tile_threshold_bytes
-    }
-
-    fn wave_tiles(self) -> usize {
-        let side = u64::from(self.tuning.tile_dim);
-        let tile_cells = side * side;
-        let lo_bytes = if self.is_ilv46 {
-            let data_u32 = u64::from(self.active_terms) * 2;
-            let psf_u32 = u64::from(self.psf_active_terms) * 2;
-            tile_cells * (data_u32 + psf_u32) * 4
-        } else {
-            let terms = u64::from(self.active_terms + self.psf_active_terms);
-            tile_cells * u64::from(self.gpols) * terms * 8
-        };
-        if self.tuning.slc_wave_bytes == u64::MAX {
-            return usize::MAX;
-        }
-        self.tuning
-            .slc_wave_bytes
-            .checked_div(lo_bytes)
-            .map_or(1, |n| n.max(1).min(usize::MAX as u64) as usize)
     }
 }
 
@@ -586,7 +546,6 @@ pub(super) fn build_tile_plan(
         );
         for b in tmp_buckets.drain(..) {
             plan.buckets.push(TileBucket {
-                tile_id: tid as u32,
                 clip_low,
                 clip_high,
                 bucket: b,
@@ -596,7 +555,6 @@ pub(super) fn build_tile_plan(
     scratch.tmp_buckets = tmp_buckets;
     scratch.tile_indices = tile_indices;
     plan.active = !plan.buckets.is_empty();
-    plan.wave_tiles = cfg.wave_tiles();
     plan.total_indices = total_overlaps;
 }
 
@@ -816,34 +774,6 @@ mod tests {
     }
 
     #[test]
-    fn wave_tiles_unbounded_when_slc_wave_bytes_is_max() {
-        let cfg = TileConfig {
-            kernel: super::super::Kernel::SpreadDataPsf,
-            tile_shape: [2971, 5833],
-            planes: 1,
-            gpols: 1,
-            active_terms: 2,
-            psf_active_terms: 3,
-            all_separable: false,
-            is_ilv46: true,
-            tuning: MetalTuning {
-                tile_dim: 256,
-                ..MetalTuning::default()
-            },
-            write_residual: false,
-        };
-        assert_eq!(cfg.wave_tiles(), usize::MAX);
-        let limited = TileConfig {
-            tuning: MetalTuning {
-                slc_wave_bytes: 5 * 1024 * 1024,
-                ..cfg.tuning
-            },
-            ..cfg
-        };
-        assert_eq!(limited.wave_tiles(), 2);
-    }
-
-    #[test]
     fn push_block_tiles_emits_only_active_diagonal_tiles() {
         let dims = super::super::fixed::GridDims {
             cells: 512 * 512,
@@ -851,6 +781,7 @@ mod tests {
             gpols: 1,
             terms: 1,
             tile_shape: [512, 512],
+            is_full_grid: true,
         };
         let mut meta = super::super::fixed::FixedMeta::new(dims);
         // 4x4 grid of 128x128 tiles: mark only tile (0, 0) and tile (3, 3).

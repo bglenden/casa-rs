@@ -3,11 +3,12 @@
 //! dispatch for [`MetalBackend`].
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use casa_imaging_operator::{DeviceFailure, OperatorError};
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
-    MTLBarrierScope, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
+    MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
     MTLComputeCommandEncoder, MTLDispatchType, MTLSize,
 };
 
@@ -26,7 +27,7 @@ impl MetalBackend {
         slot: usize,
         kernel: Kernel,
         grid: Option<&std::sync::Arc<MetalGrid>>,
-        model_buf: Option<&Buffer>,
+        model: Option<&super::fixed::ModelCopy>,
         native: Option<&Buffer>,
         dirty: &crate::records::DirtyBatch,
         bounds: &super::fixed::BlockBounds,
@@ -42,11 +43,29 @@ impl MetalBackend {
         };
         let mut dispatch_params = *params;
         dispatch_params.ilv28 = layout_code;
+        let svd_model = if use_fixed
+            && layout_code >= super::svd_grid::SVD22_CODE_ILV28
+            && matches!(kernel, Kernel::Residual | Kernel::PredictAndGridResidual)
+        {
+            let active_grid_bytes = grid.map_or(0, |g| {
+                g.lock_meta()
+                    .svd
+                    .as_ref()
+                    .map_or(0, super::svd_grid::SvdGridState::device_bytes)
+            });
+            match model {
+                Some(m) => self.ensure_svd_model(kernel, m, &dispatch_params, active_grid_bytes)?,
+                None => None,
+            }
+        } else {
+            None
+        };
         self.commit(
             slot,
             kernel,
             grid.map(std::sync::Arc::as_ref),
-            model_buf,
+            model.map(|m| &m.buffer),
+            svd_model,
             native,
             dispatch_params,
             range,
@@ -62,12 +81,14 @@ impl MetalBackend {
         Ok(used_twosum)
     }
 
-    /// Retire every ring slot, wait on pending folds/publishes, and check the
-    /// fixed-point overflow guard.
+    /// Retire every ring slot, wait on pending folds/publishes, drain any
+    /// sparse `svd22` `hi_hash`, check the fixed-point overflow guard, and
+    /// poison `grid` if any error occurred.
     pub(super) fn drain_run_slots(
         &mut self,
         block: &casa_imaging_operator::SampleBlock<'_>,
         readback: &mut super::Readback<'_>,
+        grid: Option<&Arc<MetalGrid>>,
     ) -> Result<(), OperatorError> {
         let mut drained = Ok(());
         for slot in 0..crate::RING {
@@ -80,15 +101,121 @@ impl MetalBackend {
         if drained.is_ok() {
             drained = folds;
         }
-        let published = self.wait_publish();
+        let published = self.wait_publish_with(drained.is_ok());
         if drained.is_ok() {
             drained = published;
+        }
+        if let Some(g) = grid {
+            let hi = self.drain_grid_svd_hi(g);
+            if drained.is_ok() {
+                drained = hi;
+            }
         }
         let overflow = self.check_overflow_flag();
         if drained.is_ok() {
             drained = overflow;
         }
+        if let Err(err) = &drained
+            && let Some(g) = grid
+        {
+            g.poison(err.clone());
+        }
         drained
+    }
+
+    /// Flush any deferred compensated folds, wait for every dispatch still
+    /// running, drain sparse `svd22` `hi_hash` / check overflow, poison any
+    /// failed grid generation, and report the first error.
+    ///
+    /// # Errors
+    ///
+    /// [`OperatorError::Device`] when a dispatch failed on the device.
+    pub fn complete(&mut self) -> Result<(), OperatorError> {
+        let tracked_grid = self.publish_tracker.grid.clone().or_else(|| {
+            self.pending_publish
+                .as_ref()
+                .map(|(_, g, _, _)| Arc::clone(g))
+        });
+        let mut result = self.flush_folds(true).map(|_| ());
+        if result.is_ok() {
+            result = self.flush_fixed_publishes();
+        }
+        for slot in 0..crate::RING {
+            let waited = self.wait(slot).map(|_| ());
+            if result.is_ok() {
+                result = waited;
+            }
+        }
+        let folds = self.wait_folds();
+        if result.is_ok() {
+            result = folds;
+        }
+        let aux = self.wait_aux();
+        if result.is_ok() {
+            result = aux;
+        }
+        let noise = self.wait_noise();
+        if result.is_ok() {
+            result = noise;
+        }
+        let published = self.wait_publish_with(result.is_ok());
+        if result.is_ok() {
+            result = published;
+        }
+        if let Some(grid) = &tracked_grid {
+            let hi = self.drain_grid_svd_hi(grid);
+            if result.is_ok() {
+                result = hi;
+            }
+        }
+        let overflow = self.check_overflow_flag();
+        if result.is_ok() {
+            result = overflow;
+        }
+        if let Err(err) = &result
+            && let Some(grid) = &tracked_grid
+        {
+            grid.poison(err.clone());
+        }
+        self.last_committed = None;
+        self.active_svd_model_bytes = 0;
+        self.usage.failed |= result.is_err();
+        result
+    }
+
+    pub(super) fn wait_aux(&mut self) -> Result<(), OperatorError> {
+        let Some(Command(command)) = self.aux_command.take() else {
+            return Ok(());
+        };
+        let started = std::time::Instant::now();
+        command.waitUntilCompleted();
+        self.usage.wait += started.elapsed();
+        if self.stage_timing {
+            self.usage.completed(&command, false);
+        }
+        if command.status() == MTLCommandBufferStatus::Error {
+            let code = command.error().map_or(-1, |error| error.code() as i64);
+            return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
+        }
+        Ok(())
+    }
+
+    /// Wait for the last cell noise's command, if any.
+    pub(super) fn wait_noise(&mut self) -> Result<(), OperatorError> {
+        let Some(Command(command)) = self.noise_command.take() else {
+            return Ok(());
+        };
+        let started = std::time::Instant::now();
+        command.waitUntilCompleted();
+        self.usage.wait += started.elapsed();
+        if self.stage_timing {
+            self.usage.completed(&command, false);
+        }
+        if command.status() == MTLCommandBufferStatus::Error {
+            let code = command.error().map_or(-1, |error| error.code() as i64);
+            return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
+        }
+        Ok(())
     }
 
     /// Encode and commit `kernel` over all W-plane support buckets (or native
@@ -101,6 +228,7 @@ impl MetalBackend {
         kernel: Kernel,
         grid: Option<&MetalGrid>,
         model: Option<&Buffer>,
+        svd_model: Option<std::sync::Arc<super::svd_model::SvdModelCopy>>,
         native: Option<&Buffer>,
         mut params: Params,
         range: Range<usize>,
@@ -138,7 +266,7 @@ impl MetalBackend {
             params.batch_offset = u32::try_from(range.start).expect("a batch fits u32 indices");
         }
         let batch = &self.batch;
-        let overflow_flag = &self.overflow_flag;
+        let overflow_flag = self.overflow_flag.as_ref();
         let tuning = self.tuning;
         let slot = &mut self.ring[slot_index];
         let grid_floats_ok = if let Some((_, lo_elems, _)) = &svd_binding {
@@ -152,6 +280,7 @@ impl MetalBackend {
         let svd_has_hi = svd_binding
             .as_ref()
             .is_some_and(|(b, _, _)| b.has_dense_hi());
+        let svd_model_active = svd_active && svd_model.is_some();
         let use_tiled = !svd_active && slot.tile_plan.active && kernel != Kernel::NativeModel;
         let any_cache_tap = !use_tiled
             && !svd_active
@@ -164,24 +293,19 @@ impl MetalBackend {
                 | (u32::from(uint_addr) << 5)
                 | (u32::from(params.write_residual != 0) << 6));
         let kidx = kernel as usize;
-        if (self.logged_dispatch_mask[kidx] & log_bit) == 0 && kernel != Kernel::NativeModel {
-            self.logged_dispatch_mask[kidx] |= log_bit;
-            let wave_tiles = if use_tiled {
-                let n = tiled_wave_tiles(params, tuning);
-                if n == usize::MAX { 0 } else { n }
-            } else {
-                0
-            };
+        let midx = (usize::from(svd_model_active) << 1) | usize::from(svd_has_hi);
+        if (self.logged_dispatch_mask[midx][kidx] & log_bit) == 0 && kernel != Kernel::NativeModel {
+            self.logged_dispatch_mask[midx][kidx] |= log_bit;
             tracing::info!(
                 kernel = kernel_name(kernel),
                 tile_shape = ?params.tile_shape,
                 tiled = use_tiled,
                 tile_dim = tuning.tile_dim,
-                wave_tiles,
                 ilv28 = params.ilv28 == 1,
                 ilv46 = params.ilv28 == 2,
                 svd22 = svd_active,
                 svd22_has_hi = svd_has_hi,
+                svd22_model = svd_model_active,
                 uint_addr,
                 cache_tap = any_cache_tap,
                 write_residual = params.write_residual != 0,
@@ -234,7 +358,9 @@ impl MetalBackend {
                     native,
                     batch,
                     overflow_flag,
-                    svd_binding.as_ref().map(|(b, _, t)| (b.as_ref(), *t)),
+                    svd_binding
+                        .as_ref()
+                        .map(|(b, _, t)| (b.as_ref(), *t, svd_model.as_deref())),
                 );
                 let single_route = params.gpols == 1
                     && params.adjoint[0].count <= 1
@@ -260,7 +386,6 @@ impl MetalBackend {
                         single_route,
                         fixed_point && accumulating,
                         uint_addr,
-                        tuning,
                     )?;
                 } else {
                     for &bucket in &slot.buckets {
@@ -278,6 +403,7 @@ impl MetalBackend {
                             uint_addr,
                             false,
                             svd_has_hi,
+                            svd_model_active,
                         )?;
                     }
                 }
@@ -309,27 +435,6 @@ const fn kernel_name(kernel: Kernel) -> &'static str {
         Kernel::NativeModel => "native_model",
         Kernel::NativeResidual => "native_residual",
     }
-}
-
-fn tiled_wave_tiles(params: Params, tuning: super::tile::MetalTuning) -> usize {
-    let side = u64::from(tuning.tile_dim);
-    let tile_cells = side * side;
-    let is_ilv46 = params.ilv28 == 2;
-    let lo_bytes = if is_ilv46 {
-        let data_u32 = u64::from(params.term_count) * 2;
-        let psf_u32 = u64::from(params.psf_term_count) * 2;
-        tile_cells * (data_u32 + psf_u32) * 4
-    } else {
-        let terms = u64::from(params.term_count + params.psf_term_count);
-        tile_cells * u64::from(params.gpols) * terms * 8
-    };
-    if tuning.slc_wave_bytes == u64::MAX {
-        return usize::MAX;
-    }
-    tuning
-        .slc_wave_bytes
-        .checked_div(lo_bytes)
-        .map_or(1, |n| n.max(1).min(usize::MAX as u64) as usize)
 }
 
 #[inline]
@@ -373,14 +478,18 @@ fn bind_common_buffers(
     native: Option<&Buffer>,
     batch: &Buffer,
     overflow_flag: &Buffer,
-    svd_binding: Option<(&super::svd_grid::SvdBuffers, &Buffer)>,
+    svd_binding: Option<(
+        &super::svd_grid::SvdBuffers,
+        &Buffer,
+        Option<&super::svd_model::SvdModelCopy>,
+    )>,
 ) {
     bind_buffer(encoder, &kernel_state.table_buffer, 3);
     bind_buffer(encoder, &kernel_state.rows.buffer, 4);
     bind_buffer(encoder, &kernel_state.dense.buffer, 5);
     bind_buffer(encoder, &slot.order, 11);
     if let Some(grid) = grid {
-        if let Some((svd_bufs, table_buf)) = svd_binding {
+        if let Some((svd_bufs, table_buf, svd_model)) = svd_binding {
             bind_buffer(encoder, &svd_bufs.lo, 13);
             match &svd_bufs.hi {
                 super::svd_hi::SvdHiBuffers::Dense { hi } => {
@@ -397,6 +506,11 @@ fn bind_common_buffers(
                 }
             }
             bind_buffer(encoder, table_buf, 18);
+            if let Some(msvd) = svd_model {
+                bind_buffer(encoder, &msvd.buffer, 22);
+            } else {
+                bind_buffer(encoder, overflow_flag, 22);
+            }
         } else {
             let comp_bytes = grid.dims.comp_floats() * size_of::<f32>();
             bind_buffer_offset(encoder, &grid.buffer, comp_bytes, 13);
@@ -495,21 +609,9 @@ fn dispatch_tiled_waves(
     single_route: bool,
     fixed_point: bool,
     uint_addr: bool,
-    tuning: super::tile::MetalTuning,
 ) -> Result<(), OperatorError> {
     bind_buffer(encoder, &slot.tile_order, 11);
-    let wave_tiles = tiled_wave_tiles(params, tuning);
-    let mut wave_seen = 0_usize;
-    let mut last_tile: Option<u32> = None;
     for tb in &slot.tile_plan.buckets {
-        if last_tile != Some(tb.tile_id) {
-            if wave_seen >= wave_tiles {
-                encoder.memoryBarrierWithScope(MTLBarrierScope::Buffers);
-                wave_seen = 0;
-            }
-            last_tile = Some(tb.tile_id);
-            wave_seen += 1;
-        }
         let mut tparams = params;
         tparams.uv_clip_low = tb.clip_low;
         tparams.uv_clip_high = tb.clip_high;
@@ -527,28 +629,23 @@ fn dispatch_tiled_waves(
             uint_addr,
             true,
             false,
+            false,
         )?;
     }
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn encode_bucket(
+fn select_kernel_kind(
     device: &crate::device::Device,
-    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     kernel: Kernel,
     bucket: Bucket,
-    mut params: Params,
-    has_ramp: bool,
-    half_plane: bool,
+    params: Params,
     single_route: bool,
     fixed_point: bool,
-    accumulating: bool,
-    uint_addr: bool,
     tiled: bool,
-    svd22_has_hi: bool,
-) -> Result<(), OperatorError> {
-    let is_svd22 = fixed_point && params.ilv28 >= super::svd_grid::SVD22_CODE_ILV28;
+    is_svd22: bool,
+) -> (Option<[u32; 2]>, Option<KernelKind>, KernelKind) {
     let hot_tile = bucket.hot_tile.filter(|_| {
         !tiled
             && !is_svd22
@@ -573,8 +670,11 @@ fn encode_bucket(
             Kernel::Spread => KernelKind::SpreadSvd22,
             Kernel::SpreadDataPsf => KernelKind::SpreadDataPsfSvd22,
             Kernel::Residual => KernelKind::ResidualSvd22,
+            Kernel::PredictAndGridResidual => KernelKind::PredictAndGridResidualSvd22,
             Kernel::LinearCubeResidual => KernelKind::LinearCubeResidualSvd22,
-            _ => unreachable!("svd22 gated to Spread/SpreadDataPsf/Residual/LinearCubeResidual"),
+            _ => unreachable!(
+                "svd22 gated to Spread/SpreadDataPsf/Residual/PredictAndGridResidual/LinearCubeResidual"
+            ),
         }
     } else {
         hot_kind.unwrap_or(match (kernel, bucket.single, bucket.separable) {
@@ -594,6 +694,37 @@ fn encode_bucket(
             (Kernel::NativeModel, _, _) => unreachable!("handled by caller"),
         })
     };
+    (hot_tile, hot_kind, kind)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_bucket(
+    device: &crate::device::Device,
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    kernel: Kernel,
+    bucket: Bucket,
+    mut params: Params,
+    has_ramp: bool,
+    half_plane: bool,
+    single_route: bool,
+    fixed_point: bool,
+    accumulating: bool,
+    uint_addr: bool,
+    tiled: bool,
+    svd22_has_hi: bool,
+    svd22_model: bool,
+) -> Result<(), OperatorError> {
+    let is_svd22 = fixed_point && params.ilv28 >= super::svd_grid::SVD22_CODE_ILV28;
+    let (hot_tile, hot_kind, kind) = select_kernel_kind(
+        device,
+        kernel,
+        bucket,
+        params,
+        single_route,
+        fixed_point,
+        tiled,
+        is_svd22,
+    );
     let bucket_ramped = has_ramp && !bucket.separable && !is_svd22;
     let use_cache_tap = bucket.cache_tap
         && !bucket.single
@@ -615,6 +746,7 @@ fn encode_bucket(
         tiled,
         is_svd22,
         svd22_has_hi,
+        svd22_model,
     );
     let pipeline = device.pipeline(key);
     params.samples = bucket.len as u32;
@@ -761,6 +893,10 @@ fn encode_bucket(
 
 impl MetalBackend {
     pub(super) fn wait_publish(&mut self) -> Result<(), OperatorError> {
+        self.wait_publish_with(true)
+    }
+
+    pub(super) fn wait_publish_with(&mut self, prior_ok: bool) -> Result<(), OperatorError> {
         let Some((Command(cmd), grid, svd_publish, target_gen)) = self.pending_publish.take()
         else {
             return Ok(());
@@ -771,24 +907,59 @@ impl MetalBackend {
         if self.stage_timing {
             self.usage.completed(&cmd, true);
         }
-        if cmd.status() == objc2_metal::MTLCommandBufferStatus::Error {
+        if cmd.status() == MTLCommandBufferStatus::Error {
             let code = cmd.error().map_or(-1, |e| e.code() as i64);
-            return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
+            let err = OperatorError::Device(DeviceFailure::CommandFailed { code });
+            grid.poison(err.clone());
+            return Err(err);
+        }
+        if let Err(err) = self.check_overflow_flag() {
+            grid.poison(err.clone());
+            return Err(err);
         }
         let svd_result = if let Some(info) = svd_publish {
-            super::svd_hi::finish_svd_publish(self.device, &grid, info)
+            super::svd_hi::finish_svd_publish(
+                self.device,
+                &grid,
+                info,
+                self.svd_budget,
+                self.active_svd_model_bytes,
+            )
         } else {
             Ok(())
         };
         let mut meta = grid.lock_meta();
-        meta.published_gen = meta.published_gen.max(target_gen);
-        svd_result
+        if let Err(err) = svd_result {
+            meta.poisoned.get_or_insert(err.clone());
+            return Err(err);
+        }
+        if prior_ok && meta.poisoned.is_none() {
+            meta.published_gen = meta.published_gen.max(target_gen);
+        }
+        Ok(())
+    }
+
+    pub(super) fn drain_grid_svd_hi(&self, grid: &Arc<MetalGrid>) -> Result<(), OperatorError> {
+        let mut meta = grid.lock_meta();
+        let Some(svd_state) = meta.svd.as_mut() else {
+            return Ok(());
+        };
+        if let Err(err) = super::svd_hi::drain_hi_log(svd_state) {
+            meta.poisoned.get_or_insert(err.clone());
+            return Err(err);
+        }
+        Ok(())
     }
 
     pub(super) fn check_overflow_flag(&mut self) -> Result<(), OperatorError> {
-        let flag = &mut self.overflow_flag;
+        let flag = self.overflow_flag.as_ref();
         if flag.slice::<u32>(1)[0] != 0 {
-            flag.slice_mut::<u32>(1)[0] = 0;
+            // SAFETY: callers have waited for all GPU commands writing `overflow_flag`,
+            // and `self` owns the backend exclusively; any cloned `Arc` held by a
+            // `defer_cells_wait` closure only reads after `complete` or on a deferred path.
+            unsafe {
+                *flag.contents().cast::<u32>().as_ptr() = 0;
+            }
             return Err(OperatorError::Device(DeviceFailure::CommandFailed {
                 code: -2,
             }));
