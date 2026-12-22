@@ -367,7 +367,7 @@ Publishing `v1.2.3-rc10` retires RC1 through RC9 of **1.2.3**. Publishing
 drafts and immutable releases stay in place. Update active installation
 examples and links to the replacement before retiring a candidate.
 
-The [retirement workflow](../.github/workflows/retire-rcs.yml) runs from
+The [retirement workflow](https://github.com/bglenden/casa-rs/blob/main/.github/workflows/retire-rcs.yml) runs from
 the default branch after a successful Python Release tag run or a direct
 publication. It checks the replacement tag, release type, nine uploaded
 assets and GitHub’s SHA-256 values. For a receipt it also checks the commit,

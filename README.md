@@ -2,7 +2,7 @@
 
 <!-- Truth class: current descriptive -->
 
-Last updated: 2026-12-18 · [Changelog](CHANGELOG.md)
+Last updated: 2026-12-22 · [Changelog](CHANGELOG.md)
 
 ![casa-rs observatory assistant header](branding/headers/casa-rs-header.png)
 
@@ -40,10 +40,10 @@ might be of interest if:
 ## CASA coverage
 
 The [complete CASA task and tool tables](docs/casa-coverage.md) describe
-the 1.1 release candidate. Check the status of individual methods and
-parameters before porting a script. An available entry point can still
-have unreviewed modes. For a published wheel, use the documentation for
-its [release](https://github.com/bglenden/casa-rs/releases).
+the [1.1.0 release](https://github.com/bglenden/casa-rs/releases/tag/v1.1.0).
+Check the status of individual methods and parameters before porting a
+script. An available entry point can still have unreviewed modes. For a
+published wheel, use the documentation for its [release](https://github.com/bglenden/casa-rs/releases).
 
 ## 1.1 scope
 
@@ -81,7 +81,7 @@ scripts with notebook cells (20 from 1.0 plus 7 Phase-1.1 guides), from the
 first ALMA image to VLA calibration, spectral-line imaging, and polarization.
 See the [comparison notes](docs/tutorial-parity/1.1-rc1.md) for unsupported
 steps and differences from CASA, and the
-[1.1 RC1 tutorial comparison report](https://github.com/bglenden/casa-rs/blob/codex/1.1-rc1-evidence/docs/tutorial-parity/artifacts/1.1-rc1/comparison.md)
+[1.1 RC1 tutorial comparison report](https://github.com/bglenden/casa-rs/blob/eb092747a2aed5d8a7d8f8145851776beb634eb3/docs/tutorial-parity/artifacts/1.1-rc1/comparison.md)
 for per-guide verdicts, timings, and side-by-side plots.
 
 After [installing the Python package and measures data](docs/install.md),
