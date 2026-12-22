@@ -26,7 +26,7 @@ impl MetalBackend {
         slot: usize,
         kernel: Kernel,
         grid: Option<&std::sync::Arc<MetalGrid>>,
-        model_buf: Option<&Buffer>,
+        model: Option<&super::fixed::ModelCopy>,
         native: Option<&Buffer>,
         dirty: &crate::records::DirtyBatch,
         bounds: &super::fixed::BlockBounds,
@@ -42,11 +42,20 @@ impl MetalBackend {
         };
         let mut dispatch_params = *params;
         dispatch_params.ilv28 = layout_code;
+        let svd_model = if use_fixed
+            && layout_code >= super::svd_grid::SVD22_CODE_ILV28
+            && matches!(kernel, Kernel::Residual | Kernel::PredictAndGridResidual)
+        {
+            model.and_then(|m| self.ensure_svd_model(kernel, m, &dispatch_params))
+        } else {
+            None
+        };
         self.commit(
             slot,
             kernel,
             grid.map(std::sync::Arc::as_ref),
-            model_buf,
+            model.map(|m| &m.buffer),
+            svd_model,
             native,
             dispatch_params,
             range,
@@ -101,6 +110,7 @@ impl MetalBackend {
         kernel: Kernel,
         grid: Option<&MetalGrid>,
         model: Option<&Buffer>,
+        svd_model: Option<std::sync::Arc<super::svd_model::SvdModelCopy>>,
         native: Option<&Buffer>,
         mut params: Params,
         range: Range<usize>,
@@ -152,6 +162,7 @@ impl MetalBackend {
         let svd_has_hi = svd_binding
             .as_ref()
             .is_some_and(|(b, _, _)| b.has_dense_hi());
+        let svd_model_active = svd_active && svd_model.is_some();
         let use_tiled = !svd_active && slot.tile_plan.active && kernel != Kernel::NativeModel;
         let any_cache_tap = !use_tiled
             && !svd_active
@@ -164,8 +175,9 @@ impl MetalBackend {
                 | (u32::from(uint_addr) << 5)
                 | (u32::from(params.write_residual != 0) << 6));
         let kidx = kernel as usize;
-        if (self.logged_dispatch_mask[kidx] & log_bit) == 0 && kernel != Kernel::NativeModel {
-            self.logged_dispatch_mask[kidx] |= log_bit;
+        let midx = usize::from(svd_model_active);
+        if (self.logged_dispatch_mask[midx][kidx] & log_bit) == 0 && kernel != Kernel::NativeModel {
+            self.logged_dispatch_mask[midx][kidx] |= log_bit;
             let wave_tiles = if use_tiled {
                 let n = tiled_wave_tiles(params, tuning);
                 if n == usize::MAX { 0 } else { n }
@@ -182,6 +194,7 @@ impl MetalBackend {
                 ilv46 = params.ilv28 == 2,
                 svd22 = svd_active,
                 svd22_has_hi = svd_has_hi,
+                svd22_model = svd_model_active,
                 uint_addr,
                 cache_tap = any_cache_tap,
                 write_residual = params.write_residual != 0,
@@ -234,7 +247,9 @@ impl MetalBackend {
                     native,
                     batch,
                     overflow_flag,
-                    svd_binding.as_ref().map(|(b, _, t)| (b.as_ref(), *t)),
+                    svd_binding
+                        .as_ref()
+                        .map(|(b, _, t)| (b.as_ref(), *t, svd_model.as_deref())),
                 );
                 let single_route = params.gpols == 1
                     && params.adjoint[0].count <= 1
@@ -278,6 +293,7 @@ impl MetalBackend {
                             uint_addr,
                             false,
                             svd_has_hi,
+                            svd_model_active,
                         )?;
                     }
                 }
@@ -373,14 +389,18 @@ fn bind_common_buffers(
     native: Option<&Buffer>,
     batch: &Buffer,
     overflow_flag: &Buffer,
-    svd_binding: Option<(&super::svd_grid::SvdBuffers, &Buffer)>,
+    svd_binding: Option<(
+        &super::svd_grid::SvdBuffers,
+        &Buffer,
+        Option<&super::svd_model::SvdModelCopy>,
+    )>,
 ) {
     bind_buffer(encoder, &kernel_state.table_buffer, 3);
     bind_buffer(encoder, &kernel_state.rows.buffer, 4);
     bind_buffer(encoder, &kernel_state.dense.buffer, 5);
     bind_buffer(encoder, &slot.order, 11);
     if let Some(grid) = grid {
-        if let Some((svd_bufs, table_buf)) = svd_binding {
+        if let Some((svd_bufs, table_buf, svd_model)) = svd_binding {
             bind_buffer(encoder, &svd_bufs.lo, 13);
             match &svd_bufs.hi {
                 super::svd_hi::SvdHiBuffers::Dense { hi } => {
@@ -397,6 +417,11 @@ fn bind_common_buffers(
                 }
             }
             bind_buffer(encoder, table_buf, 18);
+            if let Some(msvd) = svd_model {
+                bind_buffer(encoder, &msvd.buffer, 22);
+            } else {
+                bind_buffer(encoder, overflow_flag, 22);
+            }
         } else {
             let comp_bytes = grid.dims.comp_floats() * size_of::<f32>();
             bind_buffer_offset(encoder, &grid.buffer, comp_bytes, 13);
@@ -527,28 +552,23 @@ fn dispatch_tiled_waves(
             uint_addr,
             true,
             false,
+            false,
         )?;
     }
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn encode_bucket(
+fn select_kernel_kind(
     device: &crate::device::Device,
-    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     kernel: Kernel,
     bucket: Bucket,
-    mut params: Params,
-    has_ramp: bool,
-    half_plane: bool,
+    params: Params,
     single_route: bool,
     fixed_point: bool,
-    accumulating: bool,
-    uint_addr: bool,
     tiled: bool,
-    svd22_has_hi: bool,
-) -> Result<(), OperatorError> {
-    let is_svd22 = fixed_point && params.ilv28 >= super::svd_grid::SVD22_CODE_ILV28;
+    is_svd22: bool,
+) -> (Option<[u32; 2]>, Option<KernelKind>, KernelKind) {
     let hot_tile = bucket.hot_tile.filter(|_| {
         !tiled
             && !is_svd22
@@ -573,8 +593,11 @@ fn encode_bucket(
             Kernel::Spread => KernelKind::SpreadSvd22,
             Kernel::SpreadDataPsf => KernelKind::SpreadDataPsfSvd22,
             Kernel::Residual => KernelKind::ResidualSvd22,
+            Kernel::PredictAndGridResidual => KernelKind::PredictAndGridResidualSvd22,
             Kernel::LinearCubeResidual => KernelKind::LinearCubeResidualSvd22,
-            _ => unreachable!("svd22 gated to Spread/SpreadDataPsf/Residual/LinearCubeResidual"),
+            _ => unreachable!(
+                "svd22 gated to Spread/SpreadDataPsf/Residual/PredictAndGridResidual/LinearCubeResidual"
+            ),
         }
     } else {
         hot_kind.unwrap_or(match (kernel, bucket.single, bucket.separable) {
@@ -594,6 +617,37 @@ fn encode_bucket(
             (Kernel::NativeModel, _, _) => unreachable!("handled by caller"),
         })
     };
+    (hot_tile, hot_kind, kind)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_bucket(
+    device: &crate::device::Device,
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    kernel: Kernel,
+    bucket: Bucket,
+    mut params: Params,
+    has_ramp: bool,
+    half_plane: bool,
+    single_route: bool,
+    fixed_point: bool,
+    accumulating: bool,
+    uint_addr: bool,
+    tiled: bool,
+    svd22_has_hi: bool,
+    svd22_model: bool,
+) -> Result<(), OperatorError> {
+    let is_svd22 = fixed_point && params.ilv28 >= super::svd_grid::SVD22_CODE_ILV28;
+    let (hot_tile, hot_kind, kind) = select_kernel_kind(
+        device,
+        kernel,
+        bucket,
+        params,
+        single_route,
+        fixed_point,
+        tiled,
+        is_svd22,
+    );
     let bucket_ramped = has_ramp && !bucket.separable && !is_svd22;
     let use_cache_tap = bucket.cache_tap
         && !bucket.single
@@ -615,6 +669,7 @@ fn encode_bucket(
         tiled,
         is_svd22,
         svd22_has_hi,
+        svd22_model,
     );
     let pipeline = device.pipeline(key);
     params.samples = bucket.len as u32;

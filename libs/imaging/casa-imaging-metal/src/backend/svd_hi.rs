@@ -86,6 +86,12 @@ pub(super) fn drain_hi_log(svd_state: &mut SvdGridState) -> Result<bool, Operato
     merge_and_zero_hi_hash(keys_s, vals_s, &mut svd_state.sparse_hi);
     meta_s[0] = 0;
     meta_s[1] = 0;
+    tracing::info!(
+        used,
+        overflow,
+        sparse_entries = svd_state.sparse_hi.len(),
+        "metal svd22 drained sparse hi"
+    );
     if overflow != 0 {
         svd_state.hi_overflowed = true;
         return Err(svd_hi_overflow_err());
@@ -120,6 +126,13 @@ fn drain_hi_log_shared(
     merge_and_zero_hi_hash(keys_s, vals_s, sparse_hi);
     meta_s[0] = 0;
     meta_s[1] = 0;
+    tracing::info!(
+        used,
+        overflow,
+        sparse_entries = sparse_hi.len(),
+        shared = true,
+        "metal svd22 drained sparse hi"
+    );
     if overflow != 0 {
         return Err(svd_hi_overflow_err());
     }
@@ -161,9 +174,32 @@ pub(super) fn try_promote_to_dense(
     let max_buf = device.device.maxBufferLength() as u64;
     let over_ws = working_set > 0 && allocated.saturating_add(lo_bytes) > (working_set * 3) / 4;
     if total_bytes > SVD22_DENSE_HI_TOTAL_CAP || lo_bytes > max_buf || over_ws {
+        tracing::info!(
+            kind = ?svd_state.kind,
+            planes = dims.planes,
+            tile_shape = ?dims.tile_shape,
+            entries = svd_state.sparse_hi.len(),
+            lo_bytes,
+            total_bytes,
+            allocated,
+            working_set,
+            max_buf,
+            reason = "memory_budget",
+            "metal svd22 dense hi promotion skipped"
+        );
         return Ok(false);
     }
     let Ok(mut hi_buf) = device.buffer(lo_bytes as usize) else {
+        tracing::info!(
+            kind = ?svd_state.kind,
+            planes = dims.planes,
+            tile_shape = ?dims.tile_shape,
+            entries = svd_state.sparse_hi.len(),
+            lo_bytes,
+            total_bytes,
+            reason = "alloc_failed",
+            "metal svd22 dense hi promotion skipped"
+        );
         return Ok(false);
     };
     let hi_slice = hi_buf.slice_mut::<i32>(svd_state.lo_elems);

@@ -14,6 +14,7 @@
 
 mod direct;
 mod fine_grid;
+mod linear_fast;
 mod linear_pair;
 mod prediction;
 #[cfg(test)]
@@ -1077,6 +1078,7 @@ impl SpectralResampler {
             return Ok(());
         };
         let mut fast_count = 0u64;
+        let mut stats = stats;
         if stored_cube.is_none()
             && self.try_place_uniform::<WITH_LOC>(
                 cf,
@@ -1099,6 +1101,19 @@ impl SpectralResampler {
                     stats.nearest_uniform += fast_count;
                 }
             }
+            return Ok(());
+        }
+        if self.try_place_linear_uniform::<WITH_LOC>(
+            cf,
+            operator,
+            weighting,
+            row,
+            npol,
+            (narrow_scale, stored_cube),
+            &mut placing,
+            stats.as_deref_mut(),
+            &mut sample,
+        ) {
             return Ok(());
         }
         let mut scalar_count = 0u64;

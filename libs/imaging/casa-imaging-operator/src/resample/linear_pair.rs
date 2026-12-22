@@ -147,20 +147,20 @@ impl PhaseTracker {
     }
 }
 
-struct FineCursor {
-    start: f64,
-    inc: f64,
+pub(super) struct FineCursor {
+    pub(super) start: f64,
+    pub(super) inc: f64,
     per_out: usize,
-    count: usize,
-    asc: bool,
+    pub(super) count: usize,
+    pub(super) asc: bool,
     same: bool,
-    next: usize,
+    pub(super) next: usize,
     in_p: usize,
-    plane: u32,
+    pub(super) plane: u32,
 }
 
 impl FineCursor {
-    fn compile(ax: &SpectralAxis, pair: [f64; 2], f0: f64) -> Option<(Self, usize)> {
+    pub(super) fn compile(ax: &SpectralAxis, pair: [f64; 2], f0: f64) -> Option<(Self, usize)> {
         let ni = pair[1] - pair[0];
         if ni == 0.0 || !ni.is_finite() {
             return None;
@@ -228,7 +228,7 @@ impl FineCursor {
         self.start + self.next as f64 * self.inc
     }
 
-    fn seek(&mut self, tgt: f64, strict: bool, nc: u32) {
+    pub(super) fn seek(&mut self, tgt: f64, strict: bool, nc: u32) {
         let est = ((tgt - self.start) / self.inc).floor();
         let mut n = if est > self.next as f64 + 1.0 {
             (est as usize).saturating_sub(1).min(self.count)
@@ -261,7 +261,7 @@ impl FineCursor {
     }
 
     #[inline]
-    fn advance(&mut self) {
+    pub(super) fn advance(&mut self) {
         self.next += 1;
         self.in_p += 1;
         if self.in_p == self.per_out {
@@ -652,7 +652,7 @@ fn fast_planes(ax: &SpectralAxis, nat: &[f64], nw: f64) -> Option<std::ops::Rang
 }
 
 #[inline]
-fn ch_flagged(fl: &[bool], npol: usize, ch: usize) -> bool {
+pub(super) fn ch_flagged(fl: &[bool], npol: usize, ch: usize) -> bool {
     let b = ch * npol;
     match npol {
         1 => fl[b],
@@ -663,7 +663,7 @@ fn ch_flagged(fl: &[bool], npol: usize, ch: usize) -> bool {
 }
 
 #[inline]
-fn nat_wt(ws: &[f32], npol: usize, ch: usize) -> f32 {
+pub(super) fn nat_wt(ws: &[f32], npol: usize, ch: usize) -> f32 {
     let w = (ws[ch * npol] + ws[ch * npol + npol - 1]) / 2.0;
     if !w.is_finite() || w <= 0.0 { 0.0 } else { w }
 }
@@ -805,7 +805,7 @@ fn emit_gen<const WITH_LOC: bool>(
 /// Bit-exact non-FMA NEON interpolation and weight/phasor scaling for `npol=4`
 /// (`8` `f32` values = 2 `float32x4_t` registers).
 #[inline]
-fn interp_and_scale_iquv<const HAS_PHASE: bool>(
+pub(super) fn interp_and_scale_iquv<const HAS_PHASE: bool>(
     rv_all: &[Complex32],
     b: usize,
     (el, er, rf, wt): (bool, bool, f64, f32),
@@ -952,85 +952,90 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool, const WITH_LOC
             }
             let rf = ((f - lhz) / span).clamp(0.0, 1.0);
             if int_ok {
-                let uvxy = if WITH_LOC {
-                    bounds.locate_one_xy(uvw, f)
+                let ((u, v, w), loc) = if WITH_LOC {
+                    let Some((u, v, w, l)) = bounds.locate_one_loc(uvw, f, ov) else {
+                        st.cur.advance();
+                        continue;
+                    };
+                    ((u, v, w), Some(l))
                 } else {
-                    bounds.locate_one(uvw, f).map(|(u, v, w)| (u, v, w, 0, 0))
+                    let Some((u, v, w)) = bounds.locate_one(uvw, f) else {
+                        st.cur.advance();
+                        continue;
+                    };
+                    ((u, v, w), None)
                 };
-                if let Some((u, v, w, x, y)) = uvxy {
-                    let (el, er) = (rf <= f64::EPSILON, rf >= 1.0 - f64::EPSILON);
-                    let wt = if USE_STORED {
-                        if el {
-                            wl
-                        } else if er || rf > 0.5 {
-                            wr
-                        } else {
-                            wl
-                        }
-                    } else if el {
+                let (el, er) = (rf <= f64::EPSILON, rf >= 1.0 - f64::EPSILON);
+                let wt = if USE_STORED {
+                    if el {
                         wl
-                    } else if er {
+                    } else if er || rf > 0.5 {
                         wr
                     } else {
-                        wl + (wr - wl) * rf as f32
-                    };
-                    if wt > 0.0 {
-                        let (phase, a, sc) = if HAS_PHASE {
-                            let s = f / SPEED_OF_LIGHT_M_PER_S;
-                            let phase = pfac * s;
-                            let ((cr, ci), wf) = (st.ph.phasor(st.cur.next, phase), f64::from(wt));
-                            let a = if ip.hz == f {
-                                Complex32::new(1.0, 0.0)
-                            } else {
-                                Complex32::new(
-                                    (cr * ip.conj.0 - ci * ip.conj.1) as f32,
-                                    (ci * ip.conj.0 + cr * ip.conj.1) as f32,
-                                )
-                            };
-                            (phase, a, Complex32::new((wf * cr) as f32, (wf * ci) as f32))
+                        wl
+                    }
+                } else if el {
+                    wl
+                } else if er {
+                    wr
+                } else {
+                    wl + (wr - wl) * rf as f32
+                };
+                if wt > 0.0 {
+                    let (phase, a, sc) = if HAS_PHASE {
+                        let s = f / SPEED_OF_LIGHT_M_PER_S;
+                        let phase = pfac * s;
+                        let ((cr, ci), wf) = (st.ph.phasor(st.cur.next, phase), f64::from(wt));
+                        let a = if ip.hz == f {
+                            Complex32::new(1.0, 0.0)
                         } else {
-                            (0.0, Complex32::new(1.0, 0.0), Complex32::new(wt, 0.0))
+                            Complex32::new(
+                                (cr * ip.conj.0 - ci * ip.conj.1) as f32,
+                                (ci * ip.conj.0 + cr * ip.conj.1) as f32,
+                            )
                         };
-                        interp_and_scale_iquv::<HAS_PHASE>(
-                            rv_all,
-                            b,
-                            (el, er, rf, wt),
-                            sc,
-                            &mut st.vals,
-                        );
-                        st.wts = [wt; 4];
-                        let fs = if ip.hz == f { 1.0 } else { ip.hz / f };
-                        let loc = WITH_LOC.then(|| bounds.finish_cell(u, v, x, y, ov));
-                        st.iquv_fast_count += 1;
-                        sample(
-                            Placement {
-                                u,
-                                v,
-                                w,
-                                prediction_w_positive: w > 0.0,
-                                phase,
-                                plane: st.cur.plane,
-                                spectral: 0.0,
-                                cf: key,
-                                gradient: grad,
-                            },
-                            loc,
-                            &st.vals,
-                            &st.wts,
-                            [Some((ip.plane, fs, a, ip.cf, ip.w_pos)), None],
-                        );
-                    } else if USE_STORED && st.cube_slots.is_some() && wt.is_nan() {
-                        st.partial_cache_count += 1;
-                        if !emit_gen::<WITH_LOC>(
-                            st,
-                            pl,
-                            4,
-                            (left, lhz, rhz, f, rf),
-                            (lf_ch, rf_ch),
-                            &mut sample,
-                        ) {
-                            return false;
-                        }
+                        (phase, a, Complex32::new((wf * cr) as f32, (wf * ci) as f32))
+                    } else {
+                        (0.0, Complex32::new(1.0, 0.0), Complex32::new(wt, 0.0))
+                    };
+                    interp_and_scale_iquv::<HAS_PHASE>(
+                        rv_all,
+                        b,
+                        (el, er, rf, wt),
+                        sc,
+                        &mut st.vals,
+                    );
+                    st.wts = [wt; 4];
+                    let fs = if ip.hz == f { 1.0 } else { ip.hz / f };
+                    st.iquv_fast_count += 1;
+                    sample(
+                        Placement {
+                            u,
+                            v,
+                            w,
+                            prediction_w_positive: w > 0.0,
+                            phase,
+                            plane: st.cur.plane,
+                            spectral: 0.0,
+                            cf: key,
+                            gradient: grad,
+                        },
+                        loc,
+                        &st.vals,
+                        &st.wts,
+                        [Some((ip.plane, fs, a, ip.cf, ip.w_pos)), None],
+                    );
+                } else if USE_STORED && st.cube_slots.is_some() && wt.is_nan() {
+                    st.partial_cache_count += 1;
+                    if !emit_gen::<WITH_LOC>(
+                        st,
+                        pl,
+                        4,
+                        (left, lhz, rhz, f, rf),
+                        (lf_ch, rf_ch),
+                        &mut sample,
+                    ) {
+                        return false;
                     }
                 }
             } else if !emit_gen::<WITH_LOC>(
@@ -1175,7 +1180,7 @@ fn record_fallback_reason(
 }
 
 impl SpectralResampler {
-    fn linear_axis(&self) -> Option<&SpectralAxis> {
+    pub(super) fn linear_axis(&self) -> Option<&SpectralAxis> {
         let Sampling::Interpolated(ax, Order::Linear) = &self.sampling else {
             return None;
         };

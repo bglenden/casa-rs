@@ -453,7 +453,7 @@ impl<'a> DirectRingFiller<'a> {
             self.slot,
             self.kernel,
             Some(self.grid),
-            self.model_buf.map(|m| &m.buffer),
+            self.model_buf,
             None,
             &scratch.merged_dirty,
             &scratch.merged_bounds,

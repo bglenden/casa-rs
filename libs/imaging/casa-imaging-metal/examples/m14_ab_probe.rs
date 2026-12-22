@@ -534,7 +534,7 @@ mod mac {
         }
     }
 
-    fn run_3c75_ilv28_ab() {
+    fn run_3c75_svd22_ab() {
         let routing = PolarizationRouting::compile(
             &[
                 Correlation::RR,
@@ -550,7 +550,7 @@ mod mac {
             ],
         )
         .unwrap();
-        for side in [576usize, 960] {
+        for (side, half_plane) in [(576usize, true), (576usize, false), (960usize, false)] {
             let geometry = GridGeometry::new(
                 ImageExtent {
                     shape: [side, side],
@@ -571,7 +571,16 @@ mod mac {
                 Box::new(cf),
                 GridPrecision::F32,
             );
-            let layout = op.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA_PSF);
+            let layout_dp = if half_plane {
+                op.accumulator_layout_half_plane(PlaneRange::single(0), None, ModeSet::DATA_PSF)
+            } else {
+                op.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA_PSF)
+            };
+            let layout_d = if half_plane {
+                op.accumulator_layout_half_plane(PlaneRange::single(0), None, ModeSet::DATA)
+            } else {
+                op.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA)
+            };
             let model_img = ModelImages {
                 first_plane: 0,
                 planes: vec![ModelPlane {
@@ -590,51 +599,115 @@ mod mac {
             };
             let model = op.prepare_model(&model_img, ModelPrescale::Unit).unwrap();
             let samples = make_vla_inner_ring_samples(side, 262_144, 4, 1, 0x3c75);
+            let cell_indices: Vec<u32> = (0..samples.len() as u32).collect();
+            let native_out = MetalBackend::native_cells(samples.len() * 4).unwrap();
             let kernels = DeviceKernels::new(op.cf()).unwrap();
-            let mut acc = MetalBackend::accumulator(layout).unwrap();
-            let off_ilv28 = MetalTuning {
-                enable_ilv28: false,
+            let mut acc_dp = MetalBackend::accumulator(layout_dp).unwrap();
+            let mut acc_d = MetalBackend::accumulator(layout_d).unwrap();
+            let off_svd = MetalTuning {
+                enable_svd_spheroidal: false,
                 ..MetalTuning::default()
             };
-            let on_ilv28 = MetalTuning {
-                enable_ilv28: true,
+            let on_svd = MetalTuning {
+                enable_svd_spheroidal: true,
                 ..MetalTuning::default()
             };
-            println!("\n=== 3c75_ilv28_ab side={side} (gpols=4, terms=2+3, 262K inner-ring) ===");
+            println!(
+                "\n=== 3c75_svd22_ab side={side} hp={half_plane} (gpols=4, terms=2+3/2, 262K inner-ring) ==="
+            );
+            let (w_on, st_on, _) = bench_one(
+                &op,
+                &kernels,
+                &model,
+                &samples,
+                &[],
+                OpMode::Mc1DataPsf,
+                on_svd,
+                &mut acc_dp,
+                None,
+                None,
+            );
+            let ref_dp = GridScalar::cells(acc_dp.storage()).to_vec();
+            let (w_off, st_off, nrms_dp) = bench_one(
+                &op,
+                &kernels,
+                &model,
+                &samples,
+                &[],
+                OpMode::Mc1DataPsf,
+                off_svd,
+                &mut acc_dp,
+                None,
+                Some(&ref_dp),
+            );
+            println!(
+                "  {:<18} svd22=1: wall={:>6.2}ms gpu={:>6.2}ms | svd22=0: wall={:>6.2}ms gpu={:>6.2}ms (ratio={:.3}x, nrms={:.2e})",
+                "MC1_SpreadDataPsf",
+                w_on,
+                st_on.gpu_work_s * 1e3,
+                w_off,
+                st_off.gpu_work_s * 1e3,
+                st_off.gpu_work_s / st_on.gpu_work_s.max(1e-9),
+                nrms_dp
+            );
+            // Measure cold pre_convolve once via fresh model clone before warm MC2/MC9 timings.
+            let model_cold = op.prepare_model(&model_img, ModelPrescale::Unit).unwrap();
+            let cold_stats = Arc::new(Mutex::new(StageStats::default()));
+            let cold_sub = StatsCapture(Arc::clone(&cold_stats));
+            tracing::subscriber::with_default(cold_sub, || {
+                let mut m_cold = MetalBackend::with_kernels(&kernels, true)
+                    .unwrap()
+                    .with_tuning(on_svd);
+                m_cold
+                    .apply_parts(
+                        &[samples.block()],
+                        op.cf(),
+                        Work::ResidualGrid {
+                            model: &model_cold,
+                            acc: &mut acc_d,
+                            residual_out: None,
+                        },
+                    )
+                    .unwrap();
+                m_cold.complete().unwrap();
+                drop(m_cold);
+            });
+            let cold_gpu_ms = cold_stats.lock().unwrap().gpu_work_s * 1e3;
             for (mname, mode) in [
-                ("MC1_SpreadDataPsf", OpMode::Mc1DataPsf),
                 ("MC2_Residual", OpMode::Mc2Residual),
+                ("MC9_PredictAndGrid", OpMode::Mc6PredictAndGrid),
             ] {
                 let (w_on, st_on, _) = bench_one(
                     &op,
                     &kernels,
                     &model,
                     &samples,
-                    &[],
+                    &cell_indices,
                     mode,
-                    on_ilv28,
-                    &mut acc,
-                    None,
+                    on_svd,
+                    &mut acc_d,
+                    Some(&native_out),
                     None,
                 );
-                let ref_cells = GridScalar::cells(acc.storage()).to_vec();
+                let ref_cells = GridScalar::cells(acc_d.storage()).to_vec();
                 let (w_off, st_off, nrms) = bench_one(
                     &op,
                     &kernels,
                     &model,
                     &samples,
-                    &[],
+                    &cell_indices,
                     mode,
-                    off_ilv28,
-                    &mut acc,
-                    None,
+                    off_svd,
+                    &mut acc_d,
+                    Some(&native_out),
                     Some(&ref_cells),
                 );
                 println!(
-                    "  {:<18} ilv28=1: wall={:>6.2}ms gpu={:>6.2}ms | ilv28=0: wall={:>6.2}ms gpu={:>6.2}ms (ratio={:.3}x, nrms={:.2e})",
+                    "  {:<18} svd22=1: wall={:>6.2}ms gpu={:>6.2}ms (cold_w_preconv={:>6.2}ms) | svd22=0: wall={:>6.2}ms gpu={:>6.2}ms (ratio={:.3}x, nrms={:.2e})",
                     mname,
                     w_on,
                     st_on.gpu_work_s * 1e3,
+                    cold_gpu_ms,
                     w_off,
                     st_off.gpu_work_s * 1e3,
                     st_off.gpu_work_s / st_on.gpu_work_s.max(1e-9),
@@ -646,7 +719,7 @@ mod mac {
 
     pub fn main() {
         run_3c129_inner_ring_single_pass_ab();
-        run_3c75_ilv28_ab();
+        run_3c75_svd22_ab();
     }
 }
 

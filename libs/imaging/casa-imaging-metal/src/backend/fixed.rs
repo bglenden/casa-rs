@@ -533,6 +533,8 @@ pub(crate) struct ModelCopy {
     pub(super) buffer: Buffer,
     pub(super) max_abs: f32,
     pub(super) has_nonfinite: bool,
+    pub(super) cell_count: usize,
+    pub(super) svd_model: Mutex<Option<super::svd_model::SvdModelCache>>,
 }
 
 impl ModelCopy {
@@ -557,6 +559,8 @@ impl ModelCopy {
             buffer,
             max_abs,
             has_nonfinite,
+            cell_count: cells.len(),
+            svd_model: Mutex::new(None),
         })
     }
 }

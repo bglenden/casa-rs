@@ -17,6 +17,7 @@ mod linear_cube;
 mod state;
 pub(super) mod svd_grid;
 pub(super) mod svd_hi;
+pub(super) mod svd_model;
 #[cfg(test)]
 mod tests_ilv28;
 mod tile;
@@ -123,7 +124,7 @@ pub struct MetalBackend {
     /// Bitmask per [`Kernel`] variant of `(tiled, cache_tap, ilv_mode,
     /// uint_addr, write_residual)` combinations already logged at `INFO` for
     /// this backend instance.
-    logged_dispatch_mask: [u128; KERNEL_COUNT],
+    logged_dispatch_mask: [[u128; KERNEL_COUNT]; 2],
     /// The rows and terms of the last cell noise added
     /// ([`Self::add_cell_noise`]), made at the first and grown to the
     /// largest ([`crate::noise_bytes`]), and its command: the buffers are
@@ -238,7 +239,7 @@ impl MetalBackend {
             overflow_flag: device.buffer(0)?,
             last_committed: None,
             aux_command: None,
-            logged_dispatch_mask: [0; KERNEL_COUNT],
+            logged_dispatch_mask: [[0; KERNEL_COUNT]; 2],
             noise_rows: None,
             noise_terms: None,
             noise_command: None,
@@ -747,7 +748,6 @@ impl MetalBackend {
                 .downcast_ref::<Arc<MetalGrid>>()
                 .expect("the Metal backend grids into accumulators from MetalBackend::accumulator")
         });
-        let model_buf = model.map(|m| &m.buffer);
         let model_info = model.map(|m| (m.max_abs, m.has_nonfinite));
         let half_plane = targets
             .adjoint
@@ -856,7 +856,7 @@ impl MetalBackend {
                     slot,
                     kernel,
                     grid,
-                    model_buf,
+                    model,
                     native,
                     &dirty,
                     &bounds,
@@ -1369,6 +1369,7 @@ impl MetalBackend {
             self.commit(
                 slot,
                 Kernel::NativeModel,
+                None,
                 None,
                 None,
                 Some(native),

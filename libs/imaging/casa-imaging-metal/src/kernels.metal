@@ -45,6 +45,7 @@ constant bool FC_UINT_ADDR [[function_constant(9)]];
 constant bool FC_TILED [[function_constant(10)]];
 constant bool FC_SVD22 [[function_constant(11)]];
 constant bool FC_SVD22_HAS_HI [[function_constant(12)]];
+constant bool FC_SVD22_MODEL [[function_constant(13)]];
 
 #define MAX_TERMS 16
 #define MAX_POLS 4
@@ -3826,6 +3827,162 @@ kernel void spread_data_psf_svd22(device const Sample *samples [[buffer(0)]],
     }
 }
 
+struct SvdModelParams {
+    ulong model_cells;
+    uint nx;
+    uint ny;
+    uint ncomp;
+    uint planes;
+};
+
+// Separable 2D pre-convolution of `model` into `[plane, y, x, gpol * model_terms + term, 22]`
+// `float2` coefficients: exact transpose of `post_convolve_svd22`, matching
+// `B_{r_m}[dy] * B_{c_m}[dx]` (with `r_m` along y and `c_m` along x).
+kernel void pre_convolve_svd22_model(device float2 *model_svd [[buffer(0)]],
+                                     device const float2 *model [[buffer(1)]],
+                                     constant SvdTables &svd [[buffer(2)]],
+                                     constant SvdModelParams &f [[buffer(3)]],
+                                     uint3 tg [[threadgroup_position_in_grid]],
+                                     uint tid [[thread_index_in_threadgroup]]) {
+    uint z = tg.z;
+    uint plane = z / f.ncomp;
+    uint comp = z - plane * f.ncomp;
+    if (plane >= f.planes) {
+        return;
+    }
+    uint tg_x0 = tg.x * 32u;
+    uint tg_y0 = tg.y * 32u;
+    if (tg_x0 >= f.nx || tg_y0 >= f.ny) {
+        return;
+    }
+    uint cols_out = min(32u, f.nx - tg_x0);
+    uint rows_out = min(32u, f.ny - tg_y0);
+    uint total_steps = rows_out + 6u;
+    uint sg = tid >> 5u;
+    uint lane = tid & 31u;
+    ulong model_plane_base = (ulong(plane) * ulong(f.ncomp) + ulong(comp)) * f.model_cells;
+    ulong out_plane_base = ulong(plane) * f.model_cells;
+    threadgroup float2 tg_in[38];
+    threadgroup float2 tg_x[7][5][32];
+    for (uint step = 0u; step < total_steps; ++step) {
+        int ay = int(tg_y0) - 3 + int(step);
+        bool ay_ok = (ay >= 0 && ay < int(f.ny));
+        uint ay_slot = step % 7u;
+        if (ay_ok && tid < cols_out + 6u) {
+            int ax = int(tg_x0) - 3 + int(tid);
+            if (ax >= 0 && ax < int(f.nx)) {
+                tg_in[tid] = model[model_plane_base + ulong(ay) * ulong(f.nx) + ulong(ax)];
+            } else {
+                tg_in[tid] = float2(0.0f);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (tid < cols_out) {
+            if (ay_ok) {
+                for (uint c = 0u; c < 5u; ++c) {
+                    float2 xc = float2(0.0f);
+                    for (uint k = 0u; k < 7u; ++k) {
+                        xc += tg_in[tid + k] * svd.b[c * 7u + k];
+                    }
+                    tg_x[ay_slot][c][tid] = xc;
+                }
+            } else {
+                for (uint c = 0u; c < 5u; ++c) {
+                    tg_x[ay_slot][c][tid] = float2(0.0f);
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (step >= 6u) {
+            uint y = tg_y0 + (step - 6u);
+            ulong row_out_base = out_plane_base + ulong(y) * ulong(f.nx);
+            for (uint dx = sg; dx < cols_out; dx += 2u) {
+                if (lane < 22u) {
+                    uint r_m = svd.mode_r[lane];
+                    uint c_m = svd.mode_c[lane];
+                    float2 acc_m = float2(0.0f);
+                    for (uint k = 0u; k < 7u; ++k) {
+                        uint s_idx = (step - 6u + k) % 7u;
+                        acc_m += tg_x[s_idx][c_m][dx] * svd.b[r_m * 7u + k];
+                    }
+                    ulong out_at = ((row_out_base + ulong(tg_x0 + dx)) * ulong(f.ncomp) + ulong(comp)) * 22UL + ulong(lane);
+                    model_svd[out_at] = acc_m;
+                }
+            }
+        }
+    }
+}
+
+// Single-cell coalesced `M = 22` forward gather: one `float2` load per
+// `(gpol, term)` on each of the 22 active SIMD lanes, one `fma` per term, and
+// one `simd_sum` per visibility polarization.
+static inline void gather_svd22_model_simd(Sample s, device const float2 *inverse_norms,
+                                           uint index, device const float2 *model_svd,
+                                           constant SvdTables &svd, constant Params &p,
+                                           uint lane, thread float2 *predicted) {
+    if ((s.flags & PREDICTS) == 0u) {
+        for (uint vpol = 0u; vpol < p.npol; ++vpol) {
+            predicted[vpol] = float2(0.0f);
+        }
+        return;
+    }
+    int2 model_origin = s.origin + int2(p.tile_origin) - int2(p.model_origin);
+    int mcx = model_origin.x + 3;
+    int mcy = model_origin.y + 3;
+    if (mcx < 0 || mcy < 0 || mcx >= int(p.model_shape.x) || mcy >= int(p.model_shape.y)) {
+        for (uint vpol = 0u; vpol < p.npol; ++vpol) {
+            predicted[vpol] = float2(0.0f);
+        }
+        return;
+    }
+    float2 sums[MAX_POLS] = {float2(0.0f), float2(0.0f), float2(0.0f), float2(0.0f)};
+    float w_m = 0.0f;
+    if (lane < 22u) {
+        uint r_m = svd.mode_r[lane];
+        uint c_m = svd.mode_c[lane];
+        w_m = svd.a[uint(s.fine.y) * 5u + r_m] * svd.a[uint(s.fine.x) * 5u + c_m];
+        if (w_m != 0.0f) {
+            uint w_positive = (s.flags >> 1u) & 1u;
+            constant RouteTable &routes = p.forward[w_positive];
+            ulong model_cells = ulong(p.model_shape.x) * ulong(p.model_shape.y);
+            uint ncomp = 4u * p.model_terms;
+            uint nterms = eff_term_count(p);
+            ulong cell = ulong(s.model_plane) * model_cells
+                       + ulong(mcy) * ulong(p.model_shape.x)
+                       + ulong(mcx);
+            ulong m_base = cell * ulong(ncomp) * 22UL + ulong(lane);
+            for (uint r = 0u; r < routes.count; ++r) {
+                ulong at = m_base + ulong(uint(routes.gpol[r]) * p.model_terms) * 22UL;
+                float2 m_sum = model_svd[at];
+                if (FC_NTERMS == 2u) {
+                    m_sum += model_svd[at + 22UL] * s.spectral;
+                } else if (FC_NTERMS == 0u && nterms > 1u) {
+                    float power = s.spectral;
+                    for (uint term = 1u; term < nterms; ++term) {
+                        at += 22UL;
+                        m_sum += model_svd[at] * power;
+                        power *= s.spectral;
+                    }
+                }
+                uchar mask = routes.vpols[r];
+                for (uint vpol = 0u; vpol < p.npol; ++vpol) {
+                    if ((mask >> vpol) & 1u) {
+                        sums[vpol] += m_sum;
+                    }
+                }
+            }
+        }
+    }
+    bool conj_pred = FC_HALF_PLANE && ((s.flags & CONJUGATE_PREDICTED) != 0u);
+    for (uint vpol = 0u; vpol < p.npol; ++vpol) {
+        float2 sum = simd_sum(sums[vpol] * w_m);
+        if (conj_pred) {
+            sum = cconj(sum);
+        }
+        predicted[vpol] = cmul(sum, inverse_norms[index * p.npol + vpol]);
+    }
+}
+
 kernel void residual_svd22(device const Sample *samples [[buffer(0)]],
                            device const float2 *values [[buffer(1)]],
                            device const float *weights [[buffer(2)]],
@@ -3845,6 +4002,7 @@ kernel void residual_svd22(device const Sample *samples [[buffer(0)]],
                            device atomic_uint *hi_keys [[buffer(19)]],
                            device atomic_int *hi_vals [[buffer(20)]],
                            device atomic_uint *hi_meta [[buffer(21)]],
+                           device const float2 *model_svd [[buffer(22)]],
                            threadgroup SimdSpreadState *tg_state [[threadgroup(1)]],
                            uint group [[threadgroup_position_in_grid]],
                            uint simdgroup [[simdgroup_index_in_threadgroup]],
@@ -3862,14 +4020,83 @@ kernel void residual_svd22(device const Sample *samples [[buffer(0)]],
     Table forward = tables[s.prediction_table];
     Sample prediction = prediction_sample(s, t, forward, p);
     float2 res[MAX_POLS];
-    gather_simd(prediction, forward, inverse_norms, index, rows, dense, model, p,
-                simd_lane, simd_width, nullptr, false, res);
+    if (FC_SVD22_MODEL) {
+        gather_svd22_model_simd(prediction, inverse_norms, index, model_svd, svd, p, simd_lane, res);
+    } else {
+        gather_simd(prediction, forward, inverse_norms, index, rows, dense, model, p,
+                    simd_lane, simd_width, nullptr, false, res);
+    }
     threadgroup SimdSpreadState *st = tg_state + simdgroup;
     if (simd_lane == 0u) {
         for (uint vpol = 0u; vpol < p.npol; ++vpol) {
             res[vpol] = values[index * p.npol + vpol] - res[vpol] * weights[index * p.npol + vpol];
         }
         build_spread_state(s, res, weights, index, p, *st);
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    SvdAccCtx acc = {grid_lo, grid_hi, hi_keys, hi_vals, hi_meta, block_scales, overflow_flag};
+    spread_svd22_from_state(s, acc, p, svd, simd_lane, *st);
+}
+
+// Single-pass `predict_and_grid_residual` using `M = 22` SVD gather + spread.
+kernel void predict_and_grid_residual_svd22(device const Sample *samples [[buffer(0)]],
+                                            device const float2 *values [[buffer(1)]],
+                                            device const float *weights [[buffer(2)]],
+                                            device const Table *tables [[buffer(3)]],
+                                            device const float *rows [[buffer(4)]],
+                                            device const float2 *dense [[buffer(5)]],
+                                            device atomic_float *grid [[buffer(6)]],
+                                            constant Params &p [[buffer(7)]],
+                                            device const PredictOutRecord *pred_out [[buffer(8)]],
+                                            device const float2 *model [[buffer(9)]],
+                                            device const float2 *inverse_norms [[buffer(10)]],
+                                            device const uint *order [[buffer(11)]],
+                                            device float2 *native_out [[buffer(12)]],
+                                            device atomic_int *grid_lo [[buffer(13)]],
+                                            device atomic_int *grid_hi [[buffer(14)]],
+                                            device const float *block_scales [[buffer(15)]],
+                                            device atomic_uint *overflow_flag [[buffer(16)]],
+                                            constant SvdTables &svd [[buffer(18)]],
+                                            device atomic_uint *hi_keys [[buffer(19)]],
+                                            device atomic_int *hi_vals [[buffer(20)]],
+                                            device atomic_uint *hi_meta [[buffer(21)]],
+                                            device const float2 *model_svd [[buffer(22)]],
+                                            threadgroup SimdSpreadState *tg_state [[threadgroup(1)]],
+                                            uint group [[threadgroup_position_in_grid]],
+                                            uint simdgroup [[simdgroup_index_in_threadgroup]],
+                                            uint simdgroups [[simdgroups_per_threadgroup]],
+                                            uint simd_lane [[thread_index_in_simdgroup]],
+                                            uint simd_width [[threads_per_simdgroup]]) {
+    (void)grid;
+    uint slot = group * simdgroups + simdgroup;
+    if (slot >= p.samples) {
+        return;
+    }
+    uint index = sample_index(p, order, slot);
+    Sample s = samples[index];
+    Table t = tables[s.table];
+    Table forward = tables[s.prediction_table];
+    Sample prediction = prediction_sample(s, t, forward, p);
+    float2 pred[MAX_POLS];
+    if (FC_SVD22_MODEL) {
+        gather_svd22_model_simd(prediction, inverse_norms, index, model_svd, svd, p, simd_lane, pred);
+    } else {
+        gather_simd(prediction, forward, inverse_norms, index, rows, dense, model, p,
+                    simd_lane, simd_width, nullptr, false, pred);
+    }
+    threadgroup SimdSpreadState *st = tg_state + simdgroup;
+    if (simd_lane == 0u) {
+        PredictOutRecord po = pred_out[index];
+        if (po.cell != NO_CELL) {
+            ulong dst = ulong(po.cell) * p.npol;
+            for (uint vpol = 0u; vpol < p.npol; ++vpol) {
+                native_out[dst + vpol] = cmul(pred[vpol], po.phasor);
+            }
+        }
+        for (uint vpol = 0u; vpol < p.npol; ++vpol) {
+            pred[vpol] = values[index * p.npol + vpol] - pred[vpol] * weights[index * p.npol + vpol];
+        }
+        build_spread_state(s, pred, weights, index, p, *st);
     }
     simdgroup_barrier(mem_flags::mem_threadgroup);
     SvdAccCtx acc = {grid_lo, grid_hi, hi_keys, hi_vals, hi_meta, block_scales, overflow_flag};

@@ -324,11 +324,15 @@ pub(super) fn svd22_eligible(
     }
     if !matches!(
         kernel,
-        Kernel::Spread | Kernel::SpreadDataPsf | Kernel::Residual | Kernel::LinearCubeResidual
+        Kernel::Spread
+            | Kernel::SpreadDataPsf
+            | Kernel::Residual
+            | Kernel::PredictAndGridResidual
+            | Kernel::LinearCubeResidual
     ) {
         return None;
     }
-    match kernel {
+    let layout = match kernel {
         Kernel::SpreadDataPsf => {
             let ok = dims.terms == 5
                 && params.term_base == 0
@@ -357,7 +361,7 @@ pub(super) fn svd22_eligible(
                 Some(_) => None,
             }
         }
-        Kernel::Spread | Kernel::Residual => {
+        Kernel::Spread | Kernel::Residual | Kernel::PredictAndGridResidual => {
             if params.term_base != 0 || params.psf_term_count != 0 || params.term_count == 0 {
                 return None;
             }
@@ -374,7 +378,14 @@ pub(super) fn svd22_eligible(
             }
         }
         _ => None,
+    }?;
+    // Automatic activation (`min_cells > 0`) excludes `Dense { terms: 1 }` and
+    // multi-plane cubes (`3c75 #60` 8ch sparse 5.22 GB regressed +19.45s vs
+    // planar/ilv); explicit `min_cells == 0` overrides keep test coverage intact.
+    if min_cells > 0 && (dims.planes != 1 || matches!(layout, SvdLayout::Dense { terms: 1 })) {
+        return None;
     }
+    Some(layout)
 }
 
 /// Attempt to allocate `(svd_lo, sparse hi_hash)` within explicit byte and
@@ -1254,7 +1265,9 @@ mod tests {
             write_residual: 0,
             ..Params::default()
         };
-        // 3c286 (300x300 = 90,000) skipped; 3c75 #39/#54/#60 activated.
+        // 3c286 (300x300 = 90,000) skipped; automatic Dense{terms:1} and
+        // multi-plane cubes (3c75 #60 8ch) skipped; single-plane Ilv28 and
+        // Dense{terms:2} (3c75 #39/#54 MC1..MC9) activated.
         assert_eq!(
             svd22_eligible(
                 mk_dims(300, 300, 1),
@@ -1279,11 +1292,18 @@ mod tests {
                 false,
                 None,
             ),
-            Some(SvdLayout::Dense { terms: 1 })
+            None
         );
+        let multi_plane_60 = GridDims {
+            cells: 8 * 960 * 960 * 4,
+            planes: 8,
+            gpols: 4,
+            terms: 1,
+            tile_shape: [960, 960],
+        };
         assert_eq!(
             svd22_eligible(
-                mk_dims(960, 960, 1),
+                multi_plane_60,
                 Kernel::LinearCubeResidual,
                 &params,
                 true,
@@ -1292,7 +1312,63 @@ mod tests {
                 false,
                 None,
             ),
+            None
+        );
+        assert_eq!(
+            svd22_eligible(
+                mk_dims(960, 960, 1),
+                Kernel::LinearCubeResidual,
+                &params,
+                true,
+                0,
+                true,
+                false,
+                None,
+            ),
             Some(SvdLayout::Dense { terms: 1 })
+        );
+        let taylor2_data = Params {
+            term_base: 0,
+            term_count: 2,
+            psf_term_count: 0,
+            weighted: 0,
+            write_residual: 0,
+            ..Params::default()
+        };
+        assert_eq!(
+            svd22_eligible(
+                mk_dims(576, 576, 2),
+                Kernel::PredictAndGridResidual,
+                &taylor2_data,
+                true,
+                SVD22_MIN_CELLS,
+                true,
+                false,
+                None,
+            ),
+            Some(SvdLayout::Dense { terms: 2 })
+        );
+        let taylor2_psf = Params {
+            term_base: 0,
+            term_count: 2,
+            psf_term_base: 2,
+            psf_term_count: 3,
+            weighted: 0,
+            write_residual: 0,
+            ..Params::default()
+        };
+        assert_eq!(
+            svd22_eligible(
+                mk_dims(576, 576, 5),
+                Kernel::SpreadDataPsf,
+                &taylor2_psf,
+                true,
+                SVD22_MIN_CELLS,
+                true,
+                false,
+                None,
+            ),
+            Some(SvdLayout::Ilv28)
         );
     }
 }

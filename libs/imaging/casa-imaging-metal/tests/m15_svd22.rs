@@ -860,29 +860,55 @@ fn m15_svd22_min_cells_gate_and_sparse_hi_forced_carries() {
     drop(acc_300);
     drop(m_300);
 
-    // 2. Default MetalTuning activates lo-only + sparse hi_hash on 576x576 (< 2 * lo_bytes!).
-    let op_576 = make_sph_op(576, Basis::Constant, GridPrecision::F32);
+    // 2. Default MetalTuning skips Dense{terms:1} (single-plane and 8ch 3c75 #60),
+    //    and activates lo-only + sparse hi_hash on 576x576 Taylor2 Data+PSF (Ilv28).
+    let op_576_c = make_sph_op(576, Basis::Constant, GridPrecision::F32);
+    let b_576_c = make_samples(576, 64, 1, 11, 1.0);
+    let layout_576_c = op_576_c.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA);
+    let mut m_576_c = MetalBackend::new(op_576_c.cf(), false).unwrap();
+    let mut acc_576_c = MetalBackend::accumulator(layout_576_c).unwrap();
+    let base_576_c = casa_imaging_metal::device_bytes();
+    m_576_c
+        .apply_parts(
+            &[b_576_c.block()],
+            op_576_c.cf(),
+            Work::Grid {
+                mode: Mode::Data,
+                acc: &mut acc_576_c,
+            },
+        )
+        .unwrap();
+    m_576_c.complete().unwrap();
+    let delta_576_c = casa_imaging_metal::device_bytes().saturating_sub(base_576_c);
+    assert!(
+        delta_576_c < hi_hash_bytes,
+        "576x576 Dense{{terms:1}} unexpectedly activated svd22 ({delta_576_c} B)"
+    );
+    drop(acc_576_c);
+    drop(m_576_c);
+
+    let op_576 = make_sph_op(
+        576,
+        Basis::Taylor {
+            terms: 2,
+            reference_hz: 1.0e9,
+        },
+        GridPrecision::F32,
+    );
     let b_576 = make_samples(576, 64, 1, 11, 1.0);
-    let layout_576 = op_576.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA);
+    let layout_576 = op_576.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA_PSF);
     let mut m_576 = MetalBackend::new(op_576.cf(), false).unwrap();
     let mut acc_576 = MetalBackend::accumulator(layout_576).unwrap();
     let base_576 = casa_imaging_metal::device_bytes();
     m_576
-        .apply_parts(
-            &[b_576.block()],
-            op_576.cf(),
-            Work::Grid {
-                mode: Mode::Data,
-                acc: &mut acc_576,
-            },
-        )
+        .apply_data_and_psf_parts(&[b_576.block()], op_576.cf(), &mut acc_576, None)
         .unwrap();
     m_576.complete().unwrap();
-    let lo_576 = 576_u64 * 576 * 8 * 22 * 4;
+    let lo_576 = 576_u64 * 576 * 28 * 22 * 4;
     let delta_576 = casa_imaging_metal::device_bytes().saturating_sub(base_576);
     assert!(
         delta_576 >= lo_576 + hi_hash_bytes && delta_576 < 2 * lo_576,
-        "576x576 delta={delta_576} expected in [{}..{})",
+        "576x576 Ilv28 delta={delta_576} expected in [{}..{})",
         lo_576 + hi_hash_bytes,
         2 * lo_576
     );
@@ -1014,4 +1040,314 @@ fn m15_svd22_min_cells_gate_and_sparse_hi_forced_carries() {
         nrms_def <= 1.0e-5,
         "forced-carry deferred CPU publish nrms={nrms_def:.3e}"
     );
+}
+
+fn direct_m22_predict_reference(
+    op: &MeasurementOperator,
+    model: &casa_imaging_operator::PreparedModelGrids,
+    block: &casa_imaging_operator::SampleBlock<'_>,
+) -> Vec<[Complex64; 4]> {
+    let svd = SpheroidalSvd::compute();
+    let u = svd.u_f32();
+    let sigma = svd.singular_values();
+    let basis = svd.basis_taps();
+    let modes = m22_modes();
+    let os = SPHEROIDAL_OVERSAMPLING;
+    let sup = SPHEROIDAL_SUPPORT as usize;
+    let half = [3_u16, 3_u16];
+    let mlayout = model.layout();
+    let [mnx, mny] = mlayout.tile().shape;
+    let [gx, _gy] = op.geometry().grid_shape();
+    let cx = (gx / 2) as i64;
+    let model_cells = mnx * mny;
+    let mdata = <f32 as GridScalar>::cells(model.storage());
+    let mut hold = casa_imaging_operator::CellHold::new();
+    let casa_imaging_operator::TapLayout::SeparableReal { rows, .. } =
+        op.cf().taps(CfKey::default(), &mut hold)
+    else {
+        panic!("expected separable spheroidal");
+    };
+    let mut out = Vec::with_capacity(block.len());
+    let mut w_m = [0.0_f64; 22];
+    for i in 0..block.len() {
+        let pl = &block.placements[i];
+        let mut loc = op.geometry().locate(pl.u, pl.v, os);
+        if !op.geometry().fits(loc, half) {
+            out.push([Complex64::default(); 4]);
+            continue;
+        }
+        let reflect = mlayout.is_half_plane() && loc.x < cx;
+        if reflect {
+            let two_fc = 2 * casa_imaging_operator::CellLocation::fine_centre(os);
+            loc.x = gx as i64 - loc.x;
+            loc.y = op.geometry().grid_shape()[1] as i64 - loc.y;
+            loc.ox = two_fc - loc.ox;
+            loc.oy = two_fc - loc.oy;
+        }
+        let mcx = (loc.x - mlayout.tile().origin[0] as i64) as isize;
+        let mcy = (loc.y - mlayout.tile().origin[1] as i64) as isize;
+        let mut norm_x = 0.0_f64;
+        let mut norm_y = 0.0_f64;
+        for t in 0..sup {
+            norm_x += f64::from(rows[usize::from(loc.ox) * sup + t]);
+            norm_y += f64::from(rows[usize::from(loc.oy) * sup + t]);
+        }
+        let inv_norm = 1.0 / (norm_x * norm_y);
+        for (m, &(r, c)) in modes.iter().enumerate() {
+            w_m[m] = f64::from(u[usize::from(loc.oy)][r])
+                * sigma[r]
+                * f64::from(u[usize::from(loc.ox)][c])
+                * sigma[c];
+        }
+        let routes = op.cf().mueller().table(pl.w > 0.0, true);
+        let mut sums = [Complex64::default(); 4];
+        for (gpol, row) in routes.iter().enumerate() {
+            let mut g_sum = Complex64::default();
+            for dy in 0..sup {
+                let y = (mcy - 3 + dy as isize) as usize;
+                if y >= mny {
+                    continue;
+                }
+                for dx in 0..sup {
+                    let x = (mcx - 3 + dx as isize) as usize;
+                    if x >= mnx {
+                        continue;
+                    }
+                    let mut tap = 0.0_f64;
+                    for (m, &(r, c)) in modes.iter().enumerate() {
+                        tap += w_m[m] * f64::from(basis[r][dy]) * f64::from(basis[c][dx]);
+                    }
+                    let base = (pl.plane as usize * 4 + gpol) * mlayout.terms() * model_cells
+                        + y * mnx
+                        + x;
+                    let c0 = mdata[base];
+                    let c1 = mdata[base + model_cells];
+                    let sp = f64::from(pl.spectral);
+                    g_sum += Complex64::new(
+                        f64::from(c0.re) + f64::from(c1.re) * sp,
+                        f64::from(c0.im) + f64::from(c1.im) * sp,
+                    ) * tap;
+                }
+            }
+            for (vpol, slot) in row.iter().enumerate() {
+                if slot.is_some() {
+                    sums[vpol] += g_sum;
+                }
+            }
+        }
+        let mut pred = [Complex64::default(); 4];
+        for vpol in 0..4 {
+            let val = if reflect {
+                sums[vpol].conj()
+            } else {
+                sums[vpol]
+            };
+            pred[vpol] = val * inv_norm;
+        }
+        out.push(pred);
+    }
+    out
+}
+
+#[test]
+fn m16_svd22_preconv_model_gather_and_predict_and_grid_parity() {
+    if !casa_imaging_metal::available() {
+        return;
+    }
+    let taylor2 = Basis::Taylor {
+        terms: 2,
+        reference_hz: 1.0e9,
+    };
+    let op = make_sph_op(72, taylor2, GridPrecision::F32);
+    let model_img = ModelImages {
+        first_plane: 0,
+        planes: vec![ModelPlane {
+            images: (0..8)
+                .map(|k| {
+                    Array2::from_shape_fn((72, 72), |(y, x)| {
+                        if (x == 36 && y == 36) || (x == 29 && y == 41) {
+                            (k + 1) as f32 * 0.25
+                        } else {
+                            0.0
+                        }
+                    })
+                })
+                .collect(),
+        }],
+    };
+    let samples = make_samples(72, 600, 1, 1616, 1.25);
+    let blk = samples.block();
+    let cell_indices: Vec<u32> = (0..blk.len() as u32)
+        .map(|i| {
+            if i % 11 == 0 {
+                casa_imaging_operator::NO_CELL
+            } else {
+                i
+            }
+        })
+        .collect();
+
+    for half_plane in [false, true] {
+        let model = op.prepare_model(&model_img, ModelPrescale::Unit).unwrap();
+        let layout = if half_plane {
+            op.accumulator_layout_half_plane(PlaneRange::single(0), None, ModeSet::DATA)
+        } else {
+            op.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA)
+        };
+        let [mnx, mny] = model.layout().tile().shape;
+        let expected_model_svd_bytes = (mnx * mny * 8 * 22 * 8) as u64;
+        let pred_ref_m22 = direct_m22_predict_reference(&op, &model, &blk);
+        let mut native_ref_m22 = vec![Complex32::default(); blk.len() * 4];
+        let mut res_buf = SampleBuffer::new(4);
+        for i in 0..blk.len() {
+            let pl = &blk.placements[i];
+            let ph = Complex64::from_polar(1.0, -pl.phase);
+            let mut vals = [Complex32::default(); 4];
+            let wts = blk.weights_of(i);
+            for vpol in 0..4 {
+                if cell_indices[i] != casa_imaging_operator::NO_CELL {
+                    let pv = pred_ref_m22[i][vpol] * ph;
+                    native_ref_m22[cell_indices[i] as usize * 4 + vpol] =
+                        Complex32::new(pv.re as f32, pv.im as f32);
+                }
+                let rv = Complex64::new(
+                    f64::from(blk.values_of(i)[vpol].re),
+                    f64::from(blk.values_of(i)[vpol].im),
+                ) - pred_ref_m22[i][vpol] * f64::from(wts[vpol]);
+                vals[vpol] = Complex32::new(rv.re as f32, rv.im as f32);
+            }
+            res_buf.push(*pl, &vals, wts);
+        }
+        let grid_ref_m22 = direct_m22_reference(&op, &res_buf.block(), &layout, false);
+
+        // Baseline svd22=false predict_and_grid_residual.
+        let mut off_m = MetalBackend::new(op.cf(), false)
+            .unwrap()
+            .with_tuning(MetalTuning {
+                enable_svd_spheroidal: false,
+                ..MetalTuning::default()
+            });
+        let mut off_acc = MetalBackend::accumulator(layout.clone()).unwrap();
+        let off_native = MetalBackend::native_cells(blk.len() * 4).unwrap();
+        off_m
+            .predict_and_grid_residual(
+                &[blk],
+                &[&cell_indices],
+                op.cf(),
+                &model,
+                &mut off_acc,
+                &off_native,
+                None,
+            )
+            .unwrap();
+        off_m.complete().unwrap();
+
+        // svd22=true: first Residual allocates model_svd ONCE and charges device_bytes().
+        let mut svd_m = MetalBackend::new(op.cf(), false)
+            .unwrap()
+            .with_tuning(MetalTuning {
+                svd_min_cells: 0,
+                ..MetalTuning::default()
+            });
+        let mut svd_acc = MetalBackend::accumulator(layout.clone()).unwrap();
+        let base_bytes = casa_imaging_metal::device_bytes();
+        let svd_lo_bytes = (layout.tile().shape[0] * layout.tile().shape[1] * 16 * 22 * 4) as u64;
+        let hi_hash_bytes = (1_u64 << 22) * 8 + 16;
+        svd_m
+            .apply(
+                &blk,
+                op.cf(),
+                Work::ResidualGrid {
+                    model: &model,
+                    acc: &mut svd_acc,
+                    residual_out: None,
+                },
+            )
+            .unwrap();
+        svd_m.complete().unwrap();
+        let after_first = casa_imaging_metal::device_bytes().saturating_sub(base_bytes);
+        assert!(
+            after_first >= svd_lo_bytes + hi_hash_bytes + expected_model_svd_bytes,
+            "hp={half_plane}: model_svd ({expected_model_svd_bytes} B) not charged in device_bytes ({after_first} B)"
+        );
+        let (res_nrms_m22, _) = error_metrics(GridScalar::cells(svd_acc.storage()), &grid_ref_m22);
+        assert!(
+            res_nrms_m22 <= 1.0e-5,
+            "hp={half_plane} preconv residual_svd22 vs direct M=22 nrms={res_nrms_m22:.3e}"
+        );
+        let (res_nrms_off, _) = error_metrics(
+            GridScalar::cells(svd_acc.storage()),
+            GridScalar::cells(off_acc.storage()),
+        );
+        assert!(
+            res_nrms_off <= 5.0e-4,
+            "hp={half_plane} preconv residual_svd22 vs 7x7 nrms={res_nrms_off:.3e}"
+        );
+
+        // Second call (predict_and_grid_residual) reuses cached model_svd without growing device_bytes().
+        svd_m
+            .reset_accumulators(std::slice::from_mut(&mut svd_acc))
+            .unwrap();
+        let before_mc9 = casa_imaging_metal::device_bytes();
+        let svd_native = MetalBackend::native_cells(blk.len() * 4).unwrap();
+        let native_bytes = (blk.len() * 4 * size_of::<Complex32>()) as u64;
+        svd_m
+            .predict_and_grid_residual(
+                &[blk],
+                &[&cell_indices],
+                op.cf(),
+                &model,
+                &mut svd_acc,
+                &svd_native,
+                None,
+            )
+            .unwrap();
+        svd_m.complete().unwrap();
+        let mc9_delta = casa_imaging_metal::device_bytes().saturating_sub(before_mc9);
+        assert!(
+            mc9_delta < svd_lo_bytes + hi_hash_bytes + native_bytes + expected_model_svd_bytes,
+            "hp={half_plane}: model_svd was reallocated on MC9 ({mc9_delta} B)"
+        );
+        let (mc9_grid_m22, _) = error_metrics(GridScalar::cells(svd_acc.storage()), &grid_ref_m22);
+        assert!(
+            mc9_grid_m22 <= 1.0e-5,
+            "hp={half_plane} predict_and_grid_residual_svd22 grid vs M=22 nrms={mc9_grid_m22:.3e}"
+        );
+        let (mc9_grid_off, _) = error_metrics(
+            GridScalar::cells(svd_acc.storage()),
+            GridScalar::cells(off_acc.storage()),
+        );
+        assert!(
+            mc9_grid_off <= 5.0e-4,
+            "hp={half_plane} predict_and_grid_residual_svd22 grid vs 7x7 nrms={mc9_grid_off:.3e}"
+        );
+        // SAFETY: both command buffers completed above.
+        let (svd_pred_slice, off_pred_slice) =
+            unsafe { (svd_native.host_cells(), off_native.host_cells()) };
+        let (mc9_pred_m22, _) = error_metrics(svd_pred_slice, &native_ref_m22);
+        assert!(
+            mc9_pred_m22 <= 1.0e-5,
+            "hp={half_plane} predict_and_grid_residual_svd22 native_out vs M=22 nrms={mc9_pred_m22:.3e}"
+        );
+        let (mc9_pred_off, _) = error_metrics(svd_pred_slice, off_pred_slice);
+        assert!(
+            mc9_pred_off <= 5.0e-4,
+            "hp={half_plane} predict_and_grid_residual_svd22 native_out vs 7x7 nrms={mc9_pred_off:.3e}"
+        );
+
+        // Dropping `model` releases `model_svd` cleanly.
+        drop(svd_acc);
+        drop(svd_native);
+        drop(off_acc);
+        drop(off_native);
+        drop(svd_m);
+        drop(off_m);
+        let before_model_drop = casa_imaging_metal::device_bytes();
+        drop(model);
+        let released = before_model_drop.saturating_sub(casa_imaging_metal::device_bytes());
+        assert!(
+            released >= expected_model_svd_bytes,
+            "hp={half_plane}: dropping model released {released} B < model_svd {expected_model_svd_bytes} B"
+        );
+    }
 }

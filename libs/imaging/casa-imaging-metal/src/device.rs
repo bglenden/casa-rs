@@ -46,6 +46,7 @@ pub(crate) enum KernelKind {
     SpreadSvd22,
     SpreadDataPsfSvd22,
     ResidualSvd22,
+    PredictAndGridResidualSvd22,
     LinearCubeResidualSvd22,
 }
 
@@ -70,6 +71,7 @@ impl KernelKind {
             Self::SpreadSvd22 => "spread_svd22",
             Self::SpreadDataPsfSvd22 => "spread_data_psf_svd22",
             Self::ResidualSvd22 => "residual_svd22",
+            Self::PredictAndGridResidualSvd22 => "predict_and_grid_residual_svd22",
             Self::LinearCubeResidualSvd22 => "linear_cube_residual_svd22",
         }
     }
@@ -111,6 +113,9 @@ pub(crate) struct PsoKey {
     /// True when `svd22` uses a dense `hi` buffer (`[[function_constant(12)]]`);
     /// false for the default `lo`-only + sparse `hi_hash` path.
     pub svd22_has_hi: bool,
+    /// True when `residual_svd22` / `predict_and_grid_residual_svd22` read the
+    /// pre-convolved `M = 22` forward model (`[[function_constant(13)]]`).
+    pub svd22_model: bool,
 }
 
 impl PsoKey {
@@ -130,6 +135,7 @@ impl PsoKey {
         tiled: bool,
         svd22: bool,
         svd22_has_hi: bool,
+        svd22_model: bool,
     ) -> Self {
         let fc_gpols = match gpols {
             1 => 1,
@@ -149,7 +155,14 @@ impl PsoKey {
                 KernelKind::SpreadSvd22
                     | KernelKind::SpreadDataPsfSvd22
                     | KernelKind::ResidualSvd22
+                    | KernelKind::PredictAndGridResidualSvd22
                     | KernelKind::LinearCubeResidualSvd22
+            );
+        let is_svd22_model = is_svd22
+            && svd22_model
+            && matches!(
+                kind,
+                KernelKind::ResidualSvd22 | KernelKind::PredictAndGridResidualSvd22
             );
         Self {
             kind,
@@ -170,6 +183,7 @@ impl PsoKey {
             tiled,
             svd22: is_svd22,
             svd22_has_hi: is_svd22 && svd22_has_hi,
+            svd22_model: is_svd22_model,
         }
     }
 }
@@ -206,6 +220,7 @@ pub(crate) struct Device {
     pub ilv28_to_twosum: Pipeline,
     pub ilv46_to_twosum: Pipeline,
     pub svd_post_convolve: Pipeline,
+    pub svd_pre_convolve: Pipeline,
     pub svd_rescale: Pipeline,
     svd_tables: OnceLock<(Buffer, f32)>,
 }
@@ -281,6 +296,7 @@ impl Device {
             ilv28_to_twosum: pipeline("ilv28_to_twosum"),
             ilv46_to_twosum: pipeline("ilv46_to_twosum"),
             svd_post_convolve: pipeline("post_convolve_svd22"),
+            svd_pre_convolve: pipeline("pre_convolve_svd22_model"),
             svd_rescale: pipeline("rescale_svd22_block"),
             svd_tables: OnceLock::new(),
             library,
@@ -337,8 +353,9 @@ impl Device {
         let tiled = key.tiled;
         let svd22 = key.svd22;
         let svd22_has_hi = key.svd22_has_hi;
+        let svd22_model = key.svd22_model;
         // SAFETY: each pointer refers to a stack value of the exact Metal type
-        // matching `[[function_constant(0..=12)]]` in `kernels.metal`; Metal
+        // matching `[[function_constant(0..=13)]]` in `kernels.metal`; Metal
         // copies the value during the call.
         unsafe {
             constants.setConstantValue_type_atIndex(
@@ -405,6 +422,11 @@ impl Device {
                 NonNull::from(&svd22_has_hi).cast(),
                 MTLDataType::Bool,
                 12,
+            );
+            constants.setConstantValue_type_atIndex(
+                NonNull::from(&svd22_model).cast(),
+                MTLDataType::Bool,
+                13,
             );
         }
         let name = key.kind.function_name();
