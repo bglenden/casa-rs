@@ -32,6 +32,7 @@ python3 scripts/test-install-measures-snapshot.py
 python3 scripts/check-no-casa-runtime.py
 python3 scripts/check-workspace-arch.py --self-test
 python3 scripts/check-workspace-arch.py
+python3 scripts/test-check-file-length.py
 python3 scripts/check-file-length.py
 python3 scripts/check-function-length.py
 
