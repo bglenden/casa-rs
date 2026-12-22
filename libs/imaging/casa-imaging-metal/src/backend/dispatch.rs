@@ -283,6 +283,7 @@ impl MetalBackend {
             .as_ref()
             .is_some_and(|(b, _, _)| b.has_dense_hi());
         let svd_model_active = svd_active && svd_model.is_some();
+        let quadrant_cf = self.kernels.all_quadrant_cf() && !svd_active;
         let use_tiled = !svd_active && slot.tile_plan.active && kernel != Kernel::NativeModel;
         let any_cache_tap = !use_tiled
             && !svd_active
@@ -308,6 +309,7 @@ impl MetalBackend {
                 svd22 = svd_active,
                 svd22_has_hi = svd_has_hi,
                 svd22_model = svd_model_active,
+                quadrant_cf,
                 uint_addr,
                 cache_tap = any_cache_tap,
                 write_residual = params.write_residual != 0,
@@ -388,6 +390,7 @@ impl MetalBackend {
                         single_route,
                         fixed_point && accumulating,
                         uint_addr,
+                        quadrant_cf,
                     )?;
                 } else {
                     for &bucket in &slot.buckets {
@@ -406,6 +409,7 @@ impl MetalBackend {
                             false,
                             svd_has_hi,
                             svd_model_active,
+                            quadrant_cf,
                         )?;
                     }
                 }
@@ -611,6 +615,7 @@ fn dispatch_tiled_waves(
     single_route: bool,
     fixed_point: bool,
     uint_addr: bool,
+    quadrant_cf: bool,
 ) -> Result<(), OperatorError> {
     bind_buffer(encoder, &slot.tile_order, 11);
     for tb in &slot.tile_plan.buckets {
@@ -632,6 +637,7 @@ fn dispatch_tiled_waves(
             true,
             false,
             false,
+            quadrant_cf,
         )?;
     }
     Ok(())
@@ -715,6 +721,7 @@ fn encode_bucket(
     tiled: bool,
     svd22_has_hi: bool,
     svd22_model: bool,
+    quadrant_cf: bool,
 ) -> Result<(), OperatorError> {
     let is_svd22 = fixed_point && params.ilv28 >= super::svd_grid::SVD22_CODE_ILV28;
     let (hot_tile, hot_kind, kind) = select_kernel_kind(
@@ -749,6 +756,7 @@ fn encode_bucket(
         is_svd22,
         svd22_has_hi,
         svd22_model,
+        quadrant_cf,
     );
     let pipeline = device.pipeline(key);
     params.samples = bucket.len as u32;

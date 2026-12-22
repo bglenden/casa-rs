@@ -97,6 +97,26 @@ impl TapLayout<'_> {
         rows * rows * u64::from(self.mueller_planes()) * size_of::<Complex64>() as u64
     }
 
+    /// Bytes of a scalar (`mueller_planes == 1`), oversampling-4, odd-support
+    /// dense complex cell compressed into de-interleaved `16 × (hx + 1) × (hy + 1)`
+    /// quarter-planes, or `None` when the cell does not have that shape.
+    #[must_use]
+    pub const fn quadrant_os4_tap_bytes(&self) -> Option<u64> {
+        match self {
+            Self::Dense {
+                support,
+                oversampling: 4,
+                mueller_planes: 1,
+                ..
+            } if support[0] % 2 == 1 && support[1] % 2 == 1 => {
+                let hx = (support[0] / 2) as u64;
+                let hy = (support[1] / 2) as u64;
+                Some(16 * (hx + 1) * (hy + 1) * size_of::<Complex32>() as u64)
+            }
+            _ => None,
+        }
+    }
+
     /// The kernel norm `Σ (conjugate ? conj(t) : t)` of Mueller plane
     /// `mueller` at the fine offsets of `location`, summed in `f64` without
     /// the pointing ramp: the forward normalisation every backend divides
@@ -938,6 +958,24 @@ pub trait ConvolutionFunctionSet: Send + Sync {
     /// Spheroidal identity from tap shape alone.
     fn is_canonical_spheroidal(&self) -> bool {
         false
+    }
+
+    /// Whether every cell this set lends is a scalar (`mueller_planes == 1`),
+    /// oversampling-4 (`oversampling == 4`), odd-support dense complex kernel
+    /// whose taps are exact 4-quadrant reflections `K(±px, ±py) = Q(|px|, |py|)`
+    /// of its positive quadrant ([`crate::WPlanes`] with more than one plane).
+    ///
+    /// Device backends may pack each cell into de-interleaved
+    /// `16 × (hx + 1) × (hy + 1)` quarter-planes without scanning its taps.
+    fn is_quadrant_symmetric_os4(&self) -> bool {
+        false
+    }
+
+    /// Total device tap bytes of the compressed `16 × (hx + 1) × (hy + 1)`
+    /// quarter-plane layout across every distinct cell counted by
+    /// [`Self::tap_footprint`], when [`Self::is_quadrant_symmetric_os4`] holds.
+    fn quadrant_os4_tap_bytes(&self) -> Option<u64> {
+        None
     }
 }
 
