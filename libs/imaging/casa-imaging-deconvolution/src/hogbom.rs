@@ -3,8 +3,8 @@
 //! `hclean` (casacore `scimath_f/hclean.f`).
 
 use crate::Error;
-use crate::patch::subtract_shifted;
-use crate::plane::{PlaneShape, TileExtrema, subtract_window_bounds, tile_extrema_bytes};
+use crate::patch::subtract_shifted_extrema;
+use crate::plane::{PlaneShape, TileExtrema, tile_extrema_bytes};
 use crate::solver::{Candidate, Delta, MinorCycleView, Next, Solver, StepEnd};
 
 /// Högbom's point CLEAN on one plane.
@@ -107,22 +107,16 @@ impl Solver for Hogbom {
         delta.add(0, index, flux);
         // `hclean` takes the PSF at the plane's centre, whatever its peak.
         let centre = view.shape.centre();
-        let at = view.shape.pixel(index);
-        subtract_shifted(
+        subtract_shifted_extrema(
             &mut residual[0],
             &view.psf[0],
             view.shape,
             view.shape.index(centre[0], centre[1]),
             index,
             flux,
+            &mut state.extrema,
+            view.support,
         )?;
-        if let Some((low, high)) =
-            subtract_window_bounds(view.shape, view.shape, centre, at, centre)
-        {
-            state
-                .extrema
-                .update_window(&residual[0], view.support, low, high, 1);
-        }
         Ok(())
     }
 

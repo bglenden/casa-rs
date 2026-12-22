@@ -19,6 +19,13 @@ use crate::fft::PlaneFft;
 const SUPPORT_CUT_LEVEL: f32 = 2.5e-2;
 /// `HetArrayConvFunc::interpLanczos`: the Lanczos window order.
 pub(super) const LANCZOS_A: i64 = 3;
+/// Sky-beam amplitude floor (relative to peak) over which trimmed imaging
+/// convolution-function support enforces [`IMAGING_BEAM_NRMS_TOLERANCE`].
+const IMAGING_PB_MIN: f64 = 0.2;
+/// Maximum allowed relative error (both pointing-centre DC gain and NRMS over
+/// the primary beam down to [`IMAGING_PB_MIN`]) when trimming an imaging
+/// kernel's support below the weight plane's support.
+const IMAGING_BEAM_NRMS_TOLERANCE: f64 = 1.0e-3;
 
 /// The quarter-cropped imaging and weight lattices of one pair at one
 /// frequency, `side × side`, x fastest, origin at `side/2`.
@@ -289,20 +296,110 @@ pub(super) struct PairCells {
     pub(super) conjugate: Option<DenseCell>,
 }
 
+/// Maximum imaging half-support that can be non-zero in a Lanczos-3 resampled
+/// `crop × crop` plane (`crop >= 2 * (LANCZOS_A + 1)`), bounded by `window_support`.
+pub(super) fn max_imaging_half_support(crop: usize, window_support: usize) -> usize {
+    if crop / 2 > LANCZOS_A as usize {
+        (crop / 2 - LANCZOS_A as usize).min(window_support)
+    } else {
+        window_support
+    }
+}
+
+/// Find the smallest symmetric half-support `h <= max_h` for a grid-sampled
+/// imaging kernel (`plane`, side `side`, centre `side / 2`) whose inverse FFT
+/// agrees with the `max_h` reference beam to within
+/// [`IMAGING_BEAM_NRMS_TOLERANCE`] both at the pointing centre (relative sum)
+/// and in NRMS across all pixels at or above [`IMAGING_PB_MIN`] of the peak.
+///
+/// Walks downward from `max_h` and stops at the first candidate exceeding the
+/// tolerance so oscillatory Gibbs ringing cannot cause premature truncation.
+/// `ref_buf` and `work_buf` must each have length `side * side`.
+pub(super) fn trim_imaging_support(
+    plane: &[Complex32],
+    side: usize,
+    max_h: usize,
+    fft: &mut PlaneFft<f64>,
+    ref_buf: &mut [Complex64],
+    work_buf: &mut [Complex64],
+) -> Result<usize, OperatorError> {
+    if max_h <= 1 || side < 2 * max_h + 1 {
+        return Ok(max_h);
+    }
+    let centre = side / 2;
+    fill_square(ref_buf, plane, side, centre, max_h);
+    let ref_sum = block_sum_re(plane, side, max_h);
+    if !ref_sum.is_finite() || ref_sum <= 0.0 {
+        return Ok(max_h);
+    }
+    fft.transform(ref_buf, true)?;
+    let peak = ref_buf
+        .iter()
+        .map(|value| value.norm())
+        .fold(0.0_f64, f64::max);
+    let threshold = IMAGING_PB_MIN * peak;
+    if !threshold.is_finite() || threshold <= 0.0 {
+        return Ok(max_h);
+    }
+    let tol2 = IMAGING_BEAM_NRMS_TOLERANCE * IMAGING_BEAM_NRMS_TOLERANCE;
+    let mut kept = max_h;
+    for candidate in (1..max_h).rev() {
+        let sum = block_sum_re(plane, side, candidate);
+        if (sum - ref_sum).abs() > IMAGING_BEAM_NRMS_TOLERANCE * ref_sum {
+            break;
+        }
+        fill_square(work_buf, plane, side, centre, candidate);
+        fft.transform(work_buf, true)?;
+        let (mut err2, mut ref2) = (0.0_f64, 0.0_f64);
+        for (reference, trial) in ref_buf.iter().zip(work_buf.iter()) {
+            if reference.norm() >= threshold {
+                err2 += (reference - trial).norm_sqr();
+                ref2 += reference.norm_sqr();
+            }
+        }
+        if ref2 == 0.0 || err2 > tol2 * ref2 {
+            break;
+        }
+        kept = candidate;
+    }
+    Ok(kept)
+}
+
+/// Copy `plane` within `[-half, +half]²` of `centre` into `dst`, zeroing elsewhere.
+fn fill_square(
+    dst: &mut [Complex64],
+    plane: &[Complex32],
+    side: usize,
+    centre: usize,
+    half: usize,
+) {
+    dst.fill(Complex64::default());
+    for y in centre - half..=centre + half {
+        let row = y * side;
+        for x in centre - half..=centre + half {
+            let value = plane[row + x];
+            dst[row + x] = Complex64::new(f64::from(value.re), f64::from(value.im));
+        }
+    }
+}
+
 /// `supportAndNormalizeLatt`'s normalisation over `support`,
-/// `findConvFunction`'s crop to `crop` and the Lanczos resample to
-/// [`MOSAIC_OVERSAMPLING`], then the dense cells of `taps` taps on each side
-/// of the centre; with conjugate beams of frequency ratio `ν_c/ν`, also the
-/// imaging cell of the resampled plane scaled by it ([`conjugate_plane`]).
+/// `findConvFunction`'s crop to `crop` and the Lanczos resampling to
+/// [`MOSAIC_OVERSAMPLING`], then the dense cells of `imaging_taps` (for
+/// imaging and conjugate cells) and `weight_taps` (for weight cells) taps on
+/// each side of the centre; with conjugate beams of frequency ratio `ν_c/ν`,
+/// also the imaging cell of the resampled plane scaled by it
+/// ([`conjugate_plane`]).
 pub(super) fn finish_pair(
     lattices: &PairLattices,
     side: usize,
-    (support, crop, taps): (usize, usize, usize),
+    (support, crop, imaging_taps, weight_taps): (usize, usize, usize, usize),
     conjugate_ratio: Option<f64>,
 ) -> Result<PairCells, OperatorError> {
-    let half = u16::try_from(taps).expect("support fits u16");
+    let imaging_half = u16::try_from(imaging_taps).expect("support fits u16");
+    let weight_half = u16::try_from(weight_taps).expect("support fits u16");
     let out_side = crop * usize::from(MOSAIC_OVERSAMPLING);
-    let cell = |values: &[Complex32]| {
+    let cell = |values: &[Complex32], half: u16| {
         let plane = OversampledPlane {
             values,
             side: out_side,
@@ -331,13 +428,13 @@ pub(super) fn finish_pair(
     // One resampled plane at a time ([`super::MosaicScreens::kernel_bytes`]).
     let (imaging, conjugate) = {
         let plane = resample(&lattices.imaging)?;
-        let conjugate =
-            conjugate_ratio.map(|ratio| cell(&conjugate_plane(&plane, out_side, ratio)));
-        (cell(&plane), conjugate)
+        let conjugate = conjugate_ratio
+            .map(|ratio| cell(&conjugate_plane(&plane, out_side, ratio), weight_half));
+        (cell(&plane, imaging_half), conjugate)
     };
     Ok(PairCells {
         imaging,
-        weight: cell(&resample(&lattices.weight)?),
+        weight: cell(&resample(&lattices.weight)?, weight_half),
         conjugate,
     })
 }
@@ -390,47 +487,102 @@ fn block_sum_re(plane: &[Complex32], side: usize, support: usize) -> f64 {
 
 /// `HetArrayConvFunc::resample`: the `side × side` plane resampled to
 /// `out_side` per axis, output pixel `j` reading input coordinate
-/// `j · side / out_side` through the Lanczos-3 window on the real and
-/// imaginary parts, zero within three input pixels of the edges.
+/// `j · side / out_side` through the separable Lanczos-3 window on the real
+/// and imaginary parts, zero within three input pixels of the edges.
+///
+/// Precomputes 1D Lanczos-3 tap weights once per output coordinate and reuses
+/// a six-row complex ring cache so each input row is horizontally resampled
+/// at most once.
 fn lanczos_resample(input: &[Complex32], side: usize, out_side: usize) -> Vec<Complex32> {
-    let real = input.iter().map(|value| value.re).collect::<Vec<_>>();
-    let imag = input.iter().map(|value| value.im).collect::<Vec<_>>();
-    let mut out = Vec::with_capacity(out_side * out_side);
-    for k in 0..out_side {
-        let y = k as f64 / out_side as f64 * side as f64;
-        for j in 0..out_side {
-            let x = j as f64 / out_side as f64 * side as f64;
-            out.push(Complex32::new(
-                interp_lanczos(x, y, side, &real),
-                interp_lanczos(x, y, side, &imag),
-            ));
+    const TAPS: usize = (2 * LANCZOS_A) as usize;
+    let mut out = vec![Complex32::default(); out_side * out_side];
+    let x_axis = AxisTaps::build(side, out_side);
+    if x_axis.entries.is_empty() {
+        return out;
+    }
+    let nx = x_axis.entries.len();
+    let mut row_cache = vec![Complex64::default(); TAPS * nx];
+    let mut cached_rows = [usize::MAX; TAPS];
+    let scale = side as f64 / out_side as f64;
+    for (k, out_row) in out.chunks_exact_mut(out_side).enumerate() {
+        let Some((y_start, wy)) = lanczos_taps(k as f64 * scale, side) else {
+            continue;
+        };
+        for offset in 0..TAPS {
+            let input_row = y_start + offset;
+            let slot = input_row % TAPS;
+            if cached_rows[slot] != input_row {
+                let src = &input[input_row * side..][..side];
+                let dst = &mut row_cache[slot * nx..][..nx];
+                for (target, tap) in dst.iter_mut().zip(&x_axis.entries) {
+                    let mut acc = Complex64::default();
+                    for (&sample, &wx) in src[tap.start..][..TAPS].iter().zip(&tap.weights) {
+                        acc.re += f64::from(sample.re) * wx;
+                        acc.im += f64::from(sample.im) * wx;
+                    }
+                    *target = acc;
+                }
+                cached_rows[slot] = input_row;
+            }
+        }
+        let target = &mut out_row[x_axis.start_out..][..nx];
+        for (j, slot_out) in target.iter_mut().enumerate() {
+            let mut acc = Complex64::default();
+            for (offset, &w) in wy.iter().enumerate() {
+                let cached = row_cache[((y_start + offset) % TAPS) * nx + j];
+                acc.re += cached.re * w;
+                acc.im += cached.im * w;
+            }
+            *slot_out = Complex32::new(acc.re as f32, acc.im as f32);
         }
     }
     out
 }
 
-/// `HetArrayConvFunc::interpLanczos` with `a = 3`.
-fn interp_lanczos(x: f64, y: f64, side: usize, data: &[f32]) -> f32 {
-    let floor_x = x.floor() as i64;
-    let floor_y = y.floor() as i64;
+/// One output coordinate's six-tap Lanczos-3 support and weights.
+struct LanczosTaps {
+    start: usize,
+    weights: [f64; (2 * LANCZOS_A) as usize],
+}
+
+/// Precomputed horizontal Lanczos-3 taps over the contiguous interior output range.
+struct AxisTaps {
+    start_out: usize,
+    entries: Vec<LanczosTaps>,
+}
+
+impl AxisTaps {
+    fn build(side: usize, out_side: usize) -> Self {
+        let scale = side as f64 / out_side as f64;
+        let mut start_out = out_side;
+        let mut entries = Vec::new();
+        for j in 0..out_side {
+            if let Some((start, weights)) = lanczos_taps(j as f64 * scale, side) {
+                if start_out == out_side {
+                    start_out = j;
+                }
+                entries.push(LanczosTaps { start, weights });
+            }
+        }
+        Self { start_out, entries }
+    }
+}
+
+/// Six-tap Lanczos-3 weights centered on `coord`, or `None` within three pixels of an edge.
+fn lanczos_taps(coord: f64, side: usize) -> Option<(usize, [f64; (2 * LANCZOS_A) as usize])> {
+    let floor = coord.floor() as i64;
     let n = side as i64;
-    if floor_x < LANCZOS_A
-        || floor_x >= n - LANCZOS_A
-        || floor_y < LANCZOS_A
-        || floor_y >= n - LANCZOS_A
-    {
-        return 0.0;
+    if floor < LANCZOS_A || floor >= n - LANCZOS_A {
+        return None;
     }
     let a = LANCZOS_A as f64;
-    let mut result = 0.0_f64;
-    for i in floor_x - LANCZOS_A + 1..=floor_x + LANCZOS_A {
-        let wx = sinc(x - i as f64) * sinc((x - i as f64) / a);
-        for j in floor_y - LANCZOS_A + 1..=floor_y + LANCZOS_A {
-            let wy = sinc(y - j as f64) * sinc((y - j as f64) / a);
-            result += f64::from(data[(j * n + i) as usize]) * wx * wy;
-        }
+    let first = floor - LANCZOS_A + 1;
+    let mut weights = [0.0_f64; (2 * LANCZOS_A) as usize];
+    for (offset, weight) in weights.iter_mut().enumerate() {
+        let d = coord - (first + offset as i64) as f64;
+        *weight = sinc(d) * sinc(d / a);
     }
-    result as f32
+    Some((first as usize, weights))
 }
 
 /// `HetArrayConvFunc::sinc`: `sin(πx)/(πx)`, one at zero.
@@ -507,5 +659,421 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(weight_plane_support(&narrow, side).expect("support"), 6);
+    }
+
+    fn lanczos_resample_2d_ref(
+        input: &[Complex32],
+        side: usize,
+        out_side: usize,
+    ) -> Vec<Complex32> {
+        let interp = |x: f64, y: f64, get: &dyn Fn(usize) -> f32| -> f32 {
+            let floor_x = x.floor() as i64;
+            let floor_y = y.floor() as i64;
+            let n = side as i64;
+            if floor_x < LANCZOS_A
+                || floor_x >= n - LANCZOS_A
+                || floor_y < LANCZOS_A
+                || floor_y >= n - LANCZOS_A
+            {
+                return 0.0;
+            }
+            let a = LANCZOS_A as f64;
+            let mut result = 0.0_f64;
+            for i in floor_x - LANCZOS_A + 1..=floor_x + LANCZOS_A {
+                let wx = sinc(x - i as f64) * sinc((x - i as f64) / a);
+                for j in floor_y - LANCZOS_A + 1..=floor_y + LANCZOS_A {
+                    let wy = sinc(y - j as f64) * sinc((y - j as f64) / a);
+                    result += f64::from(get((j * n + i) as usize)) * wx * wy;
+                }
+            }
+            result as f32
+        };
+        let mut out = Vec::with_capacity(out_side * out_side);
+        for k in 0..out_side {
+            let y = k as f64 / out_side as f64 * side as f64;
+            for j in 0..out_side {
+                let x = j as f64 / out_side as f64 * side as f64;
+                out.push(Complex32::new(
+                    interp(x, y, &|idx| input[idx].re),
+                    interp(x, y, &|idx| input[idx].im),
+                ));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn separable_lanczos_matches_2d_reference_on_complex_planes() {
+        for (side, out_side) in [(16, 64), (24, 24), (28, 19), (6, 24)] {
+            let input = (0..side * side)
+                .map(|index| {
+                    let x = (index % side) as f64 - side as f64 / 2.0;
+                    let y = (index / side) as f64 - side as f64 / 2.0;
+                    let env = (-(x * x + y * y) / 18.0).exp();
+                    Complex32::new(
+                        (env * (0.4 * x - 0.3 * y).cos()) as f32,
+                        (env * (0.4 * x + 0.2 * y).sin()) as f32,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let got = lanczos_resample(&input, side, out_side);
+            let want = lanczos_resample_2d_ref(&input, side, out_side);
+            assert_eq!(got.len(), want.len(), "({side} -> {out_side})");
+            let max_diff = got
+                .iter()
+                .zip(&want)
+                .map(|(a, b)| (*a - *b).norm())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                max_diff <= 1.0e-6,
+                "({side} -> {out_side}): max_diff={max_diff}"
+            );
+        }
+    }
+
+    fn trim_test_cases() -> Vec<(
+        &'static str,
+        crate::geometry::GridGeometry,
+        f64,
+        Vec<casa_numerics::PrimaryBeam>,
+    )> {
+        use super::super::AiryDish;
+        use crate::geometry::{GridGeometry, GridPadding, ImageExtent};
+        use casa_numerics::PrimaryBeam;
+        let make_geom = |n: usize, cell_arcsec: f64| {
+            let cell = (cell_arcsec / 3600.0_f64).to_radians();
+            GridGeometry::new(
+                ImageExtent {
+                    shape: [n, n],
+                    increment_rad: [-cell, cell],
+                    reference_pixel: [n / 2, n / 2],
+                },
+                GridPadding::None,
+            )
+            .expect("geometry")
+        };
+        let g_sunspot = make_geom(512, 0.4);
+        let g_3c391 = make_geom(480, 2.5);
+        let g_320 = make_geom(320, 0.3);
+        let g_64 = make_geom(64, 2.0e-5_f64.to_degrees() * 3600.0);
+        let g_evla64 = make_geom(64, 20.0);
+        let g_alma_big = make_geom(512, 1.0);
+        vec![
+            (
+                "sunspot_512_0.4as_248GHz_12m",
+                g_sunspot.clone(),
+                248.0e9,
+                vec![AiryDish::casa_alma(12.0, &g_sunspot).into()],
+            ),
+            (
+                "sunspot_512_0.4as_230GHz_12m7m",
+                g_sunspot.clone(),
+                230.0e9,
+                vec![
+                    AiryDish::casa_alma(12.0, &g_sunspot).into(),
+                    AiryDish::casa_alma(7.0, &g_sunspot).into(),
+                ],
+            ),
+            (
+                "3c391_480_2.5as_4.664GHz_EVLA",
+                g_3c391.clone(),
+                4.664e9,
+                vec![PrimaryBeam::Evla],
+            ),
+            (
+                "probe_320_0.3as_230GHz_12m7m",
+                g_320.clone(),
+                230.0e9,
+                vec![
+                    AiryDish::casa_alma(12.0, &g_320).into(),
+                    AiryDish::casa_alma(7.0, &g_320).into(),
+                ],
+            ),
+            (
+                "laws_64_4.1as_100GHz_12m7m",
+                g_64.clone(),
+                100.0e9,
+                vec![
+                    AiryDish::casa_alma(12.0, &g_64).into(),
+                    AiryDish::casa_alma(7.0, &g_64).into(),
+                ],
+            ),
+            (
+                "evla_64_20as_1.5GHz",
+                g_evla64,
+                1.5e9,
+                vec![PrimaryBeam::Evla],
+            ),
+            (
+                "alma_bigfov_512_1.0as_230GHz_12m7m",
+                g_alma_big.clone(),
+                230.0e9,
+                vec![
+                    AiryDish::casa_alma(12.0, &g_alma_big).into(),
+                    AiryDish::casa_alma(7.0, &g_alma_big).into(),
+                ],
+            ),
+        ]
+    }
+
+    fn random_mosaic_block(
+        geom: &crate::geometry::GridGeometry,
+        pairs: usize,
+        win_sup: usize,
+    ) -> crate::sample::SampleBuffer {
+        use crate::sample::{CfKey, Placement, SampleBuffer};
+        let [nx, _] = geom.grid_shape();
+        let mut state = 0x517c_c1b7_2722_0a95_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as f64 / u64::MAX as f64
+        };
+        let mut block = SampleBuffer::new(2);
+        let scale = 1.0 / geom.scale()[0];
+        let max_u = (nx as f64 / 2.0 - (win_sup as f64 + 2.0)).max(1.0) * 0.6;
+        for i in 0..40 {
+            let g = (i % pairs) as u16;
+            let p_x = (next() * 2.0 - 1.0) * 4.0 * geom.image().increment_rad[0];
+            let p_y = (next() * 2.0 - 1.0) * 4.0 * geom.image().increment_rad[1];
+            block.push(
+                Placement {
+                    u: (next() * 2.0 - 1.0) * max_u * scale,
+                    v: (next() * 2.0 - 1.0) * max_u * scale,
+                    w: 0.0,
+                    prediction_w_positive: false,
+                    phase: (next() * 2.0 - 1.0) * 0.5,
+                    plane: 0,
+                    spectral: 0.0,
+                    cf: CfKey::new(g, 0),
+                    gradient: geom.pointing_gradient([p_x, p_y]),
+                },
+                &[
+                    Complex32::new(next() as f32 * 2.0 - 1.0, next() as f32 * 2.0 - 1.0),
+                    Complex32::new(next() as f32 * 2.0 - 1.0, next() as f32 * 2.0 - 1.0),
+                ],
+                &[1.0 + next() as f32, 1.0 + next() as f32],
+            );
+        }
+        block
+    }
+
+    fn assert_operator_matches_full_box(
+        name: &str,
+        geom: &crate::geometry::GridGeometry,
+        routing: &crate::polarization::PolarizationRouting,
+        set_trimmed: super::super::MosaicPb,
+        set_full: super::super::MosaicPb,
+        (pairs, win_sup): (usize, usize),
+    ) {
+        use crate::accumulator::Mode;
+        use crate::operator::MeasurementOperator;
+        use crate::{
+            Basis, CpuBackend, GridBackend, GridPrecision, ModeSet, ModelImages, ModelPlane,
+            ModelPrescale, PlaneRange, Work,
+        };
+        use ndarray::Array2;
+        let op_trim = MeasurementOperator::new(
+            geom.clone(),
+            Basis::Constant,
+            routing.clone(),
+            Box::new(set_trimmed),
+            GridPrecision::F64,
+        );
+        let op_full = MeasurementOperator::new(
+            geom.clone(),
+            Basis::Constant,
+            routing.clone(),
+            Box::new(set_full),
+            GridPrecision::F64,
+        );
+        let [nx, ny] = geom.grid_shape();
+        let block = random_mosaic_block(geom, pairs, win_sup);
+        let run_grid = |op: &MeasurementOperator, mode: Mode| {
+            let modes = ModeSet {
+                data: mode == Mode::Data,
+                psf: mode == Mode::Psf,
+                weight: mode == Mode::Weight,
+            };
+            let mut acc = op.accumulator(PlaneRange::single(0), None, modes);
+            CpuBackend::new()
+                .apply(
+                    &block.block(),
+                    op.cf(),
+                    Work::Grid {
+                        mode,
+                        acc: &mut acc,
+                    },
+                )
+                .expect("grid");
+            let normal = op.finish(acc).expect("finish");
+            match mode {
+                Mode::Data => (
+                    normal.data(0, 0, 0).iter().copied().collect::<Vec<_>>(),
+                    normal.data_sumwt(0, 0, 0),
+                ),
+                Mode::Psf => (
+                    normal.psf(0, 0, 0).iter().copied().collect::<Vec<_>>(),
+                    normal.psf_sumwt(0, 0, 0),
+                ),
+                Mode::Weight => (
+                    normal
+                        .weight(0, 0, 0)
+                        .expect("weight image")
+                        .iter()
+                        .copied()
+                        .collect::<Vec<_>>(),
+                    normal.weight_sumwt(0, 0, 0),
+                ),
+            }
+        };
+        let (dirty_t, sw_t) = run_grid(&op_trim, Mode::Data);
+        let (dirty_f, sw_f) = run_grid(&op_full, Mode::Data);
+        let (psf_t, _) = run_grid(&op_trim, Mode::Psf);
+        let (psf_f, _) = run_grid(&op_full, Mode::Psf);
+        let (wt_t, _) = run_grid(&op_trim, Mode::Weight);
+        let (wt_f, _) = run_grid(&op_full, Mode::Weight);
+        let model = ModelImages {
+            first_plane: 0,
+            planes: vec![ModelPlane {
+                images: vec![Array2::from_shape_fn((ny, nx), |(y, x)| {
+                    let dx = x as f64 - nx as f64 / 2.0;
+                    let dy = y as f64 - ny as f64 / 2.0;
+                    (-(dx * dx + dy * dy) / 20.0).exp() as f32
+                })],
+            }],
+        };
+        let run_pred = |op: &MeasurementOperator| {
+            let prepared = op
+                .prepare_model(&model, ModelPrescale::Unit)
+                .expect("prepared");
+            let mut out = vec![Complex32::default(); block.len() * 2];
+            CpuBackend::new()
+                .apply(
+                    &block.block(),
+                    op.cf(),
+                    Work::Predict {
+                        model: &prepared,
+                        out: &mut out,
+                    },
+                )
+                .expect("predict");
+            out
+        };
+        let pred_t = run_pred(&op_trim);
+        let pred_f = run_pred(&op_full);
+        let pred_e2: f64 = pred_t
+            .iter()
+            .zip(&pred_f)
+            .map(|(a, b)| ((a - b).norm() as f64).powi(2))
+            .sum();
+        let pred_r2: f64 = pred_f.iter().map(|b| (b.norm() as f64).powi(2)).sum();
+        let pred_nrms = (pred_e2 / pred_r2).sqrt();
+        let wt_peak = wt_f.iter().copied().fold(0.0_f32, f32::max);
+        let nrms_pb = |a: &[f32], b: &[f32]| {
+            let (mut e2, mut r2) = (0.0_f64, 0.0_f64);
+            for ((&av, &bv), &wv) in a.iter().zip(b).zip(&wt_f) {
+                if wv >= 0.04 * wt_peak {
+                    e2 += (f64::from(av) - f64::from(bv)).powi(2);
+                    r2 += f64::from(bv).powi(2);
+                }
+            }
+            (e2 / r2).sqrt()
+        };
+        let dirty_pb = nrms_pb(&dirty_t, &dirty_f);
+        let psf_pb = nrms_pb(&psf_t, &psf_f);
+        assert_eq!(sw_t, sw_f, "{name}: sumwt identical");
+        assert_eq!(wt_t, wt_f, "{name}: weight image bitwise identical");
+        assert!(pred_nrms <= 1.0e-3, "{name}: predict nrms={pred_nrms}");
+        assert!(
+            dirty_pb <= 1.0e-3 && psf_pb <= 1.0e-3,
+            "{name}: dirty_pb={dirty_pb:.3e} psf_pb={psf_pb:.3e} pred={pred_nrms:.3e}"
+        );
+    }
+
+    #[test]
+    fn trimmed_imaging_support_preserves_primary_beam_and_matches_full_box() {
+        use super::super::{MosaicPb, MosaicRules, MosaicWindow};
+        use crate::convolution::ConvolutionFunctionSet;
+        use crate::polarization::PolarizationRouting;
+        use casa_core::Correlation;
+        use casa_imaging_model::PolarizationCoordinate;
+
+        let routing = PolarizationRouting::compile(
+            &[Correlation::XX, Correlation::YY],
+            &[PolarizationCoordinate::StokesI],
+        )
+        .expect("routing");
+
+        for (name, geom, hz, dishes) in trim_test_cases() {
+            let windows = [MosaicWindow {
+                spectral_window: 0,
+                window_frequencies_hz: vec![hz],
+                channel_width_hz: 1.0e6,
+                selected_frequencies_hz: vec![hz],
+                buffer_band: None,
+            }];
+            let screens_trimmed =
+                MosaicPb::screens(MosaicRules::Tclean, &geom, &routing, hz, &dishes, &windows)
+                    .expect("screens");
+            let lattice = screens_trimmed.lattice;
+            let win_sup = screens_trimmed.window_support[0];
+            let crop = screens_trimmed.crop(win_sup);
+            let pair_info: Vec<usize> = screens_trimmed
+                .screened
+                .iter()
+                .map(|pair| pair.imaging_support)
+                .collect();
+            let mut full_imaging = Vec::new();
+            let mut full_weight = Vec::new();
+            for pair in &screens_trimmed.screened {
+                let cells = finish_pair(
+                    &pair.lattices[0],
+                    lattice,
+                    (pair.weight_support, crop, win_sup, win_sup),
+                    None,
+                )
+                .expect("full finish_pair");
+                full_imaging.push(cells.imaging);
+                full_weight.push(cells.weight);
+            }
+            let set_trimmed = screens_trimmed.finish().expect("trimmed finish");
+            let mut set_full = set_trimmed.clone();
+            set_full.imaging = full_imaging;
+            set_full.weight = full_weight;
+            assert!(set_trimmed.resident_bytes() <= set_full.resident_bytes());
+            assert_eq!(set_trimmed.max_half_support(), set_full.max_half_support());
+
+            let pairs = dishes.len() * (dishes.len() + 1) / 2;
+            let mut hold = crate::convolution::CellHold::new();
+            for (g, &isup) in pair_info.iter().enumerate() {
+                let key = crate::sample::CfKey::new(g as u16, 0);
+                assert_eq!(
+                    set_trimmed.taps(key, &mut hold).half_support(),
+                    [isup as u16; 2]
+                );
+                assert_eq!(
+                    set_trimmed
+                        .weight_taps(key, &mut hold)
+                        .expect("weight")
+                        .half_support(),
+                    [win_sup as u16; 2]
+                );
+                assert_eq!(
+                    set_trimmed.placement_half_support(key, &mut hold),
+                    [win_sup as u16; 2]
+                );
+                assert!(isup <= win_sup);
+            }
+            assert_operator_matches_full_box(
+                name,
+                &geom,
+                &routing,
+                set_trimmed,
+                set_full,
+                (pairs, win_sup),
+            );
+        }
     }
 }

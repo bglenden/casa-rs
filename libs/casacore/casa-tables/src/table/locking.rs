@@ -1152,6 +1152,7 @@ impl Table {
     /// without the write lock, is not recorded.
     #[cfg(unix)]
     pub(super) fn note_persisted_write(&self, path: &Path) {
+        crate::bump_write_epoch();
         let Some(state) = self.lock_state.as_ref() else {
             return;
         };
@@ -1168,7 +1169,9 @@ impl Table {
     }
 
     #[cfg(not(unix))]
-    pub(super) fn note_persisted_write(&self, _path: &Path) {}
+    pub(super) fn note_persisted_write(&self, _path: &Path) {
+        crate::bump_write_epoch();
+    }
 
     // Default handles coordinate disk writes when the caller persists a
     // staged mutation. Explicit lock modes retain their flush semantics.

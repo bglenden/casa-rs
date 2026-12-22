@@ -5,15 +5,30 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use casa_core::{ArrayValue, Value};
+use casa_ms::observation_io::creation::default_memory_bytes;
 use casa_ms::observation_io::{OpenOptions, open_update};
 use casa_observation::{
     AccessRequest, CorrelationRequest, FieldSelection, Grouping, ObservationError, Roles,
     TimeSelection, UpdateTarget, WeightRequest, WritableRole,
 };
-use casa_tables::{Table, TableOptions, TableWriteLock};
+use casa_tables::{
+    SelectedArray1DCellsMut, SelectedArray2DCellsMut, Table, TableOptions, TableWriteLock,
+    TileReadSession,
+};
 
 use super::{Source, invalid, storage};
 use crate::tool_concatenate::weight_factor;
+
+/// Row chunk size when scanning optional array column shapes.
+/// Bounded to 16,384 shape descriptors (< ~1 MiB) while cutting per-batch calls 4×.
+const SHAPE_SCAN_ROWS: usize = 16_384;
+/// Target memory budget per chunk when scaling weight/sigma columns in place.
+const SCALE_TARGET_BYTES: usize = 32 << 20;
+
+pub(super) fn missing_scratch(table: &Table, needed: [bool; 2]) -> bool {
+    let present = scratch(table);
+    (0..2).any(|i| needed[i] && !present[i])
+}
 
 pub(super) fn scratch(table: &Table) -> [bool; 2] {
     ["CORRECTED_DATA", "MODEL_DATA"].map(|c| table.schema().is_some_and(|s| s.contains_column(c)))
@@ -68,8 +83,9 @@ pub(super) fn validated_union(sources: &[Source<'_>]) -> Result<[bool; 2], Obser
                 continue;
             }
             let column = table.column_accessor(name).map_err(storage)?;
-            for start in (0..table.row_count()).step_by(4096) {
-                let rows = (start..table.row_count().min(start + 4096)).collect::<Vec<_>>();
+            for start in (0..table.row_count()).step_by(SHAPE_SCAN_ROWS) {
+                let rows =
+                    (start..table.row_count().min(start + SHAPE_SCAN_ROWS)).collect::<Vec<_>>();
                 if column
                     .array_shapes_uncached(&rows)
                     .map_err(storage)?
@@ -141,7 +157,7 @@ pub(super) fn complete(path: &Path, needed: [bool; 2]) -> Result<(), Observation
         weights: WeightRequest::Stored,
         correlations: CorrelationRequest::ALL,
         grouping: Grouping::None,
-        batch_bytes: 16 << 20,
+        batch_bytes: super::super::concat_batch_bytes(default_memory_bytes()?),
     };
     session
         .updater(&request, &(0..targets.len()).collect::<Vec<_>>())?
@@ -171,35 +187,187 @@ pub(super) fn scale(path: &Path, scale: f32) -> Result<(), ObservationError> {
     if scale == 1.0 {
         return Ok(());
     }
+    let row_count = Table::open(TableOptions::new(path))
+        .map_err(storage)?
+        .row_count();
+    if row_count == 0 {
+        return Ok(());
+    }
+    for name in ["WEIGHT", "SIGMA", "WEIGHT_SPECTRUM", "SIGMA_SPECTRUM"] {
+        let factor = weight_factor(name, scale);
+        let is_2d = matches!(name, "WEIGHT_SPECTRUM" | "SIGMA_SPECTRUM");
+        let patched = try_scale_column_chunked(path, name, row_count, factor, is_2d)?;
+        if !patched {
+            scale_column_replacement(path, name, row_count, factor)?;
+        }
+    }
+    Ok(())
+}
+
+fn uniform_defined_shape(
+    table: &Table,
+    name: &str,
+    row_count: usize,
+    expected_rank: usize,
+) -> Result<Option<Vec<usize>>, ObservationError> {
+    if !table.schema().is_some_and(|s| s.contains_column(name)) {
+        return Ok(None);
+    }
+    let column = table.column_accessor(name).map_err(storage)?;
+    let mut uniform: Option<Vec<usize>> = None;
+    for start in (0..row_count).step_by(SHAPE_SCAN_ROWS) {
+        let rows: Vec<usize> = (start..row_count.min(start + SHAPE_SCAN_ROWS)).collect();
+        for shape in column.array_shapes_uncached(&rows).map_err(storage)? {
+            let Some(shape) = shape else {
+                return Ok(None);
+            };
+            if shape.len() != expected_rank || shape.contains(&0) {
+                return Ok(None);
+            }
+            match &uniform {
+                None => uniform = Some(shape),
+                Some(first) if *first != shape => return Ok(None),
+                Some(_) => {}
+            }
+        }
+    }
+    Ok(uniform)
+}
+
+fn try_scale_column_chunked(
+    path: &Path,
+    name: &str,
+    row_count: usize,
+    factor: f32,
+    is_2d: bool,
+) -> Result<bool, ObservationError> {
+    let mut table = Table::open(TableOptions::new(path)).map_err(storage)?;
+    if !table.schema().is_some_and(|s| s.contains_column(name)) {
+        return Ok(true);
+    }
+    let rank = if is_2d { 2 } else { 1 };
+    let Some(shape) = uniform_defined_shape(&table, name, row_count, rank)? else {
+        return Ok(false);
+    };
+    let elems_per_row: usize = shape.iter().product();
+    let row_bytes = elems_per_row.saturating_mul(size_of::<f32>()).max(1);
+    let chunk_rows = (SCALE_TARGET_BYTES / row_bytes).clamp(1, SHAPE_SCAN_ROWS);
+    let mut buf = Vec::new();
+    let mut session = TileReadSession::new();
+    let mut rows = Vec::with_capacity(chunk_rows.min(row_count));
+    for start in (0..row_count).step_by(chunk_rows) {
+        let end = row_count.min(start + chunk_rows);
+        rows.clear();
+        rows.extend(start..end);
+        let ok = if is_2d {
+            let cell_shape = [shape[0], shape[1]];
+            let read = table
+                .column_accessor(name)
+                .and_then(|c| {
+                    c.fill_array_cells_2d_channel_range_typed_uncached_with_session(
+                        &rows,
+                        0,
+                        cell_shape[1],
+                        SelectedArray2DCellsMut::RowChannelFloat32(&mut buf),
+                        &mut session,
+                    )
+                })
+                .map_err(storage)?;
+            let Some(got) = read else {
+                return if start == 0 {
+                    Ok(false)
+                } else {
+                    Err(invalid(format!("{name} lost uniform shape during scaling")))
+                };
+            };
+            if got.row_count != rows.len()
+                || got.axis0_count != cell_shape[0]
+                || got.channel_count != cell_shape[1]
+            {
+                return if start == 0 {
+                    Ok(false)
+                } else {
+                    Err(invalid(format!("{name} shape changed during scaling")))
+                };
+            }
+            for x in &mut buf {
+                *x *= factor;
+            }
+            session.clear();
+            let mut patch = table.prepare_patch().map_err(storage)?;
+            patch
+                .patch_tiled_float32_rows(name, &rows, cell_shape, &buf)
+                .map_err(storage)?
+        } else {
+            let cell_len = shape[0];
+            let got = table
+                .column_accessor(name)
+                .and_then(|c| {
+                    c.fill_array_cells_1d_typed_uncached_with_session(
+                        &rows,
+                        SelectedArray1DCellsMut::Float32(&mut buf),
+                        &mut session,
+                    )
+                })
+                .map_err(storage)?;
+            if got.row_count != rows.len() || got.axis0_count != cell_len {
+                return if start == 0 {
+                    Ok(false)
+                } else {
+                    Err(invalid(format!("{name} shape changed during scaling")))
+                };
+            }
+            for x in &mut buf {
+                *x *= factor;
+            }
+            session.clear();
+            let mut patch = table.prepare_patch().map_err(storage)?;
+            patch
+                .patch_tiled_float32_vec1d_rows(name, &rows, cell_len, &buf)
+                .map_err(storage)?
+        };
+        if !ok {
+            return if start == 0 {
+                Ok(false)
+            } else {
+                Err(invalid(format!("{name} patch failed mid-column")))
+            };
+        }
+    }
+    Ok(true)
+}
+
+fn scale_column_replacement(
+    path: &Path,
+    name: &str,
+    row_count: usize,
+    factor: f32,
+) -> Result<(), ObservationError> {
     let mut lock = TableWriteLock::acquire_to_reread(path, 1).map_err(storage)?;
     let table = Table::open(TableOptions::new(path)).map_err(storage)?;
-    let rows = (0..table.row_count()).collect::<Vec<_>>();
-    let mut changes = BTreeMap::new();
-    for name in ["WEIGHT", "SIGMA", "WEIGHT_SPECTRUM", "SIGMA_SPECTRUM"] {
-        if !table.schema().is_some_and(|s| s.contains_column(name)) {
-            continue;
-        }
-        let factor = weight_factor(name, scale);
-        let cells = table
-            .column_accessor(name)
-            .and_then(|c| c.array_cells_owned_uncached(&rows))
-            .map_err(storage)?;
-        if cells.iter().all(Option::is_none) {
-            continue;
-        }
-        let mut output = Vec::with_capacity(cells.len());
-        for cell in cells {
-            output.push(match cell {
-                Some(ArrayValue::Float32(mut a)) => {
-                    a.mapv_inplace(|x| x * factor);
-                    Some(Value::Array(ArrayValue::Float32(a)))
-                }
-                None => None,
-                _ => return Err(invalid(format!("{name} must hold floats"))),
-            });
-        }
-        changes.insert(name.to_owned(), output);
+    if !table.schema().is_some_and(|s| s.contains_column(name)) {
+        return lock.release().map_err(storage);
     }
+    let rows: Vec<usize> = (0..row_count).collect();
+    let cells = table
+        .column_accessor(name)
+        .and_then(|c| c.array_cells_owned_uncached(&rows))
+        .map_err(storage)?;
+    if cells.iter().all(Option::is_none) {
+        return lock.release().map_err(storage);
+    }
+    let mut output = Vec::with_capacity(cells.len());
+    for cell in cells {
+        output.push(match cell {
+            Some(ArrayValue::Float32(mut a)) => {
+                a.mapv_inplace(|x| x * factor);
+                Some(Value::Array(ArrayValue::Float32(a)))
+            }
+            None => None,
+            _ => return Err(invalid(format!("{name} must hold floats"))),
+        });
+    }
+    let changes = BTreeMap::from([(name.to_owned(), output)]);
     let mut edit = table
         .prepare_column_replacement(&changes, None, &mut lock)
         .map_err(storage)?;

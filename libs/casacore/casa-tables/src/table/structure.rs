@@ -113,7 +113,7 @@ impl Table {
     /// Returns an error if the destination is not a plain table with a
     /// writable regular control file, or the new keywords cannot be saved.
     pub fn save_keywords_atomically(&self, path: &Path) -> Result<(), TableError> {
-        self.save_keywords_with_sync(path, std::fs::File::sync_all)
+        self.save_keywords_with_sync(path, crate::publication::sync_publication_file)
     }
 
     /// Publish keywords for a cache that can be rebuilt from persisted rows.

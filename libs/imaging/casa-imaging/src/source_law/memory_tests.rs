@@ -435,3 +435,46 @@ fn msv4_parallel_source_holds_at_most_its_charge() {
         );
     }
 }
+
+#[test]
+fn cached_batch_source_holds_at_most_its_charge() {
+    if !alone("source_law::memory_tests::cached_batch_source_holds_at_most_its_charge") {
+        return;
+    }
+    let root = tempfile::tempdir().expect("test root");
+    let wide = observation(root.path(), 64);
+    let req = request(
+        &[&wide],
+        &root.path().join("cached"),
+        256,
+        json!({ "niter": 10 }),
+    );
+    let context = RunContext {
+        host: HOST,
+        ..context(ResourcePolicy::Explicit {
+            workers: 2,
+            memory: 4 << 30,
+        })
+    };
+    let mut mark = || {
+        let baseline = LIVE.load(Ordering::Relaxed);
+        BASELINE.store(baseline, Ordering::Relaxed);
+        SIGNED_PEAK.store(0, Ordering::Relaxed);
+        MEASURING.store(true, Ordering::Relaxed);
+    };
+    let drive = super::drive_batch_source_cycles(&req, &context, 4, &mut mark)
+        .expect("cached multi-cycle drive");
+    MEASURING.store(false, Ordering::Relaxed);
+    let held = SIGNED_PEAK.load(Ordering::Relaxed) - drive.block as i64;
+    assert!(drive.cache_budget_bytes > 0);
+    assert!(drive.cached_bytes > 0);
+    assert!(drive.cached_bytes <= drive.cache_budget_bytes);
+    assert_eq!(drive.misses, 1);
+    assert_eq!(drive.hits, 3);
+    assert!(
+        held <= drive.charged as i64,
+        "cached source held {held} bytes, {} over charge {}",
+        held - drive.charged as i64,
+        drive.charged
+    );
+}

@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use super::*;
+use crate::table::PackedBoolBits2D;
 
 impl TableImpl {
     pub(crate) fn packed_2d_cells_uncached(
@@ -26,6 +27,28 @@ impl TableImpl {
         };
         CompositeStorage
             .load_uniform_2d_from_plain(&source.path, metadata, column, rows, widen_complex)
+            .map_err(TableError::from)
+    }
+
+    pub(crate) fn read_packed_bool_bits_uncached(
+        &self,
+        column: &str,
+        rows: &[usize],
+    ) -> Result<Option<PackedBoolBits2D>, TableError> {
+        if self.loaded_rows.get().is_some()
+            || self.rows_reshaped()
+            || self.pending_array_cells.by_column.contains_key(column)
+        {
+            return Ok(None);
+        }
+        let Some(source) = &self.lazy_rows else {
+            return Ok(None);
+        };
+        let Some(metadata) = source.read_metadata.get() else {
+            return Ok(None);
+        };
+        CompositeStorage
+            .load_packed_bool_bits_2d_from_plain(&source.path, metadata, column, rows)
             .map_err(TableError::from)
     }
 

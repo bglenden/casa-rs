@@ -11,21 +11,25 @@ pub(super) fn available(row: &ApplyRowPlan, plan: &ApplyPlan) -> bool {
         .all(|table| table_available(row, table))
 }
 
+pub(super) fn table_spw_available(data_spw_id: i32, table: &ApplyCalibrationTablePlan) -> bool {
+    table
+        .spw_mapping
+        .iter()
+        .find(|mapping| mapping.data_spw_id == data_spw_id)
+        .is_some_and(|mapping| {
+            table
+                .calibration_spectral_windows
+                .iter()
+                .any(|spw| spw.spw_id == mapping.calibration_spw_id)
+        })
+}
+
 pub(super) fn table_available(row: &ApplyRowPlan, table: &ApplyCalibrationTablePlan) -> bool {
     table
         .unavailable_row_indices
         .binary_search(&row.row_index)
         .is_err()
-        && table
-            .spw_mapping
-            .iter()
-            .find(|mapping| mapping.data_spw_id == row.data_spw_id)
-            .is_some_and(|mapping| {
-                table
-                    .calibration_spectral_windows
-                    .iter()
-                    .any(|spw| spw.spw_id == mapping.calibration_spw_id)
-            })
+        && table_spw_available(row.data_spw_id, table)
 }
 
 pub(super) fn execute(

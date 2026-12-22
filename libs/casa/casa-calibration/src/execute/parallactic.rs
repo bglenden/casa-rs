@@ -15,6 +15,56 @@ pub(super) struct FeedAngleRow {
     pub(super) receptor0_angle_rad: f64,
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_parallactic_step_slice(
+    row: &ApplyRowPlan,
+    state: &ParallacticAngleState,
+    correlation_types: &[i32],
+    data_slice: &mut [Complex32],
+    flag_slice: Option<&mut [bool]>,
+    newly_flagged_samples: &mut usize,
+    forward: bool,
+    mut geometry_cache: Option<&mut RowGeometryCache>,
+) -> Result<(), ApplyExecutionError> {
+    let mut angle = |antenna, feed| {
+        let compute = || {
+            state
+                .feed_angle_components(
+                    row.time_seconds,
+                    row.field_id,
+                    antenna,
+                    feed,
+                    row.data_spw_id,
+                )
+                // The visibility iterator adds the mount and receptor angles as CASA Floats.
+                .map(|(mount, receptor)| f64::from(mount as f32 + receptor as f32))
+        };
+        if let Some(cache) = geometry_cache.as_deref_mut() {
+            let key = (
+                row.time_seconds.to_bits(),
+                row.field_id,
+                antenna,
+                feed,
+                row.data_spw_id,
+            );
+            cache.parallactic_angle(key, compute)
+        } else {
+            compute()
+        }
+    };
+    let ant1 = angle(row.antenna1, row.feed1)?;
+    let ant2 = angle(row.antenna2, row.feed2)?;
+    if forward {
+        parang::corrupt_slice(row.data_desc_id, correlation_types, ant1, ant2, data_slice)?;
+    } else {
+        parang::apply_slice(row.data_desc_id, correlation_types, ant1, ant2, data_slice)?;
+    }
+    if let Some(flags) = flag_slice {
+        *newly_flagged_samples += parang::propagate_flags_slice(correlation_types, flags);
+    }
+    Ok(())
+}
+
 pub(super) fn apply_parallactic_step(
     row: &ApplyRowPlan,
     state: &ParallacticAngleState,

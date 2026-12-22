@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Place prior calibration on the correct side of a solve.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use ndarray::{ArrayD, IxDyn};
 
@@ -9,11 +9,20 @@ use super::preview::{PreviewControl, for_each_apply_row_controlled};
 use crate::solve::control::SolveControl;
 
 use super::chain::{ApplyChain, has_polarization_matrix, viscal_order};
+use super::chunk_batch::{
+    ChunkContext, TableStepMeta, apply_packed_row_for_prior, build_step_meta,
+};
+use super::row_apply::{
+    RowScratch, apply_row_all_channels_core, empty_flags, prepare_calwt_weight_spectrum,
+};
 use super::{
     ApplyExecutionError, ApplyPlan, ArrayValue, Complex32, EvaluatedApplyRow, ExecutionRowInputs,
-    HashMap, MeasurementSet, PreviewWeightSource, RowGeometryCache, applies_preview_weights,
-    apply_row, complex_visibility_from_float, evaluate_apply_rows, shared_channel_flags,
+    FAST_GAIN_RECEPTOR_LIMIT, HashMap, MeasurementSet, OwnedRowBuffers, PreviewWeightSource,
+    RowApplyFlags, RowGeometryCache, applies_preview_weights, apply_row,
+    complex_visibility_from_float, evaluate_apply_rows, fortran_2d_shape, shared_channel_flags,
+    shared_channel_flags_in_place, validate_row_shape,
 };
+use ndarray::ShapeBuilder;
 
 #[derive(Clone, Copy)]
 enum PriorCheckpoint {
@@ -52,7 +61,7 @@ impl PriorSolveBoundary {
 }
 
 pub(crate) struct PreappliedRows {
-    pub(crate) data: HashMap<usize, EvaluatedApplyRow>,
+    pub(crate) data: Arc<HashMap<usize, EvaluatedApplyRow>>,
     pub(crate) data_prior: Option<SolvePriorApply>,
     pub(crate) model: Option<SolvePriorApply>,
     pub(crate) polarized: bool,
@@ -62,7 +71,7 @@ pub(crate) struct PreappliedRows {
 impl From<HashMap<usize, EvaluatedApplyRow>> for PreappliedRows {
     fn from(data: HashMap<usize, EvaluatedApplyRow>) -> Self {
         Self {
-            data,
+            data: Arc::new(data),
             data_prior: None,
             model: None,
             polarized: false,
@@ -71,10 +80,23 @@ impl From<HashMap<usize, EvaluatedApplyRow>> for PreappliedRows {
     }
 }
 
+pub(crate) enum PriorWeightFactors {
+    None,
+    Uniform([f32; FAST_GAIN_RECEPTOR_LIMIT]),
+    Spectrum(ArrayD<f32>),
+}
+
+pub(crate) struct PriorCorrectedRow {
+    pub(crate) data: ArrayD<Complex32>,
+    pub(crate) flags: ArrayD<bool>,
+    pub(crate) weight_factors: PriorWeightFactors,
+}
+
 /// Apply priors as the solve reads each selected row.
 pub struct SolvePriorApply {
     plan: ApplyPlan,
     chain: ApplyChain,
+    step_meta: Vec<TableStepMeta>,
     rows: HashMap<usize, usize>,
     geometry: Mutex<RowGeometryCache>,
     forward: bool,
@@ -147,14 +169,252 @@ impl SolvePriorApply {
         check()?;
         chain.repeat_parang(parang_terms);
         let calwt = !forward && applies_preview_weights(&plan, &chain);
+        let step_meta = build_step_meta(&plan, &chain, false, forward);
         Ok(Self {
             plan,
             chain,
+            step_meta,
             rows,
             geometry: Mutex::default(),
             forward,
             calwt,
             share_input_flags,
+        })
+    }
+
+    pub(crate) fn table_count(&self) -> usize {
+        self.chain.tables.len()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn correct_packed(
+        &self,
+        row: usize,
+        correlations: &[i32],
+        shape: [usize; 2],
+        raw_data: &[Complex32],
+        raw_flags: &[bool],
+        geometry: &mut RowGeometryCache,
+        scratch: &mut RowScratch,
+        chunk: &mut ChunkContext,
+    ) -> Result<Option<PriorCorrectedRow>, ApplyExecutionError> {
+        let Some(&position) = self.rows.get(&row) else {
+            return Ok(None);
+        };
+        let row_plan = &self.plan.selected_rows[position];
+        let dim = IxDyn(&shape).f();
+        if !super::availability::available(row_plan, &self.plan) {
+            return Ok(Some(PriorCorrectedRow {
+                data: ArrayD::from_shape_vec(dim.clone(), raw_data.to_vec())
+                    .expect("packed prior data shape"),
+                flags: ArrayD::from_elem(dim, true),
+                weight_factors: if self.forward {
+                    PriorWeightFactors::None
+                } else if shape[0] <= FAST_GAIN_RECEPTOR_LIMIT {
+                    PriorWeightFactors::Uniform([0.0; FAST_GAIN_RECEPTOR_LIMIT])
+                } else {
+                    PriorWeightFactors::Spectrum(ArrayD::zeros(IxDyn(&shape).f()))
+                },
+            }));
+        }
+        let mut data = ArrayD::from_shape_vec(dim.clone(), raw_data.to_vec())
+            .expect("packed prior data shape");
+        let mut flags =
+            ArrayD::from_shape_vec(dim, raw_flags.to_vec()).expect("packed prior flag shape");
+        if self.share_input_flags {
+            shared_channel_flags_in_place(&mut flags);
+        }
+        if !self
+            .plan
+            .channel_selections
+            .contains_key(&row_plan.data_spw_id)
+        {
+            let propagate_flags = self.plan.apply_mode.writes_flags();
+            let data_slice = data
+                .as_slice_memory_order_mut()
+                .expect("fresh fortran prior data");
+            let flag_slice = propagate_flags
+                .then(|| flags.as_slice_memory_order_mut())
+                .flatten();
+            if let Some((_, factors)) = apply_packed_row_for_prior::<false>(
+                row_plan,
+                correlations,
+                data_slice,
+                flag_slice,
+                self.calwt,
+                &self.plan,
+                &self.chain,
+                &self.step_meta,
+                geometry,
+                scratch,
+                chunk,
+            )? {
+                return Ok(Some(PriorCorrectedRow {
+                    data,
+                    flags,
+                    weight_factors: factors
+                        .map_or(PriorWeightFactors::None, PriorWeightFactors::Uniform),
+                }));
+            }
+        }
+        self.apply_owned_fallback(position, correlations, data, flags, geometry)
+            .map(Some)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn corrupt_packed(
+        &self,
+        row: usize,
+        correlations: &[i32],
+        mut model: ArrayD<Complex32>,
+        raw_flags: &ArrayD<bool>,
+        geometry: &mut RowGeometryCache,
+        scratch: &mut RowScratch,
+        chunk: &mut ChunkContext,
+    ) -> Result<(ArrayD<Complex32>, Option<ArrayD<bool>>), ApplyExecutionError> {
+        let Some(&position) = self.rows.get(&row) else {
+            return Ok((model, None));
+        };
+        let row_plan = &self.plan.selected_rows[position];
+        if !super::availability::available(row_plan, &self.plan) {
+            return Ok((
+                model,
+                Some(ArrayD::from_elem(raw_flags.raw_dim().f(), true)),
+            ));
+        }
+        let mut flags = raw_flags.clone();
+        if !self
+            .plan
+            .channel_selections
+            .contains_key(&row_plan.data_spw_id)
+            && fortran_2d_shape(&model).is_some()
+            && fortran_2d_shape(&flags).is_some()
+        {
+            let propagate_flags = self.plan.apply_mode.writes_flags();
+            let data_slice = model
+                .as_slice_memory_order_mut()
+                .expect("checked fortran model");
+            let flag_slice = propagate_flags
+                .then(|| flags.as_slice_memory_order_mut())
+                .flatten();
+            if apply_packed_row_for_prior::<true>(
+                row_plan,
+                correlations,
+                data_slice,
+                flag_slice,
+                false,
+                &self.plan,
+                &self.chain,
+                &self.step_meta,
+                geometry,
+                scratch,
+                chunk,
+            )?
+            .is_some()
+            {
+                return Ok((model, Some(flags)));
+            }
+        }
+        let applied = self.apply_owned_fallback(position, correlations, model, flags, geometry)?;
+        Ok((applied.data, Some(applied.flags)))
+    }
+
+    fn apply_owned_fallback(
+        &self,
+        position: usize,
+        correlations: &[i32],
+        data: ArrayD<Complex32>,
+        flags: ArrayD<bool>,
+        geometry: &mut RowGeometryCache,
+    ) -> Result<PriorCorrectedRow, ApplyExecutionError> {
+        let row = &self.plan.selected_rows[position];
+        if self.plan.channel_selections.contains_key(&row.data_spw_id) {
+            let applied = self.apply_with_geometry(
+                position,
+                correlations,
+                &ArrayValue::Complex32(data),
+                ArrayValue::Bool(flags),
+                geometry,
+            )?;
+            let ArrayValue::Complex32(data) = applied.corrected_data else {
+                unreachable!("apply returns complex data")
+            };
+            let ArrayValue::Bool(flags) = applied.flags else {
+                unreachable!("apply returns bool flags")
+            };
+            return Ok(PriorCorrectedRow {
+                data,
+                flags,
+                weight_factors: applied
+                    .weight_factors
+                    .map_or(PriorWeightFactors::None, PriorWeightFactors::Spectrum),
+            });
+        }
+        validate_row_shape(row, &data, Some(&flags), correlations)?;
+        let propagate_flags = self.plan.apply_mode.writes_flags();
+        let any_calwt = self.calwt;
+        if self.chain.steps.is_empty() && !any_calwt {
+            return Ok(PriorCorrectedRow {
+                data,
+                flags,
+                weight_factors: PriorWeightFactors::None,
+            });
+        }
+        let weight_spectrum = if any_calwt {
+            prepare_calwt_weight_spectrum(&data, correlations.len(), None, None, true, true)?
+        } else {
+            None
+        };
+        let (result, unchanged_flags) = apply_row_all_channels_core(
+            row,
+            OwnedRowBuffers {
+                corrected: data,
+                flags: if propagate_flags {
+                    flags
+                } else {
+                    empty_flags()
+                },
+                weight: None,
+                weight_spectrum,
+                had_flags: propagate_flags,
+            },
+            None,
+            RowApplyFlags {
+                correlation_types: correlations,
+                channel_grid: None,
+                forward_model: self.forward,
+                skip_unavailable_terms: false,
+                trial: false,
+                parang_calwt: false,
+                weight_factors_only: self.calwt,
+                has_weight_spectrum: self.calwt,
+                return_unchanged_flags: true,
+            },
+            &self.plan,
+            &self.chain,
+            Some(geometry),
+            None,
+            None,
+            None,
+            None,
+            Some(&self.step_meta),
+            None,
+        )?;
+        let ArrayValue::Complex32(corrected) = result.corrected_data else {
+            unreachable!("apply returns complex data")
+        };
+        let out_flags = match result.updated_flags.or(unchanged_flags) {
+            Some(ArrayValue::Bool(f)) => f,
+            _ => empty_flags(),
+        };
+        let weight_factors = match result.updated_weight_spectrum {
+            Some(ArrayValue::Float32(f)) => PriorWeightFactors::Spectrum(f),
+            _ => PriorWeightFactors::None,
+        };
+        Ok(PriorCorrectedRow {
+            data: corrected,
+            flags: out_flags,
+            weight_factors,
         })
     }
 
@@ -396,7 +656,7 @@ pub(crate) fn evaluate_solve_priors(
             })
             .transpose()?;
         return Ok(PreappliedRows {
-            data: HashMap::new(),
+            data: Arc::new(HashMap::new()),
             data_prior,
             model: None,
             polarized,
@@ -449,7 +709,7 @@ pub(crate) fn evaluate_solve_priors(
     };
     if model_tables.is_empty() && !forward_parang {
         return Ok(PreappliedRows {
-            data: rows,
+            data: Arc::new(rows),
             data_prior,
             model: None,
             polarized,
@@ -472,7 +732,7 @@ pub(crate) fn evaluate_solve_priors(
             PriorCheckpoint::PriorBatch
         };
         return Ok(PreappliedRows {
-            data: rows,
+            data: Arc::new(rows),
             data_prior,
             model: Some(SolvePriorApply::new(
                 ms,

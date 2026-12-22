@@ -320,11 +320,10 @@ fn metal_stage_timing_logs_each_metal_backend() {
     assert_one_source_stream_per_pass_and_wave(&stderr, &summary(&band, "metal-cube-timed"), 4);
 }
 
-/// `backend = auto` grids standard imaging on the GPU where the host has
-/// one and on the CPU where it has not, and the run summary names the
-/// device. W projection under automatic selection, unsupported Stokes subsets
-/// (`IV`), and an explicit `gridprecision = f64`, which it cannot, stay on the
-/// CPU.
+/// `backend = auto` grids standard and single-domain W-projection imaging on
+/// the GPU where the host has one and on the CPU where it has not, and the run
+/// summary names the device. Unsupported Stokes subsets (`IV`) and an explicit
+/// `gridprecision = f64`, which it cannot, stay on the CPU.
 #[test]
 fn auto_grids_on_the_gpu_where_it_can_and_the_summary_says_which() {
     let observation = Observation::synthesise(&[("point", POINT)]);
@@ -372,7 +371,7 @@ fn auto_grids_on_the_gpu_where_it_can_and_the_summary_says_which() {
                 "--wprojplanes",
                 "4",
             ][..],
-            "cpu",
+            device,
         ),
         (
             "auto-f64",

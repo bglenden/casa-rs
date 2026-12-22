@@ -42,7 +42,7 @@ use crate::solve::grouping::{
     SelectedSolveRow, SolveAccumulator, SolveGroupOptions, SolveInputRows,
     build_solve_groups_with_control,
 };
-use crate::solve::kernel::{SolveGraphOptions, SolveStart, SolvedGraphs, solve_graphs};
+use crate::solve::kernel::{SolveGraphOptions, SolveStart, SolvedGraphs};
 use crate::solve::spectral_window_ids;
 use crate::solve::{
     GainNormalization, GainSolveCombine, GainSolveInterval, GainSolveMode, GainSolveModelSource,
@@ -855,13 +855,14 @@ fn solve_bandpass_group(
     // last solution found (`Calibrater::genericGatherAndSolve`).
     let mut solved_channels = vec![None; channel_count];
     let mut start = None::<SolvedGraphs>;
+    let mut workspace = crate::solve::kernel::SolveWorkspace::default();
     for (channel, graphs) in group.channel_graphs.iter().enumerate().rev() {
         control.check()?;
         #[cfg(feature = "solve-test-hooks")]
         control.observe(crate::solve_test_hooks::Checkpoint::BandpassChannelStarted(
             channel,
         ));
-        let solved = solve_graphs(
+        let solved = crate::solve::kernel::solve_graphs_with_workspace(
             graphs,
             GainType::G,
             solve_mode,
@@ -887,6 +888,7 @@ fn solve_bandpass_group(
             } else {
                 SolveStart::PreviousChannel(start.as_ref())
             },
+            &mut workspace,
         );
         control.check()?;
         if solved.is_some() || band_type == BandpassType::B {

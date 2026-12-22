@@ -3,16 +3,21 @@
 //! and the charge of everything the source and the passes' blocks hold,
 //! admitted before the run opens the source.
 
-use casa_imaging_model::{CompiledProblem, GeometryPlan, SpectralKernel};
+use casa_imaging_model::{
+    CompiledProblem, GeometryPlan, MsColumnKind, SpectralKernel, WeightColumn,
+};
 use casa_imaging_runtime::pass::{
-    BlockShape, OVERLAPPED_BLOCKS, RowSamples, chunk_bytes_per_row, source_block_bytes,
+    BlockShape, DomainProjection, NativeRowHeader, OVERLAPPED_BLOCKS, RowSamples,
+    chunk_bytes_per_row, source_block_bytes,
 };
 use casa_imaging_runtime::{
     Admitted, BOOTSTRAP_SOURCE_BYTES, Demand, HostResources, ResourcePolicy, admit_owned,
     free_memory, row_layout,
 };
 use casa_observation::{AccessRequest, Observation, PartitionEstimate};
+use num_complex::Complex32;
 
+use super::cache::CACHE_ENTRIES_OVERHEAD;
 use super::pack::PackScratch;
 use super::requests;
 use super::selection::PartitionSelection;
@@ -27,6 +32,21 @@ const SURVEY_ENTRY_BYTES: usize = 64;
 /// less: the survey reads no payload, so its batches stay small.
 const SURVEY_BATCH_BYTES: usize = 1 << 18;
 
+/// Minimum headroom required before admitting a bounded partial-traversal cache.
+const MIN_PARTIAL_CACHE_BYTES: u64 = 256 << 20;
+
+/// Planned visibility-block cache parameters deferred until worker selection
+/// reports post-worker spare memory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CachePlan {
+    /// Conservative upper bound on a full traversal in compact form (`0` when disabled).
+    pub(crate) estimated_bytes: u64,
+    /// Whether bounded partial-prefix caching is safe for the route's geometry.
+    pub(crate) partial_allowed: bool,
+    /// Reserved bytes per partial cache entry for its `field_rows` resume vector.
+    pub(crate) max_resume_bytes: usize,
+}
+
 /// How the batch route's traversals divide each partition: whole times
 /// per batch, and the most samples one batch holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +56,7 @@ pub(crate) struct Batching {
     rows: usize,
     survey_bytes: usize,
     decode_lanes: usize,
+    cache_plan: CachePlan,
 }
 
 impl Batching {
@@ -61,6 +82,11 @@ impl Batching {
     /// Admitted parallel chunk-decode lanes per batch for MSv4 observations.
     pub(crate) fn decode_lanes(&self) -> usize {
         self.decode_lanes
+    }
+
+    /// Planned visibility-block cache parameters admitted after worker selection.
+    pub(crate) fn cache_plan(&self) -> CachePlan {
+        self.cache_plan
     }
 }
 
@@ -91,6 +117,8 @@ struct PartitionCost {
     channels: usize,
     /// Times the traversal delivers.
     times: usize,
+    /// Fraction of grid cells without a physical row (`0.0` when dense).
+    padded_fraction: f64,
 }
 
 /// `observation`'s estimate of `request`'s one partition.
@@ -155,6 +183,7 @@ fn partition_costs(store: &StoreBatches<'_>) -> Result<Vec<PartitionCost>, Imagi
                 baselines: payload.baselines.max(1),
                 channels: last + 1 - first,
                 times: payload.times,
+                padded_fraction: payload.padded_fraction,
             })
         })
         .collect()
@@ -303,9 +332,24 @@ pub(crate) fn admit_batches(
         .map(|cost| cost.decode_lane_bytes)
         .max()
         .unwrap_or(0);
+    let max_chunks = batches
+        .iter()
+        .filter(|(cost, _)| cost.decode_lane_bytes > 0)
+        .map(|(cost, times)| max_chunks_in_batch(*times, cost.natural_times, cost.times))
+        .max()
+        .unwrap_or(1);
     let remaining = free.saturating_sub((base_source as u64).saturating_add(passes(rows)));
     let (decode_lanes, extra_decode_staging) =
-        select_decode_lanes(lane_bytes, workers, quarter, remaining);
+        select_decode_lanes(lane_bytes, workers, max_chunks, quarter, remaining);
+    let estimated_cache_bytes = estimate_cache_bytes(problem, stores, &batches, layout.domains);
+    let max_resume_bytes = max_fields.saturating_mul(size_of::<u64>());
+    // AW projection carries mutable epoch state across batches of a partition.
+    let partial_allowed = !stores.iter().any(|store| store.plan.reads_aw_pointing());
+    let cache_plan = CachePlan {
+        estimated_bytes: estimated_cache_bytes,
+        partial_allowed,
+        max_resume_bytes,
+    };
     let source = base_source.saturating_add(extra_decode_staging);
     tracing::info!(
         rows_per_block = rows,
@@ -314,8 +358,12 @@ pub(crate) fn admit_batches(
         pointing_bytes = pointing,
         survey_bytes,
         io_staging_bytes,
+        decode_lane_bytes = lane_bytes,
+        max_decode_chunks = max_chunks,
         decode_lanes,
         extra_decode_staging,
+        estimated_cache_bytes,
+        partial_cache_allowed = partial_allowed,
         "observation-batch source plan"
     );
     let memory = (source as u64).saturating_add(passes(rows));
@@ -341,6 +389,7 @@ pub(crate) fn admit_batches(
             rows,
             survey_bytes,
             decode_lanes,
+            cache_plan,
         },
         reservation,
     })
@@ -354,23 +403,209 @@ fn align_times_per_batch(raw: usize, natural_times: usize, decode_lane_bytes: us
     }
 }
 
+fn max_chunks_in_batch(times_per_batch: usize, natural_times: usize, total_times: usize) -> usize {
+    let t = times_per_batch.min(total_times);
+    if t <= 1 {
+        return t.max(1);
+    }
+    let chunk = natural_times.max(1);
+    if chunk == 1 {
+        return t;
+    }
+    ((t - 2) / chunk + 2).min(total_times)
+}
+
 fn select_decode_lanes(
     lane_bytes: usize,
     workers: usize,
+    max_chunks: usize,
     quarter: u64,
     remaining: u64,
 ) -> (usize, usize) {
-    if lane_bytes == 0 || workers <= 1 {
+    let max_lanes = workers.min(max_chunks);
+    if lane_bytes == 0 || max_lanes <= 1 {
         return (1, 0);
     }
-    let extra_budget = usize::try_from((quarter / 2).min(remaining)).unwrap_or(usize::MAX);
-    let extra_lanes = (extra_budget / lane_bytes).min(workers - 1);
+    let extra_budget = usize::try_from(quarter.min(remaining)).unwrap_or(usize::MAX);
+    let extra_lanes = (extra_budget / lane_bytes).min(max_lanes - 1);
     (1 + extra_lanes, extra_lanes.saturating_mul(lane_bytes))
+}
+
+fn write_set_conflicts_with_stores(problem: &CompiledProblem, stores: &[StoreBatches<'_>]) -> bool {
+    let writes = problem
+        .observation_transaction()
+        .write_set()
+        .visibility_columns();
+    let writes_model = writes
+        .iter()
+        .any(|entry| entry.column() == MsColumnKind::ModelData);
+    let writes_corrected = writes
+        .iter()
+        .any(|entry| entry.column() == MsColumnKind::CorrectedData);
+    stores.iter().any(|store| {
+        let group = store.selection.data_group.as_str();
+        (super::group_is_model(group) && writes_model)
+            || (super::group_is_corrected(group) && writes_corrected)
+    })
+}
+
+fn estimate_cache_bytes(
+    problem: &CompiledProblem,
+    stores: &[StoreBatches<'_>],
+    batches: &[(&PartitionCost, usize)],
+    domains: usize,
+) -> u64 {
+    let controls = problem.reconstruction().controls();
+    if controls.max_minor_iterations() == 0
+        || matches!(controls.maximum_major_cycles(), Some(0 | 1))
+    {
+        return 0;
+    }
+    if write_set_conflicts_with_stores(problem, stores) {
+        return 0;
+    }
+    let transform = problem.visibility_transform().is_some();
+    let reporting_freq = problem
+        .geometry()
+        .spectral()
+        .reporting_conversions()
+        .is_some();
+    let mut total = CACHE_ENTRIES_OVERHEAD;
+    let mut any_rows = false;
+    let mut batch_iter = batches.iter().copied();
+    for (store_index, store) in stores.iter().enumerate() {
+        let extra_splits = store.observation.catalogue().fields.len();
+        let channel_constant_weights = problem
+            .observation()
+            .sources()
+            .get(store_index)
+            .is_some_and(|src| src.columns().weights() == WeightColumn::Weight);
+        for partition in &store.selection.partitions {
+            let Some((cost, times_per_batch)) = batch_iter.next() else {
+                return 0;
+            };
+            if cost.times == 0 || partition.channels.is_empty() || partition.correlations.is_empty()
+            {
+                continue;
+            }
+            let single_time = transform || partition.frequency_bands.is_some();
+            let effective_tpb = if single_time {
+                1
+            } else {
+                times_per_batch.max(1)
+            };
+            any_rows = true;
+            total = total.saturating_add(compact_partition_upper_bound(
+                cost.times,
+                cost.baselines,
+                partition.channels.len(),
+                partition.correlations.len(),
+                domains,
+                effective_tpb,
+                cost.padded_fraction,
+                extra_splits,
+                single_time || reporting_freq,
+                channel_constant_weights,
+            ));
+        }
+    }
+    if any_rows { total } else { 0 }
+}
+
+pub(super) fn select_cache_budget(
+    estimated_cache_bytes: u64,
+    headroom_budget: u64,
+) -> (usize, bool) {
+    if estimated_cache_bytes == 0 || headroom_budget == 0 {
+        (0, false)
+    } else if estimated_cache_bytes <= headroom_budget {
+        let slack = estimated_cache_bytes / 64;
+        let budget = estimated_cache_bytes
+            .saturating_add(slack)
+            .min(headroom_budget);
+        (usize::try_from(budget).unwrap_or(0), false)
+    } else if headroom_budget >= MIN_PARTIAL_CACHE_BYTES {
+        (usize::try_from(headroom_budget).unwrap_or(0), true)
+    } else {
+        (0, false)
+    }
+}
+
+/// Whether a store data group selects `MODEL_DATA`.
+pub(super) fn group_is_model(group: &str) -> bool {
+    group.eq_ignore_ascii_case("model") || group.eq_ignore_ascii_case("model_data")
+}
+
+/// Whether a store data group selects `CORRECTED_DATA`.
+pub(super) fn group_is_corrected(group: &str) -> bool {
+    group.eq_ignore_ascii_case("corrected") || group.eq_ignore_ascii_case("corrected_data")
+}
+
+/// Conservative heap upper bound for one partition's compact cached blocks.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compact_partition_upper_bound(
+    times: usize,
+    baselines: usize,
+    channels: usize,
+    correlations: usize,
+    domains: usize,
+    times_per_batch: usize,
+    padded_fraction: f64,
+    extra_split_blocks: usize,
+    time_varying_freq: bool,
+    channel_constant_weights: bool,
+) -> u64 {
+    let ch = channels as u64;
+    let corr = correlations as u64;
+    let cells_per_row = ch.saturating_mul(corr);
+    let base_blocks = (times.div_ceil(times_per_batch.max(1)) as u64).max(1);
+    let blocks = base_blocks
+        .saturating_add(extra_split_blocks as u64)
+        .min(times.max(1) as u64)
+        .max(1);
+    let grid_rows = (times as u64).saturating_mul(baselines as u64);
+    let rows = if padded_fraction.is_finite() && padded_fraction > 0.0 && padded_fraction <= 1.0 {
+        let filled = ((grid_rows as f64) * (1.0 - padded_fraction)).ceil();
+        (filled.max(0.0) as u64).saturating_add(1).min(grid_rows)
+    } else {
+        grid_rows
+    };
+    let weight_bytes_per_row = if channel_constant_weights {
+        corr.saturating_mul(size_of::<f32>() as u64)
+    } else {
+        cells_per_row.saturating_mul(size_of::<f32>() as u64)
+    };
+    let per_row = (size_of::<NativeRowHeader>() as u64)
+        .saturating_add((domains as u64).saturating_mul(size_of::<DomainProjection>() as u64))
+        .saturating_add(cells_per_row.saturating_mul(size_of::<Complex32>() as u64))
+        .saturating_add(weight_bytes_per_row);
+    let flag_bytes = rows
+        .saturating_mul(cells_per_row)
+        .div_ceil(8)
+        .saturating_add(blocks.saturating_mul(8));
+    let freq_runs = if time_varying_freq {
+        times as u64
+    } else {
+        blocks
+    };
+    let freq_bytes = freq_runs.saturating_mul(
+        ch.saturating_mul(size_of::<f64>() as u64)
+            .saturating_add(size_of::<u32>() as u64),
+    );
+    let block_meta = blocks.saturating_mul(
+        (2 * size_of::<super::cache::CompactBlock>() as u64)
+            .saturating_add(ch.saturating_mul(size_of::<u32>() as u64))
+            .saturating_add(corr.saturating_mul(size_of::<u32>() as u64)),
+    );
+    rows.saturating_mul(per_row)
+        .saturating_add(flag_bytes)
+        .saturating_add(freq_bytes)
+        .saturating_add(block_meta)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{align_times_per_batch, select_decode_lanes};
+    use super::*;
 
     #[test]
     fn align_times_per_batch_rounds_down_msv4_chunks_when_at_least_one_fits() {
@@ -382,12 +617,47 @@ mod tests {
     }
 
     #[test]
-    fn select_decode_lanes_respects_worker_count_and_remaining_headroom() {
-        assert_eq!(select_decode_lanes(0, 8, 1 << 30, 1 << 30), (1, 0));
-        assert_eq!(select_decode_lanes(1024, 1, 1 << 30, 1 << 30), (1, 0));
-        assert_eq!(select_decode_lanes(1024, 4, 1 << 30, 512), (1, 0));
-        assert_eq!(select_decode_lanes(1024, 4, 1024, 1 << 30), (1, 0));
-        assert_eq!(select_decode_lanes(1024, 4, 4096, 10_000), (3, 2048));
-        assert_eq!(select_decode_lanes(1024, 4, 1 << 30, 1 << 30), (4, 3072));
+    fn max_chunks_in_batch_bounds_spanned_time_chunks() {
+        assert_eq!(max_chunks_in_batch(1, 4, 10), 1);
+        assert_eq!(max_chunks_in_batch(2, 2, 10), 2);
+        assert_eq!(max_chunks_in_batch(3, 2, 10), 2);
+        assert_eq!(max_chunks_in_batch(4, 2, 10), 3);
+        assert_eq!(max_chunks_in_batch(5, 1, 10), 5);
+        assert_eq!(max_chunks_in_batch(20, 2, 3), 2);
+    }
+
+    #[test]
+    fn select_decode_lanes_respects_worker_count_chunks_and_headroom() {
+        assert_eq!(select_decode_lanes(0, 8, 8, 1 << 30, 1 << 30), (1, 0));
+        assert_eq!(select_decode_lanes(1024, 1, 8, 1 << 30, 1 << 30), (1, 0));
+        assert_eq!(select_decode_lanes(1024, 4, 1, 1 << 30, 1 << 30), (1, 0));
+        assert_eq!(select_decode_lanes(1024, 4, 4, 1 << 30, 512), (1, 0));
+        assert_eq!(select_decode_lanes(1024, 4, 4, 1024, 1 << 30), (2, 1024));
+        assert_eq!(select_decode_lanes(1024, 4, 2, 1 << 30, 1 << 30), (2, 1024));
+        assert_eq!(select_decode_lanes(1024, 4, 4, 2048, 10_000), (3, 2048));
+        assert_eq!(select_decode_lanes(1024, 4, 4, 1 << 30, 1 << 30), (4, 3072));
+    }
+
+    #[test]
+    fn select_cache_budget_admits_partial_above_threshold_and_zero_below() {
+        assert_eq!(select_cache_budget(0, 1 << 30), (0, false));
+        let est = 600_u64 << 20;
+        assert_eq!(
+            select_cache_budget(est, 4 << 30),
+            ((est + est / 64) as usize, false)
+        );
+        assert_eq!(select_cache_budget(4 << 30, 4 << 30), (4 << 30, false));
+        assert_eq!(select_cache_budget(13 << 30, 4 << 30), (4 << 30, true));
+        assert_eq!(select_cache_budget(512 << 20, 128 << 20), (0, false));
+    }
+
+    #[test]
+    fn compact_bound_uses_padding_and_block_splits() {
+        let dense = compact_partition_upper_bound(100, 100, 64, 4, 1, 20, 0.0, 0, false, false);
+        let sparse = compact_partition_upper_bound(100, 100, 64, 4, 1, 20, 0.75, 0, false, false);
+        let row_wt = compact_partition_upper_bound(100, 100, 64, 4, 1, 20, 0.0, 0, false, true);
+        assert!(sparse * 3 < dense);
+        assert!(sparse * 5 > dense);
+        assert_eq!(dense - row_wt, 10_000 * 63 * 4 * size_of::<f32>() as u64);
     }
 }

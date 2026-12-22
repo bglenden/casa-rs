@@ -47,7 +47,9 @@ pub use cube_weights::{
     CubeDensityRule, CubeWeightBacking, CubeWeightStore, per_field_cube_weight_pass_bytes,
     run_per_field_cube_weight_pass,
 };
-pub use partition::{PLACEMENT_WORK, Partition, Region, Residency, WEIGHT_SUM_WORK, WaveDemand};
+pub use partition::{
+    MetalSvdAdmission, PLACEMENT_WORK, Partition, Region, Residency, WEIGHT_SUM_WORK, WaveDemand,
+};
 pub use prediction::{BlockPredictor, DeviceNoise, DomainModel, PredictionDomain};
 pub use row_work::{
     MeasuredRowWork, ModeWork, needs_row_work, row_work_pass_bytes, run_row_work_pass,
@@ -279,6 +281,8 @@ pub struct MajorCyclePass<'a> {
     /// Whether each Metal owner logs its timing when the pass ends
     /// ([`crate::Diagnostics::metal_stage_timing`]).
     pub metal_stage_timing: bool,
+    /// Admitted Metal `svd22` / `FC_SVD22_MODEL` budget tier for this pass.
+    pub metal_svd: MetalSvdAdmission,
     /// The run's kept imaging weights, which a single-wave pass over one
     /// image domain fills or reads ([`WeightCache`]).
     pub weights: Option<&'a WeightCache>,
@@ -360,7 +364,8 @@ impl MajorCyclePass<'_> {
     /// Whether a wave must read whole rows: a native-channel prediction under
     /// linear interpolation depends on the whole row's channel map
     /// ([`SpectralResampler::predict_row`]), not only the channels that
-    /// reach the wave.
+    /// reach the wave. Eligible single-domain Metal linear-cube passes bypass
+    /// `BlockPrediction` and read restricted waves instead.
     fn whole_rows(&self) -> bool {
         self.model.is_some()
             && self
@@ -423,7 +428,6 @@ pub fn run_major_cycle_with_metal_cache(
     {
         return Err(PassError::PlaneAxes);
     }
-    let restrict = !pass.whole_rows();
     let sink_predictions = visibilities.as_ref().is_some_and(|sink| sink.predictions);
     let direct_metal_savemodel = wave::uses_direct_metal_predict_and_residual(
         pass.domains,
@@ -432,13 +436,36 @@ pub fn run_major_cycle_with_metal_cache(
         pass.model.is_some(),
         sink_predictions,
     );
+    let fused_linear_metal = wave::uses_fused_linear_metal_residual(
+        pass.domains,
+        pass.backend,
+        pass.modes.data,
+        pass.model.is_some(),
+        sink_predictions,
+        pass.native_spacing_hz,
+    );
+    let restrict = fused_linear_metal || !pass.whole_rows();
     // Reuse native predictions already computed for `VisibilitySink` instead
     // of degridding the model a second time in `Work::ResidualGrid`, unless
-    // single-pass Metal `predict_and_grid_residual` handles it directly.
+    // single-pass Metal `predict_and_grid_residual` or fused 2-plane Metal
+    // `linear_cube_residual` handles it directly.
     let native_residuals = !direct_metal_savemodel
+        && !fused_linear_metal
         && (pass.native_residuals() || (pass.model.is_some() && sink_predictions));
+    let max_block = source.maximum_block();
     let mut summary = PassSummary::default();
     for planes in pass.residency.waves(total) {
+        let direct_fill_skip_reason = wave::direct_fill_skip_reason(
+            pass.domains,
+            pass.backend,
+            pass.modes,
+            planes.len() as u32,
+            pass.model.is_some(),
+            native_residuals,
+            sink_predictions,
+            fused_linear_metal,
+            max_block,
+        );
         source
             .begin(planes, restrict, SampleContent::Visibilities)
             .map_err(PassError::Source)?;
@@ -465,14 +492,21 @@ pub fn run_major_cycle_with_metal_cache(
             models.as_deref(),
             native_residuals,
             direct_metal_savemodel,
+            fused_linear_metal,
+            direct_fill_skip_reason,
             metal_cache.as_deref_mut(),
-            source.maximum_block(),
+            max_block,
             team.workers(),
         )?
-        .checking_spacing(!restrict && pass.residency != Residency::All);
+        .checking_spacing((!restrict || fused_linear_metal) && pass.residency != Residency::All);
         let timing = pass.metal_stage_timing && pass.backend == BackendChoice::Metal;
         summary.blocks += if wave.pipelines(visibilities.is_some(), team) {
             wave.stream_pipelined(source, cancel, timing, team)?
+        } else if direct_metal_savemodel && sink_predictions {
+            let sink = visibilities
+                .as_deref_mut()
+                .expect("sink_predictions requires visibility sink");
+            wave.stream_direct_metal_savemodel(source, cancel, timing, team, sink)?
         } else {
             stream_blocks(source, cancel, timing, Some(team), |block| {
                 wave.consume(block, team, visibilities.as_deref_mut())

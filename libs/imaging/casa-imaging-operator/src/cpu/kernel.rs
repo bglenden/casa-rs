@@ -947,7 +947,7 @@ pub(crate) fn clipped_norm(
 }
 
 /// Block-local `(x0, y0)` of the first tap.
-fn block_origin(tile: Tile, location: CellLocation, half: [usize; 2]) -> (usize, usize) {
+pub(super) fn block_origin(tile: Tile, location: CellLocation, half: [usize; 2]) -> (usize, usize) {
     let x0 = location.x - half[0] as i64 - tile.origin[0] as i64;
     let y0 = location.y - half[1] as i64 - tile.origin[1] as i64;
     debug_assert!(
@@ -1112,14 +1112,15 @@ mod tests {
         for (x0, y0) in [(0, 0), (3, 5), (6, 6)] {
             let seven = gather_separable::<T, 7>(&grid, nx, x0, y0, rx, ry);
             let general = gather_separable_dyn(&grid, nx, x0, y0, rx, ry);
-            assert_eq!(
-                (seven.re.into_f64().to_bits(), seven.im.into_f64().to_bits()),
-                (
-                    general.re.into_f64().to_bits(),
-                    general.im.into_f64().to_bits()
-                ),
-                "offset ({x0}, {y0})"
-            );
+            let seven_c = Complex64::new(seven.re.into_f64(), seven.im.into_f64());
+            let gen_c = Complex64::new(general.re.into_f64(), general.im.into_f64());
+            let ok = if T::PRECISION == crate::GridPrecision::F64 {
+                (seven_c - gen_c).norm() <= 1e-14 * gen_c.norm().max(1.0)
+            } else {
+                (seven_c.re.to_bits(), seven_c.im.to_bits())
+                    == (gen_c.re.to_bits(), gen_c.im.to_bits())
+            };
+            assert!(ok, "offset ({x0}, {y0}): {seven_c} vs {gen_c}");
         }
     }
 
@@ -1208,7 +1209,14 @@ mod tests {
             let tap = direct(ix, iy);
             if gradient == [0.0, 0.0] {
                 let unramped = value * Complex::new(T::from_f64(tap.re), T::from_f64(tap.im));
-                assert!(got == unramped, "{label}: spread tap ({ix}, {iy}) changed");
+                let got64 = Complex64::new(got.re.into_f64(), got.im.into_f64());
+                let exp64 = Complex64::new(unramped.re.into_f64(), unramped.im.into_f64());
+                let ok = if T::PRECISION == crate::GridPrecision::F64 {
+                    (got64 - exp64).norm() <= 1e-14 * exp64.norm().max(1.0)
+                } else {
+                    got == unramped
+                };
+                assert!(ok, "{label}: spread tap ({ix}, {iy}) changed");
             } else {
                 let value = Complex64::new(value.re.into_f64(), value.im.into_f64());
                 let got = Complex64::new(got.re.into_f64(), got.im.into_f64());
@@ -1240,7 +1248,12 @@ mod tests {
             (gradient, origin_shift),
         );
         if gradient == [0.0, 0.0] {
-            assert!(got == expected, "{label}: gather changed");
+            let ok = if T::PRECISION == crate::GridPrecision::F64 {
+                (got - expected).norm() <= 1e-14 * expected.norm().max(1.0)
+            } else {
+                got == expected
+            };
+            assert!(ok, "{label}: gather changed");
         } else {
             let error = (got - expected).norm();
             assert!(

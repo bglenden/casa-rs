@@ -20,6 +20,10 @@ impl<'a> DataChannelGrid<'a> {
         }
     }
 
+    pub fn is_all(self) -> bool {
+        self.indices.is_none()
+    }
+
     pub fn original_index(self, compact_index: usize) -> usize {
         self.indices
             .map_or(compact_index, |indices| indices[compact_index])

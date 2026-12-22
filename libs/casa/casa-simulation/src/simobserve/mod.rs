@@ -584,24 +584,11 @@ fn remove(path: &Path) -> Result<(), SimobserveError> {
 }
 
 /// `shutil.copytree(from, to)`: copy the directory `from`, a table, to
-/// `to`, which must not exist.
+/// `to`, which must not exist. Uses `casa_tables`'s table tree copy so
+/// regular files are copy-on-write cloned on APFS and `table.lock` gets a
+/// fresh request list without disturbing source locks.
 fn copy_tree(from: &Path, to: &Path) -> Result<(), SimobserveError> {
-    std::fs::create_dir(to).map_err(SimobserveError::io(to))?;
-    for entry in std::fs::read_dir(from).map_err(SimobserveError::io(from))? {
-        let entry = entry.map_err(SimobserveError::io(from))?;
-        let source = entry.path();
-        let target = to.join(entry.file_name());
-        if entry
-            .file_type()
-            .map_err(SimobserveError::io(&source))?
-            .is_dir()
-        {
-            copy_tree(&source, &target)?;
-        } else {
-            std::fs::copy(&source, &target).map_err(SimobserveError::io(&source))?;
-        }
-    }
-    Ok(())
+    casa_tables::publication::copy_locked_table_tree(from, to).map_err(SimobserveError::io(to))
 }
 
 /// A simulator session on the new MeasurementSet `path`.

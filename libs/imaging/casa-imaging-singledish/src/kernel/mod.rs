@@ -385,29 +385,68 @@ impl KernelTable {
             ((location[axis] as f32 - position[axis]) * SAMPLING as f32).round() as i64
         });
         // `ogridsd` with no support: only the nearest pixel must be on it.
-        let on_image = |value: i64, size: usize| value >= 1 && value <= size as i64;
-        if !on_image(location[0], nx) || !on_image(location[1], ny) {
+        if location[0] < 1 || location[0] > nx as i64 || location[1] < 1 || location[1] > ny as i64
+        {
             return false;
         }
         let support = self.support as i64;
-        for iy in -support..=support {
-            let y = location[1] + iy;
-            if !on_image(y, ny) {
-                continue;
-            }
+        let iy_lo = (-support).max(1 - location[1]);
+        let iy_hi = support.min(ny as i64 - location[1]);
+        let ix_lo = (-support).max(1 - location[0]);
+        let ix_hi = support.min(nx as i64 - location[0]);
+        let values = &self.values;
+        for iy in iy_lo..=iy_hi {
+            let y = (location[1] + iy - 1) as usize;
             let ry = (SAMPLING as i64 * iy + offset[1]) as f32;
-            for ix in -support..=support {
-                let x = location[0] + ix;
-                if !on_image(x, nx) {
-                    continue;
-                }
+            let ry2 = ry * ry;
+            for ix in ix_lo..=ix_hi {
+                let x = (location[0] + ix - 1) as usize;
                 let rx = (SAMPLING as i64 * ix + offset[0]) as f32;
-                let radius = (rx * rx + ry * ry).sqrt() as usize;
+                let radius = (rx * rx + ry2).sqrt() as usize;
                 visit(Tap {
-                    x: (x - 1) as usize,
-                    y: (y - 1) as usize,
-                    weight: self.values.get(radius).copied().unwrap_or(0.0),
+                    x,
+                    y,
+                    weight: values.get(radius).copied().unwrap_or(0.0),
                 });
+            }
+        }
+        true
+    }
+
+    /// Append flattened `(pixel, weight)` taps directly without an intermediate `Vec<Tap>`.
+    pub(crate) fn push_flat_taps(
+        &self,
+        pixel: [f64; 2],
+        (nx, ny): (usize, usize),
+        mut visit: impl FnMut(u32, f32),
+    ) -> bool {
+        let position = pixel.map(|value| (value + 1.0) as f32);
+        let location = position.map(|value| value.round() as i64);
+        let offset = [0, 1].map(|axis| {
+            ((location[axis] as f32 - position[axis]) * SAMPLING as f32).round() as i64
+        });
+        if location[0] < 1 || location[0] > nx as i64 || location[1] < 1 || location[1] > ny as i64
+        {
+            return false;
+        }
+        let support = self.support as i64;
+        let iy_lo = (-support).max(1 - location[1]);
+        let iy_hi = support.min(ny as i64 - location[1]);
+        let ix_lo = (-support).max(1 - location[0]);
+        let ix_hi = support.min(nx as i64 - location[0]);
+        let values = &self.values;
+        for iy in iy_lo..=iy_hi {
+            let y_base = (location[1] + iy - 1) as usize * nx;
+            let ry = (SAMPLING as i64 * iy + offset[1]) as f32;
+            let ry2 = ry * ry;
+            for ix in ix_lo..=ix_hi {
+                let x = (location[0] + ix - 1) as usize;
+                let rx = (SAMPLING as i64 * ix + offset[0]) as f32;
+                let radius = (rx * rx + ry2).sqrt() as usize;
+                visit(
+                    (y_base + x) as u32,
+                    values.get(radius).copied().unwrap_or(0.0),
+                );
             }
         }
         true

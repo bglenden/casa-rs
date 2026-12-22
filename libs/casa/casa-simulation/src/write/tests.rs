@@ -429,3 +429,138 @@ fn a_close_refused_admission_writes_nothing() {
         "nothing is staged or published"
     );
 }
+
+fn single_integration_session(path: &Path, model: &Path, resources: SessionResources) -> Simulator {
+    let options = SimulatorOptions {
+        measures: casa_test_support::deterministic_measures_provider(),
+        resources,
+        now: MEpoch::from_mjd(REFERENCE_MJD, EpochRef::UTC),
+    };
+    let mut session = Simulator::open(path, options);
+    let centre = [-1_601_185.0, -5_041_977.0, 3_554_875.0];
+    let along = |axis: usize, step: f64| {
+        (0..8)
+            .map(|index| centre[axis] + step * index as f64)
+            .collect()
+    };
+    session
+        .set_config(&ArrayConfig {
+            telescope: "VLA".to_string(),
+            x: along(0, 40.0),
+            y: along(1, -12.0),
+            z: along(2, 24.0),
+            dish_diameter: vec![25.0],
+            offset: vec![0.0],
+            mount: vec!["alt-az".to_string()],
+            antenna_names: vec!["ea".to_string()],
+            pad_names: vec!["W".to_string()],
+            coordinate_system: CoordinateSystem::Global,
+        })
+        .expect("setconfig");
+    for (name, freq) in [("LBand", 1.4e9), ("LBand2", 1.41e9)] {
+        session
+            .set_spectral_window(&SpectralWindowSpec {
+                name: name.to_string(),
+                start_frequency_hz: freq,
+                channel_width_hz: 1.0e6,
+                resolution_hz: 1.0e6,
+                frame: FrequencyRef::TOPO,
+                channel_count: 3,
+                stokes: "XX XY YX YY".to_string(),
+            })
+            .expect("setspwindow");
+    }
+    for (name, ra, dec) in [("target", 150.0_f64, 34.0_f64), ("other", 150.2, 34.1)] {
+        session
+            .set_field(
+                name,
+                &MDirection::from_angles(ra.to_radians(), dec.to_radians(), DirectionRef::J2000),
+                "",
+                0.0,
+            )
+            .expect("setfield");
+    }
+    session
+        .set_times(2.0, false, MEpoch::from_mjd(REFERENCE_MJD, EpochRef::UTC))
+        .expect("settimes");
+    session.set_auto(0.0);
+    let observe_one = |session: &mut Simulator, t: f64, source: &str, spw: &str| {
+        let mut spec = scan(t, t + 2.0);
+        spec.source = source.to_string();
+        spec.spectral_window = spw.to_string();
+        session.observe(&spec).expect("observe");
+    };
+    for i in 0..6 {
+        observe_one(&mut session, i as f64 * 2.0, "target", "LBand");
+    }
+    for i in 6..9 {
+        observe_one(&mut session, i as f64 * 2.0, "target", "LBand2");
+    }
+    for i in 9..12 {
+        observe_one(&mut session, i as f64 * 2.0, "other", "LBand2");
+    }
+    session
+        .predict(&PredictSpec {
+            images: vec![model.to_path_buf()],
+            component_lists: Vec::new(),
+            incremental: false,
+        })
+        .expect("predict");
+    session.set_noise(&simple_noise(0.1)).expect("setnoise");
+    session.corrupt().expect("corrupt");
+    for i in 12..15 {
+        observe_one(&mut session, i as f64 * 2.0, "target", "LBand");
+    }
+    session
+}
+
+#[test]
+fn contiguous_single_integration_scans_match_across_batches_and_boundaries() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let model = write_model(directory.path());
+    let large = 4_u64 << 30;
+    let small = {
+        let probe = single_integration_session(
+            &directory.path().join("probe.ms"),
+            &model,
+            resources(5, large),
+        );
+        let cell = cell_shape(&probe).expect("one shape").expect("scans");
+        let shape = main_shape(&probe, &planned(&probe), cell);
+        let stage = DataStage::new(&probe, cell, BackendChoice::Cpu)
+            .expect("stage")
+            .expect("the session predicts");
+        let fits = |budget: u64| {
+            admit_main_write(&resources(5, budget), &shape, Some(&stage)).is_ok_and(|admitted| {
+                admitted.pipeline.cores.streaming_workers == 4 && admitted.plan.batch_rows() >= 23
+            })
+        };
+        let (mut low, mut high) = (1_u64, large);
+        while high - low > 1 {
+            let middle = low + (high - low) / 2;
+            if fits(middle) {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        let admitted = admit_main_write(&resources(5, high), &shape, Some(&stage)).expect("fits");
+        assert!(
+            admitted.plan.batch_rows() < 28,
+            "small batches split single-integration scans: {} rows",
+            admitted.plan.batch_rows()
+        );
+        high
+    };
+    let manifest = |name: &str, workers: usize, memory: u64| {
+        let path = directory.path().join(name);
+        single_integration_session(&path, &model, resources(workers, memory))
+            .close()
+            .expect("close");
+        measurement_set_manifest(&path)
+    };
+    let reference = manifest("coalesced.ms", 1, large);
+    assert_eq!(manifest("coalesced-four.ms", 5, large), reference);
+    assert_eq!(manifest("small-single.ms", 1, small), reference);
+    assert_eq!(manifest("small-four.ms", 5, small), reference);
+}

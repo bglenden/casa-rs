@@ -315,11 +315,7 @@ pub fn selected_plot_time_groups(
     } else {
         Vec::new()
     };
-    let row_slots = rows
-        .iter()
-        .enumerate()
-        .map(|(slot, row)| (row.row_index, slot))
-        .collect::<HashMap<_, _>>();
+    let row_slots = RowSlotMap::new(rows);
     let mut group_by_row_slot = vec![0; rows.len()];
     let mut first_row_slots = Vec::with_capacity(groups.len());
     let mut input_buffer_first_slots = vec![0; if collect_buffers { rows.len() } else { 0 }];
@@ -347,17 +343,17 @@ pub fn selected_plot_time_groups(
         }
     }
     for (index, group) in groups.into_iter().enumerate() {
-        first_row_slots.push(row_slots[&group.first.row]);
+        first_row_slots.push(row_slots.get(group.first.row));
         if let Some(numbers) = &mut row_numbers {
             numbers.push(group.row_in_chunk);
         }
         let phase_reference =
-            collect_phase_references.then(|| row_slots[&chunk_heads[&group.first.chunk].row]);
+            collect_phase_references.then(|| row_slots.get(chunk_heads[&group.first.chunk].row));
         for row in group.rows {
-            let slot = row_slots[&row.physical];
+            let slot = row_slots.get(row.physical);
             group_by_row_slot[slot] = index;
             if collect_buffers {
-                input_buffer_first_slots[slot] = row_slots[&row.buffer_first];
+                input_buffer_first_slots[slot] = row_slots.get(row.buffer_first);
             }
             if let (Some(slots), Some(reference)) = (&mut phase_reference_slots, phase_reference) {
                 slots[slot] = reference;
@@ -372,6 +368,54 @@ pub fn selected_plot_time_groups(
         input_buffer_first_slots,
         phase_reference_slots,
     })
+}
+
+enum RowSlotMap {
+    Dense { base: usize, slots: Vec<u32> },
+    Sparse(HashMap<usize, usize>),
+}
+
+impl RowSlotMap {
+    fn new(rows: &[ResolvedMsSelectionRow]) -> Self {
+        if let (Some(first), Ok(max_u32)) = (rows.first(), u32::try_from(rows.len())) {
+            let _ = max_u32;
+            let (mut min_row, mut max_row) = (first.row_index, first.row_index);
+            for row in rows {
+                min_row = min_row.min(row.row_index);
+                max_row = max_row.max(row.row_index);
+            }
+            let span_limit = rows.len().saturating_mul(2).max(1_048_576);
+            if let Some(span) = max_row.checked_sub(min_row).and_then(|d| d.checked_add(1))
+                && span <= span_limit
+            {
+                let mut slots = vec![u32::MAX; span];
+                for (slot, row) in rows.iter().enumerate() {
+                    slots[row.row_index - min_row] = slot as u32;
+                }
+                return Self::Dense {
+                    base: min_row,
+                    slots,
+                };
+            }
+        }
+        let mut map = HashMap::with_capacity(rows.len());
+        for (slot, row) in rows.iter().enumerate() {
+            map.insert(row.row_index, slot);
+        }
+        Self::Sparse(map)
+    }
+
+    #[inline]
+    fn get(&self, row_index: usize) -> usize {
+        match self {
+            Self::Dense { base, slots } => {
+                let slot = slots[row_index - *base];
+                debug_assert_ne!(slot, u32::MAX, "missing row_index in RowSlotMap");
+                slot as usize
+            }
+            Self::Sparse(map) => map[&row_index],
+        }
+    }
 }
 
 /// Select the phase-reference metadata and input time chunking used by PlotMS.

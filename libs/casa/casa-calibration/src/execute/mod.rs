@@ -80,6 +80,7 @@ mod gain_arrays;
 mod gain_validity;
 mod initialization;
 mod ordered_gain;
+mod pipelined_apply;
 mod staging;
 use gain_validity::correcting_gain;
 pub use staging::{
@@ -92,6 +93,7 @@ mod bandpass;
 pub(crate) mod baseline;
 mod chain;
 mod channels;
+mod chunk_batch;
 pub(crate) mod parang;
 mod polarization;
 pub(crate) use polarization::coherency_order;
@@ -109,8 +111,13 @@ mod weights;
 use chain::{ApplyChain, ApplyStep};
 pub(crate) use chain::{has_polarization_matrix, viscal_order};
 use channels::{DataChannelGrid, apply_row};
+pub(crate) use chunk_batch::ChunkContext;
+pub(crate) use preview::{flags_already_shared, shared_channel_flags_in_place};
+pub(crate) use row_apply::RowScratch;
 pub use solve_priors::SolvePriorApply;
-pub(crate) use solve_priors::{PreappliedRows, PriorSolveBoundary, evaluate_solve_priors};
+pub(crate) use solve_priors::{
+    PreappliedRows, PriorSolveBoundary, PriorWeightFactors, evaluate_solve_priors,
+};
 
 const PROFILE_TARGET: &str = "casa_calibration::apply_profile";
 pub(crate) const SPEED_OF_LIGHT_M_PER_S: f64 = 299_792_458.0;

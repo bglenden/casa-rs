@@ -208,6 +208,7 @@ fn trial(
         native_spacing_hz: 128.0e6,
         backend: BackendChoice::Cpu,
         metal_stage_timing: false,
+        metal_svd: casa_imaging_runtime::pass::MetalSvdAdmission::GridAndModel,
         weights: None,
         cube_weights: None,
         chunk_placements: CHUNK_PLACEMENTS,

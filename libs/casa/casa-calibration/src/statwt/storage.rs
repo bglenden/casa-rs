@@ -8,14 +8,21 @@ use casa_core::ArrayValue;
 use casa_ms::{
     MeasurementSet, MsError, MsResult, MsSelection, MsSelectionError, ResolvedMsSelectionRow,
 };
-use casa_tables::{RequiredScalarColumnValues, Table, TablePartNames, TableWriteLock};
+use casa_tables::{
+    RequiredScalarColumnValues, RowChannelSliceMut, Table, TablePartNames, TableWriteLock,
+    TileReadSession,
+};
 
 use crate::solve::grouping::VisibilityModels;
 use crate::uvsub::visibility_model_source_paths;
 use crate::weight_spectra::has_column;
 
+use super::compute::PackedUpdates;
 use super::output::Output;
-use super::{RowUpdate, StatWtChannelBin, StatWtOptions, persist_updates};
+use super::{
+    RowUpdate, StatWtChannelBin, StatWtOptions, StatWtWriteScratch, persist_flag_rows,
+    persist_packed_updates, persist_updates,
+};
 
 const LEGACY_COLUMNS: [&str; 2] = ["WEIGHT", "SIGMA"];
 
@@ -235,6 +242,82 @@ impl StatWtMs {
         Ok(table
             .column_accessor(column)?
             .packed_2d_cells_uncached(rows)?)
+    }
+
+    pub(super) fn open_parallel_io(
+        &self,
+        output: &Output,
+        locks: Option<&BTreeMap<PathBuf, TableWriteLock>>,
+    ) -> MsResult<Option<super::parallel_io::ParallelIo>> {
+        let [part] = self.parts.as_slice() else {
+            return Ok(None);
+        };
+        super::parallel_io::open_if_single_part(&part.path, part.ms.main_table(), output, locks)
+    }
+
+    pub(super) fn fill_packed_2d_slice_on_table(
+        table: &Table,
+        column: &str,
+        rows: &[usize],
+        shape: [usize; 2],
+        dest: RowChannelSliceMut<'_>,
+        session: &mut TileReadSession,
+    ) -> MsResult<bool> {
+        if column == "MODEL_DATA" && !has_column(table, column) {
+            return Ok(false);
+        }
+        let accessor = match table.column_accessor(column) {
+            Ok(col) => col,
+            Err(_) => return Ok(false),
+        };
+        match accessor.fill_array_cells_2d_channel_range_slice_uncached_with_session(
+            rows, 0, shape[1], dest, session,
+        ) {
+            Ok(Some(got)) => Ok(got.row_count == rows.len()
+                && got.axis0_count == shape[0]
+                && got.channel_count == shape[1]),
+            Ok(None) | Err(_) => Ok(false),
+        }
+    }
+
+    pub(super) fn output_row_tile(&self, output: &Output, columns: &[&str]) -> usize {
+        const MAX_ALIGNED_ROW_TILE: usize = 8_192;
+        let [part] = self.parts.as_slice() else {
+            return 1;
+        };
+        let table = part.ms.main_table();
+        let tile_rows = |name: &str| {
+            table
+                .array_column_tile_shape(name)
+                .ok()
+                .flatten()
+                .and_then(|shape| shape.last().copied())
+                .filter(|&rows| rows > 1 && rows <= MAX_ALIGNED_ROW_TILE)
+                .unwrap_or(1)
+        };
+        let primary: Vec<&str> = if output.spectral {
+            let mut v = Vec::new();
+            if output.has_weight_spectrum() {
+                v.push("WEIGHT_SPECTRUM");
+            }
+            if output.has_sigma_spectrum() {
+                v.push("SIGMA_SPECTRUM");
+            }
+            v
+        } else {
+            columns.to_vec()
+        };
+        let max_tile = primary.into_iter().map(tile_rows).max().unwrap_or(1);
+        if max_tile > 1 {
+            max_tile
+        } else {
+            ["WEIGHT_SPECTRUM", "SIGMA_SPECTRUM", "FLAG"]
+                .into_iter()
+                .chain(columns.iter().copied())
+                .map(tile_rows)
+                .find(|&rows| rows > 1)
+                .unwrap_or(1)
+        }
     }
 
     pub(super) fn array_cells(
@@ -476,6 +559,54 @@ impl StatWtMs {
             output = Some(planned);
         }
         output.ok_or_else(|| invalid("statwt requires a physical MAIN table"))
+    }
+
+    pub(super) fn persist_packed(
+        &mut self,
+        output: &Output,
+        packed: &mut PackedUpdates,
+        scratch: &mut StatWtWriteScratch,
+        writers: Option<&mut super::parallel_io::ParallelWriters<'_>>,
+        locks: &mut BTreeMap<PathBuf, TableWriteLock>,
+    ) -> MsResult<()> {
+        if packed.is_empty() {
+            return Ok(());
+        }
+        let [part] = self.parts.as_mut_slice() else {
+            return Err(invalid(
+                "packed statwt persist requires a single-part table",
+            ));
+        };
+        let lock = locks
+            .get_mut(&part.path)
+            .ok_or_else(|| invalid("missing statwt write lock"))?;
+        persist_packed_updates(
+            part.ms.main_table_mut(),
+            output,
+            packed,
+            scratch,
+            writers,
+            lock,
+        )
+    }
+
+    pub(super) fn persist_flag_rows(
+        &mut self,
+        flag_rows: &mut Vec<(usize, bool)>,
+        locks: &mut BTreeMap<PathBuf, TableWriteLock>,
+    ) -> MsResult<()> {
+        if flag_rows.is_empty() {
+            return Ok(());
+        }
+        let [part] = self.parts.as_mut_slice() else {
+            return Err(invalid(
+                "single-part FLAG_ROW persist requires one partition",
+            ));
+        };
+        let lock = locks
+            .get_mut(&part.path)
+            .ok_or_else(|| invalid("missing statwt write lock"))?;
+        persist_flag_rows(part.ms.main_table_mut(), flag_rows, lock)
     }
 
     pub(super) fn persist(

@@ -24,11 +24,10 @@ use super::pointing_plan::{self, PointingPlan};
 use super::replace::{Replacement, Stage};
 use super::{
     CreationInput, CreationOptions, CreationReport, Destination, HistoryRow, Loss, PaddingRows,
-    lockstep, losses, msv2_ephemeris, msv2_tables, occupancy, writing,
+    direct_msv2, lockstep, losses, msv2_ephemeris, msv2_tables, occupancy, writing,
 };
 use crate::MeasurementSet;
 use crate::OptionalMainColumn;
-use crate::observation_io::Msv2Observation;
 use crate::observation_io::update::{request_error, storage};
 use crate::write_session::MeasurementSetWritePlan;
 
@@ -81,6 +80,7 @@ pub struct CreationPlan {
     history: Vec<HistoryRow>,
     padding: PaddingRows,
     batch_bytes: usize,
+    direct_buffer_bytes: usize,
     /// The date the ephemeris tables written state.
     creation_date: String,
     publication: Publication,
@@ -172,36 +172,7 @@ impl CreationPlan {
             .iter()
             .map(|group| column(group))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut found = Vec::new();
-        let mut pointing = Vec::with_capacity(inputs.len());
-        for (index, input) in inputs.iter().enumerate() {
-            let (path, observation) = (&input.path, input.observation());
-            let catalogue = observation.catalogue();
-            // An MSv2's scan opens it again and loads the subtables its
-            // catalogue was read from.
-            let scans = losses::scan_bytes(catalogue)
-                + input.msv2().map_or(0, Msv2Observation::tables_bytes);
-            found.extend(ledger.during("an input's loss scans", scans, |_| {
-                losses::inventory(path, catalogue, &groups, losses::Store::Msv2)
-            })?);
-            let (plan, lost) = if let Some(msv2) = input.msv2()
-                && (options.copy_pointing || index == 0)
-            {
-                (
-                    PointingPlan::preserve_msv2(msv2, index == 0, options.copy_pointing)?,
-                    Vec::new(),
-                )
-            } else if options.copy_pointing {
-                let scan = pointing_plan::planning_bytes(path, observation, options.batch_bytes)?;
-                ledger.during("an input's pointing scan", scan, |_| {
-                    pointing_plan::plan(path, observation, losses::Store::Msv2, options.batch_bytes)
-                })?
-            } else {
-                (PointingPlan::default(), Vec::new())
-            };
-            found.extend(lost);
-            pointing.push(plan);
-        }
+        let (mut found, pointing) = scan_inputs(&inputs, &groups, options, &mut ledger)?;
         if pointing
             .first()
             .is_some_and(PointingPlan::empty_optional_schema)
@@ -273,7 +244,7 @@ impl CreationPlan {
                 .into_iter()
                 .filter_map(|ephemeris| losses::extrapolated(ephemeris)),
         );
-        let grids = occupancy::grids(&inputs, &combined, &mut ledger)?;
+        let grids = occupancy::grids(&inputs, &combined, options.padding, &mut ledger)?;
         // What writing the subtables defaults or leaves out, found by writing
         // them in memory, and where they put each partition; the catalogue
         // read back from them stays.
@@ -344,6 +315,7 @@ impl CreationPlan {
             history: options.history.clone(),
             padding: options.padding,
             batch_bytes: options.batch_bytes,
+            direct_buffer_bytes: writing.direct_buffer_bytes,
             creation_date: options.creation_date.clone(),
             publication,
         })
@@ -511,6 +483,21 @@ impl CreationPlan {
             ids.sort_by_key(|id| map.partitions[id.0 as usize].output);
             for id in ids {
                 let placement = &map.partitions[id.0 as usize];
+                if let Some(msv2) = input.msv2()
+                    && self.padding == PaddingRows::Omitted
+                {
+                    let read = direct_msv2::stream_partition(
+                        msv2,
+                        id,
+                        (map, placement),
+                        &mut main,
+                        (self.batch_bytes, self.direct_buffer_bytes),
+                    )?;
+                    report.partitions += 1;
+                    report.batches += read.batches;
+                    report.samples += read.samples;
+                    continue;
+                }
                 let per_row = match (&placement.state, input.msv2()) {
                     (StateIds::PerRow(_), Some(msv2)) => Some(msv2),
                     _ => None,
@@ -527,7 +514,12 @@ impl CreationPlan {
                             .map(|msv2| row_states.of(msv2, id, &batches[0]))
                             .transpose()?;
                         let original = if let Some(source) = input.msv2() {
-                            stored.read(source, &batches[0])?;
+                            let weight_column = observation
+                                .catalogue()
+                                .partition(id)
+                                .data_group(&placement.groups[0])
+                                .map_or("WEIGHT", |(_, group)| group.weights.as_str());
+                            stored.read(source, &batches[0], weight_column)?;
                             Some(&stored)
                         } else {
                             None
@@ -547,6 +539,49 @@ impl CreationPlan {
         msv2_ephemeris::write_tables(staging, catalogue, &self.creation_date)?;
         Ok(report)
     }
+}
+
+fn scan_inputs(
+    inputs: &[Input],
+    groups: &[String],
+    options: &CreationOptions,
+    ledger: &mut Ledger,
+) -> Result<(Vec<Loss>, Vec<PointingPlan>), ObservationError> {
+    let mut found = Vec::new();
+    let mut pointing = Vec::with_capacity(inputs.len());
+    for (index, input) in inputs.iter().enumerate() {
+        let (path, observation) = (&input.path, input.observation());
+        let catalogue = observation.catalogue();
+        if let Some(msv2) = input.msv2() {
+            let scans = losses::msv2_scan_bytes(msv2);
+            found.extend(ledger.during("an input's loss scans", scans, |_| {
+                losses::inventory_msv2(path, msv2, groups, losses::Store::Msv2)
+            })?);
+        } else {
+            let scans = losses::scan_bytes(catalogue);
+            found.extend(ledger.during("an input's loss scans", scans, |_| {
+                losses::inventory(path, catalogue, groups, losses::Store::Msv2)
+            })?);
+        }
+        let (plan, lost) = if let Some(msv2) = input.msv2()
+            && (options.copy_pointing || index == 0)
+        {
+            (
+                PointingPlan::preserve_msv2(msv2, index == 0, options.copy_pointing)?,
+                Vec::new(),
+            )
+        } else if options.copy_pointing {
+            let scan = pointing_plan::planning_bytes(path, observation, options.batch_bytes)?;
+            ledger.during("an input's pointing scan", scan, |_| {
+                pointing_plan::plan(path, observation, losses::Store::Msv2, options.batch_bytes)
+            })?
+        } else {
+            (PointingPlan::default(), Vec::new())
+        };
+        found.extend(lost);
+        pointing.push(plan);
+    }
+    Ok((found, pointing))
 }
 
 /// The data groups to write: `requested`, or each input's active groups,
