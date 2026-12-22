@@ -35,6 +35,7 @@ mod beam;
 mod clark;
 mod controller;
 mod driver;
+mod extrema;
 mod hogbom;
 pub mod iteration;
 mod major_cycle;
@@ -58,7 +59,6 @@ mod scales;
 mod solver;
 mod taylor;
 mod taylor_dispatch;
-mod taylor_extrema;
 mod taylor_f64;
 mod taylor_window;
 

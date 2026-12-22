@@ -87,15 +87,21 @@ pub(super) struct DirectPlan {
     pub(super) disjoint_panel_dds: bool,
 }
 
+/// Exact accumulator byte footprint for one scope with `shape_len` cells.
+#[inline]
+fn scope_acc_bytes(packed_present_bit: bool, elem_bytes: usize, shape_len: usize) -> Option<usize> {
+    if packed_present_bit {
+        TimeSumSoa32::group_byte_size(shape_len)
+    } else {
+        shape_len.checked_mul(elem_bytes)
+    }
+}
+
 impl DirectPlan {
     /// Exact accumulator byte footprint for one scope with `shape_len` cells.
     #[inline]
     pub(super) fn scope_bytes(&self, shape_len: usize) -> Option<usize> {
-        if self.packed_present_bit {
-            TimeSumSoa32::group_byte_size(shape_len)
-        } else {
-            shape_len.checked_mul(self.elem_bytes)
-        }
+        scope_acc_bytes(self.packed_present_bit, self.elem_bytes, shape_len)
     }
 }
 
@@ -127,13 +133,6 @@ fn finalize_direct_plan(
     } else {
         (size_of::<WeightedSum>(), false)
     };
-    let scope_acc_bytes = |shape_len: usize| -> Option<usize> {
-        if packed_present_bit {
-            TimeSumSoa32::group_byte_size(shape_len)
-        } else {
-            shape_len.checked_mul(elem_bytes)
-        }
-    };
     let bucketed_budget = direct_bucketed_acc_bytes();
     let mut flat_to_compact = vec![u32::MAX; scope_dd.len()];
     let mut dd_slot_map = vec![u32::MAX; dd_info.len()];
@@ -151,7 +150,7 @@ fn finalize_direct_plan(
         // Non-iterated plans stay within `direct_bucketed_acc_bytes()`.
         // `iteraxis=spw` plans stream panel-by-panel / slice-by-slice in bounded waves,
         // so only reject if a single scope exceeds `direct_bucketed_acc_bytes()`.
-        let scope_bytes = scope_acc_bytes(shape_len)?;
+        let scope_bytes = scope_acc_bytes(packed_present_bit, elem_bytes, shape_len)?;
         if scope_bytes > bucketed_budget {
             return None;
         }

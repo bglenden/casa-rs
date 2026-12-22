@@ -2,10 +2,11 @@
 //! Exact `f64` 1-term tile strip helpers for [`crate::Taylor`] preserving the
 //! point-scale Högbom law.
 
-use crate::plane::{
-    BAND_TILES, PlaneShape, TILE_SIDE, TileAccumulator, TileSummary, flush_band,
-    scan_col_minmax_masked, scan_col_minmax_unmasked,
+use crate::extrema::{
+    BAND_TILES, TILE_SIDE, TileAccumulator, TileSummary, flush_band, scan_col_minmax_masked,
+    scan_col_minmax_unmasked,
 };
+use crate::plane::PlaneShape;
 
 /// Subtract Hessian patches from one `f64` term plane strip without updating extrema.
 #[allow(clippy::too_many_arguments)]
@@ -43,7 +44,7 @@ pub(crate) fn eval_scale_strip_f64(
     r0: &[f64],
     sup_slice: Option<&[bool]>,
     inv0: f64,
-    w_tiles: &mut [TileSummary],
+    w_tiles: &mut [TileSummary<f64>],
     tiles_y: usize,
 ) {
     let ny = shape.ny;
@@ -125,8 +126,8 @@ pub(crate) fn sub_solve_strip1_f64<const TRACK_R0: bool>(
     k00: &[f64],
     s0: f64,
     inv0: f64,
-    w_tiles: &mut [TileSummary],
-    mut r0_tiles: Option<&mut [TileSummary]>,
+    w_tiles: &mut [TileSummary<f64>],
+    mut r0_tiles: Option<&mut [TileSummary<f64>]>,
     tiles_y: usize,
 ) {
     let ny = shape.ny;

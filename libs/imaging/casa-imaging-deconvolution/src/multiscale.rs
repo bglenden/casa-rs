@@ -5,10 +5,10 @@
 use num_complex::Complex64;
 
 use crate::Error;
+use crate::extrema::{TILE_SIDE, TileExtremaF64, tile_extrema_bytes};
 use crate::patch::{PARALLEL_AREA_THRESHOLD, subtract_cols_only, subtract_strip_extrema};
 use crate::plane::{
-    PlaneShape, Support, TILE_SIDE, TileExtrema, casacore_max_abs_parallel, peak_magnitude,
-    subtract_window_bounds, tile_extrema_bytes,
+    PlaneShape, Support, casacore_max_abs_parallel, peak_magnitude, subtract_window_bounds,
 };
 use crate::scales::{
     LANE_OVERHEAD_BYTES, PlaneFft, ScaleBank, active_lanes, owned_plan_bytes, plane_bytes,
@@ -103,7 +103,7 @@ pub struct MultiscaleState {
     dirty: Vec<Vec<f64>>,
     masks: Vec<Support>,
     /// Tiled extrema cache per scale dirty plane.
-    dirty_extrema: Vec<TileExtrema>,
+    dirty_extrema: Vec<TileExtremaF64>,
     /// The strength of the step's first component (`tmpMaximumResidual`).
     first: Option<f64>,
 }
@@ -265,7 +265,7 @@ impl Solver for Multiscale {
         let dirty_extrema = dirty
             .iter()
             .zip(&masks)
-            .map(|(plane, mask)| TileExtrema::new(plane, mask, self.convolution_lanes))
+            .map(|(plane, mask)| TileExtremaF64::new(plane, mask, self.convolution_lanes))
             .collect();
         Ok(MultiscaleState {
             shape,
@@ -573,7 +573,7 @@ impl Solver for Multiscale {
         let masks = scales * shape.len() as u64;
         let extrema = scales * tile_extrema_bytes(shape);
         let meta = scales
-            * (size_of::<Vec<f64>>() + size_of::<Support>() + size_of::<TileExtrema>()) as u64;
+            * (size_of::<Vec<f64>>() + size_of::<Support>() + size_of::<TileExtremaF64>()) as u64;
         let lanes = self.convolution_lanes.max(1);
         let active_scales = (lanes as u64).min(scales).max(1);
         let lane_extra = if lanes > 1 && scales > 1 {

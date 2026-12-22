@@ -76,6 +76,15 @@ impl TimeSumSoa32 {
             .checked_add(row_stride.div_ceil(8))
     }
 
+    /// Maximum number of `TimeSumSoa32` cells fitting within `byte_budget`,
+    /// derived from [`Self::group_byte_size`] for 8-cell bitmask blocks.
+    #[inline]
+    pub(super) fn cell_budget_for_bytes(byte_budget: usize) -> usize {
+        let block_bytes =
+            Self::group_byte_size(8).expect("8-cell TimeSumSoa32 block fits in usize");
+        ((byte_budget / block_bytes) * 8).max(1)
+    }
+
     pub(super) fn as_mut_view(&mut self) -> TimeSumSoa32Mut<'_> {
         TimeSumSoa32Mut {
             sum_re: &mut self.sum_re,
@@ -927,7 +936,13 @@ mod tests {
     fn time_sum_soa32_preserves_present_weight_and_phase_edges() {
         // Non-multiple-of-8 row_stride (10 cells -> bit_stride 2).
         let mut soa = TimeSumSoa32::new(2, 10);
+        assert_eq!(TimeSumSoa32::group_byte_size(8), Some(97));
         assert_eq!(TimeSumSoa32::group_byte_size(10), Some(122));
+        assert_eq!(
+            TimeSumSoa32::cell_budget_for_bytes(128 * 1024 * 1024),
+            (128 * 1024 * 1024 / 97) * 8
+        );
+        assert_eq!(TimeSumSoa32::cell_budget_for_bytes(0), 1);
         assert_eq!(soa.present.len(), 4);
 
         let d0 = vec![

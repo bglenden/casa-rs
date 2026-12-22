@@ -6,9 +6,8 @@
 use casa_numerics::invert_symmetric_positive_definite;
 
 use crate::Error;
-use crate::plane::{
-    PlaneShape, Support, TileExtrema, beam_patch, subtract_window_bounds, tile_extrema_bytes,
-};
+use crate::extrema::{TaylorExtremaF32, TileExtremaF64, taylor_extrema_bytes, tile_extrema_bytes};
+use crate::plane::{PlaneShape, Support, beam_patch, subtract_window_bounds};
 use crate::scales::{
     LANE_OVERHEAD_BYTES, PlaneFft, ScaleBank, active_lanes, owned_plan_bytes, planning_bytes,
     run_lanes, spectrum_bytes,
@@ -17,7 +16,6 @@ use crate::solver::{Candidate, Delta, MinorCycleView, Next, Solver, StepEnd};
 use crate::taylor_dispatch::{
     build_rhs0_extrema_f32, eval_all_f32, eval_all_f64, sub_solve_window_f32, sub_solve_window_f64,
 };
-use crate::taylor_extrema::{TaylorExtremaF32, taylor_extrema_bytes};
 use crate::taylor_window::solve_term_coeff_f32;
 
 /// The scale-mask threshold of the multi-term cleaner (`setupUserMask`).
@@ -55,8 +53,8 @@ pub(crate) enum ExtremaState {
         work: Vec<TaylorExtremaF32>,
     },
     F64 {
-        rhs0: TileExtrema,
-        work: Vec<TileExtrema>,
+        rhs0: TileExtremaF64,
+        work: Vec<TileExtremaF64>,
     },
 }
 
@@ -189,7 +187,7 @@ fn rhs_vec_header_bytes(terms: usize) -> u64 {
 
 fn extrema_struct_bytes(terms: usize) -> u64 {
     if terms == 1 {
-        size_of::<TileExtrema>() as u64
+        size_of::<TileExtremaF64>() as u64
     } else {
         size_of::<TaylorExtremaF32>() as u64
     }
@@ -626,10 +624,10 @@ impl Solver for Taylor {
                     .collect(),
             },
             RhsPlanes::F64(planes) => ExtremaState::F64 {
-                rhs0: TileExtrema::new(&planes[0], &masks[0], self.convolution_lanes),
+                rhs0: TileExtremaF64::new(&planes[0], &masks[0], self.convolution_lanes),
                 work: masks
                     .iter()
-                    .map(|mask| TileExtrema::unpopulated(shape, mask))
+                    .map(|mask| TileExtremaF64::unpopulated(shape, mask))
                     .collect(),
             },
         };
@@ -1155,7 +1153,7 @@ mod tests {
                 .max(masks_peak)
                 + terms_u64 * scales_u64 * size_of::<Vec<f32>>() as u64
                 + scales_u64 * size_of::<Support>() as u64
-                + (1 + scales_u64) * size_of::<crate::taylor_extrema::TaylorExtremaF32>() as u64
+                + (1 + scales_u64) * size_of::<crate::extrema::TaylorExtremaF32>() as u64
                 + terms_u64 * size_of::<f64>() as u64
         );
         assert_eq!(beam_patch(10.0, large), 214);

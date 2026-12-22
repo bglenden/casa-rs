@@ -2,11 +2,13 @@
 //! Single-scope Rayon strip dispatch for [`crate::Taylor`] fused
 //! subtract+solve+extrema and initial evaluation passes.
 
+use crate::extrema::{
+    ExtremaStripMut, TAYLOR_TILE_SIDE, TILE_SIDE, TaylorExtremaF32, TileExtremaF64, TileSummary,
+};
 use crate::patch::PARALLEL_AREA_THRESHOLD;
-use crate::plane::{PlaneShape, Support, TILE_SIDE, TileExtrema};
+use crate::plane::{PlaneShape, Support};
 use crate::scales::active_lanes;
 use crate::taylor::TaylorPrepared;
-use crate::taylor_extrema::{TAYLOR_TILE_SIDE, TaylorExtremaF32};
 use crate::taylor_f64::{eval_scale_strip_f64, sub_only_scale_cols_f64, sub_solve_strip1_f64};
 use crate::taylor_window::{
     eval_rhs0_strip_f32, eval_scale_strip_f32, sub_only_scale_cols_f32,
@@ -148,7 +150,7 @@ pub(crate) fn eval_all_f64(
     shape: PlaneShape,
     prepared: &TaylorPrepared,
     rhs: &[Vec<f64>],
-    work: &mut [TileExtrema],
+    work: &mut [TileExtremaF64],
     masks: &[Support],
     lanes: usize,
 ) {
@@ -379,12 +381,9 @@ fn sub_solve_scale_2_f32<'scope>(
     tx1: usize,
     strip_tx: usize,
     tiles_y: usize,
-    mut rem_wt: &'scope mut [crate::taylor_extrema::TileSummaryF32],
-    mut rem_wcb: &'scope mut [crate::taylor_extrema::TileSummaryF32],
-    mut rem_r0: Option<(
-        &'scope mut [crate::taylor_extrema::TileSummaryF32],
-        &'scope mut [crate::taylor_extrema::TileSummaryF32],
-    )>,
+    mut rem_wt: &'scope mut [TileSummary<f32>],
+    mut rem_wcb: &'scope mut [TileSummary<f32>],
+    mut rem_r0: Option<ExtremaStripMut<'scope, f32>>,
 ) {
     let ny = shape.ny;
     let x_start = tx0 * TAYLOR_TILE_SIDE;
@@ -464,12 +463,9 @@ fn sub_solve_scale_3_f32<'scope>(
     tx1: usize,
     strip_tx: usize,
     tiles_y: usize,
-    mut rem_wt: &'scope mut [crate::taylor_extrema::TileSummaryF32],
-    mut rem_wcb: &'scope mut [crate::taylor_extrema::TileSummaryF32],
-    mut rem_r0: Option<(
-        &'scope mut [crate::taylor_extrema::TileSummaryF32],
-        &'scope mut [crate::taylor_extrema::TileSummaryF32],
-    )>,
+    mut rem_wt: &'scope mut [TileSummary<f32>],
+    mut rem_wcb: &'scope mut [TileSummary<f32>],
+    mut rem_r0: Option<ExtremaStripMut<'scope, f32>>,
 ) {
     let ny = shape.ny;
     let x_start = tx0 * TAYLOR_TILE_SIDE;
@@ -560,12 +556,9 @@ fn sub_solve_scale_generic_f32<'scope>(
     tx1: usize,
     strip_tx: usize,
     tiles_y: usize,
-    mut rem_wt: &'scope mut [crate::taylor_extrema::TileSummaryF32],
-    mut rem_wcb: &'scope mut [crate::taylor_extrema::TileSummaryF32],
-    mut rem_r0: Option<(
-        &'scope mut [crate::taylor_extrema::TileSummaryF32],
-        &'scope mut [crate::taylor_extrema::TileSummaryF32],
-    )>,
+    mut rem_wt: &'scope mut [TileSummary<f32>],
+    mut rem_wcb: &'scope mut [TileSummary<f32>],
+    mut rem_r0: Option<ExtremaStripMut<'scope, f32>>,
 ) {
     let ny = shape.ny;
     let x_start = tx0 * TAYLOR_TILE_SIDE;
@@ -809,8 +802,8 @@ fn dispatch_all_f64<'scope>(
     prepared: &'scope TaylorPrepared,
     hessian: &'scope [Vec<f64>],
     rhs: &'scope mut [Vec<f64>],
-    rhs0_ext: &'scope mut TileExtrema,
-    work_ext: &'scope mut [TileExtrema],
+    rhs0_ext: &'scope mut TileExtremaF64,
+    work_ext: &'scope mut [TileExtremaF64],
     masks: &'scope [Support],
     s0: f64,
     win_scale: usize,
@@ -906,8 +899,8 @@ pub(crate) fn sub_solve_window_f64(
     prepared: &TaylorPrepared,
     hessian: &[Vec<f64>],
     rhs: &mut [Vec<f64>],
-    rhs0_ext: &mut TileExtrema,
-    work_ext: &mut [TileExtrema],
+    rhs0_ext: &mut TileExtremaF64,
+    work_ext: &mut [TileExtremaF64],
     masks: &[Support],
     s0: f64,
     low: [usize; 2],
