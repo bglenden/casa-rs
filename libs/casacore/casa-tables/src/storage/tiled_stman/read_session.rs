@@ -24,6 +24,7 @@ pub struct TileReadSession {
     read_ahead_len: usize,
     read_ahead: Vec<u8>,
     pub(super) streamed_tile: Vec<u8>,
+    pub(super) packed_scratch: Vec<u8>,
     pub(super) recent_tiles: Vec<(SharedTileKey, Arc<[u8]>)>,
 }
 
@@ -44,6 +45,7 @@ impl TileReadSession {
         self.read_ahead_len = 0;
         self.read_ahead = Vec::new();
         self.streamed_tile = Vec::new();
+        self.packed_scratch = Vec::new();
         self.recent_tiles.clear();
     }
 
@@ -93,6 +95,60 @@ impl TileReadSession {
                 }))
             }
         }
+    }
+
+    pub(super) fn read_exact_at(
+        &mut self,
+        table_path: &Path,
+        dm_seq_nr: u32,
+        file_seq_nr: u32,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<(), StorageError> {
+        let session_file = self.file(table_path, dm_seq_nr, file_seq_nr)?;
+        #[cfg(not(unix))]
+        {
+            session_file.file_position = u64::MAX;
+        }
+        session_file.file.read_exact_at_or_seek(buf, offset)?;
+        Ok(())
+    }
+
+    pub(super) fn read_exact_at_into_packed_scratch(
+        &mut self,
+        table_path: &Path,
+        dm_seq_nr: u32,
+        file_seq_nr: u32,
+        offset: u64,
+        len: usize,
+    ) -> Result<&[u8], StorageError> {
+        self.bind_table(table_path);
+        let file_key = (dm_seq_nr, file_seq_nr);
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.files.entry(file_key) {
+            let path = tsm_data_path(table_path, dm_seq_nr, file_seq_nr);
+            let file = DataFile::open(&path).map_err(|err| {
+                StorageError::FormatMismatch(format!("cannot read {}: {err}", path.display()))
+            })?;
+            entry.insert(TileReadSessionFile {
+                file,
+                file_position: 0,
+            });
+        }
+        if self.packed_scratch.len() < len {
+            self.packed_scratch.resize(len, 0);
+        }
+        let session_file = self
+            .files
+            .get_mut(&file_key)
+            .expect("session file inserted above");
+        #[cfg(not(unix))]
+        {
+            session_file.file_position = u64::MAX;
+        }
+        session_file
+            .file
+            .read_exact_at_or_seek(&mut self.packed_scratch[..len], offset)?;
+        Ok(&self.packed_scratch[..len])
     }
 
     #[allow(clippy::too_many_arguments)]

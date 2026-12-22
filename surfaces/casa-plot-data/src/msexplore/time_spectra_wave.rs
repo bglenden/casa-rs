@@ -9,7 +9,7 @@ use casa_mstransform::{WeightKind, weight_from_sigma};
 use rayon::prelude::*;
 
 use super::time_spectra::{StreamCtx, accumulate_fallback_block, accumulate_packed_block};
-use super::time_spectra_columns::{BlockVis, PackedVis, RowWeightBufs, Shape};
+use super::time_spectra_columns::{BlockVis, PackedVis, RowFlags, RowWeightBufs, Shape};
 use super::time_spectra_direct::{DirectPlan, PanelSlicePlan};
 use super::time_spectra_spectral::{BatchSums, FrameConversionCache, GroupSpectralAcc};
 use super::{MsAxis, VisibilityColumnProjection};
@@ -219,7 +219,83 @@ fn push_chunk8_unflagged(
 }
 
 #[inline]
-fn push_direct_single_slice(
+fn push_direct_single_slice_bits(
+    dst: &mut TimeSumSoa32Mut<'_>,
+    rel_group: usize,
+    d_row: &[Complex32],
+    f_bits: &[u8],
+    len: usize,
+    weight_chunk: impl Fn(usize) -> [f32; 8],
+    weight_one: impl Fn(usize) -> f32,
+) -> bool {
+    let (sum_re, sum_im, weight, present) = dst.group_slices_mut(rel_group);
+    let mut contributed = false;
+    let mut i = 0usize;
+    while i + 8 <= len {
+        let fb = f_bits[i >> 3];
+        if fb == 0x00 {
+            contributed = true;
+            push_chunk8_unflagged(
+                &mut sum_re[i..i + 8],
+                &mut sum_im[i..i + 8],
+                &mut weight[i..i + 8],
+                &mut present[i >> 3],
+                &d_row[i..i + 8],
+                weight_chunk(i),
+            );
+        } else if fb != 0xFF {
+            let mut p = present[i >> 3];
+            let mut clear = !fb;
+            while clear != 0 {
+                let k = clear.trailing_zeros() as usize;
+                clear &= clear - 1;
+                contributed = true;
+                let bit = 1u8 << k;
+                let idx = i + k;
+                let wt = weight_one(idx);
+                let wr = d_row[idx].re * wt;
+                let wi = d_row[idx].im * wt;
+                if (p & bit) != 0 {
+                    sum_re[idx] += wr;
+                    sum_im[idx] += wi;
+                    weight[idx] += wt;
+                } else {
+                    sum_re[idx] = wr;
+                    sum_im[idx] = wi;
+                    weight[idx] = wt;
+                    p |= bit;
+                }
+            }
+            present[i >> 3] = p;
+        }
+        i += 8;
+    }
+    while i < len {
+        if ((f_bits[i >> 3] >> (i & 7)) & 1) == 0 {
+            contributed = true;
+            let p_idx = i >> 3;
+            let bit = 1u8 << (i & 7);
+            let wt = weight_one(i);
+            let wr = d_row[i].re * wt;
+            let wi = d_row[i].im * wt;
+            if (present[p_idx] & bit) != 0 {
+                sum_re[i] += wr;
+                sum_im[i] += wi;
+                weight[i] += wt;
+            } else {
+                sum_re[i] = wr;
+                sum_im[i] = wi;
+                weight[i] = wt;
+                present[p_idx] |= bit;
+            }
+        }
+        i += 1;
+    }
+    contributed
+}
+
+#[inline]
+fn push_direct_single_slice_bool(
     dst: &mut TimeSumSoa32Mut<'_>,
     rel_group: usize,
     d_row: &[Complex32],
@@ -301,11 +377,43 @@ fn push_direct_single_slice(
     contributed
 }
 
+#[inline]
+fn push_direct_single_slice(
+    dst: &mut TimeSumSoa32Mut<'_>,
+    rel_group: usize,
+    d_row: &[Complex32],
+    f_row: RowFlags<'_>,
+    len: usize,
+    weight_chunk: impl Fn(usize) -> [f32; 8],
+    weight_one: impl Fn(usize) -> f32,
+) -> bool {
+    match f_row {
+        RowFlags::Bits(bits) => push_direct_single_slice_bits(
+            dst,
+            rel_group,
+            d_row,
+            bits,
+            len,
+            weight_chunk,
+            weight_one,
+        ),
+        RowFlags::Bool(bools) => push_direct_single_slice_bool(
+            dst,
+            rel_group,
+            d_row,
+            bools,
+            len,
+            weight_chunk,
+            weight_one,
+        ),
+    }
+}
+
 fn push_direct_single_scalar_corr(
     dst: &mut TimeSumSoa32Mut<'_>,
     rel_group: usize,
     d_row: &[Complex32],
-    f_row: &[bool],
+    f_row: RowFlags<'_>,
     len: usize,
     weights: &[f32],
     n_corr: usize,
@@ -343,7 +451,7 @@ pub(super) fn push_direct_single_identity_row(
     dst: &mut TimeSumSoa32Mut<'_>,
     rel_group: usize,
     d_row: &[Complex32],
-    f_row: &[bool],
+    f_row: RowFlags<'_>,
     n_corr: usize,
     n_chan: usize,
     kind: WeightKind,
@@ -405,7 +513,6 @@ fn scatter_direct_single_packed(
 ) -> Result<(), String> {
     let row_stride = vis.n_corr * vis.n_chan;
     let d_slice = vis.data.as_slice_memory_order().expect("checked layout");
-    let f_slice = vis.flags.as_slice_memory_order().expect("checked layout");
     let w_spec = vis
         .weight_spectrum
         .as_ref()
@@ -458,7 +565,7 @@ fn scatter_direct_single_packed(
                 &mut slots,
                 rel_lg,
                 &d_slice[r_base..r_base + row_stride],
-                &f_slice[r_base..r_base + row_stride],
+                vis.flags.row_flags(r_idx),
                 vis.n_corr,
                 vis.n_chan,
                 ctx.data_weight_kind,
@@ -663,7 +770,9 @@ pub(super) fn execute_wave_single_read(
         dd_group_ranges.insert(ds, ranges);
     }
 
-    let read_chunk_dds = |chunk: &[(usize, usize, usize)]| -> Result<Vec<LoadedDdChunk>, String> {
+    let read_chunk_dds = |chunk: &[(usize, usize, usize)],
+                          flag_session: &mut casa_tables::TileReadSession|
+     -> Result<Vec<LoadedDdChunk>, String> {
         type DdRowBucket = (Vec<usize>, Vec<(usize, usize)>);
         let mut by_dd: HashMap<usize, DdRowBucket> = active_dds
             .iter()
@@ -689,13 +798,21 @@ pub(super) fn execute_wave_single_read(
             }
             let d = dp.dd_meta[ds].0;
             let sh = &shapes[&d];
-            let vis = BlockVis::read(ctx.ms, ctx.block_cols, &rows, sh.ncorr, sh.nchan)?;
+            let vis = BlockVis::read(
+                ctx.ms,
+                ctx.block_cols,
+                &rows,
+                sh.ncorr,
+                sh.nchan,
+                flag_session,
+            )?;
             out.push((ds, pairs, vis));
         }
         Ok(out)
     };
 
     if wave_entries.len() <= dp.chunk_rows {
+        let mut flag_session = casa_tables::TileReadSession::new();
         for chunk in wave_entries.chunks(dp.chunk_rows) {
             scatter_wave_chunk(
                 ctx,
@@ -704,7 +821,7 @@ pub(super) fn execute_wave_single_read(
                 slices,
                 &dd_slice_ids,
                 &mut slice_sums,
-                read_chunk_dds(chunk)?,
+                read_chunk_dds(chunk, &mut flag_session)?,
             )?;
         }
         return Ok(slice_sums);
@@ -712,8 +829,9 @@ pub(super) fn execute_wave_single_read(
     std::thread::scope(|scope| {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let reader = scope.spawn(move || {
+            let mut flag_session = casa_tables::TileReadSession::new();
             for chunk in wave_entries.chunks(dp.chunk_rows) {
-                let item = read_chunk_dds(chunk);
+                let item = read_chunk_dds(chunk, &mut flag_session);
                 let stop = item.is_err();
                 if tx.send(item).is_err() || stop {
                     return;
@@ -967,7 +1085,7 @@ mod tests {
                 &mut view,
                 0,
                 &d0,
-                &f_partial,
+                RowFlags::Bool(&f_partial),
                 2,
                 5,
                 WeightKind::Calibrated,
@@ -982,7 +1100,7 @@ mod tests {
                 &mut view,
                 0,
                 &d0,
-                &f_none,
+                RowFlags::Bool(&f_none),
                 2,
                 5,
                 WeightKind::Calibrated,
@@ -996,7 +1114,7 @@ mod tests {
                 &mut view,
                 1,
                 &d0,
-                &f_none,
+                RowFlags::Bool(&f_none),
                 2,
                 5,
                 WeightKind::Calibrated,
@@ -1009,7 +1127,7 @@ mod tests {
                 &mut view,
                 1,
                 &d0,
-                &f_none,
+                RowFlags::Bool(&f_none),
                 2,
                 5,
                 WeightKind::Calibrated,
@@ -1049,7 +1167,7 @@ mod tests {
             &mut shards[1],
             1,
             &d0,
-            &[false; 10],
+            RowFlags::Bool(&[false; 10]),
             2,
             5,
             WeightKind::Unit,
@@ -1060,5 +1178,168 @@ mod tests {
         );
         assert_eq!(sharded.project_cell(3, 0, MsAxis::Amplitude), Some(5.0));
         assert_eq!(sharded.project_cell(2, 0, MsAxis::Amplitude), None);
+    }
+
+    #[test]
+    fn packed_flags_bits_matches_bool_for_push_direct_single_and_uv_any_clear() {
+        use super::super::ChannelBin;
+        use super::super::raw_stream_helpers::uv_any_clear;
+        use super::super::time_spectra_columns::PackedFlags;
+        use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+
+        let pack = |bools: &[bool]| -> Vec<u8> {
+            let mut out = vec![0u8; bools.len().div_ceil(8)];
+            for (i, &b) in bools.iter().enumerate() {
+                if b {
+                    out[i >> 3] |= 1u8 << (i & 7);
+                }
+            }
+            out
+        };
+
+        // 4-pol x 10-ch = 40 samples (5 bytes: covers 0x00, 0xFF, partial bytes)
+        // plus 2-pol x 5-ch = 10 samples (non-multiple-of-8 tail).
+        for (n_corr, n_chan) in [(4usize, 10usize), (2, 5), (1, 17), (3, 6)] {
+            let len = n_corr * n_chan;
+            let row_patterns: Vec<Vec<bool>> = vec![
+                vec![false; len],
+                vec![true; len],
+                (0..len).map(|i| (i * 7 + 3) % 5 == 0).collect(),
+                (0..len).map(|i| (i % 9) != 0).collect(),
+            ];
+            let data: Vec<Complex32> = (0..len)
+                .map(|i| Complex32::new((i as f32) * 0.5 - 3.0, (i as f32) * -0.25 + 1.5))
+                .collect();
+            let w_spec: Vec<f32> = (0..len).map(|i| 0.5 + (i % 7) as f32).collect();
+            let s_spec: Vec<f32> = (0..len).map(|i| 1.0 + (i % 5) as f32 * 0.25).collect();
+            let cal: Vec<f32> = (0..n_corr).map(|c| 1.0 + c as f32).collect();
+            let obs: Vec<f32> = (0..n_corr).map(|c| 0.5 + c as f32 * 0.5).collect();
+
+            for (kind, w_opt, s_opt) in [
+                (WeightKind::Unit, None, None),
+                (WeightKind::Calibrated, Some(w_spec.as_slice()), None),
+                (WeightKind::Calibrated, None, None),
+                (WeightKind::Observed, None, Some(s_spec.as_slice())),
+                (WeightKind::Observed, None, None),
+            ] {
+                let mut soa_bits = TimeSumSoa32::new(2, len);
+                let mut soa_bool = TimeSumSoa32::new(2, len);
+                for (r, pat) in row_patterns.iter().enumerate() {
+                    let bits = pack(pat);
+                    let group = r & 1;
+                    let c_bits = push_direct_single_identity_row(
+                        &mut soa_bits.as_mut_view(),
+                        group,
+                        &data,
+                        RowFlags::Bits(&bits),
+                        n_corr,
+                        n_chan,
+                        kind,
+                        w_opt,
+                        s_opt,
+                        &cal,
+                        &obs,
+                    );
+                    let c_bool = push_direct_single_identity_row(
+                        &mut soa_bool.as_mut_view(),
+                        group,
+                        &data,
+                        RowFlags::Bool(pat),
+                        n_corr,
+                        n_chan,
+                        kind,
+                        w_opt,
+                        s_opt,
+                        &cal,
+                        &obs,
+                    );
+                    assert_eq!(c_bits, c_bool);
+                }
+                assert_eq!(soa_bits.present, soa_bool.present);
+                assert_eq!(
+                    soa_bits
+                        .sum_re
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect::<Vec<_>>(),
+                    soa_bool
+                        .sum_re
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    soa_bits
+                        .sum_im
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect::<Vec<_>>(),
+                    soa_bool
+                        .sum_im
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    soa_bits
+                        .weight
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect::<Vec<_>>(),
+                    soa_bool
+                        .weight
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect::<Vec<_>>()
+                );
+            }
+
+            // Verify PackedFlags::Bits vs PackedFlags::Bool parity across uv_any_clear.
+            if len.is_multiple_of(8) {
+                let n_rows = row_patterns.len();
+                let mut all_bools = Vec::with_capacity(n_rows * len);
+                let mut all_bytes = Vec::with_capacity(n_rows * (len / 8));
+                for pat in &row_patterns {
+                    all_bools.extend_from_slice(pat);
+                    all_bytes.extend_from_slice(&pack(pat));
+                }
+                let pf_bits = PackedFlags::Bits(casa_tables::PackedBoolBits2D::new(
+                    [n_corr, n_chan, n_rows],
+                    len / 8,
+                    all_bytes,
+                ));
+                let pf_bool = PackedFlags::Bool(
+                    ArrayD::from_shape_vec(IxDyn(&[n_corr, n_chan, n_rows]).f(), all_bools)
+                        .unwrap(),
+                );
+                let all_corrs: Vec<usize> = (0..n_corr).collect();
+                let sub_corrs: Vec<usize> = vec![0];
+                let mk_bin = |start: usize, end: usize, stride: usize| ChannelBin {
+                    start,
+                    end,
+                    stride,
+                    ordinal: 0,
+                    averaged: false,
+                    selection: None,
+                    selection_width: 0,
+                };
+                let bins = [
+                    None,
+                    Some(mk_bin(0, n_chan, 1)),
+                    Some(mk_bin(1, (n_chan - 1).max(1), 1)),
+                    Some(mk_bin(0, n_chan, 2)),
+                ];
+                for r in 0..n_rows {
+                    for corrs in [&all_corrs, &sub_corrs] {
+                        for bin in &bins {
+                            assert_eq!(
+                                uv_any_clear(&pf_bits, r, n_corr, n_chan, corrs, bin.as_ref()),
+                                uv_any_clear(&pf_bool, r, n_corr, n_chan, corrs, bin.as_ref()),
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

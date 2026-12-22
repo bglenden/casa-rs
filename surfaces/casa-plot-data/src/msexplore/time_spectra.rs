@@ -234,7 +234,6 @@ pub(super) fn accumulate_packed_block(
     let unit_data = ctx.data_weight_kind == WeightKind::Unit;
     let d_slice = vis.data.as_slice_memory_order().expect("checked layout");
     let m_slice = vis.model.as_ref().and_then(|m| m.as_slice_memory_order());
-    let f_slice = vis.flags.as_slice_memory_order().expect("checked layout");
     let w_spec = vis
         .weight_spectrum
         .as_ref()
@@ -263,6 +262,7 @@ pub(super) fn accumulate_packed_block(
         && ctx.data_weight_kind == WeightKind::Calibrated
         && matches!(sums, BatchSums::Weighted(_));
     let mut rows_out = 0usize;
+    let mut row_flag_buf = Vec::new();
     for (r_idx, &(slot, group)) in chunk.iter().enumerate() {
         row_w.load(vis, r_idx)?;
         let r_base = r_idx * row_stride;
@@ -272,7 +272,7 @@ pub(super) fn accumulate_packed_block(
                 &mut slots,
                 group,
                 &d_slice[r_base..r_base + row_stride],
-                &f_slice[r_base..r_base + row_stride],
+                vis.flags.row_flags(r_idx),
                 n_corr,
                 n_chan,
                 ctx.data_weight_kind,
@@ -285,11 +285,12 @@ pub(super) fn accumulate_packed_block(
             let slots = sums.direct_mut().expect("checked");
             let g_base = group * row_stride;
             let m_data = m_slice.expect("derived packed block has model");
+            let f_row = vis.flags.unpack_row_into(r_idx, &mut row_flag_buf);
             push_direct_derived_identity_row(
                 &mut slots[g_base..g_base + row_stride],
                 &d_slice[r_base..r_base + row_stride],
                 &m_data[r_base..r_base + row_stride],
-                &f_slice[r_base..r_base + row_stride],
+                f_row,
                 n_corr,
                 n_chan,
                 ctx.derived.expect("checked").to_projection(),
@@ -303,26 +304,29 @@ pub(super) fn accumulate_packed_block(
         } else if fast_weighted {
             let slots = sums.weighted_mut().expect("checked");
             let g_base = group * row_stride;
+            let f_row = vis.flags.unpack_row_into(r_idx, &mut row_flag_buf);
             push_weighted_identity_row(
                 &mut slots[g_base..g_base + row_stride],
                 &d_slice[r_base..r_base + row_stride],
-                &f_slice[r_base..r_base + row_stride],
+                f_row,
                 n_corr,
                 n_chan,
                 w_spec.map(|s| &s[r_base..r_base + row_stride]),
                 &row_w.calibrated,
             )
         } else {
+            let f_row = vis.flags.unpack_row_into(r_idx, &mut row_flag_buf);
             let mut hit = false;
             for ci in 0..n_bins {
                 let flat_start = shape.spectral.bin_offsets[ci];
                 let bin_chans = shape.spectral.bin_channel_slice(ci);
                 for (local_k, &chan) in bin_chans.iter().enumerate() {
                     for (ki, &corr) in shape.correlations.iter().enumerate() {
-                        let idx = r_base + chan * n_corr + corr;
-                        if f_slice[idx] {
+                        let local_idx = chan * n_corr + corr;
+                        if f_row[local_idx] {
                             continue;
                         }
+                        let idx = r_base + local_idx;
                         hit = true;
                         let w_data =
                             row_w.sample_weight(ctx.data_weight_kind, w_spec, s_spec, idx, corr);
@@ -369,14 +373,8 @@ pub(super) fn accumulate_packed_block(
             contributed,
             uvws.is_some(),
             || {
-                packed_has_unflagged_input(
-                    f_slice,
-                    r_base,
-                    n_corr,
-                    n_chan,
-                    &shape.correlations,
-                    ranges,
-                )
+                let f_row = vis.flags.unpack_row_into(r_idx, &mut row_flag_buf);
+                packed_has_unflagged_input(f_row, 0, n_corr, n_chan, &shape.correlations, ranges)
             },
             frame_cache,
             spec_acc,
@@ -611,6 +609,7 @@ fn read_batch_chunk(
     need_uvw: bool,
     block_rows: &mut Vec<usize>,
     uvw_buf: &mut Vec<f64>,
+    flag_session: &mut casa_tables::TileReadSession,
 ) -> Result<BatchChunkRead, String> {
     block_rows.clear();
     block_rows.extend(chunk.iter().map(|&(slot, _)| ctx.input.row_order[slot]));
@@ -621,7 +620,14 @@ fn read_batch_chunk(
     } else {
         None
     };
-    let vis = BlockVis::read(ctx.ms, ctx.block_cols, block_rows, shape.ncorr, shape.nchan)?;
+    let vis = BlockVis::read(
+        ctx.ms,
+        ctx.block_cols,
+        block_rows,
+        shape.ncorr,
+        shape.nchan,
+        flag_session,
+    )?;
     Ok((block_uvw, vis))
 }
 
@@ -677,9 +683,17 @@ fn accumulate_batch_chunks(
     if slice.len() <= chunk_rows {
         let mut block_rows = Vec::with_capacity(slice.len());
         let mut uvw_buf = Vec::new();
+        let mut flag_session = casa_tables::TileReadSession::new();
         for chunk in slice.chunks(chunk_rows) {
-            let (block_uvw, vis) =
-                read_batch_chunk(ctx, shape, chunk, need_uvw, &mut block_rows, &mut uvw_buf)?;
+            let (block_uvw, vis) = read_batch_chunk(
+                ctx,
+                shape,
+                chunk,
+                need_uvw,
+                &mut block_rows,
+                &mut uvw_buf,
+                &mut flag_session,
+            )?;
             rows_out += consume(chunk, block_uvw, vis)?;
         }
         return Ok(rows_out);
@@ -690,8 +704,17 @@ fn accumulate_batch_chunks(
         let reader = scope.spawn(move || {
             let mut block_rows = Vec::with_capacity(chunk_rows);
             let mut uvw_buf = Vec::new();
+            let mut flag_session = casa_tables::TileReadSession::new();
             for chunk in slice.chunks(chunk_rows) {
-                match read_batch_chunk(ctx, shape, chunk, need_uvw, &mut block_rows, &mut uvw_buf) {
+                match read_batch_chunk(
+                    ctx,
+                    shape,
+                    chunk,
+                    need_uvw,
+                    &mut block_rows,
+                    &mut uvw_buf,
+                    &mut flag_session,
+                ) {
                     Ok((uvw, vis)) => {
                         if tx.send(Ok((chunk, uvw, vis))).is_err() {
                             return;
@@ -840,7 +863,6 @@ fn observe_baseline_packed(
     let width = shape.len();
     let d_slice = vis.data.as_slice_memory_order().expect("checked layout");
     let m_slice = vis.model.as_ref().and_then(|m| m.as_slice_memory_order());
-    let f_slice = vis.flags.as_slice_memory_order().expect("checked layout");
     let w_spec = vis
         .weight_spectrum
         .as_ref()
@@ -852,6 +874,7 @@ fn observe_baseline_packed(
     let (n_corr, n_chan) = (vis.n_corr, vis.n_chan);
     let row_stride = n_corr * n_chan;
     let mut rows_out = 0usize;
+    let mut row_flag_buf = Vec::new();
 
     for (r_idx, &(slot, _)) in chunk.iter().enumerate() {
         let time_group = bins.group(slot);
@@ -864,6 +887,7 @@ fn observe_baseline_packed(
                 *dst = f64::from(row_w.sample_weight(ctx.row_kind, w_spec, s_spec, idx, c));
             }
         }
+        let f_row = vis.flags.unpack_row_into(r_idx, &mut row_flag_buf);
         let entry = per_group_sums
             .entry(time_group)
             .or_insert_with(|| (desc, vec![WeightedSum::default(); width]));
@@ -875,10 +899,11 @@ fn observe_baseline_packed(
             .zip(entry.1.chunks_exact_mut(shape.correlations.len()))
         {
             for (&corr, cell) in shape.correlations.iter().zip(cells) {
-                let idx = r_base + chan * n_corr + corr;
-                if f_slice[idx] {
+                let local_idx = chan * n_corr + corr;
+                if f_row[local_idx] {
                     continue;
                 }
+                let idx = r_base + local_idx;
                 contributed = true;
                 let v = d_slice[idx];
                 let obs64 = Complex64::new(f64::from(v.re), f64::from(v.im));
@@ -900,11 +925,9 @@ fn observe_baseline_packed(
                 cell.push(sample, w);
             }
         }
-        let f_arr = vis
-            .flags
-            .index_axis(ndarray::Axis(2), r_idx)
-            .into_dimensionality::<Ix2>()
-            .expect("2D flag slice");
+        let f_arr =
+            ndarray::ArrayView2::from_shape(ndarray::ShapeBuilder::f((n_corr, n_chan)), f_row)
+                .expect("2D flag slice");
         stats.observe(TimeBaselineRow {
             time_group,
             partition: [obs[slot], scans[slot], fields[slot], shape.window],
@@ -1030,6 +1053,7 @@ fn stream_baseline_averaged_window(
     let mut rows_out = 0usize;
     let mut row_w = RowWeightBufs::default();
     let mut block_rows = Vec::with_capacity(STREAM_BLOCK_ROWS);
+    let mut flag_session = casa_tables::TileReadSession::new();
 
     for batch in batches {
         let shape = &plan.shapes[&batch.description];
@@ -1048,6 +1072,7 @@ fn stream_baseline_averaged_window(
                 &block_rows,
                 shape.ncorr,
                 shape.nchan,
+                &mut flag_session,
             )?;
             rows_out += match vis {
                 BlockVis::Packed(packed) => observe_baseline_packed(

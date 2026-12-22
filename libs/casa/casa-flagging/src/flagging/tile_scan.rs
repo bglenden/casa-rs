@@ -12,7 +12,7 @@ use casa_ms::{
     MeasurementSetMutationColumnValues, MeasurementSetWriteColumnPlan, MeasurementSetWritePlan,
     MeasurementSetWriteResources,
 };
-use casa_tables::Table;
+use casa_tables::{PackedBoolBits2D, Table, TileReadSession};
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 use rayon::prelude::*;
 
@@ -93,12 +93,45 @@ pub(super) struct ScanEvent {
     pub(super) time_slot: usize,
 }
 
-/// Packed `[corr, chan, row]` Fortran-order block of `Complex32` visibilities and `bool` flags.
+/// Backing storage for a packed `[corr, chan, row]` flag block: 1-bit packed
+/// (`PackedBoolBits2D`) on byte-aligned `TiledShapeStMan` tables (8× less RAM)
+/// or unpacked `ArrayD<bool>` fallback.
+pub(super) enum FlagStorage {
+    Bits(PackedBoolBits2D),
+    Bool(ArrayD<bool>),
+}
+
+impl FlagStorage {
+    fn shape(&self) -> [usize; 3] {
+        match self {
+            Self::Bits(bits) => bits.shape(),
+            Self::Bool(arr) => {
+                let s = arr.shape();
+                [s[0], s[1], s[2]]
+            }
+        }
+    }
+
+    fn view(&self) -> FlagView<'_> {
+        match self {
+            Self::Bits(bits) => FlagView::Bits(bits),
+            Self::Bool(arr) => FlagView::Bool(arr.as_slice_memory_order().expect("checked layout")),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FlagView<'a> {
+    Bits(&'a PackedBoolBits2D),
+    Bool(&'a [bool]),
+}
+
+/// Packed `[corr, chan, row]` Fortran-order block of `Complex32` visibilities and flags.
 pub(super) struct PackedBlock<'a> {
     pub(super) n_corr: usize,
     pub(super) n_chan: usize,
     data: &'a [Complex32],
-    flags: &'a [bool],
+    flags: FlagView<'a>,
 }
 
 impl<'a> PackedBlock<'a> {
@@ -109,27 +142,59 @@ impl<'a> PackedBlock<'a> {
 
     #[inline]
     pub(super) fn flag(&self, row_slot: usize, corr: usize, chan: usize) -> bool {
-        self.flags[(row_slot * self.n_chan + chan) * self.n_corr + corr]
+        match self.flags {
+            FlagView::Bits(bits) => bits.is_flagged(row_slot, corr, chan),
+            FlagView::Bool(slice) => slice[(row_slot * self.n_chan + chan) * self.n_corr + corr],
+        }
     }
 
     #[inline]
-    pub(super) fn row_slices(&self, row_slot: usize) -> (&'a [Complex32], &'a [bool]) {
+    pub(super) fn count_row_flags(&self, row_slot: usize) -> usize {
+        match self.flags {
+            FlagView::Bits(bits) => bits.count_row_ones(row_slot),
+            FlagView::Bool(slice) => {
+                let len = self.n_corr * self.n_chan;
+                let base = row_slot * len;
+                count_true_bools(&slice[base..base + len])
+            }
+        }
+    }
+
+    /// Borrow row `row_slot`'s visibility slice and L1-hot unpacked boolean
+    /// flag slice (expanding 1-bit rows into `scratch` via LUT; borrowing
+    /// directly when already backed by `ArrayD<bool>`).
+    #[inline]
+    pub(super) fn row_data_and_flags_into<'b>(
+        &'b self,
+        row_slot: usize,
+        scratch: &'b mut Vec<bool>,
+    ) -> (&'a [Complex32], &'b [bool]) {
         let len = self.n_corr * self.n_chan;
         let base = row_slot * len;
-        (&self.data[base..base + len], &self.flags[base..base + len])
+        let data = &self.data[base..base + len];
+        let flags: &'b [bool] = match self.flags {
+            FlagView::Bits(bits) => {
+                scratch.resize(len, false);
+                bits.unpack_row_into(row_slot, &mut scratch[..len]);
+                &scratch[..len]
+            }
+            FlagView::Bool(slice) => &slice[base..base + len],
+        };
+        (data, flags)
     }
 }
 
 /// Owned buffers backing a [`PackedBlock`].
 pub(super) struct PackedBlockBuffers {
     data: ArrayD<Complex32>,
-    flags: ArrayD<bool>,
+    flags: FlagStorage,
 }
 
 impl PackedBlockBuffers {
     /// Attempt to read `rows` in packed Fortran order `[n_corr, n_chan, n_rows]`.
     /// When `cols.subtract` is set, reads the model column via packed uncached I/O
-    /// and computes `primary - model` in place before reading `FLAG`.
+    /// and computes `primary - model` in place alongside reading `FLAG` (1-bit
+    /// packed via `flag_session` when eligible, else `ArrayD<bool>`).
     /// Returns `Ok(None)` when the layout is unsupported, non-`Complex32`, mixed-shape,
     /// or has pending table edits, signaling the caller to fall back cleanly.
     pub(super) fn read(
@@ -137,6 +202,7 @@ impl PackedBlockBuffers {
         cols: PackedVisColumns,
         rows: &[usize],
         path: &str,
+        flag_session: &mut TileReadSession,
     ) -> Result<Option<Self>, FlaggingError> {
         let fail = |reason: String| FlaggingError::MutateFlags {
             path: path.to_string(),
@@ -153,7 +219,8 @@ impl PackedBlockBuffers {
                 let h_model = cols
                     .subtract
                     .map(|sub_col| s.spawn(move || read_col(sub_col)));
-                let h_flag = s.spawn(|| read_col(FLAG_COLUMN));
+                let h_flag =
+                    s.spawn(|| read_flag_storage_with_session(table, rows, path, flag_session));
                 let data_res = read_col(cols.primary);
                 let model_res = h_model.map(|h| h.join().expect("packed model reader thread"));
                 let flag_res = h_flag.join().expect("packed flag reader thread");
@@ -163,7 +230,7 @@ impl PackedBlockBuffers {
             (
                 read_col(cols.primary),
                 cols.subtract.map(read_col),
-                read_col(FLAG_COLUMN),
+                read_flag_storage_with_session(table, rows, path, flag_session),
             )
         };
         let Some(ArrayValue::Complex32(mut data)) = data_res? else {
@@ -206,13 +273,10 @@ impl PackedBlockBuffers {
                 }
             }
         }
-        let Some(ArrayValue::Bool(flags)) = flag_res? else {
+        let Some(flags) = flag_res? else {
             return Ok(None);
         };
-        if flags.shape() != data.shape()
-            || flags.strides() != expected_strides
-            || flags.as_slice_memory_order().is_none()
-        {
+        if flags.shape() != data.shape() {
             return Ok(None);
         }
         Ok(Some(Self { data, flags }))
@@ -224,7 +288,7 @@ impl PackedBlockBuffers {
             n_corr: shape[0],
             n_chan: shape[1],
             data: self.data.as_slice_memory_order().expect("checked layout"),
-            flags: self.flags.as_slice_memory_order().expect("checked layout"),
+            flags: self.flags.view(),
         }
     }
 }
@@ -236,7 +300,11 @@ pub(super) fn probe_packed_complex32(
     probe_row: usize,
     path: &str,
 ) -> Result<bool, FlaggingError> {
-    Ok(PackedBlockBuffers::read(ms.main_table(), cols, &[probe_row], path)?.is_some())
+    let mut session = TileReadSession::new();
+    Ok(
+        PackedBlockBuffers::read(ms.main_table(), cols, &[probe_row], path, &mut session)?
+            .is_some(),
+    )
 }
 
 /// Resolve selected channels for `spw` (or `None` meaning all channels).
@@ -611,9 +679,10 @@ fn read_packed_chunk(
     chunk: &[ScanEvent],
     group_ddid: &[i32],
     path: &str,
+    flag_session: &mut TileReadSession,
 ) -> Result<Option<Vec<PackedSubblock>>, FlaggingError> {
     let (unique_rows, mapped) = map_unique_rows(chunk);
-    if let Some(buf) = PackedBlockBuffers::read(table, cols, &unique_rows, path)? {
+    if let Some(buf) = PackedBlockBuffers::read(table, cols, &unique_rows, path, flag_session)? {
         return Ok(Some(vec![(mapped, buf)]));
     }
     // Mixed-shape block (e.g. multiple DDIDs with different channel counts):
@@ -628,7 +697,8 @@ fn read_packed_chunk(
     let mut out = Vec::with_capacity(by_ddid.len());
     for sub_events in by_ddid.into_values() {
         let (sub_rows, sub_mapped) = map_unique_rows(&sub_events);
-        let Some(buf) = PackedBlockBuffers::read(table, cols, &sub_rows, path)? else {
+        let Some(buf) = PackedBlockBuffers::read(table, cols, &sub_rows, path, flag_session)?
+        else {
             return Ok(None);
         };
         out.push((sub_mapped, buf));
@@ -654,9 +724,12 @@ where
     let path = display_ms_path(ms);
     let table = ms.main_table();
     if events.len() <= block_rows {
+        let mut flag_session = TileReadSession::new();
         for chunk in events.chunks(block_rows) {
             check_cancelled(cancellation)?;
-            let Some(subblocks) = read_packed_chunk(table, cols, chunk, group_ddid, &path)? else {
+            let Some(subblocks) =
+                read_packed_chunk(table, cols, chunk, group_ddid, &path, &mut flag_session)?
+            else {
                 return Ok(false);
             };
             for (mapped, buf) in subblocks {
@@ -670,12 +743,14 @@ where
             std::sync::mpsc::sync_channel::<Result<Option<Vec<PackedSubblock>>, FlaggingError>>(1);
         let path_ref = &path;
         let reader = scope.spawn(move || {
+            let mut flag_session = TileReadSession::new();
             for chunk in events.chunks(block_rows) {
                 if let Err(err) = check_cancelled(cancellation) {
                     let _ = tx.send(Err(err));
                     return;
                 }
-                let item = read_packed_chunk(table, cols, chunk, group_ddid, path_ref);
+                let item =
+                    read_packed_chunk(table, cols, chunk, group_ddid, path_ref, &mut flag_session);
                 let stop = !matches!(&item, Ok(Some(_)));
                 if tx.send(item).is_err() || stop {
                     return;
@@ -769,17 +844,36 @@ impl CompactFlagUpdate {
     }
 }
 
-/// Owned buffers backing a flag-only packed block (`[n_corr, n_chan, n_rows]`, Fortran order).
+/// Borrowed view over a flag-only packed block (`[n_corr, n_chan, n_rows]`, Fortran order).
 pub(super) struct PackedFlagBlock<'a> {
     pub(super) n_corr: usize,
     pub(super) n_chan: usize,
-    flags: &'a [bool],
+    flags: FlagView<'a>,
 }
 
 impl<'a> PackedFlagBlock<'a> {
     #[inline]
     pub(super) fn flag(&self, row_slot: usize, corr: usize, chan: usize) -> bool {
-        self.flags[(row_slot * self.n_chan + chan) * self.n_corr + corr]
+        match self.flags {
+            FlagView::Bits(bits) => bits.is_flagged(row_slot, corr, chan),
+            FlagView::Bool(slice) => slice[(row_slot * self.n_chan + chan) * self.n_corr + corr],
+        }
+    }
+
+    #[inline]
+    pub(super) fn any_flagged_in_row(&self, row_slot: usize) -> bool {
+        match self.flags {
+            FlagView::Bits(bits) => {
+                let row = bits.row(row_slot);
+                let (chunks, rem) = row.as_chunks::<8>();
+                chunks.iter().any(|c| u64::from_ne_bytes(*c) != 0) || rem.iter().any(|&b| b != 0)
+            }
+            FlagView::Bool(slice) => {
+                let len = self.n_corr * self.n_chan;
+                let base = row_slot * len;
+                slice[base..base + len].iter().any(|&f| f)
+            }
+        }
     }
 }
 
@@ -787,10 +881,20 @@ pub(super) fn read_packed_flag_bits_block(
     table: &Table,
     rows: &[usize],
     path: &str,
-) -> Result<Option<casa_tables::PackedBoolBits2D>, FlaggingError> {
+) -> Result<Option<PackedBoolBits2D>, FlaggingError> {
+    let mut session = TileReadSession::new();
+    read_packed_flag_bits_block_with_session(table, rows, path, &mut session)
+}
+
+pub(super) fn read_packed_flag_bits_block_with_session(
+    table: &Table,
+    rows: &[usize],
+    path: &str,
+    session: &mut TileReadSession,
+) -> Result<Option<PackedBoolBits2D>, FlaggingError> {
     table
         .column_accessor(FLAG_COLUMN)
-        .and_then(|acc| acc.read_packed_bool_bits_uncached(rows))
+        .and_then(|acc| acc.read_packed_bool_bits_uncached_with_session(rows, session))
         .map_err(|e| FlaggingError::MutateFlags {
             path: path.to_string(),
             reason: format!("read packed {FLAG_COLUMN} bits: {e}"),
@@ -824,17 +928,30 @@ pub(super) fn read_packed_flag_block(
     Ok(Some(flags))
 }
 
-type PackedFlagSubblock = (Vec<(usize, ScanEvent)>, ArrayD<bool>);
+fn read_flag_storage_with_session(
+    table: &Table,
+    rows: &[usize],
+    path: &str,
+    session: &mut TileReadSession,
+) -> Result<Option<FlagStorage>, FlaggingError> {
+    if let Some(bits) = read_packed_flag_bits_block_with_session(table, rows, path, session)? {
+        return Ok(Some(FlagStorage::Bits(bits)));
+    }
+    Ok(read_packed_flag_block(table, rows, path)?.map(FlagStorage::Bool))
+}
+
+type PackedFlagSubblock = (Vec<(usize, ScanEvent)>, FlagStorage);
 
 fn read_packed_flag_chunk(
     table: &Table,
     chunk: &[ScanEvent],
     group_ddid: &[i32],
     path: &str,
+    session: &mut TileReadSession,
 ) -> Result<Option<Vec<PackedFlagSubblock>>, FlaggingError> {
     let (unique_rows, mapped) = map_unique_rows(chunk);
-    if let Some(arr) = read_packed_flag_block(table, &unique_rows, path)? {
-        return Ok(Some(vec![(mapped, arr)]));
+    if let Some(storage) = read_flag_storage_with_session(table, &unique_rows, path, session)? {
+        return Ok(Some(vec![(mapped, storage)]));
     }
     let mut by_ddid = BTreeMap::<i32, Vec<ScanEvent>>::new();
     for &ev in chunk {
@@ -846,10 +963,10 @@ fn read_packed_flag_chunk(
     let mut out = Vec::with_capacity(by_ddid.len());
     for sub_events in by_ddid.into_values() {
         let (sub_rows, sub_mapped) = map_unique_rows(&sub_events);
-        let Some(arr) = read_packed_flag_block(table, &sub_rows, path)? else {
+        let Some(storage) = read_flag_storage_with_session(table, &sub_rows, path, session)? else {
             return Ok(None);
         };
-        out.push((sub_mapped, arr));
+        out.push((sub_mapped, storage));
     }
     Ok(Some(out))
 }
@@ -870,12 +987,12 @@ where
     let table = ms.main_table();
     let call_subblocks =
         |subblocks: Vec<PackedFlagSubblock>, on_subblock: &mut F| -> Result<bool, FlaggingError> {
-            for (mapped, arr) in subblocks {
-                let shape = arr.shape();
+            for (mapped, storage) in subblocks {
+                let shape = storage.shape();
                 let view = PackedFlagBlock {
                     n_corr: shape[0],
                     n_chan: shape[1],
-                    flags: arr.as_slice_memory_order().expect("checked layout"),
+                    flags: storage.view(),
                 };
                 if !on_subblock(&mapped, view)? {
                     return Ok(false);
@@ -884,9 +1001,12 @@ where
             Ok(true)
         };
     if events.len() <= TILE_SCAN_BLOCK_ROWS {
+        let mut session = TileReadSession::new();
         for chunk in events.chunks(TILE_SCAN_BLOCK_ROWS) {
             check_cancelled(cancellation)?;
-            let Some(subblocks) = read_packed_flag_chunk(table, chunk, group_ddid, &path)? else {
+            let Some(subblocks) =
+                read_packed_flag_chunk(table, chunk, group_ddid, &path, &mut session)?
+            else {
                 return Ok(false);
             };
             if !call_subblocks(subblocks, &mut on_subblock)? {
@@ -901,12 +1021,13 @@ where
         >(1);
         let path_ref = &path;
         let reader = scope.spawn(move || {
+            let mut session = TileReadSession::new();
             for chunk in events.chunks(TILE_SCAN_BLOCK_ROWS) {
                 if let Err(err) = check_cancelled(cancellation) {
                     let _ = tx.send(Err(err));
                     return;
                 }
-                let item = read_packed_flag_chunk(table, chunk, group_ddid, path_ref);
+                let item = read_packed_flag_chunk(table, chunk, group_ddid, path_ref, &mut session);
                 let stop = !matches!(&item, Ok(Some(_)));
                 if tx.send(item).is_err() || stop {
                     return;
@@ -1212,4 +1333,79 @@ pub(super) fn build_compact_flag_update(
         },
         changed,
     ))
+}
+
+#[cfg(test)]
+mod flag_storage_tests {
+    use super::*;
+
+    #[test]
+    fn flag_storage_bits_and_bool_views_are_identical() {
+        let (n_corr, n_chan, n_rows) = (4usize, 10usize, 5usize);
+        let row_elems = n_corr * n_chan;
+        let row_bytes = row_elems / 8;
+        let mut data = Vec::with_capacity(n_rows * row_elems);
+        let mut bools = Vec::with_capacity(n_rows * row_elems);
+        let mut packed_bytes = vec![0u8; n_rows * row_bytes];
+        for r in 0..n_rows {
+            for idx in 0..row_elems {
+                data.push(Complex32::new((r * 100 + idx) as f32, -(idx as f32)));
+                let flagged = match r {
+                    0 => false,
+                    1 => true,
+                    _ => (r * 17 + idx * 5) % 4 == 0,
+                };
+                bools.push(flagged);
+                if flagged {
+                    packed_bytes[r * row_bytes + (idx >> 3)] |= 1u8 << (idx & 7);
+                }
+            }
+        }
+        let bits = PackedBoolBits2D::new([n_corr, n_chan, n_rows], row_bytes, packed_bytes);
+        let arr = ArrayD::from_shape_vec(IxDyn(&[n_corr, n_chan, n_rows]).f(), bools).unwrap();
+        let s_bits = FlagStorage::Bits(bits);
+        let s_bool = FlagStorage::Bool(arr);
+        assert_eq!(s_bits.shape(), s_bool.shape());
+
+        let blk_bits = PackedBlock {
+            n_corr,
+            n_chan,
+            data: &data,
+            flags: s_bits.view(),
+        };
+        let blk_bool = PackedBlock {
+            n_corr,
+            n_chan,
+            data: &data,
+            flags: s_bool.view(),
+        };
+        let fb_bits = PackedFlagBlock {
+            n_corr,
+            n_chan,
+            flags: s_bits.view(),
+        };
+        let fb_bool = PackedFlagBlock {
+            n_corr,
+            n_chan,
+            flags: s_bool.view(),
+        };
+        let mut scratch_bits = Vec::new();
+        let mut scratch_bool = Vec::new();
+        for r in 0..n_rows {
+            assert_eq!(blk_bits.count_row_flags(r), blk_bool.count_row_flags(r));
+            assert_eq!(fb_bits.any_flagged_in_row(r), fb_bool.any_flagged_in_row(r));
+            assert_eq!(fb_bits.any_flagged_in_row(r), r != 0);
+            let (d1, f1) = blk_bits.row_data_and_flags_into(r, &mut scratch_bits);
+            let (d2, f2) = blk_bool.row_data_and_flags_into(r, &mut scratch_bool);
+            assert_eq!(d1, d2);
+            assert_eq!(f1, f2);
+            for k in 0..n_chan {
+                for c in 0..n_corr {
+                    assert_eq!(blk_bits.flag(r, c, k), blk_bool.flag(r, c, k));
+                    assert_eq!(fb_bits.flag(r, c, k), fb_bool.flag(r, c, k));
+                    assert_eq!(blk_bits.flag(r, c, k), f1[k * n_corr + c]);
+                }
+            }
+        }
+    }
 }

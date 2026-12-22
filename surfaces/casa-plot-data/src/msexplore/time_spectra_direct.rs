@@ -381,6 +381,7 @@ pub(super) fn try_stream_direct_unbounded_bucketed(
         .map(|&(d, _)| (d, Vec::new(), Vec::new()))
         .collect();
     let (mut row_w, mut fb_w) = (RowWeightBufs::default(), Vec::new());
+    let mut flag_session = casa_tables::TileReadSession::new();
     let mut frame_cache = FrameConversionCache::new(ctx.spectral.target_ref);
     let mut spec_acc = GroupSpectralAcc::None;
     let (mut uvws, mut buf_tracker) = (None, None);
@@ -420,7 +421,14 @@ pub(super) fn try_stream_direct_unbounded_bucketed(
                     continue;
                 }
                 let sh = &shapes[d];
-                match BlockVis::read(ctx.ms, ctx.block_cols, rows, sh.ncorr, sh.nchan)? {
+                match BlockVis::read(
+                    ctx.ms,
+                    ctx.block_cols,
+                    rows,
+                    sh.ncorr,
+                    sh.nchan,
+                    &mut flag_session,
+                )? {
                     BlockVis::Packed(vis) => {
                         accumulate_packed_block(
                             ctx,

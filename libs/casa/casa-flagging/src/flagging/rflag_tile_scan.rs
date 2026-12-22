@@ -187,7 +187,13 @@ impl Pass1GroupState {
         self.imag_buf.reserve(n_sel_chan);
     }
 
-    fn push_block_row(&mut self, time_slot: usize, row_slot: usize, block: &PackedBlock<'_>) {
+    fn push_block_row(
+        &mut self,
+        time_slot: usize,
+        row_slot: usize,
+        block: &PackedBlock<'_>,
+        row_flag_buf: &mut Vec<bool>,
+    ) {
         self.ensure_layout(block.n_corr, block.n_chan);
         let n_sel_corr = self.meta.corrs.len();
         let n_sel_chan = self
@@ -199,7 +205,7 @@ impl Pass1GroupState {
             return;
         }
         if time_slot == self.next_time {
-            self.ingest_direct(time_slot, row_slot, block);
+            self.ingest_direct(time_slot, row_slot, block, row_flag_buf);
             self.next_time += 1;
             while let Some((data, flags)) = self.pending.remove(&self.next_time) {
                 self.ingest_owned(self.next_time, &data, &flags);
@@ -231,7 +237,13 @@ impl Pass1GroupState {
         }
     }
 
-    fn ingest_direct(&mut self, t: usize, row_slot: usize, block: &PackedBlock<'_>) {
+    fn ingest_direct(
+        &mut self,
+        t: usize,
+        row_slot: usize,
+        block: &PackedBlock<'_>,
+        row_flag_buf: &mut Vec<bool>,
+    ) {
         let n_sel_corr = self.meta.corrs.len();
         let n_sel_chan = self
             .meta
@@ -248,7 +260,7 @@ impl Pass1GroupState {
                 }
             }
         } else {
-            let (d_row, f_row) = block.row_slices(row_slot);
+            let (d_row, f_row) = block.row_data_and_flags_into(row_slot, row_flag_buf);
             let n_corr = block.n_corr;
             for k in 0..self.n_chan {
                 let row_off = k * n_corr;
@@ -466,6 +478,7 @@ impl Pass2GroupState {
         ms_row: usize,
         row_slot: usize,
         block: &PackedBlock<'_>,
+        row_flag_buf: &mut Vec<bool>,
     ) {
         self.ensure_layout(block.n_corr, block.n_chan);
         let n_corr = self.n_corr;
@@ -484,7 +497,15 @@ impl Pass2GroupState {
         }
         let n_sel_corr = self.meta.corrs.len();
         if time_slot == self.next_time {
-            self.ingest_direct(time_slot, ms_row, row_slot, block, n_sel_corr, n_sel_chan);
+            self.ingest_direct(
+                time_slot,
+                ms_row,
+                row_slot,
+                block,
+                n_sel_corr,
+                n_sel_chan,
+                row_flag_buf,
+            );
             self.next_time += 1;
             while let Some((p_row, data, flags)) = self.pending.remove(&self.next_time) {
                 self.ingest_owned(self.next_time, p_row, &data, &flags, n_sel_corr, n_sel_chan);
@@ -516,6 +537,7 @@ impl Pass2GroupState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn ingest_direct(
         &mut self,
         t: usize,
@@ -524,6 +546,7 @@ impl Pass2GroupState {
         block: &PackedBlock<'_>,
         n_sel_corr: usize,
         n_sel_chan: usize,
+        row_flag_buf: &mut Vec<bool>,
     ) {
         self.emit_before_overwrite(t);
         let slot = t % self.ring_cap;
@@ -540,7 +563,7 @@ impl Pass2GroupState {
                 }
             }
         } else {
-            let (d_row, f_row) = block.row_slices(row_slot);
+            let (d_row, f_row) = block.row_data_and_flags_into(row_slot, row_flag_buf);
             let n_corr = self.n_corr;
             for k in 0..self.n_chan {
                 let row_off = k * n_corr;
@@ -832,6 +855,7 @@ fn build_plan(
     let mut group_ddids = Vec::new();
     let mut chunk_ids = HashMap::<([i32; 5], usize), usize>::new();
     let mut ddid_corrs = HashMap::<i32, Option<Vec<usize>>>::new();
+    let mut flag_session = casa_tables::TileReadSession::new();
 
     for baseline in timed.chunk_by(|l, r| l.baseline_key() == r.baseline_key()) {
         let first = &baseline[0];
@@ -893,6 +917,7 @@ fn build_plan(
                         cols,
                         &[first.row],
                         &path,
+                        &mut flag_session,
                     )?
                     else {
                         return Ok(None);
@@ -1007,9 +1032,14 @@ pub(super) fn try_rflag_tile_scan(
         .collect();
     let mut sorted_buf = Vec::new();
     let mut ranges_buf = Vec::new();
-    let block_rows = if let Some(buf) =
-        super::tile_scan::PackedBlockBuffers::read(ms.main_table(), cols, &[timed[0].row], &path)?
-    {
+    let mut probe_session = casa_tables::TileReadSession::new();
+    let block_rows = if let Some(buf) = super::tile_scan::PackedBlockBuffers::read(
+        ms.main_table(),
+        cols,
+        &[timed[0].row],
+        &path,
+        &mut probe_session,
+    )? {
         let v = buf.view();
         adaptive_tile_scan_block_rows(v.n_corr, v.n_chan, cols.subtract.is_some())
     } else {
@@ -1030,8 +1060,9 @@ pub(super) fn try_rflag_tile_scan(
                 &mut sorted_buf,
                 &mut ranges_buf,
                 |state, slice| {
+                    let mut row_flag_buf = Vec::new();
                     for &(row_slot, ev) in slice {
-                        state.push_block_row(ev.time_slot, row_slot, &block);
+                        state.push_block_row(ev.time_slot, row_slot, &block, &mut row_flag_buf);
                     }
                 },
             );
@@ -1101,8 +1132,15 @@ pub(super) fn try_rflag_tile_scan(
                 &mut sorted_buf,
                 &mut ranges_buf,
                 |state, slice| {
+                    let mut row_flag_buf = Vec::new();
                     for &(row_slot, ev) in slice {
-                        state.push_block_row(ev.time_slot, ev.ms_row, row_slot, &block);
+                        state.push_block_row(
+                            ev.time_slot,
+                            ev.ms_row,
+                            row_slot,
+                            &block,
+                            &mut row_flag_buf,
+                        );
                     }
                 },
             );

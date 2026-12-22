@@ -2,60 +2,34 @@
 //! Zero-unpack 1-bit packed `TpBool` reads for `TiledShapeStMan` 2-D columns.
 
 use std::collections::BTreeMap;
-#[cfg(unix)]
-use std::os::unix::fs::FileExt;
 
 use super::columns::{ShapeRowMapping, shape_row_location};
 use super::metadata_shapes::uniform_shape_2d;
 use super::*;
-use crate::table::PackedBoolBits2D;
+use crate::table::{PackedBoolBits2D, SelectedArray2DShape};
 
 const MAX_PACKED_SPAN_BYTES: usize = 8 * 1024 * 1024;
 
-#[cfg(unix)]
-fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> Result<(), StorageError> {
-    file.read_exact_at(buf, offset)?;
-    Ok(())
-}
-
-#[cfg(windows)]
-fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> Result<(), StorageError> {
-    use std::os::windows::fs::FileExt;
-
-    while !buf.is_empty() {
-        match file.seek_read(buf, offset) {
-            Ok(0) => {
-                return Err(StorageError::Io(std::io::Error::new(
-                    std::io::ErrorKind::UnexpectedEof,
-                    "failed to fill whole buffer",
-                )));
-            }
-            Ok(read) => {
-                offset = offset.checked_add(read as u64).ok_or_else(|| {
-                    StorageError::FormatMismatch("packed bool file offset overflowed".into())
-                })?;
-                buf = &mut buf[read..];
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(err) => return Err(StorageError::Io(err)),
-        }
-    }
-    Ok(())
-}
-
-#[cfg(not(any(unix, windows)))]
-fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> Result<(), StorageError> {
-    let mut handle = file;
-    handle.seek(SeekFrom::Start(offset))?;
-    handle.read_exact(buf)?;
-    Ok(())
+struct PackedBoolReadPlan<'a> {
+    header: Cow<'a, TiledStManHeader>,
+    target: usize,
+    axis0: usize,
+    channels: usize,
+    chan_start: usize,
+    chan_count: usize,
+    row_bytes: usize,
+    total_bytes: usize,
+    by_cube: BTreeMap<usize, Vec<(usize, usize)>>,
 }
 
 impl TiledReadMetadata {
-    /// Read uniformly shaped 2-D `TpBool` cells directly in casacore's LSB-first
-    /// packed bit layout (`[axis0, channel]` per row, byte-aligned rows) without
-    /// unpacking to `Vec<bool>`. Returns `Ok(None)` for any unsupported layout.
-    pub(crate) fn load_packed_bool_bits_2d(
+    /// Read uniformly shaped 2-D `TpBool` cells (or a byte-aligned channel
+    /// slice of them) directly in casacore's LSB-first packed bit layout
+    /// (`[axis0, channel]` per row, byte-aligned rows) without unpacking to
+    /// `Vec<bool>`, reusing `session`'s cached [`DataFile`] handles and
+    /// `packed_scratch` buffer. Returns `Ok(None)` for any unsupported layout.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn load_packed_bool_bits_2d_with_session(
         &self,
         path: &Path,
         seq_nr: u32,
@@ -63,7 +37,77 @@ impl TiledReadMetadata {
         table_desc: &TableDescContents,
         bound_index: usize,
         rows: &[usize],
+        channel_range: Option<(usize, usize)>,
+        session: &mut TileReadSession,
     ) -> Result<Option<PackedBoolBits2D>, StorageError> {
+        let Some(plan) = self.plan_packed_bool_read(
+            seq_nr,
+            bound,
+            table_desc,
+            bound_index,
+            rows,
+            channel_range,
+        )?
+        else {
+            return Ok(None);
+        };
+        let mut output = vec![0u8; plan.total_bytes];
+        let shape = [plan.axis0, plan.chan_count, rows.len()];
+        let row_bytes = plan.row_bytes;
+        execute_packed_bool_plan(path, seq_nr, plan, &mut output, session)?;
+        Ok(Some(PackedBoolBits2D::new(shape, row_bytes, output)))
+    }
+
+    /// Fill `destination` with uniformly shaped 2-D `TpBool` cells (or a
+    /// byte-aligned channel slice of them) directly in casacore's LSB-first
+    /// packed bit layout, reusing `session`'s cached [`DataFile`] handles and
+    /// `packed_scratch` buffer. Returns `Ok(None)` for any unsupported layout
+    /// or when `destination.len()` does not match the packed byte size.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fill_packed_bool_bits_2d_with_session(
+        &self,
+        path: &Path,
+        seq_nr: u32,
+        bound: &[&ColumnDescContents],
+        table_desc: &TableDescContents,
+        bound_index: usize,
+        rows: &[usize],
+        channel_range: Option<(usize, usize)>,
+        destination: &mut [u8],
+        session: &mut TileReadSession,
+    ) -> Result<Option<SelectedArray2DShape>, StorageError> {
+        let Some(plan) = self.plan_packed_bool_read(
+            seq_nr,
+            bound,
+            table_desc,
+            bound_index,
+            rows,
+            channel_range,
+        )?
+        else {
+            return Ok(None);
+        };
+        if destination.len() != plan.total_bytes {
+            return Ok(None);
+        }
+        let shape = SelectedArray2DShape {
+            row_count: rows.len(),
+            axis0_count: plan.axis0,
+            channel_count: plan.chan_count,
+        };
+        execute_packed_bool_plan(path, seq_nr, plan, destination, session)?;
+        Ok(Some(shape))
+    }
+
+    fn plan_packed_bool_read(
+        &self,
+        seq_nr: u32,
+        bound: &[&ColumnDescContents],
+        table_desc: &TableDescContents,
+        bound_index: usize,
+        rows: &[usize],
+        channel_range: Option<(usize, usize)>,
+    ) -> Result<Option<PackedBoolReadPlan<'_>>, StorageError> {
         let read = self.header(seq_nr)?;
         let TiledVariant::Shape {
             nr_used_row_map,
@@ -88,7 +132,7 @@ impl TiledReadMetadata {
         let Some(TiledColumnRole::Data(target)) = tiles.roles.get(bound_index).copied() else {
             return Ok(None);
         };
-        let header = &tiles.header;
+        let header = tiles.header;
         if header.col_data_types[target] != CasacoreDataType::TpBool {
             return Ok(None);
         }
@@ -98,19 +142,34 @@ impl TiledReadMetadata {
             cube_map,
             pos_map,
         };
-        let Some([axis0, channels]) = uniform_shape_2d(header, &mapping, rows)? else {
+        let Some([axis0, channels]) = uniform_shape_2d(&header, &mapping, rows)? else {
             return Ok(None);
         };
-        let Some(row_bits) = axis0.checked_mul(channels) else {
+        let (chan_start, chan_count) = match channel_range {
+            Some((start, count)) => {
+                let Some(end) = start.checked_add(count) else {
+                    return Ok(None);
+                };
+                if count == 0 || end > channels {
+                    return Ok(None);
+                }
+                (start, count)
+            }
+            None => (0, channels),
+        };
+        let Some(start_bits) = axis0.checked_mul(chan_start) else {
             return Ok(None);
         };
-        if row_bits == 0 || !row_bits.is_multiple_of(8) {
+        let Some(row_bits) = axis0.checked_mul(chan_count) else {
+            return Ok(None);
+        };
+        if row_bits == 0 || !start_bits.is_multiple_of(8) || !row_bits.is_multiple_of(8) {
             return Ok(None);
         }
         let row_bytes = row_bits / 8;
         let mut by_cube: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
         for (out_idx, &row) in rows.iter().enumerate() {
-            let Some((cube_idx, pos_in_cube)) = shape_row_location(header, &mapping, row)? else {
+            let Some((cube_idx, pos_in_cube)) = shape_row_location(&header, &mapping, row)? else {
                 return Ok(None);
             };
             by_cube
@@ -133,28 +192,54 @@ impl TiledReadMetadata {
         let total_bytes = rows.len().checked_mul(row_bytes).ok_or_else(|| {
             StorageError::FormatMismatch("packed bool output size overflowed".into())
         })?;
-        let mut output = vec![0u8; total_bytes];
-        let mut scratch = Vec::new();
-        for (cube_idx, mut cube_rows) in by_cube {
-            read_cube_packed_bools(
-                path,
-                seq_nr,
-                header,
-                target,
-                &header.cubes[cube_idx],
-                [axis0, channels],
-                row_bytes,
-                &mut cube_rows,
-                &mut output,
-                &mut scratch,
-            )?;
-        }
-        Ok(Some(PackedBoolBits2D::new(
-            [axis0, channels, rows.len()],
+        Ok(Some(PackedBoolReadPlan {
+            header,
+            target,
+            axis0,
+            channels,
+            chan_start,
+            chan_count,
             row_bytes,
-            output,
-        )))
+            total_bytes,
+            by_cube,
+        }))
     }
+}
+
+fn execute_packed_bool_plan(
+    path: &Path,
+    seq_nr: u32,
+    plan: PackedBoolReadPlan<'_>,
+    output: &mut [u8],
+    session: &mut TileReadSession,
+) -> Result<(), StorageError> {
+    let PackedBoolReadPlan {
+        header,
+        target,
+        axis0,
+        channels,
+        chan_start,
+        chan_count,
+        row_bytes,
+        by_cube,
+        ..
+    } = plan;
+    for (cube_idx, mut cube_rows) in by_cube {
+        read_cube_packed_bools(
+            path,
+            seq_nr,
+            &header,
+            target,
+            &header.cubes[cube_idx],
+            [axis0, channels],
+            (chan_start, chan_count),
+            row_bytes,
+            &mut cube_rows,
+            output,
+            session,
+        )?;
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -165,21 +250,24 @@ fn read_cube_packed_bools(
     target: usize,
     cube: &TsmCubeInfo,
     [axis0, channels]: [usize; 2],
+    (chan_start, chan_count): (usize, usize),
     row_bytes: usize,
     cube_rows: &mut [(usize, usize)],
     output: &mut [u8],
-    scratch: &mut Vec<u8>,
+    session: &mut TileReadSession,
 ) -> Result<(), StorageError> {
     let [_, t_chan, t_row] = [cube.tile_shape[0], cube.tile_shape[1], cube.tile_shape[2]];
     let chan_tiles = channels.div_ceil(t_chan);
+    let chan_end = chan_start + chan_count;
+    let first_chan_tile = chan_start / t_chan;
+    let last_chan_tile = (chan_end - 1) / t_chan;
     let (bucket_size, col_offsets) = compute_tile_layout(&header.col_data_types, &cube.tile_shape);
     let col_offset = col_offsets[target];
-    let file = File::open(tsm_data_path(path, seq_nr, cube.file_seq_nr as u32))?;
+    let file_seq_nr = cube.file_seq_nr as u32;
     if !cube_rows.windows(2).all(|w| w[0].1 < w[1].1) {
         cube_rows.sort_unstable_by_key(|&(_, pos)| pos);
     }
-    let tile_chan_bytes = (t_chan * axis0) / 8;
-    let tile_row_stride = tile_chan_bytes;
+    let tile_row_stride = (t_chan * axis0) / 8;
     let mut start = 0usize;
     while start < cube_rows.len() {
         let row_tile = cube_rows[start].1 / t_row;
@@ -188,38 +276,50 @@ fn read_cube_packed_bools(
             end += 1;
         }
         let tile_rows = &cube_rows[start..end];
-        for chan_tile in 0..chan_tiles {
+        for chan_tile in first_chan_tile..=last_chan_tile {
             let tile_idx = row_tile * chan_tiles + chan_tile;
             let tile_base = cube.file_offset as u64 + (tile_idx * bucket_size + col_offset) as u64;
             let ch_lo = chan_tile * t_chan;
-            let actual_chan = (ch_lo + t_chan).min(channels) - ch_lo;
-            let chunk_bytes = (actual_chan * axis0) / 8;
-            let dst_chan_off = (ch_lo * axis0) / 8;
-            if chan_tiles == 1 && tile_row_stride == row_bytes && tile_rows.len() == t_row {
-                let is_contiguous_out = tile_rows
+            let overlap_lo = ch_lo.max(chan_start);
+            let overlap_hi = (ch_lo + t_chan).min(chan_end);
+            let src_chan_off = ((overlap_lo - ch_lo) * axis0) / 8;
+            let chunk_bytes = ((overlap_hi - overlap_lo) * axis0) / 8;
+            let dst_chan_off = ((overlap_lo - chan_start) * axis0) / 8;
+            if first_chan_tile == last_chan_tile
+                && tile_row_stride == row_bytes
+                && src_chan_off == 0
+                && dst_chan_off == 0
+                && chunk_bytes == row_bytes
+                && tile_rows
                     .windows(2)
-                    .all(|w| w[1].0 == w[0].0 + 1 && w[1].1 == w[0].1 + 1);
-                if is_contiguous_out {
-                    let out_start = tile_rows[0].0 * row_bytes;
-                    read_exact_at(
-                        &file,
-                        &mut output[out_start..out_start + t_row * row_bytes],
-                        tile_base,
-                    )?;
-                    continue;
-                }
+                    .all(|w| w[1].0 == w[0].0 + 1 && w[1].1 == w[0].1 + 1)
+            {
+                let first_local = tile_rows[0].1 % t_row;
+                let out_start = tile_rows[0].0 * row_bytes;
+                let byte_len = tile_rows.len() * row_bytes;
+                session.read_exact_at(
+                    path,
+                    seq_nr,
+                    file_seq_nr,
+                    tile_base + (first_local * tile_row_stride) as u64,
+                    &mut output[out_start..out_start + byte_len],
+                )?;
+                continue;
             }
             copy_tile_rows_packed(
-                &file,
+                path,
+                seq_nr,
+                file_seq_nr,
                 tile_base,
                 t_row,
                 tile_row_stride,
+                src_chan_off,
                 chunk_bytes,
                 dst_chan_off,
                 row_bytes,
                 tile_rows,
                 output,
-                scratch,
+                session,
             )?;
         }
         start = end;
@@ -229,16 +329,19 @@ fn read_cube_packed_bools(
 
 #[allow(clippy::too_many_arguments)]
 fn copy_tile_rows_packed(
-    file: &File,
+    path: &Path,
+    seq_nr: u32,
+    file_seq_nr: u32,
     tile_base: u64,
     t_row: usize,
     src_row_stride: usize,
+    src_chan_off: usize,
     chunk_bytes: usize,
     dst_chan_off: usize,
     dst_row_bytes: usize,
     tile_rows: &[(usize, usize)],
     output: &mut [u8],
-    scratch: &mut Vec<u8>,
+    session: &mut TileReadSession,
 ) -> Result<(), StorageError> {
     let max_span_rows = (MAX_PACKED_SPAN_BYTES / src_row_stride.max(1)).max(1);
     let mut i = 0usize;
@@ -255,11 +358,14 @@ fn copy_tile_rows_packed(
             j += 1;
         }
         let span_bytes = (last_local - first_local) * src_row_stride + chunk_bytes;
-        if scratch.len() < span_bytes {
-            scratch.resize(span_bytes, 0);
-        }
-        let buf = &mut scratch[..span_bytes];
-        read_exact_at(file, buf, tile_base + (first_local * src_row_stride) as u64)?;
+        let offset = tile_base + (first_local * src_row_stride + src_chan_off) as u64;
+        let buf = session.read_exact_at_into_packed_scratch(
+            path,
+            seq_nr,
+            file_seq_nr,
+            offset,
+            span_bytes,
+        )?;
         for &(out_idx, pos) in &tile_rows[i..j] {
             let rel_local = (pos % t_row) - first_local;
             let src_off = rel_local * src_row_stride;
@@ -536,6 +642,315 @@ mod read_regression_tests {
             let shuffled: Vec<usize> = (0..nrows).rev().collect();
             assert_packed_matches_unpacked(&table, shape, &shuffled);
             assert_packed_matches_unpacked(&table, shape, &[0, 0, 2, 2, nrows - 1, 1, nrows - 1]);
+        }
+    }
+
+    fn assert_channel_range_matches(
+        table: &Table,
+        rows: &[usize],
+        chan_start: usize,
+        chan_count: usize,
+        session: &mut crate::TileReadSession,
+    ) {
+        let acc = table.column_accessor("FLAG").unwrap();
+        let packed = acc
+            .read_packed_bool_bits_channel_range_uncached_with_session(
+                rows, chan_start, chan_count, session,
+            )
+            .unwrap()
+            .expect("expected byte-aligned channel range to read packed");
+        let Some(crate::SelectedArray2DCells::Bool(expected)) = acc
+            .array_cells_2d_channel_range_typed_uncached(rows, chan_start, chan_count)
+            .unwrap()
+        else {
+            panic!("expected SelectedArray2DCells::Bool");
+        };
+        let axis0 = expected.axis0_count();
+        assert_eq!(packed.shape(), [axis0, chan_count, rows.len()]);
+        let expected_vals = expected.values(); // [chan][row][axis0]
+        let mut row_unpacked = vec![false; axis0 * chan_count];
+        for slot in 0..rows.len() {
+            packed.unpack_row_into(slot, &mut row_unpacked);
+            for ch in 0..chan_count {
+                let mut any_expected = false;
+                for c in 0..axis0 {
+                    let exp = expected_vals[(ch * rows.len() + slot) * axis0 + c];
+                    any_expected |= exp;
+                    assert_eq!(
+                        packed.is_flagged(slot, c, ch),
+                        exp,
+                        "is_flagged mismatch row_slot={slot} c={c} ch={ch} range={chan_start}..{}",
+                        chan_start + chan_count
+                    );
+                    assert_eq!(row_unpacked[ch * axis0 + c], exp);
+                }
+                assert_eq!(packed.channel_any_flagged(slot, ch), any_expected);
+            }
+        }
+        let mut filled = vec![0u8; rows.len() * packed.row_bytes()];
+        let shape = acc
+            .fill_packed_bool_bits_channel_range_uncached_with_session(
+                rows,
+                chan_start,
+                chan_count,
+                &mut filled,
+                session,
+            )
+            .unwrap()
+            .expect("fill should succeed");
+        assert_eq!(shape.row_count, rows.len());
+        assert_eq!(shape.axis0_count, axis0);
+        assert_eq!(shape.channel_count, chan_count);
+        assert_eq!(filled.as_slice(), packed.bytes());
+        // Wrong buffer size must cleanly return Ok(None).
+        let mut wrong = vec![0u8; filled.len().saturating_sub(1)];
+        assert!(
+            acc.fill_packed_bool_bits_channel_range_uncached_with_session(
+                rows, chan_start, chan_count, &mut wrong, session
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn packed_bool_channel_range_aligned_padded_split_and_unaligned_fallback() {
+        let mut session = crate::TileReadSession::new();
+        // Padded channel tile (t_chan = 16 > channels = 8) with 4 pols.
+        {
+            let (_dir, path) = make_flag_table([4, 8], [4, 16, 3], 6);
+            let table = Table::open(TableOptions::new(&path)).unwrap();
+            let acc = table.column_accessor("FLAG").unwrap();
+            for rows in [
+                vec![0, 1, 2, 3, 4, 5],
+                vec![0, 1, 2],
+                vec![4, 5],
+                vec![5, 2, 0, 4, 1, 3],
+                vec![0, 0, 2, 5, 5],
+            ] {
+                for (start, count) in [(0, 8), (0, 2), (2, 4), (4, 4), (6, 2)] {
+                    assert_channel_range_matches(&table, &rows, start, count, &mut session);
+                }
+            }
+            // Unaligned start/count, empty, and out-of-range cleanly fall back (Ok(None)).
+            for (start, count) in [(1, 2), (0, 1), (2, 3), (0, 0), (6, 4)] {
+                assert!(
+                    acc.read_packed_bool_bits_channel_range_uncached_with_session(
+                        &[0, 1],
+                        start,
+                        count,
+                        &mut session
+                    )
+                    .unwrap()
+                    .is_none(),
+                    "expected Ok(None) for ({start}, {count})"
+                );
+            }
+        }
+        // Split channel tiles (4-pol, t_chan = 6 across 20 channels -> 4 tiles, padded end).
+        {
+            let (_dir, path) = make_flag_table([4, 20], [4, 6, 3], 9);
+            let table = Table::open(TableOptions::new(&path)).unwrap();
+            let acc = table.column_accessor("FLAG").unwrap();
+            for rows in [
+                (0..9).collect::<Vec<_>>(),
+                vec![0, 3, 6, 8],
+                vec![8, 7, 2, 0, 2],
+            ] {
+                for (start, count) in [(0, 20), (4, 10), (2, 16), (6, 6), (12, 8), (18, 2)] {
+                    assert_channel_range_matches(&table, &rows, start, count, &mut session);
+                }
+            }
+            for (start, count) in [(1, 4), (4, 3)] {
+                assert!(
+                    acc.read_packed_bool_bits_channel_range_uncached_with_session(
+                        &[0, 1],
+                        start,
+                        count,
+                        &mut session
+                    )
+                    .unwrap()
+                    .is_none()
+                );
+            }
+        }
+        // 2-pol (4-channel byte alignment) and 1-pol (8-channel byte alignment).
+        {
+            let (_dir, path) = make_flag_table([2, 16], [2, 8, 3], 7);
+            let table = Table::open(TableOptions::new(&path)).unwrap();
+            let acc = table.column_accessor("FLAG").unwrap();
+            for (start, count) in [(0, 16), (4, 8), (8, 4), (12, 4)] {
+                assert_channel_range_matches(&table, &[0, 2, 4, 6], start, count, &mut session);
+            }
+            for (start, count) in [(2, 4), (4, 2)] {
+                assert!(
+                    acc.read_packed_bool_bits_channel_range_uncached_with_session(
+                        &[0, 1],
+                        start,
+                        count,
+                        &mut session
+                    )
+                    .unwrap()
+                    .is_none()
+                );
+            }
+        }
+        {
+            let (_dir, path) = make_flag_table([1, 24], [1, 8, 3], 7);
+            let table = Table::open(TableOptions::new(&path)).unwrap();
+            let acc = table.column_accessor("FLAG").unwrap();
+            for (start, count) in [(0, 24), (8, 8), (8, 16)] {
+                assert_channel_range_matches(&table, &[0, 1, 5, 6], start, count, &mut session);
+            }
+            for (start, count) in [(4, 8), (8, 4)] {
+                assert!(
+                    acc.read_packed_bool_bits_channel_range_uncached_with_session(
+                        &[0, 1],
+                        start,
+                        count,
+                        &mut session
+                    )
+                    .unwrap()
+                    .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn packed_bool_multifile_and_session_reuse_match_unpacked() {
+        for (shape, tile) in [([4, 16], [4, 32, 3]), ([4, 16], [4, 4, 3])] {
+            let (_dir, path) = make_flag_table(shape, tile, 10);
+            Table::pack_staged_multifile(&path, 4096).unwrap();
+            assert!(path.join("table.mf").is_file());
+            assert!(!path.join("table.f0_TSM0").exists());
+
+            let table = Table::open(TableOptions::new(&path)).unwrap();
+            let acc = table.column_accessor("FLAG").unwrap();
+            let mut session = crate::TileReadSession::new();
+            // Interleave streamed read + packed full read + packed channel-range read
+            // on the SAME persistent TileReadSession to ensure file_position is preserved.
+            let mut streamed = Vec::new();
+            acc.fill_array_cells_2d_channel_range_typed_uncached_with_session(
+                &[0, 1, 2, 3],
+                0,
+                16,
+                crate::SelectedArray2DCellsMut::RowChannelBool(&mut streamed),
+                &mut session,
+            )
+            .unwrap()
+            .unwrap();
+            let full = acc
+                .read_packed_bool_bits_uncached_with_session(&[0, 1, 2, 3, 5, 8, 9], &mut session)
+                .unwrap()
+                .expect("MultiFile packed read must succeed");
+            assert_eq!(session.files.len(), 1);
+            let mut row_buf = vec![false; 64];
+            for slot in 0..4 {
+                full.unpack_row_into(slot, &mut row_buf);
+                assert_eq!(&row_buf, &streamed[slot * 64..(slot + 1) * 64]);
+            }
+            assert_channel_range_matches(&table, &[1, 4, 7, 9], 4, 8, &mut session);
+            // Streamed read again on the same session after packed reads.
+            let mut streamed2 = Vec::new();
+            acc.fill_array_cells_2d_channel_range_typed_uncached_with_session(
+                &[4, 5, 6, 7],
+                0,
+                16,
+                crate::SelectedArray2DCellsMut::RowChannelBool(&mut streamed2),
+                &mut session,
+            )
+            .unwrap()
+            .unwrap();
+            let full2 = acc
+                .read_packed_bool_bits_uncached_with_session(&[4, 5, 6, 7], &mut session)
+                .unwrap()
+                .unwrap();
+            for slot in 0..4 {
+                full2.unpack_row_into(slot, &mut row_buf);
+                assert_eq!(&row_buf, &streamed2[slot * 64..(slot + 1) * 64]);
+            }
+        }
+    }
+
+    #[test]
+    fn packed_bool_bits_2d_helpers_cover_words_tails_and_ranges() {
+        // Test 4-pol x 36ch (144 bits = 18 bytes: 2 full u64 words + 2 tail bytes).
+        let axis0 = 4;
+        let nchan = 36;
+        let row_bytes = (axis0 * nchan) / 8;
+        // Row 0: all flagged (0xFF)
+        // Row 1: all clear (0x00)
+        // Row 2: all flagged except one bit at ch=35, corr=3 (last bit)
+        // Row 3: mixed pattern with single clear bit inside word 0, word 1, and tail
+        let mut bytes = Vec::new();
+        bytes.extend(vec![0xFFu8; row_bytes]);
+        bytes.extend(vec![0x00u8; row_bytes]);
+        let mut r2 = vec![0xFFu8; row_bytes];
+        r2[row_bytes - 1] &= !(1u8 << 7);
+        bytes.extend(&r2);
+        let mut r3 = vec![0xFFu8; row_bytes];
+        // Clear ch=1, corr=2 -> bit = 1*4 + 2 = 6 (byte 0, bit 6)
+        r3[0] &= !(1u8 << 6);
+        // Clear ch=17, corr=0 -> bit = 17*4 = 68 (byte 8, bit 4)
+        r3[8] &= !(1u8 << 4);
+        // Clear ch=33, corr=1 -> bit = 33*4 + 1 = 133 (byte 16, bit 5)
+        r3[16] &= !(1u8 << 5);
+        bytes.extend(&r3);
+
+        let packed = crate::PackedBoolBits2D::new([axis0, nchan, 4], row_bytes, bytes);
+        assert!(!packed.any_clear_in_row(0));
+        assert!(packed.any_clear_in_row(1));
+        assert!(packed.any_clear_in_row(2));
+        assert!(!packed.any_clear_in_chan_range(2, 0..35));
+        assert!(packed.any_clear_in_chan_range(2, 35..36));
+        assert!(packed.any_clear_in_chan_range(2, 30..40)); // clamps end
+        assert!(!packed.any_clear_in_chan_range(2, 10..10)); // empty range
+        assert!(!packed.any_clear_in_chan_range(3, 0..1));
+        assert!(packed.any_clear_in_chan_range(3, 1..2));
+        assert!(!packed.any_clear_in_chan_range(3, 2..17));
+        assert!(packed.any_clear_in_chan_range(3, 16..18));
+        assert!(!packed.any_clear_in_chan_range(3, 18..33));
+        assert!(packed.any_clear_in_chan_range(3, 33..34));
+        assert!(!packed.any_clear_in_chan_range(3, 34..36));
+
+        // Verify unpack_row_into + is_flagged + channel_any_flagged for all 4 rows.
+        let mut dst = vec![false; axis0 * nchan];
+        for slot in 0..4 {
+            packed.unpack_row_into(slot, &mut dst);
+            let ref_bools = unpack_row(packed.row(slot), axis0 * nchan);
+            assert_eq!(dst, ref_bools);
+            for ch in 0..nchan {
+                let mut any = false;
+                for c in 0..axis0 {
+                    let v = ref_bools[ch * axis0 + c];
+                    any |= v;
+                    assert_eq!(packed.is_flagged(slot, c, ch), v);
+                }
+                assert_eq!(packed.channel_any_flagged(slot, ch), any);
+            }
+        }
+
+        // Also test axis0 = 1, 2, 3 channel_any_flagged and single-byte sub-range any_clear.
+        for a0 in [1usize, 2, 3] {
+            let nc = 8;
+            let rb = a0; // a0 * 8 / 8 = a0 bytes
+            let mut b = vec![0xFFu8; rb];
+            // Clear channel 3, pol (a0 - 1)
+            let clear_bit = 3 * a0 + (a0 - 1);
+            b[clear_bit >> 3] &= !(1u8 << (clear_bit & 7));
+            let p = crate::PackedBoolBits2D::new([a0, nc, 1], rb, b);
+            assert!(!p.any_clear_in_chan_range(0, 0..3));
+            assert!(p.any_clear_in_chan_range(0, 3..4));
+            assert!(!p.any_clear_in_chan_range(0, 4..8));
+            // Single-channel row with all pols cleared at ch=5
+            let mut b2 = vec![0u8; rb];
+            let set_bit = 5 * a0;
+            b2[set_bit >> 3] |= 1u8 << (set_bit & 7);
+            let p2 = crate::PackedBoolBits2D::new([a0, nc, 1], rb, b2);
+            for ch in 0..nc {
+                assert_eq!(p2.channel_any_flagged(0, ch), ch == 5);
+            }
         }
     }
 }
