@@ -239,8 +239,9 @@ fn more_planes_than_the_kernel_key_indexes_are_refused() {
     let geometry = geometry();
     let polarization = PolarizationRouting::compile(&XX_YY, &STOKES_I).expect("routing");
     let most = u32::try_from(MAX_W_PLANES).expect("fits u32");
-    assert!(WPlanes::screens_bytes(&geometry, WPlaneCount::Fixed(most)).is_ok());
-    assert!(WPlanes::screens_bytes(&geometry, WPlaneCount::Fixed(most + 1)).is_err());
+    assert!(WPlanes::screens_bytes(&geometry, WPlaneCount::Fixed(most), 1).is_ok());
+    assert!(WPlanes::screens_bytes(&geometry, WPlaneCount::Fixed(most), 4).is_ok());
+    assert!(WPlanes::screens_bytes(&geometry, WPlaneCount::Fixed(most + 1), 1).is_err());
     assert!(WPlanes::new(&geometry, &polarization, WPlaneCount::Fixed(most + 1)).is_err());
     // `wStat` on |w| up to 1e8 wavelengths asks for some 3.4 million planes.
     let auto = WPlaneCount::Auto {
@@ -248,7 +249,7 @@ fn more_planes_than_the_kernel_key_indexes_are_refused() {
         max_w: 1.0e8,
         rms_w: 0.0,
     };
-    assert!(WPlanes::screens_bytes(&geometry, auto).is_err());
+    assert!(WPlanes::screens_bytes(&geometry, auto, 1).is_err());
 }
 
 #[test]
@@ -815,4 +816,80 @@ fn supports_grow_with_w_and_the_largest_sets_the_halo() {
     assert_eq!(one.plane_of(1.0e9), 0);
     let mut hold = CellHold::new();
     assert_eq!(one.taps(CfKey::default(), &mut hold).oversampling(), 2);
+}
+
+#[test]
+fn parallel_w_planes_are_bitwise_identical_to_serial() {
+    let geometry = geometry();
+    let polarization = PolarizationRouting::compile(&XX_YY, &STOKES_I).expect("routing");
+    for count in [1, 2, 16] {
+        let serial = WPlanes::new_parallel(&geometry, &polarization, WPlaneCount::Fixed(count), 1)
+            .expect("serial");
+        let parallel =
+            WPlanes::new_parallel(&geometry, &polarization, WPlaneCount::Fixed(count), 4)
+                .expect("parallel");
+        assert_eq!(serial.planes(), parallel.planes(), "{count} planes");
+        assert_eq!(
+            serial.w_scale().to_bits(),
+            parallel.w_scale().to_bits(),
+            "{count} planes"
+        );
+        assert_eq!(serial.screen_size(), parallel.screen_size());
+        assert_eq!(serial.max_half_support(), parallel.max_half_support());
+        assert_eq!(serial.resident_bytes(), parallel.resident_bytes());
+        let mut s_hold = CellHold::new();
+        let mut p_hold = CellHold::new();
+        for plane in 0..serial.planes() {
+            let key = CfKey::new(plane as u16, 0);
+            let TapLayout::Dense {
+                data: s_data,
+                norms: s_norms,
+                support: s_sup,
+                oversampling: s_os,
+                mueller_planes: s_m,
+            } = serial.taps(key, &mut s_hold)
+            else {
+                panic!("dense taps");
+            };
+            let TapLayout::Dense {
+                data: p_data,
+                norms: p_norms,
+                support: p_sup,
+                oversampling: p_os,
+                mueller_planes: p_m,
+            } = parallel.taps(key, &mut p_hold)
+            else {
+                panic!("dense taps");
+            };
+            assert_eq!((s_sup, s_os, s_m), (p_sup, p_os, p_m), "plane {plane}");
+            assert_eq!(s_data.len(), p_data.len(), "plane {plane}");
+            for (index, (a, b)) in s_data.iter().zip(p_data).enumerate() {
+                assert_eq!(
+                    (a.re.to_bits(), a.im.to_bits()),
+                    (b.re.to_bits(), b.im.to_bits()),
+                    "plane {plane} tap {index}"
+                );
+            }
+            assert_eq!(s_norms.len(), p_norms.len(), "plane {plane}");
+            for (index, (a, b)) in s_norms.iter().zip(p_norms).enumerate() {
+                assert_eq!(
+                    (a.re.to_bits(), a.im.to_bits()),
+                    (b.re.to_bits(), b.im.to_bits()),
+                    "plane {plane} norm {index}"
+                );
+            }
+        }
+        let [nx, ny] = geometry.grid_shape();
+        let s_corr = serial.image_correction();
+        let p_corr = parallel.image_correction();
+        for y in 0..ny {
+            for x in 0..nx {
+                assert_eq!(s_corr.at(x, y).to_bits(), p_corr.at(x, y).to_bits());
+                assert_eq!(
+                    s_corr.model_at(x, y).to_bits(),
+                    p_corr.model_at(x, y).to_bits()
+                );
+            }
+        }
+    }
 }

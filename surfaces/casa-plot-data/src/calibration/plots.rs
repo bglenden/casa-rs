@@ -389,42 +389,120 @@ fn build_calibration_table_plot(
     }))
 }
 
+const CAL_PLOT_BATCH_ROWS: usize = 8_192;
+
+fn load_opt_i32_col(table: &Table, column: &str) -> Option<Vec<i32>> {
+    table
+        .column_accessor(column)
+        .and_then(|acc| acc.scalar_cells_owned())
+        .ok()?
+        .into_iter()
+        .map(|cell| match cell {
+            Some(ScalarValue::Int32(v)) => Some(v),
+            _ => None,
+        })
+        .collect()
+}
+
+fn load_opt_f64_col(table: &Table, column: &str) -> Option<Vec<f64>> {
+    table
+        .column_accessor(column)
+        .and_then(|acc| acc.scalar_cells_owned())
+        .ok()?
+        .into_iter()
+        .map(|cell| match cell {
+            Some(ScalarValue::Float64(v)) => Some(v),
+            _ => None,
+        })
+        .collect()
+}
+
 fn build_gain_time_series(
     summary: &CalibrationTableSummary,
     table: &Table,
     preset: CalibrationPlotPreset,
 ) -> Result<Vec<MsScatterSeries>, CalibrationPlotError> {
     let path = summary.path.display().to_string();
+    let row_count = table.row_count();
+    let times = load_opt_f64_col(table, COL_TIME);
+    let antennas = load_opt_i32_col(table, "ANTENNA1");
+    let spws = load_opt_i32_col(table, "SPECTRAL_WINDOW_ID");
+    let cparam_col = table.column_accessor(COL_CPARAM).ok();
+    let flag_col = table.column_accessor(COL_FLAG).ok();
     let mut points_by_series = std::collections::BTreeMap::<String, Vec<SeriesPoint>>::new();
-    for row in 0..table.row_count() {
-        let time = get_f64_scalar(table, row, COL_TIME, &path)?;
-        let gains = get_complex_array(table, row, COL_CPARAM, &path)?;
-        let flags = get_flag_mask(table, row, gains.len());
-        let antenna = get_i32_scalar(table, row, "ANTENNA1", &path).unwrap_or_default();
-        let spw = get_i32_scalar(table, row, "SPECTRAL_WINDOW_ID", &path).unwrap_or_default();
-        let (receptor_count, channel_count) = complex_shape(&gains, &path)?;
-        for receptor in 0..receptor_count {
-            for channel in 0..channel_count {
-                let flat = receptor * channel_count + channel;
-                if flags.get(flat).copied().unwrap_or(false) {
-                    continue;
+    for start in (0..row_count).step_by(CAL_PLOT_BATCH_ROWS) {
+        let end = (start + CAL_PLOT_BATCH_ROWS).min(row_count);
+        let rows: Vec<usize> = (start..end).collect();
+        let gains_batch = cparam_col
+            .as_ref()
+            .and_then(|col| col.array_cells_owned_uncached(&rows).ok());
+        let flags_batch = flag_col
+            .as_ref()
+            .and_then(|col| col.array_cells_owned_uncached(&rows).ok());
+        for (offset, row) in rows.into_iter().enumerate() {
+            let time = match &times {
+                Some(values) => values[row],
+                None => get_f64_scalar(table, row, COL_TIME, &path)?,
+            };
+            let gains = match gains_batch
+                .as_ref()
+                .and_then(|b| b.get(offset))
+                .and_then(Option::as_ref)
+            {
+                Some(ArrayValue::Complex32(values)) => std::borrow::Cow::Borrowed(values),
+                _ => std::borrow::Cow::Owned(get_complex_array(table, row, COL_CPARAM, &path)?),
+            };
+            let flags_owned;
+            let flags: &[bool] = match flags_batch
+                .as_ref()
+                .and_then(|b| b.get(offset))
+                .and_then(Option::as_ref)
+            {
+                Some(ArrayValue::Bool(values)) => {
+                    if let Some(slice) = values.as_slice() {
+                        slice
+                    } else {
+                        flags_owned = values.iter().copied().collect::<Vec<_>>();
+                        &flags_owned
+                    }
                 }
-                let value = complex_at(&gains, receptor, channel)?;
-                let y = transform_complex(value, preset);
-                let label = format!("ant{antenna} spw{spw} corr{}", receptor + 1);
-                points_by_series
-                    .entry(label.clone())
-                    .or_default()
-                    .push(SeriesPoint {
-                        x: time,
-                        y,
-                        provenance: MsScatterPointRef {
-                            row,
-                            corr: receptor,
-                            chan_start: channel,
-                            chan_end: channel + 1,
-                        },
-                    });
+                _ => {
+                    flags_owned = get_flag_mask(table, row, gains.len());
+                    &flags_owned
+                }
+            };
+            let antenna = match &antennas {
+                Some(values) => values[row],
+                None => get_i32_scalar(table, row, "ANTENNA1", &path).unwrap_or_default(),
+            };
+            let spw = match &spws {
+                Some(values) => values[row],
+                None => get_i32_scalar(table, row, "SPECTRAL_WINDOW_ID", &path).unwrap_or_default(),
+            };
+            let (receptor_count, channel_count) = complex_shape(&gains, &path)?;
+            for receptor in 0..receptor_count {
+                for channel in 0..channel_count {
+                    let flat = receptor * channel_count + channel;
+                    if flags.get(flat).copied().unwrap_or(false) {
+                        continue;
+                    }
+                    let value = complex_at(&gains, receptor, channel)?;
+                    let y = transform_complex(value, preset);
+                    let label = format!("ant{antenna} spw{spw} corr{}", receptor + 1);
+                    points_by_series
+                        .entry(label.clone())
+                        .or_default()
+                        .push(SeriesPoint {
+                            x: time,
+                            y,
+                            provenance: MsScatterPointRef {
+                                row,
+                                corr: receptor,
+                                chan_start: channel,
+                                chan_end: channel + 1,
+                            },
+                        });
+                }
             }
         }
     }
@@ -446,46 +524,98 @@ fn build_bandpass_frequency_series(
         });
     }
     let spw_table = open_summary_subtable(summary, "SPECTRAL_WINDOW")?;
+    let row_count = table.row_count();
+    let antennas = load_opt_i32_col(table, "ANTENNA1");
+    let spws = load_opt_i32_col(table, "SPECTRAL_WINDOW_ID");
+    let cparam_col = table.column_accessor(COL_CPARAM).ok();
+    let flag_col = table.column_accessor(COL_FLAG).ok();
+    let mut spw_freqs = std::collections::HashMap::<i32, Vec<f64>>::new();
     let mut points_by_series = std::collections::BTreeMap::<String, Vec<SeriesPoint>>::new();
 
-    for row in 0..table.row_count() {
-        let gains = get_complex_array(table, row, COL_CPARAM, &path)?;
-        let flags = get_flag_mask(table, row, gains.len());
-        let antenna = get_i32_scalar(table, row, "ANTENNA1", &path).unwrap_or_default();
-        let spw = get_i32_scalar(table, row, "SPECTRAL_WINDOW_ID", &path).unwrap_or_default();
-        let frequencies = spectral_window_frequencies(&spw_table, spw, &path)?;
-        let (receptor_count, channel_count) = complex_shape(&gains, &path)?;
-        if channel_count != frequencies.len() {
-            return Err(CalibrationPlotError::InvalidCalibrationTable {
-                path,
-                reason: format!(
-                    "CPARAM channel count {channel_count} does not match SPECTRAL_WINDOW CHAN_FREQ length {} for spw {spw}",
-                    frequencies.len()
-                ),
-            });
-        }
-        for receptor in 0..receptor_count {
-            for (channel, frequency_hz) in frequencies.iter().copied().enumerate() {
-                let flat = receptor * channel_count + channel;
-                if flags.get(flat).copied().unwrap_or(false) {
-                    continue;
+    for start in (0..row_count).step_by(CAL_PLOT_BATCH_ROWS) {
+        let end = (start + CAL_PLOT_BATCH_ROWS).min(row_count);
+        let rows: Vec<usize> = (start..end).collect();
+        let gains_batch = cparam_col
+            .as_ref()
+            .and_then(|col| col.array_cells_owned_uncached(&rows).ok());
+        let flags_batch = flag_col
+            .as_ref()
+            .and_then(|col| col.array_cells_owned_uncached(&rows).ok());
+        for (offset, row) in rows.into_iter().enumerate() {
+            let gains = match gains_batch
+                .as_ref()
+                .and_then(|b| b.get(offset))
+                .and_then(Option::as_ref)
+            {
+                Some(ArrayValue::Complex32(values)) => std::borrow::Cow::Borrowed(values),
+                _ => std::borrow::Cow::Owned(get_complex_array(table, row, COL_CPARAM, &path)?),
+            };
+            let flags_owned;
+            let flags: &[bool] = match flags_batch
+                .as_ref()
+                .and_then(|b| b.get(offset))
+                .and_then(Option::as_ref)
+            {
+                Some(ArrayValue::Bool(values)) => {
+                    if let Some(slice) = values.as_slice() {
+                        slice
+                    } else {
+                        flags_owned = values.iter().copied().collect::<Vec<_>>();
+                        &flags_owned
+                    }
                 }
-                let value = complex_at(&gains, receptor, channel)?;
-                let y = transform_complex(value, preset);
-                let label = format!("ant{antenna} spw{spw} corr{}", receptor + 1);
-                points_by_series
-                    .entry(label.clone())
-                    .or_default()
-                    .push(SeriesPoint {
-                        x: frequency_hz,
-                        y,
-                        provenance: MsScatterPointRef {
-                            row,
-                            corr: receptor,
-                            chan_start: channel,
-                            chan_end: channel + 1,
-                        },
-                    });
+                _ => {
+                    flags_owned = get_flag_mask(table, row, gains.len());
+                    &flags_owned
+                }
+            };
+            let antenna = match &antennas {
+                Some(values) => values[row],
+                None => get_i32_scalar(table, row, "ANTENNA1", &path).unwrap_or_default(),
+            };
+            let spw = match &spws {
+                Some(values) => values[row],
+                None => get_i32_scalar(table, row, "SPECTRAL_WINDOW_ID", &path).unwrap_or_default(),
+            };
+            let frequencies = match spw_freqs.entry(spw) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(spectral_window_frequencies(&spw_table, spw, &path)?)
+                }
+            };
+            let (receptor_count, channel_count) = complex_shape(&gains, &path)?;
+            if channel_count != frequencies.len() {
+                return Err(CalibrationPlotError::InvalidCalibrationTable {
+                    path,
+                    reason: format!(
+                        "CPARAM channel count {channel_count} does not match SPECTRAL_WINDOW CHAN_FREQ length {} for spw {spw}",
+                        frequencies.len()
+                    ),
+                });
+            }
+            for receptor in 0..receptor_count {
+                for (channel, frequency_hz) in frequencies.iter().copied().enumerate() {
+                    let flat = receptor * channel_count + channel;
+                    if flags.get(flat).copied().unwrap_or(false) {
+                        continue;
+                    }
+                    let value = complex_at(&gains, receptor, channel)?;
+                    let y = transform_complex(value, preset);
+                    let label = format!("ant{antenna} spw{spw} corr{}", receptor + 1);
+                    points_by_series
+                        .entry(label.clone())
+                        .or_default()
+                        .push(SeriesPoint {
+                            x: frequency_hz,
+                            y,
+                            provenance: MsScatterPointRef {
+                                row,
+                                corr: receptor,
+                                chan_start: channel,
+                                chan_end: channel + 1,
+                            },
+                        });
+                }
             }
         }
     }

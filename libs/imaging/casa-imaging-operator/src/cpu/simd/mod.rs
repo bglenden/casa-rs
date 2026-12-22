@@ -66,8 +66,7 @@ pub(super) fn try_gather_f64<const RAMPED: bool, const CONJ: bool>(
     block: &DenseBlock<'_>,
     ramp: PreparedRamp<'_>,
 ) -> Option<Complex64> {
-    let sx = block.support[0];
-    if sx < 4 || (!RAMPED && sx < 16) {
+    if block.support[0] < 4 {
         return None;
     }
     #[cfg(target_arch = "x86_64")]
@@ -113,10 +112,391 @@ pub(super) fn try_gather_pair_f64<const RAMPED: bool, const CONJ: bool>(
     None
 }
 
+/// Try to spread three MT-MFS Taylor-term `f64` planes in one pass via SIMD.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_spread_triple_f64<const RAMPED: bool, const CONJ: bool>(
+    grid0: &mut [Complex64],
+    grid1: &mut [Complex64],
+    grid2: &mut [Complex64],
+    block: &DenseBlock<'_>,
+    ramp: PreparedRamp<'_>,
+    value0: Complex64,
+    scales: [f64; 2],
+) -> bool {
+    if block.support[0] < 4 {
+        return false;
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        unsafe {
+            neon::spread_triple_f64::<RAMPED, CONJ>(
+                grid0, grid1, grid2, block, ramp, value0, scales,
+            );
+        };
+        return true;
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Try to spread one uncompensated 7×7 separable `f64` placement via NEON.
+pub(super) fn try_spread_separable_7_f64(
+    grid: &mut [Complex64],
+    nx: usize,
+    x0: usize,
+    y0: usize,
+    rx: &[f32],
+    ry: &[f32],
+    value: Complex64,
+) -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        unsafe {
+            if value.im == 0.0 {
+                neon_separable::spread_7_real_f64(grid, nx, x0, y0, rx, ry, value.re);
+            } else {
+                neon_separable::spread_7_f64(grid, nx, x0, y0, rx, ry, value);
+            }
+        }
+        return true;
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Try to spread two uncompensated 7×7 separable `f64` Taylor planes via NEON.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_spread_separable_7_pair_f64(
+    grid0: &mut [Complex64],
+    grid1: &mut [Complex64],
+    nx: usize,
+    x0: usize,
+    y0: usize,
+    rx: &[f32],
+    ry: &[f32],
+    value0: Complex64,
+    scale1: f64,
+) -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        unsafe {
+            neon_separable::spread_7_pair_f64(grid0, grid1, nx, x0, y0, rx, ry, value0, scale1);
+        }
+        return true;
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Try to spread three purely real 7×7 separable `f64` Taylor planes via NEON.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_spread_separable_7_triple_real_f64(
+    grid0: &mut [Complex64],
+    grid1: &mut [Complex64],
+    grid2: &mut [Complex64],
+    nx: usize,
+    x0: usize,
+    y0: usize,
+    rx: &[f32],
+    ry: &[f32],
+    value0_re: f64,
+    scale1: f64,
+    scale2: f64,
+) -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        unsafe {
+            neon_separable::spread_7_triple_real_f64(
+                grid0, grid1, grid2, nx, x0, y0, rx, ry, value0_re, scale1, scale2,
+            );
+        }
+        return true;
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Try to gather one 7×7 separable `f64` placement via NEON.
+pub(super) fn try_gather_separable_7_f64(
+    grid: &[Complex64],
+    nx: usize,
+    x0: usize,
+    y0: usize,
+    rx: &[f32],
+    ry: &[f32],
+) -> Option<Complex64> {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        return Some(unsafe { neon_separable::gather_7_f64(grid, nx, x0, y0, rx, ry) });
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+/// Try to spread Data and PSF Taylor-term `f64` planes in one pass over a
+/// dense CF tile via NEON.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_spread_dense_data_psf_f64<const RAMPED: bool, const CONJ: bool>(
+    data_grids: &mut [&mut [Complex64]],
+    psf_grids: &mut [&mut [Complex64]],
+    block: &DenseBlock<'_>,
+    ramp: PreparedRamp<'_>,
+    data_value: Complex64,
+    psf_value_re: f64,
+    data_powers: &[f64],
+    psf_powers: &[f64],
+) -> bool {
+    if block.support[0] < 4 {
+        return false;
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        unsafe {
+            neon::spread_dense_data_psf_f64::<RAMPED, CONJ>(
+                data_grids,
+                psf_grids,
+                block,
+                ramp,
+                data_value,
+                psf_value_re,
+                data_powers,
+                psf_powers,
+            );
+        };
+        return true;
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Try to spread 1-pol `7×7` separable `f64` Data (2 terms) + PSF (3 real terms).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_spread_separable_7_data_psf_2_3_f64(
+    data: [&mut [Complex64]; 2],
+    psf: [&mut [Complex64]; 3],
+    nx: usize,
+    x0: usize,
+    y0: usize,
+    rx: &[f32],
+    ry: &[f32],
+    data_val: Complex64,
+    psf_val_re: f64,
+    data_scale1: f64,
+    psf_scales: [f64; 2],
+) -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        unsafe {
+            neon_separable::spread_7_data_psf_2_3_f64(
+                data,
+                psf,
+                nx,
+                x0,
+                y0,
+                rx,
+                ry,
+                data_val,
+                psf_val_re,
+                data_scale1,
+                psf_scales,
+            );
+        }
+        return true;
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Try to spread 4-pol `IQUV` `7×7` separable `f64` Data (2 terms) + PSF (3 real terms).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_spread_separable_7_4pol_data_psf_2_3_f64(
+    data: [[&mut [Complex64]; 2]; 4],
+    psf: [[&mut [Complex64]; 3]; 4],
+    nx: usize,
+    x0: usize,
+    y0: usize,
+    rx: &[f32],
+    ry: &[f32],
+    data_vals: [Complex64; 4],
+    psf_vals_re: [f64; 4],
+    data_scale1: f64,
+    psf_scales: [f64; 2],
+) -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        unsafe {
+            neon_separable::spread_7_4pol_data_psf_2_3_f64(
+                data,
+                psf,
+                nx,
+                x0,
+                y0,
+                rx,
+                ry,
+                data_vals,
+                psf_vals_re,
+                data_scale1,
+                psf_scales,
+            );
+        }
+        return true;
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Try to spread 4-pol `IQUV` `7×7` separable `f64` two-term planes via NEON.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_spread_separable_7_4pol_pair_f64(
+    grids: [[&mut [Complex64]; 2]; 4],
+    nx: usize,
+    x0: usize,
+    y0: usize,
+    rx: &[f32],
+    ry: &[f32],
+    vals: [Complex64; 4],
+    scale1: f64,
+) -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        unsafe {
+            neon_separable::spread_7_4pol_pair_f64(grids, nx, x0, y0, rx, ry, vals, scale1);
+        }
+        return true;
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Try to spread 4-pol `IQUV` `7×7` separable `f64` single-term planes via NEON.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_spread_separable_7_4pol_single_f64(
+    grids: [&mut [Complex64]; 4],
+    nx: usize,
+    x0: usize,
+    y0: usize,
+    rx: &[f32],
+    ry: &[f32],
+    vals: [Complex64; 4],
+) -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        unsafe {
+            neon_separable::spread_7_4pol_single_f64(grids, nx, x0, y0, rx, ry, vals);
+        }
+        return true;
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Try to spread 4-pol `IQUV` `7×7` separable `f64` three real planes via NEON.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_spread_separable_7_4pol_triple_real_f64(
+    grids: [[&mut [Complex64]; 3]; 4],
+    nx: usize,
+    x0: usize,
+    y0: usize,
+    rx: &[f32],
+    ry: &[f32],
+    vals_re: [f64; 4],
+    scales: [f64; 2],
+) -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        unsafe {
+            neon_separable::spread_7_4pol_triple_real_f64(
+                grids, nx, x0, y0, rx, ry, vals_re, scales,
+            );
+        }
+        return true;
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Try to gather 4-pol `IQUV` `7×7` separable `f64` two-term planes via NEON.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_gather_separable_7_4pol_pair_f64(
+    grids: [[&[Complex64]; 2]; 4],
+    nx: usize,
+    x0: usize,
+    y0: usize,
+    rx: &[f32],
+    ry: &[f32],
+    powers: [f64; 2],
+) -> Option<[Complex64; 4]> {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        return Some(unsafe {
+            neon_separable::gather_7_4pol_pair_f64(grids, nx, x0, y0, rx, ry, powers)
+        });
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+/// Try to gather 4-pol `IQUV` `7×7` separable `f64` single-term planes via NEON.
+pub(super) fn try_gather_separable_7_4pol_single_f64(
+    grids: [&[Complex64]; 4],
+    nx: usize,
+    x0: usize,
+    y0: usize,
+    rx: &[f32],
+    ry: &[f32],
+) -> Option<[Complex64; 4]> {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        return Some(unsafe {
+            neon_separable::gather_7_4pol_single_f64(grids, nx, x0, y0, rx, ry)
+        });
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+/// Try to gather two 7×7 separable `f64` Taylor planes in one pass via NEON.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_gather_separable_7_pair_f64(
+    grid0: &[Complex64],
+    grid1: &[Complex64],
+    nx: usize,
+    x0: usize,
+    y0: usize,
+    rx: &[f32],
+    ry: &[f32],
+    powers: [f64; 2],
+) -> Option<Complex64> {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        return Some(unsafe {
+            neon_separable::gather_7_pair_f64(grid0, grid1, nx, x0, y0, rx, ry, powers)
+        });
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon;
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+mod neon_separable;
 
 #[cfg(test)]
 mod tests {
@@ -227,9 +607,11 @@ mod tests {
                 if dispatched {
                     for (a, b) in ref_g.iter().zip(&simd_g) {
                         if !ramped {
-                            assert_eq!(
-                                a, b,
-                                "sx={sx} conj={conjugate} unramped spread must match bit-for-bit"
+                            let tol = 1e-14 * a.norm().max(1.0);
+                            assert!(
+                                (a - b).norm() <= tol,
+                                "sx={sx} conj={conjugate} unramped spread diff {}",
+                                (a - b).norm()
                             );
                         } else {
                             assert!(
@@ -264,8 +646,18 @@ mod tests {
                 if pair_ok {
                     for ((a, b), (c, d)) in ref0.iter().zip(&simd0).zip(ref1.iter().zip(&simd1)) {
                         if !ramped {
-                            assert_eq!(a, b, "sx={sx} unramped pair0 must match bit-for-bit");
-                            assert_eq!(c, d, "sx={sx} unramped pair1 must match bit-for-bit");
+                            let tol0 = 1e-14 * a.norm().max(1.0);
+                            let tol1 = 1e-14 * c.norm().max(1.0);
+                            assert!(
+                                (a - b).norm() <= tol0,
+                                "sx={sx} unramped pair0 diff {}",
+                                (a - b).norm()
+                            );
+                            assert!(
+                                (c - d).norm() <= tol1,
+                                "sx={sx} unramped pair1 diff {}",
+                                (c - d).norm()
+                            );
                         } else {
                             assert!(
                                 (a - b).norm() <= 1e-12,
@@ -288,12 +680,7 @@ mod tests {
                     (true, false) => try_gather_f64::<true, false>(&grid0, &block, prep),
                     (true, true) => try_gather_f64::<true, true>(&grid0, &block, prep),
                 };
-                if !ramped && sx < 16 {
-                    assert!(
-                        simd_gather.is_none(),
-                        "sx={sx} small unramped gather should stay scalar"
-                    );
-                } else if sx >= 4 {
+                if sx >= 4 {
                     let got = simd_gather.expect("simd gather");
                     let tol = 1e-12 * (sx * sy) as f64;
                     assert!(

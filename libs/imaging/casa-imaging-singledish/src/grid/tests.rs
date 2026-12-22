@@ -286,3 +286,36 @@ fn blocks_that_disagree_with_themselves_or_the_image_are_refused() {
     spectra.correlation_map = vec![Some(0), Some(1)];
     assert!(grid.grid(&spectra.block(), &team).is_err());
 }
+
+#[test]
+fn single_channel_row_band_parallel_matches_single_worker_bit_for_bit() {
+    let pixels: Vec<Option<[f64; 2]>> = (0..120)
+        .map(|i| {
+            let f = f64::from(i);
+            (i % 13 != 0).then_some([(f * 0.73) % 23.0, (f * 0.59) % 19.0])
+        })
+        .collect();
+    let mut spectra = Spectra::new(pixels, 1);
+    spectra.flags[[3, 0, 0]] = true;
+    spectra.flags[[7, 0, 1]] = true;
+    spectra.row_flags[11] = true;
+    spectra.weights[[17, 0]] = 0.0;
+    spectra.weights[[19, 0]] = f32::NAN;
+    for (planes, corr_map) in [(1, vec![Some(0), Some(0)]), (2, vec![Some(0), Some(1)])] {
+        spectra.correlation_map = corr_map;
+        let shape = GridShape {
+            nx: 24,
+            ny: 20,
+            planes,
+            channels: 1,
+        };
+        for flags in [FlagMerge::AnyCorrelation, FlagMerge::PerCorrelation] {
+            let expected = grid(shape, &spectra, (1, flags));
+            for workers in [2, 4, 8] {
+                let got = grid(shape, &spectra, (workers, flags));
+                assert_eq!(got.weight, expected.weight);
+                assert_eq!(got.image, expected.image);
+            }
+        }
+    }
+}

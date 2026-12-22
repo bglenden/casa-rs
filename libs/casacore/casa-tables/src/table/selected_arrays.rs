@@ -367,3 +367,82 @@ pub struct SelectedArray2DShape {
     /// Number of selected axis-1 channels.
     pub channel_count: usize,
 }
+
+/// Selected uniform 2-D `Bool` cells stored directly in casacore's LSB-first
+/// packed bit layout (`[axis0, channel]` per row, byte-aligned rows).
+///
+/// Uses 8× less memory than `ArrayD<bool>` and supports word-level popcount
+/// via [`count_row_ones`](Self::count_row_ones).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackedBoolBits2D {
+    shape: [usize; 3],
+    row_bytes: usize,
+    bytes: Vec<u8>,
+}
+
+impl PackedBoolBits2D {
+    /// Create a packed-bit 2-D boolean block with shape `[axis0, channel, rows]`.
+    pub fn new(shape: [usize; 3], row_bytes: usize, bytes: Vec<u8>) -> Self {
+        debug_assert_eq!(bytes.len(), shape[2].saturating_mul(row_bytes));
+        Self {
+            shape,
+            row_bytes,
+            bytes,
+        }
+    }
+
+    /// Logical array shape `[axis0, channel, row_count]`.
+    pub fn shape(&self) -> [usize; 3] {
+        self.shape
+    }
+
+    /// Number of selected rows.
+    pub fn row_count(&self) -> usize {
+        self.shape[2]
+    }
+
+    /// Size of axis 0 (correlations).
+    pub fn axis0_count(&self) -> usize {
+        self.shape[0]
+    }
+
+    /// Size of axis 1 (channels).
+    pub fn channel_count(&self) -> usize {
+        self.shape[1]
+    }
+
+    /// Packed bytes per row (`axis0_count * channel_count / 8`).
+    pub fn row_bytes(&self) -> usize {
+        self.row_bytes
+    }
+
+    /// Borrow all packed rows concatenated as `[row][row_bytes]`.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Consume the block and return the backing packed bytes.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
+    /// Borrow the packed bytes for one selected row slot.
+    pub fn row(&self, row_slot: usize) -> &[u8] {
+        let start = row_slot * self.row_bytes;
+        &self.bytes[start..start + self.row_bytes]
+    }
+
+    /// Count set (`true`) bits in one selected row slot using word-level popcount.
+    pub fn count_row_ones(&self, row_slot: usize) -> usize {
+        let row = self.row(row_slot);
+        let (chunks, rem) = row.as_chunks::<8>();
+        let mut ones = 0usize;
+        for chunk in chunks {
+            ones += u64::from_ne_bytes(*chunk).count_ones() as usize;
+        }
+        for &byte in rem {
+            ones += byte.count_ones() as usize;
+        }
+        ones
+    }
+}

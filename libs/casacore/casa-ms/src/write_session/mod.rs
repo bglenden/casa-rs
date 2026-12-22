@@ -371,6 +371,9 @@ pub struct MeasurementSetWritePlan {
     data_bands: usize,
     /// Explicit selected MAIN rows for mutation plans.
     selected_rows: Vec<usize>,
+    /// Skip cloning `create_source_column` payload when every row and channel
+    /// will be overwritten during this session.
+    skip_create_source_copy: bool,
     /// Exact columns owned by the operation.
     columns: Vec<MeasurementSetWriteColumnPlan>,
     array_columns: Vec<MeasurementSetArrayColumnPlan>,
@@ -489,6 +492,42 @@ pub enum MeasurementSetMutationColumnValues {
         value: Complex32,
         row_count: usize,
     },
+    /// Contiguous 2-D `Float32` cells packed in `[row][channel][correlation]`
+    /// order (e.g. `WEIGHT_SPECTRUM`, `SIGMA_SPECTRUM`).
+    Float32Grid {
+        cell_shape: [usize; 2],
+        values: Arc<Vec<f32>>,
+    },
+    /// Contiguous 2-D `Bool` cells packed in `[row][channel][correlation]`
+    /// order (e.g. `FLAG`).
+    BoolGrid {
+        cell_shape: [usize; 2],
+        values: Arc<Vec<bool>>,
+    },
+    /// Constant 2-D `Bool` cell written to every row in the batch (such as
+    /// whole-row `flagdata` manual/list updates) without allocating a grid.
+    BoolConstant {
+        cell_shape: [usize; 2],
+        value: bool,
+        row_count: usize,
+    },
+    /// Per-row constant 2-D `Bool` cells (one `bool` per row in the batch).
+    BoolRowConstants {
+        cell_shape: [usize; 2],
+        row_values: Arc<Vec<bool>>,
+    },
+    /// Row-aligned LSB-first packed 1-bit `Bool` cells (`[row][row_bytes]`).
+    BoolPackedGrid {
+        cell_shape: [usize; 2],
+        row_bytes: usize,
+        bytes: Arc<Vec<u8>>,
+    },
+    /// Contiguous 1-D `Float32` cells packed in `[row][element]` order
+    /// (e.g. `WEIGHT`, `SIGMA`).
+    Float32Vec1D {
+        cell_len: usize,
+        values: Arc<Vec<f32>>,
+    },
 }
 
 impl MeasurementSetMutationColumnValues {
@@ -525,6 +564,104 @@ impl MeasurementSetMutationColumnValues {
                         .expect("Complex32Constant shape"),
                 ));
                 vec![cell; row_count]
+            }
+            Self::Float32Grid { cell_shape, values } => {
+                let samples = cell_shape[0].saturating_mul(cell_shape[1]);
+                if samples == 0 {
+                    return Vec::new();
+                }
+                let shape = IxDyn(&cell_shape).f();
+                values
+                    .chunks_exact(samples)
+                    .map(|chunk| {
+                        Value::Array(ArrayValue::Float32(
+                            ArrayD::from_shape_vec(shape.clone(), chunk.to_vec())
+                                .expect("Float32Grid row length"),
+                        ))
+                    })
+                    .collect()
+            }
+            Self::BoolGrid { cell_shape, values } => {
+                let samples = cell_shape[0].saturating_mul(cell_shape[1]);
+                if samples == 0 {
+                    return Vec::new();
+                }
+                let shape = IxDyn(&cell_shape).f();
+                values
+                    .chunks_exact(samples)
+                    .map(|chunk| {
+                        Value::Array(ArrayValue::Bool(
+                            ArrayD::from_shape_vec(shape.clone(), chunk.to_vec())
+                                .expect("BoolGrid row length"),
+                        ))
+                    })
+                    .collect()
+            }
+            Self::BoolConstant {
+                cell_shape,
+                value,
+                row_count,
+            } => {
+                let samples = cell_shape[0].saturating_mul(cell_shape[1]);
+                let cell = Value::Array(ArrayValue::Bool(
+                    ArrayD::from_shape_vec(IxDyn(&cell_shape).f(), vec![value; samples])
+                        .expect("BoolConstant shape"),
+                ));
+                vec![cell; row_count]
+            }
+            Self::BoolRowConstants {
+                cell_shape,
+                row_values,
+            } => {
+                let samples = cell_shape[0].saturating_mul(cell_shape[1]);
+                let shape = IxDyn(&cell_shape).f();
+                row_values
+                    .iter()
+                    .map(|&value| {
+                        Value::Array(ArrayValue::Bool(
+                            ArrayD::from_shape_vec(shape.clone(), vec![value; samples])
+                                .expect("BoolRowConstants shape"),
+                        ))
+                    })
+                    .collect()
+            }
+            Self::BoolPackedGrid {
+                cell_shape,
+                row_bytes,
+                bytes,
+            } => {
+                let samples = cell_shape[0].saturating_mul(cell_shape[1]);
+                if samples == 0 {
+                    return Vec::new();
+                }
+                let shape = IxDyn(&cell_shape).f();
+                bytes
+                    .chunks_exact(row_bytes)
+                    .map(|row| {
+                        let unpacked = (0..samples)
+                            .map(|bit| ((row[bit >> 3] >> (bit & 7)) & 1) != 0)
+                            .collect();
+                        Value::Array(ArrayValue::Bool(
+                            ArrayD::from_shape_vec(shape.clone(), unpacked)
+                                .expect("BoolPackedGrid row length"),
+                        ))
+                    })
+                    .collect()
+            }
+            Self::Float32Vec1D { cell_len, values } => {
+                if cell_len == 0 {
+                    return Vec::new();
+                }
+                let shape = IxDyn(&[cell_len]).f();
+                values
+                    .chunks_exact(cell_len)
+                    .map(|chunk| {
+                        Value::Array(ArrayValue::Float32(
+                            ArrayD::from_shape_vec(shape.clone(), chunk.to_vec())
+                                .expect("Float32Vec1D row length"),
+                        ))
+                    })
+                    .collect()
             }
         }
     }
@@ -577,9 +714,94 @@ impl MeasurementSetMutationColumnValues {
                     )));
                 }
             }
+            Self::Float32Grid { cell_shape, values } => {
+                validate_grid_len(
+                    column,
+                    "Float32Grid",
+                    *cell_shape,
+                    expected_rows,
+                    values.len(),
+                )?;
+            }
+            Self::BoolGrid { cell_shape, values } => {
+                validate_grid_len(column, "BoolGrid", *cell_shape, expected_rows, values.len())?;
+            }
+            Self::BoolConstant {
+                cell_shape,
+                row_count,
+                ..
+            } => {
+                if cell_shape[0] == 0 || cell_shape[1] == 0 || *row_count != expected_rows {
+                    return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                        "mutation column {column} BoolConstant shape {cell_shape:?} row_count={row_count} does not match {expected_rows} rows",
+                    )));
+                }
+            }
+            Self::BoolRowConstants {
+                cell_shape,
+                row_values,
+            } => {
+                if cell_shape[0] == 0 || cell_shape[1] == 0 || row_values.len() != expected_rows {
+                    return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                        "mutation column {column} BoolRowConstants shape {cell_shape:?} for {expected_rows} rows does not match {} rows",
+                        row_values.len()
+                    )));
+                }
+            }
+            Self::BoolPackedGrid {
+                cell_shape,
+                row_bytes,
+                bytes,
+            } => {
+                let expected_row_bytes = cell_shape[0].saturating_mul(cell_shape[1]).div_ceil(8);
+                let expected_len = expected_row_bytes.checked_mul(expected_rows);
+                if cell_shape[0] == 0
+                    || cell_shape[1] == 0
+                    || *row_bytes != expected_row_bytes
+                    || expected_len != Some(bytes.len())
+                {
+                    return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                        "mutation column {column} BoolPackedGrid shape {cell_shape:?} row_bytes={row_bytes} for {expected_rows} rows does not match {} bytes",
+                        bytes.len()
+                    )));
+                }
+            }
+            Self::Float32Vec1D { cell_len, values } => {
+                let expected = (*cell_len > 0)
+                    .then(|| cell_len.checked_mul(expected_rows))
+                    .flatten();
+                if expected != Some(values.len()) {
+                    return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                        "mutation column {column} Float32Vec1D len={cell_len} for {expected_rows} rows does not match {} samples",
+                        values.len()
+                    )));
+                }
+            }
         }
         Ok(())
     }
+}
+
+fn validate_grid_len(
+    column: &str,
+    label: &str,
+    cell_shape: [usize; 2],
+    expected_rows: usize,
+    actual: usize,
+) -> Result<(), MeasurementSetWriteError> {
+    let expected = (cell_shape[0] > 0 && cell_shape[1] > 0)
+        .then(|| {
+            cell_shape[0]
+                .checked_mul(cell_shape[1])
+                .and_then(|cell| cell.checked_mul(expected_rows))
+        })
+        .flatten();
+    if expected != Some(actual) {
+        return Err(MeasurementSetWriteError::InvalidPlan(format!(
+            "mutation column {column} {label} shape {cell_shape:?} for {expected_rows} rows does not match {actual} samples",
+        )));
+    }
+    Ok(())
 }
 
 /// One column in a bounded selected-row mutation batch.
@@ -834,7 +1056,11 @@ enum MeasurementSetWriteSessionState<'lock> {
         bytes_written: usize,
         column_bytes_written: HashMap<String, usize>,
         started_at: Instant,
+        /// Fresh sparse-initialized columns deferred from `table.dat` until
+        /// every planned row completes, and rolled back on error or drop.
+        staged_sparse_columns: Vec<casa_tables::StagedTiledColumnClone>,
     },
+    Finalized,
 }
 
 /// Stateful bounded columnar writer for creation or selected-row mutation.
@@ -960,6 +1186,30 @@ fn mutation_values_bytes(
             .and_then(|cell| cell.checked_mul(*row_count))
             .and_then(|samples| samples.checked_mul(size_of::<Complex32>()))
             .ok_or(MeasurementSetWriteError::ByteOverflow),
+        MeasurementSetMutationColumnValues::Float32Grid { values, .. }
+        | MeasurementSetMutationColumnValues::Float32Vec1D { values, .. } => values
+            .len()
+            .checked_mul(size_of::<f32>())
+            .ok_or(MeasurementSetWriteError::ByteOverflow),
+        MeasurementSetMutationColumnValues::BoolGrid { values, .. } => Ok(values.len()),
+        MeasurementSetMutationColumnValues::BoolConstant {
+            cell_shape,
+            row_count,
+            ..
+        } => cell_shape[0]
+            .checked_mul(cell_shape[1])
+            .map(|bits| bits.div_ceil(8))
+            .and_then(|row_bytes| row_bytes.checked_mul(*row_count))
+            .ok_or(MeasurementSetWriteError::ByteOverflow),
+        MeasurementSetMutationColumnValues::BoolRowConstants {
+            cell_shape,
+            row_values,
+        } => cell_shape[0]
+            .checked_mul(cell_shape[1])
+            .map(|bits| bits.div_ceil(8))
+            .and_then(|row_bytes| row_bytes.checked_mul(row_values.len()))
+            .ok_or(MeasurementSetWriteError::ByteOverflow),
+        MeasurementSetMutationColumnValues::BoolPackedGrid { bytes, .. } => Ok(bytes.len()),
     }
 }
 

@@ -78,6 +78,111 @@ impl JonesMatrix {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_slice(
+        self,
+        data_desc_id: i32,
+        grids: [&CalibrationGrid; 2],
+        data_channels: DataChannelGrid<'_>,
+        interp: ApplyInterpolationMode,
+        correlation_types: &[i32],
+        data_slice: &mut [Complex32],
+        mut flag_slice: Option<&mut [bool]>,
+        newly_flagged_samples: &mut usize,
+        forward: bool,
+    ) -> Result<bool, ApplyExecutionError> {
+        let (CalibrationGrid::Complex(g0), CalibrationGrid::Complex(g1)) = (grids[0], grids[1])
+        else {
+            return Ok(false);
+        };
+        let scalar = g0.channel_count <= 1 && g1.channel_count <= 1;
+        if interp != ApplyInterpolationMode::Nearest && !scalar {
+            return Ok(false);
+        }
+        let (Some((vals0, flags0)), Some((vals1, flags1))) =
+            (g0.as_fortran_slices(), g1.as_fortran_slices())
+        else {
+            return Ok(false);
+        };
+        let indices = coherency_order(data_desc_id, correlation_types)?;
+        let ncorr = correlation_types.len();
+        let nchan = data_slice.len() / ncorr.max(1);
+        let sample_grid = |vals: &[Complex32],
+                           flags: &[bool],
+                           rc: usize,
+                           ch_count: usize,
+                           rec: usize,
+                           ch: usize| {
+            let r = rec.min(rc.saturating_sub(1));
+            let c = if ch_count <= 1 {
+                0
+            } else {
+                data_channels.original_index(ch).min(ch_count - 1)
+            };
+            let off = r + c * rc;
+            GainSample {
+                value: vals[off],
+                flagged: flags[off],
+            }
+        };
+        let s0 = |rec, ch| sample_grid(vals0, flags0, g0.receptor_count, g0.channel_count, rec, ch);
+        let s1 = |rec, ch| sample_grid(vals1, flags1, g1.receptor_count, g1.channel_count, rec, ch);
+        let unity = GainSample {
+            value: Complex32::ONE,
+            flagged: false,
+        };
+        for channel in 0..nchan {
+            let base = channel * ncorr;
+            let values = indices.map(|index| data_slice[base + index]);
+            let flags =
+                indices.map(|index| flag_slice.as_deref().is_some_and(|fs| fs[base + index]));
+            let (values, flags) = match self {
+                Self::LinearizedLeakage => linearized(
+                    values,
+                    flags,
+                    [s0(0, channel), s0(1, channel)],
+                    [s1(0, channel), s1(1, channel)],
+                    forward,
+                ),
+                Self::FullLeakage => full(
+                    values,
+                    flags,
+                    [unity, s0(0, channel), s0(1, channel), unity],
+                    [unity, s1(0, channel), s1(1, channel), unity],
+                    forward,
+                ),
+                Self::General => full(
+                    values,
+                    flags,
+                    [
+                        s0(0, channel),
+                        s0(1, channel),
+                        s0(2, channel),
+                        s0(3, channel),
+                    ],
+                    [
+                        s1(0, channel),
+                        s1(1, channel),
+                        s1(2, channel),
+                        s1(3, channel),
+                    ],
+                    forward,
+                ),
+            };
+            for (slot, index) in indices.into_iter().enumerate() {
+                data_slice[base + index] = values[slot];
+                if let Some(fs) = flag_slice.as_deref_mut()
+                    && flags[slot]
+                    && !fs[base + index]
+                {
+                    fs[base + index] = true;
+                    *newly_flagged_samples += 1;
+                }
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) fn apply(
         self,
         row: &ApplyRowPlan,
@@ -86,8 +191,39 @@ impl JonesMatrix {
         output: &mut ApplyBuffer<'_>,
         forward: bool,
     ) -> Result<(), ApplyExecutionError> {
+        let propagate = output.propagate_flags;
+        if output.corrected.ndim() == 2
+            && output.corrected.strides()[0] == 1
+            && output.corrected.as_slice_memory_order().is_some()
+            && (!propagate
+                || (output.flags.ndim() == 2
+                    && output.flags.strides()[0] == 1
+                    && output.flags.as_slice_memory_order().is_some()))
+        {
+            let data_slice = output
+                .corrected
+                .as_slice_memory_order_mut()
+                .expect("checked fortran DATA");
+            let flag_slice = propagate
+                .then(|| output.flags.as_slice_memory_order_mut())
+                .flatten();
+            if self.apply_slice(
+                row.data_desc_id,
+                grids,
+                sampling.data_channels,
+                sampling.interp,
+                output.correlation_types,
+                data_slice,
+                flag_slice,
+                output.newly_flagged_samples,
+                forward,
+            )? {
+                return Ok(());
+            }
+        }
         let indices = coherency_order(row.data_desc_id, output.correlation_types)?;
-        for channel in 0..output.corrected.shape()[1] {
+        let nchan = output.corrected.shape()[1];
+        for channel in 0..nchan {
             let sample = |side: usize, receptor| {
                 grids[side].sample(
                     receptor,
@@ -142,6 +278,129 @@ impl JonesMatrix {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_position_angle_slice(
+    data_desc_id: i32,
+    grids: [&CalibrationGrid; 2],
+    data_channels: DataChannelGrid<'_>,
+    interp: ApplyInterpolationMode,
+    correlations: &[i32],
+    data_slice: &mut [Complex32],
+    mut flag_slice: Option<&mut [bool]>,
+    newly_flagged_samples: &mut usize,
+    forward: bool,
+) -> Result<bool, ApplyExecutionError> {
+    let (CalibrationGrid::Complex(g0), CalibrationGrid::Complex(g1)) = (grids[0], grids[1]) else {
+        return Ok(false);
+    };
+    let scalar = g0.channel_count <= 1 && g1.channel_count <= 1;
+    if interp != ApplyInterpolationMode::Nearest && !scalar {
+        return Ok(false);
+    }
+    let circular = correlations.iter().all(|code| matches!(code, 5..=8));
+    let linear_order = (!circular)
+        .then(|| coherency_order(data_desc_id, correlations))
+        .transpose()?;
+    let direction = if forward { 1.0 } else { -1.0 };
+    let ncorr = correlations.len();
+    let nchan = data_slice.len() / ncorr.max(1);
+    let sample_at = |grid: &GainGrid, slice: Option<(&[Complex32], &[bool])>, ch: usize| {
+        let c = if grid.channel_count <= 1 {
+            0
+        } else {
+            data_channels.original_index(ch).min(grid.channel_count - 1)
+        };
+        if let Some((vals, flags)) = slice {
+            let off = c * grid.receptor_count;
+            GainSample {
+                value: vals[off],
+                flagged: flags[off],
+            }
+        } else {
+            GainSample {
+                value: grid.value_at(0, c),
+                flagged: grid.flag_at(0, c),
+            }
+        }
+    };
+    let s0 = g0.as_fortran_slices();
+    let s1 = g1.as_fortran_slices();
+    let mut stack_receptors = [(0usize, 0usize); FAST_GAIN_RECEPTOR_LIMIT];
+    let heap_receptors;
+    let circular_receptors: &[(usize, usize)] = if linear_order.is_none() {
+        if ncorr <= FAST_GAIN_RECEPTOR_LIMIT {
+            for (dst, &code) in stack_receptors[..ncorr].iter_mut().zip(correlations) {
+                *dst = if ncorr == 1 {
+                    (0, 0)
+                } else {
+                    correlation_receptors(code).expect("circular correlation")
+                };
+            }
+            &stack_receptors[..ncorr]
+        } else {
+            heap_receptors = correlations
+                .iter()
+                .map(|&code| {
+                    if ncorr == 1 {
+                        (0, 0)
+                    } else {
+                        correlation_receptors(code).expect("circular correlation")
+                    }
+                })
+                .collect::<Vec<_>>();
+            &heap_receptors
+        }
+    } else {
+        &[]
+    };
+    for channel in 0..nchan {
+        let base = channel * ncorr;
+        let left = sample_at(g0, s0, channel);
+        let right = sample_at(g1, s1, channel);
+        let angles = [left, right].map(|sample| {
+            if sample.flagged {
+                0.0
+            } else {
+                direction * sample.value.re
+            }
+        });
+        let invalid = left.flagged || right.flagged;
+        if let Some(indices) = linear_order {
+            let input_flagged = flag_slice
+                .as_deref()
+                .is_some_and(|fs| indices.into_iter().any(|index| fs[base + index]));
+            let data = indices.map(|index| data_slice[base + index]);
+            let rotated = parang::rotate_linear(data, angles.map(f32::sin_cos));
+            for (index, value) in indices.into_iter().zip(rotated) {
+                data_slice[base + index] = value;
+                if (invalid || input_flagged)
+                    && let Some(fs) = flag_slice.as_deref_mut()
+                    && !fs[base + index]
+                {
+                    fs[base + index] = true;
+                    *newly_flagged_samples += 1;
+                }
+            }
+        } else {
+            let diagonal = angles.map(|angle| {
+                let phase = Complex32::from_polar(1.0, angle);
+                [phase, phase.conj()]
+            });
+            for (index, &(first, second)) in circular_receptors.iter().enumerate() {
+                data_slice[base + index] *= diagonal[0][first] * diagonal[1][second].conj();
+                if invalid
+                    && let Some(fs) = flag_slice.as_deref_mut()
+                    && !fs[base + index]
+                {
+                    fs[base + index] = true;
+                    *newly_flagged_samples += 1;
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
 pub(super) fn apply_position_angle(
     row: &ApplyRowPlan,
     grids: [&CalibrationGrid; 2],
@@ -149,13 +408,42 @@ pub(super) fn apply_position_angle(
     output: &mut ApplyBuffer<'_>,
     forward: bool,
 ) -> Result<(), ApplyExecutionError> {
+    let propagate = output.propagate_flags;
+    if output.corrected.ndim() == 2
+        && output.corrected.strides()[0] == 1
+        && output.corrected.as_slice_memory_order().is_some()
+        && (!propagate
+            || (output.flags.ndim() == 2
+                && output.flags.strides()[0] == 1
+                && output.flags.as_slice_memory_order().is_some()))
+    {
+        let data_slice = output
+            .corrected
+            .as_slice_memory_order_mut()
+            .expect("checked fortran DATA");
+        let flag_slice = propagate
+            .then(|| output.flags.as_slice_memory_order_mut())
+            .flatten();
+        if apply_position_angle_slice(
+            row.data_desc_id,
+            grids,
+            sampling.data_channels,
+            sampling.interp,
+            output.correlation_types,
+            data_slice,
+            flag_slice,
+            output.newly_flagged_samples,
+            forward,
+        )? {
+            return Ok(());
+        }
+    }
     let correlations = output.correlation_types;
     let circular = correlations.iter().all(|code| matches!(code, 5..=8));
     let linear_order = (!circular)
         .then(|| coherency_order(row.data_desc_id, correlations))
         .transpose()?;
     let direction = if forward { 1.0 } else { -1.0 };
-    let propagate = output.propagate_flags;
     for channel in 0..output.corrected.shape()[1] {
         let sample = |side: usize| {
             grids[side].sample(

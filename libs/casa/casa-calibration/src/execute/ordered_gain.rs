@@ -157,13 +157,23 @@ pub(super) fn apply(
     antennas: [Antenna<'_>; 2],
     options: Options<'_>,
     output: &mut ApplyBuffer<'_>,
-    weights: [Option<&mut ArrayD<f32>>; 2],
+    weight_spectrum: Option<&mut ArrayD<f32>>,
+    implicit_weights: &mut super::weights::ImplicitWeights,
 ) -> Result<bool, ApplyExecutionError> {
     let Some(first) = cache.grid(options.table, antennas[0]) else {
         return Ok(false);
     };
     let Some(second) = cache.grid(options.table, antennas[1]) else {
         return Ok(false);
+    };
+    let uniform_weights = options.calibrate_weights
+        && !options.zero_flagged_weights
+        && first.channels == 1
+        && second.channels == 1;
+    let implicit_spectrum = if options.calibrate_weights && !uniform_weights {
+        implicit_weights.as_spectrum_mut(output.corrected.shape())
+    } else {
+        None
     };
     let mut data = output
         .corrected
@@ -177,7 +187,7 @@ pub(super) fn apply(
             .into_dimensionality::<Ix2>()
             .expect("validated FLAG")
     });
-    let mut weights = weights.map(|spectrum| {
+    let mut weights = [weight_spectrum, implicit_spectrum].map(|spectrum| {
         spectrum.map(|values| {
             values
                 .view_mut()
@@ -185,6 +195,8 @@ pub(super) fn apply(
                 .expect("validated weight spectrum")
         })
     });
+    let mut uniform_factors =
+        uniform_weights.then(|| vec![1.0_f32; output.correlation_types.len()]);
     for (corr, &code) in output.correlation_types.iter().enumerate() {
         let (left, right) = if options.first_receptor_only {
             bandpass::receptors(output.correlation_types, corr)
@@ -202,6 +214,10 @@ pub(super) fn apply(
         let left_scalar = (first.channels == 1).then(|| first.sample(left, 0));
         let right_scalar = (second.channels == 1).then(|| second.sample(right, 0));
         let bandpass_power = options.bandpass_weights.map(|weights| weights[corr]);
+        if let (Some(dst), Some(l), Some(r)) = (uniform_factors.as_mut(), left_scalar, right_scalar)
+        {
+            dst[corr] = bandpass_power.unwrap_or(l.power * r.power);
+        }
         for chan in 0..data.ncols() {
             let original = output.data_channels.original_index(chan);
             let left = left_scalar.unwrap_or_else(|| first.sample(left, original));
@@ -230,6 +246,9 @@ pub(super) fn apply(
                 }
             }
         }
+    }
+    if let Some(factors) = uniform_factors {
+        implicit_weights.mul_uniform(&factors);
     }
     Ok(true)
 }

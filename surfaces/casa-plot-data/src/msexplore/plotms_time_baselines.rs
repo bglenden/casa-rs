@@ -260,6 +260,10 @@ impl TimeBaselinePlan {
             .map(|&(group, _)| group)
     }
 
+    pub(super) fn output_group_and_weight(&self, time_group: usize) -> Option<(usize, f64)> {
+        self.rows_to_average.get(&time_group).copied()
+    }
+
     pub(super) fn scan_and_field(&self, average: usize) -> Option<(i32, i32)> {
         self.averages
             .get(average)

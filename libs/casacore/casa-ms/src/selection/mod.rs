@@ -97,6 +97,7 @@ mod structured;
 pub use row_planning::resolve_selected_row_facts;
 pub use row_planning::system_physical_memory_bytes;
 use row_planning::*;
+pub use structured::MsRowSelectionCache;
 use structured::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -804,6 +805,43 @@ pub fn resolve_flagdata_selection_with_system_budget(
             agent_time_default_row,
         },
     )
+}
+
+/// Resolve only matching MAIN row indices and channel selections for `flagdata`,
+/// reusing `cache` across repeated structured commands without building
+/// `ResolvedMsSelectionRow` facts.
+pub fn resolve_flagdata_row_indices_cached(
+    ms: &MeasurementSet,
+    request: &MsSelection,
+    agent_time_default_row: Option<usize>,
+    cache: Option<&mut MsRowSelectionCache>,
+) -> MsResult<(Vec<usize>, BTreeMap<i32, ChannelSelection>)> {
+    let io = default_selection_budget()?;
+    let rows_per_block = Some(
+        rows_per_block_for_budget(io).map_err(|error| MsError::InvalidInput(error.to_string()))?,
+    );
+    let grammar = RowGrammar::FlagData {
+        agent_time_default_row,
+    };
+    let mut compiled =
+        request.compile_with_work(ms, grammar, rows_per_block, SelectionWork::default(), &[])?;
+    let rows = if let Some(cache) = cache
+        && compiled.taql_exprs.is_empty()
+    {
+        if !compiled.spw_ranges.is_empty() {
+            let ids = resolve_spw_to_ddid(
+                ms,
+                &compiled.spw_ranges,
+                &mut compiled.spw_channel_selections,
+            )?;
+            compiled.spw_data_desc_ids = Some(ids);
+            compiled.spw_ranges.clear();
+        }
+        apply_structured_selection_cached(&compiled, ms, cache)?
+    } else {
+        compiled.apply_internal(ms, rows_per_block, false, SelectionWork::default())?
+    };
+    Ok((rows, compiled.spw_channel_selections))
 }
 
 pub(crate) fn resolve_row_indices_with_grammar(

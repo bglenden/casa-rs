@@ -5,20 +5,63 @@ use super::*;
 pub(super) struct TileReadSessionFile {
     pub(super) file: DataFile,
     pub(super) file_position: u64,
-    pub(super) read_ahead_start: u64,
-    pub(super) read_ahead: Vec<u8>,
 }
 
+/// Reusable file-descriptor, read-ahead, and recent-tile cache for repeated
+/// typed tiled reads against a single immutable table generation.
+///
+/// A session keeps at most one streaming read-ahead buffer (bounded by
+/// `STREAMING_TILED_READ_AHEAD_BYTES`) and one streamed-tile scratch buffer,
+/// plus open handles keyed by `(dm_seq_nr, file_seq_nr)`. If reused on a
+/// different table path, its cached handles and tiles are cleared first.
 #[derive(Default)]
-pub(super) struct TileReadSession {
-    manager_id: Option<u64>,
-    pub(super) files: std::collections::HashMap<u32, TileReadSessionFile>,
+pub struct TileReadSession {
+    table_path: Option<PathBuf>,
+    manager_ids: std::collections::HashMap<u32, u64>,
+    pub(super) files: std::collections::HashMap<(u32, u32), TileReadSessionFile>,
+    read_ahead_key: Option<(u32, u32)>,
+    read_ahead_start: u64,
+    read_ahead_len: usize,
+    read_ahead: Vec<u8>,
+    pub(super) streamed_tile: Vec<u8>,
     pub(super) recent_tiles: Vec<(SharedTileKey, Arc<[u8]>)>,
 }
 
 impl TileReadSession {
+    /// Creates an empty reusable tiled read session.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Drops all cached file handles, buffers, and recent tiles.
+    pub fn clear(&mut self) {
+        self.table_path = None;
+        self.manager_ids.clear();
+        self.files.clear();
+        self.read_ahead_key = None;
+        self.read_ahead_start = 0;
+        self.read_ahead_len = 0;
+        self.read_ahead = Vec::new();
+        self.streamed_tile = Vec::new();
+        self.recent_tiles.clear();
+    }
+
+    fn bind_table(&mut self, table_path: &Path) {
+        if self.table_path.as_deref() != Some(table_path) {
+            self.manager_ids.clear();
+            self.files.clear();
+            self.read_ahead_key = None;
+            self.read_ahead_start = 0;
+            self.read_ahead_len = 0;
+            self.recent_tiles.clear();
+            self.table_path = Some(table_path.to_path_buf());
+        }
+    }
+
     fn manager_id(&mut self, table_path: &Path, sequence: u32) -> u64 {
-        if let Some(id) = self.manager_id {
+        self.bind_table(table_path);
+        if let Some(&id) = self.manager_ids.get(&sequence) {
             return id;
         }
         let table_path = shared_cache::tile_cache_table_path(table_path);
@@ -26,7 +69,7 @@ impl TileReadSession {
             .lock()
             .expect("shared tile cache lock poisoned");
         let id = cache.manager_id(&table_path, sequence);
-        self.manager_id = Some(id);
+        self.manager_ids.insert(sequence, id);
         id
     }
 
@@ -36,7 +79,8 @@ impl TileReadSession {
         dm_seq_nr: u32,
         file_seq_nr: u32,
     ) -> Result<&mut TileReadSessionFile, StorageError> {
-        match self.files.entry(file_seq_nr) {
+        self.bind_table(table_path);
+        match self.files.entry((dm_seq_nr, file_seq_nr)) {
             std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let path = tsm_data_path(table_path, dm_seq_nr, file_seq_nr);
@@ -46,8 +90,6 @@ impl TileReadSession {
                 Ok(entry.insert(TileReadSessionFile {
                     file,
                     file_position: 0,
-                    read_ahead_start: 0,
-                    read_ahead: Vec::new(),
                 }))
             }
         }
@@ -68,14 +110,32 @@ impl TileReadSession {
         needs_swap: bool,
         swap_size: usize,
     ) -> Result<(), StorageError> {
-        let session_file = self.file(table_path, dm_seq_nr, file_seq_nr)?;
+        self.bind_table(table_path);
+        let file_key = (dm_seq_nr, file_seq_nr);
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.files.entry(file_key) {
+            let path = tsm_data_path(table_path, dm_seq_nr, file_seq_nr);
+            let file = DataFile::open(&path).map_err(|err| {
+                StorageError::FormatMismatch(format!("cannot read {}: {err}", path.display()))
+            })?;
+            entry.insert(TileReadSessionFile {
+                file,
+                file_position: 0,
+            });
+        }
         let file_end = file_pos
             .checked_add(file_tile_bytes as u64)
             .ok_or_else(|| StorageError::FormatMismatch("tile read offset overflow".to_string()))?;
-        let read_ahead_end = session_file
+        let read_ahead_end = self
             .read_ahead_start
-            .saturating_add(session_file.read_ahead.len() as u64);
-        if file_pos < session_file.read_ahead_start || file_end > read_ahead_end {
+            .saturating_add(self.read_ahead_len as u64);
+        let hit = self.read_ahead_key == Some(file_key)
+            && file_pos >= self.read_ahead_start
+            && file_end <= read_ahead_end;
+        if !hit {
+            let session_file = self
+                .files
+                .get_mut(&file_key)
+                .expect("session file inserted above");
             if session_file.file_position != file_pos {
                 session_file.file.seek(SeekFrom::Start(file_pos))?;
             }
@@ -84,18 +144,20 @@ impl TileReadSession {
             let read_ahead_bytes = STREAMING_TILED_READ_AHEAD_BYTES
                 .min(useful_read_ahead_bytes)
                 .max(file_tile_bytes);
-            if read_ahead_bytes > session_file.read_ahead.capacity() {
+            if read_ahead_bytes > self.read_ahead.capacity() {
                 // The next window replaces the preceding one. Release it
                 // before allocating and avoid geometric capacity growth.
-                session_file.read_ahead = Vec::new();
-                session_file.read_ahead.reserve_exact(read_ahead_bytes);
+                self.read_ahead = Vec::new();
+                self.read_ahead.reserve_exact(read_ahead_bytes);
             }
-            session_file.read_ahead.resize(read_ahead_bytes, 0);
+            if self.read_ahead.len() < read_ahead_bytes {
+                self.read_ahead.resize(read_ahead_bytes, 0);
+            }
             let mut bytes_read = 0usize;
             while bytes_read < read_ahead_bytes {
                 let read = session_file
                     .file
-                    .read(&mut session_file.read_ahead[bytes_read..])?;
+                    .read(&mut self.read_ahead[bytes_read..read_ahead_bytes])?;
                 if read == 0 {
                     break;
                 }
@@ -106,18 +168,21 @@ impl TileReadSession {
                 });
                 bytes_read += read;
             }
-            session_file.read_ahead.truncate(bytes_read);
-            session_file.read_ahead_start = file_pos;
+            self.read_ahead_key = Some(file_key);
+            self.read_ahead_start = file_pos;
+            self.read_ahead_len = bytes_read;
             session_file.file_position = file_pos + bytes_read as u64;
             if bytes_read < file_tile_bytes {
+                self.read_ahead_key = None;
+                self.read_ahead_len = 0;
                 return Err(StorageError::FormatMismatch(format!(
                     "short tiled read at byte {file_pos}: expected {file_tile_bytes} bytes, found {bytes_read}"
                 )));
             }
         }
-        let buffered_start = usize::try_from(file_pos - session_file.read_ahead_start)
+        let buffered_start = usize::try_from(file_pos - self.read_ahead_start)
             .map_err(|_| StorageError::FormatMismatch("tile buffer offset overflow".to_string()))?;
-        let buffered = &session_file.read_ahead[buffered_start..buffered_start + file_tile_bytes];
+        let buffered = &self.read_ahead[buffered_start..buffered_start + file_tile_bytes];
         if file_tile_bytes == dst.len() {
             dst.copy_from_slice(buffered);
             if needs_swap {
@@ -126,9 +191,7 @@ impl TileReadSession {
         } else {
             debug_assert_eq!(dt, CasacoreDataType::TpBool);
             debug_assert_eq!(dst.len(), tile_nelem);
-            for (pixel, value) in dst.iter_mut().enumerate() {
-                *value = u8::from((buffered[pixel / 8] & (1 << (pixel % 8))) != 0);
-            }
+            unpack_bool_bits(buffered, dst);
         }
         Ok(())
     }
@@ -285,7 +348,8 @@ pub(super) fn load_shared_column_tile(
         swap_size,
     )?;
     session_file.file_position = file_pos + file_tile_bytes as u64;
-    session_file.read_ahead.clear();
+    session.read_ahead_key = None;
+    session.read_ahead_len = 0;
     let data: Arc<[u8]> = Arc::from(tile);
     let mut cache = SHARED_TILE_CACHE
         .lock()

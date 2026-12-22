@@ -2,6 +2,7 @@
 
 use super::*;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_tfcrop_flags(
     ms: &mut MeasurementSet,
     selected_rows: &[usize],
@@ -9,6 +10,7 @@ pub(super) fn apply_tfcrop_flags(
     request: &FlagDataRequest,
     model_factory: Option<FlagDataModelFactory>,
     averaging: AveragedAgentInput<'_>,
+    direct_persist: bool,
 ) -> Result<ChangeSet, FlaggingError> {
     let AveragedAgentInput {
         time: averaged_time,
@@ -67,7 +69,7 @@ pub(super) fn apply_tfcrop_flags(
         check_channel_bins(ms, widths, &display_ms_path(ms))?;
     }
     if view.is_none() && !calibration && public_ms && time_average.flatten().is_none() {
-        return stream_tfcrop_batches(
+        return super::tfcrop_stream::stream_tfcrop_batches(
             ms,
             selected_rows,
             channel_selections,
@@ -77,6 +79,7 @@ pub(super) fn apply_tfcrop_flags(
             options,
             widths,
             averaged_time,
+            direct_persist,
         );
     }
     let loaded = load_automatic_samples(
@@ -94,6 +97,7 @@ pub(super) fn apply_tfcrop_flags(
                 uv: averaged_uv,
                 view: view.as_deref_mut(),
             },
+            timed: None,
         },
     )?;
     let mut samples = loaded.samples;
@@ -182,90 +186,6 @@ pub(super) fn apply_tfcrop_flags(
     Ok(changes)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn stream_tfcrop_batches(
-    ms: &mut MeasurementSet,
-    selected_rows: &[usize],
-    channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
-    request: &FlagDataRequest,
-    mut columns: Option<&mut ClipColumns>,
-    correlations: Option<&TfcropCorrelations>,
-    options: Option<TfcropOptions>,
-    widths: Option<&[u32]>,
-    averaged_time: Option<&TimeSelection>,
-) -> Result<ChangeSet, FlaggingError> {
-    let path = display_ms_path(ms);
-    let timed = clip_time::ordered_baseline_chunks(
-        ms,
-        selected_rows,
-        request.time_chunk,
-        request.combinescans,
-        &path,
-        request.cancellation.as_ref(),
-    )?;
-    let mut changes = ChangeSet::default();
-    let corr_admitted = correlations.is_none_or(TfcropCorrelations::has_setup);
-    for batch in pack_baseline_batches(&timed, AUTOFLAG_BATCH_ROWS) {
-        request.check_cancelled()?;
-        let batch_rows: Vec<usize> = batch.iter().map(|row| row.row).collect();
-        let loaded = load_automatic_samples(
-            ms,
-            &batch_rows,
-            channel_selections,
-            request,
-            AutomaticSampleSource {
-                columns: columns.as_deref_mut(),
-                fit: options.is_some(),
-                seconds: None,
-                widths,
-                input: AveragedAgentInput {
-                    time: averaged_time,
-                    uv: None,
-                    view: None,
-                },
-            },
-        )?;
-        let (modified, _, _, _) = evaluate_tfcrop_groups(
-            &loaded.flags_by_row,
-            &loaded.axes,
-            &loaded.model_roundoff,
-            ms,
-            &batch_rows,
-            Some(batch),
-            &loaded.samples,
-            request,
-            options.as_ref(),
-            correlations,
-            None,
-            channel_selections,
-            widths,
-            corr_admitted,
-            None,
-        )?;
-        let mut part = apply_tfcrop_mask(
-            &loaded.samples,
-            &modified,
-            loaded.flags_by_row,
-            &loaded.axes,
-            ms,
-            !request.action.value(),
-            request.action.value(),
-        )?;
-        if !request.action.value() {
-            clear_flag_row_for_unflag(
-                ms,
-                &batch_rows,
-                &path,
-                &mut part,
-                request.cancellation.as_ref(),
-            )?;
-        }
-        part.selected_rows = loaded.axes.time_selected_rows(averaged_time);
-        merge_autoflag_changes(&mut changes, part);
-    }
-    Ok(changes)
-}
-
 type TfcropGroupEvaluation = (
     Vec<bool>,
     Vec<bool>,
@@ -274,7 +194,7 @@ type TfcropGroupEvaluation = (
 );
 
 #[allow(clippy::too_many_arguments)]
-fn evaluate_tfcrop_groups(
+pub(super) fn evaluate_tfcrop_groups(
     flags_by_row: &BTreeMap<usize, ArrayD<bool>>,
     axes: &AveragedSampleAxes,
     model_roundoff: &[f32],
@@ -369,60 +289,90 @@ pub(super) fn fit_tfcrop_groups(
     model_roundoff: &[f32],
     masks: &mut TfcropFitMasks<'_>,
 ) -> Result<(), FlaggingError> {
+    for (description, group) in groups {
+        request.check_cancelled()?;
+        fit_tfcrop_one_group(
+            *description,
+            group,
+            options,
+            request,
+            correlations,
+            calibration_projection,
+            model_roundoff,
+            0,
+            masks,
+        )?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn fit_tfcrop_one_group(
+    description: Option<i32>,
+    group: &[Sample],
+    options: &TfcropOptions,
+    request: &FlagDataRequest,
+    correlations: Option<&TfcropCorrelations>,
+    calibration_projection: Option<&calibration::CalibrationProjection>,
+    model_roundoff: &[f32],
+    base_offset: usize,
+    masks: &mut TfcropFitMasks<'_>,
+) -> Result<(), FlaggingError> {
     let mut roundoff = if model_roundoff.is_empty() {
         Vec::new()
     } else {
         vec![0.0; masks.modified.len()]
     };
-    for (description, group) in groups {
-        request.check_cancelled()?;
-        let planes = samples_by_corr(group);
-        let selection = correlations.zip(*description);
-        let default_projections;
-        let (projections, metric) = if let Some((selection, ddid)) = selection {
-            (selection.for_description(ddid)?, Some(selection.metric))
-        } else {
-            default_projections = planes
-                .iter()
-                .filter(|plane| calibration_projection.is_none_or(|p| p.includes(plane[0].corr)))
-                .map(|plane| ClipProjection::Stored(plane[0].corr))
-                .collect::<Vec<_>>();
-            (default_projections.as_slice(), None)
+    let planes = samples_by_corr(group);
+    let selection = correlations.zip(description);
+    let default_projections;
+    let (projections, metric) = if let Some((selection, ddid)) = selection {
+        (selection.for_description(ddid)?, Some(selection.metric))
+    } else {
+        default_projections = planes
+            .iter()
+            .filter(|plane| calibration_projection.is_none_or(|p| p.includes(plane[0].corr)))
+            .map(|plane| ClipProjection::Stored(plane[0].corr))
+            .collect::<Vec<_>>();
+        (default_projections.as_slice(), None)
+    };
+    for &projection in projections {
+        let Some(series) = tfcrop_series_with_offset(
+            &planes,
+            projection,
+            metric,
+            masks.modified,
+            model_roundoff,
+            &mut roundoff,
+            base_offset,
+        ) else {
+            continue;
         };
-        for &projection in projections {
-            let Some(series) = tfcrop_series(
-                &planes,
-                projection,
-                metric,
-                masks.modified,
-                model_roundoff,
-                &mut roundoff,
-            ) else {
-                continue;
+        for &direction in options.passes.directions() {
+            let (cutoff, candidates) = match direction {
+                TfcropDirection::Freq => (request.freqcutoff, &mut *masks.freq_flags),
+                TfcropDirection::Time => (request.timecutoff, &mut *masks.time_flags),
             };
-            for &direction in options.passes.directions() {
-                let (cutoff, candidates) = match direction {
-                    TfcropDirection::Freq => (request.freqcutoff, &mut *masks.freq_flags),
-                    TfcropDirection::Time => (request.timecutoff, &mut *masks.time_flags),
-                };
-                tfcrop_fit_base_and_flag(
-                    &series.samples,
-                    direction,
-                    cutoff,
-                    options,
-                    TfcropArithmetic {
-                        casa_arithmetic: request.casa_row_selection,
-                        model_roundoff: &roundoff,
-                    },
-                    masks.modified,
-                    candidates,
-                );
-            }
-            for (first, second) in series.pairs {
-                masks.modified[second] |= masks.modified[first];
-                masks.freq_flags[second] |= masks.freq_flags[first];
-                masks.time_flags[second] |= masks.time_flags[first];
-            }
+            tfcrop_fit_base_and_flag(
+                &series.samples,
+                direction,
+                cutoff,
+                options,
+                TfcropArithmetic {
+                    casa_arithmetic: request.casa_row_selection,
+                    model_roundoff: &roundoff,
+                    base_offset,
+                },
+                masks.modified,
+                candidates,
+            );
+        }
+        for (first, second) in series.pairs {
+            let f = first - base_offset;
+            let s = second - base_offset;
+            masks.modified[s] |= masks.modified[f];
+            masks.freq_flags[s] |= masks.freq_flags[f];
+            masks.time_flags[s] |= masks.time_flags[f];
         }
     }
     Ok(())
@@ -430,7 +380,7 @@ pub(super) fn fit_tfcrop_groups(
 
 pub(super) fn extend_tfcrop_groups(
     groups: &[(Option<i32>, Vec<Sample>)],
-    samples: &[Sample],
+    _samples: &[Sample],
     flags: &BTreeMap<usize, ArrayD<bool>>,
     selected_channels: bool,
     correlations: Option<&TfcropCorrelations>,
@@ -440,16 +390,9 @@ pub(super) fn extend_tfcrop_groups(
         .filter(|selection| selection.restrict_extension)
         .map(|_| modified.to_vec());
     let mask = restricted_mask.as_deref_mut().unwrap_or(modified);
-    if selected_channels {
-        for (_, group) in groups {
-            extend_tfcrop_selected_channels(group, flags, mask);
-        }
-    } else {
-        extend_autoflag_grouped(
-            groups.iter().map(|(_, group)| group.as_slice()),
-            samples,
-            mask,
-        );
+    let fit_flags = selected_channels.then_some(flags);
+    for (_, group) in groups {
+        super::dense_extend::extend_autoflag_group_dense(group, fit_flags, mask, 0);
     }
     if let Some((selection, extended)) = correlations.zip(restricted_mask) {
         for (description, group) in groups {
@@ -477,6 +420,26 @@ pub(super) fn tfcrop_series(
     model_roundoff: &[f32],
     roundoff: &mut [f32],
 ) -> Option<TfcropSeries> {
+    tfcrop_series_with_offset(
+        planes,
+        projection,
+        metric,
+        modified,
+        model_roundoff,
+        roundoff,
+        0,
+    )
+}
+
+pub(super) fn tfcrop_series_with_offset(
+    planes: &[Vec<Sample>],
+    projection: ClipProjection,
+    metric: Option<ClipMetric>,
+    modified: &[bool],
+    model_roundoff: &[f32],
+    roundoff: &mut [f32],
+    base_offset: usize,
+) -> Option<TfcropSeries> {
     let plane = |plane| planes.iter().find(|samples| samples[0].corr == plane);
     let (first, second) = match projection {
         ClipProjection::Stored(first) => (plane(first)?, None),
@@ -497,27 +460,41 @@ pub(super) fn tfcrop_series(
     });
     for original in first {
         let mut sample = *original;
-        sample.flag = sample_is_modified(original, modified);
-        let mut value = Complex64::new(sample.real, sample.imag);
-        let mut uncertainty = model_roundoff.get(sample.index).copied().unwrap_or(0.0);
+        let orig_slot = original.index.saturating_sub(base_offset);
+        sample.flag = original.flag || modified.get(orig_slot).copied().unwrap_or(false);
+        let uncertainty = model_roundoff.get(sample.index).copied().unwrap_or(0.0);
         if let Some((lookup, combine)) = &second {
             let Some(other) = lookup.get(&(sample.row, sample.chan)) else {
                 continue;
             };
-            value = combine.apply64(value, Complex64::new(other.real, other.imag));
+            let value = combine.apply64(
+                Complex64::new(sample.real, sample.imag),
+                Complex64::new(other.real, other.imag),
+            );
             sample.real = value.re;
             sample.imag = value.im;
-            sample.flag |= sample_is_modified(other, modified);
-            uncertainty =
+            let other_slot = other.index.saturating_sub(base_offset);
+            sample.flag |= other.flag || modified.get(other_slot).copied().unwrap_or(false);
+            let uncertainty =
                 (uncertainty + model_roundoff.get(other.index).copied().unwrap_or(0.0)) * 0.5;
             series.pairs.push((sample.index, other.index));
-        }
-        if let Some(metric) = metric {
-            sample.amp = metric.apply64(value);
-            if let Some(bound) = roundoff.get_mut(sample.index) {
+            if let Some(metric) = metric {
+                sample.amp = metric.apply64(value);
+                if let Some(bound) = roundoff.get_mut(orig_slot) {
+                    *bound = tfcrop_metric_roundoff(metric, value, uncertainty);
+                }
+            } else if let Some(bound) = roundoff.get_mut(orig_slot) {
+                *bound = uncertainty;
+            }
+        } else if let Some(metric) = metric {
+            let value = Complex64::new(sample.real, sample.imag);
+            if metric != ClipMetric::Amplitude {
+                sample.amp = metric.apply64(value);
+            }
+            if let Some(bound) = roundoff.get_mut(orig_slot) {
                 *bound = tfcrop_metric_roundoff(metric, value, uncertainty);
             }
-        } else if let Some(bound) = roundoff.get_mut(sample.index) {
+        } else if let Some(bound) = roundoff.get_mut(orig_slot) {
             *bound = uncertainty;
         }
         series.samples.push(sample);
@@ -869,6 +846,7 @@ impl Default for TfcropOptions {
 pub(super) struct TfcropArithmetic<'a> {
     pub(super) casa_arithmetic: bool,
     pub(super) model_roundoff: &'a [f32],
+    pub(super) base_offset: usize,
 }
 
 pub(super) fn tfcrop_fit_base_and_flag(
@@ -883,6 +861,7 @@ pub(super) fn tfcrop_fit_base_and_flag(
     let TfcropArithmetic {
         casa_arithmetic,
         model_roundoff,
+        base_offset,
     } = arithmetic;
     if samples.is_empty() {
         return;
@@ -928,14 +907,15 @@ pub(super) fn tfcrop_fit_base_and_flag(
         let mut sum = 0.0f32;
         let mut count = 0usize;
         for i1 in 0..n1 {
-            if let Some(sample) = sample_at(i0, i1)
-                && !sample_is_modified(sample, modified)
-            {
-                sum += tfcrop_value(sample);
-                if let Some(roundoff) = &mut avg_roundoff {
-                    roundoff[i0] += model_roundoff.get(sample.index).copied().unwrap_or(0.0);
+            if let Some(sample) = sample_at(i0, i1) {
+                let slot = sample.index - base_offset;
+                if !(sample.flag || modified[slot]) {
+                    sum += tfcrop_value(sample);
+                    if let Some(roundoff) = &mut avg_roundoff {
+                        roundoff[i0] += model_roundoff.get(sample.index).copied().unwrap_or(0.0);
+                    }
+                    count += 1;
                 }
-                count += 1;
             }
         }
         if count > 0 {
@@ -979,15 +959,17 @@ pub(super) fn tfcrop_fit_base_and_flag(
             .filter(|bound| bound.is_finite())
             .fold(0.0, f32::max)
     });
+    let mut normalized = vec![0.0f32; n0];
+    let mut flags = vec![false; n0];
     for i1 in 0..n1 {
-        let mut normalized = vec![0.0f32; n0];
-        let mut flags = vec![false; n0];
+        normalized.fill(0.0);
         if let Some(roundoff) = &mut normalized_roundoff {
             roundoff.fill(0.0);
         }
         for i0 in 0..n0 {
             if let Some(sample) = sample_at(i0, i1) {
-                flags[i0] = sample_is_modified(sample, modified);
+                let slot = sample.index - base_offset;
+                flags[i0] = sample.flag || modified[slot];
                 if !flags[i0] && (casa_arithmetic || avg_fit[i0].abs() > f32::EPSILON) {
                     let fit = avg_fit[i0];
                     normalized[i0] = tfcrop_value(sample) / fit;
@@ -1042,11 +1024,12 @@ pub(super) fn tfcrop_fit_base_and_flag(
             if !flagged {
                 continue;
             }
-            if let Some(sample) = sample_at(i0, i1)
-                && !modified[sample.index]
-            {
-                modified[sample.index] = true;
-                direction_flags[sample.index] = true;
+            if let Some(sample) = sample_at(i0, i1) {
+                let slot = sample.index - base_offset;
+                if !modified[slot] {
+                    modified[slot] = true;
+                    direction_flags[slot] = true;
+                }
             }
         }
     }
@@ -1104,10 +1087,6 @@ pub(super) fn tfcrop_value(sample: &Sample) -> f32 {
     sample.amp as f32
 }
 
-pub(super) fn sample_is_modified(sample: &Sample, modified: &[bool]) -> bool {
-    sample.flag || modified.get(sample.index).copied().unwrap_or(false)
-}
-
 #[inline(always)]
 pub(crate) fn tfcrop_fit_piecewise_poly(
     data: &[f32],
@@ -1117,28 +1096,34 @@ pub(crate) fn tfcrop_fit_piecewise_poly(
     casa_arithmetic: bool,
 ) -> Vec<f32> {
     let mut tdata = data.to_vec();
-    for i in 0..tdata.len() {
+    let n = tdata.len();
+    let (mut last_nz, mut next_nz, mut scan) = (None, None, 1usize);
+    for i in 0..n {
         if tdata[i] != 0.0 {
+            last_nz = Some(i);
             continue;
         }
+        if scan <= i {
+            scan = i + 1;
+        }
+        if next_nz.is_none_or(|r| r <= i) {
+            next_nz = (scan..n).find(|&idx| tdata[idx] != 0.0);
+            scan = next_nz.map_or(n, |r| r + 1);
+        }
         if i == 0 {
-            if let Some((index, _)) = tdata
-                .iter()
-                .enumerate()
-                .skip(1)
-                .find(|(_, value)| **value != 0.0)
-            {
-                tdata[i] = tdata[index];
+            if let Some(right) = next_nz {
+                tdata[i] = tdata[right];
             }
         } else {
-            let left = (0..=i).rev().find(|index| tdata[*index] != 0.0);
-            let right = (i + 1..tdata.len()).find(|index| tdata[*index] != 0.0);
-            match (left, right) {
+            match (last_nz, next_nz) {
                 (Some(left), Some(right)) => tdata[i] = (tdata[left] + tdata[right]) / 2.0,
                 (Some(left), None) => tdata[i] = tdata[left],
                 (None, Some(right)) => tdata[i] = tdata[right],
                 (None, None) => {}
             }
+        }
+        if tdata[i] != 0.0 {
+            last_nz = Some(i);
         }
     }
     for (index, value) in tdata.iter().enumerate() {
@@ -1161,6 +1146,7 @@ pub(crate) fn tfcrop_fit_piecewise_poly(
         let piece_size = tdata.len() / npieces;
         let leftover = tdata.len() % npieces;
         let leftover_front = leftover / 2;
+        let mut cached_line_stats: Option<(f32, f32)> = None;
         for piece in 0..npieces {
             let (left, right) = if npieces > 1 {
                 let mut left = leftover_front + piece * piece_size;
@@ -1177,9 +1163,22 @@ pub(crate) fn tfcrop_fit_piecewise_poly(
                 (0, tdata.len() - 1)
             };
             if degree == 1 {
-                tfcrop_line_fit(&tdata, flag, &mut fitted, left, right, casa_arithmetic);
+                let (mean, sd) = *cached_line_stats.get_or_insert_with(|| {
+                    let mean = tfcrop_mean(&tdata, flag);
+                    (mean, tfcrop_std_about_mean(&tdata, flag, mean))
+                });
+                tfcrop_line_fit_with_stats(
+                    &tdata,
+                    flag,
+                    &mut fitted,
+                    left,
+                    right,
+                    casa_arithmetic,
+                    mean,
+                    sd,
+                );
             } else {
-                tfcrop_poly_fit(
+                tfcrop_poly_fit_with_stats(
                     &tdata,
                     flag,
                     &mut fitted,
@@ -1187,6 +1186,7 @@ pub(crate) fn tfcrop_fit_piecewise_poly(
                     right,
                     degree,
                     casa_arithmetic,
+                    &mut cached_line_stats,
                 );
             }
         }
@@ -1217,6 +1217,7 @@ pub(crate) fn tfcrop_fit_piecewise_poly(
     fitted
 }
 
+#[cfg(test)]
 pub(super) fn tfcrop_line_fit(
     data: &[f32],
     flag: &[bool],
@@ -1227,6 +1228,20 @@ pub(super) fn tfcrop_line_fit(
 ) {
     let mean = tfcrop_mean(data, flag);
     let sd = tfcrop_std_about_mean(data, flag, mean);
+    tfcrop_line_fit_with_stats(data, flag, fit, left, right, casa_arithmetic, mean, sd);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tfcrop_line_fit_with_stats(
+    data: &[f32],
+    flag: &[bool],
+    fit: &mut [f32],
+    left: usize,
+    right: usize,
+    casa_arithmetic: bool,
+    mean: f32,
+    sd: f32,
+) {
     if !casa_arithmetic && (!sd.is_finite() || sd <= f32::EPSILON) {
         for fitted in fit.iter_mut().take(right + 1).skip(left) {
             *fitted = mean;
@@ -1273,6 +1288,7 @@ pub(super) fn tfcrop_line_fit(
     }
 }
 
+#[cfg(test)]
 pub(super) fn tfcrop_poly_fit(
     data: &[f32],
     flag: &[bool],
@@ -1281,6 +1297,30 @@ pub(super) fn tfcrop_poly_fit(
     right: usize,
     degree: usize,
     casa_arithmetic: bool,
+) {
+    let mut cached_line_stats = None;
+    tfcrop_poly_fit_with_stats(
+        data,
+        flag,
+        fit,
+        left,
+        right,
+        degree,
+        casa_arithmetic,
+        &mut cached_line_stats,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tfcrop_poly_fit_with_stats(
+    data: &[f32],
+    flag: &[bool],
+    fit: &mut [f32],
+    left: usize,
+    right: usize,
+    degree: usize,
+    casa_arithmetic: bool,
+    cached_line_stats: &mut Option<(f32, f32)>,
 ) {
     // CASA's LinearFit forms a small normal system before solving it. The
     // degrees used by the CASA-shaped fit need only three or four terms.
@@ -1303,12 +1343,19 @@ pub(super) fn tfcrop_poly_fit(
             (basis, f64::from(data[index]), 1.0)
         })
         .collect::<Vec<_>>();
+    let mut fallback = || {
+        let (mean, sd) = *cached_line_stats.get_or_insert_with(|| {
+            let mean = tfcrop_mean(data, flag);
+            (mean, tfcrop_std_about_mean(data, flag, mean))
+        });
+        tfcrop_line_fit_with_stats(data, flag, fit, left, right, casa_arithmetic, mean, sd);
+    };
     if rows.len() <= degree {
-        tfcrop_line_fit(data, flag, fit, left, right, casa_arithmetic);
+        fallback();
         return;
     }
     let Some(solution) = solve_weighted_least_squares(&rows, degree + 1) else {
-        tfcrop_line_fit(data, flag, fit, left, right, casa_arithmetic);
+        fallback();
         return;
     };
     for (i, fitted) in fit.iter_mut().enumerate().take(right + 1).skip(left) {
@@ -1334,7 +1381,10 @@ pub(super) fn tfcrop_casa_poly_fit<const N: usize>(
     for index in (left..=right).filter(|&index| !flag[index]) {
         let sample = f64::from(data[index]);
         let x = index as f64 + 1.0;
-        let powers = std::array::from_fn::<_, N, _>(|power| x.powi(power as i32));
+        let mut powers = [1.0f64; N];
+        for i in 1..N {
+            powers[i] = powers[i - 1] * x;
+        }
         for (column, &value) in powers.iter().enumerate() {
             known[column] += value * sample;
             for (other, &factor) in powers.iter().enumerate().skip(column) {
@@ -1353,12 +1403,13 @@ pub(super) fn tfcrop_casa_poly_fit<const N: usize>(
     for (index, value) in fit.iter_mut().enumerate().take(right + 1).skip(left) {
         let x = index as f64 + 1.0;
         // FlagAgentTimeFreqCrop::polyFit rounds each sum to Float.
-        *value = solution
-            .iter()
-            .enumerate()
-            .fold(0.0f32, |sum, (power, coefficient)| {
-                (f64::from(sum) + coefficient * x.powi(power as i32)) as f32
-            });
+        let mut xp = 1.0f64;
+        let mut sum = 0.0f32;
+        for &coefficient in &solution {
+            sum = (f64::from(sum) + coefficient * xp) as f32;
+            xp *= x;
+        }
+        *value = sum;
     }
     true
 }
@@ -1418,11 +1469,17 @@ pub(crate) fn median_in_place(values: &mut [f64]) -> f64 {
     if values.is_empty() {
         return 0.0;
     }
-    values.sort_by(f64::total_cmp);
     let mid = values.len() / 2;
+    let (_, upper, _) = values.select_nth_unstable_by(mid, f64::total_cmp);
+    let upper_val = *upper;
     if values.len().is_multiple_of(2) {
-        (values[mid - 1] + values[mid]) / 2.0
+        let lower_val = values[..mid]
+            .iter()
+            .copied()
+            .max_by(f64::total_cmp)
+            .expect("non-empty lower half");
+        (lower_val + upper_val) / 2.0
     } else {
-        values[mid]
+        upper_val
     }
 }

@@ -13,6 +13,24 @@ use super::clip_models::ClipModels;
 use super::{FlagDataColumn, FlaggingError, checked_row_data};
 use casa_ms::MeasurementSet;
 
+/// Stored visibility column (plus optional physical model column to subtract inline)
+/// eligible for ascending-row packed `Complex32` tile scans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PackedVisColumns {
+    pub(super) primary: &'static str,
+    pub(super) subtract: Option<&'static str>,
+}
+
+#[cfg(test)]
+impl PackedVisColumns {
+    pub(super) const fn single(primary: &'static str) -> Self {
+        Self {
+            primary,
+            subtract: None,
+        }
+    }
+}
+
 pub(super) struct ClipColumns {
     primary: ClipColumn,
     subtract: Option<&'static str>,
@@ -152,6 +170,24 @@ impl ClipColumns {
                 .average_weights
                 .as_ref()
                 .is_some_and(|weights| weights.scalar_fallback.is_some())
+    }
+
+    /// Direct stored visibility column (with optional physical `MODEL_DATA` subtraction)
+    /// when no virtual model, scalar fallback, or channel averaging is configured.
+    pub(super) fn packed_vis_columns(&self) -> Option<PackedVisColumns> {
+        if self.models.is_none()
+            && !self.average
+            && self.primary.scalar_fallback.is_none()
+            && matches!(self.primary.name, "DATA" | "CORRECTED_DATA" | "MODEL_DATA")
+            && self.subtract.is_none_or(|name| name == "MODEL_DATA")
+        {
+            Some(PackedVisColumns {
+                primary: self.primary.name,
+                subtract: self.subtract,
+            })
+        } else {
+            None
+        }
     }
 
     pub(super) fn prepare_spectrum_fallbacks(

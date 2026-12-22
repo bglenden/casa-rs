@@ -30,6 +30,23 @@ use casa_ms::observation_io::{OpenOptions, is_msv4_store, open};
 
 const SECONDS_PER_DAY: f64 = 86_400.0;
 
+/// Maximum lockstep read batch size for MSv2 concatenation (`64 MiB`).
+///
+/// Larger batches amortize per-batch row/metadata reads and tiled writes.
+/// Scaling by `memory_bytes / 16` (floored at the previous `16 MiB` when
+/// `memory_bytes / 8` allows) keeps `CreationPlan`'s writing charge — which
+/// includes `stored_weights` scratch at ~2.6×–3.8× visibility payload — well
+/// below the admitted budget so tiled MAIN writers stay band-buffered.
+const CONCAT_BATCH_BYTES: usize = 64 << 20;
+const CONCAT_BATCH_MIN_CAP_BYTES: usize = 16 << 20;
+
+pub(super) fn concat_batch_bytes(memory_bytes: usize) -> usize {
+    (memory_bytes / 16)
+        .max(CONCAT_BATCH_MIN_CAP_BYTES)
+        .min(memory_bytes / 8)
+        .min(CONCAT_BATCH_BYTES)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConcatFormat {
     Msv2,
@@ -171,7 +188,7 @@ fn write_msv2(
         data_groups: None,
         // Inspect individual losses below before allowing publication.
         accept: LossKind::ALL.to_vec(),
-        batch_bytes: (16 << 20).min(memory_bytes / 8),
+        batch_bytes: concat_batch_bytes(memory_bytes),
         memory_bytes,
         padding: PaddingRows::Omitted,
         tolerance,

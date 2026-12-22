@@ -3,6 +3,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
+use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
 
 use casa_core::ScalarValue;
@@ -84,16 +85,27 @@ impl StreamedScalarValues<'_> {
     }
 
     /// Write the construction records of cells `range` to the start of
-    /// `out`, which must hold them; returns their length in bytes.
-    fn encode(&self, range: std::ops::Range<usize>, out: &mut [u8]) -> usize {
-        fn records<const N: usize>(values: impl Iterator<Item = [u8; N]>, out: &mut [u8]) -> usize {
-            let mut length = 0;
-            for (payload, record) in values.zip(out.chunks_exact_mut(N + 1)) {
-                record[0] = 1;
-                record[1..].copy_from_slice(&payload);
-                length += N + 1;
+    /// `out`, which must hold them, and return the initialized prefix.
+    fn encode<'a>(
+        &self,
+        range: std::ops::Range<usize>,
+        out: &'a mut [MaybeUninit<u8>],
+    ) -> &'a [u8] {
+        fn records<const N: usize>(
+            values: impl Iterator<Item = [u8; N]>,
+            out: &mut [MaybeUninit<u8>],
+        ) -> &[u8] {
+            let mut written = 0;
+            for payload in values {
+                let record = &mut out[written..written + N + 1];
+                record[0].write(1);
+                for (dst, byte) in record[1..].iter_mut().zip(payload) {
+                    dst.write(byte);
+                }
+                written += N + 1;
             }
-            length
+            // SAFETY: every byte in `out[..written]` was written by the loop above.
+            unsafe { std::slice::from_raw_parts(out.as_ptr().cast::<u8>(), written) }
         }
         match self {
             Self::Bool(values) => records(values[range].iter().map(|&v| [u8::from(v)]), out),
@@ -152,8 +164,8 @@ pub struct StreamingScalarColumnWriter {
 #[doc(hidden)]
 pub const STREAMING_SCALAR_COLUMN_BUFFER_BYTES: usize = 64 * 1024;
 
-/// Cells a bulk append encodes per write, in a buffer on the stack.
-const CHUNK_CELLS: usize = 256;
+/// Cells a bulk append encodes per write, in an uninitialized stack buffer.
+const CHUNK_CELLS: usize = 1024;
 
 /// Bytes of [`CHUNK_CELLS`] records of the widest type.
 const CHUNK_BYTES: usize = CHUNK_CELLS * StreamedScalarType::Float64.record_bytes();
@@ -213,12 +225,15 @@ impl StreamingScalarColumnWriter {
             )));
         }
         self.reserve_rows(values.len())?;
-        let mut chunk = [0u8; CHUNK_BYTES];
+        if values.is_empty() {
+            return Ok(());
+        }
+        let mut chunk = [MaybeUninit::<u8>::uninit(); CHUNK_BYTES];
         let mut first = 0;
         while first < values.len() {
             let end = values.len().min(first + CHUNK_CELLS);
-            let length = values.encode(first..end, &mut chunk);
-            self.write(&chunk[..length])?;
+            let encoded = values.encode(first..end, &mut chunk);
+            self.write(encoded)?;
             first = end;
         }
         self.rows_written += values.len();
@@ -234,14 +249,37 @@ impl StreamingScalarColumnWriter {
         let record = self.record(value.as_ref())?;
         let record = &record[..self.scalar_type.record_bytes()];
         self.reserve_rows(count)?;
-        let mut chunk = [0u8; CHUNK_BYTES];
-        for copy in chunk.chunks_exact_mut(record.len()).take(count) {
-            copy.copy_from_slice(record);
+        if count == 0 {
+            return Ok(());
         }
+        if count == 1 {
+            self.write(record)?;
+            self.rows_written += 1;
+            return Ok(());
+        }
+        let fill_cells = count.min(CHUNK_CELLS);
+        let fill_bytes = fill_cells * record.len();
+        let mut chunk = [MaybeUninit::<u8>::uninit(); CHUNK_BYTES];
+        let initialized = {
+            let base = chunk.as_mut_ptr().cast::<u8>();
+            let mut filled = record.len();
+            // SAFETY: `record` and `chunk` do not overlap, and
+            // `0 < record.len() <= fill_bytes <= CHUNK_BYTES`. Doubling copies
+            // only from the initialized prefix `[0..filled)` into `[filled..filled+step)`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(record.as_ptr(), base, record.len());
+                while filled < fill_bytes {
+                    let step = filled.min(fill_bytes - filled);
+                    std::ptr::copy_nonoverlapping(base, base.add(filled), step);
+                    filled += step;
+                }
+                std::slice::from_raw_parts(base, fill_bytes)
+            }
+        };
         let mut remaining = count;
         while remaining > 0 {
-            let cells = remaining.min(CHUNK_CELLS);
-            self.write(&chunk[..cells * record.len()])?;
+            let cells = remaining.min(fill_cells);
+            self.write(&initialized[..cells * record.len()])?;
             remaining -= cells;
         }
         self.rows_written += count;

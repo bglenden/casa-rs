@@ -361,7 +361,45 @@ impl GainGrid {
         }
     }
 
+    pub(super) fn as_fortran_slices(&self) -> Option<(&[Complex32], &[bool])> {
+        let vals_ok = match self.values.ndim() {
+            1 => self.values.strides()[0] == 1,
+            2 => {
+                self.values.strides()[0] == 1
+                    && usize::try_from(self.values.strides()[1]) == Ok(self.receptor_count)
+            }
+            _ => false,
+        };
+        let flags_ok = match self.flags.ndim() {
+            1 => self.flags.strides()[0] == 1,
+            2 => {
+                self.flags.strides()[0] == 1
+                    && usize::try_from(self.flags.strides()[1]) == Ok(self.receptor_count)
+            }
+            _ => false,
+        };
+        if !vals_ok || !flags_ok {
+            return None;
+        }
+        Some((
+            self.values.as_slice_memory_order()?,
+            self.flags.as_slice_memory_order()?,
+        ))
+    }
+
+    #[inline]
     pub(super) fn value_at(&self, receptor: usize, channel: usize) -> Complex32 {
+        if self.values.strides()[0] == 1
+            && let Some(slice) = self.values.as_slice_memory_order()
+        {
+            return match self.values.ndim() {
+                1 => slice[receptor],
+                2 if usize::try_from(self.values.strides()[1]) == Ok(self.receptor_count) => {
+                    slice[receptor + channel * self.receptor_count]
+                }
+                _ => self.values[[receptor, channel]],
+            };
+        }
         match self.values.ndim() {
             1 => self.values[[receptor]],
             2 => self.values[[receptor, channel]],
@@ -369,7 +407,19 @@ impl GainGrid {
         }
     }
 
+    #[inline]
     pub(super) fn flag_at(&self, receptor: usize, channel: usize) -> bool {
+        if self.flags.strides()[0] == 1
+            && let Some(slice) = self.flags.as_slice_memory_order()
+        {
+            return match self.flags.ndim() {
+                1 => slice[receptor],
+                2 if usize::try_from(self.flags.strides()[1]) == Ok(self.receptor_count) => {
+                    slice[receptor + channel * self.receptor_count]
+                }
+                _ => self.flags[[receptor, channel]],
+            };
+        }
         match self.flags.ndim() {
             1 => self.flags[[receptor]],
             2 => self.flags[[receptor, channel]],
@@ -449,7 +499,7 @@ impl DelayGrid {
         })
     }
 
-    fn value_at(&self, receptor: usize, channel: usize) -> f32 {
+    pub(super) fn value_at(&self, receptor: usize, channel: usize) -> f32 {
         match self.values_ns.ndim() {
             1 => self.values_ns[[receptor]],
             2 => self.values_ns[[receptor, channel.min(self.channel_count.saturating_sub(1))]],
@@ -457,7 +507,7 @@ impl DelayGrid {
         }
     }
 
-    fn flag_at(&self, receptor: usize, channel: usize) -> bool {
+    pub(super) fn flag_at(&self, receptor: usize, channel: usize) -> bool {
         match self.flags.ndim() {
             1 => self.flags[[receptor]],
             2 => self.flags[[receptor, channel.min(self.channel_count.saturating_sub(1))]],

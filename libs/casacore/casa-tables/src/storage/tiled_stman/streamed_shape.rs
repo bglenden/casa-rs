@@ -264,6 +264,22 @@ impl StreamingTiledShapeWriter {
                 .iter_mut()
                 .for_each(DirectShapeCubeWriter::buffer_bands);
             working_bytes += band_bytes;
+            let mut candidates: Vec<(usize, usize)> = cubes
+                .iter()
+                .enumerate()
+                .filter(|(_, cube)| cube.is_multi_band())
+                .map(|(idx, cube)| (idx, cube.planned_bytes()))
+                .collect();
+            candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
+            for (idx, _) in candidates {
+                let spare_bytes = cubes[idx].band_bytes();
+                if shape_cube::buffered_bytes(working_bytes, spare_bytes, row_count)
+                    <= memory_budget_bytes
+                    && cubes[idx].enable_double_buffer()?
+                {
+                    working_bytes += spare_bytes;
+                }
+            }
         }
 
         Ok(Self {
@@ -501,8 +517,7 @@ impl StreamingTiledShapeWriter {
                 )));
             }
             if cube.rows_written == 0 {
-                drop(cube.file);
-                std::fs::remove_file(&cube.temp_data_path)?;
+                cube.discard()?;
                 continue;
             }
             let row_tile_count = cube.rows_written.div_ceil(cube.rows_per_tile);
@@ -514,9 +529,9 @@ impl StreamingTiledShapeWriter {
                         "streamed TiledShape final file size overflows usize".to_string(),
                     )
                 })?;
-            cube.finish_band()?;
-            cube.file.flush()?;
-            cube.file.set_len(actual_bytes_written as u64)?;
+            let mut file = cube.finish_file()?;
+            file.flush()?;
+            file.set_len(actual_bytes_written as u64)?;
             remapped_cube_indices[old_cube_index + 1] = (cubes.len() + 1) as u32;
             cubes.push(DirectShapeCubePayload {
                 temp_data_path: cube.temp_data_path,

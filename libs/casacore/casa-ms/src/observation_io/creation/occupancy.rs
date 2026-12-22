@@ -161,6 +161,10 @@ impl Combination {
 /// any weight is.
 pub(super) struct Grids {
     combinations: Vec<Combination>,
+    /// Precomputed MSv2 acquisition counts for partitions whose contributors
+    /// are all MSv2 when padding is omitted, avoiding reading `WEIGHTS` or
+    /// re-reading `INTERVAL`.
+    msv2_counts: Vec<Option<Result<usize, ObservationError>>>,
     /// The bytes admitted for the combinations, released once the rows
     /// are counted.
     combined_bytes: usize,
@@ -185,6 +189,7 @@ fn combination_bytes(times: usize) -> usize {
 pub(super) fn grids(
     inputs: &[Input],
     combined: &Combined,
+    padding: PaddingRows,
     ledger: &mut Ledger,
 ) -> Result<Grids, ObservationError> {
     let output = &combined.catalogue;
@@ -192,6 +197,7 @@ pub(super) fn grids(
     let count = output.partitions.len();
     let mut read = Grids {
         combinations: Vec::with_capacity(count),
+        msv2_counts: Vec::with_capacity(count),
         combined_bytes: 0,
         intervals: Vec::with_capacity(count),
         cells: Vec::with_capacity(count),
@@ -240,8 +246,25 @@ pub(super) fn grids(
         let bytes = combination_bytes(grids.iter().map(|grid| grid.times_s.len()).sum());
         ledger.admit("a partition's combined times", bytes)?;
         read.combined_bytes += bytes;
-        read.combinations
-            .push(Combination::new(&grids, &identities)?);
+        let combination = Combination::new(&grids, &identities)?;
+        let msv2_count = if padding == PaddingRows::Omitted
+            && contributors
+                .iter()
+                .all(|(input, _)| inputs[*input].msv2().is_some())
+        {
+            Some(count_msv2_acquisitions(
+                inputs,
+                combined,
+                (contributors, &output.partitions[index].baselines),
+                &combination,
+                &grids,
+                ledger,
+            ))
+        } else {
+            None
+        };
+        read.msv2_counts.push(msv2_count);
+        read.combinations.push(combination);
         drop((grids, identities));
         ledger.release(held);
     }
@@ -269,14 +292,19 @@ impl Grids {
                 .iter()
                 .zip(&self.combinations)
                 .zip(&combined.catalogue.partitions)
-                .map(|((contributors, combination), entry)| {
-                    acquisitions(
-                        inputs,
-                        combined,
-                        (contributors, &entry.baselines),
-                        combination,
-                        (budget, &mut *ledger),
-                    )
+                .zip(self.msv2_counts)
+                .map(|(((contributors, combination), entry), precomputed)| {
+                    if let Some(result) = precomputed {
+                        result
+                    } else {
+                        acquisitions(
+                            inputs,
+                            combined,
+                            (contributors, &entry.baselines),
+                            combination,
+                            (budget, &mut *ledger),
+                        )
+                    }
                 })
                 .collect::<Result<_, _>>()?,
         };
@@ -329,6 +357,122 @@ fn one_interval(grids: &[TimeBaselineGrid]) -> Result<f64, ObservationError> {
     Ok(first)
 }
 
+fn count_msv2_acquisitions(
+    inputs: &[Input],
+    combined: &Combined,
+    (contributors, baselines): (
+        &[(usize, casa_observation::PartitionId)],
+        &[OrderedBaseline],
+    ),
+    combination: &Combination,
+    grids: &[TimeBaselineGrid],
+    ledger: &mut Ledger,
+) -> Result<usize, ObservationError> {
+    let cells = combination.times.len() * baselines.len();
+    let words = if contributors.len() > 1 {
+        cells.div_ceil(64)
+    } else {
+        0
+    };
+    ledger.during("a partition's acquired cells", words * 8, |_| {
+        let mut filled = vec![0_u64; words];
+        let mut count = 0;
+        for (position, ((input, id), grid)) in contributors.iter().zip(grids).enumerate() {
+            let source = inputs[*input].msv2().expect("checked MSv2 contributor");
+            let map = &combined.rows[*input];
+            count += msv2_grid_contributor(
+                (source, *id, grid),
+                (combination, baselines, map),
+                &mut filled,
+                (&contributors[..position], *input),
+            )?;
+        }
+        Ok(count)
+    })
+}
+
+fn msv2_grid_contributor(
+    (source, id, grid): (
+        &crate::observation_io::Msv2Observation,
+        casa_observation::PartitionId,
+        &TimeBaselineGrid,
+    ),
+    (combination, baselines, map): (&Combination, &[OrderedBaseline], &RowMap),
+    filled: &mut [u64],
+    (earlier, input): (&[(usize, casa_observation::PartitionId)], usize),
+) -> Result<usize, ObservationError> {
+    let view = source.grid_view(id);
+    if filled.is_empty() {
+        return Ok(view.rows);
+    }
+    let width = view.baselines.len();
+    let mut count = 0;
+    for t in 0..view.times_s.len() {
+        let stored_time = seconds(grid, t);
+        let time = combination.time(stored_time)?;
+        let row_cells = &view.cells[t * width..(t + 1) * width];
+        for (&baseline, &row) in view.baselines.iter().zip(row_cells) {
+            if row == crate::observation_io::msv2::NO_GRID_ROW {
+                continue;
+            }
+            count += 1;
+            mark_acquired_at_time(
+                time,
+                baseline,
+                (combination, baselines, map),
+                filled,
+                (earlier, input),
+            )?;
+        }
+    }
+    Ok(count)
+}
+
+fn mark_acquired_cell(
+    stored_time: f64,
+    baseline: OrderedBaseline,
+    (combination, baselines, map): (&Combination, &[OrderedBaseline], &RowMap),
+    filled: &mut [u64],
+    (earlier, input): (&[(usize, casa_observation::PartitionId)], usize),
+) -> Result<(), ObservationError> {
+    if filled.is_empty() {
+        return Ok(());
+    }
+    let time = combination.time(stored_time)?;
+    mark_acquired_at_time(
+        time,
+        baseline,
+        (combination, baselines, map),
+        filled,
+        (earlier, input),
+    )
+}
+
+fn mark_acquired_at_time(
+    time: usize,
+    baseline: OrderedBaseline,
+    (combination, baselines, map): (&Combination, &[OrderedBaseline], &RowMap),
+    filled: &mut [u64],
+    (earlier, input): (&[(usize, casa_observation::PartitionId)], usize),
+) -> Result<(), ObservationError> {
+    let (remapped, _) = map.baseline(baseline);
+    let b = baselines
+        .binary_search(&remapped)
+        .map_err(|_| request_error("a batch's baseline is not on its grid"))?;
+    let cell = time * baselines.len() + b;
+    let (word, bit) = (cell / 64, 1_u64 << (cell % 64));
+    if filled[word] & bit != 0 {
+        let earlier: Vec<usize> = earlier.iter().map(|(input, _)| *input).collect();
+        return Err(request_error(format!(
+            "input {input} acquires baseline {}-{} at {} s, which input(s) {earlier:?} \
+             also acquire; an MSv2 holds one row there",
+            remapped.antenna1.0, remapped.antenna2.0, combination.times[time]
+        )));
+    }
+    filled[word] |= bit;
+    Ok(())
+}
+
 /// The acquisitions of an output partition's `contributors`, whose
 /// combined grid is `combination` over its `baselines`: each contributor's
 /// weights read in batches of `budget` bytes, and a cell acquired twice
@@ -359,6 +503,24 @@ fn acquisitions(
             let groups = [placement.groups[0].clone()];
             let source = &inputs[*input];
             let observation = source.observation();
+            if let Some(msv2) = source.msv2() {
+                let times = Sizing::of(observation, *id, &groups, WEIGHTS)?.times;
+                let bytes = grid_bytes(
+                    times,
+                    observation.catalogue().partition(*id).baselines.len(),
+                );
+                ledger.during("a partition's grids", bytes, |_| {
+                    let grid = observation.grid(*id, &groups[0])?;
+                    count += msv2_grid_contributor(
+                        (msv2, *id, &grid),
+                        (combination, baselines, map),
+                        &mut filled,
+                        (&contributors[..position], *input),
+                    )?;
+                    Ok(())
+                })?;
+                continue;
+            }
             let sizing = Sizing::of(observation, *id, &groups, WEIGHTS)?;
             let batch = sizing.times_per_batch(budget, None) * sizing.integration();
             ledger.during("a weights batch", batch, |_| {
@@ -405,34 +567,17 @@ fn contributor(
                     .time
                     .seconds_since(sample / batch.samples_per_time(), origin);
                 let baseline = batch.sample(sample).baseline;
-                let acquired = if let Some(source) = source.msv2() {
-                    source.main_row(id, stored_time, baseline).is_some()
-                } else {
-                    acquired(weights)?
-                };
-                if !acquired {
+                if !acquired(weights)? {
                     continue;
                 }
                 count += 1;
-                if filled.is_empty() {
-                    continue;
-                }
-                let time = combination.time(stored_time)?;
-                let (remapped, _) = map.baseline(baseline);
-                let b = baselines
-                    .binary_search(&remapped)
-                    .map_err(|_| request_error("a batch's baseline is not on its grid"))?;
-                let cell = time * baselines.len() + b;
-                let (word, bit) = (cell / 64, 1_u64 << (cell % 64));
-                if filled[word] & bit != 0 {
-                    let earlier: Vec<usize> = earlier.iter().map(|(input, _)| *input).collect();
-                    return Err(request_error(format!(
-                        "input {input} acquires baseline {}-{} at {} s, which input(s) {earlier:?} \
-                     also acquire; an MSv2 holds one row there",
-                        remapped.antenna1.0, remapped.antenna2.0, combination.times[time]
-                    )));
-                }
-                filled[word] |= bit;
+                mark_acquired_cell(
+                    stored_time,
+                    baseline,
+                    (combination, baselines, map),
+                    filled,
+                    (earlier, input),
+                )?;
             }
             Ok(())
         },

@@ -233,6 +233,7 @@ pub(super) fn for_each_apply_row_controlled(
                     skip_unavailable_terms: false,
                     trial: false,
                     parang_calwt: false,
+                    weight_factors_only: false,
                 },
                 plan,
                 &chain,
@@ -388,7 +389,54 @@ pub(super) fn applies_preview_weights(plan: &ApplyPlan, chain: &ApplyChain) -> b
             .any(|(table, loaded)| table.calwt && loaded.supports_calwt)
 }
 
-pub(super) fn shared_channel_flags(flags: &ArrayValue) -> Option<ArrayValue> {
+pub(crate) fn flags_already_shared(flags: &ArrayD<bool>) -> bool {
+    if flags.ndim() != 2 {
+        return false;
+    }
+    let corrs = flags.shape()[0];
+    if corrs <= 1 {
+        return true;
+    }
+    if flags.strides()[0] == 1
+        && usize::try_from(flags.strides()[1]) == Ok(corrs)
+        && let Some(slice) = flags.as_slice_memory_order()
+    {
+        return slice.chunks_exact(corrs).all(|chan| {
+            let first = chan[0];
+            chan[1..].iter().all(|&f| f == first)
+        });
+    }
+    flags.axis_iter(ndarray::Axis(1)).all(|chan| {
+        let first = chan[0];
+        chan.iter().skip(1).all(|&f| f == first)
+    })
+}
+
+pub(crate) fn shared_channel_flags_in_place(flags: &mut ArrayD<bool>) {
+    if flags.ndim() != 2 {
+        return;
+    }
+    let corrs = flags.shape()[0];
+    if corrs > 0
+        && flags.strides()[0] == 1
+        && usize::try_from(flags.strides()[1]) == Ok(corrs)
+        && let Some(slice) = flags.as_slice_memory_order_mut()
+    {
+        for chan in slice.chunks_exact_mut(corrs) {
+            if chan.iter().any(|&flag| flag) {
+                chan.fill(true);
+            }
+        }
+        return;
+    }
+    for mut channel in flags.axis_iter_mut(ndarray::Axis(1)) {
+        if channel.iter().any(|&flag| flag) {
+            channel.fill(true);
+        }
+    }
+}
+
+pub(crate) fn shared_channel_flags(flags: &ArrayValue) -> Option<ArrayValue> {
     let ArrayValue::Bool(flags) = flags else {
         return None;
     };
@@ -396,10 +444,6 @@ pub(super) fn shared_channel_flags(flags: &ArrayValue) -> Option<ArrayValue> {
         return None;
     }
     let mut flags = flags.clone();
-    for mut channel in flags.axis_iter_mut(ndarray::Axis(1)) {
-        if channel.iter().any(|&flag| flag) {
-            channel.fill(true);
-        }
-    }
+    shared_channel_flags_in_place(&mut flags);
     Some(ArrayValue::Bool(flags))
 }

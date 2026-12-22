@@ -68,6 +68,7 @@ pub(super) fn selected_rows(
     ms: &MeasurementSet,
     request: &FlagDataRequest,
     time_selection: FlagTimeSelection,
+    cache: Option<&mut casa_ms::selection::MsRowSelectionCache>,
 ) -> Result<SelectedFlagRows, FlaggingError> {
     let selection_error = |source| FlaggingError::MutateFlags {
         path: display_ms_path(ms),
@@ -86,41 +87,52 @@ pub(super) fn selected_rows(
         } => Some(initial_default_row),
         _ => None,
     };
-    let (rows, channel_ranges, missing_rows) = if request.casa_row_selection {
-        let resolved = resolve_flagdata_selection_with_system_budget(
-            ms,
-            &request.selection,
-            agent_default_row,
-        )
-        .map_err(selection_error)?;
-        let missing_rows = resolved.selected_rows.is_empty();
-        // CASA parses a one-command list's agent on the globally selected
-        // table, so omitted dates can differ from the initial global parse.
-        let agent_time = timerange
-            .filter(|_| time_selection == FlagTimeSelection::GlobalAndAgent)
-            .map(|text| time_on_globally_selected_rows(text, &resolved.selected_rows))
-            .transpose()
+    let (rows, channel_ranges, missing_rows) =
+        if request.casa_row_selection && time_selection != FlagTimeSelection::GlobalAndAgent {
+            let (rows, channel_ranges) = casa_ms::selection::resolve_flagdata_row_indices_cached(
+                ms,
+                &request.selection,
+                agent_default_row,
+                cache,
+            )
             .map_err(selection_error)?;
-        (
-            resolved
-                .selected_rows
-                .into_iter()
-                .filter(|row| {
-                    agent_time
-                        .as_ref()
-                        .is_none_or(|time| time.holds_agent_time(row.time_mjd_seconds))
-                })
-                .map(|row| row.row_index)
-                .collect(),
-            resolved.channel_selections,
-            missing_rows,
-        )
-    } else {
-        let rows = resolve_row_indices_with_system_budget(ms, &request.selection)
+            let missing_rows = rows.is_empty();
+            (rows, channel_ranges, missing_rows)
+        } else if request.casa_row_selection {
+            let resolved = resolve_flagdata_selection_with_system_budget(
+                ms,
+                &request.selection,
+                agent_default_row,
+            )
             .map_err(selection_error)?;
-        let missing_rows = rows.is_empty();
-        (rows, BTreeMap::new(), missing_rows)
-    };
+            let missing_rows = resolved.selected_rows.is_empty();
+            // CASA parses a one-command list's agent on the globally selected
+            // table, so omitted dates can differ from the initial global parse.
+            let agent_time = timerange
+                .filter(|_| time_selection == FlagTimeSelection::GlobalAndAgent)
+                .map(|text| time_on_globally_selected_rows(text, &resolved.selected_rows))
+                .transpose()
+                .map_err(selection_error)?;
+            (
+                resolved
+                    .selected_rows
+                    .into_iter()
+                    .filter(|row| {
+                        agent_time
+                            .as_ref()
+                            .is_none_or(|time| time.holds_agent_time(row.time_mjd_seconds))
+                    })
+                    .map(|row| row.row_index)
+                    .collect(),
+                resolved.channel_selections,
+                missing_rows,
+            )
+        } else {
+            let rows = resolve_row_indices_with_system_budget(ms, &request.selection)
+                .map_err(selection_error)?;
+            let missing_rows = rows.is_empty();
+            (rows, BTreeMap::new(), missing_rows)
+        };
     let field = request
         .selection
         .field

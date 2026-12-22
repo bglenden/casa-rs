@@ -7,7 +7,7 @@ use crate::solve::control::SolveControl;
 use casa_core::ArrayValue;
 use casa_ms::MeasurementSet;
 use casa_tables::{TableColumn, TableError};
-use ndarray::{ArrayD, Axis};
+use ndarray::{ArrayD, Axis, ShapeBuilder};
 
 use super::{
     BucketedRow, GainSolveCombine, GainSolveError, SolveBucketKey, SolveInputBatch, input_cell,
@@ -219,12 +219,40 @@ fn defined_cells(column: &TableColumn<'_>, rows: &[usize]) -> Result<Vec<bool>, 
         .collect())
 }
 
+/// Per-row solve weights. Scalar `SIGMA` rows with at most four correlations
+/// stay inline on the stack without allocating an `ArrayD<f32>`.
+pub(super) enum RowWeights {
+    Scalar { len: usize, values: [f32; 4] },
+    Array(ArrayD<f32>),
+}
+
+impl RowWeights {
+    pub(super) fn into_array(self) -> ArrayD<f32> {
+        match self {
+            Self::Scalar { len, values } => {
+                ArrayD::from_shape_vec(ndarray::IxDyn(&[len, 1]).f(), values[..len].to_vec())
+                    .expect("scalar weight shape")
+            }
+            Self::Array(arr) => arr,
+        }
+    }
+}
+
 pub(super) fn solve_weights(
     ms: &MeasurementSet,
     row_index: usize,
-    shape: &[usize],
+    shape_expected: &[usize],
     inputs: (&SolveInputBatch, usize),
 ) -> Result<ArrayD<f32>, GainSolveError> {
+    solve_row_weights(ms, row_index, shape_expected, inputs).map(RowWeights::into_array)
+}
+
+pub(super) fn solve_row_weights(
+    ms: &MeasurementSet,
+    row_index: usize,
+    shape_expected: &[usize],
+    inputs: (&SolveInputBatch, usize),
+) -> Result<RowWeights, GainSolveError> {
     let inverse_square = |sigma: f32| {
         if sigma > 0.0 {
             1.0 / (sigma * sigma)
@@ -233,21 +261,70 @@ pub(super) fn solve_weights(
         }
     };
     if inputs.0.spectral_weights[inputs.1] {
+        if let Some((shape, slice)) = inputs.0.packed_float32("SIGMA_SPECTRUM", inputs.1) {
+            if shape.as_slice() != shape_expected {
+                return Err(GainSolveError::UnsupportedParameterShape {
+                    path: "<measurement-set SIGMA_SPECTRUM>".to_string(),
+                    shape: shape.to_vec(),
+                });
+            }
+            let out: Vec<f32> = slice.iter().copied().map(inverse_square).collect();
+            return Ok(RowWeights::Array(
+                ArrayD::from_shape_vec(ndarray::IxDyn(&shape).f(), out).expect("weight shape"),
+            ));
+        }
         let sigma = input_cell(ms, row_index, inputs, "SIGMA_SPECTRUM")?;
-        return match sigma {
-            ArrayValue::Float32(sigma) if sigma.shape() == shape => Ok(sigma.mapv(inverse_square)),
+        return match sigma.as_ref() {
+            ArrayValue::Float32(sigma) if sigma.shape() == shape_expected => {
+                Ok(RowWeights::Array(sigma.mapv(inverse_square)))
+            }
             other => Err(unsupported_shape("SIGMA_SPECTRUM", other)),
         };
     }
+    if let Some(slice) = inputs.0.packed_1d_float32("SIGMA", inputs.1) {
+        if slice.len() != shape_expected[0] {
+            return Err(GainSolveError::UnsupportedParameterShape {
+                path: "<measurement-set SIGMA>".to_string(),
+                shape: vec![slice.len()],
+            });
+        }
+        if slice.len() <= 4 {
+            let mut values = [0.0_f32; 4];
+            for (dst, &s) in values[..slice.len()].iter_mut().zip(slice) {
+                *dst = inverse_square(s);
+            }
+            return Ok(RowWeights::Scalar {
+                len: slice.len(),
+                values,
+            });
+        }
+        let out: Vec<f32> = slice.iter().copied().map(inverse_square).collect();
+        return Ok(RowWeights::Array(
+            ArrayD::from_shape_vec(ndarray::IxDyn(&[slice.len(), 1]).f(), out)
+                .expect("scalar weight shape"),
+        ));
+    }
     let sigma = input_cell(ms, row_index, inputs, "SIGMA")?;
-    let ArrayValue::Float32(sigma) = sigma else {
-        return Err(unsupported_shape("SIGMA", sigma));
+    let ArrayValue::Float32(sigma) = sigma.as_ref() else {
+        return Err(unsupported_shape("SIGMA", sigma.as_ref()));
     };
-    if sigma.ndim() != 1 || sigma.shape()[0] != shape[0] {
+    if sigma.ndim() != 1 || sigma.shape()[0] != shape_expected[0] {
         return Err(GainSolveError::UnsupportedParameterShape {
             path: "<measurement-set SIGMA>".to_string(),
             shape: sigma.shape().to_vec(),
         });
     }
-    Ok(sigma.mapv(inverse_square).insert_axis(Axis(1)))
+    if sigma.len() <= 4 {
+        let mut values = [0.0_f32; 4];
+        for (dst, &s) in values[..sigma.len()].iter_mut().zip(sigma.iter()) {
+            *dst = inverse_square(s);
+        }
+        return Ok(RowWeights::Scalar {
+            len: sigma.len(),
+            values,
+        });
+    }
+    Ok(RowWeights::Array(
+        sigma.mapv(inverse_square).insert_axis(Axis(1)),
+    ))
 }

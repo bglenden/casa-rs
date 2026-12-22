@@ -6,11 +6,11 @@ use std::collections::BTreeSet;
 use super::control::SolveControl;
 use super::kernel::solve_group;
 use super::{GainSolveError, GainSolveRequest, grouping, kernel};
-use crate::solve_stats::{AntennaSolution, IntervalStages, SolveStatsBuilder};
+use crate::solve_stats::{AntennaSolution, IntervalStages, OwnedIntervalStages, SolveStatsBuilder};
 
 #[cfg(test)]
 pub(crate) fn solve_closed_group(
-    group: grouping::SolveAccumulator,
+    group: &grouping::SolveAccumulator,
     available_antennas: &BTreeSet<i32>,
     request: &GainSolveRequest,
     refant_id: i32,
@@ -26,8 +26,10 @@ pub(crate) fn solve_closed_group(
     )
 }
 
-fn solve_closed_group_with_control(
-    group: grouping::SolveAccumulator,
+/// Solve one finalized interval. Depends only on `group`, so intervals may
+/// be solved in any order or in parallel.
+pub(super) fn solve_closed_group_with_control(
+    group: &grouping::SolveAccumulator,
     available_antennas: &BTreeSet<i32>,
     request: &GainSolveRequest,
     refant_id: i32,
@@ -53,6 +55,7 @@ fn solve_closed_group_with_control(
     )
 }
 
+/// Solve and record one finalized interval as it closes (streaming readers).
 pub(super) fn solve_group_with_stats(
     group: grouping::SolveAccumulator,
     available_antennas: &BTreeSet<i32>,
@@ -63,13 +66,8 @@ pub(super) fn solve_group_with_stats(
     control: SolveControl<'_>,
 ) -> Result<Option<Vec<kernel::SolutionRow>>, GainSolveError> {
     control.check()?;
-    stats.interval(&IntervalStages::of(
-        &group,
-        request.min_baselines_per_antenna,
-    ));
-    let spw_id = group.spw_id;
     let rows = solve_closed_group_with_control(
-        group,
+        &group,
         available_antennas,
         request,
         refant_id,
@@ -77,16 +75,86 @@ pub(super) fn solve_group_with_stats(
         control,
     );
     control.check()?;
-    let Some(rows) = rows else { return Ok(None) };
-    stats.record_success(spw_id, true);
+    record_group_stages(
+        &IntervalStages::of(&group, request.min_baselines_per_antenna),
+        rows.as_deref(),
+        stats,
+    );
+    Ok(rows)
+}
+
+/// Finalize and solve closed intervals using [`SolveControl::map_groups`],
+/// dropping each accumulator as soon as its statistics and rows are ready.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn solve_closed_groups(
+    open_groups: Vec<(
+        (grouping::SolveBaseKey, grouping::SolveBucketKey),
+        grouping::SolveAccumulator,
+    )>,
+    available_antennas: &BTreeSet<i32>,
+    request: &GainSolveRequest,
+    refant_id: i32,
+    correlation_dependent_flags: bool,
+    stats: &mut SolveStatsBuilder,
+    control: SolveControl<'_>,
+) -> Result<Vec<kernel::SolutionRow>, GainSolveError> {
+    let solved = control.map_groups(
+        open_groups,
+        || (),
+        |(), ((base_key, bucket_key), mut group)| {
+            group.finalize(
+                request.solve_mode,
+                request.robustness.enabled(),
+                false,
+                control,
+            )?;
+            super::trace::trace_group(control.trace_path, &base_key, &bucket_key, &group, request);
+            let stages = OwnedIntervalStages::of(&group, request.min_baselines_per_antenna);
+            let rows = solve_closed_group_with_control(
+                &group,
+                available_antennas,
+                request,
+                refant_id,
+                correlation_dependent_flags,
+                control,
+            );
+            control.check()?;
+            if let Some(rows) = &rows {
+                super::trace::trace_solution_rows(
+                    control.trace_path,
+                    &base_key,
+                    &bucket_key,
+                    rows,
+                    request,
+                    refant_id,
+                );
+            }
+            Ok::<_, GainSolveError>((stages, rows))
+        },
+    )?;
+    let mut solution_rows = Vec::new();
+    for (stages, rows) in solved {
+        record_group_stages(&stages.as_ref(), rows.as_deref(), stats);
+        solution_rows.extend(rows.into_iter().flatten());
+    }
+    Ok(solution_rows)
+}
+
+fn record_group_stages(
+    stages: &IntervalStages<'_>,
+    rows: Option<&[kernel::SolutionRow]>,
+    stats: &mut SolveStatsBuilder,
+) {
+    stats.interval(stages);
+    let Some(rows) = rows else { return };
+    stats.record_success(stages.spw_id, true);
     stats.solutions(
-        spw_id,
+        stages.spw_id,
         rows.iter().map(|row| AntennaSolution {
             antenna_id: row.antenna_id,
             passed: row.flags.iter().map(|flagged| !flagged).collect(),
         }),
     );
-    Ok(Some(rows))
 }
 
 #[cfg(test)]

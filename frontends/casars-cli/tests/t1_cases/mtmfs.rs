@@ -527,12 +527,19 @@ fn a_polarized_taylor_family_is_imaged_on_its_own_stokes_plane() {
     // I-only run's to clean's resolution, not to rounding.
     assert!(iv_run.actual_minor_iterations > i_run.actual_minor_iterations);
     assert_eq!(iv_run.major_cycles, i_run.major_cycles);
+    // `stokes="I"` accumulates on the 4-worker Hermitian half-plane (`c2r`),
+    // while linear-feed `stokes="IV"` uses the 4-worker full-plane (`c2c`);
+    // their Stokes I PSFs match to float rounding (~5.7e-14 max abs on tt0).
     for suffix in [".psf.tt0", ".psf.tt1", ".psf.tt2"] {
-        assert_eq!(
-            stokes_plane(&iv.get(suffix).values(), 0),
-            stokes_plane(&i_only.get(suffix).values(), 0),
-            "{suffix}"
-        );
+        let iv_psf = stokes_plane(&iv.get(suffix).values(), 0);
+        let i_psf = stokes_plane(&i_only.get(suffix).values(), 0);
+        let nrms = plane_nrms(&iv_psf, &i_psf);
+        let max_abs = iv_psf
+            .iter()
+            .zip(i_psf.iter())
+            .fold(0.0_f64, |acc, (&a, &b)| acc.max(f64::from(a - b).abs()));
+        assert!(nrms < 1e-6, "{suffix} Stokes I PSF NRMS {nrms:e}");
+        assert!(max_abs < 1e-6, "{suffix} Stokes I PSF max_abs {max_abs:e}");
     }
     for suffix in [".image.tt0", ".model.tt0", ".model.tt1"] {
         let i = stokes_plane(&i_only.get(suffix).values(), 0);

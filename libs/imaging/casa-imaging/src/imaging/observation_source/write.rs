@@ -239,6 +239,11 @@ impl WriteBack {
         self.corrected
     }
 
+    /// Whether the route writes predicted model visibilities.
+    pub(crate) const fn writes_model(&self) -> bool {
+        self.model
+    }
+
     /// Queue `entry` for the sink.
     pub(super) fn deliver(&self, entry: Delivered) {
         self.queue().entries.push_back(entry);

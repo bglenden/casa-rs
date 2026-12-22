@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+use super::chunk_batch::{
+    ChunkContext, TableStepMeta, apply_row_prefetched_owned, build_balanced_chunk_ranges_refs,
+    build_step_meta, pack_sigma_1d_to_weights, unpack_data_to_complex32, unpack_fortran_3d,
+};
+use super::pipelined_apply::{PackedRunParams, execute_pipelined, run_packed_slices};
 use super::*;
 use staging::{ApplyMutation, MainSnapshot};
 
@@ -479,7 +484,9 @@ struct ApplyBatches<'a> {
     has_weight_spectrum: bool,
     has_sigma_spectrum: bool,
     created_corrected_data_column: bool,
+    ms_row_count: usize,
     geometry_cache: RowGeometryCache,
+    geometry_cache_pool: &'a GeometryCachePool,
     row_compute_profile: Option<ApplyRowComputeProfile>,
     trace: ExecuteApplyPlanTraceSummary,
 }
@@ -553,6 +560,11 @@ impl ApplyBatches<'_> {
                     source: MsError::InvalidInput(source.to_string()),
                 }
             })?;
+        let full_overwrite = created_corrected_data_column
+            && observed_column == VisibilityDataColumn::Data.name()
+            && plan.apply_mode.writes_corrected_data()
+            && plan.selected_rows.len() == self.ms_row_count
+            && plan.channel_selections.is_empty();
         let write_plan = MeasurementSetWritePlan::selected_row_mutation(
             plan.selected_rows.iter().map(|row| row.row_index).collect(),
             write_columns,
@@ -561,7 +573,8 @@ impl ApplyBatches<'_> {
         .map_err(|source| ApplyExecutionError::MutateMeasurementSet {
             path: self.ms_path.to_string(),
             source: MsError::InvalidInput(source.to_string()),
-        })?;
+        })?
+        .with_skip_create_source_copy(full_overwrite);
 
         Ok(write_plan)
     }
@@ -569,7 +582,7 @@ impl ApplyBatches<'_> {
         &mut self,
         ms: &MeasurementSet,
         planned_rows: &[ApplyRowPlan],
-        mut tool: Option<&mut ToolApplyExecution<'_>>,
+        tool: Option<&mut ToolApplyExecution<'_>>,
     ) -> Result<MeasurementSetMutationBatch, ApplyExecutionError> {
         let input = self.input;
         let observed_column = input.observed_column;
@@ -577,6 +590,20 @@ impl ApplyBatches<'_> {
         let ms_path = self.ms_path;
         let any_calwt = self.any_calwt;
         let has_weight_spectrum = self.has_weight_spectrum;
+        let step_meta = build_step_meta(plan, self.chain, self.trial, false);
+        let partial_channels = planned_rows
+            .iter()
+            .any(|row| plan.channel_selections.contains_key(&row.data_spw_id));
+        if !input.use_row_cache
+            && !partial_channels
+            && tool.is_none()
+            && !self.trial
+            && self.row_compute_profile.is_none()
+            && !planned_rows.is_empty()
+            && let Some(batch) = self.try_calculate_packed(ms, planned_rows, &step_meta)?
+        {
+            return Ok(batch);
+        }
         let selected_row_indices = planned_rows
             .iter()
             .map(|row| row.row_index)
@@ -607,9 +634,6 @@ impl ApplyBatches<'_> {
             .has_sigma_spectrum
             .then(|| read_cells("SIGMA_SPECTRUM"))
             .transpose()?;
-        let partial_channels = planned_rows
-            .iter()
-            .any(|row| plan.channel_selections.contains_key(&row.data_spw_id));
         let preserved_corrected_values = (partial_channels
             && plan.apply_mode.writes_corrected_data()
             && !self.created_corrected_data_column)
@@ -633,6 +657,7 @@ impl ApplyBatches<'_> {
         let mut flag_batch = allocate(plan.apply_mode.writes_flags());
         let mut weight_batch = allocate(any_calwt);
         let mut weight_spectrum_batch = allocate(has_weight_spectrum);
+        let mut prefetched_rows = Vec::with_capacity(planned_rows.len());
         for row in planned_rows {
             let required = |values: &mut std::vec::IntoIter<Option<ArrayValue>>, column: &str| {
                 required_prefetched_array(values.next().flatten(), row.row_index, column, ms_path)
@@ -644,8 +669,7 @@ impl ApplyBatches<'_> {
                     .map(|v| weights::from_sigma(required(v, column)?, column))
                     .transpose()
             };
-            let data = required(&mut data_values, observed_column)?;
-            let data = match data {
+            let data = match required(&mut data_values, observed_column)? {
                 ArrayValue::Float32(values) => complex_visibility_from_float(&values),
                 data => data,
             };
@@ -673,28 +697,24 @@ impl ApplyBatches<'_> {
                     data_desc_id: row.data_desc_id,
                     correlation_types: Vec::new(),
                 })?;
-            let row_compute_started_at = Instant::now();
-            let result = apply_row_prefetched(
-                row,
-                correlation_types,
-                &prefetched,
-                any_calwt && has_weight_spectrum,
-                plan,
-                self.chain,
-                Some(&mut self.geometry_cache),
-                self.row_compute_profile.as_mut(),
-                tool.as_deref_mut().map(|run| &mut *run.activity),
-            )?;
-            self.trace.row_compute_ns += row_compute_started_at.elapsed().as_nanos() as u64;
+            prefetched_rows.push((row, correlation_types.as_slice(), prefetched));
+        }
+
+        let row_compute_started_at = Instant::now();
+        let results = self.compute_prefetched_rows(prefetched_rows, &step_meta, tool)?;
+        self.trace.row_compute_ns += row_compute_started_at.elapsed().as_nanos() as u64;
+
+        for (result, unchanged_flags) in results {
             if plan.apply_mode.writes_corrected_data() {
                 corrected_batch.push(result.corrected_data);
             }
             if plan.apply_mode.writes_flags() {
-                flag_batch.push(result.updated_flags.unwrap_or_else(|| {
-                    prefetched
-                        .original_flags
-                        .expect("CalFlag rows always prefetch FLAG")
-                }));
+                flag_batch.push(
+                    result
+                        .updated_flags
+                        .or(unchanged_flags)
+                        .expect("CalFlag rows always prefetch FLAG"),
+                );
                 if result.row_became_fully_flagged {
                     self.trace.flagged_row_count += 1;
                 }
@@ -726,7 +746,7 @@ impl ApplyBatches<'_> {
         let mut columns = if plan.apply_mode.writes_corrected_data() {
             vec![MeasurementSetMutationColumnBatch {
                 name: VisibilityDataColumn::CorrectedData.name().to_string(),
-                values: MeasurementSetMutationColumnValues::Arrays(corrected_batch),
+                values: pack_complex32_batch(corrected_batch),
             }]
         } else {
             Vec::new()
@@ -734,18 +754,18 @@ impl ApplyBatches<'_> {
         if plan.apply_mode.writes_flags() {
             columns.push(MeasurementSetMutationColumnBatch {
                 name: "FLAG".to_string(),
-                values: MeasurementSetMutationColumnValues::Arrays(flag_batch),
+                values: pack_bool_batch(flag_batch),
             });
         }
         if any_calwt {
             columns.push(MeasurementSetMutationColumnBatch {
                 name: "WEIGHT".to_string(),
-                values: MeasurementSetMutationColumnValues::Arrays(weight_batch),
+                values: pack_float32_vec1d_batch(weight_batch),
             });
             if has_weight_spectrum {
                 columns.push(MeasurementSetMutationColumnBatch {
                     name: "WEIGHT_SPECTRUM".to_string(),
-                    values: MeasurementSetMutationColumnValues::Arrays(weight_spectrum_batch),
+                    values: pack_float32_grid_batch(weight_spectrum_batch),
                 });
             }
         }
@@ -755,14 +775,374 @@ impl ApplyBatches<'_> {
             columns,
         })
     }
+
+    fn try_calculate_packed(
+        &mut self,
+        ms: &MeasurementSet,
+        planned_rows: &[ApplyRowPlan],
+        step_meta: &[TableStepMeta],
+    ) -> Result<Option<MeasurementSetMutationBatch>, ApplyExecutionError> {
+        let row_count = planned_rows.len();
+        let row_indices: Vec<usize> = planned_rows.iter().map(|r| r.row_index).collect();
+        let row_read_started_at = Instant::now();
+        let row_fetch_started_at = Instant::now();
+        let table = ms.main_table();
+        let read_err = |source: TableError| ApplyExecutionError::MutateMeasurementSet {
+            path: self.ms_path.to_string(),
+            source: MsError::from(source),
+        };
+        let writes_flags = self.plan.apply_mode.writes_flags();
+        let writes_corr = self.plan.apply_mode.writes_corrected_data();
+        let (flag_packed, (data_arr, (ws_arr, sigma_cells))) = rayon::join(
+            || {
+                if writes_flags {
+                    table
+                        .column_accessor("FLAG")
+                        .and_then(|c| c.packed_2d_cells_uncached(&row_indices))
+                        .map_err(read_err)
+                } else {
+                    Ok(None)
+                }
+            },
+            || {
+                rayon::join(
+                    || {
+                        table
+                            .column_accessor(self.input.observed_column)
+                            .and_then(|c| c.packed_2d_cells_uncached(&row_indices))
+                            .map_err(read_err)
+                    },
+                    || {
+                        rayon::join(
+                            || {
+                                if self.has_sigma_spectrum {
+                                    table
+                                        .column_accessor("SIGMA_SPECTRUM")
+                                        .and_then(|c| c.packed_2d_cells_uncached(&row_indices))
+                                        .map_err(read_err)
+                                } else {
+                                    Ok(None)
+                                }
+                            },
+                            || {
+                                if self.any_calwt {
+                                    table
+                                        .column_accessor("SIGMA")
+                                        .and_then(|c| c.array_cells_owned_uncached(&row_indices))
+                                        .map(Some)
+                                        .map_err(read_err)
+                                } else {
+                                    Ok(None)
+                                }
+                            },
+                        )
+                    },
+                )
+            },
+        );
+        let flag_packed = if writes_flags {
+            match flag_packed? {
+                Some(ArrayValue::Bool(arr)) => Some(arr),
+                _ => return Ok(None),
+            }
+        } else {
+            None
+        };
+        let Some(data_arr) = data_arr? else {
+            return Ok(None);
+        };
+        let Some(([n_corr, n_chan], mut data_vec)) = unpack_data_to_complex32(data_arr, row_count)
+        else {
+            return Ok(None);
+        };
+        let cell_len = n_corr * n_chan;
+        let mut flag_vec = match flag_packed {
+            Some(arr) => match unpack_fortran_3d(arr, row_count) {
+                Some((shape, vec)) if shape == [n_corr, n_chan] => Some(vec),
+                _ => return Ok(None),
+            },
+            None => None,
+        };
+        let mut ws_vec = if self.has_sigma_spectrum {
+            match ws_arr? {
+                Some(ArrayValue::Float32(arr)) => match unpack_fortran_3d(arr, row_count) {
+                    Some((shape, vec)) if shape == [n_corr, n_chan] => Some(vec),
+                    _ => return Ok(None),
+                },
+                _ => return Ok(None),
+            }
+        } else if self.any_calwt && self.has_weight_spectrum {
+            Some(vec![0.0_f32; row_count * cell_len])
+        } else {
+            None
+        };
+        let mut weight_vec = if self.any_calwt {
+            let cells = sigma_cells?.expect("SIGMA read when any_calwt");
+            let Some(vec) = pack_sigma_1d_to_weights(cells, n_corr) else {
+                return Ok(None);
+            };
+            Some(vec)
+        } else {
+            None
+        };
+        self.trace.row_fetch_ns += row_fetch_started_at.elapsed().as_nanos() as u64;
+        self.trace.row_read_total_ns += row_read_started_at.elapsed().as_nanos() as u64;
+
+        let row_compute_started_at = Instant::now();
+        let (flagged_rows, flagged_samples) = self.run_packed_rows(
+            planned_rows,
+            step_meta,
+            [n_corr, n_chan],
+            &mut data_vec,
+            flag_vec.as_deref_mut(),
+            weight_vec.as_deref_mut(),
+            ws_vec.as_deref_mut(),
+        )?;
+        self.trace.row_compute_ns += row_compute_started_at.elapsed().as_nanos() as u64;
+        self.trace.updated_row_count += row_count;
+        self.trace.flagged_row_count += flagged_rows;
+        self.trace.flagged_sample_count += flagged_samples;
+
+        let mut columns = Vec::with_capacity(4);
+        if writes_corr {
+            columns.push(MeasurementSetMutationColumnBatch {
+                name: VisibilityDataColumn::CorrectedData.name().to_string(),
+                values: MeasurementSetMutationColumnValues::Complex32Grid {
+                    cell_shape: [n_corr, n_chan],
+                    values: Arc::new(data_vec),
+                },
+            });
+        }
+        if let Some(flags) = flag_vec {
+            columns.push(MeasurementSetMutationColumnBatch {
+                name: "FLAG".to_string(),
+                values: MeasurementSetMutationColumnValues::BoolGrid {
+                    cell_shape: [n_corr, n_chan],
+                    values: Arc::new(flags),
+                },
+            });
+        }
+        if let Some(weights) = weight_vec {
+            columns.push(MeasurementSetMutationColumnBatch {
+                name: "WEIGHT".to_string(),
+                values: MeasurementSetMutationColumnValues::Float32Vec1D {
+                    cell_len: n_corr,
+                    values: Arc::new(weights),
+                },
+            });
+            if let Some(ws) = ws_vec {
+                columns.push(MeasurementSetMutationColumnBatch {
+                    name: "WEIGHT_SPECTRUM".to_string(),
+                    values: MeasurementSetMutationColumnValues::Float32Grid {
+                        cell_shape: [n_corr, n_chan],
+                        values: Arc::new(ws),
+                    },
+                });
+            }
+        }
+        Ok(Some(MeasurementSetMutationBatch {
+            row_indices,
+            columns,
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_packed_rows(
+        &mut self,
+        planned_rows: &[ApplyRowPlan],
+        step_meta: &[TableStepMeta],
+        shape: [usize; 2],
+        data_vec: &mut [Complex32],
+        flag_vec: Option<&mut [bool]>,
+        weight_vec: Option<&mut [f32]>,
+        ws_vec: Option<&mut [f32]>,
+    ) -> Result<(usize, usize), ApplyExecutionError> {
+        let params = PackedRunParams {
+            plan: self.plan,
+            chain: self.chain,
+            corr_map: self.correlation_types_by_ddid,
+            step_meta,
+            pool: self.geometry_cache_pool,
+            observed_column: self.input.observed_column,
+            writes_corr: self.plan.apply_mode.writes_corrected_data(),
+            writes_flags: self.plan.apply_mode.writes_flags(),
+            any_calwt: self.any_calwt,
+            has_weight_spectrum: self.has_weight_spectrum,
+            has_sigma_spectrum: self.has_sigma_spectrum,
+            ms_path: self.ms_path,
+        };
+        run_packed_slices(
+            params,
+            planned_rows,
+            shape,
+            data_vec,
+            flag_vec,
+            weight_vec,
+            ws_vec,
+            Some(&mut self.geometry_cache),
+        )
+    }
+
+    fn compute_prefetched_rows(
+        &mut self,
+        mut prefetched_rows: Vec<(&ApplyRowPlan, &[i32], PrefetchedExecutionRowInputs)>,
+        step_meta: &[TableStepMeta],
+        mut tool: Option<&mut ToolApplyExecution<'_>>,
+    ) -> Result<Vec<(ExecutionRowResult, Option<ArrayValue>)>, ApplyExecutionError> {
+        let has_ws = self.any_calwt && self.has_weight_spectrum;
+        if tool.is_none() && self.row_compute_profile.is_none() && prefetched_rows.len() >= 64 {
+            use rayon::prelude::*;
+            let plan = self.plan;
+            let chain = self.chain;
+            let row_headers: Vec<_> = prefetched_rows.iter().map(|(r, _, _)| *r).collect();
+            let ranges =
+                build_balanced_chunk_ranges_refs(&row_headers, rayon::current_num_threads().max(1));
+            let mut chunks_in = Vec::with_capacity(ranges.len());
+            for range in ranges.iter().rev() {
+                chunks_in.push(prefetched_rows.split_off(range.start));
+            }
+            chunks_in.reverse();
+            type RowChunkOutput = Vec<(ExecutionRowResult, Option<ArrayValue>)>;
+            let pool = &self.geometry_cache_pool;
+            let chunks: Result<Vec<RowChunkOutput>, ApplyExecutionError> = chunks_in
+                .into_par_iter()
+                .map_init(
+                    || {
+                        (
+                            pool.checkout(),
+                            RowScratch::default(),
+                            ChunkContext::new(chain.tables.len()),
+                        )
+                    },
+                    |(cache, scratch, chunk), rows| {
+                        rows.into_iter()
+                            .map(|(row, corr_types, prefetched)| {
+                                chunk.prepare_row(row, plan, chain, step_meta);
+                                apply_row_prefetched_owned(
+                                    row,
+                                    corr_types,
+                                    prefetched,
+                                    has_ws,
+                                    plan,
+                                    chain,
+                                    Some(&mut **cache),
+                                    None,
+                                    None,
+                                    Some(scratch),
+                                    Some(chunk),
+                                    Some(step_meta),
+                                )
+                            })
+                            .collect()
+                    },
+                )
+                .collect();
+            return Ok(chunks?.into_iter().flatten().collect());
+        }
+        let mut results = Vec::with_capacity(prefetched_rows.len());
+        let mut scratch = RowScratch::default();
+        let mut chunk = ChunkContext::new(self.chain.tables.len());
+        for (row, corr_types, prefetched) in prefetched_rows {
+            chunk.prepare_row(row, self.plan, self.chain, step_meta);
+            results.push(apply_row_prefetched_owned(
+                row,
+                corr_types,
+                prefetched,
+                has_ws,
+                self.plan,
+                self.chain,
+                Some(&mut self.geometry_cache),
+                self.row_compute_profile.as_mut(),
+                tool.as_deref_mut().map(|run| &mut *run.activity),
+                Some(&mut scratch),
+                Some(&mut chunk),
+                Some(step_meta),
+            )?);
+        }
+        Ok(results)
+    }
 }
+
+pub(crate) fn fortran_2d_shape<T>(array: &ArrayD<T>) -> Option<[usize; 2]> {
+    let &[c, ch] = array.shape() else { return None };
+    if c == 0 || ch == 0 {
+        return None;
+    }
+    let strides = array.strides();
+    let f_order = (c == 1 || strides[0] == 1) && (ch == 1 || strides[1] == c as isize);
+    (f_order && array.as_slice_memory_order().is_some()).then_some([c, ch])
+}
+
+macro_rules! pack_fortran_2d_batch {
+    ($values:expr, $variant:ident, $grid:ident) => {{
+        let values = $values;
+        let Some(ArrayValue::$variant(first)) = values.first() else {
+            return MeasurementSetMutationColumnValues::Arrays(values);
+        };
+        let Some(shape) = fortran_2d_shape(first) else {
+            return MeasurementSetMutationColumnValues::Arrays(values);
+        };
+        if !values.iter().all(|v| matches!(v, ArrayValue::$variant(a) if fortran_2d_shape(a) == Some(shape))) {
+            return MeasurementSetMutationColumnValues::Arrays(values);
+        }
+        let mut packed = Vec::with_capacity(values.len() * shape[0] * shape[1]);
+        for value in values {
+            if let ArrayValue::$variant(array) = value {
+                packed.extend_from_slice(array.as_slice_memory_order().expect("checked slice"));
+            }
+        }
+        MeasurementSetMutationColumnValues::$grid {
+            cell_shape: shape,
+            values: Arc::new(packed),
+        }
+    }};
+}
+
+fn pack_complex32_batch(values: Vec<ArrayValue>) -> MeasurementSetMutationColumnValues {
+    pack_fortran_2d_batch!(values, Complex32, Complex32Grid)
+}
+
+fn pack_bool_batch(values: Vec<ArrayValue>) -> MeasurementSetMutationColumnValues {
+    pack_fortran_2d_batch!(values, Bool, BoolGrid)
+}
+
+fn pack_float32_grid_batch(values: Vec<ArrayValue>) -> MeasurementSetMutationColumnValues {
+    pack_fortran_2d_batch!(values, Float32, Float32Grid)
+}
+
+fn pack_float32_vec1d_batch(values: Vec<ArrayValue>) -> MeasurementSetMutationColumnValues {
+    let Some(ArrayValue::Float32(first)) = values.first() else {
+        return MeasurementSetMutationColumnValues::Arrays(values);
+    };
+    let &[len] = first.shape() else {
+        return MeasurementSetMutationColumnValues::Arrays(values);
+    };
+    if len == 0
+        || !values.iter().all(|v| {
+            matches!(v, ArrayValue::Float32(a) if a.shape() == [len] && a.as_slice_memory_order().is_some())
+        })
+    {
+        return MeasurementSetMutationColumnValues::Arrays(values);
+    }
+    let mut packed = Vec::with_capacity(values.len() * len);
+    for value in values {
+        if let ArrayValue::Float32(array) = value {
+            packed.extend_from_slice(array.as_slice_memory_order().expect("checked slice"));
+        }
+    }
+    MeasurementSetMutationColumnValues::Float32Vec1D {
+        cell_len: len,
+        values: Arc::new(packed),
+    }
+}
+
 pub(super) fn execute_apply_available(
     ms: &mut MeasurementSet,
     plan: ApplyPlan,
     input: ApplyInput<'_>,
     perf_tracer: Option<&mut CalibrationPerfTracer>,
     mutation: &mut ApplyMutation<'_, '_>,
-    mut tool: Option<&mut ToolApplyExecution<'_>>,
+    tool: Option<&mut ToolApplyExecution<'_>>,
     retained_chain: Option<&ApplyChain>,
 ) -> Result<(ApplyExecutionReport, ExecuteApplyPlanTraceSummary), ApplyExecutionError> {
     let ms_path = display_ms_path(ms);
@@ -837,6 +1217,7 @@ pub(super) fn execute_apply_available(
         has_weight_spectrum && weights::has_spectrum(ms.main_table(), first_row, "SIGMA_SPECTRUM")?;
     let row_loop_started_at = Instant::now();
 
+    let geometry_cache_pool = GeometryCachePool::default();
     let mut batches = ApplyBatches {
         plan: &plan,
         input,
@@ -849,34 +1230,34 @@ pub(super) fn execute_apply_available(
         has_weight_spectrum,
         has_sigma_spectrum,
         created_corrected_data_column,
+        ms_row_count: ms.row_count(),
         geometry_cache: RowGeometryCache::default(),
+        geometry_cache_pool: &geometry_cache_pool,
         row_compute_profile: calibration_profile_enabled().then(ApplyRowComputeProfile::default),
         trace: Default::default(),
     };
-    let write_plan = batches.write_plan()?;
-    let write_error =
-        |source: casa_ms::MeasurementSetWriteError| ApplyExecutionError::MutateMeasurementSet {
-            path: ms_path.clone(),
-            source: MsError::InvalidInput(source.to_string()),
-        };
-
-    let row_field_index_lookup_ns = 0;
-    let save_started_at = mutation.write(ms, write_plan, write_error, |output, ms| {
-        for (batch, planned_rows) in plan.selected_rows.chunks(output.batch_rows()).enumerate() {
-            output.begin(batch)?;
-
-            let result = batches.calculate(ms, planned_rows, tool.as_deref_mut())?;
-            let row_writeback_started_at = Instant::now();
-            output.write(ms, result, batch)?;
-            batches.trace.row_writeback_ns += row_writeback_started_at.elapsed().as_nanos() as u64;
-        }
-        Ok(Instant::now())
-    })?;
+    let save_started_at = run_apply_batches(
+        ms,
+        &plan,
+        input,
+        chain,
+        &correlation_types_by_ddid,
+        trial,
+        any_calwt,
+        has_weight_spectrum,
+        has_sigma_spectrum,
+        &ms_path,
+        &geometry_cache_pool,
+        &mut batches,
+        mutation,
+        tool,
+    )?;
 
     let row_loop_ns = save_started_at
         .duration_since(row_loop_started_at)
         .as_nanos() as u64;
     let save_ns = save_started_at.elapsed().as_nanos() as u64;
+    let row_field_index_lookup_ns = 0;
     let trace = batches.trace;
     let execute_apply_plan_ns = execute_apply_plan_started_at.elapsed().as_nanos() as u64;
     let bucketed_ns = ensure_corrected_data_ns
@@ -933,6 +1314,80 @@ pub(super) fn execute_apply_available(
         },
         trace_summary,
     ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_apply_batches(
+    ms: &mut MeasurementSet,
+    plan: &ApplyPlan,
+    input: ApplyInput<'_>,
+    chain: &ApplyChain,
+    correlation_types_by_ddid: &HashMap<i32, Vec<i32>>,
+    trial: bool,
+    any_calwt: bool,
+    has_weight_spectrum: bool,
+    has_sigma_spectrum: bool,
+    ms_path: &str,
+    geometry_cache_pool: &GeometryCachePool,
+    batches: &mut ApplyBatches<'_>,
+    mutation: &mut ApplyMutation<'_, '_>,
+    mut tool: Option<&mut ToolApplyExecution<'_>>,
+) -> Result<Instant, ApplyExecutionError> {
+    let write_plan = batches.write_plan()?;
+    let write_error =
+        |source: casa_ms::MeasurementSetWriteError| ApplyExecutionError::MutateMeasurementSet {
+            path: ms_path.to_owned(),
+            source: MsError::InvalidInput(source.to_string()),
+        };
+
+    mutation.write(ms, write_plan, write_error, |output, ms| {
+        let can_pipeline = !input.use_row_cache
+            && tool.is_none()
+            && !trial
+            && batches.row_compute_profile.is_none()
+            && plan.channel_selections.is_empty();
+        if can_pipeline {
+            let step_meta = build_step_meta(plan, chain, trial, false);
+            let params = PackedRunParams {
+                plan,
+                chain,
+                corr_map: correlation_types_by_ddid,
+                step_meta: &step_meta,
+                pool: geometry_cache_pool,
+                observed_column: input.observed_column,
+                writes_corr: plan.apply_mode.writes_corrected_data(),
+                writes_flags: plan.apply_mode.writes_flags(),
+                any_calwt,
+                has_weight_spectrum,
+                has_sigma_spectrum,
+                ms_path,
+            };
+            let chunks: Vec<&[ApplyRowPlan]> =
+                plan.selected_rows.chunks(output.batch_rows()).collect();
+            let pipe = execute_pipelined(output, ms, params, &chunks, |ms, rows| {
+                batches.calculate(ms, rows, None)
+            })?;
+            batches.trace.row_fetch_ns += pipe.read_ns;
+            batches.trace.row_read_total_ns += pipe.read_ns;
+            batches.trace.row_compute_ns += pipe.compute_ns;
+            batches.trace.row_writeback_ns += pipe.write_ns;
+            batches.trace.updated_row_count += pipe.updated_rows;
+            batches.trace.flagged_row_count += pipe.flagged_rows;
+            batches.trace.flagged_sample_count += pipe.flagged_samples;
+        } else {
+            for (batch, planned_rows) in plan.selected_rows.chunks(output.batch_rows()).enumerate()
+            {
+                output.begin(batch)?;
+
+                let result = batches.calculate(ms, planned_rows, tool.as_deref_mut())?;
+                let row_writeback_started_at = Instant::now();
+                output.write(ms, result, batch)?;
+                batches.trace.row_writeback_ns +=
+                    row_writeback_started_at.elapsed().as_nanos() as u64;
+            }
+        }
+        Ok(Instant::now())
+    })
 }
 
 impl ExecuteApplyPlanTraceSummary {

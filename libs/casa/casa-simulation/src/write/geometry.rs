@@ -30,6 +30,9 @@ use crate::session::observe::PlannedScan;
 pub(crate) struct ArrayGeometry<'a> {
     antennas: &'a [Antenna],
     positions: Vec<MPosition>,
+    /// Unit geocentric zenith vector (`pos / |pos|`) for each antenna, or
+    /// `[0.0; 3]` for a degenerate origin position.
+    zeniths: Vec<[f64; 3]>,
     observatory: MPosition,
     measures: Arc<dyn MeasuresProvider>,
     /// Whether rows need their antennas' airmasses (`tsys-manual` noise).
@@ -87,6 +90,18 @@ impl<'a> ArrayGeometry<'a> {
                 MPosition::new_itrf(x, y, z)
             })
             .collect::<Vec<_>>();
+        let zeniths = positions
+            .iter()
+            .map(|position| {
+                let [x, y, z] = position.as_itrf();
+                let radius = (x * x + y * y + z * z).sqrt();
+                if radius == 0.0 {
+                    [0.0; 3]
+                } else {
+                    [x / radius, y / radius, z / radius]
+                }
+            })
+            .collect::<Vec<_>>();
         let observatory = MPosition::from_observatory_name(telescope, measures.as_ref())
             .ok()
             .flatten()
@@ -95,6 +110,7 @@ impl<'a> ArrayGeometry<'a> {
         Ok(Self {
             antennas,
             positions,
+            zeniths,
             observatory,
             measures,
             airmass: false,
@@ -283,8 +299,67 @@ impl<'a> ArrayGeometry<'a> {
         epoch: &MEpoch,
         count: usize,
     ) -> SimulatorResult<Vec<f64>> {
+        if count == 0 {
+            return Ok(Vec::new());
+        }
         let [ra, dec] = direction_rad;
         let direction = MDirection::from_angles(ra, dec, DirectionRef::J2000);
+        let ref_pos = &self.positions[0];
+        let ref_itrf = ref_pos.as_itrf();
+        if ref_itrf == [0.0; 3] || self.zeniths[..count].contains(&[0.0; 3]) {
+            return self.elevations_per_antenna(&direction, epoch, count);
+        }
+        // Convert J2000 -> ITRF once at antenna 0 so epoch/EOP lookups,
+        // ephemeris, aberration, precession, nutation, and GAST run once per
+        // integration instead of once per antenna. Using antenna 0 rather than
+        // `self.observatory` keeps fresh sessions and `open_from_ms` (whose
+        // telescope name resets to `"Unknown"`) bitwise identical. Longitude
+        // cancels across HADEC <-> ITRF, leaving only each antenna's diurnal
+        // aberration shift relative to antenna 0.
+        const DIURNAL_ABERRATION_PER_M: f64 =
+            2.0 * std::f64::consts::PI * 1.002_737_909_35 / (86_400.0 * 299_792_458.0);
+        let frame = MeasFrame::new()
+            .with_epoch(epoch.clone())
+            .with_position(ref_pos.clone())
+            .with_measures(self.measures.clone());
+        let itrf = direction
+            .convert_to(DirectionRef::ITRF, &frame)
+            .map_err(|error| SimulatorError::raised(format!("elevation: {error}")))?
+            .cosines();
+        Ok(self.positions[..count]
+            .iter()
+            .zip(&self.zeniths[..count])
+            .map(|(position, zenith)| {
+                let pos = position.as_itrf();
+                let shifted = [
+                    itrf[0] + DIURNAL_ABERRATION_PER_M * (pos[0] - ref_itrf[0]),
+                    itrf[1] + DIURNAL_ABERRATION_PER_M * (pos[1] - ref_itrf[1]),
+                    itrf[2] + DIURNAL_ABERRATION_PER_M * (pos[2] - ref_itrf[2]),
+                ];
+                let inv_norm =
+                    (shifted[0] * shifted[0] + shifted[1] * shifted[1] + shifted[2] * shifted[2])
+                        .sqrt()
+                        .recip();
+                let unit = [
+                    shifted[0] * inv_norm,
+                    shifted[1] * inv_norm,
+                    shifted[2] * inv_norm,
+                ];
+                let up = unit[0] * zenith[0] + unit[1] * zenith[1] + unit[2] * zenith[2];
+                let hx = unit[0] - up * zenith[0];
+                let hy = unit[1] - up * zenith[1];
+                let hz = unit[2] - up * zenith[2];
+                up.atan2((hx * hx + hy * hy + hz * hz).sqrt())
+            })
+            .collect())
+    }
+
+    fn elevations_per_antenna(
+        &self,
+        direction: &MDirection,
+        epoch: &MEpoch,
+        count: usize,
+    ) -> SimulatorResult<Vec<f64>> {
         self.positions[..count]
             .iter()
             .map(|position| {
@@ -298,5 +373,64 @@ impl<'a> ArrayGeometry<'a> {
                 Ok(azel.as_angles().1)
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hoisted_itrf_elevations_match_per_antenna_azel_across_earth_baselines() {
+        let antennas = [
+            Antenna {
+                name: "VLA1".into(),
+                station: "W01".into(),
+                mount: "ALT-AZ".into(),
+                position_itrf_m: [-1_601_185.0, -5_041_977.0, 3_554_875.0],
+                diameter_m: 25.0,
+            },
+            Antenna {
+                name: "VLA2".into(),
+                station: "W36".into(),
+                mount: "ALT-AZ".into(),
+                position_itrf_m: [-1_619_800.0, -5_050_100.0, 3_537_200.0],
+                diameter_m: 25.0,
+            },
+            Antenna {
+                name: "ALMA".into(),
+                station: "A001".into(),
+                mount: "ALT-AZ".into(),
+                position_itrf_m: [2_225_061.0, -5_440_057.0, -2_481_681.0],
+                diameter_m: 12.0,
+            },
+            Antenna {
+                name: "EU".into(),
+                station: "E1".into(),
+                mount: "ALT-AZ".into(),
+                position_itrf_m: [4_033_947.0, 486_990.0, 4_900_430.0],
+                diameter_m: 100.0,
+            },
+        ];
+        let measures = casa_test_support::deterministic_measures_provider();
+        let geometry = ArrayGeometry::new("VLA", &antennas, measures).unwrap();
+        let epoch = MEpoch::from_mjd_seconds(5_184_000_000.0, EpochRef::UT1);
+        for direction_rad in [[0.0, 0.5], [2.6, 0.58], [4.1, -0.4], [1.2, 1.48]] {
+            let direction =
+                MDirection::from_angles(direction_rad[0], direction_rad[1], DirectionRef::J2000);
+            let hoisted = geometry
+                .elevations(direction_rad, &epoch, antennas.len())
+                .unwrap();
+            let reference = geometry
+                .elevations_per_antenna(&direction, &epoch, antennas.len())
+                .unwrap();
+            for (index, (got, want)) in hoisted.iter().zip(&reference).enumerate() {
+                assert!(
+                    (got - want).abs() < 1e-11,
+                    "antenna {index} dir {direction_rad:?}: hoisted={got} ref={want} diff={}",
+                    (got - want).abs()
+                );
+            }
+        }
     }
 }

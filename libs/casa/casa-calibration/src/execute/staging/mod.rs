@@ -6,7 +6,11 @@ use casa_ms::MeasurementSetWriteError;
 use super::*;
 
 mod spool;
-use spool::{ReplayRows, StagedRows};
+use spool::ReplayRows;
+#[cfg(test)]
+pub(super) use spool::StagedRows;
+#[cfg(not(test))]
+use spool::StagedRows;
 mod partition;
 mod plan_memory;
 pub use partition::{ApplyPartitionScratch, PreparedApplyPartition, prepare_apply_partition};
@@ -14,6 +18,7 @@ pub use partition::{ApplyPartitionScratch, PreparedApplyPartition, prepare_apply
 /// A native task checks this before each batch. Keep the existing write
 /// session's memory bound as well; either bound may require fewer rows.
 pub(super) const CANCELLABLE_BATCH_ROWS: usize = 256;
+pub(super) const APPLY_STREAM_BATCH_ROWS: usize = 4_096;
 
 pub(super) fn check(cancellation: Option<&Cancellation>) -> Result<(), ApplyExecutionError> {
     if cancellation.is_some_and(Cancellation::is_cancelled) {
@@ -155,29 +160,91 @@ impl ApplyMutation<'_, '_> {
     ) -> Result<T, ApplyExecutionError> {
         let batch_rows = plan.batch_rows().max(1);
         match self {
-            Self::Direct(lock) => MeasurementSetWriteSession::mutate_selected_rows(
-                ms,
-                plan,
-                lock.as_deref_mut(),
-                &write_error,
-                |writer, ms| {
-                    calculate(
-                        &mut BatchOutput::Direct {
-                            writer,
-                            batch_rows,
-                            write_error: &write_error,
-                        },
+            Self::Direct(lock) => {
+                if let Some(lock) = lock.as_deref_mut() {
+                    return MeasurementSetWriteSession::mutate_selected_rows(
                         ms,
+                        plan,
+                        Some(lock),
+                        &write_error,
+                        |writer, ms| {
+                            calculate(
+                                &mut BatchOutput::Direct {
+                                    writer,
+                                    read_table: None,
+                                    batch_rows,
+                                    write_error: &write_error,
+                                },
+                                ms,
+                            )
+                        },
                     )
-                },
-            )
-            .map(|(output, _)| output),
+                    .map(|(output, _)| output);
+                }
+                let default_locking = ms
+                    .main_table()
+                    .lock_options()
+                    .is_none_or(|opts| opts.mode == casa_tables::LockMode::DefaultLocking);
+                let direct_path = default_locking
+                    .then(|| ms.path().map(Path::to_path_buf))
+                    .flatten();
+                let mut owned_lock = if let Some(path) = direct_path.as_deref() {
+                    TableWriteLock::acquire(path, 0).ok()
+                } else {
+                    None
+                };
+                let read_table = owned_lock
+                    .as_ref()
+                    .zip(direct_path.as_deref())
+                    .and_then(|(guard, path)| guard.open_table(TableOptions::new(path)).ok());
+                let result = MeasurementSetWriteSession::mutate_selected_rows(
+                    ms,
+                    plan,
+                    owned_lock.as_mut(),
+                    &write_error,
+                    |writer, ms| {
+                        calculate(
+                            &mut BatchOutput::Direct {
+                                writer,
+                                read_table: read_table.as_ref(),
+                                batch_rows,
+                                write_error: &write_error,
+                            },
+                            ms,
+                        )
+                    },
+                )
+                .map(|(output, _)| output);
+                drop(read_table);
+                if let Some(guard) = owned_lock {
+                    let path = guard.path().to_path_buf();
+                    let release_res = guard.release();
+                    if result.is_ok() {
+                        release_res.map_err(|source| mutation_error(&path, source))?;
+                    }
+                }
+                result
+            }
             Self::Staged(stage, scratch) => {
                 stage.initialize_corrected_data_on_error |= plan.columns().iter().any(|column| {
                     column.name == VisibilityDataColumn::CorrectedData.name()
                         && column.mode == MeasurementSetColumnWriteMode::Create
                 });
-                let batch_rows = batch_rows.min(CANCELLABLE_BATCH_ROWS);
+                let cap = if scratch.is_some() {
+                    CANCELLABLE_BATCH_ROWS
+                } else {
+                    #[cfg(feature = "solve-test-hooks")]
+                    let observing = crate::solve_test_hooks::is_observing()
+                        || crate::solve_test_hooks::small_batches();
+                    #[cfg(not(feature = "solve-test-hooks"))]
+                    let observing = false;
+                    if observing {
+                        CANCELLABLE_BATCH_ROWS
+                    } else {
+                        APPLY_STREAM_BATCH_ROWS
+                    }
+                };
+                let batch_rows = batch_rows.min(cap);
                 if let Some(scratch) = scratch {
                     scratch.reserve(&plan, batch_rows)?;
                 }
@@ -210,6 +277,7 @@ impl ApplyMutation<'_, '_> {
 pub(super) enum BatchOutput<'a, 'lock> {
     Direct {
         writer: &'a mut MeasurementSetWriteSession<'lock>,
+        read_table: Option<&'a Table>,
         batch_rows: usize,
         write_error: &'a dyn Fn(MeasurementSetWriteError) -> ApplyExecutionError,
     },
@@ -222,7 +290,51 @@ pub(super) enum BatchOutput<'a, 'lock> {
     },
 }
 
-impl BatchOutput<'_, '_> {
+pub(super) struct DirectSplit<'a, 'lock> {
+    pub(super) writer: &'a mut MeasurementSetWriteSession<'lock>,
+    pub(super) read_table: Option<&'a Table>,
+    pub(super) write_error: &'a dyn Fn(MeasurementSetWriteError) -> ApplyExecutionError,
+}
+
+impl<'lock> BatchOutput<'_, 'lock> {
+    pub(super) fn is_direct(&self) -> bool {
+        matches!(self, Self::Direct { .. })
+    }
+
+    pub(super) fn direct_read_table(&self) -> Option<&Table> {
+        match self {
+            Self::Direct { read_table, .. } => *read_table,
+            Self::Staged { .. } => None,
+        }
+    }
+
+    pub(super) fn split_direct(&mut self) -> Option<DirectSplit<'_, 'lock>> {
+        match self {
+            Self::Direct {
+                writer,
+                read_table,
+                write_error,
+                ..
+            } => Some(DirectSplit {
+                writer,
+                read_table: *read_table,
+                write_error: *write_error,
+            }),
+            Self::Staged { .. } => None,
+        }
+    }
+
+    pub(super) fn observing_hooks(&self) -> bool {
+        #[cfg(feature = "solve-test-hooks")]
+        {
+            crate::solve_test_hooks::is_observing()
+        }
+        #[cfg(not(feature = "solve-test-hooks"))]
+        {
+            false
+        }
+    }
+
     pub(super) fn batch_rows(&self) -> usize {
         match self {
             Self::Direct { batch_rows, .. } | Self::Staged { batch_rows, .. } => *batch_rows,
@@ -257,6 +369,16 @@ impl BatchOutput<'_, '_> {
                 write_error,
                 ..
             } => writer.write_mutation_batch(ms, batch).map_err(write_error),
+            Self::Staged { .. } => self.write_staged(batch, _batch_index),
+        }
+    }
+
+    pub(super) fn write_staged(
+        &mut self,
+        batch: MeasurementSetMutationBatch,
+        _batch_index: usize,
+    ) -> Result<(), ApplyExecutionError> {
+        match self {
             Self::Staged {
                 rows,
                 _mutation,
@@ -277,9 +399,14 @@ impl BatchOutput<'_, '_> {
                 );
                 Ok(())
             }
+            Self::Direct { .. } => unreachable!("write_staged called on direct output"),
         }
     }
 }
+
+/// Cap per-write replay batch size during publish so `TileRunWriter` still
+/// coalesces full contiguous runs (8 MiB) without holding gigabytes in RAM.
+const MAX_PUBLISH_BATCH_BYTES: usize = 128 * 1024 * 1024;
 
 impl StagedMutation {
     fn publish(
@@ -292,6 +419,14 @@ impl StagedMutation {
             batch_rows,
             mut rows,
         } = self;
+        let bytes_per_row = plan
+            .columns()
+            .iter()
+            .map(|c| c.bytes_per_row)
+            .sum::<usize>()
+            .max(1);
+        let max_publish_rows = ((MAX_PUBLISH_BATCH_BYTES / 2) / bytes_per_row).max(batch_rows);
+        let all_rows = plan.selected_rows().to_vec();
         let path = lock.path().to_path_buf();
         let write_error = |source| mutation_error(&path, source);
         MeasurementSetWriteSession::mutate_selected_rows(
@@ -300,26 +435,45 @@ impl StagedMutation {
             Some(lock),
             write_error,
             |writer, ms| {
-                loop {
-                    let planned_rows = writer.next_mutation_rows().map_err(write_error)?;
-                    if planned_rows.is_empty() {
-                        return Ok(());
+                let mut offset = 0usize;
+                let next_count = |start: usize| -> usize {
+                    let remaining = all_rows.len().saturating_sub(start);
+                    if remaining == 0 {
+                        return 0;
                     }
-                    // Use the writer's resource bound and keep whole staging
-                    // batches together. Repeated small table writes would
-                    // otherwise repatch many of the same storage tiles.
-                    let complete_batches = planned_rows.len() / batch_rows;
-                    let count = if complete_batches == 0 {
-                        planned_rows.len()
+                    let limit = remaining.min(max_publish_rows);
+                    let complete_batches = limit / batch_rows;
+                    if complete_batches == 0 {
+                        limit
                     } else {
                         complete_batches * batch_rows
-                    };
-                    let batch = rows
-                        .read(&planned_rows[..count], batch_rows)
-                        .map_err(ApplyExecutionError::StageSelectedRows)?;
-                    writer
-                        .write_mutation_batch(ms, batch)
-                        .map_err(write_error)?;
+                    }
+                };
+                let first_count = next_count(offset);
+                if first_count == 0 {
+                    return Ok(());
+                }
+                let mut current = rows
+                    .read(&all_rows[offset..offset + first_count], batch_rows)
+                    .map_err(ApplyExecutionError::StageSelectedRows)?;
+                offset += first_count;
+                loop {
+                    let next_len = next_count(offset);
+                    if next_len == 0 {
+                        return writer
+                            .write_mutation_batch(ms, current)
+                            .map_err(write_error);
+                    }
+                    let next_slice = &all_rows[offset..offset + next_len];
+                    let (write_res, read_res) = std::thread::scope(|scope| {
+                        let reader = scope.spawn(|| rows.read(next_slice, batch_rows));
+                        let write_res = writer.write_mutation_batch(ms, current);
+                        let read_res = reader.join().expect("publish reader thread panicked");
+                        (write_res, read_res)
+                    });
+                    write_res.map_err(write_error)?;
+                    current = read_res.map_err(ApplyExecutionError::StageSelectedRows)?;
+                    offset += next_len;
                 }
             },
         )

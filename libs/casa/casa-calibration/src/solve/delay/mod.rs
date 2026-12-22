@@ -22,7 +22,7 @@ use super::{
     validate_solve_interval,
 };
 use crate::session::prepare_calibration_solve_with_control;
-use crate::solve_stats::{IntervalStages, SolveStatsBuilder, ToolSolveActivity};
+use crate::solve_stats::{SolveStatsBuilder, ToolSolveActivity};
 
 pub(super) fn solve(
     ms: &MeasurementSet,
@@ -108,7 +108,6 @@ pub(super) fn solve(
                 .map(|selection| (row.data_spw_id, selection.clone()))
         })
         .collect::<BTreeMap<_, _>>();
-    let mut transforms = BTreeMap::new();
     let mut rows = Vec::new();
     let mut attempted_spw_ids = BTreeSet::new();
     let parameters = request.gain_type.polarizations();
@@ -119,10 +118,16 @@ pub(super) fn solve(
         activity.initialize(window_ids.len());
     }
     let mut stats = SolveStatsBuilder::new(parameters, window_ids, &context.available_antennas);
-    for mut group in groups.into_values() {
-        control.check()?;
-        group.finalize(request.solve_mode, false, false, control)?;
-        let mut stages = IntervalStages::of(&group, 0);
+    let solved_groups = solve_delay_groups(
+        groups,
+        request,
+        context.refant_id,
+        &windows,
+        legacy_multiband,
+        control,
+    )?;
+    for solved in solved_groups {
+        let mut stages = solved.stages;
         if cross_hand || antenna_position {
             // CASA reports data availability for the full output parameter
             // shape and bypasses the iterative solver's two thresholds.
@@ -132,30 +137,21 @@ pub(super) fn solve(
             );
         }
         stages.constrained.clear();
-        stats.interval(&stages);
+        stats.interval(&stages.as_ref());
         if let Some(output_spw) = combined_output_spw
             && let Some(activity) = activity.as_deref_mut()
         {
             activity.count_mapped_interval(
-                group.spw_id,
+                solved.spw_id,
                 output_spw,
-                group.attempted,
-                group.attempted,
+                solved.attempted,
+                solved.attempted,
             );
         }
-        if !group.attempted {
+        let Some(solutions) = solved.solutions else {
             continue;
-        }
-        let output_spw = combined_output_spw.unwrap_or(group.spw_id);
-        let solutions = group_delays(
-            &group,
-            request,
-            context.refant_id,
-            &windows,
-            &mut transforms,
-            legacy_multiband,
-            control,
-        )?;
+        };
+        let output_spw = combined_output_spw.unwrap_or(solved.spw_id);
         attempted_spw_ids.insert(output_spw);
         stats.record_success(output_spw, true);
         rows.extend(context.available_antennas.iter().map(|&antenna| {
@@ -177,12 +173,12 @@ pub(super) fn solve(
                 flags.push(antenna != context.refant_id);
             }
             SolutionRow {
-                time_seconds: group.solution_time,
-                field_id: group.field_id,
+                time_seconds: solved.solution_time,
+                field_id: solved.field_id,
                 spw_id: output_spw,
                 antenna_id: antenna,
-                scan_number: group.scan_number(),
-                observation_id: group.observation_id,
+                scan_number: solved.scan_number,
+                observation_id: solved.observation_id,
                 refant_id: -1,
                 gains,
                 flags,
@@ -278,6 +274,68 @@ fn delay_windows(
 }
 
 type DelaySolutions = BTreeMap<i32, [Option<f32>; 2]>;
+
+struct SolvedDelayGroup {
+    stages: crate::solve_stats::OwnedIntervalStages,
+    spw_id: i32,
+    field_id: i32,
+    observation_id: i32,
+    scan_number: i32,
+    solution_time: f64,
+    attempted: bool,
+    solutions: Option<DelaySolutions>,
+}
+
+fn solve_delay_groups(
+    groups: BTreeMap<
+        (
+            super::grouping::SolveBaseKey,
+            super::grouping::SolveBucketKey,
+        ),
+        SolveAccumulator,
+    >,
+    request: &GainSolveRequest,
+    refant_id: i32,
+    windows: &BTreeMap<i32, DelayWindow>,
+    legacy_multiband: bool,
+    control: SolveControl<'_>,
+) -> Result<Vec<SolvedDelayGroup>, GainSolveError> {
+    // Each worker caches its own FFT transforms per data description; a
+    // transform depends only on the window, so the cache never changes a
+    // solution.
+    control.map_groups(
+        groups.into_values().collect(),
+        BTreeMap::new,
+        |transforms, mut group| {
+            group.finalize(request.solve_mode, false, false, control)?;
+            let stages = crate::solve_stats::OwnedIntervalStages::of(&group, 0);
+            let solutions = group
+                .attempted
+                .then(|| {
+                    group_delays(
+                        &group,
+                        request,
+                        refant_id,
+                        windows,
+                        transforms,
+                        legacy_multiband,
+                        control,
+                    )
+                })
+                .transpose()?;
+            Ok(SolvedDelayGroup {
+                stages,
+                spw_id: group.spw_id,
+                field_id: group.field_id,
+                observation_id: group.observation_id,
+                scan_number: group.scan_number(),
+                solution_time: group.solution_time,
+                attempted: group.attempted,
+                solutions,
+            })
+        },
+    )
+}
 
 fn group_delays(
     group: &SolveAccumulator,

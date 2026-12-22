@@ -36,6 +36,13 @@ impl<'a> VisibilityWriteTarget<'a> {
             .is_some_and(|write| write.writes_corrected())
     }
 
+    /// Whether a tuned pass must persist predicted model visibilities.
+    pub(crate) fn writes_model(&self) -> bool {
+        self.0
+            .write_back()
+            .is_some_and(|write| write.writes_model())
+    }
+
     /// Begin a model-only traversal of the parent selection.
     pub(crate) fn begin_prediction(
         &self,

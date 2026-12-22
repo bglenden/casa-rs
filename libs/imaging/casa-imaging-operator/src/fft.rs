@@ -24,7 +24,18 @@ impl<T: FftScalar> PlaneFft<T> {
     /// pays off only when many planes share the plan; otherwise FFTW's
     /// estimate is used.
     pub(crate) fn new(shape: [usize; 2], measured: bool) -> Result<Self, OperatorError> {
-        let fft = Fft2::with_threads([shape[1], shape[0]], 1)?;
+        Self::with_threads(shape, measured, 1)
+    }
+
+    /// Plan for a `[nx, ny]` grid with even extents using `threads` native FFTW
+    /// threads. Single-threaded plans share the process cache; `threads > 1`
+    /// owns its plan pair until dropped.
+    pub(crate) fn with_threads(
+        shape: [usize; 2],
+        measured: bool,
+        threads: usize,
+    ) -> Result<Self, OperatorError> {
+        let fft = Fft2::with_threads([shape[1], shape[0]], threads.max(1))?;
         Ok(Self {
             fft: if measured {
                 fft
@@ -45,6 +56,16 @@ impl<T: FftScalar> PlaneFft<T> {
         shift_even(plane, self.shape);
         self.fft.transform(plane, inverse)?;
         shift_even(plane, self.shape);
+        Ok(())
+    }
+
+    /// Transform an already corner-wrapped `plane` in place without quadrant swaps.
+    pub(crate) fn transform_unshifted(
+        &mut self,
+        plane: &mut [Complex<T>],
+        inverse: bool,
+    ) -> Result<(), OperatorError> {
+        self.fft.transform(plane, inverse)?;
         Ok(())
     }
 }

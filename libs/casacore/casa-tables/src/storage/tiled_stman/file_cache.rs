@@ -285,9 +285,9 @@ pub(super) fn read_tiled_file_tile(
     let mut packed = vec![0u8; file_tile_bytes];
     file.seek(SeekFrom::Start(file_pos))?;
     file.read_exact(&mut packed)?;
-    let unpacked = read_tile_storage(&packed, dt, tile_nelem);
-    debug_assert_eq!(unpacked.len(), dst.len());
-    dst.copy_from_slice(&unpacked);
+    debug_assert_eq!(dt, CasacoreDataType::TpBool);
+    debug_assert_eq!(dst.len(), tile_nelem);
+    unpack_bool_bits(&packed, dst);
     Ok(())
 }
 
@@ -871,6 +871,7 @@ impl TiledFileIO {
                         }
                     }
                     f.flush()?;
+                    crate::bump_write_epoch();
                 }
                 flat.data.clear();
                 flat.data.shrink_to_fit();
@@ -879,6 +880,7 @@ impl TiledFileIO {
             }
             TileCache::Lru(lru) => {
                 self.stats.lru_flush_calls = self.stats.lru_flush_calls.saturating_add(1);
+                let had_dirty = lru.slot_dirty[..lru.used_slots].iter().any(|&d| d);
                 let tile_bytes = self.tile_bytes;
                 let file_tile_bytes = self.file_tile_bytes;
                 let file_offset = self.file_offset;
@@ -939,6 +941,9 @@ impl TiledFileIO {
                         .stats
                         .lru_batch_flush_bytes
                         .saturating_add(lru.max_slots.saturating_mul(file_tile_bytes));
+                }
+                if had_dirty {
+                    crate::bump_write_epoch();
                 }
             }
         }

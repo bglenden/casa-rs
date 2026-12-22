@@ -23,9 +23,9 @@ use casa_imaging_products::{
 };
 use casa_imaging_runtime::pass::{
     BackendChoice, BoundedSource, CHUNK_PLACEMENTS, Cancel, CubeWeightStore, MajorCyclePass,
-    MeasuredRowWork, ModelPreparation, Partition, PassDomain, PassError, PassSummary, Residency,
-    VisibilitySink, WaveDemand, WeightCache, WorkerTeams, model_uses_half_plane, needs_row_work,
-    row_work_pass_bytes, run_major_cycle, run_row_work_pass,
+    MeasuredRowWork, MetalPassCache, MetalSvdAdmission, ModelPreparation, PassError, PassSummary,
+    Residency, VisibilitySink, WaveDemand, WorkerTeams, model_uses_half_plane, needs_row_work,
+    row_work_pass_bytes, run_major_cycle_with_metal_cache, run_row_work_pass,
 };
 use casa_imaging_runtime::{
     Admitted, CubeState, Demand, Diagnostics, HostResources, MinorCycleOutcome, MinorCycleSetup,
@@ -37,20 +37,27 @@ use casa_imaging_runtime::{
 
 use super::charts::{Chart, ChartStitch, charts};
 use super::images::{pass_images, prepare_model};
-use super::measurement::{
-    DomainOperator, KernelAdmission, domain_operator, native_spacing_hz, selected_correlations,
-};
-use super::observation_source::PlaneBounds;
+use super::measurement::{DomainOperator, KernelAdmission, native_spacing_hz};
 use super::observation_source::{BatchRoute, ObservationSource};
 use super::setup::{self, MinorDemand, RefreshDemand, SetupDemand, WorkerChoice};
 use super::visibility_write::{VisibilityWriteTarget, VisibilityWriter};
 use super::{ImagingError, trace};
 use crate::compile::StartModel;
+pub(in crate::imaging) use clean::RECORD_DETAIL_RAM_CAP;
 
 mod clean;
 mod continuation;
+mod helpers;
 mod prediction;
 mod separate_psf;
+pub(crate) use helpers::pass_domains;
+#[cfg(test)]
+pub(crate) use helpers::plane_bounds;
+use helpers::{
+    KeptWeights, cache_headroom_bytes, domain_scales, initial_modes, log_kept_weight_plan,
+    next_masks, open_domains, plan_kept_weights, plane_bounds_for, reserve_kept_weights,
+    resolve_kept_weights, write_pass, writes_initially,
+};
 pub(crate) use separate_psf::{SeparatePsf, form as form_separate_psf};
 mod seeding;
 type BeamGrid = Option<std::sync::Arc<[casa_imaging_deconvolution::RestoringBeam]>>;
@@ -179,6 +186,7 @@ struct Run<'a> {
     cancel: Cancel,
     host: HostResources,
     policy: ResourcePolicy,
+    spill_directory: &'a Path,
     cube: Option<CubeState>,
     /// The run's model lifecycle: its generations are paged with the cube
     /// state, or resident.
@@ -214,14 +222,22 @@ struct Run<'a> {
     /// normal state and model), held while it lives.
     retained: Reservation,
     /// The imaging weights the run keeps for its samples across passes,
-    /// with their charge, once a pass has admitted them ([`Run::keep_weights`]).
-    kept_weights: Option<(WeightCache, Reservation)>,
+    /// reserved once after weighting and promoted lazily on the first
+    /// single-wave pass ([`resolve_kept_weights`]).
+    kept_weights: Option<KeptWeights>,
     /// The first pass's gridding work by anchor row of each region-split
     /// domain, and its work in each mode when a row-work pass measured it,
     /// with their charge: passes cut their strips to equal shares of it
     /// (#736), a pass that grids the weight image with its work on the
     /// centre row ([`casa_imaging_runtime::pass::ModeWork::weighed`]).
     row_work: Option<(MeasuredRowWork, Reservation)>,
+    /// Persistent Metal kernels and backends kept across major cycles of one
+    /// run with their admission charge (`MetalPassCache` drops before
+    /// `Reservation` by tuple drop order, #802).
+    metal_cache: Option<(MetalPassCache, Reservation)>,
+    /// Whether the pass just reconciled should keep [`Self::metal_cache`]
+    /// alive into the next cycle (true on non-final Metal passes).
+    keep_metal_cache: bool,
 }
 
 /// What a pass's admission planned ([`Run::admit_pass`]): the waves it
@@ -232,6 +248,7 @@ struct PassPlan {
     residency: Residency,
     chunk_placements: usize,
     chunk_sets: usize,
+    metal_svd: MetalSvdAdmission,
 }
 
 /// One reconciled major cycle.
@@ -449,9 +466,8 @@ fn refresh_demand(
 /// Predict the final model once more to write the model column: the pass
 /// that ended the run was not known to be the last when it ran, or the run
 /// formed no residual with its model (CASA's `predictModel` after
-/// `calcres=False` with no iterations). That run's residual stands as the
-/// earlier run left it: it is read again over the one the prediction's pass
-/// formed.
+/// `calcres=False` with no iterations). Predicts and writes without
+/// overwriting the existing residual.
 fn predict_final_model(
     run: &mut Run<'_>,
     mut outcome: ImagingOutcome,
@@ -475,21 +491,12 @@ fn predict_final_model(
         outcome.visibility_products = Some(VisibilityProductCompletion::new(corrected + model));
         return Ok(outcome);
     }
-    let mut major = run.refresh(
-        outcome.scientific,
-        (Vec::new(), Vec::new(), Reservation::none()),
-        true,
-        outcome.major_cycle_count == 0,
-    )?;
-    if outcome.major_cycle_count == 0 {
-        let visibility = major.visibility.take();
-        major = run.reread_residual(major.completion)?;
-        major.visibility = visibility;
-    } else {
+    let plan = prediction::admit_model(run)?;
+    let written = prediction::write_tuned(run, outcome.scientific.final_model(), plan)?;
+    if outcome.major_cycle_count > 0 {
         outcome.major_cycle_count += 1;
     }
-    outcome.scientific = major.completion;
-    outcome.visibility_products = major.visibility;
+    outcome.visibility_products = Some(VisibilityProductCompletion::new(written));
     Ok(outcome)
 }
 
@@ -585,13 +592,13 @@ impl<'a> Run<'a> {
         let pointing_ramp = domains
             .iter()
             .any(|domain| domain.operator.cf().pointing_ramp());
-        let mut source: Box<dyn BoundedSource + 'a> = Box::new(ObservationSource::new(
+        let mut source = ObservationSource::new(
             problem,
             route,
             planes,
             plane_bounds_for(problem, &domain_scales),
             pointing_ramp,
-        ));
+        );
         let stitch = ChartStitch::new(problem, charts.clone());
         let facet_weights = stitch.reserve_weights(&host, &policy)?;
         let visibility_write_bytes = inputs
@@ -608,6 +615,15 @@ impl<'a> Run<'a> {
         };
         let reseed = seeding::reseed_response(inputs.start_model.as_ref(), inputs.image_response);
         let replaces_cube_model = reseed.is_some() || inputs.mvc.is_some();
+        let demand_free = free_memory(&host, &policy);
+        let kept_plan = plan_kept_weights(
+            problem,
+            &domains,
+            source.maximum_block().channels(),
+            demand_free,
+        );
+        log_kept_weight_plan(&kept_plan, demand_free);
+        let kept_bytes = kept_plan.admitted();
         let demand = SetupDemand {
             problem,
             domains: &domains,
@@ -637,16 +653,10 @@ impl<'a> Run<'a> {
             weight_image,
             minor,
             refresh,
-            kept_weights: kept_weight_bytes(
-                problem,
-                &domains,
-                source.maximum_block().channels(),
-                free_memory(&host, &policy),
-            )
-            .map_or(0, |(_, bytes)| bytes),
+            kept_weights: kept_bytes.map_or(0, |(_, bytes)| bytes),
             products: inputs.products.0,
             source: inputs.products.1,
-            free: free_memory(&host, &policy),
+            free: demand_free,
         };
         let cancel = inputs.cancel;
         let (choice, unraised) =
@@ -661,17 +671,30 @@ impl<'a> Run<'a> {
             .map(|d| d.pending_kernel_bytes(choice.cores.streaming_workers))
             .sum();
         let plan_free = demand.free.saturating_sub(kernels);
+        let extra_residency = demand.all_planes_extra(choice.cores);
+        let extra_svd = demand.metal_svd_extras(choice.cores);
+        let demand_free = demand.free;
         let mut spare = unraised;
         for domain in &mut domains {
             domain.admit_kernels(admission, choice.cores.streaming_workers, &mut spare)?;
         }
+        let for_residency = if extra_residency <= spare {
+            extra_residency
+        } else {
+            spare / 2
+        };
+        let for_svd =
+            SetupDemand::hold_for_metal_svd(extra_svd, spare.saturating_sub(for_residency));
+        let usable_spare = spare.saturating_sub(for_residency).saturating_sub(for_svd);
+        let cache_headroom = cache_headroom_bytes(usable_spare);
+        source.admit_cache(&host, &policy, cache_headroom, &mut spare)?;
         let raised = unraised.saturating_sub(spare);
         let streaming = teams.streaming();
         let started = Instant::now();
         let (weighting, cube_weights, weights) = setup::weighting(
             problem,
             &domains[weight_chart],
-            source.as_mut(),
+            &mut source,
             streaming,
             &cancel,
             (&host, &policy, inputs.spill_directory, plan_free),
@@ -681,6 +704,15 @@ impl<'a> Run<'a> {
             "imaging weights: {} workers, {:.2} s",
             streaming.workers(),
             started.elapsed().as_secs_f64()
+        );
+        // Claim the kept-weights reservation once weighting drops its
+        // density-pass transient and before `cube_state` sizes its cache.
+        let kept_weights = reserve_kept_weights(
+            kept_bytes,
+            cube_weights.is_some(),
+            &host,
+            &policy,
+            demand_free,
         );
         // The minor cycles, the widest team, access the cube state's planes.
         let cube = channel_local
@@ -707,7 +739,7 @@ impl<'a> Run<'a> {
             domains,
             stitch,
             charts,
-            source,
+            source: Box::new(source),
             single_dish: inputs.single_dish,
             separate_psf: inputs.separate_psf,
             weighting,
@@ -717,6 +749,7 @@ impl<'a> Run<'a> {
             cancel,
             host,
             policy,
+            spill_directory: inputs.spill_directory,
             cube,
             lifecycle,
             start_model: inputs.start_model,
@@ -734,8 +767,10 @@ impl<'a> Run<'a> {
             start_model_flux: Vec::new(),
             weight_image,
             retained: facet_weights,
-            kept_weights: None,
+            kept_weights,
             row_work: None,
+            metal_cache: None,
+            keep_metal_cache: false,
         };
         run.refuse_a_waved_write()?;
         Ok(run)
@@ -850,6 +885,11 @@ impl<'a> Run<'a> {
             .is_some_and(|target| !target.predicts_final_model())
     }
 
+    /// Release any cached Metal buffers and their reservation before a tighter phase.
+    pub(super) fn drop_metal_cache(&mut self) {
+        self.metal_cache = None;
+    }
+
     /// Admit `memory` bytes for `phase` under the run's policy.
     fn admit(&self, phase: &'static str, memory: u64) -> Result<Reservation, ImagingError> {
         Ok(casa_imaging_runtime::OwnerBytes {
@@ -861,8 +901,22 @@ impl<'a> Run<'a> {
 
     /// Hand the pass's charge on to what `major` holds resident: join it to
     /// the retained charge and keep only the completion's resident bytes.
-    fn retain(&mut self, major: &Major, pass: Reservation) -> Result<(), ImagingError> {
+    fn retain(&mut self, major: &Major, mut pass: Reservation) -> Result<(), ImagingError> {
         let resident = major.completion.resident_bytes()? + self.stitch.weight_bytes();
+        if let Some((cache, old_charge)) = self.metal_cache.take() {
+            pass.join(old_charge);
+            let total_held = self.retained.memory() + pass.memory();
+            let headroom = free_memory(&self.host, &self.policy)
+                .saturating_add(total_held.saturating_sub(resident));
+            self.metal_cache = retain_metal_cache(
+                cache,
+                self.keep_metal_cache,
+                &mut pass,
+                self.retained.memory(),
+                resident,
+                headroom,
+            );
+        }
         self.retained.join(pass);
         debug_assert!(
             resident <= self.retained.memory(),
@@ -924,6 +978,7 @@ impl<'a> Run<'a> {
             );
         }
         let started = Instant::now();
+        self.keep_metal_cache = !last && self.backend == BackendChoice::Metal;
         let (model, state) = cycle.parts();
         let summary = self.pass(
             modes,
@@ -993,7 +1048,7 @@ impl<'a> Run<'a> {
             store.wave_bytes(self.source.maximum_block(), workers)
         });
         let besides = besides + image_reader + cube_wave;
-        let domains = pass_domains(&self.domains, workers, self.row_work(modes));
+        let domains = pass_domains(&self.domains, workers, self.backend, self.row_work(modes));
         let mut demand = WaveDemand {
             domains: &domains,
             modes,
@@ -1004,9 +1059,16 @@ impl<'a> Run<'a> {
             block: self.source.maximum_block(),
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
+            writes_predictions: writes && with_model,
             stitched_bytes_per_channel,
         };
-        let free = free_memory(&self.host, &self.policy).saturating_sub(besides);
+        let cached_metal = self
+            .metal_cache
+            .as_ref()
+            .map_or(0, |(_, charge)| charge.memory());
+        let free = free_memory(&self.host, &self.policy)
+            .saturating_add(cached_metal)
+            .saturating_sub(besides);
         let residency = Residency::plan(&demand, free);
         let planes = match residency {
             Residency::All => demand.planes(),
@@ -1015,19 +1077,35 @@ impl<'a> Run<'a> {
         // Region owners pipeline over a second set of chunks, and share
         // larger slices more evenly; take what fits beside the waves just
         // planned (#736, #449).
-        let minimum = demand.bytes(if writes { demand.planes() } else { 1 });
-        (demand.chunk_placements, demand.chunk_sets) = demand.plan_chunks(planes, free, writes);
-        let mut owners = demand.owners(planes);
+        let metal_svd = demand.plan_metal_svd(planes, free);
+        let minimum = demand.bytes_with_svd(
+            if writes { demand.planes() } else { 1 },
+            MetalSvdAdmission::None,
+        );
+        (demand.chunk_placements, demand.chunk_sets) =
+            demand.plan_chunks_with_svd(planes, free, writes, metal_svd);
+        let mut owners = demand.owners_with_svd(planes, metal_svd);
         let wave = owners.total();
         owners.scratch += besides;
+        let total_demand = wave + besides;
+        let additional = total_demand.saturating_sub(cached_metal);
+        if cached_metal > 0 {
+            let from_workers = cached_metal.min(owners.workers);
+            owners.workers -= from_workers;
+            let rem = cached_metal - from_workers;
+            let from_vis = rem.min(owners.visibilities);
+            owners.visibilities -= from_vis;
+            let rem = rem - from_vis;
+            owners.scratch = owners.scratch.saturating_sub(rem);
+        }
         let reservation = admit_owned(
             &self.host,
             &self.policy,
             &Demand {
                 phase: "major-cycle pass",
-                memory: wave + besides,
+                memory: additional,
             },
-            wave.saturating_sub(minimum),
+            wave.saturating_sub(minimum).min(additional),
             owners,
         )?;
         Ok(Admitted {
@@ -1035,33 +1113,10 @@ impl<'a> Run<'a> {
                 residency,
                 chunk_placements: demand.chunk_placements,
                 chunk_sets: demand.chunk_sets,
+                metal_svd,
             },
             reservation,
         })
-    }
-
-    /// Keep the imaging weights of every sample across passes (#659) when a
-    /// single-wave pass places one image domain's rows a channel at a time
-    /// and the slots, four bytes per selected (row, channel), take at most a
-    /// sixteenth of the free memory; charged before they are allocated.
-    /// Wider runs weigh every pass.
-    fn keep_weights(&self, residency: Residency) -> Option<(WeightCache, Reservation)> {
-        if residency != Residency::All || self.cube_weights.is_some() {
-            return None;
-        }
-        let (samples, bytes) = kept_weight_bytes(
-            self.problem,
-            &self.domains,
-            self.source.maximum_block().channels(),
-            free_memory(&self.host, &self.policy),
-        )?;
-        let charge = casa_imaging_runtime::OwnerBytes {
-            visibilities: bytes,
-            ..Default::default()
-        }
-        .admit(&self.host, &self.policy, "kept imaging weights")
-        .ok()?;
-        Some((WeightCache::new(samples), charge))
     }
 
     /// Measure each region-split domain's gridding work by anchor row before
@@ -1075,7 +1130,7 @@ impl<'a> Run<'a> {
         }
         let team = self.teams.streaming();
         let work = {
-            let domains = pass_domains(&self.domains, team.workers(), None);
+            let domains = pass_domains(&self.domains, team.workers(), self.backend, None);
             if !needs_row_work(&domains) {
                 return Ok(());
             }
@@ -1149,10 +1204,13 @@ impl<'a> Run<'a> {
             residency,
             chunk_placements,
             chunk_sets,
+            metal_svd,
         } = plan;
-        if self.kept_weights.is_none() {
-            self.kept_weights = self.keep_weights(residency);
-        }
+        resolve_kept_weights(
+            &mut self.kept_weights,
+            residency,
+            self.cube_weights.is_some(),
+        );
         let has_w_kernels = self
             .problem
             .science()
@@ -1175,7 +1233,12 @@ impl<'a> Run<'a> {
             }
         }
         let team = self.teams.streaming();
-        let domains = pass_domains(&self.domains, team.workers(), self.row_work(modes));
+        let domains = pass_domains(
+            &self.domains,
+            team.workers(),
+            self.backend,
+            self.row_work(modes),
+        );
         let charts = &self.charts;
         let saved_by_domain = |domain| match domain {
             0 => self.existing.as_ref(),
@@ -1209,7 +1272,8 @@ impl<'a> Run<'a> {
             native_spacing_hz: self.native_spacing_hz,
             backend: self.backend,
             metal_stage_timing: self.metal_stage_timing,
-            weights: self.kept_weights.as_ref().map(|(cache, _)| cache),
+            metal_svd,
+            weights: self.kept_weights.as_ref().and_then(KeptWeights::cache),
             cube_weights: self.cube_weights.as_ref(),
             chunk_placements,
             chunk_sets,
@@ -1224,7 +1288,11 @@ impl<'a> Run<'a> {
             write: &mut write,
         });
         let compute_team = self.teams.compute();
-        Ok(run_major_cycle(
+        if self.backend == BackendChoice::Metal && self.metal_cache.is_none() {
+            self.metal_cache = Some((MetalPassCache::new(), Reservation::none()));
+        }
+        let mut metal_cache_slot = self.metal_cache.take();
+        let result = run_major_cycle_with_metal_cache(
             &pass,
             self.source.as_mut(),
             team,
@@ -1275,220 +1343,152 @@ impl<'a> Run<'a> {
                 }
             },
             sink.as_mut(),
-        )?)
+            metal_cache_slot.as_mut().map(|(cache, _)| cache),
+        );
+        self.metal_cache = metal_cache_slot;
+        Ok(result?)
     }
 }
 
-/// The samples and bytes of the imaging weights a run keeps across its
-/// passes ([`Run::keep_weights`]): one image domain placed a channel at a
-/// time, `channels` per row, whose slots take at most a sixteenth of
-/// `free`; `None` when the run weighs every pass instead.
-fn kept_weight_bytes(
-    problem: &CompiledProblem,
-    domains: &[DomainOperator],
-    channels: usize,
-    free: u64,
-) -> Option<(usize, u64)> {
-    if setup::uses_per_field_cube_weights(problem)
-        || domains.len() != 1
-        || !domains[0].resampler.is_direct()
-    {
-        return None;
-    }
-    let rows = problem
-        .observation()
-        .sources()
-        .iter()
-        .map(|source| source.selection().samples())
-        .sum::<u64>();
-    let samples = usize::try_from(rows).ok()?.checked_mul(channels)?;
-    let bytes = WeightCache::bytes(samples);
-    (bytes <= free / 16).then_some((samples, bytes))
-}
-
-/// Every image domain's operator, resampler and partition: planes split
-/// among `workers` for a channel-local basis, grid strips otherwise, cut to
-/// equal shares of an earlier pass's gridding work by anchor row when the
-/// run has it (`row_work`, per domain; #736), for a pass of the modes given
-/// with it: one that grids the weight image adds that work to the centre
-/// row's owner ([`casa_imaging_runtime::pass::ModeWork::weighed`]).
-///
-/// That weighed histogram is a transient of 8 bytes per grid row for each
-/// region domain, dropped once the strips are cut. It goes uncharged, like
-/// the prefix sums [`Partition::regions_balanced`] builds while cutting:
-/// 32 KB at 4096².
-pub(super) fn pass_domains<'d>(
-    domains: &'d [DomainOperator],
-    workers: usize,
-    row_work: Option<(&MeasuredRowWork, ModeSet)>,
-) -> Vec<PassDomain<'d>> {
-    domains
-        .iter()
-        .enumerate()
-        .map(|(index, domain)| PassDomain {
-            operator: &domain.operator,
-            resampler: &domain.resampler,
-            partition: match domain.operator.basis() {
-                Basis::ChannelLocal { .. } => Partition::Planes { owners: workers },
-                Basis::Constant | Basis::Taylor { .. } => {
-                    match row_work.and_then(|(work, modes)| {
-                        let rows = work.rows.get(index)?.as_ref()?;
-                        Some((
-                            rows,
-                            work.modes.get(index).and_then(|w| w.weighed(rows, modes)),
-                        ))
-                    }) {
-                        Some((rows, weighed)) => Partition::regions_balanced(
-                            &domain.operator,
-                            workers,
-                            weighed.as_deref().unwrap_or(rows),
-                        ),
-                        None => Partition::regions(&domain.operator, workers),
-                    }
-                }
-            },
-        })
-        .collect()
-}
-
-fn domain_scales(problem: &CompiledProblem, route: &BatchRoute) -> Result<Vec<f64>, ImagingError> {
-    problem
-        .geometry()
-        .domains()
-        .iter()
-        .map(|domain| {
-            route.stores[0]
-                .plan
-                .domain_resampler_frequency_scale(problem.geometry().domain_spectral(domain))
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| ImagingError::Observation(Box::new(error)))
-}
-
-fn open_domains(
-    inputs: &ImagingInputs<'_>,
-    charts: &[Chart],
-    domain_scales: &[f64],
-    keys: &super::observation_source::StoreKeys,
-    admission: KernelAdmission,
-) -> Result<Vec<DomainOperator>, ImagingError> {
-    let correlations = selected_correlations(inputs.problem)?;
-    charts
-        .iter()
-        .map(|chart| {
-            let domain = &inputs.problem.geometry().domains()[chart.domain];
-            domain_operator(
-                inputs.problem,
-                domain,
-                chart.extent(domain)?,
-                domain_scales[chart.domain],
-                &correlations,
-                inputs.backend,
-                inputs.grid_precision,
-                inputs.ft_padding,
-                inputs.kernel_deployments(),
-                keys,
-                admission,
-            )
-        })
-        .collect()
-}
-
-/// The next cycle's mask plans: automask evolves from the masks just used,
-/// and knows whether the cycle cleaned to the global threshold.
-fn next_masks(
-    plans: &ImageDomainReconstructionMaskPlans,
-    outcome: &MinorCycleOutcome,
-    cycle: usize,
-    threshold_reached: bool,
-) -> Result<ImageDomainReconstructionMaskPlans, ImagingError> {
-    Ok(plans.next_cycle(
-        &outcome.masks,
-        &outcome.auto_masks,
-        cycle,
-        threshold_reached,
-    )?)
-}
-
-/// The modes of the initial pass: data and PSF, plus the sensitivity image
-/// when a kernel set has weight taps (mosaic, AW), `weight_image`.
-const fn initial_modes(weight_image: bool) -> ModeSet {
-    ModeSet {
-        data: true,
-        psf: true,
-        weight: weight_image,
-    }
-}
-
-/// The modes of the pass that writes visibilities, and whether it has a
-/// model: the initial pass, of modes `initial`, without cleaning, with the
-/// model when it was `seeded` from a start model; a residual refresh after
-/// cleaning, after the initial pass of a run that `reseeds` ([`seeding`]),
-/// or after a run's PSF or residual was read ([`continuation`]).
-fn write_pass(
-    problem: &CompiledProblem,
-    forms: Forms,
-    initial: ModeSet,
-    (seeded, reseeds): (bool, bool),
-) -> (ModeSet, bool) {
-    if writes_initially(problem, forms) && !reseeds {
-        (initial, seeded)
-    } else {
-        (ModeSet::DATA, true)
-    }
-}
-
-/// Whether the first major cycle writes visibilities: a run without
-/// cleaning that forms its PSF and residual in one pass, whose write is
-/// beside a start model's seeding ([`write_pass`]).
-fn writes_initially(problem: &CompiledProblem, forms: Forms) -> bool {
-    problem.reconstruction().controls().max_minor_iterations() == 0 && forms.psf && forms.residual
-}
-
-/// The gridding-frame frequency envelope of a plane range of a channel-local
-/// basis: from the low edge of its first channel to the high edge of its
-/// last.
-#[cfg(test)]
-pub(crate) fn plane_bounds(problem: &CompiledProblem) -> Option<PlaneBounds> {
-    let scales = vec![1.0; problem.geometry().domains().len()];
-    plane_bounds_for(problem, &scales)
-}
-
-fn plane_bounds_for(problem: &CompiledProblem, domain_scales: &[f64]) -> Option<PlaneBounds> {
-    if !matches!(
-        problem.reconstruction().basis(),
-        casa_imaging_model::ReconstructionBasis::ChannelLocal { .. }
-    ) {
-        return None;
-    }
-    let grids = problem
-        .geometry()
-        .domains()
-        .iter()
-        .enumerate()
-        .map(|(index, domain)| {
-            let [reference_pixel, reference_frequency_hz, increment_hz] =
-                problem.geometry().domain_spectral(domain).linear_grid()?;
-            let scale = domain_scales.get(index).copied().unwrap_or(1.0);
-            Some((
-                reference_pixel,
-                reference_frequency_hz * scale,
-                increment_hz * scale,
-            ))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(Box::new(move |planes: PlaneRange| {
-        let mut min_hz = f64::INFINITY;
-        let mut max_hz = f64::NEG_INFINITY;
-        for &(reference_pixel, reference_frequency_hz, increment_hz) in &grids {
-            let centre = |channel: u32| {
-                reference_frequency_hz + (f64::from(channel) - reference_pixel) * increment_hz
-            };
-            let half = increment_hz.abs() / 2.0;
-            let [first, last] = [centre(planes.start), centre(planes.end - 1)];
-            min_hz = min_hz.min(first.min(last) - half);
-            max_hz = max_hz.max(first.max(last) + half);
+/// Keep `cache` across the next major cycle only when its admitted charge fits
+/// inside a quarter of `headroom`, fits inside `pass`, and leaves enough bytes
+/// across `retained_memory + pass.memory()` to cover `resident` (#497).
+fn retain_metal_cache(
+    cache: MetalPassCache,
+    keep: bool,
+    pass: &mut Reservation,
+    retained_memory: u64,
+    resident: u64,
+    headroom: u64,
+) -> Option<(MetalPassCache, Reservation)> {
+    let charge = split_metal_cache_charge(
+        keep,
+        !cache.is_empty(),
+        cache.admitted_bytes(),
+        pass,
+        retained_memory,
+        resident,
+        headroom,
+    );
+    match charge {
+        Some(metal_charge) => Some((cache, metal_charge)),
+        None => {
+            drop(cache);
+            None
         }
-        [min_hz, max_hz]
-    }))
+    }
+}
+
+/// Split `needed` bytes from `pass` for a reusable `MetalPassCache` only when
+/// it fits inside a quarter of `headroom`, fits inside `pass`, and leaves
+/// enough bytes across `retained_memory + pass.memory()` to cover `resident`
+/// (#497).
+fn split_metal_cache_charge(
+    keep: bool,
+    non_empty: bool,
+    needed: u64,
+    pass: &mut Reservation,
+    retained_memory: u64,
+    resident: u64,
+    headroom: u64,
+) -> Option<Reservation> {
+    let total_held = retained_memory + pass.memory();
+    if keep
+        && non_empty
+        && needed > 0
+        && needed <= headroom / 4
+        && pass.memory() >= needed
+        && total_held.saturating_sub(resident) >= needed
+    {
+        let mut metal_charge = pass.split(needed);
+        metal_charge.reassign(casa_imaging_runtime::OwnerBytes {
+            workers: needed,
+            ..Default::default()
+        });
+        Some(metal_charge)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retain_metal_cache_guard_never_drops_below_resident() {
+        let host = HostResources::detect().expect("host");
+        let policy = ResourcePolicy::Balanced;
+        let admit_bytes = |bytes: u64| {
+            casa_imaging_runtime::OwnerBytes {
+                scratch: bytes,
+                ..Default::default()
+            }
+            .admit(&host, &policy, "retain test")
+            .expect("admit")
+        };
+
+        // Case 1: `needed <= headroom / 4` and `pass.memory() >= needed`,
+        // but splitting `needed` would leave `retained + pass < resident`.
+        let mut retained = admit_bytes(100);
+        let mut pass = admit_bytes(400);
+        let resident = 350;
+        let needed = 200; // spare above resident is 500 - 350 = 150 < 200
+        let headroom = 10_000;
+        let kept = split_metal_cache_charge(
+            true,
+            true,
+            needed,
+            &mut pass,
+            retained.memory(),
+            resident,
+            headroom,
+        );
+        assert!(
+            kept.is_none(),
+            "must drop cache instead of dipping below resident"
+        );
+        retained.join(pass);
+        assert!(retained.memory() >= resident);
+        drop(retained);
+
+        // Case 2: spare above resident covers `needed` exactly.
+        let mut retained = admit_bytes(100);
+        let mut pass = admit_bytes(400);
+        let resident = 300;
+        let needed = 200; // spare above resident is 500 - 300 = 200 == needed
+        let kept = split_metal_cache_charge(
+            true,
+            true,
+            needed,
+            &mut pass,
+            retained.memory(),
+            resident,
+            headroom,
+        )
+        .expect("cache should be retained when spare covers needed");
+        assert_eq!(kept.memory(), needed);
+        retained.join(pass);
+        assert_eq!(retained.memory(), resident);
+        drop((kept, retained));
+
+        // Case 3: `total_held < resident` already — must not split anything.
+        let mut retained = admit_bytes(50);
+        let mut pass = admit_bytes(200);
+        let resident = 400;
+        let needed = 100;
+        let kept = split_metal_cache_charge(
+            true,
+            true,
+            needed,
+            &mut pass,
+            retained.memory(),
+            resident,
+            headroom,
+        );
+        assert!(kept.is_none());
+        retained.join(pass);
+        assert_eq!(retained.memory(), 250);
+        drop(retained);
+    }
 }

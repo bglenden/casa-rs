@@ -3,8 +3,8 @@
 //! `hclean` (casacore `scimath_f/hclean.f`).
 
 use crate::Error;
-use crate::patch::subtract_shifted;
-use crate::plane::{PlaneShape, first_peak, peak_magnitude};
+use crate::patch::subtract_shifted_extrema;
+use crate::plane::{PlaneShape, TileExtrema, tile_extrema_bytes};
 use crate::solver::{Candidate, Delta, MinorCycleView, Next, Solver, StepEnd};
 
 /// Högbom's point CLEAN on one plane.
@@ -27,11 +27,16 @@ impl Hogbom {
     }
 }
 
+/// Working state of one Högbom step.
+pub struct HogbomState {
+    threshold: f64,
+    extrema: TileExtrema,
+}
+
 impl Solver for Hogbom {
     type Prepared = ();
 
-    /// The step threshold.
-    type State = f64;
+    type State = HogbomState;
 
     fn extra_iterations(&self) -> usize {
         usize::from(self.inclusive)
@@ -52,27 +57,30 @@ impl Solver for Hogbom {
     fn initialize(
         &self,
         _: &mut (),
-        _: &MinorCycleView<'_>,
-        _: &[Vec<f64>],
+        view: &MinorCycleView<'_>,
+        residual: &[Vec<f64>],
         threshold: f64,
-    ) -> Result<f64, Error> {
-        Ok(threshold)
+    ) -> Result<HogbomState, Error> {
+        Ok(HogbomState {
+            threshold,
+            extrema: TileExtrema::new(&residual[0], view.support, 1),
+        })
     }
 
     fn next(
         &self,
         _: &mut (),
-        threshold: &mut f64,
-        view: &MinorCycleView<'_>,
-        residual: &mut [Vec<f64>],
+        state: &mut HogbomState,
+        _: &MinorCycleView<'_>,
+        _: &mut [Vec<f64>],
     ) -> Result<Next, Error> {
-        let Some((index, value)) = first_peak(&residual[0], view.support) else {
+        let Some((index, value)) = state.extrema.first_peak() else {
             return Ok(Next::Stop);
         };
         if !value.is_finite() {
             return Err(Error::NonFinite);
         }
-        if value.abs() < *threshold {
+        if value.abs() < state.threshold {
             return Ok(Next::Stop);
         }
         Ok(Next::Clean(Candidate::Pixel {
@@ -85,7 +93,7 @@ impl Solver for Hogbom {
     fn accept(
         &self,
         _: &mut (),
-        _: &mut f64,
+        state: &mut HogbomState,
         view: &MinorCycleView<'_>,
         residual: &mut [Vec<f64>],
         candidate: Candidate,
@@ -98,40 +106,46 @@ impl Solver for Hogbom {
         let flux = gain * strength;
         delta.add(0, index, flux);
         // `hclean` takes the PSF at the plane's centre, whatever its peak.
-        let [x, y] = view.shape.centre();
-        subtract_shifted(
+        let centre = view.shape.centre();
+        subtract_shifted_extrema(
             &mut residual[0],
             &view.psf[0],
             view.shape,
-            view.shape.index(x, y),
+            view.shape.index(centre[0], centre[1]),
             index,
             flux,
-        )
+            &mut state.extrema,
+            view.support,
+        )?;
+        Ok(())
     }
 
     fn finalize(
         &self,
         _: &mut (),
-        _: f64,
-        view: &MinorCycleView<'_>,
-        residual: &mut [Vec<f64>],
+        state: HogbomState,
+        _: &MinorCycleView<'_>,
+        _: &mut [Vec<f64>],
         _: &Delta,
     ) -> Result<StepEnd, Error> {
         // SDAlgorithmHogbomClean::takeOneStep reports SDAlgorithmBase's
         // findMaxAbsMask, a magnitude (unlike casacore's signed one).
         Ok(StepEnd {
-            peak: peak_magnitude(&residual[0], view.support),
+            peak: state
+                .extrema
+                .first_peak()
+                .map_or(0.0, |(_, value)| value.abs()),
             refreshes: 0,
         })
     }
 
-    /// Nothing: Högbom works in the driver's residual copy.
-    fn working_bytes(&self, _shape: PlaneShape, _terms: usize) -> u64 {
-        0
+    /// One tiled extrema cache over the driver's residual copy.
+    fn working_bytes(&self, shape: PlaneShape, _terms: usize) -> u64 {
+        tile_extrema_bytes(shape)
     }
 
-    fn working_bytes_prepared(&self, _shape: PlaneShape, _terms: usize) -> u64 {
-        0
+    fn working_bytes_prepared(&self, shape: PlaneShape, _terms: usize) -> u64 {
+        tile_extrema_bytes(shape)
     }
 
     /// A point component.

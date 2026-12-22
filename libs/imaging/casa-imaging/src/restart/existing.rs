@@ -663,27 +663,6 @@ impl ExistingProducts {
         Ok(())
     }
 
-    /// The images of domain 0 that refresh a normal state's residual with
-    /// the residual read ([`Self::fill_residual`]); `principal` is the
-    /// state's published sum of weights of window channel `(channel, pol)`.
-    pub(crate) fn residual_images(
-        &self,
-        channels: Range<usize>,
-        principal: impl Fn(usize, usize) -> f64,
-    ) -> Result<PassImages, ImageError> {
-        Ok(PassImages {
-            domain: 0,
-            shape: self.shape,
-            channels: channels.clone(),
-            polarizations: self.polarizations,
-            residual: self.residual(channels, principal)?,
-            psf: None,
-            sum_weights: Vec::new(),
-            published_sum_weights: Vec::new(),
-            weight: None,
-        })
-    }
-
     /// The residual planes of `channels`, `[channel][term][pol]` x-major,
     /// read and times `principal(channel, pol)`, which each polarization's
     /// Taylor family takes at its principal moment, `(0, pol)`, for every

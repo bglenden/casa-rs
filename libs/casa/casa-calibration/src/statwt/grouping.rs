@@ -24,6 +24,7 @@ struct Baseline {
 pub(super) struct Group<'a> {
     pub(super) rows: Vec<&'a ResolvedMsSelectionRow>,
     pub(super) exposures: Vec<f64>,
+    pub(super) flag_rows: Vec<bool>,
     timestamp_indexes: Vec<usize>,
     timestamp_count: usize,
 }
@@ -80,7 +81,7 @@ pub(super) fn groups<'a>(
         groups
             .entry((metadata.array, row.data_desc_id))
             .or_default()
-            .push((row, key, metadata.exposure));
+            .push((row, key, metadata.exposure, metadata.flag_row));
     }
     ordered_from_map(groups, time_bin, sliding)
 }
@@ -93,11 +94,24 @@ pub(super) fn split_groups<'a>(
     time_bin: StatWtTimeBin,
     sliding: bool,
 ) -> MsResult<Vec<Group<'a>>> {
+    let rows = rows
+        .into_iter()
+        .map(|(key, values)| {
+            let values = values
+                .into_iter()
+                .map(|(row, boundary, exposure)| (row, boundary, exposure, row.flag_row))
+                .collect();
+            (key, values)
+        })
+        .collect();
     ordered_from_map(rows, time_bin, sliding)
 }
 
+type InternalGroupedRows<'a> =
+    BTreeMap<(i32, i32), Vec<(&'a ResolvedMsSelectionRow, Boundary, f64, bool)>>;
+
 fn ordered_from_map<'a>(
-    mut groups: GroupedRows<'a>,
+    mut groups: InternalGroupedRows<'a>,
     time_bin: StatWtTimeBin,
     sliding: bool,
 ) -> MsResult<Vec<Group<'a>>> {
@@ -135,13 +149,13 @@ fn ordered_from_map<'a>(
 }
 
 fn baseline_groups<'a>(
-    rows: &[(&'a ResolvedMsSelectionRow, Boundary, f64)],
+    rows: &[(&'a ResolvedMsSelectionRow, Boundary, f64, bool)],
     output: &mut Vec<Group<'a>>,
 ) {
     let mut groups = BTreeMap::<_, Group<'_>>::new();
     let mut timestamp = 0;
     let mut previous = rows[0].0.time_mjd_seconds;
-    for &(row, _, exposure) in rows {
+    for &(row, _, exposure, flag_row) in rows {
         let time = row.time_mjd_seconds;
         if time != previous {
             timestamp += 1;
@@ -154,11 +168,13 @@ fn baseline_groups<'a>(
         let group = groups.entry(key).or_insert_with(|| Group {
             rows: vec![],
             exposures: vec![],
+            flag_rows: vec![],
             timestamp_indexes: vec![],
             timestamp_count: 0,
         });
         group.rows.push(row);
         group.exposures.push(exposure);
+        group.flag_rows.push(flag_row);
         group.timestamp_indexes.push(timestamp);
     }
     output.extend(groups.into_values().map(|mut group| {

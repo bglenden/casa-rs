@@ -50,6 +50,7 @@ pub struct Read {
 pub(crate) struct Sizing {
     requests: Vec<AccessRequest>,
     per_time: Vec<usize>,
+    staging: usize,
     /// The partition's times.
     pub(crate) times: usize,
     /// The source's natural time block.
@@ -98,6 +99,7 @@ impl Sizing {
             .collect();
         let mut sizing = Self {
             per_time: Vec::with_capacity(requests.len()),
+            staging: 0,
             requests: Vec::new(),
             times: 0,
             natural: 1,
@@ -106,6 +108,7 @@ impl Sizing {
         for request in &requests {
             let estimate = &observation.estimate(request)?.partitions[0];
             sizing.per_time.push(estimate.held_bytes_per_time());
+            sizing.staging = sizing.staging.saturating_add(estimate.io_staging_bytes);
             sizing.times = estimate.times;
             sizing.natural = estimate.natural_blocks.times;
         }
@@ -116,6 +119,11 @@ impl Sizing {
     /// One integration: what one time of every group's batches holds.
     pub(crate) fn integration(&self) -> usize {
         self.per_time.iter().sum()
+    }
+
+    /// Transient read-session staging held concurrently across every group's traversal.
+    pub(crate) fn staging(&self) -> usize {
+        self.staging
     }
 
     /// Whole times per batch within `budget`, a multiple of `chunk` times

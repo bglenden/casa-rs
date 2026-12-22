@@ -1109,9 +1109,9 @@ mod tests {
     #[test]
     fn lone_plane_concurrent_convolutions_bound_b3_and_many_scale_multiscale() {
         let full = full_masks();
-        // B3: 4096^2 MT-MFS (nterms 2, scales 0, 5, 12): step working planes
-        // already dominate RHS spectra, so 4 convolution lanes add at most the
-        // owned FFTW plans + 4 * LANE_OVERHEAD_BYTES (no extra plane peak).
+        // B3: 4096^2 MT-MFS (nterms 2, scales 0, 5, 12): f32 RHS with no
+        // per-pixel coefficient or work planes; 4 convolution lanes bound the
+        // concurrent RHS spectra plus owned FFTW plans and lane overhead.
         let b3 = MinorLayout {
             planes: 1,
             shape: PlaneShape::new(4096, 4096),
@@ -1126,8 +1126,10 @@ mod tests {
         });
         let b3_one = run_bytes_for(&b3, &full, &b3_setup, 2_000, 0, 1);
         let b3_four = run_bytes_for(&b3, &full, &b3_setup, 2_000, 0, 4);
-        let plan_pair_4 = casa_imaging_deconvolution::solve_bytes(
-            &Taylor::new(2, vec![0.0, 5.0, 12.0], 0.6).with_fft_threads(4),
+        let b3_delta = casa_imaging_deconvolution::solve_bytes(
+            &Taylor::new(2, vec![0.0, 5.0, 12.0], 0.6)
+                .with_fft_threads(4)
+                .with_convolution_lanes(4),
             b3.shape,
             2,
             2_001,
@@ -1140,8 +1142,8 @@ mod tests {
             TRACE,
         );
         assert!(
-            b3_four - b3_one <= plan_pair_4 + 4 * 2048,
-            "B3 4w delta {} exceeded owned plans ({plan_pair_4}) + overhead",
+            b3_four - b3_one <= b3_delta + 4 * 2048,
+            "B3 4w delta {} exceeded solve delta ({b3_delta}) + overhead",
             b3_four - b3_one
         );
 

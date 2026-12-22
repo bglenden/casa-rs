@@ -794,3 +794,224 @@ fn full_row_and_constant_patches_cover_shape_column_endianness_and_fallbacks() {
             .expect("pending cells trigger Ok(false) fallback")
     );
 }
+
+fn build_typed_rows_table(
+    path: &std::path::Path,
+    dm: DataManagerKind,
+    (corrs, chans, n_rows): (usize, usize, usize),
+    (tile_2d, tile_1d): (&[usize], &[usize]),
+    endian: EndianFormat,
+) -> Table {
+    let col_2d = |name: &str, ty: PrimitiveType| {
+        if dm == DataManagerKind::TiledColumnStMan {
+            ColumnSchema::array_fixed(name, ty, vec![corrs, chans])
+        } else {
+            ColumnSchema::array_variable(name, ty, Some(2))
+        }
+    };
+    let col_1d = |name: &str| {
+        if dm == DataManagerKind::TiledColumnStMan {
+            ColumnSchema::array_fixed(name, PrimitiveType::Float32, vec![corrs])
+        } else {
+            ColumnSchema::array_variable(name, PrimitiveType::Float32, Some(1))
+        }
+    };
+    let schema = TableSchema::new(vec![
+        col_2d("WS", PrimitiveType::Float32),
+        col_2d("FLAG", PrimitiveType::Bool),
+        col_1d("WEIGHT"),
+    ])
+    .expect("schema");
+    let mut table = Table::with_schema(schema);
+    for row in 0..n_rows {
+        let ws: Vec<f32> = (0..corrs * chans).map(|i| (row * 100 + i) as f32).collect();
+        let fl: Vec<bool> = (0..corrs * chans).map(|i| (row + i) % 3 == 0).collect();
+        let wt: Vec<f32> = (0..corrs).map(|c| 1.0 + row as f32 + c as f32).collect();
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new(
+                    "WS",
+                    Value::Array(ArrayValue::Float32(
+                        ArrayD::from_shape_vec(IxDyn(&[corrs, chans]).f(), ws).unwrap(),
+                    )),
+                ),
+                RecordField::new(
+                    "FLAG",
+                    Value::Array(ArrayValue::Bool(
+                        ArrayD::from_shape_vec(IxDyn(&[corrs, chans]).f(), fl).unwrap(),
+                    )),
+                ),
+                RecordField::new(
+                    "WEIGHT",
+                    Value::Array(ArrayValue::Float32(
+                        ArrayD::from_shape_vec(IxDyn(&[corrs]).f(), wt).unwrap(),
+                    )),
+                ),
+            ]))
+            .expect("add row");
+    }
+    let mut bindings = std::collections::HashMap::new();
+    for (name, tile) in [("WS", tile_2d), ("FLAG", tile_2d), ("WEIGHT", tile_1d)] {
+        bindings.insert(
+            name.to_string(),
+            ColumnBinding {
+                data_manager: dm,
+                tile_shape: Some(tile.to_vec()),
+            },
+        );
+    }
+    table
+        .save_with_bindings(
+            TableOptions::new(path)
+                .with_data_manager(dm)
+                .with_endian_format(endian),
+            &bindings,
+        )
+        .expect("save");
+    Table::open(TableOptions::new(path)).expect("open")
+}
+
+fn verify_typed_full_rows_round_trip(
+    dm: DataManagerKind,
+    (corrs, chans, n_rows): (usize, usize, usize),
+    (tile_2d, tile_1d): (&[usize], &[usize]),
+    endian: EndianFormat,
+) {
+    let root = tempdir().expect("tempdir");
+    let path = root.path().join("typed_rows.ms");
+    let mut table = build_typed_rows_table(
+        &path,
+        dm,
+        (corrs, chans, n_rows),
+        (tile_2d, tile_1d),
+        endian,
+    );
+
+    let all_rows: Vec<usize> = (0..n_rows).collect();
+    let ws_all: Vec<f32> = (0..n_rows)
+        .flat_map(|r| {
+            (0..chans).flat_map(move |ch| {
+                (0..corrs).map(move |c| 500.0 + r as f32 + ch as f32 * 0.5 + c as f32 * 0.1)
+            })
+        })
+        .collect();
+    let fl_all: Vec<bool> = (0..n_rows)
+        .flat_map(|r| {
+            (0..chans).flat_map(move |ch| (0..corrs).map(move |c| (r * 5 + ch * 3 + c) % 2 == 0))
+        })
+        .collect();
+    let wt_all: Vec<f32> = (0..n_rows)
+        .flat_map(|r| (0..corrs).map(move |c| 10.0 + r as f32 * 2.0 + c as f32 * 0.25))
+        .collect();
+    let subset = [n_rows - 1, 2, 0];
+    let ws_sub: Vec<f32> = (0..subset.len() * chans * corrs)
+        .map(|i| -(i as f32) - 1.0)
+        .collect();
+    let fl_sub: Vec<bool> = (0..subset.len() * chans * corrs)
+        .map(|i| i % 4 == 1)
+        .collect();
+    let wt_sub: Vec<f32> = (0..subset.len() * corrs)
+        .map(|i| 900.0 + i as f32)
+        .collect();
+
+    for (rows, ws, fl, wt) in [
+        (all_rows.as_slice(), &ws_all, &fl_all, &wt_all),
+        (subset.as_slice(), &ws_sub, &fl_sub, &wt_sub),
+    ] {
+        assert!(
+            table
+                .prepare_patch()
+                .unwrap()
+                .patch_tiled_float32_rows("WS", rows, [corrs, chans], ws)
+                .unwrap()
+        );
+        assert!(
+            table
+                .prepare_patch()
+                .unwrap()
+                .patch_tiled_bool_rows("FLAG", rows, [corrs, chans], fl)
+                .unwrap()
+        );
+        assert!(
+            table
+                .prepare_patch()
+                .unwrap()
+                .patch_tiled_float32_vec1d_rows("WEIGHT", rows, corrs, wt)
+                .unwrap()
+        );
+    }
+
+    let reopened = Table::open(TableOptions::new(&path)).expect("reopen");
+    for row in 0..n_rows {
+        let sub_pos = subset.iter().position(|&r| r == row);
+        let ArrayValue::Float32(ws) = reopened
+            .column_accessor("WS")
+            .unwrap()
+            .array_cell(row)
+            .unwrap()
+        else {
+            panic!("expected Float32 WS");
+        };
+        let ArrayValue::Bool(fl) = reopened
+            .column_accessor("FLAG")
+            .unwrap()
+            .array_cell(row)
+            .unwrap()
+        else {
+            panic!("expected Bool FLAG");
+        };
+        let ArrayValue::Float32(wt) = reopened
+            .column_accessor("WEIGHT")
+            .unwrap()
+            .array_cell(row)
+            .unwrap()
+        else {
+            panic!("expected Float32 WEIGHT");
+        };
+        for ch in 0..chans {
+            for c in 0..corrs {
+                let (exp_ws, exp_fl) = match sub_pos {
+                    Some(s) => (
+                        ws_sub[(s * chans + ch) * corrs + c],
+                        fl_sub[(s * chans + ch) * corrs + c],
+                    ),
+                    None => (
+                        ws_all[(row * chans + ch) * corrs + c],
+                        fl_all[(row * chans + ch) * corrs + c],
+                    ),
+                };
+                assert_eq!(ws[[c, ch]], exp_ws, "WS mismatch row={row} c={c} ch={ch}");
+                assert_eq!(fl[[c, ch]], exp_fl, "FLAG mismatch row={row} c={c} ch={ch}");
+            }
+        }
+        for c in 0..corrs {
+            let exp_wt = sub_pos.map_or(wt_all[row * corrs + c], |s| wt_sub[s * corrs + c]);
+            assert_eq!(wt[[c]], exp_wt, "WEIGHT mismatch row={row} c={c}");
+        }
+    }
+}
+
+#[test]
+fn direct_typed_full_rows_and_coalesced_runs_round_trip() {
+    for (dm, shape, tiles) in [
+        (
+            DataManagerKind::TiledColumnStMan,
+            (4, 8, 9),
+            (&[4, 8, 2][..], &[4, 2][..]),
+        ),
+        (
+            DataManagerKind::TiledShapeStMan,
+            (3, 5, 7),
+            (&[2, 3, 2][..], &[2, 2][..]),
+        ), // 12 px: unaligned TpBool
+        (
+            DataManagerKind::TiledShapeStMan,
+            (2, 4, 10),
+            (&[2, 4, 2][..], &[2, 3][..]),
+        ), // 16 px: aligned TpBool
+    ] {
+        for endian in [EndianFormat::LittleEndian, EndianFormat::BigEndian] {
+            verify_typed_full_rows_round_trip(dm, shape, tiles, endian);
+        }
+    }
+}

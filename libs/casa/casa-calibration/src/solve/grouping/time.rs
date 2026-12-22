@@ -191,9 +191,10 @@ impl WeightedTime {
         (self.weight > 0.0).then(|| self.origin + self.weighted_offset / self.weight)
     }
 
-    #[cfg(test)]
     pub(super) fn merge(&mut self, other: Self) {
-        self.add(other.origin, other.weighted_offset, other.weight);
+        if other.weight > 0.0 {
+            self.add(other.origin, other.weighted_offset, other.weight);
+        }
     }
 
     fn add(&mut self, origin: f64, weighted_offset: f64, weight: f64) {

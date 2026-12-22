@@ -321,7 +321,7 @@ impl SelectedArrayColumn {
         let values = table
             .column_accessor(column)
             .map_err(|error| error.to_string())?
-            .array_cells_owned(row_indices)
+            .array_cells_owned_uncached(row_indices)
             .map_err(|error| error.to_string())?;
         Ok(Self { column, values })
     }

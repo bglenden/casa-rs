@@ -2,24 +2,115 @@
 
 use super::*;
 
+pub(super) enum IonosphereAntennaSpectrum {
+    Linear {
+        delay_cs: Vec<(f64, f64)>,
+        rot_sc: Vec<(f32, f32)>,
+    },
+    Circular {
+        receptor_cs: Vec<[(f64, f64); 2]>,
+    },
+}
+
+impl IonosphereAntennaSpectrum {
+    fn byte_len(&self) -> usize {
+        match self {
+            Self::Linear { delay_cs, rot_sc } => {
+                delay_cs.len() * std::mem::size_of::<(f64, f64)>()
+                    + rot_sc.len() * std::mem::size_of::<(f32, f32)>()
+            }
+            Self::Circular { receptor_cs } => {
+                receptor_cs.len() * std::mem::size_of::<[(f64, f64); 2]>()
+            }
+        }
+    }
+}
+
+/// `(table_ptr, data_spw_id, field_id, antenna, time_bits, mode_bits, tec_bits, height_bits)`
+/// where `mode_bits` packs `forward` (bit 0) and `circular` (bit 1).
+type IonosphereSpectrumKey = (usize, i32, i32, i32, u64, u8, u64, u64);
+
+pub(super) struct CachedMaterializedGrid {
+    source: Arc<CalibrationGrid>,
+    materialized: Arc<CalibrationGrid>,
+}
+
 #[derive(Default)]
-pub(super) struct RowGeometryCache {
+pub(crate) struct RowGeometryCache {
     pub(super) elevations: HashMap<RowGeometryKey, f64>,
     pub(super) projected_offsets: HashMap<ProjectedOffsetKey, [f64; 3]>,
-    pub(super) materialized_grids: HashMap<MaterializedGridKey, Arc<CalibrationGrid>>,
+    pub(super) materialized_grids: HashMap<MaterializedGridKey, CachedMaterializedGrid>,
     pub(super) bandpass_power: bandpass::PowerCache,
     pub(super) ordered_gains: ordered_gain::Cache,
     pub(super) calibration_lookups: HashMap<CalibrationLookupKey, Option<fields::GridAtTime>>,
     pub(super) transient_lookups: HashMap<CalibrationLookupKey, Option<fields::GridAtTime>>,
-    pub(super) transient_frequency_grids: HashMap<MaterializedGridKey, Arc<CalibrationGrid>>,
+    pub(super) transient_frequency_grids: HashMap<MaterializedGridKey, CachedMaterializedGrid>,
     pub(super) transient_time: Option<u64>,
     pub(super) additive_matrices: HashMap<(usize, i32), additive::CachedMatrix>,
     pub(super) last_elevation_context: Option<RowGeometryContextKey>,
     pub(super) last_elevations: Vec<Option<f64>>,
     pub(super) last_projected_context: Option<RowGeometryContextKey>,
     pub(super) last_projected_offsets: Vec<Option<LastProjectedOffset>>,
-    pub(super) last_fast_term_context: Option<RowGeometryContextKey>,
-    pub(super) last_fast_antpos_delays: Vec<Vec<Option<FastAntposDelay>>>,
+    pub(super) parallactic_angles: HashMap<(u64, i32, i32, i32, i32), f64>,
+    pub(super) ionosphere_fields: HashMap<(u64, i32, i32, u64), f64>,
+    pub(super) ionosphere_spectra: HashMap<IonosphereSpectrumKey, Arc<IonosphereAntennaSpectrum>>,
+}
+
+// Bounded per-worker caches: cover a full active timestamp across antennas and
+// spectral windows while keeping pooled memory to a few tens of MB even on
+// wide spectral-line datasets.
+const BOUNDED_GEOMETRY_CACHE_CAP: usize = 16_384;
+const BOUNDED_GRID_CACHE_CAP: usize = 2_048;
+const BOUNDED_IONOSPHERE_SPECTRUM_CAP: usize = 4_096;
+const BOUNDED_IONOSPHERE_SPECTRUM_MAX_BYTES: usize = 24 * 1024 * 1024;
+
+#[derive(Default)]
+pub(super) struct GeometryCachePool(std::sync::Mutex<Vec<RowGeometryCache>>);
+
+impl GeometryCachePool {
+    pub(super) fn checkout(&self) -> PooledGeometryCache<'_> {
+        let cache = self
+            .0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .pop()
+            .unwrap_or_default();
+        PooledGeometryCache {
+            pool: self,
+            cache: Some(cache),
+        }
+    }
+}
+
+pub(super) struct PooledGeometryCache<'a> {
+    pool: &'a GeometryCachePool,
+    cache: Option<RowGeometryCache>,
+}
+
+impl std::ops::Deref for PooledGeometryCache<'_> {
+    type Target = RowGeometryCache;
+
+    fn deref(&self) -> &Self::Target {
+        self.cache.as_ref().expect("cache present until drop")
+    }
+}
+
+impl std::ops::DerefMut for PooledGeometryCache<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.cache.as_mut().expect("cache present until drop")
+    }
+}
+
+impl Drop for PooledGeometryCache<'_> {
+    fn drop(&mut self) {
+        if let Some(cache) = self.cache.take() {
+            self.pool
+                .0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(cache);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -39,12 +130,6 @@ pub(super) struct RowGeometryContextKey {
 pub(super) struct LastProjectedOffset {
     pub(super) offset_bits: [u64; 3],
     pub(super) uvw: [f64; 3],
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) struct FastAntposDelay {
-    pub(super) offset_bits: [u64; 3],
-    pub(super) delay_ns: f64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -105,6 +190,9 @@ impl RowGeometryCache {
             usize::try_from(field_id).unwrap_or(usize::MAX),
             usize::try_from(antenna_id).unwrap_or(usize::MAX),
         )?;
+        if self.elevations.len() >= BOUNDED_GEOMETRY_CACHE_CAP {
+            self.elevations.clear();
+        }
         self.elevations.insert(key, elevation);
         if let Ok(antenna_index) = usize::try_from(antenna_id) {
             self.remember_last_elevation(antenna_index, elevation);
@@ -154,6 +242,9 @@ impl RowGeometryCache {
             usize::try_from(antenna_id).unwrap_or(usize::MAX),
             offset_m,
         )?;
+        if self.projected_offsets.len() >= BOUNDED_GEOMETRY_CACHE_CAP {
+            self.projected_offsets.clear();
+        }
         self.projected_offsets.insert(key, uvw);
         if let Ok(antenna_index) = usize::try_from(antenna_id) {
             self.remember_last_projected_offset(antenna_index, offset_bits, uvw);
@@ -168,7 +259,7 @@ impl RowGeometryCache {
         self.last_elevations[antenna_index] = Some(elevation);
     }
 
-    fn remember_last_projected_offset(
+    pub(super) fn remember_last_projected_offset(
         &mut self,
         antenna_index: usize,
         offset_bits: [u64; 3],
@@ -180,71 +271,44 @@ impl RowGeometryCache {
         self.last_projected_offsets[antenna_index] = Some(LastProjectedOffset { offset_bits, uvw });
     }
 
-    pub(super) fn ensure_fast_term_context(&mut self, time_seconds: f64, field_id: i32) {
-        let context = RowGeometryContextKey::new(time_seconds, field_id);
-        if self.last_fast_term_context != Some(context) {
-            self.last_fast_term_context = Some(context);
-            self.last_fast_antpos_delays.clear();
-        }
-    }
-
-    pub(super) fn cached_fast_antpos_delay(
-        &mut self,
-        table_index: usize,
-        antenna_index: usize,
-        offset_bits: [u64; 3],
-    ) -> Option<f64> {
-        self.last_fast_antpos_delays
-            .get(table_index)
-            .and_then(|values| values.get(antenna_index))
-            .and_then(|value| *value)
-            .and_then(|value| (value.offset_bits == offset_bits).then_some(value.delay_ns))
-    }
-
-    pub(super) fn remember_fast_antpos_delay(
-        &mut self,
-        table_index: usize,
-        antenna_index: usize,
-        offset_bits: [u64; 3],
-        delay_ns: f64,
-    ) {
-        let values = resize_nested_vec(
-            &mut self.last_fast_antpos_delays,
-            table_index,
-            antenna_index,
-        );
-        values[antenna_index] = Some(FastAntposDelay {
-            offset_bits,
-            delay_ns,
-        });
-    }
-
     pub(super) fn materialized_grid(
         &self,
         key: MaterializedGridKey,
+        source: &Arc<CalibrationGrid>,
         transient: bool,
     ) -> Option<Arc<CalibrationGrid>> {
-        if transient {
+        let map = if transient {
             &self.transient_frequency_grids
         } else {
             &self.materialized_grids
-        }
-        .get(&key)
-        .cloned()
+        };
+        map.get(&key)
+            .filter(|entry| Arc::ptr_eq(&entry.source, source))
+            .map(|entry| Arc::clone(&entry.materialized))
     }
 
     pub(super) fn insert_materialized_grid(
         &mut self,
         key: MaterializedGridKey,
-        grid: Arc<CalibrationGrid>,
+        source: Arc<CalibrationGrid>,
+        materialized: Arc<CalibrationGrid>,
         transient: bool,
     ) {
-        if transient {
+        let map = if transient {
             &mut self.transient_frequency_grids
         } else {
             &mut self.materialized_grids
+        };
+        if map.len() >= BOUNDED_GRID_CACHE_CAP {
+            map.clear();
         }
-        .insert(key, grid);
+        map.insert(
+            key,
+            CachedMaterializedGrid {
+                source,
+                materialized,
+            },
+        );
     }
 
     pub(super) fn calibration_lookup<F>(
@@ -270,8 +334,62 @@ impl RowGeometryCache {
             return Ok(grid.clone());
         }
         let grid = load()?;
+        if transient_time.is_none() && lookups.len() >= BOUNDED_GRID_CACHE_CAP {
+            lookups.clear();
+        }
         lookups.insert(key, grid.clone());
         Ok(grid)
+    }
+
+    pub(super) fn parallactic_angle<E>(
+        &mut self,
+        key: (u64, i32, i32, i32, i32),
+        compute: impl FnOnce() -> Result<f64, E>,
+    ) -> Result<f64, E> {
+        if let Some(&angle) = self.parallactic_angles.get(&key) {
+            return Ok(angle);
+        }
+        let angle = compute()?;
+        if self.parallactic_angles.len() >= BOUNDED_GEOMETRY_CACHE_CAP {
+            self.parallactic_angles.clear();
+        }
+        self.parallactic_angles.insert(key, angle);
+        Ok(angle)
+    }
+
+    pub(super) fn ionosphere_field<E>(
+        &mut self,
+        key: (u64, i32, i32, u64),
+        compute: impl FnOnce() -> Result<f64, E>,
+    ) -> Result<f64, E> {
+        if let Some(&field) = self.ionosphere_fields.get(&key) {
+            return Ok(field);
+        }
+        let field = compute()?;
+        if self.ionosphere_fields.len() >= BOUNDED_GEOMETRY_CACHE_CAP {
+            self.ionosphere_fields.clear();
+        }
+        self.ionosphere_fields.insert(key, field);
+        Ok(field)
+    }
+
+    pub(super) fn ionosphere_spectrum<E>(
+        &mut self,
+        key: IonosphereSpectrumKey,
+        compute: impl FnOnce() -> Result<IonosphereAntennaSpectrum, E>,
+    ) -> Result<Arc<IonosphereAntennaSpectrum>, E> {
+        if let Some(spec) = self.ionosphere_spectra.get(&key) {
+            return Ok(Arc::clone(spec));
+        }
+        let spec = Arc::new(compute()?);
+        let entry_bytes = spec.byte_len().max(1);
+        let cap = (BOUNDED_IONOSPHERE_SPECTRUM_MAX_BYTES / entry_bytes)
+            .clamp(256, BOUNDED_IONOSPHERE_SPECTRUM_CAP);
+        if self.ionosphere_spectra.len() >= cap {
+            self.ionosphere_spectra.clear();
+        }
+        self.ionosphere_spectra.insert(key, Arc::clone(&spec));
+        Ok(spec)
     }
 }
 
@@ -294,36 +412,34 @@ impl RowGeometryContextKey {
     }
 }
 
-pub(super) fn resize_nested_vec<T: Clone>(
-    values: &mut Vec<Vec<Option<T>>>,
-    table_index: usize,
-    antenna_index: usize,
-) -> &mut Vec<Option<T>> {
-    if values.len() <= table_index {
-        values.resize_with(table_index + 1, Vec::new);
-    }
-    let values = &mut values[table_index];
-    if values.len() <= antenna_index {
-        values.resize(antenna_index + 1, None);
-    }
-    values
-}
-
 pub(super) fn materialized_grid_key(
     grid: &Arc<CalibrationGrid>,
     field_id: i32,
     antenna_id: i32,
     time_seconds: f64,
     data_spw_id: i32,
+    cal_ref_frequency_hz: f64,
 ) -> Option<MaterializedGridKey> {
-    let kind = match grid.as_ref() {
-        CalibrationGrid::Antpos(_) => 1,
-        CalibrationGrid::GainCurve(_) => 2,
-        CalibrationGrid::Opacity(_) | CalibrationGrid::SpectralOpacity(_) => 3,
-        _ => return None,
-    };
-    Some(MaterializedGridKey {
-        row: RowGeometryKey::new(time_seconds, field_id, antenna_id),
+    match grid.as_ref() {
+        CalibrationGrid::Antpos(_) => {
+            Some((1, RowGeometryKey::new(time_seconds, field_id, antenna_id)))
+        }
+        CalibrationGrid::GainCurve(_) => {
+            Some((2, RowGeometryKey::new(time_seconds, field_id, antenna_id)))
+        }
+        CalibrationGrid::Opacity(_) | CalibrationGrid::SpectralOpacity(_) => {
+            Some((3, RowGeometryKey::new(time_seconds, field_id, antenna_id)))
+        }
+        // A K grid's materialization depends only on the grid, the data
+        // window and the reference frequency, not on the row.
+        // `CachedMaterializedGrid` retains the source `Arc` so `grid_id`
+        // cannot alias a freed allocation even when `calibration_lookups`
+        // clears.
+        CalibrationGrid::Delay(_) => Some((5, RowGeometryKey::new(cal_ref_frequency_hz, -1, -1))),
+        _ => None,
+    }
+    .map(|(kind, row)| MaterializedGridKey {
+        row,
         kind,
         data_spw_id,
         grid_id: Arc::as_ptr(grid) as usize,
@@ -354,5 +470,87 @@ pub(super) fn calibration_lookup_key(
             ApplyInterpolationMode::Casa { .. } => 4,
             ApplyInterpolationMode::Invalid => 0,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn delay_grid(delay_ns: f32) -> Arc<CalibrationGrid> {
+        Arc::new(CalibrationGrid::Delay(DelayGrid {
+            receptor_count: 1,
+            channel_count: 1,
+            values_ns: ArrayD::from_shape_vec(IxDyn(&[1, 1]).f(), vec![delay_ns]).unwrap(),
+            flags: ArrayD::from_shape_vec(IxDyn(&[1, 1]).f(), vec![false]).unwrap(),
+        }))
+    }
+
+    #[test]
+    fn materialized_grid_cache_prevents_pointer_reuse_after_lookup_clear() {
+        let mut cache = RowGeometryCache::default();
+        let original = delay_grid(1.5);
+        let weak_original = Arc::downgrade(&original);
+        let materialized = delay_grid(99.0);
+        let orig_key =
+            materialized_grid_key(&original, -1, -1, 0.0, 0, 1.0e9).expect("delay cache key");
+        let lookup_key = calibration_lookup_key(0, 0, 0, 0, 0.0, ApplyInterpolationMode::Nearest);
+        cache
+            .calibration_lookup(lookup_key, None, || {
+                Ok(Some(fields::GridAtTime {
+                    grid: Arc::clone(&original),
+                    interpolated: false,
+                }))
+            })
+            .unwrap();
+        cache.insert_materialized_grid(
+            orig_key,
+            Arc::clone(&original),
+            Arc::clone(&materialized),
+            false,
+        );
+        // Drop the local caller handle, then force `calibration_lookups` to clear.
+        let original_addr = Arc::as_ptr(&original);
+        drop(original);
+        for i in 1..=(BOUNDED_GRID_CACHE_CAP + 8) {
+            let key = calibration_lookup_key(
+                0,
+                0,
+                0,
+                i as i32,
+                i as f64,
+                ApplyInterpolationMode::Nearest,
+            );
+            let filler = delay_grid(i as f32);
+            cache
+                .calibration_lookup(key, None, || {
+                    Ok(Some(fields::GridAtTime {
+                        grid: filler,
+                        interpolated: false,
+                    }))
+                })
+                .unwrap();
+        }
+        // `CachedMaterializedGrid` keeps the original source `Arc` alive so no
+        // new allocation can reuse its address and hit the stale entry.
+        let pinned = weak_original
+            .upgrade()
+            .expect("source Arc must stay pinned by CachedMaterializedGrid");
+        assert_eq!(Arc::as_ptr(&pinned), original_addr);
+        assert!(Arc::ptr_eq(
+            &cache
+                .materialized_grid(orig_key, &pinned, false)
+                .expect("original entry remains valid"),
+            &materialized,
+        ));
+        for i in 0..64 {
+            let fresh = delay_grid(100.0 + i as f32);
+            let fresh_key =
+                materialized_grid_key(&fresh, -1, -1, 0.0, 0, 1.0e9).expect("fresh delay key");
+            assert!(
+                cache.materialized_grid(fresh_key, &fresh, false).is_none(),
+                "distinct source Arc must never alias cached materialized entry"
+            );
+        }
     }
 }

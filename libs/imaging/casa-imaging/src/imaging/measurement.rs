@@ -17,7 +17,8 @@ use casa_imaging_operator::{
 };
 use casa_imaging_runtime::pass::{BackendChoice, RowSamples};
 use casa_imaging_runtime::{
-    Demand, FRAME_MARGIN, HostResources, Reservation, ResourcePolicy, admit_owned, row_layout,
+    Demand, FRAME_MARGIN, HostResources, Reservation, ResourcePolicy, admit_owned, free_memory,
+    row_layout,
 };
 
 use super::ImagingError;
@@ -269,8 +270,10 @@ pub(crate) fn polarized_taylor_kernel_set(problem: &CompiledProblem) -> bool {
     })
 }
 
-/// Keep explicit wide-field requests separate from automatic selection
-/// until the representative timing rows qualify them.
+/// Keep explicit `AW`/`AWP2` wide-field requests separate from automatic
+/// selection until representative timing rows beat balanced CPU `f64`
+/// execution; single-domain `WPlanes` uses Metal under `auto` (backed by M4
+/// `FP-32hd` probes and T1 laws).
 pub(crate) fn metal_kernel_set(problem: &CompiledProblem, request: BackendRequest) -> bool {
     let domains = problem.geometry().domains();
     domains
@@ -278,7 +281,8 @@ pub(crate) fn metal_kernel_set(problem: &CompiledProblem, request: BackendReques
         .all(|domain| match domain_kernel_set_kind(problem, domain) {
             KernelSetKind::Standard => true,
             KernelSetKind::Mosaic => !mosaic_conjugate_beams(problem),
-            KernelSetKind::WPlanes | KernelSetKind::Aw | KernelSetKind::Awp2 => {
+            KernelSetKind::WPlanes => domains.len() == 1,
+            KernelSetKind::Aw | KernelSetKind::Awp2 => {
                 request == BackendRequest::Gpu && domains.len() == 1
             }
         })
@@ -512,24 +516,52 @@ impl KernelAdmission<'_> {
     }
 }
 
-/// Build one chart's W kernels and retain their exact resident charge.
+/// Build one chart's W kernels on bounded parallel lanes and retain their exact
+/// resident charge.
 fn w_kernel_set(
     geometry: &GridGeometry,
     polarization: &PolarizationRouting,
     count: WPlaneCount,
     admission: KernelAdmission<'_>,
 ) -> Result<(WPlanes, Kernels), ImagingError> {
+    let screen_budget = free_memory(admission.host, admission.policy) / 2;
+    // No stream producer runs during setup, so W-plane generation may use the
+    // policy's full compute worker count rather than `streaming_workers`.
+    let build_workers = admission.policy.cores(admission.host).workers.max(1);
+    let lanes = (1..=build_workers)
+        .rev()
+        .find(|&lanes| {
+            WPlanes::screens_bytes(geometry, count, lanes).is_ok_and(|bytes| bytes <= screen_budget)
+        })
+        .unwrap_or(1);
     let screening = admission.admit(
         "W-projection screens",
-        WPlanes::screens_bytes(geometry, count)?,
+        WPlanes::screens_bytes(geometry, count, lanes)?,
     )?;
-    let screens = WPlanes::screens(geometry, polarization, count)?;
-    let mut kernels = admission.admit("convolution functions", screens.kernel_bytes())?;
-    let set = screens.finish()?;
+    let fixed = WPlanes::fixed_resident_bytes(geometry, count)?;
+    let kernels = std::sync::Mutex::new(admission.admit("convolution functions", fixed)?);
+    let set = WPlanes::build_admitted(
+        geometry,
+        polarization,
+        count,
+        lanes,
+        |cell_bytes| -> Result<(), ImagingError> {
+            let charge = admission.admit("convolution functions", cell_bytes)?;
+            kernels
+                .lock()
+                .expect("kernel reservation lock poisoned")
+                .join(charge);
+            Ok(())
+        },
+    )?;
     drop(screening);
+    let mut kernels = kernels
+        .into_inner()
+        .expect("kernel reservation lock poisoned");
     kernels.retain(set.resident_bytes());
     tracing::debug!(
         target: "casa_imaging::w_kernel_charge",
+        lanes,
         resident_bytes = set.resident_bytes(),
         reserved_bytes = kernels.memory(),
         "W-projection kernels retained"

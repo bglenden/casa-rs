@@ -243,16 +243,7 @@ pub(super) fn lookup(
     let Some(solution) = solution else {
         return Ok(table.missing_grids.get(&window).cloned().map(pinned));
     };
-    let shape = IxDyn(&[solution.receptors, solution.channels]);
-    let values =
-        ArrayD::from_shape_vec(shape.clone(), solution.values).expect("time grid dimensions");
-    let flags = ArrayD::from_shape_vec(shape, solution.flags).expect("time flag dimensions");
-    let raw = Arc::new(CalibrationGrid::Complex(GainGrid {
-        receptor_count: solution.receptors,
-        channel_count: solution.channels,
-        values,
-        flags,
-    }));
+    let raw = Arc::new(CalibrationGrid::Complex(solution.into_gain_grid()));
     physical_grid(&table.path, table.time_parameter_family, raw).map(|grid| {
         Some(GridAtTime {
             grid,

@@ -91,19 +91,18 @@ pub(crate) const fn dense_cell_from_quadrant_bytes(sampling: u16, half_support: 
     (rows * rows * (taps * taps * size_of::<Complex32>() + size_of::<Complex64>())) as u64
 }
 
-/// The dense cell of one even-symmetric kernel stored as its positive
+/// The dense cell of one even-symmetric kernel sampled on its positive
 /// quadrant (`WPConvFunc`: `convFunc(abs(ix·sampling + off), abs(iy·sampling
-/// + off))`), `quadrant` being `side × side` values, x fastest, with the
-/// origin at `(0, 0)`.
+/// + off))`), where `at(x, y)` returns the quadrant value at non-negative
+/// coordinates `(x, y)`.
 ///
 /// A plane at `sampling` 1 (CASA's one-plane case, where `nint((loc −
 /// pos) · 1)` is always zero) becomes a cell at oversampling 2 whose every
 /// fine-offset row reads the integer taps.
-pub(crate) fn dense_cell_from_quadrant(
-    quadrant: &[Complex32],
-    side: usize,
+pub(crate) fn dense_cell_from_quadrant_fn(
     sampling: u16,
     half_support: u16,
+    mut at: impl FnMut(usize, usize) -> Complex32,
 ) -> DenseCell {
     let oversampling = if sampling == 1 { 2 } else { sampling };
     assert!(oversampling.is_multiple_of(2), "oversampling must be even");
@@ -127,12 +126,22 @@ pub(crate) fn dense_cell_from_quadrant(
                 let y = pixel(iy as i64 - i64::from(half_support), off_y);
                 for ix in 0..taps {
                     let x = pixel(ix as i64 - i64::from(half_support), off_x);
-                    data.push(quadrant[y * side + x]);
+                    data.push(at(x, y));
                 }
             }
         }
     }
     DenseCell::new(data.into_boxed_slice(), [support, support], oversampling, 1)
+}
+
+#[cfg(test)]
+pub(crate) fn dense_cell_from_quadrant(
+    quadrant: &[Complex32],
+    side: usize,
+    sampling: u16,
+    half_support: u16,
+) -> DenseCell {
+    dense_cell_from_quadrant_fn(sampling, half_support, |x, y| quadrant[y * side + x])
 }
 
 #[cfg(test)]

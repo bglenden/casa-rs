@@ -15,7 +15,7 @@ use crate::device::Buffer;
 /// drops if it was made with stage timing: the work is counted before it is
 /// dispatched, so after a failure the counts include work the device never
 /// did, and `failed` says so. `predicted` counts the samples of
-/// `Work::Predict` dispatches among `samples`. Also the host's
+/// prediction and residual dispatches among `samples`. Also the host's
 /// preparation time and its waits for the device, and the device's time.
 #[derive(Default)]
 pub(super) struct Usage {
@@ -100,6 +100,31 @@ impl Usage {
     }
 }
 
+/// One dispatch bucket inside a sub-block: either direct (`use_order == false`)
+/// or a contiguous slice `offset..offset + len` of `slot.order`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Bucket {
+    pub(super) offset: usize,
+    pub(super) len: usize,
+    /// True when every sample in this bucket runs on a single-lane kernel
+    /// (`taps <= THREAD_TAPS`).
+    pub(super) single: bool,
+    /// True when every sample in this bucket is separable (`dense == 0 && sx <= 16`).
+    pub(super) separable: bool,
+    /// Ramp stride (`sx + sy`) required by this bucket's table(s) when ramped.
+    pub(super) ramp_stride: usize,
+    /// Whether the kernel reads sample indices indirectly through `slot.order`.
+    pub(super) use_order: bool,
+    /// Optional tile-relative `[x0, y0]` origin of a `40×40` hot centre for
+    /// single-lane fixed-point TG hotspot accumulation.
+    pub(super) hot_tile: Option<[u32; 2]>,
+    /// True when this bucket enables `FC_CACHE_TAP` (`threadgroup(2)` CF tap
+    /// caching across `gather -> spread` in `residual` / `predict_and_grid_residual`).
+    pub(super) cache_tap: bool,
+    /// Per-SIMD-group `float2` slot stride for `threadgroup(2)` tap caching.
+    pub(super) tap_stride: usize,
+}
+
 /// One ring slot: the buffers of one sub-block and the command using them.
 pub(super) struct Slot {
     pub(super) command: Option<Command>,
@@ -110,19 +135,42 @@ pub(super) struct Slot {
     pub(super) range: Range<usize>,
     pub(super) capacity: usize,
     pub(super) npol: usize,
+    /// True when every kernel table referenced in this sub-block is separable
+    /// real (`dense == 0`), allowing the `ilv28` fixed-point layout.
+    pub(super) all_separable: bool,
+    /// True when every kernel table is standard separable `7×7` (`os = 100`)
+    /// Spheroidal with `GridEdge::Whole`, `UnitSum`, and `Even` symmetry.
+    pub(super) all_spheroidal7: bool,
     pub(super) records: Buffer,
     pub(super) values: Buffer,
     pub(super) weights: Buffer,
     pub(super) norms: Buffer,
     pub(super) out: Buffer,
-    /// Native endpoints of a residual at native channels, or the native
-    /// terms of a native model.
+    /// Native endpoints of a residual at native channels, native terms of a
+    /// native model, or `PredictOutRecord`s of `predict_and_grid_residual`.
     pub(super) sources: Buffer,
+    /// Bucketed sample index permutation (`u32` per sample) for W-plane
+    /// support bucketing.
+    pub(super) order: Buffer,
+    /// UV-tiled sample index scatter list (`u32` per `(sample, tile)` overlap),
+    /// allocated lazily only when UV-tiling activates.
+    pub(super) tile_order: Buffer,
+    /// Per-`(plane, gpol, term)` fixed-point scale snapshot (`2^(30 - exp)`)
+    /// retained for the duration of this slot's GPU command.
+    pub(super) scales: Buffer,
+    /// Reusable host staging for bucket descriptors of the active sub-block.
+    pub(super) buckets: Vec<Bucket>,
+    /// Reusable UV-tiled dispatch plan for the active sub-block.
+    pub(super) tile_plan: super::tile::TilePlan,
 }
+
+/// Host staging headroom for per-slot bucket vectors, `fold_commands`, and
+/// `FoldTracker` tile staging.
+const RING_STAGING_HOST_BYTES: usize = 4096;
 
 /// The ring's host allocation, separate from the device buffers it owns.
 pub(crate) const fn ring_host_bytes() -> u64 {
-    (RING * size_of::<Slot>()) as u64
+    (RING * size_of::<Slot>() + RING_STAGING_HOST_BYTES) as u64
 }
 
 /// A committed command buffer.

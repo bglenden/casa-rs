@@ -5,12 +5,14 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{AddAssign, DivAssign, Mul};
 
+use rayon::prelude::*;
+
 use casa_core::cancellation::Cancellation;
 use casa_core::{
     ArrayValue, ScalarValue,
     quanta::{Quantity, Unit, casacore::convert},
 };
-use casa_tables::Table;
+use casa_tables::{RequiredScalarColumnDestination, RequiredScalarColumnValuesMut, Table};
 use ndarray::{Array2, ArrayD, Ix2, Zip};
 
 use super::clip::{ClipOptions, apply_clip_array};
@@ -39,6 +41,7 @@ const GROUP_COLUMNS: [&str; 7] = [
 pub(super) struct ClipTimedRow {
     pub(super) row: usize,
     group: [i32; GROUP_COLUMNS.len()],
+    original_scan: i32,
     chunk: usize,
     seconds: f64,
 }
@@ -53,6 +56,7 @@ impl ClipTimedRow {
         Self {
             row,
             group: [0, 0, 0, 0, 0, first, second],
+            original_scan: 0,
             chunk: 0,
             seconds,
         }
@@ -72,6 +76,10 @@ impl ClipTimedRow {
 
     pub(super) fn field(&self) -> i32 {
         self.group[3]
+    }
+
+    pub(super) fn scan(&self) -> i32 {
+        self.original_scan
     }
 
     pub(super) fn antennas(&self) -> [i32; 2] {
@@ -132,8 +140,85 @@ pub(super) fn read_clip_times(
     let plan = MsReadPlan::new(selected.len(), budget).map_err(|error| fail(error.to_string()))?;
     let mut timed = Vec::with_capacity(selected.len());
     let calibration = super::is_calibration_table(ms);
+    let mut time_vals = Vec::new();
+    let mut col_vals: [Vec<i32>; GROUP_COLUMNS.len()] = Default::default();
+    let mut use_typed = true;
     for rows in selected.chunks(plan.rows_per_block.max(1)) {
         check_cancelled(cancellation)?;
+        if use_typed {
+            let filled = {
+                let mut dests = Vec::with_capacity(GROUP_COLUMNS.len() + 1);
+                dests.push(RequiredScalarColumnDestination::new(
+                    "TIME",
+                    RequiredScalarColumnValuesMut::Float64(&mut time_vals),
+                ));
+                let [obs, arr, scan, field, ddid, ant1, ant2] = &mut col_vals;
+                dests.push(RequiredScalarColumnDestination::new(
+                    "OBSERVATION_ID",
+                    RequiredScalarColumnValuesMut::Int32(obs),
+                ));
+                if !calibration {
+                    dests.push(RequiredScalarColumnDestination::new(
+                        "ARRAY_ID",
+                        RequiredScalarColumnValuesMut::Int32(arr),
+                    ));
+                }
+                dests.push(RequiredScalarColumnDestination::new(
+                    "SCAN_NUMBER",
+                    RequiredScalarColumnValuesMut::Int32(scan),
+                ));
+                dests.push(RequiredScalarColumnDestination::new(
+                    "FIELD_ID",
+                    RequiredScalarColumnValuesMut::Int32(field),
+                ));
+                dests.push(RequiredScalarColumnDestination::new(
+                    if calibration {
+                        "SPECTRAL_WINDOW_ID"
+                    } else {
+                        "DATA_DESC_ID"
+                    },
+                    RequiredScalarColumnValuesMut::Int32(ddid),
+                ));
+                dests.push(RequiredScalarColumnDestination::new(
+                    "ANTENNA1",
+                    RequiredScalarColumnValuesMut::Int32(ant1),
+                ));
+                dests.push(RequiredScalarColumnDestination::new(
+                    "ANTENNA2",
+                    RequiredScalarColumnValuesMut::Int32(ant2),
+                ));
+                table.required_scalar_columns_for_rows_into(rows, &mut dests)
+            };
+            if filled.is_ok() {
+                if calibration {
+                    col_vals[1].clear();
+                    col_vals[1].resize(rows.len(), -1);
+                }
+                for (i, (&row, &seconds)) in rows.iter().zip(&time_vals).enumerate() {
+                    if !seconds.is_finite() {
+                        return Err(fail(format!("TIME row {row} must be a finite Double")));
+                    }
+                    let scan = col_vals[2][i];
+                    timed.push(ClipTimedRow {
+                        row,
+                        group: [
+                            col_vals[0][i],
+                            col_vals[1][i],
+                            scan,
+                            col_vals[3][i],
+                            col_vals[4][i],
+                            col_vals[5][i],
+                            col_vals[6][i],
+                        ],
+                        original_scan: scan,
+                        chunk: 0,
+                        seconds,
+                    });
+                }
+                continue;
+            }
+            use_typed = false;
+        }
         let begin = timed.len();
         for (&row, value) in rows.iter().zip(
             time.scalar_cells_owned_for_rows(rows)
@@ -144,6 +229,7 @@ pub(super) fn read_clip_times(
                     timed.push(ClipTimedRow {
                         row,
                         group: [0; GROUP_COLUMNS.len()],
+                        original_scan: 0,
                         chunk: 0,
                         seconds,
                     });
@@ -169,6 +255,9 @@ pub(super) fn read_clip_times(
                 .zip(load_i32_cells(table, rows, name, path)?)
             {
                 row.group[slot] = value;
+                if slot == 2 {
+                    row.original_scan = value;
+                }
             }
         }
     }
@@ -197,22 +286,32 @@ pub(super) fn ordered_baseline_chunks(
     {
         mark_time_chunks(&mut timed, seconds);
     }
-    timed.sort_unstable_by(|left, right| {
+    let cmp = |left: &ClipTimedRow, right: &ClipTimedRow| {
         left.baseline_key()
             .cmp(&right.baseline_key())
             .then_with(|| left.time().total_cmp(&right.time()))
             .then_with(|| left.row.cmp(&right.row))
-    });
+    };
+    if timed.len() >= 16_384 {
+        timed.par_sort_unstable_by(cmp);
+    } else {
+        timed.sort_unstable_by(cmp);
+    }
     Ok(timed)
 }
 
 pub(super) fn sort_iterator_rows(rows: &mut [ClipTimedRow]) {
-    rows.sort_unstable_by(|left, right| {
+    let cmp = |left: &ClipTimedRow, right: &ClipTimedRow| {
         left.group[..5]
             .cmp(&right.group[..5])
             .then_with(|| left.seconds.total_cmp(&right.seconds))
             .then_with(|| left.row.cmp(&right.row))
-    });
+    };
+    if rows.len() >= 16_384 {
+        rows.par_sort_unstable_by(cmp);
+    } else {
+        rows.sort_unstable_by(cmp);
+    }
 }
 
 pub(super) fn integration_blocks(
@@ -888,6 +987,7 @@ mod tests {
             row,
             seconds,
             group: [0; GROUP_COLUMNS.len()],
+            original_scan: 0,
             chunk: 0,
         })
         .collect();

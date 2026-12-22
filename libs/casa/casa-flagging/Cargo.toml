@@ -31,6 +31,7 @@ casa-observation.workspace = true
 casa-tables.workspace = true
 ndarray.workspace = true
 num-complex.workspace = true
+rayon = "1"
 thiserror.workspace = true
 tracing.workspace = true
 casa-components.workspace = true

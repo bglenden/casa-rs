@@ -149,6 +149,17 @@ impl<'a> TablePatch<'a> {
         self
     }
 
+    /// Cap coalesced tiled-write runs to at most `max_run_bytes` (treating `0` as the default).
+    #[doc(hidden)]
+    pub fn with_max_run_bytes(mut self, max_run_bytes: usize) -> Self {
+        self.max_run_bytes = if max_run_bytes == 0 {
+            crate::storage::tiled_stman::MAX_COALESCED_RUN_BYTES
+        } else {
+            max_run_bytes
+        };
+        self
+    }
+
     /// Replace a cell in an existing row.
     pub fn set_cell(&mut self, row: usize, column: &str, value: Value) -> Result<(), TableError> {
         self.table.set_cell(row, column, value)
@@ -199,6 +210,23 @@ impl<'a> TablePatch<'a> {
         )
     }
 
+    /// Stage a newly added tiled column with same-sized sparse `.tsm` files
+    /// without publishing it in `table.dat` until the caller commits.
+    #[doc(hidden)]
+    pub fn stage_tiled_column_clone_sparse(
+        &mut self,
+        source_column: &str,
+        target_column: &str,
+        target_data_manager_name: &str,
+    ) -> Result<super::StagedTiledColumnClone, TableError> {
+        self.table.stage_added_tiled_column_clone_sparse(
+            source_column,
+            target_column,
+            target_data_manager_name,
+            self.write_lock,
+        )
+    }
+
     /// Directly patch a 2-D `Complex32` channel window in an eligible
     /// single-column `TiledShapeStMan` or `TiledColumnStMan` manager without
     /// allocating full-cell `ArrayValue` buffers or rewriting `table.dat`.
@@ -211,8 +239,12 @@ impl<'a> TablePatch<'a> {
         column: &str,
         patch: &crate::TiledComplex32WindowPatch<'_>,
     ) -> Result<bool, TableError> {
-        self.table
-            .patch_tiled_complex32_window_in_place(column, patch, self.write_lock)
+        self.table.patch_tiled_complex32_window_in_place(
+            column,
+            patch,
+            self.write_lock,
+            self.max_run_bytes,
+        )
     }
 
     /// Directly patch whole 2-D `Complex32` cells for `rows` in `[row][channel][correlation]` order.
@@ -232,6 +264,7 @@ impl<'a> TablePatch<'a> {
             cell_shape,
             TiledComplex32RowFill::Slice(values),
             self.write_lock,
+            self.max_run_bytes,
         )
     }
 
@@ -252,6 +285,134 @@ impl<'a> TablePatch<'a> {
             cell_shape,
             TiledComplex32RowFill::Constant(value),
             self.write_lock,
+            self.max_run_bytes,
+        )
+    }
+
+    /// Directly patch whole 2-D `Float32` cells for `rows` in `[row][channel][correlation]` order.
+    ///
+    /// Returns `Ok(false)` when the destination or table state requires `save_selected_rows`.
+    #[doc(hidden)]
+    pub fn patch_tiled_float32_rows(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        values: &[f32],
+    ) -> Result<bool, TableError> {
+        self.table.patch_tiled_float32_column_in_place(
+            column,
+            rows,
+            cell_shape,
+            values,
+            self.write_lock,
+            self.max_run_bytes,
+        )
+    }
+
+    /// Directly patch whole 2-D `Bool` cells for `rows` in `[row][channel][correlation]` order.
+    ///
+    /// Returns `Ok(false)` when the destination or table state requires `save_selected_rows`.
+    #[doc(hidden)]
+    pub fn patch_tiled_bool_rows(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        values: &[bool],
+    ) -> Result<bool, TableError> {
+        self.table.patch_tiled_bool_column_in_place(
+            column,
+            rows,
+            cell_shape,
+            values,
+            self.write_lock,
+            self.max_run_bytes,
+        )
+    }
+
+    /// Directly patch whole 2-D `Bool` cells for `rows` with one constant boolean
+    /// value without allocating an unpacked `Vec<bool>` grid.
+    ///
+    /// Returns `Ok(false)` when the destination or table state requires `save_selected_rows`.
+    pub fn patch_tiled_bool_constant(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        value: bool,
+    ) -> Result<bool, TableError> {
+        self.table.patch_tiled_bool_with_in_place(
+            column,
+            rows,
+            cell_shape,
+            self.write_lock,
+            self.max_run_bytes,
+            |prepared| prepared.apply_constant(value),
+        )
+    }
+
+    /// Directly patch whole 2-D `Bool` cells for `rows` with one constant boolean
+    /// per row (`row_values.len() == rows.len()`).
+    ///
+    /// Returns `Ok(false)` when the destination or table state requires `save_selected_rows`.
+    pub fn patch_tiled_bool_row_constants(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        row_values: &[bool],
+    ) -> Result<bool, TableError> {
+        self.table.patch_tiled_bool_with_in_place(
+            column,
+            rows,
+            cell_shape,
+            self.write_lock,
+            self.max_run_bytes,
+            |prepared| prepared.apply_row_constants(row_values),
+        )
+    }
+
+    /// Directly patch whole 2-D `Bool` cells for `rows` from LSB-first packed bits
+    /// (`[row][row_bytes]`, where `row_bytes == (cell_shape[0] * cell_shape[1]).div_ceil(8)`).
+    ///
+    /// Returns `Ok(false)` when the destination or table state requires `save_selected_rows`.
+    pub fn patch_tiled_bool_packed_bits(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        row_bytes: usize,
+        bytes: &[u8],
+    ) -> Result<bool, TableError> {
+        self.table.patch_tiled_bool_with_in_place(
+            column,
+            rows,
+            cell_shape,
+            self.write_lock,
+            self.max_run_bytes,
+            |prepared| prepared.apply_packed_bits(row_bytes, bytes),
+        )
+    }
+
+    /// Directly patch whole 1-D `Float32` cells for `rows` in `[row][element]` order.
+    ///
+    /// Returns `Ok(false)` when the destination or table state requires `save_selected_rows`.
+    #[doc(hidden)]
+    pub fn patch_tiled_float32_vec1d_rows(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_len: usize,
+        values: &[f32],
+    ) -> Result<bool, TableError> {
+        self.table.patch_tiled_float32_vec1d_column_in_place(
+            column,
+            rows,
+            cell_len,
+            values,
+            self.write_lock,
+            self.max_run_bytes,
         )
     }
 
@@ -672,13 +833,14 @@ impl Table {
         column: &str,
         patch: &crate::TiledComplex32WindowPatch<'_>,
         lock: Option<&crate::TableWriteLock>,
+        max_run_bytes: usize,
     ) -> Result<bool, TableError> {
         self.require_column(column)?;
         self.validate_unique_selected_rows(
             patch.present.iter().map(|&(_, row)| row),
             patch.present.len(),
         )?;
-        self.patch_single_column_tiled_complex32_in_place(
+        self.patch_single_column_tiled_in_place(
             column,
             "patch tiled window",
             lock,
@@ -689,6 +851,7 @@ impl Table {
                     &group.dm_type,
                     &metadata.tiled,
                     patch,
+                    max_run_bytes,
                 )
             },
             |prepared| prepared.apply(patch),
@@ -702,6 +865,7 @@ impl Table {
         cell_shape: [usize; 2],
         fill: TiledComplex32RowFill<'_>,
         lock: Option<&crate::TableWriteLock>,
+        max_run_bytes: usize,
     ) -> Result<bool, TableError> {
         self.require_column(column)?;
         self.validate_unique_selected_rows(rows.iter().copied(), rows.len())?;
@@ -722,7 +886,7 @@ impl Table {
                 )));
             }
         }
-        self.patch_single_column_tiled_complex32_in_place(
+        self.patch_single_column_tiled_in_place(
             column,
             "patch tiled rows",
             lock,
@@ -734,12 +898,124 @@ impl Table {
                     &metadata.tiled,
                     rows,
                     cell_shape,
+                    max_run_bytes,
                 )
             },
             |prepared| match fill {
                 TiledComplex32RowFill::Slice(values) => prepared.apply_slice(values),
                 TiledComplex32RowFill::Constant(value) => prepared.apply_constant(value),
             },
+        )
+    }
+
+    pub(crate) fn patch_tiled_float32_column_in_place(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        values: &[f32],
+        lock: Option<&crate::TableWriteLock>,
+        max_run_bytes: usize,
+    ) -> Result<bool, TableError> {
+        self.require_column(column)?;
+        self.validate_unique_selected_rows(rows.iter().copied(), rows.len())?;
+        self.patch_single_column_tiled_in_place(
+            column,
+            "patch tiled Float32 rows",
+            lock,
+            |source_path, group, metadata| {
+                crate::storage::tiled_stman::prepare_tiled_column_float32_rows(
+                    source_path,
+                    group.seq_nr,
+                    &group.dm_type,
+                    &metadata.tiled,
+                    rows,
+                    cell_shape,
+                    max_run_bytes,
+                )
+            },
+            |prepared| prepared.apply_slice(values),
+        )
+    }
+
+    pub(crate) fn patch_tiled_bool_column_in_place(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        values: &[bool],
+        lock: Option<&crate::TableWriteLock>,
+        max_run_bytes: usize,
+    ) -> Result<bool, TableError> {
+        self.patch_tiled_bool_with_in_place(
+            column,
+            rows,
+            cell_shape,
+            lock,
+            max_run_bytes,
+            |prepared| prepared.apply_slice(values),
+        )
+    }
+
+    pub(crate) fn patch_tiled_bool_with_in_place(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        lock: Option<&crate::TableWriteLock>,
+        max_run_bytes: usize,
+        apply: impl FnOnce(
+            crate::storage::tiled_stman::PreparedTiledBoolRowsPatch,
+        ) -> Result<(), crate::storage::StorageError>,
+    ) -> Result<bool, TableError> {
+        self.require_column(column)?;
+        self.validate_unique_selected_rows(rows.iter().copied(), rows.len())?;
+        self.patch_single_column_tiled_in_place(
+            column,
+            "patch tiled Bool rows",
+            lock,
+            |source_path, group, metadata| {
+                crate::storage::tiled_stman::prepare_tiled_column_bool_rows(
+                    source_path,
+                    group.seq_nr,
+                    &group.dm_type,
+                    &metadata.tiled,
+                    rows,
+                    cell_shape,
+                    max_run_bytes,
+                )
+            },
+            apply,
+        )
+    }
+
+    pub(crate) fn patch_tiled_float32_vec1d_column_in_place(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_len: usize,
+        values: &[f32],
+        lock: Option<&crate::TableWriteLock>,
+        max_run_bytes: usize,
+    ) -> Result<bool, TableError> {
+        self.require_column(column)?;
+        self.validate_unique_selected_rows(rows.iter().copied(), rows.len())?;
+        self.patch_single_column_tiled_in_place(
+            column,
+            "patch tiled Float32 1D rows",
+            lock,
+            |source_path, group, metadata| {
+                crate::storage::tiled_stman::prepare_tiled_column_float32_vec1d_rows(
+                    source_path,
+                    group.seq_nr,
+                    &group.dm_type,
+                    &metadata.tiled,
+                    rows,
+                    cell_len,
+                    max_run_bytes,
+                )
+            },
+            |prepared| prepared.apply_slice(values),
         )
     }
 
@@ -769,7 +1045,7 @@ impl Table {
         Ok(())
     }
 
-    fn patch_single_column_tiled_complex32_in_place<P>(
+    fn patch_single_column_tiled_in_place<P>(
         &mut self,
         column: &str,
         operation: &str,

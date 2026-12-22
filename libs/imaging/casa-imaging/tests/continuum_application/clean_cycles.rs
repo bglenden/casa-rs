@@ -134,8 +134,15 @@ fn a_serial_request_runs_on_one_worker() {
     let image_name = root.path().join("serial-hogbom");
     let imaging = request(&measurement_set, &image_name, json!({ "parallel": false }));
 
-    let result = casa_imaging::execute(&imaging, context_with(imaging.resource_policy()))
-        .expect("serial native Högbom execution");
+    assert_eq!(imaging.resource_policy(), ResourcePolicy::Balanced);
+    let result = casa_imaging::execute(
+        &imaging,
+        context_with(ResourcePolicy::Explicit {
+            workers: 1,
+            memory: u64::MAX,
+        }),
+    )
+    .expect("serial native Högbom execution");
     assert_eq!(result.workers, 1);
 }
 

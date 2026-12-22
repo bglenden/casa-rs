@@ -18,13 +18,19 @@ use super::shared_average::{SharedAgentSelection, SharedAveraging, SharedFlagVie
 
 use super::{
     AveragedAgentInput, ChangeSet, CorrelationSelection, FlagDataAction, FlagDataMode,
-    FlagDataModelFactory, FlagDataReport, FlagDataRequest, FlagTimeSelection, FlaggingError,
-    SelectedFlagRowPolicy, antint, apply_clip_flags, apply_quack_flags, apply_rflag_flags,
-    apply_tfcrop_flags, check_cancelled, display_ms_path, elevation, extend, flagging_channels,
-    is_calibration_table, load_i32_cells, persist_changed_flags, report_after,
+    FlagDataModelFactory, FlagDataReport, FlagDataRequest, FlagSummary, FlagTimeSelection,
+    FlaggingError, SelectedFlagRowPolicy, antint, apply_clip_flags, apply_quack_flags,
+    apply_rflag_flags, apply_tfcrop_flags, check_cancelled, display_ms_path, elevation, extend,
+    flagging_channels, is_calibration_table, load_i32_cells, persist_changed_flags, report_after,
     save_next_casa_flag_backup, save_next_flag_backup, selected_flag_row_policy, selected_rows,
-    set_selected_flags, shadow, summary,
+    set_selected_flags_with_summary, shadow, summary,
 };
+
+fn summary_matches_rows(request: &FlagDataRequest, time_selection: FlagTimeSelection) -> bool {
+    request.casa_row_selection
+        && (time_selection != FlagTimeSelection::Global
+            || (request.selection.timerange.is_none() && request.selection.msselect.is_none()))
+}
 
 struct AgentSelection {
     rows: Vec<usize>,
@@ -139,7 +145,7 @@ pub(super) fn run_ms_single(
         .transpose()?;
     request.check_cancelled()?;
     let time_selection = FlagTimeSelection::Global;
-    let selection = selected_rows(ms, request, time_selection)?;
+    let selection = selected_rows(ms, request, time_selection, None)?;
     let selected = selection.rows;
     if selected.is_empty() {
         tracing::warn!(path = %ms_path, mode = ?request.mode, "flagdata selected no rows");
@@ -170,13 +176,32 @@ pub(super) fn run_ms_single(
         averaged_time: None,
         averaged_uv: None,
     };
-    let changes =
-        stage_selected_ms_request(ms, &selection, request, !persist, model_factory, None)?;
-    request.check_cancelled()?;
+    let direct_persist = persist && ms.path().is_some();
+    let changes = stage_selected_ms_request(
+        ms,
+        &selection,
+        request,
+        !persist,
+        model_factory,
+        None,
+        time_selection,
+        direct_persist,
+    )?;
+    if !changes.already_persisted {
+        request.check_cancelled()?;
+    }
     let mut report_cancellation = request.cancellation.as_ref();
-    if persist && !changes.changed_row_indices.is_empty() {
+    if persist && !changes.already_persisted && !changes.changed_row_indices.is_empty() {
         persist_changed_flags(ms, &changes, &ms_path, report_cancellation)?;
         report_cancellation = None;
+    } else if changes.already_persisted {
+        report_cancellation = None;
+    }
+    #[cfg(feature = "flagdata-test-hooks")]
+    let mut changes = changes;
+    #[cfg(feature = "flagdata-test-hooks")]
+    {
+        changes.summary = None;
     }
     let report = report_after(
         ms,
@@ -281,27 +306,82 @@ pub fn flagdata_ms_program(
                 .then(|| plan_antint(&ms, request, &ms_path, time_selection)))
         })
         .collect::<Result<_, FlaggingError>>()?;
+    let mut selection_cache =
+        (requests.len() > 1).then(|| casa_ms::selection::MsRowSelectionCache::new(ms.row_count()));
     let mut reports = Vec::with_capacity(requests.len());
     let mut touched = BTreeSet::new();
     let mut changed_flag_row_rows = 0usize;
+    let mut already_persisted = false;
+    let mut dirty_in_table = false;
+    let mut summary_cache: Option<(Vec<usize>, FlagSummary)> = None;
+    let allow_direct_persist =
+        write_flags && requests.len() == 1 && shared.is_none() && ms.path().is_some();
+    let can_coalesce_manual =
+        write_flags && requests.len() > 1 && shared.is_none() && ms.path().is_some();
+    let mut pending_manual: Vec<(&FlagDataRequest, AgentSelection)> = Vec::new();
     for (request, antint_plan) in requests.iter().zip(antint_plans) {
         check_cancelled(cancellation)?;
+        if can_coalesce_manual
+            && !dirty_in_table
+            && antint_plan.is_none()
+            && request.mode == FlagDataMode::Manual
+            && !(request.autocorr && request.action == FlagDataAction::Flag)
+        {
+            dirty_in_table |= step_coalesced_manual(
+                &mut ms,
+                request,
+                local_selection,
+                time_selection,
+                model_factory,
+                cancellation,
+                selection_cache.as_mut(),
+                &mut pending_manual,
+                &mut summary_cache,
+                &mut reports,
+                &mut touched,
+                &mut changed_flag_row_rows,
+                &mut already_persisted,
+            )?;
+            continue;
+        }
+        if !pending_manual.is_empty() {
+            dirty_in_table |= flush_pending_manual(
+                &mut ms,
+                &mut pending_manual,
+                false,
+                time_selection,
+                cancellation,
+                &mut summary_cache,
+                &mut reports,
+                &mut touched,
+                &mut changed_flag_row_rows,
+                &mut already_persisted,
+            )?;
+        }
         match stage_ms_program_request(
             &mut ms,
             request,
             ProgramAgentContext {
                 local_selection,
                 calculate: !write_flags,
+                direct_persist: allow_direct_persist,
                 model_factory,
                 time_selection,
             },
             antint_plan,
             shared.as_mut(),
+            selection_cache.as_mut(),
+            summary_cache.as_mut().filter(|_| requests.len() > 1),
         ) {
-            Ok(Some((report, changed_rows, changed_flag_rows))) => {
-                touched.extend(changed_rows);
-                changed_flag_row_rows += changed_flag_rows;
-                reports.push(Some(report));
+            Ok(Some(outcome)) => {
+                if outcome.already_persisted {
+                    already_persisted = true;
+                } else if !outcome.changed_rows.is_empty() || outcome.changed_flag_rows > 0 {
+                    dirty_in_table = true;
+                }
+                touched.extend(outcome.changed_rows);
+                changed_flag_row_rows += outcome.changed_flag_rows;
+                reports.push(Some(outcome.report));
             }
             Ok(None)
             | Err(
@@ -313,7 +393,23 @@ pub fn flagdata_ms_program(
             Err(error) => return Err(error),
         }
     }
-    check_cancelled(cancellation)?;
+    if !pending_manual.is_empty() {
+        flush_pending_manual(
+            &mut ms,
+            &mut pending_manual,
+            !dirty_in_table && touched.is_empty(),
+            time_selection,
+            cancellation,
+            &mut summary_cache,
+            &mut reports,
+            &mut touched,
+            &mut changed_flag_row_rows,
+            &mut already_persisted,
+        )?;
+    }
+    if !already_persisted {
+        check_cancelled(cancellation)?;
+    }
     if let Some(view) = shared
         && write_flags
     {
@@ -321,8 +417,10 @@ pub fn flagdata_ms_program(
         touched.extend(std::mem::take(&mut changes.changed_row_indices));
         changed_flag_row_rows += changes.changed_flag_row_rows;
     }
-    check_cancelled(cancellation)?;
-    if write_flags && !touched.is_empty() {
+    if !already_persisted {
+        check_cancelled(cancellation)?;
+    }
+    if write_flags && !already_persisted && !touched.is_empty() {
         let changes = ChangeSet {
             changed_row_indices: touched.into_iter().collect(),
             changed_flag_row_rows,
@@ -339,7 +437,7 @@ fn plan_antint(
     path: &str,
     time_selection: FlagTimeSelection,
 ) -> Result<Option<AntintPlan>, FlaggingError> {
-    let Some(selection) = select_agent(ms, request, true, time_selection, false)? else {
+    let Some(selection) = select_agent(ms, request, true, time_selection, false, None)? else {
         return Ok(None);
     };
     if selection
@@ -368,6 +466,7 @@ fn select_agent(
     local_selection: bool,
     time_selection: FlagTimeSelection,
     shared_time: bool,
+    selection_cache: Option<&mut casa_ms::selection::MsRowSelectionCache>,
 ) -> Result<Option<AgentSelection>, FlaggingError> {
     let averages_time = shared_time
         || request.clip_time_bin.is_some()
@@ -430,7 +529,7 @@ fn select_agent(
     } else {
         time_selection
     };
-    let selection = match selected_rows(ms, &input, input_time_selection) {
+    let selection = match selected_rows(ms, &input, input_time_selection, selection_cache) {
         Ok(selection) => selection,
         Err(_) if local_selection => return Ok(None),
         Err(error) => return Err(error),
@@ -456,8 +555,323 @@ fn select_agent(
 struct ProgramAgentContext {
     local_selection: bool,
     calculate: bool,
+    direct_persist: bool,
     model_factory: Option<FlagDataModelFactory>,
     time_selection: FlagTimeSelection,
+}
+
+fn update_program_summary_cache(
+    summary_cache: &mut Option<&mut (Vec<usize>, FlagSummary)>,
+    selection_rows: &[usize],
+    request: &FlagDataRequest,
+    time_selection: FlagTimeSelection,
+    changes: &mut ChangeSet,
+) {
+    let Some(entry) = summary_cache.as_deref_mut() else {
+        return;
+    };
+    let matches_rows = summary_matches_rows(request, time_selection);
+    let rows_sorted_unique = selection_rows.windows(2).all(|w| w[0] < w[1]);
+    if let Some(ref summary) = changes.summary {
+        if matches_rows && rows_sorted_unique {
+            if entry.0 != selection_rows {
+                entry.0.clear();
+                entry.0.extend_from_slice(selection_rows);
+            }
+            entry.1 = summary.clone();
+        } else {
+            entry.0.clear();
+        }
+        return;
+    }
+    if changes.changed_samples == 0 {
+        if matches_rows && entry.0 == selection_rows {
+            changes.summary = Some(entry.1.clone());
+        }
+        return;
+    }
+    let all_in_cache = !entry.0.is_empty()
+        && !changes.changed_row_indices.is_empty()
+        && changes
+            .changed_row_indices
+            .iter()
+            .all(|row| entry.0.binary_search(row).is_ok());
+    if all_in_cache && rows_sorted_unique {
+        if request.action.value() {
+            entry.1.flagged_samples += changes.changed_samples;
+        } else {
+            entry.1.flagged_samples = entry
+                .1
+                .flagged_samples
+                .saturating_sub(changes.changed_samples);
+        }
+        if matches_rows && entry.0 == selection_rows {
+            changes.summary = Some(entry.1.clone());
+        }
+    } else {
+        entry.0.clear();
+    }
+}
+
+struct ProgramAgentOutcome {
+    report: FlagDataReport,
+    changed_rows: Vec<usize>,
+    changed_flag_rows: usize,
+    already_persisted: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_coalesced_manual<'a>(
+    ms: &mut MeasurementSet,
+    request: &'a FlagDataRequest,
+    local_selection: bool,
+    time_selection: FlagTimeSelection,
+    model_factory: Option<FlagDataModelFactory>,
+    cancellation: Option<&casa_core::cancellation::Cancellation>,
+    selection_cache: Option<&mut casa_ms::selection::MsRowSelectionCache>,
+    pending_manual: &mut Vec<(&'a FlagDataRequest, AgentSelection)>,
+    summary_cache: &mut Option<(Vec<usize>, FlagSummary)>,
+    reports: &mut Vec<Option<FlagDataReport>>,
+    touched: &mut BTreeSet<usize>,
+    changed_flag_row_rows: &mut usize,
+    already_persisted: &mut bool,
+) -> Result<bool, FlaggingError> {
+    match select_agent(
+        ms,
+        request,
+        local_selection,
+        time_selection,
+        false,
+        selection_cache,
+    ) {
+        Ok(Some(selection))
+            if selection.channels.is_none()
+                && selection.correlations.is_none()
+                && !selection
+                    .correlations
+                    .as_ref()
+                    .is_some_and(|s| !s.has_active_products()) =>
+        {
+            pending_manual.push((request, selection));
+            Ok(false)
+        }
+        Ok(Some(selection)) => {
+            let mut dirty = flush_pending_manual(
+                ms,
+                pending_manual,
+                false,
+                time_selection,
+                cancellation,
+                summary_cache,
+                reports,
+                touched,
+                changed_flag_row_rows,
+                already_persisted,
+            )?;
+            if selection
+                .correlations
+                .as_ref()
+                .is_some_and(|s| !s.has_active_products())
+            {
+                reports.push(None);
+                return Ok(dirty);
+            }
+            let outcome = finalize_selected_manual_or_other(
+                ms,
+                request,
+                selection,
+                ProgramAgentContext {
+                    local_selection,
+                    calculate: false,
+                    direct_persist: false,
+                    model_factory,
+                    time_selection,
+                },
+                summary_cache,
+            )?;
+            dirty |= !outcome.changed_rows.is_empty() || outcome.changed_flag_rows > 0;
+            touched.extend(outcome.changed_rows);
+            *changed_flag_row_rows += outcome.changed_flag_rows;
+            reports.push(Some(outcome.report));
+            Ok(dirty)
+        }
+        Ok(None)
+        | Err(
+            FlaggingError::MissingClipColumn
+            | FlaggingError::MissingTfcropColumn
+            | FlaggingError::MissingRflagColumn
+            | FlaggingError::MissingCorrelationSummary,
+        ) => {
+            let dirty = flush_pending_manual(
+                ms,
+                pending_manual,
+                false,
+                time_selection,
+                cancellation,
+                summary_cache,
+                reports,
+                touched,
+                changed_flag_row_rows,
+                already_persisted,
+            )?;
+            reports.push(None);
+            Ok(dirty)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn finalize_selected_manual_or_other(
+    ms: &mut MeasurementSet,
+    request: &FlagDataRequest,
+    selection: AgentSelection,
+    context: ProgramAgentContext,
+    summary_cache: &mut Option<(Vec<usize>, FlagSummary)>,
+) -> Result<ProgramAgentOutcome, FlaggingError> {
+    let mut changes = stage_selected_ms_request(
+        ms,
+        &selection,
+        request,
+        context.calculate,
+        context.model_factory,
+        None,
+        context.time_selection,
+        context.direct_persist,
+    )?;
+    let mut cache_ref = summary_cache.as_mut();
+    update_program_summary_cache(
+        &mut cache_ref,
+        &selection.rows,
+        request,
+        context.time_selection,
+        &mut changes,
+    );
+    #[cfg(feature = "flagdata-test-hooks")]
+    {
+        changes.summary = None;
+    }
+    let changed_rows = std::mem::take(&mut changes.changed_row_indices);
+    let changed_flag_rows = changes.changed_flag_row_rows;
+    let persisted = changes.already_persisted;
+    let report = report_after(
+        ms,
+        request,
+        &selection.rows,
+        changes,
+        None,
+        context.time_selection,
+        (!persisted)
+            .then_some(request.cancellation.as_ref())
+            .flatten(),
+    )?;
+    if let Some(entry) = summary_cache
+        && entry.0.is_empty()
+        && summary_matches_rows(request, context.time_selection)
+        && selection.rows.windows(2).all(|w| w[0] < w[1])
+    {
+        entry.0.extend_from_slice(&selection.rows);
+        entry.1 = FlagSummary {
+            flagged_samples: report.flagged_samples,
+            total_samples: report.total_samples,
+        };
+    }
+    Ok(ProgramAgentOutcome {
+        report,
+        changed_rows,
+        changed_flag_rows,
+        already_persisted: persisted,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flush_pending_manual(
+    ms: &mut MeasurementSet,
+    pending: &mut Vec<(&FlagDataRequest, AgentSelection)>,
+    direct_persist: bool,
+    time_selection: FlagTimeSelection,
+    cancellation: Option<&casa_core::cancellation::Cancellation>,
+    summary_cache: &mut Option<(Vec<usize>, FlagSummary)>,
+    reports: &mut Vec<Option<FlagDataReport>>,
+    touched: &mut BTreeSet<usize>,
+    changed_flag_row_rows: &mut usize,
+    already_persisted: &mut bool,
+) -> Result<bool, FlaggingError> {
+    if pending.is_empty() {
+        return Ok(false);
+    }
+    let batch = std::mem::take(pending);
+    let cmds: Vec<super::write_flags::WholeRowManualCmd<'_>> = batch
+        .iter()
+        .map(|(req, sel)| super::write_flags::WholeRowManualCmd {
+            rows: &sel.rows,
+            flag: req.action.value(),
+            row_policy: SelectedFlagRowPolicy::AllSelectedRows,
+            want_summary: summary_matches_rows(req, time_selection),
+        })
+        .collect();
+    let changes_vec = if let Some(results) = super::write_flags::apply_whole_row_manual_sequence(
+        ms,
+        &cmds,
+        direct_persist,
+        cancellation,
+    )? {
+        results
+    } else {
+        let mut fallback = Vec::with_capacity(batch.len());
+        for (req, sel) in &batch {
+            fallback.push(set_selected_flags_with_summary(
+                ms,
+                &sel.rows,
+                None,
+                None,
+                req.action.value(),
+                SelectedFlagRowPolicy::AllSelectedRows,
+                summary_matches_rows(req, time_selection),
+                false,
+                req.cancellation.as_ref(),
+            )?);
+        }
+        fallback
+    };
+    let mut staged_any = false;
+    for ((req, sel), mut changes) in batch.into_iter().zip(changes_vec) {
+        let mut cache_ref = summary_cache.as_mut();
+        update_program_summary_cache(&mut cache_ref, &sel.rows, req, time_selection, &mut changes);
+        #[cfg(feature = "flagdata-test-hooks")]
+        {
+            changes.summary = None;
+        }
+        let persisted = changes.already_persisted;
+        if persisted {
+            *already_persisted = true;
+        } else if !changes.changed_row_indices.is_empty() || changes.changed_flag_row_rows > 0 {
+            staged_any = true;
+        }
+        touched.extend(std::mem::take(&mut changes.changed_row_indices));
+        *changed_flag_row_rows += changes.changed_flag_row_rows;
+        let report = report_after(
+            ms,
+            req,
+            &sel.rows,
+            changes,
+            None,
+            time_selection,
+            (!persisted).then_some(req.cancellation.as_ref()).flatten(),
+        )?;
+        if let Some(entry) = summary_cache
+            && entry.0.is_empty()
+            && summary_matches_rows(req, time_selection)
+            && sel.rows.windows(2).all(|w| w[0] < w[1])
+        {
+            entry.0.extend_from_slice(&sel.rows);
+            entry.1 = FlagSummary {
+                flagged_samples: report.flagged_samples,
+                total_samples: report.total_samples,
+            };
+        }
+        reports.push(Some(report));
+    }
+    Ok(staged_any)
 }
 
 fn stage_ms_program_request(
@@ -466,10 +880,13 @@ fn stage_ms_program_request(
     context: ProgramAgentContext,
     antint_plan: Option<Result<Option<AntintPlan>, FlaggingError>>,
     mut shared: Option<&mut SharedFlagView>,
-) -> Result<Option<(FlagDataReport, Vec<usize>, usize)>, FlaggingError> {
+    selection_cache: Option<&mut casa_ms::selection::MsRowSelectionCache>,
+    mut summary_cache: Option<&mut (Vec<usize>, FlagSummary)>,
+) -> Result<Option<ProgramAgentOutcome>, FlaggingError> {
     let ProgramAgentContext {
         local_selection,
         calculate,
+        direct_persist,
         model_factory,
         time_selection,
     } = context;
@@ -485,6 +902,7 @@ fn stage_ms_program_request(
             local_selection,
             time_selection,
             shared.as_ref().is_some_and(|view| view.averaged_in_time()),
+            selection_cache,
         )?
         else {
             return Ok(None);
@@ -500,7 +918,14 @@ fn stage_ms_program_request(
             request.summary_options,
             request.cancellation.as_ref(),
         )
-        .map(|report| Some((report, Vec::new(), 0)));
+        .map(|report| {
+            Some(ProgramAgentOutcome {
+                report,
+                changed_rows: Vec::new(),
+                changed_flag_rows: 0,
+                already_persisted: false,
+            })
+        });
     }
     if selection
         .correlations
@@ -528,6 +953,8 @@ fn stage_ms_program_request(
             calculate,
             model_factory,
             shared.as_deref_mut(),
+            time_selection,
+            direct_persist,
         )?
     };
     if changes.agent_skipped {
@@ -548,9 +975,22 @@ fn stage_ms_program_request(
         let (selected_rows, summary) = view.summarize(selection.shared());
         changes.selected_rows = Some(selected_rows);
         changes.summary = Some(summary);
+    } else {
+        update_program_summary_cache(
+            &mut summary_cache,
+            &selection.rows,
+            request,
+            time_selection,
+            &mut changes,
+        );
+        #[cfg(feature = "flagdata-test-hooks")]
+        {
+            changes.summary = None;
+        }
     }
     let changed_rows = std::mem::take(&mut changes.changed_row_indices);
     let changed_flag_rows = changes.changed_flag_row_rows;
+    let persisted = changes.already_persisted;
     let report = report_after(
         ms,
         request,
@@ -558,9 +998,27 @@ fn stage_ms_program_request(
         changes,
         None,
         time_selection,
-        request.cancellation.as_ref(),
+        (!persisted)
+            .then_some(request.cancellation.as_ref())
+            .flatten(),
     )?;
-    Ok(Some((report, changed_rows, changed_flag_rows)))
+    if let Some(entry) = summary_cache
+        && entry.0.is_empty()
+        && summary_matches_rows(request, time_selection)
+        && selection.rows.windows(2).all(|w| w[0] < w[1])
+    {
+        entry.0.extend_from_slice(&selection.rows);
+        entry.1 = FlagSummary {
+            flagged_samples: report.flagged_samples,
+            total_samples: report.total_samples,
+        };
+    }
+    Ok(Some(ProgramAgentOutcome {
+        report,
+        changed_rows,
+        changed_flag_rows,
+        already_persisted: persisted,
+    }))
 }
 
 fn resolve_correlations(
@@ -622,6 +1080,7 @@ fn select_autocorrelations(
         .collect())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stage_selected_ms_request(
     ms: &mut MeasurementSet,
     selection: &AgentSelection,
@@ -629,6 +1088,8 @@ fn stage_selected_ms_request(
     calculate: bool,
     model_factory: Option<FlagDataModelFactory>,
     shared: Option<&mut SharedFlagView>,
+    time_selection: FlagTimeSelection,
+    direct_persist: bool,
 ) -> Result<ChangeSet, FlaggingError> {
     request.check_cancelled()?;
     let selected_rows = &selection.rows;
@@ -661,8 +1122,9 @@ fn stage_selected_ms_request(
             _ => {}
         }
     }
+    let matches_rows = summary_matches_rows(request, time_selection);
     match request.mode {
-        FlagDataMode::Manual => set_selected_flags(
+        FlagDataMode::Manual => set_selected_flags_with_summary(
             ms,
             autocorrelation_rows.as_deref().unwrap_or(selected_rows),
             channel_selections,
@@ -678,6 +1140,8 @@ fn stage_selected_ms_request(
                     SelectedFlagRowPolicy::ChangedSamples
                 },
             ),
+            autocorrelation_rows.is_none() && matches_rows,
+            direct_persist,
             request.cancellation.as_ref(),
         ),
         FlagDataMode::Clip => apply_clip_flags(
@@ -735,6 +1199,7 @@ fn stage_selected_ms_request(
             request,
             model_factory,
             averaging,
+            direct_persist,
         ),
         FlagDataMode::Rflag => apply_rflag_flags(
             ms,
@@ -744,15 +1209,23 @@ fn stage_selected_ms_request(
             calculate,
             model_factory,
             averaging,
+            direct_persist,
         ),
-        FlagDataMode::Extend => extend::apply(
-            ms,
-            selected_rows,
-            channel_selections,
-            correlations,
-            request,
-            &ms_path,
-        ),
+        FlagDataMode::Extend => {
+            let mut changes = extend::apply(
+                ms,
+                selected_rows,
+                channel_selections,
+                correlations,
+                request,
+                &ms_path,
+                direct_persist,
+            )?;
+            if !matches_rows {
+                changes.summary = None;
+            }
+            Ok(changes)
+        }
         FlagDataMode::Summary => Ok(ChangeSet::default()),
     }
 }

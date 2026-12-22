@@ -42,8 +42,8 @@ use casa_imaging_model::{
 use casa_imaging_operator::{BandwidthTaper, DensityCellRule, ModeSet, WeightingGeneration};
 use casa_imaging_runtime::pass::{
     BackendChoice, BlockShape, BoundedSource, CHUNK_PLACEMENTS, Cancel, CubeDensityRule,
-    CubeWeightBacking, CubeWeightStore, MeasuredRowWork, Partition, PassDomain, WaveDemand,
-    WorkerTeam, density_pass_bytes, needs_row_work, per_field_cube_weight_pass_bytes,
+    CubeWeightBacking, CubeWeightStore, MeasuredRowWork, MetalSvdAdmission, Partition, PassDomain,
+    WaveDemand, WorkerTeam, density_pass_bytes, needs_row_work, per_field_cube_weight_pass_bytes,
     row_work_pass_bytes, run_density_pass, run_per_field_cube_weight_pass,
 };
 use casa_imaging_runtime::{
@@ -179,8 +179,9 @@ pub(super) struct SetupDemand<'r> {
     /// What a refresh pass holds beside its own wave; `None` for a run
     /// that does not clean.
     pub(super) refresh: Option<RefreshDemand>,
-    /// The imaging weights the passes keep across passes, when the run
-    /// keeps them (`Run::keep_weights`).
+    /// The imaging weights kept across passes (`<= demand_free / 4`),
+    /// reserved once after weighting and promoted lazily on the first
+    /// single-wave pass (`cycle::helpers::KeptWeights`).
     pub(super) kept_weights: u64,
     /// What the products hold on one lane
     /// (`PlannedContinuumGeneration::planned_demand`): they run after the
@@ -235,18 +236,21 @@ impl RefreshDemand {
         let limit = controls.maximum_major_cycles();
         let cycles = limit.unwrap_or(maximum).min(maximum).max(1) as u64;
         let dynamic = masks.automatic();
-        let payload = |count| {
+        let single_detail = layout.run_record_detail_bytes(setup, iterations, maximum, 1);
+        let detail_cap = super::cycle::RECORD_DETAIL_RAM_CAP.max(single_detail);
+        let payload = |count, cap: Option<u64>| {
             let supports = if dynamic { count } else { 1 };
-            layout
-                .run_record_detail_bytes(setup, iterations, maximum, count)
-                .saturating_add(layout.record_support_bytes().saturating_mul(supports))
+            let detail = layout.run_record_detail_bytes(setup, iterations, maximum, count);
+            let detail = cap.map_or(detail, |limit| detail.min(limit));
+            detail.saturating_add(layout.record_support_bytes().saturating_mul(supports))
         };
-        let records = payload(cycles);
-        // Keep the full record bound for worker selection. Without an
-        // explicit major-cycle limit, the threshold can end CLEAN before
-        // even the first minor cycle. Check one cycle up front for either
-        // mask kind and admit each retained record as it is produced.
-        let preflight_records = if limit.is_none() { payload(1) } else { records };
+        let records = payload(cycles, Some(detail_cap));
+        // Keep the spilled bound for worker selection during cleaning, where
+        // `CleanRecordSpool` caps retained detail records in RAM. Preflight
+        // products with the unspilled bound because `finish_clean` restores
+        // spilled detail records before publication; without an explicit
+        // major-cycle limit, the threshold can end CLEAN before cycle 1.
+        let preflight_records = payload(if limit.is_none() { 1 } else { cycles }, None);
         Self {
             masks: 2 * layout.mask_bytes(masks) + layout.psf_cache_bytes(),
             results: layout.result_bytes(setup, masks, iterations),
@@ -328,6 +332,115 @@ impl SetupDemand<'_> {
         Ok(self.stages(cores, |d| d.preflight_records)?.1)
     }
 
+    fn worst_case_pass_domains(&self, streaming: usize) -> Vec<PassDomain<'_>> {
+        pass_domains(self.domains, streaming, self.backend, None)
+            .into_iter()
+            .map(|domain| match domain.partition {
+                Partition::Regions { ref regions, .. } => PassDomain {
+                    partition: Partition::regions_widest(domain.operator, regions.len()),
+                    ..domain
+                },
+                Partition::Planes { .. } => domain,
+            })
+            .collect()
+    }
+
+    /// Extra bytes beyond the one-plane minimum needed to keep every plane
+    /// resident on `cores` (`0` for single-plane continuum / `mtmfs`).
+    pub(super) fn all_planes_extra(&self, cores: CoreAllocation) -> u64 {
+        let domains = self.worst_case_pass_domains(cores.streaming_workers);
+        let wave = |modes: ModeSet, with_model| WaveDemand {
+            domains: &domains,
+            modes,
+            with_model,
+            native_spacing_hz: self.native_spacing_hz,
+            workers: cores.streaming_workers,
+            backend: self.backend,
+            block: self.block,
+            chunk_placements: CHUNK_PLACEMENTS,
+            chunk_sets: 1,
+            writes_predictions: false,
+            stitched_bytes_per_channel: self.stitch.pass_bytes_per_channel(modes.psf),
+        };
+        let first = wave(self.modes, self.start_model.is_some() && !self.reseeds);
+        let mut extra = first
+            .bytes_with_svd(first.planes(), MetalSvdAdmission::None)
+            .saturating_sub(first.bytes_with_svd(1, MetalSvdAdmission::None));
+        if self.refresh.is_some() {
+            let refresh = wave(ModeSet::DATA, true);
+            extra = extra.max(
+                refresh
+                    .bytes_with_svd(refresh.planes(), MetalSvdAdmission::None)
+                    .saturating_sub(refresh.bytes_with_svd(1, MetalSvdAdmission::None)),
+            );
+        }
+        extra
+    }
+
+    /// Extra bytes needed over non-SVD Metal passes to admit `svd` on `cores`
+    /// (`0` on CPU or when `svd22` is ineligible).
+    pub(super) fn metal_svd_extra(&self, cores: CoreAllocation, svd: MetalSvdAdmission) -> u64 {
+        if self.backend != BackendChoice::Metal || svd == MetalSvdAdmission::None {
+            return 0;
+        }
+        let domains = self.worst_case_pass_domains(cores.streaming_workers);
+        let wave = |modes: ModeSet, with_model, writes_predictions| WaveDemand {
+            domains: &domains,
+            modes,
+            with_model,
+            native_spacing_hz: self.native_spacing_hz,
+            workers: cores.streaming_workers,
+            backend: self.backend,
+            block: self.block,
+            chunk_placements: CHUNK_PLACEMENTS,
+            chunk_sets: 1,
+            writes_predictions,
+            stitched_bytes_per_channel: self.stitch.pass_bytes_per_channel(modes.psf),
+        };
+        let delta = |demand: WaveDemand<'_>| {
+            let planes = demand.planes().max(1);
+            demand
+                .bytes_with_svd(planes, svd)
+                .saturating_sub(demand.bytes_with_svd(planes, MetalSvdAdmission::None))
+        };
+        let mut extra = delta(wave(
+            self.modes,
+            self.start_model.is_some() && !self.reseeds,
+            false,
+        ));
+        if self.refresh.is_some() {
+            extra = extra.max(delta(wave(ModeSet::DATA, true, false)));
+        }
+        if let Some((modes, with_model, _)) = self.write {
+            extra = extra.max(delta(wave(modes, with_model, with_model)));
+        }
+        extra
+    }
+
+    /// Extra bytes `(GridAndModel, GridOnly)` over non-SVD Metal passes on
+    /// `cores`, used to hold aside optional `BlockCache` headroom for `svd22`.
+    pub(super) fn metal_svd_extras(&self, cores: CoreAllocation) -> (u64, u64) {
+        (
+            self.metal_svd_extra(cores, MetalSvdAdmission::GridAndModel),
+            self.metal_svd_extra(cores, MetalSvdAdmission::GridOnly),
+        )
+    }
+
+    /// Bytes to hold aside from optional `BlockCache` sizing so Metal `svd22`
+    /// (and `FC_SVD22_MODEL` when it fits) remains admitted on 32 GB hosts
+    /// while tight explicit budgets cleanly step down without failing.
+    pub(super) fn hold_for_metal_svd((full, grid): (u64, u64), available: u64) -> u64 {
+        if full == 0 {
+            0
+        } else if full <= available {
+            full
+        } else if grid <= available {
+            grid
+        } else {
+            0
+        }
+    }
+
     /// [`Self::bytes`]' two parts: the setup and cycles, and the products.
     fn stages(
         &self,
@@ -372,16 +485,7 @@ impl SetupDemand<'_> {
         };
         // The first pass cuts its strips from the row work measured before
         // it; no cut holds more than the widest strips (#736).
-        let domains = pass_domains(self.domains, streaming, None)
-            .into_iter()
-            .map(|domain| match domain.partition {
-                Partition::Regions { ref regions, .. } => PassDomain {
-                    partition: Partition::regions_widest(domain.operator, regions.len()),
-                    ..domain
-                },
-                Partition::Planes { .. } => domain,
-            })
-            .collect::<Vec<_>>();
+        let domains = self.worst_case_pass_domains(streaming);
         let (measuring, measured) = if needs_row_work(&domains) {
             let rows = domains
                 .iter()
@@ -405,6 +509,7 @@ impl SetupDemand<'_> {
             block: self.block,
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
+            writes_predictions: false,
             stitched_bytes_per_channel: self.stitch.pass_bytes_per_channel(modes.psf),
         };
         let refreshing = wave(ModeSet::DATA, true);
@@ -416,17 +521,24 @@ impl SetupDemand<'_> {
         } else {
             (seeding, 0)
         };
-        let mut first = wave(self.modes, self.start_model.is_some() && !self.reseeds).bytes(1)
+        let mut first = wave(self.modes, self.start_model.is_some() && !self.reseeds)
+            .bytes_with_svd(1, MetalSvdAdmission::None)
             + first_seeding
             + cube_wave;
-        let mut refresh = refreshing.bytes(1) + refresh_seeding + cube_wave;
+        let mut refresh =
+            refreshing.bytes_with_svd(1, MetalSvdAdmission::None) + refresh_seeding + cube_wave;
         // A run that cleans writes on its last refresh, or on a prediction
         // after it; one that does not, on its first major cycle
         // (`write_pass`), beside the seeding (#970 review). The pass that
         // writes holds every plane (#778 review).
         if let Some((modes, with_model, written)) = self.write {
-            let demand = wave(modes, with_model);
-            let writing = demand.bytes(demand.planes()) + written + cube_wave;
+            let demand = WaveDemand {
+                writes_predictions: with_model,
+                ..wave(modes, with_model)
+            };
+            let writing = demand.bytes_with_svd(demand.planes(), MetalSvdAdmission::None)
+                + written
+                + cube_wave;
             let cleans = self
                 .problem
                 .reconstruction()
@@ -754,19 +866,25 @@ pub(crate) fn weighting(
     }
     let grid_values =
         run_density_pass(&main.operator, &main.resampler, shape, source, team, cancel)?;
-    weights.retain(grid);
     let weighting = match scheme {
         WeightingScheme::BriggsAbsolute { robust, noise_jy } => {
             WeightingGeneration::absolute_density(grid_values, robust, noise_jy, taper)?
         }
         WeightingScheme::Briggs { robust } | WeightingScheme::BriggsBandwidthTaper { robust } => {
-            WeightingGeneration::density(grid_values, Some(robust), bandwidth, taper)?
+            WeightingGeneration::density_parallel(
+                grid_values,
+                Some(robust),
+                bandwidth,
+                taper,
+                team.workers(),
+            )?
         }
         // Natural and radial weighting returned above, with no density.
         WeightingScheme::Uniform | WeightingScheme::Natural | WeightingScheme::Radial => {
             WeightingGeneration::density(grid_values, None, None, taper)?
         }
     };
+    weights.retain(grid);
     Ok((weighting, None, weights))
 }
 
@@ -1004,5 +1122,162 @@ mod tests {
             cache_on_refresh.largest(),
             176 + 1_745 + 537 + 17 + 490 + 800 + 2_000
         );
+    }
+
+    /// On a 32 GB host (`ResourcePolicy::Balanced`), `3c75 #39` (`576^2` IQUV
+    /// `nterms=2`) and `#54` (`960^2` IQUV `nterms=2`) admit `svd22` +
+    /// `FC_SVD22_MODEL` (actual `svd_lo + 32 MiB hi_hash + svd_model`, NOT an
+    /// 8 GiB worst-case cap) alongside `WeightCache` and `BlockCache`, while
+    /// tight `ResourcePolicy::Explicit` budgets step down cleanly.
+    #[test]
+    fn metal_svd22_admission_preserves_32gb_3c75_and_steps_down_when_tight() {
+        use casa_core::Correlation;
+        use casa_imaging_model::PolarizationCoordinate;
+        use casa_imaging_operator::{
+            Basis, GridGeometry, GridPadding, GridPrecision, ImageExtent, MeasurementOperator,
+            PolarizationRouting, RowSpectrum, SpectralResampler, Spheroidal,
+        };
+        use casa_imaging_runtime::pass::WeightCache;
+
+        let routing = PolarizationRouting::compile(
+            &[
+                Correlation::RR,
+                Correlation::RL,
+                Correlation::LR,
+                Correlation::LL,
+            ],
+            &[
+                PolarizationCoordinate::StokesI,
+                PolarizationCoordinate::StokesQ,
+                PolarizationCoordinate::StokesU,
+                PolarizationCoordinate::StokesV,
+            ],
+        )
+        .expect("routing");
+        let basis = Basis::Taylor {
+            terms: 2,
+            reference_hz: 1.5e9,
+        };
+        let resampler = SpectralResampler::direct(basis).expect("direct");
+        let block = BlockShape {
+            rows: 1024,
+            spectrum: RowSpectrum {
+                channels: 64,
+                first_spacing_hz: 1.0e6,
+                span_hz: 63.0e6,
+            },
+            correlations: 4,
+            domains: 1,
+        };
+        // 32 GiB unified-memory M4 host under Balanced policy (75% = 24 GiB).
+        let host_32gb = HostResources {
+            threads: 10,
+            performance_cores: 4,
+            available_memory: 32_u64 << 30,
+            metal: true,
+        };
+        let balanced_budget = ResourcePolicy::Balanced.memory(&host_32gb);
+        assert_eq!(balanced_budget, 24_u64 << 30);
+
+        for (label, side, max_expected_svd_gib) in [
+            ("3c75 #39 (576^2)", 576_usize, 1_u64 << 30),
+            ("3c75 #54 (960^2)", 960_usize, 3_u64 << 30),
+        ] {
+            let geom = GridGeometry::new(
+                ImageExtent {
+                    shape: [side, side],
+                    increment_rad: [-1.0e-5, 1.0e-5],
+                    reference_pixel: [side / 2, side / 2],
+                },
+                GridPadding::None,
+            )
+            .expect("geom");
+            let cf = Spheroidal::new(&geom, &routing);
+            let op = MeasurementOperator::new(
+                geom,
+                basis,
+                routing.clone(),
+                Box::new(cf),
+                GridPrecision::F32,
+            );
+            let domains = [PassDomain {
+                operator: &op,
+                resampler: &resampler,
+                partition: Partition::Planes { owners: 1 },
+            }];
+            let mk = |modes, with_model| WaveDemand {
+                domains: &domains,
+                modes,
+                with_model,
+                native_spacing_hz: 1.0e6,
+                workers: 4,
+                backend: BackendChoice::Metal,
+                block,
+                chunk_placements: CHUNK_PLACEMENTS,
+                chunk_sets: 1,
+                writes_predictions: false,
+                stitched_bytes_per_channel: 0,
+            };
+            let mc1 = mk(ModeSet::DATA_PSF, false);
+            let mc2 = mk(ModeSet::DATA, true);
+
+            let mc1_svd = mc1.bytes_with_svd(1, MetalSvdAdmission::GridAndModel)
+                - mc1.bytes_with_svd(1, MetalSvdAdmission::None);
+            let mc2_grid = mc2.bytes_with_svd(1, MetalSvdAdmission::GridOnly)
+                - mc2.bytes_with_svd(1, MetalSvdAdmission::None);
+            let mc2_both = mc2.bytes_with_svd(1, MetalSvdAdmission::GridAndModel)
+                - mc2.bytes_with_svd(1, MetalSvdAdmission::None);
+            assert!(mc1_svd > 0 && mc2_grid > 0 && mc2_both > mc2_grid);
+            assert!(
+                mc1_svd < max_expected_svd_gib && mc2_both < max_expected_svd_gib,
+                "{label}: actual svd bytes (mc1={mc1_svd}, mc2={mc2_both}) must not reserve 8 GiB cap"
+            );
+
+            // Beside a 2 GiB WeightCache + 2 GiB base/minor state, 32 GB Balanced
+            // leaves > 16 GiB free, admitting GridAndModel + ample BlockCache.
+            let kept_weights = WeightCache::bytes(256_000_000); // ~1 GiB
+            let spare_after_base = balanced_budget
+                .saturating_sub(kept_weights)
+                .saturating_sub(mc1.bytes_with_svd(1, MetalSvdAdmission::None))
+                .saturating_sub(mc2.bytes_with_svd(1, MetalSvdAdmission::None));
+            let held_for_svd = mc1_svd.max(mc2_both);
+            assert!(
+                held_for_svd < spare_after_base / 4,
+                "{label}: spare={spare_after_base}"
+            );
+            let remaining_for_cache = spare_after_base - held_for_svd;
+            assert!(
+                remaining_for_cache > 12_u64 << 30,
+                "{label}: expected >12 GiB cache headroom on 32 GB host, got {remaining_for_cache}"
+            );
+            assert_eq!(
+                mc1.plan_metal_svd(1, balanced_budget - kept_weights),
+                MetalSvdAdmission::GridAndModel,
+                "{label} MC1 must admit GridAndModel on 32 GB"
+            );
+            assert_eq!(
+                mc2.plan_metal_svd(1, balanced_budget - kept_weights),
+                MetalSvdAdmission::GridAndModel,
+                "{label} MC2 must admit GridAndModel on 32 GB"
+            );
+
+            // Tight explicit budgets step down cleanly: GridAndModel -> GridOnly -> None.
+            let mc2_both_total = mc2.bytes_with_svd(1, MetalSvdAdmission::GridAndModel);
+            let mc2_grid_total = mc2.bytes_with_svd(1, MetalSvdAdmission::GridOnly);
+            let mc2_none_total = mc2.bytes_with_svd(1, MetalSvdAdmission::None);
+            assert_eq!(
+                mc2.plan_metal_svd(1, mc2_both_total),
+                MetalSvdAdmission::GridAndModel
+            );
+            assert_eq!(
+                mc2.plan_metal_svd(1, mc2_both_total - 1),
+                MetalSvdAdmission::GridOnly
+            );
+            assert_eq!(
+                mc2.plan_metal_svd(1, mc2_grid_total - 1),
+                MetalSvdAdmission::None
+            );
+            assert!(mc2_none_total < mc2_grid_total && mc2_grid_total < mc2_both_total);
+        }
     }
 }

@@ -2,6 +2,8 @@
 //! CASA scratch-column initialization and model removal.
 
 mod compression;
+mod tiled_replace;
+use tiled_replace::{data_accessor_packed_complex32, try_patch_replace_holding};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
@@ -505,6 +507,44 @@ fn stream_initial_model(
     )
     .map_err(invalid)?;
     let mut models = HashMap::new();
+    let mut run_key: Option<([usize; 2], i32)> = None;
+    let mut run_count = 0usize;
+    let mut run_buf = Vec::<Complex32>::new();
+    const RUN_TARGET_BYTES: usize = 16 * 1024 * 1024;
+    let flush_run = |writer: &mut StreamingTiledShapeWriter,
+                     models: &HashMap<([usize; 2], i32), Vec<Complex32>>,
+                     run_buf: &mut Vec<Complex32>,
+                     key: ([usize; 2], i32),
+                     count: usize|
+     -> MsResult<()> {
+        if count == 0 {
+            return Ok(());
+        }
+        let shape = key.0;
+        let cell = &models[&key];
+        if count == 1 {
+            return writer.push_complex32_row(&shape, cell).map_err(invalid);
+        }
+        let cell_bytes = cell
+            .len()
+            .saturating_mul(std::mem::size_of::<Complex32>())
+            .max(1);
+        let chunk_cap = (RUN_TARGET_BYTES / cell_bytes).clamp(1, 1024).min(count);
+        run_buf.clear();
+        run_buf.reserve(chunk_cap * cell.len());
+        for _ in 0..chunk_cap {
+            run_buf.extend_from_slice(cell);
+        }
+        let mut remaining = count;
+        while remaining > 0 {
+            let take = remaining.min(chunk_cap);
+            writer
+                .push_complex32_rows(&shape, take, &run_buf[..take * cell.len()])
+                .map_err(invalid)?;
+            remaining -= take;
+        }
+        Ok(())
+    };
     for (shape, description) in shapes.into_iter().zip(descriptions) {
         let pol = *pol_ids
             .get(description as usize)
@@ -515,7 +555,8 @@ fn stream_initial_model(
         if values.len() != shape[0] {
             return Err(invalid("POLARIZATION does not agree with DATA"));
         }
-        let cell = models.entry((shape, pol)).or_insert_with(|| {
+        let key = (shape, pol);
+        models.entry(key).or_insert_with(|| {
             values
                 .iter()
                 .copied()
@@ -523,7 +564,18 @@ fn stream_initial_model(
                 .take(shape[0] * shape[1])
                 .collect::<Vec<_>>()
         });
-        writer.push_complex32_row(&shape, cell).map_err(invalid)?;
+        if run_key == Some(key) {
+            run_count += 1;
+        } else {
+            if let Some(prev_key) = run_key {
+                flush_run(&mut writer, &models, &mut run_buf, prev_key, run_count)?;
+            }
+            run_key = Some(key);
+            run_count = 1;
+        }
+    }
+    if let Some(prev_key) = run_key {
+        flush_run(&mut writer, &models, &mut run_buf, prev_key, run_count)?;
     }
     writer.finish().map_err(invalid)
 }
@@ -555,21 +607,68 @@ fn reset_holding(
     // previously filled tile at each batch. A full model needs just the
     // observed shapes and polarization IDs, so stream each tile once.
     if mode == ScratchWriteMode::Create
-        && columns == [MODEL]
         && !clear_virtual
         && !selected.selected_rows.is_empty()
         && selected.channel_selections.is_empty()
         && selected.row_indices().eq(0..ms.row_count())
-        && !has_column(ms, MODEL)
-        && ms.main_table().can_add_tiled_shape_column(MODEL.name())?
     {
-        check_main_lock(ms, lock)?;
-        ms.main_table().validate_write_snapshot(lock)?;
-        let rows = selected.row_indices().collect::<Vec<_>>();
-        drop(selected);
-        casa_ms::prepare_write_holding(ms, MODEL, true, lock)?;
-        return install_initial_model(ms, &rows, observed, lock);
+        if columns == [MODEL]
+            && !has_column(ms, MODEL)
+            && ms.main_table().can_add_tiled_shape_column(MODEL.name())?
+        {
+            check_main_lock(ms, lock)?;
+            ms.main_table().validate_write_snapshot(lock)?;
+            let rows = selected.row_indices().collect::<Vec<_>>();
+            drop(selected);
+            casa_ms::prepare_write_holding(ms, MODEL, true, lock)?;
+            return install_initial_model(ms, &rows, observed, lock);
+        }
+        if columns.contains(&CORRECTED)
+            && !has_column(ms, CORRECTED)
+            && can_clone_tiled_observed(ms, observed)
+        {
+            check_main_lock(ms, lock)?;
+            ms.main_table().validate_write_snapshot(lock)?;
+            let rows = selected.row_indices().collect::<Vec<_>>();
+            drop(selected);
+            casa_ms::prepare_write_holding(ms, CORRECTED, true, lock)?;
+            add_scratch_schema(ms, CORRECTED, observed)?;
+            lock.record_write();
+            ms.main_table_mut()
+                .prepare_patch()?
+                .using_write_lock(Some(lock))
+                .add_tiled_column_clone(observed, CORRECTED.name(), "TiledCORRECTED_DATA")?;
+            if columns.contains(&MODEL) && !has_column(ms, MODEL) {
+                casa_ms::prepare_write_holding(ms, MODEL, true, lock)?;
+                install_initial_model(ms, &rows, observed, lock)?;
+            }
+            return Ok(());
+        }
     }
+    if mode == ScratchWriteMode::Replace
+        && !selected.selected_rows.is_empty()
+        && selected.channel_selections.is_empty()
+    {
+        if clear_virtual {
+            casa_ms::clear_virtual_model_holding(ms, &[], &[], lock)?;
+        }
+        if try_patch_replace_holding(ms, &selected.selected_rows, columns, observed, lock)? {
+            return Ok(());
+        }
+        return reset_with_write_session(ms, selected, columns, observed, mode, false, lock);
+    }
+    reset_with_write_session(ms, selected, columns, observed, mode, clear_virtual, lock)
+}
+
+fn reset_with_write_session(
+    ms: &mut MeasurementSet,
+    selected: ResolvedMsSelection,
+    columns: &[VisibilityDataColumn],
+    observed: &str,
+    mode: ScratchWriteMode<'_>,
+    clear_virtual: bool,
+    lock: &mut TableWriteLock,
+) -> MsResult<()> {
     let (plan, destinations) = scratch_write_plan(
         ms,
         selected.row_indices().collect(),
@@ -701,19 +800,124 @@ fn reset_batch(
 ) -> MsResult<MeasurementSetMutationBatch> {
     let row_indices = rows.iter().map(|row| row.row_index).collect::<Vec<_>>();
     let main = ms.main_table();
-    let data = main.column_accessor(observed)?;
-    let shapes = data.array_shapes_uncached(&row_indices)?;
-    let mut data = columns
-        .iter()
-        .any(|column| column.visibility == CORRECTED)
-        .then(|| data.array_cells_owned_uncached(&row_indices))
-        .transpose()?;
+    let data_col = main.column_accessor(observed)?;
+    let shapes = data_col.array_shapes_uncached(&row_indices)?;
     let needs_preserved_channels = rows
         .iter()
         .any(|row| ranges.contains_key(&row.spectral_window_id));
+    let uniform_shape = shapes.first().and_then(|first| {
+        let &[correlations, channels] = first.as_deref()? else {
+            return None;
+        };
+        (correlations > 0
+            && channels > 0
+            && shapes
+                .iter()
+                .all(|s| s.as_deref() == Some(&[correlations, channels])))
+        .then_some([correlations, channels])
+    });
+    let mut data = None;
+    let mut packed_data = None;
+    if columns.iter().any(|column| column.visibility == CORRECTED) {
+        if !needs_preserved_channels
+            && observed == DATA.name()
+            && uniform_shape.is_some()
+            && columns.iter().any(|column| {
+                column.visibility == CORRECTED && column.name() == column.visibility.name()
+            })
+            && let Some(packed) = data_accessor_packed_complex32(
+                &data_col,
+                &row_indices,
+                uniform_shape.expect("checked"),
+            )?
+        {
+            packed_data = Some(packed);
+        } else {
+            data = Some(data_col.array_cells_owned_uncached(&row_indices)?);
+        }
+    }
     let mut batch = Vec::with_capacity(columns.len());
     for destination in columns {
         let column = destination.visibility;
+        if !needs_preserved_channels
+            && destination.name() == destination.visibility.name()
+            && let Some(shape @ [correlations, channels]) = uniform_shape
+        {
+            if column == MODEL {
+                let first_pol = rows.first().map(|row| row.polarization_id);
+                let same_pol = rows.iter().all(|row| Some(row.polarization_id) == first_pol);
+                if same_pol
+                    && let Some(pol_id) = first_pol
+                    && let Some(model) = polarizations.get(&pol_id)
+                    && model.len() == correlations
+                {
+                    let mut packed = Vec::with_capacity(rows.len() * correlations * channels);
+                    let cell: Vec<Complex32> = model
+                        .iter()
+                        .copied()
+                        .cycle()
+                        .take(correlations * channels)
+                        .collect();
+                    for _ in rows {
+                        packed.extend_from_slice(&cell);
+                    }
+                    batch.push(casa_ms::MeasurementSetMutationColumnBatch {
+                        name: destination.name().to_string(),
+                        values: casa_ms::MeasurementSetMutationColumnValues::Complex32Grid {
+                            cell_shape: shape,
+                            values: std::sync::Arc::new(packed),
+                        },
+                    });
+                    continue;
+                }
+                let mut packed = Vec::with_capacity(rows.len() * correlations * channels);
+                for row in rows {
+                    let Some(model) = polarizations.get(&row.polarization_id) else {
+                        return Err(invalid("invalid POLARIZATION_ID"));
+                    };
+                    if model.len() != correlations {
+                        return Err(invalid("POLARIZATION does not agree with DATA"));
+                    }
+                    packed.extend(model.iter().copied().cycle().take(correlations * channels));
+                }
+                batch.push(casa_ms::MeasurementSetMutationColumnBatch {
+                    name: destination.name().to_string(),
+                    values: casa_ms::MeasurementSetMutationColumnValues::Complex32Grid {
+                        cell_shape: shape,
+                        values: std::sync::Arc::new(packed),
+                    },
+                });
+                continue;
+            } else if let Some(packed) = packed_data.take() {
+                batch.push(casa_ms::MeasurementSetMutationColumnBatch {
+                    name: destination.name().to_string(),
+                    values: casa_ms::MeasurementSetMutationColumnValues::Complex32Grid {
+                        cell_shape: shape,
+                        values: std::sync::Arc::new(packed),
+                    },
+                });
+                continue;
+            } else if let Some(observed_rows) = data.as_mut()
+                && observed_rows.iter().all(|cell| {
+                    matches!(cell, Some(ArrayValue::Complex32(a)) if crate::execute::fortran_2d_shape(a) == Some(shape))
+                })
+            {
+                let mut packed = Vec::with_capacity(rows.len() * correlations * channels);
+                for cell in observed_rows.iter_mut() {
+                    if let Some(ArrayValue::Complex32(a)) = cell.take() {
+                        packed.extend_from_slice(a.as_slice_memory_order().expect("checked slice"));
+                    }
+                }
+                batch.push(casa_ms::MeasurementSetMutationColumnBatch {
+                    name: destination.name().to_string(),
+                    values: casa_ms::MeasurementSetMutationColumnValues::Complex32Grid {
+                        cell_shape: shape,
+                        values: std::sync::Arc::new(packed),
+                    },
+                });
+                continue;
+            }
+        }
         let mut previous = needs_preserved_channels
             .then(|| {
                 main.column_accessor(destination.name())?

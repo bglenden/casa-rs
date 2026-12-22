@@ -21,9 +21,11 @@ use num_complex::Complex64;
 
 use super::{GainSolveMode, GainSolveRobustness, GainType};
 use crate::solve::grouping::{SolveAccumulator, SolveEdgeStats};
-use crate::solve::trace;
 
+mod dense_lm;
 mod robust;
+
+use dense_lm::{DenseReceptor, solve_lm, solve_lm_with_workspace};
 
 /// `VisCalSolver2::maxIter_`: a solve that has not converged after this many
 /// iterations fails.
@@ -115,44 +117,76 @@ impl SolveGraph {
     fn weight(&self, baseline: (i32, i32)) -> f32 {
         self.weights.get(&baseline).copied().unwrap_or_default()
     }
+}
 
-    /// The baselines between antennas that meet the solve constraints.
-    fn restricted_to(&self, antennas: &BTreeSet<i32>) -> Self {
+/// Reusable graph-restriction, BFS, and dense-LM buffers shared across
+/// adjacent bandpass channels to eliminate per-channel heap churn.
+#[derive(Default)]
+pub(crate) struct SolveWorkspace {
+    constrained: BTreeSet<i32>,
+    baselines: BTreeSet<(i32, i32)>,
+    counts: HashMap<i32, usize>,
+    bfs_queue: VecDeque<i32>,
+    bfs_reachable: BTreeSet<i32>,
+    restricted_graphs: Vec<SolveGraph>,
+    all_ids: BTreeSet<i32>,
+    dense_receptors: Vec<DenseReceptor>,
+}
+
+impl SolveGraph {
+    fn clear(&mut self) {
+        self.edges.clear();
+        self.weights.clear();
+        self.stats.clear();
+        self.robust_samples.clear();
+        self.fixed_residuals.clear();
+    }
+
+    fn all_antennas_in(&self, antennas: &BTreeSet<i32>) -> bool {
+        let pair_ok = |&(a, b): &(i32, i32)| antennas.contains(&a) && antennas.contains(&b);
+        self.edges.keys().all(pair_ok)
+            && self.weights.keys().all(pair_ok)
+            && self.stats.keys().all(pair_ok)
+            && self.fixed_residuals.keys().all(|a| antennas.contains(a))
+            && self.robust_samples.iter().all(|s| pair_ok(&s.baseline))
+    }
+
+    /// Copy baselines between antennas in `antennas` into `dst`, reusing capacity.
+    fn copy_restricted_into(&self, antennas: &BTreeSet<i32>, dst: &mut Self) {
         let keep = |&(antenna1, antenna2): &(i32, i32)| {
             antennas.contains(&antenna1) && antennas.contains(&antenna2)
         };
-        Self {
-            edges: self
-                .edges
+        dst.clear();
+        dst.edges.extend(
+            self.edges
                 .iter()
                 .filter(|(baseline, _)| keep(baseline))
-                .map(|(baseline, value)| (*baseline, *value))
-                .collect(),
-            weights: self
-                .weights
+                .map(|(baseline, value)| (*baseline, *value)),
+        );
+        dst.weights.extend(
+            self.weights
                 .iter()
                 .filter(|(baseline, _)| keep(baseline))
-                .map(|(baseline, value)| (*baseline, *value))
-                .collect(),
-            stats: self
-                .stats
+                .map(|(baseline, value)| (*baseline, *value)),
+        );
+        dst.stats.extend(
+            self.stats
                 .iter()
                 .filter(|(baseline, _)| keep(baseline))
-                .map(|(baseline, value)| (*baseline, *value))
-                .collect(),
-            fixed_residuals: self
-                .fixed_residuals
+                .map(|(baseline, value)| (*baseline, *value)),
+        );
+        dst.fixed_residuals.extend(
+            self.fixed_residuals
                 .iter()
                 .filter(|(antenna, _)| antennas.contains(antenna))
-                .map(|(&antenna, &value)| (antenna, value))
-                .collect(),
-            robust_samples: self
-                .robust_samples
+                .map(|(&antenna, &value)| (antenna, value)),
+        );
+        dst.robust_samples.extend(
+            self.robust_samples
                 .iter()
                 .copied()
-                .filter(|sample| keep(&sample.baseline))
-                .collect(),
-        }
+                .filter(|sample| keep(&sample.baseline)),
+        );
     }
 
     /// Antennas with at least one positive-weight baseline.
@@ -248,7 +282,7 @@ pub(crate) struct PhaseSolverTraceEvent<'a> {
 /// the interval gets a row; antennas without a solution are flagged, as are
 /// solutions at or below `min_snr`.
 pub(crate) fn solve_group(
-    group: SolveAccumulator,
+    group: &SolveAccumulator,
     available_antennas: &BTreeSet<i32>,
     gain_type: GainType,
     solve_mode: GainSolveMode,
@@ -263,7 +297,7 @@ pub(crate) fn solve_group(
         gain_type,
         solve_mode,
         SolveGraphOptions {
-            group_seed: Some(&group),
+            group_seed: Some(group),
             // GJones::guessPar checks correlation 0 twice for one-hand
             // data. The empty second output slot cannot veto a baseline.
             independent_input_flags: options.independent_input_flags || group.single_parallel_hand,
@@ -365,28 +399,76 @@ pub(crate) fn solve_graphs(
     options: SolveGraphOptions<'_>,
     start: SolveStart<'_>,
 ) -> Option<SolvedGraphs> {
+    let mut workspace = SolveWorkspace::default();
+    solve_graphs_with_workspace(
+        graphs,
+        gain_type,
+        solve_mode,
+        options,
+        start,
+        &mut workspace,
+    )
+}
+
+pub(crate) fn solve_graphs_with_workspace(
+    graphs: &[SolveGraph],
+    gain_type: GainType,
+    solve_mode: GainSolveMode,
+    options: SolveGraphOptions<'_>,
+    start: SolveStart<'_>,
+    workspace: &mut SolveWorkspace,
+) -> Option<SolvedGraphs> {
     if options.control.is_cancelled() {
         return None;
     }
-    let constrained = baseline_constrained_antennas(graphs, options.min_baselines_per_antenna);
+    baseline_constrained_antennas_into(
+        graphs,
+        options.min_baselines_per_antenna,
+        &mut workspace.baselines,
+        &mut workspace.counts,
+        &mut workspace.constrained,
+    );
+    let constrained = &workspace.constrained;
     let refant_id = if constrained.contains(&options.refant_id) {
         options.refant_id
     } else {
         *constrained.first()?
     };
-    let active = graphs
-        .iter()
-        .map(|graph| graph.restricted_to(&constrained))
-        .collect::<Vec<_>>();
-    let mut solved_antennas = active
+    let needs_copy =
+        options.robustness.is_some() || !graphs.iter().all(|g| g.all_antennas_in(constrained));
+    let active_slice: &[SolveGraph] = if needs_copy {
+        if workspace.restricted_graphs.len() < graphs.len() {
+            workspace
+                .restricted_graphs
+                .resize_with(graphs.len(), SolveGraph::default);
+        }
+        for (dst, src) in workspace.restricted_graphs[..graphs.len()]
+            .iter_mut()
+            .zip(graphs)
+        {
+            src.copy_restricted_into(constrained, dst);
+        }
+        &workspace.restricted_graphs[..graphs.len()]
+    } else {
+        graphs
+    };
+    let mut solved_antennas = active_slice
         .iter()
         .map(|graph| {
             let with_data = graph.antennas();
             if options.correlation_dependent_flags {
                 with_data
             } else {
-                reachable_antennas(graph, refant_id)
-                    .into_iter()
+                reachable_antennas_into(
+                    graph,
+                    refant_id,
+                    &mut workspace.bfs_queue,
+                    &mut workspace.bfs_reachable,
+                );
+                workspace
+                    .bfs_reachable
+                    .iter()
+                    .copied()
                     .filter(|antenna_id| with_data.contains(antenna_id))
                     .collect::<BTreeSet<_>>()
             }
@@ -396,7 +478,7 @@ pub(crate) fn solve_graphs(
     // residual both vanish. It supplies no calibration, even with positive
     // weights. Check sample power, not the sum of complex visibilities,
     // which can cancel for perfectly informative data.
-    if !active
+    if !active_slice
         .iter()
         .zip(&solved_antennas)
         .any(|(graph, antennas)| {
@@ -410,14 +492,111 @@ pub(crate) fn solve_graphs(
     {
         return None;
     }
+    let (first, bandpass_guess) = compute_initial_gains(
+        graphs,
+        constrained,
+        &solved_antennas,
+        gain_type,
+        solve_mode,
+        options,
+        &start,
+    );
+    let (gains, owned_active) = if let Some(robustness) = options.robustness {
+        let active_vec = workspace.restricted_graphs[..graphs.len()].to_vec();
+        let (gains, active) = robust::solve(
+            active_vec,
+            &mut solved_antennas,
+            first,
+            refant_id,
+            robustness,
+            options.control,
+        )?;
+        (gains, Some(active))
+    } else {
+        (
+            solve_lm_with_workspace(
+                active_slice,
+                &mut solved_antennas,
+                first,
+                refant_id,
+                SolveIteration::Ordinary,
+                options.control,
+                &mut workspace.dense_receptors,
+                &mut workspace.all_ids,
+            )?,
+            None,
+        )
+    };
+    let final_active: &[SolveGraph] = owned_active.as_deref().unwrap_or(active_slice);
+    let mut receptors = final_active
+        .iter()
+        .zip(solved_antennas)
+        .zip(gains)
+        .map(|((graph, mut solved), gains)| {
+            if options.robustness.is_some() {
+                let with_weight = graph.antennas();
+                solved.retain(|id| with_weight.contains(id));
+            }
+            finish_receptor(
+                graph,
+                solved,
+                gains,
+                solve_mode,
+                if options.defer_reference || options.refant_id < 0 {
+                    -1
+                } else {
+                    refant_id
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    apply_group_reduced_chi_square(&mut receptors);
+    if let SolveStart::PreviousChannel(Some(previous)) = start {
+        // A constrained antenna with one unmeasured receptor keeps that
+        // receptor's parameter. CASA flags it when its Hessian is zero.
+        for (receptor, prior) in receptors.iter_mut().zip(&previous.receptors) {
+            for &antenna in constrained {
+                if let Some(&gain) = prior.gains.get(&antenna) {
+                    receptor.gains.entry(antenna).or_insert(gain);
+                }
+            }
+        }
+    }
+    if let Some(guess) = bandpass_guess {
+        for (receptor, initial) in receptors.iter_mut().zip(guess) {
+            for (antenna, gain) in initial {
+                receptor
+                    .gains
+                    .entry(antenna)
+                    .or_insert_with(|| complex64_to_32(gain));
+            }
+        }
+    }
+    Some(SolvedGraphs {
+        refant_id,
+        receptors,
+    })
+}
+
+type ReceptorGainMaps = Vec<HashMap<i32, Complex64>>;
+
+fn compute_initial_gains(
+    graphs: &[SolveGraph],
+    constrained: &BTreeSet<i32>,
+    solved_antennas: &[BTreeSet<i32>],
+    gain_type: GainType,
+    solve_mode: GainSolveMode,
+    options: SolveGraphOptions<'_>,
+    start: &SolveStart<'_>,
+) -> (ReceptorGainMaps, Option<ReceptorGainMaps>) {
     let bandpass_guess = if let SolveStart::BandpassGuess {
         scalar,
         independent_input_flags,
-    } = start
+    } = *start
     {
         Some(bandpass_first_guess(
             graphs,
-            &constrained,
+            constrained,
             options.refant_id,
             scalar,
             independent_input_flags,
@@ -428,10 +607,10 @@ pub(crate) fn solve_graphs(
     let mut first = if let Some(guess) = &bandpass_guess {
         guess
             .iter()
-            .zip(&solved_antennas)
+            .zip(solved_antennas)
             .map(|(gains, antennas)| antennas.iter().map(|&id| (id, gains[&id])).collect())
             .collect()
-    } else if let SolveStart::PreviousChannel(previous) = start {
+    } else if let SolveStart::PreviousChannel(previous) = *start {
         solved_antennas
             .iter()
             .enumerate()
@@ -459,17 +638,12 @@ pub(crate) fn solve_graphs(
         if gain_type == GainType::G {
             g_first_guess(
                 &first_graphs,
-                &solved_antennas,
+                solved_antennas,
                 options.refant_id,
                 options.independent_input_flags,
             )
         } else {
-            first_guess(
-                &first_graphs,
-                &solved_antennas,
-                gain_type,
-                options.refant_id,
-            )
+            first_guess(&first_graphs, solved_antennas, gain_type, options.refant_id)
         }
     } else if let Some(seed) = options
         .group_seed
@@ -477,21 +651,21 @@ pub(crate) fn solve_graphs(
     {
         g_first_guess(
             seed.as_slice(),
-            &solved_antennas,
+            solved_antennas,
             options.refant_id,
             options.independent_input_flags,
         )
     } else if gain_type == GainType::G {
         g_first_guess(
             graphs,
-            &solved_antennas,
+            solved_antennas,
             options.refant_id,
             options.independent_input_flags,
         )
     } else {
-        first_guess(graphs, &solved_antennas, gain_type, options.refant_id)
+        first_guess(graphs, solved_antennas, gain_type, options.refant_id)
     };
-    if let SolveStart::LegacyChannel(previous) = start {
+    if let SolveStart::LegacyChannel(previous) = *start {
         for (guess, receptor) in first.iter_mut().zip(&previous.receptors) {
             for (antenna_id, value) in guess.iter_mut() {
                 if receptor.solved.contains(antenna_id) {
@@ -500,76 +674,7 @@ pub(crate) fn solve_graphs(
             }
         }
     }
-    let (gains, active) = if let Some(robustness) = options.robustness {
-        robust::solve(
-            active,
-            &mut solved_antennas,
-            first,
-            refant_id,
-            robustness,
-            options.control,
-        )?
-    } else {
-        (
-            solve_lm(
-                &active,
-                &mut solved_antennas,
-                first,
-                refant_id,
-                SolveIteration::Ordinary,
-                options.control,
-            )?,
-            active,
-        )
-    };
-    let mut receptors = active
-        .iter()
-        .zip(solved_antennas)
-        .zip(gains)
-        .map(|((graph, mut solved), gains)| {
-            if options.robustness.is_some() {
-                let with_weight = graph.antennas();
-                solved.retain(|id| with_weight.contains(id));
-            }
-            finish_receptor(
-                graph,
-                solved,
-                gains,
-                solve_mode,
-                if options.defer_reference || options.refant_id < 0 {
-                    -1
-                } else {
-                    refant_id
-                },
-            )
-        })
-        .collect::<Vec<_>>();
-    apply_group_reduced_chi_square(&mut receptors);
-    if let SolveStart::PreviousChannel(Some(previous)) = start {
-        // A constrained antenna with one unmeasured receptor keeps that
-        // receptor's parameter. CASA flags it when its Hessian is zero.
-        for (receptor, prior) in receptors.iter_mut().zip(&previous.receptors) {
-            for &antenna in &constrained {
-                if let Some(&gain) = prior.gains.get(&antenna) {
-                    receptor.gains.entry(antenna).or_insert(gain);
-                }
-            }
-        }
-    }
-    if let Some(guess) = bandpass_guess {
-        for (receptor, initial) in receptors.iter_mut().zip(guess) {
-            for (antenna, gain) in initial {
-                receptor
-                    .gains
-                    .entry(antenna)
-                    .or_insert_with(|| complex64_to_32(gain));
-            }
-        }
-    }
-    Some(SolvedGraphs {
-        refant_id,
-        receptors,
-    })
+    (first, bandpass_guess)
 }
 
 fn bandpass_first_guess(
@@ -694,30 +799,51 @@ pub(crate) fn baseline_constrained_antennas(
     graphs: &[SolveGraph],
     min_baselines_per_antenna: usize,
 ) -> BTreeSet<i32> {
-    let baselines = graphs
-        .iter()
-        .flat_map(|graph| graph.stats.iter())
-        .filter(|((antenna1, antenna2), stats)| antenna1 < antenna2 && stats.collapsed_count > 0)
-        .map(|(baseline, _)| *baseline)
-        .collect::<BTreeSet<_>>();
-    let mut active = baselines
-        .iter()
-        .flat_map(|&(antenna1, antenna2)| [antenna1, antenna2])
-        .collect::<BTreeSet<_>>();
+    let mut baselines = BTreeSet::new();
+    let mut counts = HashMap::new();
+    let mut active = BTreeSet::new();
+    baseline_constrained_antennas_into(
+        graphs,
+        min_baselines_per_antenna,
+        &mut baselines,
+        &mut counts,
+        &mut active,
+    );
+    active
+}
+
+fn baseline_constrained_antennas_into(
+    graphs: &[SolveGraph],
+    min_baselines_per_antenna: usize,
+    baselines: &mut BTreeSet<(i32, i32)>,
+    counts: &mut HashMap<i32, usize>,
+    active: &mut BTreeSet<i32>,
+) {
+    baselines.clear();
+    active.clear();
+    for graph in graphs {
+        for (&(antenna1, antenna2), stats) in &graph.stats {
+            if antenna1 < antenna2 && stats.collapsed_count > 0 {
+                baselines.insert((antenna1, antenna2));
+                active.insert(antenna1);
+                active.insert(antenna2);
+            }
+        }
+    }
+    let threshold = min_baselines_per_antenna.max(1);
     loop {
-        let mut counts = HashMap::<i32, usize>::new();
-        for &(antenna1, antenna2) in &baselines {
+        counts.clear();
+        for &(antenna1, antenna2) in baselines.iter() {
             if active.contains(&antenna1) && active.contains(&antenna2) {
                 *counts.entry(antenna1).or_default() += 1;
                 *counts.entry(antenna2).or_default() += 1;
             }
         }
         let before = active.len();
-        active.retain(|antenna_id| {
-            counts.get(antenna_id).copied().unwrap_or_default() >= min_baselines_per_antenna.max(1)
-        });
+        active
+            .retain(|antenna_id| counts.get(antenna_id).copied().unwrap_or_default() >= threshold);
         if active.len() == before {
-            return active;
+            return;
         }
     }
 }
@@ -803,126 +929,6 @@ enum SolveIteration {
     L1(f32),
 }
 
-/// The Levenberg–Marquardt iteration of `VisCalSolver2::solve`, with its
-/// step size optimisation (`optStepSize2`) and convergence test
-/// (`converged`): a step counts towards convergence when chi-square has not
-/// risen by more than 0.1% and changed by less than 10%, and six such steps
-/// converge. `None` when [`MAX_ITERATIONS`] pass without converging.
-fn solve_lm(
-    graphs: &[SolveGraph],
-    antennas: &mut [BTreeSet<i32>],
-    mut gains: Vec<HashMap<i32, Complex64>>,
-    refant_id: i32,
-    strategy: SolveIteration,
-    control: SolveControl<'_>,
-) -> Option<Vec<HashMap<i32, Complex64>>> {
-    let mut last_gains = gains.clone();
-    let mut last_chi_square = f64::MAX;
-    let mut convergence_count = 0_i32;
-    let robust_iteration = !matches!(strategy, SolveIteration::Ordinary);
-    for iteration in 0..=MAX_ITERATIONS {
-        if control.is_cancelled() {
-            return None;
-        }
-        let weighted = match strategy {
-            SolveIteration::L1(clamp) => Some(robust::working_graphs(graphs, &gains, clamp)),
-            _ => None,
-        };
-        let graphs = weighted.as_deref().unwrap_or(graphs);
-        if robust_iteration && graphs.iter().all(|graph| graph.weights.is_empty()) {
-            return None;
-        }
-        let mut chi_square = chi_square_graphs(graphs, &gains);
-        if chi_square <= 0.0 {
-            return Some(gains);
-        }
-        let delta_chi_square = chi_square - last_chi_square;
-        let fractional_delta = delta_chi_square / chi_square;
-        if fractional_delta <= 0.001 {
-            if delta_chi_square.abs() < 0.1 * chi_square {
-                convergence_count += 1;
-            }
-            if convergence_count > 5 {
-                return Some(gains);
-            }
-        } else if delta_chi_square.abs() > 0.1 * chi_square {
-            convergence_count = 0;
-        } else {
-            convergence_count = (convergence_count - 1).max(0);
-        }
-
-        if delta_chi_square <= 0.0 || robust_iteration {
-            last_chi_square = chi_square;
-        } else {
-            gains.clone_from(&last_gains);
-            chi_square = chi_square_graphs(graphs, &gains);
-        }
-
-        let mut gradients = Vec::with_capacity(graphs.len());
-        let mut deltas = Vec::with_capacity(graphs.len());
-        for ((graph, antennas), receptor_gains) in
-            graphs.iter().zip(antennas.iter_mut()).zip(&gains)
-        {
-            let (gradient, hessian) = gradient_hessian(graph, antennas, receptor_gains);
-            if robust_iteration {
-                // solveGradHess clears parOK permanently, but residualate2
-                // and getErrors still use the last parameter value.
-                antennas.retain(|id| hessian.get(id).is_some_and(|value| *value > 0.0));
-            }
-            let delta = antennas
-                .iter()
-                .map(|antenna_id| {
-                    let hessian = hessian.get(antenna_id).copied().unwrap_or_default();
-                    // CASA (`VisCalSolver2::solveGradHess`) checks `hess()(ipar) != 0.0`.
-                    let value = if hessian > 0.0 {
-                        -gradient[antenna_id] / hessian / 2.0
-                    } else {
-                        Complex64::new(0.0, 0.0)
-                    };
-                    (*antenna_id, value)
-                })
-                .collect::<HashMap<_, _>>();
-            gradients.push((gradient, hessian));
-            deltas.push(delta);
-        }
-
-        last_gains.clone_from(&gains);
-        let step = (!matches!(strategy, SolveIteration::L1(_)))
-            .then(|| optimize_step(graphs, &last_gains, &mut gains, &mut deltas, chi_square));
-        for (receptor_gains, receptor_delta) in gains.iter_mut().zip(&deltas) {
-            for (antenna_id, gain) in receptor_gains.iter_mut() {
-                *gain += receptor_delta.get(antenna_id).copied().unwrap_or_default();
-            }
-        }
-        if let Some(step) = &step {
-            for (receptor, (antennas, (gradient, hessian))) in
-                antennas.iter().zip(&gradients).enumerate()
-            {
-                trace::trace_phase_solver_iteration(
-                    control.trace_path,
-                    PhaseSolverTraceEvent {
-                        iteration,
-                        refant_id,
-                        chi_square,
-                        last_chi_square,
-                        delta_chi_square,
-                        fractional_delta,
-                        convergence_count,
-                        step,
-                        antenna_ids: antennas,
-                        last_gains: &last_gains[receptor],
-                        gains: &gains[receptor],
-                        gradient,
-                        hessian,
-                        delta: &deltas[receptor],
-                    },
-                );
-            }
-        }
-    }
-    None
-}
-
 /// Refer one receptor's converged gains to the reference antenna's phase and
 /// derive its diagnostics. Errors and SNRs come from the solved gains, before
 /// a phase-only solve normalises them (`SolvableVisCal::formSolveSNR` runs
@@ -959,16 +965,14 @@ fn finish_receptor(
     let hessian = hessian(graph, &error_gains, &solved);
     let good_count = solved.len();
     let sample_count = undirected_collapsed_count(&graph.stats) + graph.fixed_sample_count();
-    let degrees_of_freedom = (2 * sample_count.saturating_sub(good_count)).max(1);
-    let param_error = param_errors(&hessian, error_chi_square / degrees_of_freedom as f64);
-    let snr = snrs(&gains, &solved, &param_error, &snr_amplitude);
-
+    // `apply_group_reduced_chi_square` immediately overwrites both maps from
+    // the combined reduced chi-square across all receptors.
     SolvedReceptor {
         gains,
         solved,
         hessian,
-        param_error,
-        snr,
+        param_error: HashMap::new(),
+        snr: HashMap::new(),
         error_chi_square,
         sample_count,
         good_count,
@@ -1031,101 +1035,7 @@ fn snrs(
         .collect()
 }
 
-/// `VisCalSolver2::optStepSize2`: scale the Gauss–Newton step by trying it,
-/// doubling it while chi-square falls or halving it until it does, then
-/// taking the vertex of the parabola through the last three chi-squares.
-/// `gains` returns equal to `last_gains`; `deltas` returns scaled.
-fn optimize_step(
-    graphs: &[SolveGraph],
-    last_gains: &[HashMap<i32, Complex64>],
-    gains: &mut [HashMap<i32, Complex64>],
-    deltas: &mut [HashMap<i32, Complex64>],
-    current_chi_square: f64,
-) -> PhaseStepTrace {
-    let mut step = 1.0_f64;
-    let mut iterations = 0_usize;
-    let x0 = current_chi_square;
-    apply_step(gains, last_gains, deltas, 1.0);
-    let mut x1 = chi_square_graphs(graphs, gains);
-    let expanded;
-
-    let x2 = if x1 < x0 {
-        expanded = true;
-        apply_step(gains, last_gains, deltas, 2.0 * step);
-        let mut trial_x2 = chi_square_graphs(graphs, gains);
-        while trial_x2 < x1 {
-            iterations += 1;
-            step *= 2.0;
-            x1 = trial_x2;
-            apply_step(gains, last_gains, deltas, 2.0 * step);
-            trial_x2 = chi_square_graphs(graphs, gains);
-        }
-        trial_x2
-    } else {
-        expanded = false;
-        step *= 0.5;
-        apply_step(gains, last_gains, deltas, step);
-        let mut trial_x2 = x1;
-        x1 = chi_square_graphs(graphs, gains);
-        while x1 > x0 {
-            iterations += 1;
-            step *= 0.5;
-            trial_x2 = x1;
-            apply_step(gains, last_gains, deltas, step);
-            x1 = chi_square_graphs(graphs, gains);
-        }
-        trial_x2
-    };
-
-    let denominator = x0 - 2.0 * x1 + x2;
-    let opt_factor = if denominator.abs() > 0.0 {
-        step * (1.5 - (x2 - x1) / denominator)
-    } else {
-        0.0
-    };
-
-    for (gain, last_gain) in gains.iter_mut().zip(last_gains) {
-        gain.clone_from(last_gain);
-    }
-    if opt_factor > 0.0 {
-        for receptor_delta in deltas {
-            for value in receptor_delta.values_mut() {
-                *value *= opt_factor;
-            }
-        }
-    }
-    PhaseStepTrace {
-        x0,
-        x1,
-        x2,
-        step,
-        opt_factor,
-        expanded,
-        iterations,
-    }
-}
-
-fn apply_step(
-    gains: &mut [HashMap<i32, Complex64>],
-    bases: &[HashMap<i32, Complex64>],
-    deltas: &[HashMap<i32, Complex64>],
-    factor: f64,
-) {
-    for ((receptor_gains, base), delta) in gains.iter_mut().zip(bases).zip(deltas) {
-        for (antenna_id, gain) in receptor_gains.iter_mut() {
-            *gain = base[antenna_id] + factor * delta.get(antenna_id).copied().unwrap_or_default();
-        }
-    }
-}
-
-fn chi_square_graphs(graphs: &[SolveGraph], gains: &[HashMap<i32, Complex64>]) -> f64 {
-    graphs
-        .iter()
-        .zip(gains)
-        .map(|(graph, gains)| chi_square_complex64(graph, gains))
-        .sum()
-}
-
+#[cfg(test)]
 fn chi_square_complex64(graph: &SolveGraph, gains: &HashMap<i32, Complex64>) -> f64 {
     if !graph.robust_samples.is_empty() {
         return robust::chi_square(graph, gains);
@@ -1156,54 +1066,6 @@ fn chi_square_complex64(graph: &SolveGraph, gains: &HashMap<i32, Complex64>) -> 
         total += contribution.max(0.0);
     }
     total
-}
-
-/// The chi-square's gradient and diagonal Hessian with respect to each gain
-/// of `antennas` (`VisCalSolver2::accGradHess2`).
-fn gradient_hessian(
-    graph: &SolveGraph,
-    antennas: &BTreeSet<i32>,
-    gains: &HashMap<i32, Complex64>,
-) -> (HashMap<i32, Complex64>, HashMap<i32, f64>) {
-    let mut gradient = antennas
-        .iter()
-        .map(|antenna_id| (*antenna_id, Complex64::new(0.0, 0.0)))
-        .collect::<HashMap<_, _>>();
-    let mut hessian = antennas
-        .iter()
-        .map(|antenna_id| (*antenna_id, 0.0_f64))
-        .collect::<HashMap<_, _>>();
-
-    for (&(antenna1, antenna2), edge) in &graph.edges {
-        if antenna1 > antenna2 {
-            continue;
-        }
-        let weight = f64::from(graph.weight((antenna1, antenna2)));
-        if weight <= f64::EPSILON {
-            continue;
-        }
-        let gain1 = gains
-            .get(&antenna1)
-            .copied()
-            .unwrap_or_else(|| Complex64::new(1.0, 0.0));
-        let gain2 = gains
-            .get(&antenna2)
-            .copied()
-            .unwrap_or_else(|| Complex64::new(1.0, 0.0));
-        let residual_sum = weight * gain1 * gain2.conj() - complex32_to_64(*edge);
-        let deriv1 = gain2.conj();
-        let deriv2 = gain1;
-        if let Some(value) = gradient.get_mut(&antenna1) {
-            *value += residual_sum * deriv1.conj();
-            *hessian.entry(antenna1).or_default() += weight * deriv1.norm_sqr();
-        }
-        if let Some(value) = gradient.get_mut(&antenna2) {
-            *value += deriv2 * residual_sum.conj();
-            *hessian.entry(antenna2).or_default() += weight * deriv2.norm_sqr();
-        }
-    }
-
-    (gradient, hessian)
 }
 
 /// Rotate every gain by the reference antenna's phase; with `phase_only`
@@ -1329,9 +1191,16 @@ fn param_errors(hessian: &HashMap<i32, f32>, reduced_chi_square: f64) -> HashMap
         .collect()
 }
 
-fn reachable_antennas(graph: &SolveGraph, refant_id: i32) -> BTreeSet<i32> {
-    let mut reachable = BTreeSet::from([refant_id]);
-    let mut queue = VecDeque::from([refant_id]);
+fn reachable_antennas_into(
+    graph: &SolveGraph,
+    refant_id: i32,
+    queue: &mut VecDeque<i32>,
+    reachable: &mut BTreeSet<i32>,
+) {
+    reachable.clear();
+    reachable.insert(refant_id);
+    queue.clear();
+    queue.push_back(refant_id);
     while let Some(antenna_id) = queue.pop_front() {
         for (from, to) in graph.edges.keys() {
             if *from == antenna_id && reachable.insert(*to) {
@@ -1339,7 +1208,6 @@ fn reachable_antennas(graph: &SolveGraph, refant_id: i32) -> BTreeSet<i32> {
             }
         }
     }
-    reachable
 }
 
 #[cfg(test)]

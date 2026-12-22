@@ -62,16 +62,19 @@ pub struct NativeSource {
 }
 
 /// Model cells a device backend allocated in memory it addresses, for one
-/// block's native cells. The host never writes them; it reads them only
-/// through [`Self::host_cells`], once the device's writes are done.
+/// block's native cells. The host reads them through [`Self::host_cells`] and,
+/// when backed by host-writable memory, may adjust them in place through
+/// [`Self::host_cells_mut`], once the device's accesses are done.
 pub struct DeviceNativeCells {
     cells: std::ptr::NonNull<Complex32>,
     len: usize,
     owner: Box<dyn Any + Send + Sync>,
 }
 
-// SAFETY: the host only reads the cells, through `host_cells`, whose
-// contract excludes concurrent device writes; the owner is `Send + Sync`.
+// SAFETY: shared access only reads the cells through `host_cells` (excluding
+// concurrent device writes), mutable access requires `&mut self` through
+// `host_cells_mut` (excluding concurrent device reads or writes), and the owner
+// is `Send + Sync`.
 unsafe impl Send for DeviceNativeCells {}
 // SAFETY: as for `Send`.
 unsafe impl Sync for DeviceNativeCells {}
@@ -82,7 +85,9 @@ impl DeviceNativeCells {
     /// # Safety
     ///
     /// `cells` must point to `len` aligned `Complex32` values that stay valid
-    /// for as long as `owner` lives, and only the device may write them.
+    /// for as long as `owner` lives, and no device command may access them
+    /// concurrently with host reads ([`Self::host_cells`]) or host-writable
+    /// mutations ([`Self::host_cells_mut`]).
     #[must_use]
     pub unsafe fn new(
         cells: std::ptr::NonNull<Complex32>,
@@ -120,6 +125,19 @@ impl DeviceNativeCells {
     pub unsafe fn host_cells(&self) -> &[Complex32] {
         // SAFETY: `new`'s contract and the caller's.
         unsafe { std::slice::from_raw_parts(self.cells.as_ptr(), self.len) }
+    }
+
+    /// The cells, as the host mutates them in place.
+    ///
+    /// # Safety
+    ///
+    /// The backing allocation must be host-writable (for example, Metal
+    /// `StorageModeShared`), every device command that reads or writes the
+    /// cells must have completed, and none may be issued while the slice lives.
+    #[must_use]
+    pub unsafe fn host_cells_mut(&mut self) -> &mut [Complex32] {
+        // SAFETY: `new`'s contract, exclusive `&mut self`, and the caller's.
+        unsafe { std::slice::from_raw_parts_mut(self.cells.as_ptr(), self.len) }
     }
 }
 

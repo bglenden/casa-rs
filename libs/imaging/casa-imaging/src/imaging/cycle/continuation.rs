@@ -14,12 +14,12 @@
 //! | false | false | everything read; no pass |
 //!
 //! A residual read is not a major cycle, so CASA's `nmajordone` does not
-//! count it. A run of no iterations that writes the model predicts it in a
-//! pass of its own (`predictModel`), whose residual is not CASA's: the one
-//! read stands ([`Run::reread_residual`]).
+//! count it. A run of no iterations that writes the model predicts it without
+//! overwriting the residual (`prediction::write_tuned`), so the residual read
+//! stands.
 
 use casa_images::ImageError;
-use casa_imaging_deconvolution::{MajorCycle, MajorCycleCompletion, PassImages};
+use casa_imaging_deconvolution::{MajorCycle, PassImages};
 use casa_imaging_operator::{Basis, ModeSet};
 use casa_imaging_runtime::pass::Residency;
 use casa_imaging_runtime::{Admitted, Cancelled};
@@ -182,78 +182,6 @@ impl Run<'_> {
         let cycle = MajorCycle::initial(self.problem, model, self.normal_storage(plan.residency)?)?;
         let major = self.reconcile(cycle, modes, false, false, plan)?;
         self.retain(&major, pass)?;
-        Ok(major)
-    }
-
-    /// `completion` with its residual read again from the earlier run's
-    /// products, its PSF, sums and model kept: CASA's `predictModel` leaves
-    /// the residual of a `calcres=False` run as it was. A run that read no
-    /// residual publishes none, and keeps `completion` as it is.
-    pub(super) fn reread_residual(
-        &mut self,
-        completion: MajorCycleCompletion,
-    ) -> Result<Major, ImagingError> {
-        let Some(existing) = self
-            .existing
-            .clone()
-            .filter(ExistingProducts::reads_residual)
-        else {
-            return Ok(Major {
-                completion,
-                visibility: None,
-            });
-        };
-        let (normal_state, model) = completion.into_parts();
-        let total = self.total_channels();
-        let polarizations = self
-            .problem
-            .reconstruction()
-            .polarization()
-            .coordinates()
-            .len();
-        let mut principal = Vec::with_capacity(total * polarizations);
-        for channel in 0..total {
-            for pol in 0..polarizations {
-                principal.push(
-                    normal_state
-                        .read_plane(0, channel, pol)?
-                        .published_sum_weight(),
-                );
-            }
-        }
-        let Admitted {
-            value: plan,
-            reservation: charge,
-        } = self.admit_pass(ModeSet::DATA, true, 0, false)?;
-        let model = self.lifecycle.prepare_final_model(model, [])?;
-        let mut cycle = MajorCycle::refresh(
-            self.problem,
-            normal_state,
-            model,
-            self.normal_storage(plan.residency)?,
-        )?;
-        let window = self.read_window(plan.residency);
-        {
-            let _reading = self.admit(
-                "existing residual",
-                existing.reading_bytes(window) + existing.images_bytes(window),
-            )?;
-            let (_, mut state) = cycle.parts();
-            for channels in windows(total, window) {
-                let first = channels.start;
-                let images = existing
-                    .residual_images(channels, |channel, pol| {
-                        principal[(first + channel) * polarizations + pol]
-                    })
-                    .map_err(ImagingError::Existing)?;
-                state.append(images)?;
-            }
-        }
-        let major = Major {
-            completion: cycle.finish_read()?,
-            visibility: None,
-        };
-        self.retain(&major, charge)?;
         Ok(major)
     }
 

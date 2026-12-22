@@ -342,7 +342,11 @@ fn channel_averaged_operands<const N: usize>(
     }))
 }
 
-fn channel_visibility_mean(sum: Complex32, normalization: f32, weighted: bool) -> Complex64 {
+pub(super) fn channel_visibility_mean(
+    sum: Complex32,
+    normalization: f32,
+    weighted: bool,
+) -> Complex64 {
     let valid_weight = has_channel_weight(normalization);
     let mut mean = if valid_weight {
         sum / normalization
@@ -549,6 +553,28 @@ impl TimeProjection {
             projection,
             weighted_sums,
             total_weights,
+        }
+    }
+
+    pub(super) fn from_sample(value: Complex32, weight: f32) -> Self {
+        Self {
+            projection: None,
+            weighted_sums: [value * weight, Complex32::default()],
+            total_weights: [weight, 0.0],
+        }
+    }
+
+    pub(super) fn from_operands(
+        projection: Option<VisibilityColumnProjection>,
+        value: Complex32,
+        weight: f32,
+        model: Complex32,
+        model_weight: f32,
+    ) -> Self {
+        Self {
+            projection,
+            weighted_sums: [value * weight, model * model_weight],
+            total_weights: [weight, model_weight],
         }
     }
 

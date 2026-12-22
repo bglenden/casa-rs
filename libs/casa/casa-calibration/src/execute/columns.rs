@@ -121,13 +121,20 @@ pub(super) fn open_append_file(path: &Path) -> Option<File> {
 }
 
 pub(super) fn expand_weight_to_spectrum(weight: &ArrayD<f32>, channel_count: usize) -> ArrayD<f32> {
-    let mut expanded = ArrayD::from_elem(IxDyn(&[weight.shape()[0], channel_count]).f(), 0.0_f32);
-    for corr_index in 0..weight.shape()[0] {
-        for chan_index in 0..channel_count {
-            expanded[[corr_index, chan_index]] = weight[[corr_index]];
+    let corr_count = weight.shape()[0];
+    let mut out = Vec::with_capacity(corr_count * channel_count);
+    if let Some(slice) = weight.as_slice_memory_order() {
+        for _ in 0..channel_count {
+            out.extend_from_slice(slice);
+        }
+    } else {
+        let base: Vec<f32> = (0..corr_count).map(|c| weight[[c]]).collect();
+        for _ in 0..channel_count {
+            out.extend_from_slice(&base);
         }
     }
-    expanded
+    ArrayD::from_shape_vec(IxDyn(&[corr_count, channel_count]).f(), out)
+        .expect("expanded weight spectrum shape is valid")
 }
 
 pub(super) fn stokes_name(code: i32) -> &'static str {

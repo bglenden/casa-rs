@@ -18,6 +18,18 @@ use crate::operator::{
 };
 use crate::runner::TaskRunner;
 
+/// Minimum grid cell count for enabling multi-threaded FFTW plans when fewer
+/// independent blocks exist than available workers. Below this size, cached
+/// single-threaded plans avoid owned-plan setup overhead.
+const MIN_THREADED_FFT_CELLS: usize = 512 * 512;
+
+fn fft_threads_for_blocks(shape: [usize; 2], workers: usize, blocks: usize) -> usize {
+    if workers <= 1 || blocks == 0 || shape[0].saturating_mul(shape[1]) < MIN_THREADED_FFT_CELLS {
+        return 1;
+    }
+    (workers / blocks).max(1)
+}
+
 struct ImageSpec {
     plane_local: usize,
     slot: usize,
@@ -91,8 +103,12 @@ impl MeasurementOperator {
         let measured = self.measured_fft();
         let block_cells = acc.layout().block_cells();
         let block_count = acc.layout().blocks();
+        if block_count == 0 {
+            return Ok(());
+        }
+        let fft_threads = fft_threads_for_blocks(shape, runner.parallelism(), block_count);
         if runner.parallelism() <= 1 || block_count <= 1 {
-            let mut fft = PlaneFft::<T>::new(shape, measured)?;
+            let mut fft = PlaneFft::<T>::with_threads(shape, measured, fft_threads)?;
             for block in T::cells_mut(acc.storage_mut()).chunks_exact_mut(block_cells) {
                 fft.transform(block, true)?;
             }
@@ -102,7 +118,7 @@ impl MeasurementOperator {
             .chunks_exact_mut(block_cells)
             .collect();
         runner.run_mut(&mut blocks, |_, block| {
-            let mut fft = PlaneFft::<T>::new(shape, measured)?;
+            let mut fft = PlaneFft::<T>::with_threads(shape, measured, fft_threads)?;
             fft.transform(block, true)
         })
     }
@@ -214,6 +230,11 @@ impl MeasurementOperator {
             ));
         }
         let lane_count = runner.parallelism().min(jobs.len()).max(1);
+        let fft_threads = fft_threads_for_blocks(
+            self.geometry().grid_shape(),
+            runner.parallelism(),
+            lane_count,
+        );
         let chunk_size = jobs.len().div_ceil(lane_count);
         let mut iter = jobs.into_iter();
         let mut lanes: Vec<HalfPlaneLane> = (0..lane_count)
@@ -228,9 +249,27 @@ impl MeasurementOperator {
             .filter(|lane| !lane.jobs.is_empty())
             .collect();
 
-        runner.run_mut(&mut lanes, |_, lane| {
-            self.run_half_plane_finish_lane::<T>(acc, halo_x, &lane.jobs, &mut lane.results)
-        })?;
+        if lanes.len() <= 1 {
+            for lane in &mut lanes {
+                self.run_half_plane_finish_lane::<T>(
+                    acc,
+                    halo_x,
+                    fft_threads,
+                    &lane.jobs,
+                    &mut lane.results,
+                )?;
+            }
+        } else {
+            runner.run_mut(&mut lanes, |_, lane| {
+                self.run_half_plane_finish_lane::<T>(
+                    acc,
+                    halo_x,
+                    fft_threads,
+                    &lane.jobs,
+                    &mut lane.results,
+                )
+            })?;
+        }
 
         let mut planes = empty_normal_planes(layout.planes().len());
         for lane in lanes {
@@ -251,6 +290,7 @@ impl MeasurementOperator {
         &self,
         acc: &GridAccumulator,
         halo_x: usize,
+        fft_threads: usize,
         batch: &[HalfPlaneTermJob],
         results: &mut Vec<(HalfPlaneTermJob, Vec<Array2<f32>>)>,
     ) -> Result<(), OperatorError> {
@@ -259,7 +299,11 @@ impl MeasurementOperator {
         let pols = self.polarization().requested().len();
         let [width, height] = self.geometry().image().shape;
         let image_cells = width * height;
-        let mut fft = RealPlaneFft::<T>::new(self.geometry().grid_shape(), self.measured_fft())?;
+        let mut fft = RealPlaneFft::<T>::with_threads(
+            self.geometry().grid_shape(),
+            self.measured_fft(),
+            fft_threads,
+        )?;
         let mut work = vec![Complex::<T>::default(); fft.spectrum_len()];
         let mut scratch = if gpols == 1 {
             HalfPlaneScratch::Direct
@@ -532,8 +576,9 @@ impl MeasurementOperator {
                 });
             }
         }
+        let fft_threads = fft_threads_for_blocks(shape, runner.parallelism(), tasks.len());
         if runner.parallelism() <= 1 || tasks.len() <= 1 {
-            let mut fft = PlaneFft::<T>::new(shape, measured)?;
+            let mut fft = PlaneFft::<T>::with_threads(shape, measured, fft_threads)?;
             for task in tasks {
                 self.fill_full_model_block(
                     &mut fft,
@@ -549,7 +594,7 @@ impl MeasurementOperator {
             return Ok(());
         }
         runner.run_mut(&mut tasks, |_, task| {
-            let mut fft = PlaneFft::<T>::new(shape, measured)?;
+            let mut fft = PlaneFft::<T>::with_threads(shape, measured, fft_threads)?;
             self.fill_full_model_block(
                 &mut fft,
                 task.plane,
@@ -641,8 +686,10 @@ impl MeasurementOperator {
                 });
             }
         }
+        let lane_count = runner.parallelism().min(tasks.len()).max(1);
+        let fft_threads = fft_threads_for_blocks(shape, runner.parallelism(), lane_count);
         if runner.parallelism() <= 1 || tasks.len() <= 1 {
-            let mut fft = RealPlaneFft::<T>::new(shape, measured)?;
+            let mut fft = RealPlaneFft::<T>::with_threads(shape, measured, fft_threads)?;
             let mut work = vec![Complex::<T>::default(); fft.spectrum_len()];
             for task in tasks {
                 self.fill_half_model_block(
@@ -658,7 +705,6 @@ impl MeasurementOperator {
             }
             return Ok(());
         }
-        let lane_count = runner.parallelism().min(tasks.len()).max(1);
         let chunk_size = tasks.len().div_ceil(lane_count);
         let mut iter = tasks.into_iter();
         let mut lanes: Vec<Vec<HalfModelTask<'_, '_, T>>> = (0..lane_count)
@@ -666,7 +712,7 @@ impl MeasurementOperator {
             .filter(|batch: &Vec<_>| !batch.is_empty())
             .collect();
         runner.run_mut(&mut lanes, |_, batch| {
-            let mut fft = RealPlaneFft::<T>::new(shape, measured)?;
+            let mut fft = RealPlaneFft::<T>::with_threads(shape, measured, fft_threads)?;
             let mut work = vec![Complex::<T>::default(); fft.spectrum_len()];
             for task in batch.iter_mut() {
                 self.fill_half_model_block(
@@ -920,5 +966,163 @@ fn normal_images(
         data_terms: layout.term_range(Mode::Data).map_or(0, |terms| terms.len()),
         psf_terms: layout.term_range(Mode::Psf).map_or(0, |terms| terms.len()),
         planes,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_core::Correlation;
+    use casa_imaging_model::PolarizationCoordinate;
+
+    use super::*;
+    use crate::accumulator::{GridPrecision, ModeSet, PlaneRange};
+    use crate::geometry::{GridPadding, ImageExtent};
+    use crate::operator::Basis;
+    use crate::polarization::PolarizationRouting;
+    use crate::spheroidal::Spheroidal;
+
+    struct ParallelRunner(usize);
+
+    impl TaskRunner for ParallelRunner {
+        fn run_mut<T: Send, E: Send>(
+            &self,
+            items: &mut [T],
+            op: impl Fn(usize, &mut T) -> Result<(), E> + Send + Sync,
+        ) -> Result<(), E> {
+            for (index, item) in items.iter_mut().enumerate() {
+                op(index, item)?;
+            }
+            Ok(())
+        }
+
+        fn parallelism(&self) -> usize {
+            self.0
+        }
+    }
+
+    #[test]
+    fn fft_threads_scales_for_large_grids_with_few_blocks() {
+        assert_eq!(fft_threads_for_blocks([256, 256], 4, 1), 1);
+        assert_eq!(fft_threads_for_blocks([512, 512], 1, 1), 1);
+        assert_eq!(fft_threads_for_blocks([512, 512], 4, 0), 1);
+        assert_eq!(fft_threads_for_blocks([512, 512], 4, 1), 4);
+        assert_eq!(fft_threads_for_blocks([512, 512], 4, 2), 2);
+        assert_eq!(fft_threads_for_blocks([512, 512], 4, 4), 1);
+        assert_eq!(fft_threads_for_blocks([512, 512], 4, 8), 1);
+    }
+
+    #[test]
+    fn multi_threaded_single_block_finish_and_model_match_serial() {
+        let geometry = GridGeometry::new(
+            ImageExtent {
+                shape: [512, 512],
+                increment_rad: [-1.0e-5, 1.0e-5],
+                reference_pixel: [256, 256],
+            },
+            GridPadding::None,
+        )
+        .expect("geometry");
+        let polarization = PolarizationRouting::compile(
+            &[Correlation::XX, Correlation::YY],
+            &[PolarizationCoordinate::StokesI],
+        )
+        .expect("routing");
+        let cf = Spheroidal::new(&geometry, &polarization);
+        let operator = MeasurementOperator::new(
+            geometry,
+            Basis::Constant,
+            polarization,
+            Box::new(cf),
+            GridPrecision::F32,
+        );
+
+        // Model preparation (both full-plane and half-plane) with 1 vs 4 FFT threads.
+        let mut sky = Array2::<f32>::zeros((512, 512));
+        sky[(256, 256)] = 1.0;
+        sky[(120, 340)] = -0.75;
+        sky[(400, 90)] = 0.5;
+        let model = ModelImages {
+            first_plane: 0,
+            planes: vec![ModelPlane { images: vec![sky] }],
+        };
+        let full_serial = operator
+            .prepare_model_with(&model, ModelPrescale::Unit, &ParallelRunner(1))
+            .expect("serial full model");
+        let full_threaded = operator
+            .prepare_model_with(&model, ModelPrescale::Unit, &ParallelRunner(4))
+            .expect("threaded full model");
+        let max_full_model_diff = full_serial
+            .block::<f32>(0, 0, 0)
+            .iter()
+            .zip(full_threaded.block::<f32>(0, 0, 0))
+            .map(|(a, b)| (a - b).norm())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_full_model_diff < 1.0e-5,
+            "full model diff={max_full_model_diff}"
+        );
+
+        let half_serial = operator
+            .prepare_model_half_plane_with_runner(&model, ModelPrescale::Unit, &ParallelRunner(1))
+            .expect("serial half model");
+        let half_threaded = operator
+            .prepare_model_half_plane_with_runner(&model, ModelPrescale::Unit, &ParallelRunner(4))
+            .expect("threaded half model");
+        let max_half_model_diff = half_serial
+            .block::<f32>(0, 0, 0)
+            .iter()
+            .zip(half_threaded.block::<f32>(0, 0, 0))
+            .map(|(a, b)| (a - b).norm())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_half_model_diff < 1.0e-5,
+            "half model diff={max_half_model_diff}"
+        );
+
+        // Full-plane and half-plane inverse FFT finish with 1 vs 4 FFT threads.
+        let mut acc_serial = operator.accumulator(PlaneRange::single(0), None, ModeSet::DATA);
+        let mut acc_threaded = operator.accumulator(PlaneRange::single(0), None, ModeSet::DATA);
+        for acc in [&mut acc_serial, &mut acc_threaded] {
+            let cells = <f32 as GridScalar>::cells_mut(acc.storage_mut());
+            cells[256 * 512 + 256] = Complex::new(2.0, 0.0);
+            cells[250 * 512 + 260] = Complex::new(0.5, -0.25);
+            cells[262 * 512 + 252] = Complex::new(0.5, 0.25);
+        }
+        let img_serial = operator
+            .finish_with(acc_serial, &ParallelRunner(1))
+            .expect("serial finish");
+        let img_threaded = operator
+            .finish_with(acc_threaded, &ParallelRunner(4))
+            .expect("threaded finish");
+        let max_full_diff = img_serial
+            .data(0, 0, 0)
+            .iter()
+            .zip(img_threaded.data(0, 0, 0))
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(max_full_diff < 1.0e-5, "full finish diff={max_full_diff}");
+
+        let mut h_serial =
+            operator.accumulator_half_plane(PlaneRange::single(0), None, ModeSet::DATA);
+        let mut h_threaded =
+            operator.accumulator_half_plane(PlaneRange::single(0), None, ModeSet::DATA);
+        for acc in [&mut h_serial, &mut h_threaded] {
+            let cells = <f32 as GridScalar>::cells_mut(acc.storage_mut());
+            cells[0] = Complex::new(1.25, -0.5);
+            cells[cells.len() / 2] = Complex::new(3.0, 0.0);
+        }
+        let himg_serial = operator
+            .finish_with(h_serial, &ParallelRunner(1))
+            .expect("serial half finish");
+        let himg_threaded = operator
+            .finish_with(h_threaded, &ParallelRunner(4))
+            .expect("threaded half finish");
+        let max_half_diff = himg_serial
+            .data(0, 0, 0)
+            .iter()
+            .zip(himg_threaded.data(0, 0, 0))
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(max_half_diff < 1.0e-5, "half finish diff={max_half_diff}");
     }
 }

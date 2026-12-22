@@ -34,7 +34,7 @@ use casa_ms::{
     VirtualModelEntry,
 };
 use casa_ms::{MeasurementSetMutationBatch, MeasurementSetWriteError, MeasurementSetWriteSession};
-use casa_tables::TableWriteLock;
+use casa_tables::{SelectedArray1DCellsMut, TableWriteLock, TileReadSession};
 use ndarray::{ArrayD, Axis, IxDyn};
 
 use crate::model_columns::{
@@ -154,13 +154,50 @@ pub fn write_model_scratch(
         incremental,
     };
     MeasurementSetWriteSession::mutate_selected_rows_with_lock(ms, plan, lock, |session, ms| {
-        for rows in selected.selected_rows.chunks(batch_rows) {
-            let batch = prediction
-                .batch(ms, rows)
-                .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-            session.write_mutation_batch(ms, batch)?;
+        let chunks: Vec<_> = selected.selected_rows.chunks(batch_rows).collect();
+        let reader_ms = (!incremental
+            && prediction.channels.is_empty()
+            && chunks.len() > 1
+            && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 2))
+        .then(|| ms.path().and_then(|path| MeasurementSet::open(path).ok()))
+        .flatten();
+        if let Some(reader_ms) = reader_ms {
+            std::thread::scope(|scope| {
+                let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+                let prediction_ref = &prediction;
+                let reader_ref = &reader_ms;
+                let chunks_ref = &chunks;
+                scope.spawn(move || {
+                    let mut uvw_session = TileReadSession::new();
+                    let mut uvw_buf = Vec::new();
+                    for rows in chunks_ref {
+                        let batch = prediction_ref
+                            .batch(reader_ref, rows, &mut uvw_session, &mut uvw_buf)
+                            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()));
+                        let failed = batch.is_err();
+                        if sender.send(batch).is_err() || failed {
+                            break;
+                        }
+                    }
+                });
+                (|| {
+                    for batch in receiver {
+                        session.write_mutation_batch(ms, batch?)?;
+                    }
+                    Ok(())
+                })()
+            })
+        } else {
+            let mut uvw_session = TileReadSession::new();
+            let mut uvw_buf = Vec::new();
+            for rows in chunks {
+                let batch = prediction
+                    .batch(ms, rows, &mut uvw_session, &mut uvw_buf)
+                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+                session.write_mutation_batch(ms, batch)?;
+            }
+            Ok(())
         }
-        Ok(())
     })
     .map_err(invalid)?;
     Ok(())
@@ -211,14 +248,30 @@ impl Prediction<'_> {
         &self,
         ms: &MeasurementSet,
         rows: &[ResolvedMsSelectionRow],
+        uvw_session: &mut TileReadSession,
+        uvw_buf: &mut Vec<f64>,
     ) -> MsResult<MeasurementSetMutationBatch> {
         let row_indices: Vec<_> = rows.iter().map(|row| row.row_index).collect();
         let main = ms.main_table();
-        // CASA can store UVW in IncrementalStMan, where a single-cell read
-        // decodes its whole storage bucket. Read each selected batch together.
-        let uvw = main
-            .column_accessor("UVW")?
-            .array_cells_owned_uncached(&row_indices)?;
+        let uvw_col = main.column_accessor("UVW")?;
+        // Prefer packed 1D reads with a persistent TileReadSession to avoid
+        // per-row ArrayD heap allocations; fall back to owned cells on mixed layouts.
+        let packed_uvw = uvw_col
+            .fill_array_cells_1d_typed_uncached_with_session(
+                &row_indices,
+                SelectedArray1DCellsMut::Float64(uvw_buf),
+                uvw_session,
+            )
+            .ok()
+            .filter(|shape| {
+                shape.row_count == rows.len()
+                    && shape.axis0_count == 3
+                    && uvw_buf.len() == rows.len() * 3
+            })
+            .is_some();
+        let owned_uvw = (!packed_uvw)
+            .then(|| uvw_col.array_cells_owned_uncached(&row_indices))
+            .transpose()?;
         let mut existing = (self.incremental
             || rows
                 .iter()
@@ -236,54 +289,101 @@ impl Prediction<'_> {
                     .array_cells_owned_uncached(&row_indices)
             })
             .transpose()?;
-        let mut ranges = BTreeMap::new();
-        let mut values = Vec::with_capacity(rows.len());
-        for (offset, row) in rows.iter().enumerate() {
-            let correlation = &self.correlations[&row.polarization_id];
-            let no_flags = ArrayD::from_elem(IxDyn(&[0, 0]), false);
-            let flags = match flags.as_ref().and_then(|flags| flags[offset].as_ref()) {
-                Some(ArrayValue::Bool(flags)) => flags,
-                None => &no_flags,
-                _ => return Err(invalid("FLAG is not a Bool array")),
-            };
-            let slice = self.channels.get(&row.spectral_window_id);
-            let previous = if self.incremental || slice.is_some() {
-                let Some(ArrayValue::Complex32(previous)) =
-                    existing.as_mut().and_then(|cells| cells[offset].take())
-                else {
-                    return Err(invalid("MODEL_DATA is not a defined Complex array"));
-                };
-                Some(previous)
-            } else {
-                None
-            };
-            let starting = if self.incremental {
-                previous.clone()
-            } else {
-                None
-            };
-            let sampled = self
-                .models
-                .predict_scratch(
-                    ms,
-                    row.row_index,
-                    correlation,
-                    flags,
-                    starting,
-                    uvw[offset].as_ref(),
+        let no_flags = ArrayD::from_elem(IxDyn(&[0, 0]), false);
+        let uvw_at = |offset: usize| -> (Option<&ArrayValue>, Option<[f64; 3]>) {
+            if packed_uvw {
+                let base = offset * 3;
+                (
+                    None,
+                    Some([uvw_buf[base], uvw_buf[base + 1], uvw_buf[base + 2]]),
                 )
-                .map_err(invalid)?
-                .ok_or_else(|| invalid("the selected row is absent from the prediction"))?;
-            let value = if let Some((span, step)) = slice {
-                let mut previous = previous.expect("selected channels retain previous cells");
-                ranges.insert(row.spectral_window_id, span.clone());
-                update_channels(&mut previous, &sampled, span, *step)?;
-                previous
             } else {
-                sampled
-            };
-            values.push(ArrayValue::Complex32(value));
-        }
+                (
+                    owned_uvw.as_ref().and_then(|cells| cells[offset].as_ref()),
+                    None,
+                )
+            }
+        };
+        let mut ranges = BTreeMap::new();
+        let values = if rows.len() >= 64 && !self.incremental && self.channels.is_empty() {
+            use rayon::prelude::*;
+            rows.par_iter()
+                .enumerate()
+                .map(|(offset, row)| {
+                    let correlation = &self.correlations[&row.polarization_id];
+                    let flags = match flags.as_ref().and_then(|flags| flags[offset].as_ref()) {
+                        Some(ArrayValue::Bool(flags)) => flags,
+                        None => &no_flags,
+                        _ => return Err(invalid("FLAG is not a Bool array")),
+                    };
+                    let (uvw_cell, uvw_override) = uvw_at(offset);
+                    let sampled = self
+                        .models
+                        .predict_scratch_with_uvw(
+                            ms,
+                            row.row_index,
+                            correlation,
+                            flags,
+                            None,
+                            uvw_cell,
+                            uvw_override,
+                        )
+                        .map_err(invalid)?
+                        .ok_or_else(|| invalid("the selected row is absent from the prediction"))?;
+                    Ok(ArrayValue::Complex32(sampled))
+                })
+                .collect::<MsResult<Vec<_>>>()?
+        } else {
+            let mut values = Vec::with_capacity(rows.len());
+            for (offset, row) in rows.iter().enumerate() {
+                let correlation = &self.correlations[&row.polarization_id];
+                let flags = match flags.as_ref().and_then(|flags| flags[offset].as_ref()) {
+                    Some(ArrayValue::Bool(flags)) => flags,
+                    None => &no_flags,
+                    _ => return Err(invalid("FLAG is not a Bool array")),
+                };
+                let slice = self.channels.get(&row.spectral_window_id);
+                let previous = if self.incremental || slice.is_some() {
+                    let Some(ArrayValue::Complex32(previous)) =
+                        existing.as_mut().and_then(|cells| cells[offset].take())
+                    else {
+                        return Err(invalid("MODEL_DATA is not a defined Complex array"));
+                    };
+                    Some(previous)
+                } else {
+                    None
+                };
+                let starting = if self.incremental {
+                    previous.clone()
+                } else {
+                    None
+                };
+                let (uvw_cell, uvw_override) = uvw_at(offset);
+                let sampled = self
+                    .models
+                    .predict_scratch_with_uvw(
+                        ms,
+                        row.row_index,
+                        correlation,
+                        flags,
+                        starting,
+                        uvw_cell,
+                        uvw_override,
+                    )
+                    .map_err(invalid)?
+                    .ok_or_else(|| invalid("the selected row is absent from the prediction"))?;
+                let value = if let Some((span, step)) = slice {
+                    let mut previous = previous.expect("selected channels retain previous cells");
+                    ranges.insert(row.spectral_window_id, span.clone());
+                    update_channels(&mut previous, &sampled, span, *step)?;
+                    previous
+                } else {
+                    sampled
+                };
+                values.push(ArrayValue::Complex32(value));
+            }
+            values
+        };
         Ok(MeasurementSetMutationBatch {
             columns: self
                 .destination

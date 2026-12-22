@@ -304,3 +304,210 @@ fn verify_ssm_fallback(root: &Path, model_val: Complex32) {
         }
     }
 }
+
+#[test]
+fn direct_float32_bool_and_vec1d_batches_skip_table_dat_and_fall_back_on_ssm() {
+    let root = tempdir().expect("tempdir");
+    for (name, dm) in [
+        ("tiled", DataManagerKind::TiledShapeStMan),
+        ("ssm", DataManagerKind::StandardStMan),
+    ] {
+        let path = many_rows(root.path(), name, 4, 2.0);
+        let cell = cell_shape(&path, "FLAG");
+        let samples = cell[0] * cell[1];
+        let mut ms = MeasurementSet::open(&path).expect("open MS");
+        let rows = ms.row_count();
+        let ws_col = ColumnSchema::array_variable(
+            "WEIGHT_SPECTRUM",
+            casa_core::PrimitiveType::Float32,
+            Some(2),
+        );
+        ms.main_table_mut()
+            .add_column(ws_col, None)
+            .expect("add WS");
+        let create_plan = MeasurementSetWritePlan::selected_row_mutation(
+            (0..rows).collect(),
+            vec![MeasurementSetWriteColumnPlan {
+                name: "WEIGHT_SPECTRUM".to_string(),
+                bytes_per_row: samples * size_of::<f32>(),
+                mode: MeasurementSetColumnWriteMode::Create,
+                storage_manager: MeasurementSetColumnStorage::TiledShape,
+                tile_shape: None,
+                create_source_column: None,
+            }],
+            MeasurementSetWriteResources {
+                available_bytes: rows * samples * size_of::<f32>() + 1024,
+                maximum_live_batches: 1,
+                tiled_column_buffer_bytes: 0,
+            },
+        )
+        .expect("create WS plan");
+        let mut create_session =
+            MeasurementSetWriteSession::start_selected_row_mutation(&mut ms, create_plan)
+                .expect("start WS create");
+        let create_rows = create_session.next_mutation_rows().unwrap().to_vec();
+        create_session
+            .write_mutation_batch(
+                &mut ms,
+                MeasurementSetMutationBatch {
+                    row_indices: create_rows.clone(),
+                    columns: vec![MeasurementSetMutationColumnBatch {
+                        name: "WEIGHT_SPECTRUM".to_string(),
+                        values: MeasurementSetMutationColumnValues::Float32Grid {
+                            cell_shape: cell,
+                            values: Arc::new(vec![1.0; create_rows.len() * samples]),
+                        },
+                    }],
+                },
+            )
+            .expect("init WS");
+        create_session.finish_mutation().expect("finish WS create");
+        drop(ms);
+
+        if dm == DataManagerKind::StandardStMan {
+            relayout(&path, &[], dm);
+        }
+
+        let table_dat_before = fs::read(path.join("table.dat")).expect("read table.dat before");
+        let mut ms = MeasurementSet::open(&path).expect("reopen MS");
+        let plan = MeasurementSetWritePlan::selected_row_mutation(
+            (0..rows).collect(),
+            vec![
+                MeasurementSetWriteColumnPlan {
+                    name: "WEIGHT_SPECTRUM".to_string(),
+                    bytes_per_row: samples * size_of::<f32>(),
+                    mode: MeasurementSetColumnWriteMode::Replace,
+                    storage_manager: MeasurementSetColumnStorage::Persisted,
+                    tile_shape: None,
+                    create_source_column: None,
+                },
+                MeasurementSetWriteColumnPlan {
+                    name: "FLAG".to_string(),
+                    bytes_per_row: samples,
+                    mode: MeasurementSetColumnWriteMode::Replace,
+                    storage_manager: MeasurementSetColumnStorage::Persisted,
+                    tile_shape: None,
+                    create_source_column: None,
+                },
+                MeasurementSetWriteColumnPlan {
+                    name: "WEIGHT".to_string(),
+                    bytes_per_row: cell[0] * size_of::<f32>(),
+                    mode: MeasurementSetColumnWriteMode::Replace,
+                    storage_manager: MeasurementSetColumnStorage::Persisted,
+                    tile_shape: None,
+                    create_source_column: None,
+                },
+            ],
+            MeasurementSetWriteResources {
+                available_bytes: rows * samples * 8 + 4096,
+                maximum_live_batches: 1,
+                tiled_column_buffer_bytes: 0,
+            },
+        )
+        .expect("replace plan");
+        let mut session =
+            MeasurementSetWriteSession::start_selected_row_mutation(&mut ms, plan).expect("start");
+        let batch_rows = session.next_mutation_rows().unwrap().to_vec();
+        let ws_vals: Vec<f32> = batch_rows
+            .iter()
+            .flat_map(|&r| (0..samples).map(move |i| r as f32 + i as f32 * 0.25))
+            .collect();
+        let fl_vals: Vec<bool> = batch_rows
+            .iter()
+            .flat_map(|&r| (0..samples).map(move |i| (r + i) % 3 == 0))
+            .collect();
+        let wt_vals: Vec<f32> = batch_rows
+            .iter()
+            .flat_map(|&r| (0..cell[0]).map(move |c| 2.0 + r as f32 + c as f32 * 0.5))
+            .collect();
+        session
+            .write_mutation_batch(
+                &mut ms,
+                MeasurementSetMutationBatch {
+                    row_indices: batch_rows.clone(),
+                    columns: vec![
+                        MeasurementSetMutationColumnBatch {
+                            name: "WEIGHT_SPECTRUM".to_string(),
+                            values: MeasurementSetMutationColumnValues::Float32Grid {
+                                cell_shape: cell,
+                                values: Arc::new(ws_vals.clone()),
+                            },
+                        },
+                        MeasurementSetMutationColumnBatch {
+                            name: "FLAG".to_string(),
+                            values: MeasurementSetMutationColumnValues::BoolGrid {
+                                cell_shape: cell,
+                                values: Arc::new(fl_vals.clone()),
+                            },
+                        },
+                        MeasurementSetMutationColumnBatch {
+                            name: "WEIGHT".to_string(),
+                            values: MeasurementSetMutationColumnValues::Float32Vec1D {
+                                cell_len: cell[0],
+                                values: Arc::new(wt_vals.clone()),
+                            },
+                        },
+                    ],
+                },
+            )
+            .expect("write packed typed batch");
+        session.finish_mutation().expect("finish");
+        drop(ms);
+
+        if dm == DataManagerKind::TiledShapeStMan {
+            let table_dat_after = fs::read(path.join("table.dat")).expect("read table.dat after");
+            assert_eq!(
+                table_dat_after, table_dat_before,
+                "direct tiled Float32/Bool/Vec1D writes must not rewrite table.dat"
+            );
+        }
+
+        let reopened = MeasurementSet::open(&path).expect("verify reopen");
+        for row in [0, rows / 2, rows - 1] {
+            let Some(ArrayValue::Float32(ws)) = reopened
+                .main_table()
+                .column_accessor("WEIGHT_SPECTRUM")
+                .unwrap()
+                .array_cells_owned_uncached(&[row])
+                .unwrap()[0]
+                .clone()
+            else {
+                panic!("expected Float32 WS");
+            };
+            let Some(ArrayValue::Bool(fl)) = reopened
+                .main_table()
+                .column_accessor("FLAG")
+                .unwrap()
+                .array_cells_owned_uncached(&[row])
+                .unwrap()[0]
+                .clone()
+            else {
+                panic!("expected Bool FLAG");
+            };
+            let Some(ArrayValue::Float32(wt)) = reopened
+                .main_table()
+                .column_accessor("WEIGHT")
+                .unwrap()
+                .array_cells_owned_uncached(&[row])
+                .unwrap()[0]
+                .clone()
+            else {
+                panic!("expected Float32 WEIGHT");
+            };
+            for ch in 0..cell[1] {
+                for c in 0..cell[0] {
+                    let idx = row * samples + ch * cell[0] + c;
+                    assert_eq!(ws[[c, ch]], ws_vals[idx], "{name} WS row={row}");
+                    assert_eq!(fl[[c, ch]], fl_vals[idx], "{name} FLAG row={row}");
+                }
+            }
+            for c in 0..cell[0] {
+                assert_eq!(
+                    wt[[c]],
+                    wt_vals[row * cell[0] + c],
+                    "{name} WEIGHT row={row}"
+                );
+            }
+        }
+    }
+}

@@ -46,13 +46,34 @@ pub(super) fn stream_blocks(
     team: Option<&WorkerTeam>,
     mut consume: impl FnMut(&NativeBlock) -> Result<(), PassError>,
 ) -> Result<u64, PassError> {
+    stream_blocks_owned(source, cancel, timing, team, SLOTS, |block, release| {
+        consume(&block)?;
+        release(block);
+        Ok(())
+    })
+}
+
+/// As [`stream_blocks`], but with `slots` pre-allocated blocks handed to
+/// `consume` by value alongside a non-blocking `release` callback so the
+/// consumer may retain a pending block across one iteration (e.g. overlapping
+/// GPU execution with synchronous visibility writes) without cloning or
+/// stalling the producer.
+pub(super) fn stream_blocks_owned(
+    source: &mut dyn BoundedSource,
+    cancel: &Cancel,
+    timing: bool,
+    team: Option<&WorkerTeam>,
+    slots: usize,
+    mut consume: impl FnMut(NativeBlock, &mut dyn FnMut(NativeBlock)) -> Result<(), PassError>,
+) -> Result<u64, PassError> {
+    assert!(slots > 0, "source stream requires at least one slot");
     let shape = source.maximum_block();
     let started = std::time::Instant::now();
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     std::thread::scope(|scope| {
-        let (full_sender, full) = mpsc::sync_channel::<Result<NativeBlock, SourceError>>(SLOTS);
-        let (free_sender, free) = mpsc::sync_channel::<NativeBlock>(SLOTS);
-        for _ in 0..SLOTS {
+        let (full_sender, full) = mpsc::sync_channel::<Result<NativeBlock, SourceError>>(slots);
+        let (free_sender, free) = mpsc::sync_channel::<NativeBlock>(slots);
+        for _ in 0..slots {
             free_sender
                 .send(NativeBlock::with_capacity(shape))
                 .expect("free queue holds every slot");
@@ -116,16 +137,18 @@ pub(super) fn stream_blocks(
                 "a source fills blocks within its maximum block"
             );
             let consumed = std::time::Instant::now();
-            if let Err(error) = consume(&block) {
+            // A producer that has stopped, at the source's end or after
+            // sending its failure, takes no more free blocks; what it sent
+            // before it stopped is still read.
+            let mut release = |used: NativeBlock| {
+                let _ = free_sender.send(used);
+            };
+            if let Err(error) = consume(block, &mut release) {
                 result = Err(error);
                 break;
             }
             consuming += consumed.elapsed();
             blocks += 1;
-            // A producer that has stopped, at the source's end or after
-            // sending its failure, takes no more free blocks; what it sent
-            // before it stopped is still read.
-            let _ = free_sender.send(block);
         }
         drop(free_sender);
         let filling = producer.join().map_err(|_| PassError::ProducerPanicked)?;
@@ -227,7 +250,16 @@ mod tests {
         }
 
         fn maximum_block(&self) -> BlockShape {
-            BlockShape::default()
+            BlockShape {
+                rows: 1,
+                spectrum: casa_imaging_operator::RowSpectrum {
+                    channels: 1,
+                    first_spacing_hz: 0.0,
+                    span_hz: 0.0,
+                },
+                correlations: 1,
+                domains: 1,
+            }
         }
     }
 
@@ -249,5 +281,60 @@ mod tests {
                     && thread.as_deref() == Some("imaging-source")),
             "expected warning from imaging-source thread, got {events:?}"
         );
+    }
+
+    struct MultiBlockSource {
+        next: u64,
+        total: u64,
+    }
+
+    impl BoundedSource for MultiBlockSource {
+        fn begin(&mut self, _: PlaneRange, _: bool, _: SampleContent) -> Result<(), SourceError> {
+            self.next = 0;
+            Ok(())
+        }
+
+        fn fill(&mut self, block: &mut NativeBlock) -> Result<bool, SourceError> {
+            if self.next >= self.total {
+                return Ok(false);
+            }
+            block.reset(1, &[self.next as u32], &[0]);
+            self.next += 1;
+            Ok(true)
+        }
+
+        fn maximum_block(&self) -> BlockShape {
+            BlockShape {
+                rows: 1,
+                spectrum: casa_imaging_operator::RowSpectrum {
+                    channels: 1,
+                    first_spacing_hz: 0.0,
+                    span_hz: 0.0,
+                },
+                correlations: 1,
+                domains: 1,
+            }
+        }
+    }
+
+    #[test]
+    fn owned_three_slot_stream_retains_pending_block_without_deadlock() {
+        let mut source = MultiBlockSource { next: 0, total: 6 };
+        let cancel = Cancel::new();
+        let mut pending: Option<NativeBlock> = None;
+        let mut seen = Vec::new();
+        let count = stream_blocks_owned(&mut source, &cancel, false, None, 3, |block, release| {
+            if let Some(prev) = pending.replace(block) {
+                seen.push(prev.channel_indices()[0]);
+                release(prev);
+            }
+            Ok(())
+        })
+        .expect("owned stream");
+        if let Some(last) = pending.take() {
+            seen.push(last.channel_indices()[0]);
+        }
+        assert_eq!(count, 6);
+        assert_eq!(seen, vec![0, 1, 2, 3, 4, 5]);
     }
 }

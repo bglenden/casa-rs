@@ -78,42 +78,46 @@ pub(super) fn load_parameters(
 
     let baseline = ms.is_some() && baseline::is_subtype(&table_plan.summary.table_subtype);
     let x_mueller = table_plan.summary.table_subtype == "X Mueller";
-    let batch_gain_arrays = table_plan.summary.parameter_family
-        == CalibrationParameterFamily::Complex
-        && matches!(
-            table_plan.summary.table_subtype.as_str(),
-            "G Jones" | "T Jones"
-        )
-        && table.row_count() > 1;
+    let param_col = match table_plan.summary.parameter_family {
+        CalibrationParameterFamily::Complex => Some(COL_CPARAM),
+        CalibrationParameterFamily::Float => Some(COL_FPARAM),
+        _ => None,
+    };
+    let batch_param_col = param_col.filter(|_| table.row_count() > 1);
+    let scalars = gain_arrays::CalScalarColumns::read(&table, baseline || x_mueller);
     let mut gain_arrays = None;
     let path = &table_plan.spec.path;
     let mut solutions: HashMap<(i32, i32, i32), Vec<CalibrationSolution>> = HashMap::new();
     for row_index in 0..table.row_count() {
-        let field_id = get_i32(&table, row_index, COL_FIELD_ID)?;
-        let spw_id = get_i32(&table, row_index, COL_SPECTRAL_WINDOW_ID)?;
+        let field_id = scalars.field_id(&table, row_index)?;
+        let spw_id = scalars.spw_id(&table, row_index)?;
         let Some((antenna_id, reversed)) = load_parameter_antenna(
             &table,
             row_index,
             &table_plan.spec.path,
             baseline,
             x_mueller,
+            &scalars,
         )?
         else {
             continue;
         };
-        let time_seconds = get_f64(&table, row_index, COL_TIME)?;
-        if batch_gain_arrays && row_index.is_multiple_of(gain_arrays::GainArrayBatch::ROWS) {
-            gain_arrays = gain_arrays::GainArrayBatch::read(&table, row_index);
+        let time_seconds = scalars.time(&table, row_index)?;
+        if let Some(col) = batch_param_col
+            && row_index.is_multiple_of(gain_arrays::GainArrayBatch::ROWS)
+        {
+            gain_arrays = gain_arrays::GainArrayBatch::read(&table, row_index, col);
         }
-        let (flag_cell, gain_cell) = gain_arrays
+        let (flag_cell, param_cell) = gain_arrays
             .as_ref()
             .map(|batch| batch.cells(row_index))
             .unwrap_or_default();
         let flags = gain_arrays::load_array(&table, path, row_index, COL_FLAG, flag_cell)?;
-        let read_fparam = || gain_arrays::load_array(&table, path, row_index, COL_FPARAM, None);
+        let read_fparam =
+            || gain_arrays::load_array(&table, path, row_index, COL_FPARAM, param_cell);
         let grid = match table_plan.summary.parameter_family {
             CalibrationParameterFamily::Complex => load_complex_parameters(
-                gain_arrays::load_array(&table, path, row_index, COL_CPARAM, gain_cell)?,
+                gain_arrays::load_array(&table, path, row_index, COL_CPARAM, param_cell)?,
                 row_index,
                 path,
                 flags,
@@ -243,14 +247,22 @@ pub(super) fn load_parameter_antenna(
     path: &Path,
     baseline: bool,
     x_mueller: bool,
+    scalars: &gain_arrays::CalScalarColumns,
 ) -> Result<Option<(i32, bool)>, ApplyExecutionError> {
-    let first = get_i32(table, row_index, COL_ANTENNA1)?;
+    let first = match &scalars.antenna1 {
+        Some(values) => values[row_index],
+        None => get_i32(table, row_index, COL_ANTENNA1)?,
+    };
+    let get_second = || match &scalars.antenna2 {
+        Some(values) => Ok(values[row_index]),
+        None => get_i32(table, row_index, COL_ANTENNA2),
+    };
     if x_mueller {
         // XMueller uses the first baseline parameter for every baseline.
-        let is_first = first == 0 && get_i32(table, row_index, COL_ANTENNA2)? == 0;
+        let is_first = first == 0 && get_second()? == 0;
         Ok(is_first.then_some((0, false)))
     } else if baseline {
-        let second = get_i32(table, row_index, COL_ANTENNA2)?;
+        let second = get_second()?;
         let index = baseline::require_index(first, second, path)?;
         Ok(Some((index, first > second)))
     } else {

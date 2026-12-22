@@ -2,13 +2,24 @@
 //! Admitted preparation of simulation convolution functions.
 use super::*;
 
+enum WBuildError {
+    Operator(OperatorError),
+    Sim(SimulatorError),
+}
+
+impl From<OperatorError> for WBuildError {
+    fn from(error: OperatorError) -> Self {
+        Self::Operator(error)
+    }
+}
+
 impl Simulator {
     /// Build `layout`'s kernels, admitted as they are built, as imaging
     /// admits them: the spheroidal set's bytes, or the W-projection screens
-    /// ([`WPlanes::screens_bytes`]) and then the kernels cropped from them
-    /// ([`WScreens::kernel_bytes`](casa_imaging_operator::WScreens::kernel_bytes)),
-    /// the screens released once the kernels are built. The reservation
-    /// returned keeps what the kernels hold.
+    /// ([`WPlanes::screens_bytes`]) with each plane's dense cell admitted as
+    /// its support is found ([`WPlanes::build_admitted`]), the screens
+    /// released once the kernels are built. The reservation returned keeps
+    /// what the kernels hold.
     pub(super) fn admitted_kernels(
         &self,
         layout: &ModelLayout,
@@ -37,17 +48,47 @@ impl Simulator {
             }
             FtMachine::WProject(planes) => {
                 let count = WPlaneCount::Fixed(planes);
+                let screen_budget = free_memory(host, policy) / 2;
+                let lanes = (1..=policy.workers(host).max(1))
+                    .rev()
+                    .find(|&lanes| {
+                        WPlanes::screens_bytes(geometry, count, lanes)
+                            .is_ok_and(|bytes| bytes <= screen_budget)
+                    })
+                    .unwrap_or(1);
                 let screening = admitted(
                     W_SCREENS_PHASE,
-                    WPlanes::screens_bytes(geometry, count).map_err(raised)?,
+                    WPlanes::screens_bytes(geometry, count, lanes).map_err(raised)?,
                 )?;
-                let screens = WPlanes::screens(geometry, polarization, count).map_err(raised)?;
-                let mut kernels = admitted(KERNEL_PHASE, screens.kernel_bytes())?;
-                let set = screens.finish().map_err(raised)?;
+                let fixed = WPlanes::fixed_resident_bytes(geometry, count).map_err(raised)?;
+                let kernels = std::sync::Mutex::new(admitted(KERNEL_PHASE, fixed)?);
+                let set = WPlanes::build_admitted(
+                    geometry,
+                    polarization,
+                    count,
+                    lanes,
+                    |cell_bytes| -> Result<(), WBuildError> {
+                        let charge =
+                            admitted(KERNEL_PHASE, cell_bytes).map_err(WBuildError::Sim)?;
+                        kernels
+                            .lock()
+                            .expect("kernel reservation lock poisoned")
+                            .join(charge);
+                        Ok(())
+                    },
+                )
+                .map_err(|error| match error {
+                    WBuildError::Operator(op) => raised(op),
+                    WBuildError::Sim(sim) => sim,
+                })?;
                 drop(screening);
+                let mut kernels = kernels
+                    .into_inner()
+                    .expect("kernel reservation lock poisoned");
                 kernels.retain(set.resident_bytes());
                 tracing::info!(
                     planes,
+                    lanes,
                     screen = set.screen_size(),
                     bytes = set.resident_bytes(),
                     "W projection using {planes} planes"

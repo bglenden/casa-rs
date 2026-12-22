@@ -101,16 +101,75 @@ fn assert_products_agree(metal: &Products, cpu: &Products, label: &str) {
 }
 
 fn assert_masks_agree(metal: &Products, cpu: &Products) {
+    let alpha_band = if cpu.suffixes().contains(".image.tt0")
+        && cpu.suffixes().contains(".residual.tt0")
+        && metal.suffixes().contains(".image.tt0")
+    {
+        let cpu_image_tt0 = cpu
+            .get(".image.tt0")
+            .image
+            .get()
+            .expect("read CPU image.tt0");
+        let metal_image_tt0 = metal
+            .get(".image.tt0")
+            .image
+            .get()
+            .expect("read Metal image.tt0");
+        let cpu_residual_tt0 = cpu
+            .get(".residual.tt0")
+            .image
+            .get()
+            .expect("read CPU residual.tt0");
+        let pos_max = cpu_residual_tt0
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .fold(0.0_f64, |m, v| m.max(f64::from(v)));
+        let threshold = 0.1 * pos_max;
+        Some((cpu_image_tt0, metal_image_tt0, threshold))
+    } else {
+        None
+    };
     for suffix in cpu.suffixes() {
-        assert_eq!(
-            metal
-                .get(&suffix)
-                .image
-                .get_mask()
-                .expect("read Metal mask"),
-            cpu.get(&suffix).image.get_mask().expect("read CPU mask"),
-            "{suffix} validity"
-        );
+        let metal_mask = metal
+            .get(&suffix)
+            .image
+            .get_mask()
+            .expect("read Metal mask");
+        let cpu_mask = cpu.get(&suffix).image.get_mask().expect("read CPU mask");
+        if suffix.starts_with(".alpha")
+            && let Some((cpu_t0, metal_t0, threshold)) = &alpha_band
+            && *threshold > 0.0
+            && let (Some(metal_arr), Some(cpu_arr)) = (&metal_mask, &cpu_mask)
+        {
+            assert_eq!(
+                metal_arr.shape(),
+                cpu_arr.shape(),
+                "{suffix} validity shape"
+            );
+            // `.alpha` and `.alpha.error` are cut at `0.1 * positive_max(residual.tt0)`
+            // (`taylor/mod.rs`), so a pixel right on that threshold may flip by a few ULPs.
+            let margin = ALPHA_TOLERANCE * threshold;
+            for (idx, (((m, c), &ct_val), &mt_val)) in metal_arr
+                .iter()
+                .zip(cpu_arr.iter())
+                .zip(cpu_t0.iter())
+                .zip(metal_t0.iter())
+                .enumerate()
+            {
+                if m != c {
+                    let ct = f64::from(ct_val);
+                    let mt = f64::from(mt_val);
+                    assert!(
+                        (ct - threshold).abs() <= margin && (mt - threshold).abs() <= margin,
+                        "{suffix} validity mismatch away from cut at flat {idx}: \
+                         metal={m} ({mt:e}) cpu={c} ({ct:e}) threshold={threshold:e}"
+                    );
+                }
+            }
+            continue;
+        }
+        assert_eq!(metal_mask, cpu_mask, "{suffix} validity");
     }
 }
 
@@ -461,4 +520,309 @@ fn metal_model_column_matches_the_cpu_prediction() {
             "MODEL_DATA: {model_cpu} vs {model_metal}"
         );
     }
+}
+
+#[test]
+fn metal_mosaic_multiscale_briggs_model_column_matches_the_cpu() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let (metal_obs, mut controls) = super::mosaic::mosaic_run(false);
+    controls["deconvolver"] = json!("multiscale");
+    controls["scales"] = json!([0, 5]);
+    controls["smallscalebias"] = json!(0.9);
+    controls["weighting"] = json!("briggs");
+    controls["robust"] = json!(0.5);
+    controls["savemodel"] = json!("modelcolumn");
+    controls["niter"] = json!(30);
+    let metal = metal_obs.try_image("metal-mosaic-ms-save", on_metal(controls.clone()));
+    if no_device(&metal) {
+        return;
+    }
+    let (metal_run, metal) = metal.expect("Metal mosaic multiscale Briggs MODEL_DATA");
+    let (cpu_obs, _) = super::mosaic::mosaic_run(false);
+    let (cpu_run, cpu) = cpu_obs.image("cpu-mosaic-ms-save", controls);
+    assert_eq!(cpu_run.visibility_products, metal_run.visibility_products);
+    assert_products_agree(&metal, &cpu, "mosaic multiscale Briggs MODEL_DATA");
+    assert_masks_agree(&metal, &cpu);
+    let cpu_samples = cpu_obs.data_and_model();
+    let metal_samples = metal_obs.data_and_model();
+    assert_eq!(cpu_samples.len(), metal_samples.len());
+    assert!(cpu_samples.iter().any(|(_, model)| model.norm() > 0.1));
+    for ((_, model_cpu), (_, model_metal)) in cpu_samples.into_iter().zip(metal_samples) {
+        assert!(
+            f64::from((model_cpu - model_metal).norm()) <= TOLERANCE,
+            "mosaic MODEL_DATA: {model_cpu} vs {model_metal}"
+        );
+    }
+}
+
+#[test]
+fn metal_full_stokes_cube_multiscale_briggs_matches_the_cpu() {
+    use super::fixture::Setup;
+    use casa_simulation::synthetic::{PolarizationBasis, PolarizationSetup};
+
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let observation = Observation::synthesise_polarized(
+        Setup::vla_q_band(2),
+        PolarizationSetup {
+            basis: PolarizationBasis::Linear,
+            correlation_count: 4,
+            source_stokes_fractional_quv: [0.2, 0.3, 0.4],
+        },
+        &[("point", POINT)],
+    );
+    let controls = json!({
+        "stokes": "IQUV",
+        "specmode": "cube",
+        "channel_count": 2,
+        "weighting": "briggs",
+        "robust": 0.5,
+        "deconvolver": "multiscale",
+        "scales": [0, 6],
+        "niter": 30,
+    });
+    let metal = observation.try_image("metal-iquv-cube-ms", on_metal(controls.clone()));
+    if no_device(&metal) {
+        return;
+    }
+    let (metal_run, metal) = metal.expect("Metal IQUV cube multiscale Briggs");
+    let (cpu_run, cpu) = observation.image("cpu-iquv-cube-ms", controls);
+    assert_eq!(metal_run.planes, [1, 2, 4]);
+    assert_eq!(cpu_run.planes, metal_run.planes);
+    assert_eq!(cpu_run.major_cycles, metal_run.major_cycles);
+    assert_products_agree(&metal, &cpu, "IQUV cube multiscale Briggs");
+    assert_masks_agree(&metal, &cpu);
+}
+
+fn assert_model_data_agree(metal_obs: &Observation, cpu_obs: &Observation, label: &str) {
+    let cpu_samples = cpu_obs.data_and_model();
+    let metal_samples = metal_obs.data_and_model();
+    assert_eq!(
+        cpu_samples.len(),
+        metal_samples.len(),
+        "{label} sample count"
+    );
+    assert!(
+        cpu_samples.iter().any(|(_, model)| model.norm() > 0.1),
+        "{label}: predicted MODEL_DATA is empty"
+    );
+    for ((data_cpu, model_cpu), (data_metal, model_metal)) in
+        cpu_samples.into_iter().zip(metal_samples)
+    {
+        assert_eq!(data_cpu, data_metal, "{label} DATA");
+        let error = f64::from((model_cpu - model_metal).norm());
+        assert!(
+            error <= TOLERANCE,
+            "{label} MODEL_DATA: {model_cpu} vs {model_metal} (diff {error:e})"
+        );
+    }
+}
+
+#[test]
+fn metal_wproject_mtmfs_model_column_matches_the_cpu() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let metal_obs = Observation::synthesise_band(8, &[("point", POINT)]);
+    let controls = json!({
+        "gridder": "wproject",
+        "wprojplanes": 16,
+        "deconvolver": "mtmfs",
+        "nterms": 2,
+        "weighting": "briggs",
+        "robust": 0.5,
+        "savemodel": "modelcolumn",
+        "niter": 50,
+        "threshold": "0.01Jy",
+    });
+    let metal = metal_obs.try_image("metal-w-mtmfs-save", on_metal(controls.clone()));
+    if no_device(&metal) {
+        return;
+    }
+    let (metal_run, metal) = metal.expect("Metal W-projection MT-MFS MODEL_DATA");
+    let cpu_obs = Observation::synthesise_band(8, &[("point", POINT)]);
+    let (cpu_run, cpu) = cpu_obs.image("cpu-w-mtmfs-save", controls);
+    assert!(metal_run.actual_minor_iterations > 0);
+    assert_eq!(cpu_run.major_cycles, metal_run.major_cycles);
+    assert_eq!(cpu_run.visibility_products, metal_run.visibility_products);
+    assert!(
+        cpu_run
+            .visibility_products
+            .expect("predicted visibilities")
+            .sample_count
+            > 0
+    );
+    assert_products_agree(&metal, &cpu, "W-projection MT-MFS MODEL_DATA");
+    assert_masks_agree(&metal, &cpu);
+    assert_model_data_agree(&metal_obs, &cpu_obs, "W-projection MT-MFS");
+}
+
+#[test]
+fn metal_stokes_i_mtmfs_model_column_matches_the_cpu() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let metal_obs = Observation::synthesise_band(8, &[("point", POINT)]);
+    let controls = json!({
+        "gridder": "standard",
+        "deconvolver": "mtmfs",
+        "nterms": 2,
+        "scales": [0, 5],
+        "weighting": "briggs",
+        "robust": 0.5,
+        "savemodel": "modelcolumn",
+        "niter": 50,
+        "threshold": "0.01Jy",
+    });
+    let metal = metal_obs.try_image("metal-stokes-i-mtmfs-save", on_metal(controls.clone()));
+    if no_device(&metal) {
+        return;
+    }
+    let (metal_run, metal) = metal.expect("Metal Stokes I MT-MFS MODEL_DATA");
+    let cpu_obs = Observation::synthesise_band(8, &[("point", POINT)]);
+    let (cpu_run, cpu) = cpu_obs.image("cpu-stokes-i-mtmfs-save", controls);
+    assert!(metal_run.actual_minor_iterations > 0);
+    assert_eq!(cpu_run.major_cycles, metal_run.major_cycles);
+    assert_eq!(cpu_run.visibility_products, metal_run.visibility_products);
+    assert!(
+        cpu_run
+            .visibility_products
+            .expect("predicted visibilities")
+            .sample_count
+            > 0
+    );
+    assert_products_agree(&metal, &cpu, "Stokes I MT-MFS MODEL_DATA");
+    assert_masks_agree(&metal, &cpu);
+    assert_model_data_agree(&metal_obs, &cpu_obs, "Stokes I MT-MFS");
+}
+
+#[test]
+fn metal_full_stokes_mtmfs_model_column_matches_the_cpu() {
+    use super::fixture::Setup;
+    use casa_simulation::synthetic::{PolarizationBasis, PolarizationSetup};
+
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let make_obs = || {
+        Observation::synthesise_polarized(
+            Setup::vla_q_band(8),
+            PolarizationSetup {
+                basis: PolarizationBasis::Linear,
+                correlation_count: 4,
+                source_stokes_fractional_quv: [0.2, 0.3, 0.4],
+            },
+            &[("point", POINT)],
+        )
+    };
+    let metal_obs = make_obs();
+    let controls = json!({
+        "stokes": "IQUV",
+        "deconvolver": "mtmfs",
+        "nterms": 2,
+        "scales": [0, 5],
+        "weighting": "briggs",
+        "robust": 0.5,
+        "savemodel": "modelcolumn",
+        "niter": 50,
+        "threshold": "0.01Jy",
+    });
+    let metal = metal_obs.try_image("metal-iquv-mtmfs-save", on_metal(controls.clone()));
+    if no_device(&metal) {
+        return;
+    }
+    let (metal_run, metal) = metal.expect("Metal IQUV MT-MFS MODEL_DATA");
+    let cpu_obs = make_obs();
+    let (cpu_run, cpu) = cpu_obs.image("cpu-iquv-mtmfs-save", controls);
+    assert_eq!(metal_run.planes, [1, 1, 4]);
+    assert_eq!(cpu_run.planes, metal_run.planes);
+    assert!(metal_run.actual_minor_iterations > 0);
+    assert_eq!(cpu_run.major_cycles, metal_run.major_cycles);
+    assert_eq!(cpu_run.visibility_products, metal_run.visibility_products);
+    assert!(
+        cpu_run
+            .visibility_products
+            .expect("predicted visibilities")
+            .sample_count
+            > 0
+    );
+    assert_products_agree(&metal, &cpu, "IQUV MT-MFS MODEL_DATA");
+    assert_masks_agree(&metal, &cpu);
+    assert_model_data_agree(&metal_obs, &cpu_obs, "IQUV MT-MFS");
+}
+
+/// `>= 480^2` (`imsize = 480`, padded `576^2`) standard Spheroidal full-Stokes
+/// MT-MFS multi-major-cycle parity with `savemodel = "modelcolumn"`, exercising
+/// default-ON `svd22` (`MC1` `Ilv28`, `MC2+` `Dense{2}` + `FC_SVD22_MODEL`, and
+/// `MC9` `predict_and_grid_residual_svd22`) against CPU `f64`.
+#[test]
+fn metal_full_stokes_mtmfs_svd22_model_column_matches_the_cpu() {
+    use super::fixture::{CELL_ARCSEC, Geometry, Setup};
+    use casa_simulation::synthetic::{PolarizationBasis, PolarizationSetup};
+
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let make_obs = || {
+        let mut setup = Setup::vla_q_band(8);
+        setup.antennas.truncate(12);
+        setup.geometry = Geometry::square(480, CELL_ARCSEC);
+        // 22% fractional bandwidth centred around 45 GHz (standard wideband
+        // MT-MFS regime so the 2x2 Taylor Hessian is well-conditioned).
+        setup.spectral_windows[0].start_frequency_hz = 40.0e9;
+        setup.spectral_windows[0].channel_width_hz = 1.25e9;
+        Observation::synthesise_polarized(
+            setup,
+            PolarizationSetup {
+                basis: PolarizationBasis::Linear,
+                correlation_count: 4,
+                source_stokes_fractional_quv: [0.2, 0.3, 0.4],
+            },
+            &[("point", POINT)],
+        )
+    };
+    let metal_obs = make_obs();
+    let controls = json!({
+        "stokes": "IQUV",
+        "gridder": "standard",
+        "deconvolver": "mtmfs",
+        "nterms": 2,
+        "scales": [0, 5],
+        "weighting": "briggs",
+        "robust": 0.5,
+        "savemodel": "modelcolumn",
+        "cycleniter": 15,
+        "niter": 45,
+        "threshold": "0.01Jy",
+    });
+    let metal = metal_obs.try_image("metal-iquv-mtmfs-svd22-save", on_metal(controls.clone()));
+    if no_device(&metal) {
+        return;
+    }
+    let (metal_run, metal) = metal.expect("Metal IQUV MT-MFS svd22 MODEL_DATA");
+    let cpu_obs = make_obs();
+    let (cpu_run, cpu) = cpu_obs.image("cpu-iquv-mtmfs-svd22-save", controls);
+    assert_eq!(metal_run.planes, [1, 1, 4]);
+    assert_eq!(cpu_run.planes, metal_run.planes);
+    assert!(metal_run.actual_minor_iterations > 0);
+    assert!(
+        metal_run.major_cycles >= 2,
+        "expected >= 2 major cycles to exercise MC1 svd22 + MC2 FC_SVD22_MODEL, got {}",
+        metal_run.major_cycles
+    );
+    assert_eq!(cpu_run.major_cycles, metal_run.major_cycles);
+    assert_eq!(cpu_run.visibility_products, metal_run.visibility_products);
+    assert!(
+        cpu_run
+            .visibility_products
+            .expect("predicted visibilities")
+            .sample_count
+            > 0
+    );
+    assert_products_agree(&metal, &cpu, "IQUV MT-MFS svd22 MODEL_DATA");
+    assert_masks_agree(&metal, &cpu);
+    assert_model_data_agree(&metal_obs, &cpu_obs, "IQUV MT-MFS svd22");
 }

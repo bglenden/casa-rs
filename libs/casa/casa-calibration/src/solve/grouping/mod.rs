@@ -5,7 +5,9 @@ pub(super) mod additive_polynomial;
 mod inputs;
 pub mod leakage;
 mod legacy_baseline;
+mod parallel;
 pub(crate) mod polynomial;
+mod prior_cache;
 mod samples;
 mod spectra;
 mod time;
@@ -22,7 +24,7 @@ use casa_ms::ChannelSelection;
 use casa_ms::MeasurementSet;
 use casa_ms::selection::MsSelection;
 use casa_ms::{MsError, ResolvedMsSelectionRow};
-use ndarray::{ArrayD, ArrayView2};
+use ndarray::{ArrayD, ArrayView2, ShapeBuilder};
 
 use super::{
     GainSolveCombine, GainSolveError, GainSolveInterval, GainSolveMode, GainSolveModelSource,
@@ -33,7 +35,7 @@ pub(crate) use crate::median::median_with_even_mean;
 use crate::session::{resolve_calibration_selection, resolve_casa_calibration_selection};
 use crate::solve::kernel::{RobustSample, SolveGraph};
 pub(crate) use inputs::{PriorCalibrationMode, SolveInputBatch, load_preapplied_rows};
-use inputs::{input_cell, read_input_batch};
+use inputs::{SolveInputReader, input_cell, read_input_batch, solve_batch_rows};
 use samples::{
     SolveAccumulationKey, SolveEdgeAccumulation, SolveRowInputs, SolveRowLayout, SolveRowLayouts,
     two_dimensional,
@@ -143,7 +145,7 @@ pub(crate) fn build_solve_groups_with_control(
             SpectralWeights::new(ms, &ordered, options.combine)?
         };
     let pipelined = overlap_inputs(ordered.len(), control.max_workers);
-    let batch_rows = 256;
+    let batch_rows = solve_batch_rows(ms, &ordered);
     #[cfg(feature = "solve-test-hooks")]
     let batch_rows = if crate::solve_test_hooks::small_batches() {
         32
@@ -155,8 +157,8 @@ pub(crate) fn build_solve_groups_with_control(
         "calibration_workers {}",
         if pipelined { 2 } else { 1 }
     );
-    let read_uncalibrated_data = preapplied_rows.is_none();
-    let read = |batch: &[BucketedRow<'_>]| {
+    let read_uncalibrated_data = preapplied_rows.is_none_or(|rows| rows.data.is_empty());
+    let read = |reader: &mut SolveInputReader, batch: &[BucketedRow<'_>]| {
         control.check()?;
         let _phase = crate::timing::Phase::start("solve_read_decode");
         let indices = batch
@@ -165,6 +167,7 @@ pub(crate) fn build_solve_groups_with_control(
             .collect::<Vec<_>>();
         read_input_batch(
             ms,
+            reader,
             &indices,
             (
                 read_uncalibrated_data,
@@ -185,6 +188,8 @@ pub(crate) fn build_solve_groups_with_control(
             options.polynomial_bandpass && !channel_bin_widths.is_empty(),
         )
     };
+    let prior_pool = parallel::SolvePriorPool::new(preapplied_rows);
+    let mut persistent_shards = parallel::PersistentBaselineShards::default();
     let mut consume = |_batch_index: usize, batch: &[BucketedRow<'_>], inputs: SolveInputBatch| {
         control.check()?;
         #[cfg(feature = "solve-test-hooks")]
@@ -192,34 +197,32 @@ pub(crate) fn build_solve_groups_with_control(
             _batch_index,
         ));
         let _accumulate_phase = crate::timing::Phase::start("solve_accumulate");
-        for (index, &(row, base_key, bucket_key)) in batch.iter().enumerate() {
-            let group = groups.entry((base_key, bucket_key)).or_insert_with(|| {
-                let buffer = seed_buffers.get(&(base_key, bucket_key));
-                let mut group = SolveAccumulator::new(
-                    row.field_id,
-                    buffer.map_or(row.data_spw_id, |first| first.spw_id),
-                    buffer.map_or(row.observation_id, |first| first.observation_id),
-                );
-                group.first_t_buffer = buffer.copied();
-                group.first_g_graphs = seed_combined_g.then(Box::default);
-                group.direct_gain = options.input_rows.tracks_gather().then(Default::default);
-                group
-            });
-            group.apply_bucket_identity(row, &options);
-            let preapplied = preapplied_rows.and_then(|rows| rows.data.get(&row.row_index));
-            group.observe(
+        if !parallel::try_consume_batch_parallel(
+            ms,
+            batch,
+            &inputs,
+            preapplied_rows,
+            &options,
+            &mut layouts,
+            &mut groups,
+            &seed_buffers,
+            seed_combined_g,
+            control.max_workers,
+            &prior_pool,
+            &mut persistent_shards,
+        )? {
+            persistent_shards.flush_all(&mut groups, options.gain_type)?;
+            consume_batch_sequential(
                 ms,
-                row,
-                preapplied,
+                batch,
+                &inputs,
+                preapplied_rows,
                 &options,
                 &mut layouts,
-                (&inputs, index),
+                &mut groups,
+                &seed_buffers,
+                seed_combined_g,
             )?;
-            if matches!(options.input_rows, SolveInputRows::GatherOnlyTool { .. })
-                && (group.attempted || group.gather_attempted())
-            {
-                return Err(GainSolveError::GatherOnlyCannotFit);
-            }
         }
         #[cfg(feature = "solve-test-hooks")]
         control.observe(crate::solve_test_hooks::Checkpoint::LegacyBatchFinished(
@@ -237,8 +240,9 @@ pub(crate) fn build_solve_groups_with_control(
             let dispatch = &dispatch;
             scope.spawn(move || {
                 tracing::dispatcher::with_default(dispatch, || {
+                    let mut reader = SolveInputReader::default();
                     for batch in producer_rows.chunks(batch_rows) {
-                        let input = read(batch);
+                        let input = read(&mut reader, batch);
                         let failed = input.is_err();
                         if sender.send(input).is_err() || failed {
                             break;
@@ -257,13 +261,51 @@ pub(crate) fn build_solve_groups_with_control(
             })()
         })?;
     } else {
+        let mut reader = SolveInputReader::default();
         for (index, batch) in ordered.chunks(batch_rows).enumerate() {
-            consume(index, batch, read(batch)?)?;
+            consume(index, batch, read(&mut reader, batch)?)?;
         }
     }
+    persistent_shards.flush_all(&mut groups, options.gain_type)?;
 
     control.check()?;
     Ok(groups)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn consume_batch_sequential(
+    ms: &MeasurementSet,
+    batch: &[BucketedRow<'_>],
+    inputs: &SolveInputBatch,
+    preapplied_rows: Option<&PreappliedRows>,
+    options: &SolveGroupOptions,
+    layouts: &mut SolveRowLayouts<'_>,
+    groups: &mut BTreeMap<(SolveBaseKey, SolveBucketKey), SolveAccumulator>,
+    seed_buffers: &BTreeMap<(SolveBaseKey, SolveBucketKey), FirstTBuffer>,
+    seed_combined_g: bool,
+) -> Result<(), GainSolveError> {
+    for (index, &(row, base_key, bucket_key)) in batch.iter().enumerate() {
+        let group = groups.entry((base_key, bucket_key)).or_insert_with(|| {
+            let buffer = seed_buffers.get(&(base_key, bucket_key));
+            let mut group = SolveAccumulator::new(
+                row.field_id,
+                buffer.map_or(row.data_spw_id, |first| first.spw_id),
+                buffer.map_or(row.observation_id, |first| first.observation_id),
+            );
+            group.first_t_buffer = buffer.copied();
+            group.first_g_graphs = seed_combined_g.then(Box::default);
+            group.direct_gain = options.input_rows.tracks_gather().then(Default::default);
+            group
+        });
+        group.apply_bucket_identity(row, options);
+        group.observe(ms, row, preapplied_rows, options, layouts, (inputs, index))?;
+        if matches!(options.input_rows, SolveInputRows::GatherOnlyTool { .. })
+            && (group.attempted || group.gather_attempted())
+        {
+            return Err(GainSolveError::GatherOnlyCannotFit);
+        }
+    }
+    Ok(())
 }
 
 pub(super) type BucketedRow<'a> = (&'a SelectedSolveRow, SolveBaseKey, SolveBucketKey);
@@ -366,18 +408,13 @@ pub(crate) fn collect_selected_rows(
     }
 
     let channels = &selected_rows.channel_selections;
-    selected_rows
-        .selected_rows
-        .into_iter()
-        .map(|row| {
-            let channel_selection = if full_selection {
-                channels.get(&row.spectral_window_id).cloned()
-            } else {
-                selection.channel_selection_for_spw(row.spectral_window_id)
-            };
-            selected_solve_row(ms, &row, channel_selection)
-        })
-        .collect()
+    inputs::collect_selected_rows_batched(ms, selected_rows.selected_rows, |row| {
+        if full_selection {
+            channels.get(&row.spectral_window_id).cloned()
+        } else {
+            selection.channel_selection_for_spw(row.spectral_window_id)
+        }
+    })
 }
 
 fn selected_solve_row(
@@ -712,19 +749,11 @@ impl SolveAccumulator {
         &mut self,
         ms: &MeasurementSet,
         row: &SelectedSolveRow,
-        preapplied_row: Option<&EvaluatedApplyRow>,
+        preapplied_rows: Option<&PreappliedRows>,
         options: &SolveGroupOptions,
         layouts: &mut SolveRowLayouts,
         batch: (&SolveInputBatch, usize),
     ) -> Result<(), GainSolveError> {
-        let inputs = read_row_inputs(
-            ms,
-            row,
-            preapplied_row,
-            layouts.models.reads_column(row.field_id),
-            batch,
-        )?;
-        let channel_count = inputs.data.shape()[1];
         let layout = match layouts.by_ddid.entry(row.data_desc_id) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => entry.insert(SolveRowLayout {
@@ -736,6 +765,35 @@ impl SolveAccumulator {
                 all_channels: false,
             }),
         };
+        let streaming_eval =
+            eval_streaming_prior(ms, row, &layout.correlations, preapplied_rows, batch)?;
+        let preapplied_row = streaming_eval
+            .as_ref()
+            .or_else(|| preapplied_rows.and_then(|rows| rows.data.get(&row.row_index)));
+        let (data_cow, flags_cow, model_cow);
+        let (raw_data_ref, raw_flags_ref) = if preapplied_row.is_some() {
+            (None, None)
+        } else {
+            data_cow = input_cell(ms, row.row_index, batch, "DATA")?;
+            flags_cow = input_cell(ms, row.row_index, batch, "FLAG")?;
+            (Some(data_cow.as_ref()), Some(flags_cow.as_ref()))
+        };
+        let raw_model_ref = if layouts.models.reads_column(row.field_id) {
+            model_cow = input_cell(ms, row.row_index, batch, "MODEL_DATA")?;
+            Some(model_cow.as_ref())
+        } else {
+            None
+        };
+        let inputs = read_row_inputs_refs(
+            ms,
+            row,
+            preapplied_row,
+            raw_data_ref,
+            raw_flags_ref,
+            raw_model_ref,
+            batch,
+        )?;
+        let channel_count = inputs.data.shape()[1];
         if layout.channel_count != channel_count || layout.selection != row.channel_selection {
             layout.select_channels(row, channel_count, options.legacy_chan_selection())?;
         }
@@ -743,21 +801,21 @@ impl SolveAccumulator {
             self.baseline_correlation_counts
                 .insert(layout.correlations.len());
         }
-        let raw_flags = if preapplied_row.is_some() && layouts.models.uses_fourier(row.field_id) {
-            match input_cell(ms, row.row_index, batch, "FLAG")? {
+        let raw_flags_cow;
+        let raw_flags = if preapplied_rows.is_some() && layouts.models.uses_fourier(row.field_id) {
+            raw_flags_cow = input_cell(ms, row.row_index, batch, "FLAG")?;
+            match raw_flags_cow.as_ref() {
                 ArrayValue::Bool(flags) if flags.shape() == inputs.data.shape() => flags,
                 other => return Err(unsupported_shape("FLAG", other)),
             }
         } else {
             inputs.flags.as_ref()
         };
-        let mut predicted = layouts.models.predict(
-            ms,
-            row,
-            &layout.correlations,
-            raw_flags,
-            batch.0.cell("UVW", batch.1),
-        )?;
+        let uvw_cow = batch.0.cell("UVW", batch.1);
+        let mut predicted =
+            layouts
+                .models
+                .predict(ms, row, &layout.correlations, raw_flags, uvw_cow.as_deref())?;
         let rotated = layouts
             .rotation
             .as_ref()
@@ -782,7 +840,7 @@ impl SolveAccumulator {
                 .take()
                 .or_else(|| inputs.model.cloned())
                 .unwrap_or_else(|| {
-                    ArrayD::from_shape_fn(inputs.data.raw_dim(), |index| {
+                    ArrayD::from_shape_fn(inputs.data.raw_dim().f(), |index| {
                         samples::point_visibility(
                             options.point_stokes,
                             layout.correlations[index[0]],
@@ -829,11 +887,17 @@ impl SolveAccumulator {
             samples.model = Some(two_dimensional(predicted));
         }
         samples.point_model = rotated.as_deref();
+        let bin_weights_cow;
         let bin_weights = match batch.0.polynomial_bin_weights(batch.1) {
-            Some(ArrayValue::Float32(weights)) if weights.shape() == inputs.data.shape() => {
-                Some(two_dimensional(weights))
+            Some(bw) => {
+                bin_weights_cow = bw;
+                match bin_weights_cow.as_ref() {
+                    ArrayValue::Float32(weights) if weights.shape() == inputs.data.shape() => {
+                        Some(two_dimensional(weights))
+                    }
+                    other => return Err(unsupported_shape("WEIGHT_SPECTRUM", other)),
+                }
             }
-            Some(other) => return Err(unsupported_shape("WEIGHT_SPECTRUM", other)),
             None => None,
         };
         let channels = SelectedChannels {
@@ -908,6 +972,25 @@ impl SolveAccumulator {
         channels: SelectedChannels<'_>,
         options: &SolveGroupOptions,
     ) -> Result<(), GainSolveError> {
+        self.observe_selected_samples_with_scratch(
+            row,
+            samples,
+            correlation_types,
+            channels,
+            options,
+            &mut Vec::new(),
+        )
+    }
+
+    fn observe_selected_samples_with_scratch(
+        &mut self,
+        row: &SolveSampleRow,
+        samples: &SolveSamples<'_>,
+        correlation_types: &[i32],
+        channels: SelectedChannels<'_>,
+        options: &SolveGroupOptions,
+        flags_buf: &mut Vec<bool>,
+    ) -> Result<(), GainSolveError> {
         if options.input_rows == SolveInputRows::LegacyBaseline {
             return self.observe_legacy_baseline(
                 row,
@@ -955,15 +1038,24 @@ impl SolveAccumulator {
         }
         self.observe_metadata(row, options.input_rows.is_fringe());
         let legacy_spline = options.gain_type == GainType::GSpline;
-        let shared_flags = (legacy_spline || !options.correlation_dependent_flags)
-            .then(|| samples::channel_flags(samples));
-        let flagged = shared_flags.as_ref().is_some_and(|flags| {
-            flags.iter().all(|flag| *flag)
+        let shared_flags = if legacy_spline || !options.correlation_dependent_flags {
+            samples::fill_channel_flags(samples, flags_buf);
+            Some(flags_buf.as_slice())
+        } else {
+            None
+        };
+        let flagged = shared_flags.is_some_and(|flags| {
+            flags.iter().all(|&flag| flag)
                 || legacy_spline && channels.indices.iter().all(|&channel| flags[channel])
         });
-        let no_weighted_data = flagged || samples.weights.iter().all(|weight| *weight <= 0.0);
+        let all_non_positive = if samples.weights.strides()[1] == 0 && samples.weights.ncols() > 0 {
+            samples.weights.column(0).iter().all(|&w| w <= 0.0)
+        } else {
+            samples.weights.iter().all(|&weight| weight <= 0.0)
+        };
+        let no_weighted_data = flagged || all_non_positive;
         if let Some(gather) = &mut self.direct_gain {
-            gather.observe(row, samples, channels.indices, shared_flags.as_deref());
+            gather.observe(row, samples, channels.indices, shared_flags);
         }
         if legacy_spline && flagged {
             return Ok(());
@@ -1033,7 +1125,7 @@ impl SolveAccumulator {
                     samples,
                     corr_index,
                     channels,
-                    shared_flags.as_deref(),
+                    shared_flags,
                     normalization,
                     true,
                 );
@@ -1046,7 +1138,7 @@ impl SolveAccumulator {
                         samples,
                         corr_index,
                         channels,
-                        shared_flags.as_deref(),
+                        shared_flags,
                         normalization,
                         options.channelized,
                     );
@@ -1068,7 +1160,7 @@ impl SolveAccumulator {
                     samples,
                     corr_index,
                     channels.indices,
-                    shared_flags.as_deref().expect("old iterator flags"),
+                    shared_flags.expect("old iterator flags"),
                     point,
                 );
                 accumulations[0].merge(collapsed);
@@ -1086,14 +1178,9 @@ impl SolveAccumulator {
                         || options.gain_type == GainType::T
                         || samples.model.is_some()
                         || point.norm_sqr() == 0.0,
+                    compute_weight: !delay,
                 }
-                .observe(
-                    samples,
-                    corr_index,
-                    shared_flags.as_deref(),
-                    channels,
-                    point,
-                )
+                .observe(samples, corr_index, shared_flags, channels, point)
             };
             if !delay {
                 row_weight += accumulated_weight;
@@ -1239,124 +1326,6 @@ impl SolveAccumulator {
             .unwrap_or_else(|| self.aggregate_time());
         Ok(())
     }
-
-    fn bandpass_centroid(&self, weights: HashMap<AveragedBaseline, f64>) -> f64 {
-        let mut baselines = weights.into_iter().collect::<Vec<_>>();
-        baselines.sort_unstable_by_key(|(baseline, _)| {
-            (
-                baseline.field_id,
-                baseline.data_desc_id,
-                baseline.start_bits,
-                baseline.antennas,
-            )
-        });
-        // SDBList::aggregateTimeCentroid uses absolute epochs. Rounding at
-        // an integration boundary decides which two solutions CASA blends.
-        let mut sum = 0.0;
-        let mut total = 0.0;
-        for buffer in baselines.chunk_by(|(left, _), (right, _)| {
-            (left.field_id, left.data_desc_id, left.start_bits)
-                == (right.field_id, right.data_desc_id, right.start_bits)
-        }) {
-            let mut buffer_sum = 0.0;
-            let mut buffer_total = 0.0;
-            for (baseline, weight) in buffer {
-                let Some(time) = self
-                    .baseline_centroids
-                    .get(baseline)
-                    .map(|time| time.baseline_time())
-                else {
-                    continue;
-                };
-                let weight = f64::from(*weight as f32);
-                buffer_sum += weight * time;
-                buffer_total += weight;
-            }
-            sum += buffer_sum;
-            total += buffer_total;
-        }
-        if total > 0.0 {
-            sum / total
-        } else {
-            self.aggregate_time()
-        }
-    }
-    /// Add `other`'s accumulation, of the same group, to this one before
-    /// [`Self::finalize_for_solve`], as if its samples had been observed
-    /// here: the fragment work units of the MSv2/MSv4 trial accumulate apart
-    /// and merge before the group closes. Sums change order, so results
-    /// agree to rounding, not bitwise.
-    #[cfg(test)]
-    pub(crate) fn merge(&mut self, other: Self) {
-        self.min_time = self.min_time.min(other.min_time);
-        self.max_time = self.max_time.max(other.max_time);
-        for bits in other.unique_time_bits {
-            if self.unique_time_bits.insert(bits) {
-                self.unique_time_sum += f64::from_bits(bits);
-                self.unique_time_count += 1;
-            }
-        }
-        self.total_interval += other.total_interval;
-        self.sample_rows += other.sample_rows;
-        self.field_ids.extend(other.field_ids);
-        self.scan_numbers.extend(other.scan_numbers);
-        self.antenna_ids.extend(other.antenna_ids);
-        self.solution_channels = self.solution_channels.max(other.solution_channels);
-        self.baseline_correlation_counts
-            .extend(other.baseline_correlation_counts);
-        self.attempted |= other.attempted;
-        for (baseline, centroid) in other.baseline_centroids {
-            self.baseline_centroids
-                .entry(baseline)
-                .or_default()
-                .merge(centroid);
-        }
-        if self.receptor_accumulations.len() < other.receptor_accumulations.len() {
-            self.receptor_accumulations
-                .resize_with(other.receptor_accumulations.len(), HashMap::new);
-        }
-        for (mine, theirs) in self
-            .receptor_accumulations
-            .iter_mut()
-            .zip(other.receptor_accumulations)
-        {
-            for (key, channels) in theirs {
-                let entries = mine
-                    .entry(key)
-                    .or_insert_with(|| vec![SolveEdgeAccumulation::default(); channels.len()]);
-                for (entry, accumulation) in entries.iter_mut().zip(channels) {
-                    entry.merge(accumulation);
-                }
-            }
-        }
-    }
-
-    /// Entries the accumulation's sets and maps hold: its state grows with
-    /// the group's distinct times, antennas, baselines and baseline
-    /// correlations, not with its samples.
-    #[cfg(test)]
-    pub(crate) fn state_entries(&self) -> usize {
-        self.unique_time_bits.len()
-            + self.scan_numbers.len()
-            + self.antenna_ids.len()
-            + self.baseline_centroids.len()
-            + self
-                .receptor_accumulations
-                .iter()
-                .flat_map(HashMap::values)
-                .map(Vec::len)
-                .sum::<usize>()
-    }
-
-    /// The mean of the interval's distinct TIMEs (`SDBList::aggregateTime`,
-    /// CASA's TIME when no sample carries weight).
-    pub(crate) fn aggregate_time(&self) -> f64 {
-        if self.unique_time_count > 0 {
-            self.unique_time_sum / self.unique_time_count as f64
-        } else {
-            (self.min_time + self.max_time) / 2.0
-        }
-    }
 }
 
 /// Read one MAIN row's data, flags, model and solve weights, from the row or
@@ -1367,19 +1336,58 @@ impl SolveAccumulator {
 /// the MeasurementSet has WEIGHT_SPECTRUM and SIGMA_SPECTRUM, otherwise from
 /// SIGMA broadcast over channels; σ ≤ 0 gives no weight. WEIGHT and
 /// WEIGHT_SPECTRUM are not read. Pre-applied `calwt` tables then scale them.
-fn read_row_inputs<'a>(
+fn eval_streaming_prior(
+    ms: &MeasurementSet,
+    row: &SelectedSolveRow,
+    correlations: &[i32],
+    preapplied_rows: Option<&PreappliedRows>,
+    batch: (&SolveInputBatch, usize),
+) -> Result<Option<EvaluatedApplyRow>, GainSolveError> {
+    if !preapplied_rows.is_some_and(|rows| rows.data.is_empty()) {
+        return Ok(None);
+    }
+    let raw_data = input_cell(ms, row.row_index, batch, "DATA")?;
+    let raw_flags = input_cell(ms, row.row_index, batch, "FLAG")?;
+    if let Some(prior) = preapplied_rows.and_then(|rows| rows.data_prior.as_ref()) {
+        prior
+            .correct(
+                row.row_index,
+                correlations,
+                raw_data.as_ref(),
+                raw_flags.as_ref(),
+            )
+            .map_err(|source| GainSolveError::PriorCalibrationApply {
+                source: Box::new(source),
+            })
+    } else if preapplied_rows.is_some_and(|rows| rows.share_input_flags) {
+        Ok(
+            crate::execute::shared_channel_flags(raw_flags.as_ref()).map(|flags| {
+                EvaluatedApplyRow {
+                    corrected_data: raw_data.into_owned(),
+                    flags,
+                    model_gains: None,
+                    weight_factors: None,
+                    plot_weights: None,
+                }
+            }),
+        )
+    } else {
+        Ok(None)
+    }
+}
+
+fn read_row_inputs_refs<'a>(
     ms: &'a MeasurementSet,
     row: &SelectedSolveRow,
     preapplied_row: Option<&'a EvaluatedApplyRow>,
-    read_model_column: bool,
+    raw_data: Option<&'a ArrayValue>,
+    raw_flags: Option<&'a ArrayValue>,
+    raw_model: Option<&'a ArrayValue>,
     inputs: (&'a SolveInputBatch, usize),
 ) -> Result<SolveRowInputs<'a>, GainSolveError> {
     let (data, flags) = match preapplied_row {
         Some(preapplied) => (&preapplied.corrected_data, &preapplied.flags),
-        None => (
-            input_cell(ms, row.row_index, inputs, "DATA")?,
-            input_cell(ms, row.row_index, inputs, "FLAG")?,
-        ),
+        None => (raw_data.expect("raw data"), raw_flags.expect("raw flags")),
     };
     let ArrayValue::Complex32(data) = data else {
         return Err(unsupported_shape("DATA", data));
@@ -1393,14 +1401,10 @@ fn read_row_inputs<'a>(
             shape: data.shape().to_vec(),
         });
     }
-    let model = if read_model_column {
-        let model = input_cell(ms, row.row_index, inputs, "MODEL_DATA")?;
-        match model {
-            ArrayValue::Complex32(model) if model.shape() == data.shape() => Some(model),
-            other => return Err(unsupported_shape("MODEL_DATA", other)),
-        }
-    } else {
-        None
+    let model = match raw_model {
+        Some(ArrayValue::Complex32(model)) if model.shape() == data.shape() => Some(model),
+        Some(other) => return Err(unsupported_shape("MODEL_DATA", other)),
+        None => None,
     };
     let mut weights = solve_weights(ms, row.row_index, data.shape(), inputs)?;
     if let Some(factors) = preapplied_row.and_then(|row| row.weight_factors.as_ref()) {
