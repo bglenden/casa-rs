@@ -168,7 +168,7 @@ fn initialized(table: &Table, column: &str) -> MsResult<bool> {
 
 fn check_weight_spectrum(table: &Table, selection: &[usize]) -> MsResult<()> {
     let reader = table.column_accessor(WEIGHT_SPECTRUM)?;
-    for batch in selection.chunks(256) {
+    for batch in selection.chunks(8192) {
         let missing = match reader.array_shapes_uncached(batch) {
             Ok(shapes) => shapes.iter().position(Option::is_none),
             Err(_) => reader

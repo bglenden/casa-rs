@@ -39,6 +39,8 @@ pub(crate) enum KernelKind {
     PredictSingle,
     Residual,
     ResidualSingle,
+    ResidualPredictOnly,
+    ResidualPredictOnlySingle,
     PredictAndGridResidual,
     PredictAndGridResidualSingle,
     LinearCubeResidual,
@@ -59,6 +61,8 @@ impl KernelKind {
             Self::PredictSingle => "predict_single",
             Self::Residual => "residual",
             Self::ResidualSingle => "residual_single",
+            Self::ResidualPredictOnly => "residual_predict_only",
+            Self::ResidualPredictOnlySingle => "residual_predict_only_single",
             Self::PredictAndGridResidual => "predict_and_grid_residual",
             Self::PredictAndGridResidualSingle => "predict_and_grid_residual_single",
             Self::LinearCubeResidual => "linear_cube_residual",
@@ -87,6 +91,16 @@ pub(crate) struct PsoKey {
     /// True for the 28-`u32`/cell interleaved fixed-point layout (`gpols == 4`,
     /// 2+3 terms); compiled out completely for all other PSOs.
     pub ilv28: bool,
+    /// True to cache ramped CF taps in `threadgroup(2)` across
+    /// `gather_simd -> spread` in `residual` and `predict_and_grid_residual`.
+    pub cache_tap: bool,
+    /// True for split `ilv4` (`data`) + `ilv6` (`psf`) fixed-point layout
+    /// (`gpols == 1`, 2(+3) terms).
+    pub ilv46: bool,
+    /// True for 32-bit `uint` grid/model addressing (`grid_floats < 2^31`).
+    pub uint_addr: bool,
+    /// True to clip spread loops tightly to `[uv_clip_low, uv_clip_high)`.
+    pub tiled: bool,
 }
 
 impl PsoKey {
@@ -100,6 +114,10 @@ impl PsoKey {
         single_route: bool,
         fixed_point: bool,
         ilv28: bool,
+        cache_tap: bool,
+        ilv46: bool,
+        uint_addr: bool,
+        tiled: bool,
     ) -> Self {
         let fc_gpols = match gpols {
             1 => 1,
@@ -111,15 +129,24 @@ impl PsoKey {
             2 => 2,
             _ => 0,
         };
+        let is_single_route = fc_gpols == 1 && single_route;
         Self {
             kind,
             gpols: fc_gpols,
             nterms: fc_nterms,
             ramped,
             half_plane,
-            single_route: fc_gpols == 1 && single_route,
+            single_route: is_single_route,
             fixed_point,
             ilv28: fixed_point && ilv28,
+            cache_tap: cache_tap
+                && matches!(
+                    kind,
+                    KernelKind::Residual | KernelKind::PredictAndGridResidual
+                ),
+            ilv46: fixed_point && !ilv28 && is_single_route && ilv46,
+            uint_addr,
+            tiled,
         }
     }
 }
@@ -154,6 +181,7 @@ pub(crate) struct Device {
     pub publish_fp: Pipeline,
     pub fp_to_twosum: Pipeline,
     pub ilv28_to_twosum: Pipeline,
+    pub ilv46_to_twosum: Pipeline,
 }
 
 // SAFETY: Metal documents `MTLDevice`, `MTLCommandQueue` and
@@ -225,6 +253,7 @@ impl Device {
             publish_fp: pipeline("publish_fixed_to_f32"),
             fp_to_twosum: pipeline("fixed_to_twosum"),
             ilv28_to_twosum: pipeline("ilv28_to_twosum"),
+            ilv46_to_twosum: pipeline("ilv46_to_twosum"),
             library,
             pipelines: RwLock::new(HashMap::new()),
             device,
@@ -260,8 +289,12 @@ impl Device {
         let single_route = key.single_route;
         let fixed_point = key.fixed_point;
         let ilv28 = key.ilv28;
+        let cache_tap = key.cache_tap;
+        let ilv46 = key.ilv46;
+        let uint_addr = key.uint_addr;
+        let tiled = key.tiled;
         // SAFETY: each pointer refers to a stack value of the exact Metal type
-        // matching `[[function_constant(0..=6)]]` in `kernels.metal`; Metal
+        // matching `[[function_constant(0..=10)]]` in `kernels.metal`; Metal
         // copies the value during the call.
         unsafe {
             constants.setConstantValue_type_atIndex(
@@ -298,6 +331,26 @@ impl Device {
                 NonNull::from(&ilv28).cast(),
                 MTLDataType::Bool,
                 6,
+            );
+            constants.setConstantValue_type_atIndex(
+                NonNull::from(&cache_tap).cast(),
+                MTLDataType::Bool,
+                7,
+            );
+            constants.setConstantValue_type_atIndex(
+                NonNull::from(&ilv46).cast(),
+                MTLDataType::Bool,
+                8,
+            );
+            constants.setConstantValue_type_atIndex(
+                NonNull::from(&uint_addr).cast(),
+                MTLDataType::Bool,
+                9,
+            );
+            constants.setConstantValue_type_atIndex(
+                NonNull::from(&tiled).cast(),
+                MTLDataType::Bool,
+                10,
             );
         }
         let name = key.kind.function_name();

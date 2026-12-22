@@ -7,12 +7,14 @@
 //! cell): `FT[VP₁ · VP₂]` for imaging and `FT[PB₁ · PB₂]` for the weight
 //! image, both built on a screen covering the image field at the
 //! convolution-function size, quarter-cropped, support-searched on the
-//! weight plane, normalised over the support, cropped again and Lanczos
-//! resampled to ten fine offsets per cell. Every pair of a window grids
-//! with the widest pair's support: `MosaicFT` hands `sectgmosd2` and the
-//! degridders `max(convSupportPlanes_p)` for every row, though each pair
-//! is normalised over its own. The pointing enters only through the per-row
-//! phase gradient ([`ConvolutionFunctionSet::pointing_ramp`]).
+//! weight plane, normalised over the weight support, cropped again and
+//! Lanczos resampled to ten fine offsets per cell. Weight cells keep the
+//! widest pair's weight support (`max(convSupportPlanes_p)`), while imaging
+//! and conjugate cells trim their outer near-zero taps to the smallest
+//! symmetric support whose primary beam stays within 0.001 relative error at
+//! the pointing centre and in NRMS down to 20% of the beam peak. The pointing
+//! enters only through the per-row phase gradient
+//! ([`ConvolutionFunctionSet::pointing_ramp`]).
 //!
 //! A dish class's voltage pattern is a [`PrimaryBeam`]: the annular Airy
 //! aperture `findAntennaSizes` builds per dish diameter ([`AiryDish`]), or
@@ -32,8 +34,8 @@ pub use simple::SimpleMosaicScreens;
 
 use cells::FrequencyCells;
 use screen::{
-    LANCZOS_A, PairLattices, conjugate_side, finish_pair, screen_pair,
-    simulator_weight_plane_support, transform_pair, weight_plane_support,
+    LANCZOS_A, PairLattices, conjugate_side, finish_pair, max_imaging_half_support, screen_pair,
+    simulator_weight_plane_support, transform_pair, trim_imaging_support, weight_plane_support,
 };
 
 use crate::convolution::{
@@ -489,14 +491,14 @@ impl MosaicPb {
         let lattices = pairs
             * (layout.cell_count
                 * (2 * lattice * lattice * size_of::<Complex32>() + size_of::<PairLattices>())
-                + layout.cells.len()
-                    * (size_of::<(usize, usize, Vec<PairLattices>)>() + size_of::<usize>()));
+                + layout.cells.len() * (size_of::<ScreenedPair>() + size_of::<usize>()));
         let products = 2 * conv * (conv * size_of::<Complex32>() + size_of::<f32>());
         let tables = dishes.len() * (BeamPattern::BYTES as usize + size_of::<(BeamPattern, f64)>());
         Ok(
             (tables + conv * conv * size_of::<Complex64>() + products + lattices) as u64
                 + frequency_cell_bytes(&layout.cells)
                 + casa_fft::planning_bytes::<f64>(conv * conv)
+                + casa_fft::planning_bytes::<f64>(lattice * lattice)
                 + MuellerRouting::MAXIMUM_BYTES,
         )
     }
@@ -681,14 +683,24 @@ impl MosaicPb {
                         }
                     };
                     window_support[window_index] = window_support[window_index].max(support);
-                    screened.push((window_index, support, lattices));
+                    screened.push(ScreenedPair {
+                        window_index,
+                        weight_support: support,
+                        imaging_support: support,
+                        lattices,
+                    });
                 }
             }
         }
         // `conjSupport`: every pair of a window takes the support widened
         // by the root of the window's largest `ν_c/ν`, when that is wider.
         let mut ratios = Vec::new();
-        for (window, support) in cells.iter().zip(&mut window_support) {
+        let mut window_max_ratio = vec![f64::NEG_INFINITY; cells.len()];
+        for ((window, support), max_ratio) in cells
+            .iter()
+            .zip(&mut window_support)
+            .zip(&mut window_max_ratio)
+        {
             let mut largest = f64::NEG_INFINITY;
             for &frequency_hz in &window.frequencies_hz {
                 if let Some(conjugate) = rules.conjugate_hz(image_frequency_hz, frequency_hz)? {
@@ -696,10 +708,45 @@ impl MosaicPb {
                     largest = largest.max(conjugate / frequency_hz);
                 }
             }
+            *max_ratio = largest;
             let conjugate = (*support as f64 * largest.sqrt() / 2.0) as usize * 2;
             if largest.is_finite() && conjugate > *support {
                 *support = conjugate;
             }
+        }
+        // Trim each pair's imaging half-support against its highest-frequency
+        // lattice, reusing `screen` (`16 * lattice² >= 2 * lattice²`) with no
+        // extra image buffer allocation.
+        let mut inv_fft = PlaneFft::<f64>::new([lattice, lattice], true)?;
+        let (ref_buf, rest) = screen.split_at_mut(lattice * lattice);
+        let work_buf = &mut rest[..lattice * lattice];
+        for pair in &mut screened {
+            let win_support = window_support[pair.window_index];
+            let crop = (2 * (win_support + 2)).min(lattice);
+            let max_h = max_imaging_half_support(crop, win_support);
+            let widest = pair
+                .lattices
+                .iter()
+                .zip(&cells[pair.window_index].frequencies_hz)
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .expect("a window has a cell")
+                .0;
+            let mut imaging_support = trim_imaging_support(
+                &widest.imaging,
+                lattice,
+                max_h,
+                &mut inv_fft,
+                ref_buf,
+                work_buf,
+            )?;
+            let largest = window_max_ratio[pair.window_index];
+            if largest.is_finite() {
+                let conjugate = (imaging_support as f64 * largest.sqrt() / 2.0) as usize * 2;
+                if conjugate > imaging_support {
+                    imaging_support = conjugate.min(max_h);
+                }
+            }
+            pair.imaging_support = imaging_support;
         }
         Ok(MosaicScreens {
             dishes,
@@ -743,6 +790,18 @@ fn frequency_cell_bytes(windows: &Vec<FrequencyCells>) -> u64 {
             .sum::<usize>()) as u64
 }
 
+/// One dish-class pair's screened lattices for one spectral window.
+#[derive(Debug)]
+struct ScreenedPair {
+    window_index: usize,
+    /// Support found on the pair's weight plane (`supportAndNormalizeLatt`).
+    weight_support: usize,
+    /// Trimmed symmetric half-support for the pair's imaging and conjugate cells.
+    imaging_support: usize,
+    /// Quarter-cropped lattices at every beam frequency of the window.
+    lattices: Vec<PairLattices>,
+}
+
 /// A mosaic set's beam products transformed on their screens and cropped
 /// to their lattices, with each window's support, before their cells are
 /// cut and resampled ([`MosaicPb::screens`], [`Self::finish`]).
@@ -751,11 +810,11 @@ pub struct MosaicScreens {
     dishes: usize,
     windows: Vec<FrequencyCells>,
     cell_count: usize,
-    /// Per dish pair and window: the window, the pair's support and its
-    /// lattices at every beam frequency.
-    screened: Vec<(usize, usize, Vec<PairLattices>)>,
+    /// Per dish pair and window: the window, weight and trimmed imaging
+    /// supports, and its lattices at every beam frequency.
+    screened: Vec<ScreenedPair>,
     /// Per window: the widest pair's support, which `conjSupport` may have
-    /// widened; every pair of the window grids with it.
+    /// widened; every pair's weight cell keeps it.
     window_support: Vec<usize>,
     /// Per frequency cell, in cell order: `ν_c/ν` under
     /// [`MosaicRules::TcleanConjugateBeams`]; empty otherwise.
@@ -771,12 +830,12 @@ impl MosaicScreens {
     /// The support each dish pair finds on its weight plane, per pair (in
     /// key order) and window: what CASA logs as "convolution function
     /// support", before every pair of a window takes the widest
-    /// ([`MosaicPb::half_support`]).
+    /// ([`MosaicPb::max_half_support`]).
     #[must_use]
     pub fn found_supports(&self) -> Vec<usize> {
         self.screened
             .iter()
-            .map(|(_, support, _)| *support)
+            .map(|pair| pair.weight_support)
             .collect()
     }
 
@@ -786,40 +845,53 @@ impl MosaicScreens {
         (self
             .screened
             .iter()
-            .map(|(_, _, lattices)| {
-                lattices.capacity() * size_of::<PairLattices>()
-                    + lattices
+            .map(|pair| {
+                pair.lattices.capacity() * size_of::<PairLattices>()
+                    + pair
+                        .lattices
                         .iter()
-                        .map(|pair| {
-                            (pair.imaging.capacity() + pair.weight.capacity())
+                        .map(|lattice| {
+                            (lattice.imaging.capacity() + lattice.weight.capacity())
                                 * size_of::<Complex32>()
                         })
                         .sum::<usize>()
             })
             .sum::<usize>()
-            + self.screened.capacity() * size_of::<(usize, usize, Vec<PairLattices>)>()
+            + self.screened.capacity() * size_of::<ScreenedPair>()
             + self.window_support.capacity() * size_of::<usize>()
             + self.ratios.capacity() * size_of::<f64>()) as u64
             + frequency_cell_bytes(&self.windows)
             + self.mueller.bytes()
     }
 
-    /// Bytes [`Self::finish`] allocates beside the screens: the imaging,
-    /// weight and conjugate cells it cuts from them, which the set keeps
-    /// ([`MosaicPb::resident_bytes`]), one cell's crop and resampling (and
-    /// its conjugate's) at a time, and the corrections.
+    /// Bytes [`Self::finish`] allocates beside the screens: the trimmed
+    /// imaging (and conjugate) cells plus the full-support weight cells it
+    /// cuts from them, which the set keeps ([`MosaicPb::resident_bytes`]),
+    /// one cell's crop and resampling (and its conjugate's) at a time, and
+    /// the corrections.
+    ///
+    /// Counting law delta from packing imaging cells at `window_support`:
+    /// each pair saves
+    /// `len(lattices) * 121 * ((2w+1)² - (2i+1)²) * 8` bytes,
+    /// where `w` is the window weight half-support and `i <= w` is the
+    /// trimmed imaging half-support (conjugate cells retain `w` because
+    /// resampling by `ν_c/ν > 1` widens their support).
     #[must_use]
     pub fn kernel_bytes(&self) -> u64 {
-        let kinds = if self.ratios.is_empty() { 2 } else { 3 };
+        let has_conjugate = !self.ratios.is_empty();
+        let kinds = 2 + usize::from(has_conjugate);
+        let weight_kinds = 1 + u64::from(has_conjugate);
         let cells = self
             .screened
             .iter()
-            .map(|(window_index, _, lattices)| {
-                let half =
-                    u16::try_from(self.window_support[*window_index]).expect("support fits u16");
-                kinds
-                    * lattices.len() as u64
-                    * dense_cell_bytes(1, MOSAIC_OVERSAMPLING, [half, half])
+            .map(|pair| {
+                let weight_half = u16::try_from(self.window_support[pair.window_index])
+                    .expect("support fits u16");
+                let imaging_half = u16::try_from(pair.imaging_support).expect("support fits u16");
+                pair.lattices.len() as u64
+                    * (dense_cell_bytes(1, MOSAIC_OVERSAMPLING, [imaging_half, imaging_half])
+                        + weight_kinds
+                            * dense_cell_bytes(1, MOSAIC_OVERSAMPLING, [weight_half, weight_half]))
             })
             .sum::<u64>();
         let crop = self
@@ -851,7 +923,9 @@ impl MosaicScreens {
 
     /// The second stage of building the cells: crop every pair of a window
     /// to the widest pair's `2(support + 2)`, normalise each over its own
-    /// support, resample, and form the corrections.
+    /// weight support, resample, pack imaging (and conjugate) cells at each
+    /// pair's trimmed support and weight cells at the window's weight support,
+    /// and form the corrections.
     ///
     /// # Errors
     ///
@@ -859,10 +933,6 @@ impl MosaicScreens {
     /// convolution-function integral.
     pub fn finish(self) -> Result<MosaicPb, OperatorError> {
         let planes = pair_planes(self.dishes);
-        // `findConvFunction` crops every pair of a window to the widest
-        // pair's `2(support + 2)`; each pair is normalised over its own
-        // support. Both machines' `MosaicFT` grids every row with the
-        // widest (`convSupport = max(convSupportPlanes_p)`).
         let mut imaging = Vec::with_capacity(planes * self.cell_count);
         let mut weight = Vec::with_capacity(planes * self.cell_count);
         let mut conjugate = Vec::with_capacity(if self.ratios.is_empty() {
@@ -871,8 +941,8 @@ impl MosaicScreens {
             planes * self.cell_count
         });
         let max_half_support = self.window_support.iter().copied().max().unwrap_or(0);
-        for (window_index, support, lattices) in &self.screened {
-            let taps = self.window_support[*window_index];
+        for pair in &self.screened {
+            let taps = self.window_support[pair.window_index];
             let crop = self.crop(taps);
             // The older machine permits a six-pixel crop. Its Lanczos
             // resampler yields a zero convolution on that crop.
@@ -888,12 +958,12 @@ impl MosaicScreens {
                     reason: "the conjugate beams widen the mosaic support past its screen; use a larger image",
                 });
             }
-            let first = self.windows[*window_index].first;
-            for (index, lattice_pair) in lattices.iter().enumerate() {
+            let first = self.windows[pair.window_index].first;
+            for (index, lattice_pair) in pair.lattices.iter().enumerate() {
                 let cells = finish_pair(
                     lattice_pair,
                     self.lattice,
-                    (*support, crop, taps),
+                    (pair.weight_support, crop, pair.imaging_support, taps),
                     self.ratios.get(first + index).copied(),
                 )?;
                 imaging.push(cells.imaging);
@@ -949,7 +1019,8 @@ impl MosaicPb {
             .map(|window| window.frequencies_hz.as_slice())
     }
 
-    /// Half support of the cell `key` names.
+    /// Half support of the imaging cell `key` names. Weight cells keep the
+    /// window's widest weight-plane support ([`Self::max_half_support`]).
     #[must_use]
     pub fn half_support(&self, key: CfKey) -> u16 {
         self.imaging[self.index(key)].support()[0] / 2
@@ -1045,6 +1116,16 @@ impl ConvolutionFunctionSet for MosaicPb {
 
     fn max_half_support(&self) -> [u16; 2] {
         [self.max_half_support; 2]
+    }
+
+    fn placement_half_support(&self, key: CfKey, _hold: &mut CellHold) -> [u16; 2] {
+        let index = self.index(key);
+        let imaging = self.imaging[index].support()[0] / 2;
+        let half = self
+            .weight
+            .get(index)
+            .map_or(imaging, |weight| imaging.max(weight.support()[0] / 2));
+        [half; 2]
     }
 
     fn weight_taps<'s>(&'s self, key: CfKey, _hold: &'s mut CellHold) -> Option<TapLayout<'s>> {

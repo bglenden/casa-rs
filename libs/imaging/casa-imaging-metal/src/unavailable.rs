@@ -38,6 +38,49 @@ pub struct CommandToken {
 /// Host parallel loop callback: invokes `body(index)` for each `0..count`.
 pub type ParallelFor<'a> = &'a (dyn Fn(usize, &(dyn Fn(usize) + Sync)) + Sync);
 
+/// Runtime specialization and UV-tiling knobs for [`MetalBackend`] (no-op on
+/// hosts without Metal).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MetalTuning {
+    /// Square UV-tile side length in complex cells (`0` disables UV-tiling).
+    pub tile_dim: u32,
+    /// Minimum per-plane active `lo` byte size before UV-tiling activates.
+    pub tile_threshold_bytes: u64,
+    /// Target active `lo` bytes per concurrent UV-tile wave in SLC.
+    pub slc_wave_bytes: u64,
+    /// Minimum samples in a large-support table bucket before `(table, fine)`
+    /// sub-bucketing (`usize::MAX` disables sub-bucketing).
+    pub fine_bucket_min_len: usize,
+    /// Enable `threadgroup float2` CF-tap caching in `residual` and
+    /// `predict_and_grid_residual`.
+    pub enable_cache_tap: bool,
+    /// Enable split `ilv4` (`data`) + `ilv6` (`psf`) cell-interleaved layout.
+    pub enable_ilv46: bool,
+    /// Enable 32-bit `uint` grid addressing when `grid_floats < 2^31`.
+    pub enable_uint_addr: bool,
+}
+
+impl Default for MetalTuning {
+    fn default() -> Self {
+        Self {
+            tile_dim: 256,
+            tile_threshold_bytes: 32 * 1024 * 1024,
+            slc_wave_bytes: 5 * 1024 * 1024,
+            fine_bucket_min_len: 4096,
+            enable_cache_tap: true,
+            enable_ilv46: true,
+            enable_uint_addr: true,
+        }
+    }
+}
+
+/// Exact worst-case extra device bytes allocated for `slot.tile_order` across
+/// all ring slots when UV-tiling is active on supports `<= tile_dim`.
+#[must_use]
+pub const fn uv_tile_order_max_bytes() -> u64 {
+    (crate::RING * crate::MAX_SUB * 4 * size_of::<u32>()) as u64
+}
+
 /// The Metal gridding backend; this host has no Metal, so
 /// [`MetalBackend::new`] always fails with [`DeviceFailure::Unavailable`].
 pub struct MetalBackend {
@@ -109,6 +152,12 @@ impl MetalBackend {
     /// Unreachable: no backend exists on this host.
     #[must_use]
     pub fn with_deferred_grid_completion(self) -> Self {
+        match self.never {}
+    }
+
+    /// Unreachable: no backend exists on this host.
+    #[must_use]
+    pub fn with_tuning(self, _tuning: MetalTuning) -> Self {
         match self.never {}
     }
 

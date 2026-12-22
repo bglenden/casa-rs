@@ -24,7 +24,7 @@ use casa_imaging_products::{
 use casa_imaging_runtime::pass::{
     BackendChoice, BoundedSource, CHUNK_PLACEMENTS, Cancel, CubeWeightStore, MajorCyclePass,
     MeasuredRowWork, MetalPassCache, ModelPreparation, PassError, PassSummary, Residency,
-    VisibilitySink, WaveDemand, WeightCache, WorkerTeams, model_uses_half_plane, needs_row_work,
+    VisibilitySink, WaveDemand, WorkerTeams, model_uses_half_plane, needs_row_work,
     row_work_pass_bytes, run_major_cycle_with_metal_cache, run_row_work_pass,
 };
 use casa_imaging_runtime::{
@@ -54,8 +54,9 @@ pub(crate) use helpers::pass_domains;
 #[cfg(test)]
 pub(crate) use helpers::plane_bounds;
 use helpers::{
-    domain_scales, initial_modes, kept_weight_bytes, next_masks, open_domains, plane_bounds_for,
-    write_pass, writes_initially,
+    KeptWeights, cache_headroom_bytes, domain_scales, initial_modes, log_kept_weight_plan,
+    next_masks, open_domains, plan_kept_weights, plane_bounds_for, reserve_kept_weights,
+    resolve_kept_weights, write_pass, writes_initially,
 };
 pub(crate) use separate_psf::{SeparatePsf, form as form_separate_psf};
 mod seeding;
@@ -221,8 +222,9 @@ struct Run<'a> {
     /// normal state and model), held while it lives.
     retained: Reservation,
     /// The imaging weights the run keeps for its samples across passes,
-    /// with their charge, once a pass has admitted them ([`Run::keep_weights`]).
-    kept_weights: Option<(WeightCache, Reservation)>,
+    /// reserved once after weighting and promoted lazily on the first
+    /// single-wave pass ([`resolve_kept_weights`]).
+    kept_weights: Option<KeptWeights>,
     /// The first pass's gridding work by anchor row of each region-split
     /// domain, and its work in each mode when a row-work pass measured it,
     /// with their charge: passes cut their strips to equal shares of it
@@ -612,6 +614,15 @@ impl<'a> Run<'a> {
         };
         let reseed = seeding::reseed_response(inputs.start_model.as_ref(), inputs.image_response);
         let replaces_cube_model = reseed.is_some() || inputs.mvc.is_some();
+        let demand_free = free_memory(&host, &policy);
+        let kept_plan = plan_kept_weights(
+            problem,
+            &domains,
+            source.maximum_block().channels(),
+            demand_free,
+        );
+        log_kept_weight_plan(&kept_plan, demand_free);
+        let kept_bytes = kept_plan.admitted();
         let demand = SetupDemand {
             problem,
             domains: &domains,
@@ -641,16 +652,10 @@ impl<'a> Run<'a> {
             weight_image,
             minor,
             refresh,
-            kept_weights: kept_weight_bytes(
-                problem,
-                &domains,
-                source.maximum_block().channels(),
-                free_memory(&host, &policy),
-            )
-            .map_or(0, |(_, bytes)| bytes),
+            kept_weights: kept_bytes.map_or(0, |(_, bytes)| bytes),
             products: inputs.products.0,
             source: inputs.products.1,
-            free: free_memory(&host, &policy),
+            free: demand_free,
         };
         let cancel = inputs.cancel;
         let (choice, unraised) =
@@ -677,7 +682,7 @@ impl<'a> Run<'a> {
             spare / 2
         };
         let usable_spare = spare.saturating_sub(for_residency);
-        let cache_headroom = (usable_spare * 3 / 4).min(demand_free / 2);
+        let cache_headroom = cache_headroom_bytes(usable_spare);
         source.admit_cache(&host, &policy, cache_headroom, &mut spare)?;
         let raised = unraised.saturating_sub(spare);
         let streaming = teams.streaming();
@@ -695,6 +700,15 @@ impl<'a> Run<'a> {
             "imaging weights: {} workers, {:.2} s",
             streaming.workers(),
             started.elapsed().as_secs_f64()
+        );
+        // Claim the kept-weights reservation once weighting drops its
+        // density-pass transient and before `cube_state` sizes its cache.
+        let kept_weights = reserve_kept_weights(
+            kept_bytes,
+            cube_weights.is_some(),
+            &host,
+            &policy,
+            demand_free,
         );
         // The minor cycles, the widest team, access the cube state's planes.
         let cube = channel_local
@@ -749,7 +763,7 @@ impl<'a> Run<'a> {
             start_model_flux: Vec::new(),
             weight_image,
             retained: facet_weights,
-            kept_weights: None,
+            kept_weights,
             row_work: None,
             metal_cache: None,
             keep_metal_cache: false,
@@ -1102,30 +1116,6 @@ impl<'a> Run<'a> {
         })
     }
 
-    /// Keep the imaging weights of every sample across passes (#659) when a
-    /// single-wave pass places one image domain's rows a channel at a time
-    /// and the slots, four bytes per selected (row, channel), take at most a
-    /// sixteenth of the free memory; charged before they are allocated.
-    /// Wider runs weigh every pass.
-    fn keep_weights(&self, residency: Residency) -> Option<(WeightCache, Reservation)> {
-        if residency != Residency::All || self.cube_weights.is_some() {
-            return None;
-        }
-        let (samples, bytes) = kept_weight_bytes(
-            self.problem,
-            &self.domains,
-            self.source.maximum_block().channels(),
-            free_memory(&self.host, &self.policy),
-        )?;
-        let charge = casa_imaging_runtime::OwnerBytes {
-            visibilities: bytes,
-            ..Default::default()
-        }
-        .admit(&self.host, &self.policy, "kept imaging weights")
-        .ok()?;
-        Some((WeightCache::new(samples), charge))
-    }
-
     /// Measure each region-split domain's gridding work by anchor row before
     /// the first pass, over a traversal of flags and weights only
     /// ([`run_row_work_pass`]), so that the first pass cuts balanced strips
@@ -1212,9 +1202,11 @@ impl<'a> Run<'a> {
             chunk_placements,
             chunk_sets,
         } = plan;
-        if self.kept_weights.is_none() {
-            self.kept_weights = self.keep_weights(residency);
-        }
+        resolve_kept_weights(
+            &mut self.kept_weights,
+            residency,
+            self.cube_weights.is_some(),
+        );
         let has_w_kernels = self
             .problem
             .science()
@@ -1276,7 +1268,7 @@ impl<'a> Run<'a> {
             native_spacing_hz: self.native_spacing_hz,
             backend: self.backend,
             metal_stage_timing: self.metal_stage_timing,
-            weights: self.kept_weights.as_ref().map(|(cache, _)| cache),
+            weights: self.kept_weights.as_ref().and_then(KeptWeights::cache),
             cube_weights: self.cube_weights.as_ref(),
             chunk_placements,
             chunk_sets,

@@ -976,13 +976,13 @@ impl SpectralResampler {
             return Ok(());
         };
         if stored_cube.is_none()
-            && self.try_place_direct_uniform(
+            && self.try_place_uniform(
                 cf,
                 operator,
                 weighting,
                 row,
                 npol,
-                (narrow_scale, slots),
+                (narrow_scale, slots, density_axis.as_ref()),
                 &mut placing,
                 &mut sample,
             )

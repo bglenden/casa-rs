@@ -226,6 +226,19 @@ pub fn calibrator_images(
     )
     .map_err(invalid)?;
     let mut sum = 0.;
+    const MAX_BUFFERED_IMAGE_BYTES: usize = 256 * 1024 * 1024;
+    let constant_jy = match (cube, &flux) {
+        (false, ImageFlux::Constant(Some(jy))) => Some(*jy),
+        _ => None,
+    };
+    let fuse_scale = constant_jy.is_some()
+        && input_pixels.len() == 1
+        && nx
+            .checked_mul(ny)
+            .and_then(|v| v.checked_mul(planes))
+            .and_then(|v| v.checked_mul(std::mem::size_of::<f32>()))
+            .is_some_and(|bytes| bytes <= MAX_BUFFERED_IMAGE_BYTES);
+    let mut buffered_tiles = Vec::new();
     for (channel, pixel) in input_pixels.into_iter().enumerate() {
         // ImageRegrid keeps endpoint pixels in the unmasked output cube.
         let pixel = (pixel as f32).clamp(0., (channels - 1) as f32);
@@ -259,39 +272,29 @@ pub fn calibrator_images(
                     if !cube && intensity == Some(pol) {
                         sum += pixels.iter().copied().map(f64::from).sum::<f64>();
                     }
-                    staged
-                        .put_slice(&pixels, &[x, y, pol, channel])
-                        .map_err(invalid)?;
+                    if fuse_scale {
+                        buffered_tiles.push((x, y, pol, pixels));
+                    } else {
+                        staged
+                            .put_slice(&pixels, &[x, y, pol, channel])
+                            .map_err(invalid)?;
+                    }
                 }
             }
         }
     }
     let sum = f64::from(sum as f32);
-    let mut scales = None;
-    let mut scalar_flux = None;
-    if !cube {
-        match flux {
-            ImageFlux::Constant(Some(jy)) => {
-                scale_image(
-                    &mut staged,
-                    [nx, ny, planes],
-                    tile,
-                    normalization(jy, sum)? as f32,
-                )?;
-                scalar_flux = Some(jy);
-            }
-            ImageFlux::Constant(None) => {}
-            ImageFlux::PerChannel(fluxes) => {
-                scales = Some(match fluxes {
-                    Some(fluxes) => fluxes
-                        .into_iter()
-                        .map(|jy| normalization(jy, sum))
-                        .collect::<MsResult<_>>()?,
-                    None => vec![1.; frequencies.samples.len()],
-                });
-            }
-        }
-    }
+    let (scales, scalar_flux) = finish_image_flux(
+        cube,
+        flux,
+        sum,
+        &mut staged,
+        [nx, ny, planes],
+        tile,
+        fuse_scale,
+        buffered_tiles,
+        frequencies.samples.len(),
+    )?;
     staged.save().map_err(invalid)?;
     drop(staged);
     let mut models = Vec::new();
@@ -344,6 +347,50 @@ fn cube_frame_ratio(
     Ok(MFrequency::new(1., from)
         .convert_to(to, &frame)
         .map_or(1., |frequency| frequency.hz()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_image_flux(
+    cube: bool,
+    flux: ImageFlux,
+    sum: f64,
+    staged: &mut PagedImage<f32>,
+    dims: [usize; 3],
+    tile: [usize; 2],
+    fuse_scale: bool,
+    buffered_tiles: Vec<(usize, usize, usize, ndarray::ArrayD<f32>)>,
+    sample_count: usize,
+) -> MsResult<(Option<Vec<f64>>, Option<f64>)> {
+    if cube {
+        return Ok((None, None));
+    }
+    match flux {
+        ImageFlux::Constant(Some(jy)) => {
+            let scale = normalization(jy, sum)? as f32;
+            if fuse_scale {
+                for (x, y, pol, mut pixels) in buffered_tiles {
+                    pixels.mapv_inplace(|value| value * scale);
+                    staged
+                        .put_slice(&pixels, &[x, y, pol, 0])
+                        .map_err(invalid)?;
+                }
+            } else {
+                scale_image(staged, dims, tile, scale)?;
+            }
+            Ok((None, Some(jy)))
+        }
+        ImageFlux::Constant(None) => Ok((None, None)),
+        ImageFlux::PerChannel(fluxes) => {
+            let scales = match fluxes {
+                Some(fluxes) => fluxes
+                    .into_iter()
+                    .map(|jy| normalization(jy, sum))
+                    .collect::<MsResult<_>>()?,
+                None => vec![1.; sample_count],
+            };
+            Ok((Some(scales), None))
+        }
+    }
 }
 
 fn scale_image(

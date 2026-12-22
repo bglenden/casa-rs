@@ -227,11 +227,30 @@ impl VisibilityModels {
         previous: Option<ArrayD<Complex32>>,
         uvw_cell: Option<&ArrayValue>,
     ) -> Result<Option<ArrayD<Complex32>>, GainSolveError> {
+        self.predict_scratch_with_uvw(ms, row, correlations, flags, previous, uvw_cell, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn predict_scratch_with_uvw(
+        &self,
+        ms: &MeasurementSet,
+        row: usize,
+        correlations: &[i32],
+        flags: &ArrayD<bool>,
+        previous: Option<ArrayD<Complex32>>,
+        uvw_cell: Option<&ArrayValue>,
+        uvw_override: Option<[f64; 3]>,
+    ) -> Result<Option<ArrayD<Complex32>>, GainSolveError> {
         match self.rows.get(&row) {
-            Some(row) => {
-                self.models
-                    .predict_model(ms, row, correlations, (flags, previous), true, uvw_cell)
-            }
+            Some(row) => self.models.predict_model_with_uvw(
+                ms,
+                row,
+                correlations,
+                (flags, previous),
+                true,
+                uvw_cell,
+                uvw_override,
+            ),
             None => Ok(None),
         }
     }

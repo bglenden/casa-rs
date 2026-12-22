@@ -21,9 +21,9 @@ use super::rflag::{
 use super::rflag_fast::merge_rflag_histograms;
 use super::tfcrop::median_in_place;
 use super::tile_scan::{
-    BitGrid, CompactFlagUpdate, PackedBlock, ScanEvent, build_compact_flag_update,
-    dispatch_active_groups, extend_bitpacked_baseline, probe_packed_complex32,
-    resolve_spw_channels, visit_packed_blocks, write_compact_updates,
+    BitGrid, CompactFlagUpdate, PackedBlock, ScanEvent, adaptive_tile_scan_block_rows,
+    build_compact_flag_update, count_true_bools, dispatch_active_groups, extend_bitpacked_baseline,
+    probe_packed_complex32, resolve_spw_channels, visit_packed_blocks_sized, write_compact_updates,
 };
 use super::{
     ChangeSet, ChannelSelection, FieldSpwKey, FlagDataRequest, FlagSummary, FlaggingError,
@@ -239,17 +239,23 @@ impl Pass1GroupState {
             .as_ref()
             .map_or(self.n_chan, Vec::len);
         let ring_idx = (t % self.ring_cap) * n_sel_corr * n_sel_chan;
-        for (ci, &c) in self.meta.corrs.iter().enumerate() {
-            let dst = ring_idx + ci * n_sel_chan;
-            if let Some(chans) = &self.meta.selected_chans {
-                for (ki, &k) in chans.iter().enumerate() {
-                    self.ring_data[dst + ki] = block.vis(row_slot, c, k);
-                    self.ring_flags[dst + ki] = block.flag(row_slot, c, k);
+        if let Some(chans) = &self.meta.selected_chans {
+            for (ki, &k) in chans.iter().enumerate() {
+                for (ci, &c) in self.meta.corrs.iter().enumerate() {
+                    let dst = ring_idx + ci * n_sel_chan + ki;
+                    self.ring_data[dst] = block.vis(row_slot, c, k);
+                    self.ring_flags[dst] = block.flag(row_slot, c, k);
                 }
-            } else {
-                for k in 0..self.n_chan {
-                    self.ring_data[dst + k] = block.vis(row_slot, c, k);
-                    self.ring_flags[dst + k] = block.flag(row_slot, c, k);
+            }
+        } else {
+            let (d_row, f_row) = block.row_slices(row_slot);
+            let n_corr = block.n_corr;
+            for k in 0..self.n_chan {
+                let row_off = k * n_corr;
+                for (ci, &c) in self.meta.corrs.iter().enumerate() {
+                    let dst = ring_idx + ci * n_sel_chan + k;
+                    self.ring_data[dst] = d_row[row_off + c];
+                    self.ring_flags[dst] = f_row[row_off + c];
                 }
             }
         }
@@ -524,19 +530,25 @@ impl Pass2GroupState {
         self.ring_ms_row[slot] = ms_row;
         let row_stride = self.n_corr * n_sel_chan;
         let base = slot * row_stride;
-        for c in 0..self.n_corr {
-            let dst = base + c * n_sel_chan;
-            if let Some(chans) = &self.meta.selected_chans {
-                for (ki, &k) in chans.iter().enumerate() {
-                    self.ring_data[dst + ki] = block.vis(row_slot, c, k);
-                    self.ring_orig[dst + ki] = block.flag(row_slot, c, k);
-                    self.ring_mod[dst + ki] = false;
+        if let Some(chans) = &self.meta.selected_chans {
+            for (ki, &k) in chans.iter().enumerate() {
+                for c in 0..self.n_corr {
+                    let dst = base + c * n_sel_chan + ki;
+                    self.ring_data[dst] = block.vis(row_slot, c, k);
+                    self.ring_orig[dst] = block.flag(row_slot, c, k);
+                    self.ring_mod[dst] = false;
                 }
-            } else {
-                for k in 0..self.n_chan {
-                    self.ring_data[dst + k] = block.vis(row_slot, c, k);
-                    self.ring_orig[dst + k] = block.flag(row_slot, c, k);
-                    self.ring_mod[dst + k] = false;
+            }
+        } else {
+            let (d_row, f_row) = block.row_slices(row_slot);
+            let n_corr = self.n_corr;
+            for k in 0..self.n_chan {
+                let row_off = k * n_corr;
+                for c in 0..n_corr {
+                    let dst = base + c * n_sel_chan + k;
+                    self.ring_data[dst] = d_row[row_off + c];
+                    self.ring_orig[dst] = f_row[row_off + c];
+                    self.ring_mod[dst] = false;
                 }
             }
         }
@@ -567,14 +579,8 @@ impl Pass2GroupState {
         let slot = t % self.ring_cap;
         let row_stride = self.n_corr * n_sel_chan;
         let base = slot * row_stride;
-        for c in 0..self.n_corr {
-            for ki in 0..n_sel_chan {
-                self.total_samples += 1;
-                if self.ring_orig[base + c * n_sel_chan + ki] {
-                    self.orig_flagged_samples += 1;
-                }
-            }
-        }
+        self.total_samples += row_stride;
+        self.orig_flagged_samples += count_true_bools(&self.ring_orig[base..base + row_stride]);
         if self.freqdev >= 0.0 && n_sel_chan > 0 {
             let n_sel_corr = self.meta.corrs.len();
             for (ci, &c) in self.meta.corrs.iter().enumerate() {
@@ -1001,11 +1007,21 @@ pub(super) fn try_rflag_tile_scan(
         .collect();
     let mut sorted_buf = Vec::new();
     let mut ranges_buf = Vec::new();
-    let ok = visit_packed_blocks(
+    let block_rows = if let Some(buf) =
+        super::tile_scan::PackedBlockBuffers::read(ms.main_table(), cols, &[timed[0].row], &path)?
+    {
+        let v = buf.view();
+        adaptive_tile_scan_block_rows(v.n_corr, v.n_chan, cols.subtract.is_some())
+    } else {
+        let max_c = metas.iter().map(|m| m.corrs.len()).max().unwrap_or(1);
+        adaptive_tile_scan_block_rows(max_c, 64, cols.subtract.is_some())
+    };
+    let ok = visit_packed_blocks_sized(
         ms,
         cols,
         &events,
         &group_ddids,
+        block_rows,
         request.cancellation.as_ref(),
         |mapped, block| {
             dispatch_active_groups(
@@ -1071,11 +1087,12 @@ pub(super) fn try_rflag_tile_scan(
             Pass2GroupState::new(m, t, request, window_size, stats)
         })
         .collect();
-    let ok = visit_packed_blocks(
+    let ok = visit_packed_blocks_sized(
         ms,
         cols,
         &events,
         &group_ddids,
+        block_rows,
         request.cancellation.as_ref(),
         |mapped, block| {
             dispatch_active_groups(

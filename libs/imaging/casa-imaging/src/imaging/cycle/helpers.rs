@@ -7,8 +7,9 @@ use casa_imaging_model::CompiledProblem;
 use casa_imaging_operator::{Basis, ModeSet, PlaneRange};
 use casa_imaging_runtime::MinorCycleOutcome;
 use casa_imaging_runtime::pass::{
-    BackendChoice, MeasuredRowWork, Partition, PassDomain, WeightCache,
+    BackendChoice, MeasuredRowWork, Partition, PassDomain, Residency, WeightCache,
 };
+use casa_imaging_runtime::{HostResources, OwnerBytes, Reservation, ResourcePolicy, free_memory};
 
 use super::super::charts::Chart;
 use super::super::measurement::{
@@ -18,23 +19,98 @@ use super::super::observation_source::{BatchRoute, PlaneBounds};
 use super::super::{ImagingError, setup};
 use super::{Forms, ImagingInputs};
 
-/// The samples and bytes of the imaging weights a run keeps across its
-/// passes: one image domain placed directly or through a per-channel cube
-/// density grid, `channels` per row, whose slots take at most an eighth of
-/// `free`; `None` when the run weighs every pass instead.
-pub(super) fn kept_weight_bytes(
+/// Outcome of sizing the run's kept imaging weights against pre-cache memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum KeptWeightPlan {
+    /// Admit `samples` slots (`bytes` bytes) inside [`SetupDemand::kept_weights`].
+    Admit { samples: usize, bytes: u64 },
+    /// Do not keep weights; `bytes` is `Some` when the problem was eligible
+    /// structurally but rejected for size or overflow.
+    Skip {
+        bytes: Option<u64>,
+        limit: u64,
+        reason: &'static str,
+    },
+}
+
+impl KeptWeightPlan {
+    pub(super) const fn admitted(&self) -> Option<(usize, u64)> {
+        match *self {
+            Self::Admit { samples, bytes } => Some((samples, bytes)),
+            Self::Skip { .. } => None,
+        }
+    }
+}
+
+/// Lifecycle of the run's kept per-sample imaging weights.
+///
+/// # Memory counting law
+///
+/// 1. [`plan_kept_weights`] checks `WeightCache::bytes(samples) <= demand_free / 4`
+///    **once** against pre-cache `demand_free`, and reports the bytes into
+///    `SetupDemand::kept_weights` so `choose_workers` reserves them in
+///    `choice.demand_bytes` before `admit_cache` sizes `BlockCache` from
+///    `usable_spare`.
+/// 2. Immediately after `setup::weighting` releases its density-pass transient
+///    (and before `setup::cube_state` reads `free_memory`),
+///    [`reserve_kept_weights`] claims the `Reservation` as [`Self::Reserved`]
+///    without zeroing slots.
+/// 3. On the first pass, [`resolve_kept_weights`] promotes `Reserved` to
+///    `Active` under the already-held charge when `Residency::All` and no
+///    `CubeWeightStore` is active—never re-checking post-cache `free_memory`.
+///    Otherwise it releases the reservation immediately.
+/// 4. Field order drops `cache` before `_charge`.
+pub(super) enum KeptWeights {
+    /// Reservation held from setup until the first pass decides residency.
+    Reserved { samples: usize, charge: Reservation },
+    /// Allocated cache held across passes with its reservation.
+    Active {
+        cache: WeightCache,
+        _charge: Reservation,
+    },
+}
+
+impl KeptWeights {
+    pub(super) const fn cache(&self) -> Option<&WeightCache> {
+        match self {
+            Self::Active { cache, .. } => Some(cache),
+            Self::Reserved { .. } => None,
+        }
+    }
+}
+
+/// Decide whether a run keeps imaging weights across passes: one image domain
+/// placed directly, via nearest sampling, or through a per-channel cube density
+/// grid, `channels` per row, whose slots take at most a quarter of `free`.
+pub(super) fn plan_kept_weights(
     problem: &CompiledProblem,
     domains: &[DomainOperator],
     channels: usize,
     free: u64,
-) -> Option<(usize, u64)> {
-    if setup::uses_per_field_cube_weights(problem) || domains.len() != 1 {
-        return None;
+) -> KeptWeightPlan {
+    let limit = free / 4;
+    if setup::uses_per_field_cube_weights(problem) {
+        return KeptWeightPlan::Skip {
+            bytes: None,
+            limit,
+            reason: "per-field cube weights active",
+        };
+    }
+    if domains.len() != 1 {
+        return KeptWeightPlan::Skip {
+            bytes: None,
+            limit,
+            reason: "multiple image domains",
+        };
     }
     let cube_density = problem.weighting().scheme().uses_density()
         && problem.weighting().casa_cube_density_padding().is_some();
     if !domains[0].resampler.is_direct() && !cube_density {
-        return None;
+        return KeptWeightPlan::Skip {
+            bytes: None,
+            limit,
+            reason: "resampler is neither direct nor cube-density",
+        };
     }
     let rows = problem
         .observation()
@@ -42,9 +118,164 @@ pub(super) fn kept_weight_bytes(
         .iter()
         .map(|source| source.selection().samples())
         .sum::<u64>();
-    let samples = usize::try_from(rows).ok()?.checked_mul(channels)?;
+    let Some(samples) = usize::try_from(rows)
+        .ok()
+        .and_then(|rows| rows.checked_mul(channels))
+    else {
+        return KeptWeightPlan::Skip {
+            bytes: None,
+            limit,
+            reason: "sample count overflow",
+        };
+    };
+    if samples == 0 {
+        return KeptWeightPlan::Skip {
+            bytes: Some(0),
+            limit,
+            reason: "no selected samples",
+        };
+    }
     let bytes = WeightCache::bytes(samples);
-    (bytes <= free / 8).then_some((samples, bytes))
+    if bytes <= limit {
+        KeptWeightPlan::Admit { samples, bytes }
+    } else {
+        KeptWeightPlan::Skip {
+            bytes: Some(bytes),
+            limit,
+            reason: "exceeds 1/4 of pre-cache free memory",
+        }
+    }
+}
+
+/// Log the outcome of [`plan_kept_weights`].
+pub(super) fn log_kept_weight_plan(plan: &KeptWeightPlan, demand_free: u64) {
+    match *plan {
+        KeptWeightPlan::Admit { samples, bytes } => tracing::info!(
+            samples,
+            bytes,
+            budget_bytes = demand_free / 4,
+            demand_free_bytes = demand_free,
+            "kept imaging weights: planned"
+        ),
+        KeptWeightPlan::Skip {
+            bytes: Some(bytes),
+            limit,
+            reason,
+        } => tracing::info!(
+            bytes,
+            budget_bytes = limit,
+            demand_free_bytes = demand_free,
+            reason,
+            "kept imaging weights: skipped"
+        ),
+        KeptWeightPlan::Skip {
+            bytes: None,
+            limit,
+            reason,
+        } => tracing::debug!(
+            budget_bytes = limit,
+            demand_free_bytes = demand_free,
+            reason,
+            "kept imaging weights: ineligible"
+        ),
+    }
+}
+
+/// Claim the pre-planned [`KeptWeights`] reservation right after
+/// `setup::weighting` releases its density-pass transient and before
+/// `setup::cube_state` sizes its cache from `free_memory`.
+pub(super) fn reserve_kept_weights(
+    plan: Option<(usize, u64)>,
+    has_cube_weights: bool,
+    host: &HostResources,
+    policy: &ResourcePolicy,
+    demand_free: u64,
+) -> Option<KeptWeights> {
+    let (samples, bytes) = plan?;
+    if has_cube_weights {
+        tracing::info!(
+            samples,
+            bytes,
+            demand_free_bytes = demand_free,
+            reason = "per-field cube weights active",
+            "kept imaging weights: dropped"
+        );
+        return None;
+    }
+    match (OwnerBytes {
+        visibilities: bytes,
+        ..Default::default()
+    })
+    .admit(host, policy, "kept imaging weights")
+    {
+        Ok(charge) => {
+            tracing::info!(
+                samples,
+                bytes,
+                demand_free_bytes = demand_free,
+                "kept imaging weights: reserved"
+            );
+            Some(KeptWeights::Reserved { samples, charge })
+        }
+        Err(_) => {
+            tracing::info!(
+                samples,
+                bytes,
+                demand_free_bytes = demand_free,
+                free_bytes = free_memory(host, policy),
+                reason = "insufficient free memory after weighting",
+                "kept imaging weights: dropped"
+            );
+            None
+        }
+    }
+}
+
+/// Promote a [`KeptWeights::Reserved`] slot to [`KeptWeights::Active`] on the
+/// first single-wave pass without re-checking post-cache `free_memory`, or
+/// release its reservation if the pass is waved or uses a `CubeWeightStore`.
+pub(super) fn resolve_kept_weights(
+    slot: &mut Option<KeptWeights>,
+    residency: Residency,
+    has_cube_weights: bool,
+) {
+    let Some(KeptWeights::Reserved { samples, charge }) = slot.take() else {
+        return;
+    };
+    if residency == Residency::All && !has_cube_weights {
+        let bytes = WeightCache::bytes(samples);
+        tracing::info!(samples, bytes, "kept imaging weights: activated");
+        *slot = Some(KeptWeights::Active {
+            cache: WeightCache::new(samples),
+            _charge: charge,
+        });
+    } else {
+        let reason = if has_cube_weights {
+            "per-field cube weights active"
+        } else {
+            "multi-wave pass"
+        };
+        tracing::info!(
+            samples,
+            bytes = charge.memory(),
+            reason,
+            "kept imaging weights: dropped"
+        );
+    }
+}
+
+/// Maximum bytes `BlockCache` may admit from `usable_spare`.
+///
+/// # Memory counting law
+///
+/// `usable_spare` is derived from `budget - choice.demand_bytes` after
+/// deducting pending kernel caches and `for_residency`. Because
+/// `SetupDemand::kept_weights` is already included in `choice.demand_bytes`,
+/// `usable_spare * 3 / 4` preserves both the full `WeightCache` reservation
+/// and at least one quarter of `usable_spare` as safety margin without the
+/// legacy `demand_free / 2` cap that starved tail blocks.
+pub(super) const fn cache_headroom_bytes(usable_spare: u64) -> u64 {
+    (usable_spare / 4) * 3 + (usable_spare % 4) * 3 / 4
 }
 
 /// Every image domain's operator, resampler and partition: planes split
@@ -251,4 +482,110 @@ pub(super) fn plane_bounds_for(
         }
         [min_hz, max_hz]
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GB: u64 = 1_000_000_000;
+
+    #[test]
+    fn kept_weights_survive_post_cache_free_drop() {
+        let host = HostResources {
+            threads: 8,
+            performance_cores: 4,
+            available_memory: 100 * GB,
+            metal: true,
+        };
+        let policy = ResourcePolicy::Explicit {
+            workers: 4,
+            memory: 12 * GB,
+        };
+        let demand_free = free_memory(&host, &policy);
+        let samples = 1024usize;
+        // mg0414 #55-scale weight cache: 1.962 GB (fits demand_free / 4, exceeds / 8).
+        let bytes = 1_962_000_000u64;
+        assert!(bytes <= demand_free / 4);
+        assert!(bytes > demand_free / 8);
+
+        // Simulate BlockCache consuming 7.44 GB (usable_spare * 3 / 4 on 3c75 #60-like headroom).
+        // Post-cache free drops far below bytes * 4 and bytes * 8.
+        let _block_cache = OwnerBytes {
+            visibilities: 7_440_000_000,
+            ..Default::default()
+        }
+        .admit(&host, &policy, "simulated block cache")
+        .unwrap();
+        let post_cache_free = free_memory(&host, &policy);
+        assert!(bytes > post_cache_free / 4);
+
+        let mut slot =
+            reserve_kept_weights(Some((samples, bytes)), false, &host, &policy, demand_free);
+        assert!(matches!(slot, Some(KeptWeights::Reserved { .. })));
+
+        // Even if remaining free drops below bytes * 4 after pass admission,
+        // promoting Reserved -> Active must succeed without re-checking free_memory.
+        let _pass_charge = OwnerBytes {
+            scratch: 2_000_000_000,
+            ..Default::default()
+        }
+        .admit(&host, &policy, "simulated pass")
+        .unwrap();
+        assert!(free_memory(&host, &policy) < bytes);
+
+        resolve_kept_weights(&mut slot, Residency::All, false);
+        assert!(slot.as_ref().and_then(KeptWeights::cache).is_some());
+    }
+
+    #[test]
+    fn kept_weights_release_on_waves_or_cube_weights() {
+        let host = HostResources {
+            threads: 8,
+            performance_cores: 4,
+            available_memory: 100 * GB,
+            metal: true,
+        };
+        let policy = ResourcePolicy::Explicit {
+            workers: 4,
+            memory: 10 * GB,
+        };
+        let free_before = free_memory(&host, &policy);
+        let bytes = 1_155_000_000u64;
+
+        let mut waved = reserve_kept_weights(Some((64, bytes)), false, &host, &policy, free_before);
+        assert_eq!(free_memory(&host, &policy), free_before - bytes);
+        resolve_kept_weights(&mut waved, Residency::Waves { planes_per_wave: 8 }, false);
+        assert!(waved.is_none());
+        assert_eq!(free_memory(&host, &policy), free_before);
+
+        let skipped = reserve_kept_weights(Some((64, bytes)), true, &host, &policy, free_before);
+        assert!(skipped.is_none());
+        assert_eq!(free_memory(&host, &policy), free_before);
+
+        let mut late_cube =
+            reserve_kept_weights(Some((64, bytes)), false, &host, &policy, free_before);
+        resolve_kept_weights(&mut late_cube, Residency::All, true);
+        assert!(late_cube.is_none());
+        assert_eq!(free_memory(&host, &policy), free_before);
+    }
+
+    #[test]
+    fn cache_headroom_uses_three_quarters_of_usable_spare() {
+        // 3c75 #60 numbers from #416: demand_free = 12.24 GB, usable_spare = 9.92 GB.
+        let demand_free = 12_240_000_000u64;
+        let usable_spare = 9_920_000_000u64;
+        let headroom = cache_headroom_bytes(usable_spare);
+        assert_eq!(headroom, 7_440_000_000);
+        assert!(headroom > demand_free / 2);
+
+        // Overflow-safe exact 3/4 rounding for boundary values.
+        assert_eq!(cache_headroom_bytes(0), 0);
+        assert_eq!(cache_headroom_bytes(3), 2);
+        assert_eq!(cache_headroom_bytes(4), 3);
+        assert_eq!(
+            cache_headroom_bytes(u64::MAX),
+            ((u64::MAX / 4) * 3) + ((u64::MAX % 4) * 3 / 4)
+        );
+    }
 }

@@ -323,13 +323,21 @@ fn keys_follow_the_pair_plane_and_the_window_cells() {
             assert_eq!(set.half_support(key), half[0]);
             let mut weight_hold = CellHold::new();
             let weight = set.weight_taps(key, &mut weight_hold).expect("weight taps");
-            assert_eq!(weight.half_support(), half);
+            let weight_half = weight.half_support();
+            assert!(
+                weight_half[0] >= half[0] && weight_half[0] == weight_half[1],
+                "{key:?}: weight {weight_half:?} vs imaging {half:?}"
+            );
+            assert_eq!(
+                set.placement_half_support(key, &mut weight_hold),
+                [half[0].max(weight_half[0]), half[1].max(weight_half[1])]
+            );
             assert_eq!(
                 *cube_half[usize::from(cube)].get_or_insert(half[0]),
                 half[0],
                 "{key:?}: every pair of a window grids with one support"
             );
-            largest = largest.max(half[0]);
+            largest = largest.max(weight_half[0]);
         }
     }
     assert_eq!(set.max_half_support(), [largest; 2]);
@@ -395,13 +403,14 @@ fn the_simulator_rules_find_casa_v1_supports() {
     };
     assert_eq!(found(MosaicRules::Simulator, &simulator), [6, 6, 6]);
     assert_eq!(found(MosaicRules::Tclean, &dishes(&probe)), [7, 6, 6]);
+    // Imaging supports trim near-zero outer taps inside each window's crop.
     assert_eq!(
         pair_supports(MosaicRules::Simulator, &probe, 230.0e9, &simulator),
-        [6, 6, 6]
+        [5, 5, 5]
     );
     assert_eq!(
         pair_supports(MosaicRules::Tclean, &probe, 230.0e9, &dishes(&probe)),
-        [7, 7, 7]
+        [6, 6, 6]
     );
     let coarse = square(IMAGE, 4.125);
     assert_eq!(
@@ -411,11 +420,11 @@ fn the_simulator_rules_find_casa_v1_supports() {
             FREQUENCY_HZ,
             &simulator[1..]
         ),
-        [6]
+        [5]
     );
     assert_eq!(
         pair_supports(MosaicRules::Simulator, &coarse, FREQUENCY_HZ, &simulator),
-        [7, 7, 7]
+        [5, 5, 5]
     );
     // A 1,024-cell image: the beams span 72 pixels, under tclean's floor
     // of a tenth of the image, so the screens are 80 and 96 pixels
@@ -684,6 +693,13 @@ fn a_support_over_the_grid_edge_is_clipped_and_predicts_nothing() {
     let operator = operator_with(Box::new(single_window_mosaic(&geometry)));
     let key = operator.cf().key(&context([0, 0], 0), FREQUENCY_HZ, 0.0);
     let half = i64::from(operator.cf().gridding_half_support(key)[0]);
+    let weight_half = i64::from(
+        operator
+            .cf()
+            .weight_taps(key, &mut CellHold::new())
+            .expect("weight taps")
+            .half_support()[0],
+    );
     let [nx, _] = geometry.grid_shape();
     let cell = 1.0 / geometry.scale()[0];
     let power = |image: &Array2<f32>| {
@@ -760,7 +776,7 @@ fn a_support_over_the_grid_edge_is_clipped_and_predicts_nothing() {
         missed_weight[1], 2.0,
         "a support that reaches the grid weighs"
     );
-    let (_, beyond_weight, _) = edge(last + half + 2);
+    let (_, beyond_weight, _) = edge(last + weight_half + 2);
     assert_eq!(
         beyond_weight,
         [0.0, 0.0],
@@ -813,10 +829,36 @@ fn conjugate_beams_grid_with_the_conjugate_cell_and_predict_with_the_beam() {
     let key = CfKey::new(0, 0);
     let plain = set(MosaicRules::Tclean, FREQUENCY_HZ);
     let own = set(MosaicRules::TcleanConjugateBeams, FREQUENCY_HZ);
-    assert!(close(
-        &dense(own.taps(key, &mut hold)),
-        &dense(plain.taps(key, &mut hold))
-    ));
+    let own_pred = dense(own.prediction_taps(key, &mut hold));
+    let plain_grid = dense(plain.taps(key, &mut hold));
+    assert!(close(&own_pred, &plain_grid));
+    // Conjugate cells retain full weight support so `ν_c/ν > 1` never clips;
+    // at `ν == ν₀`, the inner trimmed box matches `plain.taps`.
+    let own_grid = own.taps(key, &mut hold);
+    let own_h = usize::from(own_grid.half_support()[0]);
+    let own_data = dense(own_grid);
+    let plain_grid_taps = plain.taps(key, &mut hold);
+    let plain_h = usize::from(plain_grid_taps.half_support()[0]);
+    let plain_data = dense(plain_grid_taps);
+    assert!(own_h >= plain_h);
+    let peak = plain_data
+        .iter()
+        .map(|tap| tap.norm())
+        .fold(0.0_f32, f32::max);
+    let (own_side, plain_side) = (2 * own_h + 1, 2 * plain_h + 1);
+    let (tiles, pad) = (usize::from(MOSAIC_OVERSAMPLING) + 1, own_h - plain_h);
+    for t in 0..tiles * tiles {
+        for y in 0..plain_side {
+            for x in 0..plain_side {
+                let a = own_data[t * own_side * own_side + (y + pad) * own_side + (x + pad)];
+                let b = plain_data[t * plain_side * plain_side + y * plain_side + x];
+                assert!(
+                    (a - b).norm() <= 1.0e-6 * peak,
+                    "tile {t} ({x},{y}): {a:?} vs {b:?}"
+                );
+            }
+        }
+    }
     assert!(close(
         &dense(own.weight_taps(key, &mut hold).expect("weight")),
         &dense(plain.weight_taps(key, &mut hold).expect("weight"))
@@ -826,10 +868,30 @@ fn conjugate_beams_grid_with_the_conjugate_cell_and_predict_with_the_beam() {
     let ratio = (2.0 * FREQUENCY_HZ.powi(2) - low_hz.powi(2)).sqrt() / low_hz;
     let plain = set(MosaicRules::Tclean, low_hz);
     let conjugate = set(MosaicRules::TcleanConjugateBeams, low_hz);
-    let support = usize::from(plain.half_support(key));
-    let widened = support.max((support as f64 * ratio.sqrt() / 2.0) as usize * 2);
-    assert_eq!(usize::from(conjugate.half_support(key)), widened);
-    let gridding = dense(conjugate.taps(key, &mut hold));
+    let weight_support = usize::from(
+        plain
+            .weight_taps(key, &mut hold)
+            .expect("weight")
+            .half_support()[0],
+    );
+    let conj_weight = usize::from(
+        conjugate
+            .weight_taps(key, &mut hold)
+            .expect("weight")
+            .half_support()[0],
+    );
+    let widened = weight_support.max((weight_support as f64 * ratio.sqrt() / 2.0) as usize * 2);
+    assert_eq!(conj_weight, widened);
+    let imaging_support = usize::from(conjugate.half_support(key));
+    assert!(
+        imaging_support >= usize::from(plain.half_support(key)),
+        "conjugate imaging support {imaging_support} shrank below plain {}",
+        plain.half_support(key)
+    );
+    let gridding_taps = conjugate.taps(key, &mut hold);
+    let gridding_support = usize::from(gridding_taps.half_support()[0]);
+    assert_eq!(gridding_support, widened);
+    let gridding = dense(gridding_taps);
     let predicting = dense(conjugate.prediction_taps(key, &mut hold));
     assert!(
         !close(&gridding, &predicting),
@@ -837,8 +899,8 @@ fn conjugate_beams_grid_with_the_conjugate_cell_and_predict_with_the_beam() {
     );
     // The conjugate is the beam's cell resampled: its area renormalisation
     // keeps the unit-sum taps near one.
-    let centre_tile = |taps: &[Complex32]| {
-        let side = 2 * widened + 1;
+    let centre_tile = |taps: &[Complex32], support: usize| {
+        let side = 2 * support + 1;
         let tiles = usize::from(MOSAIC_OVERSAMPLING) + 1;
         let centre = (tiles / 2) * tiles + tiles / 2;
         taps[centre * side * side..(centre + 1) * side * side]
@@ -846,7 +908,10 @@ fn conjugate_beams_grid_with_the_conjugate_cell_and_predict_with_the_beam() {
             .map(|tap| f64::from(tap.re))
             .sum::<f64>()
     };
-    let (gridding_sum, predicting_sum) = (centre_tile(&gridding), centre_tile(&predicting));
+    let (gridding_sum, predicting_sum) = (
+        centre_tile(&gridding, gridding_support),
+        centre_tile(&predicting, imaging_support),
+    );
     assert!(
         (gridding_sum - predicting_sum).abs() < 0.05 * predicting_sum,
         "tap sums {gridding_sum} and {predicting_sum}"

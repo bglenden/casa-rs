@@ -322,6 +322,45 @@ impl PagedSeriesStore {
         Ok(())
     }
 
+    pub(super) fn push_bytes_with_bounds(
+        &mut self,
+        key: &str,
+        label: &str,
+        color_group: &str,
+        bytes: &[u8],
+        chunk_bounds: Option<[(f64, f64); 2]>,
+        chunk_points: usize,
+    ) -> Result<(), String> {
+        if chunk_points == 0 {
+            return Ok(());
+        }
+        debug_assert_eq!(bytes.len(), chunk_points * PAIR_BYTES);
+        if self.resident_bytes + bytes.len() > MULTI_SINK_MEM_BYTES {
+            self.spill_tails()?;
+        }
+        let entry = match self.series.get_mut(key) {
+            Some(entry) => entry,
+            None => self
+                .series
+                .entry(key.to_string())
+                .or_insert_with(|| BufferedSeries::new(label.to_string(), color_group.to_string())),
+        };
+        if bytes.len() > MULTI_SINK_MEM_BYTES {
+            let spill = match &mut self.spill {
+                Some(spill) => spill,
+                None => self.spill.insert(SpillFile::create()?),
+            };
+            let offset = spill.append(bytes)?;
+            entry.spilled_pages.push((offset, bytes.len()));
+        } else {
+            entry.tail.extend_from_slice(bytes);
+            self.resident_bytes += bytes.len();
+        }
+        merge_bounds(&mut entry.bounds, chunk_bounds);
+        entry.points += chunk_points;
+        Ok(())
+    }
+
     pub(super) fn finish_into(
         self,
         writer: &mut PlotPayloadWriter,
@@ -697,6 +736,28 @@ impl<'w> SeriesSink<'w> {
             }
             SeriesSinkInner::Multi { .. } => {
                 Err("write_bytes_with_bounds requires a single-series sink".into())
+            }
+        }
+    }
+
+    /// Append a pre-serialized LE `(x_scaled, y)` chunk to a named series on a multi-series sink.
+    pub(super) fn write_series_bytes_with_bounds(
+        &mut self,
+        key: &str,
+        label: &str,
+        bytes: &[u8],
+        chunk_bounds: Option<[(f64, f64); 2]>,
+        chunk_points: usize,
+    ) -> Result<(), String> {
+        if chunk_points == 0 {
+            return Ok(());
+        }
+        match &mut self.0 {
+            SeriesSinkInner::Multi { store, .. } => {
+                store.push_bytes_with_bounds(key, label, key, bytes, chunk_bounds, chunk_points)
+            }
+            SeriesSinkInner::Single { .. } | SeriesSinkInner::SingleConjugate { .. } => {
+                self.write_bytes_with_bounds(bytes, chunk_bounds, chunk_points)
             }
         }
     }

@@ -230,7 +230,7 @@ impl TotalPowerGrid {
         let mut start = 0;
         while start < block.pixels.len() {
             let end = block.pixels.len().min(start + rows);
-            taps.fill(&self.kernel, block, start..end, self.shape);
+            taps.fill(&self.kernel, block, start..end, self.shape, team);
             let plane_pixels = self.shape.plane_pixels();
             let flags = self.flags;
             if self.shape.channels == 1
@@ -339,14 +339,18 @@ struct PlaneTap {
     weight: f32,
 }
 
-/// The taps of a run of spectra: each spectrum's, in order.
+/// The taps of a run of spectra: each spectrum's, in order, laid out in
+/// fixed-stride slots so workers fill disjoint slices in parallel with zero
+/// extra allocation beyond [`Self::bytes`].
 #[derive(Debug)]
 struct Taps {
-    /// The taps, spectrum after spectrum.
+    /// Fixed-stride tap storage: spectrum `i` occupies
+    /// `i * per_spectrum .. i * per_spectrum + counts[i]`.
     taps: Vec<PlaneTap>,
-    /// `[spectrum in the run + 1]`: where each spectrum's taps start; a
-    /// spectrum not gridded has none.
-    starts: Vec<usize>,
+    /// Number of taps written for each spectrum in the run.
+    counts: Vec<usize>,
+    /// Maximum taps any spectrum can emit (`(2 * support + 1)^2`).
+    per_spectrum: usize,
     /// The first spectrum of the run.
     first: usize,
 }
@@ -359,7 +363,8 @@ impl Taps {
         let per_spectrum = taps_per_spectrum(kernel);
         Self {
             taps: Vec::with_capacity(rows * per_spectrum),
-            starts: Vec::with_capacity(rows + 1),
+            counts: Vec::with_capacity(rows),
+            per_spectrum,
             first: 0,
         }
     }
@@ -371,34 +376,76 @@ impl Taps {
         rows * per_spectrum * size_of::<PlaneTap>() + (rows + 1) * size_of::<usize>()
     }
 
-    /// The taps of `block`'s spectra `spectra`.
+    /// The taps of `block`'s spectra `spectra`, parallelized across `team`
+    /// when the run is large enough to amortize dispatch.
     fn fill(
         &mut self,
         kernel: &KernelTable,
         block: &SpectrumBlock<'_>,
         spectra: std::ops::Range<usize>,
         shape: GridShape,
+        team: &WorkerTeam,
     ) {
-        self.taps.clear();
-        self.starts.clear();
+        let count = spectra.len();
+        let per_spectrum = self.per_spectrum;
+        let needed = count * per_spectrum;
         self.first = spectra.start;
-        self.starts.push(0);
-        for spectrum in spectra {
+        self.counts.clear();
+        self.counts.resize(count, 0);
+        if self.taps.len() < needed {
+            self.taps.resize(
+                needed,
+                PlaneTap {
+                    pixel: 0,
+                    weight: 0.0,
+                },
+            );
+        }
+        let taps_slice = &mut self.taps[..needed];
+        let counts_slice = &mut self.counts[..count];
+        let fill_one = |local: usize, slot: &mut [PlaneTap], out_len: &mut usize| {
+            let spectrum = spectra.start + local;
+            let mut written = 0usize;
             if let (false, Some(pixel)) = (block.row_flags[spectrum], block.pixels[spectrum]) {
                 kernel.push_flat_taps(pixel, (shape.nx, shape.ny), |pixel, weight| {
-                    self.taps.push(PlaneTap { pixel, weight });
+                    slot[written] = PlaneTap { pixel, weight };
+                    written += 1;
                 });
             }
-            self.starts.push(self.taps.len());
+            *out_len = written;
+        };
+        if team.workers() > 1 && count >= 128 && per_spectrum > 0 {
+            let chunk_rows = count.div_ceil(team.workers());
+            let mut jobs: Vec<(usize, &mut [PlaneTap], &mut [usize])> = taps_slice
+                .chunks_mut(chunk_rows * per_spectrum)
+                .zip(counts_slice.chunks_mut(chunk_rows))
+                .enumerate()
+                .map(|(chunk_idx, (tap_chunk, count_chunk))| {
+                    (chunk_idx * chunk_rows, tap_chunk, count_chunk)
+                })
+                .collect();
+            let _ = team.for_each_mut(&mut jobs, |_, (base, tap_chunk, count_chunk)| {
+                for (offset, out_len) in count_chunk.iter_mut().enumerate() {
+                    let slot = &mut tap_chunk[offset * per_spectrum..(offset + 1) * per_spectrum];
+                    fill_one(*base + offset, slot, out_len);
+                }
+                Ok::<_, SingleDishError>(())
+            });
+        } else {
+            for (local, out_len) in counts_slice.iter_mut().enumerate() {
+                let slot = &mut taps_slice[local * per_spectrum..(local + 1) * per_spectrum];
+                fill_one(local, slot, out_len);
+            }
         }
     }
 
     /// The spectra of the run, each with its taps.
     fn spectra(&self) -> impl Iterator<Item = (usize, &[PlaneTap])> {
-        self.starts
-            .windows(2)
-            .enumerate()
-            .map(|(i, range)| (self.first + i, &self.taps[range[0]..range[1]]))
+        let per_spectrum = self.per_spectrum;
+        self.counts.iter().enumerate().map(move |(i, &len)| {
+            let start = i * per_spectrum;
+            (self.first + i, &self.taps[start..start + len])
+        })
     }
 }
 
@@ -459,6 +506,11 @@ impl RowBandGrids<'_> {
         let p_end = self.pixel_end;
         let plane = self.plane;
         let base = p_start as usize;
+        let n_corr = block.values.dim().2;
+        let n_chan = block.values.dim().1;
+        let values_s = block.values.as_slice();
+        let flags_s = block.flags.as_slice();
+        let weights_s = block.weights.as_slice();
         for (spectrum, spectrum_taps) in taps.spectra() {
             let (Some(first), Some(last)) = (spectrum_taps.first(), spectrum_taps.last()) else {
                 continue;
@@ -475,26 +527,46 @@ impl RowBandGrids<'_> {
             if band_taps.is_empty() {
                 continue;
             }
+            let w_base = spectrum * n_chan;
+            let sc_base = w_base * n_corr;
             for &channel in self.sources {
-                let weight = block.weights[[spectrum, channel]];
+                let weight = match weights_s {
+                    Some(ws) => ws[w_base + channel],
+                    None => block.weights[[spectrum, channel]],
+                };
                 if weight.is_nan() || weight <= 0.0 {
                     continue;
                 }
-                if flags == FlagMerge::AnyCorrelation
-                    && block
-                        .flags
-                        .slice(ndarray::s![spectrum, channel, ..])
-                        .iter()
-                        .any(|&f| f)
-                {
-                    continue;
-                }
-                for (correlation, target_plane) in block.correlation_map.iter().enumerate() {
-                    if *target_plane != Some(plane) || block.flags[[spectrum, channel, correlation]]
-                    {
+                let cell_base = sc_base + channel * n_corr;
+                if flags == FlagMerge::AnyCorrelation {
+                    let any_flagged = match flags_s {
+                        Some(fs) => fs[cell_base..cell_base + n_corr].iter().any(|&f| f),
+                        None => block
+                            .flags
+                            .slice(ndarray::s![spectrum, channel, ..])
+                            .iter()
+                            .any(|&f| f),
+                    };
+                    if any_flagged {
                         continue;
                     }
-                    let value = weight * block.values[[spectrum, channel, correlation]];
+                }
+                for (correlation, target_plane) in block.correlation_map.iter().enumerate() {
+                    if *target_plane != Some(plane) {
+                        continue;
+                    }
+                    let flagged = match flags_s {
+                        Some(fs) => fs[cell_base + correlation],
+                        None => block.flags[[spectrum, channel, correlation]],
+                    };
+                    if flagged {
+                        continue;
+                    }
+                    let raw = match values_s {
+                        Some(vs) => vs[cell_base + correlation],
+                        None => block.values[[spectrum, channel, correlation]],
+                    };
+                    let value = weight * raw;
                     for tap in band_taps {
                         let local = tap.pixel as usize - base;
                         self.data[local] += value * tap.weight;
@@ -524,32 +596,54 @@ impl ChannelGrids<'_> {
         if self.sources.is_empty() {
             return;
         }
+        let n_corr = block.values.dim().2;
+        let n_chan = block.values.dim().1;
+        let values_s = block.values.as_slice();
+        let flags_s = block.flags.as_slice();
+        let weights_s = block.weights.as_slice();
         for (spectrum, spectrum_taps) in taps.spectra() {
             if spectrum_taps.is_empty() {
                 continue;
             }
+            let w_base = spectrum * n_chan;
+            let sc_base = w_base * n_corr;
             for &channel in self.sources {
-                let weight = block.weights[[spectrum, channel]];
+                let weight = match weights_s {
+                    Some(ws) => ws[w_base + channel],
+                    None => block.weights[[spectrum, channel]],
+                };
                 // `ggridsd` grids where `weight > 0`, which a NaN is not.
                 if weight.is_nan() || weight <= 0.0 {
                     continue;
                 }
-                let merged = || {
-                    block
-                        .flags
-                        .slice(ndarray::s![spectrum, channel, ..])
-                        .iter()
-                        .any(|&f| f)
-                };
-                if flags == FlagMerge::AnyCorrelation && merged() {
-                    continue;
+                let cell_base = sc_base + channel * n_corr;
+                if flags == FlagMerge::AnyCorrelation {
+                    let any_flagged = match flags_s {
+                        Some(fs) => fs[cell_base..cell_base + n_corr].iter().any(|&f| f),
+                        None => block
+                            .flags
+                            .slice(ndarray::s![spectrum, channel, ..])
+                            .iter()
+                            .any(|&f| f),
+                    };
+                    if any_flagged {
+                        continue;
+                    }
                 }
                 for (correlation, plane) in block.correlation_map.iter().enumerate() {
                     let Some(plane) = plane else { continue };
-                    if block.flags[[spectrum, channel, correlation]] {
+                    let flagged = match flags_s {
+                        Some(fs) => fs[cell_base + correlation],
+                        None => block.flags[[spectrum, channel, correlation]],
+                    };
+                    if flagged {
                         continue;
                     }
-                    let value = weight * block.values[[spectrum, channel, correlation]];
+                    let raw = match values_s {
+                        Some(vs) => vs[cell_base + correlation],
+                        None => block.values[[spectrum, channel, correlation]],
+                    };
+                    let value = weight * raw;
                     let offset = plane * plane_pixels;
                     let data = &mut self.data[offset..offset + plane_pixels];
                     let grid_weight = &mut self.weight[offset..offset + plane_pixels];

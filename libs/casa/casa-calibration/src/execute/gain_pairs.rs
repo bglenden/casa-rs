@@ -230,18 +230,26 @@ struct ChannelPairs<'a> {
 const MAX_INLINE_CHANNEL_PAIRS: usize = 8;
 
 #[inline]
-fn div_complex_fast(v: Complex32, d: Complex32) -> Complex32 {
-    if d.im == 0.0 && d.re != 0.0 && d.re.is_finite() {
-        return Complex32::new(v.re / d.re, v.im / d.re);
+fn invert_scalar_denom(d: Complex32) -> Option<Complex32> {
+    if !d.re.is_finite() || !d.im.is_finite() {
+        return None;
     }
-    if d.re.abs().max(d.im.abs()) < 1e18 {
-        let norm_sq = d.re * d.re + d.im * d.im;
-        if norm_sq > 1e-30 && norm_sq.is_finite() {
-            return Complex32::new(
-                (v.re * d.re + v.im * d.im) / norm_sq,
-                (v.im * d.re - v.re * d.im) / norm_sq,
-            );
-        }
+    let r = f64::from(d.re);
+    let i = f64::from(d.im);
+    let norm_sq = r * r + i * i;
+    if norm_sq > 0.0 && norm_sq.is_finite() {
+        let inv = norm_sq.recip();
+        let out = Complex32::new((r * inv) as f32, (-i * inv) as f32);
+        (out.re.is_finite() && out.im.is_finite()).then_some(out)
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn div_complex_fast(v: Complex32, d: Complex32) -> Complex32 {
+    if let Some(inv_d) = invert_scalar_denom(d) {
+        return v * inv_d;
     }
     v / d
 }
@@ -474,7 +482,7 @@ pub(super) fn apply_complex_gain_pairs_fast_fortran<const FORWARD: bool>(
     corr_count: usize,
     channel_count: usize,
     corrected: &mut [Complex32],
-    mut flags: Option<&mut [bool]>,
+    flags: Option<&mut [bool]>,
     newly_flagged_samples: &mut usize,
 ) -> Result<(), ApplyExecutionError> {
     let mut stack_receptors = [(0usize, 0usize); FAST_GAIN_RECEPTOR_LIMIT];
@@ -536,61 +544,16 @@ pub(super) fn apply_complex_gain_pairs_fast_fortran<const FORWARD: bool>(
 
     let chan_pairs = prepare_channel_pairs_inline(pairs);
     if chan_pairs.inline_len == 0 && chan_pairs.heap.is_empty() {
-        if any_scalar_invalid && let Some(flag_slice) = flags.as_deref_mut() {
-            for chan_flags in flag_slice.chunks_exact_mut(corr_count).take(channel_count) {
-                for corr_index in 0..corr_count {
-                    if scalar_invalid[corr_index] && !chan_flags[corr_index] {
-                        chan_flags[corr_index] = true;
-                        *newly_flagged_samples += 1;
-                    }
-                }
-            }
-        }
-        if corr_count == 4 {
-            let [d0, d1, d2, d3] = [
-                scalar_denoms[0],
-                scalar_denoms[1],
-                scalar_denoms[2],
-                scalar_denoms[3],
-            ];
-            if FORWARD {
-                for chunk in corrected
-                    .as_chunks_mut::<4>()
-                    .0
-                    .iter_mut()
-                    .take(channel_count)
-                {
-                    chunk[0] *= d0;
-                    chunk[1] *= d1;
-                    chunk[2] *= d2;
-                    chunk[3] *= d3;
-                }
-            } else {
-                for chunk in corrected
-                    .as_chunks_mut::<4>()
-                    .0
-                    .iter_mut()
-                    .take(channel_count)
-                {
-                    chunk[0] = div_complex_fast(chunk[0], d0);
-                    chunk[1] = div_complex_fast(chunk[1], d1);
-                    chunk[2] = div_complex_fast(chunk[2], d2);
-                    chunk[3] = div_complex_fast(chunk[3], d3);
-                }
-            }
-        } else if FORWARD {
-            for chunk in corrected.chunks_exact_mut(corr_count).take(channel_count) {
-                for (dst, &denom) in chunk.iter_mut().zip(scalar_denoms.iter()) {
-                    *dst *= denom;
-                }
-            }
-        } else {
-            for chunk in corrected.chunks_exact_mut(corr_count).take(channel_count) {
-                for (dst, &denom) in chunk.iter_mut().zip(scalar_denoms.iter()) {
-                    *dst = div_complex_fast(*dst, denom);
-                }
-            }
-        }
+        apply_scalar_denoms_fortran::<FORWARD>(
+            scalar_denoms,
+            scalar_invalid,
+            any_scalar_invalid,
+            corr_count,
+            channel_count,
+            corrected,
+            flags,
+            newly_flagged_samples,
+        );
         return Ok(());
     }
     let pairs_view = if chan_pairs.heap.is_empty() {
@@ -612,10 +575,315 @@ pub(super) fn apply_complex_gain_pairs_fast_fortran<const FORWARD: bool>(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+fn apply_scalar_denoms_fortran<const FORWARD: bool>(
+    scalar_denoms: &[Complex32],
+    scalar_invalid: &[bool],
+    any_scalar_invalid: bool,
+    corr_count: usize,
+    channel_count: usize,
+    corrected: &mut [Complex32],
+    flags: Option<&mut [bool]>,
+    newly_flagged_samples: &mut usize,
+) {
+    if any_scalar_invalid && let Some(flag_slice) = flags {
+        for chan_flags in flag_slice.chunks_exact_mut(corr_count).take(channel_count) {
+            for corr_index in 0..corr_count {
+                if scalar_invalid[corr_index] && !chan_flags[corr_index] {
+                    chan_flags[corr_index] = true;
+                    *newly_flagged_samples += 1;
+                }
+            }
+        }
+    }
+    if corr_count == 4 {
+        let [d0, d1, d2, d3] = [
+            scalar_denoms[0],
+            scalar_denoms[1],
+            scalar_denoms[2],
+            scalar_denoms[3],
+        ];
+        if FORWARD {
+            for chunk in corrected
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .take(channel_count)
+            {
+                chunk[0] *= d0;
+                chunk[1] *= d1;
+                chunk[2] *= d2;
+                chunk[3] *= d3;
+            }
+        } else if let (Some(i0), Some(i1), Some(i2), Some(i3)) = (
+            invert_scalar_denom(d0),
+            invert_scalar_denom(d1),
+            invert_scalar_denom(d2),
+            invert_scalar_denom(d3),
+        ) {
+            for chunk in corrected
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .take(channel_count)
+            {
+                chunk[0] *= i0;
+                chunk[1] *= i1;
+                chunk[2] *= i2;
+                chunk[3] *= i3;
+            }
+        } else {
+            for chunk in corrected
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .take(channel_count)
+            {
+                chunk[0] = div_complex_fast(chunk[0], d0);
+                chunk[1] = div_complex_fast(chunk[1], d1);
+                chunk[2] = div_complex_fast(chunk[2], d2);
+                chunk[3] = div_complex_fast(chunk[3], d3);
+            }
+        }
+        return;
+    }
+    if corr_count == 2 {
+        let [d0, d1] = [scalar_denoms[0], scalar_denoms[1]];
+        if FORWARD {
+            for chunk in corrected
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .take(channel_count)
+            {
+                chunk[0] *= d0;
+                chunk[1] *= d1;
+            }
+        } else if let (Some(i0), Some(i1)) = (invert_scalar_denom(d0), invert_scalar_denom(d1)) {
+            for chunk in corrected
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .take(channel_count)
+            {
+                chunk[0] *= i0;
+                chunk[1] *= i1;
+            }
+        } else {
+            for chunk in corrected
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .take(channel_count)
+            {
+                chunk[0] = div_complex_fast(chunk[0], d0);
+                chunk[1] = div_complex_fast(chunk[1], d1);
+            }
+        }
+        return;
+    }
+    if FORWARD {
+        for chunk in corrected.chunks_exact_mut(corr_count).take(channel_count) {
+            for (dst, &denom) in chunk.iter_mut().zip(scalar_denoms.iter()) {
+                *dst *= denom;
+            }
+        }
+        return;
+    }
+    let mut stack_inv = [Complex32::ONE; FAST_GAIN_RECEPTOR_LIMIT];
+    if corr_count <= FAST_GAIN_RECEPTOR_LIMIT
+        && stack_inv[..corr_count]
+            .iter_mut()
+            .zip(scalar_denoms.iter())
+            .all(|(dst, &d)| match invert_scalar_denom(d) {
+                Some(inv) => {
+                    *dst = inv;
+                    true
+                }
+                None => false,
+            })
+    {
+        let invs = &stack_inv[..corr_count];
+        for chunk in corrected.chunks_exact_mut(corr_count).take(channel_count) {
+            for (dst, &inv) in chunk.iter_mut().zip(invs) {
+                *dst *= inv;
+            }
+        }
+    } else {
+        for chunk in corrected.chunks_exact_mut(corr_count).take(channel_count) {
+            for (dst, &denom) in chunk.iter_mut().zip(scalar_denoms.iter()) {
+                *dst = div_complex_fast(*dst, denom);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum EitherChannelPairs<'a, 'b> {
     Inline(&'a [Option<PreparedChannelPair<'b>>]),
     Slice(&'a [PreparedChannelPair<'b>]),
+}
+
+#[inline]
+fn gain_well_scaled(v: Complex32, lo: f32, hi: f32) -> bool {
+    let m = v.re.abs().max(v.im.abs());
+    m > lo && m < hi
+}
+
+#[inline]
+fn apply_div_reciprocal(v: Complex32, d: Complex32) -> Complex32 {
+    let norm_sq = d.re * d.re + d.im * d.im;
+    if norm_sq > 1e-30 && norm_sq.is_finite() {
+        let inv = norm_sq.recip();
+        Complex32::new(
+            (v.re * d.re + v.im * d.im) * inv,
+            (v.im * d.re - v.re * d.im) * inv,
+        )
+    } else {
+        div_complex_fast(v, d)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_quad_channel_exact<const FORWARD: bool>(
+    active: &[Option<&FastChannelComplexPair<'_>>],
+    idx: usize,
+    chan_index: usize,
+    chunk: &mut [Complex32; 4],
+    [sd0, sd1, sd2, sd3]: [Complex32; 4],
+    [si0, si1, si2, si3]: [bool; 4],
+    flags: Option<&mut [bool]>,
+    newly_flagged_samples: &mut usize,
+) {
+    let gain_fn = if FORWARD {
+        gain_validity::forward_gain
+    } else {
+        correcting_gain
+    };
+    let (mut d0, mut d1, mut d2, mut d3) = (sd0, sd1, sd2, sd3);
+    let (mut i0, mut i1, mut i2, mut i3) = (si0, si1, si2, si3);
+    for pair in active.iter().flatten() {
+        let (g1a, f1a) = gain_fn(pair.vals1[idx], pair.flags1[idx]);
+        let (g1b, f1b) = gain_fn(pair.vals1[idx + 1], pair.flags1[idx + 1]);
+        let (g2a, f2a) = gain_fn(pair.vals2[idx], pair.flags2[idx]);
+        let (g2b, f2b) = gain_fn(pair.vals2[idx + 1], pair.flags2[idx + 1]);
+        let g2ac = g2a.conj();
+        let g2bc = g2b.conj();
+        let samples = [
+            (g1a * g2ac, f1a || f2a),
+            (g1a * g2bc, f1a || f2b),
+            (g1b * g2ac, f1b || f2a),
+            (g1b * g2bc, f1b || f2b),
+        ];
+        let dst = [&mut d0, &mut d1, &mut d2, &mut d3];
+        let inv = [&mut i0, &mut i1, &mut i2, &mut i3];
+        for k in 0..4 {
+            let (denom, flagged) = samples[k];
+            let bad = if FORWARD {
+                flagged
+            } else {
+                flagged || denom == Complex32::ZERO
+            };
+            *inv[k] |= bad;
+            if FORWARD || denom != Complex32::ZERO {
+                *dst[k] *= denom;
+            }
+        }
+    }
+    if (i0 || i1 || i2 || i3)
+        && let Some(flag_slice) = flags
+    {
+        let base = chan_index * 4;
+        for (k, bad) in [i0, i1, i2, i3].into_iter().enumerate() {
+            if bad && !flag_slice[base + k] {
+                flag_slice[base + k] = true;
+                *newly_flagged_samples += 1;
+            }
+        }
+    }
+    if FORWARD {
+        chunk[0] *= d0;
+        chunk[1] *= d1;
+        chunk[2] *= d2;
+        chunk[3] *= d3;
+    } else {
+        chunk[0] = div_complex_fast(chunk[0], d0);
+        chunk[1] = div_complex_fast(chunk[1], d1);
+        chunk[2] = div_complex_fast(chunk[2], d2);
+        chunk[3] = div_complex_fast(chunk[3], d3);
+    }
+}
+
+fn collect_exact_channel_pairs<'a>(
+    chan_pairs: EitherChannelPairs<'a, 'a>,
+    channel_count: usize,
+) -> Option<(
+    [Option<&'a FastChannelComplexPair<'a>>; MAX_INLINE_CHANNEL_PAIRS],
+    usize,
+)> {
+    let EitherChannelPairs::Inline(items) = chan_pairs else {
+        return None;
+    };
+    if items.len() > MAX_INLINE_CHANNEL_PAIRS {
+        return None;
+    }
+    let mut stack = [const { None::<&FastChannelComplexPair<'_>> }; MAX_INLINE_CHANNEL_PAIRS];
+    let mut count = 0usize;
+    for item in items.iter().flatten() {
+        let PreparedChannelPair::ComplexSlice(p) = item else {
+            return None;
+        };
+        if p.rc1 != 2 || p.rc2 != 2 || p.ch1 != channel_count || p.ch2 != channel_count {
+            return None;
+        }
+        stack[count] = Some(p);
+        count += 1;
+    }
+    (count > 0).then_some((stack, count))
+}
+
+#[inline]
+fn accumulate_antenna_gains_clean(
+    active: &[Option<&FastChannelComplexPair<'_>>],
+    idx: usize,
+    gain_lo: f32,
+    gain_hi: f32,
+) -> Option<[Complex32; 4]> {
+    let mut g1a = Complex32::ONE;
+    let mut g1b = Complex32::ONE;
+    let mut g2a = Complex32::ONE;
+    let mut g2b = Complex32::ONE;
+    for pair in active.iter().flatten() {
+        let f = pair.flags1[idx] | pair.flags1[idx + 1] | pair.flags2[idx] | pair.flags2[idx + 1];
+        let v1a = pair.vals1[idx];
+        let v1b = pair.vals1[idx + 1];
+        let v2a = pair.vals2[idx];
+        let v2b = pair.vals2[idx + 1];
+        if f || !gain_well_scaled(v1a, gain_lo, gain_hi)
+            || !gain_well_scaled(v1b, gain_lo, gain_hi)
+            || !gain_well_scaled(v2a, gain_lo, gain_hi)
+            || !gain_well_scaled(v2b, gain_lo, gain_hi)
+        {
+            return None;
+        }
+        g1a *= v1a;
+        g1b *= v1b;
+        g2a *= v2a;
+        g2b *= v2b;
+    }
+    Some([g1a, g1b, g2a, g2b])
+}
+
+#[inline]
+fn gain_scale_bounds(count: usize) -> (f32, f32) {
+    let hi = if count <= 2 {
+        1e7_f32
+    } else if count <= 4 {
+        1e3_f32
+    } else {
+        1e2_f32
+    };
+    (hi.recip(), hi)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -628,34 +896,8 @@ fn try_apply_quad_complex_exact<const FORWARD: bool>(
     mut flags: Option<&mut [bool]>,
     newly_flagged_samples: &mut usize,
 ) -> bool {
-    let mut stack = [const { None::<&FastChannelComplexPair<'_>> }; MAX_INLINE_CHANNEL_PAIRS];
-    let count = match chan_pairs {
-        EitherChannelPairs::Inline(items) => {
-            if items.len() > MAX_INLINE_CHANNEL_PAIRS {
-                return false;
-            }
-            let mut n = 0;
-            for item in items.iter().flatten() {
-                let PreparedChannelPair::ComplexSlice(p) = item else {
-                    return false;
-                };
-                if p.rc1 != 2 || p.rc2 != 2 || p.ch1 != channel_count || p.ch2 != channel_count {
-                    return false;
-                }
-                stack[n] = Some(p);
-                n += 1;
-            }
-            n
-        }
-        EitherChannelPairs::Slice(_) => return false,
-    };
-    if count == 0 {
+    let Some((stack, count)) = collect_exact_channel_pairs(chan_pairs, channel_count) else {
         return false;
-    }
-    let gain_fn = if FORWARD {
-        gain_validity::forward_gain
-    } else {
-        correcting_gain
     };
     let [sd0, sd1, sd2, sd3] = [
         scalar_denoms[0],
@@ -669,6 +911,12 @@ fn try_apply_quad_complex_exact<const FORWARD: bool>(
         scalar_invalid[2],
         scalar_invalid[3],
     ];
+    let (gain_lo, gain_hi) = gain_scale_bounds(count);
+    let scalar_clean = gain_well_scaled(sd0, 1e-12, 1e12)
+        && gain_well_scaled(sd1, 1e-12, 1e12)
+        && gain_well_scaled(sd2, 1e-12, 1e12)
+        && gain_well_scaled(sd3, 1e-12, 1e12);
+    let any_si = si0 || si1 || si2 || si3;
     let active = &stack[..count];
     for (chan_index, chunk) in corrected
         .as_chunks_mut::<4>()
@@ -678,57 +926,158 @@ fn try_apply_quad_complex_exact<const FORWARD: bool>(
         .enumerate()
     {
         let idx = chan_index * 2;
-        let (mut d0, mut d1, mut d2, mut d3) = (sd0, sd1, sd2, sd3);
-        let (mut i0, mut i1, mut i2, mut i3) = (si0, si1, si2, si3);
+        if scalar_clean
+            && let Some([g1a, g1b, g2a, g2b]) =
+                accumulate_antenna_gains_clean(active, idx, gain_lo, gain_hi)
+        {
+            // Fuse all channelized tables into per-antenna accumulators
+            // (`2K` complex multiplies instead of `4K`), falling back to the
+            // exact per-table path only for flagged or extreme-magnitude cells.
+            let g2ac = g2a.conj();
+            let g2bc = g2b.conj();
+            let d0 = sd0 * (g1a * g2ac);
+            let d1 = sd1 * (g1a * g2bc);
+            let d2 = sd2 * (g1b * g2ac);
+            let d3 = sd3 * (g1b * g2bc);
+            if any_si && let Some(flag_slice) = flags.as_deref_mut() {
+                let base = chan_index * 4;
+                for (k, bad) in [si0, si1, si2, si3].into_iter().enumerate() {
+                    if bad && !flag_slice[base + k] {
+                        flag_slice[base + k] = true;
+                        *newly_flagged_samples += 1;
+                    }
+                }
+            }
+            if FORWARD {
+                chunk[0] *= d0;
+                chunk[1] *= d1;
+                chunk[2] *= d2;
+                chunk[3] *= d3;
+            } else {
+                chunk[0] = apply_div_reciprocal(chunk[0], d0);
+                chunk[1] = apply_div_reciprocal(chunk[1], d1);
+                chunk[2] = apply_div_reciprocal(chunk[2], d2);
+                chunk[3] = apply_div_reciprocal(chunk[3], d3);
+            }
+            continue;
+        }
+        apply_quad_channel_exact::<FORWARD>(
+            active,
+            idx,
+            chan_index,
+            chunk,
+            [sd0, sd1, sd2, sd3],
+            [si0, si1, si2, si3],
+            flags.as_deref_mut(),
+            newly_flagged_samples,
+        );
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_apply_dual_complex_exact<const FORWARD: bool>(
+    chan_pairs: EitherChannelPairs<'_, '_>,
+    scalar_denoms: &[Complex32],
+    scalar_invalid: &[bool],
+    channel_count: usize,
+    corrected: &mut [Complex32],
+    mut flags: Option<&mut [bool]>,
+    newly_flagged_samples: &mut usize,
+) -> bool {
+    let Some((stack, count)) = collect_exact_channel_pairs(chan_pairs, channel_count) else {
+        return false;
+    };
+    let gain_fn = if FORWARD {
+        gain_validity::forward_gain
+    } else {
+        correcting_gain
+    };
+    let [sd0, sd1] = [scalar_denoms[0], scalar_denoms[1]];
+    let [si0, si1] = [scalar_invalid[0], scalar_invalid[1]];
+    let (gain_lo, gain_hi) = gain_scale_bounds(count);
+    let scalar_clean = gain_well_scaled(sd0, 1e-12, 1e12) && gain_well_scaled(sd1, 1e-12, 1e12);
+    let any_si = si0 || si1;
+    let active = &stack[..count];
+    for (chan_index, chunk) in corrected
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .take(channel_count)
+        .enumerate()
+    {
+        let idx = chan_index * 2;
+        if scalar_clean
+            && let Some([g1a, g1b, g2a, g2b]) =
+                accumulate_antenna_gains_clean(active, idx, gain_lo, gain_hi)
+        {
+            let d0 = sd0 * (g1a * g2a.conj());
+            let d1 = sd1 * (g1b * g2b.conj());
+            if any_si && let Some(flag_slice) = flags.as_deref_mut() {
+                let base = chan_index * 2;
+                if si0 && !flag_slice[base] {
+                    flag_slice[base] = true;
+                    *newly_flagged_samples += 1;
+                }
+                if si1 && !flag_slice[base + 1] {
+                    flag_slice[base + 1] = true;
+                    *newly_flagged_samples += 1;
+                }
+            }
+            if FORWARD {
+                chunk[0] *= d0;
+                chunk[1] *= d1;
+            } else {
+                chunk[0] = apply_div_reciprocal(chunk[0], d0);
+                chunk[1] = apply_div_reciprocal(chunk[1], d1);
+            }
+            continue;
+        }
+        let (mut d0, mut d1) = (sd0, sd1);
+        let (mut i0, mut i1) = (si0, si1);
         for pair in active.iter().flatten() {
             let (g1a, f1a) = gain_fn(pair.vals1[idx], pair.flags1[idx]);
             let (g1b, f1b) = gain_fn(pair.vals1[idx + 1], pair.flags1[idx + 1]);
             let (g2a, f2a) = gain_fn(pair.vals2[idx], pair.flags2[idx]);
             let (g2b, f2b) = gain_fn(pair.vals2[idx + 1], pair.flags2[idx + 1]);
-            let g2ac = g2a.conj();
-            let g2bc = g2b.conj();
-            let samples = [
-                (g1a * g2ac, f1a || f2a),
-                (g1a * g2bc, f1a || f2b),
-                (g1b * g2ac, f1b || f2a),
-                (g1b * g2bc, f1b || f2b),
-            ];
-            let dst = [&mut d0, &mut d1, &mut d2, &mut d3];
-            let inv = [&mut i0, &mut i1, &mut i2, &mut i3];
-            for k in 0..4 {
-                let (denom, flagged) = samples[k];
-                let bad = if FORWARD {
-                    flagged
-                } else {
-                    flagged || denom == Complex32::ZERO
-                };
-                *inv[k] |= bad;
-                if FORWARD || denom != Complex32::ZERO {
-                    *dst[k] *= denom;
-                }
+            let s0 = g1a * g2a.conj();
+            let s1 = g1b * g2b.conj();
+            i0 |= if FORWARD {
+                f1a || f2a
+            } else {
+                f1a || f2a || s0 == Complex32::ZERO
+            };
+            i1 |= if FORWARD {
+                f1b || f2b
+            } else {
+                f1b || f2b || s1 == Complex32::ZERO
+            };
+            if FORWARD || s0 != Complex32::ZERO {
+                d0 *= s0;
+            }
+            if FORWARD || s1 != Complex32::ZERO {
+                d1 *= s1;
             }
         }
-        if (i0 || i1 || i2 || i3)
+        if (i0 || i1)
             && let Some(flag_slice) = flags.as_deref_mut()
         {
-            let base = chan_index * 4;
-            for (k, bad) in [i0, i1, i2, i3].into_iter().enumerate() {
-                if bad && !flag_slice[base + k] {
-                    flag_slice[base + k] = true;
-                    *newly_flagged_samples += 1;
-                }
+            let base = chan_index * 2;
+            if i0 && !flag_slice[base] {
+                flag_slice[base] = true;
+                *newly_flagged_samples += 1;
+            }
+            if i1 && !flag_slice[base + 1] {
+                flag_slice[base + 1] = true;
+                *newly_flagged_samples += 1;
             }
         }
         if FORWARD {
             chunk[0] *= d0;
             chunk[1] *= d1;
-            chunk[2] *= d2;
-            chunk[3] *= d3;
         } else {
             chunk[0] = div_complex_fast(chunk[0], d0);
             chunk[1] = div_complex_fast(chunk[1], d1);
-            chunk[2] = div_complex_fast(chunk[2], d2);
-            chunk[3] = div_complex_fast(chunk[3], d3);
         }
     }
     true
@@ -751,6 +1100,21 @@ fn apply_channel_pairs_fortran<const FORWARD: bool>(
         && data_channels.is_all()
         && receptors_slice == [(0, 0), (0, 1), (1, 0), (1, 1)]
         && try_apply_quad_complex_exact::<FORWARD>(
+            chan_pairs,
+            scalar_denoms,
+            scalar_invalid,
+            channel_count,
+            corrected,
+            flags.as_deref_mut(),
+            newly_flagged_samples,
+        )
+    {
+        return Ok(());
+    }
+    if corr_count == 2
+        && data_channels.is_all()
+        && receptors_slice == [(0, 0), (1, 1)]
+        && try_apply_dual_complex_exact::<FORWARD>(
             chan_pairs,
             scalar_denoms,
             scalar_invalid,

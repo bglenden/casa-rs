@@ -307,6 +307,60 @@ fn parity_covers_signs_flags_windows_and_overflow() {
     c(4, 1, f, 0.5e7, 0.993e9, 1e7, 6, 0.0, false, w04, u5);
     // Exact fine-grid alignment (`rf == 0.0`) exercises endpoint fast path.
     c(8, 4, f, 6.4e6, 0.99685e9, 1e5, 512, 0.0, true, w08, u);
+    // Zero-weight interior run and off-grid batch-4 flush with phase rotation.
+    let fz: Vec<f64> = (0..64).map(|i| 0.99685e9 + i as f64 * 1e5).collect();
+    let vz: Vec<Complex32> = (0..64 * 4)
+        .map(|i| Complex32::new((i as f32 * 0.13).sin(), -(i as f32 * 0.17).cos()))
+        .collect();
+    let wz = vec![1.25_f32; 64 * 4];
+    let flz = vec![false; 64 * 4];
+    let mut stz = vec![0.85_f32; 64];
+    stz[12..24].fill(0.0);
+    stz[40] = 0.0;
+    for sh in [0.0, 0.025] {
+        for uvw in [u, [1.8e3, -1.2e3, 15.0]] {
+            let op = make_op(8, 4);
+            let res = SpectralResampler::channel_local(
+                SpectralAxis::new(f, 6.4e6, 8).unwrap(),
+                SpectralKernel::Linear,
+            );
+            let row = mk_row((uvw, sh), (&fz, &vz, &wz, &flz));
+            let (wt, sl, win) = (
+                WeightingGeneration::StoredCube,
+                Some(WeightSlots::StoredCube(&stz)),
+                PlaneRange::new(0, 8),
+            );
+            let (mut fv, mut rv) = (Vec::new(), Vec::new());
+            assert!(
+                res.place_each_linear_pair(&op, &wt, &row, win, sl, |p, x, y, l| {
+                    fv.push((p, x.to_vec(), y.to_vec(), l));
+                })
+                .unwrap()
+            );
+            assert!(ref_place(&res, &op, &wt, &row, win, sl, |p, x, y, l| {
+                rv.push((p, x.to_vec(), y.to_vec(), l));
+            }));
+            assert_eq!(fv.len(), rv.len());
+            for (a, b) in fv.iter().zip(&rv) {
+                assert_eq!(a.0, b.0);
+                for k in 0..4 {
+                    assert!((a.1[k] - b.1[k]).norm() <= 1e-5);
+                    assert_eq!(a.2[k].to_bits(), b.2[k].to_bits());
+                }
+                for s in 0..2 {
+                    if let (Some(x), Some(y)) = (a.3[s], b.3[s]) {
+                        assert_eq!(
+                            (x.0, x.1.to_bits(), x.3, x.4),
+                            (y.0, y.1.to_bits(), y.3, y.4)
+                        );
+                        assert!((x.2 - y.2).norm() <= 1e-5);
+                    } else {
+                        assert_eq!(a.3[s], b.3[s]);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]

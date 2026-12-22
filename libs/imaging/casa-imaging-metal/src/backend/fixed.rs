@@ -51,8 +51,8 @@ struct BlockRectParams {
     height: u32,
     delta: u32,
     inv_scale: f32,
-    /// `0` for planar SoA, or `1 + (gpol * 7 + slot)` for `ilv28` cell-interleaved rescale.
-    ilv28_slot: u32,
+    /// `0` for planar SoA, or `(stride << 8) | (slot + 1)` for interleaved layouts (`ilv28`, `ilv4`, `ilv6`).
+    ilv_slot: u32,
 }
 
 const _: () = assert!(size_of::<BlockRectParams>() == 48);
@@ -115,6 +115,51 @@ fn ilv28_eligible(
         }
 }
 
+fn ilv46_eligible(
+    dims: GridDims,
+    kernel: super::Kernel,
+    params: &crate::records::Params,
+    enable_ilv46: bool,
+    single_route: bool,
+) -> bool {
+    if !enable_ilv46 || !single_route || dims.gpols != 1 || params.weighted != 0 {
+        return false;
+    }
+    match dims.terms {
+        5 => match kernel {
+            super::Kernel::SpreadDataPsf => {
+                params.term_base == 0
+                    && params.term_count == 2
+                    && params.psf_term_base == 2
+                    && params.psf_term_count == 3
+            }
+            super::Kernel::Spread => {
+                (params.term_base == 0 && params.term_count == 2)
+                    || (params.term_base == 2 && params.term_count == 3)
+            }
+            super::Kernel::Residual
+            | super::Kernel::NativeResidual
+            | super::Kernel::PredictAndGridResidual
+            | super::Kernel::LinearCubeResidual => params.term_base == 0 && params.term_count == 2,
+            _ => false,
+        },
+        2 => {
+            params.term_base == 0
+                && params.term_count == 2
+                && params.psf_term_count == 0
+                && matches!(
+                    kernel,
+                    super::Kernel::Spread
+                        | super::Kernel::Residual
+                        | super::Kernel::NativeResidual
+                        | super::Kernel::PredictAndGridResidual
+                        | super::Kernel::LinearCubeResidual
+                )
+        }
+        _ => false,
+    }
+}
+
 /// Active accumulation representation for one `(plane, gpol, term)` block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BlockMode {
@@ -172,6 +217,9 @@ pub(super) struct FixedMeta {
     /// True when all non-empty blocks store `lo`/`hi` in the 28-`u32`/cell
     /// interleaved layout (`gpols=4, nterms=2, psf_terms=3`, separable real).
     pub(super) ilv28: bool,
+    /// True when all non-empty blocks store `lo`/`hi` in split `ilv4`/`ilv6`
+    /// layout (`gpols=1, terms=2` or `5`).
+    pub(super) ilv46: bool,
     /// Index of a previously observed non-zero `sumwt` entry, used to detect
     /// direct `GridAccumulator::reset()` calls that bypass `reset_accumulators`.
     pub(super) nonzero_sumwt_idx: Option<usize>,
@@ -193,6 +241,7 @@ impl FixedMeta {
             write_gen: 0,
             published_gen: 0,
             ilv28: false,
+            ilv46: false,
             nonzero_sumwt_idx: None,
         }
     }
@@ -205,7 +254,18 @@ impl FixedMeta {
         self.write_gen = 0;
         self.published_gen = 0;
         self.ilv28 = false;
+        self.ilv46 = false;
         self.nonzero_sumwt_idx = None;
+    }
+
+    pub(super) fn layout_code(&self) -> u32 {
+        if self.ilv28 {
+            1
+        } else if self.ilv46 {
+            2
+        } else {
+            0
+        }
     }
 
     pub(super) fn record_sumwt(&mut self, sumwt: &[f64]) {
@@ -358,7 +418,7 @@ impl MetalGrid {
         let row_stride = 2 * nx;
         let tile_cells = self.dims.tile_cells();
         let block_stride = 2 * tile_cells;
-        let is_ilv28 = meta.ilv28;
+        let layout_code = meta.layout_code();
         let total_floats = 3 * comp;
         // SAFETY: `DeviceCells::defer` waits for the latest GPU command before
         // invoking this closure, and `self.meta` serializes access.
@@ -387,32 +447,37 @@ impl MetalGrid {
                         let row = base + cy * row_stride + 2 * (tile.x0 as usize);
                         for dx in 0..width {
                             let idx = row + dx;
-                            if is_ilv28 {
-                                let c = dx & 1;
-                                if term >= 2 && c != 0 {
-                                    pub_slice[idx] = 0.0;
-                                    continue;
+                            let src = match layout_code {
+                                1 => {
+                                    let c = dx & 1;
+                                    if term >= 2 && c != 0 {
+                                        pub_slice[idx] = 0.0;
+                                        continue;
+                                    }
+                                    let cx = tile.x0 as usize + (dx >> 1);
+                                    let slot = if term < 2 { 2 * term + c } else { term + 2 };
+                                    (plane * tile_cells + cy * nx + cx) * 28 + gpol * 7 + slot
                                 }
-                                let cx = tile.x0 as usize + (dx >> 1);
-                                let slot = if term < 2 { 2 * term + c } else { term + 2 };
-                                let src =
-                                    (plane * tile_cells + cy * nx + cx) * 28 + gpol * 7 + slot;
-                                let lo = lo_slice[src].to_bits() as u64;
-                                let hi = hi_slice[src].to_bits() as i32 as i64;
-                                let bits = ((hi as u64) << 32) | lo;
-                                let neg = hi < 0;
-                                let mag = if neg { 0_u64.wrapping_sub(bits) } else { bits };
-                                let val = mag as f32;
-                                pub_slice[idx] = if neg { -val } else { val } * inv;
-                            } else {
-                                let lo = lo_slice[idx].to_bits() as u64;
-                                let hi = hi_slice[idx].to_bits() as i32 as i64;
-                                let bits = ((hi as u64) << 32) | lo;
-                                let neg = hi < 0;
-                                let mag = if neg { 0_u64.wrapping_sub(bits) } else { bits };
-                                let val = mag as f32;
-                                pub_slice[idx] = if neg { -val } else { val } * inv;
-                            }
+                                2 => {
+                                    let c = dx & 1;
+                                    let cx = tile.x0 as usize + (dx >> 1);
+                                    let cell = cy * nx + cx;
+                                    let pbase = plane * tile_cells * (2 * self.dims.terms);
+                                    if term < 2 {
+                                        pbase + cell * 4 + term * 2 + c
+                                    } else {
+                                        pbase + tile_cells * 4 + cell * 6 + (term - 2) * 2 + c
+                                    }
+                                }
+                                _ => idx,
+                            };
+                            let lo = lo_slice[src].to_bits() as u64;
+                            let hi = hi_slice[src].to_bits() as i32 as i64;
+                            let bits = ((hi as u64) << 32) | lo;
+                            let neg = hi < 0;
+                            let mag = if neg { 0_u64.wrapping_sub(bits) } else { bits };
+                            let val = mag as f32;
+                            pub_slice[idx] = if neg { -val } else { val } * inv;
                         }
                     }
                 }
@@ -720,7 +785,7 @@ impl MetalBackend {
     /// losslessly converted to `TwoSum` mode (when `bounds.has_nonfinite`, any
     /// exponent is extreme, or any touched block is already `TwoSum`).
     ///
-    /// Returns `(use_fixed_point, use_ilv28)`.
+    /// Returns `(use_fixed_point, layout_code)` (`0` planar, `1` ilv28, `2` ilv46).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_fixed_for_dispatch(
         &mut self,
@@ -730,11 +795,14 @@ impl MetalBackend {
         dirty: &DirtyBatch,
         bounds: &BlockBounds,
         params: &crate::records::Params,
-    ) -> Result<(bool, bool), OperatorError> {
+    ) -> Result<(bool, u32), OperatorError> {
         let dims = grid.dims;
         let num_blocks = dims.num_blocks();
         let all_separable = self.ring[slot].all_separable;
+        let single_route =
+            params.gpols == 1 && params.adjoint[0].count <= 1 && params.adjoint[1].count <= 1;
         let ilv28_ok = ilv28_eligible(dims, kernel, params, all_separable);
+        let ilv46_ok = ilv46_eligible(dims, kernel, params, self.tuning.enable_ilv46, single_route);
         let active_data =
             params.term_base as usize..(params.term_base + params.term_count) as usize;
         let active_psf = if params.psf_term_count > 0 {
@@ -803,18 +871,23 @@ impl MetalBackend {
             }
         }
 
-        if fallback || (meta.ilv28 && !ilv28_ok) {
+        if fallback || (meta.ilv28 && !ilv28_ok) || (meta.ilv46 && !ilv46_ok) {
             return self.handle_fixed_fallback(grid, meta, dirty, active_data, active_psf);
         }
 
-        if !meta.ilv28
-            && ilv28_ok
-            && kernel == super::Kernel::SpreadDataPsf
-            && meta.blocks.iter().all(|b| b.mode == BlockMode::Empty)
-        {
-            meta.ilv28 = true;
+        if !meta.ilv28 && !meta.ilv46 && meta.blocks.iter().all(|b| b.mode == BlockMode::Empty) {
+            if ilv28_ok && kernel == super::Kernel::SpreadDataPsf {
+                meta.ilv28 = true;
+            } else if ilv46_ok
+                && matches!(
+                    kernel,
+                    super::Kernel::SpreadDataPsf | super::Kernel::Spread | super::Kernel::Residual
+                )
+            {
+                meta.ilv46 = true;
+            }
         }
-        let is_ilv28 = meta.ilv28;
+        let layout_code = meta.layout_code();
 
         // Fixed-point path: initialize Empty blocks, rescale Fixed blocks whose exp increased.
         let mut rescale_jobs = Vec::new();
@@ -891,10 +964,10 @@ impl MetalBackend {
         }
         drop(meta);
         if !rescale_jobs.is_empty() {
-            self.dispatch_block_ops(grid, &rescale_jobs, is_ilv28)?;
+            self.dispatch_block_ops(grid, &rescale_jobs, layout_code)?;
         }
         self.publish_tracker.track(grid);
-        Ok((true, is_ilv28))
+        Ok((true, layout_code))
     }
 
     fn handle_fixed_fallback(
@@ -904,9 +977,10 @@ impl MetalBackend {
         dirty: &DirtyBatch,
         active_data: std::ops::Range<usize>,
         active_psf: Option<std::ops::Range<usize>>,
-    ) -> Result<(bool, bool), OperatorError> {
+    ) -> Result<(bool, u32), OperatorError> {
         let dims = grid.dims;
-        if meta.ilv28 {
+        if meta.ilv28 || meta.ilv46 {
+            let was_ilv46 = meta.ilv46;
             let inv_scales: Vec<f32> = meta
                 .blocks
                 .iter()
@@ -922,8 +996,9 @@ impl MetalBackend {
                 }
             }
             meta.ilv28 = false;
+            meta.ilv46 = false;
             drop(meta);
-            self.exit_ilv28_to_twosum(grid, &inv_scales)?;
+            self.exit_interleaved_to_twosum(grid, &inv_scales, was_ilv46)?;
             let mut meta = grid.lock_meta();
             for &plane_u32 in &dirty.touched {
                 let p = plane_u32 as usize;
@@ -938,7 +1013,7 @@ impl MetalBackend {
                     }
                 }
             }
-            return Ok((false, false));
+            return Ok((false, 0));
         }
         // Convert any Fixed blocks touched by this sub-block losslessly to TwoSum.
         let mut convert_jobs = Vec::new();
@@ -973,24 +1048,25 @@ impl MetalBackend {
         }
         drop(meta);
         if !convert_jobs.is_empty() {
-            self.dispatch_block_ops(grid, &convert_jobs, false)?;
+            self.dispatch_block_ops(grid, &convert_jobs, 0)?;
         }
-        Ok((false, false))
+        Ok((false, 0))
     }
 
     fn dispatch_block_ops(
         &mut self,
         grid: &Arc<MetalGrid>,
         jobs: &[(usize, [u32; 2], [u32; 2], BlockOp)],
-        is_ilv28: bool,
+        layout_code: u32,
     ) -> Result<(), OperatorError> {
         let to_twosum = matches!(jobs[0].3, BlockOp::ToTwoSum(_));
-        debug_assert!(!(is_ilv28 && to_twosum));
+        let is_ilv = layout_code != 0;
+        debug_assert!(!(is_ilv && to_twosum));
         let dims = grid.dims;
         let comp = dims.comp_floats() as u64;
         let comp_bytes = comp as usize * size_of::<f32>();
         let tile_cells = dims.tile_cells() as u64;
-        let row_stride = if is_ilv28 {
+        let row_stride = if is_ilv {
             dims.tile_shape[0]
         } else {
             2 * dims.tile_shape[0]
@@ -1008,7 +1084,7 @@ impl MetalBackend {
             encoder.setComputePipelineState(&pipeline.state);
             for &(block, low, high, op) in jobs {
                 let height = high[1] - low[1];
-                let width = if is_ilv28 {
+                let width = if is_ilv {
                     high[0] - low[0]
                 } else {
                     2 * (high[0] - low[0])
@@ -1020,22 +1096,39 @@ impl MetalBackend {
                     BlockOp::Rescale(d) => (d, 0.0),
                     BlockOp::ToTwoSum(inv) => (0, inv),
                 };
-                let (plane_offset, pair, slot_count) = if is_ilv28 {
-                    let plane = block / (dims.gpols * dims.terms);
-                    let rem = block % (dims.gpols * dims.terms);
-                    let gpol = rem / dims.terms;
-                    let term = rem % dims.terms;
-                    let s_base = (gpol * 7) as u32;
-                    let (p, count) = match term {
-                        0 => ([1 + s_base, 2 + s_base], 2),
-                        1 => ([3 + s_base, 4 + s_base], 2),
-                        _ => ([1 + s_base + (term + 2) as u32, 0], 1),
-                    };
-                    ((plane as u64) * tile_cells, p, count)
-                } else {
-                    ((block as u64) * block_stride, [0, 0], 1)
+                let (plane_offset, pair, slot_count) = match layout_code {
+                    1 => {
+                        let plane = block / (dims.gpols * dims.terms);
+                        let rem = block % (dims.gpols * dims.terms);
+                        let gpol = rem / dims.terms;
+                        let term = rem % dims.terms;
+                        let s_base = (gpol * 7) as u32;
+                        let (p, count) = match term {
+                            0 => ([(28 << 8) | (1 + s_base), (28 << 8) | (2 + s_base)], 2),
+                            1 => ([(28 << 8) | (3 + s_base), (28 << 8) | (4 + s_base)], 2),
+                            _ => ([(28 << 8) | (1 + s_base + (term + 2) as u32), 0], 1),
+                        };
+                        ((plane as u64) * tile_cells * 28, p, count)
+                    }
+                    2 => {
+                        let plane = block / dims.terms;
+                        let term = block % dims.terms;
+                        let pbase = (plane as u64) * tile_cells * (2 * dims.terms as u64);
+                        if term < 2 {
+                            let s0 = (term * 2 + 1) as u32;
+                            (pbase, [(4 << 8) | s0, (4 << 8) | (s0 + 1)], 2)
+                        } else {
+                            let s0 = ((term - 2) * 2 + 1) as u32;
+                            (
+                                pbase + 4 * tile_cells,
+                                [(6 << 8) | s0, (6 << 8) | (s0 + 1)],
+                                2,
+                            )
+                        }
+                    }
+                    _ => ((block as u64) * block_stride, [0, 0], 1),
                 };
-                for &ilv28_slot in &pair[..slot_count] {
+                for &ilv_slot in &pair[..slot_count] {
                     let params = BlockRectParams {
                         comp,
                         block_offset: plane_offset,
@@ -1046,7 +1139,7 @@ impl MetalBackend {
                         height,
                         delta,
                         inv_scale,
-                        ilv28_slot,
+                        ilv_slot,
                     };
                     // SAFETY: command retains `grid.buffer`, offsets are 8-byte aligned
                     // disjoint `[pub|lo|hi]` spans, and Metal copies `params`.
@@ -1101,10 +1194,11 @@ impl MetalBackend {
         Ok(())
     }
 
-    fn exit_ilv28_to_twosum(
+    fn exit_interleaved_to_twosum(
         &mut self,
         grid: &Arc<MetalGrid>,
         inv_scales: &[f32],
+        is_ilv46: bool,
     ) -> Result<(), OperatorError> {
         let dims = grid.dims;
         let comp = dims.comp_floats();
@@ -1124,9 +1218,13 @@ impl MetalBackend {
             term_base: 0,
             active_terms: dims.planes as u32,
             tile_count: 0,
-            ilv28: 1,
+            ilv28: if is_ilv46 { 2 } else { 1 },
         };
-        let pipeline = &self.device.ilv28_to_twosum;
+        let pipeline = if is_ilv46 {
+            &self.device.ilv46_to_twosum
+        } else {
+            &self.device.ilv28_to_twosum
+        };
         let failed = OperatorError::Device(DeviceFailure::CommandFailed { code: -1 });
         let command = objc2::rc::autoreleasepool(|_| {
             let command = self.device.queue.commandBuffer().ok_or(failed.clone())?;
@@ -1198,7 +1296,7 @@ impl MetalBackend {
         let dims = grid.dims;
         let num_blocks = dims.num_blocks();
         let mut tiles = Vec::new();
-        let (target_gen, inv_scales, is_ilv28) = {
+        let (target_gen, inv_scales, layout_code) = {
             let mut meta = grid.lock_meta();
             if !meta.has_dirty() {
                 return Ok(());
@@ -1220,7 +1318,7 @@ impl MetalBackend {
                     s.pending_publish = false;
                 }
             }
-            (meta.write_gen, inv_scales, meta.ilv28)
+            (meta.write_gen, inv_scales, meta.layout_code())
         };
         if inv_scales.iter().all(|&v| v == 0.0) {
             return Ok(());
@@ -1275,7 +1373,7 @@ impl MetalBackend {
                     term_base: 0,
                     active_terms: dims.terms as u32,
                     tile_count: chunk.len() as u32,
-                    ilv28: u32::from(is_ilv28),
+                    ilv28: layout_code,
                 };
                 // SAFETY: Metal copies both `params` and `chunk` bytes during call.
                 unsafe {

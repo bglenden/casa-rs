@@ -287,6 +287,18 @@ impl PackedUpdates {
         frontier_tile: Option<usize>,
         row_tile: usize,
     ) -> Self {
+        self.drain_sorted_before_min(frontier_tile, row_tile, 0)
+    }
+
+    /// Like [`Self::drain_sorted_before`], but defers partial flushes with
+    /// fewer than `min_rows` rows so `TileRunWriter` writes large aligned runs
+    /// and `gather_indices` does not repeatedly copy a large tail.
+    pub(super) fn drain_sorted_before_min(
+        &mut self,
+        frontier_tile: Option<usize>,
+        row_tile: usize,
+        min_rows: usize,
+    ) -> Self {
         if self.rows.is_empty() {
             return Self::empty(self.shape);
         }
@@ -310,7 +322,7 @@ impl PackedUpdates {
             }
             _ => order.len(),
         };
-        if split == 0 {
+        if split == 0 || (split < order.len() && split < min_rows) {
             return Self::empty(self.shape);
         }
         if split == order.len() && sorted {

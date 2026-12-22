@@ -16,6 +16,8 @@ mod linear_cube;
 mod state;
 #[cfg(test)]
 mod tests_ilv28;
+mod tile;
+pub use self::tile::{MetalTuning, uv_tile_order_max_bytes};
 
 use casa_imaging_operator::{
     AccumulatorLayout, ConvolutionFunctionSet, DeviceCells, DeviceFailure, DeviceNativeCells,
@@ -85,6 +87,7 @@ pub struct MetalBackend {
     stage_timing: bool,
     /// Whether grid-only work may still run when `apply` returns.
     defer_grid: bool,
+    tuning: MetalTuning,
     /// The predictions of a [`Work::PredictNative`] batch, which stay on
     /// the device for the native model.
     batch: Buffer,
@@ -135,6 +138,8 @@ pub(super) enum Kernel {
     SpreadDataPsf,
     Predict,
     Residual,
+    /// Pass 1 of UV-tiled `residual`: gather and write residuals to `slot.out`.
+    ResidualPredictOnly,
     /// Single-pass gather -> `DeviceNativeCells` + residual spread.
     PredictAndGridResidual,
     /// Fused 2-plane linear-cube residual spread (bypasses `BlockPrediction`).
@@ -193,8 +198,10 @@ impl MetalBackend {
                 out: device.buffer(0)?,
                 sources: device.buffer(0)?,
                 order: device.buffer(0)?,
+                tile_order: device.buffer(0)?,
                 scales: device.buffer(0)?,
                 buckets: Vec::new(),
+                tile_plan: tile::TilePlan::default(),
             });
         }
         Ok(Self {
@@ -205,6 +212,7 @@ impl MetalBackend {
             usage: Usage::default(),
             stage_timing,
             defer_grid: false,
+            tuning: MetalTuning::default(),
             batch: device.buffer(0)?,
             fold_tracker: FoldTracker::new(),
             fill_scratch: fill::FillScratch::new(),
@@ -239,6 +247,13 @@ impl MetalBackend {
     #[must_use]
     pub fn with_deferred_grid_completion(mut self) -> Self {
         self.defer_grid = true;
+        self
+    }
+
+    /// Override runtime specialization and UV-tiling knobs ([`MetalTuning`]).
+    #[must_use]
+    pub fn with_tuning(mut self, tuning: MetalTuning) -> Self {
+        self.tuning = tuning;
         self
     }
 
@@ -684,6 +699,10 @@ impl MetalBackend {
             bucket_offset: 0,
             use_order: 0,
             ilv28: 0,
+            uv_clip_low: [0; 2],
+            uv_clip_high: [0; 2],
+            tap_cache_stride: 0,
+            _pad_tile: 0,
         }
     }
 
@@ -741,6 +760,7 @@ impl MetalBackend {
             kernel,
             Kernel::Predict
                 | Kernel::PredictNative
+                | Kernel::Residual
                 | Kernel::PredictAndGridResidual
                 | Kernel::LinearCubeResidual
         ) {
@@ -817,15 +837,15 @@ impl MetalBackend {
                     grid.lock_meta().record_sumwt(sw);
                 }
                 let step = (|| -> Result<bool, OperatorError> {
-                    let (use_fixed, use_ilv28) = if let Some(grid) = grid {
+                    let (use_fixed, layout_code) = if let Some(grid) = grid {
                         self.prepare_fixed_for_dispatch(
                             slot, kernel, grid, &dirty, &bounds, &params,
                         )?
                     } else {
-                        (false, false)
+                        (false, 0)
                     };
                     let mut dispatch_params = params;
-                    dispatch_params.ilv28 = u32::from(use_ilv28);
+                    dispatch_params.ilv28 = layout_code;
                     self.commit(
                         slot,
                         kernel,

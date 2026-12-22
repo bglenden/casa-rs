@@ -179,8 +179,9 @@ pub(super) struct SetupDemand<'r> {
     /// What a refresh pass holds beside its own wave; `None` for a run
     /// that does not clean.
     pub(super) refresh: Option<RefreshDemand>,
-    /// The imaging weights the passes keep across passes, when the run
-    /// keeps them (`Run::keep_weights`).
+    /// The imaging weights kept across passes (`<= demand_free / 4`),
+    /// reserved once after weighting and promoted lazily on the first
+    /// single-wave pass (`cycle::helpers::KeptWeights`).
     pub(super) kept_weights: u64,
     /// What the products hold on one lane
     /// (`PlannedContinuumGeneration::planned_demand`): they run after the

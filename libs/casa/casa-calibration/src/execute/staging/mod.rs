@@ -160,23 +160,71 @@ impl ApplyMutation<'_, '_> {
     ) -> Result<T, ApplyExecutionError> {
         let batch_rows = plan.batch_rows().max(1);
         match self {
-            Self::Direct(lock) => MeasurementSetWriteSession::mutate_selected_rows(
-                ms,
-                plan,
-                lock.as_deref_mut(),
-                &write_error,
-                |writer, ms| {
-                    calculate(
-                        &mut BatchOutput::Direct {
-                            writer,
-                            batch_rows,
-                            write_error: &write_error,
-                        },
+            Self::Direct(lock) => {
+                if let Some(lock) = lock.as_deref_mut() {
+                    return MeasurementSetWriteSession::mutate_selected_rows(
                         ms,
+                        plan,
+                        Some(lock),
+                        &write_error,
+                        |writer, ms| {
+                            calculate(
+                                &mut BatchOutput::Direct {
+                                    writer,
+                                    read_table: None,
+                                    batch_rows,
+                                    write_error: &write_error,
+                                },
+                                ms,
+                            )
+                        },
                     )
-                },
-            )
-            .map(|(output, _)| output),
+                    .map(|(output, _)| output);
+                }
+                let default_locking = ms
+                    .main_table()
+                    .lock_options()
+                    .is_none_or(|opts| opts.mode == casa_tables::LockMode::DefaultLocking);
+                let direct_path = default_locking
+                    .then(|| ms.path().map(Path::to_path_buf))
+                    .flatten();
+                let mut owned_lock = if let Some(path) = direct_path.as_deref() {
+                    TableWriteLock::acquire(path, 0).ok()
+                } else {
+                    None
+                };
+                let read_table = owned_lock
+                    .as_ref()
+                    .zip(direct_path.as_deref())
+                    .and_then(|(guard, path)| guard.open_table(TableOptions::new(path)).ok());
+                let result = MeasurementSetWriteSession::mutate_selected_rows(
+                    ms,
+                    plan,
+                    owned_lock.as_mut(),
+                    &write_error,
+                    |writer, ms| {
+                        calculate(
+                            &mut BatchOutput::Direct {
+                                writer,
+                                read_table: read_table.as_ref(),
+                                batch_rows,
+                                write_error: &write_error,
+                            },
+                            ms,
+                        )
+                    },
+                )
+                .map(|(output, _)| output);
+                drop(read_table);
+                if let Some(guard) = owned_lock {
+                    let path = guard.path().to_path_buf();
+                    let release_res = guard.release();
+                    if result.is_ok() {
+                        release_res.map_err(|source| mutation_error(&path, source))?;
+                    }
+                }
+                result
+            }
             Self::Staged(stage, scratch) => {
                 stage.initialize_corrected_data_on_error |= plan.columns().iter().any(|column| {
                     column.name == VisibilityDataColumn::CorrectedData.name()
@@ -229,6 +277,7 @@ impl ApplyMutation<'_, '_> {
 pub(super) enum BatchOutput<'a, 'lock> {
     Direct {
         writer: &'a mut MeasurementSetWriteSession<'lock>,
+        read_table: Option<&'a Table>,
         batch_rows: usize,
         write_error: &'a dyn Fn(MeasurementSetWriteError) -> ApplyExecutionError,
     },
@@ -241,9 +290,38 @@ pub(super) enum BatchOutput<'a, 'lock> {
     },
 }
 
-impl BatchOutput<'_, '_> {
+pub(super) struct DirectSplit<'a, 'lock> {
+    pub(super) writer: &'a mut MeasurementSetWriteSession<'lock>,
+    pub(super) read_table: Option<&'a Table>,
+    pub(super) write_error: &'a dyn Fn(MeasurementSetWriteError) -> ApplyExecutionError,
+}
+
+impl<'lock> BatchOutput<'_, 'lock> {
     pub(super) fn is_direct(&self) -> bool {
         matches!(self, Self::Direct { .. })
+    }
+
+    pub(super) fn direct_read_table(&self) -> Option<&Table> {
+        match self {
+            Self::Direct { read_table, .. } => *read_table,
+            Self::Staged { .. } => None,
+        }
+    }
+
+    pub(super) fn split_direct(&mut self) -> Option<DirectSplit<'_, 'lock>> {
+        match self {
+            Self::Direct {
+                writer,
+                read_table,
+                write_error,
+                ..
+            } => Some(DirectSplit {
+                writer,
+                read_table: *read_table,
+                write_error: *write_error,
+            }),
+            Self::Staged { .. } => None,
+        }
     }
 
     pub(super) fn observing_hooks(&self) -> bool {

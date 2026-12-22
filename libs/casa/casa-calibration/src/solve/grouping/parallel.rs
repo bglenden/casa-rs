@@ -106,19 +106,38 @@ impl Drop for PooledPriorWorker<'_> {
 use super::inputs::{SolveInputBatch, input_cell};
 use super::samples::{self, SolveRowLayout, SolveRowLayouts, two_dimensional};
 use super::time::{FirstTBuffer, SolveInputRows};
-use super::weights::solve_weights;
+use super::weights::{RowWeights, solve_row_weights};
 use super::{
     BucketedRow, GainSolveError, GainType, SelectedChannels, SelectedSolveRow, SolveAccumulator,
     SolveBaseKey, SolveBucketKey, SolveGroupOptions, SolveSampleRow, SolveSamples,
     correlation_types_for_ddid, unsupported_shape,
 };
 
-pub(super) struct PreparedStreamingRow {
+pub(super) struct PreparedStreamingRow<'a> {
+    borrowed_data: Option<&'a ArrayD<Complex32>>,
     owned_data: Option<ArrayD<Complex32>>,
+    borrowed_flags: Option<&'a ArrayD<bool>>,
     owned_flags: Option<ArrayD<bool>>,
-    weights: ArrayD<f32>,
+    weights: RowWeights,
     predicted: Option<ArrayD<Complex32>>,
     rotated: Option<Vec<Complex32>>,
+}
+
+enum ResolvedWeightFactors<'a> {
+    None,
+    Uniform([f32; 4]),
+    Spectrum(ArrayD<f32>),
+    BorrowedSpectrum(&'a ArrayD<f32>),
+}
+
+impl From<PriorWeightFactors> for ResolvedWeightFactors<'_> {
+    fn from(factors: PriorWeightFactors) -> Self {
+        match factors {
+            PriorWeightFactors::None => Self::None,
+            PriorWeightFactors::Uniform(values) => Self::Uniform(values),
+            PriorWeightFactors::Spectrum(arr) => Self::Spectrum(arr),
+        }
+    }
 }
 
 fn prior_error(source: crate::apply::ApplyExecutionError) -> GainSolveError {
@@ -155,61 +174,146 @@ fn point_model_fortran(
 }
 
 fn multiply_weights_by_factors(
-    weights: ArrayD<f32>,
+    weights: RowWeights,
     mut factors: ArrayD<f32>,
     data_dim: &IxDyn,
-) -> ArrayD<f32> {
-    if factors.ndim() == 2 && factors.strides()[0] == 1 {
-        let corr_count = factors.shape()[0];
-        if weights.ndim() == 2 && weights.shape() == [corr_count, 1] {
-            if let (Some(w_slice), Some(f_slice)) = (
-                weights.as_slice_memory_order(),
-                factors.as_slice_memory_order_mut(),
-            ) {
-                for chunk in f_slice.chunks_exact_mut(corr_count) {
-                    for (factor, &weight) in chunk.iter_mut().zip(w_slice) {
+) -> RowWeights {
+    match weights {
+        RowWeights::Scalar { len, values } => {
+            if factors.ndim() == 2
+                && factors.strides()[0] == 1
+                && factors.shape()[0] == len
+                && let Some(f_slice) = factors.as_slice_memory_order_mut()
+            {
+                for chunk in f_slice.chunks_exact_mut(len) {
+                    for (factor, &weight) in chunk.iter_mut().zip(&values[..len]) {
                         *factor *= weight;
                     }
                 }
-                return factors;
+                return RowWeights::Array(factors);
             }
-        } else if weights.ndim() == 2
-            && weights.strides()[0] == 1
-            && weights.shape() == factors.shape()
-            && let (Some(w_slice), Some(f_slice)) = (
-                weights.as_slice_memory_order(),
-                factors.as_slice_memory_order_mut(),
+            let w_arr = RowWeights::Scalar { len, values }.into_array();
+            RowWeights::Array(
+                &w_arr
+                    .broadcast(data_dim.clone())
+                    .expect("checked weight shape")
+                    * &factors,
             )
-        {
-            for (factor, &weight) in f_slice.iter_mut().zip(w_slice) {
-                *factor *= weight;
+        }
+        RowWeights::Array(weights) => {
+            if factors.ndim() == 2 && factors.strides()[0] == 1 {
+                let corr_count = factors.shape()[0];
+                if weights.ndim() == 2 && weights.shape() == [corr_count, 1] {
+                    if let (Some(w_slice), Some(f_slice)) = (
+                        weights.as_slice_memory_order(),
+                        factors.as_slice_memory_order_mut(),
+                    ) {
+                        for chunk in f_slice.chunks_exact_mut(corr_count) {
+                            for (factor, &weight) in chunk.iter_mut().zip(w_slice) {
+                                *factor *= weight;
+                            }
+                        }
+                        return RowWeights::Array(factors);
+                    }
+                } else if weights.ndim() == 2
+                    && weights.strides()[0] == 1
+                    && weights.shape() == factors.shape()
+                    && let (Some(w_slice), Some(f_slice)) = (
+                        weights.as_slice_memory_order(),
+                        factors.as_slice_memory_order_mut(),
+                    )
+                {
+                    for (factor, &weight) in f_slice.iter_mut().zip(w_slice) {
+                        *factor *= weight;
+                    }
+                    return RowWeights::Array(factors);
+                }
             }
-            return factors;
+            RowWeights::Array(
+                &weights
+                    .broadcast(data_dim.clone())
+                    .expect("checked weight shape")
+                    * &factors,
+            )
         }
     }
-    &weights
-        .broadcast(data_dim.clone())
-        .expect("checked weight shape")
-        * &factors
 }
 
-fn multiply_weights_by_uniform(weights: &mut ArrayD<f32>, factors: &[f32]) {
-    if weights.ndim() == 2
-        && weights.strides()[0] == 1
-        && weights.shape()[0] == factors.len()
-        && let Some(slice) = weights.as_slice_memory_order_mut()
-    {
-        for chunk in slice.chunks_exact_mut(factors.len()) {
-            for (w, &f) in chunk.iter_mut().zip(factors) {
+fn multiply_weights_by_borrowed_factors(
+    weights: RowWeights,
+    factors: &ArrayD<f32>,
+    data_dim: &IxDyn,
+) -> RowWeights {
+    match weights {
+        RowWeights::Scalar { len, values } => {
+            if factors.ndim() == 2
+                && factors.strides()[0] == 1
+                && factors.shape()[0] == len
+                && let Some(f_slice) = factors.as_slice_memory_order()
+            {
+                let mut out = Vec::with_capacity(f_slice.len());
+                for chunk in f_slice.chunks_exact(len) {
+                    for (&factor, &weight) in chunk.iter().zip(&values[..len]) {
+                        out.push(factor * weight);
+                    }
+                }
+                return RowWeights::Array(
+                    ArrayD::from_shape_vec(data_dim.clone().f(), out)
+                        .expect("multiplied weights shape"),
+                );
+            }
+            let w_arr = RowWeights::Scalar { len, values }.into_array();
+            RowWeights::Array(
+                &w_arr
+                    .broadcast(data_dim.clone())
+                    .expect("checked weight shape")
+                    * factors,
+            )
+        }
+        RowWeights::Array(weights) => RowWeights::Array(
+            &weights
+                .broadcast(data_dim.clone())
+                .expect("checked weight shape")
+                * factors,
+        ),
+    }
+}
+
+fn multiply_weights_by_uniform(weights: &mut RowWeights, factors: &[f32]) {
+    match weights {
+        RowWeights::Scalar { len, values } if *len == factors.len() => {
+            for (w, &f) in values[..*len].iter_mut().zip(factors) {
                 *w *= f;
             }
         }
-        return;
-    }
-    for (c, &f) in factors.iter().enumerate() {
-        weights
-            .index_axis_mut(ndarray::Axis(0), c)
-            .mapv_inplace(|w| w * f);
+        RowWeights::Scalar { len, values } => {
+            let mut arr = ArrayD::from_shape_vec(IxDyn(&[*len, 1]).f(), values[..*len].to_vec())
+                .expect("scalar weight shape");
+            for (c, &f) in factors.iter().enumerate() {
+                arr.index_axis_mut(ndarray::Axis(0), c)
+                    .mapv_inplace(|w| w * f);
+            }
+            *weights = RowWeights::Array(arr);
+        }
+        RowWeights::Array(weights) => {
+            if weights.ndim() == 2
+                && weights.strides()[0] == 1
+                && weights.shape()[0] == factors.len()
+                && let Some(slice) = weights.as_slice_memory_order_mut()
+            {
+                for chunk in slice.chunks_exact_mut(factors.len()) {
+                    for (w, &f) in chunk.iter_mut().zip(factors) {
+                        *w *= f;
+                    }
+                }
+                return;
+            }
+            for (c, &f) in factors.iter().enumerate() {
+                weights
+                    .index_axis_mut(ndarray::Axis(0), c)
+                    .mapv_inplace(|w| w * f);
+            }
+        }
     }
 }
 
@@ -230,9 +334,11 @@ fn fortran_view2<T>(shape: [usize; 2], slice: &[T]) -> ArrayView2<'_, T> {
 }
 
 struct StreamingDataFlags<'a> {
+    borrowed_data: Option<&'a ArrayD<Complex32>>,
     owned_data: Option<ArrayD<Complex32>>,
+    borrowed_flags: Option<&'a ArrayD<bool>>,
     owned_flags: Option<ArrayD<bool>>,
-    weight_factors: PriorWeightFactors,
+    weight_factors: ResolvedWeightFactors<'a>,
     packed_data: Option<([usize; 2], &'a [Complex32])>,
     packed_flags: Option<([usize; 2], &'a [bool])>,
     fallback_data: Option<Cow<'a, ArrayValue>>,
@@ -246,11 +352,36 @@ fn resolve_streaming_data_flags<'a>(
     index: usize,
     inputs: &'a SolveInputBatch,
     layout: &SolveRowLayout,
-    preapplied_rows: Option<&PreappliedRows>,
+    preapplied_rows: Option<&'a PreappliedRows>,
     worker: &mut SolvePriorWorker,
 ) -> Result<StreamingDataFlags<'a>, GainSolveError> {
     let packed_data = inputs.packed_complex32("DATA", index);
     let packed_flags = inputs.packed_bool("FLAG", index);
+    if let Some(cached) = preapplied_rows.and_then(|rows| rows.data.get(&row.row_index)) {
+        let ArrayValue::Complex32(data) = &cached.corrected_data else {
+            return Err(unsupported_shape("DATA", &cached.corrected_data));
+        };
+        let ArrayValue::Bool(flags) = &cached.flags else {
+            return Err(unsupported_shape("FLAG", &cached.flags));
+        };
+        let weight_factors = cached
+            .weight_factors
+            .as_ref()
+            .map_or(ResolvedWeightFactors::None, |wf| {
+                ResolvedWeightFactors::BorrowedSpectrum(wf)
+            });
+        return Ok(StreamingDataFlags {
+            borrowed_data: Some(data),
+            owned_data: None,
+            borrowed_flags: Some(flags),
+            owned_flags: None,
+            weight_factors,
+            packed_data,
+            packed_flags,
+            fallback_data: None,
+            fallback_flags: None,
+        });
+    }
     let Some(data_prior) = preapplied_rows.and_then(|rows| rows.data_prior.as_ref()) else {
         let owned_flags = if preapplied_rows.is_some_and(|rows| rows.share_input_flags) {
             if let Some((fs, f_slice)) = packed_flags {
@@ -281,9 +412,11 @@ fn resolve_streaming_data_flags<'a>(
             None
         };
         return Ok(StreamingDataFlags {
+            borrowed_data: None,
             owned_data: None,
+            borrowed_flags: None,
             owned_flags,
-            weight_factors: PriorWeightFactors::None,
+            weight_factors: ResolvedWeightFactors::None,
             packed_data,
             packed_flags,
             fallback_data: None,
@@ -310,11 +443,13 @@ fn resolve_streaming_data_flags<'a>(
             )
             .map_err(prior_error)?
         {
-            Some(ev) => (Some(ev.data), Some(ev.flags), ev.weight_factors),
-            None => (None, None, PriorWeightFactors::None),
+            Some(ev) => (Some(ev.data), Some(ev.flags), ev.weight_factors.into()),
+            None => (None, None, ResolvedWeightFactors::None),
         };
         return Ok(StreamingDataFlags {
+            borrowed_data: None,
             owned_data,
+            borrowed_flags: None,
             owned_flags,
             weight_factors,
             packed_data,
@@ -344,13 +479,15 @@ fn resolve_streaming_data_flags<'a>(
             };
             let wf = ev
                 .weight_factors
-                .map_or(PriorWeightFactors::None, PriorWeightFactors::Spectrum);
+                .map_or(ResolvedWeightFactors::None, ResolvedWeightFactors::Spectrum);
             (Some(data), Some(flags), wf)
         }
-        None => (None, None, PriorWeightFactors::None),
+        None => (None, None, ResolvedWeightFactors::None),
     };
     Ok(StreamingDataFlags {
+        borrowed_data: None,
         owned_data,
+        borrowed_flags: None,
         owned_flags,
         weight_factors,
         packed_data,
@@ -367,7 +504,9 @@ fn validate_streaming_shapes(
     inputs: &SolveInputBatch,
     resolved: &StreamingDataFlags<'_>,
 ) -> Result<[usize; 2], GainSolveError> {
-    let data_shape: [usize; 2] = if let Some(data) = resolved.owned_data.as_ref() {
+    let data_shape: [usize; 2] = if let Some(data) =
+        resolved.owned_data.as_ref().or(resolved.borrowed_data)
+    {
         if data.ndim() != 2 {
             return Err(GainSolveError::UnsupportedParameterShape {
                 path: "<measurement-set row>".to_string(),
@@ -391,7 +530,9 @@ fn validate_streaming_shapes(
             other => return Err(unsupported_shape("DATA", other)),
         }
     };
-    let flags_shape_ok = if let Some(flags) = resolved.owned_flags.as_ref() {
+    let flags_shape_ok = if let Some(flags) =
+        resolved.owned_flags.as_ref().or(resolved.borrowed_flags)
+    {
         flags.ndim() == 2 && flags.shape() == data_shape.as_slice()
     } else if let Some((fs, _)) = resolved.packed_flags {
         fs == data_shape
@@ -415,23 +556,25 @@ fn validate_streaming_shapes(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn prepare_streaming_row(
-    ms: &MeasurementSet,
+pub(super) fn prepare_streaming_row<'a>(
+    ms: &'a MeasurementSet,
     row: &SelectedSolveRow,
     index: usize,
-    inputs: &SolveInputBatch,
+    inputs: &'a SolveInputBatch,
     layout: &SolveRowLayout,
-    preapplied_rows: Option<&PreappliedRows>,
+    preapplied_rows: Option<&'a PreappliedRows>,
     options: &SolveGroupOptions,
     models: &crate::solve::model::ModelInputs,
     rotation: Option<&crate::execute::ParallacticAngleState>,
     worker: &mut SolvePriorWorker,
-) -> Result<PreparedStreamingRow, GainSolveError> {
+) -> Result<PreparedStreamingRow<'a>, GainSolveError> {
     let resolved =
         resolve_streaming_data_flags(ms, row, index, inputs, layout, preapplied_rows, worker)?;
     let data_shape = validate_streaming_shapes(ms, row, index, inputs, &resolved)?;
     let StreamingDataFlags {
+        borrowed_data,
         owned_data,
+        borrowed_flags,
         mut owned_flags,
         weight_factors,
         packed_flags,
@@ -440,23 +583,22 @@ pub(super) fn prepare_streaming_row(
     } = resolved;
     let data_dim = IxDyn(&data_shape);
 
-    let model_col: Option<Cow<'_, ArrayValue>> = if models.reads_column(row.field_id) {
+    let reads_model = models.reads_column(row.field_id);
+    if reads_model && inputs.cell_shape("MODEL_DATA", index) != Some(data_shape) {
         let model = input_cell(ms, row.row_index, (inputs, index), "MODEL_DATA")?;
         match model.as_ref() {
-            ArrayValue::Complex32(m) if m.shape() == data_shape.as_slice() => Some(model),
+            ArrayValue::Complex32(m) if m.shape() == data_shape.as_slice() => {}
             other => return Err(unsupported_shape("MODEL_DATA", other)),
         }
-    } else {
-        None
-    };
+    }
 
-    let mut weights = solve_weights(ms, row.row_index, &data_shape, (inputs, index))?;
+    let mut weights = solve_row_weights(ms, row.row_index, &data_shape, (inputs, index))?;
     match weight_factors {
-        PriorWeightFactors::None => {}
-        PriorWeightFactors::Uniform(factors) => {
+        ResolvedWeightFactors::None => {}
+        ResolvedWeightFactors::Uniform(factors) => {
             multiply_weights_by_uniform(&mut weights, &factors[..data_shape[0]]);
         }
-        PriorWeightFactors::Spectrum(factors) => {
+        ResolvedWeightFactors::Spectrum(factors) => {
             if factors.shape() != data_shape.as_slice() {
                 return Err(GainSolveError::UnsupportedParameterShape {
                     path: "<pre-applied weight factors>".to_string(),
@@ -465,6 +607,15 @@ pub(super) fn prepare_streaming_row(
             }
             weights = multiply_weights_by_factors(weights, factors, &data_dim);
         }
+        ResolvedWeightFactors::BorrowedSpectrum(factors) => {
+            if factors.shape() != data_shape.as_slice() {
+                return Err(GainSolveError::UnsupportedParameterShape {
+                    path: "<pre-applied weight factors>".to_string(),
+                    shape: factors.shape().to_vec(),
+                });
+            }
+            weights = multiply_weights_by_borrowed_factors(weights, factors, &data_dim);
+        }
     }
 
     if row.flag_row {
@@ -472,7 +623,9 @@ pub(super) fn prepare_streaming_row(
     }
 
     let need_raw_flags_arr = models.uses_fourier(row.field_id)
-        || (preapplied_rows.is_some_and(|rows| rows.model.is_some()) && owned_flags.is_none());
+        || (preapplied_rows.is_some_and(|rows| rows.model.is_some())
+            && owned_flags.is_none()
+            && borrowed_flags.is_none());
     let materialized_raw_flags = need_raw_flags_arr
         .then(|| {
             packed_flags.map(|(fs, f_slice)| {
@@ -493,7 +646,11 @@ pub(super) fn prepare_streaming_row(
                     other => return Err(unsupported_shape("FLAG", other)),
                 }
             }
-        } else if let Some(flags) = owned_flags.as_ref().or(materialized_raw_flags.as_ref()) {
+        } else if let Some(flags) = owned_flags
+            .as_ref()
+            .or(borrowed_flags)
+            .or(materialized_raw_flags.as_ref())
+        {
             flags
         } else {
             raw_flags_for_predict_cow =
@@ -513,15 +670,21 @@ pub(super) fn prepare_streaming_row(
         uvw_cow.as_deref(),
     )?;
 
-    let clone_model_col = || match model_col.as_ref().map(Cow::as_ref) {
-        Some(ArrayValue::Complex32(m)) => Some(m.clone()),
-        _ => None,
+    let clone_model_col = || -> Result<Option<ArrayD<Complex32>>, GainSolveError> {
+        if !reads_model {
+            return Ok(None);
+        }
+        let model = input_cell(ms, row.row_index, (inputs, index), "MODEL_DATA")?;
+        match model.as_ref() {
+            ArrayValue::Complex32(m) if m.shape() == data_shape.as_slice() => Ok(Some(m.clone())),
+            other => Err(unsupported_shape("MODEL_DATA", other)),
+        }
     };
 
     let rotated = rotation
         .map(|state| {
             if predicted.is_none() {
-                predicted = clone_model_col();
+                predicted = clone_model_col()?;
             }
             samples::rotate_model(
                 ms,
@@ -536,24 +699,27 @@ pub(super) fn prepare_streaming_row(
         .flatten();
 
     if let Some(forward) = preapplied_rows.and_then(|rows| rows.model.as_ref()) {
-        let model = predicted
-            .take()
-            .or_else(clone_model_col)
-            .unwrap_or_else(|| {
+        let model = match predicted.take() {
+            Some(m) => m,
+            None => clone_model_col()?.unwrap_or_else(|| {
                 point_model_fortran(&data_shape, &layout.correlations, options.point_stokes)
-            });
+            }),
+        };
         let current_flags_cow;
-        let current_flags: &ArrayD<bool> =
-            if let Some(flags) = owned_flags.as_ref().or(materialized_raw_flags.as_ref()) {
-                flags
-            } else {
-                current_flags_cow =
-                    borrow_flag_cell(&fallback_flags, ms, row.row_index, (inputs, index))?;
-                match current_flags_cow.as_ref() {
-                    ArrayValue::Bool(flags) => flags,
-                    other => return Err(unsupported_shape("FLAG", other)),
-                }
-            };
+        let current_flags: &ArrayD<bool> = if let Some(flags) = owned_flags
+            .as_ref()
+            .or(borrowed_flags)
+            .or(materialized_raw_flags.as_ref())
+        {
+            flags
+        } else {
+            current_flags_cow =
+                borrow_flag_cell(&fallback_flags, ms, row.row_index, (inputs, index))?;
+            match current_flags_cow.as_ref() {
+                ArrayValue::Bool(flags) => flags,
+                other => return Err(unsupported_shape("FLAG", other)),
+            }
+        };
         let (corrupted, model_flags) = forward
             .corrupt_packed(
                 row.row_index,
@@ -581,7 +747,9 @@ pub(super) fn prepare_streaming_row(
     }
 
     Ok(PreparedStreamingRow {
+        borrowed_data,
         owned_data,
+        borrowed_flags,
         owned_flags,
         weights,
         predicted,
@@ -596,7 +764,7 @@ fn accumulate_prepared_row(
     row: &SelectedSolveRow,
     index: usize,
     inputs: &SolveInputBatch,
-    prepared: &PreparedStreamingRow,
+    prepared: &PreparedStreamingRow<'_>,
     layout: &SolveRowLayout,
     models: &crate::solve::model::ModelInputs,
     channel_bin_widths: &BTreeMap<i32, usize>,
@@ -605,7 +773,7 @@ fn accumulate_prepared_row(
 ) -> Result<(), GainSolveError> {
     let data_cow;
     let (data_view, data_dim): (ArrayView2<'_, Complex32>, IxDyn) =
-        if let Some(data) = prepared.owned_data.as_ref() {
+        if let Some(data) = prepared.owned_data.as_ref().or(prepared.borrowed_data) {
             (two_dimensional(data), data.raw_dim())
         } else if let Some((shape, slice)) = inputs.packed_complex32("DATA", index) {
             (fortran_view2(shape, slice), IxDyn(&shape))
@@ -617,17 +785,18 @@ fn accumulate_prepared_row(
             }
         };
     let flags_cow;
-    let flags_view: ArrayView2<'_, bool> = if let Some(flags) = prepared.owned_flags.as_ref() {
-        two_dimensional(flags)
-    } else if let Some((shape, slice)) = inputs.packed_bool("FLAG", index) {
-        fortran_view2(shape, slice)
-    } else {
-        flags_cow = input_cell(ms, row.row_index, (inputs, index), "FLAG")?;
-        match flags_cow.as_ref() {
-            ArrayValue::Bool(flags) => two_dimensional(flags),
-            other => return Err(unsupported_shape("FLAG", other)),
-        }
-    };
+    let flags_view: ArrayView2<'_, bool> =
+        if let Some(flags) = prepared.owned_flags.as_ref().or(prepared.borrowed_flags) {
+            two_dimensional(flags)
+        } else if let Some((shape, slice)) = inputs.packed_bool("FLAG", index) {
+            fortran_view2(shape, slice)
+        } else {
+            flags_cow = input_cell(ms, row.row_index, (inputs, index), "FLAG")?;
+            match flags_cow.as_ref() {
+                ArrayValue::Bool(flags) => two_dimensional(flags),
+                other => return Err(unsupported_shape("FLAG", other)),
+            }
+        };
     let model_cow;
     let model_view: Option<ArrayView2<'_, Complex32>> =
         if let Some(pred) = prepared.predicted.as_ref() {
@@ -645,15 +814,25 @@ fn accumulate_prepared_row(
         } else {
             None
         };
-    let samples = SolveSamples {
-        data: data_view,
-        flags: flags_view,
-        weights: prepared
-            .weights
+    let scalar_weight_view;
+    let weights_view: ArrayView2<'_, f32> = match &prepared.weights {
+        RowWeights::Scalar { len, values } => {
+            scalar_weight_view = ArrayView2::from_shape((*len, 1).f(), &values[..*len])
+                .expect("scalar weight shape");
+            scalar_weight_view
+                .broadcast((data_dim[0], data_dim[1]))
+                .expect("checked receptor/channel weight shape")
+        }
+        RowWeights::Array(arr) => arr
             .broadcast(data_dim)
             .expect("checked receptor/channel weight shape")
             .into_dimensionality::<Ix2>()
             .expect("checked two-dimensional"),
+    };
+    let samples = SolveSamples {
+        data: data_view,
+        flags: flags_view,
+        weights: weights_view,
         model: model_view,
         point_model: prepared.rotated.as_deref(),
     };
@@ -692,12 +871,21 @@ fn pre_populate_layouts(
     ms: &MeasurementSet,
     batch: &[BucketedRow<'_>],
     inputs: &SolveInputBatch,
+    preapplied_rows: Option<&PreappliedRows>,
     options: &SolveGroupOptions,
     layouts: &mut SolveRowLayouts<'_>,
 ) -> Result<bool, GainSolveError> {
     let mut seen: HashMap<i32, (usize, Option<&casa_ms::ChannelSelection>)> = HashMap::new();
     for (index, &(row, _, _)) in batch.iter().enumerate() {
-        let Some([_, channel_count]) = inputs.cell_shape("DATA", index) else {
+        let Some([_, channel_count]) = inputs.cell_shape("DATA", index).or_else(|| {
+            let cached = preapplied_rows?.data.get(&row.row_index)?;
+            match &cached.corrected_data {
+                ArrayValue::Complex32(arr) if arr.ndim() == 2 => {
+                    Some([arr.shape()[0], arr.shape()[1]])
+                }
+                _ => None,
+            }
+        }) else {
             return Ok(false);
         };
         if let Some(&(prev_chans, prev_sel)) = seen.get(&row.data_desc_id) {
@@ -743,6 +931,51 @@ fn baseline_shard(ant1: i32, ant2: i32, shard_count: usize) -> usize {
     (h as usize) % shard_count
 }
 
+/// Persistent baseline shards kept across batches so small-group solves
+/// (`solint='inf'`, `'60s'`, etc.) merge shard HashMaps once at the end rather
+/// than once per batch.
+#[derive(Default)]
+pub(super) struct PersistentBaselineShards {
+    by_group: BTreeMap<(SolveBaseKey, SolveBucketKey), Vec<Option<SolveAccumulator>>>,
+}
+
+impl PersistentBaselineShards {
+    fn flush_key(
+        &mut self,
+        groups: &mut BTreeMap<(SolveBaseKey, SolveBucketKey), SolveAccumulator>,
+        key: &(SolveBaseKey, SolveBucketKey),
+        gain_type: GainType,
+    ) -> Result<(), GainSolveError> {
+        let Some(shards) = self.by_group.remove(key) else {
+            return Ok(());
+        };
+        let Some(group) = groups.get_mut(key) else {
+            return Ok(());
+        };
+        for shard in shards.into_iter().flatten() {
+            group.merge_from_shard(shard, gain_type)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn flush_all(
+        &mut self,
+        groups: &mut BTreeMap<(SolveBaseKey, SolveBucketKey), SolveAccumulator>,
+        gain_type: GainType,
+    ) -> Result<(), GainSolveError> {
+        let pending = std::mem::take(&mut self.by_group);
+        for (key, shards) in pending {
+            let Some(group) = groups.get_mut(&key) else {
+                continue;
+            };
+            for shard in shards.into_iter().flatten() {
+                group.merge_from_shard(shard, gain_type)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_consume_batch_parallel(
     ms: &MeasurementSet,
@@ -756,6 +989,7 @@ pub(super) fn try_consume_batch_parallel(
     seed_combined_g: bool,
     max_workers: Option<usize>,
     prior_pool: &SolvePriorPool,
+    persistent_shards: &mut PersistentBaselineShards,
 ) -> Result<bool, GainSolveError> {
     let eligible = batch.len() >= 64
         && max_workers != Some(1)
@@ -763,9 +997,8 @@ pub(super) fn try_consume_batch_parallel(
         && !matches!(
             options.input_rows,
             SolveInputRows::LegacyAdditivePolynomial | SolveInputRows::LegacyBaseline
-        )
-        && preapplied_rows.is_none_or(|rows| rows.data.is_empty());
-    if !eligible || !pre_populate_layouts(ms, batch, inputs, options, layouts)? {
+        );
+    if !eligible || !pre_populate_layouts(ms, batch, inputs, preapplied_rows, options, layouts)? {
         return Ok(false);
     }
 
@@ -830,6 +1063,9 @@ pub(super) fn try_consume_batch_parallel(
     }
 
     if by_group.len() >= 4 {
+        for key in by_group.keys() {
+            persistent_shards.flush_key(groups, key, options.gain_type)?;
+        }
         let mut work: Vec<(&mut SolveAccumulator, Vec<usize>)> = Vec::with_capacity(by_group.len());
         for (key, group) in groups.iter_mut() {
             if let Some(indices) = by_group.remove(key) {
@@ -873,7 +1109,9 @@ pub(super) fn try_consume_batch_parallel(
         let mut flags_buf = Vec::new();
         for (key, indices) in by_group {
             let group = groups.get_mut(&key).expect("inserted group");
-            if can_shard_baselines && indices.len() >= 128 {
+            if can_shard_baselines
+                && (indices.len() >= 128 || persistent_shards.by_group.contains_key(&key))
+            {
                 let mut shards: Vec<Vec<usize>> = vec![Vec::new(); shard_count];
                 for idx in indices {
                     let row = batch[idx].0;
@@ -883,17 +1121,25 @@ pub(super) fn try_consume_batch_parallel(
                 let base_spw = group.spw_id;
                 let base_obs = group.observation_id;
                 let first_t = group.first_t_buffer;
-                let shard_accs: Result<Vec<SolveAccumulator>, GainSolveError> = shards
-                    .into_par_iter()
-                    .filter(|s| !s.is_empty())
-                    .map_init(Vec::new, |shard_flags, shard_indices| {
-                        let mut acc = SolveAccumulator::new(base_field, base_spw, base_obs);
-                        acc.first_t_buffer = first_t;
+                let shard_slots = persistent_shards
+                    .by_group
+                    .entry(key)
+                    .or_insert_with(|| (0..shard_count).map(|_| None).collect());
+                shard_slots
+                    .par_iter_mut()
+                    .zip(shards.into_par_iter())
+                    .filter(|(_, s)| !s.is_empty())
+                    .try_for_each_init(Vec::new, |shard_flags, (slot, shard_indices)| {
+                        let acc = slot.get_or_insert_with(|| {
+                            let mut fresh = SolveAccumulator::new(base_field, base_spw, base_obs);
+                            fresh.first_t_buffer = first_t;
+                            fresh
+                        });
                         for idx in shard_indices {
                             let row = batch[idx].0;
                             let layout = &by_ddid[&row.data_desc_id];
                             accumulate_prepared_row(
-                                &mut acc,
+                                acc,
                                 ms,
                                 row,
                                 idx,
@@ -906,12 +1152,8 @@ pub(super) fn try_consume_batch_parallel(
                                 shard_flags,
                             )?;
                         }
-                        Ok(acc)
-                    })
-                    .collect();
-                for shard in shard_accs? {
-                    group.merge_from_shard(shard, options.gain_type)?;
-                }
+                        Ok::<_, GainSolveError>(())
+                    })?;
             } else {
                 for idx in indices {
                     let row = batch[idx].0;

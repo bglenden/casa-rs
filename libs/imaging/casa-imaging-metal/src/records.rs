@@ -93,7 +93,7 @@ const _: () = {
     assert!(size_of::<SampleRecord>() == crate::SAMPLE_BYTES);
     assert!(size_of::<TableRecord>() == 16);
     assert!(size_of::<RouteTable>() == 52);
-    assert!(size_of::<Params>() == 336);
+    assert!(size_of::<Params>() == 360);
     assert!(size_of::<PredictOutRecord>() == 16);
     assert!(size_of::<PredictOutRecord>() <= crate::SOURCE_BYTES);
     assert!(size_of::<LinearPairRecord>() == crate::SOURCE_BYTES);
@@ -221,9 +221,17 @@ pub(crate) struct Params {
     pub bucket_offset: u32,
     /// 1: indirect sample index through `order[bucket_offset + pos]`.
     pub use_order: u32,
-    /// 1: `lo`/`hi` use the 28-`u32`/cell interleaved layout for
-    /// `gpols=4, nterms=2, psf_terms=3` separable real kernels.
+    /// Fixed-point layout: `0` planar SoA, `1` `ilv28` (4-pol, 2+3 terms),
+    /// `2` `ilv46` (1-pol, `ilv4` data + `ilv6` PSF).
     pub ilv28: u32,
+    /// Inclusive low `[x, y]` UV-tile clip corner when `FC_TILED` is true.
+    pub uv_clip_low: [u32; 2],
+    /// Exclusive high `[x, y]` UV-tile clip corner when `FC_TILED` is true.
+    pub uv_clip_high: [u32; 2],
+    /// Per-SIMD-group `float2` tap-cache stride when `FC_CACHE_TAP` is true.
+    pub tap_cache_stride: u32,
+    /// Explicit trailing padding keeping `Params` 8-byte aligned (360 bytes).
+    pub _pad_tile: u32,
 }
 
 /// The [`Params::stride`] that spreads an accumulating dispatch of

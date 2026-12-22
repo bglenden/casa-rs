@@ -66,6 +66,15 @@ impl TimeSum32 {
     }
 
     #[inline]
+    pub(super) fn push_unflagged(&mut self, value: Complex32, weight: f32) {
+        let ws = value * weight;
+        let p = self.present;
+        self.sum = if p { self.sum + ws } else { ws };
+        self.weight = if p { self.weight + weight } else { weight };
+        self.present = true;
+    }
+
+    #[inline]
     pub(super) fn project(self, axis: MsAxis) -> Option<f64> {
         if !self.present {
             return None;
@@ -229,6 +238,52 @@ impl ScopeLayout {
     }
 }
 
+#[inline]
+fn push_direct_single_slice(
+    dst: &mut [TimeSum32],
+    d_row: &[Complex32],
+    f_row: &[bool],
+    len: usize,
+    weight: impl Fn(usize) -> f32,
+) -> bool {
+    let mut contributed = false;
+    let mut i = 0usize;
+    while i + 8 <= len {
+        let mask = u64::from_ne_bytes([
+            u8::from(f_row[i]),
+            u8::from(f_row[i + 1]),
+            u8::from(f_row[i + 2]),
+            u8::from(f_row[i + 3]),
+            u8::from(f_row[i + 4]),
+            u8::from(f_row[i + 5]),
+            u8::from(f_row[i + 6]),
+            u8::from(f_row[i + 7]),
+        ]);
+        if mask == 0 {
+            contributed = true;
+            for k in 0..8 {
+                dst[i + k].push_unflagged(d_row[i + k], weight(i + k));
+            }
+        } else if mask != 0x0101_0101_0101_0101 {
+            for k in 0..8 {
+                if !f_row[i + k] {
+                    contributed = true;
+                    dst[i + k].push_unflagged(d_row[i + k], weight(i + k));
+                }
+            }
+        }
+        i += 8;
+    }
+    while i < len {
+        if !f_row[i] {
+            contributed = true;
+            dst[i].push_unflagged(d_row[i], weight(i));
+        }
+        i += 1;
+    }
+    contributed
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn push_direct_single_identity_row(
     dst: &mut [TimeSum32],
@@ -243,58 +298,23 @@ pub(super) fn push_direct_single_identity_row(
     obs: &[f32],
 ) -> bool {
     use casa_mstransform::WeightKind;
-    let mut contributed = false;
+    let len = n_corr * n_chan;
     match (kind, w_row, s_row) {
-        (WeightKind::Unit, _, _) => {
-            for idx in 0..n_corr * n_chan {
-                if !f_row[idx] {
-                    contributed = true;
-                    dst[idx].push(d_row[idx], 1.0);
-                }
-            }
-        }
+        (WeightKind::Unit, _, _) => push_direct_single_slice(dst, d_row, f_row, len, |_| 1.0),
         (WeightKind::Calibrated, Some(ws), _) => {
-            for idx in 0..n_corr * n_chan {
-                if !f_row[idx] {
-                    contributed = true;
-                    dst[idx].push(d_row[idx], ws[idx]);
-                }
-            }
+            push_direct_single_slice(dst, d_row, f_row, len, |idx| ws[idx])
         }
-        (WeightKind::Calibrated, None, _) => {
-            for chan in 0..n_chan {
-                let base = chan * n_corr;
-                for (corr, &w) in cal.iter().enumerate().take(n_corr) {
-                    let idx = base + corr;
-                    if !f_row[idx] {
-                        contributed = true;
-                        dst[idx].push(d_row[idx], w);
-                    }
-                }
-            }
+        (WeightKind::Calibrated, None, _) if n_corr > 0 => {
+            push_direct_single_slice(dst, d_row, f_row, len, |idx| cal[idx % n_corr])
         }
         (WeightKind::Observed, _, Some(ss)) => {
-            for idx in 0..n_corr * n_chan {
-                if !f_row[idx] {
-                    contributed = true;
-                    dst[idx].push(d_row[idx], weight_from_sigma(ss[idx]));
-                }
-            }
+            push_direct_single_slice(dst, d_row, f_row, len, |idx| weight_from_sigma(ss[idx]))
         }
-        (WeightKind::Observed, _, None) => {
-            for chan in 0..n_chan {
-                let base = chan * n_corr;
-                for (corr, &w) in obs.iter().enumerate().take(n_corr) {
-                    let idx = base + corr;
-                    if !f_row[idx] {
-                        contributed = true;
-                        dst[idx].push(d_row[idx], w);
-                    }
-                }
-            }
+        (WeightKind::Observed, _, None) if n_corr > 0 => {
+            push_direct_single_slice(dst, d_row, f_row, len, |idx| obs[idx % n_corr])
         }
+        _ => false,
     }
-    contributed
 }
 
 pub(super) fn push_weighted_identity_row(
@@ -1434,50 +1454,4 @@ pub(super) fn eligible(ms: &MeasurementSet, plot: &MsPlotSpec, input: &PlotMsInp
     }
 }
 
-pub(super) fn for_each_meta_chunk(
-    table: &casa_tables::Table,
-    rows: &[usize],
-    chunk_rows: usize,
-    mut f: impl FnMut(usize, &[usize], &[i32], &[bool], &[i32], &[i32]) -> Result<(), String>,
-) -> Result<(), String> {
-    for (ci, chunk) in rows.chunks(chunk_rows).enumerate() {
-        let ids = selected_i32_values(table, "DATA_DESC_ID", chunk)?;
-        let flags = super::selected_bool_values(table, "FLAG_ROW", chunk)?;
-        let ant1 = selected_i32_values(table, "ANTENNA1", chunk)?;
-        let ant2 = selected_i32_values(table, "ANTENNA2", chunk)?;
-        f(ci * chunk_rows, chunk, &ids, &flags, &ant1, &ant2)?;
-    }
-    Ok(())
-}
-
-pub(super) fn order_groups_by_panel(group_count: &[u32], group_panel: &[i32]) -> Vec<usize> {
-    let mut panel_ids: Vec<i32> = group_count
-        .iter()
-        .zip(group_panel)
-        .filter_map(|(&cnt, &p)| (cnt > 0).then_some(p))
-        .collect();
-    panel_ids.sort_unstable();
-    panel_ids.dedup();
-    let pos = |p: i32| panel_ids.binary_search(&p).expect("present");
-    let mut counts = vec![0usize; panel_ids.len()];
-    for (&cnt, &panel) in group_count.iter().zip(group_panel) {
-        if cnt > 0 {
-            counts[pos(panel)] += 1;
-        }
-    }
-    let mut cursor = vec![0usize; panel_ids.len()];
-    let mut total = 0usize;
-    for (dst, &c) in cursor.iter_mut().zip(&counts) {
-        *dst = total;
-        total += c;
-    }
-    let mut ordered = vec![0usize; total];
-    for (g, (&cnt, &panel)) in group_count.iter().zip(group_panel).enumerate() {
-        if cnt > 0 {
-            let pi = pos(panel);
-            ordered[cursor[pi]] = g;
-            cursor[pi] += 1;
-        }
-    }
-    ordered
-}
+pub(super) use super::time_spectra_wave::{for_each_meta_chunk, order_groups_by_panel};

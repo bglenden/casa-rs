@@ -7,7 +7,8 @@ use std::ops::Range;
 use casa_imaging_operator::{DeviceFailure, OperatorError};
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
-    MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLComputeCommandEncoder, MTLSize,
+    MTLBarrierScope, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
+    MTLComputeCommandEncoder, MTLDispatchType, MTLSize,
 };
 
 use super::fixed::MetalGrid;
@@ -46,11 +47,22 @@ impl MetalBackend {
         }
         let batch = &self.batch;
         let overflow_flag = &self.overflow_flag;
+        let tuning = self.tuning;
         let slot = &mut self.ring[slot_index];
+        let grid_floats_ok = grid.is_none_or(|g| g.dims.comp_floats() < (1usize << 31));
+        let model_ok =
+            model.is_none_or(|m| m.bytes / size_of::<num_complex::Complex32>() < (1usize << 31));
+        let uint_addr = tuning.enable_uint_addr && grid_floats_ok && model_ok;
+        let use_tiled = slot.tile_plan.active && kernel != Kernel::NativeModel;
 
         let result = objc2::rc::autoreleasepool(|_| {
             let command = device.queue.commandBuffer().ok_or(failed.clone())?;
-            let encoder = command.computeCommandEncoder().ok_or(failed)?;
+            let encoder = if use_tiled {
+                command.computeCommandEncoderWithDispatchType(MTLDispatchType::Concurrent)
+            } else {
+                command.computeCommandEncoder()
+            }
+            .ok_or(failed)?;
 
             if kernel == Kernel::NativeModel {
                 let pipeline = &device.native;
@@ -100,19 +112,37 @@ impl MetalBackend {
                         | Kernel::PredictAndGridResidual
                         | Kernel::LinearCubeResidual
                 );
-                for &bucket in &slot.buckets {
-                    encode_bucket(
+                if use_tiled {
+                    dispatch_tiled_waves(
                         device,
                         &encoder,
                         kernel,
-                        bucket,
+                        slot,
                         params,
                         has_ramp,
                         half_plane,
                         single_route,
                         fixed_point && accumulating,
-                        accumulating,
+                        uint_addr,
+                        tuning,
                     )?;
+                } else {
+                    for &bucket in &slot.buckets {
+                        encode_bucket(
+                            device,
+                            &encoder,
+                            kernel,
+                            bucket,
+                            params,
+                            has_ramp,
+                            half_plane,
+                            single_route,
+                            fixed_point && accumulating,
+                            accumulating,
+                            uint_addr,
+                            false,
+                        )?;
+                    }
                 }
             }
 
@@ -204,7 +234,7 @@ fn bind_common_buffers(
             };
             bind_buffer(encoder, out, 8);
         }
-        Kernel::Residual => {
+        Kernel::Residual | Kernel::ResidualPredictOnly => {
             bind_buffer(encoder, &slot.records, 0);
             bind_buffer(encoder, &slot.values, 1);
             bind_buffer(encoder, &slot.weights, 2);
@@ -262,6 +292,92 @@ const TG40_BYTES: usize = 40 * 40 * 2 * size_of::<u32>();
 const TG32_BYTES: usize = 32 * 32 * 2 * size_of::<u32>();
 
 #[allow(clippy::too_many_arguments)]
+fn dispatch_tiled_waves(
+    device: &crate::device::Device,
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    kernel: Kernel,
+    slot: &super::state::Slot,
+    params: Params,
+    has_ramp: bool,
+    half_plane: bool,
+    single_route: bool,
+    fixed_point: bool,
+    uint_addr: bool,
+    tuning: super::tile::MetalTuning,
+) -> Result<(), OperatorError> {
+    let spread_kernel = if kernel == Kernel::Residual {
+        for &bucket in &slot.buckets {
+            encode_bucket(
+                device,
+                encoder,
+                Kernel::ResidualPredictOnly,
+                bucket,
+                params,
+                has_ramp,
+                half_plane,
+                single_route,
+                false,
+                false,
+                uint_addr,
+                false,
+            )?;
+        }
+        encoder.memoryBarrierWithScope(MTLBarrierScope::Buffers);
+        // Pass 2 reads predicted residuals written to `slot.out` as `values`.
+        bind_buffer(encoder, &slot.out, 1);
+        Kernel::Spread
+    } else {
+        kernel
+    };
+    bind_buffer(encoder, &slot.tile_order, 11);
+    let side = u64::from(tuning.tile_dim);
+    let tile_cells = side * side;
+    let is_ilv46 = params.ilv28 == 2;
+    let lo_bytes = if is_ilv46 {
+        let data_u32 = u64::from(params.term_count) * 2;
+        let psf_u32 = u64::from(params.psf_term_count) * 2;
+        tile_cells * (data_u32 + psf_u32) * 4
+    } else {
+        let terms = u64::from(params.term_count + params.psf_term_count);
+        tile_cells * u64::from(params.gpols) * terms * 8
+    };
+    let wave_tiles = tuning
+        .slc_wave_bytes
+        .checked_div(lo_bytes)
+        .map_or(1, |n| n.clamp(1, 8) as usize);
+    let mut wave_seen = 0_usize;
+    let mut last_tile: Option<u32> = None;
+    for tb in &slot.tile_plan.buckets {
+        if last_tile != Some(tb.tile_id) {
+            if wave_seen >= wave_tiles {
+                encoder.memoryBarrierWithScope(MTLBarrierScope::Buffers);
+                wave_seen = 0;
+            }
+            last_tile = Some(tb.tile_id);
+            wave_seen += 1;
+        }
+        let mut tparams = params;
+        tparams.uv_clip_low = tb.clip_low;
+        tparams.uv_clip_high = tb.clip_high;
+        encode_bucket(
+            device,
+            encoder,
+            spread_kernel,
+            tb.bucket,
+            tparams,
+            has_ramp,
+            half_plane,
+            single_route,
+            fixed_point,
+            true,
+            uint_addr,
+            true,
+        )?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn encode_bucket(
     device: &crate::device::Device,
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
@@ -273,9 +389,12 @@ fn encode_bucket(
     single_route: bool,
     fixed_point: bool,
     accumulating: bool,
+    uint_addr: bool,
+    tiled: bool,
 ) -> Result<(), OperatorError> {
     let hot_tile = bucket.hot_tile.filter(|_| {
-        fixed_point
+        !tiled
+            && fixed_point
             && single_route
             && params.term_count == 1
             && params.native == 0
@@ -301,6 +420,8 @@ fn encode_bucket(
         (Kernel::Predict | Kernel::PredictNative, false, _) => KernelKind::Predict,
         (Kernel::Residual, true, _) => KernelKind::ResidualSingle,
         (Kernel::Residual, false, _) => KernelKind::Residual,
+        (Kernel::ResidualPredictOnly, true, _) => KernelKind::ResidualPredictOnlySingle,
+        (Kernel::ResidualPredictOnly, false, _) => KernelKind::ResidualPredictOnly,
         (Kernel::PredictAndGridResidual, true, _) => KernelKind::PredictAndGridResidualSingle,
         (Kernel::PredictAndGridResidual, false, _) => KernelKind::PredictAndGridResidual,
         (Kernel::LinearCubeResidual, true, _) => KernelKind::LinearCubeResidualSingle,
@@ -308,6 +429,10 @@ fn encode_bucket(
         (Kernel::NativeModel, _, _) => unreachable!("handled by caller"),
     });
     let bucket_ramped = has_ramp && !bucket.separable;
+    let use_cache_tap = bucket.cache_tap
+        && !bucket.single
+        && !tiled
+        && matches!(kernel, Kernel::Residual | Kernel::PredictAndGridResidual);
     let key = PsoKey::new(
         kind,
         params.gpols,
@@ -316,19 +441,28 @@ fn encode_bucket(
         half_plane,
         single_route,
         fixed_point,
-        params.ilv28 != 0,
+        params.ilv28 == 1,
+        use_cache_tap,
+        params.ilv28 == 2,
+        uint_addr,
+        tiled,
     );
     let pipeline = device.pipeline(key);
     params.samples = bucket.len as u32;
     params.bucket_offset = bucket.offset as u32;
     params.use_order = u32::from(bucket.use_order);
+    params.tap_cache_stride = if key.cache_tap {
+        bucket.tap_stride as u32
+    } else {
+        0
+    };
     params.stride = if accumulating {
         permutation_stride(bucket.len)
     } else {
         0
     };
 
-    let (lanes, samples_per_group, threads, ramp_bytes, state_bytes) = if bucket.single {
+    let (lanes, samples_per_group, threads, ramp_bytes, state_bytes, tap_bytes) = if bucket.single {
         params.ramp_stride = 0;
         let (spg, b0, b1) = match hot_kind {
             Some(KernelKind::SpreadSingleTg40) => (
@@ -343,7 +477,7 @@ fn encode_bucket(
             ),
             _ => (pipeline.threads, None, None),
         };
-        (1, spg, pipeline.threads, b0, b1)
+        (1, spg, pipeline.threads, b0, b1, None)
     } else {
         let stride = if bucket_ramped {
             bucket.ramp_stride.max(1)
@@ -360,16 +494,27 @@ fn encode_bucket(
                 | Kernel::PredictAndGridResidual
                 | Kernel::LinearCubeResidual => SIMD_SPREAD_STATE_BYTES,
                 Kernel::SpreadDataPsf => SIMD_SPREAD_DATA_PSF_STATE_BYTES,
-                Kernel::Predict | Kernel::PredictNative | Kernel::NativeModel => 0,
+                Kernel::Predict
+                | Kernel::PredictNative
+                | Kernel::ResidualPredictOnly
+                | Kernel::NativeModel => 0,
             }
         };
         let ramp_per_sample = stride * size_of::<[f32; 2]>();
-        let tg_pair = |n: usize| -> (Option<usize>, Option<usize>, usize) {
+        let tap_per_sample = if key.cache_tap {
+            bucket.tap_stride * size_of::<[f32; 2]>()
+        } else {
+            0
+        };
+        let tg_triple = |n: usize| -> (Option<usize>, Option<usize>, Option<usize>, usize) {
             let ramp = bucket_ramped.then(|| (n * ramp_per_sample).max(16).next_multiple_of(16));
             let state = (state_per_sample > 0).then(|| n * state_per_sample);
-            (ramp, state, ramp.unwrap_or(0) + state.unwrap_or(0))
+            let tap =
+                (tap_per_sample > 0).then(|| (n * tap_per_sample).max(16).next_multiple_of(16));
+            let total = ramp.unwrap_or(0) + state.unwrap_or(0) + tap.unwrap_or(0);
+            (ramp, state, tap, total)
         };
-        let min_tg = tg_pair(1).2;
+        let min_tg = tg_triple(1).3;
         if min_tg > device.max_tg_bytes {
             return Err(OperatorError::Device(DeviceFailure::Allocation {
                 bytes: min_tg as u64,
@@ -377,9 +522,9 @@ fn encode_bucket(
         }
         let samples_per_group = (1..=pipeline.samples_per_group)
             .rev()
-            .find(|&n| tg_pair(n).2 <= device.max_tg_bytes)
+            .find(|&n| tg_triple(n).3 <= device.max_tg_bytes)
             .unwrap_or(1);
-        let (ramp_bytes, state_bytes, _) = tg_pair(samples_per_group);
+        let (ramp_bytes, state_bytes, tap_bytes, _) = tg_triple(samples_per_group);
         let threads = samples_per_group * pipeline.width;
         params.ramp_stride = stride as u32;
         (
@@ -388,6 +533,7 @@ fn encode_bucket(
             threads,
             ramp_bytes,
             state_bytes,
+            tap_bytes,
         )
     };
     params.lanes = lanes as u32;
@@ -424,6 +570,11 @@ fn encode_bucket(
         // SAFETY: multi-lane multi-route spread PSOs use `[[threadgroup(1)]]`,
         // and `bytes` is nonzero and 16-byte aligned.
         unsafe { encoder.setThreadgroupMemoryLength_atIndex(bytes, 1) };
+    }
+    if let Some(bytes) = tap_bytes {
+        // SAFETY: `FC_CACHE_TAP` PSOs use `[[threadgroup(2)]]`, and `bytes`
+        // is nonzero and 16-byte aligned.
+        unsafe { encoder.setThreadgroupMemoryLength_atIndex(bytes, 2) };
     }
     encoder.dispatchThreadgroups_threadsPerThreadgroup(
         MTLSize {

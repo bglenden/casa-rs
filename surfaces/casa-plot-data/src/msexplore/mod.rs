@@ -70,6 +70,7 @@ mod time_spectra_columns;
 mod time_spectra_direct;
 mod time_spectra_io;
 mod time_spectra_spectral;
+mod time_spectra_wave;
 mod visibility;
 
 use average_keys::*;

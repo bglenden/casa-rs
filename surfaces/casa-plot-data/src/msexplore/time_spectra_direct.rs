@@ -26,12 +26,37 @@ use super::time_spectra_spectral::{
     FrameConversionCache, GroupSpectralAcc, MetaColumns, ScopeDims, ScopeLayout, SpectralConfig,
     TimeBounds, WeightedSum, for_each_meta_chunk,
 };
+use super::time_spectra_wave::execute_wave_single_read;
 use super::{
     MsAxis, MsColorAxis, MsDataColumn, MsExploreSpec, MsIterationAxis, MsPlotSpec,
     PlotMsColumnSelection, PlotMsInput, apply_page_header_lines, selected_i32_values,
     spectral_layout, visibility_group,
 };
 use crate::PlotPayloadWriter;
+
+const HOST_MEMORY_FALLBACK_BYTES: usize = 2 * 1024 * 1024 * 1024;
+const MAX_WAVE_ACC_BYTES: usize = 2 * 1024 * 1024 * 1024;
+const MAX_BUCKETED_ACC_BYTES: usize = 1024 * 1024 * 1024;
+
+/// Counting law for resident direct-streaming wave accumulators:
+/// `wave_budget = clamp(host_ram / 16, 128 MiB, 2 GiB)`.
+/// Leaves 15/16 of physical RAM for OS page cache, double-buffered `BlockVis`
+/// reads (`<= 2 * 64 MiB` per active DDID), Rayon stacks, and plot output.
+/// (32 GiB host -> 2 GiB; 8 GiB -> 512 MiB; <= 2 GiB / unknown -> 128 MiB.)
+pub(super) fn direct_wave_acc_bytes() -> usize {
+    let host =
+        casa_ms::selection::system_physical_memory_bytes().unwrap_or(HOST_MEMORY_FALLBACK_BYTES);
+    (host / 16).clamp(DIRECT_SINGLE_ACC_BYTES, MAX_WAVE_ACC_BYTES)
+}
+
+/// Counting law for non-iterated single-pass plans and single-scope caps:
+/// `bucketed_budget = clamp(host_ram / 32, 64 MiB, 1 GiB)`.
+/// (32 GiB host -> 1 GiB; 8 GiB -> 256 MiB; <= 2 GiB / unknown -> 64 MiB.)
+pub(super) fn direct_bucketed_acc_bytes() -> usize {
+    let host =
+        casa_ms::selection::system_physical_memory_bytes().unwrap_or(HOST_MEMORY_FALLBACK_BYTES);
+    (host / 32).clamp(DIRECT_BUCKETED_ACC_BYTES, MAX_BUCKETED_ACC_BYTES)
+}
 
 pub(super) struct CompactScope {
     pub(super) dd: usize,
@@ -62,7 +87,6 @@ struct DirectPlanShape {
     use_direct_single: bool,
 }
 
-type DdEntryGroup = (usize, Vec<usize>, Vec<(usize, usize)>);
 type SpwChannelPlan = (HashMap<usize, Shape>, Vec<Option<(i32, usize)>>, DirectPlan);
 
 fn finalize_direct_plan(
@@ -83,6 +107,7 @@ fn finalize_direct_plan(
     } else {
         size_of::<WeightedSum>()
     };
+    let bucketed_budget = direct_bucketed_acc_bytes();
     let mut flat_to_compact = vec![u32::MAX; layout.domain];
     let mut dd_slot_map = vec![u32::MAX; dd_info.len()];
     let mut dd_meta: Vec<(usize, usize)> = Vec::new();
@@ -96,18 +121,18 @@ fn finalize_direct_plan(
         }
         let d = d_u32 as usize;
         let shape_len = shapes[&d].len();
-        // Non-iterated plans still require total accumulators within DIRECT_BUCKETED_ACC_BYTES.
-        // `iteraxis=spw` plans stream panel-by-panel / slice-by-slice in bounded waves, so we
-        // only reject if a single scope exceeds DIRECT_BUCKETED_ACC_BYTES.
+        // Non-iterated plans stay within `direct_bucketed_acc_bytes()`.
+        // `iteraxis=spw` plans stream panel-by-panel / slice-by-slice in bounded waves,
+        // so only reject if a single scope exceeds `direct_bucketed_acc_bytes()`.
         let scope_bytes = shape_len.checked_mul(elem_bytes)?;
-        if scope_bytes > DIRECT_BUCKETED_ACC_BYTES {
+        if scope_bytes > bucketed_budget {
             return None;
         }
         let next = cells.checked_add(shape_len)?;
         if !iter_spw
             && next
                 .checked_mul(elem_bytes)
-                .is_none_or(|b| b > DIRECT_BUCKETED_ACC_BYTES)
+                .is_none_or(|b| b > bucketed_budget)
         {
             return None;
         }
@@ -148,7 +173,7 @@ fn finalize_direct_plan(
         cells = next;
     }
     let total_acc_bytes = cells.checked_mul(elem_bytes)?;
-    if !disjoint_panel_dds && total_acc_bytes > DIRECT_BUCKETED_ACC_BYTES {
+    if !disjoint_panel_dds && total_acc_bytes > bucketed_budget {
         return None;
     }
     Some(DirectPlan {
@@ -270,76 +295,6 @@ fn build_direct_scopes(
             use_direct_single: ctx.use_time_projection,
         },
     )))
-}
-
-fn accumulate_panel_entries(
-    ctx: &StreamCtx<'_>,
-    shapes: &HashMap<usize, Shape>,
-    dp: &DirectPlan,
-    panel_dds: &[usize],
-    entries: &[(usize, usize, usize)], // (physical_row, dd_slot, local_group)
-    dd_sums: &mut HashMap<usize, BatchSums>,
-) -> Result<(), String> {
-    let mut by_dd: HashMap<usize, DdEntryGroup> = panel_dds
-        .iter()
-        .map(|&ds| (ds, (dp.dd_meta[ds].0, Vec::new(), Vec::new())))
-        .collect();
-    let mut row_w = RowWeightBufs::default();
-    let mut fb_w = Vec::new();
-    let mut frame_cache = FrameConversionCache::new(ctx.spectral.target_ref);
-    let mut spec_acc = GroupSpectralAcc::None;
-    let (mut uvws, mut buf_tracker) = (None, None);
-    for chunk in entries.chunks(dp.chunk_rows) {
-        for (_, rows, pairs) in by_dd.values_mut() {
-            rows.clear();
-            pairs.clear();
-        }
-        for &(row_idx, dd_slot, local_group) in chunk {
-            let (_, rows, pairs) = by_dd.get_mut(&dd_slot).expect("panel dd");
-            rows.push(row_idx);
-            pairs.push((0, local_group));
-        }
-        for (&ds, (d, rows, pairs)) in &by_dd {
-            if pairs.is_empty() {
-                continue;
-            }
-            let sh = &shapes[d];
-            let sums = dd_sums.get_mut(&ds).expect("panel sum");
-            match BlockVis::read(ctx.ms, ctx.block_cols, rows, sh.ncorr, sh.nchan)? {
-                BlockVis::Packed(vis) => {
-                    accumulate_packed_block(
-                        ctx,
-                        sh,
-                        pairs,
-                        &vis,
-                        None,
-                        &mut row_w,
-                        sums,
-                        &mut uvws,
-                        &mut frame_cache,
-                        &mut spec_acc,
-                        &mut buf_tracker,
-                    )?;
-                }
-                BlockVis::Fallback { rows: fb_rows } => {
-                    accumulate_fallback_block(
-                        ctx,
-                        sh,
-                        pairs,
-                        &fb_rows,
-                        None,
-                        &mut fb_w,
-                        sums,
-                        &mut uvws,
-                        &mut frame_cache,
-                        &mut spec_acc,
-                        &mut buf_tracker,
-                    )?;
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn try_stream_direct_unbounded_bucketed(
@@ -784,20 +739,21 @@ fn build_spw_channel_plan(
     .map(|dp| (shapes, dd_info, dp)))
 }
 
-struct PanelSlicePlan {
-    panel_idx: usize,
-    scope_range: Range<usize>,
-    acc_bytes: usize,
-    dds: Vec<usize>,
-    dd_counts: Vec<(usize, usize)>, // (dd_slot, local_count)
-    dd_base: HashMap<usize, usize>, // dd_slot -> first local_group in this slice
+pub(super) struct PanelSlicePlan {
+    pub(super) panel_idx: usize,
+    pub(super) scope_range: Range<usize>,
+    pub(super) acc_bytes: usize,
+    pub(super) dds: Vec<usize>,
+    pub(super) dd_counts: Vec<(usize, usize)>, // (dd_slot, local_count)
+    pub(super) dd_base: HashMap<usize, usize>, // dd_slot -> first local_group in this slice
 }
 
-fn build_panel_slices(
+fn build_panel_slices_with_budget(
     shapes: &HashMap<usize, Shape>,
     dp: &DirectPlan,
     panel_idx: usize,
     scope_range: Range<usize>,
+    slice_budget: usize,
 ) -> Vec<PanelSlicePlan> {
     let mut slices = Vec::new();
     let mut start = scope_range.start;
@@ -809,7 +765,7 @@ fn build_panel_slices(
         while end < scope_range.end {
             let sc = &dp.scopes[end];
             let need = shapes[&sc.dd].len() * dp.elem_bytes;
-            if end > start && used.saturating_add(need) > DIRECT_BUCKETED_ACC_BYTES {
+            if end > start && used.saturating_add(need) > slice_budget {
                 break;
             }
             used = used.saturating_add(need);
@@ -833,32 +789,78 @@ fn build_panel_slices(
     slices
 }
 
-fn execute_slice(
+#[cfg(test)]
+fn build_panel_slices(
+    shapes: &HashMap<usize, Shape>,
+    dp: &DirectPlan,
+    panel_idx: usize,
+    scope_range: Range<usize>,
+) -> Vec<PanelSlicePlan> {
+    build_panel_slices_with_budget(
+        shapes,
+        dp,
+        panel_idx,
+        scope_range,
+        DIRECT_BUCKETED_ACC_BYTES,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flush_slice_into_sink(
     ctx: &StreamCtx<'_>,
     shapes: &HashMap<usize, Shape>,
     dp: &DirectPlan,
-    slice: &PanelSlicePlan,
-    entries: &[(usize, usize, usize)],
-) -> Result<HashMap<usize, BatchSums>, String> {
-    let mut local_sums: HashMap<usize, BatchSums> = slice
-        .dd_counts
-        .iter()
-        .map(|&(ds, count)| {
-            let d = dp.dd_meta[ds].0;
-            let sh = &shapes[&d];
+    sl: &PanelSlicePlan,
+    local_sums: &HashMap<usize, BatchSums>,
+    sink: &mut SeriesSink<'_>,
+) -> Result<(), String> {
+    flush_scopes_slice(
+        ctx,
+        shapes,
+        &dp.scopes[sl.scope_range.clone()],
+        |sc| {
             (
-                ds,
-                BatchSums::new(
-                    ctx.batches_cfg(),
-                    &sh.spectral,
-                    sh.correlations.len(),
-                    count,
-                ),
+                &local_sums[&sc.dd_slot],
+                sc.local_group - sl.dd_base[&sc.dd_slot],
             )
-        })
-        .collect();
-    accumulate_panel_entries(ctx, shapes, dp, &slice.dds, entries, &mut local_sums)?;
-    Ok(local_sums)
+        },
+        sink,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flush_single_slice_panels(
+    ctx: &StreamCtx<'_>,
+    shapes: &HashMap<usize, Shape>,
+    dp: &DirectPlan,
+    wave: &[&PanelSlicePlan],
+    results: Vec<HashMap<usize, BatchSums>>,
+    panel_rows: &[usize],
+    writer: &mut PlotPayloadWriter,
+    multi: bool,
+    panels: &mut Vec<super::MsScatterPanelPayload>,
+    spectra: &mut Vec<Vec<crate::PlotLayerData>>,
+    total_rows: &mut usize,
+    total_points: &mut usize,
+) -> Result<(), String> {
+    for (sl, local_sums) in wave.iter().zip(results) {
+        let pid = dp.panels[sl.panel_idx].0;
+        let mut sink = SeriesSink::new(writer, multi);
+        flush_slice_into_sink(ctx, shapes, dp, sl, &local_sums, &mut sink)?;
+        push_finalized_panel(
+            ctx.plot,
+            ctx.field,
+            ctx.windows,
+            pid,
+            panel_rows[sl.panel_idx],
+            sink.finish()?,
+            panels,
+            spectra,
+            total_rows,
+            total_points,
+        );
+    }
+    Ok(())
 }
 
 fn stream_panel_waves(
@@ -873,74 +875,26 @@ fn stream_panel_waves(
     let mut writer = PlotPayloadWriter::open(arrays).map_err(|e| e.to_string())?;
     let (mut panels, mut spectra, mut total_rows, mut total_points) =
         (Vec::new(), Vec::new(), 0usize, 0usize);
-
-    // Build wave list keeping resident accumulator bytes bounded across panels/slices.
+    let wave_budget = direct_wave_acc_bytes();
     let mut panel_slice_ranges: Vec<Vec<PanelSlicePlan>> = Vec::with_capacity(dp.panels.len());
     for (p_idx, (_, range)) in dp.panels.iter().enumerate() {
-        panel_slice_ranges.push(build_panel_slices(shapes, dp, p_idx, range.clone()));
+        panel_slice_ranges.push(build_panel_slices_with_budget(
+            shapes,
+            dp,
+            p_idx,
+            range.clone(),
+            wave_budget,
+        ));
     }
-    // Fast path: every panel fits in one slice and all panels together fit in DIRECT_SINGLE_ACC_BYTES.
-    let all_single_slice = panel_slice_ranges.iter().all(|v| v.len() == 1);
-    let total_bytes: usize = panel_slice_ranges
-        .iter()
-        .flatten()
-        .map(|s| s.acc_bytes)
-        .sum();
-    if all_single_slice && total_bytes <= DIRECT_SINGLE_ACC_BYTES {
-        let wave: Vec<&PanelSlicePlan> = panel_slice_ranges.iter().map(|v| &v[0]).collect();
-        let results: Result<Vec<HashMap<usize, BatchSums>>, String> = wave
-            .par_iter()
-            .map(|sl| execute_slice(ctx, shapes, dp, sl, &panel_entries[sl.panel_idx]))
-            .collect();
-        for (sl, local_sums) in wave.into_iter().zip(results?) {
-            let pid = dp.panels[sl.panel_idx].0;
-            let mut sink = SeriesSink::new(&mut writer, multi);
-            flush_scopes_slice(
-                ctx,
-                shapes,
-                &dp.scopes[sl.scope_range.clone()],
-                |sc| {
-                    (
-                        &local_sums[&sc.dd_slot],
-                        sc.local_group - sl.dd_base[&sc.dd_slot],
-                    )
-                },
-                &mut sink,
-            )?;
-            push_finalized_panel(
-                ctx.plot,
-                ctx.field,
-                ctx.windows,
-                pid,
-                panel_rows[sl.panel_idx],
-                sink.finish()?,
-                &mut panels,
-                &mut spectra,
-                &mut total_rows,
-                &mut total_points,
-            );
-        }
-        writer.finish().map_err(|e| e.to_string())?;
-        return Ok(DirectOutcome::Done {
-            panels,
-            spectra,
-            total_rows,
-            total_points,
-        });
-    }
-
-    // Wave-based bounded-memory path: process panels sequentially (or group small panels
-    // into waves <= DIRECT_SINGLE_ACC_BYTES) and slice oversized panels into <= 64 MiB chunks.
     let mut p_idx = 0usize;
     while p_idx < dp.panels.len() {
         let p_slices = &panel_slice_ranges[p_idx];
         if p_slices.len() == 1 {
-            // Pack consecutive single-slice panels into one parallel wave <= DIRECT_SINGLE_ACC_BYTES.
             let mut wave_end = p_idx + 1;
             let mut wave_bytes = p_slices[0].acc_bytes;
             while wave_end < dp.panels.len() && panel_slice_ranges[wave_end].len() == 1 {
                 let next_bytes = panel_slice_ranges[wave_end][0].acc_bytes;
-                if wave_bytes.saturating_add(next_bytes) > DIRECT_SINGLE_ACC_BYTES {
+                if wave_bytes.saturating_add(next_bytes) > wave_budget {
                     break;
                 }
                 wave_bytes = wave_bytes.saturating_add(next_bytes);
@@ -949,84 +903,65 @@ fn stream_panel_waves(
             let wave: Vec<&PanelSlicePlan> = (p_idx..wave_end)
                 .map(|i| &panel_slice_ranges[i][0])
                 .collect();
-            let results: Result<Vec<HashMap<usize, BatchSums>>, String> = wave
-                .par_iter()
-                .map(|sl| execute_slice(ctx, shapes, dp, sl, &panel_entries[sl.panel_idx]))
-                .collect();
-            for (sl, local_sums) in wave.into_iter().zip(results?) {
-                let pid = dp.panels[sl.panel_idx].0;
-                let mut sink = SeriesSink::new(&mut writer, multi);
-                flush_scopes_slice(
+            let results: Result<Vec<HashMap<usize, BatchSums>>, String> = if wave.len() == 1 {
+                let sl = wave[0];
+                execute_wave_single_read(
                     ctx,
                     shapes,
-                    &dp.scopes[sl.scope_range.clone()],
-                    |sc| {
-                        (
-                            &local_sums[&sc.dd_slot],
-                            sc.local_group - sl.dd_base[&sc.dd_slot],
+                    dp,
+                    std::slice::from_ref(sl),
+                    &panel_entries[sl.panel_idx],
+                )
+                .map(|mut v| vec![v.pop().expect("single slice")])
+            } else {
+                wave.par_iter()
+                    .map(|sl| {
+                        execute_wave_single_read(
+                            ctx,
+                            shapes,
+                            dp,
+                            std::slice::from_ref(*sl),
+                            &panel_entries[sl.panel_idx],
                         )
-                    },
-                    &mut sink,
-                )?;
-                push_finalized_panel(
-                    ctx.plot,
-                    ctx.field,
-                    ctx.windows,
-                    pid,
-                    panel_rows[sl.panel_idx],
-                    sink.finish()?,
-                    &mut panels,
-                    &mut spectra,
-                    &mut total_rows,
-                    &mut total_points,
-                );
-            }
+                        .map(|mut v| v.pop().expect("single slice"))
+                    })
+                    .collect()
+            };
+            flush_single_slice_panels(
+                ctx,
+                shapes,
+                dp,
+                &wave,
+                results?,
+                panel_rows,
+                &mut writer,
+                multi,
+                &mut panels,
+                &mut spectra,
+                &mut total_rows,
+                &mut total_points,
+            )?;
             p_idx = wave_end;
             continue;
         }
-        // Oversized single panel: partition `panel_entries[p_idx]` by slice in one pass
-        // and execute waves of slices in parallel, flushing into a single panel sink.
-        let mut slice_by_dd_local: HashMap<(usize, usize), u32> = HashMap::new();
-        for (si, sl) in p_slices.iter().enumerate() {
-            for sc in &dp.scopes[sl.scope_range.clone()] {
-                slice_by_dd_local.insert((sc.dd_slot, sc.local_group), si as u32);
-            }
-        }
-        let mut sliced_entries: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); p_slices.len()];
-        for &(row_idx, ds, lg) in &panel_entries[p_idx] {
-            let si = slice_by_dd_local[&(ds, lg)] as usize;
-            let rel_lg = lg - p_slices[si].dd_base[&ds];
-            sliced_entries[si].push((row_idx, ds, rel_lg));
-        }
+        // Oversized single panel: pack slices into waves <= wave_budget, reading each
+        // chunk ONCE per wave and scattering across all slices in the wave.
         let mut sink = SeriesSink::new(&mut writer, multi);
         let mut si = 0usize;
         while si < p_slices.len() {
             let mut s_end = si + 1;
             let mut w_bytes = p_slices[si].acc_bytes;
             while s_end < p_slices.len()
-                && w_bytes.saturating_add(p_slices[s_end].acc_bytes) <= DIRECT_SINGLE_ACC_BYTES
+                && w_bytes.saturating_add(p_slices[s_end].acc_bytes) <= wave_budget
             {
                 w_bytes = w_bytes.saturating_add(p_slices[s_end].acc_bytes);
                 s_end += 1;
             }
-            let results: Result<Vec<HashMap<usize, BatchSums>>, String> = (si..s_end)
-                .into_par_iter()
-                .map(|i| execute_slice(ctx, shapes, dp, &p_slices[i], &sliced_entries[i]))
-                .collect();
-            for (i, local_sums) in (si..s_end).zip(results?) {
-                let sl = &p_slices[i];
-                flush_scopes_slice(
-                    ctx,
-                    shapes,
-                    &dp.scopes[sl.scope_range.clone()],
-                    |sc| {
-                        (
-                            &local_sums[&sc.dd_slot],
-                            sc.local_group - sl.dd_base[&sc.dd_slot],
-                        )
-                    },
-                    &mut sink,
-                )?;
+            let wave_slices = &p_slices[si..s_end];
+            let results =
+                execute_wave_single_read(ctx, shapes, dp, wave_slices, &panel_entries[p_idx])?;
+            for (sl, local_sums) in wave_slices.iter().zip(results) {
+                flush_slice_into_sink(ctx, shapes, dp, sl, &local_sums, &mut sink)?;
             }
             si = s_end;
         }

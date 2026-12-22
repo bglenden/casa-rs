@@ -285,7 +285,102 @@ fn read_flag_rows_packed(
 
 #[inline]
 fn count_flipped_in_row(flags: &[bool], target: bool) -> usize {
-    flags.iter().filter(|&&v| v != target).count()
+    let trues = tile_scan::count_true_bools(flags);
+    if target { flags.len() - trues } else { trues }
+}
+
+fn flag_scan_chunk_rows(table: &Table, first_row: usize, path: &str) -> usize {
+    let Ok(Some(arr)) = tile_scan::read_packed_flag_block(table, &[first_row], path) else {
+        return tile_scan::TILE_SCAN_BLOCK_ROWS;
+    };
+    let shape = arr.shape();
+    tile_scan::adaptive_flag_scan_block_rows(shape[0], shape[1])
+}
+
+type PackedFlagChunkRead =
+    Result<Option<(Vec<PackedFlagSubblock>, Option<Vec<bool>>)>, FlaggingError>;
+
+fn read_flag_chunk_with_rows(
+    table: &Table,
+    chunk: &[usize],
+    read_flag_row: bool,
+    path: &str,
+) -> PackedFlagChunkRead {
+    if !read_flag_row || chunk.len() < 128 {
+        let Some(subblocks) = read_flag_rows_packed(table, chunk, path)? else {
+            return Ok(None);
+        };
+        let fr = read_flag_row
+            .then(|| load_bool_cells(table, chunk, FLAG_ROW_COLUMN, path))
+            .transpose()?;
+        return Ok(Some((subblocks, fr)));
+    }
+    let (sub_res, fr_res) = std::thread::scope(|s| {
+        let h_fr = s.spawn(|| load_bool_cells(table, chunk, FLAG_ROW_COLUMN, path));
+        let sub_res = read_flag_rows_packed(table, chunk, path);
+        let fr_res = h_fr.join().expect("FLAG_ROW reader thread");
+        (sub_res, fr_res)
+    });
+    let Some(subblocks) = sub_res? else {
+        return Ok(None);
+    };
+    Ok(Some((subblocks, Some(fr_res?))))
+}
+
+fn scan_packed_flag_chunks(
+    table: &Table,
+    rows: &[usize],
+    chunk_rows: usize,
+    read_flag_row: bool,
+    path: &str,
+    cancellation: Option<&Cancellation>,
+    mut on_chunk: impl FnMut(&[usize], Vec<PackedFlagSubblock>, Option<Vec<bool>>),
+) -> Result<bool, FlaggingError> {
+    if rows.len() <= chunk_rows {
+        for chunk in rows.chunks(chunk_rows) {
+            check_cancelled(cancellation)?;
+            let Some((subblocks, fr_vals)) =
+                read_flag_chunk_with_rows(table, chunk, read_flag_row, path)?
+            else {
+                return Ok(false);
+            };
+            on_chunk(chunk, subblocks, fr_vals);
+        }
+        return Ok(true);
+    }
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let reader = scope.spawn(move || {
+            for chunk in rows.chunks(chunk_rows) {
+                if let Err(err) = check_cancelled(cancellation) {
+                    let _ = tx.send(Err(err));
+                    return;
+                }
+                let item = read_flag_chunk_with_rows(table, chunk, read_flag_row, path)
+                    .map(|opt| opt.map(|v| (chunk, v)));
+                let stop = !matches!(&item, Ok(Some(_)));
+                if tx.send(item).is_err() || stop {
+                    return;
+                }
+            }
+        });
+        let mut status = Ok(true);
+        for item in rx {
+            match item {
+                Ok(Some((chunk, (subblocks, fr_vals)))) => on_chunk(chunk, subblocks, fr_vals),
+                Ok(None) => {
+                    status = Ok(false);
+                    break;
+                }
+                Err(err) => {
+                    status = Err(err);
+                    break;
+                }
+            }
+        }
+        let _ = reader.join();
+        status
+    })
 }
 
 fn count_flipped_by_row(flat: &[bool], n_rows: usize, cell_len: usize, target: bool) -> Vec<usize> {
@@ -339,6 +434,7 @@ fn write_whole_rows_direct_bool_grid(
     ms: &mut MeasurementSet,
     mut changed_rows: Vec<ChangedWholeRow>,
     flag_row_policy_updates: Option<Vec<(usize, bool)>>,
+    preloaded_flag_row_count: Option<(Vec<bool>, usize)>,
     changed: &mut ChangeSet,
     cancellation: Option<&Cancellation>,
 ) -> Result<(), FlaggingError> {
@@ -355,7 +451,9 @@ fn write_whole_rows_direct_bool_grid(
         .map(|e| e.cell_shape[0] * e.cell_shape[1])
         .max()
         .unwrap_or(0);
-    let flag_row_info = if let Some(target_pairs) = flag_row_policy_updates {
+    let flag_row_info = if let Some((next, flipped)) = preloaded_flag_row_count {
+        (flipped > 0).then_some((next, flipped))
+    } else if let Some(target_pairs) = flag_row_policy_updates {
         let mut by_row = HashMap::with_capacity(target_pairs.len());
         for (r, v) in target_pairs {
             by_row.insert(r, v);
@@ -543,62 +641,76 @@ fn set_whole_row_flags_direct(
     };
     let rows_slice = sorted_rows.to_mut();
     let check_all_row_flags = row_policy == SelectedFlagRowPolicy::AllSelectedRows;
+    let update_flag_row = row_policy != SelectedFlagRowPolicy::Preserve;
     let mut changed = ChangeSet::default();
     let mut changed_rows = Vec::new();
+    let mut changed_fr_cur = Vec::new();
     let mut total_samples = 0usize;
     let mut flagged_samples = 0usize;
     let table = ms.main_table();
-    for chunk in rows_slice.chunks(tile_scan::TILE_SCAN_BLOCK_ROWS) {
-        check_cancelled(cancellation)?;
-        let Some(subblocks) = read_flag_rows_packed(table, chunk, &path)? else {
-            return Ok(None);
-        };
-        let chunk_flag_rows = if check_all_row_flags {
-            let vals = load_bool_cells(table, chunk, FLAG_ROW_COLUMN, &path)?;
-            let mut map = HashMap::with_capacity(chunk.len());
-            for (&r, v) in chunk.iter().zip(vals) {
-                map.insert(r, v);
-            }
-            Some(map)
-        } else {
-            None
-        };
-        for (sub_rows, arr) in subblocks {
-            let shape = arr.shape();
-            let [n_corr, n_chan] = [shape[0], shape[1]];
-            let cell_len = n_corr * n_chan;
-            if cell_len == 0 {
-                continue;
-            }
-            let flat = arr.as_slice_memory_order().expect("checked layout");
-            let flipped_counts = count_flipped_by_row(flat, sub_rows.len(), cell_len, flag);
-            for (&row, flipped) in sub_rows.iter().zip(flipped_counts) {
-                if compute_summary {
-                    total_samples += cell_len;
-                    if flag {
-                        flagged_samples += cell_len;
+    let chunk_rows = rows_slice
+        .first()
+        .map_or(tile_scan::TILE_SCAN_BLOCK_ROWS, |&r| {
+            flag_scan_chunk_rows(table, r, &path)
+        });
+    let read_ok = scan_packed_flag_chunks(
+        table,
+        rows_slice,
+        chunk_rows,
+        check_all_row_flags,
+        &path,
+        cancellation,
+        |chunk, subblocks, fr_vals| {
+            let chunk_flag_rows = fr_vals.map(|vals| {
+                let mut map = HashMap::with_capacity(chunk.len());
+                for (&r, v) in chunk.iter().zip(vals) {
+                    map.insert(r, v);
+                }
+                map
+            });
+            for (sub_rows, arr) in subblocks {
+                let shape = arr.shape();
+                let [n_corr, n_chan] = [shape[0], shape[1]];
+                let cell_len = n_corr * n_chan;
+                if cell_len == 0 {
+                    continue;
+                }
+                let flat = arr.as_slice_memory_order().expect("checked layout");
+                let flipped_counts = count_flipped_by_row(flat, sub_rows.len(), cell_len, flag);
+                for (&row, flipped) in sub_rows.iter().zip(flipped_counts) {
+                    if compute_summary {
+                        total_samples += cell_len;
+                        if flag {
+                            flagged_samples += cell_len;
+                        }
+                    }
+                    let cur_fr = chunk_flag_rows.as_ref().and_then(|m| m.get(&row).copied());
+                    if flipped > 0 {
+                        changed.changed_samples += flipped;
+                        changed_rows.push(ChangedWholeRow {
+                            row,
+                            cell_shape: [n_corr, n_chan],
+                            flag,
+                        });
+                        if let Some(c) = cur_fr {
+                            changed_fr_cur.push((row, c));
+                        }
+                    } else if check_all_row_flags && cur_fr.is_some_and(|c| c != flag) {
+                        changed_rows.push(ChangedWholeRow {
+                            row,
+                            cell_shape: [n_corr, n_chan],
+                            flag,
+                        });
+                        if let Some(c) = cur_fr {
+                            changed_fr_cur.push((row, c));
+                        }
                     }
                 }
-                if flipped > 0 {
-                    changed.changed_samples += flipped;
-                    changed_rows.push(ChangedWholeRow {
-                        row,
-                        cell_shape: [n_corr, n_chan],
-                        flag,
-                    });
-                } else if check_all_row_flags
-                    && chunk_flag_rows
-                        .as_ref()
-                        .is_some_and(|m| m.get(&row).copied() != Some(flag))
-                {
-                    changed_rows.push(ChangedWholeRow {
-                        row,
-                        cell_shape: [n_corr, n_chan],
-                        flag,
-                    });
-                }
             }
-        }
+        },
+    )?;
+    if !read_ok {
+        return Ok(None);
     }
     if compute_summary {
         changed.summary = Some(FlagSummary {
@@ -606,13 +718,20 @@ fn set_whole_row_flags_direct(
             total_samples,
         });
     }
-    let flag_row_targets = (row_policy != SelectedFlagRowPolicy::Preserve
-        && !changed_rows.is_empty())
-    .then(|| changed_rows.iter().map(|e| (e.row, flag)).collect());
+    let preloaded_fr = if check_all_row_flags && !changed_rows.is_empty() {
+        changed_fr_cur.sort_unstable_by_key(|&(r, _)| r);
+        let flipped = changed_fr_cur.iter().filter(|&&(_, c)| c != flag).count();
+        Some((vec![flag; changed_rows.len()], flipped))
+    } else {
+        None
+    };
+    let flag_row_targets = (update_flag_row && preloaded_fr.is_none() && !changed_rows.is_empty())
+        .then(|| changed_rows.iter().map(|e| (e.row, flag)).collect());
     write_whole_rows_direct_bool_grid(
         ms,
         changed_rows,
         flag_row_targets,
+        preloaded_fr,
         &mut changed,
         cancellation,
     )?;
@@ -661,46 +780,54 @@ pub(super) fn apply_whole_row_manual_sequence(
     union_rows.sort_unstable();
     union_rows.dedup();
     let n_union = union_rows.len();
-    let mut cell_shapes = vec![[0usize; 2]; n_union];
-    let mut cur_flagged = vec![0usize; n_union];
-    let table = ms.main_table();
-    let mut chunk_start = 0usize;
-    for chunk in union_rows.chunks(tile_scan::TILE_SCAN_BLOCK_ROWS) {
-        check_cancelled(cancellation)?;
-        let Some(subblocks) = read_flag_rows_packed(table, chunk, &path)? else {
-            return Ok(None);
-        };
-        let multi_subblock = subblocks.len() > 1;
-        for (sub_rows, arr) in subblocks {
-            let shape = arr.shape();
-            let [n_corr, n_chan] = [shape[0], shape[1]];
-            let cell_len = n_corr * n_chan;
-            let flat = arr.as_slice_memory_order().expect("checked layout");
-            let flagged_counts = if cell_len == 0 {
-                vec![0usize; sub_rows.len()]
-            } else {
-                count_flipped_by_row(flat, sub_rows.len(), cell_len, false)
-            };
-            for (local_idx, (row, cnt)) in sub_rows.into_iter().zip(flagged_counts).enumerate() {
-                let idx = if !multi_subblock {
-                    chunk_start + local_idx
-                } else {
-                    chunk_start + chunk.binary_search(&row).expect("row in chunk")
-                };
-                cell_shapes[idx] = [n_corr, n_chan];
-                cur_flagged[idx] = cnt;
-            }
-        }
-        chunk_start += chunk.len();
-    }
     let need_flag_row = commands
         .iter()
         .any(|c| c.row_policy != SelectedFlagRowPolicy::Preserve);
-    let mut cur_flag_row = if need_flag_row {
-        load_bool_cells(table, &union_rows, FLAG_ROW_COLUMN, &path)?
-    } else {
-        vec![false; n_union]
-    };
+    let mut cell_shapes = vec![[0usize; 2]; n_union];
+    let mut cur_flagged = vec![0usize; n_union];
+    let mut cur_flag_row = vec![false; n_union];
+    let table = ms.main_table();
+    let chunk_rows = flag_scan_chunk_rows(table, union_rows[0], &path);
+    let mut chunk_start = 0usize;
+    let read_ok = scan_packed_flag_chunks(
+        table,
+        &union_rows,
+        chunk_rows,
+        need_flag_row,
+        &path,
+        cancellation,
+        |chunk, subblocks, fr_vals| {
+            let multi_subblock = subblocks.len() > 1;
+            for (sub_rows, arr) in subblocks {
+                let shape = arr.shape();
+                let [n_corr, n_chan] = [shape[0], shape[1]];
+                let cell_len = n_corr * n_chan;
+                let flat = arr.as_slice_memory_order().expect("checked layout");
+                let flagged_counts = if cell_len == 0 {
+                    vec![0usize; sub_rows.len()]
+                } else {
+                    count_flipped_by_row(flat, sub_rows.len(), cell_len, false)
+                };
+                for (local_idx, (row, cnt)) in sub_rows.into_iter().zip(flagged_counts).enumerate()
+                {
+                    let idx = if !multi_subblock {
+                        chunk_start + local_idx
+                    } else {
+                        chunk_start + chunk.binary_search(&row).expect("row in chunk")
+                    };
+                    cell_shapes[idx] = [n_corr, n_chan];
+                    cur_flagged[idx] = cnt;
+                }
+            }
+            if let Some(vals) = fr_vals {
+                cur_flag_row[chunk_start..chunk_start + chunk.len()].copy_from_slice(&vals);
+            }
+            chunk_start += chunk.len();
+        },
+    )?;
+    if !read_ok {
+        return Ok(None);
+    }
     let mut final_flag: Vec<Option<bool>> = vec![None; n_union];
     let mut final_flag_row: Vec<Option<bool>> = vec![None; n_union];
     let mut results = Vec::with_capacity(commands.len());
@@ -774,15 +901,28 @@ pub(super) fn apply_whole_row_manual_sequence(
         return Ok(Some(results));
     }
     if direct_persist && ms.path().is_some() {
-        let fr_targets = need_flag_row.then(|| {
-            final_flag_row
-                .iter()
-                .enumerate()
-                .filter_map(|(u, v)| v.map(|b| (union_rows[u], b)))
-                .collect()
+        let preloaded_fr = need_flag_row.then(|| {
+            let mut next = Vec::with_capacity(changed_rows.len());
+            let mut flipped = 0usize;
+            for (u, fl) in final_flag.iter().enumerate() {
+                if fl.is_some() {
+                    next.push(cur_flag_row[u]);
+                    if final_flag_row[u].is_some() {
+                        flipped += 1;
+                    }
+                }
+            }
+            (next, flipped)
         });
         let mut sink = ChangeSet::default();
-        write_whole_rows_direct_bool_grid(ms, changed_rows, fr_targets, &mut sink, cancellation)?;
+        write_whole_rows_direct_bool_grid(
+            ms,
+            changed_rows,
+            None,
+            preloaded_fr,
+            &mut sink,
+            cancellation,
+        )?;
         for cs in &mut results {
             cs.already_persisted = true;
         }

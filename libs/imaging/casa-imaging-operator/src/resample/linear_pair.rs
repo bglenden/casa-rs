@@ -4,6 +4,7 @@
 
 use num_complex::Complex32;
 
+use super::direct::UniformBounds;
 use super::fine_grid::IntegralWidths;
 use super::weights::{ZERO_WEIGHT_BITS, cube_source_channel, sample_weight};
 use super::{
@@ -775,8 +776,89 @@ fn emit_gen(
     true
 }
 
+/// Bit-exact non-FMA NEON interpolation and weight/phasor scaling for `npol=4`
+/// (`8` `f32` values = 2 `float32x4_t` registers).
+#[inline]
+fn interp_and_scale_iquv<const HAS_PHASE: bool>(
+    rv_all: &[Complex32],
+    b: usize,
+    (el, er, rf, wt): (bool, bool, f64, f32),
+    sc: Complex32,
+    out: &mut [Complex32; 4],
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{
+            vaddq_f32, vdupq_n_f32, vld1q_f32, vmulq_f32, vst1q_f32, vsubq_f32, vuzp1q_f32,
+            vuzp2q_f32, vzip1q_f32, vzip2q_f32,
+        };
+        let sp = rv_all.as_ptr().cast::<f32>();
+        let dp = out.as_mut_ptr().cast::<f32>();
+        // SAFETY: NEON is mandatory on AArch64; `Complex32` is `#[repr(C)]` two `f32`s
+        // and callers guarantee `b + 8 <= rv_all.len()`.
+        unsafe {
+            let (v0, v1) = if el {
+                let lp = sp.add(b * 2);
+                (vld1q_f32(lp), vld1q_f32(lp.add(4)))
+            } else if er {
+                let rp = sp.add((b + 4) * 2);
+                (vld1q_f32(rp), vld1q_f32(rp.add(4)))
+            } else {
+                let lp = sp.add(b * 2);
+                let rp = lp.add(8);
+                let lf_v = vdupq_n_f32((1.0 - rf) as f32);
+                let rf_v = vdupq_n_f32(rf as f32);
+                (
+                    vaddq_f32(
+                        vmulq_f32(vld1q_f32(lp), lf_v),
+                        vmulq_f32(vld1q_f32(rp), rf_v),
+                    ),
+                    vaddq_f32(
+                        vmulq_f32(vld1q_f32(lp.add(4)), lf_v),
+                        vmulq_f32(vld1q_f32(rp.add(4)), rf_v),
+                    ),
+                )
+            };
+            if HAS_PHASE {
+                let re = vuzp1q_f32(v0, v1);
+                let im = vuzp2q_f32(v0, v1);
+                let sr = vdupq_n_f32(sc.re);
+                let si = vdupq_n_f32(sc.im);
+                let ore = vsubq_f32(vmulq_f32(re, sr), vmulq_f32(im, si));
+                let oim = vaddq_f32(vmulq_f32(re, si), vmulq_f32(im, sr));
+                vst1q_f32(dp, vzip1q_f32(ore, oim));
+                vst1q_f32(dp.add(4), vzip2q_f32(ore, oim));
+            } else {
+                let wv = vdupq_n_f32(wt);
+                vst1q_f32(dp, vmulq_f32(v0, wv));
+                vst1q_f32(dp.add(4), vmulq_f32(v1, wv));
+            }
+        }
+        return;
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let (lf, rff) = ((1.0 - rf) as f32, rf as f32);
+        for p in 0..4 {
+            let v = if el {
+                rv_all[b + p]
+            } else if er {
+                rv_all[b + 4 + p]
+            } else {
+                rv_all[b + p] * lf + rv_all[b + 4 + p] * rff
+            };
+            out[p] = if HAS_PHASE {
+                v * sc
+            } else {
+                Complex32::new(v.re * wt, v.im * wt)
+            };
+        }
+    }
+}
+
 /// Register-resident fast loop for ascending uniform-CF whole-edge `npol=4`
-/// rows with `StoredCube` or `Natural { taper: None }` weights.
+/// rows with `StoredCube` or `Natural { taper: None }` weights, using
+/// zero-spill register `locate` and bit-exact non-FMA NEON interp/scaling.
 fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool>(
     stored: &[f32],
     key: CfKey,
@@ -791,7 +873,7 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool>(
         pl.row.weights,
         pl.row.uvw_m,
     );
-    let ([sx, sy], [hnx, hny], [hx, hy], [nx, ny]) = (pl.scale, pl.half, pl.hs, pl.dims);
+    let bounds = UniformBounds::from_i64(pl.dims, pl.scale, pl.hs);
     let (grad, pfac, f0, inc, count, nc) = (
         pl.grad,
         pl.pfac,
@@ -818,15 +900,20 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool>(
             pl.int_p,
             left * 4,
         );
-        let (lv, rv) = (
-            [rv_all[b], rv_all[b + 1], rv_all[b + 2], rv_all[b + 3]],
-            [rv_all[b + 4], rv_all[b + 5], rv_all[b + 6], rv_all[b + 7]],
-        );
-        let (wl, wr) = if USE_STORED {
-            (stored[left], stored[left + 1])
+        let (wl, wr) = if int_ok {
+            if USE_STORED {
+                (stored[left], stored[left + 1])
+            } else {
+                (nat_wt(rw_all, 4, left), nat_wt(rw_all, 4, left + 1))
+            }
         } else {
-            (nat_wt(rw_all, 4, left), nat_wt(rw_all, 4, left + 1))
+            (0.0, 0.0)
         };
+        if int_ok && wl <= 0.0 && wr <= 0.0 {
+            st.cur.seek(rhz, true, nc);
+            (lf_ch, st.ll) = (rf_ch, None);
+            continue;
+        }
         st.rl = None;
         while st.cur.next < count {
             let f = f0 + st.cur.next as f64 * inc;
@@ -839,10 +926,7 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool>(
             }
             let rf = ((f - lhz) / span).clamp(0.0, 1.0);
             if int_ok {
-                let s = f / SPEED_OF_LIGHT_M_PER_S;
-                let (u, v) = (uvw[0] * s, uvw[1] * s);
-                let (x, y) = ((u * sx + hnx).round() as i64, (v * sy + hny).round() as i64);
-                if x - hx >= 0 && x + hx < nx && y - hy >= 0 && y + hy < ny {
+                if let Some((u, v, w)) = bounds.locate_one(uvw, f) {
                     let (el, er) = (rf <= f64::EPSILON, rf >= 1.0 - f64::EPSILON);
                     let wt = if USE_STORED {
                         if el {
@@ -860,8 +944,8 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool>(
                         wl + (wr - wl) * rf as f32
                     };
                     if wt > 0.0 {
-                        let (w, lf, rff) = (uvw[2] * s, (1.0 - rf) as f32, rf as f32);
                         let (phase, a, sc) = if HAS_PHASE {
+                            let s = f / SPEED_OF_LIGHT_M_PER_S;
                             let phase = pfac * s;
                             let ((cr, ci), wf) = (st.ph.phasor(st.cur.next, phase), f64::from(wt));
                             let a = if ip.hz == f {
@@ -876,20 +960,13 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool>(
                         } else {
                             (0.0, Complex32::new(1.0, 0.0), Complex32::new(wt, 0.0))
                         };
-                        for p in 0..4 {
-                            let v = if el {
-                                lv[p]
-                            } else if er {
-                                rv[p]
-                            } else {
-                                lv[p] * lf + rv[p] * rff
-                            };
-                            st.vals[p] = if HAS_PHASE {
-                                v * sc
-                            } else {
-                                Complex32::new(v.re * wt, v.im * wt)
-                            };
-                        }
+                        interp_and_scale_iquv::<HAS_PHASE>(
+                            rv_all,
+                            b,
+                            (el, er, rf, wt),
+                            sc,
+                            &mut st.vals,
+                        );
                         st.wts = [wt; 4];
                         let fs = if ip.hz == f { 1.0 } else { ip.hz / f };
                         sample(
@@ -925,6 +1002,51 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool>(
         (lf_ch, st.ll) = (rf_ch, st.rl);
     }
     true
+}
+
+/// Promote a filled cube-density `DirectCache` into `cache_buf` when every
+/// unflagged channel is populated so `place_iquv_fast` runs on cube passes
+/// without per-sample density lookups.
+#[inline]
+fn promote_cube_slots<'a>(
+    stored: Option<&'a [f32]>,
+    has_density_axis: bool,
+    slots: Option<WeightSlots<'a>>,
+    flags: &[bool],
+    npol: usize,
+    nat_len: usize,
+    cache_buf: &'a mut [f32; 512],
+) -> (Option<&'a [f32]>, Option<WeightSlots<'a>>) {
+    match (stored, has_density_axis, slots) {
+        (Some(s), _, _) => (Some(s), None),
+        (
+            None,
+            true,
+            Some(WeightSlots::DirectCache {
+                slots: dc,
+                filled: true,
+            }),
+        ) if nat_len <= cache_buf.len() => {
+            for (ch, slot) in dc.iter().enumerate() {
+                let bits = slot.load(std::sync::atomic::Ordering::Relaxed);
+                if bits == 0 {
+                    if !ch_flagged(flags, npol, ch) {
+                        return (None, slots);
+                    }
+                    cache_buf[ch] = 0.0;
+                } else {
+                    cache_buf[ch] = if bits == ZERO_WEIGHT_BITS {
+                        0.0
+                    } else {
+                        f32::from_bits(bits)
+                    };
+                }
+            }
+            (Some(&cache_buf[..nat_len]), None)
+        }
+        (None, true, Some(slot @ WeightSlots::DirectCache { .. })) => (None, Some(slot)),
+        _ => (None, None),
+    }
 }
 
 impl SpectralResampler {
@@ -1046,44 +1168,16 @@ impl SpectralResampler {
             .then(|| weighting.cube_padding().map(|p| self.density_axis(p)))
             .flatten()
             .transpose()?;
-        // Promote a filled cube-density DirectCache into a stack slice when
-        // every unflagged channel is populated so `place_iquv_fast` runs on
-        // cube passes (e.g. 3C75 #60) without per-sample density lookups.
         let mut cache_buf = [0.0_f32; 512];
-        let (stored, cube_slots) = match (stored, d_axis.as_ref(), slots) {
-            (Some(s), _, _) => (Some(s), None),
-            (
-                None,
-                Some(_),
-                Some(WeightSlots::DirectCache {
-                    slots: dc,
-                    filled: true,
-                }),
-            ) if nat.len() <= cache_buf.len() => {
-                let mut all_known = true;
-                for (ch, slot) in dc.iter().enumerate() {
-                    let bits = slot.load(std::sync::atomic::Ordering::Relaxed);
-                    if bits == 0 {
-                        if !ch_flagged(row.flags, npol, ch) {
-                            all_known = false;
-                            break;
-                        }
-                        cache_buf[ch] = 0.0;
-                    } else if bits == ZERO_WEIGHT_BITS {
-                        cache_buf[ch] = 0.0;
-                    } else {
-                        cache_buf[ch] = f32::from_bits(bits);
-                    }
-                }
-                if all_known {
-                    (Some(&cache_buf[..nat.len()]), None)
-                } else {
-                    (None, slots)
-                }
-            }
-            (None, Some(_), Some(slot @ WeightSlots::DirectCache { .. })) => (None, Some(slot)),
-            _ => (None, None),
-        };
+        let (stored, cube_slots) = promote_cube_slots(
+            stored,
+            d_axis.is_some(),
+            slots,
+            row.flags,
+            npol,
+            nat.len(),
+            &mut cache_buf,
+        );
         let Some((cur, per_ch)) = FineCursor::compile(ax, pair, nat[0]) else {
             return Ok(true);
         };
