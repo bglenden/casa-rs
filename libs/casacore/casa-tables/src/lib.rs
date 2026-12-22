@@ -291,10 +291,10 @@ pub use storage::table_control::{read_table_record_file, write_table_record_file
 #[doc(hidden)]
 pub use storage::virtual_compress::{ComplexCompression, ComplexScale};
 pub use storage::{
-    DEFAULT_TILE_IO_BYTES, DEFAULT_TILED_ARRAY_CACHE_BYTES, DataManagerInfo, StorageError,
-    TableInfo, TileLayoutError, TileLayoutPlan, TileLayoutPlanner, TilePixel, TiledArrayStorage,
-    TiledArrayStorageLayout, TiledFileIoStats, set_table_cache_budget_bytes,
-    streamed_scalar_columns_resident_bytes, table_cache_budget_bytes,
+    DEFAULT_TILE_IO_BYTES, DEFAULT_TILED_ARRAY_CACHE_BYTES, DataManagerInfo, RowChannelSliceMut,
+    StorageError, TableInfo, TileLayoutError, TileLayoutPlan, TileLayoutPlanner, TilePixel,
+    TileReadSession, TiledArrayStorage, TiledArrayStorageLayout, TiledFileIoStats,
+    set_table_cache_budget_bytes, streamed_scalar_columns_resident_bytes, table_cache_budget_bytes,
 };
 #[doc(hidden)]
 pub use storage::{TiledComplex32Fill, TiledComplex32WindowPatch};
@@ -311,12 +311,14 @@ pub mod streamed_tiled {
         install_streamed_tiled_shape_primitive_column, install_undefined_tiled_shape_column,
     };
 }
+#[doc(hidden)]
+pub use table::StagedTiledColumnClone;
 pub use table::{
     ArrayProbeError, ColumnAddition, ColumnBinding, ColumnCellIter, ColumnCellRef, ColumnChunkIter,
     ColumnOverride, ColumnOverrides, CompressedComplexArray, DataManagerKind, EncodedArrayAppend,
     EndianFormat, GeneratedArrayColumn, GeneratedArrayValueRun, GeneratedScalarColumn,
     GeneratedScalarValueRun, IncrementalCorruption, IncrementalLayoutCheck, ManagerAddition,
-    PlainReferenceRead, PreparedRowAppender, PreparedTableEdit, PreparedTableRow,
+    PackedBoolBits2D, PlainReferenceRead, PreparedRowAppender, PreparedTableEdit, PreparedTableRow,
     PreparedTableRowMut, QueryResult, RecordAppendOptions, RecordColumnCell, RecordColumnIter,
     RequiredScalarColumnDestination, RequiredScalarColumnValues, RequiredScalarColumnValuesMut,
     RowRange, STREAMING_SCALAR_COLUMN_BUFFER_BYTES, SelectedArray1DCells, SelectedArray1DCellsMut,
@@ -334,6 +336,22 @@ pub use table_path::{add_directory, lexical_absolute, strip_directory};
 /// of memory for an array in Fortran layout.
 fn casacore_order<T>(array: &ndarray::ArrayD<T>) -> impl Iterator<Item = &T> {
     array.t().into_iter()
+}
+
+static WRITE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Monotonic process-local epoch incremented on table and storage-manager writes.
+///
+/// Caches keyed by on-disk table state can include this epoch alongside
+/// directory fingerprints so same-millisecond in-process mutations always
+/// invalidate cached entries.
+pub fn write_epoch() -> u64 {
+    WRITE_EPOCH.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Advance the process-local table write epoch.
+pub fn bump_write_epoch() {
+    WRITE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
 /// Read the outer object type tag from a table directory's `table.dat`.

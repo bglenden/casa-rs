@@ -4,8 +4,11 @@
 
 use std::ops::Range;
 
-use casa_imaging_metal::LinearCubePair;
-use casa_imaging_operator::{CpuBackend, KernelNormalisation, SampleBuffer};
+use casa_imaging_metal::{DirectFillScratch, LinearCubePair};
+use casa_imaging_operator::{
+    CpuBackend, GridEdge, HermitianSymmetry, KernelNormalisation, Mode, ModeSet, PlaceStats,
+    SampleBuffer, TapUse,
+};
 use num_complex::Complex32;
 
 use super::CHUNKS_PER_WORKER;
@@ -13,6 +16,32 @@ use crate::pass::prediction::{BlockPrediction, PredictionShape};
 use crate::pass::{
     BackendChoice, BlockShape, PassDomain, chunk_placements, chunk_rows, native_residuals,
 };
+
+/// Maximum exact partially-flagged `(cell_index, flag_mask)` entries retained
+/// per chunk for direct Metal `savemodel`; blocks exceeding this cap fall back
+/// to the fast word-skipping `zero_flagged_cells` scan.
+pub(super) const MAX_PARTIAL_FLAG_CELLS: usize = 4096;
+
+/// Maximum kernel taps per cell supported by `casa-imaging-metal`'s direct-fill
+/// thread kernel (`THREAD_TAPS` in `casa-imaging-metal/src/backend/mod.rs`).
+pub(super) const DIRECT_FILL_MAX_TAPS: usize = 81;
+/// Maximum visibility/grid polarizations supported by `casa-imaging-metal` (`MAX_POLS`).
+const DIRECT_FILL_MAX_POLS: usize = 4;
+/// Maximum terms per mode supported by `casa-imaging-metal` (`MAX_TERMS`).
+const DIRECT_FILL_MAX_TERMS: usize = 16;
+/// Minimum accumulated complex-grid bytes (`2M` `Complex32` cells = `16 MiB`)
+/// for non-fused `DirectRingFiller` waves. Below this working-set size, Metal
+/// finishes fast enough in M15 Wave 1 measurements (`3c75 #48/#52`,
+/// `mg0414 #39-51`, `selfcal #5/#27`, `3c286`) that `SampleBuffer` beats
+/// `DirectRingFiller`'s higher per-sample CPU fill cost and `65K`-slice
+/// barrier rate.
+const DIRECT_FILL_MIN_ACC_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum samples in one `DirectRingFiller` ring slot (`MAX_SUB`).
+pub(super) const DIRECT_FILL_MAX_SUB: usize = 65_536;
+/// `128×128` dirty-tracking tile side matching `casa-imaging-metal::FOLD_TILE_SIDE`.
+const FOLD_TILE_SIDE: usize = 128;
+/// `BlockBounds` dense-to-sparse threshold matching `casa-imaging-metal/src/backend/fixed.rs`.
+const DENSE_BOUNDS_LIMIT: usize = 1024;
 
 /// One row chunk's placements on the wave's planes, by owner.
 ///
@@ -48,10 +77,20 @@ pub(super) struct Chunk {
     /// correlations (some correlations flagged, others unflagged), which
     /// requires masking flagged entries in host predictions before writing.
     pub(super) has_partial_flags: bool,
-    /// Block row indices in this chunk whose unflagged channel count exceeded
-    /// placed gridding samples (partial-pol flags, zero-weight unflagged
-    /// channels, or off-grid channels) during single-pass Metal `savemodel`.
+    /// Exact `(cell_index, flag_mask)` entries for partially flagged channels
+    /// emitted on direct Metal `savemodel`, bounded by
+    /// [`MAX_PARTIAL_FLAG_CELLS`].
+    pub(super) partial_flag_cells: Vec<(u32, u8)>,
+    /// True when partially flagged channels exceeded [`MAX_PARTIAL_FLAG_CELLS`]
+    /// or used a non-direct resampler, triggering the full-block scan fallback.
+    pub(super) partial_flag_overflow: bool,
+    /// Block row indices in this chunk that require CPU `predict_row` fallback
+    /// during single-pass Metal `savemodel` (non-direct resamplers with fewer
+    /// placed samples than unflagged channels, or direct rows whose
+    /// `prediction_key` differs from `key`).
     pub(super) missed_rows: Vec<usize>,
+    /// Cumulative placement path counts across the wave for this chunk.
+    pub(super) place_stats: PlaceStats,
 }
 
 /// The largest chunk of a wave over blocks of `block`: at most
@@ -101,6 +140,7 @@ impl ChunkShape {
         sourced: bool,
         direct_cell_indices: bool,
         linear_pairs: bool,
+        direct_fill: bool,
         chunks: usize,
         placements: usize,
     ) -> Self {
@@ -114,30 +154,38 @@ impl ChunkShape {
             .map(|domain| domain.partition.owners())
             .max()
             .unwrap_or(1);
-        let rows = chunk_rows(
-            row,
-            block.rows,
-            chunks,
-            chunk_placements(placements, owners),
-        );
+        let rows = if direct_fill {
+            0
+        } else {
+            chunk_rows(
+                row,
+                block.rows,
+                chunks,
+                chunk_placements(placements, owners),
+            )
+        };
         Self {
             row,
             rows,
-            placements: rows * row,
+            placements: if direct_fill { 0 } else { rows * row },
             npol: block.correlations,
             channels: block.channels(),
             cells: block.channels() * block.correlations,
             owners,
-            weight,
-            sourced,
-            direct_cell_indices,
-            linear_pairs,
-            grid_rows: domains
-                .iter()
-                .filter(|domain| domain.partition.splits_rows())
-                .map(|domain| domain.operator.geometry().grid_shape()[1])
-                .max()
-                .unwrap_or(0),
+            weight: weight && !direct_fill,
+            sourced: sourced && !direct_fill,
+            direct_cell_indices: direct_cell_indices && !direct_fill,
+            linear_pairs: linear_pairs && !direct_fill,
+            grid_rows: if direct_fill {
+                0
+            } else {
+                domains
+                    .iter()
+                    .filter(|domain| domain.partition.splits_rows())
+                    .map(|domain| domain.operator.geometry().grid_shape()[1])
+                    .max()
+                    .unwrap_or(0)
+            },
         }
     }
 
@@ -183,6 +231,14 @@ impl ChunkShape {
         }
     }
 
+    const fn partial_flag_capacity(self) -> usize {
+        if self.direct_cell_indices {
+            MAX_PARTIAL_FLAG_CELLS
+        } else {
+            0
+        }
+    }
+
     /// Bytes a chunk of this shape holds: each owner's and the weight
     /// owner's placements, its cell-index or linear-pair sidecar (when
     /// active), and its work histogram.
@@ -192,6 +248,7 @@ impl ChunkShape {
                 + (self.linear_pair_placements() * size_of::<LinearCubePair>()) as u64)
             + SampleBuffer::bytes(self.npol, self.weight_placements())
             + (self.cell_index_placements() * size_of::<u32>()) as u64
+            + (self.partial_flag_capacity() * size_of::<(u32, u8)>()) as u64
             + (self.grid_rows * size_of::<u64>()) as u64
     }
 
@@ -227,7 +284,10 @@ impl Chunk {
                 .map(|_| Vec::with_capacity(shape.linear_pair_placements()))
                 .collect(),
             has_partial_flags: false,
+            partial_flag_cells: Vec::with_capacity(shape.partial_flag_capacity()),
+            partial_flag_overflow: false,
             missed_rows: Vec::new(),
+            place_stats: PlaceStats::default(),
         }
     }
 
@@ -240,6 +300,7 @@ impl Chunk {
             .sum::<u64>()
             + self.weight_owned.capacity_bytes()
             + (self.cell_indices.capacity() * size_of::<u32>()) as u64
+            + (self.partial_flag_cells.capacity() * size_of::<(u32, u8)>()) as u64
             + self
                 .linear_pairs
                 .iter()
@@ -293,27 +354,185 @@ pub(in crate::pass) fn uses_fused_linear_metal_residual(
             domains,
             [domain]
                 if domain.operator.cf().normalisation() != KernelNormalisation::KernelSum
+                    && !domain.operator.cf().pointing_ramp()
+                    && domain.operator.cf().hermitian_symmetry() == HermitianSymmetry::Even
+                    && domain.operator.basis().planes() < u32::from(LinearCubePair::UNUSED_PLANE)
                     && domain
                         .resampler
                         .supports_fused_linear_residual(native_spacing_hz)
         )
 }
 
+/// Return `None` when a wave satisfies every Phase 1
+/// `MetalBackend::begin_direct_fill` gate so placement writes straight into
+/// mapped ring slots without allocating `SampleBuffer` or `LinearCubePair`,
+/// or `Some(reason)` naming the first gate that falls back to `SampleBuffer`.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::pass) fn direct_fill_skip_reason(
+    domains: &[PassDomain<'_>],
+    backend: BackendChoice,
+    modes: ModeSet,
+    planes: u32,
+    with_model: bool,
+    native_residuals: bool,
+    writes_predictions: bool,
+    fused_linear_metal: bool,
+    block: BlockShape,
+) -> Option<&'static str> {
+    if backend != BackendChoice::Metal {
+        return Some("cpu_backend");
+    }
+    let [domain] = domains else {
+        return Some("multi_domain");
+    };
+    if domain.partition.owners() != 1 {
+        return Some("multi_owner");
+    }
+    if modes.weight {
+        return Some("weight_mode");
+    }
+    if writes_predictions {
+        return Some("writes_predictions");
+    }
+    if native_residuals {
+        return Some("native_residuals");
+    }
+    if with_model && modes.psf {
+        return Some("model_with_psf");
+    }
+    if !modes.data && !modes.psf {
+        return Some("no_modes");
+    }
+    let cf = domain.operator.cf();
+    let Some(key) = cf.uniform_key() else {
+        return Some("non_uniform_cf");
+    };
+    if cf.grid_edge() != GridEdge::Whole {
+        return Some("grid_edge");
+    }
+    if cf.hermitian_symmetry() != HermitianSymmetry::Even {
+        return Some("hermitian_symmetry");
+    }
+    if cf.normalisation() != KernelNormalisation::UnitSum {
+        return Some("normalisation");
+    }
+    let mueller = cf.mueller();
+    if mueller.visibility_pols() > DIRECT_FILL_MAX_POLS
+        || mueller.grid_pols() > DIRECT_FILL_MAX_POLS
+    {
+        return Some("pol_count");
+    }
+    let basis = domain.operator.basis();
+    if (modes.data && basis.data_terms() == 0) || (modes.psf && basis.psf_terms() == 0) {
+        return Some("zero_terms");
+    }
+    if (modes.data && basis.data_terms() > DIRECT_FILL_MAX_TERMS)
+        || (modes.psf && basis.psf_terms() > DIRECT_FILL_MAX_TERMS)
+    {
+        return Some("term_count");
+    }
+    if modes.data && modes.psf {
+        let unfused = cf.tap_id(key, TapUse::Grid(Mode::Data))
+            != cf.tap_id(key, TapUse::Grid(Mode::Psf))
+            || cf.adjoint_conjugates(key, Mode::Data, false)
+                != cf.adjoint_conjugates(key, Mode::Psf, false)
+            || cf.adjoint_conjugates(key, Mode::Data, true)
+                != cf.adjoint_conjugates(key, Mode::Psf, true)
+            || cf.pointing_origin_shift(key, false) != cf.pointing_origin_shift(key, true);
+        if unfused {
+            return Some("data_psf_unfused");
+        }
+    }
+    if fused_linear_metal && basis.data_terms() != 1 {
+        return Some("linear_multi_term");
+    }
+    if !fused_linear_metal {
+        let grid_shape = if domain.operator.supports_half_plane(modes) {
+            let [nx, ny] = domain.operator.geometry().grid_shape();
+            [nx / 2 + 1, ny + 1]
+        } else {
+            domain.operator.geometry().grid_shape()
+        };
+        let active_terms = usize::from(modes.data) * basis.data_terms()
+            + usize::from(modes.psf) * basis.psf_terms();
+        let acc_bytes = (grid_shape[0] as u64)
+            .saturating_mul(grid_shape[1] as u64)
+            .saturating_mul(mueller.grid_pols() as u64)
+            .saturating_mul(active_terms as u64)
+            .saturating_mul(planes.max(1) as u64)
+            .saturating_mul(size_of::<Complex32>() as u64);
+        if acc_bytes < DIRECT_FILL_MIN_ACC_BYTES {
+            return Some("small_accumulator");
+        }
+    }
+    let [hx, hy] = cf.max_half_support();
+    let taps = (usize::from(hx) * 2 + 1) * (usize::from(hy) * 2 + 1);
+    if taps > DIRECT_FILL_MAX_TAPS {
+        return Some("support_gt_thread_taps");
+    }
+    let row = domain.resampler.samples_per_row(block.spectrum);
+    if row == 0 {
+        return Some("empty_row");
+    }
+    if row > DIRECT_FILL_MAX_SUB {
+        return Some("row_gt_max_sub");
+    }
+    None
+}
+
+/// Conservative heap bytes held by `DirectFillScratch` and per-batch slice
+/// descriptors for a single-owner direct-fill wave over `planes` planes.
+pub(super) fn direct_fill_scratch_bytes(
+    domain: &PassDomain<'_>,
+    modes: ModeSet,
+    planes: u32,
+    workers: usize,
+) -> u64 {
+    const CHUNK_STATE_HEADER_BYTES: usize = 256;
+    const BASE_SLACK_BYTES: usize = 1024;
+    let [nx, ny] = domain.operator.geometry().grid_shape();
+    let tiles_x = nx.div_ceil(FOLD_TILE_SIDE);
+    let tiles_y = (ny + 1).div_ceil(FOLD_TILE_SIDE);
+    let words_per_plane = (tiles_x * tiles_y).div_ceil(64);
+    let planes_n = (planes as usize).max(1);
+    let gpols = domain.operator.polarization().grid_pols();
+    let basis = domain.operator.basis();
+    let terms =
+        usize::from(modes.data) * basis.data_terms() + usize::from(modes.psf) * basis.psf_terms();
+    let num_blocks = planes_n * gpols * terms;
+    let dirty_bytes = planes_n * (24 + words_per_plane * size_of::<u64>() + size_of::<u32>());
+    let bounds_bytes = if num_blocks <= DENSE_BOUNDS_LIMIT {
+        2 * num_blocks * size_of::<f32>()
+    } else {
+        2 * num_blocks * 32
+    };
+    let sumwt_bytes = num_blocks * size_of::<f64>();
+    let per_state = dirty_bytes + bounds_bytes + sumwt_bytes;
+    let cap_workers = workers.max(1).next_power_of_two();
+    let vec_headers = cap_workers * (2 * size_of::<usize>() + CHUNK_STATE_HEADER_BYTES);
+    (size_of::<DirectFillScratch>()
+        + vec_headers
+        + (workers.max(1) + 1) * per_state
+        + BASE_SLACK_BYTES) as u64
+}
+
 /// Bytes a wave places with on `workers` workers over blocks of `block`,
-/// gridding the weight image when `weight`: its row chunks, their
-/// prediction ([`BlockPrediction::bytes`]) and, on the CPU, each owner's
-/// clipped-support block ([`CpuBackend::clip_bytes`]) and, with a model,
-/// its batch when the pass forms residuals at native channels: the residual
-/// values of a chunk's placements ([`CpuBackend::batch_bytes`]).
-/// They grow with the source's block only up to `placements` a chunk.
+/// gridding the weight image when `modes.weight`: its row chunks (or
+/// [`DirectFillScratch`] when direct fill bypasses `SampleBuffer` and
+/// `LinearCubePair`), their prediction ([`BlockPrediction::bytes`]) and, on
+/// the CPU, each owner's clipped-support block ([`CpuBackend::clip_bytes`])
+/// and, with a model, its batch when the pass forms residuals at native
+/// channels: the residual values of a chunk's placements
+/// ([`CpuBackend::batch_bytes`]). They grow with the source's block only up
+/// to `placements` a chunk.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::pass) fn chunk_bytes(
     domains: &[PassDomain<'_>],
     backend: BackendChoice,
     block: BlockShape,
     workers: usize,
-    data_mode: bool,
-    weight: bool,
+    modes: ModeSet,
+    planes: u32,
     with_model: bool,
     writes_predictions: bool,
     native_spacing_hz: f64,
@@ -323,14 +542,14 @@ pub(in crate::pass) fn chunk_bytes(
     let direct_metal_savemodel = uses_direct_metal_predict_and_residual(
         domains,
         backend,
-        data_mode,
+        modes.data,
         with_model,
         writes_predictions,
     );
     let fused_linear_metal = uses_fused_linear_metal_residual(
         domains,
         backend,
-        data_mode,
+        modes.data,
         with_model,
         writes_predictions,
         native_spacing_hz,
@@ -338,13 +557,34 @@ pub(in crate::pass) fn chunk_bytes(
     let sourced = !direct_metal_savemodel
         && !fused_linear_metal
         && (native_residuals(domains, with_model) || (with_model && writes_predictions));
+    let total_owners: u64 = domains
+        .iter()
+        .map(|domain| domain.partition.owners() as u64)
+        .sum();
+    let owner_records = total_owners * size_of::<super::Owner>() as u64;
+    if direct_fill_skip_reason(
+        domains,
+        backend,
+        modes,
+        planes,
+        with_model,
+        sourced,
+        writes_predictions,
+        fused_linear_metal,
+        block,
+    )
+    .is_none()
+    {
+        return owner_records + direct_fill_scratch_bytes(&domains[0], modes, planes, workers);
+    }
     let shape = ChunkShape::new(
         domains,
         block,
-        weight,
+        modes.weight,
         sourced,
         direct_metal_savemodel,
         fused_linear_metal,
+        false,
         count,
         placements,
     );
@@ -378,11 +618,6 @@ pub(in crate::pass) fn chunk_bytes(
             .sum::<u64>(),
         BackendChoice::Cpu | BackendChoice::Metal => 0,
     };
-    let total_owners: u64 = domains
-        .iter()
-        .map(|domain| domain.partition.owners() as u64)
-        .sum();
-    let owner_records = total_owners * size_of::<super::Owner>() as u64;
     let chunk_records = size_of::<Chunk>() as u64
         + shape.owners as u64
             * (size_of::<SampleBuffer>() + size_of::<Vec<LinearCubePair>>()) as u64;

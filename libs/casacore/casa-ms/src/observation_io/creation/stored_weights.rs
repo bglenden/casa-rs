@@ -17,6 +17,8 @@ use casa_tables::{
 #[derive(Default)]
 pub(super) struct StoredWeights {
     rows: Vec<usize>,
+    flagged_rows: Vec<usize>,
+    flag_slots: Vec<usize>,
     samples: Vec<Option<usize>>,
     flags: Vec<bool>,
     row_flags: Vec<bool>,
@@ -24,6 +26,7 @@ pub(super) struct StoredWeights {
     sigmas: Vec<f32>,
     weight_spectrum: Vec<f32>,
     sigma_spectrum: Vec<f32>,
+    weight_spectrum_in_batch: bool,
     correlations: usize,
     cell: usize,
 }
@@ -31,24 +34,46 @@ pub(super) struct StoredWeights {
 /// Original columns of one acquired sample, in correlation-fastest order.
 #[derive(Clone, Copy)]
 pub(super) struct StoredSample<'a> {
-    pub(super) flags: &'a [bool],
+    /// Stored `FLAG` cell when `row_flag` is true; `None` means the batch's
+    /// flags are already identical to stored `FLAG`.
+    pub(super) flags: Option<&'a [bool]>,
     pub(super) row_flag: bool,
-    pub(super) weights: &'a [f32],
+    /// Stored `WEIGHT` cell when the batch carries `WEIGHT_SPECTRUM`; `None`
+    /// means the batch's weight row 0 is already stored `WEIGHT`.
+    pub(super) weights: Option<&'a [f32]>,
     pub(super) sigmas: Option<&'a [f32]>,
     pub(super) weight_spectrum: Option<&'a [f32]>,
+    pub(super) weight_spectrum_from_batch: bool,
     pub(super) sigma_spectrum: Option<&'a [f32]>,
 }
 
 impl StoredWeights {
-    /// Read selected rows once per column, so a large MS does not incur
-    /// several table reads and seeks per sample.
+    /// Whether `WEIGHT_SPECTRUM` is already held in the read batch's weights.
+    pub(super) fn weight_spectrum_in_batch(&self) -> bool {
+        self.weight_spectrum_in_batch
+    }
+
+    /// Preserve stored metadata alongside an already-read `Roles::ALL` batch,
+    /// skipping re-reads of `FLAG` (except row-flagged rows), `WEIGHT` (when
+    /// the batch read `WEIGHT`), and `WEIGHT_SPECTRUM` (when the batch read
+    /// `WEIGHT_SPECTRUM`).
     pub(super) fn read(
         &mut self,
         source: &Msv2Observation,
         batch: &VisibilityBatch<'_>,
+        weight_column: &str,
     ) -> Result<(), ObservationError> {
         self.rows.clear();
+        self.flagged_rows.clear();
+        self.flag_slots.clear();
         self.samples.clear();
+        self.flags.clear();
+        self.row_flags.clear();
+        self.weights.clear();
+        self.sigmas.clear();
+        self.weight_spectrum.clear();
+        self.sigma_spectrum.clear();
+        self.weight_spectrum_in_batch = weight_column == "WEIGHT_SPECTRUM";
         self.correlations = batch.correlations.len();
         self.cell = self.correlations * batch.channel_count();
         let origin = MjdHighPrec::new(0., 0.);
@@ -64,19 +89,10 @@ impl StoredWeights {
                 index
             }));
         }
+        if self.rows.is_empty() {
+            return Ok(());
+        }
         let main = source.measurement_set().main_table();
-        self.flags.clear();
-        self.row_flags.clear();
-        main.column_accessor("FLAG")
-            .map_err(storage)?
-            .fill_array_cells_2d_channel_range_typed_uncached(
-                &self.rows,
-                0,
-                batch.channel_count(),
-                SelectedArray2DCellsMut::RowChannelBool(&mut self.flags),
-            )
-            .map_err(storage)?
-            .ok_or_else(|| request_error("undefined stored FLAG"))?;
         main.required_scalar_columns_for_rows_into(
             &self.rows,
             &mut [RequiredScalarColumnDestination::new(
@@ -85,15 +101,54 @@ impl StoredWeights {
             )],
         )
         .map_err(storage)?;
-        row(main, &self.rows, "WEIGHT", &mut self.weights)?;
+        if self.row_flags.len() != self.rows.len() {
+            return Err(request_error(
+                "stored flags/weights do not have the batch's cell shape",
+            ));
+        }
+        self.flag_slots.reserve(self.rows.len());
+        for (&row, &row_flag) in self.rows.iter().zip(&self.row_flags) {
+            if row_flag {
+                self.flag_slots.push(self.flagged_rows.len());
+                self.flagged_rows.push(row);
+            } else {
+                self.flag_slots.push(usize::MAX);
+            }
+        }
+        if !self.flagged_rows.is_empty() {
+            main.column_accessor("FLAG")
+                .map_err(storage)?
+                .fill_array_cells_2d_channel_range_typed_uncached(
+                    &self.flagged_rows,
+                    0,
+                    batch.channel_count(),
+                    SelectedArray2DCellsMut::RowChannelBool(&mut self.flags),
+                )
+                .map_err(storage)?
+                .ok_or_else(|| request_error("undefined stored FLAG"))?;
+            if self.flags.len() != self.flagged_rows.len() * self.cell {
+                return Err(request_error(
+                    "stored flags/weights do not have the batch's cell shape",
+                ));
+            }
+        }
+        if self.weight_spectrum_in_batch {
+            row(main, &self.rows, "WEIGHT", &mut self.weights)?;
+            if self.weights.len() != self.rows.len() * self.correlations {
+                return Err(request_error(
+                    "stored flags/weights do not have the batch's cell shape",
+                ));
+            }
+        } else {
+            spectrum(
+                main,
+                &self.rows,
+                "WEIGHT_SPECTRUM",
+                batch.channel_count(),
+                &mut self.weight_spectrum,
+            )?;
+        }
         row(main, &self.rows, "SIGMA", &mut self.sigmas)?;
-        spectrum(
-            main,
-            &self.rows,
-            "WEIGHT_SPECTRUM",
-            batch.channel_count(),
-            &mut self.weight_spectrum,
-        )?;
         spectrum(
             main,
             &self.rows,
@@ -101,14 +156,6 @@ impl StoredWeights {
             batch.channel_count(),
             &mut self.sigma_spectrum,
         )?;
-        if self.flags.len() != self.rows.len() * self.cell
-            || self.row_flags.len() != self.rows.len()
-            || self.weights.len() != self.rows.len() * self.correlations
-        {
-            return Err(request_error(
-                "stored flags/weights do not have the batch's cell shape",
-            ));
-        }
         for (values, width) in [
             (&self.sigmas, self.correlations),
             (&self.weight_spectrum, self.cell),
@@ -141,13 +188,17 @@ impl StoredWeights {
         let row = self.samples[sample]?;
         let scalar = row * self.correlations..(row + 1) * self.correlations;
         let cell = row * self.cell..(row + 1) * self.cell;
+        let flag_slot = self.flag_slots[row];
+        let flags = (flag_slot != usize::MAX)
+            .then(|| &self.flags[flag_slot * self.cell..(flag_slot + 1) * self.cell]);
         Some(StoredSample {
-            flags: &self.flags[cell.clone()],
+            flags,
             row_flag: self.row_flags[row],
-            weights: &self.weights[scalar.clone()],
+            weights: (!self.weights.is_empty()).then(|| &self.weights[scalar.clone()]),
             sigmas: (!self.sigmas.is_empty()).then(|| &self.sigmas[scalar]),
             weight_spectrum: (!self.weight_spectrum.is_empty())
                 .then(|| &self.weight_spectrum[cell.clone()]),
+            weight_spectrum_from_batch: self.weight_spectrum_in_batch,
             sigma_spectrum: (!self.sigma_spectrum.is_empty()).then(|| &self.sigma_spectrum[cell]),
         })
     }
@@ -190,9 +241,8 @@ fn spectrum(
     {
         return Ok(());
     }
-    let filled = table
-        .column_accessor(column)
-        .map_err(storage)?
+    let accessor = table.column_accessor(column).map_err(storage)?;
+    let filled = accessor
         .fill_array_cells_2d_channel_range_typed_uncached(
             rows,
             0,
@@ -203,12 +253,15 @@ fn spectrum(
     if filled.is_none() {
         // A declared, wholly undefined spectrum is legal MSv2 metadata;
         // its WEIGHT/SIGMA summary remains authoritative.
-        for row in rows {
-            if table.is_cell_defined(*row, column).map_err(storage)? {
-                return Err(request_error(
-                    "mixed defined/undefined uncertainty spectra are outside #939",
-                ));
-            }
+        if accessor
+            .array_shapes_uncached(rows)
+            .map_err(storage)?
+            .iter()
+            .any(Option::is_some)
+        {
+            return Err(request_error(
+                "mixed defined/undefined uncertainty spectra are outside #939",
+            ));
         }
         values.clear();
     }

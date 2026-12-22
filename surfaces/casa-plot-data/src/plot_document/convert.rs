@@ -54,14 +54,17 @@ pub(super) fn plot_document(
     payload: &MsPlotPayload,
     metadata: &PayloadMetadata,
     preset: MsPlotPreset,
+    include_provenance: bool,
 ) -> PlotDocument {
     match payload {
         MsPlotPayload::Scatter(scatter) if scatter.secondary_y_axis.is_some() => {
-            secondary_axis_scatter_document(scatter, metadata, preset)
+            secondary_axis_scatter_document(scatter, metadata, preset, include_provenance)
         }
         MsPlotPayload::Scatter(_)
         | MsPlotPayload::ScatterGrid(_)
-        | MsPlotPayload::ScatterPage(_) => shared_scatter_plot_document(payload, metadata, preset),
+        | MsPlotPayload::ScatterPage(_) => {
+            shared_scatter_plot_document(payload, metadata, preset, include_provenance)
+        }
         MsPlotPayload::ListObs(payload) => listobs_plot_document(payload, metadata, preset),
     }
 }
@@ -333,6 +336,7 @@ fn secondary_axis_scatter_document(
     payload: &MsScatterPlotPayload,
     metadata: &PayloadMetadata,
     preset: MsPlotPreset,
+    include_provenance: bool,
 ) -> PlotDocument {
     let primary_bounds = payload.fixed_y_bounds.unwrap_or_else(|| {
         payload
@@ -355,7 +359,13 @@ fn secondary_axis_scatter_document(
             .iter()
             .flat_map(|series| series.points.iter().copied()),
     );
-    let mut layers = scatter_layers(&payload.series, "x", "y", payload.symbol_size_px);
+    let mut layers = scatter_layers(
+        &payload.series,
+        "x",
+        "y",
+        payload.symbol_size_px,
+        include_provenance,
+    );
     if let Some(secondary_label) = &payload.secondary_y_label {
         let (lower, upper) = payload.secondary_fixed_y_bounds.unwrap_or_else(|| {
             series_y_bounds(
@@ -398,13 +408,14 @@ fn shared_scatter_plot_document(
     payload: &MsPlotPayload,
     metadata: &PayloadMetadata,
     preset: MsPlotPreset,
+    include_provenance: bool,
 ) -> PlotDocument {
     let shared = MsPlotData::from_payload(payload)
         .expect("scatter payloads always project into the shared plot-data contract");
     let mut panels = shared
         .panels
         .iter()
-        .map(shared_plot_panel)
+        .map(|panel| shared_plot_panel(panel, include_provenance))
         .collect::<Vec<_>>();
     if matches!(payload, MsPlotPayload::Scatter(_)) {
         let panel = panels.remove(0);
@@ -429,7 +440,7 @@ fn shared_scatter_plot_document(
     )
 }
 
-fn shared_plot_panel(panel: &MsPlotDataPanel) -> PlotDocumentPanel {
+fn shared_plot_panel(panel: &MsPlotDataPanel, include_provenance: bool) -> PlotDocumentPanel {
     PlotDocumentPanel {
         id: panel.id.clone(),
         title: panel.title.clone(),
@@ -462,7 +473,7 @@ fn shared_plot_panel(panel: &MsPlotDataPanel) -> PlotDocumentPanel {
                     y_values: series.y.clone(),
                     point_labels: Vec::new(),
                     point_symbol_sizes: Vec::new(),
-                    provenance: if series.x.len() <= POINT_PROVENANCE_LIMIT {
+                    provenance: if include_provenance && series.x.len() <= POINT_PROVENANCE_LIMIT {
                         series
                             .provenance
                             .iter()
@@ -555,13 +566,15 @@ fn scatter_layers(
     x_axis_id: &str,
     y_axis_id: &str,
     symbol_size_px: Option<u32>,
+    include_provenance: bool,
 ) -> Vec<PlotDocumentLayer> {
     series
         .iter()
         .enumerate()
         .map(|(index, series)| {
             let (x_values, y_values): (Vec<_>, Vec<_>) = series.points.iter().copied().unzip();
-            let provenance = if series.points.len() <= POINT_PROVENANCE_LIMIT {
+            let provenance = if include_provenance && series.points.len() <= POINT_PROVENANCE_LIMIT
+            {
                 series
                     .provenance
                     .iter()

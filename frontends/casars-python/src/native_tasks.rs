@@ -21,7 +21,7 @@ use tracing_subscriber::{Registry, filter::Targets, layer::SubscriberExt};
 
 use crate::convert::reply_value::reply_value;
 use crate::parameters::{parameter_values, reason_error, to_python};
-use crate::tasks::{TaskTableWrite, completion, decode_plot_documents};
+use crate::tasks::{TaskTableWrite, completion, decode_plot_documents_ref};
 
 #[cfg(all(unix, feature = "flagdata-test-hooks"))]
 use crate::native_flagdata_test_hooks as flagdata_test_hooks;
@@ -110,7 +110,7 @@ impl NativeTaskResult {
             TaskReply::Succeeded {
                 surface, result, ..
             } => py
-                .detach(|| decode_plot_documents(surface, result.clone(), payload_bytes))
+                .detach(|| decode_plot_documents_ref(surface, result, payload_bytes))
                 .map_err(|reason| reason_error(py, reason))?,
             _ => Vec::new(),
         };

@@ -1,6 +1,24 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+use super::chunk_batch::{ChunkContext, TableStepMeta};
 use super::*;
+
+pub(super) enum WsInput<'a> {
+    Owned(ArrayValue),
+    Borrowed(&'a ArrayValue),
+}
+
+#[derive(Default)]
+pub(crate) struct RowScratch {
+    pub(super) fast_gain_pairs: Vec<FastGainPair>,
+    pub(super) packed_steps: Vec<super::chunk_batch::PackedStep>,
+    pub(super) median_scratch: Vec<f32>,
+    pub(super) weight_factor_passes: Vec<[f32; FAST_GAIN_RECEPTOR_LIMIT]>,
+    pub(super) corrected: Option<ArrayD<Complex32>>,
+    pub(super) flags: Option<ArrayD<bool>>,
+    pub(super) weight: Option<ArrayD<f32>>,
+    pub(super) weight_spectrum: Option<ArrayD<f32>>,
+}
 
 pub(super) fn apply_row_all_channels(
     row: &ApplyRowPlan,
@@ -13,57 +31,32 @@ pub(super) fn apply_row_all_channels(
 ) -> Result<ExecutionRowResult, ApplyExecutionError> {
     let setup_started_at = compute_profile.as_ref().map(|_| Instant::now());
     let ArrayValue::Complex32(data) = inputs.data else {
-        return Err(ApplyExecutionError::UnsupportedParameterShape {
-            path: "<measurement-set DATA>".to_string(),
-            shape: inputs.data.shape().to_vec(),
-        });
+        return Err(unsupported_shape(
+            "<measurement-set DATA>",
+            inputs.data.shape(),
+        ));
     };
-    let flag_array = match inputs.original_flags {
-        Some(ArrayValue::Bool(flag_array)) => Some(flag_array),
-        Some(other) => {
-            return Err(ApplyExecutionError::UnsupportedParameterShape {
-                path: "<measurement-set FLAG>".to_string(),
-                shape: other.shape().to_vec(),
-            });
-        }
-        None => None,
-    };
+    let flag_array = as_optional_bool(inputs.original_flags)?;
     validate_row_shape(row, data, flag_array, inputs.correlation_types)?;
     let propagate_flags = plan.apply_mode.writes_flags() || activity.is_some();
     let any_calwt = row_uses_calwt(plan, chain, inputs.parang_calwt);
     if chain.steps.is_empty() && !any_calwt && activity.is_none() {
-        return Ok(ExecutionRowResult {
-            corrected_data: ArrayValue::Complex32(data.clone()),
-            updated_flags: None,
-            updated_weight: None,
-            updated_weight_spectrum: None,
-            newly_flagged_samples: 0,
-            row_became_fully_flagged: false,
-        });
+        return Ok(passthrough_row_result(ArrayValue::Complex32(data.clone())));
     }
     let flags = if propagate_flags {
         flag_array
             .ok_or_else(|| missing_flag_error(row.row_index))?
             .clone()
     } else {
-        ArrayD::from_elem(IxDyn(&[0]).f(), false)
+        empty_flags()
     };
-    let weight = match inputs.original_weight {
-        Some(ArrayValue::Float32(weight)) => Some(weight.clone()),
-        Some(other) => {
-            return Err(ApplyExecutionError::UnsupportedParameterShape {
-                path: "<measurement-set WEIGHT>".to_string(),
-                shape: other.shape().to_vec(),
-            });
-        }
-        None => None,
-    };
+    let weight = as_optional_f32_cloned(inputs.original_weight)?;
     let weight_spectrum = if any_calwt {
         prepare_calwt_weight_spectrum(
             data,
             inputs.correlation_types.len(),
             weight.as_ref(),
-            inputs.original_weight_spectrum,
+            inputs.original_weight_spectrum.map(WsInput::Borrowed),
             inputs.has_weight_spectrum,
             inputs.weight_factors_only,
         )?
@@ -97,13 +90,58 @@ pub(super) fn apply_row_all_channels(
         geometry_cache,
         compute_profile,
         activity,
+        None,
+        None,
+        None,
         setup_started_at,
     )?;
     Ok(result)
 }
 
+pub(super) fn unsupported_shape(path: &str, shape: &[usize]) -> ApplyExecutionError {
+    ApplyExecutionError::UnsupportedParameterShape {
+        path: path.to_string(),
+        shape: shape.to_vec(),
+    }
+}
+
+pub(super) fn empty_flags() -> ArrayD<bool> {
+    ArrayD::from_elem(IxDyn(&[0]).f(), false)
+}
+
+pub(super) fn passthrough_row_result(corrected_data: ArrayValue) -> ExecutionRowResult {
+    ExecutionRowResult {
+        corrected_data,
+        updated_flags: None,
+        updated_weight: None,
+        updated_weight_spectrum: None,
+        newly_flagged_samples: 0,
+        row_became_fully_flagged: false,
+    }
+}
+
+fn as_optional_bool(
+    value: Option<&ArrayValue>,
+) -> Result<Option<&ArrayD<bool>>, ApplyExecutionError> {
+    match value {
+        Some(ArrayValue::Bool(arr)) => Ok(Some(arr)),
+        Some(other) => Err(unsupported_shape("<measurement-set FLAG>", other.shape())),
+        None => Ok(None),
+    }
+}
+
+fn as_optional_f32_cloned(
+    value: Option<&ArrayValue>,
+) -> Result<Option<ArrayD<f32>>, ApplyExecutionError> {
+    match value {
+        Some(ArrayValue::Float32(arr)) => Ok(Some(arr.clone())),
+        Some(other) => Err(unsupported_shape("<measurement-set WEIGHT>", other.shape())),
+        None => Ok(None),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn apply_row_all_channels_core(
+pub(super) fn apply_row_all_channels_core(
     row: &ApplyRowPlan,
     buffers: OwnedRowBuffers,
     trial_backup: Option<&ArrayD<Complex32>>,
@@ -113,6 +151,9 @@ fn apply_row_all_channels_core(
     geometry_cache: Option<&mut RowGeometryCache>,
     mut compute_profile: Option<&mut ApplyRowComputeProfile>,
     mut activity: Option<&mut ToolApplyActivity>,
+    mut scratch: Option<&mut RowScratch>,
+    chunk: Option<&mut ChunkContext>,
+    step_meta: Option<&[TableStepMeta]>,
     setup_started_at: Option<Instant>,
 ) -> Result<(ExecutionRowResult, Option<ArrayValue>), ApplyExecutionError> {
     let OwnedRowBuffers {
@@ -128,11 +169,17 @@ fn apply_row_all_channels_core(
     } else {
         weights::ImplicitWeights::None
     };
-    let data_spw = chain
-        .data_spw_indices
-        .get(&row.data_spw_id)
-        .map(|&index| &plan.measurement_set_spectral_windows[index])
-        .expect("planner guarantees selected MS spectral windows");
+    let data_spw = chunk
+        .as_deref()
+        .and_then(|ctx| ctx.data_spw_idx)
+        .map(|index| &plan.measurement_set_spectral_windows[index])
+        .unwrap_or_else(|| {
+            chain
+                .data_spw_indices
+                .get(&row.data_spw_id)
+                .map(|&index| &plan.measurement_set_spectral_windows[index])
+                .expect("planner guarantees selected MS spectral windows")
+        });
     let data_channels = flags_cfg
         .channel_grid
         .unwrap_or_else(|| DataChannelGrid::all(&data_spw.channel_frequencies_hz));
@@ -158,7 +205,15 @@ fn apply_row_all_channels_core(
         newly_flagged_samples: &mut newly_flagged_samples,
     };
 
-    RowCalibration {
+    let (mut fast_gain_pairs, mut median_scratch) = match scratch.as_deref_mut() {
+        Some(scratch) => (
+            std::mem::take(&mut scratch.fast_gain_pairs),
+            std::mem::take(&mut scratch.median_scratch),
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
+    fast_gain_pairs.clear();
+    let run_result = RowCalibration {
         row,
         plan,
         chain,
@@ -166,14 +221,24 @@ fn apply_row_all_channels_core(
         output,
         geometry_cache,
         compute_profile: compute_profile.as_deref_mut(),
-        fast_gain_pairs: Vec::new(),
+        fast_gain_pairs: &mut fast_gain_pairs,
+        chunk,
+        step_meta,
         weight_spectrum: &mut weight_spectrum,
         implicit_weight_spectrum: &mut implicit_weight_spectrum,
         forward_model: flags_cfg.forward_model,
         has_weight_spectrum: flags_cfg.has_weight_spectrum,
         trial: flags_cfg.trial,
     }
-    .run(activity, initial_flags, flags_cfg.skip_unavailable_terms)?;
+    .run(activity, initial_flags, flags_cfg.skip_unavailable_terms);
+    if let Err(err) = run_result {
+        if let Some(scratch) = scratch {
+            fast_gain_pairs.clear();
+            scratch.fast_gain_pairs = fast_gain_pairs;
+            scratch.median_scratch = median_scratch;
+        }
+        return Err(err);
+    }
     if any_calwt && !flags_cfg.weight_factors_only {
         let weight_finalize_started_at = compute_profile.as_ref().map(|_| Instant::now());
         finalize_calwt_weights(
@@ -182,6 +247,7 @@ fn apply_row_all_channels_core(
                 .expect("validated WEIGHT availability when calwt is enabled"),
             weight_spectrum.as_ref(),
             &implicit_weight_spectrum,
+            &mut median_scratch,
         );
         if let Some(profile) = compute_profile {
             ApplyRowComputeProfile::add_elapsed(
@@ -189,6 +255,11 @@ fn apply_row_all_channels_core(
                 weight_finalize_started_at,
             );
         }
+    }
+    if let Some(scratch) = scratch {
+        fast_gain_pairs.clear();
+        scratch.fast_gain_pairs = fast_gain_pairs;
+        scratch.median_scratch = median_scratch;
     }
 
     if let Some(data) = trial_backup {
@@ -217,11 +288,11 @@ fn apply_row_all_channels_core(
     ))
 }
 
-fn prepare_calwt_weight_spectrum(
+pub(super) fn prepare_calwt_weight_spectrum(
     data: &ArrayD<Complex32>,
     corr_count: usize,
     weight: Option<&ArrayD<f32>>,
-    original_weight_spectrum: Option<&ArrayValue>,
+    original_weight_spectrum: Option<WsInput<'_>>,
     has_weight_spectrum: bool,
     weight_factors_only: bool,
 ) -> Result<Option<ArrayD<f32>>, ApplyExecutionError> {
@@ -244,31 +315,60 @@ fn prepare_calwt_weight_spectrum(
         return Ok(None);
     }
     match original_weight_spectrum {
-        Some(ArrayValue::Float32(values)) if values.shape() == data.shape() => {
+        Some(WsInput::Owned(ArrayValue::Float32(values))) if values.shape() == data.shape() => {
+            Ok(Some(values))
+        }
+        Some(WsInput::Borrowed(ArrayValue::Float32(values))) if values.shape() == data.shape() => {
             Ok(Some(values.clone()))
         }
         None => Ok(Some(expand_weight_to_spectrum(
             weight_values,
             data.shape()[1],
         ))),
-        Some(other) => Err(ApplyExecutionError::UnsupportedParameterShape {
+        Some(WsInput::Owned(other)) => Err(ApplyExecutionError::UnsupportedParameterShape {
+            path: "<measurement-set SIGMA_SPECTRUM>".into(),
+            shape: other.shape().to_vec(),
+        }),
+        Some(WsInput::Borrowed(other)) => Err(ApplyExecutionError::UnsupportedParameterShape {
             path: "<measurement-set SIGMA_SPECTRUM>".into(),
             shape: other.shape().to_vec(),
         }),
     }
 }
 
+fn lower_median_in_place(values: &mut [f32]) -> f32 {
+    assert!(
+        !values.is_empty(),
+        "weight median requires at least one channel"
+    );
+    let middle = (values.len() - 1) / 2;
+    *values.select_nth_unstable_by(middle, f32::total_cmp).1
+}
+
 fn finalize_calwt_weights(
     weight_values: &mut ArrayD<f32>,
     weight_spectrum: Option<&ArrayD<f32>>,
     implicit_weight_spectrum: &weights::ImplicitWeights,
+    scratch: &mut Vec<f32>,
 ) {
     if let Some(weight_spectrum_values) = weight_spectrum {
-        for corr_index in 0..weight_values.shape()[0] {
-            let samples = (0..weight_spectrum_values.shape()[1])
-                .map(|chan_index| weight_spectrum_values[[corr_index, chan_index]])
-                .collect::<Vec<_>>();
-            weight_values[[corr_index]] = weights::lower_median(samples);
+        let n_corr = weight_values.shape()[0];
+        let n_chan = weight_spectrum_values.shape()[1];
+        if let Some(ws_slice) = weight_spectrum_values
+            .as_slice_memory_order()
+            .filter(|_| super::fortran_2d_shape(weight_spectrum_values).is_some())
+            && let Some(w_slice) = weight_values.as_slice_memory_order_mut()
+        {
+            finalize_calwt_weights_slice(w_slice, Some(ws_slice), n_corr, n_chan, scratch);
+            return;
+        }
+        for corr_index in 0..n_corr {
+            scratch.clear();
+            scratch.reserve(n_chan);
+            for chan_index in 0..n_chan {
+                scratch.push(weight_spectrum_values[[corr_index, chan_index]]);
+            }
+            weight_values[[corr_index]] = lower_median_in_place(scratch);
         }
     } else {
         match implicit_weight_spectrum {
@@ -279,13 +379,33 @@ fn finalize_calwt_weights(
                 }
             }
             weights::ImplicitWeights::Spectrum(implicit) => {
+                let n_chan = implicit.shape()[1];
                 for corr_index in 0..weight_values.shape()[0] {
-                    let samples = (0..implicit.shape()[1])
-                        .map(|chan_index| implicit[[corr_index, chan_index]])
-                        .collect::<Vec<_>>();
-                    weight_values[[corr_index]] *= weights::lower_median(samples);
+                    scratch.clear();
+                    scratch.reserve(n_chan);
+                    for chan_index in 0..n_chan {
+                        scratch.push(implicit[[corr_index, chan_index]]);
+                    }
+                    weight_values[[corr_index]] *= lower_median_in_place(scratch);
                 }
             }
+        }
+    }
+}
+
+pub(super) fn finalize_calwt_weights_slice(
+    weight_values: &mut [f32],
+    weight_spectrum: Option<&[f32]>,
+    n_corr: usize,
+    n_chan: usize,
+    scratch: &mut Vec<f32>,
+) {
+    if let Some(ws) = weight_spectrum {
+        for (corr_index, dst) in weight_values.iter_mut().enumerate().take(n_corr) {
+            scratch.clear();
+            scratch.reserve(n_chan);
+            scratch.extend(ws[corr_index..].iter().step_by(n_corr).copied());
+            *dst = lower_median_in_place(scratch);
         }
     }
 }
@@ -299,7 +419,9 @@ struct RowCalibration<'a, 'b> {
     output: ApplyBuffer<'b>,
     geometry_cache: Option<&'a mut RowGeometryCache>,
     compute_profile: Option<&'a mut ApplyRowComputeProfile>,
-    fast_gain_pairs: Vec<FastGainPair>,
+    fast_gain_pairs: &'a mut Vec<FastGainPair>,
+    chunk: Option<&'a mut ChunkContext>,
+    step_meta: Option<&'a [TableStepMeta]>,
     weight_spectrum: &'a mut Option<ArrayD<f32>>,
     implicit_weight_spectrum: &'a mut weights::ImplicitWeights,
     forward_model: bool,
@@ -322,7 +444,7 @@ struct AntennaGains<'a> {
 impl RowCalibration<'_, '_> {
     fn flush(&mut self) -> Result<(), ApplyExecutionError> {
         flush_fast_gain_pairs(
-            &mut self.fast_gain_pairs,
+            self.fast_gain_pairs,
             self.forward_model,
             &mut self.output,
             self.compute_profile.as_deref_mut(),
@@ -340,6 +462,7 @@ impl RowCalibration<'_, '_> {
         let chain = self.chain;
         let mut pending_count = None;
         let mut parang_registration = 0;
+        let has_legacy_scans = !chain.legacy_scans.is_empty();
         for &step in &chain.steps {
             if let Some((term, flags_in)) = pending_count.take() {
                 // The fast gain kernel may defer this term's effect. Finish it
@@ -373,10 +496,14 @@ impl RowCalibration<'_, '_> {
             };
             let table_plan = &plan.calibration_tables[table_index];
 
-            let legacy_scan = chain
-                .legacy_scans
-                .get(&(table_index, row.row_index))
-                .copied();
+            let legacy_scan = has_legacy_scans
+                .then(|| {
+                    chain
+                        .legacy_scans
+                        .get(&(table_index, row.row_index))
+                        .copied()
+                })
+                .flatten();
             let scan = legacy_scan.unwrap_or(row.scan_number);
             if !table_plan.applies_to_scan(row, scan)
                 || ((self.forward_model || skip_unavailable_terms)
@@ -407,116 +534,76 @@ impl RowCalibration<'_, '_> {
     }
 
     fn apply_table(&mut self, table_index: usize, scan: i32) -> Result<(), ApplyExecutionError> {
-        let row = self.row;
-        let plan = self.plan;
-        let chain = self.chain;
+        let (row, plan, chain) = (self.row, self.plan, self.chain);
         let table_plan = &plan.calibration_tables[table_index];
         let loaded_table = &chain.tables[table_index];
-        let data_spw = self.data_spw;
-        let data_channels = self.output.data_channels;
-        let calibrate_weights = !self.trial
-            && plan.apply_mode.writes_corrected_data()
-            && table_plan.calwt
-            && loaded_table.supports_calwt
-            // TfOpac requests sigma reset and writeback with unity scaling.
-            && table_plan.summary.table_subtype != "TfOpac";
+        let (data_spw, data_channels) = (self.data_spw, self.output.data_channels);
+        let meta = self.step_meta.map_or_else(
+            || {
+                TableStepMeta::for_table(
+                    table_plan,
+                    loaded_table,
+                    plan.apply_mode.writes_corrected_data(),
+                    self.trial,
+                    self.forward_model,
+                    chain.single_dish_solve,
+                )
+            },
+            |metas| metas[table_index],
+        );
         if let Some(profile) = self.compute_profile.as_deref_mut() {
             profile.table_applications += 1;
         }
         let lookup_started_at = self.compute_profile.as_ref().map(|_| Instant::now());
-        let &(cal_spw_id, cal_spw_idx) = chain.table_spw_maps[table_index]
-            .get(&row.data_spw_id)
-            .expect("planner guarantees spw mapping for selected rows");
-        let cal_spw = &table_plan.calibration_spectral_windows[cal_spw_idx];
-
-        let mut field_id = chain.table_nearest_gainfields[table_index]
-            .get(&row.field_id)
-            .copied()
-            .unwrap_or(-1);
-
-        if let Some(library) = table_plan
-            .spec
-            .callibrary
-            .as_ref()
-            .filter(|library| !library.field_map.is_empty())
+        let use_chunk = scan == row.scan_number;
+        let (cal_spw_id, cal_spw_idx, field_id, evaluation_frequency_hz) = if let Some(ctx) =
+            self.chunk.as_deref().filter(|_| use_chunk)
+            && let Some(entry) = ctx.table_header(table_index)
         {
-            field_id = usize::try_from(row.field_id)
-                .ok()
-                .and_then(|id| library.field_map.get(id))
-                .copied()
-                .unwrap_or(-1);
-        }
-
-        let subtype = table_plan.summary.table_subtype.as_str();
-        let is_spline = subtype == "GSPLINE";
-        let field_id = if is_spline { row.field_id } else { field_id };
-        let is_tsys = subtype == "B TSYS";
-        let is_sky = crate::sd_solver::is_sky_subtype(subtype);
-        let position_angle = subtype == "PosAng Jones";
-        let channelized_polarization = polarization::JonesMatrix::is_channelized(subtype)
-            || matches!(subtype, "Xf Jones" | "Xfparang Jones" | "GlinXphf Jones")
-            || position_angle;
-        let bounded_frequency_cache = is_tsys
-            || is_sky
-            || channelized_polarization
-            || is_spline
-            || matches!(subtype, "Mf Mueller" | "TfOpac" | additive::SUBTYPE);
-        let evaluation_frequency_hz = if is_spline {
-            let frequencies = data_channels.frequencies_hz;
-            frequencies.iter().sum::<f64>() / frequencies.len() as f64
+            entry
         } else {
-            cal_spw_reference_frequency_hz(cal_spw)
+            super::chunk_batch::resolve_table_header(
+                table_index,
+                row,
+                table_plan,
+                chain,
+                data_channels.frequencies_hz,
+                meta.is_spline,
+            )
         };
-        let lookup = |antenna, cache: Option<&mut RowGeometryCache>| {
-            let mut key = calibration_lookup_key(
+        let cal_spw = &table_plan.calibration_spectral_windows[cal_spw_idx];
+        let lookup_uncached = |antenna, cache: Option<&mut RowGeometryCache>| {
+            super::chunk_batch::lookup_with_geometry_cache(
                 table_index,
                 field_id,
                 cal_spw_id,
                 antenna,
-                row.time_seconds,
-                table_plan.interp,
-            );
-            key.observation_id = row.observation_id;
-            key.scan_number = scan;
-            key.data_spw_id = row.data_spw_id;
-            let calculate = || {
-                fields::lookup(
-                    loaded_table,
-                    field_id,
-                    cal_spw_id,
-                    antenna,
-                    (row, scan),
-                    data_spw,
-                    evaluation_frequency_hz,
-                )
-            };
-            if let Some(cache) = cache {
-                cache.calibration_lookup(
-                    key,
-                    bounded_frequency_cache.then(|| row.time_seconds.to_bits()),
-                    calculate,
-                )
-            } else {
-                calculate()
-            }
+                row,
+                scan,
+                data_spw,
+                evaluation_frequency_hz,
+                meta.bounded_frequency_cache,
+                table_plan,
+                loaded_table,
+                cache,
+            )
         };
-        if subtype == "X Mueller" {
+        if meta.is_x_mueller {
             self.flush()?;
-            let solution = lookup(0, self.geometry_cache.as_deref_mut())?;
-            polarization::apply_x_mueller(
-                solution.as_ref().map(|solution| solution.grid.as_ref()),
+            let solution = lookup_uncached(0, self.geometry_cache.as_deref_mut())?;
+            return polarization::apply_x_mueller(
+                solution.as_ref().map(|s| s.grid.as_ref()),
                 &loaded_table.path,
                 self.forward_model,
                 &mut self.output,
-            )?;
-            return Ok(());
+            );
         }
         if loaded_table.baseline {
             self.flush()?;
             let antenna1 = fields::mapped_antenna(loaded_table, row.antenna1);
             let antenna2 = fields::mapped_antenna(loaded_table, row.antenna2);
             let solution = match baseline::index(antenna1, antenna2) {
-                Some(index) => lookup(index, self.geometry_cache.as_deref_mut())?,
+                Some(index) => lookup_uncached(index, self.geometry_cache.as_deref_mut())?,
                 None => None,
             };
             if let Some(profile) = self.compute_profile.as_deref_mut() {
@@ -525,7 +612,6 @@ impl RowCalibration<'_, '_> {
                     lookup_started_at,
                 );
             }
-
             return self.apply_baseline(
                 table_index,
                 solution,
@@ -534,16 +620,35 @@ impl RowCalibration<'_, '_> {
                 antenna1 > antenna2,
             );
         }
-        let ant1 = lookup(row.antenna1, self.geometry_cache.as_deref_mut())?;
-        let ant2 = if is_sky {
+        let mut fetch_ant = |antenna| {
+            if let Some(ctx) = self.chunk.as_deref_mut().filter(|_| use_chunk) {
+                ctx.lookup_antenna(
+                    table_index,
+                    antenna,
+                    row,
+                    scan,
+                    data_spw,
+                    cal_spw_id,
+                    field_id,
+                    evaluation_frequency_hz,
+                    meta.bounded_frequency_cache,
+                    table_plan,
+                    loaded_table,
+                    reborrow_geometry_cache(&mut self.geometry_cache),
+                )
+            } else {
+                lookup_uncached(antenna, self.geometry_cache.as_deref_mut())
+            }
+        };
+        let ant1 = fetch_ant(row.antenna1)?;
+        let ant2 = if meta.is_sky {
             ant1.clone()
         } else {
-            lookup(row.antenna2, self.geometry_cache.as_deref_mut())?
+            fetch_ant(row.antenna2)?
         };
         if let Some(profile) = self.compute_profile.as_deref_mut() {
             ApplyRowComputeProfile::add_elapsed(&mut profile.table_lookup_ns, lookup_started_at);
         }
-
         let (Some(ant1), Some(ant2)) = (ant1, ant2) else {
             if self.output.propagate_flags {
                 self.flush()?;
@@ -556,15 +661,7 @@ impl RowCalibration<'_, '_> {
             }
             return Ok(());
         };
-
-        self.apply_antennas(
-            table_index,
-            cal_spw,
-            [ant1, ant2],
-            calibrate_weights,
-            bounded_frequency_cache,
-            channelized_polarization,
-        )
+        self.apply_antennas(table_index, cal_spw, [ant1, ant2], meta)
     }
 
     fn apply_baseline(
@@ -656,9 +753,7 @@ impl RowCalibration<'_, '_> {
         table_index: usize,
         cal_spw: &crate::plan::SpectralWindowPlan,
         [ant1, ant2]: [fields::GridAtTime; 2],
-        calibrate_weights: bool,
-        bounded_frequency_cache: bool,
-        channelized_polarization: bool,
+        meta: TableStepMeta,
     ) -> Result<(), ApplyExecutionError> {
         let row = self.row;
         let chain = self.chain;
@@ -669,32 +764,20 @@ impl RowCalibration<'_, '_> {
         let correlation_types = self.output.correlation_types;
         let cal_spw_id = cal_spw.spw_id;
         let subtype = table_plan.summary.table_subtype.as_str();
-        let is_tsys = subtype == "B TSYS";
-        let is_sky = crate::sd_solver::is_sky_subtype(subtype);
-        let is_switched_power = subtype == "G EVLASWPOW";
-        let position_angle = subtype == "PosAng Jones";
-        // CASA samples BPOLY on its CAL_DESC window and then interpolates
-        // the resulting B grid onto the data window.
-        let is_bandpass = is_tsys || matches!(subtype, "B Jones" | "BPOLY");
-        let resample_frequency =
-            is_bandpass || is_sky || channelized_polarization || subtype == "TfOpac";
-        let first_receptor_only = (is_bandpass
-            || is_switched_power
-            || polarization::is_cross_hand_phase(subtype)
-            || matches!(subtype, "GSPLINE" | "GlinXph Jones" | "GlinXphf Jones")
-            || (subtype == "G Jones"
-                && table_plan.summary.keywords.casa_version.as_deref()
-                    != Some(crate::constants::LEGACY_NATIVE_G_VERSION)))
-            && correlation_types.len() == 1;
-        let (ant1_transient, ant2_transient) = (
-            bounded_frequency_cache && ant1.interpolated,
-            bounded_frequency_cache && ant2.interpolated,
+        let (is_tsys, is_sky, is_bandpass, resample_frequency, ordered_tsys, ordered_gains) = (
+            meta.is_tsys,
+            meta.is_sky,
+            meta.is_bandpass,
+            meta.resample_frequency,
+            meta.ordered_tsys,
+            meta.ordered_gains,
         );
-        let ordered_tsys = is_tsys && chain.single_dish_solve;
-        let ordered_gains = ordered_tsys
-            || (!self.forward_model
-                && table_plan.spec.callibrary.is_some()
-                && matches!(subtype, "B Jones" | "G Jones" | "T Jones"));
+        let calibrate_weights = meta.calibrate_weights;
+        let first_receptor_only = meta.first_receptor_only(correlation_types.len());
+        let (ant1_transient, ant2_transient) = (
+            meta.bounded_frequency_cache && ant1.interpolated,
+            meta.bounded_frequency_cache && ant2.interpolated,
+        );
         let raw_jones = ordered_gains.then(|| {
             [
                 (Arc::clone(&ant1.grid), !ant1.interpolated),
@@ -808,7 +891,7 @@ impl RowCalibration<'_, '_> {
             )?;
             return Ok(());
         }
-        if position_angle {
+        if meta.position_angle {
             self.flush()?;
             polarization::apply_position_angle(
                 row,
@@ -1163,135 +1246,6 @@ pub(super) fn flush_fast_gain_pairs(
         pairs.clear();
     }
     Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn apply_row_prefetched_owned(
-    row: &ApplyRowPlan,
-    correlation_types: &[i32],
-    inputs: PrefetchedExecutionRowInputs,
-    has_weight_spectrum: bool,
-    plan: &ApplyPlan,
-    chain: &ApplyChain,
-    geometry_cache: Option<&mut RowGeometryCache>,
-    compute_profile: Option<&mut ApplyRowComputeProfile>,
-    activity: Option<&mut ToolApplyActivity>,
-) -> Result<(ExecutionRowResult, Option<ArrayValue>), ApplyExecutionError> {
-    if inputs.trial || plan.channel_selections.contains_key(&row.data_spw_id) {
-        let result = apply_row(
-            row,
-            ExecutionRowInputs {
-                correlation_types,
-                data: &inputs.data,
-                original_flags: inputs.original_flags.as_ref(),
-                original_weight: inputs.original_weight.as_ref(),
-                original_weight_spectrum: inputs.original_weight_spectrum.as_ref(),
-                has_weight_spectrum,
-                preserved_corrected_data: inputs.preserved_corrected_data.as_ref(),
-                preserved_weight_spectrum: inputs.preserved_weight_spectrum.as_ref(),
-                channel_grid: None,
-                forward_model: false,
-                skip_unavailable_terms: false,
-                trial: inputs.trial,
-                parang_calwt: inputs.parang_calwt,
-                weight_factors_only: false,
-            },
-            plan,
-            chain,
-            geometry_cache,
-            compute_profile,
-            activity,
-        )?;
-        return Ok((result, inputs.original_flags));
-    }
-    let setup_started_at = compute_profile.as_ref().map(|_| Instant::now());
-    let ArrayValue::Complex32(data) = inputs.data else {
-        return Err(ApplyExecutionError::UnsupportedParameterShape {
-            path: "<measurement-set DATA>".to_string(),
-            shape: inputs.data.shape().to_vec(),
-        });
-    };
-    let flag_array = match inputs.original_flags {
-        Some(ArrayValue::Bool(flag_array)) => Some(flag_array),
-        Some(other) => {
-            return Err(ApplyExecutionError::UnsupportedParameterShape {
-                path: "<measurement-set FLAG>".to_string(),
-                shape: other.shape().to_vec(),
-            });
-        }
-        None => None,
-    };
-    validate_row_shape(row, &data, flag_array.as_ref(), correlation_types)?;
-    let propagate_flags = plan.apply_mode.writes_flags() || activity.is_some();
-    let any_calwt = row_uses_calwt(plan, chain, inputs.parang_calwt);
-    if chain.steps.is_empty() && !any_calwt && activity.is_none() {
-        return Ok((
-            ExecutionRowResult {
-                corrected_data: ArrayValue::Complex32(data),
-                updated_flags: None,
-                updated_weight: None,
-                updated_weight_spectrum: None,
-                newly_flagged_samples: 0,
-                row_became_fully_flagged: false,
-            },
-            flag_array.map(ArrayValue::Bool),
-        ));
-    }
-    let flags = if propagate_flags {
-        flag_array.ok_or_else(|| missing_flag_error(row.row_index))?
-    } else {
-        ArrayD::from_elem(IxDyn(&[0]).f(), false)
-    };
-    let weight = match inputs.original_weight {
-        Some(ArrayValue::Float32(weight)) => Some(weight),
-        Some(other) => {
-            return Err(ApplyExecutionError::UnsupportedParameterShape {
-                path: "<measurement-set WEIGHT>".to_string(),
-                shape: other.shape().to_vec(),
-            });
-        }
-        None => None,
-    };
-    let weight_spectrum = if any_calwt {
-        prepare_calwt_weight_spectrum(
-            &data,
-            correlation_types.len(),
-            weight.as_ref(),
-            inputs.original_weight_spectrum.as_ref(),
-            has_weight_spectrum,
-            false,
-        )?
-    } else {
-        None
-    };
-    apply_row_all_channels_core(
-        row,
-        OwnedRowBuffers {
-            corrected: data,
-            flags,
-            weight,
-            weight_spectrum,
-            had_flags: propagate_flags,
-        },
-        None,
-        RowApplyFlags {
-            correlation_types,
-            channel_grid: None,
-            forward_model: false,
-            skip_unavailable_terms: false,
-            trial: false,
-            parang_calwt: inputs.parang_calwt,
-            weight_factors_only: false,
-            has_weight_spectrum,
-            return_unchanged_flags: true,
-        },
-        plan,
-        chain,
-        geometry_cache,
-        compute_profile,
-        activity,
-        setup_started_at,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]

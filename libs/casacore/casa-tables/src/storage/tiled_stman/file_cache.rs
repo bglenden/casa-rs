@@ -871,6 +871,7 @@ impl TiledFileIO {
                         }
                     }
                     f.flush()?;
+                    crate::bump_write_epoch();
                 }
                 flat.data.clear();
                 flat.data.shrink_to_fit();
@@ -879,6 +880,7 @@ impl TiledFileIO {
             }
             TileCache::Lru(lru) => {
                 self.stats.lru_flush_calls = self.stats.lru_flush_calls.saturating_add(1);
+                let had_dirty = lru.slot_dirty[..lru.used_slots].iter().any(|&d| d);
                 let tile_bytes = self.tile_bytes;
                 let file_tile_bytes = self.file_tile_bytes;
                 let file_offset = self.file_offset;
@@ -939,6 +941,9 @@ impl TiledFileIO {
                         .stats
                         .lru_batch_flush_bytes
                         .saturating_add(lru.max_slots.saturating_mul(file_tile_bytes));
+                }
+                if had_dirty {
+                    crate::bump_write_epoch();
                 }
             }
         }

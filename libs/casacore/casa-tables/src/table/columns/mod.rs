@@ -908,6 +908,26 @@ impl Table {
         channel_count: usize,
         destination: SelectedArray2DCellsMut<'_>,
     ) -> Result<Option<SelectedArray2DShape>, TableError> {
+        let mut session = crate::storage::TileReadSession::default();
+        self.fill_array_cells_2d_channel_range_typed_uncached_with_session(
+            column,
+            row_indices,
+            channel_start,
+            channel_count,
+            destination,
+            &mut session,
+        )
+    }
+
+    pub(crate) fn fill_array_cells_2d_channel_range_typed_uncached_with_session(
+        &self,
+        column: &str,
+        row_indices: &[usize],
+        channel_start: usize,
+        channel_count: usize,
+        destination: SelectedArray2DCellsMut<'_>,
+        session: &mut crate::storage::TileReadSession,
+    ) -> Result<Option<SelectedArray2DShape>, TableError> {
         self.require_column(column)?;
         for &row_index in row_indices {
             if row_index >= self.row_count() {
@@ -917,13 +937,44 @@ impl Table {
                 });
             }
         }
-        self.inner.array_cells_2d_channel_range_typed_uncached_into(
-            row_indices,
-            column,
-            channel_start,
-            channel_count,
-            destination,
-        )
+        self.inner
+            .array_cells_2d_channel_range_typed_uncached_into_with_session(
+                row_indices,
+                column,
+                channel_start,
+                channel_count,
+                destination,
+                session,
+            )
+    }
+
+    pub(crate) fn fill_array_cells_2d_channel_range_slice_uncached_with_session(
+        &self,
+        column: &str,
+        row_indices: &[usize],
+        channel_start: usize,
+        channel_count: usize,
+        destination: crate::RowChannelSliceMut<'_>,
+        session: &mut crate::TileReadSession,
+    ) -> Result<Option<SelectedArray2DShape>, TableError> {
+        self.require_column(column)?;
+        for &row_index in row_indices {
+            if row_index >= self.row_count() {
+                return Err(TableError::RowOutOfBounds {
+                    row_index,
+                    row_count: self.row_count(),
+                });
+            }
+        }
+        self.inner
+            .array_cells_2d_channel_range_slice_uncached_into_with_session(
+                row_indices,
+                column,
+                channel_start,
+                channel_count,
+                destination,
+                session,
+            )
     }
 
     pub(crate) fn get_array_cells_1d_typed_uncached(
@@ -950,6 +1001,22 @@ impl Table {
         row_indices: &[usize],
         destination: SelectedArray1DCellsMut<'_>,
     ) -> Result<SelectedArray1DShape, TableError> {
+        let mut session = crate::storage::TileReadSession::default();
+        self.fill_array_cells_1d_typed_uncached_with_session(
+            column,
+            row_indices,
+            destination,
+            &mut session,
+        )
+    }
+
+    pub(crate) fn fill_array_cells_1d_typed_uncached_with_session(
+        &self,
+        column: &str,
+        row_indices: &[usize],
+        destination: SelectedArray1DCellsMut<'_>,
+        session: &mut crate::storage::TileReadSession,
+    ) -> Result<SelectedArray1DShape, TableError> {
         self.require_column(column)?;
         for &row_index in row_indices {
             if row_index >= self.row_count() {
@@ -959,8 +1026,12 @@ impl Table {
                 });
             }
         }
-        self.inner
-            .array_cells_1d_typed_uncached_into(row_indices, column, destination)
+        self.inner.array_cells_1d_typed_uncached_into_with_session(
+            row_indices,
+            column,
+            destination,
+            session,
+        )
     }
 
     /// Returns owned scalar values for every row in `column`.

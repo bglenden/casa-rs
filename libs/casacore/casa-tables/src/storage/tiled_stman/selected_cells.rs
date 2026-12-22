@@ -278,6 +278,40 @@ pub(super) fn load_selected_rows_from_touched_cubes(
     Ok(outputs)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn load_selected_rows_from_touched_cubes_with_session(
+    table_path: &Path,
+    dm_seq_nr: u32,
+    header: &TiledStManHeader,
+    target_col_idx: usize,
+    col_desc: &ColumnDescContents,
+    dt: CasacoreDataType,
+    elem_size: usize,
+    output_len: usize,
+    patches_by_cube: BTreeMap<usize, Vec<SelectedCubeRow>>,
+    session: &mut TileReadSession,
+) -> Result<Vec<Option<ArrayValue>>, StorageError> {
+    let column = SelectedColumn {
+        table_path,
+        dm_seq_nr,
+        header,
+        target_col_idx,
+        col_desc,
+        dt,
+        elem_size,
+    };
+    let mut outputs = vec![None; output_len];
+    for (cube_idx, patches) in patches_by_cube {
+        let Some(cube) = header.cubes.get(cube_idx) else {
+            continue;
+        };
+        if cube.file_seq_nr >= 0 && !cube.cube_shape.is_empty() {
+            column.read_cube(cube_idx, cube, &patches, &mut outputs, session)?;
+        }
+    }
+    Ok(outputs)
+}
+
 struct SelectedColumn<'a> {
     table_path: &'a Path,
     dm_seq_nr: u32,
@@ -332,48 +366,52 @@ impl SelectedColumn<'_> {
         let cell_bytes = cell_shape.iter().product::<usize>() * self.elem_size;
         let stream =
             rows_by_tile.len().saturating_mul(tiles_per_cell) > TILE_READ_SESSION_RECENT_TILE_COUNT;
-        let mut streamed_tile = Vec::new();
-        for (row_tile, rows) in rows_by_tile {
-            // Assemble just this stripe. Each tile supplies all selected rows
-            // it contains, even when one stripe exceeds the shared cache.
-            let mut raw_cells = vec![vec![0; cell_bytes]; rows.len()];
-            for cell_tile in 0..tiles_per_cell {
-                let loaded = tiles.load(
-                    row_tile * tiles_per_cell + cell_tile,
-                    stream.then_some(tiles_per_cell - cell_tile),
-                    session,
-                    &mut streamed_tile,
-                )?;
-                let tile = loaded.as_deref().unwrap_or(&streamed_tile);
-                let start: Vec<_> = linear_to_nd(cell_tile, &count_per_axis)
-                    .into_iter()
-                    .zip(tile_shape)
-                    .map(|(index, &tile)| index * tile)
-                    .collect();
-                let extent: Vec<_> = cell_shape
-                    .iter()
-                    .zip(&start)
-                    .zip(tile_shape)
-                    .map(|((&cell, &start), &tile)| (cell - start).min(tile))
-                    .collect();
-                for (&row, raw) in rows.iter().zip(&mut raw_cells) {
-                    let offset = tiles.row_offset(row) * self.elem_size;
-                    copy_tile_to_cube(
-                        &tile[offset..offset + tile_row_bytes],
-                        tile_shape,
-                        raw,
-                        cell_shape,
-                        &start,
-                        &extent,
-                        self.elem_size,
-                    );
+        let mut streamed_tile = std::mem::take(&mut session.streamed_tile);
+        let result = (|| -> Result<(), StorageError> {
+            for (row_tile, rows) in rows_by_tile {
+                // Assemble just this stripe. Each tile supplies all selected rows
+                // it contains, even when one stripe exceeds the shared cache.
+                let mut raw_cells = vec![vec![0; cell_bytes]; rows.len()];
+                for cell_tile in 0..tiles_per_cell {
+                    let loaded = tiles.load(
+                        row_tile * tiles_per_cell + cell_tile,
+                        stream.then_some(tiles_per_cell - cell_tile),
+                        session,
+                        &mut streamed_tile,
+                    )?;
+                    let tile = loaded.as_deref().unwrap_or(&streamed_tile);
+                    let start: Vec<_> = linear_to_nd(cell_tile, &count_per_axis)
+                        .into_iter()
+                        .zip(tile_shape)
+                        .map(|(index, &tile)| index * tile)
+                        .collect();
+                    let extent: Vec<_> = cell_shape
+                        .iter()
+                        .zip(&start)
+                        .zip(tile_shape)
+                        .map(|((&cell, &start), &tile)| (cell - start).min(tile))
+                        .collect();
+                    for (&row, raw) in rows.iter().zip(&mut raw_cells) {
+                        let offset = tiles.row_offset(row) * self.elem_size;
+                        copy_tile_to_cube(
+                            &tile[offset..offset + tile_row_bytes],
+                            tile_shape,
+                            raw,
+                            cell_shape,
+                            &start,
+                            &extent,
+                            self.elem_size,
+                        );
+                    }
+                }
+                for (row, raw) in rows.into_iter().zip(raw_cells) {
+                    outputs[row.out_idx] = Some(self.decode(&raw, cell_shape)?);
                 }
             }
-            for (row, raw) in rows.into_iter().zip(raw_cells) {
-                outputs[row.out_idx] = Some(self.decode(&raw, cell_shape)?);
-            }
-        }
-        Ok(())
+            Ok(())
+        })();
+        session.streamed_tile = streamed_tile;
+        result
     }
 
     fn decode(&self, raw: &[u8], shape: &[usize]) -> Result<ArrayValue, StorageError> {

@@ -52,7 +52,7 @@ fn channel_map(spw: Option<&str>) -> Option<BTreeMap<i32, ChannelSelection>> {
     })
 }
 
-fn build_fixture_ms(root: &Path, name: &str, reverse_disk_order: bool) -> PathBuf {
+pub(super) fn build_fixture_ms(root: &Path, name: &str, reverse_disk_order: bool) -> PathBuf {
     let ms_path = root.join(name);
     let mut ms = MeasurementSet::create(
         &ms_path,
@@ -349,7 +349,7 @@ fn populate_fixture_rows(ms: &mut MeasurementSet, reverse_disk_order: bool) {
     }
 }
 
-fn read_all_flags(path: &Path) -> (Vec<ArrayD<bool>>, Vec<bool>) {
+pub(super) fn read_all_flags(path: &Path) -> (Vec<ArrayD<bool>>, Vec<bool>) {
     let ms = MeasurementSet::open(path).unwrap();
     let table = ms.main_table();
     let rows: Vec<usize> = (0..table.row_count()).collect();
@@ -378,7 +378,7 @@ fn read_all_flags(path: &Path) -> (Vec<ArrayD<bool>>, Vec<bool>) {
     (flags, flag_rows)
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) {
+pub(super) fn copy_dir_recursive(src: &Path, dst: &Path) {
     std::fs::create_dir_all(dst).unwrap();
     for entry in std::fs::read_dir(src).unwrap() {
         let entry = entry.unwrap();
@@ -451,6 +451,7 @@ fn compare_rflag(
             None,
             None,
             use_tile_scan,
+            false,
         )
         .unwrap()
     };
@@ -588,6 +589,7 @@ fn compare_tfcrop(
                 None,
                 None,
                 true,
+                false,
             )
             .unwrap()
         }
@@ -611,6 +613,7 @@ fn compare_tfcrop(
             Some(options),
             None,
             None,
+            false,
             false,
         )
         .unwrap()
@@ -1123,6 +1126,7 @@ fn compare_residual_rflag(
             None,
             None,
             use_tile_scan,
+            false,
         )
         .unwrap()
     };
@@ -1229,6 +1233,7 @@ fn compare_residual_tfcrop(
                 None,
                 None,
                 true,
+                false,
             )
             .unwrap()
         }
@@ -1250,6 +1255,7 @@ fn compare_residual_tfcrop(
             Some(options),
             None,
             None,
+            false,
             false,
         )
         .unwrap()

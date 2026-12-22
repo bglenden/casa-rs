@@ -8,29 +8,28 @@ use std::path::Path;
 
 use casa_core::{ArrayValue, Complex64};
 use casa_ms::MeasurementSet;
-use casa_ms::SubTable;
-use casa_ms::columns::frequency_columns::ChanFreqColumn;
 use casa_mstransform::{PlotTimeGroups, TimeUvwAverage, WeightKind};
 use ndarray::Ix2;
+use rayon::prelude::*;
 
 use super::plotms_columns;
 use super::plotms_time_baselines::{Integration, TimeBaselineRow, TimeBaselineStatistics};
 use super::time_spectra_columns::{
-    BlockColumns, BlockVis, DerivedOp, FallbackReader, PackedVis, RowWeightBufs, STREAM_BLOCK_ROWS,
-    SeriesSink, is_streamable_column, physical_data_column, read_block_uvw,
+    Batch, BlockColumns, BlockVis, DerivedOp, DirectOutcome, FallbackReader, PackedVis, Plan,
+    RowWeightBufs, STREAM_BLOCK_ROWS, SeriesSink, Shape, physical_data_column,
+    push_finalized_panel, stream_block_rows,
 };
+use super::time_spectra_direct::try_stream_direct_unbounded_bucketed;
+use super::time_spectra_io::{push_direct_derived_identity_row, read_block_uvw_into};
 use super::time_spectra_spectral::{
-    BatchSums, BatchSumsConfig, BufferTimeTracker, CachedConversion, ChannelShape,
-    FrameConversionCache, GroupSpectralAcc, MetaColumns, SpectralConfig, WeightedSum,
+    BatchSums, BatchSumsConfig, BufferTimeTracker, CachedConversion, FrameConversionCache,
+    GroupSpectralAcc, MetaColumns, SpectralConfig, WeightedSum, eligible,
     fallback_has_unflagged_input, has_uniform_frequency_frame_ids, packed_has_unflagged_input,
-    spectral_x_coords,
+    push_direct_single_identity_row, push_weighted_identity_row,
 };
 use super::{
-    FloatGrid, MsAxis, MsColorAxis, MsExploreSpec, MsIterationAxis, MsPlotPayload, MsPlotSpec,
-    MsScatterPanelPayload, MsScatterSeries, PlotMsInput, apply_page_header_lines, iteration_group,
-    metres_to_wavelengths, parse_correlation_selector, plot_channel_bins_for_window,
-    plotms_page_headers, scatter_metadata, select_correlation_slots, selected_bool_values,
-    selected_i32_values, spectral_layout, time_average_bucket, uvw_metres_coordinate,
+    FloatGrid, MsAxis, MsColorAxis, MsExploreSpec, MsPlotPayload, MsPlotSpec, PlotMsInput,
+    apply_page_header_lines, metres_to_wavelengths, spectral_layout, uvw_metres_coordinate,
     visibility_group,
 };
 use crate::{PlotLayerData, PlotPayloadWriter};
@@ -57,403 +56,30 @@ impl PlotMsFigureData {
     }
 }
 
-fn eligible(ms: &MeasurementSet, plot: &MsPlotSpec, input: &PlotMsInput<'_>) -> bool {
-    let derived = DerivedOp::from_column(plot.data_column);
-    let avgchannel_gt1 = plot.averaging.avgchannel.is_some_and(|w| w > 1);
-    let has_freqframe = plot
-        .transforms
-        .freqframe
-        .as_deref()
-        .is_some_and(|v| !v.trim().is_empty());
-    let x_ok_for_freqframe =
-        !has_freqframe || matches!(plot.x_axis, MsAxis::Frequency | MsAxis::Velocity);
-    let common = plot.averaging.avgtime.is_some()
-        && input.phasecenter.is_none()
-        && input.pointing.is_none()
-        && (!input.extended_derived || (derived.is_some() && input.time_bins.is_some()))
-        && input.additional_ordinates.is_empty()
-        && input.secondary_y_data_column.is_none()
-        && !input.prefer_float_data
-        && input.raw_symbols.is_none_or(|s| s.unflagged && !s.flagged)
-        && plot.y_axes.len() == 1
-        && matches!(
-            plot.y_axis(),
-            MsAxis::Amplitude | MsAxis::Phase | MsAxis::Real | MsAxis::Imaginary
-        )
-        && is_streamable_column(ms, plot.data_column, input)
-        && plot
-            .iteration
-            .iteraxis
-            .is_none_or(|a| a == MsIterationAxis::SpectralWindow)
-        && !plot.averaging.scalar
-        && !plot.averaging.avgantenna
-        && !plot.averaging.avgspw
-        && x_ok_for_freqframe
-        && !(input.time_bins.is_none() && avgchannel_gt1 && derived.is_some());
-    if !common {
-        return false;
-    }
-    if plot.averaging.avgbaseline {
-        return !input.extended_derived
-            && input.time_bins.is_some()
-            && !avgchannel_gt1
-            && !has_freqframe
-            && matches!(plot.x_axis, MsAxis::Channel | MsAxis::Frequency)
-            && matches!(
-                plot.color_by,
-                MsColorAxis::None | MsColorAxis::Correlation | MsColorAxis::SpectralWindow
-            )
-            && !plot.averaging.avgscan
-            && !plot.averaging.avgfield;
-    }
-    let color_ok = match plot.color_by {
-        MsColorAxis::None | MsColorAxis::Correlation | MsColorAxis::SpectralWindow => true,
-        MsColorAxis::Field => !plot.averaging.avgfield,
-        MsColorAxis::Scan => !plot.averaging.avgscan,
-        _ => false,
-    };
-    if !color_ok {
-        return false;
-    }
-    if input.time_bins.is_some() {
-        matches!(
-            plot.x_axis,
-            MsAxis::Channel
-                | MsAxis::Frequency
-                | MsAxis::Velocity
-                | MsAxis::UvWave
-                | MsAxis::UvDistance
-        )
-    } else {
-        matches!(
-            plot.x_axis,
-            MsAxis::Channel | MsAxis::Frequency | MsAxis::Velocity
-        )
-    }
-}
-
-struct Shape {
-    window: i32,
-    nchan: usize,
-    ncorr: usize,
-    spectral: ChannelShape,
-    correlations: Vec<usize>,
-    corr_labels: Vec<String>,
-}
-
-impl Shape {
-    fn len(&self) -> usize {
-        self.spectral.bins.len() * self.correlations.len()
-    }
-
-    fn time_channel_len(&self) -> usize {
-        self.spectral.total_bin_channels() * self.correlations.len()
-    }
-}
-
-struct Batch {
-    description: usize,
-    range: std::ops::Range<usize>,
-    groups: usize,
-    group_first_slots: Vec<usize>,
-}
-
-struct Plan {
-    shapes: HashMap<usize, Shape>,
-    panels: BTreeMap<i32, Vec<Batch>>,
-    slots: Vec<(usize, usize)>,
-}
-
-struct ShapeLoader<'a> {
-    dd: casa_ms::subtables::data_description::MsDataDescription<'a>,
-    spw: casa_ms::subtables::spectral_window::MsSpectralWindow<'a>,
-    pol: casa_ms::subtables::polarization::MsPolarization<'a>,
-    descriptions: scatter_metadata::Descriptions,
-    cache: HashMap<(i32, usize), Vec<super::ChannelBin>>,
-    selected: Option<Vec<i32>>,
-    need_freq: bool,
-    use_time_plot_ref: bool,
-}
-
-impl<'a> ShapeLoader<'a> {
-    fn new(
-        ms: &'a MeasurementSet,
-        spec: &MsExploreSpec,
-        need_freq: bool,
-        use_time_plot_ref: bool,
-    ) -> Result<Self, String> {
-        let selected = spec
-            .selection
-            .correlation
-            .as_deref()
-            .filter(|v| !v.trim().is_empty())
-            .map(parse_correlation_selector)
-            .transpose()
-            .map_err(|e| e.to_string())?;
-        Ok(Self {
-            dd: ms.data_description().map_err(|e| e.to_string())?,
-            spw: ms.spectral_window().map_err(|e| e.to_string())?,
-            pol: ms.polarization().map_err(|e| e.to_string())?,
-            descriptions: scatter_metadata::Descriptions::default(),
-            cache: HashMap::new(),
-            selected,
-            need_freq,
-            use_time_plot_ref,
-        })
-    }
-
-    fn load<'s>(
-        &mut self,
-        shapes: &'s mut HashMap<usize, Shape>,
-        d: usize,
-        plot: &MsPlotSpec,
-        input: &PlotMsInput<'_>,
-    ) -> Result<Option<&'s Shape>, String> {
-        if d >= self.dd.row_count() {
-            return Ok(None);
-        }
-        let shape = match shapes.entry(d) {
-            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::hash_map::Entry::Vacant(e) => {
-                let window = self.descriptions.window(&self.dd, d)?;
-                let nchan = self
-                    .spw
-                    .num_chan(window as usize)
-                    .map_err(|e| e.to_string())? as usize;
-                let types = self.descriptions.correlations(&self.dd, &self.pol, d)?;
-                let ncorr = types.len();
-                let corr_pairs = select_correlation_slots(ncorr, types, self.selected.as_deref());
-                let correlations = corr_pairs.iter().map(|(i, _)| *i).collect();
-                let corr_labels = corr_pairs.into_iter().map(|(_, l)| l).collect();
-                let chan_bins = plot_channel_bins_for_window(
-                    nchan,
-                    plot,
-                    window,
-                    Some(input),
-                    &mut self.cache,
-                )?;
-                let freq_col = self
-                    .need_freq
-                    .then(|| ChanFreqColumn::new(self.spw.table()));
-                let spectral = ChannelShape::build(
-                    chan_bins.to_vec(),
-                    nchan,
-                    input.channels.get(&window).map(Vec::as_slice),
-                    window,
-                    freq_col.as_ref(),
-                    self.use_time_plot_ref,
-                )?;
-                e.insert(Shape {
-                    window,
-                    nchan,
-                    ncorr,
-                    spectral,
-                    correlations,
-                    corr_labels,
-                })
-            }
-        };
-        Ok((shape.len() > 0).then_some(&*shape))
-    }
-}
-
-impl Plan {
-    fn pack<K: Ord>(
-        shapes: HashMap<usize, Shape>,
-        groups: BTreeMap<K, (usize, Vec<usize>)>,
-        panel_of: impl Fn(&K) -> i32,
-        row_count: usize,
-        use_time_channel: bool,
-    ) -> Self {
-        let mut plan = Self {
-            shapes,
-            panels: BTreeMap::new(),
-            slots: Vec::with_capacity(row_count),
-        };
-        for (key, (d, rows)) in groups {
-            let panel = panel_of(&key);
-            let shape = &plan.shapes[&d];
-            let slot_width = if use_time_channel {
-                shape.time_channel_len()
-            } else {
-                shape.len()
-            };
-            let capacity = (1_048_576 / slot_width.max(1)).max(1);
-            let batches = plan.panels.entry(panel).or_default();
-            if batches
-                .last()
-                .is_none_or(|b| b.description != d || b.groups >= capacity)
-            {
-                let start = plan.slots.len();
-                batches.push(Batch {
-                    description: d,
-                    range: start..start,
-                    groups: 0,
-                    group_first_slots: Vec::new(),
-                });
-            }
-            let batch = batches.last_mut().expect("nonempty batch list");
-            let first_slot = rows[0];
-            plan.slots
-                .extend(rows.into_iter().map(|slot| (slot, batch.groups)));
-            batch.range.end = plan.slots.len();
-            batch.group_first_slots.push(first_slot);
-            batch.groups += 1;
-        }
-        for b in plan.panels.values_mut().flatten() {
-            plan.slots[b.range.clone()].sort_unstable_by_key(|&(slot, _)| slot);
-        }
-        plan
-    }
-
-    fn new_binned(
-        ms: &MeasurementSet,
-        spec: &MsExploreSpec,
-        input: &PlotMsInput<'_>,
-        bins: &PlotTimeGroups,
-        need_freq: bool,
-        need_buffer_times: bool,
-        use_time_channel: bool,
-    ) -> Result<Option<Self>, String> {
-        let plot = &spec.plots[0];
-        let mut loader = ShapeLoader::new(ms, spec, need_freq, true)?;
-        let mut shapes = HashMap::new();
-        let mut groups = BTreeMap::new();
-        let mut buffer_panels = need_buffer_times.then(HashMap::<usize, i32>::new);
-        let buffers = bins.buffers();
-        let ids = selected_i32_values(ms.main_table(), "DATA_DESC_ID", input.row_order)?;
-        for (slot, id) in ids.into_iter().enumerate() {
-            if id < 0 {
-                continue;
-            }
-            let d = id as usize;
-            let Some(shape) = loader.load(&mut shapes, d, plot, input)? else {
-                continue;
-            };
-            let panel = plot.iteration.iteraxis.map_or(0, |_| shape.window);
-            let group = bins.group(slot);
-            if let Some(panels) = buffer_panels.as_mut() {
-                let idx = buffers.partition_point(|r| r.end <= group);
-                if let Some(range) = buffers.get(idx).filter(|r| r.contains(&group)) {
-                    let prev = *panels.entry(range.start).or_insert(panel);
-                    if prev != panel {
-                        return Ok(None);
-                    }
-                }
-            }
-            groups
-                .entry((panel, group))
-                .or_insert_with(|| (d, Vec::new()))
-                .1
-                .push(slot);
-        }
-        Ok(Some(Self::pack(
-            shapes,
-            groups,
-            |&(panel, _)| panel,
-            input.row_order.len(),
-            use_time_channel,
-        )))
-    }
-
-    fn new_bucketed(
-        ms: &MeasurementSet,
-        spec: &MsExploreSpec,
-        input: &PlotMsInput<'_>,
-        meta: &MetaColumns,
-        need_freq: bool,
-    ) -> Result<Option<Self>, String> {
-        let plot = &spec.plots[0];
-        let avgtime = plot.averaging.avgtime.expect("checked by eligible");
-        let table = ms.main_table();
-        let rows = input.row_order;
-        let ids = selected_i32_values(table, "DATA_DESC_ID", rows)?;
-        let flag_rows = selected_bool_values(table, "FLAG_ROW", rows)?;
-        let ant1 = selected_i32_values(table, "ANTENNA1", rows)?;
-        let ant2 = selected_i32_values(table, "ANTENNA2", rows)?;
-        let fields = meta.fields.as_deref().expect("fields loaded");
-        let scans = meta.scans.as_deref().expect("scans loaded");
-        let times = meta.times.as_deref().expect("times loaded");
-        let mut loader = ShapeLoader::new(ms, spec, need_freq, false)?;
-        let mut shapes = HashMap::new();
-        type ScopeKey = (Option<i32>, Option<i32>, i32, i32, i32);
-        let mut origins: HashMap<ScopeKey, f64> = HashMap::new();
-        let mut row_keys = Vec::with_capacity(rows.len());
-
-        for (slot, &id) in ids.iter().enumerate() {
-            if flag_rows[slot] || id < 0 {
-                continue;
-            }
-            let d = id as usize;
-            let Some(shape) = loader.load(&mut shapes, d, plot, input)? else {
-                continue;
-            };
-            let scope = (
-                (!plot.averaging.avgfield).then_some(fields[slot]),
-                (!plot.averaging.avgscan).then_some(scans[slot]),
-                shape.window,
-                ant1[slot],
-                ant2[slot],
-            );
-            let t = times[slot];
-            origins
-                .entry(scope)
-                .and_modify(|origin| {
-                    if t < *origin {
-                        *origin = t;
-                    }
-                })
-                .or_insert(t);
-            let panel = plot.iteration.iteraxis.map_or(0, |_| shape.window);
-            row_keys.push((slot, d, panel, scope, t));
-        }
-
-        type BucketKey = (i32, i32, Option<i32>, Option<i32>, i32, i32, i64);
-        let mut groups: BTreeMap<BucketKey, (usize, Vec<usize>)> = BTreeMap::new();
-        for (slot, d, panel, scope, t) in row_keys {
-            let (field_id, scan_num, window, a1, a2) = scope;
-            let bucket = time_average_bucket(t, origins[&scope], avgtime);
-            let key = (panel, window, field_id, scan_num, a1, a2, bucket);
-            let entry = groups.entry(key).or_insert_with(|| (d, Vec::new()));
-            if entry.0 != d {
-                return Ok(None);
-            }
-            entry.1.push(slot);
-        }
-        Ok(Some(Self::pack(
-            shapes,
-            groups,
-            |&(panel, ..)| panel,
-            rows.len(),
-            false,
-        )))
-    }
-}
-
-struct StreamCtx<'a> {
-    ms: &'a MeasurementSet,
-    plot: &'a MsPlotSpec,
-    input: &'a PlotMsInput<'a>,
-    bins: Option<&'a PlotTimeGroups>,
-    meta: &'a MetaColumns,
-    field: &'a casa_ms::subtables::field::MsField<'a>,
-    windows: &'a casa_ms::subtables::spectral_window::MsSpectralWindow<'a>,
-    block_cols: BlockColumns,
-    spectral: &'a SpectralConfig,
-    derived: Option<DerivedOp>,
-    use_operands: bool,
-    data_weight_kind: WeightKind,
-    model_weight_kind: WeightKind,
-    primary_weight_kind: WeightKind,
-    equal_channel_means: bool,
-    use_time_projection: bool,
-    use_time_channel: bool,
-    zero_invalid_weight: bool,
-    row_kind: WeightKind,
+pub(super) struct StreamCtx<'a> {
+    pub(super) ms: &'a MeasurementSet,
+    pub(super) plot: &'a MsPlotSpec,
+    pub(super) input: &'a PlotMsInput<'a>,
+    pub(super) bins: Option<&'a PlotTimeGroups>,
+    pub(super) meta: &'a MetaColumns,
+    pub(super) field: &'a casa_ms::subtables::field::MsField<'a>,
+    pub(super) windows: &'a casa_ms::subtables::spectral_window::MsSpectralWindow<'a>,
+    pub(super) block_cols: BlockColumns,
+    pub(super) spectral: &'a SpectralConfig,
+    pub(super) derived: Option<DerivedOp>,
+    pub(super) use_operands: bool,
+    pub(super) data_weight_kind: WeightKind,
+    pub(super) model_weight_kind: WeightKind,
+    pub(super) primary_weight_kind: WeightKind,
+    pub(super) equal_channel_means: bool,
+    pub(super) use_time_projection: bool,
+    pub(super) use_time_channel: bool,
+    pub(super) zero_invalid_weight: bool,
+    pub(super) row_kind: WeightKind,
 }
 
 impl StreamCtx<'_> {
-    fn x_coords(
+    pub(super) fn x_coords(
         &self,
         shape: &Shape,
         bin_idx: usize,
@@ -466,7 +92,12 @@ impl StreamCtx<'_> {
                 Ok((c, c))
             }
             MsAxis::Frequency | MsAxis::Velocity => {
-                spectral_x_coords(self.spectral, &shape.spectral, bin_idx, conv)
+                super::time_spectra_spectral::spectral_x_coords(
+                    self.spectral,
+                    &shape.spectral,
+                    bin_idx,
+                    conv,
+                )
             }
             MsAxis::UvDistance => {
                 let m = uvw_metres_coordinate(MsAxis::UvDistance, uvw.expect("uvw present"));
@@ -487,6 +118,8 @@ impl StreamCtx<'_> {
         }
         let f_id = self.meta.fields.as_ref().map_or(0, |v| v[first_slot]);
         let s_id = self.meta.scans.as_ref().map_or(0, |v| v[first_slot]);
+        let a1 = self.meta.ant1.as_ref().map_or(0, |v| v[first_slot]);
+        let a2 = self.meta.ant2.as_ref().map_or(0, |v| v[first_slot]);
         let corr_label = shape.corr_labels.get(corr_idx).map(String::as_str);
         visibility_group(
             self.plot.color_by,
@@ -495,14 +128,14 @@ impl StreamCtx<'_> {
             shape.window,
             self.windows,
             s_id,
-            0,
-            0,
+            a1,
+            a2,
             corr_label,
             None,
         )
     }
 
-    fn batches_cfg(&self) -> BatchSumsConfig {
+    pub(super) fn batches_cfg(&self) -> BatchSumsConfig {
         BatchSumsConfig {
             use_time_channel: self.use_time_channel,
             use_time_projection: self.use_time_projection,
@@ -583,7 +216,7 @@ impl StreamCtx<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn accumulate_packed_block(
+pub(super) fn accumulate_packed_block(
     ctx: &StreamCtx<'_>,
     shape: &Shape,
     chunk: &[(usize, usize)],
@@ -613,57 +246,122 @@ fn accumulate_packed_block(
     let (n_corr, n_chan) = (vis.n_corr, vis.n_chan);
     let row_stride = n_corr * n_chan;
     let ranges = ctx.input.channels.get(&shape.window).map(Vec::as_slice);
+    let fast_direct = shape.is_identity_layout
+        && ctx.derived.is_none()
+        && !ctx.use_operands
+        && !ctx.use_time_channel
+        && matches!(sums, BatchSums::DirectSingle(_));
+    let fast_direct_derived = shape.is_identity_layout
+        && ctx.derived.is_some()
+        && ctx.use_operands
+        && !ctx.use_time_channel
+        && matches!(sums, BatchSums::Direct(_));
+    let fast_weighted = shape.is_identity_layout
+        && ctx.derived.is_none()
+        && !ctx.use_operands
+        && !ctx.use_time_channel
+        && ctx.data_weight_kind == WeightKind::Calibrated
+        && matches!(sums, BatchSums::Weighted(_));
     let mut rows_out = 0usize;
     for (r_idx, &(slot, group)) in chunk.iter().enumerate() {
         row_w.load(vis, r_idx)?;
         let r_base = r_idx * row_stride;
-        let mut contributed = false;
-        for ci in 0..n_bins {
-            let flat_start = shape.spectral.bin_offsets[ci];
-            let bin_chans = shape.spectral.bin_channel_slice(ci);
-            for (local_k, &chan) in bin_chans.iter().enumerate() {
-                for (ki, &corr) in shape.correlations.iter().enumerate() {
-                    let idx = r_base + chan * n_corr + corr;
-                    if f_slice[idx] {
-                        continue;
+        let contributed = if fast_direct {
+            let mut slots = sums.direct_single_mut().expect("checked");
+            push_direct_single_identity_row(
+                &mut slots,
+                group,
+                &d_slice[r_base..r_base + row_stride],
+                &f_slice[r_base..r_base + row_stride],
+                n_corr,
+                n_chan,
+                ctx.data_weight_kind,
+                w_spec.map(|s| &s[r_base..r_base + row_stride]),
+                s_spec.map(|s| &s[r_base..r_base + row_stride]),
+                &row_w.calibrated,
+                &row_w.observed,
+            )
+        } else if fast_direct_derived {
+            let slots = sums.direct_mut().expect("checked");
+            let g_base = group * row_stride;
+            let m_data = m_slice.expect("derived packed block has model");
+            push_direct_derived_identity_row(
+                &mut slots[g_base..g_base + row_stride],
+                &d_slice[r_base..r_base + row_stride],
+                &m_data[r_base..r_base + row_stride],
+                &f_slice[r_base..r_base + row_stride],
+                n_corr,
+                n_chan,
+                ctx.derived.expect("checked").to_projection(),
+                ctx.data_weight_kind,
+                ctx.model_weight_kind,
+                w_spec.map(|s| &s[r_base..r_base + row_stride]),
+                s_spec.map(|s| &s[r_base..r_base + row_stride]),
+                &row_w.calibrated,
+                &row_w.observed,
+            )
+        } else if fast_weighted {
+            let slots = sums.weighted_mut().expect("checked");
+            let g_base = group * row_stride;
+            push_weighted_identity_row(
+                &mut slots[g_base..g_base + row_stride],
+                &d_slice[r_base..r_base + row_stride],
+                &f_slice[r_base..r_base + row_stride],
+                n_corr,
+                n_chan,
+                w_spec.map(|s| &s[r_base..r_base + row_stride]),
+                &row_w.calibrated,
+            )
+        } else {
+            let mut hit = false;
+            for ci in 0..n_bins {
+                let flat_start = shape.spectral.bin_offsets[ci];
+                let bin_chans = shape.spectral.bin_channel_slice(ci);
+                for (local_k, &chan) in bin_chans.iter().enumerate() {
+                    for (ki, &corr) in shape.correlations.iter().enumerate() {
+                        let idx = r_base + chan * n_corr + corr;
+                        if f_slice[idx] {
+                            continue;
+                        }
+                        hit = true;
+                        let w_data =
+                            row_w.sample_weight(ctx.data_weight_kind, w_spec, s_spec, idx, corr);
+                        let model = ctx.derived.map(|_| {
+                            let m = m_slice.expect("derived packed block has model")[idx];
+                            Complex64::new(f64::from(m.re), f64::from(m.im))
+                        });
+                        let w_model = if ctx.use_operands {
+                            row_w.sample_weight(ctx.model_weight_kind, w_spec, s_spec, idx, corr)
+                        } else {
+                            0.0
+                        };
+                        let pw = if ctx.use_time_channel {
+                            row_w.sample_weight(ctx.primary_weight_kind, w_spec, s_spec, idx, corr)
+                        } else {
+                            0.0
+                        };
+                        let v = d_slice[idx];
+                        sums.record_cell(
+                            group,
+                            flat_start + local_k,
+                            ci,
+                            ki,
+                            n_bins,
+                            n_sel_corr,
+                            Complex64::new(f64::from(v.re), f64::from(v.im)),
+                            w_data,
+                            model,
+                            w_model,
+                            pw,
+                            ctx.derived,
+                            ctx.use_operands,
+                            unit_data,
+                        );
                     }
-                    contributed = true;
-                    let w_data =
-                        row_w.sample_weight(ctx.data_weight_kind, w_spec, s_spec, idx, corr);
-                    let model = ctx.derived.map(|_| {
-                        let m = m_slice.expect("derived packed block has model")[idx];
-                        Complex64::new(f64::from(m.re), f64::from(m.im))
-                    });
-                    let w_model = if ctx.use_operands {
-                        row_w.sample_weight(ctx.model_weight_kind, w_spec, s_spec, idx, corr)
-                    } else {
-                        0.0
-                    };
-                    let pw = if ctx.use_time_channel {
-                        row_w.sample_weight(ctx.primary_weight_kind, w_spec, s_spec, idx, corr)
-                    } else {
-                        0.0
-                    };
-                    let v = d_slice[idx];
-                    sums.record_cell(
-                        group,
-                        flat_start + local_k,
-                        ci,
-                        ki,
-                        n_bins,
-                        n_sel_corr,
-                        Complex64::new(f64::from(v.re), f64::from(v.im)),
-                        w_data,
-                        model,
-                        w_model,
-                        pw,
-                        ctx.derived,
-                        ctx.use_operands,
-                        unit_data,
-                    );
                 }
             }
-        }
+            hit
+        };
         let unflagged = ctx.observe_post_row(
             shape,
             slot,
@@ -695,7 +393,7 @@ fn accumulate_packed_block(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn accumulate_fallback_block(
+pub(super) fn accumulate_fallback_block(
     ctx: &StreamCtx<'_>,
     shape: &Shape,
     chunk: &[(usize, usize)],
@@ -838,9 +536,15 @@ fn flush_direct_batch(
 ) -> Result<(), String> {
     let n_sel_corr = shape.correlations.len();
     let axis = ctx.plot.y_axis();
+    let multi = ctx.plot.color_by != MsColorAxis::None;
+    let mut series_cache: Vec<Option<(String, String)>> =
+        vec![None; if multi { n_sel_corr } else { 0 }];
     for g in 0..batch.groups {
         let uvw = uvws.map(|u| u[g].mean());
         let first_slot = batch.group_first_slots[g];
+        if multi {
+            series_cache.fill(None);
+        }
         let conv = if !spec_acc.is_active() && ctx.spectral.need_freq_transform {
             if let (Some(tracker), Some(bins), Some(src_ref)) =
                 (buffer_tracker, ctx.bins, shape.spectral.freq_source_ref)
@@ -878,12 +582,188 @@ fn flush_direct_batch(
                 ) else {
                     continue;
                 };
-                let (key, label) = ctx.series_id(shape, first_slot, ki);
-                sink.write_point(&key, &label, &key, x_raw, x_scaled, value)?;
+                if let Some(entry) = series_cache.get_mut(ki) {
+                    let (key, label) =
+                        entry.get_or_insert_with(|| ctx.series_id(shape, first_slot, ki));
+                    sink.write_point(key, label, key, x_raw, x_scaled, value)?;
+                } else {
+                    sink.write_point("", "", "", x_raw, x_scaled, value)?;
+                }
             }
         }
     }
     Ok(())
+}
+
+type BatchAccum = (
+    usize,
+    BatchSums,
+    Option<Vec<TimeUvwAverage>>,
+    GroupSpectralAcc,
+);
+
+type BatchChunkRead = (Option<Vec<[f64; 3]>>, BlockVis);
+
+fn read_batch_chunk(
+    ctx: &StreamCtx<'_>,
+    shape: &Shape,
+    chunk: &[(usize, usize)],
+    need_uvw: bool,
+    block_rows: &mut Vec<usize>,
+    uvw_buf: &mut Vec<f64>,
+) -> Result<BatchChunkRead, String> {
+    block_rows.clear();
+    block_rows.extend(chunk.iter().map(|&(slot, _)| ctx.input.row_order[slot]));
+    let block_uvw = if need_uvw {
+        let mut out = Vec::with_capacity(block_rows.len());
+        read_block_uvw_into(ctx.ms, block_rows, uvw_buf, &mut out)?;
+        Some(out)
+    } else {
+        None
+    };
+    let vis = BlockVis::read(ctx.ms, ctx.block_cols, block_rows, shape.ncorr, shape.nchan)?;
+    Ok((block_uvw, vis))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accumulate_batch_chunks(
+    ctx: &StreamCtx<'_>,
+    shape: &Shape,
+    slice: &[(usize, usize)],
+    need_uvw: bool,
+    sums: &mut BatchSums,
+    uvws: &mut Option<Vec<TimeUvwAverage>>,
+    frame_cache: &mut FrameConversionCache,
+    spec_acc: &mut GroupSpectralAcc,
+    buffer_tracker: &mut Option<BufferTimeTracker<'_>>,
+) -> Result<usize, String> {
+    let mut row_w = RowWeightBufs::default();
+    let mut fb_w = Vec::with_capacity(shape.ncorr);
+    let mut rows_out = 0usize;
+    let chunk_rows = stream_block_rows(shape.ncorr, shape.nchan);
+    let mut consume = |chunk: &[(usize, usize)],
+                       block_uvw: Option<Vec<[f64; 3]>>,
+                       vis: BlockVis|
+     -> Result<usize, String> {
+        match vis {
+            BlockVis::Packed(packed) => accumulate_packed_block(
+                ctx,
+                shape,
+                chunk,
+                &packed,
+                block_uvw.as_deref(),
+                &mut row_w,
+                sums,
+                uvws,
+                frame_cache,
+                spec_acc,
+                buffer_tracker,
+            ),
+            BlockVis::Fallback { rows } => accumulate_fallback_block(
+                ctx,
+                shape,
+                chunk,
+                &rows,
+                block_uvw.as_deref(),
+                &mut fb_w,
+                sums,
+                uvws,
+                frame_cache,
+                spec_acc,
+                buffer_tracker,
+            ),
+        }
+    };
+    if slice.len() <= chunk_rows {
+        let mut block_rows = Vec::with_capacity(slice.len());
+        let mut uvw_buf = Vec::new();
+        for chunk in slice.chunks(chunk_rows) {
+            let (block_uvw, vis) =
+                read_batch_chunk(ctx, shape, chunk, need_uvw, &mut block_rows, &mut uvw_buf)?;
+            rows_out += consume(chunk, block_uvw, vis)?;
+        }
+        return Ok(rows_out);
+    }
+    type ChunkItem<'c> = (&'c [(usize, usize)], Option<Vec<[f64; 3]>>, BlockVis);
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Result<ChunkItem<'_>, String>>(1);
+        let reader = scope.spawn(move || {
+            let mut block_rows = Vec::with_capacity(chunk_rows);
+            let mut uvw_buf = Vec::new();
+            for chunk in slice.chunks(chunk_rows) {
+                match read_batch_chunk(ctx, shape, chunk, need_uvw, &mut block_rows, &mut uvw_buf) {
+                    Ok((uvw, vis)) => {
+                        if tx.send(Ok((chunk, uvw, vis))).is_err() {
+                            return;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = tx.send(Err(err));
+                        return;
+                    }
+                }
+            }
+        });
+        let mut status = Ok(());
+        for item in rx {
+            match item {
+                Ok((chunk, uvw, vis)) => match consume(chunk, uvw, vis) {
+                    Ok(r) => rows_out += r,
+                    Err(err) => {
+                        status = Err(err);
+                        break;
+                    }
+                },
+                Err(err) => {
+                    status = Err(err);
+                    break;
+                }
+            }
+        }
+        let _ = reader.join();
+        status.map(|()| rows_out)
+    })
+}
+
+fn accumulate_batch_only(
+    ctx: &StreamCtx<'_>,
+    plan: &Plan,
+    batch: &Batch,
+) -> Result<BatchAccum, String> {
+    let shape = &plan.shapes[&batch.description];
+    let need_uvw = matches!(ctx.plot.x_axis, MsAxis::UvWave | MsAxis::UvDistance);
+    let mut frame_cache = FrameConversionCache::new(ctx.spectral.target_ref);
+    let mut buffer_tracker = None;
+    let mut sums = BatchSums::new(
+        ctx.batches_cfg(),
+        &shape.spectral,
+        shape.correlations.len(),
+        batch.groups,
+    );
+    let mut spec_acc = GroupSpectralAcc::new(
+        ctx.spectral,
+        ctx.bins.is_none(),
+        frame_cache.needs_conversion(shape.spectral.freq_source_ref),
+        batch.groups,
+        shape.spectral.bins.len(),
+    );
+    let mut uvws = need_uvw.then(|| {
+        (0..batch.groups)
+            .map(|_| TimeUvwAverage::default())
+            .collect::<Vec<_>>()
+    });
+    let rows_out = accumulate_batch_chunks(
+        ctx,
+        shape,
+        &plan.slots[batch.range.clone()],
+        need_uvw,
+        &mut sums,
+        &mut uvws,
+        &mut frame_cache,
+        &mut spec_acc,
+        &mut buffer_tracker,
+    )?;
+    Ok((rows_out, sums, uvws, spec_acc))
 }
 
 fn accumulate_direct_batch(
@@ -914,55 +794,17 @@ fn accumulate_direct_batch(
             .map(|_| TimeUvwAverage::default())
             .collect::<Vec<_>>()
     });
-    let mut row_w = RowWeightBufs::default();
-    let mut fb_w = Vec::with_capacity(shape.ncorr);
-    let mut rows_out = 0usize;
-    let slice = &plan.slots[batch.range.clone()];
-    let mut block_rows = Vec::with_capacity(STREAM_BLOCK_ROWS);
-
-    for chunk in slice.chunks(STREAM_BLOCK_ROWS) {
-        block_rows.clear();
-        block_rows.extend(chunk.iter().map(|&(slot, _)| ctx.input.row_order[slot]));
-        let block_uvw = need_uvw
-            .then(|| read_block_uvw(ctx.ms, &block_rows))
-            .transpose()?;
-        let vis = BlockVis::read(
-            ctx.ms,
-            ctx.block_cols,
-            &block_rows,
-            shape.ncorr,
-            shape.nchan,
-        )?;
-        rows_out += match vis {
-            BlockVis::Packed(packed) => accumulate_packed_block(
-                ctx,
-                shape,
-                chunk,
-                &packed,
-                block_uvw.as_deref(),
-                &mut row_w,
-                &mut sums,
-                &mut uvws,
-                frame_cache,
-                &mut spec_acc,
-                buffer_tracker,
-            )?,
-            BlockVis::Fallback { rows } => accumulate_fallback_block(
-                ctx,
-                shape,
-                chunk,
-                &rows,
-                block_uvw.as_deref(),
-                &mut fb_w,
-                &mut sums,
-                &mut uvws,
-                frame_cache,
-                &mut spec_acc,
-                buffer_tracker,
-            )?,
-        };
-    }
-
+    let rows_out = accumulate_batch_chunks(
+        ctx,
+        shape,
+        &plan.slots[batch.range.clone()],
+        need_uvw,
+        &mut sums,
+        &mut uvws,
+        frame_cache,
+        &mut spec_acc,
+        buffer_tracker,
+    )?;
     flush_direct_batch(
         ctx,
         shape,
@@ -1197,7 +1039,7 @@ fn stream_baseline_averaged_window(
             chan_count: shape.nchan,
             values: vec![0.0; shape.ncorr * shape.nchan],
         };
-        for chunk in slice.chunks(STREAM_BLOCK_ROWS) {
+        for chunk in slice.chunks(stream_block_rows(shape.ncorr, shape.nchan)) {
             block_rows.clear();
             block_rows.extend(chunk.iter().map(|&(slot, _)| ctx.input.row_order[slot]));
             let vis = BlockVis::read(
@@ -1314,31 +1156,9 @@ pub(super) fn stream(
             ));
     let use_time_projection = input.extended_derived || direct_time_projection;
     let use_time_channel = use_time_projection && avgchannel_gt1;
+    let use_direct_single = use_time_projection && !use_time_channel && !input.extended_derived;
     let need_buffer_times = input.time_bins.is_some() && spectral.need_freq_transform;
     let meta = MetaColumns::load(ms, plot, input, &spectral)?;
-    let plan = match input.time_bins {
-        Some(bins) => match Plan::new_binned(
-            ms,
-            spec,
-            input,
-            bins,
-            spectral.need_freq,
-            need_buffer_times,
-            use_time_channel,
-        )? {
-            Some(plan) => plan,
-            None => return Ok(None),
-        },
-        None => match Plan::new_bucketed(ms, spec, input, &meta, spectral.need_freq)? {
-            Some(plan) => plan,
-            None => return Ok(None),
-        },
-    };
-    if plot.x_axis == MsAxis::UvWave
-        && !has_uniform_frequency_frame_ids(ms, plan.shapes.values().map(|s| s.window))
-    {
-        return Ok(None);
-    }
     let use_operands = input.extended_derived;
     let (data_weight_kind, model_weight_kind, primary_weight_kind, row_kind, equal_channel_means) =
         if input.time_bins.is_some() {
@@ -1365,12 +1185,10 @@ pub(super) fn stream(
                 false,
             )
         };
-    let data_col = physical_data_column(ms, plot.data_column);
-    let model_col = derived.map(|_| "MODEL_DATA");
     let block_cols = BlockColumns::new(
         ms,
-        data_col,
-        model_col,
+        physical_data_column(ms, plot.data_column),
+        derived.map(|_| "MODEL_DATA"),
         &[
             data_weight_kind,
             model_weight_kind,
@@ -1402,24 +1220,125 @@ pub(super) fn stream(
         zero_invalid_weight: input.time_bins.is_some(),
         row_kind,
     };
-    let mut frame_cache = FrameConversionCache::new(spectral.target_ref);
+    let direct = if input.time_bins.is_none()
+        && !spectral.need_freq_transform
+        && !matches!(plot.x_axis, MsAxis::UvWave | MsAxis::UvDistance)
+        && !use_time_projection
+        && derived.is_none()
+    {
+        try_stream_direct_unbounded_bucketed(&ctx, spec, arrays)?
+    } else {
+        DirectOutcome::NotApplicable
+    };
+    let (panels, spectra, total_rows, total_points) = match direct {
+        DirectOutcome::Done {
+            panels,
+            spectra,
+            total_rows,
+            total_points,
+        } => (panels, spectra, total_rows, total_points),
+        DirectOutcome::Conflict => return Ok(None),
+        DirectOutcome::NotApplicable => {
+            let Some((panels, spectra, total_rows, total_points)) = stream_planned_panels(
+                &ctx,
+                spec,
+                arrays,
+                need_buffer_times,
+                use_time_channel,
+                use_direct_single,
+            )?
+            else {
+                return Ok(None);
+            };
+            (panels, spectra, total_rows, total_points)
+        }
+    };
+    let mut layout = spectral_layout(plot, input, panels, total_rows, total_points)?;
+    apply_page_header_lines(
+        &mut layout,
+        super::plotms_page_headers::lines(ms, spec, input),
+    );
+    Ok(Some(PlotMsFigureData {
+        layout,
+        clock_reference: None,
+        spectra,
+    }))
+}
+
+type PlannedPanels = (
+    Vec<super::MsScatterPanelPayload>,
+    Vec<Vec<PlotLayerData>>,
+    usize,
+    usize,
+);
+
+fn stream_planned_panels(
+    ctx: &StreamCtx<'_>,
+    spec: &MsExploreSpec,
+    arrays: &Path,
+    need_buffer_times: bool,
+    use_time_channel: bool,
+    use_direct_single: bool,
+) -> Result<Option<PlannedPanels>, String> {
+    let plot = ctx.plot;
+    let plan = match ctx.input.time_bins {
+        Some(bins) => Plan::new_binned(
+            ctx.ms,
+            spec,
+            ctx.input,
+            bins,
+            ctx.spectral.need_freq,
+            need_buffer_times,
+            use_time_channel,
+            use_direct_single,
+        )?,
+        None => Plan::new_bucketed(ctx.ms, spec, ctx.input, ctx.meta, ctx.spectral.need_freq)?,
+    };
+    let Some(plan) = plan else {
+        return Ok(None);
+    };
+    if plot.x_axis == MsAxis::UvWave
+        && !has_uniform_frequency_frame_ids(ctx.ms, plan.shapes.values().map(|s| s.window))
+    {
+        return Ok(None);
+    }
+    let mut frame_cache = FrameConversionCache::new(ctx.spectral.target_ref);
     let mut buffer_tracker =
-        need_buffer_times.then(|| BufferTimeTracker::new(input.time_bins.expect("bins")));
+        need_buffer_times.then(|| BufferTimeTracker::new(ctx.input.time_bins.expect("bins")));
     let multi = plot.color_by != MsColorAxis::None;
     let mut writer = PlotPayloadWriter::open(arrays).map_err(|e| e.to_string())?;
-    let mut panels = Vec::new();
-    let mut spectra = Vec::new();
-    let (mut total_rows, mut total_points) = (0usize, 0usize);
-
-    for (&id, batches) in &plan.panels {
+    let (mut panels, mut spectra, mut total_rows, mut total_points) =
+        (Vec::new(), Vec::new(), 0usize, 0usize);
+    for &(id, ref batches) in &plan.panels {
         let mut sink = SeriesSink::new(&mut writer, multi);
         let panel_rows = if plot.averaging.avgbaseline {
-            stream_baseline_averaged_panel(&ctx, &plan, batches, &mut sink)?
+            stream_baseline_averaged_panel(ctx, &plan, batches, &mut sink)?
+        } else if batches.len() > 1 && !need_buffer_times {
+            let computed: Result<Vec<_>, String> = batches
+                .par_iter()
+                .map(|b| accumulate_batch_only(ctx, &plan, b))
+                .collect();
+            let mut r = 0usize;
+            for (b, (rows, sums, uvws, spec_acc)) in batches.iter().zip(computed?) {
+                r += rows;
+                flush_direct_batch(
+                    ctx,
+                    &plan.shapes[&b.description],
+                    b,
+                    &sums,
+                    uvws.as_deref(),
+                    &mut frame_cache,
+                    &spec_acc,
+                    buffer_tracker.as_ref(),
+                    &mut sink,
+                )?;
+            }
+            r
         } else {
             let mut r = 0usize;
             for b in batches {
                 r += accumulate_direct_batch(
-                    &ctx,
+                    ctx,
                     &plan,
                     b,
                     &mut frame_cache,
@@ -1429,48 +1348,19 @@ pub(super) fn stream(
             }
             r
         };
-        let finalized = sink.finish()?;
-        if finalized.is_empty() {
-            continue;
-        }
-        let panel_points: usize = finalized.iter().map(|s| s.points).sum();
-        let mut panel_layers = Vec::with_capacity(finalized.len());
-        let mut panel_series = Vec::with_capacity(finalized.len());
-        for s in finalized {
-            panel_layers.push(s.layer);
-            panel_series.push(MsScatterSeries {
-                label: s.label,
-                color_group: s.color_group,
-                y_axis: plot.y_axis(),
-                y_index: 0,
-                points: s.bounds.to_vec(),
-                provenance: vec![],
-                plotms_metadata: vec![],
-                plotms_averaged_ids: None,
-                plotms_reporting_frequencies_hz: vec![],
-            });
-        }
-        let (key, label, _) =
-            iteration_group(plot.iteration.iteraxis, 0, &field, id, &windows, 0, None);
-        total_rows += panel_rows;
-        total_points += panel_points;
-        spectra.push(panel_layers);
-        panels.push(MsScatterPanelPayload {
-            key,
-            summary: format!(
-                "{label}. Rows={panel_rows} Points={panel_points} Data column={}",
-                plot.data_column
-            ),
-            label,
-            series: panel_series,
-        });
+        push_finalized_panel(
+            plot,
+            ctx.field,
+            ctx.windows,
+            id,
+            panel_rows,
+            sink.finish()?,
+            &mut panels,
+            &mut spectra,
+            &mut total_rows,
+            &mut total_points,
+        );
     }
     writer.finish().map_err(|e| e.to_string())?;
-    let mut layout = spectral_layout(plot, input, panels, total_rows, total_points)?;
-    apply_page_header_lines(&mut layout, plotms_page_headers::lines(ms, spec, input));
-    Ok(Some(PlotMsFigureData {
-        layout,
-        clock_reference: None,
-        spectra,
-    }))
+    Ok(Some((panels, spectra, total_rows, total_points)))
 }

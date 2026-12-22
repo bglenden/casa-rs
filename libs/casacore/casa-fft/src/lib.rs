@@ -791,6 +791,28 @@ impl<T: FftScalar> fmt::Debug for Fft1Many<T> {
     }
 }
 
+const fn gcd_usize(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        let rem = a % b;
+        a = b;
+        b = rem;
+    }
+    a
+}
+
+/// Positive-stride batched indices `i * stride + b * dist` (`0 <= i < transform_len`,
+/// `0 <= b < howmany`) collide iff `(dist / g) < transform_len && (stride / g) < howmany`
+/// where `g = gcd(stride, dist)`.
+const fn has_overlapping_many_layout(
+    transform_len: usize,
+    howmany: usize,
+    stride: usize,
+    dist: usize,
+) -> bool {
+    let g = gcd_usize(stride, dist);
+    dist / g < transform_len && stride / g < howmany
+}
+
 impl<T: FftScalar> Fft1Many<T> {
     /// Validate a batched 1D in-place layout (`transform_len` points per
     /// transform, `howmany` transforms, element step `stride`, batch step
@@ -809,8 +831,7 @@ impl<T: FftScalar> Fft1Many<T> {
             || [transform_len, howmany, stride, dist]
                 .into_iter()
                 .any(|v| c_int::try_from(v).is_err())
-            || (stride == 1 && howmany > 1 && dist < transform_len)
-            || (dist == 1 && transform_len > 1 && stride < howmany)
+            || has_overlapping_many_layout(transform_len, howmany, stride, dist)
         {
             return Err(FftError::InvalidShape);
         }
@@ -1218,5 +1239,63 @@ mod tests {
         assert!(Fft1Many::<f64>::with_threads(4, 2, 1, 3, 1).is_err());
         assert!(Fft1Many::<f64>::with_threads(4, 3, 2, 1, 1).is_err());
         assert!(Fft1Many::<f64>::with_threads(4, 0, 1, 4, 1).is_err());
+    }
+
+    #[test]
+    fn batched_1d_overlap_validation_matches_exhaustive_index_set_oracle() {
+        use std::collections::HashSet;
+
+        // Explicit positive-stride collision that slipped past stride==1/dist==1 checks.
+        assert_eq!(
+            Fft1Many::<f64>::with_threads(4, 2, 2, 2, 1).unwrap_err(),
+            FftError::InvalidShape
+        );
+        // Valid strided non-overlapping layouts are accepted and execute cleanly.
+        for (len, howmany, stride, dist) in [(4, 2, 2, 1), (3, 3, 2, 3), (4, 1, 2, 2), (1, 4, 2, 2)]
+        {
+            let mut fft = Fft1Many::<f64>::with_threads(len, howmany, stride, dist, 1)
+                .unwrap()
+                .with_estimated_plan();
+            let elements = (howmany - 1) * dist + (len - 1) * stride + 1;
+            let mut buf: Vec<Complex<f64>> = (0..elements)
+                .map(|i| Complex::new(i as f64 + 1.0, -(i as f64) * 0.5))
+                .collect();
+            let orig = buf.clone();
+            fft.transform(&mut buf, false).unwrap();
+            fft.transform(&mut buf, true).unwrap();
+            for b in 0..howmany {
+                for i in 0..len {
+                    let idx = b * dist + i * stride;
+                    assert!((buf[idx] / len as f64 - orig[idx]).norm() < 1e-11);
+                }
+            }
+        }
+
+        // Exhaustive oracle over all small positive parameter tuples.
+        let mut seen = HashSet::new();
+        for len in 1..=8usize {
+            for howmany in 1..=8usize {
+                for stride in 1..=8usize {
+                    for dist in 1..=8usize {
+                        seen.clear();
+                        let mut overlaps = false;
+                        'pairs: for b in 0..howmany {
+                            for i in 0..len {
+                                if !seen.insert(b * dist + i * stride) {
+                                    overlaps = true;
+                                    break 'pairs;
+                                }
+                            }
+                        }
+                        let res = Fft1Many::<f64>::with_threads(len, howmany, stride, dist, 1);
+                        assert_eq!(
+                            res.is_err(),
+                            overlaps,
+                            "len={len} howmany={howmany} stride={stride} dist={dist}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

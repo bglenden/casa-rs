@@ -72,6 +72,8 @@ struct SharedKernels {
     /// Heap address of the [`ConvolutionFunctionSet`] this store was built
     /// for, used to verify callers pass the same set across major cycles.
     cf_addr: usize,
+    /// True only when the underlying set is the canonical CASA `Spheroidal` CF.
+    is_canonical_spheroidal: bool,
     reserve: Reserve,
     state: RwLock<KernelState>,
 }
@@ -100,6 +102,7 @@ impl DeviceKernels {
     pub fn new(kernels: &dyn ConvolutionFunctionSet) -> Result<Self, OperatorError> {
         let device = Device::shared()?;
         let cf_addr = std::ptr::from_ref(kernels).cast::<()>() as usize;
+        let is_canonical_spheroidal = kernels.is_canonical_spheroidal();
         let footprint = kernels.tap_footprint();
         let reserve = Reserve {
             taps: usize::try_from(footprint.tap_bytes).expect("a kernel set's taps fit usize"),
@@ -124,6 +127,7 @@ impl DeviceKernels {
             inner: Arc::new(SharedKernels {
                 device,
                 cf_addr,
+                is_canonical_spheroidal,
                 reserve,
                 state: RwLock::new(state),
             }),
@@ -152,6 +156,10 @@ impl DeviceKernels {
         std::ptr::from_ref(cf).cast::<()>() as usize == self.inner.cf_addr
     }
 
+    pub(super) fn is_canonical_spheroidal(&self) -> bool {
+        self.inner.is_canonical_spheroidal
+    }
+
     pub(super) fn device(&self) -> &'static Device {
         self.inner.device
     }
@@ -178,6 +186,41 @@ impl DeviceKernels {
         range: Range<usize>,
         targets: &Targets<'_>,
     ) -> Result<u64, OperatorError> {
+        if range.is_empty() {
+            return Ok(0);
+        }
+        if let Some(key) = cf.uniform_key() {
+            {
+                let state = self.read_state();
+                if targets
+                    .uses()
+                    .all(|usage| state.known.contains_key(&cf.tap_id(key, usage)))
+                {
+                    return Ok(0);
+                }
+            }
+            let mut state = self
+                .inner
+                .state
+                .write()
+                .expect("metal kernel store lock poisoned");
+            let known_before = state.tables.len();
+            let device = self.inner.device;
+            let reserve = self.inner.reserve;
+            for usage in targets.uses() {
+                let id = cf.tap_id(key, usage);
+                if state.known.contains_key(&id) {
+                    continue;
+                }
+                let mut hold = CellHold::new();
+                upload_cell(&mut state, device, reserve, cf, key, usage, &mut hold)?;
+            }
+            let uploaded = (state.tables.len() - known_before) as u64;
+            if uploaded > 0 {
+                flush_new_tables(&mut state, device, reserve, known_before)?;
+            }
+            return Ok(uploaded);
+        }
         {
             let state = self.read_state();
             let mut last = None;
@@ -253,10 +296,10 @@ impl DeviceKernels {
             let mut last = None;
             pairs[range.clone()].iter().any(|pair| {
                 (0..2).any(|leg| {
-                    if pair.plane[leg] == casa_imaging_operator::NO_CELL {
+                    if pair.plane[leg] == crate::LinearCubePair::UNUSED_PLANE {
                         return false;
                     }
-                    let key = pair.cf[leg];
+                    let key = pair.cf_key(leg);
                     if last == Some(key) {
                         return false;
                     }
@@ -279,10 +322,10 @@ impl DeviceKernels {
         let reserve = self.inner.reserve;
         for pair in &pairs[range] {
             for leg in 0..2 {
-                if pair.plane[leg] == casa_imaging_operator::NO_CELL {
+                if pair.plane[leg] == crate::LinearCubePair::UNUSED_PLANE {
                     continue;
                 }
-                let key = pair.cf[leg];
+                let key = pair.cf_key(leg);
                 if last == Some(key) {
                     continue;
                 }
@@ -319,6 +362,17 @@ impl DeviceKernels {
             }
         }
         let state = self.read_state();
+        if let Some(key) = cf.uniform_key() {
+            let data_id = cf.tap_id(key, TapUse::Grid(Mode::Data));
+            let ok = data_id == cf.tap_id(key, TapUse::Grid(Mode::Psf))
+                && cf.adjoint_conjugates(key, Mode::Data, false)
+                    == cf.adjoint_conjugates(key, Mode::Psf, false)
+                && cf.adjoint_conjugates(key, Mode::Data, true)
+                    == cf.adjoint_conjugates(key, Mode::Psf, true)
+                && cf.pointing_origin_shift(key, false) == cf.pointing_origin_shift(key, true)
+                && state.known.contains_key(&data_id);
+            return Ok((ok, uploaded));
+        }
         let mut last = None;
         for block in parts {
             for placement in block.placements {

@@ -7,6 +7,7 @@
 //! pass on Metal equals the pass on the CPU, and the block predictor
 //! predicts each row as alone on the CPU and within the T0 law on Metal.
 
+mod direct_fill;
 mod domains;
 mod fixture;
 mod invariance;

@@ -12,7 +12,7 @@ use casa_core::{
     ArrayValue, ScalarValue,
     quanta::{Quantity, Unit, casacore::convert},
 };
-use casa_tables::Table;
+use casa_tables::{RequiredScalarColumnDestination, RequiredScalarColumnValuesMut, Table};
 use ndarray::{Array2, ArrayD, Ix2, Zip};
 
 use super::clip::{ClipOptions, apply_clip_array};
@@ -140,8 +140,85 @@ pub(super) fn read_clip_times(
     let plan = MsReadPlan::new(selected.len(), budget).map_err(|error| fail(error.to_string()))?;
     let mut timed = Vec::with_capacity(selected.len());
     let calibration = super::is_calibration_table(ms);
+    let mut time_vals = Vec::new();
+    let mut col_vals: [Vec<i32>; GROUP_COLUMNS.len()] = Default::default();
+    let mut use_typed = true;
     for rows in selected.chunks(plan.rows_per_block.max(1)) {
         check_cancelled(cancellation)?;
+        if use_typed {
+            let filled = {
+                let mut dests = Vec::with_capacity(GROUP_COLUMNS.len() + 1);
+                dests.push(RequiredScalarColumnDestination::new(
+                    "TIME",
+                    RequiredScalarColumnValuesMut::Float64(&mut time_vals),
+                ));
+                let [obs, arr, scan, field, ddid, ant1, ant2] = &mut col_vals;
+                dests.push(RequiredScalarColumnDestination::new(
+                    "OBSERVATION_ID",
+                    RequiredScalarColumnValuesMut::Int32(obs),
+                ));
+                if !calibration {
+                    dests.push(RequiredScalarColumnDestination::new(
+                        "ARRAY_ID",
+                        RequiredScalarColumnValuesMut::Int32(arr),
+                    ));
+                }
+                dests.push(RequiredScalarColumnDestination::new(
+                    "SCAN_NUMBER",
+                    RequiredScalarColumnValuesMut::Int32(scan),
+                ));
+                dests.push(RequiredScalarColumnDestination::new(
+                    "FIELD_ID",
+                    RequiredScalarColumnValuesMut::Int32(field),
+                ));
+                dests.push(RequiredScalarColumnDestination::new(
+                    if calibration {
+                        "SPECTRAL_WINDOW_ID"
+                    } else {
+                        "DATA_DESC_ID"
+                    },
+                    RequiredScalarColumnValuesMut::Int32(ddid),
+                ));
+                dests.push(RequiredScalarColumnDestination::new(
+                    "ANTENNA1",
+                    RequiredScalarColumnValuesMut::Int32(ant1),
+                ));
+                dests.push(RequiredScalarColumnDestination::new(
+                    "ANTENNA2",
+                    RequiredScalarColumnValuesMut::Int32(ant2),
+                ));
+                table.required_scalar_columns_for_rows_into(rows, &mut dests)
+            };
+            if filled.is_ok() {
+                if calibration {
+                    col_vals[1].clear();
+                    col_vals[1].resize(rows.len(), -1);
+                }
+                for (i, (&row, &seconds)) in rows.iter().zip(&time_vals).enumerate() {
+                    if !seconds.is_finite() {
+                        return Err(fail(format!("TIME row {row} must be a finite Double")));
+                    }
+                    let scan = col_vals[2][i];
+                    timed.push(ClipTimedRow {
+                        row,
+                        group: [
+                            col_vals[0][i],
+                            col_vals[1][i],
+                            scan,
+                            col_vals[3][i],
+                            col_vals[4][i],
+                            col_vals[5][i],
+                            col_vals[6][i],
+                        ],
+                        original_scan: scan,
+                        chunk: 0,
+                        seconds,
+                    });
+                }
+                continue;
+            }
+            use_typed = false;
+        }
         let begin = timed.len();
         for (&row, value) in rows.iter().zip(
             time.scalar_cells_owned_for_rows(rows)

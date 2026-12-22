@@ -7,7 +7,9 @@ pub(super) mod catalogue;
 #[cfg(feature = "msv4")]
 pub(super) mod creation_metadata;
 mod cursor;
+mod grid_view;
 pub(super) mod held;
+pub(in crate::observation_io) use grid_view::{GridView, NO_GRID_ROW};
 mod index;
 pub(super) mod integrations;
 mod main_rows;
@@ -1051,7 +1053,7 @@ impl Msv2Observation {
             scratch_bytes_per_sample,
             chunk_row_cache_bytes: 0,
             io_staging_bytes,
-            decode_lane_bytes: 0,
+            decode_lane_bytes: io_staging_bytes,
             times_per_batch,
             batches: if times_per_batch == 0 {
                 0

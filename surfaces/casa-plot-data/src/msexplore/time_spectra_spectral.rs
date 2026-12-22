@@ -21,6 +21,9 @@ use super::plotms_ordinates::{
 use super::plotms_time_baselines::Integration;
 use super::spectral::{mean_bin_frequency_hz, parse_frequency_frame, parse_velocity_definition};
 use super::time_spectra_columns::DerivedOp;
+pub(super) use super::time_spectra_wave::{
+    TimeSumSoa32, TimeSumSoa32Mut, push_direct_single_identity_row,
+};
 use super::{
     ChannelBin, MsAxis, MsColorAxis, MsPlotSpec, PlotMsInput, VisibilityColumnProjection,
     parse_rest_frequency_hz, selected_f64_values, selected_i32_values,
@@ -29,6 +32,211 @@ use super::{
 
 const SPEED_OF_LIGHT_KM_S: f64 = 299_792_458.0 / 1000.0;
 const MAX_FRAME_CACHE_ENTRIES: usize = 65_536;
+pub(super) const DENSE_BUCKET_LIMIT: usize = 1_048_576;
+pub(super) const DIRECT_SINGLE_ACC_BYTES: usize = 128 * 1024 * 1024;
+pub(super) const DIRECT_BUCKETED_ACC_BYTES: usize = 64 * 1024 * 1024;
+const DEFAULT_BATCH_SLOTS: usize = 1_048_576;
+
+pub(super) fn batch_slot_budget(use_time_channel: bool, use_direct_single: bool) -> usize {
+    if !use_time_channel && use_direct_single {
+        // TimeSumSoa32 uses 12.125 B/cell (97/8 B/cell).
+        ((DIRECT_SINGLE_ACC_BYTES / 97) * 8).max(1)
+    } else {
+        DEFAULT_BATCH_SLOTS
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TimeBounds {
+    min: f64,
+    max: f64,
+    non_finite: bool,
+}
+
+impl Default for TimeBounds {
+    fn default() -> Self {
+        Self {
+            min: f64::INFINITY,
+            max: f64::NEG_INFINITY,
+            non_finite: false,
+        }
+    }
+}
+
+impl TimeBounds {
+    #[inline]
+    pub(super) fn observe(&mut self, t: f64) {
+        if t.is_finite() {
+            if t < self.min {
+                self.min = t;
+            }
+            if t > self.max {
+                self.max = t;
+            }
+        } else {
+            self.non_finite = true;
+        }
+    }
+
+    pub(super) fn is_unbounded(self, avgtime: f64) -> bool {
+        if avgtime.is_infinite() && avgtime.is_sign_positive() {
+            return true;
+        }
+        avgtime.is_finite()
+            && avgtime > 0.0
+            && !self.non_finite
+            && self.min.is_finite()
+            && self.max.is_finite()
+            && (self.max - self.min + super::AVG_TIME_BUCKET_EPSILON_SECONDS) < avgtime
+    }
+}
+
+/// Dense range tracker for `(window, field?, scan?, antenna1, antenna2)` scopes.
+#[derive(Clone, Copy)]
+pub(super) struct ScopeDims {
+    active: [bool; 5],
+    bounds: [(i32, i32); 5],
+}
+
+impl ScopeDims {
+    pub(super) fn new(use_field: bool, use_scan: bool, use_baseline: bool) -> Self {
+        Self {
+            active: [true, use_field, use_scan, use_baseline, use_baseline],
+            bounds: [(i32::MAX, i32::MIN); 5],
+        }
+    }
+
+    #[inline]
+    pub(super) fn observe(&mut self, w: i32, f: i32, s: i32, a1: i32, a2: i32) {
+        let vals = [w, f, s, a1, a2];
+        for (i, &val) in vals.iter().enumerate() {
+            if self.active[i] {
+                self.bounds[i].0 = self.bounds[i].0.min(val);
+                self.bounds[i].1 = self.bounds[i].1.max(val);
+            }
+        }
+    }
+
+    pub(super) fn layout(&self) -> Option<ScopeLayout> {
+        let mut mins = [0i32; 5];
+        let mut spans = [1usize; 5];
+        let mut domain = 1usize;
+        for i in 0..5 {
+            if self.active[i] {
+                let (lo, hi) = self.bounds[i];
+                if lo > hi {
+                    return None;
+                }
+                mins[i] = lo;
+                spans[i] = usize::try_from((i64::from(hi) - i64::from(lo)).checked_add(1)?).ok()?;
+                domain = domain.checked_mul(spans[i])?;
+            }
+        }
+        Some(ScopeLayout {
+            active: self.active,
+            mins,
+            spans,
+            domain,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ScopeLayout {
+    active: [bool; 5],
+    mins: [i32; 5],
+    spans: [usize; 5],
+    pub(super) domain: usize,
+}
+
+impl ScopeLayout {
+    #[inline]
+    pub(super) fn encode(&self, w: i32, f: i32, s: i32, a1: i32, a2: i32) -> usize {
+        let vals = [w, f, s, a1, a2];
+        let mut idx = 0usize;
+        for (i, &val) in vals.iter().enumerate() {
+            let v = if self.active[i] {
+                (i64::from(val) - i64::from(self.mins[i])) as usize
+            } else {
+                0
+            };
+            idx = idx * self.spans[i] + v;
+        }
+        idx
+    }
+
+    #[inline]
+    pub(super) fn decode(&self, mut idx: usize) -> (i32, i32, i32, i32, i32) {
+        let a2i = idx % self.spans[4];
+        idx /= self.spans[4];
+        let a1i = idx % self.spans[3];
+        idx /= self.spans[3];
+        let si = idx % self.spans[2];
+        idx /= self.spans[2];
+        let fi = idx % self.spans[1];
+        idx /= self.spans[1];
+        let coord = |i: usize, off: usize| {
+            if self.active[i] {
+                (i64::from(self.mins[i]) + off as i64) as i32
+            } else {
+                0
+            }
+        };
+        (
+            coord(0, idx),
+            coord(1, fi),
+            coord(2, si),
+            coord(3, a1i),
+            coord(4, a2i),
+        )
+    }
+}
+
+pub(super) fn push_weighted_identity_row(
+    dst: &mut [WeightedSum],
+    d_row: &[Complex32],
+    f_row: &[bool],
+    n_corr: usize,
+    n_chan: usize,
+    w_row: Option<&[f32]>,
+    cal: &[f32],
+) -> bool {
+    let mut contributed = false;
+    if let Some(ws) = w_row {
+        for idx in 0..n_corr * n_chan {
+            if f_row[idx] {
+                continue;
+            }
+            contributed = true;
+            let v = d_row[idx];
+            if v.re.is_finite() && v.im.is_finite() {
+                dst[idx].push(
+                    Complex64::new(f64::from(v.re), f64::from(v.im)),
+                    f64::from(ws[idx]),
+                );
+            }
+        }
+    } else {
+        for chan in 0..n_chan {
+            let base = chan * n_corr;
+            for (corr, &w) in cal.iter().enumerate().take(n_corr) {
+                let idx = base + corr;
+                if f_row[idx] {
+                    continue;
+                }
+                contributed = true;
+                let v = d_row[idx];
+                if v.re.is_finite() && v.im.is_finite() {
+                    dst[idx].push(
+                        Complex64::new(f64::from(v.re), f64::from(v.im)),
+                        f64::from(w),
+                    );
+                }
+            }
+        }
+    }
+    contributed
+}
 
 /// Parsed spectral configuration shared across one streamed figure.
 pub(super) struct SpectralConfig {
@@ -701,6 +909,7 @@ pub(super) struct BatchSumsConfig {
 }
 
 pub(super) enum BatchSums {
+    DirectSingle(TimeSumSoa32),
     Direct(Vec<Option<TimeProjection>>),
     TimeChannel {
         slots: Vec<TimeChannelSlot>,
@@ -717,6 +926,8 @@ pub(super) enum BatchSums {
 pub(super) struct MetaColumns {
     pub(super) fields: Option<Vec<i32>>,
     pub(super) scans: Option<Vec<i32>>,
+    pub(super) ant1: Option<Vec<i32>>,
+    pub(super) ant2: Option<Vec<i32>>,
     pub(super) observations: Option<Vec<i32>>,
     pub(super) times: Option<Vec<f64>>,
     pub(super) intervals: Option<Vec<f64>>,
@@ -733,14 +944,23 @@ impl MetaColumns {
         let rows = input.row_order;
         let bucketed = input.time_bins.is_none();
         let need_buffer_times = !bucketed && spectral.need_freq_transform;
-        let need_field = bucketed
+        let inf_avgtime = plot
+            .averaging
+            .avgtime
+            .is_some_and(|t| t.is_infinite() && t.is_sign_positive());
+        let need_field = (bucketed && !plot.averaging.avgfield)
             || plot.averaging.avgbaseline
             || plot.color_by == MsColorAxis::Field
             || spectral.need_freq_transform;
-        let need_scan =
-            bucketed || plot.averaging.avgbaseline || plot.color_by == MsColorAxis::Scan;
-        let need_baseline = plot.averaging.avgbaseline;
-        let need_time = bucketed || need_baseline || need_buffer_times;
+        let need_scan = (bucketed && !plot.averaging.avgscan)
+            || plot.averaging.avgbaseline
+            || plot.color_by == MsColorAxis::Scan;
+        let need_ant1 = matches!(plot.color_by, MsColorAxis::Antenna1 | MsColorAxis::Baseline);
+        let need_ant2 = matches!(plot.color_by, MsColorAxis::Antenna2 | MsColorAxis::Baseline);
+        let need_baseline = plot.averaging.avgbaseline && !bucketed;
+        let need_time = (bucketed && (!inf_avgtime || spectral.need_freq_transform))
+            || need_baseline
+            || need_buffer_times;
         let need_intervals = need_baseline || need_buffer_times;
         Ok(Self {
             fields: need_field
@@ -748,6 +968,12 @@ impl MetaColumns {
                 .transpose()?,
             scans: need_scan
                 .then(|| selected_i32_values(table, "SCAN_NUMBER", rows))
+                .transpose()?,
+            ant1: need_ant1
+                .then(|| selected_i32_values(table, "ANTENNA1", rows))
+                .transpose()?,
+            ant2: need_ant2
+                .then(|| selected_i32_values(table, "ANTENNA2", rows))
                 .transpose()?,
             observations: need_baseline
                 .then(|| selected_i32_values(table, "OBSERVATION_ID", rows))
@@ -802,6 +1028,8 @@ impl BatchSums {
                 primary_is_observed: cfg.primary_is_observed,
                 equal_channel_means: cfg.equal_channel_means,
             }
+        } else if cfg.use_time_projection && cfg.projection.is_none() {
+            Self::DirectSingle(TimeSumSoa32::new(groups, shape.bins.len() * n_sel_corr))
         } else if cfg.use_time_projection {
             Self::Direct(vec![None; groups * shape.bins.len() * n_sel_corr])
         } else {
@@ -809,6 +1037,34 @@ impl BatchSums {
                 WeightedSum::default();
                 groups * shape.bins.len() * n_sel_corr
             ])
+        }
+    }
+
+    pub(super) fn direct_single_ref(&self) -> Option<&TimeSumSoa32> {
+        match self {
+            Self::DirectSingle(slots) => Some(slots),
+            _ => None,
+        }
+    }
+
+    pub(super) fn direct_single_mut(&mut self) -> Option<TimeSumSoa32Mut<'_>> {
+        match self {
+            Self::DirectSingle(slots) => Some(slots.as_mut_view()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn direct_mut(&mut self) -> Option<&mut [Option<TimeProjection>]> {
+        match self {
+            Self::Direct(slots) => Some(slots.as_mut_slice()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn weighted_mut(&mut self) -> Option<&mut [WeightedSum]> {
+        match self {
+            Self::Weighted(slots) => Some(slots.as_mut_slice()),
+            _ => None,
         }
     }
 
@@ -857,6 +1113,19 @@ impl BatchSums {
                 };
                 let idx = (group * *total_bin_channels + flat_ch) * *sc + corr_idx;
                 slots[idx].push(obs32, w_data, m32, w_model, primary_weight);
+            }
+            Self::DirectSingle(sums) => {
+                let sample = match derived {
+                    Some(op) => op.combine_pre_average(obs, model.expect("derived cell has model")),
+                    None => obs,
+                };
+                let cell = bin_idx * n_sel_corr + corr_idx;
+                sums.push_cell(
+                    group,
+                    cell,
+                    Complex32::new(sample.re as f32, sample.im as f32),
+                    w_data,
+                );
             }
             Self::Direct(sums) => {
                 let offset = (group * n_bins + bin_idx) * n_sel_corr + corr_idx;
@@ -916,6 +1185,9 @@ impl BatchSums {
     ) -> Option<f64> {
         let offset = (group * shape.bins.len() + bin_idx) * n_sel_corr + corr_idx;
         match self {
+            Self::DirectSingle(sums) => {
+                sums.project_cell(group, bin_idx * n_sel_corr + corr_idx, axis)
+            }
             Self::Direct(sums) => sums[offset].as_ref().and_then(|s| s.project(axis)),
             Self::Weighted(sums) => sums[offset].project(axis, zero_invalid_weight),
             Self::TimeChannel {
@@ -950,3 +1222,122 @@ impl BatchSums {
         }
     }
 }
+
+pub(super) struct BucketCols<'a> {
+    pub(super) ids: &'a [i32],
+    pub(super) flags: &'a [bool],
+    pub(super) ant1: &'a [i32],
+    pub(super) ant2: &'a [i32],
+    pub(super) fields: Option<&'a [i32]>,
+    pub(super) scans: Option<&'a [i32]>,
+    pub(super) times: Option<&'a [f64]>,
+}
+
+impl BucketCols<'_> {
+    #[inline]
+    pub(super) fn field(&self, slot: usize) -> i32 {
+        self.fields.map_or(0, |v| v[slot])
+    }
+
+    #[inline]
+    pub(super) fn scan(&self, slot: usize) -> i32 {
+        self.scans.map_or(0, |v| v[slot])
+    }
+
+    pub(super) fn for_each_valid(
+        &self,
+        dd_info: &[Option<(i32, usize)>],
+        mut f: impl FnMut(usize, usize, i32),
+    ) {
+        for (slot, &id) in self.ids.iter().enumerate() {
+            if !self.flags[slot]
+                && id >= 0
+                && let Some(&(w, _)) = dd_info.get(id as usize).and_then(Option::as_ref)
+            {
+                f(slot, id as usize, w);
+            }
+        }
+    }
+}
+
+pub(super) fn eligible(ms: &MeasurementSet, plot: &MsPlotSpec, input: &PlotMsInput<'_>) -> bool {
+    let derived = DerivedOp::from_column(plot.data_column);
+    let avgchannel_gt1 = plot.averaging.avgchannel.is_some_and(|w| w > 1);
+    let has_freqframe = plot
+        .transforms
+        .freqframe
+        .as_deref()
+        .is_some_and(|v| !v.trim().is_empty());
+    let x_ok_for_freqframe =
+        !has_freqframe || matches!(plot.x_axis, MsAxis::Frequency | MsAxis::Velocity);
+    let common = plot.averaging.avgtime.is_some()
+        && input.phasecenter.is_none()
+        && input.pointing.is_none()
+        && (!input.extended_derived || (derived.is_some() && input.time_bins.is_some()))
+        && input.additional_ordinates.is_empty()
+        && input.secondary_y_data_column.is_none()
+        && !input.prefer_float_data
+        && input.raw_symbols.is_none_or(|s| s.unflagged && !s.flagged)
+        && plot.y_axes.len() == 1
+        && matches!(
+            plot.y_axis(),
+            MsAxis::Amplitude | MsAxis::Phase | MsAxis::Real | MsAxis::Imaginary
+        )
+        && super::time_spectra_columns::is_streamable_column(ms, plot.data_column, input)
+        && plot
+            .iteration
+            .iteraxis
+            .is_none_or(|a| a == super::MsIterationAxis::SpectralWindow)
+        && !plot.averaging.scalar
+        && !plot.averaging.avgantenna
+        && !plot.averaging.avgspw
+        && x_ok_for_freqframe
+        && !(input.time_bins.is_none() && avgchannel_gt1 && derived.is_some());
+    if !common {
+        return false;
+    }
+    if plot.averaging.avgbaseline {
+        let spans = plot.averaging.avgscan || plot.averaging.avgfield;
+        let mode_ok = input.time_bins.is_some() || (spans && derived.is_none());
+        return !input.extended_derived
+            && mode_ok
+            && !avgchannel_gt1
+            && !has_freqframe
+            && matches!(plot.x_axis, MsAxis::Channel | MsAxis::Frequency)
+            && matches!(
+                plot.color_by,
+                MsColorAxis::None | MsColorAxis::Correlation | MsColorAxis::SpectralWindow
+            );
+    }
+    let color_ok = match plot.color_by {
+        MsColorAxis::None
+        | MsColorAxis::Correlation
+        | MsColorAxis::SpectralWindow
+        | MsColorAxis::Antenna1
+        | MsColorAxis::Antenna2
+        | MsColorAxis::Baseline => true,
+        MsColorAxis::Field => !plot.averaging.avgfield,
+        MsColorAxis::Scan => !plot.averaging.avgscan,
+        _ => false,
+    };
+    if !color_ok {
+        return false;
+    }
+    if input.time_bins.is_some() {
+        matches!(
+            plot.x_axis,
+            MsAxis::Channel
+                | MsAxis::Frequency
+                | MsAxis::Velocity
+                | MsAxis::UvWave
+                | MsAxis::UvDistance
+        )
+    } else {
+        matches!(
+            plot.x_axis,
+            MsAxis::Channel | MsAxis::Frequency | MsAxis::Velocity
+        )
+    }
+}
+
+pub(super) use super::time_spectra_wave::{for_each_meta_chunk, order_groups_by_panel};

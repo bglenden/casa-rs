@@ -145,25 +145,108 @@ pub fn inventory(
             losses.push(Loss::SigmaDerived);
         }
     } else {
-        msv2(source, catalogue, destination, &mut losses)?;
+        let ms = crate::MeasurementSet::open_retained_read(source).map_err(storage)?;
+        msv2_on(source, &ms, catalogue, destination, None, &mut losses)?;
     }
     losses.sort();
     losses.dedup();
     Ok(losses)
 }
 
-/// The most [`inventory`] holds reading an MSv2 of `catalogue`: a block of
-/// MAIN's row keys, and a block of `FLAG_CATEGORY` cells of three
-/// categories (casacore's `FLAG_CMD`, `ORIGINAL` and `USER`) of its widest
-/// partition.
-pub(super) fn scan_bytes(catalogue: &Catalogue) -> usize {
-    let keys = ROW_CHUNK * (size_of::<usize>() + size_of::<bool>() + 2 * size_of::<i32>());
+/// Inventory losses for an already-open [`crate::observation_io::Msv2Observation`],
+/// reusing its table handle and opening-index `ARRAY_ID` summary.
+pub(super) fn inventory_msv2(
+    source: &Path,
+    observation: &crate::observation_io::Msv2Observation,
+    groups: &[String],
+    destination: Store,
+) -> Result<Vec<Loss>, ObservationError> {
+    let catalogue = observation.catalogue();
+    let mut losses = Vec::new();
+    if destination == Store::Msv4
+        && catalogue
+            .sources
+            .iter()
+            .flat_map(|source| &source.records)
+            .any(|record| record.model.is_some())
+    {
+        losses.push(Loss::Column("SOURCE SOURCE_MODEL".into()));
+    }
+    for entry in &catalogue.partitions {
+        for group in &entry.data_groups {
+            let loss = Loss::DataGroup(group.name.clone());
+            if !groups.contains(&group.name) && !losses.contains(&loss) {
+                losses.push(loss);
+            }
+        }
+    }
+    let positive_array_id = positive_array_id(observation);
+    msv2_on(
+        source,
+        observation.measurement_set(),
+        catalogue,
+        destination,
+        positive_array_id,
+        &mut losses,
+    )?;
+    losses.sort();
+    losses.dedup();
+    Ok(losses)
+}
+
+fn positive_array_id(observation: &crate::observation_io::Msv2Observation) -> Option<bool> {
+    let ids = observation.catalogue().partition_ids();
+    if ids
+        .iter()
+        .any(|&id| observation.array_id(id).is_some_and(|array| array > 0))
+    {
+        Some(true)
+    } else if ids.iter().all(|&id| observation.array_id(id).is_some()) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Transient scan buffer bound for [`inventory_msv2`] when targeting an MSv2.
+pub(super) fn msv2_scan_bytes(observation: &crate::observation_io::Msv2Observation) -> usize {
+    let array_bytes = if positive_array_id(observation).is_none() {
+        ROW_CHUNK * (size_of::<usize>() + size_of::<i32>())
+    } else {
+        0
+    };
+    let has_categories = observation
+        .measurement_set()
+        .main_table()
+        .schema()
+        .is_some_and(|schema| schema.contains_column("FLAG_CATEGORY"));
+    let categories = if has_categories {
+        category_scan_bytes(observation.catalogue())
+    } else {
+        0
+    };
+    array_bytes.max(categories)
+}
+
+fn category_scan_bytes(catalogue: &Catalogue) -> usize {
     let widest = |each: fn(&casa_observation::PartitionEntry) -> usize| {
         catalogue.partitions.iter().map(each).max().unwrap_or(0)
     };
     let cell = widest(|entry| entry.frequencies_hz.len() * entry.correlations.len());
-    let categories = CATEGORY_CHUNK * (3 * cell + size_of::<Option<casa_core::ArrayValue>>());
-    keys.max(categories)
+    let cells = CATEGORY_CHUNK * (3 * cell + size_of::<Option<casa_core::ArrayValue>>());
+    let shapes = CATEGORY_SHAPE_CHUNK
+        * (size_of::<usize>() + size_of::<Option<Vec<usize>>>() + 3 * size_of::<usize>());
+    cells.max(shapes)
+}
+
+/// The most [`inventory`] holds reading an MSv2 of `catalogue`: a block of
+/// MAIN's row keys, and a block of `FLAG_CATEGORY` cells of three
+/// categories (casacore's `FLAG_CMD`, `ORIGINAL` and `USER`) of its widest
+/// partition.
+#[allow(dead_code)]
+pub(super) fn scan_bytes(catalogue: &Catalogue) -> usize {
+    let keys = ROW_CHUNK * (size_of::<usize>() + size_of::<bool>() + 2 * size_of::<i32>());
+    keys.max(category_scan_bytes(catalogue))
 }
 
 /// The antennas of `catalogue` that no partition's baselines name, as a
@@ -270,15 +353,16 @@ const UNCARRIED_SUBTABLES: &[SubtableId] = &[
 /// Rows of `FLAG_ROW` read at a time.
 const ROW_CHUNK: usize = 1 << 18;
 
-fn msv2(
+fn msv2_on(
     source: &Path,
+    ms: &crate::MeasurementSet,
     catalogue: &Catalogue,
     destination: Store,
+    positive_array_id: Option<bool>,
     losses: &mut Vec<Loss>,
 ) -> Result<(), ObservationError> {
-    let ms = crate::MeasurementSet::open_retained_read(source).map_err(storage)?;
-    refuse_polynomial_fields(&ms, catalogue, destination)?;
-    ephemeris_tables(source, &ms, catalogue, destination, losses)?;
+    refuse_polynomial_fields(ms, catalogue, destination)?;
+    ephemeris_tables(source, ms, catalogue, destination, losses)?;
     let main = ms.main_table();
     let columns: Vec<String> = main
         .schema()
@@ -317,9 +401,9 @@ fn msv2(
             "WEIGHT (the row summary beside WEIGHT_SPECTRUM)".to_string(),
         ));
     }
-    main_keys(main, destination, losses)?;
+    main_keys(main, destination, positive_array_id, losses)?;
     let reads = crate::observation_io::msv2::catalogue::feed_reads(&catalogue.partitions);
-    if crate::observation_io::msv2::catalogue::read_feeds(&ms)?
+    if crate::observation_io::msv2::catalogue::read_feeds(ms)?
         .varying(&reads)
         .is_some()
     {
@@ -329,9 +413,9 @@ fn msv2(
                 .to_string(),
         ));
     }
-    subtables(&ms, destination, losses)?;
+    subtables(ms, destination, losses)?;
     if destination == Store::Msv2 {
-        super::preservation::inventory(&ms, losses);
+        super::preservation::inventory(ms, losses);
     }
     Ok(())
 }
@@ -454,46 +538,88 @@ fn ephemeris_tables(
 fn main_keys(
     main: &casa_tables::Table,
     destination: Store,
+    positive_array_id: Option<bool>,
     losses: &mut Vec<Loss>,
 ) -> Result<(), ObservationError> {
     let rows = main.row_count();
+    let mut array = positive_array_id.unwrap_or(false);
+    if destination == Store::Msv2 {
+        if positive_array_id.is_none() {
+            let mut arrays = Vec::new();
+            let mut chunk = Vec::new();
+            for start in (0..rows).step_by(ROW_CHUNK) {
+                chunk.clear();
+                chunk.extend(start..rows.min(start + ROW_CHUNK));
+                arrays.clear();
+                let mut destinations = [RequiredScalarColumnDestination::new(
+                    "ARRAY_ID",
+                    RequiredScalarColumnValuesMut::Int32(&mut arrays),
+                )];
+                main.required_scalar_columns_for_rows_into(&chunk, &mut destinations)
+                    .map_err(storage)?;
+                if arrays.iter().any(|id| *id > 0) {
+                    array = true;
+                    break;
+                }
+            }
+        }
+        if array {
+            losses.push(Loss::Column("ARRAY_ID".to_string()));
+        }
+        return Ok(());
+    }
     let (mut flags, mut arrays, mut processors) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut flagged, mut array, mut processor) = (false, false, false);
+    let (mut flagged, mut processor) = (false, false);
     for start in (0..rows).step_by(ROW_CHUNK) {
         let chunk: Vec<usize> = (start..rows.min(start + ROW_CHUNK)).collect();
         flags.clear();
-        arrays.clear();
         processors.clear();
-        let mut destinations = [
-            RequiredScalarColumnDestination::new(
-                "FLAG_ROW",
-                RequiredScalarColumnValuesMut::Bool(&mut flags),
-            ),
-            RequiredScalarColumnDestination::new(
-                "ARRAY_ID",
-                RequiredScalarColumnValuesMut::Int32(&mut arrays),
-            ),
-            RequiredScalarColumnDestination::new(
-                "PROCESSOR_ID",
-                RequiredScalarColumnValuesMut::Int32(&mut processors),
-            ),
-        ];
-        main.required_scalar_columns_for_rows_into(&chunk, &mut destinations)
-            .map_err(storage)?;
+        if positive_array_id.is_none() {
+            arrays.clear();
+            let mut destinations = [
+                RequiredScalarColumnDestination::new(
+                    "FLAG_ROW",
+                    RequiredScalarColumnValuesMut::Bool(&mut flags),
+                ),
+                RequiredScalarColumnDestination::new(
+                    "ARRAY_ID",
+                    RequiredScalarColumnValuesMut::Int32(&mut arrays),
+                ),
+                RequiredScalarColumnDestination::new(
+                    "PROCESSOR_ID",
+                    RequiredScalarColumnValuesMut::Int32(&mut processors),
+                ),
+            ];
+            main.required_scalar_columns_for_rows_into(&chunk, &mut destinations)
+                .map_err(storage)?;
+            array |= arrays.iter().any(|id| *id > 0);
+        } else {
+            let mut destinations = [
+                RequiredScalarColumnDestination::new(
+                    "FLAG_ROW",
+                    RequiredScalarColumnValuesMut::Bool(&mut flags),
+                ),
+                RequiredScalarColumnDestination::new(
+                    "PROCESSOR_ID",
+                    RequiredScalarColumnValuesMut::Int32(&mut processors),
+                ),
+            ];
+            main.required_scalar_columns_for_rows_into(&chunk, &mut destinations)
+                .map_err(storage)?;
+        }
         flagged |= flags.iter().any(|flag| *flag);
-        array |= arrays.iter().any(|id| *id > 0);
         processor |= processors.iter().any(|id| *id > 0);
-        if flagged && array && processor {
+        if flagged && (positive_array_id.is_some() || array) && processor {
             break;
         }
     }
-    if flagged && destination == Store::Msv4 {
+    if flagged {
         losses.push(Loss::RowFlags);
     }
     if array {
         losses.push(Loss::Column("ARRAY_ID".to_string()));
     }
-    if processor && destination == Store::Msv4 {
+    if processor {
         losses.push(Loss::Column("PROCESSOR_ID".to_string()));
     }
     Ok(())
@@ -579,6 +705,9 @@ fn subtables(
 /// 32,768 channels and 4 correlations are about 100 MB).
 const CATEGORY_CHUNK: usize = 256;
 
+/// Rows of `FLAG_CATEGORY` whose metadata shapes are probed at once.
+const CATEGORY_SHAPE_CHUNK: usize = 4096;
+
 /// Whether MAIN's `FLAG_CATEGORY` holds categories: a defined cell with
 /// elements in any row. The first and last rows are read first, since
 /// writers usually fill the column whole or leave it undefined throughout.
@@ -588,6 +717,52 @@ fn flag_categories_held(main: &casa_tables::Table) -> Result<bool, ObservationEr
         return Ok(false);
     }
     let column = main.column_accessor("FLAG_CATEGORY").map_err(storage)?;
+    if let Ok(edge_shapes) = column.array_shapes_uncached(&[0, rows - 1]) {
+        if edge_shapes
+            .iter()
+            .flatten()
+            .any(|shape| !shape.is_empty() && !shape.contains(&0))
+        {
+            return Ok(true);
+        }
+        let mut chunk = Vec::with_capacity(CATEGORY_SHAPE_CHUNK.min(rows));
+        let mut shape_fallback = None;
+        for start in (1..rows.saturating_sub(1)).step_by(CATEGORY_SHAPE_CHUNK) {
+            chunk.clear();
+            chunk.extend(start..(rows - 1).min(start + CATEGORY_SHAPE_CHUNK));
+            match column.array_shapes_uncached(&chunk) {
+                Ok(shapes) => {
+                    if shapes
+                        .iter()
+                        .flatten()
+                        .any(|shape| !shape.is_empty() && !shape.contains(&0))
+                    {
+                        return Ok(true);
+                    }
+                }
+                Err(_) => {
+                    shape_fallback = Some(start);
+                    break;
+                }
+            }
+        }
+        let Some(fallback_start) = shape_fallback else {
+            return Ok(false);
+        };
+        let held = |chunk: &[usize]| {
+            column
+                .array_cells_owned_uncached(chunk)
+                .map(|cells| cells.iter().flatten().any(|cell| !cell.is_empty()))
+                .map_err(storage)
+        };
+        for start in (fallback_start..rows.saturating_sub(1)).step_by(CATEGORY_CHUNK) {
+            let chunk: Vec<usize> = (start..(rows - 1).min(start + CATEGORY_CHUNK)).collect();
+            if held(&chunk)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
     // Uncached: the inventory then reads FLAG_ROW from the lazy table.
     let held = |chunk: &[usize]| {
         column
@@ -783,5 +958,67 @@ mod tests {
             error.contains("accept rowflags, tables to convert anyway"),
             "{error}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inventory_msv2_reuses_array_id_summary_and_scans_only_when_mixed() {
+        use crate::MeasurementSet;
+        use crate::observation_io::Msv2Observation;
+        use casa_core::{ScalarValue, Value};
+
+        let make = |dir: &Path, arrays: &[i32]| {
+            let path = dir.join("input.ms");
+            let mut request = casa_simulation::synthetic::ObservationRequest::vla_ppdisk(
+                dir.join("unused.fits"),
+                &path,
+                casa_simulation::synthetic::tutorial_vla_a_antennas(),
+            );
+            request.duration_seconds = 10.0;
+            request.integration_seconds = 10.0;
+            request.predict_model = false;
+            request.spectral_windows[0].channel_count = 2;
+            request.spectral_windows[0].channel_width_hz = 1.0e6;
+            casa_simulation::synthetic::generate_unflagged(&request).expect("generate ms");
+            let mut ms = MeasurementSet::open(&path).expect("open");
+            let rows = ms.main_table().row_count();
+            for (row, &array) in (0..rows).zip(arrays.iter().cycle()) {
+                ms.main_table_mut()
+                    .row_accessor_mut()
+                    .set_cell(row, "ARRAY_ID", Value::Scalar(ScalarValue::Int32(array)))
+                    .expect("set array id");
+            }
+            ms.save().expect("save");
+            path
+        };
+
+        let root = tempfile::tempdir().expect("tempdir");
+        for (name, arrays, expected_summary, expect_loss) in [
+            ("all-zero", &[0][..], Some(false), false),
+            ("all-two", &[2][..], Some(true), true),
+            ("mixed-nonpos", &[-1, 0][..], None, false),
+            ("mixed-pos", &[0, 1][..], None, true),
+        ] {
+            let dir = root.path().join(name);
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            let path = make(&dir, arrays);
+            let obs = Msv2Observation::open(&path).expect("open obs");
+            assert_eq!(positive_array_id(&obs), expected_summary, "{name}");
+            let found = inventory_msv2(&path, &obs, &["base".to_string()], Store::Msv2)
+                .expect("inventory_msv2");
+            assert_eq!(
+                found.contains(&Loss::Column("ARRAY_ID".to_string())),
+                expect_loss,
+                "{name}: {found:?}"
+            );
+            assert!(
+                !found.contains(&Loss::RowFlags),
+                "Store::Msv2 must not report FLAG_ROW loss"
+            );
+            assert!(
+                !found.contains(&Loss::Column("PROCESSOR_ID".to_string())),
+                "Store::Msv2 must not report PROCESSOR_ID loss"
+            );
+        }
     }
 }

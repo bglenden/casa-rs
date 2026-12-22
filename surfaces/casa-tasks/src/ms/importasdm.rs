@@ -49,7 +49,7 @@ fn options(task: &TaskInvocation<'_>) -> Result<ImportOptions, TaskFailure> {
     let flag_backup = task.flag("flagbackup")?;
     if flag_backup {
         return Err(TaskFailure::validation(
-            "the eager ASDM profile requires flagbackup=False until #644",
+            "the eager ASDM profile requires flagbackup=False until #2841",
         )
         .at("flagbackup"));
     }

@@ -225,6 +225,7 @@ impl MeasurementSetWritePlan {
             tiled_column_buffer_bytes: resources.tiled_column_buffer_bytes,
             data_bands,
             selected_rows: Vec::new(),
+            skip_create_source_copy: false,
             columns,
             array_columns: Vec::new(),
             array_column_memory_budget_bytes: 0,
@@ -344,6 +345,7 @@ impl MeasurementSetWritePlan {
             tiled_column_buffer_bytes: fixed_io_bytes,
             data_bands: 1,
             selected_rows,
+            skip_create_source_copy: false,
             columns,
             array_columns: Vec::new(),
             array_column_memory_budget_bytes: 0,
@@ -519,6 +521,7 @@ impl MeasurementSetWritePlan {
             tiled_column_buffer_bytes: 0,
             data_bands: 1,
             selected_rows: Vec::new(),
+            skip_create_source_copy: false,
             columns,
             array_columns,
             array_column_memory_budget_bytes,
@@ -535,6 +538,16 @@ impl MeasurementSetWritePlan {
                 column.tile_shape = Some(shape_for_column(&column.name));
             }
         }
+        self
+    }
+
+    /// Skip copying `create_source_column` payload when the session overwrites
+    /// every row and channel of the newly created column.
+    ///
+    /// Partial-row selections always preserve source-column cloning.
+    #[doc(hidden)]
+    pub fn with_skip_create_source_copy(mut self, skip: bool) -> Self {
+        self.skip_create_source_copy = skip;
         self
     }
 }

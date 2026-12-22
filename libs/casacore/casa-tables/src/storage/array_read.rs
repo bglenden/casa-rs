@@ -159,6 +159,33 @@ impl CompositeStorage {
         channel_count: usize,
         destination: SelectedArray2DCellsMut<'_>,
     ) -> Result<Option<SelectedArray2DShape>, StorageError> {
+        let mut session = tiled_stman::TileReadSession::default();
+        self.fill_array_column_rows_2d_channel_range_typed_from_plain_with_session(
+            table_path,
+            table_dat,
+            read_metadata,
+            column,
+            selected_rows,
+            channel_start,
+            channel_count,
+            destination,
+            &mut session,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fill_array_column_rows_2d_channel_range_typed_from_plain_with_session(
+        &self,
+        table_path: &Path,
+        table_dat: &TableDatContents,
+        read_metadata: &TiledReadMetadata,
+        column: &str,
+        selected_rows: &[usize],
+        channel_start: usize,
+        channel_count: usize,
+        destination: SelectedArray2DCellsMut<'_>,
+        session: &mut tiled_stman::TileReadSession,
+    ) -> Result<Option<SelectedArray2DShape>, StorageError> {
         let request = SelectedArray2DChannelRead {
             column,
             selected_rows,
@@ -171,7 +198,153 @@ impl CompositeStorage {
             read_metadata,
             request,
             destination,
+            session,
         )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fill_array_column_rows_2d_channel_range_slice_from_plain_with_session(
+        &self,
+        table_path: &Path,
+        table_dat: &TableDatContents,
+        read_metadata: &TiledReadMetadata,
+        column: &str,
+        selected_rows: &[usize],
+        channel_start: usize,
+        channel_count: usize,
+        destination: tiled_stman::RowChannelSliceMut<'_>,
+        session: &mut tiled_stman::TileReadSession,
+    ) -> Result<Option<SelectedArray2DShape>, StorageError> {
+        let desc_idx = table_dat
+            .table_desc
+            .columns
+            .iter()
+            .position(|desc| desc.col_name == column)
+            .ok_or_else(|| {
+                StorageError::FormatMismatch(format!("array column '{column}' not found"))
+            })?;
+        if !table_dat.table_desc.columns[desc_idx].is_array {
+            return Err(StorageError::FormatMismatch(format!(
+                "column '{column}' is not an array column"
+            )));
+        }
+        if table_dat
+            .column_set
+            .data_managers
+            .iter()
+            .any(|dm| is_virtual_engine(&dm.type_name))
+        {
+            return Err(StorageError::FormatMismatch(format!(
+                "typed selected 2-D channel reads do not support virtual columns in table containing '{column}'"
+            )));
+        }
+        let dm_seq_nr = table_dat
+            .column_set
+            .columns
+            .iter()
+            .find(|entry| entry.original_name == column)
+            .ok_or_else(|| {
+                StorageError::FormatMismatch(format!(
+                    "array column '{column}' missing ColumnSet binding"
+                ))
+            })?
+            .dm_seq_nr;
+        let dm = table_dat
+            .column_set
+            .data_managers
+            .iter()
+            .find(|dm| dm.seq_nr == dm_seq_nr)
+            .ok_or_else(|| {
+                StorageError::FormatMismatch(format!(
+                    "array column '{column}' missing data manager {dm_seq_nr}"
+                ))
+            })?;
+        let bound_cols: Vec<(usize, &_)> = table_dat
+            .column_set
+            .columns
+            .iter()
+            .enumerate()
+            .filter(|(_, pc)| pc.dm_seq_nr == dm.seq_nr)
+            .collect();
+        match selected_cells::channel_read_footprint(&dm.type_name) {
+            SelectedReadFootprint::Streamed => {
+                tiled_stman::fill_tiled_column_rows_2d_channel_range_slice_with_session(
+                    table_path,
+                    read_metadata,
+                    dm,
+                    &table_dat.table_desc,
+                    &bound_cols,
+                    desc_idx,
+                    selected_rows,
+                    channel_start,
+                    channel_count,
+                    destination,
+                    session,
+                )
+            }
+            SelectedReadFootprint::WholeCells => {
+                let reader = self.whole_cell_read(table_path, table_dat, column, selected_rows);
+                match destination {
+                    tiled_stman::RowChannelSliceMut::Bool(slice) => {
+                        let mut buf = Vec::new();
+                        let shape = reader.fill_2d(
+                            channel_start,
+                            channel_count,
+                            SelectedArray2DCellsMut::RowChannelBool(&mut buf),
+                        )?;
+                        if shape.is_some() {
+                            if buf.len() != slice.len() {
+                                return Err(StorageError::FormatMismatch(format!(
+                                    "typed selected 2-D slice length {} != {} for column '{column}'",
+                                    slice.len(),
+                                    buf.len()
+                                )));
+                            }
+                            slice.copy_from_slice(&buf);
+                        }
+                        Ok(shape)
+                    }
+                    tiled_stman::RowChannelSliceMut::Float32(slice) => {
+                        let mut buf = Vec::new();
+                        let shape = reader.fill_2d(
+                            channel_start,
+                            channel_count,
+                            SelectedArray2DCellsMut::RowChannelFloat32(&mut buf),
+                        )?;
+                        if shape.is_some() {
+                            if buf.len() != slice.len() {
+                                return Err(StorageError::FormatMismatch(format!(
+                                    "typed selected 2-D slice length {} != {} for column '{column}'",
+                                    slice.len(),
+                                    buf.len()
+                                )));
+                            }
+                            slice.copy_from_slice(&buf);
+                        }
+                        Ok(shape)
+                    }
+                    tiled_stman::RowChannelSliceMut::Complex32(slice) => {
+                        let mut buf = Vec::new();
+                        let shape = reader.fill_2d(
+                            channel_start,
+                            channel_count,
+                            SelectedArray2DCellsMut::RowChannelComplex32(&mut buf),
+                        )?;
+                        if shape.is_some() {
+                            if buf.len() != slice.len() {
+                                return Err(StorageError::FormatMismatch(format!(
+                                    "typed selected 2-D slice length {} != {} for column '{column}'",
+                                    slice.len(),
+                                    buf.len()
+                                )));
+                            }
+                            slice.copy_from_slice(&buf);
+                        }
+                        Ok(shape)
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn load_array_column_rows_1d_typed_with_row_hint(
@@ -239,6 +412,29 @@ impl CompositeStorage {
         selected_rows: &[usize],
         destination: SelectedArray1DCellsMut<'_>,
     ) -> Result<SelectedArray1DShape, StorageError> {
+        let mut session = tiled_stman::TileReadSession::default();
+        self.fill_array_column_rows_1d_typed_from_plain_with_session(
+            table_path,
+            table_dat,
+            read_metadata,
+            column,
+            selected_rows,
+            destination,
+            &mut session,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fill_array_column_rows_1d_typed_from_plain_with_session(
+        &self,
+        table_path: &Path,
+        table_dat: &TableDatContents,
+        read_metadata: &TiledReadMetadata,
+        column: &str,
+        selected_rows: &[usize],
+        destination: SelectedArray1DCellsMut<'_>,
+        session: &mut tiled_stman::TileReadSession,
+    ) -> Result<SelectedArray1DShape, StorageError> {
         let request = SelectedArray1DRead {
             column,
             selected_rows,
@@ -249,6 +445,7 @@ impl CompositeStorage {
             read_metadata,
             request,
             destination,
+            session,
         )
     }
 }
@@ -905,6 +1102,7 @@ impl CompositeStorage {
         read_metadata: &TiledReadMetadata,
         request: SelectedArray2DChannelRead<'_>,
         destination: SelectedArray2DCellsMut<'_>,
+        session: &mut tiled_stman::TileReadSession,
     ) -> Result<Option<SelectedArray2DShape>, StorageError> {
         let column = request.column;
         let desc_idx = table_dat
@@ -961,7 +1159,7 @@ impl CompositeStorage {
             .collect();
         match selected_cells::channel_read_footprint(&dm.type_name) {
             SelectedReadFootprint::Streamed => {
-                tiled_stman::fill_tiled_column_rows_2d_channel_range_typed(
+                tiled_stman::fill_tiled_column_rows_2d_channel_range_typed_with_session(
                     table_path,
                     read_metadata,
                     dm,
@@ -972,6 +1170,7 @@ impl CompositeStorage {
                     request.channel_start,
                     request.channel_count,
                     destination,
+                    session,
                 )
             }
             SelectedReadFootprint::WholeCells => self
@@ -1045,12 +1244,14 @@ impl CompositeStorage {
         match dm.type_name.as_str() {
             "IncrementalStMan" => {
                 let mut values = Vec::new();
+                let mut session = tiled_stman::TileReadSession::default();
                 let shape = self.fill_plain_array_column_rows_1d_typed(
                     table_path,
                     table_dat,
                     read_metadata,
                     request,
                     SelectedArray1DCellsMut::Float64(&mut values),
+                    &mut session,
                 )?;
                 Ok(SelectedArray1DCells::Float64(
                     crate::table::SelectedArray1D::new(shape.row_count, shape.axis0_count, values),
@@ -1087,6 +1288,7 @@ impl CompositeStorage {
         read_metadata: &TiledReadMetadata,
         request: SelectedArray1DRead<'_>,
         mut destination: SelectedArray1DCellsMut<'_>,
+        session: &mut tiled_stman::TileReadSession,
     ) -> Result<SelectedArray1DShape, StorageError> {
         let column = request.column;
         let desc_idx = table_dat
@@ -1170,7 +1372,7 @@ impl CompositeStorage {
                 })
             }
             "TiledColumnStMan" | "TiledShapeStMan" => {
-                if let Some(shape) = tiled_stman::fill_tiled_column_rows_1d_typed(
+                if let Some(shape) = tiled_stman::fill_tiled_column_rows_1d_typed_with_session(
                     table_path,
                     read_metadata,
                     dm,
@@ -1179,6 +1381,7 @@ impl CompositeStorage {
                     desc_idx,
                     request.selected_rows,
                     destination.reborrow(),
+                    session,
                 )? {
                     Ok(shape)
                 } else {

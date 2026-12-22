@@ -79,14 +79,14 @@ fn the_mosaic_sets_cells_differ_in_support_but_share_it_across_modes() {
             .weight_taps(key, &mut hold)
             .expect("mosaic weight taps")
             .half_support();
-        assert_eq!(
-            (psf, prediction, weight),
-            (imaging, imaging, imaging),
-            "{key:?}"
+        assert_eq!((psf, prediction), (imaging, imaging), "{key:?}");
+        assert!(
+            weight[0] >= imaging[0] && weight[1] >= imaging[1],
+            "{key:?}: weight {weight:?} < imaging {imaging:?}"
         );
         assert_eq!(
             cf.placement_half_support(key, &mut hold),
-            imaging,
+            [imaging[0].max(weight[0]), imaging[1].max(weight[1])],
             "{key:?}"
         );
         eprintln!("mosaic {key:?}: half support {imaging:?}");
@@ -1185,9 +1185,10 @@ fn refused_before_the_device(defer: bool) {
     } else {
         metal
     };
-    // 3,001 samples are two ring sub-blocks of 1,501 and 1,500 (`SPLIT = 2`);
-    // the one misplaced sample (anchored left of the tile) sits in the second,
-    // so the panic comes after the first sub-block is committed.
+    // 32,769 samples exceed NO_SPLIT_MAX_SAMPLES (32,768), so `SPLIT = 2`
+    // splits into ring sub-blocks of 16,385 and 16,384; the one misplaced
+    // sample (anchored left of the tile) sits in the second, so the panic
+    // comes after the first sub-block is committed.
     let tile = region(&operator);
     let [nx, ny] = operator.geometry().grid_shape();
     let outside = Tile {
@@ -1195,9 +1196,9 @@ fn refused_before_the_device(defer: bool) {
         shape: [nx / 4, ny / 3],
     };
     let keys = Kernels::Spheroidal.keys();
-    let mut placed = placements(&operator, &keys, tile, 3_000, 1, &mut rng);
+    let mut placed = placements(&operator, &keys, tile, 32_768, 1, &mut rng);
     placed.insert(
-        2_500,
+        20_000,
         placements(&operator, &keys, outside, 1, 1, &mut rng)[0],
     );
     let buffer = block(&placed, &mut rng);
@@ -1230,7 +1231,7 @@ fn refused_before_the_device(defer: bool) {
     // the tile already holds exactly their samples.
     let mut committed = SampleBuffer::new(2);
     let whole = buffer.block();
-    for sample in 0..1_501 {
+    for sample in 0..16_385 {
         committed.push(
             whole.placements[sample],
             whole.values_of(sample),

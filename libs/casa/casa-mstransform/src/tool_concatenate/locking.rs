@@ -83,7 +83,14 @@ pub(super) struct InputTables {
 
 impl InputTables {
     pub(super) fn capture(root: &Path) -> MsResult<(Self, Table)> {
-        let main = Table::open(TableOptions::new(root))?;
+        Self::capture_with_main(root, Table::open(TableOptions::new(root))?)
+    }
+
+    pub(super) fn capture_readonly(root: &Path) -> MsResult<(Self, Table)> {
+        Self::capture_with_main(root, casa_ms::held_subtable_reader(root)?)
+    }
+
+    fn capture_with_main(root: &Path, main: Table) -> MsResult<(Self, Table)> {
         let mut result = Self {
             subtables: BTreeMap::new(),
             calibration: BTreeMap::new(),
