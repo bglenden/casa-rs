@@ -943,18 +943,26 @@ Linux x86_64 with glibc 2.17 or newer. Use a native interpreter with
 <p>Tasks that perform astronomical conversions also need a measures data tree; see
 <a href="#measures-data-and-antenna-configurations">Measures data and antenna configurations</a>.</p>
 <h2 id="install-a-python-wheel">Install a Python wheel<a class="headerlink" href="#install-a-python-wheel" title="Permanent link">&para;</a></h2>
-<p>These commands install the published
-<a href="https://github.com/bglenden/casa-rs/releases/tag/v1.1.0-rc1">1.1 RC1</a>
-wheel in a new environment.</p>
-<div class="codehilite"><pre><span></span><code>python3.12<span class="w"> </span>-m<span class="w"> </span>venv<span class="w"> </span>~/venvs/casars-1.1-rc1
-<span class="nb">source</span><span class="w"> </span>~/venvs/casars-1.1-rc1/bin/activate
+<p>These commands install the
+<a href="https://github.com/bglenden/casa-rs/releases/tag/v1.1.0">1.1.0</a>
+wheel in a new environment. Pip selects the wheel for your platform.</p>
+<div class="codehilite"><pre><span></span><code>python3.12<span class="w"> </span>-m<span class="w"> </span>venv<span class="w"> </span>~/venvs/casars-1.1.0
+<span class="nb">source</span><span class="w"> </span>~/venvs/casars-1.1.0/bin/activate
 python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--prefer-binary<span class="w"> </span>--only-binary<span class="o">=</span>casa-rs-python<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--find-links<span class="w"> </span>https://github.com/bglenden/casa-rs/releases/expanded_assets/v1.1.0-rc1<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span><span class="s1">'casa-rs-python==1.1.0rc1'</span>
-python<span class="w"> </span>-c<span class="w"> </span><span class="s1">'import casars; print(casars.__version__)'</span>
+<span class="w">  </span>--find-links<span class="w"> </span>https://github.com/bglenden/casa-rs/releases/expanded_assets/v1.1.0<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="s1">'casa-rs-python==1.1.0'</span>
+python<span class="w"> </span>-c<span class="w"> </span><span class="s1">'import casars; print(casars.__version__, casars.__file__)'</span>
 </code></pre></div>
 
+<p>Check that the version is <code>1.1.0</code> and the path is inside the new environment.
+For plotting, use <code>'casa-rs-python[plot]==1.1.0'</code> in the same install command.
+Set up <a href="#measures-data-and-antenna-configurations">measures data</a> before
+running tasks that need astronomical conversions.</p>
 <h3 id="switch-versions-and-roll-back">Switch versions and roll back<a class="headerlink" href="#switch-versions-and-roll-back" title="Permanent link">&para;</a></h3>
+<p>GitHub removes superseded RC downloads when a newer candidate or the
+final release of the same version is published. Keep the wheel if you
+need that exact build. The original <a href="https://github.com/bglenden/casa-rs/tags">Git tags</a>
+remain available for <a href="#build-from-source">source builds</a>.</p>
 <p>Keep your previous environment and data. Use a separate environment
 for each version and try tasks on copies of your data. To switch back,
 run <code>deactivate</code>, reactivate your previous environment and verify the
@@ -969,10 +977,10 @@ start from its current template and copy over the settings you need.</p>
 (for example <code>casa-tables</code>, <code>casa-ms</code>, <code>casa-images</code>, <code>casa-calibration</code>, or
 <code>casa-imaging</code>).</p>
 <p>The crates are not published on crates.io yet. Use Git dependencies pinned to
-a tag or commit, or <code>path</code> dependencies against a local checkout. For 1.1 RC1,
+a tag or commit, or <code>path</code> dependencies against a local checkout. For 1.1.0,
 you can pin to its tag in <code>Cargo.toml</code>.</p>
 <div class="codehilite"><pre><span></span><code><span class="k">[dependencies]</span>
-<span class="n">casa-tables</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">git</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"https://github.com/bglenden/casa-rs"</span><span class="p">,</span><span class="w"> </span><span class="n">tag</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"v1.1.0-rc1"</span><span class="w"> </span><span class="p">}</span>
+<span class="n">casa-tables</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">git</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"https://github.com/bglenden/casa-rs"</span><span class="p">,</span><span class="w"> </span><span class="n">tag</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"v1.1.0"</span><span class="w"> </span><span class="p">}</span>
 </code></pre></div>
 
 <p>Use <a href="https://rustup.rs/">Rust</a> at least as recent as the workspace

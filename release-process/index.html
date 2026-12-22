@@ -789,6 +789,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#retire-superseded-release-candidates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Retire superseded release candidates
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#promote-the-rc-to-final" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -840,7 +851,7 @@
 
 <h1 id="release-process">Release process<a class="headerlink" href="#release-process" title="Permanent link">&para;</a></h1>
 <p>Truth class: normative
-Last reality check: 2026-12-16
+Last reality check: 2026-12-20
 Verification: just docs-check</p>
 <h2 id="define-the-release-scope-and-milestone">Define the release scope and milestone<a class="headerlink" href="#define-the-release-scope-and-milestone" title="Permanent link">&para;</a></h2>
 <p>Before feature freeze, record the public Python and CLI interfaces, MSv2 and
@@ -1171,6 +1182,34 @@ guide in a clean virtual environment and verify the Python package version
 and download source. If publishing to PyPI, also test a clean wheel-only
 install of the published release. Record the
 published checks in the release PR or milestone.</p>
+<h2 id="retire-superseded-release-candidates">Retire superseded release candidates<a class="headerlink" href="#retire-superseded-release-candidates" title="Permanent link">&para;</a></h2>
+<p>The GitHub Releases page lists stable releases and active candidates.
+Publishing <code>v1.2.3-rc10</code> retires RC1 through RC9 of <strong>1.2.3</strong>. Publishing
+<code>v1.2.3</code> retires every RC of that version. Other versions, stable releases,
+drafts and immutable releases stay in place. Update active installation
+examples and links to the replacement before retiring a candidate.</p>
+<p>The <a href="https://github.com/bglenden/casa-rs/blob/main/.github/workflows/retire-rcs.yml">retirement workflow</a> runs from
+the default branch after a successful Python Release tag run or a direct
+publication. It checks the replacement tag, release type, nine uploaded
+assets and GitHub’s SHA-256 values. For a receipt it also checks the commit,
+bundle digest and any pinned RC commit. A missing or inconsistent replacement
+stops cleanup. Before each deletion it rechecks the live replacement and
+the old release ID. It deletes only the superseded GitHub release and its
+assets, then verifies that the original Git tag still resolves.</p>
+<p>Use the following commands from <code>main</code> with an authenticated GitHub CLI
+to check a publication and preview cleanup. If publication was incomplete
+or automatic cleanup failed, resolve the cause and repeat the preview.
+Run the second command with <code>--apply</code> to finish pending deletions.</p>
+<div class="codehilite"><pre><span></span><code>python3<span class="w"> </span>scripts/release_candidate.py<span class="w"> </span>published<span class="w"> </span>v1.2.3
+python3<span class="w"> </span>scripts/retire_release_candidates.py<span class="w"> </span>v1.2.3
+</code></pre></div>
+
+<p>The published check uses the preserved Git tags and GitHub asset metadata.
+It works after the RC downloads and rehearsal artifacts are gone. Keep the
+independent public download and install checks above. For historical links
+use the original source tag (<code>/tree/v1.2.3-rc1</code>), commit, or qualification
+record. Retired download URLs stop working. A source rebuild can produce
+different bytes.</p>
 <h2 id="promote-the-rc-to-final">Promote the RC to final<a class="headerlink" href="#promote-the-rc-to-final" title="Permanent link">&para;</a></h2>
 <p>Use this path after the owner accepts a published RC and the
 <a href="#review-fixes-on-later-branches">review of later branches</a> is complete.
@@ -1211,16 +1250,19 @@ test inputs and configuration remain applicable.</p>
    Reuse the qualifying RC's workspace tests, coverage, C++ interop,
    CASA, tutorial and performance evidence. Record any reruns.
 4. Follow <a href="#tag-and-publish">the same approval and publication steps</a>
-   with <code>--rc "$RC"</code> and the tested final artifacts. Retain the published
-   RC unchanged. Close the milestone once its required issues and public
-   verification are complete.</p>
+   with <code>--rc "$RC"</code> and the tested final artifacts. Keep the RC published
+   through final qualification. After final publication, follow
+   <a href="#retire-superseded-release-candidates">RC retirement</a>. Retain the tag,
+   receipt and qualification evidence. Close the milestone once its required
+   issues and public verification are complete.</p>
 <h2 id="respond-to-a-broken-public-release">Respond to a broken public release<a class="headerlink" href="#respond-to-a-broken-public-release" title="Permanent link">&para;</a></h2>
 <p>Stop promotion of an affected candidate. Record the affected versions and
 workflows, advise users which version to use, and give the rollback instructions
 in the release notes or an advisory. If the affected version is on PyPI, consider
 <a href="https://docs.pypi.org/project-management/yanking/">yanking it</a> when it is broken,
-uninstallable, or unsafe. Treat published tags and assets as immutable. Publish
-the fix in a new candidate or patch and verify its published artifacts.</p>
+uninstallable, or unsafe. Never move a published tag or replace
+an asset in place. Publish the fix in a new candidate or patch and verify
+its published artifacts.</p>
 <h2 id="maintain-the-release-series">Maintain the release series<a class="headerlink" href="#maintain-the-release-series" title="Permanent link">&para;</a></h2>
 <p>Land fixes on <code>main</code> and backport the relevant commits through pull requests
 to the existing release branch. Keep patches compatible with the series.

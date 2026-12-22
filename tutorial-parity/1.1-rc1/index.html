@@ -664,6 +664,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Run one guide">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#antennae-band-7-on-the-110-tag" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Antennae Band 7 on the 1.1.0 tag
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -763,14 +780,14 @@
 
 <h1 id="comparing-the-11-guides-with-casa">Comparing the 1.1 guides with CASA<a class="headerlink" href="#comparing-the-11-guides-with-casa" title="Permanent link">&para;</a></h1>
 <p>Truth class: current descriptive
-Last reality check: 2026-12-18
+Last reality check: 2026-12-22
 Verification: just docs-check</p>
-<p>The <a href="https://github.com/bglenden/casa-rs/tree/v1.1.0-rc1/tutorials">tutorial index</a>
+<p>The <a href="https://github.com/bglenden/casa-rs/tree/v1.1.0/tutorials">tutorial index</a>
 links all 27 executable scripts: the 20 Phase-1.0 scripts selected from
 <a href="https://github.com/bglenden/casa-rs/pull/2802">#2802</a> and refined in
 <a href="https://github.com/bglenden/casa-rs/pull/2805">#2805</a>, plus the 7
 Phase-1.1 scripts added under <a href="https://github.com/bglenden/casa-rs/issues/2769">#2769</a>.
-The 30-entry <a href="https://github.com/bglenden/casa-rs/blob/v1.1.0-rc1/tools/tutorial-parity/registry.json">registry</a>
+The 30-entry <a href="https://github.com/bglenden/casa-rs/blob/v1.1.0/tools/tutorial-parity/registry.json">registry</a>
 also records one pending guide (<code>vla_leda44055_hi21cm_line</code>, tracked in
 <a href="https://github.com/bglenden/casa-rs/issues/173">#173</a> and
 <a href="https://github.com/bglenden/casa-rs/issues/2769">#2769</a>, which requires an
@@ -779,8 +796,8 @@ runtime) and two <code>reference_only</code> entries with no executable dataset
 (<code>alma_renormalization</code>, tracked in
 <a href="https://github.com/bglenden/casa-rs/issues/166">#166</a> as an ALMA
 Pipeline-only procedure, and <code>sim_corruptions_tool</code>, conceptual
-simulator-tool pseudocode). The tests below consume a checkout at the
-candidate revision and an installed rehearsal or release package.</p>
+simulator-tool pseudocode). The tests below consume a checkout of
+<code>v1.1.0</code> and the matching Python package.</p>
 <h2 id="run-one-guide">Run one guide<a class="headerlink" href="#run-one-guide" title="Permanent link">&para;</a></h2>
 <p>Use a native Python environment with the wheel and plotting dependencies,
 a separate CASA 6.7.6.14 Python interpreter with <code>casatools</code> and
@@ -812,10 +829,16 @@ python3<span class="w"> </span><span class="s2">"</span><span class="nv">$runner
 
 <p>The disk simulation uses a repository fixture. For public archives, add
 <code>--download</code> on the first run. The
-<a href="https://github.com/bglenden/casa-rs/blob/v1.1.0-rc1/tools/tutorial-parity/registry.json">registry</a>
+<a href="https://github.com/bglenden/casa-rs/blob/v1.1.0/tools/tutorial-parity/registry.json">registry</a>
 gives the URL and expected content for each input. Keep the cache separate
 from the work directory. Reusing a work directory replaces that guide's
 previous products. Never supply an observation directory as workspace.</p>
+<h3 id="antennae-band-7-on-the-110-tag">Antennae Band 7 on the 1.1.0 tag<a class="headerlink" href="#antennae-band-7-on-the-110-tag" title="Permanent link">&para;</a></h3>
+<p>The unversioned NRAO archive URL in this tag returns HTTP 404. For an empty
+cache, <a href="https://github.com/bglenden/casa-rs/blob/eb092747a2aed5d8a7d8f8145851776beb634eb3/docs/tutorial-parity/artifacts/1.1-rc1/README.md#reproducing-antennae-band-7">stage the verified archive</a>
+before using <code>--download</code>. Set <code>DATA_ROOT</code> to the same directory you pass to
+<code>--data-root</code>. The staging commands use the versioned NRAO URL and check the
+size and SHA-256 of the data used for the comparison.</p>
 <h2 id="qualify-the-set">Qualify the set<a class="headerlink" href="#qualify-the-set" title="Permanent link">&para;</a></h2>
 <p>Replace <code>--run sim_alma_ppdisk</code> with <code>--all-implemented</code> (all 27
 executable scripts) or supply explicit IDs in batches. The larger VLA runs
@@ -863,7 +886,7 @@ long-term archive storage):</p>
 <h2 id="what-the-development-runs-establish">What the development runs establish<a class="headerlink" href="#what-the-development-runs-establish" title="Permanent link">&para;</a></h2>
 <p>These observations summarize the paired development runs for the 27
 implemented scripts; see the
-<a href="https://github.com/bglenden/casa-rs/blob/codex/1.1-rc1-evidence/docs/tutorial-parity/artifacts/1.1-rc1/comparison.md">1.1 RC1 tutorial comparison report</a>
+<a href="https://github.com/bglenden/casa-rs/blob/eb092747a2aed5d8a7d8f8145851776beb634eb3/docs/tutorial-parity/artifacts/1.1-rc1/comparison.md">1.1 RC1 tutorial comparison report</a>
 and release PR for the candidate SHA, installed-wheel runs, and the
 decision on each remaining difference.</p>
 <h3 id="phase-10-guides-20-scripts">Phase 1.0 guides (20 scripts)<a class="headerlink" href="#phase-10-guides-20-scripts" title="Permanent link">&para;</a></h3>
