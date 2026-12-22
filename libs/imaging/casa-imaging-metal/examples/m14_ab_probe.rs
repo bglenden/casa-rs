@@ -29,7 +29,6 @@ mod mac {
     use num_complex::Complex32;
 
     const SIDE_3C129: usize = 5832;
-    const SIDE_MOSAIC: usize = 616;
     const WARMUP: usize = 1;
     const ITERS: usize = 3;
     const MIB: u64 = 1024 * 1024;
@@ -247,83 +246,6 @@ mod mac {
         }
     }
 
-    fn make_samples(
-        side: usize,
-        count: usize,
-        ngroups: u16,
-        ramped: bool,
-        radial_pow: f64,
-        w_pow: f64,
-        seed: u64,
-    ) -> SampleBuffer {
-        let mut rng = Rng::new(seed);
-        let inc = 1e-4_f64;
-        let cell_uv = 1.0 / (side as f64 * inc);
-        let max_uv = (side as f64 * 0.43) * cell_uv;
-        let mut buf = SampleBuffer::new(2);
-        let tracks = 128usize;
-        let mut track_r = Vec::with_capacity(tracks);
-        let mut track_ecc = Vec::with_capacity(tracks);
-        let mut track_w = Vec::with_capacity(tracks);
-        for i in 0..tracks {
-            let frac = (i as f64 + 0.5) / tracks as f64;
-            let r = max_uv * (0.015 + 0.985 * frac.powf(radial_pow));
-            let ecc = 0.6 + 0.35 * ((i % 7) as f64 / 6.0);
-            let w_sign = if i % 2 == 0 { 1.0 } else { -1.0 };
-            let g = (frac.powf(w_pow) * (usize::from(ngroups) - 1) as f64)
-                .round()
-                .clamp(0.0, (usize::from(ngroups) - 1) as f64) as u16;
-            track_r.push(r);
-            track_ecc.push(ecc);
-            track_w.push((w_sign * (1.0 + frac * 100.0), g));
-        }
-        for i in 0..count {
-            let tr = i % tracks;
-            let ha = (i / tracks) as f64 * (std::f64::consts::TAU / (count / tracks).max(1) as f64);
-            let u = track_r[tr] * ha.cos() + rng.signed() * cell_uv * 2.0;
-            let v = track_r[tr] * track_ecc[tr] * ha.sin() + rng.signed() * cell_uv * 2.0;
-            let (w, g_base) = track_w[tr];
-            let group = if ngroups == 1 {
-                0
-            } else if ramped {
-                (i % usize::from(ngroups)) as u16
-            } else {
-                let jitter = (rng.next_u64() % 5) as i32 - 2;
-                (i32::from(g_base) + jitter).clamp(0, i32::from(ngroups) - 1) as u16
-            };
-            let spectral = rng.signed() as f32 * 0.25;
-            let gradient = if ramped {
-                [rng.signed() as f32 * 0.12, rng.signed() as f32 * 0.12]
-            } else {
-                [0.0, 0.0]
-            };
-            let values = [
-                Complex32::new(rng.signed() as f32 * 2.0, rng.signed() as f32 * 2.0),
-                Complex32::new(rng.signed() as f32 * 2.0, rng.signed() as f32 * 2.0),
-            ];
-            let weights = [
-                (rng.unit() as f32 + 0.2) * 1.5,
-                (rng.unit() as f32 + 0.2) * 1.5,
-            ];
-            buf.push(
-                Placement {
-                    u,
-                    v,
-                    w,
-                    phase: 0.0,
-                    plane: 0,
-                    spectral,
-                    cf: CfKey::new(group, 0),
-                    gradient,
-                    prediction_w_positive: w > 0.0,
-                },
-                &values,
-                &weights,
-            );
-        }
-        buf
-    }
-
     fn grid_nrms(actual: &[Complex32], expected: &[Complex32]) -> f64 {
         let mut err_sq = 0.0_f64;
         let mut ref_sq = 0.0_f64;
@@ -344,7 +266,7 @@ mod mac {
     enum OpMode {
         Mc1DataPsf,
         Mc2Residual,
-        Mc6ResidualOut,
+        Mc6PredictAndGrid,
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -353,10 +275,11 @@ mod mac {
         kernels: &DeviceKernels,
         model: &casa_imaging_operator::PreparedModelGrids,
         samples: &SampleBuffer,
+        cell_indices: &[u32],
         mode: OpMode,
         tuning: MetalTuning,
         acc: &mut casa_imaging_operator::GridAccumulator,
-        out_buf: &mut [Complex32],
+        native_out: Option<&casa_imaging_operator::DeviceNativeCells>,
         baseline: Option<&[Complex32]>,
     ) -> (f64, StageStats, f64) {
         let blk = samples.block();
@@ -390,16 +313,16 @@ mod mac {
                             )
                             .unwrap();
                     }
-                    OpMode::Mc6ResidualOut => {
+                    OpMode::Mc6PredictAndGrid => {
                         backend
-                            .apply_parts(
+                            .predict_and_grid_residual(
                                 &[blk],
+                                &[cell_indices],
                                 op.cf(),
-                                Work::ResidualGrid {
-                                    model,
-                                    acc,
-                                    residual_out: Some(&mut *out_buf),
-                                },
+                                model,
+                                acc,
+                                native_out.expect("native_out for Mc6PredictAndGrid"),
+                                None,
                             )
                             .unwrap();
                     }
@@ -424,19 +347,71 @@ mod mac {
         (wall_ms, stats, nrms)
     }
 
-    fn all_off() -> MetalTuning {
-        MetalTuning {
-            tile_dim: 0,
-            tile_threshold_bytes: u64::MAX,
-            slc_wave_bytes: 5 * MIB,
-            fine_bucket_min_len: usize::MAX,
-            enable_cache_tap: false,
-            enable_ilv46: false,
-            enable_uint_addr: false,
+    /// Generate high-contention VLA inner-UV ring samples: 70% concentrated in
+    /// `[0.004, 0.055] * max_uv` across 24 tight inner tracks (small `w`) and
+    /// 30% on outer arms up to `max_uv`.
+    fn make_vla_inner_ring_samples(
+        side: usize,
+        count: usize,
+        npol: usize,
+        ngroups: u16,
+        seed: u64,
+    ) -> SampleBuffer {
+        let mut rng = Rng::new(seed);
+        let inc = 1e-4_f64;
+        let cell_uv = 1.0 / (side as f64 * inc);
+        let max_uv = (side as f64 * 0.43) * cell_uv;
+        let mut buf = SampleBuffer::new(npol);
+        for i in 0..count {
+            let inner = (i % 10) < 7;
+            let (frac, r_min, r_span, track_n) = if inner {
+                (((i % 24) as f64 + 0.5) / 24.0, 0.004, 0.051, 24usize)
+            } else {
+                (((i % 48) as f64 + 0.5) / 48.0, 0.06, 0.94, 48usize)
+            };
+            let tr = i % track_n;
+            let r = max_uv * (r_min + r_span * frac * frac);
+            let ecc = 0.65 + 0.3 * ((tr % 5) as f64 / 4.0);
+            let ha =
+                (i / track_n) as f64 * (std::f64::consts::TAU / (count / track_n).max(1) as f64);
+            let u = r * ha.cos() + rng.signed() * cell_uv * 1.5;
+            let v = r * ecc * ha.sin() + rng.signed() * cell_uv * 1.5;
+            let w_sign = if tr % 2 == 0 { 1.0 } else { -1.0 };
+            let w = w_sign * (1.0 + frac * 100.0);
+            let group = if ngroups == 1 {
+                0
+            } else if inner {
+                let g_max = (ngroups / 4).max(1);
+                ((rng.next_u64() % u64::from(g_max)) as u16).min(ngroups - 1)
+            } else {
+                let g = (frac * (usize::from(ngroups) - 1) as f64).round() as u16;
+                g.min(ngroups - 1)
+            };
+            let spectral = rng.signed() as f32 * 0.25;
+            let values: Vec<Complex32> = (0..npol)
+                .map(|_| Complex32::new(rng.signed() as f32 * 2.0, rng.signed() as f32 * 2.0))
+                .collect();
+            let weights: Vec<f32> = (0..npol).map(|_| (rng.unit() as f32 + 0.2) * 1.5).collect();
+            buf.push(
+                Placement {
+                    u,
+                    v,
+                    w,
+                    phase: 0.0,
+                    plane: 0,
+                    spectral,
+                    cf: CfKey::new(group, 0),
+                    gradient: [0.0, 0.0],
+                    prediction_w_positive: w > 0.0,
+                },
+                &values,
+                &weights,
+            );
         }
+        buf
     }
 
-    fn run_3c129_skew() {
+    fn run_3c129_inner_ring_single_pass_ab() {
         let supports_98: Vec<u16> = (0..98)
             .map(|p| {
                 let s = 9 + (p * 100) / 97;
@@ -457,314 +432,220 @@ mod mac {
         let model = op
             .prepare_model_half_plane(&make_sparse_model(&op, 2), ModelPrescale::Unit)
             .unwrap();
-        // Realistic inner-UV / small-w distribution matching `147/154_3c129` (~60 ms/65K).
-        for (label, radial_pow, w_pow) in [
-            ("3c129_tight_core_r4_w4.5", 4.0, 4.5),
-            ("3c129_med_r2.8_w3.5", 2.8, 3.5),
+        let samples = make_vla_inner_ring_samples(SIDE_3C129, 524_288, 2, 98, 0x173);
+        let cell_indices: Vec<u32> = (0..samples.len() as u32).collect();
+        let native_out = MetalBackend::native_cells(samples.len() * 2).unwrap();
+        let kernels = DeviceKernels::new(op.cf()).unwrap();
+        let mut acc = MetalBackend::accumulator(layout.clone()).unwrap();
+
+        let base = MetalTuning {
+            tile_dim: 0,
+            tile_threshold_bytes: 32 * MIB,
+            slc_wave_bytes: u64::MAX,
+            fine_bucket_min_len: 4096,
+            enable_cache_tap: false,
+            enable_ilv28: false,
+            enable_ilv46: false,
+            enable_uint_addr: true,
+            enable_svd_spheroidal: false,
+        };
+        let configs = vec![
+            ("untiled_ilv46=0", base),
+            (
+                "t256_w5",
+                MetalTuning {
+                    tile_dim: 256,
+                    slc_wave_bytes: 5 * MIB,
+                    ..base
+                },
+            ),
+            (
+                "t256_wMAX",
+                MetalTuning {
+                    tile_dim: 256,
+                    ..base
+                },
+            ),
+            (
+                "t384_wMAX",
+                MetalTuning {
+                    tile_dim: 384,
+                    ..base
+                },
+            ),
+            (
+                "t512_wMAX",
+                MetalTuning {
+                    tile_dim: 512,
+                    ..base
+                },
+            ),
+            (
+                "t1024_wMAX",
+                MetalTuning {
+                    tile_dim: 1024,
+                    ..base
+                },
+            ),
+        ];
+
+        println!(
+            "\n=== 3c129_inner_ring_524k (ilv46=0, single-pass FC_TILED, tile_shape={:?}) ===",
+            layout.tile().shape
+        );
+        for (mname, mode) in [
+            ("MC1_SpreadDataPsf", OpMode::Mc1DataPsf),
+            ("MC2_Residual_1pass", OpMode::Mc2Residual),
+            ("MC6_PredictAndGrid", OpMode::Mc6PredictAndGrid),
         ] {
-            let samples = make_samples(SIDE_3C129, 200_000, 98, false, radial_pow, w_pow, 0x154);
-            let kernels = DeviceKernels::new(op.cf()).unwrap();
-            let mut acc = MetalBackend::accumulator(layout.clone()).unwrap();
-            let mut out_buf = vec![Complex32::default(); samples.len() * 2];
-
-            let off = all_off();
-            let ui = MetalTuning {
-                enable_uint_addr: true,
-                enable_ilv46: true,
-                ..off
-            };
-            let uif4 = MetalTuning {
-                fine_bucket_min_len: 4096,
-                ..ui
-            };
-            let configs = vec![
-                ("(a) all_off", off),
-                ("(c) +uint+ilv46", ui),
-                ("(d) +fine4096", uif4),
-                (
-                    "t256_w5",
-                    MetalTuning {
-                        tile_dim: 256,
-                        tile_threshold_bytes: 32 * MIB,
-                        slc_wave_bytes: 5 * MIB,
-                        ..uif4
-                    },
-                ),
-                (
-                    "t256_w8",
-                    MetalTuning {
-                        tile_dim: 256,
-                        tile_threshold_bytes: 32 * MIB,
-                        slc_wave_bytes: 8 * MIB,
-                        ..uif4
-                    },
-                ),
-                (
-                    "t256_w16",
-                    MetalTuning {
-                        tile_dim: 256,
-                        tile_threshold_bytes: 32 * MIB,
-                        slc_wave_bytes: 16 * MIB,
-                        ..uif4
-                    },
-                ),
-                (
-                    "t256_w32",
-                    MetalTuning {
-                        tile_dim: 256,
-                        tile_threshold_bytes: 32 * MIB,
-                        slc_wave_bytes: 32 * MIB,
-                        ..uif4
-                    },
-                ),
-                (
-                    "t256_wMAX",
-                    MetalTuning {
-                        tile_dim: 256,
-                        tile_threshold_bytes: 32 * MIB,
-                        slc_wave_bytes: u64::MAX,
-                        ..uif4
-                    },
-                ),
-                (
-                    "t384_w16",
-                    MetalTuning {
-                        tile_dim: 384,
-                        tile_threshold_bytes: 32 * MIB,
-                        slc_wave_bytes: 16 * MIB,
-                        ..uif4
-                    },
-                ),
-                (
-                    "t512_w16",
-                    MetalTuning {
-                        tile_dim: 512,
-                        tile_threshold_bytes: 32 * MIB,
-                        slc_wave_bytes: 16 * MIB,
-                        ..uif4
-                    },
-                ),
-                (
-                    "t512_wMAX",
-                    MetalTuning {
-                        tile_dim: 512,
-                        tile_threshold_bytes: 32 * MIB,
-                        slc_wave_bytes: u64::MAX,
-                        ..uif4
-                    },
-                ),
-                (
-                    "t1024_wMAX",
-                    MetalTuning {
-                        tile_dim: 1024,
-                        tile_threshold_bytes: 32 * MIB,
-                        slc_wave_bytes: u64::MAX,
-                        ..uif4
-                    },
-                ),
-                (
-                    "ct2k_untiled",
-                    MetalTuning {
-                        enable_cache_tap: true,
-                        ..uif4
-                    },
-                ),
-            ];
-
-            println!("\n=== {label} (tile_shape={:?}) ===", layout.tile().shape);
-            for (mname, mode) in [
-                ("MC1_SpreadDataPsf", OpMode::Mc1DataPsf),
-                ("MC2_Residual", OpMode::Mc2Residual),
-                ("MC6_ResidualOut", OpMode::Mc6ResidualOut),
-            ] {
-                println!("  -- {mname} --");
-                println!(
-                    "  {:<16} {:>9} {:>9} {:>9} {:>9} {:>10}",
-                    "config", "wall_ms", "gpu_ms", "prep_ms", "fold_ms", "nrms"
+            println!("  -- {mname} --");
+            println!(
+                "  {:<18} {:>9} {:>9} {:>9} {:>9} {:>10}",
+                "config", "wall_ms", "gpu_ms", "prep_ms", "fold_ms", "nrms"
+            );
+            let mut baseline = None;
+            for &(cname, tuning) in &configs {
+                let (wall, st, nrms) = bench_one(
+                    &op,
+                    &kernels,
+                    &model,
+                    &samples,
+                    &cell_indices,
+                    mode,
+                    tuning,
+                    &mut acc,
+                    Some(&native_out),
+                    baseline.as_deref(),
                 );
-                let mut baseline = None;
-                for &(cname, tuning) in &configs {
-                    let (wall, st, nrms) = bench_one(
-                        &op,
-                        &kernels,
-                        &model,
-                        &samples,
-                        mode,
-                        tuning,
-                        &mut acc,
-                        &mut out_buf,
-                        baseline.as_deref(),
-                    );
-                    if baseline.is_none() {
-                        baseline = Some(GridScalar::cells(acc.storage()).to_vec());
-                    }
-                    println!(
-                        "  {:<16} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>10.2e}",
-                        cname,
-                        wall,
-                        st.gpu_work_s * 1e3,
-                        st.prepare_s * 1e3,
-                        st.gpu_fold_s * 1e3,
-                        nrms
-                    );
+                if baseline.is_none() {
+                    baseline = Some(GridScalar::cells(acc.storage()).to_vec());
                 }
+                println!(
+                    "  {:<18} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>10.2e}",
+                    cname,
+                    wall,
+                    st.gpu_work_s * 1e3,
+                    st.prepare_s * 1e3,
+                    st.gpu_fold_s * 1e3,
+                    nrms
+                );
             }
         }
     }
 
-    fn run_cache_tap_sweep() {
-        println!(
-            "\n=== cache_tap_sweep_cold_mosaic (616^2, nterms=1, ramped=true, os=10, 16 groups, 100K) ==="
-        );
-        println!(
-            "  {:>4} {:>8} {:>9} {:>9} {:>9} {:>8}",
-            "sup", "tap_KB", "no_ct_ms", "ct_ms", "ratio", "nrms"
-        );
-        let off = all_off();
-        for sup in [11u16, 15, 19, 25, 31, 33, 45, 47, 63] {
-            // 16 distinct fields with oversampling=10 (`fine_rows=11`, 121 tiles/field for smaller sups; os=4 for >=31 to keep RAM light).
-            let os = if sup <= 25 { 10 } else { 4 };
-            let groups = if sup <= 25 { 16 } else { 8 };
-            let cf = SynthCf::new(
-                SIDE_MOSAIC,
-                &vec![sup; groups],
-                os,
-                HermitianSymmetry::None,
-                true,
-                0x148 + u64::from(sup),
+    fn run_3c75_ilv28_ab() {
+        let routing = PolarizationRouting::compile(
+            &[
+                Correlation::RR,
+                Correlation::RL,
+                Correlation::LR,
+                Correlation::LL,
+            ],
+            &[
+                PolarizationCoordinate::StokesI,
+                PolarizationCoordinate::StokesQ,
+                PolarizationCoordinate::StokesU,
+                PolarizationCoordinate::StokesV,
+            ],
+        )
+        .unwrap();
+        for side in [576usize, 960] {
+            let geometry = GridGeometry::new(
+                ImageExtent {
+                    shape: [side, side],
+                    increment_rad: [-1e-4, 1e-4],
+                    reference_pixel: [side / 2, side / 2],
+                },
+                GridPadding::None,
+            )
+            .unwrap();
+            let cf = casa_imaging_operator::Spheroidal::new(&geometry, &routing);
+            let op = MeasurementOperator::new(
+                geometry,
+                Basis::Taylor {
+                    terms: 2,
+                    reference_hz: 1.0e9,
+                },
+                routing.clone(),
+                Box::new(cf),
+                GridPrecision::F32,
             );
-            let op = make_op(SIDE_MOSAIC, cf, 1);
             let layout = op.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA_PSF);
-            let model = op
-                .prepare_model(&make_sparse_model(&op, 1), ModelPrescale::Unit)
-                .unwrap();
-            let samples = make_samples(SIDE_MOSAIC, 100_000, groups as u16, true, 1.5, 1.0, 0x148);
+            let model_img = ModelImages {
+                first_plane: 0,
+                planes: vec![ModelPlane {
+                    images: (0..8)
+                        .map(|k| {
+                            Array2::from_shape_fn((side, side), |(y, x)| {
+                                if x == side / 2 && y == side / 2 {
+                                    (k + 1) as f32 * 0.5
+                                } else {
+                                    0.0
+                                }
+                            })
+                        })
+                        .collect(),
+                }],
+            };
+            let model = op.prepare_model(&model_img, ModelPrescale::Unit).unwrap();
+            let samples = make_vla_inner_ring_samples(side, 262_144, 4, 1, 0x3c75);
             let kernels = DeviceKernels::new(op.cf()).unwrap();
             let mut acc = MetalBackend::accumulator(layout).unwrap();
-            let mut out_buf = vec![Complex32::default(); samples.len() * 2];
-            let no_ct = MetalTuning {
-                enable_uint_addr: true,
-                enable_cache_tap: false,
-                ..off
+            let off_ilv28 = MetalTuning {
+                enable_ilv28: false,
+                ..MetalTuning::default()
             };
-            let with_ct = MetalTuning {
-                enable_uint_addr: true,
-                enable_cache_tap: true,
-                ..off
+            let on_ilv28 = MetalTuning {
+                enable_ilv28: true,
+                ..MetalTuning::default()
             };
-            let (no_ms, _, _) = bench_one(
-                &op,
-                &kernels,
-                &model,
-                &samples,
-                OpMode::Mc2Residual,
-                no_ct,
-                &mut acc,
-                &mut out_buf,
-                None,
-            );
-            let base = GridScalar::cells(acc.storage()).to_vec();
-            let (ct_ms, _, nrms) = bench_one(
-                &op,
-                &kernels,
-                &model,
-                &samples,
-                OpMode::Mc2Residual,
-                with_ct,
-                &mut acc,
-                &mut out_buf,
-                Some(&base),
-            );
-            let tap_kb =
-                ((usize::from(sup) * usize::from(sup)).next_multiple_of(2) * 8) as f64 / 1024.0;
-            println!(
-                "  {:>4} {:>8.1} {:>9.2} {:>9.2} {:>8.3}x {:>8.2e}",
-                sup,
-                tap_kb,
-                no_ms,
-                ct_ms,
-                ct_ms / no_ms,
-                nrms
-            );
-        }
-
-        println!(
-            "\n=== cache_tap_sweep_3c129_mc6 (5832^2 hp, nterms=2, ramped=false, os=4, 50K) ==="
-        );
-        println!(
-            "  {:>4} {:>8} {:>9} {:>9} {:>9} {:>8}",
-            "sup", "tap_KB", "no_ct_ms", "ct_ms", "ratio", "nrms"
-        );
-        for sup in [15u16, 25, 31, 33, 45, 47, 63] {
-            let cf = SynthCf::new(
-                SIDE_3C129,
-                &[sup],
-                4,
-                HermitianSymmetry::Even,
-                false,
-                0x63 + u64::from(sup),
-            );
-            let op = make_op(SIDE_3C129, cf, 2);
-            let layout =
-                op.accumulator_layout_half_plane(PlaneRange::single(0), None, ModeSet::DATA_PSF);
-            let model = op
-                .prepare_model_half_plane(&make_sparse_model(&op, 2), ModelPrescale::Unit)
-                .unwrap();
-            let samples = make_samples(SIDE_3C129, 50_000, 1, false, 2.8, 1.0, 0x63);
-            let kernels = DeviceKernels::new(op.cf()).unwrap();
-            let mut acc = MetalBackend::accumulator(layout).unwrap();
-            let mut out_buf = vec![Complex32::default(); samples.len() * 2];
-            let no_ct = MetalTuning {
-                enable_uint_addr: true,
-                enable_ilv46: true,
-                fine_bucket_min_len: 4096,
-                enable_cache_tap: false,
-                ..off
-            };
-            let with_ct = MetalTuning {
-                enable_cache_tap: true,
-                ..no_ct
-            };
-            let (no_ms, _, _) = bench_one(
-                &op,
-                &kernels,
-                &model,
-                &samples,
-                OpMode::Mc6ResidualOut,
-                no_ct,
-                &mut acc,
-                &mut out_buf,
-                None,
-            );
-            let base = GridScalar::cells(acc.storage()).to_vec();
-            let (ct_ms, _, nrms) = bench_one(
-                &op,
-                &kernels,
-                &model,
-                &samples,
-                OpMode::Mc6ResidualOut,
-                with_ct,
-                &mut acc,
-                &mut out_buf,
-                Some(&base),
-            );
-            let tap_kb =
-                ((usize::from(sup) * usize::from(sup)).next_multiple_of(2) * 8) as f64 / 1024.0;
-            println!(
-                "  {:>4} {:>8.1} {:>9.2} {:>9.2} {:>8.3}x {:>8.2e}",
-                sup,
-                tap_kb,
-                no_ms,
-                ct_ms,
-                ct_ms / no_ms,
-                nrms
-            );
+            println!("\n=== 3c75_ilv28_ab side={side} (gpols=4, terms=2+3, 262K inner-ring) ===");
+            for (mname, mode) in [
+                ("MC1_SpreadDataPsf", OpMode::Mc1DataPsf),
+                ("MC2_Residual", OpMode::Mc2Residual),
+            ] {
+                let (w_on, st_on, _) = bench_one(
+                    &op,
+                    &kernels,
+                    &model,
+                    &samples,
+                    &[],
+                    mode,
+                    on_ilv28,
+                    &mut acc,
+                    None,
+                    None,
+                );
+                let ref_cells = GridScalar::cells(acc.storage()).to_vec();
+                let (w_off, st_off, nrms) = bench_one(
+                    &op,
+                    &kernels,
+                    &model,
+                    &samples,
+                    &[],
+                    mode,
+                    off_ilv28,
+                    &mut acc,
+                    None,
+                    Some(&ref_cells),
+                );
+                println!(
+                    "  {:<18} ilv28=1: wall={:>6.2}ms gpu={:>6.2}ms | ilv28=0: wall={:>6.2}ms gpu={:>6.2}ms (ratio={:.3}x, nrms={:.2e})",
+                    mname,
+                    w_on,
+                    st_on.gpu_work_s * 1e3,
+                    w_off,
+                    st_off.gpu_work_s * 1e3,
+                    st_off.gpu_work_s / st_on.gpu_work_s.max(1e-9),
+                    nrms
+                );
+            }
         }
     }
 
     pub fn main() {
-        run_3c129_skew();
-        run_cache_tap_sweep();
+        run_3c129_inner_ring_single_pass_ab();
+        run_3c75_ilv28_ab();
     }
 }
 

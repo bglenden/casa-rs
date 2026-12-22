@@ -8,15 +8,18 @@ use std::sync::Arc;
 
 mod bounds;
 mod compensation;
+mod direct_fill;
 mod dispatch;
 mod fill;
 mod fixed;
 mod kernels;
 mod linear_cube;
 mod state;
+pub(super) mod svd_grid;
 #[cfg(test)]
 mod tests_ilv28;
 mod tile;
+pub use self::direct_fill::{DirectFillScratch, DirectFillWork, DirectRingFiller, DirectSlice};
 pub use self::tile::{MetalTuning, uv_tile_order_max_bytes};
 
 use casa_imaging_operator::{
@@ -102,8 +105,13 @@ pub struct MetalBackend {
     publish_tracker: PublishTracker,
     /// Staging buffer holding per-block `inv_scale` values for `publish_fixed_to_f32`.
     publish_scales: Buffer,
-    /// In-flight GPU publish command and target generation.
-    pending_publish: Option<(Command, Arc<MetalGrid>, u64)>,
+    /// In-flight GPU publish command, optional `svd22` buffer guard, and target generation.
+    pending_publish: Option<(
+        Command,
+        Arc<MetalGrid>,
+        Option<svd_grid::SvdPublishGuard>,
+        u64,
+    )>,
     /// Single 16-byte `atomic_uint` guard trapping unexpected GPU fixed-point overflow.
     overflow_flag: Buffer,
     /// Chronologically latest grid-writing command committed to the shared
@@ -111,9 +119,10 @@ pub struct MetalBackend {
     last_committed: Option<Command>,
     /// Last auxiliary command (e.g., `zero_native_cells` blit).
     aux_command: Option<Command>,
-    /// Bitmask of `(tiled, cache_tap, ilv_mode, uint_addr)` combinations
-    /// already logged at `INFO` for this backend instance.
-    logged_dispatch_mask: u64,
+    /// Bitmask per [`Kernel`] variant of `(tiled, cache_tap, ilv_mode,
+    /// uint_addr, write_residual)` combinations already logged at `INFO` for
+    /// this backend instance.
+    logged_dispatch_mask: [u128; KERNEL_COUNT],
     /// The rows and terms of the last cell noise added
     /// ([`Self::add_cell_noise`]), made at the first and grown to the
     /// largest ([`crate::noise_bytes`]), and its command: the buffers are
@@ -133,7 +142,10 @@ pub struct CommandToken(Command);
 /// Host parallel loop callback: invokes `body(index)` for each `0..count`.
 pub type ParallelFor<'a> = &'a (dyn Fn(usize, &(dyn Fn(usize) + Sync)) + Sync);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+const KERNEL_COUNT: usize = 9;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub(super) enum Kernel {
     Spread,
     /// Fused Data and PSF weight spread (separable single-lane, dense
@@ -141,8 +153,6 @@ pub(super) enum Kernel {
     SpreadDataPsf,
     Predict,
     Residual,
-    /// Pass 1 of UV-tiled `residual`: gather and write residuals to `slot.out`.
-    ResidualPredictOnly,
     /// Single-pass gather -> `DeviceNativeCells` + residual spread.
     PredictAndGridResidual,
     /// Fused 2-plane linear-cube residual spread (bypasses `BlockPrediction`).
@@ -194,6 +204,7 @@ impl MetalBackend {
                 capacity: 0,
                 npol: 0,
                 all_separable: false,
+                all_spheroidal7: false,
                 records: device.buffer(0)?,
                 values: device.buffer(0)?,
                 weights: device.buffer(0)?,
@@ -226,7 +237,7 @@ impl MetalBackend {
             overflow_flag: device.buffer(0)?,
             last_committed: None,
             aux_command: None,
-            logged_dispatch_mask: 0,
+            logged_dispatch_mask: [0; KERNEL_COUNT],
             noise_rows: None,
             noise_terms: None,
             noise_command: None,
@@ -876,17 +887,7 @@ impl MetalBackend {
                 let cells = cells.expect("deferred work has cells");
                 let grid_arc = Arc::clone(grid.expect("deferred work has grid"));
                 let target_gen = grid_arc.lock_meta().write_gen;
-                // SAFETY: every command that writes these cells goes to the
-                // shared queue in commit order; waiting on the latest
-                // committed command ensures all prior writes completed, and
-                // `publish_cpu_if_needed` publishes any deferred fixed-point
-                // tiles if the caller reads cells without `complete()`.
-                unsafe {
-                    cells.defer(Box::new(move || {
-                        command.wait_until_completed();
-                        grid_arc.publish_cpu_if_needed(target_gen);
-                    }));
-                }
+                self.defer_cells_wait(cells, command, grid_arc, target_gen);
             }
             return Ok(());
         }
@@ -904,6 +905,25 @@ impl MetalBackend {
         };
         self.usage.failed |= result.is_err();
         result
+    }
+
+    fn defer_cells_wait(
+        &self,
+        cells: &DeviceCells,
+        command: Command,
+        grid_arc: Arc<MetalGrid>,
+        target_gen: u64,
+    ) {
+        // SAFETY: every command that writes these cells goes to the shared
+        // queue in commit order; waiting on the latest committed command
+        // ensures all prior writes completed, and `publish_cpu_if_needed`
+        // publishes any deferred fixed-point tiles if cells are read directly.
+        unsafe {
+            cells.defer(Box::new(move || {
+                command.wait_until_completed();
+                grid_arc.publish_cpu_if_needed(target_gen);
+            }));
+        }
     }
 
     /// Wait for slot `slot`'s command, if any: the samples whose output it

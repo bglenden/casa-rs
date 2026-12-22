@@ -4,20 +4,23 @@
 
 use super::THREAD_TAPS;
 use super::state::Bucket;
-use crate::records::{P1_PREDICTS, PREDICTS, SampleRecord, TableRecord};
+use crate::records::{SampleRecord, TableRecord};
 
 /// Maximum `fine_rows` supported by `(table, fine)` sub-bucketing (`5 × 5 = 25` bins).
 const MAX_FINE_ROWS: usize = 5;
 const MAX_FINE_BINS: usize = MAX_FINE_ROWS * MAX_FINE_ROWS;
 
-/// Default square UV-tile side length in complex cells (`0` disables UV-tiling
-/// by default; set via [`MetalTuning::tile_dim`] to experiment).
+/// Default square UV-tile side length in complex cells (`512` enables
+/// single-pass `FC_TILED` on large DRAM-bound grids above
+/// [`DEFAULT_TILE_THRESHOLD_BYTES`]).
 ///
-/// Real `159_3c129` tracks regressed `MC1` (`spread_data_psf`) `71.3/73.2s →
-/// 92.6/91.4s` (`+39.5s`) with `tile_dim = 256`, while untiled `uint_addr` +
-/// `ilv46` beat M13 on `MC6` (`50.0/46.9s` vs `54.2/51.1s`) and `-10% to -11%`
-/// on `m14_ab_probe`. Keep `FC_TILED` implemented behind [`MetalTuning`].
-pub const DEFAULT_TILE_DIM: u32 = 0;
+/// On `m14_ab_probe.rs` real inner-UV ring skew (`#488`, `ilv46=0`, zero
+/// barriers, zero `slot.out` roundtrip, `nrms=0.00e0`), `t512_wMAX` cut `MC1`
+/// by `-29.8%`, `MC2_Residual_1pass` by `-23.8%`, and `MC6_PredictAndGrid` by
+/// `-23.5%` (72 tiles, `1.47×` max overlap vs `2.02×` at `256²`). Keeping
+/// [`DEFAULT_TILE_THRESHOLD_BYTES`] at `32 MiB` keeps smaller grids untiled
+/// while `3c129` (`[3004, 5833]`) runs single-pass `512²`.
+pub const DEFAULT_TILE_DIM: u32 = 512;
 
 /// Default per-plane active `lo` accumulator byte threshold (`32 MiB`) used to
 /// keep UV-tiling gated on large grids and `FC_CACHE_TAP` gated on
@@ -58,12 +61,18 @@ pub struct MetalTuning {
     /// Enable `threadgroup float2` CF-tap caching in `residual` and
     /// `predict_and_grid_residual` (`FC_CACHE_TAP`).
     pub enable_cache_tap: bool,
+    /// Enable 28-`u32`/cell interleaved fixed-point layout for `gpols == 4`,
+    /// `2(+3)`-term separable grids (`FC_ILV28`).
+    pub enable_ilv28: bool,
     /// Enable split `ilv4` (`data`) + `ilv6` (`psf`) cell-interleaved layout
     /// for `gpols == 1`, `2(+3)`-term fixed-point grids (`FC_ILV46`).
     pub enable_ilv46: bool,
     /// Enable 32-bit `uint` grid addressing when `grid_floats < 2^31`
     /// (`FC_UINT_ADDR`).
     pub enable_uint_addr: bool,
+    /// Enable symmetric `M=22` Eckart–Young Spheroidal SVD SIMD-group
+    /// cell-major accumulation and GPU 2D post-convolution (`FC_SVD22`).
+    pub enable_svd_spheroidal: bool,
 }
 
 impl Default for MetalTuning {
@@ -74,8 +83,10 @@ impl Default for MetalTuning {
             slc_wave_bytes: DEFAULT_SLC_WAVE_BYTES,
             fine_bucket_min_len: DEFAULT_FINE_BUCKET_MIN_LEN,
             enable_cache_tap: true,
+            enable_ilv28: true,
             enable_ilv46: true,
             enable_uint_addr: true,
+            enable_svd_spheroidal: true,
         }
     }
 }
@@ -385,6 +396,7 @@ impl TileConfig {
                     | super::Kernel::SpreadDataPsf
                     | super::Kernel::NativeResidual
                     | super::Kernel::Residual
+                    | super::Kernel::PredictAndGridResidual
             )
         {
             return false;
@@ -457,6 +469,10 @@ pub(super) fn build_tile_plan(
         let y_lo = rec.clip_low[1].max(rec.origin[1]);
         let y_hi = rec.clip_high[1].min(rec.origin[1] + sy);
         if x_lo >= x_hi || y_lo >= y_hi {
+            if cfg.kernel == super::Kernel::PredictAndGridResidual {
+                scratch.tile_counts[0] += 1;
+                total_overlaps += 1;
+            }
             continue;
         }
         let tx0 = (x_lo as u32 / tile_dim) as usize;
@@ -499,6 +515,10 @@ pub(super) fn build_tile_plan(
         let y_lo = rec.clip_low[1].max(rec.origin[1]);
         let y_hi = rec.clip_high[1].min(rec.origin[1] + sy);
         if x_lo >= x_hi || y_lo >= y_hi {
+            if cfg.kernel == super::Kernel::PredictAndGridResidual {
+                scratch.tile_indices[scratch.tile_write[0]] = i as u32;
+                scratch.tile_write[0] += 1;
+            }
             continue;
         }
         let tx0 = (x_lo as u32 / tile_dim) as usize;
@@ -515,7 +535,12 @@ pub(super) fn build_tile_plan(
         }
     }
 
-    // For Pass 2 of Residual we dispatch `Spread`, so single/SIMD depends only on adjoint table.
+    // Single-pass `Residual` and `PredictAndGridResidual` must size lane count
+    // and ramp stride for both the adjoint and forward convolution tables.
+    let checks_pred = matches!(
+        cfg.kernel,
+        super::Kernel::Residual | super::Kernel::PredictAndGridResidual
+    );
     let is_sep_fast = |t: TableRecord| t.dense == 0 && t.support[0] <= 16;
     let table_taps = |t: TableRecord| usize::from(t.support[0]) * usize::from(t.support[1]);
     let table_ramp = |t: TableRecord| {
@@ -547,6 +572,7 @@ pub(super) fn build_tile_plan(
             off,
             global_ramp_stride,
             cfg.tuning.fine_bucket_min_len,
+            checks_pred,
             is_sep_fast,
             table_taps,
             table_ramp,
@@ -580,6 +606,7 @@ fn sub_bucket_tile(
     base_off: usize,
     global_ramp_stride: usize,
     fine_min_len: usize,
+    checks_pred: bool,
     is_sep_fast: impl Fn(TableRecord) -> bool,
     table_taps: impl Fn(TableRecord) -> usize,
     table_ramp: impl Fn(TableRecord) -> usize,
@@ -598,11 +625,18 @@ fn sub_bucket_tile(
     for (pos, &idx) in slice.iter().enumerate() {
         let rec = &records[idx as usize];
         let t = tables[rec.table as usize];
-        let bin = if table_taps(t) <= THREAD_TAPS {
+        let mut max_taps = table_taps(t);
+        let mut r_stride = table_ramp(t);
+        if checks_pred && rec.prediction_table != rec.table {
+            let fwd = tables[rec.prediction_table as usize];
+            max_taps = max_taps.max(table_taps(fwd));
+            r_stride = r_stride.max(table_ramp(fwd));
+        }
+        let bin = if max_taps <= THREAD_TAPS {
             if is_sep_fast(t) { 0 } else { 1 }
         } else {
             let tidx = rec.table as usize;
-            scratch.sub_ramp[tidx] = scratch.sub_ramp[tidx].max(table_ramp(t));
+            scratch.sub_ramp[tidx] = scratch.sub_ramp[tidx].max(r_stride);
             2 + tidx
         };
         scratch.sub_bins[pos] = bin as u32;
@@ -669,173 +703,6 @@ fn sub_bucket_tile(
     let _ = start;
 }
 
-/// Sort `order` by `(anchor_tile, table[, fine])` for Pass 1
-/// (`ResidualPredictOnly`) so `model` reads stay SLC-resident without
-/// duplicating straddlers.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn build_anchor_predict_buckets(
-    records: &[SampleRecord],
-    tables: &[TableRecord],
-    tile_shape: [u32; 2],
-    tile_dim: u32,
-    global_ramp_stride: usize,
-    fine_min_len: usize,
-    order: &mut [u32],
-    buckets: &mut Vec<Bucket>,
-    scratch: &mut TileScratch,
-) {
-    buckets.clear();
-    let count = records.len();
-    if count == 0 {
-        return;
-    }
-    let [nx, ny] = tile_shape;
-    let tiles_x = nx.div_ceil(tile_dim) as usize;
-    let tiles_y = ny.div_ceil(tile_dim) as usize;
-    let num_tiles = tiles_x * tiles_y;
-    scratch.tile_counts.clear();
-    scratch.tile_counts.resize(num_tiles, 0);
-    if scratch.sub_bins.len() < count {
-        scratch.sub_bins.resize(count, 0);
-    }
-    for (i, rec) in records.iter().enumerate() {
-        let t = tables[rec.prediction_table as usize];
-        let sx = i32::from(t.support[0]);
-        let sy = if t.dense == 0 {
-            sx
-        } else {
-            i32::from(t.support[1])
-        };
-        let cx = (rec.origin[0] + sx / 2).clamp(0, nx as i32 - 1) as u32;
-        let cy = (rec.origin[1] + sy / 2).clamp(0, ny as i32 - 1) as u32;
-        let tid = (cy / tile_dim) as usize * tiles_x + (cx / tile_dim) as usize;
-        scratch.sub_bins[i] = tid as u32;
-        scratch.tile_counts[tid] += 1;
-    }
-    scratch.tile_offsets.clear();
-    scratch.tile_offsets.resize(num_tiles, 0);
-    let mut cursor = 0_usize;
-    for (o, &c) in scratch.tile_offsets.iter_mut().zip(&scratch.tile_counts) {
-        *o = cursor;
-        cursor += c;
-    }
-    scratch.tile_write.clear();
-    scratch.tile_write.extend_from_slice(&scratch.tile_offsets);
-    for (i, &tid) in scratch.sub_bins[..count].iter().enumerate() {
-        let t = tid as usize;
-        order[scratch.tile_write[t]] = i as u32;
-        scratch.tile_write[t] += 1;
-    }
-
-    let is_sep_fast = |t: TableRecord| t.dense == 0 && t.support[0] <= 16;
-    let table_taps = |t: TableRecord| usize::from(t.support[0]) * usize::from(t.support[1]);
-    let table_ramp = |t: TableRecord| {
-        if t.dense != 0 {
-            usize::from(t.support[0]) + usize::from(t.support[1])
-        } else {
-            0
-        }
-    };
-    let num_tables = tables.len();
-    let total_bins = 2 + num_tables;
-    // Wait: `sub_bins` holds `tid` for `0..count`; copy out slice range before sub-bucketing.
-    for tid in 0..num_tiles {
-        let len = scratch.tile_counts[tid];
-        if len == 0 {
-            continue;
-        }
-        let off = scratch.tile_offsets[tid];
-        let slice = &mut order[off..off + len];
-        scratch.sub_counts.clear();
-        scratch.sub_counts.resize(total_bins, 0);
-        scratch.sub_ramp.clear();
-        scratch.sub_ramp.resize(num_tables, 0);
-        if scratch.fine_tmp.len() < 2 * len {
-            scratch.fine_tmp.resize(2 * len, 0);
-        }
-        // First half of `fine_tmp` holds per-sample bin; second half holds sorted output.
-        for (pos, &idx) in slice.iter().enumerate() {
-            let rec = &records[idx as usize];
-            let adj_t = tables[rec.table as usize];
-            let mut max_taps = table_taps(adj_t);
-            let mut r_stride = table_ramp(adj_t);
-            if (rec.flags & PREDICTS) != 0 && rec.prediction_table != rec.table {
-                let fwd = tables[rec.prediction_table as usize];
-                max_taps = max_taps.max(table_taps(fwd));
-                r_stride = r_stride.max(table_ramp(fwd));
-            }
-            if (rec.flags & P1_PREDICTS) != 0 {
-                let fwd = tables[rec.prediction_table as usize];
-                max_taps = max_taps.max(table_taps(fwd));
-                r_stride = r_stride.max(table_ramp(fwd));
-            }
-            let bin = if max_taps <= THREAD_TAPS {
-                if is_sep_fast(adj_t) { 0 } else { 1 }
-            } else {
-                let pt = rec.prediction_table as usize;
-                scratch.sub_ramp[pt] = scratch.sub_ramp[pt].max(r_stride);
-                2 + pt
-            };
-            scratch.fine_tmp[pos] = bin as u32;
-            scratch.sub_counts[bin] += 1;
-        }
-        scratch.sub_offsets.clear();
-        scratch.sub_offsets.resize(total_bins, 0);
-        let mut c_off = 0_usize;
-        for (o, &c) in scratch.sub_offsets.iter_mut().zip(&scratch.sub_counts) {
-            *o = c_off;
-            c_off += c;
-        }
-        scratch.sub_write.clear();
-        scratch.sub_write.extend_from_slice(&scratch.sub_offsets);
-        for (pos, &idx) in slice.iter().enumerate() {
-            let b = scratch.fine_tmp[pos] as usize;
-            scratch.fine_tmp[len + scratch.sub_write[b]] = idx;
-            scratch.sub_write[b] += 1;
-        }
-        slice.copy_from_slice(&scratch.fine_tmp[len..2 * len]);
-        for (bin, separable) in [(0usize, true), (1usize, false)] {
-            let c = scratch.sub_counts[bin];
-            if c > 0 {
-                buckets.push(Bucket {
-                    offset: off + scratch.sub_offsets[bin],
-                    len: c,
-                    single: true,
-                    separable,
-                    ramp_stride: 0,
-                    use_order: true,
-                    hot_tile: None,
-                    cache_tap: false,
-                    tap_stride: 0,
-                });
-            }
-        }
-        for (tidx, &table) in tables.iter().enumerate() {
-            let c = scratch.sub_counts[2 + tidx];
-            if c > 0 {
-                let bstart = buckets.len();
-                push_table_buckets_with_fine(
-                    records,
-                    slice,
-                    scratch.sub_offsets[2 + tidx],
-                    c,
-                    table,
-                    is_sep_fast(table) && scratch.sub_ramp[tidx] == 0,
-                    scratch.sub_ramp[tidx].min(global_ramp_stride),
-                    false,
-                    0,
-                    fine_min_len,
-                    buckets,
-                    scratch,
-                );
-                for b in &mut buckets[bstart..] {
-                    b.offset += off;
-                }
-            }
-        }
-    }
-}
-
 /// Exact worst-case extra device bytes allocated for `slot.tile_order` across
 /// all ring slots when UV-tiling is active on supports `<= tile_dim`.
 ///
@@ -882,9 +749,10 @@ mod tests {
     }
 
     #[test]
-    fn default_tile_dim_disabled_and_bucket_tap_cache_gates_slc() {
-        assert_eq!(DEFAULT_TILE_DIM, 0);
-        assert_eq!(MetalTuning::default().tile_dim, 0);
+    fn default_tile_dim_512_and_bucket_tap_cache_gates_slc() {
+        assert_eq!(DEFAULT_TILE_DIM, 512);
+        assert_eq!(MetalTuning::default().tile_dim, 512);
+        assert!(MetalTuning::default().enable_svd_spheroidal);
         let max_tg = 32 * 1024;
         let sunspot_lo = per_plane_lo_bytes([270, 513], 1, 2, 0);
         let c391_lo = per_plane_lo_bytes([247, 481], 1, 2, 0);
@@ -969,5 +837,32 @@ mod tests {
             ..cfg
         };
         assert_eq!(limited.wave_tiles(), 2);
+    }
+
+    #[test]
+    fn push_block_tiles_emits_only_active_diagonal_tiles() {
+        let dims = super::super::fixed::GridDims {
+            cells: 512 * 512,
+            planes: 1,
+            gpols: 1,
+            terms: 1,
+            tile_shape: [512, 512],
+        };
+        let mut meta = super::super::fixed::FixedMeta::new(dims);
+        // 4x4 grid of 128x128 tiles: mark only tile (0, 0) and tile (3, 3).
+        meta.ever_tile_bits[0] = (1_u64 << 0) | (1_u64 << 15);
+        let mut jobs = Vec::new();
+        meta.push_block_tiles(
+            0,
+            [20, 30],
+            [490, 500],
+            super::super::fixed::BlockOp::Rescale(2),
+            &mut jobs,
+        );
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0].1, [20, 30]);
+        assert_eq!(jobs[0].2, [128, 128]);
+        assert_eq!(jobs[1].1, [384, 384]);
+        assert_eq!(jobs[1].2, [490, 500]);
     }
 }

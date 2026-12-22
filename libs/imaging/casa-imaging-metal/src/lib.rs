@@ -44,13 +44,15 @@ use casa_imaging_operator::{AccumulatorLayout, ConvolutionFunctionSet};
 
 #[cfg(all(target_os = "macos", not(coverage)))]
 pub use backend::{
-    CommandToken, DeviceKernels, MetalBackend, MetalTuning, ParallelFor, uv_tile_order_max_bytes,
+    CommandToken, DeviceKernels, DirectFillScratch, DirectFillWork, DirectRingFiller, DirectSlice,
+    MetalBackend, MetalTuning, ParallelFor, uv_tile_order_max_bytes,
 };
 /// The rows and noise terms [`MetalBackend::add_cell_noise`] reads.
 pub use casa_numerics::cell_noise::{MetalNoiseRow, MetalNoiseTerm};
 #[cfg(not(all(target_os = "macos", not(coverage))))]
 pub use unavailable::{
-    CommandToken, DeviceKernels, MetalBackend, MetalTuning, ParallelFor, uv_tile_order_max_bytes,
+    CommandToken, DeviceKernels, DirectFillScratch, DirectFillWork, DirectRingFiller, DirectSlice,
+    MetalBackend, MetalTuning, ParallelFor, uv_tile_order_max_bytes,
 };
 
 /// Two pre-scaled output-plane forward gathers for one placed sample of a

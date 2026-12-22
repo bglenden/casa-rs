@@ -124,79 +124,86 @@ fn ref_place(
         }
         o
     };
-    r.place_with(op, wt, row, (true, slots), None, |p, v, ws, src, _, f| {
-        if bad {
-            return;
-        }
-        let Some(pl) = pred.as_mut() else {
-            return emit(p, v, ws, [None, None]);
-        };
-        if nat.len() == 1 {
-            let leg = win
-                .contains(p.plane)
-                .then(|| locate_sample(cf, geo, basis, row, p.plane, (f, Some(0)), pl))
-                .flatten()
-                .map(|(q, _)| {
-                    (
-                        p.plane,
-                        1.0,
-                        Complex32::new(1.0, 0.0),
-                        q.cf,
-                        q.prediction_w_positive,
-                    )
+    r.place_with::<false>(
+        op,
+        wt,
+        row,
+        (true, slots),
+        None,
+        |p, _, v, ws, src, _, f| {
+            if bad {
+                return;
+            }
+            let Some(pl) = pred.as_mut() else {
+                return emit(p, v, ws, [None, None]);
+            };
+            if nat.len() == 1 {
+                let leg = win
+                    .contains(p.plane)
+                    .then(|| locate_sample(cf, geo, basis, row, p.plane, (f, Some(0)), pl))
+                    .flatten()
+                    .map(|(q, _)| {
+                        (
+                            p.plane,
+                            1.0,
+                            Complex32::new(1.0, 0.0),
+                            q.cf,
+                            q.prediction_w_positive,
+                        )
+                    });
+                return emit(p, v, ws, [leg, None]);
+            }
+            let Some(a) = act else {
+                return emit(p, v, ws, [None, None]);
+            };
+            let m = match src {
+                SampleSource::Channel(c) => Some(leg(c, a)),
+                SampleSource::Pair {
+                    left: l,
+                    right_factor: rf,
+                } if rf <= f64::EPSILON => Some(leg(l, a)),
+                SampleSource::Pair {
+                    left: l,
+                    right_factor: rf,
+                } if rf >= 1.0 - f64::EPSILON => Some(leg(l + 1, a)),
+                SampleSource::Pair {
+                    left: l,
+                    right_factor: rf,
+                } => NativeLegs::merge(leg(l, a), 1.0 - rf, leg(l + 1, a), rf),
+                SampleSource::Cubic { .. } => None,
+            };
+            let Some(m) = m else {
+                bad = true;
+                return;
+            };
+            let (mut legs, mut n) = ([None, None], 0);
+            for s in 0..2 {
+                let pln = m.planes[s];
+                if pln == NO_CELL {
+                    break;
+                }
+                let idx = (pln - a.start) as usize;
+                let h = pcache[idx].unwrap_or_else(|| {
+                    let pz = ax.centre_hz(pln);
+                    let x = locate_sample(cf, geo, basis, row, pln, (pz, None), pl)
+                        .map(|(q, _)| (pz, q.phase, q.cf, q.prediction_w_positive));
+                    pcache[idx] = Some(x);
+                    x
                 });
-            return emit(p, v, ws, [leg, None]);
-        }
-        let Some(a) = act else {
-            return emit(p, v, ws, [None, None]);
-        };
-        let m = match src {
-            SampleSource::Channel(c) => Some(leg(c, a)),
-            SampleSource::Pair {
-                left: l,
-                right_factor: rf,
-            } if rf <= f64::EPSILON => Some(leg(l, a)),
-            SampleSource::Pair {
-                left: l,
-                right_factor: rf,
-            } if rf >= 1.0 - f64::EPSILON => Some(leg(l + 1, a)),
-            SampleSource::Pair {
-                left: l,
-                right_factor: rf,
-            } => NativeLegs::merge(leg(l, a), 1.0 - rf, leg(l + 1, a), rf),
-            SampleSource::Cubic { .. } => None,
-        };
-        let Some(m) = m else {
-            bad = true;
-            return;
-        };
-        let (mut legs, mut n) = ([None, None], 0);
-        for s in 0..2 {
-            let pln = m.planes[s];
-            if pln == NO_CELL {
-                break;
+                if let Some((pz, pp, pcf, pw)) = h {
+                    let al = if !hp || p.phase - pp == 0.0 {
+                        Complex32::new(m.weights[s] as f32, 0.0)
+                    } else {
+                        let c = Complex64::from_polar(m.weights[s], p.phase - pp);
+                        Complex32::new(c.re as f32, c.im as f32)
+                    };
+                    legs[n] = Some((pln, if pz == f { 1.0 } else { pz / f }, al, pcf, pw));
+                    n += 1;
+                }
             }
-            let idx = (pln - a.start) as usize;
-            let h = pcache[idx].unwrap_or_else(|| {
-                let pz = ax.centre_hz(pln);
-                let x = locate_sample(cf, geo, basis, row, pln, (pz, None), pl)
-                    .map(|(q, _)| (pz, q.phase, q.cf, q.prediction_w_positive));
-                pcache[idx] = Some(x);
-                x
-            });
-            if let Some((pz, pp, pcf, pw)) = h {
-                let al = if !hp || p.phase - pp == 0.0 {
-                    Complex32::new(m.weights[s] as f32, 0.0)
-                } else {
-                    let c = Complex64::from_polar(m.weights[s], p.phase - pp);
-                    Complex32::new(c.re as f32, c.im as f32)
-                };
-                legs[n] = Some((pln, if pz == f { 1.0 } else { pz / f }, al, pcf, pw));
-                n += 1;
-            }
-        }
-        emit(p, v, ws, legs);
-    })
+            emit(p, v, ws, legs);
+        },
+    )
     .unwrap();
     !bad
 }
@@ -481,6 +488,17 @@ fn cube_density_direct_cache_matches_uncached_linear_pair_bitwise() {
     assert_eq!(stats.linear_fallback_rows, 0);
     assert!(stats.iquv_fast > 0);
     assert!(stats.linear_partial_cache_samples > 0);
+    assert_linear_pair_located_matches_bitwise(
+        &op,
+        &res,
+        &wt,
+        &row,
+        win,
+        Some(WeightSlots::DirectCache {
+            slots: &slots,
+            filled: true,
+        }),
+    );
     for (a, b) in partial.iter().zip(&uncached) {
         assert_eq!(a.0, b.0);
         assert_eq!(
@@ -567,6 +585,136 @@ fn micro_bench_linear_pair_3c75_like() {
         eprintln!(
             "linear_pair {lbl} ({ns}): fast={fb:.2}ms ({fn_:.1}ns) ref={rb:.2}ms ({rn_:.1}ns) {:.2}x",
             rb / fb.max(1e-9)
+        );
+    }
+}
+
+fn assert_linear_pair_located_matches_bitwise(
+    op: &MeasurementOperator,
+    res: &SpectralResampler,
+    wt: &WeightingGeneration,
+    row: &NativeRow<'_>,
+    win: PlaneRange,
+    slots: Option<WeightSlots<'_>>,
+) {
+    let mut expected = Vec::new();
+    let mut stats_exp = PlaceStats::default();
+    let ok_exp = res
+        .place_each_linear_pair_counted(
+            op,
+            wt,
+            row,
+            win,
+            slots,
+            Some(&mut stats_exp),
+            |p, v, w, l| {
+                let ov = op.cf().gridding_oversampling(p.cf);
+                let loc = op.geometry().locate(p.u, p.v, ov);
+                expected.push((
+                    p.u.to_bits(),
+                    p.v.to_bits(),
+                    p.w.to_bits(),
+                    p.phase.to_bits(),
+                    p.plane,
+                    p.spectral.to_bits(),
+                    p.cf,
+                    p.prediction_w_positive,
+                    Some(loc),
+                    v.iter()
+                        .map(|z| (z.re.to_bits(), z.im.to_bits()))
+                        .collect::<Vec<_>>(),
+                    w.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                    l.map(|x| {
+                        x.map(|(pl, fs, a, cf, wp)| {
+                            (pl, fs.to_bits(), a.re.to_bits(), a.im.to_bits(), cf, wp)
+                        })
+                    }),
+                ));
+            },
+        )
+        .unwrap();
+    let mut got = Vec::new();
+    let mut stats_got = PlaceStats::default();
+    let ok_got = res
+        .place_each_linear_pair_located_counted(
+            op,
+            wt,
+            row,
+            win,
+            slots,
+            Some(&mut stats_got),
+            |p, loc, v, w, l| {
+                got.push((
+                    p.u.to_bits(),
+                    p.v.to_bits(),
+                    p.w.to_bits(),
+                    p.phase.to_bits(),
+                    p.plane,
+                    p.spectral.to_bits(),
+                    p.cf,
+                    p.prediction_w_positive,
+                    loc,
+                    v.iter()
+                        .map(|z| (z.re.to_bits(), z.im.to_bits()))
+                        .collect::<Vec<_>>(),
+                    w.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                    l.map(|x| {
+                        x.map(|(pl, fs, a, cf, wp)| {
+                            (pl, fs.to_bits(), a.re.to_bits(), a.im.to_bits(), cf, wp)
+                        })
+                    }),
+                ));
+            },
+        )
+        .unwrap();
+    assert_eq!(ok_got, ok_exp);
+    assert_eq!(got, expected);
+    assert_eq!(stats_got, stats_exp);
+}
+
+#[test]
+fn linear_pair_located_counted_matches_bitwise_across_all_paths() {
+    let cases = [
+        (8, 4, 1.0e9, 6.4e6, 0.996e9, 1.0e5, 64, 0.0, true, (0, 8)),
+        (8, 4, 1.0e9, 6.4e6, 0.996e9, 1.0e5, 64, 0.025, true, (0, 8)),
+        (8, 4, 1.0e9, 6.4e6, 0.996e9, 1.0e5, 64, 0.0, false, (2, 5)),
+        (4, 2, 1.0e9, 2.5e7, 1.12e9, -1.0e7, 16, 0.03, true, (0, 4)),
+        (4, 1, 1.1e9, -2.5e7, 0.98e9, 1.0e7, 16, 0.03, false, (0, 4)),
+        (4, 2, 1.0e9, 2.0e7, 1.02e9, 1.0e7, 1, 0.02, true, (0, 4)),
+        (4, 4, 1.0e9, 6.4e6, 0.996e9, 1.0e5, 16, 0.0, true, (0, 0)),
+    ];
+    for (nc, npol, f0, inc, nf, ns, cnt, sh, use_stored, (w0, w1)) in cases {
+        let f: Vec<f64> = (0..cnt).map(|i| nf + i as f64 * ns).collect();
+        let v: Vec<Complex32> = (0..cnt * npol)
+            .map(|i| Complex32::new((i as f32 * 0.1).sin(), (i as f32 * 0.13).cos()))
+            .collect();
+        let (w, mut fl, st) = (
+            vec![1.25; cnt * npol],
+            vec![false; cnt * npol],
+            vec![0.85; cnt],
+        );
+        if cnt >= 10 {
+            fl[npol] = true;
+        }
+        let op = make_op(nc, npol);
+        let res = SpectralResampler::channel_local(
+            SpectralAxis::new(f0, inc, nc).unwrap(),
+            SpectralKernel::Linear,
+        );
+        let row = mk_row(([150.0, -90.0, 20.0], sh), (&f, &v, &w, &fl));
+        let wt = if use_stored {
+            WeightingGeneration::StoredCube
+        } else {
+            WeightingGeneration::Natural { taper: None }
+        };
+        let sl = use_stored.then_some(WeightSlots::StoredCube(&st));
+        assert_linear_pair_located_matches_bitwise(
+            &op,
+            &res,
+            &wt,
+            &row,
+            PlaneRange::new(w0, w1),
+            sl,
         );
     }
 }

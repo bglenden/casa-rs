@@ -110,6 +110,16 @@ impl MetalBackend {
     ) -> Result<(), OperatorError> {
         let failed = OperatorError::Device(DeviceFailure::CommandFailed { code: -1 });
         let device = self.device;
+        let svd_active = fixed_point && params.ilv28 >= super::svd_grid::SVD22_CODE_ILV28;
+        let svd_binding = if svd_active {
+            let g = grid.expect("svd22 dispatch has a grid");
+            let meta = g.lock_meta();
+            let s = meta.svd.as_ref().expect("svd22 state present");
+            let (table_buf, _) = device.svd_tables()?;
+            Some((std::sync::Arc::clone(&s.buffers), s.lo_elems, table_buf))
+        } else {
+            None
+        };
         let kernel_state = self.kernels.read_state();
         params.native = u32::from(matches!(
             kernel,
@@ -122,21 +132,28 @@ impl MetalBackend {
         let overflow_flag = &self.overflow_flag;
         let tuning = self.tuning;
         let slot = &mut self.ring[slot_index];
-        let grid_floats_ok = grid.is_none_or(|g| g.dims.comp_floats() < (1usize << 31));
+        let grid_floats_ok = if let Some((_, lo_elems, _)) = &svd_binding {
+            *lo_elems < (1usize << 31)
+        } else {
+            grid.is_none_or(|g| g.dims.comp_floats() < (1usize << 31))
+        };
         let model_ok =
             model.is_none_or(|m| m.bytes / size_of::<num_complex::Complex32>() < (1usize << 31));
         let uint_addr = tuning.enable_uint_addr && grid_floats_ok && model_ok;
-        let use_tiled = slot.tile_plan.active && kernel != Kernel::NativeModel;
+        let use_tiled = !svd_active && slot.tile_plan.active && kernel != Kernel::NativeModel;
         let any_cache_tap = !use_tiled
+            && !svd_active
             && matches!(kernel, Kernel::Residual | Kernel::PredictAndGridResidual)
             && slot.buckets.iter().any(|b| b.cache_tap && !b.single);
-        let log_bit = 1_u64
+        let log_bit = 1_u128
             << ((u32::from(use_tiled))
                 | (u32::from(any_cache_tap) << 1)
-                | (params.ilv28.min(2) << 2)
-                | (u32::from(uint_addr) << 4));
-        if (self.logged_dispatch_mask & log_bit) == 0 && kernel != Kernel::NativeModel {
-            self.logged_dispatch_mask |= log_bit;
+                | (params.ilv28.min(4) << 2)
+                | (u32::from(uint_addr) << 5)
+                | (u32::from(params.write_residual != 0) << 6));
+        let kidx = kernel as usize;
+        if (self.logged_dispatch_mask[kidx] & log_bit) == 0 && kernel != Kernel::NativeModel {
+            self.logged_dispatch_mask[kidx] |= log_bit;
             let wave_tiles = if use_tiled {
                 let n = tiled_wave_tiles(params, tuning);
                 if n == usize::MAX { 0 } else { n }
@@ -151,8 +168,10 @@ impl MetalBackend {
                 wave_tiles,
                 ilv28 = params.ilv28 == 1,
                 ilv46 = params.ilv28 == 2,
+                svd22 = svd_active,
                 uint_addr,
                 cache_tap = any_cache_tap,
+                write_residual = params.write_residual != 0,
                 fine_bucket_min_len = tuning.fine_bucket_min_len,
                 "metal dispatch mode"
             );
@@ -202,6 +221,7 @@ impl MetalBackend {
                     native,
                     batch,
                     overflow_flag,
+                    svd_binding.as_ref().map(|(b, _, t)| (b.as_ref(), *t)),
                 );
                 let single_route = params.gpols == 1
                     && params.adjoint[0].count <= 1
@@ -269,7 +289,6 @@ const fn kernel_name(kernel: Kernel) -> &'static str {
         Kernel::SpreadDataPsf => "spread_data_psf",
         Kernel::Predict => "predict",
         Kernel::Residual => "residual",
-        Kernel::ResidualPredictOnly => "residual_predict_only",
         Kernel::PredictAndGridResidual => "predict_and_grid_residual",
         Kernel::LinearCubeResidual => "linear_cube_residual",
         Kernel::PredictNative => "predict_native",
@@ -340,15 +359,22 @@ fn bind_common_buffers(
     native: Option<&Buffer>,
     batch: &Buffer,
     overflow_flag: &Buffer,
+    svd_binding: Option<(&super::svd_grid::SvdBuffers, &Buffer)>,
 ) {
     bind_buffer(encoder, &kernel_state.table_buffer, 3);
     bind_buffer(encoder, &kernel_state.rows.buffer, 4);
     bind_buffer(encoder, &kernel_state.dense.buffer, 5);
     bind_buffer(encoder, &slot.order, 11);
     if let Some(grid) = grid {
-        let comp_bytes = grid.dims.comp_floats() * size_of::<f32>();
-        bind_buffer_offset(encoder, &grid.buffer, comp_bytes, 13);
-        bind_buffer_offset(encoder, &grid.buffer, 2 * comp_bytes, 14);
+        if let Some((svd_bufs, table_buf)) = svd_binding {
+            bind_buffer(encoder, &svd_bufs.lo, 13);
+            bind_buffer(encoder, &svd_bufs.hi, 14);
+            bind_buffer(encoder, table_buf, 18);
+        } else {
+            let comp_bytes = grid.dims.comp_floats() * size_of::<f32>();
+            bind_buffer_offset(encoder, &grid.buffer, comp_bytes, 13);
+            bind_buffer_offset(encoder, &grid.buffer, 2 * comp_bytes, 14);
+        }
         bind_buffer(encoder, &slot.scales, 15);
         bind_buffer(encoder, overflow_flag, 16);
     }
@@ -373,7 +399,7 @@ fn bind_common_buffers(
             };
             bind_buffer(encoder, out, 8);
         }
-        Kernel::Residual | Kernel::ResidualPredictOnly => {
+        Kernel::Residual => {
             bind_buffer(encoder, &slot.records, 0);
             bind_buffer(encoder, &slot.values, 1);
             bind_buffer(encoder, &slot.weights, 2);
@@ -444,30 +470,6 @@ fn dispatch_tiled_waves(
     uint_addr: bool,
     tuning: super::tile::MetalTuning,
 ) -> Result<(), OperatorError> {
-    let spread_kernel = if kernel == Kernel::Residual {
-        for &bucket in &slot.buckets {
-            encode_bucket(
-                device,
-                encoder,
-                Kernel::ResidualPredictOnly,
-                bucket,
-                params,
-                has_ramp,
-                half_plane,
-                single_route,
-                false,
-                false,
-                uint_addr,
-                false,
-            )?;
-        }
-        encoder.memoryBarrierWithScope(MTLBarrierScope::Buffers);
-        // Pass 2 reads predicted residuals written to `slot.out` as `values`.
-        bind_buffer(encoder, &slot.out, 1);
-        Kernel::Spread
-    } else {
-        kernel
-    };
     bind_buffer(encoder, &slot.tile_order, 11);
     let wave_tiles = tiled_wave_tiles(params, tuning);
     let mut wave_seen = 0_usize;
@@ -487,7 +489,7 @@ fn dispatch_tiled_waves(
         encode_bucket(
             device,
             encoder,
-            spread_kernel,
+            kernel,
             tb.bucket,
             tparams,
             has_ramp,
@@ -517,8 +519,10 @@ fn encode_bucket(
     uint_addr: bool,
     tiled: bool,
 ) -> Result<(), OperatorError> {
+    let is_svd22 = fixed_point && params.ilv28 >= super::svd_grid::SVD22_CODE_ILV28;
     let hot_tile = bucket.hot_tile.filter(|_| {
         !tiled
+            && !is_svd22
             && fixed_point
             && single_route
             && params.term_count == 1
@@ -535,28 +539,37 @@ fn encode_bucket(
         }
         _ => None,
     });
-    let kind = hot_kind.unwrap_or(match (kernel, bucket.single, bucket.separable) {
-        (Kernel::Spread | Kernel::NativeResidual, true, _) => KernelKind::SpreadSingle,
-        (Kernel::Spread | Kernel::NativeResidual, false, _) => KernelKind::Spread,
-        (Kernel::SpreadDataPsf, true, true) => KernelKind::SpreadSingleDataPsf,
-        (Kernel::SpreadDataPsf, true, false) => KernelKind::SpreadSingleDenseDataPsf,
-        (Kernel::SpreadDataPsf, false, _) => KernelKind::SpreadSimdDataPsf,
-        (Kernel::Predict | Kernel::PredictNative, true, _) => KernelKind::PredictSingle,
-        (Kernel::Predict | Kernel::PredictNative, false, _) => KernelKind::Predict,
-        (Kernel::Residual, true, _) => KernelKind::ResidualSingle,
-        (Kernel::Residual, false, _) => KernelKind::Residual,
-        (Kernel::ResidualPredictOnly, true, _) => KernelKind::ResidualPredictOnlySingle,
-        (Kernel::ResidualPredictOnly, false, _) => KernelKind::ResidualPredictOnly,
-        (Kernel::PredictAndGridResidual, true, _) => KernelKind::PredictAndGridResidualSingle,
-        (Kernel::PredictAndGridResidual, false, _) => KernelKind::PredictAndGridResidual,
-        (Kernel::LinearCubeResidual, true, _) => KernelKind::LinearCubeResidualSingle,
-        (Kernel::LinearCubeResidual, false, _) => KernelKind::LinearCubeResidual,
-        (Kernel::NativeModel, _, _) => unreachable!("handled by caller"),
-    });
-    let bucket_ramped = has_ramp && !bucket.separable;
+    let kind = if is_svd22 {
+        match kernel {
+            Kernel::Spread => KernelKind::SpreadSvd22,
+            Kernel::SpreadDataPsf => KernelKind::SpreadDataPsfSvd22,
+            Kernel::Residual => KernelKind::ResidualSvd22,
+            Kernel::LinearCubeResidual => KernelKind::LinearCubeResidualSvd22,
+            _ => unreachable!("svd22 gated to Spread/SpreadDataPsf/Residual/LinearCubeResidual"),
+        }
+    } else {
+        hot_kind.unwrap_or(match (kernel, bucket.single, bucket.separable) {
+            (Kernel::Spread | Kernel::NativeResidual, true, _) => KernelKind::SpreadSingle,
+            (Kernel::Spread | Kernel::NativeResidual, false, _) => KernelKind::Spread,
+            (Kernel::SpreadDataPsf, true, true) => KernelKind::SpreadSingleDataPsf,
+            (Kernel::SpreadDataPsf, true, false) => KernelKind::SpreadSingleDenseDataPsf,
+            (Kernel::SpreadDataPsf, false, _) => KernelKind::SpreadSimdDataPsf,
+            (Kernel::Predict | Kernel::PredictNative, true, _) => KernelKind::PredictSingle,
+            (Kernel::Predict | Kernel::PredictNative, false, _) => KernelKind::Predict,
+            (Kernel::Residual, true, _) => KernelKind::ResidualSingle,
+            (Kernel::Residual, false, _) => KernelKind::Residual,
+            (Kernel::PredictAndGridResidual, true, _) => KernelKind::PredictAndGridResidualSingle,
+            (Kernel::PredictAndGridResidual, false, _) => KernelKind::PredictAndGridResidual,
+            (Kernel::LinearCubeResidual, true, _) => KernelKind::LinearCubeResidualSingle,
+            (Kernel::LinearCubeResidual, false, _) => KernelKind::LinearCubeResidual,
+            (Kernel::NativeModel, _, _) => unreachable!("handled by caller"),
+        })
+    };
+    let bucket_ramped = has_ramp && !bucket.separable && !is_svd22;
     let use_cache_tap = bucket.cache_tap
         && !bucket.single
         && !tiled
+        && !is_svd22
         && matches!(kernel, Kernel::Residual | Kernel::PredictAndGridResidual);
     let key = PsoKey::new(
         kind,
@@ -571,6 +584,7 @@ fn encode_bucket(
         params.ilv28 == 2,
         uint_addr,
         tiled,
+        is_svd22,
     );
     let pipeline = device.pipeline(key);
     params.samples = bucket.len as u32;
@@ -587,7 +601,9 @@ fn encode_bucket(
         0
     };
 
-    let (lanes, samples_per_group, threads, ramp_bytes, state_bytes, tap_bytes) = if bucket.single {
+    let (lanes, samples_per_group, threads, ramp_bytes, state_bytes, tap_bytes) = if bucket.single
+        && !is_svd22
+    {
         params.ramp_stride = 0;
         let (spg, b0, b1) = match hot_kind {
             Some(KernelKind::SpreadSingleTg40) => (
@@ -619,10 +635,7 @@ fn encode_bucket(
                 | Kernel::PredictAndGridResidual
                 | Kernel::LinearCubeResidual => SIMD_SPREAD_STATE_BYTES,
                 Kernel::SpreadDataPsf => SIMD_SPREAD_DATA_PSF_STATE_BYTES,
-                Kernel::Predict
-                | Kernel::PredictNative
-                | Kernel::ResidualPredictOnly
-                | Kernel::NativeModel => 0,
+                Kernel::Predict | Kernel::PredictNative | Kernel::NativeModel => 0,
             }
         };
         let ramp_per_sample = stride * size_of::<[f32; 2]>();
@@ -714,4 +727,36 @@ fn encode_bucket(
         },
     );
     Ok(())
+}
+
+impl MetalBackend {
+    pub(super) fn wait_publish(&mut self) -> Result<(), OperatorError> {
+        let Some((Command(cmd), grid, _svd_guard, target_gen)) = self.pending_publish.take() else {
+            return Ok(());
+        };
+        let started = std::time::Instant::now();
+        cmd.waitUntilCompleted();
+        self.usage.wait += started.elapsed();
+        if self.stage_timing {
+            self.usage.completed(&cmd, true);
+        }
+        if cmd.status() == objc2_metal::MTLCommandBufferStatus::Error {
+            let code = cmd.error().map_or(-1, |e| e.code() as i64);
+            return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
+        }
+        let mut meta = grid.lock_meta();
+        meta.published_gen = meta.published_gen.max(target_gen);
+        Ok(())
+    }
+
+    pub(super) fn check_overflow_flag(&mut self) -> Result<(), OperatorError> {
+        let flag = &mut self.overflow_flag;
+        if flag.slice::<u32>(1)[0] != 0 {
+            flag.slice_mut::<u32>(1)[0] = 0;
+            return Err(OperatorError::Device(DeviceFailure::CommandFailed {
+                code: -2,
+            }));
+        }
+        Ok(())
+    }
 }

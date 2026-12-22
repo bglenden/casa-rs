@@ -146,7 +146,12 @@ fn ilv28_matches_cpu_across_data_psf_rescale_residual_and_twosum_exit() {
         .unwrap();
     }
 
-    let mut metal = MetalBackend::new(op.cf(), false).unwrap();
+    let mut metal = MetalBackend::new(op.cf(), false)
+        .unwrap()
+        .with_tuning(super::MetalTuning {
+            enable_svd_spheroidal: false,
+            ..super::MetalTuning::default()
+        });
     let mut metal_acc = MetalBackend::accumulator(layout.clone()).unwrap();
     metal
         .apply_data_and_psf_parts(&[b1.block()], op.cf(), &mut metal_acc, None)
@@ -244,6 +249,10 @@ fn ilv28_matches_cpu_across_data_psf_rescale_residual_and_twosum_exit() {
     // Exercise CPU fallback publish (`publish_cpu_if_needed`) via deferred backend.
     let mut deferred = MetalBackend::new(op.cf(), false)
         .unwrap()
+        .with_tuning(super::MetalTuning {
+            enable_svd_spheroidal: false,
+            ..super::MetalTuning::default()
+        })
         .with_deferred_grid_completion();
     let mut def_acc = MetalBackend::accumulator(layout.clone()).unwrap();
     deferred
@@ -311,4 +320,81 @@ fn ilv28_matches_cpu_across_data_psf_rescale_residual_and_twosum_exit() {
     assert!(!grid.lock_meta().ilv28, "fallback must exit ilv28");
     let cells: &[Complex32] = GridScalar::cells(metal_res.storage());
     assert!(cells.iter().all(|c| c.re.is_finite() && c.im.is_finite()));
+}
+
+#[test]
+fn enable_ilv28_false_stays_planar_and_matches_ilv28_and_cpu() {
+    if !crate::available() {
+        return;
+    }
+    let op = iquv_mtmfs_operator();
+    let batch = sample_batch(800, 77, 1.5);
+    let blk = batch.block();
+    let layout = op.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA_PSF);
+
+    let mut cpu = CpuBackend::new();
+    let mut cpu_acc = op.accumulator(PlaneRange::single(0), None, ModeSet::DATA_PSF);
+    cpu.apply(
+        &blk,
+        op.cf(),
+        Work::Grid {
+            mode: Mode::Data,
+            acc: &mut cpu_acc,
+        },
+    )
+    .unwrap();
+    cpu.apply(
+        &blk,
+        op.cf(),
+        Work::Grid {
+            mode: Mode::Psf,
+            acc: &mut cpu_acc,
+        },
+    )
+    .unwrap();
+
+    let mut planar = MetalBackend::new(op.cf(), false)
+        .unwrap()
+        .with_tuning(super::MetalTuning {
+            enable_ilv28: false,
+            enable_svd_spheroidal: false,
+            ..super::MetalTuning::default()
+        });
+    let mut planar_acc = MetalBackend::accumulator(layout.clone()).unwrap();
+    planar
+        .apply_data_and_psf_parts(&[blk], op.cf(), &mut planar_acc, None)
+        .unwrap();
+    planar.complete().unwrap();
+    {
+        let (_, storage, _) = planar_acc.backend_parts();
+        let grid = device_cells(storage)
+            .owner()
+            .downcast_ref::<std::sync::Arc<MetalGrid>>()
+            .unwrap();
+        assert!(
+            !grid.lock_meta().ilv28,
+            "enable_ilv28=false must not enter ilv28"
+        );
+    }
+    assert_close(
+        "ilv28=false vs cpu",
+        GridScalar::cells(planar_acc.storage()),
+        GridScalar::cells(cpu_acc.storage()),
+    );
+
+    let mut ilv = MetalBackend::new(op.cf(), false)
+        .unwrap()
+        .with_tuning(super::MetalTuning {
+            enable_svd_spheroidal: false,
+            ..super::MetalTuning::default()
+        });
+    let mut ilv_acc = MetalBackend::accumulator(layout).unwrap();
+    ilv.apply_data_and_psf_parts(&[blk], op.cf(), &mut ilv_acc, None)
+        .unwrap();
+    ilv.complete().unwrap();
+    assert_close(
+        "ilv28=false vs ilv28=true",
+        GridScalar::cells(planar_acc.storage()),
+        GridScalar::cells(ilv_acc.storage()),
+    );
 }

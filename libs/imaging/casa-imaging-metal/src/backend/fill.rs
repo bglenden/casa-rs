@@ -155,7 +155,6 @@ impl MetalBackend {
             Kernel::Predict
                 | Kernel::PredictNative
                 | Kernel::Residual
-                | Kernel::ResidualPredictOnly
                 | Kernel::PredictAndGridResidual
         );
         let records = slot_ref.records.slice_mut::<SampleRecord>(count);
@@ -265,6 +264,14 @@ impl MetalBackend {
             .tables
             .iter()
             .all(|t| t.dense == 0 && t.support[0] <= 16);
+        slot_ref.all_spheroidal7 = !kernel_state.tables.is_empty()
+            && kernel_state
+                .tables
+                .iter()
+                .all(|t| t.dense == 0 && t.support == [7, 7] && t.oversampling == 100)
+            && cf.grid_edge() == casa_imaging_operator::GridEdge::Whole
+            && cf.normalisation() == casa_imaging_operator::KernelNormalisation::UnitSum
+            && cf.hermitian_symmetry() == casa_imaging_operator::HermitianSymmetry::Even;
         let records = slot_ref.records.slice::<SampleRecord>(count);
         let order = slot_ref.order.slice_mut::<u32>(count);
         let hot_target = hot_tile_target(kernel, targets);
@@ -311,21 +318,7 @@ impl MetalBackend {
                     .tile_order
                     .slice_mut::<u32>(src.len())
                     .copy_from_slice(src);
-                if kernel == Kernel::Residual {
-                    super::tile::build_anchor_predict_buckets(
-                        records,
-                        &kernel_state.tables,
-                        cfg.tile_shape,
-                        cfg.tuning.tile_dim,
-                        kernel_state.ramp_stride,
-                        cfg.tuning.fine_bucket_min_len,
-                        order,
-                        &mut slot_ref.buckets,
-                        &mut scratch.tile,
-                    );
-                } else {
-                    slot_ref.buckets.clear();
-                }
+                slot_ref.buckets.clear();
                 return Ok(());
             }
         } else {
@@ -1082,7 +1075,7 @@ fn fill_chunk(
             );
         }
         match kernel {
-            Kernel::Predict | Kernel::NativeModel | Kernel::ResidualPredictOnly => {}
+            Kernel::Predict | Kernel::NativeModel => {}
             Kernel::PredictNative => {
                 let mut prev_phase: Option<f64> = None;
                 let mut prev_phasor = Complex32::new(1.0, 0.0);

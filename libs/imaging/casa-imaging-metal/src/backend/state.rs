@@ -138,6 +138,9 @@ pub(super) struct Slot {
     /// True when every kernel table referenced in this sub-block is separable
     /// real (`dense == 0`), allowing the `ilv28` fixed-point layout.
     pub(super) all_separable: bool,
+    /// True when every kernel table is standard separable `7×7` (`os = 100`)
+    /// Spheroidal with `GridEdge::Whole`, `UnitSum`, and `Even` symmetry.
+    pub(super) all_spheroidal7: bool,
     pub(super) records: Buffer,
     pub(super) values: Buffer,
     pub(super) weights: Buffer,

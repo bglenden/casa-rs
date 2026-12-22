@@ -9,6 +9,8 @@ mod m10_cube_residual;
 mod m11_gate0_probe;
 mod m12_gate0_probe;
 mod m14_tile_cf;
+mod m15_metal_tile1p;
+mod m15_svd22;
 mod m9_parity;
 mod metal_versus_cpu;
 mod r2_measurement;

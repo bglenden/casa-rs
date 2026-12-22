@@ -39,12 +39,14 @@ pub(crate) enum KernelKind {
     PredictSingle,
     Residual,
     ResidualSingle,
-    ResidualPredictOnly,
-    ResidualPredictOnlySingle,
     PredictAndGridResidual,
     PredictAndGridResidualSingle,
     LinearCubeResidual,
     LinearCubeResidualSingle,
+    SpreadSvd22,
+    SpreadDataPsfSvd22,
+    ResidualSvd22,
+    LinearCubeResidualSvd22,
 }
 
 impl KernelKind {
@@ -61,12 +63,14 @@ impl KernelKind {
             Self::PredictSingle => "predict_single",
             Self::Residual => "residual",
             Self::ResidualSingle => "residual_single",
-            Self::ResidualPredictOnly => "residual_predict_only",
-            Self::ResidualPredictOnlySingle => "residual_predict_only_single",
             Self::PredictAndGridResidual => "predict_and_grid_residual",
             Self::PredictAndGridResidualSingle => "predict_and_grid_residual_single",
             Self::LinearCubeResidual => "linear_cube_residual",
             Self::LinearCubeResidualSingle => "linear_cube_residual_single",
+            Self::SpreadSvd22 => "spread_svd22",
+            Self::SpreadDataPsfSvd22 => "spread_data_psf_svd22",
+            Self::ResidualSvd22 => "residual_svd22",
+            Self::LinearCubeResidualSvd22 => "linear_cube_residual_svd22",
         }
     }
 }
@@ -101,6 +105,9 @@ pub(crate) struct PsoKey {
     pub uint_addr: bool,
     /// True to clip spread loops tightly to `[uv_clip_low, uv_clip_high)`.
     pub tiled: bool,
+    /// True for symmetric `M=22` Eckart–Young Spheroidal SVD accumulation
+    /// (`[[function_constant(11)]]`); false for all non-SVD PSOs.
+    pub svd22: bool,
 }
 
 impl PsoKey {
@@ -118,6 +125,7 @@ impl PsoKey {
         ilv46: bool,
         uint_addr: bool,
         tiled: bool,
+        svd22: bool,
     ) -> Self {
         let fc_gpols = match gpols {
             1 => 1,
@@ -130,6 +138,15 @@ impl PsoKey {
             _ => 0,
         };
         let is_single_route = fc_gpols == 1 && single_route;
+        let is_svd22 = fixed_point
+            && svd22
+            && matches!(
+                kind,
+                KernelKind::SpreadSvd22
+                    | KernelKind::SpreadDataPsfSvd22
+                    | KernelKind::ResidualSvd22
+                    | KernelKind::LinearCubeResidualSvd22
+            );
         Self {
             kind,
             gpols: fc_gpols,
@@ -147,6 +164,7 @@ impl PsoKey {
             ilv46: fixed_point && !ilv28 && is_single_route && ilv46,
             uint_addr,
             tiled,
+            svd22: is_svd22,
         }
     }
 }
@@ -182,6 +200,9 @@ pub(crate) struct Device {
     pub fp_to_twosum: Pipeline,
     pub ilv28_to_twosum: Pipeline,
     pub ilv46_to_twosum: Pipeline,
+    pub svd_post_convolve: Pipeline,
+    pub svd_rescale: Pipeline,
+    svd_tables: OnceLock<(Buffer, f32)>,
 }
 
 // SAFETY: Metal documents `MTLDevice`, `MTLCommandQueue` and
@@ -254,11 +275,27 @@ impl Device {
             fp_to_twosum: pipeline("fixed_to_twosum"),
             ilv28_to_twosum: pipeline("ilv28_to_twosum"),
             ilv46_to_twosum: pipeline("ilv46_to_twosum"),
+            svd_post_convolve: pipeline("post_convolve_svd22"),
+            svd_rescale: pipeline("rescale_svd22_block"),
+            svd_tables: OnceLock::new(),
             library,
             pipelines: RwLock::new(HashMap::new()),
             device,
             queue,
         })
+    }
+
+    /// Lazily build and upload the shared `M=22` Spheroidal SVD constant table
+    /// (`Buffer` + sound bound ratio relative to `7×7` separable taps).
+    pub(crate) fn svd_tables(&self) -> Result<(&Buffer, f32), OperatorError> {
+        if let Some((buf, ratio)) = self.svd_tables.get() {
+            return Ok((buf, *ratio));
+        }
+        let (table, ratio) = crate::backend::svd_grid::build_svd_tables_and_ratio();
+        let mut buf = self.buffer(size_of_val(&table))?;
+        buf.slice_mut::<crate::backend::svd_grid::SvdTablesGpu>(1)[0] = table;
+        let (buf, ratio) = self.svd_tables.get_or_init(|| (buf, ratio));
+        Ok((buf, *ratio))
     }
 
     /// Return (compiling and caching on first use) the specialized PSO for
@@ -293,8 +330,9 @@ impl Device {
         let ilv46 = key.ilv46;
         let uint_addr = key.uint_addr;
         let tiled = key.tiled;
+        let svd22 = key.svd22;
         // SAFETY: each pointer refers to a stack value of the exact Metal type
-        // matching `[[function_constant(0..=10)]]` in `kernels.metal`; Metal
+        // matching `[[function_constant(0..=11)]]` in `kernels.metal`; Metal
         // copies the value during the call.
         unsafe {
             constants.setConstantValue_type_atIndex(
@@ -351,6 +389,11 @@ impl Device {
                 NonNull::from(&tiled).cast(),
                 MTLDataType::Bool,
                 10,
+            );
+            constants.setConstantValue_type_atIndex(
+                NonNull::from(&svd22).cast(),
+                MTLDataType::Bool,
+                11,
             );
         }
         let name = key.kind.function_name();

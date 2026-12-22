@@ -688,19 +688,19 @@ struct EmitState<'a> {
     partial_cache_count: u64,
 }
 
-fn emit_gen(
+fn emit_gen<const WITH_LOC: bool>(
     st: &mut EmitState<'_>,
     pl: &mut RowPlanner<'_>,
     npol: usize,
     (left, lhz, rhz, f, rf): (usize, f64, f64, f64, f64),
     (lf_ch, rf_ch): (bool, bool),
-    sample: &mut impl FnMut(Placement, &[Complex32], &[f32], [LinearLeg; 2]),
+    sample: &mut impl FnMut(Placement, Option<CellLocation>, &[Complex32], &[f32], [LinearLeg; 2]),
 ) -> bool {
     let (el, er) = (rf <= f64::EPSILON, rf >= 1.0 - f64::EPSILON);
     if (el && lf_ch) || (er && rf_ch) || (!el && !er && (lf_ch || rf_ch)) {
         return true;
     }
-    let Some((p, _loc)) = pl.locate(st.cur.plane, f, &mut st.placing) else {
+    let Some((p, loc)) = pl.locate(st.cur.plane, f, &mut st.placing) else {
         return true;
     };
     let src = SampleSource::Pair {
@@ -792,7 +792,13 @@ fn emit_gen(
         );
     }
     st.emit_gen_count += 1;
-    sample(p, &st.vals[..npol], &st.wts[..npol], legs);
+    sample(
+        p,
+        WITH_LOC.then_some(loc),
+        &st.vals[..npol],
+        &st.wts[..npol],
+        legs,
+    );
     true
 }
 
@@ -878,12 +884,12 @@ fn interp_and_scale_iquv<const HAS_PHASE: bool>(
 /// Register-resident fast loop for ascending uniform-CF whole-edge `npol=4`
 /// rows with `StoredCube` or `Natural { taper: None }` weights, using
 /// zero-spill register `locate` and bit-exact non-FMA NEON interp/scaling.
-fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool>(
+fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool, const WITH_LOC: bool>(
     stored: &[f32],
     key: CfKey,
     st: &mut EmitState<'_>,
     pl: &mut RowPlanner<'_>,
-    mut sample: impl FnMut(Placement, &[Complex32], &[f32], [LinearLeg; 2]),
+    mut sample: impl FnMut(Placement, Option<CellLocation>, &[Complex32], &[f32], [LinearLeg; 2]),
 ) -> bool {
     let (nat, fl, rv_all, rw_all, uvw) = (
         pl.row.frequencies_hz,
@@ -893,6 +899,7 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool>(
         pl.row.uvw_m,
     );
     let bounds = UniformBounds::from_i64(pl.dims, pl.scale, pl.hs);
+    let ov = st.placing.oversampling;
     let (grad, pfac, f0, inc, count, nc) = (
         pl.grad,
         pl.pfac,
@@ -945,7 +952,12 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool>(
             }
             let rf = ((f - lhz) / span).clamp(0.0, 1.0);
             if int_ok {
-                if let Some((u, v, w)) = bounds.locate_one(uvw, f) {
+                let uvxy = if WITH_LOC {
+                    bounds.locate_one_xy(uvw, f)
+                } else {
+                    bounds.locate_one(uvw, f).map(|(u, v, w)| (u, v, w, 0, 0))
+                };
+                if let Some((u, v, w, x, y)) = uvxy {
                     let (el, er) = (rf <= f64::EPSILON, rf >= 1.0 - f64::EPSILON);
                     let wt = if USE_STORED {
                         if el {
@@ -988,6 +1000,7 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool>(
                         );
                         st.wts = [wt; 4];
                         let fs = if ip.hz == f { 1.0 } else { ip.hz / f };
+                        let loc = WITH_LOC.then(|| bounds.finish_cell(u, v, x, y, ov));
                         st.iquv_fast_count += 1;
                         sample(
                             Placement {
@@ -1001,13 +1014,14 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool>(
                                 cf: key,
                                 gradient: grad,
                             },
+                            loc,
                             &st.vals,
                             &st.wts,
                             [Some((ip.plane, fs, a, ip.cf, ip.w_pos)), None],
                         );
                     } else if USE_STORED && st.cube_slots.is_some() && wt.is_nan() {
                         st.partial_cache_count += 1;
-                        if !emit_gen(
+                        if !emit_gen::<WITH_LOC>(
                             st,
                             pl,
                             4,
@@ -1019,7 +1033,7 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool>(
                         }
                     }
                 }
-            } else if !emit_gen(
+            } else if !emit_gen::<WITH_LOC>(
                 st,
                 pl,
                 4,
@@ -1084,6 +1098,57 @@ fn promote_cube_slots<'a>(
         (None, true, Some(slot @ WeightSlots::DirectCache { .. })) => (None, Some(slot)),
         _ => (None, None),
     }
+}
+
+fn run_gen_loop<const WITH_LOC: bool>(
+    st: &mut EmitState<'_>,
+    pl: &mut RowPlanner<'_>,
+    npol: usize,
+    channels: u32,
+    mut sample: impl FnMut(Placement, Option<CellLocation>, &[Complex32], &[f32], [LinearLeg; 2]),
+) -> bool {
+    let nat = pl.row.frequencies_hz;
+    let mut lf_ch = ch_flagged(pl.row.flags, npol, 0);
+    for left in 0..nat.len() - 1 {
+        if st.cur.next >= st.cur.count {
+            break;
+        }
+        let (rf_ch, lhz, rhz) = (
+            ch_flagged(pl.row.flags, npol, left + 1),
+            nat[left],
+            nat[left + 1],
+        );
+        if lf_ch && rf_ch {
+            st.cur.seek(rhz, true, channels);
+            (lf_ch, st.ll) = (true, None);
+            continue;
+        }
+        st.rl = None;
+        while st.cur.next < st.cur.count {
+            let f = st.cur.freq();
+            if (st.cur.asc && f < lhz) || (!st.cur.asc && f > lhz) {
+                st.cur.advance();
+                continue;
+            }
+            if (st.cur.asc && f > rhz) || (!st.cur.asc && f < rhz) {
+                break;
+            }
+            let rf = ((f - lhz) / (rhz - lhz)).clamp(0.0, 1.0);
+            if !emit_gen::<WITH_LOC>(
+                st,
+                pl,
+                npol,
+                (left, lhz, rhz, f, rf),
+                (lf_ch, rf_ch),
+                &mut sample,
+            ) {
+                return false;
+            }
+            st.cur.advance();
+        }
+        (lf_ch, st.ll) = (rf_ch, st.rl);
+    }
+    true
 }
 
 /// Record why a linear-pair row missed `place_iquv_fast`.
@@ -1185,8 +1250,61 @@ impl SpectralResampler {
         row: &NativeRow<'_>,
         model_planes: PlaneRange,
         slots: Option<WeightSlots<'_>>,
-        mut stats: Option<&mut PlaceStats>,
+        stats: Option<&mut PlaceStats>,
         mut sample: impl FnMut(Placement, &[Complex32], &[f32], [LinearLeg; 2]),
+    ) -> Result<bool, OperatorError> {
+        self.place_each_linear_pair_impl::<false>(
+            operator,
+            weighting,
+            row,
+            model_planes,
+            slots,
+            stats,
+            |p, _, v, w, l| sample(p, v, w, l),
+        )
+    }
+
+    /// [`Self::place_each_linear_pair_counted`], also yielding each placed
+    /// sample's precomputed [`CellLocation`] (computed at
+    /// `cf.gridding_oversampling(placement.cf)`) alongside `[LinearLeg; 2]` so
+    /// direct Metal ring fills skip a duplicate `geometry.locate` when
+    /// oversampling matches.
+    ///
+    /// # Errors
+    ///
+    /// Any row-validation or weighting error [`Self::place_each`] returns.
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    pub fn place_each_linear_pair_located_counted(
+        &self,
+        operator: &MeasurementOperator,
+        weighting: &WeightingGeneration,
+        row: &NativeRow<'_>,
+        model_planes: PlaneRange,
+        slots: Option<WeightSlots<'_>>,
+        stats: Option<&mut PlaceStats>,
+        sample: impl FnMut(Placement, Option<CellLocation>, &[Complex32], &[f32], [LinearLeg; 2]),
+    ) -> Result<bool, OperatorError> {
+        self.place_each_linear_pair_impl::<true>(
+            operator,
+            weighting,
+            row,
+            model_planes,
+            slots,
+            stats,
+            sample,
+        )
+    }
+
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    fn place_each_linear_pair_impl<const WITH_LOC: bool>(
+        &self,
+        operator: &MeasurementOperator,
+        weighting: &WeightingGeneration,
+        row: &NativeRow<'_>,
+        model_planes: PlaneRange,
+        slots: Option<WeightSlots<'_>>,
+        mut stats: Option<&mut PlaceStats>,
+        mut sample: impl FnMut(Placement, Option<CellLocation>, &[Complex32], &[f32], [LinearLeg; 2]),
     ) -> Result<bool, OperatorError> {
         let Some(ax) = self.linear_axis() else {
             return Ok(false);
@@ -1249,14 +1367,14 @@ impl SpectralResampler {
                     q.prediction_w_positive,
                 ))
             };
-            self.place_with(
+            self.place_with::<WITH_LOC>(
                 operator,
                 weighting,
                 row,
                 (true, slots),
                 stats,
-                |p, v, w, _, _, f| {
-                    sample(p, v, w, [one(p, f, &mut placing), None]);
+                |p, loc, v, w, _, _, f| {
+                    sample(p, loc, v, w, [one(p, f, &mut placing), None]);
                 },
             )?;
             return Ok(true);
@@ -1324,10 +1442,18 @@ impl SpectralResampler {
             && (stored.is_some() || nat_fast)
         {
             let ok = match (stored, has_p) {
-                (Some(s), false) => place_iquv_fast::<true, false>(s, k, &mut st, &mut pl, sample),
-                (Some(s), true) => place_iquv_fast::<true, true>(s, k, &mut st, &mut pl, sample),
-                (None, false) => place_iquv_fast::<false, false>(&[], k, &mut st, &mut pl, sample),
-                (None, true) => place_iquv_fast::<false, true>(&[], k, &mut st, &mut pl, sample),
+                (Some(s), false) => {
+                    place_iquv_fast::<true, false, WITH_LOC>(s, k, &mut st, &mut pl, sample)
+                }
+                (Some(s), true) => {
+                    place_iquv_fast::<true, true, WITH_LOC>(s, k, &mut st, &mut pl, sample)
+                }
+                (None, false) => {
+                    place_iquv_fast::<false, false, WITH_LOC>(&[], k, &mut st, &mut pl, sample)
+                }
+                (None, true) => {
+                    place_iquv_fast::<false, true, WITH_LOC>(&[], k, &mut st, &mut pl, sample)
+                }
             };
             if let Some(stats) = stats {
                 stats.iquv_fast_rows += 1;
@@ -1340,53 +1466,11 @@ impl SpectralResampler {
         if let Some(stats) = stats.as_deref_mut() {
             record_fallback_reason(stats, &pl, npol, st.cur.asc, stored.is_some(), nat_fast);
         }
-        let mut lf_ch = ch_flagged(row.flags, npol, 0);
-        for left in 0..nat.len() - 1 {
-            if st.cur.next >= st.cur.count {
-                break;
-            }
-            let (rf_ch, lhz, rhz) = (
-                ch_flagged(row.flags, npol, left + 1),
-                nat[left],
-                nat[left + 1],
-            );
-            if lf_ch && rf_ch {
-                st.cur.seek(rhz, true, ax.channels);
-                (lf_ch, st.ll) = (true, None);
-                continue;
-            }
-            st.rl = None;
-            while st.cur.next < st.cur.count {
-                let f = st.cur.freq();
-                if (st.cur.asc && f < lhz) || (!st.cur.asc && f > lhz) {
-                    st.cur.advance();
-                    continue;
-                }
-                if (st.cur.asc && f > rhz) || (!st.cur.asc && f < rhz) {
-                    break;
-                }
-                let rf = ((f - lhz) / (rhz - lhz)).clamp(0.0, 1.0);
-                if !emit_gen(
-                    &mut st,
-                    &mut pl,
-                    npol,
-                    (left, lhz, rhz, f, rf),
-                    (lf_ch, rf_ch),
-                    &mut sample,
-                ) {
-                    if let Some(stats) = stats {
-                        stats.emit_gen += st.emit_gen_count;
-                    }
-                    return Ok(false);
-                }
-                st.cur.advance();
-            }
-            (lf_ch, st.ll) = (rf_ch, st.rl);
-        }
+        let ok = run_gen_loop::<WITH_LOC>(&mut st, &mut pl, npol, ax.channels, sample);
         if let Some(stats) = stats {
             stats.emit_gen += st.emit_gen_count;
         }
-        Ok(true)
+        Ok(ok)
     }
 }
 

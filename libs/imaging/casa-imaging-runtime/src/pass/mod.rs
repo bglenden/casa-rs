@@ -448,6 +448,17 @@ pub fn run_major_cycle_with_metal_cache(
     let native_residuals = !direct_metal_savemodel
         && !fused_linear_metal
         && (pass.native_residuals() || (pass.model.is_some() && sink_predictions));
+    let max_block = source.maximum_block();
+    let direct_fill_skip_reason = wave::direct_fill_skip_reason(
+        pass.domains,
+        pass.backend,
+        pass.modes,
+        pass.model.is_some(),
+        native_residuals,
+        sink_predictions,
+        fused_linear_metal,
+        max_block,
+    );
     let mut summary = PassSummary::default();
     for planes in pass.residency.waves(total) {
         source
@@ -477,8 +488,9 @@ pub fn run_major_cycle_with_metal_cache(
             native_residuals,
             direct_metal_savemodel,
             fused_linear_metal,
+            direct_fill_skip_reason,
             metal_cache.as_deref_mut(),
-            source.maximum_block(),
+            max_block,
             team.workers(),
         )?
         .checking_spacing((!restrict || fused_linear_metal) && pass.residency != Residency::All);

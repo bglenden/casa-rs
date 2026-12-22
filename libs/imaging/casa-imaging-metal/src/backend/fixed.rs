@@ -95,9 +95,11 @@ fn ilv28_eligible(
     dims: GridDims,
     kernel: super::Kernel,
     params: &crate::records::Params,
+    enable_ilv28: bool,
     all_separable: bool,
 ) -> bool {
-    all_separable
+    enable_ilv28
+        && all_separable
         && dims.gpols == 4
         && dims.terms == 5
         && params.weighted == 0
@@ -207,7 +209,7 @@ impl BlockState {
         self.ever_high[1] = self.ever_high[1].max(dirty.high[1]);
     }
 
-    fn has_ever_dirty(self) -> bool {
+    pub(super) fn has_ever_dirty(self) -> bool {
         self.ever_low[0] < self.ever_high[0] && self.ever_low[1] < self.ever_high[1]
     }
 }
@@ -223,7 +225,7 @@ pub(super) struct FixedMeta {
     /// Cumulative per-block dirty `128×128` tile bitsets (`num_blocks * words_per_plane`)
     /// so `rescale_fixed_block` and `fixed_to_twosum` skip empty tiles inside
     /// sparse `ever_low..ever_high` bounding boxes.
-    ever_tile_bits: Vec<u64>,
+    pub(super) ever_tile_bits: Vec<u64>,
     pub(super) write_gen: u64,
     pub(super) published_gen: u64,
     /// True when all non-empty blocks store `lo`/`hi` in the 28-`u32`/cell
@@ -232,6 +234,8 @@ pub(super) struct FixedMeta {
     /// True when all non-empty blocks store `lo`/`hi` in split `ilv4`/`ilv6`
     /// layout (`gpols=1, terms=2` or `5`).
     pub(super) ilv46: bool,
+    /// Active symmetric `M = 22` Spheroidal SVD accumulator state, if enabled.
+    pub(super) svd: Option<super::svd_grid::SvdGridState>,
     /// Index of a previously observed non-zero `sumwt` entry, used to detect
     /// direct `GridAccumulator::reset()` calls that bypass `reset_accumulators`.
     pub(super) nonzero_sumwt_idx: Option<usize>,
@@ -254,6 +258,7 @@ impl FixedMeta {
             published_gen: 0,
             ilv28: false,
             ilv46: false,
+            svd: None,
             nonzero_sumwt_idx: None,
         }
     }
@@ -267,17 +272,30 @@ impl FixedMeta {
         self.published_gen = 0;
         self.ilv28 = false;
         self.ilv46 = false;
+        self.svd = None;
         self.nonzero_sumwt_idx = None;
     }
 
     pub(super) fn layout_code(&self) -> u32 {
-        if self.ilv28 {
+        if let Some(svd) = &self.svd {
+            svd.kind.layout_code()
+        } else if self.ilv28 {
             1
         } else if self.ilv46 {
             2
         } else {
             0
         }
+    }
+
+    pub(super) fn plane_dirty_bbox(&self, plane: usize) -> Option<(u32, u32, u32, u32)> {
+        let pd = self.planes[plane];
+        (!pd.is_empty()).then_some((pd.low[0], pd.low[1], pd.high[0], pd.high[1]))
+    }
+
+    pub(super) fn clear_dirty_planes(&mut self) {
+        self.planes.fill(PlaneDirty::EMPTY);
+        self.tile_bits.fill(0);
     }
 
     pub(super) fn record_sumwt(&mut self, sumwt: &[f64]) {
@@ -310,7 +328,7 @@ impl FixedMeta {
         }
     }
 
-    fn push_block_tiles(
+    pub(super) fn push_block_tiles(
         &self,
         block: usize,
         low: [u32; 2],
@@ -418,6 +436,11 @@ impl MetalGrid {
     pub(super) fn publish_cpu_if_needed(&self, target_gen: u64) {
         let mut meta = self.lock_meta();
         if meta.published_gen >= target_gen {
+            return;
+        }
+        if meta.svd.is_some() {
+            super::svd_grid::publish_svd_cpu(&self.buffer, self.dims, &mut meta);
+            meta.published_gen = meta.published_gen.max(target_gen);
             return;
         }
         let mut tiles = Vec::new();
@@ -745,7 +768,7 @@ impl PublishTracker {
 
 /// Parameter payload for [`MetalBackend::dispatch_block_ops`].
 #[derive(Clone, Copy)]
-enum BlockOp {
+pub(super) enum BlockOp {
     Rescale(u32),
     ToTwoSum(f32),
 }
@@ -813,81 +836,81 @@ impl MetalBackend {
         let all_separable = self.ring[slot].all_separable;
         let single_route =
             params.gpols == 1 && params.adjoint[0].count <= 1 && params.adjoint[1].count <= 1;
-        let ilv28_ok = ilv28_eligible(dims, kernel, params, all_separable);
+        let ilv28_ok = ilv28_eligible(
+            dims,
+            kernel,
+            params,
+            self.tuning.enable_ilv28,
+            all_separable,
+        );
         let ilv46_ok = ilv46_eligible(dims, kernel, params, self.tuning.enable_ilv46, single_route);
         let active_data =
             params.term_base as usize..(params.term_base + params.term_count) as usize;
-        let active_psf = if params.psf_term_count > 0 {
-            Some(
-                params.psf_term_base as usize
-                    ..(params.psf_term_base + params.psf_term_count) as usize,
-            )
+        let active_psf = (params.psf_term_count > 0).then_some(
+            params.psf_term_base as usize..(params.psf_term_base + params.psf_term_count) as usize,
+        );
+        let existing_svd = grid.lock_meta().svd.as_ref().map(|s| s.kind);
+        let svd_target = super::svd_grid::svd22_eligible(
+            dims,
+            kernel,
+            params,
+            self.tuning.enable_svd_spheroidal,
+            self.ring[slot].all_spheroidal7,
+            self.ring[slot].tile_plan.active,
+            existing_svd,
+        );
+        let svd_ratio = if svd_target.is_some() {
+            self.device.svd_tables()?.1
         } else {
-            None
+            1.0
         };
-        let mut needed_exps: Vec<(usize, i32)> = Vec::new();
-        let mut fallback = bounds.has_nonfinite;
-        if !fallback {
-            for (block, bound) in bounds.storage.iter_nonzero() {
-                match exp_for_bound(bound) {
-                    Some(e) if e != i32::MIN => needed_exps.push((block, e)),
-                    Some(_) => {}
-                    None => {
-                        fallback = true;
-                        break;
-                    }
-                }
+        let (mut needed_exps, mut fallback) = if bounds.has_nonfinite {
+            (Vec::new(), true)
+        } else {
+            match super::svd_grid::compute_needed_exps(
+                bounds,
+                if svd_target.is_some() { svd_ratio } else { 1.0 },
+            ) {
+                Some(exps) => (exps, false),
+                None => (Vec::new(), true),
             }
-        }
-        // Guard the 2^54 GPU fast-path limit using the sound upper bound.
-        if !fallback {
-            let max_safe_scaled = 1_u64.wrapping_shl(52) as f32;
-            for (block, sv) in bounds.safety.iter_nonzero() {
-                if let Some(&(_, exp)) = needed_exps.iter().find(|&&(b, _)| b == block) {
-                    let scaled = sv * scale_for_exp(exp);
-                    if !scaled.is_finite() || scaled >= max_safe_scaled {
-                        fallback = true;
-                        break;
-                    }
-                }
-            }
-        }
-
+        };
         let mut meta = grid.lock_meta();
         if !fallback {
-            for &plane_u32 in &dirty.touched {
-                let p = plane_u32 as usize;
+            'scan: for &plane_u32 in &dirty.touched {
                 for gpol in 0..dims.gpols {
-                    let base = (p * dims.gpols + gpol) * dims.terms;
-                    for t in active_data.clone() {
-                        if meta.blocks[base + t].mode == BlockMode::TwoSum {
-                            fallback = true;
-                            break;
-                        }
+                    let base = ((plane_u32 as usize) * dims.gpols + gpol) * dims.terms;
+                    if active_data
+                        .clone()
+                        .chain(active_psf.clone().unwrap_or(0..0))
+                        .any(|t| meta.blocks[base + t].mode == BlockMode::TwoSum)
+                    {
+                        fallback = true;
+                        break 'scan;
                     }
-                    if let Some(ref psf_r) = active_psf {
-                        for t in psf_r.clone() {
-                            if meta.blocks[base + t].mode == BlockMode::TwoSum {
-                                fallback = true;
-                                break;
-                            }
-                        }
-                    }
-                    if fallback {
-                        break;
-                    }
-                }
-                if fallback {
-                    break;
                 }
             }
         }
-
+        if meta.svd.is_some() && (fallback || svd_target.is_none()) {
+            return self.exit_svd_to_twosum(grid, meta, dirty, active_data, active_psf);
+        }
         if fallback || (meta.ilv28 && !ilv28_ok) || (meta.ilv46 && !ilv46_ok) {
             return self.handle_fixed_fallback(grid, meta, dirty, active_data, active_psf);
         }
-
-        if !meta.ilv28 && !meta.ilv46 && meta.blocks.iter().all(|b| b.mode == BlockMode::Empty) {
+        let all_empty = meta.blocks.iter().all(|b| b.mode == BlockMode::Empty);
+        if meta.svd.is_none()
+            && all_empty
+            && !meta.ilv28
+            && !meta.ilv46
+            && let Some(kind) = svd_target
+        {
+            if let Some(state) = super::svd_grid::try_allocate_svd_state(self.device, dims, kind) {
+                meta.svd = Some(state);
+            } else {
+                needed_exps = super::svd_grid::compute_needed_exps(bounds, 1.0).unwrap_or_default();
+            }
+        }
+        if meta.svd.is_none() && !meta.ilv28 && !meta.ilv46 && all_empty {
             if ilv28_ok && kernel == super::Kernel::SpreadDataPsf {
                 meta.ilv28 = true;
             } else if ilv46_ok
@@ -974,8 +997,27 @@ impl MetalBackend {
                 BlockMode::Empty | BlockMode::TwoSum => 0.0,
             };
         }
+        let svd_rescale = (!rescale_jobs.is_empty())
+            .then(|| {
+                meta.svd.as_mut().map(|sv| {
+                    let jobs: Vec<_> = rescale_jobs
+                        .iter()
+                        .filter_map(|&(b, lo, hi, op)| match op {
+                            BlockOp::Rescale(d) => {
+                                sv.rescaled_planes[b / (dims.gpols * dims.terms)] = true;
+                                Some((b, lo, hi, d))
+                            }
+                            BlockOp::ToTwoSum(_) => None,
+                        })
+                        .collect();
+                    (Arc::clone(&sv.buffers), sv.kind, jobs)
+                })
+            })
+            .flatten();
         drop(meta);
-        if !rescale_jobs.is_empty() {
+        if let Some((bufs, kind, jobs)) = svd_rescale {
+            self.dispatch_svd_rescale(grid, &bufs, kind, &jobs)?;
+        } else if !rescale_jobs.is_empty() {
             self.dispatch_block_ops(grid, &rescale_jobs, layout_code)?;
         }
         self.publish_tracker.track(grid);
@@ -1305,6 +1347,9 @@ impl MetalBackend {
         let Some(grid) = self.publish_tracker.grid.take() else {
             return Ok(());
         };
+        if grid.lock_meta().svd.is_some() {
+            return self.flush_svd_publish(grid);
+        }
         let dims = grid.dims;
         let num_blocks = dims.num_blocks();
         let mut tiles = Vec::new();
@@ -1421,63 +1466,7 @@ impl MetalBackend {
         })?;
         self.usage.fold_cells += tile_cells_sum * active_blocks;
         self.last_committed = Some(command.clone());
-        self.pending_publish = Some((command, grid, target_gen));
+        self.pending_publish = Some((command, grid, None, target_gen));
         Ok(())
-    }
-
-    pub(super) fn wait_publish(&mut self) -> Result<(), OperatorError> {
-        let Some((Command(cmd), grid, target_gen)) = self.pending_publish.take() else {
-            return Ok(());
-        };
-        let started = std::time::Instant::now();
-        cmd.waitUntilCompleted();
-        self.usage.wait += started.elapsed();
-        if self.stage_timing {
-            self.usage.completed(&cmd, true);
-        }
-        if cmd.status() == MTLCommandBufferStatus::Error {
-            let code = cmd.error().map_or(-1, |e| e.code() as i64);
-            return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
-        }
-        let mut meta = grid.lock_meta();
-        meta.published_gen = meta.published_gen.max(target_gen);
-        Ok(())
-    }
-
-    pub(super) fn check_overflow_flag(&mut self) -> Result<(), OperatorError> {
-        let flag = &mut self.overflow_flag;
-        if flag.slice::<u32>(1)[0] != 0 {
-            flag.slice_mut::<u32>(1)[0] = 0;
-            return Err(OperatorError::Device(DeviceFailure::CommandFailed {
-                code: -2,
-            }));
-        }
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn push_block_tiles_emits_only_active_diagonal_tiles() {
-        let dims = GridDims {
-            cells: 512 * 512,
-            planes: 1,
-            gpols: 1,
-            terms: 1,
-            tile_shape: [512, 512],
-        };
-        let mut meta = FixedMeta::new(dims);
-        // 4x4 grid of 128x128 tiles: mark only tile (0, 0) and tile (3, 3).
-        meta.ever_tile_bits[0] = (1_u64 << 0) | (1_u64 << 15);
-        let mut jobs = Vec::new();
-        meta.push_block_tiles(0, [20, 30], [490, 500], BlockOp::Rescale(2), &mut jobs);
-        assert_eq!(jobs.len(), 2);
-        assert_eq!(jobs[0].1, [20, 30]);
-        assert_eq!(jobs[0].2, [128, 128]);
-        assert_eq!(jobs[1].1, [384, 384]);
-        assert_eq!(jobs[1].2, [490, 500]);
     }
 }

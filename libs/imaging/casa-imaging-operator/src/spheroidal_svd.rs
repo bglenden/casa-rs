@@ -24,16 +24,79 @@ const HALF_SUPPORT: usize = TAPS / 2;
 pub const SPHEROIDAL_SVD_RANK: usize = 5;
 /// Number of 2D moment-grid planes (`SPHEROIDAL_SVD_RANK² = 25`).
 pub const SPHEROIDAL_SVD_MODES: usize = SPHEROIDAL_SVD_RANK * SPHEROIDAL_SVD_RANK;
+/// Number of Eckart–Young truncated 2D moment-grid planes (`M = 21`).
+pub const SPHEROIDAL_SVD_EY21_MODES: usize = 21;
+
+/// Exact descending Eckart–Young ordering of the 21 retained `(y_mode, x_mode)`
+/// pairs (`(r, c)` with `σ_r · σ_c` ranked stably across `0..5 × 0..5`), dropping
+/// the 4 corner pairs `(4, 2), (3, 4), (4, 3), (4, 4)` (`2D nRMS = 3.05e-4`
+/// after `1/grdsf(nu)`).
+pub const EY21_MODES: [(usize, usize); SPHEROIDAL_SVD_EY21_MODES] = [
+    (0, 0),
+    (0, 1),
+    (1, 0),
+    (1, 1),
+    (0, 2),
+    (2, 0),
+    (1, 2),
+    (2, 1),
+    (0, 3),
+    (3, 0),
+    (2, 2),
+    (1, 3),
+    (3, 1),
+    (0, 4),
+    (4, 0),
+    (2, 3),
+    (3, 2),
+    (1, 4),
+    (4, 1),
+    (3, 3),
+    (2, 4),
+];
+
+const fn full25_plane_map() -> [[Option<usize>; SPHEROIDAL_SVD_RANK]; SPHEROIDAL_SVD_RANK] {
+    let mut map = [[None; SPHEROIDAL_SVD_RANK]; SPHEROIDAL_SVD_RANK];
+    let mut r = 0;
+    while r < SPHEROIDAL_SVD_RANK {
+        let mut c = 0;
+        while c < SPHEROIDAL_SVD_RANK {
+            map[r][c] = Some(r * SPHEROIDAL_SVD_RANK + c);
+            c += 1;
+        }
+        r += 1;
+    }
+    map
+}
+
+const fn ey21_plane_map() -> [[Option<usize>; SPHEROIDAL_SVD_RANK]; SPHEROIDAL_SVD_RANK] {
+    let mut map = [[None; SPHEROIDAL_SVD_RANK]; SPHEROIDAL_SVD_RANK];
+    let mut m = 0;
+    while m < SPHEROIDAL_SVD_EY21_MODES {
+        let (r, c) = EY21_MODES[m];
+        map[r][c] = Some(m);
+        m += 1;
+    }
+    map
+}
+
+const FULL25_MAP: [[Option<usize>; SPHEROIDAL_SVD_RANK]; SPHEROIDAL_SVD_RANK] = full25_plane_map();
+const EY21_MAP: [[Option<usize>; SPHEROIDAL_SVD_RANK]; SPHEROIDAL_SVD_RANK] = ey21_plane_map();
 
 /// Rank-5 SVD factorization `C ≈ A · Bᵀ` of CASA's `101×7` Spheroidal table.
 ///
 /// `mode_weights[o][r] = σ_r · U[o][r]` supplies the per-sample weights for
-/// fine offset `o ∈ 0..=100`, and `basis_taps[r][t] = V[t][r]` supplies the
+/// fine offset `o ∈ 0..=100`, `u_f64`/`u_f32` expose the raw orthonormal left
+/// singular vectors `U[o][r]`, and `basis_taps[r][t] = V[t][r]` supplies the
 /// orthonormal 7-tap post-convolution basis vectors (`t = Δ + 3 ∈ 0..7`).
 #[derive(Clone, Debug)]
 pub struct SpheroidalSvd {
     singular_values: [f64; TAPS],
+    u_f64: Box<[[f64; SPHEROIDAL_SVD_RANK]; ROWS]>,
+    u_f32: Box<[[f32; SPHEROIDAL_SVD_RANK]; ROWS]>,
+    mode_weights_f64: Box<[[f64; SPHEROIDAL_SVD_RANK]; ROWS]>,
     mode_weights: Box<[[f32; SPHEROIDAL_SVD_RANK]; ROWS]>,
+    basis_taps_f64: [[f64; TAPS]; SPHEROIDAL_SVD_RANK],
     basis_taps: [[f32; TAPS]; SPHEROIDAL_SVD_RANK],
 }
 
@@ -51,19 +114,33 @@ impl SpheroidalSvd {
             }
         }
         let (u, sigma, v) = jacobi_svd_tall(&mut a);
+        let mut u_f64 = Box::new([[0.0_f64; SPHEROIDAL_SVD_RANK]; ROWS]);
+        let mut u_f32 = Box::new([[0.0_f32; SPHEROIDAL_SVD_RANK]; ROWS]);
+        let mut mode_weights_f64 = Box::new([[0.0_f64; SPHEROIDAL_SVD_RANK]; ROWS]);
         let mut mode_weights = Box::new([[0.0_f32; SPHEROIDAL_SVD_RANK]; ROWS]);
+        let mut basis_taps_f64 = [[0.0_f64; TAPS]; SPHEROIDAL_SVD_RANK];
         let mut basis_taps = [[0.0_f32; TAPS]; SPHEROIDAL_SVD_RANK];
         for r in 0..SPHEROIDAL_SVD_RANK {
             for o in 0..ROWS {
-                mode_weights[o][r] = (sigma[r] * u[o][r]) as f32;
+                let ur = u[o][r];
+                let wr = sigma[r] * ur;
+                u_f64[o][r] = ur;
+                u_f32[o][r] = ur as f32;
+                mode_weights_f64[o][r] = wr;
+                mode_weights[o][r] = wr as f32;
             }
             for t in 0..TAPS {
+                basis_taps_f64[r][t] = v[t][r];
                 basis_taps[r][t] = v[t][r] as f32;
             }
         }
         Self {
             singular_values: sigma,
+            u_f64,
+            u_f32,
+            mode_weights_f64,
             mode_weights,
+            basis_taps_f64,
             basis_taps,
         }
     }
@@ -74,10 +151,34 @@ impl SpheroidalSvd {
         self.singular_values
     }
 
+    /// Orthonormal left singular table `U[o][r]` in `f64` for `o ∈ 0..=100`.
+    #[must_use]
+    pub fn u_f64(&self) -> &[[f64; SPHEROIDAL_SVD_RANK]; ROWS] {
+        &self.u_f64
+    }
+
+    /// Orthonormal left singular table `U[o][r]` in `f32` for `o ∈ 0..=100`.
+    #[must_use]
+    pub fn u_f32(&self) -> &[[f32; SPHEROIDAL_SVD_RANK]; ROWS] {
+        &self.u_f32
+    }
+
+    /// Sample-side mode weights `A[o][r] = σ_r · U[o][r]` in `f64` for `o ∈ 0..=100`.
+    #[must_use]
+    pub fn mode_weights_f64(&self) -> &[[f64; SPHEROIDAL_SVD_RANK]; ROWS] {
+        &self.mode_weights_f64
+    }
+
     /// Sample-side mode weights `A[o][r] = σ_r · U[o][r]` for `o ∈ 0..=100`.
     #[must_use]
     pub fn mode_weights(&self) -> &[[f32; SPHEROIDAL_SVD_RANK]; ROWS] {
         &self.mode_weights
+    }
+
+    /// Grid-side orthonormal 7-tap basis filters `B[r][t] = V[t][r]` in `f64`.
+    #[must_use]
+    pub const fn basis_taps_f64(&self) -> &[[f64; TAPS]; SPHEROIDAL_SVD_RANK] {
+        &self.basis_taps_f64
     }
 
     /// Grid-side orthonormal 7-tap basis filters `B[r][t] = V[t][r]`.
@@ -97,6 +198,18 @@ impl SpheroidalSvd {
             for s in 0..SPHEROIDAL_SVD_RANK {
                 out[r * SPHEROIDAL_SVD_RANK + s] = yw * wx[s];
             }
+        }
+        out
+    }
+
+    /// Outer-product 2D mode weights `A[oy][r] · A[ox][c]` ordered by [`EY21_MODES`].
+    #[must_use]
+    pub fn mode_weights_ey21(&self, ox: usize, oy: usize) -> [f32; SPHEROIDAL_SVD_EY21_MODES] {
+        let wx = self.mode_weights[ox];
+        let wy = self.mode_weights[oy];
+        let mut out = [0.0_f32; SPHEROIDAL_SVD_EY21_MODES];
+        for (m, &(r, c)) in EY21_MODES.iter().enumerate() {
+            out[m] = wy[r] * wx[c];
         }
         out
     }
@@ -138,11 +251,43 @@ impl SpheroidalSvd {
         [nx, ny]: [usize; 2],
         out: &mut [Complex32],
     ) {
+        self.post_convolve_2d_mapped(modes, SPHEROIDAL_SVD_MODES, &FULL25_MAP, [nx, ny], out);
+    }
+
+    /// Apply the exact separable 2D post-convolution operator to plane-major
+    /// Eckart–Young `M = 21` moment grids `modes` of shape `[21][ny][nx]`
+    /// ordered by [`EY21_MODES`], writing the reconstructed grid `out` of
+    /// shape `[ny][nx]`.
+    ///
+    /// Uses a rolling 7-row L2-resident scratch buffer `[5][7][nx]`, skips the
+    /// 4 dropped corner pairs, and accelerates interior rows with NEON on
+    /// AArch64 (scalar fallback elsewhere).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `modes.len() != 21 * nx * ny` or `out.len() != nx * ny`.
+    pub fn post_convolve_2d_m21(
+        &self,
+        modes: &[Complex32],
+        [nx, ny]: [usize; 2],
+        out: &mut [Complex32],
+    ) {
+        self.post_convolve_2d_mapped(modes, SPHEROIDAL_SVD_EY21_MODES, &EY21_MAP, [nx, ny], out);
+    }
+
+    fn post_convolve_2d_mapped(
+        &self,
+        modes: &[Complex32],
+        nmodes: usize,
+        map: &[[Option<usize>; SPHEROIDAL_SVD_RANK]; SPHEROIDAL_SVD_RANK],
+        [nx, ny]: [usize; 2],
+        out: &mut [Complex32],
+    ) {
         let plane = nx * ny;
         assert_eq!(
             modes.len(),
-            SPHEROIDAL_SVD_MODES * plane,
-            "2D moment buffer must hold 25 planes of {nx}×{ny}"
+            nmodes * plane,
+            "2D moment buffer must hold {nmodes} planes of {nx}×{ny}"
         );
         assert_eq!(out.len(), plane, "output grid must have {nx}×{ny} cells");
         if plane == 0 {
@@ -153,26 +298,15 @@ impl SpheroidalSvd {
         let taps = &self.basis_taps;
         let is_odd = basis_is_odd(taps);
         let mut ring = vec![Complex32::default(); SPHEROIDAL_SVD_RANK * TAPS * nx];
-        let mut row_slices = [0usize; SPHEROIDAL_SVD_RANK];
-        for (r, slice) in row_slices.iter_mut().enumerate() {
-            *slice = r * SPHEROIDAL_SVD_RANK * plane;
-        }
         // Pre-fill rows 0..min(HALF_SUPPORT, ny) into the ring buffer.
         let prefill = HALF_SUPPORT.min(ny);
         for y in 0..prefill {
-            fill_ring_row(taps, &is_odd, modes, &row_slices, (nx, plane, y), &mut ring);
+            fill_ring_row(taps, &is_odd, modes, map, (nx, plane, y), &mut ring);
         }
         for y in 0..ny {
             let load_y = y + HALF_SUPPORT;
             if load_y < ny {
-                fill_ring_row(
-                    taps,
-                    &is_odd,
-                    modes,
-                    &row_slices,
-                    (nx, plane, load_y),
-                    &mut ring,
-                );
+                fill_ring_row(taps, &is_odd, modes, map, (nx, plane, load_y), &mut ring);
             }
             let dst = &mut out[y * nx..(y + 1) * nx];
             fold_y_row(taps, &is_odd, &ring, (nx, ny, y), dst);
@@ -195,32 +329,35 @@ fn basis_is_odd(taps: &[[f32; TAPS]; SPHEROIDAL_SVD_RANK]) -> [bool; SPHEROIDAL_
     odd
 }
 
-/// Compute `T_r[y][x] = Σ_s Σ_{dx=-3..3} b[s][dx+3] · M[r*5+s][y][x-dx]` for
+/// Compute `T_r[y][x] = Σ_s Σ_{dx=-3..3} b[s][dx+3] · M[map[r][s]][y][x-dx]` for
 /// all 5 `r` planes of row `y` into slot `y % 7` of `ring`.
 fn fill_ring_row(
     taps: &[[f32; TAPS]; SPHEROIDAL_SVD_RANK],
     is_odd: &[bool; SPHEROIDAL_SVD_RANK],
     modes: &[Complex32],
-    row_slices: &[usize; SPHEROIDAL_SVD_RANK],
+    map: &[[Option<usize>; SPHEROIDAL_SVD_RANK]; SPHEROIDAL_SVD_RANK],
     (nx, plane, y): (usize, usize, usize),
     ring: &mut [Complex32],
 ) {
     let slot = y % TAPS;
     let y_off = y * nx;
-    for (r, &row_slice) in row_slices.iter().enumerate() {
+    for (r, row_map) in map.iter().enumerate() {
         let dst_off = (r * TAPS + slot) * nx;
         let dst = &mut ring[dst_off..dst_off + nx];
         dst.fill(Complex32::default());
-        let base = row_slice + y_off;
-        for s in 0..SPHEROIDAL_SVD_RANK {
-            let src = &modes[base + s * plane..base + s * plane + nx];
+        for (s, maybe_plane) in row_map.iter().enumerate() {
+            let Some(m) = *maybe_plane else {
+                continue;
+            };
+            let base = m * plane + y_off;
+            let src = &modes[base..base + nx];
             accumulate_1d_mode(&taps[s], is_odd[s], src, dst);
         }
     }
 }
 
 /// Accumulate `Σ_{dx=-3..3} b[dx+3] · src[x-dx]` into `dst[x]` exploiting
-/// even/odd symmetry across interior `x ∈ 3..nx-3`.
+/// even/odd symmetry across interior `x ∈ 3..nx-3` (NEON 2-complex/step on AArch64).
 fn accumulate_1d_mode(b: &[f32; TAPS], odd: bool, src: &[Complex32], dst: &mut [Complex32]) {
     let len = dst.len();
     if len == 0 {
@@ -233,23 +370,64 @@ fn accumulate_1d_mode(b: &[f32; TAPS], odd: bool, src: &[Complex32], dst: &mut [
     }
     if len > 2 * HALF_SUPPORT {
         let end = len - HALF_SUPPORT;
+        let mut x = HALF_SUPPORT;
+        #[cfg(target_arch = "aarch64")]
+        {
+            use std::arch::aarch64::{vaddq_f32, vld1q_f32, vmlaq_n_f32, vst1q_f32, vsubq_f32};
+            let simd_end = HALF_SUPPORT + ((end - HALF_SUPPORT) & !1);
+            let sp = src.as_ptr().cast::<f32>();
+            let dp = dst.as_mut_ptr().cast::<f32>();
+            // SAFETY: NEON is mandatory on AArch64; `Complex32` is `#[repr(C)]` two `f32`s.
+            // For `x` in `HALF_SUPPORT..simd_end` stepping by 2, `(x - 3)..=(x + 4)` stays
+            // within `0..len` because `simd_end <= len - 3`, so `(simd_end - 2) + 4 <= len - 1`.
+            unsafe {
+                if odd {
+                    while x < simd_end {
+                        let o = x * 2;
+                        let mut acc = vld1q_f32(dp.add(o));
+                        let d1 = vsubq_f32(vld1q_f32(sp.add(o + 2)), vld1q_f32(sp.add(o - 2)));
+                        let d2 = vsubq_f32(vld1q_f32(sp.add(o + 4)), vld1q_f32(sp.add(o - 4)));
+                        let d3 = vsubq_f32(vld1q_f32(sp.add(o + 6)), vld1q_f32(sp.add(o - 6)));
+                        acc = vmlaq_n_f32(acc, d1, b2);
+                        acc = vmlaq_n_f32(acc, d2, b1);
+                        acc = vmlaq_n_f32(acc, d3, b0);
+                        vst1q_f32(dp.add(o), acc);
+                        x += 2;
+                    }
+                } else {
+                    while x < simd_end {
+                        let o = x * 2;
+                        let mut acc = vld1q_f32(dp.add(o));
+                        let s0 = vld1q_f32(sp.add(o));
+                        let s1 = vaddq_f32(vld1q_f32(sp.add(o - 2)), vld1q_f32(sp.add(o + 2)));
+                        let s2 = vaddq_f32(vld1q_f32(sp.add(o - 4)), vld1q_f32(sp.add(o + 4)));
+                        let s3 = vaddq_f32(vld1q_f32(sp.add(o - 6)), vld1q_f32(sp.add(o + 6)));
+                        acc = vmlaq_n_f32(acc, s0, b3);
+                        acc = vmlaq_n_f32(acc, s1, b2);
+                        acc = vmlaq_n_f32(acc, s2, b1);
+                        acc = vmlaq_n_f32(acc, s3, b0);
+                        vst1q_f32(dp.add(o), acc);
+                        x += 2;
+                    }
+                }
+            }
+        }
         if odd {
-            for x in HALF_SUPPORT..end {
-                // `dx = t - 3`, so `b[t] * src[x - dx]` pairs `b[2] * (src[x+1] - src[x-1])`.
-                let d1 = src[x + 1] - src[x - 1];
-                let d2 = src[x + 2] - src[x - 2];
-                let d3 = src[x + 3] - src[x - 3];
-                dst[x].re += b2 * d1.re + b1 * d2.re + b0 * d3.re;
-                dst[x].im += b2 * d1.im + b1 * d2.im + b0 * d3.im;
+            for ix in x..end {
+                let d1 = src[ix + 1] - src[ix - 1];
+                let d2 = src[ix + 2] - src[ix - 2];
+                let d3 = src[ix + 3] - src[ix - 3];
+                dst[ix].re += b2 * d1.re + b1 * d2.re + b0 * d3.re;
+                dst[ix].im += b2 * d1.im + b1 * d2.im + b0 * d3.im;
             }
         } else {
-            for x in HALF_SUPPORT..end {
-                let s0 = src[x];
-                let s1 = src[x - 1] + src[x + 1];
-                let s2 = src[x - 2] + src[x + 2];
-                let s3 = src[x - 3] + src[x + 3];
-                dst[x].re += b3 * s0.re + b2 * s1.re + b1 * s2.re + b0 * s3.re;
-                dst[x].im += b3 * s0.im + b2 * s1.im + b1 * s2.im + b0 * s3.im;
+            for ix in x..end {
+                let s0 = src[ix];
+                let s1 = src[ix - 1] + src[ix + 1];
+                let s2 = src[ix - 2] + src[ix + 2];
+                let s3 = src[ix - 3] + src[ix + 3];
+                dst[ix].re += b3 * s0.re + b2 * s1.re + b1 * s2.re + b0 * s3.re;
+                dst[ix].im += b3 * s0.im + b2 * s1.im + b1 * s2.im + b0 * s3.im;
             }
         }
         let edge_right = end.max(edge_left);
@@ -317,26 +495,85 @@ fn fold_y_row(
             let r_n2 = &ring[base + n2 * nx..base + (n2 + 1) * nx];
             let r_p3 = &ring[base + p3 * nx..base + (p3 + 1) * nx];
             let r_n3 = &ring[base + n3 * nx..base + (n3 + 1) * nx];
+            let mut x = 0usize;
+            #[cfg(target_arch = "aarch64")]
+            {
+                use std::arch::aarch64::{vaddq_f32, vld1q_f32, vmlaq_n_f32, vst1q_f32, vsubq_f32};
+                let simd_end = nx & !1;
+                let dp = dst.as_mut_ptr().cast::<f32>();
+                // SAFETY: NEON is mandatory on AArch64; `Complex32` is `#[repr(C)]` two `f32`s
+                // and `simd_end <= nx` guarantees each 4-`f32` load/store stays in bounds.
+                unsafe {
+                    if is_odd[r] {
+                        while x < simd_end {
+                            let o = x * 2;
+                            let mut acc = vld1q_f32(dp.add(o));
+                            let d1 = vsubq_f32(
+                                vld1q_f32(r_n1.as_ptr().cast::<f32>().add(o)),
+                                vld1q_f32(r_p1.as_ptr().cast::<f32>().add(o)),
+                            );
+                            let d2 = vsubq_f32(
+                                vld1q_f32(r_n2.as_ptr().cast::<f32>().add(o)),
+                                vld1q_f32(r_p2.as_ptr().cast::<f32>().add(o)),
+                            );
+                            let d3 = vsubq_f32(
+                                vld1q_f32(r_n3.as_ptr().cast::<f32>().add(o)),
+                                vld1q_f32(r_p3.as_ptr().cast::<f32>().add(o)),
+                            );
+                            acc = vmlaq_n_f32(acc, d1, b2);
+                            acc = vmlaq_n_f32(acc, d2, b1);
+                            acc = vmlaq_n_f32(acc, d3, b0);
+                            vst1q_f32(dp.add(o), acc);
+                            x += 2;
+                        }
+                    } else {
+                        let r_c0 = &ring[base + c0 * nx..base + (c0 + 1) * nx];
+                        while x < simd_end {
+                            let o = x * 2;
+                            let mut acc = vld1q_f32(dp.add(o));
+                            let s0 = vld1q_f32(r_c0.as_ptr().cast::<f32>().add(o));
+                            let s1 = vaddq_f32(
+                                vld1q_f32(r_p1.as_ptr().cast::<f32>().add(o)),
+                                vld1q_f32(r_n1.as_ptr().cast::<f32>().add(o)),
+                            );
+                            let s2 = vaddq_f32(
+                                vld1q_f32(r_p2.as_ptr().cast::<f32>().add(o)),
+                                vld1q_f32(r_n2.as_ptr().cast::<f32>().add(o)),
+                            );
+                            let s3 = vaddq_f32(
+                                vld1q_f32(r_p3.as_ptr().cast::<f32>().add(o)),
+                                vld1q_f32(r_n3.as_ptr().cast::<f32>().add(o)),
+                            );
+                            acc = vmlaq_n_f32(acc, s0, b3);
+                            acc = vmlaq_n_f32(acc, s1, b2);
+                            acc = vmlaq_n_f32(acc, s2, b1);
+                            acc = vmlaq_n_f32(acc, s3, b0);
+                            vst1q_f32(dp.add(o), acc);
+                            x += 2;
+                        }
+                    }
+                }
+            }
             if is_odd[r] {
-                for x in 0..nx {
-                    dst[x].re += b2 * (r_n1[x].re - r_p1[x].re)
-                        + b1 * (r_n2[x].re - r_p2[x].re)
-                        + b0 * (r_n3[x].re - r_p3[x].re);
-                    dst[x].im += b2 * (r_n1[x].im - r_p1[x].im)
-                        + b1 * (r_n2[x].im - r_p2[x].im)
-                        + b0 * (r_n3[x].im - r_p3[x].im);
+                for ix in x..nx {
+                    dst[ix].re += b2 * (r_n1[ix].re - r_p1[ix].re)
+                        + b1 * (r_n2[ix].re - r_p2[ix].re)
+                        + b0 * (r_n3[ix].re - r_p3[ix].re);
+                    dst[ix].im += b2 * (r_n1[ix].im - r_p1[ix].im)
+                        + b1 * (r_n2[ix].im - r_p2[ix].im)
+                        + b0 * (r_n3[ix].im - r_p3[ix].im);
                 }
             } else {
                 let r_c0 = &ring[base + c0 * nx..base + (c0 + 1) * nx];
-                for x in 0..nx {
-                    dst[x].re += b3 * r_c0[x].re
-                        + b2 * (r_p1[x].re + r_n1[x].re)
-                        + b1 * (r_p2[x].re + r_n2[x].re)
-                        + b0 * (r_p3[x].re + r_n3[x].re);
-                    dst[x].im += b3 * r_c0[x].im
-                        + b2 * (r_p1[x].im + r_n1[x].im)
-                        + b1 * (r_p2[x].im + r_n2[x].im)
-                        + b0 * (r_p3[x].im + r_n3[x].im);
+                for ix in x..nx {
+                    dst[ix].re += b3 * r_c0[ix].re
+                        + b2 * (r_p1[ix].re + r_n1[ix].re)
+                        + b1 * (r_p2[ix].re + r_n2[ix].re)
+                        + b0 * (r_p3[ix].re + r_n3[ix].re);
+                    dst[ix].im += b3 * r_c0[ix].im
+                        + b2 * (r_p1[ix].im + r_n1[ix].im)
+                        + b1 * (r_p2[ix].im + r_n2[ix].im)
+                        + b0 * (r_p3[ix].im + r_n3[ix].im);
                 }
             }
         }
@@ -639,6 +876,155 @@ mod tests {
             "spheroidal rank-5 post_convolve_2d 576x576: {:.2}ms (sample={:?})",
             t0.elapsed().as_secs_f64() * 1e3,
             bout[bnx * 200 + 200]
+        );
+    }
+
+    #[test]
+    fn ey21_modes_match_exact_eckart_young_order_and_u_tables() {
+        let svd = SpheroidalSvd::compute();
+        let sig = svd.singular_values();
+        let mut all_pairs = Vec::with_capacity(SPHEROIDAL_SVD_MODES);
+        for r in 0..SPHEROIDAL_SVD_RANK {
+            for c in 0..SPHEROIDAL_SVD_RANK {
+                all_pairs.push((r, c, sig[r] * sig[c]));
+            }
+        }
+        all_pairs.sort_by(|a, b| b.2.total_cmp(&a.2));
+        let expected: Vec<(usize, usize)> = all_pairs[..SPHEROIDAL_SVD_EY21_MODES]
+            .iter()
+            .map(|&(r, c, _)| (r, c))
+            .collect();
+        assert_eq!(EY21_MODES.as_slice(), expected.as_slice());
+
+        // Verify `U` tables are orthonormal and match `mode_weights` / `basis_taps`.
+        let u64_tbl = svd.u_f64();
+        let u32_tbl = svd.u_f32();
+        let mw64 = svd.mode_weights_f64();
+        let mw32 = svd.mode_weights();
+        let bt64 = svd.basis_taps_f64();
+        let bt32 = svd.basis_taps();
+        for r in 0..SPHEROIDAL_SVD_RANK {
+            for s in 0..SPHEROIDAL_SVD_RANK {
+                let dot: f64 = (0..ROWS).map(|o| u64_tbl[o][r] * u64_tbl[o][s]).sum();
+                let want = if r == s { 1.0 } else { 0.0 };
+                assert!((dot - want).abs() < 1.0e-12, "U^T U[{r},{s}]={dot}");
+            }
+            for o in 0..ROWS {
+                assert_eq!(u32_tbl[o][r].to_bits(), (u64_tbl[o][r] as f32).to_bits());
+                assert_eq!(mw64[o][r], sig[r] * u64_tbl[o][r]);
+                assert_eq!(mw32[o][r].to_bits(), (mw64[o][r] as f32).to_bits());
+            }
+            for t in 0..TAPS {
+                assert_eq!(bt32[r][t].to_bits(), (bt64[r][t] as f32).to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn ey21_nrms_and_neon_post_convolve_2d_m21_pass() {
+        let svd = SpheroidalSvd::compute();
+        let rows = build_rows();
+        let nu_max = 1.0 / 1.2;
+        let pts = 33usize;
+        let b_resp: Vec<Vec<(f64, f64)>> = (0..SPHEROIDAL_SVD_RANK)
+            .map(|r| {
+                let bt = svd.basis_taps()[r].map(f64::from);
+                corrected_1d_response_shifted(&bt, 0.0, nu_max, pts)
+            })
+            .collect();
+        let offs: Vec<usize> = (0..ROWS).step_by(5).collect();
+        let exact_r: Vec<Vec<(f64, f64)>> = offs
+            .iter()
+            .map(|&o| {
+                let off = (o as f64 - f64::from(SPHEROIDAL_OVERSAMPLING) * 0.5)
+                    / f64::from(SPHEROIDAL_OVERSAMPLING);
+                let mut et = [0.0_f64; TAPS];
+                for (t, dst) in et.iter_mut().enumerate() {
+                    *dst = f64::from(rows[o * TAPS + t]);
+                }
+                corrected_1d_response_shifted(&et, off, nu_max, pts)
+            })
+            .collect();
+        let (mut err_sq, mut ref_sq) = (0.0_f64, 0.0_f64);
+        for (ix, &ox) in offs.iter().enumerate() {
+            let off_x = (ox as f64 - 50.0) / 100.0;
+            for (iy, &oy) in offs.iter().step_by(2).enumerate() {
+                let off_y = (oy as f64 - 50.0) / 100.0;
+                let w21 = svd.mode_weights_ey21(ox, oy);
+                for u in 0..pts {
+                    let nux = -nu_max + 2.0 * nu_max * u as f64 / (pts - 1) as f64;
+                    let xe = exact_r[ix][u];
+                    for v in 0..pts {
+                        let nuy = -nu_max + 2.0 * nu_max * v as f64 / (pts - 1) as f64;
+                        let ye = exact_r[iy * 2][v];
+                        let er = xe.0 * ye.0 - xe.1 * ye.1;
+                        let ei = xe.0 * ye.1 + xe.1 * ye.0;
+                        let (mut ar, mut ai) = (0.0_f64, 0.0_f64);
+                        for (m, &(r, c)) in EY21_MODES.iter().enumerate() {
+                            let w = f64::from(w21[m]);
+                            let bx = b_resp[c][u];
+                            let by = b_resp[r][v];
+                            ar += w * (bx.0 * by.0 - bx.1 * by.1);
+                            ai += w * (bx.0 * by.1 + bx.1 * by.0);
+                        }
+                        let (ps, pc) = (TAU * 0.5 * (nux * off_x + nuy * off_y)).sin_cos();
+                        let apr = ar * pc - ai * ps;
+                        let api = ar * ps + ai * pc;
+                        err_sq += (apr - er).powi(2) + (api - ei).powi(2);
+                        ref_sq += er * er + ei * ei;
+                    }
+                }
+            }
+        }
+        let nrms_2d = (err_sq / ref_sq).sqrt();
+        assert!(nrms_2d < 4.0e-4, "EY21 2D nRMS={nrms_2d:.4e} >= 4e-4");
+
+        // Verify odd-sized grid exercises both NEON interior and scalar tail.
+        let (nx, ny) = (65usize, 63usize);
+        let plane = nx * ny;
+        let mut modes = vec![Complex32::default(); SPHEROIDAL_SVD_EY21_MODES * plane];
+        let mut direct = vec![Complex32::default(); plane];
+        for i in 0..64usize {
+            let x0 = 6 + (i * 17) % (nx - 12);
+            let y0 = 6 + (i * 29) % (ny - 12);
+            let ox = (i * 13) % ROWS;
+            let oy = (i * 31) % ROWS;
+            let vis = Complex32::new((i as f32 * 0.37).sin(), -(i as f32 * 0.53).cos());
+            let w21 = svd.mode_weights_ey21(ox, oy);
+            for (m, &(r, c)) in EY21_MODES.iter().enumerate() {
+                modes[m * plane + y0 * nx + x0] += vis * w21[m];
+                for dy in 0..TAPS {
+                    let wy = svd.basis_taps()[r][dy];
+                    for dx in 0..TAPS {
+                        let wx = svd.basis_taps()[c][dx];
+                        let gx = x0 + dx - HALF_SUPPORT;
+                        let gy = y0 + dy - HALF_SUPPORT;
+                        direct[gy * nx + gx] += vis * (w21[m] * wy * wx);
+                    }
+                }
+            }
+        }
+        let mut out = vec![Complex32::default(); plane];
+        svd.post_convolve_2d_m21(&modes, [nx, ny], &mut out);
+        let max_err = out
+            .iter()
+            .zip(&direct)
+            .map(|(a, b)| (*a - *b).norm())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_err < 1.0e-5,
+            "post_convolve_2d_m21 max_err={max_err:.3e}"
+        );
+
+        // Benchmark 576×576 latency.
+        let (bnx, bny) = (576usize, 576usize);
+        let bmodes = vec![Complex32::new(0.1, -0.05); SPHEROIDAL_SVD_EY21_MODES * bnx * bny];
+        let mut bout = vec![Complex32::default(); bnx * bny];
+        let t0 = Instant::now();
+        svd.post_convolve_2d_m21(&bmodes, [bnx, bny], &mut bout);
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        println!(
+            "spheroidal EY21: nrms_2d={nrms_2d:.4e} max_err={max_err:.3e} post_convolve_2d_m21 576x576={ms:.2}ms"
         );
     }
 }
