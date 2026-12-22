@@ -19,6 +19,7 @@ pub(super) fn stream_tfcrop_batches(
     options: Option<TfcropOptions>,
     widths: Option<&[u32]>,
     averaged_time: Option<&TimeSelection>,
+    direct_persist: bool,
 ) -> Result<ChangeSet, FlaggingError> {
     stream_tfcrop_batches_impl(
         ms,
@@ -31,6 +32,7 @@ pub(super) fn stream_tfcrop_batches(
         widths,
         averaged_time,
         true,
+        direct_persist,
     )
 }
 
@@ -46,6 +48,7 @@ pub(super) fn stream_tfcrop_batches_impl(
     widths: Option<&[u32]>,
     averaged_time: Option<&TimeSelection>,
     use_tile_scan: bool,
+    direct_persist: bool,
 ) -> Result<ChangeSet, FlaggingError> {
     let path = display_ms_path(ms);
     let timed = clip_time::ordered_baseline_chunks(
@@ -64,17 +67,16 @@ pub(super) fn stream_tfcrop_batches_impl(
         && averaged_time.is_none()
         && corr_admitted
         && let Some(opts) = options.as_ref()
-        && let Some(data_col) = columns
-            .as_deref()
-            .and_then(ClipColumns::direct_stored_column)
+        && let Some(cols) = columns.as_deref().and_then(ClipColumns::packed_vis_columns)
         && let Some(done) = super::tfcrop_tile_scan::try_tfcrop_tile_scan(
             ms,
-            data_col,
+            cols,
             &timed,
             channel_selections,
             request,
             opts,
             correlations,
+            direct_persist,
         )?
     {
         return Ok(done);

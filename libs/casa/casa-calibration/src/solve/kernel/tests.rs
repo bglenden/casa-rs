@@ -416,3 +416,65 @@ fn zero_residual_requires_a_constrained_visibility_signal() {
         assert!(receptor.gains.values().all(|&g| g == unity));
     }
 }
+
+#[test]
+fn solve_graphs_workspace_matches_unpooled_across_channels() {
+    let mut ch0 = SolveGraph::default();
+    let mut ch1 = SolveGraph::default();
+    let mut ch2 = SolveGraph::default();
+    for (a, b, v) in [
+        (0, 1, Complex32::from_polar(1.1, 0.2)),
+        (0, 2, Complex32::from_polar(0.9, -0.3)),
+        (0, 3, Complex32::from_polar(1.3, 0.5)),
+        (1, 2, Complex32::from_polar(1.0, 0.1)),
+        (1, 3, Complex32::from_polar(1.2, -0.2)),
+        (2, 3, Complex32::from_polar(0.8, 0.4)),
+    ] {
+        add_edge(&mut ch0, a, b, 2.0, v);
+        add_edge(&mut ch2, a, b, 1.5, v * Complex32::from_polar(1.0, 0.15));
+    }
+    // Channel 1 drops antenna 0 below min_baselines_per_antenna=2, exercising copy_restricted_into.
+    for (a, b, v) in [
+        (0, 1, Complex32::from_polar(0.7, 0.6)),
+        (1, 2, Complex32::from_polar(1.1, -0.1)),
+        (1, 3, Complex32::from_polar(1.0, 0.2)),
+        (2, 3, Complex32::from_polar(0.95, 0.3)),
+    ] {
+        add_edge(&mut ch1, a, b, 1.0, v);
+    }
+    let mut workspace = SolveWorkspace::default();
+    for (idx, graph) in [ch0, ch1, ch2].iter().enumerate() {
+        let graphs = [graph.clone(), graph.clone()];
+        let expected = solve_graphs(
+            &graphs,
+            GainType::G,
+            GainSolveMode::AmplitudePhase,
+            options(2),
+            SolveStart::Guess,
+        )
+        .expect("unpooled solve");
+        let actual = solve_graphs_with_workspace(
+            &graphs,
+            GainType::G,
+            GainSolveMode::AmplitudePhase,
+            options(2),
+            SolveStart::Guess,
+            &mut workspace,
+        )
+        .expect("workspace solve");
+        assert_eq!(actual.refant_id, expected.refant_id, "ch {idx}");
+        assert_eq!(actual.receptors.len(), expected.receptors.len());
+        for (a, b) in actual.receptors.iter().zip(&expected.receptors) {
+            assert_eq!(a.solved, b.solved, "ch {idx}");
+            assert_eq!(a.gains.len(), b.gains.len());
+            for (&ant, &ga) in &a.gains {
+                let gb = b.gains[&ant];
+                assert_eq!(ga.re.to_bits(), gb.re.to_bits(), "ch {idx} ant {ant} re");
+                assert_eq!(ga.im.to_bits(), gb.im.to_bits(), "ch {idx} ant {ant} im");
+                assert_eq!(a.hessian[&ant].to_bits(), b.hessian[&ant].to_bits());
+                assert_eq!(a.param_error[&ant].to_bits(), b.param_error[&ant].to_bits());
+                assert_eq!(a.snr[&ant].to_bits(), b.snr[&ant].to_bits());
+            }
+        }
+    }
+}

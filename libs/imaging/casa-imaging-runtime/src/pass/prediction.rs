@@ -19,12 +19,14 @@ use std::sync::Arc;
 
 use casa_imaging_metal::{DeviceKernels, MetalBackend, MetalNoiseRow, MetalNoiseTerm};
 use casa_imaging_operator::{
-    CpuBackend, DeviceNativeCells, GridPrecision, MeasurementOperator, NativeModel, NativeTarget,
-    PredictionScratch, PreparedModelGrids, SpectralResampler,
+    ConvolutionFunctionSet, CpuBackend, DeviceNativeCells, GridBackend, GridPrecision,
+    MeasurementOperator, NativeModel, NativeTarget, OperatorError, PredictionScratch,
+    PreparedModelGrids, SampleBlock, SpectralResampler, Work,
 };
 use num_complex::Complex32;
 
 use super::block::{cell_of, row_at};
+use super::wave::MetalPassCache;
 use super::{
     BackendChoice, BlockShape, CHUNK_PLACEMENTS, NativeBlock, PassError, WorkerTeam, chunk_ranges,
     chunk_rows, slices,
@@ -101,7 +103,10 @@ pub(super) struct PredictionShape {
 impl PredictionShape {
     /// Samples the batch of one chunk's rows degrids at most, on any of
     /// `resamplers`.
-    fn predicted<'r>(self, resamplers: impl Iterator<Item = &'r SpectralResampler>) -> usize {
+    pub(super) fn predicted<'r>(
+        self,
+        resamplers: impl Iterator<Item = &'r SpectralResampler>,
+    ) -> usize {
         self.rows
             * resamplers
                 .map(|resampler| resampler.prediction_samples_per_row(self.channels))
@@ -110,25 +115,32 @@ impl PredictionShape {
     }
 }
 
-/// The backend that predicts one domain's batch for one chunk and forms the
-/// model at its rows' native cells: the pass's, so that on Metal the model
-/// never leaves the device and the device works on one chunk's batch while
-/// the host places the next chunk's.
-#[allow(
-    clippy::large_enum_variant,
-    reason = "each pass uses one backend throughout; keeping CpuBackend inline avoids extra heap allocations"
-)]
-enum Predictor<'w> {
-    Cpu(CpuBackend),
-    Metal(Box<MetalBackend<'w>>),
+/// Adapter forwarding [`GridBackend::apply`] to
+/// [`MetalBackend::apply_parts_parallel`] so [`PredictionScratch::apply_native`]
+/// can fan host record preparation across the worker team.
+struct ParallelMetalBackend<'a> {
+    backend: &'a mut MetalBackend,
+    parallel: Option<casa_imaging_metal::ParallelFor<'a>>,
 }
 
-/// One row chunk: its rows, the batch it places them in and its predictor
-/// for each domain.
-struct PredictionChunk<'w> {
+impl GridBackend for ParallelMetalBackend<'_> {
+    fn apply(
+        &mut self,
+        block: &SampleBlock<'_>,
+        cf: &dyn ConvolutionFunctionSet,
+        work: Work<'_>,
+    ) -> Result<(), OperatorError> {
+        self.backend
+            .apply_parts_parallel(std::slice::from_ref(block), cf, work, self.parallel)
+    }
+}
+
+/// One row chunk: its rows, the batch it places them in and (on the CPU) its
+/// predictor for each domain.
+struct PredictionChunk {
     rows: Range<usize>,
     scratch: PredictionScratch,
-    predictors: Vec<Predictor<'w>>,
+    cpu_predictors: Vec<CpuBackend>,
 }
 
 /// The model at a block's native cells, `[position][channel][correlation]`
@@ -139,6 +151,43 @@ enum NativeStore {
     Device(DeviceNativeCells),
 }
 
+impl NativeStore {
+    fn native_model(&self) -> NativeModel<'_> {
+        match self {
+            Self::Host(cells) => NativeModel::Host { cells, first: 0 },
+            Self::Device(cells) => NativeModel::Device(cells),
+        }
+    }
+
+    fn host_cells_ready(&self, len: usize) -> &[Complex32] {
+        match self {
+            Self::Host(cells) => &cells[..len],
+            Self::Device(cells) => {
+                // SAFETY: only the predictors' work writes the cells, the
+                // caller waited for completion via `complete_metal`, and no
+                // prediction command is issued while the returned slice lives.
+                let host = unsafe { cells.host_cells() };
+                &host[..len]
+            }
+        }
+    }
+}
+
+/// Completion handle that waits for pending Metal prediction work and exposes
+/// the block's host-readable native cells while placement and gridding run in
+/// parallel reading the same immutable [`NativeModel`].
+pub(super) struct PendingSinkPredictions<'a> {
+    metal_predictors: &'a mut [MetalBackend],
+    store: &'a NativeStore,
+}
+
+impl PendingSinkPredictions<'_> {
+    pub(super) fn wait_and_read(&mut self, len: usize) -> Result<&[Complex32], PassError> {
+        complete_metal(self.metal_predictors)?;
+        Ok(self.store.host_cells_ready(len))
+    }
+}
+
 /// Where one call forms the model at native cells.
 enum Cells<'a> {
     /// Host cells of the block's rows.
@@ -147,18 +196,14 @@ enum Cells<'a> {
     Device(&'a DeviceNativeCells),
 }
 
-/// One chunk's share of the cells while it predicts.
-enum ChunkCells<'c> {
-    /// The chunk's rows' host cells.
-    Host(&'c mut [Complex32]),
-    /// The device cells of the whole block.
-    Device(&'c DeviceNativeCells),
-}
-
 /// The row chunks that predict a block, with their predictors and the
 /// model at the block's native cells.
-pub(super) struct BlockPrediction<'w> {
-    chunks: Vec<PredictionChunk<'w>>,
+pub(super) struct BlockPrediction {
+    chunks: Vec<PredictionChunk>,
+    /// One Metal predictor per domain when `BackendChoice::Metal` and
+    /// `with_model`, shared across all chunks with `ParallelFor` host record
+    /// preparation instead of duplicating rings per chunk.
+    metal_predictors: Vec<MetalBackend>,
     /// Rows a chunk predicts at once.
     rows: usize,
     /// Bytes each chunk's batch was allocated with, which predicting never
@@ -167,7 +212,7 @@ pub(super) struct BlockPrediction<'w> {
     store: NativeStore,
 }
 
-impl<'w> BlockPrediction<'w> {
+impl BlockPrediction {
     /// Bytes [`Self::new`] holds for the domains of `domains` on `backend`
     /// with chunks of `shape`, apart from the store and any shared kernel
     /// table store: each chunk's batch
@@ -193,21 +238,22 @@ impl<'w> BlockPrediction<'w> {
         let domain_count = domains.clone().count() as u64;
         let predictors = match backend {
             BackendChoice::Cpu if with_model => {
-                domain_count * CpuBackend::batch_bytes(shape.npol, predicted)
-                    + domains
-                        .clone()
-                        .map(|(op, _)| {
-                            if super::partition::domain_uses_half_plane(
-                                op,
-                                casa_imaging_operator::ModeSet::DATA,
-                                backend,
-                            ) {
-                                CpuBackend::half_plane_scratch_bytes(op.cf())
-                            } else {
-                                0
-                            }
-                        })
-                        .sum::<u64>()
+                count
+                    * (domain_count * CpuBackend::batch_bytes(shape.npol, predicted)
+                        + domains
+                            .clone()
+                            .map(|(op, _)| {
+                                if super::partition::domain_uses_half_plane(
+                                    op,
+                                    casa_imaging_operator::ModeSet::DATA,
+                                    backend,
+                                ) {
+                                    CpuBackend::half_plane_scratch_bytes(op.cf())
+                                } else {
+                                    0
+                                }
+                            })
+                            .sum::<u64>())
             }
             BackendChoice::Metal if with_model => {
                 domain_count
@@ -216,7 +262,7 @@ impl<'w> BlockPrediction<'w> {
             }
             BackendChoice::Cpu | BackendChoice::Metal => 0,
         };
-        count * (scratch + predictors)
+        count * scratch + predictors
     }
 
     /// Chunks of `shape` for the domains of `domains`, each with a predictor
@@ -232,11 +278,12 @@ impl<'w> BlockPrediction<'w> {
     /// as it always has: a fused-residual or pipelined pass never predicts
     /// through it.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn new(
+    pub(super) fn new<'w>(
         domains: impl Iterator<Item = (&'w MeasurementOperator, &'w SpectralResampler)> + Clone,
         backend: BackendChoice,
         with_model: bool,
-        shared_kernels: Option<&[DeviceKernels<'w>]>,
+        shared_kernels: Option<&[DeviceKernels]>,
+        mut metal_cache: Option<&mut MetalPassCache>,
         stage_timing: bool,
         shape: PredictionShape,
         allocate_batches: bool,
@@ -255,33 +302,44 @@ impl<'w> BlockPrediction<'w> {
         let metal_kernels = shared_kernels.or(owned_kernels.as_deref());
         // Records of exactly the chunks and domains, as `record_bytes`
         // charges them: collecting fallibly would size them by growth.
+        let mut metal_predictors = if with_model && backend == BackendChoice::Metal {
+            let kernels =
+                metal_kernels.expect("Metal prediction creates or receives shared kernels");
+            let mut predictors = Vec::with_capacity(kernels.len());
+            for (index, kernel) in kernels.iter().enumerate() {
+                let mut backend = match metal_cache
+                    .as_deref_mut()
+                    .map(|cache| cache.take_predictor(index))
+                    .transpose()?
+                    .flatten()
+                {
+                    Some(cached) => cached,
+                    None => MetalBackend::with_kernels(kernel, stage_timing)?,
+                };
+                backend.set_svd_budget(Some(0));
+                predictors.push(backend);
+            }
+            predictors
+        } else {
+            Vec::new()
+        };
         let mut chunks = Vec::with_capacity(shape.chunks);
         for _ in 0..shape.chunks {
-            let mut predictors = if with_model {
+            let mut cpu_predictors = if with_model && backend == BackendChoice::Cpu {
                 Vec::with_capacity(domains.clone().count())
             } else {
                 Vec::new()
             };
-            if with_model {
-                for (index, (operator, _)) in domains.clone().enumerate() {
-                    predictors.push(match backend {
-                        BackendChoice::Cpu if allocate_batches => {
-                            Predictor::Cpu(CpuBackend::for_prediction(
-                                operator.polarization().correlations().len(),
-                                operator.basis().data_terms(),
-                                samples,
-                            ))
-                        }
-                        BackendChoice::Cpu => Predictor::Cpu(CpuBackend::new()),
-                        BackendChoice::Metal => {
-                            let kernels = &metal_kernels
-                                .expect("Metal prediction creates or receives shared kernels")
-                                [index];
-                            Predictor::Metal(Box::new(MetalBackend::with_kernels(
-                                kernels,
-                                stage_timing,
-                            )?))
-                        }
+            if with_model && backend == BackendChoice::Cpu {
+                for (operator, _) in domains.clone() {
+                    cpu_predictors.push(if allocate_batches {
+                        CpuBackend::for_prediction(
+                            operator.polarization().correlations().len(),
+                            operator.basis().data_terms(),
+                            samples,
+                        )
+                    } else {
+                        CpuBackend::new()
                     });
                 }
             }
@@ -293,7 +351,7 @@ impl<'w> BlockPrediction<'w> {
                     shape.channels,
                     shape.rows,
                 ),
-                predictors,
+                cpu_predictors,
             });
         }
         let store = match backend {
@@ -304,8 +362,10 @@ impl<'w> BlockPrediction<'w> {
                 NativeStore::Host(Vec::with_capacity(cells))
             }
         };
+        metal_predictors.shrink_to_fit();
         Ok(Self {
             chunks,
+            metal_predictors,
             rows: shape.rows,
             scratch_bytes: SpectralResampler::prediction_scratch_bytes(
                 domains.map(|(_, resampler)| resampler),
@@ -348,6 +408,7 @@ impl<'w> BlockPrediction<'w> {
         };
         predict_rows(
             &mut self.chunks,
+            &mut self.metal_predictors,
             self.rows,
             block,
             team,
@@ -381,6 +442,7 @@ impl<'w> BlockPrediction<'w> {
                 assert!(noise.is_none(), "noise is added on the device only");
                 predict_rows(
                     &mut self.chunks,
+                    &mut self.metal_predictors,
                     self.rows,
                     block,
                     team,
@@ -392,6 +454,7 @@ impl<'w> BlockPrediction<'w> {
             NativeStore::Device(store) => {
                 predict_rows(
                     &mut self.chunks,
+                    &mut self.metal_predictors,
                     self.rows,
                     block,
                     team,
@@ -402,13 +465,10 @@ impl<'w> BlockPrediction<'w> {
                 if let Some(noise) = noise {
                     // Any backend of the device adds it: its command follows
                     // every native-model command on the one queue.
-                    let Some(Predictor::Metal(backend)) = self
-                        .chunks
+                    let backend = self
+                        .metal_predictors
                         .first_mut()
-                        .and_then(|chunk| chunk.predictors.first_mut())
-                    else {
-                        unreachable!("a device store's predictors are Metal's");
-                    };
+                        .expect("a device store's predictors are Metal's");
                     backend.add_cell_noise(
                         store,
                         noise.rows,
@@ -416,7 +476,7 @@ impl<'w> BlockPrediction<'w> {
                         (block.channels(), block.correlations()),
                     )?;
                 }
-                complete(&mut self.chunks)?;
+                complete_metal(&mut self.metal_predictors)?;
                 // SAFETY: only the predictors' work writes the cells, every
                 // command of it has completed, and none is issued while the
                 // slice lives.
@@ -434,57 +494,73 @@ impl<'w> BlockPrediction<'w> {
 
     /// Bytes [`Self::new`]'s records hold for the domains of `domains` on
     /// `backend` with `chunks` chunks, beside [`Self::bytes`]: each chunk's
-    /// record and its predictors' (a Metal one boxed), a CPU predictor's
-    /// per-sample buffers ([`CpuBackend::prediction_sample_bytes`]), and a
-    /// slice's hand-off of the chunks to the team, with each chunk's result.
+    /// record and its predictors' (on CPU per chunk, on Metal one per domain),
+    /// a CPU predictor's per-sample buffers ([`CpuBackend::prediction_sample_bytes`]),
+    /// and a slice's hand-off of the chunks to the team, with each chunk's result.
     fn record_bytes<'d>(
         domains: impl Iterator<Item = (&'d MeasurementOperator, &'d SpectralResampler)>,
         backend: BackendChoice,
         chunks: usize,
     ) -> u64 {
         let per_domain = domains
-            .map(|(operator, _)| {
-                size_of::<Predictor<'_>>() as u64
-                    + match backend {
-                        BackendChoice::Cpu => CpuBackend::prediction_sample_bytes(
+            .map(|(operator, _)| match backend {
+                BackendChoice::Cpu => {
+                    size_of::<CpuBackend>() as u64
+                        + CpuBackend::prediction_sample_bytes(
                             operator.polarization().correlations().len(),
                             operator.basis().data_terms(),
-                        ),
-                        BackendChoice::Metal => size_of::<MetalBackend<'_>>() as u64,
-                    }
+                        )
+                }
+                BackendChoice::Metal => size_of::<MetalBackend>() as u64,
             })
             .sum::<u64>();
-        let hand_off = size_of::<(&mut PredictionChunk<'_>, ChunkCells<'_>)>()
-            + size_of::<Result<(), PassError>>();
-        chunks as u64 * (size_of::<PredictionChunk<'_>>() as u64 + per_domain + hand_off as u64)
-    }
-
-    /// The model at native cells, as a residual reads it.
-    pub(super) fn native_model(&self) -> NativeModel<'_> {
-        match &self.store {
-            NativeStore::Host(cells) => NativeModel::Host { cells, first: 0 },
-            NativeStore::Device(cells) => NativeModel::Device(cells),
-        }
-    }
-
-    /// The model at the first `len` native cells of the block for the host,
-    /// assuming any pending device prediction work has already completed via
-    /// [`Self::complete`].
-    pub(super) fn host_cells_ready(&self, len: usize) -> Result<&[Complex32], PassError> {
-        match &self.store {
-            NativeStore::Host(cells) => Ok(&cells[..len]),
-            NativeStore::Device(cells) => {
-                // SAFETY: only the predictors' work writes the cells, the
-                // caller waited for completion via `Self::complete`, and no
-                // prediction command is issued while the returned slice lives.
-                Ok(&unsafe { cells.host_cells() }[..len])
+        match backend {
+            BackendChoice::Cpu => {
+                let hand_off = size_of::<(&mut PredictionChunk, &mut [Complex32])>()
+                    + size_of::<Result<(), PassError>>();
+                chunks as u64 * (size_of::<PredictionChunk>() as u64 + per_domain + hand_off as u64)
+            }
+            BackendChoice::Metal => {
+                let hand_off = size_of::<Result<(), PassError>>();
+                chunks as u64 * (size_of::<PredictionChunk>() as u64 + hand_off as u64) + per_domain
             }
         }
     }
 
+    /// The model at native cells, as a residual reads it.
+    pub(super) fn native_model(&self) -> NativeModel<'_> {
+        self.store.native_model()
+    }
+
+    /// Split into the read-only native model reference (for concurrent GPU
+    /// residual gridding) and a completion handle that waits for pending
+    /// Metal predictions before exposing host cells to a visibility writer.
+    pub(super) fn split_for_pipelined_sink(
+        &mut self,
+    ) -> (NativeModel<'_>, PendingSinkPredictions<'_>) {
+        let Self {
+            metal_predictors,
+            store,
+            ..
+        } = self;
+        (
+            store.native_model(),
+            PendingSinkPredictions {
+                metal_predictors,
+                store,
+            },
+        )
+    }
+
+    /// Take the Metal predictor backends out so a wave can return them to its
+    /// [`MetalPassCache`] for reuse across major cycles.
+    pub(super) fn take_metal_predictors(&mut self) -> Vec<MetalBackend> {
+        std::mem::take(&mut self.metal_predictors)
+    }
+
     /// Wait for every Metal predictor's work, and learn whether any failed.
     pub(super) fn complete(&mut self) -> Result<(), PassError> {
-        complete(&mut self.chunks)
+        complete_metal(&mut self.metal_predictors)
     }
 }
 
@@ -510,7 +586,7 @@ impl<'w> BlockPrediction<'w> {
 pub struct BlockPredictor<'w> {
     domains: Vec<PredictionDomain<'w>>,
     block: BlockShape,
-    prediction: BlockPrediction<'w>,
+    prediction: BlockPrediction,
 }
 
 impl<'w> BlockPredictor<'w> {
@@ -662,6 +738,7 @@ impl<'w> BlockPredictor<'w> {
             backend,
             true,
             None,
+            None,
             stage_timing,
             shape,
             true,
@@ -756,12 +833,10 @@ impl<'w> BlockPredictor<'w> {
     }
 }
 
-/// Wait for the Metal predictors of `chunks`, reporting the first failure.
-fn complete(chunks: &mut [PredictionChunk<'_>]) -> Result<(), PassError> {
-    for predictor in chunks.iter_mut().flat_map(|chunk| &mut chunk.predictors) {
-        if let Predictor::Metal(backend) = predictor {
-            backend.complete()?;
-        }
+/// Wait for every Metal predictor, reporting the first failure.
+fn complete_metal(predictors: &mut [MetalBackend]) -> Result<(), PassError> {
+    for backend in predictors {
+        backend.complete()?;
     }
     Ok(())
 }
@@ -770,97 +845,142 @@ fn complete(chunks: &mut [PredictionChunk<'_>]) -> Result<(), PassError> {
 /// slices of `chunks.len()` chunks of at most `rows` rows each: domain by
 /// domain, each chunk places its rows' samples in one batch with their
 /// native terms and hands it to its predictor; the first domain writes the
-/// cells and later ones add to them. A Metal predictor leaves the work on
-/// the device, which runs it before any later device work that reads the
-/// cells.
+/// cells and later ones add to them. On Metal, chunks place in parallel on
+/// `team` and then dispatch through one shared `MetalBackend` per domain with
+/// `ParallelFor` host record preparation, leaving the work running on the
+/// device queue before any later device work that reads the cells.
+#[allow(clippy::too_many_arguments)]
 fn predict_rows(
-    chunks: &mut [PredictionChunk<'_>],
+    chunks: &mut [PredictionChunk],
+    metal_predictors: &mut [MetalBackend],
     rows: usize,
     block: &NativeBlock,
     team: &WorkerTeam,
     domains: &[PredictionDomain<'_>],
     ordered: bool,
-    mut cells: Cells<'_>,
+    cells: Cells<'_>,
 ) -> Result<(), PassError> {
     let count = chunks.len();
-    let width = block.channels() * block.correlations();
-    for slice in slices(block.len(), count, rows) {
-        let mut used = 0;
-        for (chunk, rows) in chunks.iter_mut().zip(chunk_ranges(slice.clone(), count)) {
-            chunk.rows = rows;
-            used += 1;
-        }
-        let mut pieces = Vec::with_capacity(used);
-        match &mut cells {
-            Cells::Host(all) => {
+    let channels = block.channels();
+    let width = channels * block.correlations();
+    match cells {
+        Cells::Host(all) => {
+            for slice in slices(block.len(), count, rows) {
+                let mut used = 0;
+                for (chunk, rows) in chunks.iter_mut().zip(chunk_ranges(slice.clone(), count)) {
+                    chunk.rows = rows;
+                    used += 1;
+                }
+                let mut pieces = Vec::with_capacity(used);
                 let mut remaining = &mut all[slice.start * width..slice.end * width];
                 for chunk in &mut chunks[..used] {
                     let (head, tail) = remaining.split_at_mut(chunk.rows.len() * width);
                     remaining = tail;
-                    pieces.push((&mut *chunk, ChunkCells::Host(head)));
+                    pieces.push((&mut *chunk, head));
                 }
-            }
-            Cells::Device(device) => {
-                for chunk in &mut chunks[..used] {
-                    pieces.push((&mut *chunk, ChunkCells::Device(device)));
+                for (index, domain) in domains.iter().enumerate() {
+                    let add = index > 0;
+                    team.for_each_mut(&mut pieces, |_, (chunk, host_cells)| {
+                        chunk.predict_cpu(index, domain, block, ordered, host_cells, add)
+                    })?;
                 }
             }
         }
-        for (index, domain) in domains.iter().enumerate() {
-            let add = index > 0;
-            team.for_each_mut(&mut pieces, |_, (chunk, cells)| {
-                chunk.predict(index, domain, block, ordered, cells, add)
-            })?;
+        Cells::Device(device) => {
+            let use_parallel = team.workers() > 1 && team.waits_off_team();
+            for slice in slices(block.len(), count, rows) {
+                let mut used = 0;
+                for (chunk, rows) in chunks.iter_mut().zip(chunk_ranges(slice, count)) {
+                    chunk.rows = rows;
+                    used += 1;
+                }
+                for (index, domain) in domains.iter().enumerate() {
+                    let add = index > 0;
+                    let model: &PreparedModelGrids = &domain.model;
+                    team.for_each_mut(&mut chunks[..used], |_, chunk| {
+                        chunk.place_domain(index, domain, block, ordered)
+                    })?;
+                    let cf = domain.operator.cf();
+                    let backend = &mut metal_predictors[index];
+                    let parallel_runner = |n: usize, body: &(dyn Fn(usize) + Sync)| {
+                        let _ = team.run_indexed_bounded(n, team.workers(), |idx| {
+                            body(idx);
+                            Ok::<_, ()>(())
+                        });
+                    };
+                    let parallel: Option<casa_imaging_metal::ParallelFor<'_>> =
+                        use_parallel.then_some(&parallel_runner);
+                    let mut adapter = ParallelMetalBackend { backend, parallel };
+                    for chunk in &chunks[..used] {
+                        chunk.scratch.apply_native(
+                            &mut adapter,
+                            cf,
+                            model,
+                            NativeTarget::Device(device),
+                            add,
+                        )?;
+                    }
+                }
+            }
         }
     }
     Ok(())
 }
 
-impl PredictionChunk<'_> {
-    /// Predict the chunk's rows of `block` on domain `index`, writing their
-    /// model at native cells into `cells`, or with `add` adding to it.
-    fn predict(
+impl PredictionChunk {
+    /// Place the chunk's rows of `block` on domain `index` into `self.scratch`.
+    fn place_domain(
         &mut self,
         index: usize,
         domain: &PredictionDomain<'_>,
         block: &NativeBlock,
         ordered: bool,
-        cells: &mut ChunkCells<'_>,
-        add: bool,
     ) -> Result<(), PassError> {
         let channels = block.channels();
         let npol = domain.operator.polarization().correlations().len();
-        let Self {
-            rows,
-            scratch,
-            predictors,
-        } = self;
         let model: &PreparedModelGrids = &domain.model;
-        scratch.begin(npol);
-        for position in rows.clone() {
+        self.scratch.begin(npol);
+        for position in self.rows.clone() {
             let row = block.prediction_row(index, row_at(block, ordered, position));
-            let placed =
-                domain
-                    .resampler
-                    .place_prediction(domain.operator, model, &row, scratch)?;
-            domain
-                .resampler
-                .native_terms(&row, npol, placed, scratch, cell_of(position, channels));
+            let placed = domain.resampler.place_prediction(
+                domain.operator,
+                model,
+                &row,
+                &mut self.scratch,
+            )?;
+            domain.resampler.native_terms(
+                &row,
+                npol,
+                placed,
+                &mut self.scratch,
+                cell_of(position, channels),
+            );
         }
-        let cf = domain.operator.cf();
-        match (&mut predictors[index], cells) {
-            (Predictor::Cpu(backend), ChunkCells::Host(cells)) => {
-                let first = cell_of(rows.start, channels);
-                let target = NativeTarget::Host { cells, first };
-                scratch.apply_native(backend, cf, model, target, add)?;
-            }
-            (Predictor::Metal(backend), ChunkCells::Device(cells)) => {
-                let backend: &mut MetalBackend<'_> = backend;
-                let target = NativeTarget::Device(cells);
-                scratch.apply_native(backend, cf, model, target, add)?;
-            }
-            _ => unreachable!("a block prediction's predictors and store share its backend"),
-        }
+        Ok(())
+    }
+
+    /// Predict the chunk's rows of `block` on domain `index` into host `cells`.
+    fn predict_cpu(
+        &mut self,
+        index: usize,
+        domain: &PredictionDomain<'_>,
+        block: &NativeBlock,
+        ordered: bool,
+        cells: &mut [Complex32],
+        add: bool,
+    ) -> Result<(), PassError> {
+        self.place_domain(index, domain, block, ordered)?;
+        let channels = block.channels();
+        let first = cell_of(self.rows.start, channels);
+        let target = NativeTarget::Host { cells, first };
+        let model: &PreparedModelGrids = &domain.model;
+        self.scratch.apply_native(
+            &mut self.cpu_predictors[index],
+            domain.operator.cf(),
+            model,
+            target,
+            add,
+        )?;
         Ok(())
     }
 }

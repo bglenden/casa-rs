@@ -29,7 +29,7 @@ const XX_YY_REQUESTED: [PolarizationCoordinate; 2] = [
 
 /// `None` (and a note on stderr) only when the host has no Metal device;
 /// any other failure to make the backend is the law's (#793 review, Astra).
-pub fn metal(operator: &MeasurementOperator) -> Option<MetalBackend<'_>> {
+pub fn metal(operator: &MeasurementOperator) -> Option<MetalBackend> {
     match MetalBackend::new(operator.cf(), false) {
         Ok(backend) => Some(backend),
         Err(OperatorError::Device(DeviceFailure::Unavailable)) => {

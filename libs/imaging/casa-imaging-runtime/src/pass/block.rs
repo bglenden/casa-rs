@@ -334,6 +334,124 @@ impl NativeBlock {
         Ok(())
     }
 
+    /// Append a contiguous batch of rows from flat slices and
+    /// run-length-encoded frequency spectra, clearing any locality order.
+    ///
+    /// Copies `rows`, `projections`, `samples.0` (values), and `samples.1`
+    /// (weights) directly without pre-zeroing them, expands each spectrum of
+    /// `frequencies.0` (`channels` elements per run) by its count in
+    /// `frequencies.1`, and passes a zeroed flag slice of length
+    /// `rows.len() * channels * correlations` to `fill_flags`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the block uses shared rows, if frequency run lengths overflow
+    /// `usize`, or if any slice length disagrees with `rows.len()`, `domains`,
+    /// `channels`, and `correlations`.
+    pub fn extend_rows_bulk(
+        &mut self,
+        rows: &[NativeRowHeader],
+        projections: &[DomainProjection],
+        frequencies: (&[f64], &[u32]),
+        samples: (&[Complex32], &[f32]),
+        fill_flags: impl FnOnce(&mut [bool]),
+    ) {
+        let (values, weights) = samples;
+        self.extend_rows_bulk_with(
+            rows,
+            projections,
+            frequencies,
+            values,
+            |weights_out| weights_out.extend_from_slice(weights),
+            fill_flags,
+        );
+    }
+
+    /// [`Self::extend_rows_bulk`] with a caller-supplied weight appender that
+    /// writes `rows.len() * channels * correlations` weights directly into the
+    /// reserved weight buffer without pre-zeroing it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the block uses shared rows, if frequency run lengths overflow
+    /// `usize`, if `fill_weights` does not append exactly
+    /// `rows.len() * channels * correlations` elements, or if any slice length
+    /// disagrees with `rows.len()`, `domains`, `channels`, and `correlations`.
+    pub fn extend_rows_bulk_with(
+        &mut self,
+        rows: &[NativeRowHeader],
+        projections: &[DomainProjection],
+        frequencies: (&[f64], &[u32]),
+        values: &[Complex32],
+        fill_weights: impl FnOnce(&mut Vec<f32>),
+        fill_flags: impl FnOnce(&mut [bool]),
+    ) {
+        assert!(!self.shared, "a block of shared rows takes push_shared_row");
+        let channels = self.channels();
+        let cells = channels * self.correlations();
+        let row_count = rows.len();
+        let total_cells = row_count * cells;
+        let (freq_spectra, freq_run_lens) = frequencies;
+        assert_eq!(
+            projections.len(),
+            row_count * self.domains,
+            "one projection per row and domain"
+        );
+        assert_eq!(
+            freq_spectra.len(),
+            freq_run_lens.len() * channels,
+            "one spectrum of channels per frequency run"
+        );
+        let run_rows = freq_run_lens
+            .iter()
+            .try_fold(0usize, |acc, &run| acc.checked_add(run as usize))
+            .expect("frequency run lengths overflow usize");
+        assert_eq!(run_rows, row_count, "frequency runs must cover every row");
+        assert_eq!(values.len(), total_cells, "values must match rows × cells");
+        let weight_start = self.weights.len();
+        self.weights.reserve(total_cells);
+        fill_weights(&mut self.weights);
+        assert_eq!(
+            self.weights.len(),
+            weight_start + total_cells,
+            "weights must match rows × cells"
+        );
+        let flag_start = self.flags.len();
+        self.flags.resize(flag_start + total_cells, false);
+        fill_flags(&mut self.flags[flag_start..]);
+        self.rows.extend_from_slice(rows);
+        self.order.clear();
+        self.projections.extend_from_slice(projections);
+        self.expand_frequency_runs(row_count, channels, freq_spectra, freq_run_lens);
+        self.values.extend_from_slice(values);
+    }
+
+    fn expand_frequency_runs(
+        &mut self,
+        row_count: usize,
+        channels: usize,
+        spectra: &[f64],
+        run_lens: &[u32],
+    ) {
+        self.frequencies_hz.reserve(row_count * channels);
+        for (spec_idx, &run_len) in run_lens.iter().enumerate() {
+            let count = run_len as usize;
+            if count == 0 {
+                continue;
+            }
+            let run_start = self.frequencies_hz.len();
+            let spectrum = &spectra[spec_idx * channels..(spec_idx + 1) * channels];
+            self.frequencies_hz.extend_from_slice(spectrum);
+            let mut copied = 1usize;
+            while copied < count {
+                let take = copied.min(count - copied);
+                let src_end = run_start + take * channels;
+                self.frequencies_hz.extend_from_within(run_start..src_end);
+                copied += take;
+            }
+        }
+    }
+
     /// Give the most recently appended row separate per-channel grid and
     /// prediction selections. Each mask is true for a selected channel.
     pub fn separate_last_row_selection(&mut self, grid: &[bool], prediction: &[bool]) {

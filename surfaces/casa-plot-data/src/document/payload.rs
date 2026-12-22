@@ -7,6 +7,9 @@ use std::path::Path;
 
 use super::{PlotArrayDtype, PlotBinaryArray};
 
+const PAYLOAD_BUFFER_BYTES: usize = 256 * 1024;
+const VALUES_CHUNK_BYTES: usize = 4096;
+
 /// Writes the little-endian arrays referenced by a plot document.
 pub struct PlotPayloadWriter {
     file: BufWriter<std::fs::File>,
@@ -21,7 +24,7 @@ impl PlotPayloadWriter {
     pub fn open(path: &Path) -> Result<Self, std::io::Error> {
         let file = OpenOptions::new().write(true).truncate(true).open(path)?;
         Ok(Self {
-            file: BufWriter::new(file),
+            file: BufWriter::with_capacity(PAYLOAD_BUFFER_BYTES, file),
             bytes: 0,
         })
     }
@@ -34,7 +37,7 @@ impl PlotPayloadWriter {
         let file = OpenOptions::new().append(true).open(path)?;
         let bytes = file.metadata()?.len();
         Ok(Self {
-            file: BufWriter::new(file),
+            file: BufWriter::with_capacity(PAYLOAD_BUFFER_BYTES, file),
             bytes,
         })
     }
@@ -65,6 +68,27 @@ impl PlotPayloadWriter {
         Ok(())
     }
 
+    /// Write a contiguous byte slice already formatted as little-endian values.
+    ///
+    /// # Errors
+    /// Returns the underlying file I/O error.
+    pub fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), std::io::Error> {
+        self.file.write_all(bytes)?;
+        self.bytes += bytes.len() as u64;
+        Ok(())
+    }
+
+    /// Write one interleaved `(x, y)` double-precision coordinate pair.
+    ///
+    /// # Errors
+    /// Returns the underlying file I/O error.
+    pub fn f64_pair(&mut self, x: f64, y: f64) -> Result<(), std::io::Error> {
+        let mut buf = [0u8; 16];
+        buf[..8].copy_from_slice(&x.to_le_bytes());
+        buf[8..].copy_from_slice(&y.to_le_bytes());
+        self.write_bytes(&buf)
+    }
+
     /// Write a contiguous sequence of double-precision coordinates.
     ///
     /// # Errors
@@ -74,8 +98,18 @@ impl PlotPayloadWriter {
         values: impl IntoIterator<Item = f64>,
     ) -> Result<PlotBinaryArray, std::io::Error> {
         let start = self.bytes;
+        let mut buf = [0u8; VALUES_CHUNK_BYTES];
+        let mut pos = 0usize;
         for value in values {
-            self.f64(value)?;
+            buf[pos..pos + 8].copy_from_slice(&value.to_le_bytes());
+            pos += 8;
+            if pos == buf.len() {
+                self.write_bytes(&buf)?;
+                pos = 0;
+            }
+        }
+        if pos > 0 {
+            self.write_bytes(&buf[..pos])?;
         }
         Ok(plot_array_view(
             start,

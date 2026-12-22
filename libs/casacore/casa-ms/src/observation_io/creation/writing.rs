@@ -31,12 +31,16 @@ const CREATED_TABLES_BYTES: usize = 3 << 20;
 pub(super) struct Writing {
     pub(super) plan: MeasurementSetWritePlan,
     pub(super) charges: MemoryCharges,
+    /// Admitted pipeline buffer bytes (`batch + rows`) available to direct MSv2 streaming.
+    pub(super) direct_buffer_bytes: usize,
 }
 
 /// The batches writing reads.
 struct Batches {
     /// The largest, of `batch_bytes` at most.
     bytes: usize,
+    /// Concurrent cursor read-session staging held during `lockstep::read`.
+    staging: usize,
     /// The most samples one holds.
     samples: usize,
     /// The largest integration, one time of every group a partition reads.
@@ -52,6 +56,7 @@ fn batches(
 ) -> Result<Batches, ObservationError> {
     let mut batches = Batches {
         bytes: 0,
+        staging: 0,
         samples: 0,
         integration: 0,
     };
@@ -61,6 +66,7 @@ fn batches(
             let placement = &map.partitions[id.0 as usize];
             let sizing = Sizing::of(observation, id, &placement.groups, Roles::ALL)?;
             batches.integration = batches.integration.max(sizing.integration());
+            batches.staging = batches.staging.max(sizing.staging());
             let times = sizing.times_per_batch(batch_bytes, None);
             batches.bytes = batches.bytes.max(times * sizing.integration());
             batches.samples = batches.samples.max(times * sizing.samples_per_time);
@@ -94,6 +100,7 @@ pub(super) fn admit(
     let (planning, kept) = (ledger.peak(), ledger.held());
     let Batches {
         bytes: batch,
+        staging,
         samples,
         integration,
     } = batches(inputs, combined, batch_bytes)?;
@@ -138,7 +145,11 @@ pub(super) fn admit(
             writer,
             held + empty_pointing_schema
                 + pointing_gather_peak
-                    .max(writer + retained_pointing + batch.max(pointing_save_workspace))
+                    .max(
+                        writer
+                            + retained_pointing
+                            + batch.saturating_add(staging).max(pointing_save_workspace),
+                    )
                     .max(ephemerides),
         )
     };
@@ -163,5 +174,6 @@ pub(super) fn admit(
             least: planning.max(kept + least_writing),
             integration,
         },
+        direct_buffer_bytes: batch.saturating_add(rows),
     })
 }

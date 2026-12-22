@@ -112,6 +112,8 @@ mod autoflag_stream;
 mod clip_quack;
 mod dense_extend;
 mod extend_tile_scan;
+#[cfg(test)]
+mod flag_parity_tests;
 pub(crate) mod rflag;
 mod rflag_fast;
 mod rflag_stream;
@@ -728,6 +730,11 @@ fn persist_changed_flags(
             .map(|&row| clone_flag_matrix(ms, row).map(ArrayValue::Bool))
             .collect::<Result<Vec<_>, _>>()?;
         let is_last_chunk = chunk_idx + 1 == total_chunks;
+        // `patch_single_column_tiled_in_place` requires the entire FLAG column
+        // to have no pending cell updates, so discarding earlier chunks alone
+        // would still fall back inside `write_mutation_batch`. Single-chunk
+        // writes (the common case) and the final chunk pack into `BoolGrid`.
+        // Tile-scan paths bypass this function via `write_compact_updates`.
         let flag_batch = if is_last_chunk && ms.path().is_some() {
             let packed = pack_flag_batch(flag_values);
             if matches!(packed, MeasurementSetMutationColumnValues::BoolGrid { .. }) {
@@ -967,14 +974,32 @@ fn summarize_flags(
 ) -> Result<FlagSummary, FlaggingError> {
     let mut flagged_samples = 0usize;
     let mut total_samples = 0usize;
+    let flag_column = ms
+        .main_table()
+        .column_accessor(FLAG_COLUMN)
+        .map_err(|source| FlaggingError::MutateFlags {
+            path: display_ms_path(ms),
+            reason: format!("read FLAG rows: {source}"),
+        })?;
     // Reuse the staged overrides, and read each tiled batch once.
     // At most FLAG_BATCH_ROWS cells are live outside the table.
     for batch in selected_rows.chunks(FLAG_BATCH_ROWS) {
         check_cancelled(cancellation)?;
-        let cells = ms
-            .main_table()
-            .column_accessor(FLAG_COLUMN)
-            .and_then(|column| column.array_cells_owned_uncached(batch))
+        #[cfg(not(feature = "flagdata-test-hooks"))]
+        if let Some(ArrayValue::Bool(packed)) = flag_column
+            .packed_2d_cells_uncached(batch)
+            .map_err(|source| FlaggingError::MutateFlags {
+                path: display_ms_path(ms),
+                reason: format!("read FLAG rows: {source}"),
+            })?
+            && let Some(flat) = packed.as_slice_memory_order()
+        {
+            flagged_samples += flat.iter().filter(|flag| **flag).count();
+            total_samples += flat.len();
+            continue;
+        }
+        let cells = flag_column
+            .array_cells_owned_uncached(batch)
             .map_err(|source| FlaggingError::MutateFlags {
                 path: display_ms_path(ms),
                 reason: format!("read FLAG rows: {source}"),
@@ -1086,6 +1111,7 @@ struct ChangeSet {
     rflag_report: Option<RFlagThresholdReport>,
     changed_flag_row_rows: usize,
     agent_skipped: bool,
+    already_persisted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1105,33 +1131,68 @@ fn _complex_norm64(value: Complex64) -> f64 {
 }
 
 fn pack_flag_batch(values: Vec<ArrayValue>) -> MeasurementSetMutationColumnValues {
-    let fortran_2d = |a: &ArrayD<bool>| -> Option<[usize; 2]> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Layout2d {
+        Fortran([usize; 2]),
+        COrder([usize; 2]),
+    }
+    impl Layout2d {
+        fn shape(self) -> [usize; 2] {
+            match self {
+                Self::Fortran(s) | Self::COrder(s) => s,
+            }
+        }
+    }
+    let classify_2d = |a: &ArrayD<bool>| -> Option<Layout2d> {
         let &[c, ch] = a.shape() else {
             return None;
         };
-        if c == 0 || ch == 0 {
+        if c == 0 || ch == 0 || a.as_slice_memory_order().is_none() {
             return None;
         }
         let strides = a.strides();
-        let f_order = (c == 1 || strides[0] == 1) && (ch == 1 || strides[1] == c as isize);
-        (f_order && a.as_slice_memory_order().is_some()).then_some([c, ch])
+        if (c == 1 || strides[0] == 1) && (ch == 1 || strides[1] == c as isize) {
+            Some(Layout2d::Fortran([c, ch]))
+        } else if (ch == 1 || strides[1] == 1) && (c == 1 || strides[0] == ch as isize) {
+            Some(Layout2d::COrder([c, ch]))
+        } else {
+            None
+        }
     };
     let Some(ArrayValue::Bool(first)) = values.first() else {
         return MeasurementSetMutationColumnValues::Arrays(values);
     };
-    let Some(shape) = fortran_2d(first) else {
+    let Some(first_layout) = classify_2d(first) else {
         return MeasurementSetMutationColumnValues::Arrays(values);
     };
-    if !values
-        .iter()
-        .all(|v| matches!(v, ArrayValue::Bool(a) if fortran_2d(a) == Some(shape)))
-    {
+    let shape = first_layout.shape();
+    if !values.iter().all(
+        |v| matches!(v, ArrayValue::Bool(a) if classify_2d(a).map(Layout2d::shape) == Some(shape)),
+    ) {
         return MeasurementSetMutationColumnValues::Arrays(values);
     }
-    let mut packed = Vec::with_capacity(values.len() * shape[0] * shape[1]);
+    let [n_corr, n_chan] = shape;
+    let cell_len = n_corr * n_chan;
+    let mut packed = Vec::with_capacity(values.len() * cell_len);
     for value in values {
         if let ArrayValue::Bool(array) = value {
-            packed.extend_from_slice(array.as_slice_memory_order().expect("checked slice"));
+            match classify_2d(&array).expect("checked layout") {
+                Layout2d::Fortran(_) => {
+                    packed.extend_from_slice(array.as_slice_memory_order().expect("checked slice"));
+                }
+                Layout2d::COrder(_) => {
+                    let src = array.as_slice_memory_order().expect("checked slice");
+                    let base = packed.len();
+                    packed.resize(base + cell_len, false);
+                    let dst = &mut packed[base..base + cell_len];
+                    for c in 0..n_corr {
+                        let c_base = c * n_chan;
+                        for k in 0..n_chan {
+                            dst[k * n_corr + c] = src[c_base + k];
+                        }
+                    }
+                }
+            }
         }
     }
     MeasurementSetMutationColumnValues::BoolGrid {

@@ -3,6 +3,7 @@
 //! with a specialised seven-tap separable path.
 
 mod dense;
+mod fused;
 pub(crate) mod kernel;
 mod simd;
 
@@ -134,6 +135,37 @@ impl CpuBackend {
             GridPrecision::F64 => size_of::<Complex<f64>>(),
         };
         (hx * hy * cell) as u64
+    }
+
+    /// Accumulate both `Mode::Data` and `Mode::Psf` in one pass over the
+    /// placements, sharing CF tap fetches, locations, reach tests, spectral
+    /// powers, pointing ramps, and route walks when both modes share taps,
+    /// conjugation, and pointing origin shift.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::WeightKernelUnavailable`] only if a fallback
+    /// mode lookup fails; Data and PSF taps are always present.
+    pub fn apply_data_and_psf(
+        &mut self,
+        block: &SampleBlock<'_>,
+        cf: &dyn ConvolutionFunctionSet,
+        acc: &mut GridAccumulator,
+    ) -> Result<(), OperatorError> {
+        assert_eq!(
+            block.npol,
+            cf.mueller().visibility_pols(),
+            "block polarizations must match the kernel set routing"
+        );
+        let result = match acc.precision() {
+            GridPrecision::F32 => self
+                .grid::<f32, true>(block, cf, Mode::Data, acc)
+                .and_then(|()| self.grid::<f32, true>(block, cf, Mode::Psf, acc)),
+            GridPrecision::F64 => fused::grid_data_and_psf_f64(self, block, cf, acc),
+        };
+        self.hold.clear();
+        self.prediction_hold.clear();
+        result
     }
 
     /// Bytes the backend keeps after blocks of at most `samples` placements
@@ -545,7 +577,7 @@ impl GridBackend for CpuBackend {
                         self.residual::<f32, true>(block, cf, model, acc, residual_out);
                     }
                     GridPrecision::F64 => {
-                        self.residual::<f64, false>(block, cf, model, acc, residual_out);
+                        fused::residual_f64(self, block, cf, model, acc, residual_out);
                     }
                 }
                 Ok(())
@@ -865,6 +897,31 @@ fn spread_sample<T: dense::DenseGridScalar, const COMPENSATED: bool>(
     } else {
         0
     };
+    if !COMPENSATED
+        && clip.is_none()
+        && let Some(cells_f64) = T::as_f64_slice_mut(cells)
+        && fused::try_spread_separable_7_4pol_f64(
+            layout,
+            cells_f64,
+            sumwt.as_deref_mut(),
+            rule,
+            plane,
+            table,
+            taps,
+            location,
+            loc_use,
+            conjugate,
+            kept,
+            reflect,
+            terms,
+            powers,
+            values,
+            weights,
+            mode,
+        )
+    {
+        return;
+    }
     for (gpol, row) in table.iter().enumerate() {
         // One value per Mueller plane this grid polarization takes.
         let mut planes = [(0_u8, Complex64::default()); 4];

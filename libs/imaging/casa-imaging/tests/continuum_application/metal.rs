@@ -166,8 +166,9 @@ fn metal_cube_with_coarse_output_channels_in_waves_equals_the_cpu_cube() {
                 }),
             )
         },
-        // Three workers stream on two beside the source's producer
-        // (`ResourcePolicy::cores`): the passes have two owners.
+        // Metal cube passes use a single owner (`Partition::Planes { owners: 1 }`)
+        // with half-plane grids; cap memory to one owner's ring plus headroom
+        // so the 15-channel cube runs in waves.
         |backend| ResourcePolicy::Explicit {
             workers: 3,
             memory: match backend {
@@ -186,11 +187,9 @@ fn metal_cube_with_coarse_output_channels_in_waves_equals_the_cpu_cube() {
     assert_products_close(&metal, &cpu, &DIRTY_PRODUCT_SUFFIXES, "coarse");
 }
 
-/// Host memory for which the 128 × 128, 15-channel Metal cube needs waves
-/// but two owners' rings and one plane fit: the two rings and 4 MiB. One
-/// plane fits from about 1 MiB above the rings and every plane from about
-/// 8 MiB (measured with six-slot rings of 18 MiB: 37 and 44 MiB).
-const COARSE_METAL_MEMORY_BYTES: u64 = 2 * casa_imaging_metal::ring_bytes(2) + (4 << 20);
+/// Host memory for which the 128 × 128, 15-channel single-owner half-plane
+/// Metal cube needs waves while one owner's ring and a subset of planes fit.
+const COARSE_METAL_MEMORY_BYTES: u64 = casa_imaging_metal::ring_bytes(2) + (5 << 20);
 
 fn weight_error(actual: &[f32], reference: &[f32]) -> (f64, f64) {
     assert_eq!(actual.len(), reference.len());

@@ -21,6 +21,7 @@
 mod admission;
 #[cfg(test)]
 mod aggregation_probe;
+mod cache;
 mod keys;
 mod pack;
 mod pointing;
@@ -39,14 +40,21 @@ use casa_imaging_operator::PlaneRange;
 use casa_imaging_runtime::pass::{
     BlockShape, BoundedSource, NativeBlock, SampleContent, SourceError, WorkerTeam,
 };
-use casa_imaging_runtime::row_layout;
+use casa_imaging_runtime::{
+    Demand, HostResources, OwnerBytes, Reservation, ResourcePolicy, admit_owned, row_layout,
+};
 use casa_ms::observation_io::UpdateSession;
 use casa_observation::{
     AccessRequest, BatchBuffers, FieldId, FieldSelection, Observation, ObservationError, ReadEvent,
-    ReadExecutor, Traversal,
+    ReadExecutor, TimeRange, TimeSelection, Traversal,
 };
 
+use crate::imaging::ImagingError;
 pub(crate) use admission::{Batching, StoreBatches, admit_batches};
+use admission::{group_is_corrected, group_is_model};
+#[cfg(test)]
+use cache::CacheStats;
+use cache::{BlockCache, CacheKey, CacheMode};
 pub(crate) use keys::StoreKeys;
 use pack::{Layout, PackInput, PackScratch, Packer, select_samples};
 use pointing::PointingCache;
@@ -160,10 +168,9 @@ impl BatchRoute {
         &self,
         key: PartitionKey,
         window: Range<usize>,
-        values: bool,
-        prediction: bool,
-        single_time: bool,
+        (values, prediction, single_time): (bool, bool, bool),
         field: Option<FieldId>,
+        resume_after: Option<f64>,
     ) -> Result<Option<(AccessRequest, Layout)>, SourceError> {
         let route = &self.stores[key.store];
         let partition = &route.selection.partitions[key.partition];
@@ -181,8 +188,18 @@ impl BatchRoute {
         if let Some(field_id) = field {
             probe.fields = FieldSelection::Only(vec![field_id]);
         }
+        if let Some(after_s) = resume_after.filter(|t| t.is_finite()) {
+            probe.times = TimeSelection::Within(TimeRange {
+                scale: entry.time_scale,
+                origin: entry.time_origin,
+                start_s: after_s.next_up(),
+                end_s: f64::INFINITY,
+            });
+        }
         let estimate = route.observation().estimate(&probe)?;
-        if field.is_some() && estimate.partitions.first().is_none_or(|p| p.times == 0) {
+        if (field.is_some() || resume_after.is_some())
+            && estimate.partitions.first().is_none_or(|p| p.times == 0)
+        {
             return Ok(None);
         }
         let held = estimate
@@ -217,7 +234,7 @@ impl BatchRoute {
         single_time: bool,
     ) -> Result<(AccessRequest, Layout), SourceError> {
         Ok(self
-            .request_for_field(key, window, values, prediction, single_time, None)?
+            .request_for_field(key, window, (values, prediction, single_time), None, None)?
             .expect("an unfiltered field request always returns a request"))
     }
 
@@ -274,6 +291,18 @@ impl BatchRoute {
     }
 }
 
+/// Whether the route's write-back mutates any store data group being read.
+fn write_back_mutates_read_group(route: &BatchRoute) -> bool {
+    let Some(write_back) = route.write_back() else {
+        return false;
+    };
+    route.stores.iter().any(|store| {
+        let group = store.selection.data_group.as_str();
+        (write_back.writes_model() && group_is_model(group))
+            || (write_back.writes_corrected() && group_is_corrected(group))
+    })
+}
+
 /// The traversal of one wave.
 struct Stream<'a> {
     content: SampleContent,
@@ -285,6 +314,11 @@ struct Stream<'a> {
     /// Optional single-field filter within a store (used for field-ordered
     /// cube density weighting, #1085).
     field_filter: Option<FieldId>,
+    key: CacheKey,
+    restrict_arg: bool,
+    resume_after_time: Option<f64>,
+    resume_field_rows: Option<Vec<u64>>,
+    cache_mode: CacheMode,
     /// Each partition's selected channels the wave reads, as ordinals of
     /// its selected channels, store by store; `None` when none reaches the
     /// wave.
@@ -333,6 +367,8 @@ pub(crate) struct ObservationSource<'a> {
     keep: Vec<bool>,
     field_rows: Vec<u64>,
     scratch: PackScratch,
+    cache: BlockCache,
+    cache_reservation: Reservation,
 }
 
 impl<'a> ObservationSource<'a> {
@@ -392,7 +428,81 @@ impl<'a> ObservationSource<'a> {
             keep: Vec::new(),
             field_rows: vec![0; max_fields],
             scratch: PackScratch::default(),
+            cache: BlockCache::with_policy(0, false, 0),
+            cache_reservation: Reservation::none(),
         }
+    }
+
+    /// Admit the visibility block cache from post-worker `spare` bytes,
+    /// capped by `headroom`. Deducts the admitted bytes from `spare`.
+    pub(crate) fn admit_cache(
+        &mut self,
+        host: &HostResources,
+        policy: &ResourcePolicy,
+        headroom: u64,
+        spare: &mut u64,
+    ) -> Result<usize, ImagingError> {
+        let plan = self.route.batching.cache_plan();
+        let spare_before = *spare;
+        let budget_cap = spare_before.min(headroom);
+        let (raw_budget, partial_eligible) =
+            admission::select_cache_budget(plan.estimated_bytes, budget_cap);
+        let partial_cache = partial_eligible && plan.partial_allowed;
+        let cache_budget = if partial_eligible && !partial_cache {
+            0
+        } else {
+            raw_budget
+        };
+        if cache_budget > 0 {
+            let reservation = admit_owned(
+                host,
+                policy,
+                &Demand {
+                    phase: "visibility block cache",
+                    memory: cache_budget as u64,
+                },
+                cache_budget as u64,
+                OwnerBytes {
+                    visibilities: cache_budget as u64,
+                    ..Default::default()
+                },
+            )?;
+            *spare = spare.saturating_sub(reservation.memory());
+            self.cache_reservation = reservation;
+            self.cache =
+                BlockCache::with_policy(cache_budget, partial_cache, plan.max_resume_bytes);
+        }
+        tracing::info!(
+            estimated_cache_bytes = plan.estimated_bytes,
+            spare_before_bytes = spare_before,
+            headroom_bytes = headroom,
+            cache_budget_bytes = cache_budget,
+            partial_cache,
+            "visibility block cache plan"
+        );
+        Ok(cache_budget)
+    }
+
+    /// Bytes currently reserved for this source's visibility block cache.
+    #[cfg(test)]
+    pub(crate) fn cache_reservation_bytes(&self) -> u64 {
+        self.cache_reservation.memory()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_cache_for_test(
+        &mut self,
+        budget_bytes: usize,
+        partial: bool,
+        max_resume: usize,
+    ) {
+        self.cache = BlockCache::with_policy(budget_bytes, partial, max_resume);
+    }
+
+    /// Snapshot of this source's single-run visibility block cache counters.
+    #[cfg(test)]
+    pub(crate) fn cache_stats(&self) -> CacheStats {
+        self.cache.stats()
     }
 
     /// Each partition's selected channels the wave over `planes` reads.
@@ -578,6 +688,7 @@ impl<'a> ObservationSource<'a> {
         window: Range<usize>,
         (content, writing, prediction): (SampleContent, bool, bool),
         field_filter: Option<FieldId>,
+        resume_after: Option<f64>,
     ) -> Result<Option<(Traversal<'a>, Layout)>, SourceError> {
         let route: &'a BatchRoute = self.route;
         let partition = &route.stores[key.store].selection.partitions[key.partition];
@@ -588,8 +699,13 @@ impl<'a> ObservationSource<'a> {
         #[cfg(test)]
         let single_time = single_time || aggregation_probe::one_integration();
         let values = content == SampleContent::Visibilities;
-        let Some((request, layout)) =
-            route.request_for_field(key, window, values, prediction, single_time, field_filter)?
+        let Some((request, layout)) = route.request_for_field(
+            key,
+            window,
+            (values, prediction, single_time),
+            field_filter,
+            resume_after,
+        )?
         else {
             return Ok(None);
         };
@@ -672,6 +788,35 @@ impl<'a> ObservationSource<'a> {
         out: &mut NativeBlock,
         executor: Option<&dyn ReadExecutor>,
     ) -> Result<bool, SourceError> {
+        if let CacheMode::Hit { entry, next } = &mut stream.cache_mode {
+            if let Some(block) = self.cache.get_block(*entry, *next) {
+                let started = std::time::Instant::now();
+                block.replay_into(out);
+                self.cache.note_replay(started.elapsed());
+                *next += 1;
+                return Ok(true);
+            }
+            let Some(resume) = self.cache.entry_resume(*entry).cloned() else {
+                return Ok(false);
+            };
+            stream.cache_mode = CacheMode::Bypass;
+            let mut windows = self.windows(stream.key.planes, stream.restrict_arg)?;
+            if stream.content == SampleContent::Visibilities
+                && !stream.writing
+                && stream.field_filter.is_none()
+            {
+                self.skip_density_only(&mut windows)?;
+            }
+            if let Some(field_id) = stream.field_filter
+                && let Some((target_store, _)) = self.packer.keys.resolve_field(field_id.0)
+            {
+                windows.retain(|(_, key, _)| key.store == target_store);
+            }
+            stream.windows = windows;
+            stream.next = resume.window_index;
+            stream.resume_after_time = resume.after_time_s;
+            stream.resume_field_rows = Some(resume.field_rows);
+        }
         loop {
             if stream.current.is_none() {
                 let Some(next) = (stream.next..stream.windows.len())
@@ -682,11 +827,14 @@ impl<'a> ObservationSource<'a> {
                 let (ordinal, key, window) = stream.windows[next].clone();
                 let window = window.expect("a window");
                 stream.next = next + 1;
+                let resume_after = stream.resume_after_time.take();
+                let resume_field_rows = stream.resume_field_rows.take();
                 let Some((traversal, layout)) = self.bind(
                     key,
                     window,
                     (stream.content, stream.writing, stream.prediction),
                     stream.field_filter,
+                    resume_after,
                 )?
                 else {
                     continue;
@@ -695,7 +843,12 @@ impl<'a> ObservationSource<'a> {
                     // Each store's plan carries its own geometry state.
                     stream.geometry = (GeometryTraversal::default(), Some(key.store));
                 }
-                self.field_rows.fill(0);
+                if let Some(saved) = resume_field_rows {
+                    self.field_rows[..saved.len()].copy_from_slice(&saved);
+                    self.field_rows[saved.len()..].fill(0);
+                } else {
+                    self.field_rows.fill(0);
+                }
                 stream.current = Some((ordinal, key, traversal, layout));
                 self.hold_pointing(key)?;
             }
@@ -786,6 +939,7 @@ impl<'a> ObservationSource<'a> {
                 &mut self.scratch,
                 out,
             )?;
+            let batch_end_time_s = batch.time.offsets_s().last().copied();
             if stream.writing
                 && let Some(write_back) = route.write_back()
             {
@@ -806,8 +960,26 @@ impl<'a> ObservationSource<'a> {
                         .window(key.store, partition.spectral_window),
                 }));
             }
+            self.cache.ms_blocks_packed += 1;
+            if matches!(stream.cache_mode, CacheMode::Record) {
+                if self.cache.record_block(out) {
+                    self.cache.set_recording_resume(
+                        stream.next.saturating_sub(1),
+                        batch_end_time_s,
+                        &self.field_rows,
+                    );
+                } else {
+                    stream.cache_mode = CacheMode::Bypass;
+                }
+            }
             return Ok(true);
         }
+    }
+}
+
+impl Drop for ObservationSource<'_> {
+    fn drop(&mut self) {
+        self.cache.log_summary();
     }
 }
 
@@ -822,7 +994,6 @@ impl BoundedSource for ObservationSource<'_> {
             return Err("a traversal began before the previous one finished".into());
         }
         self.state = State::Failed;
-        let mut windows = self.windows(planes, restrict)?;
         let values = content == SampleContent::Visibilities;
         let prediction_only = content == SampleContent::Prediction;
         let writing = match self.route.write_back() {
@@ -834,6 +1005,39 @@ impl BoundedSource for ObservationSource<'_> {
                 .route
                 .write_back()
                 .is_some_and(WriteBack::parent_prediction);
+        let mutates_read = write_back_mutates_read_group(self.route);
+        if mutates_read || (prediction_only && writing) {
+            self.cache.clear();
+        }
+        let effective_restrict = restrict && planes != PlaneRange::new(0, self.planes);
+        let key = CacheKey {
+            planes,
+            restrict: effective_restrict,
+            field_filter: None,
+        };
+        if values && !writing && !prediction && !mutates_read {
+            if let Some(entry) = self.cache.find(key) {
+                self.cache.hits += 1;
+                self.state = State::Streaming(Box::new(Stream {
+                    content,
+                    writing: false,
+                    prediction: false,
+                    field_filter: None,
+                    key,
+                    restrict_arg: restrict,
+                    resume_after_time: None,
+                    resume_field_rows: None,
+                    cache_mode: CacheMode::Hit { entry, next: 0 },
+                    windows: Vec::new(),
+                    next: 0,
+                    current: None,
+                    geometry: (GeometryTraversal::default(), None),
+                }));
+                return Ok(());
+            }
+            self.cache.misses += 1;
+        }
+        let mut windows = self.windows(planes, restrict)?;
         if prediction {
             for (_, key, window) in &mut windows {
                 let partition = &self.route.stores[key.store].selection.partitions[key.partition];
@@ -848,11 +1052,26 @@ impl BoundedSource for ObservationSource<'_> {
         if content == SampleContent::FlagsAndWeights {
             windows = self.density_windows(windows);
         }
+        let cache_mode = if values
+            && !writing
+            && !prediction
+            && !mutates_read
+            && self.cache.begin_recording(key)
+        {
+            CacheMode::Record
+        } else {
+            CacheMode::Bypass
+        };
         self.state = State::Streaming(Box::new(Stream {
             content,
             writing,
             prediction,
             field_filter: None,
+            key,
+            restrict_arg: restrict,
+            resume_after_time: None,
+            resume_field_rows: None,
+            cache_mode,
             windows,
             next: 0,
             current: None,
@@ -872,12 +1091,22 @@ impl BoundedSource for ObservationSource<'_> {
             return Err("a traversal began before the previous one finished".into());
         }
         self.state = State::Failed;
+        let empty_key = CacheKey {
+            planes,
+            restrict: false,
+            field_filter: None,
+        };
         let Some((target_store, local_field)) = self.packer.keys.resolve_field(field_key) else {
             self.state = State::Streaming(Box::new(Stream {
                 content,
                 writing: false,
                 prediction: false,
                 field_filter: None,
+                key: empty_key,
+                restrict_arg: restrict,
+                resume_after_time: None,
+                resume_field_rows: None,
+                cache_mode: CacheMode::Bypass,
                 windows: Vec::new(),
                 next: 0,
                 current: None,
@@ -896,6 +1125,11 @@ impl BoundedSource for ObservationSource<'_> {
                 writing: false,
                 prediction: false,
                 field_filter: None,
+                key: empty_key,
+                restrict_arg: restrict,
+                resume_after_time: None,
+                resume_field_rows: None,
+                cache_mode: CacheMode::Bypass,
                 windows: Vec::new(),
                 next: 0,
                 current: None,
@@ -903,13 +1137,58 @@ impl BoundedSource for ObservationSource<'_> {
             }));
             return Ok(());
         }
+        let mutates_read = write_back_mutates_read_group(self.route);
+        if mutates_read {
+            self.cache.clear();
+        }
+        let effective_restrict = restrict && planes != PlaneRange::new(0, self.planes);
+        let key = CacheKey {
+            planes,
+            restrict: effective_restrict,
+            field_filter: Some(field_id.0),
+        };
+        if content == SampleContent::Visibilities && !mutates_read {
+            if let Some(entry) = self.cache.find(key) {
+                self.cache.hits += 1;
+                self.state = State::Streaming(Box::new(Stream {
+                    content,
+                    writing: false,
+                    prediction: false,
+                    field_filter: Some(field_id),
+                    key,
+                    restrict_arg: restrict,
+                    resume_after_time: None,
+                    resume_field_rows: None,
+                    cache_mode: CacheMode::Hit { entry, next: 0 },
+                    windows: Vec::new(),
+                    next: 0,
+                    current: None,
+                    geometry: (GeometryTraversal::default(), None),
+                }));
+                return Ok(());
+            }
+            self.cache.misses += 1;
+        }
         let mut windows = self.windows(planes, restrict)?;
         windows.retain(|(_, key, _)| key.store == target_store);
+        let cache_mode = if content == SampleContent::Visibilities
+            && !mutates_read
+            && self.cache.begin_recording(key)
+        {
+            CacheMode::Record
+        } else {
+            CacheMode::Bypass
+        };
         self.state = State::Streaming(Box::new(Stream {
             content,
             writing: false,
             prediction: false,
             field_filter: Some(field_id),
+            key,
+            restrict_arg: restrict,
+            resume_after_time: None,
+            resume_field_rows: None,
+            cache_mode,
             windows,
             next: 0,
             current: None,
@@ -935,14 +1214,24 @@ impl BoundedSource for ObservationSource<'_> {
             team,
             max_lanes: lanes,
         });
-        let filled = self.advance(
+        let filled = match self.advance(
             &mut stream,
             out,
             executor.as_ref().map(|exec| exec as &dyn ReadExecutor),
-        )?;
+        ) {
+            Ok(filled) => filled,
+            Err(error) => {
+                self.cache.abort_recording();
+                return Err(error);
+            }
+        };
         self.state = if filled {
             State::Streaming(stream)
         } else {
+            if matches!(stream.cache_mode, CacheMode::Record) || self.cache.has_pending_recording()
+            {
+                self.cache.finish_recording();
+            }
             State::Idle
         };
         Ok(filled)
@@ -996,5 +1285,194 @@ impl ReadExecutor for TeamReadExecutor<'_> {
     ) -> Result<(), ObservationError> {
         self.team
             .run_indexed_bounded(count, self.max_lanes, operation)
+    }
+}
+
+#[cfg(test)]
+mod partial_cache_tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::ResourcePolicy;
+    use crate::counting_heap::{
+        HOST, context, request as base_request,
+        synthetic_observation::{CELL_ARCSEC, observation},
+    };
+    use crate::imaging::VisibilityWriteTarget;
+    use casa_imaging_runtime::pass::NativeBlock;
+
+    #[test]
+    fn partial_prefix_replays_cached_head_streams_tail_and_clears_on_prediction() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let ms = observation(root.path(), 16);
+        let req = base_request(json!({
+            "vis": ms,
+            "imagename": root.path().join("partial"),
+            "imsize": 256,
+            "cell": format!("{CELL_ARCSEC}arcsec"),
+            "weighting": "natural",
+            "niter": 10,
+            "savemodel": "modelcolumn",
+        }));
+        let ctx = crate::RunContext {
+            host: HOST,
+            ..context(ResourcePolicy::Explicit {
+                workers: 2,
+                memory: 4 << 30,
+            })
+        };
+        let resolved = std::cell::Cell::new(None);
+        let (problem, input, native, _resident) =
+            crate::compile_run(&req, &ctx, &resolved).expect("compile");
+        let admitted = crate::native::batch_route(
+            &problem,
+            input.observation,
+            (
+                input.write_model_column,
+                input.write_corrected_data,
+                input.predicts_final_model,
+            ),
+            &native.runtime,
+        )
+        .expect("route");
+        let count = match problem.reconstruction().basis() {
+            casa_imaging_model::ReconstructionBasis::ChannelLocal { channels } => channels as u32,
+            _ => 1,
+        };
+        let all = PlaneRange::new(0, count);
+
+        // First probe how many blocks and bytes the full traversal takes.
+        let (total_blocks, full_cached_bytes, first_block_bytes) = {
+            let mut probe = ObservationSource::new(
+                &problem,
+                &admitted.value,
+                count,
+                crate::imaging::plane_bounds(&problem),
+                false,
+            );
+            let mut spare = casa_imaging_runtime::free_memory(
+                &native.runtime.host,
+                &native.runtime.resource_policy,
+            );
+            probe
+                .admit_cache(
+                    &native.runtime.host,
+                    &native.runtime.resource_policy,
+                    spare / 2,
+                    &mut spare,
+                )
+                .expect("probe cache");
+            let mut block = NativeBlock::with_capacity(probe.maximum_block());
+            let mut blocks = 0usize;
+            let mut first = 0usize;
+            probe
+                .begin(all, false, SampleContent::Visibilities)
+                .expect("probe begin");
+            while probe.fill(&mut block).expect("probe fill") {
+                if blocks == 0 {
+                    first = cache::CompactBlock::estimate_bytes(&block);
+                }
+                blocks += 1;
+            }
+            let stats = probe.cache_stats();
+            (blocks, stats.cached_bytes, first)
+        };
+        assert!(
+            total_blocks >= 2,
+            "expected multiple blocks: {total_blocks}"
+        );
+
+        // Configure a tight partial budget that holds a non-empty prefix (< full).
+        let resume_bytes = admitted
+            .value
+            .stores
+            .iter()
+            .map(|s| s.observation().catalogue().fields.len())
+            .max()
+            .unwrap_or(0)
+            * size_of::<u64>();
+        let prefix_budget = (full_cached_bytes / 2).max(first_block_bytes + 4096 + resume_bytes);
+        assert!(prefix_budget < full_cached_bytes);
+
+        let mut source = ObservationSource::new(
+            &problem,
+            &admitted.value,
+            count,
+            crate::imaging::plane_bounds(&problem),
+            false,
+        );
+        source.set_cache_for_test(prefix_budget, true, resume_bytes);
+        let mut block = NativeBlock::with_capacity(source.maximum_block());
+        let snapshot_block = |blk: &NativeBlock, dst: &mut Vec<_>| {
+            for row in 0..blk.len() {
+                let h = blk.header(row);
+                let r = blk.row(0, row);
+                dst.push((
+                    h.field_row,
+                    h.context.time_s.to_bits(),
+                    r.uvw_m.map(f64::to_bits),
+                    r.frequencies_hz
+                        .iter()
+                        .copied()
+                        .map(f64::to_bits)
+                        .collect::<Vec<_>>(),
+                    r.values
+                        .iter()
+                        .map(|v| (v.re.to_bits(), v.im.to_bits()))
+                        .collect::<Vec<_>>(),
+                    r.weights
+                        .iter()
+                        .copied()
+                        .map(f32::to_bits)
+                        .collect::<Vec<_>>(),
+                    r.flags.to_vec(),
+                ));
+            }
+        };
+
+        // Pass 1: populates prefix, streams tail, commits partial entry with spills=0.
+        let mut pass1 = Vec::new();
+        source
+            .begin(all, false, SampleContent::Visibilities)
+            .expect("pass 1 begin");
+        while source.fill(&mut block).expect("pass 1 fill") {
+            snapshot_block(&block, &mut pass1);
+        }
+        let after_pass1 = source.cache_stats();
+        assert_eq!(after_pass1.spills, 0);
+        assert_eq!(after_pass1.entries, 1);
+        assert!(after_pass1.cached_blocks > 0);
+        assert!(after_pass1.cached_blocks < total_blocks);
+        assert!(after_pass1.cached_bytes <= prefix_budget);
+        assert_eq!(after_pass1.ms_blocks_packed, total_blocks);
+
+        // Pass 2: hits cached prefix, streams ONLY the uncached tail, bit-identical!
+        let mut pass2 = Vec::new();
+        source
+            .begin(all, false, SampleContent::Visibilities)
+            .expect("pass 2 begin");
+        while source.fill(&mut block).expect("pass 2 fill") {
+            snapshot_block(&block, &mut pass2);
+        }
+        let after_pass2 = source.cache_stats();
+        assert_eq!(after_pass2.hits, 1);
+        assert_eq!(after_pass2.spills, 0);
+        assert_eq!(
+            after_pass2.ms_blocks_packed,
+            total_blocks + (total_blocks - after_pass1.cached_blocks)
+        );
+        assert_eq!(pass2, pass1);
+
+        // Entering a Prediction write pass clears the cache immediately.
+        let target = VisibilityWriteTarget(&admitted.value);
+        let _writer = target
+            .begin(problem.visibility_transform())
+            .expect("begin write_back");
+        source
+            .begin(all, false, SampleContent::Prediction)
+            .expect("prediction begin");
+        let after_pred = source.cache_stats();
+        assert_eq!(after_pred.cached_blocks, 0);
+        assert_eq!(after_pred.cached_bytes, 0);
     }
 }

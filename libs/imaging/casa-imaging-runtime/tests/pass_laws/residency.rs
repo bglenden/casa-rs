@@ -298,6 +298,7 @@ fn a_writing_pass_in_waves_is_a_typed_error() {
         native_spacing_hz: WIDTH_HZ,
         backend: BackendChoice::Cpu,
         metal_stage_timing: false,
+        metal_svd: casa_imaging_runtime::pass::MetalSvdAdmission::GridAndModel,
         weights: None,
         cube_weights: None,
         chunk_placements: CHUNK_PLACEMENTS,
@@ -366,6 +367,7 @@ fn a_writing_pass_hands_each_row_its_own_prediction() {
             native_spacing_hz: WIDTH_HZ,
             backend: BackendChoice::Cpu,
             metal_stage_timing: false,
+            metal_svd: casa_imaging_runtime::pass::MetalSvdAdmission::GridAndModel,
             weights: None,
             cube_weights: None,
             chunk_placements: CHUNK_PLACEMENTS,
@@ -521,11 +523,15 @@ fn metal_owners_and_predictors_are_shared_one_kernel_copy_per_domain() {
     let (metal_corrections, cpu_corrections) = regions
         .iter()
         .map(|region| {
-            let cells = operator
-                .accumulator_layout(PlaneRange::single(0), Some(region.tile), ModeSet::DATA_PSF)
-                .cells();
+            let layout = operator.accumulator_layout(
+                PlaneRange::single(0),
+                Some(region.tile),
+                ModeSet::DATA_PSF,
+            );
+            let cells = layout.cells();
             (
-                casa_imaging_metal::accumulator_extra_bytes(cells as u64),
+                casa_imaging_metal::accumulator_extra_bytes(cells as u64)
+                    + casa_imaging_metal::fold_state_bytes(&layout),
                 casa_imaging_operator::GridAccumulator::cpu_correction_bytes(
                     cells as u64,
                     GridPrecision::F32,

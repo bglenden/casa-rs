@@ -25,7 +25,7 @@ use crate::solve::grouping::{SolveAccumulator, SolveEdgeStats};
 mod dense_lm;
 mod robust;
 
-use dense_lm::solve_lm;
+use dense_lm::{DenseReceptor, solve_lm, solve_lm_with_workspace};
 
 /// `VisCalSolver2::maxIter_`: a solve that has not converged after this many
 /// iterations fails.
@@ -117,44 +117,76 @@ impl SolveGraph {
     fn weight(&self, baseline: (i32, i32)) -> f32 {
         self.weights.get(&baseline).copied().unwrap_or_default()
     }
+}
 
-    /// The baselines between antennas that meet the solve constraints.
-    fn restricted_to(&self, antennas: &BTreeSet<i32>) -> Self {
+/// Reusable graph-restriction, BFS, and dense-LM buffers shared across
+/// adjacent bandpass channels to eliminate per-channel heap churn.
+#[derive(Default)]
+pub(crate) struct SolveWorkspace {
+    constrained: BTreeSet<i32>,
+    baselines: BTreeSet<(i32, i32)>,
+    counts: HashMap<i32, usize>,
+    bfs_queue: VecDeque<i32>,
+    bfs_reachable: BTreeSet<i32>,
+    restricted_graphs: Vec<SolveGraph>,
+    all_ids: BTreeSet<i32>,
+    dense_receptors: Vec<DenseReceptor>,
+}
+
+impl SolveGraph {
+    fn clear(&mut self) {
+        self.edges.clear();
+        self.weights.clear();
+        self.stats.clear();
+        self.robust_samples.clear();
+        self.fixed_residuals.clear();
+    }
+
+    fn all_antennas_in(&self, antennas: &BTreeSet<i32>) -> bool {
+        let pair_ok = |&(a, b): &(i32, i32)| antennas.contains(&a) && antennas.contains(&b);
+        self.edges.keys().all(pair_ok)
+            && self.weights.keys().all(pair_ok)
+            && self.stats.keys().all(pair_ok)
+            && self.fixed_residuals.keys().all(|a| antennas.contains(a))
+            && self.robust_samples.iter().all(|s| pair_ok(&s.baseline))
+    }
+
+    /// Copy baselines between antennas in `antennas` into `dst`, reusing capacity.
+    fn copy_restricted_into(&self, antennas: &BTreeSet<i32>, dst: &mut Self) {
         let keep = |&(antenna1, antenna2): &(i32, i32)| {
             antennas.contains(&antenna1) && antennas.contains(&antenna2)
         };
-        Self {
-            edges: self
-                .edges
+        dst.clear();
+        dst.edges.extend(
+            self.edges
                 .iter()
                 .filter(|(baseline, _)| keep(baseline))
-                .map(|(baseline, value)| (*baseline, *value))
-                .collect(),
-            weights: self
-                .weights
+                .map(|(baseline, value)| (*baseline, *value)),
+        );
+        dst.weights.extend(
+            self.weights
                 .iter()
                 .filter(|(baseline, _)| keep(baseline))
-                .map(|(baseline, value)| (*baseline, *value))
-                .collect(),
-            stats: self
-                .stats
+                .map(|(baseline, value)| (*baseline, *value)),
+        );
+        dst.stats.extend(
+            self.stats
                 .iter()
                 .filter(|(baseline, _)| keep(baseline))
-                .map(|(baseline, value)| (*baseline, *value))
-                .collect(),
-            fixed_residuals: self
-                .fixed_residuals
+                .map(|(baseline, value)| (*baseline, *value)),
+        );
+        dst.fixed_residuals.extend(
+            self.fixed_residuals
                 .iter()
                 .filter(|(antenna, _)| antennas.contains(antenna))
-                .map(|(&antenna, &value)| (antenna, value))
-                .collect(),
-            robust_samples: self
-                .robust_samples
+                .map(|(&antenna, &value)| (antenna, value)),
+        );
+        dst.robust_samples.extend(
+            self.robust_samples
                 .iter()
                 .copied()
-                .filter(|sample| keep(&sample.baseline))
-                .collect(),
-        }
+                .filter(|sample| keep(&sample.baseline)),
+        );
     }
 
     /// Antennas with at least one positive-weight baseline.
@@ -367,28 +399,76 @@ pub(crate) fn solve_graphs(
     options: SolveGraphOptions<'_>,
     start: SolveStart<'_>,
 ) -> Option<SolvedGraphs> {
+    let mut workspace = SolveWorkspace::default();
+    solve_graphs_with_workspace(
+        graphs,
+        gain_type,
+        solve_mode,
+        options,
+        start,
+        &mut workspace,
+    )
+}
+
+pub(crate) fn solve_graphs_with_workspace(
+    graphs: &[SolveGraph],
+    gain_type: GainType,
+    solve_mode: GainSolveMode,
+    options: SolveGraphOptions<'_>,
+    start: SolveStart<'_>,
+    workspace: &mut SolveWorkspace,
+) -> Option<SolvedGraphs> {
     if options.control.is_cancelled() {
         return None;
     }
-    let constrained = baseline_constrained_antennas(graphs, options.min_baselines_per_antenna);
+    baseline_constrained_antennas_into(
+        graphs,
+        options.min_baselines_per_antenna,
+        &mut workspace.baselines,
+        &mut workspace.counts,
+        &mut workspace.constrained,
+    );
+    let constrained = &workspace.constrained;
     let refant_id = if constrained.contains(&options.refant_id) {
         options.refant_id
     } else {
         *constrained.first()?
     };
-    let active = graphs
-        .iter()
-        .map(|graph| graph.restricted_to(&constrained))
-        .collect::<Vec<_>>();
-    let mut solved_antennas = active
+    let needs_copy =
+        options.robustness.is_some() || !graphs.iter().all(|g| g.all_antennas_in(constrained));
+    let active_slice: &[SolveGraph] = if needs_copy {
+        if workspace.restricted_graphs.len() < graphs.len() {
+            workspace
+                .restricted_graphs
+                .resize_with(graphs.len(), SolveGraph::default);
+        }
+        for (dst, src) in workspace.restricted_graphs[..graphs.len()]
+            .iter_mut()
+            .zip(graphs)
+        {
+            src.copy_restricted_into(constrained, dst);
+        }
+        &workspace.restricted_graphs[..graphs.len()]
+    } else {
+        graphs
+    };
+    let mut solved_antennas = active_slice
         .iter()
         .map(|graph| {
             let with_data = graph.antennas();
             if options.correlation_dependent_flags {
                 with_data
             } else {
-                reachable_antennas(graph, refant_id)
-                    .into_iter()
+                reachable_antennas_into(
+                    graph,
+                    refant_id,
+                    &mut workspace.bfs_queue,
+                    &mut workspace.bfs_reachable,
+                );
+                workspace
+                    .bfs_reachable
+                    .iter()
+                    .copied()
                     .filter(|antenna_id| with_data.contains(antenna_id))
                     .collect::<BTreeSet<_>>()
             }
@@ -398,7 +478,7 @@ pub(crate) fn solve_graphs(
     // residual both vanish. It supplies no calibration, even with positive
     // weights. Check sample power, not the sum of complex visibilities,
     // which can cancel for perfectly informative data.
-    if !active
+    if !active_slice
         .iter()
         .zip(&solved_antennas)
         .any(|(graph, antennas)| {
@@ -412,14 +492,111 @@ pub(crate) fn solve_graphs(
     {
         return None;
     }
+    let (first, bandpass_guess) = compute_initial_gains(
+        graphs,
+        constrained,
+        &solved_antennas,
+        gain_type,
+        solve_mode,
+        options,
+        &start,
+    );
+    let (gains, owned_active) = if let Some(robustness) = options.robustness {
+        let active_vec = workspace.restricted_graphs[..graphs.len()].to_vec();
+        let (gains, active) = robust::solve(
+            active_vec,
+            &mut solved_antennas,
+            first,
+            refant_id,
+            robustness,
+            options.control,
+        )?;
+        (gains, Some(active))
+    } else {
+        (
+            solve_lm_with_workspace(
+                active_slice,
+                &mut solved_antennas,
+                first,
+                refant_id,
+                SolveIteration::Ordinary,
+                options.control,
+                &mut workspace.dense_receptors,
+                &mut workspace.all_ids,
+            )?,
+            None,
+        )
+    };
+    let final_active: &[SolveGraph] = owned_active.as_deref().unwrap_or(active_slice);
+    let mut receptors = final_active
+        .iter()
+        .zip(solved_antennas)
+        .zip(gains)
+        .map(|((graph, mut solved), gains)| {
+            if options.robustness.is_some() {
+                let with_weight = graph.antennas();
+                solved.retain(|id| with_weight.contains(id));
+            }
+            finish_receptor(
+                graph,
+                solved,
+                gains,
+                solve_mode,
+                if options.defer_reference || options.refant_id < 0 {
+                    -1
+                } else {
+                    refant_id
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    apply_group_reduced_chi_square(&mut receptors);
+    if let SolveStart::PreviousChannel(Some(previous)) = start {
+        // A constrained antenna with one unmeasured receptor keeps that
+        // receptor's parameter. CASA flags it when its Hessian is zero.
+        for (receptor, prior) in receptors.iter_mut().zip(&previous.receptors) {
+            for &antenna in constrained {
+                if let Some(&gain) = prior.gains.get(&antenna) {
+                    receptor.gains.entry(antenna).or_insert(gain);
+                }
+            }
+        }
+    }
+    if let Some(guess) = bandpass_guess {
+        for (receptor, initial) in receptors.iter_mut().zip(guess) {
+            for (antenna, gain) in initial {
+                receptor
+                    .gains
+                    .entry(antenna)
+                    .or_insert_with(|| complex64_to_32(gain));
+            }
+        }
+    }
+    Some(SolvedGraphs {
+        refant_id,
+        receptors,
+    })
+}
+
+type ReceptorGainMaps = Vec<HashMap<i32, Complex64>>;
+
+fn compute_initial_gains(
+    graphs: &[SolveGraph],
+    constrained: &BTreeSet<i32>,
+    solved_antennas: &[BTreeSet<i32>],
+    gain_type: GainType,
+    solve_mode: GainSolveMode,
+    options: SolveGraphOptions<'_>,
+    start: &SolveStart<'_>,
+) -> (ReceptorGainMaps, Option<ReceptorGainMaps>) {
     let bandpass_guess = if let SolveStart::BandpassGuess {
         scalar,
         independent_input_flags,
-    } = start
+    } = *start
     {
         Some(bandpass_first_guess(
             graphs,
-            &constrained,
+            constrained,
             options.refant_id,
             scalar,
             independent_input_flags,
@@ -430,10 +607,10 @@ pub(crate) fn solve_graphs(
     let mut first = if let Some(guess) = &bandpass_guess {
         guess
             .iter()
-            .zip(&solved_antennas)
+            .zip(solved_antennas)
             .map(|(gains, antennas)| antennas.iter().map(|&id| (id, gains[&id])).collect())
             .collect()
-    } else if let SolveStart::PreviousChannel(previous) = start {
+    } else if let SolveStart::PreviousChannel(previous) = *start {
         solved_antennas
             .iter()
             .enumerate()
@@ -461,17 +638,12 @@ pub(crate) fn solve_graphs(
         if gain_type == GainType::G {
             g_first_guess(
                 &first_graphs,
-                &solved_antennas,
+                solved_antennas,
                 options.refant_id,
                 options.independent_input_flags,
             )
         } else {
-            first_guess(
-                &first_graphs,
-                &solved_antennas,
-                gain_type,
-                options.refant_id,
-            )
+            first_guess(&first_graphs, solved_antennas, gain_type, options.refant_id)
         }
     } else if let Some(seed) = options
         .group_seed
@@ -479,21 +651,21 @@ pub(crate) fn solve_graphs(
     {
         g_first_guess(
             seed.as_slice(),
-            &solved_antennas,
+            solved_antennas,
             options.refant_id,
             options.independent_input_flags,
         )
     } else if gain_type == GainType::G {
         g_first_guess(
             graphs,
-            &solved_antennas,
+            solved_antennas,
             options.refant_id,
             options.independent_input_flags,
         )
     } else {
-        first_guess(graphs, &solved_antennas, gain_type, options.refant_id)
+        first_guess(graphs, solved_antennas, gain_type, options.refant_id)
     };
-    if let SolveStart::LegacyChannel(previous) = start {
+    if let SolveStart::LegacyChannel(previous) = *start {
         for (guess, receptor) in first.iter_mut().zip(&previous.receptors) {
             for (antenna_id, value) in guess.iter_mut() {
                 if receptor.solved.contains(antenna_id) {
@@ -502,76 +674,7 @@ pub(crate) fn solve_graphs(
             }
         }
     }
-    let (gains, active) = if let Some(robustness) = options.robustness {
-        robust::solve(
-            active,
-            &mut solved_antennas,
-            first,
-            refant_id,
-            robustness,
-            options.control,
-        )?
-    } else {
-        (
-            solve_lm(
-                &active,
-                &mut solved_antennas,
-                first,
-                refant_id,
-                SolveIteration::Ordinary,
-                options.control,
-            )?,
-            active,
-        )
-    };
-    let mut receptors = active
-        .iter()
-        .zip(solved_antennas)
-        .zip(gains)
-        .map(|((graph, mut solved), gains)| {
-            if options.robustness.is_some() {
-                let with_weight = graph.antennas();
-                solved.retain(|id| with_weight.contains(id));
-            }
-            finish_receptor(
-                graph,
-                solved,
-                gains,
-                solve_mode,
-                if options.defer_reference || options.refant_id < 0 {
-                    -1
-                } else {
-                    refant_id
-                },
-            )
-        })
-        .collect::<Vec<_>>();
-    apply_group_reduced_chi_square(&mut receptors);
-    if let SolveStart::PreviousChannel(Some(previous)) = start {
-        // A constrained antenna with one unmeasured receptor keeps that
-        // receptor's parameter. CASA flags it when its Hessian is zero.
-        for (receptor, prior) in receptors.iter_mut().zip(&previous.receptors) {
-            for &antenna in &constrained {
-                if let Some(&gain) = prior.gains.get(&antenna) {
-                    receptor.gains.entry(antenna).or_insert(gain);
-                }
-            }
-        }
-    }
-    if let Some(guess) = bandpass_guess {
-        for (receptor, initial) in receptors.iter_mut().zip(guess) {
-            for (antenna, gain) in initial {
-                receptor
-                    .gains
-                    .entry(antenna)
-                    .or_insert_with(|| complex64_to_32(gain));
-            }
-        }
-    }
-    Some(SolvedGraphs {
-        refant_id,
-        receptors,
-    })
+    (first, bandpass_guess)
 }
 
 fn bandpass_first_guess(
@@ -696,30 +799,51 @@ pub(crate) fn baseline_constrained_antennas(
     graphs: &[SolveGraph],
     min_baselines_per_antenna: usize,
 ) -> BTreeSet<i32> {
-    let baselines = graphs
-        .iter()
-        .flat_map(|graph| graph.stats.iter())
-        .filter(|((antenna1, antenna2), stats)| antenna1 < antenna2 && stats.collapsed_count > 0)
-        .map(|(baseline, _)| *baseline)
-        .collect::<BTreeSet<_>>();
-    let mut active = baselines
-        .iter()
-        .flat_map(|&(antenna1, antenna2)| [antenna1, antenna2])
-        .collect::<BTreeSet<_>>();
+    let mut baselines = BTreeSet::new();
+    let mut counts = HashMap::new();
+    let mut active = BTreeSet::new();
+    baseline_constrained_antennas_into(
+        graphs,
+        min_baselines_per_antenna,
+        &mut baselines,
+        &mut counts,
+        &mut active,
+    );
+    active
+}
+
+fn baseline_constrained_antennas_into(
+    graphs: &[SolveGraph],
+    min_baselines_per_antenna: usize,
+    baselines: &mut BTreeSet<(i32, i32)>,
+    counts: &mut HashMap<i32, usize>,
+    active: &mut BTreeSet<i32>,
+) {
+    baselines.clear();
+    active.clear();
+    for graph in graphs {
+        for (&(antenna1, antenna2), stats) in &graph.stats {
+            if antenna1 < antenna2 && stats.collapsed_count > 0 {
+                baselines.insert((antenna1, antenna2));
+                active.insert(antenna1);
+                active.insert(antenna2);
+            }
+        }
+    }
+    let threshold = min_baselines_per_antenna.max(1);
     loop {
-        let mut counts = HashMap::<i32, usize>::new();
-        for &(antenna1, antenna2) in &baselines {
+        counts.clear();
+        for &(antenna1, antenna2) in baselines.iter() {
             if active.contains(&antenna1) && active.contains(&antenna2) {
                 *counts.entry(antenna1).or_default() += 1;
                 *counts.entry(antenna2).or_default() += 1;
             }
         }
         let before = active.len();
-        active.retain(|antenna_id| {
-            counts.get(antenna_id).copied().unwrap_or_default() >= min_baselines_per_antenna.max(1)
-        });
+        active
+            .retain(|antenna_id| counts.get(antenna_id).copied().unwrap_or_default() >= threshold);
         if active.len() == before {
-            return active;
+            return;
         }
     }
 }
@@ -841,16 +965,14 @@ fn finish_receptor(
     let hessian = hessian(graph, &error_gains, &solved);
     let good_count = solved.len();
     let sample_count = undirected_collapsed_count(&graph.stats) + graph.fixed_sample_count();
-    let degrees_of_freedom = (2 * sample_count.saturating_sub(good_count)).max(1);
-    let param_error = param_errors(&hessian, error_chi_square / degrees_of_freedom as f64);
-    let snr = snrs(&gains, &solved, &param_error, &snr_amplitude);
-
+    // `apply_group_reduced_chi_square` immediately overwrites both maps from
+    // the combined reduced chi-square across all receptors.
     SolvedReceptor {
         gains,
         solved,
         hessian,
-        param_error,
-        snr,
+        param_error: HashMap::new(),
+        snr: HashMap::new(),
         error_chi_square,
         sample_count,
         good_count,
@@ -1069,9 +1191,16 @@ fn param_errors(hessian: &HashMap<i32, f32>, reduced_chi_square: f64) -> HashMap
         .collect()
 }
 
-fn reachable_antennas(graph: &SolveGraph, refant_id: i32) -> BTreeSet<i32> {
-    let mut reachable = BTreeSet::from([refant_id]);
-    let mut queue = VecDeque::from([refant_id]);
+fn reachable_antennas_into(
+    graph: &SolveGraph,
+    refant_id: i32,
+    queue: &mut VecDeque<i32>,
+    reachable: &mut BTreeSet<i32>,
+) {
+    reachable.clear();
+    reachable.insert(refant_id);
+    queue.clear();
+    queue.push_back(refant_id);
     while let Some(antenna_id) = queue.pop_front() {
         for (from, to) in graph.edges.keys() {
             if *from == antenna_id && reachable.insert(*to) {
@@ -1079,7 +1208,6 @@ fn reachable_antennas(graph: &SolveGraph, refant_id: i32) -> BTreeSet<i32> {
             }
         }
     }
-    reachable
 }
 
 #[cfg(test)]

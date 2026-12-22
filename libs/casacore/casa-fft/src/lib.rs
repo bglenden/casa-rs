@@ -149,12 +149,19 @@ impl<T: FftScalar> PlanCache<T> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum PlanKind {
+    Complex2d,
+    Real2d,
+    Complex1dMany { stride: usize, dist: usize },
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[doc(hidden)]
 pub struct Key {
     shape: [usize; 2],
     alignment: c_int,
     threads: usize,
-    real: bool,
+    kind: PlanKind,
     estimate: bool,
 }
 
@@ -205,6 +212,16 @@ pub trait FftScalar: sealed::Sealed + Copy + Default + Send + Sync + 'static {
     #[doc(hidden)]
     unsafe fn execute(plan: *mut c_void, pointer: *mut Complex<Self>);
     #[doc(hidden)]
+    unsafe fn plan_many_1d(
+        len: c_int,
+        howmany: c_int,
+        stride: c_int,
+        dist: c_int,
+        pointer: *mut Complex<Self>,
+        sign: c_int,
+        flags: c_uint,
+    ) -> *mut c_void;
+    #[doc(hidden)]
     unsafe fn plan_real(
         shape: [c_int; 2],
         pointer: *mut Complex<Self>,
@@ -225,7 +242,7 @@ pub trait FftScalar: sealed::Sealed + Copy + Default + Send + Sync + 'static {
 
 macro_rules! ffi {
     ($module:ident, $scalar:ty,
-     $plan:literal, $execute:literal, $destroy:literal,
+     $plan:literal, $plan_many:literal, $execute:literal, $destroy:literal,
      $alignment:literal, $init:literal, $set:literal,
      $plan_r2c:literal, $plan_c2r:literal, $execute_r2c:literal, $execute_c2r:literal,
      $cache:ident, $threads:ident) => {
@@ -238,6 +255,23 @@ macro_rules! ffi {
                     n1: c_int,
                     input: *mut Complex<$scalar>,
                     output: *mut Complex<$scalar>,
+                    sign: c_int,
+                    flags: c_uint,
+                ) -> *mut c_void;
+                #[link_name = $plan_many]
+                #[allow(clippy::too_many_arguments)]
+                pub fn plan_many_dft(
+                    rank: c_int,
+                    n: *const c_int,
+                    howmany: c_int,
+                    input: *mut Complex<$scalar>,
+                    inembed: *const c_int,
+                    istride: c_int,
+                    idist: c_int,
+                    output: *mut Complex<$scalar>,
+                    onembed: *const c_int,
+                    ostride: c_int,
+                    odist: c_int,
                     sign: c_int,
                     flags: c_uint,
                 ) -> *mut c_void;
@@ -306,6 +340,34 @@ macro_rules! ffi {
                 // SAFETY: caller matched FFTW's rank, strides, in-place layout and alignment.
                 unsafe { $module::execute_dft(plan, pointer, pointer) }
             }
+            unsafe fn plan_many_1d(
+                len: c_int,
+                howmany: c_int,
+                stride: c_int,
+                dist: c_int,
+                pointer: *mut Complex<Self>,
+                sign: c_int,
+                flags: c_uint,
+            ) -> *mut c_void {
+                // SAFETY: caller owns a writable aligned scratch buffer covering the strided batch.
+                unsafe {
+                    $module::plan_many_dft(
+                        1,
+                        &len,
+                        howmany,
+                        pointer,
+                        std::ptr::null(),
+                        stride,
+                        dist,
+                        pointer,
+                        std::ptr::null(),
+                        stride,
+                        dist,
+                        sign,
+                        flags,
+                    )
+                }
+            }
             unsafe fn plan_real(
                 shape: [c_int; 2],
                 pointer: *mut Complex<Self>,
@@ -357,6 +419,7 @@ ffi!(
     single,
     f32,
     "fftwf_plan_dft_2d",
+    "fftwf_plan_many_dft",
     "fftwf_execute_dft",
     "fftwf_destroy_plan",
     "fftwf_alignment_of",
@@ -373,6 +436,7 @@ ffi!(
     double,
     f64,
     "fftw_plan_dft_2d",
+    "fftw_plan_many_dft",
     "fftw_execute_dft",
     "fftw_destroy_plan",
     "fftw_alignment_of",
@@ -430,25 +494,29 @@ impl<T: FftScalar> Plans<T> {
             .shape
             .map(|extent| c_int::try_from(extent).expect("validated extent"));
         let flags = if key.estimate { ESTIMATE } else { MEASURE };
-        // SAFETY: pointer addresses a writable scratch plane of the requested shape.
-        let forward = unsafe {
-            if key.real {
-                T::plan_real(shape, pointer, false, flags)
-            } else {
-                T::plan(shape, pointer, FORWARD, flags)
+        let plan_dir = |sign: c_int, inverse: bool| {
+            // SAFETY: pointer addresses a writable scratch buffer matching key.kind.
+            unsafe {
+                match key.kind {
+                    PlanKind::Real2d => T::plan_real(shape, pointer, inverse, flags),
+                    PlanKind::Complex2d => T::plan(shape, pointer, sign, flags),
+                    PlanKind::Complex1dMany { stride, dist } => T::plan_many_1d(
+                        shape[0],
+                        shape[1],
+                        c_int::try_from(stride).expect("validated stride"),
+                        c_int::try_from(dist).expect("validated dist"),
+                        pointer,
+                        sign,
+                        flags,
+                    ),
+                }
             }
         };
+        let forward = plan_dir(FORWARD, false);
         if forward.is_null() {
             return Err(FftError::PlanningFailed);
         }
-        // SAFETY: the planner may overwrite scratch; it remains disposable.
-        let inverse = unsafe {
-            if key.real {
-                T::plan_real(shape, pointer, true, flags)
-            } else {
-                T::plan(shape, pointer, BACKWARD, flags)
-            }
-        };
+        let inverse = plan_dir(BACKWARD, true);
         if inverse.is_null() {
             // SAFETY: the first plan belongs to this precision.
             unsafe { T::destroy(forward) };
@@ -573,11 +641,16 @@ impl<T: FftScalar> Fft2<T> {
             return Err(FftError::InvalidPlane);
         }
         let pointer = plane.as_mut_ptr();
+        let kind = if real {
+            PlanKind::Real2d
+        } else {
+            PlanKind::Complex2d
+        };
         let key = Key {
             shape: self.shape,
             alignment: T::alignment(pointer),
             threads: self.threads,
-            real,
+            kind,
             estimate: self.estimate,
         };
         let held = self
@@ -687,6 +760,183 @@ impl<T: FftScalar> RealFft2<T> {
     /// Replace a Hermitian half-spectrum with an unnormalized padded real plane.
     pub fn inverse(&mut self, storage: &mut [Complex<T>]) -> Result<(), FftError> {
         self.fft.transform_storage(storage, true, true)
+    }
+}
+
+/// A reusable direct in-place batched one-dimensional complex FFT backed by
+/// FFTW's `plan_many_dft`. Transforms are unnormalized; callers own centering,
+/// stride layout and inverse normalization.
+pub struct Fft1Many<T: FftScalar> {
+    transform_len: usize,
+    howmany: usize,
+    stride: usize,
+    dist: usize,
+    elements: usize,
+    threads: usize,
+    estimate: bool,
+    owned: bool,
+    current: Option<(Key, PlanHandle<T>)>,
+}
+
+impl<T: FftScalar> fmt::Debug for Fft1Many<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Fft1Many")
+            .field("transform_len", &self.transform_len)
+            .field("howmany", &self.howmany)
+            .field("stride", &self.stride)
+            .field("dist", &self.dist)
+            .field("threads", &self.threads)
+            .field("estimate", &self.estimate)
+            .finish()
+    }
+}
+
+const fn gcd_usize(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        let rem = a % b;
+        a = b;
+        b = rem;
+    }
+    a
+}
+
+/// Positive-stride batched indices `i * stride + b * dist` (`0 <= i < transform_len`,
+/// `0 <= b < howmany`) collide iff `(dist / g) < transform_len && (stride / g) < howmany`
+/// where `g = gcd(stride, dist)`.
+const fn has_overlapping_many_layout(
+    transform_len: usize,
+    howmany: usize,
+    stride: usize,
+    dist: usize,
+) -> bool {
+    let g = gcd_usize(stride, dist);
+    dist / g < transform_len && stride / g < howmany
+}
+
+impl<T: FftScalar> Fft1Many<T> {
+    /// Validate a batched 1D in-place layout (`transform_len` points per
+    /// transform, `howmany` transforms, element step `stride`, batch step
+    /// `dist`) and native FFTW thread count.
+    pub fn with_threads(
+        transform_len: usize,
+        howmany: usize,
+        stride: usize,
+        dist: usize,
+        threads: usize,
+    ) -> Result<Self, FftError> {
+        if transform_len == 0
+            || howmany == 0
+            || stride == 0
+            || dist == 0
+            || [transform_len, howmany, stride, dist]
+                .into_iter()
+                .any(|v| c_int::try_from(v).is_err())
+            || has_overlapping_many_layout(transform_len, howmany, stride, dist)
+        {
+            return Err(FftError::InvalidShape);
+        }
+        let elements = (howmany - 1)
+            .checked_mul(dist)
+            .and_then(|d| {
+                (transform_len - 1)
+                    .checked_mul(stride)
+                    .and_then(|s| s.checked_add(1))
+                    .and_then(|span| d.checked_add(span))
+            })
+            .ok_or(FftError::InvalidShape)?;
+        if planning_bytes::<T>(elements) > isize::MAX as u64 {
+            return Err(FftError::InvalidShape);
+        }
+        if threads == 0 || c_int::try_from(threads).is_err() {
+            return Err(FftError::InvalidThreads);
+        }
+        Ok(Self {
+            transform_len,
+            howmany,
+            stride,
+            dist,
+            elements,
+            threads,
+            estimate: false,
+            owned: threads > 1,
+            current: None,
+        })
+    }
+
+    /// Select heuristic planning (`FFTW_ESTIMATE`) for short-lived operators.
+    #[must_use]
+    pub fn with_estimated_plan(mut self) -> Self {
+        self.estimate = true;
+        self.current = None;
+        self
+    }
+
+    /// Plan for this transform alone, outside the process cache.
+    #[must_use]
+    pub fn with_owned_plan(mut self) -> Self {
+        self.owned = true;
+        self.current = None;
+        self
+    }
+
+    /// Execute the batched 1D transform in place on `data`.
+    pub fn transform(&mut self, data: &mut [Complex<T>], inverse: bool) -> Result<(), FftError> {
+        if data.len() != self.elements {
+            return Err(FftError::InvalidPlane);
+        }
+        let pointer = data.as_mut_ptr();
+        let key = Key {
+            shape: [self.transform_len, self.howmany],
+            alignment: T::alignment(pointer),
+            threads: self.threads,
+            kind: PlanKind::Complex1dMany {
+                stride: self.stride,
+                dist: self.dist,
+            },
+            estimate: self.estimate,
+        };
+        let held = self
+            .current
+            .as_ref()
+            .filter(|(k, _)| *k == key)
+            .and_then(|(_, handle)| handle.get());
+        let plans = if let Some(plans) = held {
+            plans
+        } else if self.owned {
+            self.current = None;
+            let plans = Arc::new(Plans::create(key, self.elements)?);
+            self.current = Some((key, PlanHandle::Owned(Arc::clone(&plans))));
+            plans
+        } else {
+            let plans = T::get_plan(key, self.elements)?;
+            self.current = Some((key, PlanHandle::Cached(Arc::downgrade(&plans))));
+            plans
+        };
+        let plan = if inverse {
+            plans.inverse
+        } else {
+            plans.forward
+        };
+        // SAFETY: key verifies length, batch count, stride, dist, in-place layout and alignment.
+        unsafe {
+            T::execute(plan, pointer);
+        }
+        Ok(())
+    }
+
+    /// Length of each individual 1D transform.
+    pub fn transform_len(&self) -> usize {
+        self.transform_len
+    }
+
+    /// Number of 1D transforms in the batch.
+    pub fn howmany(&self) -> usize {
+        self.howmany
+    }
+
+    /// Number of FFTW threads configured for each transform.
+    pub fn threads(&self) -> usize {
+        self.threads
     }
 }
 
@@ -945,6 +1195,107 @@ mod tests {
         fft.transform(&mut plane, true).unwrap();
         for (actual, expected) in plane.iter().zip(expected) {
             assert!((*actual / plane.len() as f32 - expected).norm() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn batched_1d_row_and_column_transforms_match_2d_fft() {
+        let [rows, cols] = [12, 16];
+        let mut ref_plane = vec![Complex::<f64>::default(); rows * cols];
+        // Populate only the wrapped top/bottom 2*h rows (inner = 4 -> h = 2).
+        for y in [0, 1, rows - 2, rows - 1] {
+            for x in 0..cols {
+                ref_plane[y * cols + x] =
+                    Complex::new(((x * 7 + y * 3) % 11) as f64 - 5.0, (x % 5) as f64 - 2.0);
+            }
+        }
+        let mut sep_plane = ref_plane.clone();
+        let mut fft2 = Fft2::<f64>::with_threads([rows, cols], 1)
+            .unwrap()
+            .with_estimated_plan();
+        fft2.transform(&mut ref_plane, false).unwrap();
+
+        let mut row_fft = Fft1Many::<f64>::with_threads(cols, 2, 1, cols, 1)
+            .unwrap()
+            .with_estimated_plan();
+        row_fft
+            .transform(&mut sep_plane[..2 * cols], false)
+            .unwrap();
+        row_fft
+            .transform(&mut sep_plane[(rows - 2) * cols..], false)
+            .unwrap();
+
+        let mut col_fft = Fft1Many::<f64>::with_threads(rows, cols, cols, 1, 1)
+            .unwrap()
+            .with_estimated_plan();
+        col_fft.transform(&mut sep_plane, false).unwrap();
+
+        for (idx, (got, want)) in sep_plane.iter().zip(&ref_plane).enumerate() {
+            assert!((*got - *want).norm() < 1e-11, "idx {idx}: {got} vs {want}");
+        }
+        assert_eq!(row_fft.transform_len(), cols);
+        assert_eq!(row_fft.howmany(), 2);
+        assert_eq!(col_fft.threads(), 1);
+        assert!(Fft1Many::<f64>::with_threads(4, 2, 1, 3, 1).is_err());
+        assert!(Fft1Many::<f64>::with_threads(4, 3, 2, 1, 1).is_err());
+        assert!(Fft1Many::<f64>::with_threads(4, 0, 1, 4, 1).is_err());
+    }
+
+    #[test]
+    fn batched_1d_overlap_validation_matches_exhaustive_index_set_oracle() {
+        use std::collections::HashSet;
+
+        // Explicit positive-stride collision that slipped past stride==1/dist==1 checks.
+        assert_eq!(
+            Fft1Many::<f64>::with_threads(4, 2, 2, 2, 1).unwrap_err(),
+            FftError::InvalidShape
+        );
+        // Valid strided non-overlapping layouts are accepted and execute cleanly.
+        for (len, howmany, stride, dist) in [(4, 2, 2, 1), (3, 3, 2, 3), (4, 1, 2, 2), (1, 4, 2, 2)]
+        {
+            let mut fft = Fft1Many::<f64>::with_threads(len, howmany, stride, dist, 1)
+                .unwrap()
+                .with_estimated_plan();
+            let elements = (howmany - 1) * dist + (len - 1) * stride + 1;
+            let mut buf: Vec<Complex<f64>> = (0..elements)
+                .map(|i| Complex::new(i as f64 + 1.0, -(i as f64) * 0.5))
+                .collect();
+            let orig = buf.clone();
+            fft.transform(&mut buf, false).unwrap();
+            fft.transform(&mut buf, true).unwrap();
+            for b in 0..howmany {
+                for i in 0..len {
+                    let idx = b * dist + i * stride;
+                    assert!((buf[idx] / len as f64 - orig[idx]).norm() < 1e-11);
+                }
+            }
+        }
+
+        // Exhaustive oracle over all small positive parameter tuples.
+        let mut seen = HashSet::new();
+        for len in 1..=8usize {
+            for howmany in 1..=8usize {
+                for stride in 1..=8usize {
+                    for dist in 1..=8usize {
+                        seen.clear();
+                        let mut overlaps = false;
+                        'pairs: for b in 0..howmany {
+                            for i in 0..len {
+                                if !seen.insert(b * dist + i * stride) {
+                                    overlaps = true;
+                                    break 'pairs;
+                                }
+                            }
+                        }
+                        let res = Fft1Many::<f64>::with_threads(len, howmany, stride, dist, 1);
+                        assert_eq!(
+                            res.is_err(),
+                            overlaps,
+                            "len={len} howmany={howmany} stride={stride} dist={dist}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

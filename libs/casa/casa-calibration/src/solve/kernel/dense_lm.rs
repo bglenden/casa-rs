@@ -40,7 +40,7 @@ struct DenseRobustSample {
     weight: f32,
 }
 
-struct DenseReceptor {
+pub(super) struct DenseReceptor {
     antenna_ids: Vec<i32>,
     in_gains: Vec<bool>,
     active: Vec<bool>,
@@ -55,13 +55,34 @@ struct DenseReceptor {
     robust_samples: Vec<DenseRobustSample>,
 }
 
+impl Default for DenseReceptor {
+    fn default() -> Self {
+        Self {
+            antenna_ids: Vec::new(),
+            in_gains: Vec::new(),
+            active: Vec::new(),
+            gains: Vec::new(),
+            last_gains: Vec::new(),
+            gradient: Vec::new(),
+            hessian: Vec::new(),
+            delta: Vec::new(),
+            fixed_chi_square: 0.0,
+            chi_edges: Vec::new(),
+            grad_edges: Vec::new(),
+            robust_samples: Vec::new(),
+        }
+    }
+}
+
 impl DenseReceptor {
-    fn new(
+    fn reset_from(
+        &mut self,
         graph: &SolveGraph,
         antennas: &BTreeSet<i32>,
         gains_map: &HashMap<i32, Complex64>,
-    ) -> Self {
-        let mut all_ids = BTreeSet::new();
+        all_ids: &mut BTreeSet<i32>,
+    ) {
+        all_ids.clear();
         all_ids.extend(antennas.iter().copied());
         all_ids.extend(gains_map.keys().copied());
         for &(a1, a2) in graph.edges.keys().chain(graph.stats.keys()) {
@@ -72,41 +93,37 @@ impl DenseReceptor {
             all_ids.insert(sample.baseline.0);
             all_ids.insert(sample.baseline.1);
         }
-        let antenna_ids: Vec<i32> = all_ids.into_iter().collect();
-        let n = antenna_ids.len();
-        let mut in_gains = Vec::with_capacity(n);
-        let mut active = Vec::with_capacity(n);
-        let mut gains = Vec::with_capacity(n);
-        for &id in &antenna_ids {
-            active.push(antennas.contains(&id));
+        self.antenna_ids.clear();
+        self.antenna_ids.extend(all_ids.iter().copied());
+        let n = self.antenna_ids.len();
+        self.in_gains.clear();
+        self.in_gains.reserve(n);
+        self.active.clear();
+        self.active.reserve(n);
+        self.gains.clear();
+        self.gains.reserve(n);
+        for &id in &self.antenna_ids {
+            self.active.push(antennas.contains(&id));
             match gains_map.get(&id) {
                 Some(&gain) => {
-                    in_gains.push(true);
-                    gains.push(gain);
+                    self.in_gains.push(true);
+                    self.gains.push(gain);
                 }
                 None => {
-                    in_gains.push(false);
-                    gains.push(Complex64::new(1.0, 0.0));
+                    self.in_gains.push(false);
+                    self.gains.push(Complex64::new(1.0, 0.0));
                 }
             }
         }
-        let last_gains = gains.clone();
-        let mut receptor = Self {
-            antenna_ids,
-            in_gains,
-            active,
-            gains,
-            last_gains,
-            gradient: vec![Complex64::new(0.0, 0.0); n],
-            hessian: vec![0.0; n],
-            delta: vec![Complex64::new(0.0, 0.0); n],
-            fixed_chi_square: 0.0,
-            chi_edges: Vec::new(),
-            grad_edges: Vec::new(),
-            robust_samples: Vec::new(),
-        };
-        receptor.load_graph(graph);
-        receptor
+        self.last_gains.clear();
+        self.last_gains.extend_from_slice(&self.gains);
+        self.gradient.clear();
+        self.gradient.resize(n, Complex64::new(0.0, 0.0));
+        self.hessian.clear();
+        self.hessian.resize(n, 0.0);
+        self.delta.clear();
+        self.delta.resize(n, Complex64::new(0.0, 0.0));
+        self.load_graph(graph);
     }
 
     #[inline]
@@ -342,12 +359,43 @@ pub(super) fn solve_lm(
     strategy: SolveIteration,
     control: SolveControl<'_>,
 ) -> Option<Vec<HashMap<i32, Complex64>>> {
-    let mut receptors: Vec<DenseReceptor> = graphs
-        .iter()
-        .zip(antennas.iter())
-        .zip(&gains)
-        .map(|((graph, ants), gains_map)| DenseReceptor::new(graph, ants, gains_map))
-        .collect();
+    let mut receptors = Vec::new();
+    let mut all_ids = BTreeSet::new();
+    solve_lm_with_workspace(
+        graphs,
+        antennas,
+        gains,
+        refant_id,
+        strategy,
+        control,
+        &mut receptors,
+        &mut all_ids,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn solve_lm_with_workspace(
+    graphs: &[SolveGraph],
+    antennas: &mut [BTreeSet<i32>],
+    gains: Vec<HashMap<i32, Complex64>>,
+    refant_id: i32,
+    strategy: SolveIteration,
+    control: SolveControl<'_>,
+    receptor_pool: &mut Vec<DenseReceptor>,
+    all_ids: &mut BTreeSet<i32>,
+) -> Option<Vec<HashMap<i32, Complex64>>> {
+    let receptor_count = graphs.len();
+    if receptor_pool.len() < receptor_count {
+        receptor_pool.resize_with(receptor_count, DenseReceptor::default);
+    }
+    let receptors = &mut receptor_pool[..receptor_count];
+    for ((receptor, graph), (ants, gains_map)) in receptors
+        .iter_mut()
+        .zip(graphs.iter())
+        .zip(antennas.iter().zip(&gains))
+    {
+        receptor.reset_from(graph, ants, gains_map, all_ids);
+    }
     let mut last_chi_square = f64::MAX;
     let mut convergence_count = 0_i32;
     let robust_iteration = !matches!(strategy, SolveIteration::Ordinary);
@@ -369,7 +417,7 @@ pub(super) fn solve_lm(
             return None;
         }
 
-        let mut chi_square = chi_square_dense(&receptors);
+        let mut chi_square = chi_square_dense(receptors);
         if chi_square <= 0.0 {
             if robust_iteration {
                 for (receptor, ants) in receptors.iter().zip(antennas.iter_mut()) {
@@ -401,21 +449,21 @@ pub(super) fn solve_lm(
         if delta_chi_square <= 0.0 || robust_iteration {
             last_chi_square = chi_square;
         } else {
-            for receptor in &mut receptors {
+            for receptor in receptors.iter_mut() {
                 receptor.gains.copy_from_slice(&receptor.last_gains);
             }
-            chi_square = chi_square_dense(&receptors);
+            chi_square = chi_square_dense(receptors);
         }
 
-        for receptor in &mut receptors {
+        for receptor in receptors.iter_mut() {
             receptor.compute_gradient_hessian(robust_iteration);
             receptor.last_gains.copy_from_slice(&receptor.gains);
         }
 
         let step = (!matches!(strategy, SolveIteration::L1(_)))
-            .then(|| optimize_step_dense(&mut receptors, chi_square));
+            .then(|| optimize_step_dense(receptors, chi_square));
 
-        for receptor in &mut receptors {
+        for receptor in receptors.iter_mut() {
             for i in 0..receptor.gains.len() {
                 if receptor.in_gains[i] {
                     receptor.gains[i] += receptor.delta[i];
@@ -427,7 +475,7 @@ pub(super) fn solve_lm(
             && let Some(step) = &step
         {
             emit_iteration_trace(
-                &receptors,
+                receptors,
                 antennas,
                 control,
                 iteration,

@@ -48,15 +48,25 @@ struct ChunkSet {
 
 /// One owner's lane: its accumulator, and the sets queued for it in
 /// placement order with whether a task is draining them.
-struct Lane<'w> {
-    owner: Mutex<Owner<'w>>,
+struct Lane {
+    owner: Mutex<Owner>,
     queue: Mutex<(VecDeque<usize>, bool)>,
 }
 
+/// Heap bytes held by [`Pipeline`] synchronization primitives and queues when
+/// a wave pipelines over `sets > 1` chunk sets across `owners` lanes (including
+/// macOS boxed `pthread_mutex_t`/`pthread_rwlock_t`/`pthread_cond_t` state).
+pub(in crate::pass) const fn pipeline_bytes(sets: usize, owners: usize) -> u64 {
+    const SYNC_LOCK_BYTES: usize = 256;
+    (sets * (size_of::<ChunkSet>() + SYNC_LOCK_BYTES)
+        + owners * (size_of::<Lane>() + SYNC_LOCK_BYTES + sets * size_of::<usize>())
+        + 3 * SYNC_LOCK_BYTES) as u64
+}
+
 /// What a pipelined wave shares between its placer and its owners' tasks.
-struct Pipeline<'w> {
+struct Pipeline {
     sets: Vec<ChunkSet>,
-    lanes: Vec<Lane<'w>>,
+    lanes: Vec<Lane>,
     /// Signalled, under `released`, whenever a set comes free or the
     /// pipeline stops.
     released: Mutex<()>,
@@ -68,7 +78,7 @@ struct Pipeline<'w> {
     stopped: AtomicBool,
 }
 
-impl Pipeline<'_> {
+impl Pipeline {
     /// Record `error` unless an earlier one is recorded, and stop.
     fn fail(&self, error: PassError) {
         self.failure
@@ -115,12 +125,12 @@ impl Pipeline<'_> {
 
 /// Releases one owner's hold on a set when dropped, whether the owner
 /// accumulated it, skipped it, or unwound past it.
-struct Release<'a, 'w> {
-    pipeline: &'a Pipeline<'w>,
+struct Release<'a> {
+    pipeline: &'a Pipeline,
     set: usize,
 }
 
-impl Drop for Release<'_, '_> {
+impl Drop for Release<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
             self.pipeline.fail(PassError::OwnerPanicked);
@@ -154,7 +164,7 @@ struct Accumulation<'a> {
 /// accumulating fails the pipeline with [`PassError::OwnerPanicked`] and
 /// does not end the task, so the lane still releases every set queued
 /// behind it and the placer is never left waiting on one.
-fn drain(pipeline: &Pipeline<'_>, lane: usize, work: Accumulation<'_>) {
+fn drain(pipeline: &Pipeline, lane: usize, work: Accumulation<'_>) {
     loop {
         let set = {
             let mut queue = pipeline.lanes[lane]
@@ -210,6 +220,7 @@ impl Wave<'_, '_, '_> {
     pub(in crate::pass) fn pipelines(&self, sink: bool, team: &WorkerTeam) -> bool {
         self.pass.chunk_sets > 1
             && !sink
+            && !self.direct_fill.active()
             && self.pass.cube_weights.is_none()
             && team.waits_off_team()
             && crate::pass::pipelines_owners(
@@ -245,6 +256,8 @@ impl Wave<'_, '_, '_> {
             subtract: Subtract {
                 model: domain.model,
                 native: None,
+                direct_predictions: None,
+                fused_linear_metal: false,
             },
         };
         let mut sets = vec![std::mem::take(&mut self.chunks)];
@@ -347,13 +360,22 @@ impl Wave<'_, '_, '_> {
         self.stages.accumulating += waiting;
         self.stages.pipelined = true;
         let Pipeline { sets, lanes, .. } = pipeline;
+        let mut sets = sets.into_iter();
         self.chunks = sets
-            .into_iter()
             .next()
             .expect("the first set")
             .chunks
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
+        for extra in sets {
+            for chunk in extra
+                .chunks
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner)
+            {
+                self.chunks[0].place_stats.merge(chunk.place_stats);
+            }
+        }
         self.domains[0].owners = lanes
             .into_iter()
             .map(|lane| {

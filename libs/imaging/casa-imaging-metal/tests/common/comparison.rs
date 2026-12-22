@@ -13,7 +13,7 @@ use num_complex::{Complex32, Complex64};
 /// accumulators over `tile` and compare them.
 pub fn grid_both(
     operator: &MeasurementOperator,
-    metal: &mut MetalBackend<'_>,
+    metal: &mut MetalBackend,
     buffer: &SampleBuffer,
     tile: Tile,
     modes: ModeSet,
@@ -54,7 +54,7 @@ pub fn grid_both(
 
 pub fn predict(
     operator: &MeasurementOperator,
-    metal: &mut MetalBackend<'_>,
+    metal: &mut MetalBackend,
     buffer: &SampleBuffer,
     prepared: &PreparedModelGrids,
     label: &str,
@@ -87,7 +87,7 @@ pub fn predict(
 
 pub fn residual(
     operator: &MeasurementOperator,
-    metal: &mut MetalBackend<'_>,
+    metal: &mut MetalBackend,
     buffer: &SampleBuffer,
     prepared: &PreparedModelGrids,
     tile: Tile,

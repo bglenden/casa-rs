@@ -522,7 +522,11 @@ impl SpectralResampler {
             .take(count)
     }
 
-    fn prediction_pair(&self, native: &[f64], selection_centres_hz: Option<[f64; 2]>) -> [f64; 2] {
+    pub(super) fn prediction_pair(
+        &self,
+        native: &[f64],
+        selection_centres_hz: Option<[f64; 2]>,
+    ) -> [f64; 2] {
         if let Some(pair) = selection_centres_hz
             && self
                 .legacy_prediction_map
@@ -543,7 +547,7 @@ impl SpectralResampler {
         second - first
     }
 
-    fn prediction_channel(
+    pub(super) fn prediction_channel(
         &self,
         axis: &SpectralAxis,
         order: Order,
@@ -563,7 +567,7 @@ impl SpectralResampler {
         }
     }
 
-    fn interpolated_planes(
+    pub(super) fn interpolated_planes(
         &self,
         axis: &SpectralAxis,
         order: Order,

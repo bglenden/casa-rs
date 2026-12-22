@@ -201,7 +201,7 @@ impl TiledReadMetadata {
     }
 }
 
-fn uniform_shape_2d(
+pub(super) fn uniform_shape_2d(
     header: &TiledStManHeader,
     mapping: &ShapeRowMapping<'_>,
     rows: &[usize],

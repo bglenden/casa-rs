@@ -14,6 +14,9 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::thread::JoinHandle;
+use std::time::Instant;
 
 use super::{
     DirectShapeCubePayload, StreamedPrimitiveTilePlan, StreamedTiledShapeCubeLayout,
@@ -23,10 +26,111 @@ use super::{
 use crate::storage::StorageError;
 use crate::storage::canonical::write_bool_bits_from_bytes;
 
+struct ShapeBandJob {
+    row_tile_index: usize,
+    band: Vec<u8>,
+    clear: bool,
+}
+
+/// Background writer that overlaps `seek + write_all + band.fill(0)` with the
+/// caller filling the second band buffer.
+struct ShapeBandWriter {
+    filled: Option<SyncSender<ShapeBandJob>>,
+    returned: Receiver<Vec<u8>>,
+    thread: Option<JoinHandle<Result<(File, f64), StorageError>>>,
+}
+
+impl std::fmt::Debug for ShapeBandWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShapeBandWriter")
+            .field("active", &self.thread.is_some())
+            .finish()
+    }
+}
+
+impl ShapeBandWriter {
+    fn start(file: File, spare: Vec<u8>) -> Result<Self, StorageError> {
+        let (filled, jobs) = mpsc::sync_channel::<ShapeBandJob>(1);
+        let (returns, returned) = mpsc::sync_channel::<Vec<u8>>(2);
+        returns
+            .send(spare)
+            .expect("the receiver is held, and the channel has room");
+        let thread = std::thread::Builder::new()
+            .name("tiled-shape-band-writer".to_string())
+            .spawn(move || write_shape_bands(file, &jobs, &returns))?;
+        Ok(Self {
+            filled: Some(filled),
+            returned,
+            thread: Some(thread),
+        })
+    }
+
+    fn swap(&mut self, job: ShapeBandJob) -> Result<Vec<u8>, StorageError> {
+        let sent = self
+            .filled
+            .as_ref()
+            .expect("shape bands are swapped only before finishing")
+            .send(job);
+        match sent.ok().and_then(|()| self.returned.recv().ok()) {
+            Some(band) => Ok(band),
+            None => Err(self.join().err().unwrap_or_else(|| {
+                StorageError::FormatMismatch(
+                    "the shape band writer stopped without an error".into(),
+                )
+            })),
+        }
+    }
+
+    fn finish(mut self) -> Result<(File, f64), StorageError> {
+        self.join()
+    }
+
+    fn join(&mut self) -> Result<(File, f64), StorageError> {
+        self.filled = None;
+        let thread = self
+            .thread
+            .take()
+            .expect("the shape band writer is joined once");
+        thread
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+}
+
+impl Drop for ShapeBandWriter {
+    fn drop(&mut self) {
+        if self.thread.is_some() {
+            let _ = self.join();
+        }
+    }
+}
+
+fn write_shape_bands(
+    mut file: File,
+    jobs: &Receiver<ShapeBandJob>,
+    returns: &SyncSender<Vec<u8>>,
+) -> Result<(File, f64), StorageError> {
+    let mut write_seconds = 0.0;
+    for mut job in jobs {
+        let started = Instant::now();
+        file.seek(SeekFrom::Start(
+            (job.row_tile_index * job.band.len()) as u64,
+        ))?;
+        file.write_all(&job.band)?;
+        if job.clear {
+            job.band.fill(0);
+        }
+        write_seconds += started.elapsed().as_secs_f64();
+        let _ = returns.send(job.band);
+    }
+    Ok((file, write_seconds))
+}
+
 #[derive(Debug)]
 pub(super) struct DirectShapeCubeWriter {
     pub(super) temp_data_path: PathBuf,
-    pub(super) file: File,
+    file: Option<File>,
+    band_writer: Option<ShapeBandWriter>,
     pub(super) cell_shape: Vec<usize>,
     pub(super) row_count: usize,
     pub(super) rows_written: usize,
@@ -302,7 +406,8 @@ impl DirectShapeCubeWriter {
         let rows_per_tile = *layout.tile_shape.last().expect("validated tile row axis");
         let cube = Self {
             temp_data_path,
-            file,
+            file: Some(file),
+            band_writer: None,
             cell_shape: layout.cell_shape,
             row_count: layout.row_count,
             rows_written: 0,
@@ -323,9 +428,40 @@ impl DirectShapeCubeWriter {
         self.non_row_tile_count * self.bucket_size
     }
 
+    /// Whether this cube writes more than one band of tiles.
+    pub(super) fn is_multi_band(&self) -> bool {
+        self.row_count > self.rows_per_tile && self.band_bytes() > 0
+    }
+
+    /// Estimated total payload bytes for prioritizing double-buffering under tight budgets.
+    pub(super) fn planned_bytes(&self) -> usize {
+        self.row_count
+            .div_ceil(self.rows_per_tile)
+            .saturating_mul(self.band_bytes())
+    }
+
     /// Assemble each band in memory from now on.
     pub(super) fn buffer_bands(&mut self) {
         self.band = vec![0; self.band_bytes()];
+    }
+
+    /// Enable overlapped background band writing using one spare band buffer.
+    pub(super) fn enable_double_buffer(&mut self) -> Result<bool, StorageError> {
+        if self.band.is_empty() || !self.is_multi_band() || self.band_writer.is_some() {
+            return Ok(false);
+        }
+        let file = self.file.take().expect("cube file open before overlap");
+        let spare = vec![0; self.band.len()];
+        self.band_writer = Some(ShapeBandWriter::start(file, spare)?);
+        Ok(true)
+    }
+
+    /// Stop any background writer, close the cube file, and remove its temp file.
+    pub(super) fn discard(mut self) -> Result<(), StorageError> {
+        drop(self.band_writer.take());
+        drop(self.file.take());
+        std::fs::remove_file(&self.temp_data_path)?;
+        Ok(())
     }
 
     /// Write the next row's cell, `encoded` in the cube's cell order, one
@@ -363,13 +499,12 @@ impl DirectShapeCubeWriter {
                 let byte_count = (bit_in_byte + self.tile_cell_nelem).div_ceil(8);
                 if self.band.is_empty() {
                     let mut packed = vec![0u8; byte_count];
-                    self.file
-                        .seek(SeekFrom::Start((bucket_start + byte_offset) as u64))?;
-                    self.file.read_exact(&mut packed)?;
+                    let file = self.file.as_mut().expect("in-place cube file open");
+                    file.seek(SeekFrom::Start((bucket_start + byte_offset) as u64))?;
+                    file.read_exact(&mut packed)?;
                     write_bool_bits_from_bytes(&mut packed, bit_in_byte, tile_row);
-                    self.file
-                        .seek(SeekFrom::Start((bucket_start + byte_offset) as u64))?;
-                    self.file.write_all(&packed)?;
+                    file.seek(SeekFrom::Start((bucket_start + byte_offset) as u64))?;
+                    file.write_all(&packed)?;
                 } else {
                     let start = band_offset + byte_offset;
                     write_bool_bits_from_bytes(
@@ -381,9 +516,9 @@ impl DirectShapeCubeWriter {
             } else {
                 let row_offset = row_in_tile * tile_row_bytes;
                 if self.band.is_empty() {
-                    self.file
-                        .seek(SeekFrom::Start((bucket_start + row_offset) as u64))?;
-                    self.file.write_all(tile_row)?;
+                    let file = self.file.as_mut().expect("in-place cube file open");
+                    file.seek(SeekFrom::Start((bucket_start + row_offset) as u64))?;
+                    file.write_all(tile_row)?;
                 } else {
                     let start = band_offset + row_offset;
                     self.band[start..start + tile_row_bytes].copy_from_slice(tile_row);
@@ -490,20 +625,45 @@ impl DirectShapeCubeWriter {
         Ok(())
     }
 
-    /// Write the last band if rows ended inside it. Its rows past the last
-    /// are zero, as they are in the file.
-    pub(super) fn finish_band(&mut self) -> Result<(), StorageError> {
+    /// Flush the final partial band (if any), stop any background writer, and
+    /// return the cube's file handle.
+    pub(super) fn finish_file(&mut self) -> Result<File, StorageError> {
         if !self.band.is_empty() && !self.rows_written.is_multiple_of(self.rows_per_tile) {
-            self.write_band(self.rows_written / self.rows_per_tile)?;
+            self.write_band_with_clear(self.rows_written / self.rows_per_tile, false)?;
         }
-        Ok(())
+        if let Some(writer) = self.band_writer.take() {
+            let (file, _async_write_seconds) = writer.finish()?;
+            Ok(file)
+        } else {
+            Ok(self.file.take().expect("cube file open at finish"))
+        }
     }
 
     fn write_band(&mut self, row_tile_index: usize) -> Result<(), StorageError> {
-        self.file
-            .seek(SeekFrom::Start((row_tile_index * self.band.len()) as u64))?;
-        self.file.write_all(&self.band)?;
-        self.band.fill(0);
+        let clear = self.rows_written < self.row_count;
+        self.write_band_with_clear(row_tile_index, clear)
+    }
+
+    fn write_band_with_clear(
+        &mut self,
+        row_tile_index: usize,
+        clear: bool,
+    ) -> Result<(), StorageError> {
+        if let Some(writer) = self.band_writer.as_mut() {
+            let band = std::mem::take(&mut self.band);
+            self.band = writer.swap(ShapeBandJob {
+                row_tile_index,
+                band,
+                clear,
+            })?;
+            return Ok(());
+        }
+        let file = self.file.as_mut().expect("single-buffered cube file open");
+        file.seek(SeekFrom::Start((row_tile_index * self.band.len()) as u64))?;
+        file.write_all(&self.band)?;
+        if clear {
+            self.band.fill(0);
+        }
         Ok(())
     }
 }
@@ -887,6 +1047,46 @@ mod tests {
                 assert_eq!(row_col.cube_map, batch_col.cube_map);
                 assert_eq!(row_col.pos_map, batch_col.pos_map);
             }
+        }
+    }
+
+    #[test]
+    fn double_buffered_bands_match_single_buffered_and_respect_budget() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for value_type in [
+            StreamedTiledShapeValueType::Complex32,
+            StreamedTiledShapeValueType::Bool,
+        ] {
+            let (working, buffered) =
+                StreamingTiledShapeWriter::resident_bytes(value_type, &layouts(), 0)
+                    .expect("bytes");
+            assert!(working < buffered);
+            let (single, single_files) = write(
+                dir.path(),
+                &format!("{value_type:?}.single"),
+                value_type,
+                buffered,
+            );
+            let double_budget = 1 << 20;
+            let (double, double_files) = write(
+                dir.path(),
+                &format!("{value_type:?}.double"),
+                value_type,
+                double_budget,
+            );
+            assert!(
+                double.max_resident_bytes() > single.max_resident_bytes(),
+                "{value_type:?}: double buffering should charge spare bands"
+            );
+            assert!(
+                double.max_resident_bytes() <= double_budget,
+                "{value_type:?}: reported {} exceeds budget {double_budget}",
+                double.max_resident_bytes()
+            );
+            assert_eq!(single_files, double_files, "{value_type:?} cube files");
+            assert_eq!(single.row_map, double.row_map);
+            assert_eq!(single.cube_map, double.cube_map);
+            assert_eq!(single.pos_map, double.pos_map);
         }
     }
 }

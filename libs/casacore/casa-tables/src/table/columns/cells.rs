@@ -132,6 +132,29 @@ impl<'a> TableColumn<'a> {
         self.read_packed_2d_cells(row_indices, false)
     }
 
+    /// Read a uniform two-dimensional `Bool` column selection directly in
+    /// casacore's LSB-first packed bit layout (`[axis0, channel]` per row,
+    /// byte-aligned rows) without unpacking to `Vec<bool>` or populating the
+    /// row cache.
+    ///
+    /// Returns `Ok(None)` when the storage manager is not `TiledShapeStMan`,
+    /// the column is not `Bool`, the table has pending edits, cells differ in
+    /// shape, or row/channel tile bit widths are not byte-aligned.
+    ///
+    /// # Errors
+    /// A selected row is out of bounds or the storage read fails.
+    pub fn read_packed_bool_bits_uncached(
+        &self,
+        row_indices: &[usize],
+    ) -> Result<Option<PackedBoolBits2D>, TableError> {
+        for &row in row_indices {
+            self.table.require_row_index_without_loading_rows(row)?;
+        }
+        self.table
+            .inner
+            .read_packed_bool_bits_uncached(&self.column, row_indices)
+    }
+
     /// Read as in [`Self::packed_2d_cells_uncached`], but decode Complex32
     /// storage directly into a Complex64 result. Other supported element
     /// types retain their normal representation.
@@ -219,6 +242,28 @@ impl<'a> TableColumn<'a> {
         )
     }
 
+    /// Fill a caller-owned typed 2-D selected-channel vector without
+    /// populating the table-level row cache, reusing `session`'s open tile
+    /// handles and read-ahead buffer across repeated calls.
+    pub fn fill_array_cells_2d_channel_range_typed_uncached_with_session(
+        &self,
+        row_indices: &[usize],
+        channel_start: usize,
+        channel_count: usize,
+        destination: SelectedArray2DCellsMut<'_>,
+        session: &mut crate::TileReadSession,
+    ) -> Result<Option<SelectedArray2DShape>, TableError> {
+        self.table
+            .fill_array_cells_2d_channel_range_typed_uncached_with_session(
+                &self.column,
+                row_indices,
+                channel_start,
+                channel_count,
+                destination,
+                session,
+            )
+    }
+
     /// Returns typed 1-D array cells for selected rows without populating the
     /// table-level row cache.
     ///
@@ -231,6 +276,27 @@ impl<'a> TableColumn<'a> {
             .get_array_cells_1d_typed_uncached(&self.column, row_indices)
     }
 
+    /// Fill a caller-owned pre-sized row-major `[row][channel][corr]` slice
+    /// without populating the table-level row cache, reusing `session`.
+    pub fn fill_array_cells_2d_channel_range_slice_uncached_with_session(
+        &self,
+        row_indices: &[usize],
+        channel_start: usize,
+        channel_count: usize,
+        destination: crate::RowChannelSliceMut<'_>,
+        session: &mut crate::TileReadSession,
+    ) -> Result<Option<SelectedArray2DShape>, TableError> {
+        self.table
+            .fill_array_cells_2d_channel_range_slice_uncached_with_session(
+                &self.column,
+                row_indices,
+                channel_start,
+                channel_count,
+                destination,
+                session,
+            )
+    }
+
     /// Fill a caller-owned typed 1-D selected-row vector without populating
     /// the table-level row cache.
     pub fn fill_array_cells_1d_typed_uncached(
@@ -240,6 +306,23 @@ impl<'a> TableColumn<'a> {
     ) -> Result<SelectedArray1DShape, TableError> {
         self.table
             .fill_array_cells_1d_typed_uncached(&self.column, row_indices, destination)
+    }
+
+    /// Fill a caller-owned typed 1-D selected-row vector without populating
+    /// the table-level row cache, reusing `session`'s open tile handles and
+    /// recent-tile cache across repeated calls.
+    pub fn fill_array_cells_1d_typed_uncached_with_session(
+        &self,
+        row_indices: &[usize],
+        destination: SelectedArray1DCellsMut<'_>,
+        session: &mut crate::TileReadSession,
+    ) -> Result<SelectedArray1DShape, TableError> {
+        self.table.fill_array_cells_1d_typed_uncached_with_session(
+            &self.column,
+            row_indices,
+            destination,
+            session,
+        )
     }
 }
 

@@ -810,8 +810,10 @@ impl LeakageInputs<'_> {
             .iter()
             .map(|(row, _, _)| row.row_index)
             .collect::<Vec<_>>();
+        let mut reader = super::inputs::SolveInputReader::default();
         read_input_batch(
             self.ms,
+            &mut reader,
             &indices,
             (
                 self.preapplied.is_none_or(|prior| prior.data.is_empty()),
@@ -1068,6 +1070,22 @@ impl LeakageInputs<'_> {
         )
     }
 
+    fn apply_row_prior(
+        &self,
+        row: &SelectedSolveRow,
+        correlations: &[i32],
+        batch: (&SolveInputBatch, usize),
+    ) -> Result<Option<EvaluatedApplyRow>, GainSolveError> {
+        let Some(prior) = self.preapplied.and_then(|prior| prior.data_prior.as_ref()) else {
+            return Ok(None);
+        };
+        let d = input_cell(self.ms, row.row_index, batch, "DATA")?;
+        let f = input_cell(self.ms, row.row_index, batch, "FLAG")?;
+        prior
+            .correct(row.row_index, correlations, d.as_ref(), f.as_ref())
+            .map_err(prior_error)
+    }
+
     fn average_row(
         &self,
         row: &SelectedSolveRow,
@@ -1077,43 +1095,44 @@ impl LeakageInputs<'_> {
     ) -> Result<RowAveragingWeights, GainSolveError> {
         let correlations = correlation_types_for_ddid(self.ms, row.data_desc_id)?;
         let order = coherency_order(row.data_desc_id, &correlations).map_err(prior_error)?;
-        let prior = self
-            .preapplied
-            .and_then(|prior| prior.data_prior.as_ref())
-            .map(|prior| {
-                prior
-                    .correct(
-                        row.row_index,
-                        &correlations,
-                        input_cell(self.ms, row.row_index, batch, "DATA")?,
-                        input_cell(self.ms, row.row_index, batch, "FLAG")?,
-                    )
-                    .map_err(prior_error)
-            })
-            .transpose()?
-            .flatten();
-        let input = read_row_inputs(
+        let prior = self.apply_row_prior(row, &correlations, batch)?;
+        let (raw_data_cow, raw_flags_cow, raw_model_cow);
+        let (raw_data_ref, raw_flags_ref) = if prior.is_some() {
+            (None, None)
+        } else {
+            raw_data_cow = input_cell(self.ms, row.row_index, batch, "DATA")?;
+            raw_flags_cow = input_cell(self.ms, row.row_index, batch, "FLAG")?;
+            (Some(raw_data_cow.as_ref()), Some(raw_flags_cow.as_ref()))
+        };
+        let raw_model_ref = if self.models.reads_column(row.field_id) {
+            raw_model_cow = input_cell(self.ms, row.row_index, batch, "MODEL_DATA")?;
+            Some(raw_model_cow.as_ref())
+        } else {
+            None
+        };
+        let input = read_row_inputs_refs(
             self.ms,
             row,
             prior.as_ref(),
-            self.models.reads_column(row.field_id),
+            raw_data_ref,
+            raw_flags_ref,
+            raw_model_ref,
             batch,
         )?;
+        let fourier_flags_cow;
         let raw_flags = if self.models.uses_fourier(row.field_id) {
-            match input_cell(self.ms, row.row_index, batch, "FLAG")? {
+            fourier_flags_cow = input_cell(self.ms, row.row_index, batch, "FLAG")?;
+            match fourier_flags_cow.as_ref() {
                 ArrayValue::Bool(flags) => flags,
                 other => return Err(unsupported_shape("FLAG", other)),
             }
         } else {
             input.flags.as_ref()
         };
-        let prediction = self.models.predict(
-            self.ms,
-            row,
-            &correlations,
-            raw_flags,
-            batch.0.cell("UVW", batch.1),
-        )?;
+        let uvw_cow = batch.0.cell("UVW", batch.1);
+        let prediction =
+            self.models
+                .predict(self.ms, row, &correlations, raw_flags, uvw_cow.as_deref())?;
         let point_model = || {
             let first = correlations[order[0]];
             ArrayD::from_shape_fn(input.data.raw_dim(), |index| {

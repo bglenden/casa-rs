@@ -3,9 +3,22 @@
 //! accumulation by owner for each image domain, and the per-plane
 //! transforms.
 
+mod chunk;
+mod direct_fill;
+mod direct_savemodel;
+mod metal_cache;
 mod pipeline;
+mod placer;
 mod weight_sums;
 
+use chunk::{Chunk, ChunkShape};
+pub(super) use chunk::{
+    chunk_bytes, chunks, direct_fill_skip_reason, prediction_bytes,
+    uses_direct_metal_predict_and_residual, uses_fused_linear_metal_residual,
+};
+pub use metal_cache::MetalPassCache;
+pub(super) use pipeline::pipeline_bytes;
+use placer::Placer;
 use weight_sums::WeightSums;
 pub(super) use weight_sums::{GroupCount, WEIGHT_GROUPS};
 
@@ -15,26 +28,23 @@ pub(super) fn weight_sums_bytes(npol: usize) -> u64 {
     WeightSums::bytes(npol, WEIGHT_GROUPS)
 }
 
-use std::ops::Range;
 use std::sync::PoisonError;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use casa_imaging_metal::{DeviceKernels, MetalBackend};
+use casa_imaging_metal::{CommandToken, DeviceKernels, MetalBackend};
 use casa_imaging_operator::{
-    ConvolutionFunctionSet, CpuBackend, GridAccumulator, GridBackend, GridPrecision, Mode,
-    NativeModel, NormalImages, Placement, PlaneRange, PreparedModelGrids, SampleBlock,
-    SampleBuffer, WeightSlots, Work,
+    ConvolutionFunctionSet, CpuBackend, DeviceNativeCells, GridAccumulator, GridBackend,
+    GridPrecision, Mode, NativeModel, NormalImages, PlaneRange, PreparedModelGrids, SampleBlock,
+    Work,
 };
 use num_complex::Complex32;
 
-use super::block::{cell_of, row_at};
-use super::cube_weights::{BlockChannelMapping, CubeWeightStore};
-use super::partition::Router;
-use super::prediction::{BlockPrediction, PredictionDomain, PredictionShape};
+use super::cube_weights::BlockChannelMapping;
+use super::partition::{MetalSvdAdmission, Router};
+use super::prediction::{BlockPrediction, PredictionDomain};
 use super::{
     BackendChoice, BlockShape, MajorCyclePass, NativeBlock, Partition, PassDomain, PassError,
-    VisibilitySink, WeightCache, WorkerTeam, chunk_placements, chunk_ranges, chunk_rows, slices,
+    VisibilitySink, WeightCache, WorkerTeam, chunk_ranges, slices,
 };
 
 /// Row chunks per worker in the placement stage; enough to balance rows
@@ -42,9 +52,9 @@ use super::{
 const CHUNKS_PER_WORKER: usize = 4;
 
 /// One owner's accumulator and backend.
-struct Owner<'w> {
+struct Owner {
     acc: Option<GridAccumulator>,
-    backend: OwnerBackend<'w>,
+    backend: OwnerBackend,
     images: Option<NormalImages>,
     /// Time the owner spent accumulating in the wave, which a region pass
     /// reports beside its strips (#736).
@@ -55,13 +65,43 @@ struct Owner<'w> {
     weights: Option<WeightSums>,
 }
 
-impl Owner<'_> {
+impl Owner {
     /// Wait for the owner's grid work still on the device, reporting
     /// whether it failed.
     fn complete(&mut self) -> Result<(), PassError> {
         match &mut self.backend {
             OwnerBackend::Cpu(_) => Ok(()),
             OwnerBackend::Metal(backend) => Ok(backend.complete()?),
+        }
+    }
+
+    /// Handle to the chronologically latest Metal command committed by this
+    /// owner, if any command is tracked.
+    fn last_command_token(&self) -> Option<CommandToken> {
+        match &self.backend {
+            OwnerBackend::Cpu(_) => None,
+            OwnerBackend::Metal(backend) => backend.last_command_token(),
+        }
+    }
+
+    /// Wait for `token` (and earlier commands on the shared queue) without
+    /// waiting for later commands.
+    fn wait_command_token(&mut self, token: CommandToken) -> Result<(), PassError> {
+        match &mut self.backend {
+            OwnerBackend::Cpu(_) => unreachable!("wait_command_token is Metal-only"),
+            OwnerBackend::Metal(backend) => Ok(backend.wait_command_token(token)?),
+        }
+    }
+
+    /// Blit-zero the first `len` complex cells of `cells` on the Metal queue.
+    fn zero_native_cells(
+        &mut self,
+        cells: &DeviceNativeCells,
+        len: usize,
+    ) -> Result<(), PassError> {
+        match &mut self.backend {
+            OwnerBackend::Cpu(_) => unreachable!("zero_native_cells is Metal-only"),
+            OwnerBackend::Metal(backend) => Ok(backend.zero_native_cells(cells, len)?),
         }
     }
 
@@ -100,8 +140,16 @@ impl Owner<'_> {
                 for chunk in chunks {
                     let block = chunk.owned[index].block();
                     if !block.is_empty() {
-                        let mut apply = |work: Work<'_>| cpu.apply(&block, cf, work);
-                        accumulate(pass, &mut apply, subtract, acc)?;
+                        if pass.modes.data
+                            && pass.modes.psf
+                            && subtract.model.is_none()
+                            && subtract.native.is_none()
+                        {
+                            cpu.apply_data_and_psf(&block, cf, acc)?;
+                        } else {
+                            let mut apply = |work: Work<'_>| cpu.apply(&block, cf, work);
+                            accumulate(pass, &mut apply, subtract, acc)?;
+                        }
                     }
                 }
             }
@@ -111,7 +159,60 @@ impl Owner<'_> {
                     .map(|chunk| chunk.owned[index].block())
                     .collect::<Vec<_>>();
                 if parts.iter().any(|part| !part.is_empty()) {
-                    if pass.modes.data
+                    if let (Some(direct_cells), Some(model)) =
+                        (subtract.direct_predictions, subtract.model)
+                    {
+                        let cell_indices = chunks
+                            .iter()
+                            .map(|chunk| chunk.cell_indices.as_slice())
+                            .collect::<Vec<_>>();
+                        metal.predict_and_grid_residual(
+                            &parts,
+                            &cell_indices,
+                            cf,
+                            model,
+                            acc,
+                            direct_cells,
+                            parallel,
+                        )?;
+                        if pass.modes.psf {
+                            metal.apply_parts_parallel(
+                                &parts,
+                                cf,
+                                Work::Grid {
+                                    mode: Mode::Psf,
+                                    acc,
+                                },
+                                parallel,
+                            )?;
+                        }
+                    } else if subtract.fused_linear_metal
+                        && let Some(model) = subtract.model
+                    {
+                        let linear_pairs = chunks
+                            .iter()
+                            .map(|chunk| chunk.linear_pairs[index].as_slice())
+                            .collect::<Vec<_>>();
+                        metal.linear_cube_residual(
+                            &parts,
+                            &linear_pairs,
+                            cf,
+                            model,
+                            acc,
+                            parallel,
+                        )?;
+                        if pass.modes.psf {
+                            metal.apply_parts_parallel(
+                                &parts,
+                                cf,
+                                Work::Grid {
+                                    mode: Mode::Psf,
+                                    acc,
+                                },
+                                parallel,
+                            )?;
+                        }
+                    } else if pass.modes.data
                         && pass.modes.psf
                         && subtract.model.is_none()
                         && subtract.native.is_none()
@@ -174,7 +275,7 @@ impl Owner<'_> {
 /// Grid a block of summed weight-image contributions on `backend` into
 /// `acc` ([`WeightSums`]).
 fn weight_grid<'a>(
-    backend: &'a mut OwnerBackend<'_>,
+    backend: &'a mut OwnerBackend,
     cf: &'a dyn ConvolutionFunctionSet,
     acc: &'a mut GridAccumulator,
 ) -> impl FnMut(&SampleBlock<'_>) -> Result<(), PassError> + 'a {
@@ -200,15 +301,15 @@ fn weight_grid<'a>(
     clippy::large_enum_variant,
     reason = "each pass uses one backend throughout; keeping CpuBackend inline avoids extra heap allocations"
 )]
-enum OwnerBackend<'w> {
+enum OwnerBackend {
     Cpu(CpuBackend),
-    Metal(Box<MetalBackend<'w>>),
+    Metal(Box<MetalBackend>),
 }
 
 /// One image domain's share of a wave.
-struct Domain<'p, 'm> {
+struct Domain<'m> {
     router: Router,
-    owners: Vec<Owner<'p>>,
+    owners: Vec<Owner>,
     model: Option<&'m PreparedModelGrids>,
     /// The wave's gridding work by anchor row when the domain is split into
     /// regions ([`Router::owner_and_work`]), for later passes' boundaries
@@ -216,7 +317,7 @@ struct Domain<'p, 'm> {
     row_work: Option<Vec<u64>>,
 }
 
-impl Domain<'_, '_> {
+impl Domain<'_> {
     /// Add the gridding work by anchor row `chunks` placed.
     fn add_row_work(&mut self, chunks: &[Chunk]) {
         if let Some(total) = &mut self.row_work {
@@ -229,451 +330,20 @@ impl Domain<'_, '_> {
     }
 }
 
-/// What placing one block's rows on one domain reads ([`Wave::placer`]).
-struct Placer<'b, 'w, 'p> {
-    pass: &'w MajorCyclePass<'p>,
-    target: &'p PassDomain<'p>,
-    router: &'b Router,
-    owners: usize,
-    planes: PlaneRange,
-    native_residuals: bool,
-    shape: ChunkShape,
-    /// The pass's kept weights, for the first domain.
-    weights: Option<(&'w WeightCache, bool)>,
-    /// Precomputed per-(row, native channel) cube weights, if active.
-    cube_weights: Option<&'w CubeWeightStore>,
-    cube_block_weights: &'b [f32],
-    cube_channel_map: &'b [usize],
-    cube_mapping: BlockChannelMapping,
-    /// The slot of the block's first sample.
-    weight_base: usize,
-    /// Rows of the domain's work histogram, when it is region-split.
-    grid_rows: Option<usize>,
-    block: &'b NativeBlock,
-    index: usize,
-    ordered: bool,
-}
-
-impl Placer<'_, '_, '_> {
-    /// Place the rows `chunks` hold on `team`: each placement into its
-    /// owner's buffer, and every placement into the weight owner's when the
-    /// pass grids the weight image on one owner; each chunk's gridding work
-    /// by anchor row beside them.
-    fn place(&self, team: &WorkerTeam, chunks: &mut [Chunk]) -> Result<(), PassError> {
-        let route_weight = self.pass.modes.weight && self.router.weight_owner().is_some();
-        team.for_each_mut(chunks, |_, chunk| self.place_chunk(route_weight, chunk))
-    }
-
-    /// Place `chunks` using detached scoped tasks so placement returns as soon
-    /// as all chunks finish without stalling behind stolen outer owner drains,
-    /// returning the [`PlacingStages`] wall-time split (#811).
-    fn place_pipelined(
-        &self,
-        team: &WorkerTeam,
-        chunks: &mut [Chunk],
-    ) -> Result<PlacingStages, PassError> {
-        let route_weight = self.pass.modes.weight && self.router.weight_owner().is_some();
-        let dispatched = Instant::now();
-        let first_start_ns = AtomicU64::new(u64::MAX);
-        let last_end_ns = AtomicU64::new(0);
-        team.for_each_mut_detached(chunks, |_, chunk| {
-            let start_ns = elapsed_ns(dispatched);
-            first_start_ns.fetch_min(start_ns, Ordering::Relaxed);
-            let result = self.place_chunk(route_weight, chunk);
-            let end_ns = elapsed_ns(dispatched);
-            last_end_ns.fetch_max(end_ns, Ordering::Relaxed);
-            result
-        })?;
-        let total_ns = elapsed_ns(dispatched);
-        Ok(placing_stages(
-            first_start_ns.load(Ordering::Relaxed),
-            last_end_ns.load(Ordering::Relaxed),
-            total_ns,
-        ))
-    }
-
-    fn place_chunk(&self, route_weight: bool, chunk: &mut Chunk) -> Result<(), PassError> {
-        let Self {
-            pass,
-            target,
-            router,
-            owners,
-            planes,
-            native_residuals,
-            shape,
-            weights,
-            cube_weights,
-            cube_block_weights,
-            cube_channel_map,
-            cube_mapping,
-            weight_base,
-            grid_rows,
-            block,
-            index,
-            ordered,
-        } = *self;
-        let channels = block.channels();
-        chunk.placed = 0;
-        chunk.owned[..owners]
-            .iter_mut()
-            .for_each(SampleBuffer::clear);
-        chunk.weight_owned.clear();
-        chunk.row_work.clear();
-        if let Some(rows) = grid_rows {
-            chunk.row_work.resize(rows, 0);
-        }
-        for position in chunk.rows.clone() {
-            let row_index = row_at(block, ordered, position);
-            let native = block.row(index, row_index);
-            let header = block.header(row_index);
-            let (owned, weight_owned, placed, row_work, row_weights) = (
-                &mut chunk.owned,
-                &mut chunk.weight_owned,
-                &mut chunk.placed,
-                &mut chunk.row_work,
-                &mut chunk.row_weights,
-            );
-            let slots = if let Some(store) = cube_weights {
-                let row_slice = if store.is_spilled() {
-                    &cube_block_weights[row_index * channels..(row_index + 1) * channels]
-                } else {
-                    store.row_in_memory(
-                        (block.partition(), header.context.field, header.field_row),
-                        cube_mapping,
-                        cube_channel_map,
-                        channels,
-                        row_weights,
-                    )
-                };
-                Some(WeightSlots::StoredCube(row_slice))
-            } else {
-                weights.and_then(|(cache, filled)| {
-                    cache.row(weight_base + row_index * channels, channels, filled)
-                })
-            };
-            let mut row_samples = 0;
-            let mut keep = |placement: &Placement, values: &[Complex32], weights: &[f32]| {
-                row_samples += 1;
-                if !planes.contains(placement.plane) {
-                    return None;
-                }
-                if route_weight {
-                    weight_owned.push(*placement, values, weights);
-                }
-                *placed += 1;
-                let (owner, work) = router.owner_and_work(target.operator, placement);
-                if let Some((row, work)) = work
-                    && let Some(total) = row_work.get_mut(row)
-                {
-                    *total += work;
-                }
-                Some(owner)
-            };
-            if native_residuals {
-                target.resampler.place_each_sourced(
-                    target.operator,
-                    pass.weighting,
-                    &native,
-                    cell_of(position, channels),
-                    slots,
-                    |placement, values, weights, source| {
-                        if let Some(owner) = keep(&placement, values, weights) {
-                            owned[owner].push_sourced(placement, values, weights, source);
-                        }
-                    },
-                )?;
-            } else {
-                target.resampler.place_each(
-                    target.operator,
-                    pass.weighting,
-                    &native,
-                    slots,
-                    |placement, values, weights| {
-                        if let Some(owner) = keep(&placement, values, weights) {
-                            owned[owner].push(placement, values, weights);
-                        }
-                    },
-                )?;
-            }
-            debug_assert!(
-                row_samples <= shape.row,
-                "a row places within the chunk's per-row bound"
-            );
-        }
-        debug_assert!(
-            chunk.placed as usize <= shape.placements && chunk.capacity_bytes() == shape.bytes(),
-            "a chunk places within the placements it was allocated for"
-        );
-        Ok(())
-    }
-}
-
-fn elapsed_ns(since: Instant) -> u64 {
-    since.elapsed().as_nanos().min(u64::MAX as u128) as u64
-}
-
-fn placing_stages(first_start_ns: u64, last_end_ns: u64, total_ns: u64) -> PlacingStages {
-    if first_start_ns == u64::MAX {
-        return PlacingStages {
-            thread_wait: Duration::from_nanos(total_ns),
-            ..PlacingStages::default()
-        };
-    }
-    let start = first_start_ns.min(total_ns);
-    let end = last_end_ns.clamp(start, total_ns);
-    PlacingStages {
-        thread_wait: Duration::from_nanos(start),
-        work_span: Duration::from_nanos(end - start),
-        join_stall: Duration::from_nanos(total_ns - end),
-    }
-}
-
-/// One row chunk's placements on the wave's planes, by owner.
-///
-/// Every buffer is allocated once, for a chunk's rows of the source's widest
-/// row ([`ChunkShape`]), and each owner's can take every placement of the
-/// chunk, so a chunk holds [`ChunkShape::bytes`] however its placements fall
-/// among the owners. The chunk's rows are predicted apart, in the same
-/// slices ([`BlockPrediction`]).
-struct Chunk {
-    rows: Range<usize>,
-    /// Each owner's placements, in row order, with their native endpoints
-    /// when the wave forms residuals at native channels.
-    owned: Vec<SampleBuffer>,
-    /// Every placement of the chunk, in row order, when the weight image has
-    /// one owner ([`Router::weight_owner`]): that owner grids `Mode::Weight`
-    /// over it.
-    weight_owned: SampleBuffer,
-    placed: u64,
-    /// The gridding work of the chunk's placements by anchor row, on a
-    /// region-partitioned domain ([`Router::owner_and_work`]); merged into
-    /// the domain's after each slice.
-    row_work: Vec<u64>,
-    /// Per-channel gather scratch when reading gathered channels from an
-    /// in-memory [`CubeWeightStore`] (#1085).
-    row_weights: Vec<f32>,
-}
-
-/// The largest chunk of a wave over blocks of `block`: at most
-/// [`chunk_placements`] placements, whatever rows the source puts in a
-/// block.
-#[derive(Clone, Copy)]
-struct ChunkShape {
-    /// Placements one native row places on any domain.
-    row: usize,
-    /// Rows a chunk places at once.
-    rows: usize,
-    /// Placements the chunk's rows place.
-    placements: usize,
-    /// Correlations per placement.
-    npol: usize,
-    /// Channels of one row.
-    channels: usize,
-    /// Correlations and channels of one row.
-    cells: usize,
-    /// Owners of the domain with the most.
-    owners: usize,
-    /// Whether the pass grids the weight image.
-    weight: bool,
-    /// Whether placements carry native endpoints (a residual at native
-    /// channels).
-    sourced: bool,
-    /// Grid rows of the region-partitioned domain with the most: the
-    /// length of the chunk's work histogram ([`Chunk::row_work`]).
-    grid_rows: usize,
-}
-
-impl ChunkShape {
-    /// The chunk of `chunks` chunks over blocks of `block`, each taking at
-    /// most `placements` placements before the owner scaling of
-    /// [`chunk_placements`].
-    fn new(
-        domains: &[PassDomain<'_>],
-        block: BlockShape,
-        weight: bool,
-        sourced: bool,
-        chunks: usize,
-        placements: usize,
-    ) -> Self {
-        let row = domains
-            .iter()
-            .map(|domain| domain.resampler.samples_per_row(block.spectrum))
-            .max()
-            .unwrap_or(0);
-        let owners = domains
-            .iter()
-            .map(|domain| domain.partition.owners())
-            .max()
-            .unwrap_or(1);
-        let rows = chunk_rows(
-            row,
-            block.rows,
-            chunks,
-            chunk_placements(placements, owners),
-        );
-        Self {
-            row,
-            rows,
-            placements: rows * row,
-            npol: block.correlations,
-            channels: block.channels(),
-            cells: block.channels() * block.correlations,
-            owners,
-            weight,
-            sourced,
-            grid_rows: domains
-                .iter()
-                .filter(|domain| domain.partition.splits_rows())
-                .map(|domain| domain.operator.geometry().grid_shape()[1])
-                .max()
-                .unwrap_or(0),
-        }
-    }
-
-    /// An empty buffer for `placements` placements of this shape, with room
-    /// for their native endpoints when they carry them.
-    fn buffer(self, placements: usize) -> SampleBuffer {
-        if self.sourced {
-            SampleBuffer::with_source_capacity(self.npol, placements)
-        } else {
-            SampleBuffer::with_capacity(self.npol, placements)
-        }
-    }
-
-    /// Bytes [`Self::buffer`] holds.
-    const fn buffer_bytes(self, placements: usize) -> u64 {
-        if self.sourced {
-            SampleBuffer::sourced_bytes(self.npol, placements)
-        } else {
-            SampleBuffer::bytes(self.npol, placements)
-        }
-    }
-
-    /// Placements the weight-owner buffer takes.
-    const fn weight_placements(self) -> usize {
-        if self.weight { self.placements } else { 0 }
-    }
-
-    /// Bytes a chunk of this shape holds: each owner's and the weight
-    /// owner's placements and its work histogram.
-    const fn bytes(self) -> u64 {
-        self.owners as u64 * self.buffer_bytes(self.placements)
-            + SampleBuffer::bytes(self.npol, self.weight_placements())
-            + (self.grid_rows * size_of::<u64>()) as u64
-    }
-
-    /// What the wave's [`BlockPrediction`] predicts this shape's rows
-    /// with: the same chunks, of the same rows.
-    const fn prediction(self, chunks: usize) -> PredictionShape {
-        PredictionShape {
-            npol: self.npol,
-            channels: self.channels,
-            rows: self.rows,
-            chunks,
-        }
-    }
-}
-
-impl Chunk {
-    fn new(shape: ChunkShape) -> Self {
-        Self::with_cube_weights(shape, 0)
-    }
-
-    fn with_cube_weights(shape: ChunkShape, cube_channels: usize) -> Self {
-        Self {
-            rows: 0..0,
-            owned: (0..shape.owners)
-                .map(|_| shape.buffer(shape.placements))
-                .collect(),
-            weight_owned: SampleBuffer::with_capacity(shape.npol, shape.weight_placements()),
-            placed: 0,
-            row_work: Vec::with_capacity(shape.grid_rows),
-            row_weights: vec![0.0_f32; cube_channels],
-        }
-    }
-
-    /// Bytes the chunk holds now, from its buffers' capacities: at most
-    /// [`ChunkShape::bytes`] while every buffer is within the shape.
-    fn capacity_bytes(&self) -> u64 {
-        self.owned
-            .iter()
-            .map(SampleBuffer::capacity_bytes)
-            .sum::<u64>()
-            + self.weight_owned.capacity_bytes()
-            + (self.row_work.capacity() * size_of::<u64>()) as u64
-    }
-}
-
-/// Row chunks of a wave on `workers` workers, and of a
-/// [`super::BlockPredictor`]'s.
-pub(super) const fn chunks(workers: usize) -> usize {
-    workers * CHUNKS_PER_WORKER
-}
-
-/// Bytes a wave places with on `workers` workers over blocks of `block`,
-/// gridding the weight image when `weight`: its row chunks, their
-/// prediction ([`BlockPrediction::bytes`]) and, on the CPU, each owner's
-/// clipped-support block ([`CpuBackend::clip_bytes`]) and, with a model,
-/// its batch when the pass forms residuals at native channels: the residual
-/// values of a chunk's placements ([`CpuBackend::batch_bytes`]).
-/// They grow with the source's block only up to `placements` a chunk.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn chunk_bytes(
-    domains: &[PassDomain<'_>],
-    backend: BackendChoice,
-    block: BlockShape,
-    workers: usize,
-    weight: bool,
-    with_model: bool,
-    writes_predictions: bool,
-    placements: usize,
-) -> u64 {
-    let count = chunks(workers);
-    let sourced =
-        super::native_residuals(domains, with_model) || (with_model && writes_predictions);
-    let shape = ChunkShape::new(domains, block, weight, sourced, count, placements);
-    let owners = match backend {
-        BackendChoice::Cpu if with_model && sourced => domains
-            .iter()
-            .map(|domain| domain.partition.owners())
-            .sum::<usize>(),
-        BackendChoice::Cpu | BackendChoice::Metal => 0,
-    };
-    let clips = match backend {
-        BackendChoice::Cpu => domains
-            .iter()
-            .map(|domain| {
-                domain.partition.owners() as u64
-                    * CpuBackend::clip_bytes(domain.operator.cf(), domain.operator.precision())
-            })
-            .sum::<u64>(),
-        BackendChoice::Metal => 0,
-    };
-    count as u64 * shape.bytes()
-        + clips
-        + owners as u64 * CpuBackend::batch_bytes(shape.npol, shape.placements)
-        + BlockPrediction::bytes(
-            domains
-                .iter()
-                .map(|domain| (domain.operator, domain.resampler)),
-            backend,
-            with_model,
-            shape.prediction(count),
-        )
-}
-
-/// Bytes the model at native cells of one block of `block` holds, which a
-/// wave with a model forms for every row of the block: in host memory, or
-/// on Metal in the device's.
-pub(super) const fn prediction_bytes(block: BlockShape) -> u64 {
-    (block.rows * block.channels() * block.correlations * size_of::<Complex32>()) as u64
-}
-
 pub(super) struct Wave<'w, 'm, 'p> {
     pass: &'w MajorCyclePass<'p>,
     planes: PlaneRange,
-    domains: Vec<Domain<'p, 'm>>,
+    domains: Vec<Domain<'m>>,
     native_residuals: bool,
+    /// Double-buffered single-pass Metal `predict_and_grid_residual` output
+    /// cells when bypassing `BlockPrediction` for direct/nearest single-domain
+    /// `savemodel`.
+    direct_predictions: Option<[DeviceNativeCells; 2]>,
+    /// True when bypassing `BlockPrediction`, `NativeSource`, and
+    /// `DeviceNativeCells` via fused 2-plane Metal `linear_cube_residual`.
+    fused_linear_metal: bool,
+    /// Direct-to-ring-slot placement state and per-wave counters when active.
+    direct_fill: direct_fill::DirectFillState,
     check_spacing: bool,
     /// What each chunk was allocated for.
     shape: ChunkShape,
@@ -683,7 +353,9 @@ pub(super) struct Wave<'w, 'm, 'p> {
     predicted: Vec<PredictionDomain<'m>>,
     /// The model at the block's native cells, which the wave forms on the
     /// same slices of chunks as it places.
-    prediction: BlockPrediction<'p>,
+    prediction: BlockPrediction,
+    /// Predicted samples per chunk for updating [`MetalPassCache`] admission.
+    predicted_samples: usize,
     samples: u64,
     /// The pass's kept weights and whether an earlier pass filled them.
     weights: Option<(&'w WeightCache, bool)>,
@@ -707,7 +379,8 @@ pub(super) struct Wave<'w, 'm, 'p> {
 pub(super) struct GriddedWave<'w, 'p> {
     pass: &'w MajorCyclePass<'p>,
     planes: PlaneRange,
-    domains: Vec<Vec<Owner<'p>>>,
+    domains: Vec<Vec<Owner>>,
+    predicted_samples: usize,
     stages: WaveStages,
 }
 
@@ -755,29 +428,47 @@ where
     /// residuals at native channels when `native_residuals`, on `workers`
     /// workers over blocks of at most `block`. It places with
     /// [`chunk_bytes`] and predicts into [`prediction_bytes`].
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         pass: &'w MajorCyclePass<'p>,
         planes: PlaneRange,
         models: Option<&'m [PreparedModelGrids]>,
         native_residuals: bool,
+        direct_metal_savemodel: bool,
+        fused_linear_metal: bool,
+        direct_fill_skip_reason: Option<&'static str>,
+        mut metal_cache: Option<&mut MetalPassCache>,
         block: BlockShape,
         workers: usize,
     ) -> Result<Self, PassError> {
+        let direct_fill_active = direct_fill_skip_reason.is_none();
         let count = chunks(workers);
         let shape = ChunkShape::new(
             pass.domains,
             block,
             pass.modes.weight,
             native_residuals,
+            direct_metal_savemodel,
+            fused_linear_metal,
+            direct_fill_active,
             count,
             pass.chunk_placements,
         );
         let metal_kernels = (pass.backend == BackendChoice::Metal)
             .then(|| {
-                pass.domains
+                let cfs: Vec<&dyn ConvolutionFunctionSet> = pass
+                    .domains
                     .iter()
-                    .map(|domain| DeviceKernels::new(domain.operator.cf()))
-                    .collect::<Result<Vec<_>, _>>()
+                    .map(|domain| domain.operator.cf())
+                    .collect();
+                match metal_cache.as_deref_mut() {
+                    Some(cache) => cache.kernels_for(&cfs),
+                    None => cfs
+                        .iter()
+                        .map(|cf| DeviceKernels::new(*cf))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(PassError::from),
+                }
             })
             .transpose()?;
         let domains = pass
@@ -791,6 +482,7 @@ where
                 let router = Router::new(&domain.partition, planes, half_plane);
                 let weight_owner = router.weight_owner();
                 let domain_kernels = metal_kernels.as_ref().map(|kernels| &kernels[index]);
+                let single_owner = router.owners() == 1;
                 let owners = (0..router.owners())
                     .map(|owner| {
                         let (range, tile) =
@@ -810,30 +502,17 @@ where
                                 busy: std::time::Duration::ZERO,
                                 weights,
                             },
-                            BackendChoice::Metal => {
-                                assert_eq!(
-                                    operator.precision(),
-                                    GridPrecision::F32,
-                                    "Metal grids are f32 (D2)"
-                                );
-                                let kernels = domain_kernels
-                                    .expect("Metal waves create shared DeviceKernels");
-                                Owner {
-                                    acc: Some(pass.summing(MetalBackend::accumulator(
-                                        operator.accumulator_layout(range, tile, pass.modes),
-                                    )?)),
-                                    backend: OwnerBackend::Metal(Box::new(
-                                        MetalBackend::with_kernels(
-                                            kernels,
-                                            pass.metal_stage_timing,
-                                        )?
-                                        .with_deferred_grid_completion(),
-                                    )),
-                                    images: None,
-                                    busy: std::time::Duration::ZERO,
-                                    weights,
-                                }
-                            }
+                            BackendChoice::Metal => build_metal_owner(
+                                pass,
+                                operator,
+                                index,
+                                (range, tile, half_plane),
+                                single_owner,
+                                domain_kernels.expect("Metal waves create shared DeviceKernels"),
+                                metal_cache.as_deref_mut(),
+                                models.map(|m| m[index].layout()),
+                                weights,
+                            )?,
                         })
                     })
                     .collect::<Result<_, PassError>>()?;
@@ -862,22 +541,35 @@ where
                 })
                 .collect()
         });
+        let prediction_shape = shape.prediction(if native_residuals { count } else { 0 });
+        let predicted_samples =
+            prediction_shape.predicted(pass.domains.iter().map(|domain| domain.resampler));
         let prediction = BlockPrediction::new(
             pass.domains
                 .iter()
                 .map(|domain| (domain.operator, domain.resampler)),
             pass.backend,
-            pass.model.is_some(),
+            native_residuals && pass.model.is_some(),
             metal_kernels.as_deref(),
+            metal_cache,
             pass.metal_stage_timing,
-            shape.prediction(count),
+            prediction_shape,
             false,
-            if pass.model.is_some() {
+            if native_residuals {
                 block.rows * shape.cells
             } else {
                 0
             },
         )?;
+        let direct_predictions = direct_metal_savemodel
+            .then(|| -> Result<_, PassError> {
+                let cells = block.rows * shape.cells;
+                Ok([
+                    MetalBackend::native_cells(cells)?,
+                    MetalBackend::native_cells(cells)?,
+                ])
+            })
+            .transpose()?;
         drop(metal_kernels);
         let (cube_row_channels, cube_block_weights, cube_channel_map) = match pass.cube_weights {
             Some(store) if store.is_spilled() => (
@@ -892,18 +584,29 @@ where
             ),
             None => (0, Vec::new(), Vec::new()),
         };
+        let direct_fill =
+            direct_fill::DirectFillState::new(direct_fill_skip_reason, workers, cube_row_channels);
+        let wave_chunks = if direct_fill_active {
+            Vec::new()
+        } else {
+            (0..count)
+                .map(|_| Chunk::with_cube_weights(shape, cube_row_channels))
+                .collect()
+        };
         Ok(Self {
             pass,
             planes,
             domains,
             native_residuals,
+            direct_predictions,
+            fused_linear_metal,
+            direct_fill,
             check_spacing: false,
             shape,
-            chunks: (0..count)
-                .map(|_| Chunk::with_cube_weights(shape, cube_row_channels))
-                .collect(),
+            chunks: wave_chunks,
             predicted,
             prediction,
+            predicted_samples,
             samples: 0,
             weights: pass.weight_cache().map(|cache| (cache, cache.filled())),
             cube_block_weights,
@@ -935,12 +638,9 @@ where
     /// sample's observed value is gridded less that model at its native
     /// endpoints ([`Work::NativeResidualGrid`]); otherwise the domain's model
     /// is subtracted at each placed sample.
-    pub(super) fn consume(
-        &mut self,
-        block: &NativeBlock,
-        team: &WorkerTeam,
-        visibilities: Option<&mut VisibilitySink<'_>>,
-    ) -> Result<(), PassError> {
+    /// Load spilled cube weights (if any) and validate native spacing bounds
+    /// for `block`.
+    fn prepare_block(&mut self, block: &NativeBlock) -> Result<(), PassError> {
         let rows = block.len();
         if let Some(store) = self.pass.cube_weights {
             self.cube_mapping = store.prepare_block_mapping(block, &mut self.cube_channel_map);
@@ -971,12 +671,47 @@ where
                 }
             }
         }
+        Ok(())
+    }
+
+    pub(super) fn consume(
+        &mut self,
+        block: &NativeBlock,
+        team: &WorkerTeam,
+        visibilities: Option<&mut VisibilitySink<'_>>,
+    ) -> Result<(), PassError> {
+        let rows = block.len();
         let sink_predictions = visibilities.as_ref().is_some_and(|sink| sink.predictions);
+        if self.direct_fill.active() && !sink_predictions {
+            return if let Some(sink) = visibilities {
+                let (write_result, fill_result) = std::thread::scope(|scope| {
+                    let write_handle = scope.spawn(move || {
+                        (sink.write)(block, &[]).map_err(PassError::VisibilityWrite)
+                    });
+                    let fill_result = self.consume_direct_fill(block, team);
+                    let write_result = write_handle.join().unwrap_or_else(|_| {
+                        Err(PassError::VisibilityWrite(
+                            "visibility writer panicked".into(),
+                        ))
+                    });
+                    (write_result, fill_result)
+                });
+                write_result?;
+                fill_result
+            } else {
+                self.consume_direct_fill(block, team)
+            };
+        }
+        self.prepare_block(block)?;
         // Chunks take rows by position in the block's locality order, and
         // predictions are stored by position, unless the sink reads them in
         // the block's row order.
         let ordered = !sink_predictions;
         let cells = block.channels() * block.correlations();
+        if self.direct_predictions.is_some() && sink_predictions {
+            let sink = visibilities.expect("sink_predictions requires visibility sink");
+            return self.consume_direct_metal_savemodel(block, team, sink);
+        }
         if self.native_residuals || sink_predictions {
             // The same slices of chunks as placement.
             let started = std::time::Instant::now();
@@ -984,22 +719,22 @@ where
                 .predict(block, team, &self.predicted, ordered)?;
             self.stages.predicting += started.elapsed();
         }
-        if sink_predictions {
-            self.prediction.complete()?;
-        }
-        let native_model = self
-            .native_residuals
-            .then(|| self.prediction.native_model());
-        let predictions: &[Complex32] = if sink_predictions {
-            self.prediction.host_cells_ready(rows * cells)?
+        let (native_model, mut pending_sink) = if sink_predictions {
+            let (model, pending) = self.prediction.split_for_pipelined_sink();
+            (self.native_residuals.then_some(model), Some(pending))
         } else {
-            &[]
+            (
+                self.native_residuals
+                    .then(|| self.prediction.native_model()),
+                None,
+            )
         };
         let Wave {
             pass,
             planes,
             domains,
             native_residuals,
+            fused_linear_metal,
             shape,
             chunks,
             samples,
@@ -1015,6 +750,8 @@ where
             pass,
             planes: *planes,
             native_residuals: *native_residuals,
+            direct_predictions: None,
+            fused_linear_metal: *fused_linear_metal,
             shape: *shape,
             domains,
             chunks,
@@ -1026,17 +763,29 @@ where
             weight_base: *weight_base,
             stages,
             native_model,
+            missed_rows: Vec::new(),
+            has_partial_flags: false,
+            partial_flag_cells: Vec::new(),
+            partial_flag_overflow: false,
         };
         if let Some(sink) = visibilities {
             let (write_result, place_result) = std::thread::scope(|scope| {
-                let write_handle = scope.spawn(|| (sink.write)(block, predictions));
+                let write_handle = scope.spawn(move || -> Result<(), PassError> {
+                    let predictions: &[Complex32] = match pending_sink.as_mut() {
+                        Some(pending) => pending.wait_and_read(rows * cells)?,
+                        None => &[],
+                    };
+                    (sink.write)(block, predictions).map_err(PassError::VisibilityWrite)
+                });
                 let place_result = ctx.place_slices(block, team, ordered);
-                let write_result = write_handle
-                    .join()
-                    .unwrap_or_else(|_| Err("visibility writer panicked".into()));
+                let write_result = write_handle.join().unwrap_or_else(|_| {
+                    Err(PassError::VisibilityWrite(
+                        "visibility writer panicked".into(),
+                    ))
+                });
                 (write_result, place_result)
             });
-            write_result.map_err(PassError::VisibilityWrite)?;
+            write_result?;
             place_result?;
         } else {
             ctx.place_slices(block, team, ordered)?;
@@ -1050,8 +799,10 @@ struct PlaceContext<'a, 'w, 'm, 'p> {
     pass: &'w MajorCyclePass<'p>,
     planes: PlaneRange,
     native_residuals: bool,
+    direct_predictions: Option<&'a DeviceNativeCells>,
+    fused_linear_metal: bool,
     shape: ChunkShape,
-    domains: &'a mut [Domain<'p, 'm>],
+    domains: &'a mut [Domain<'m>],
     chunks: &'a mut Vec<Chunk>,
     samples: &'a mut u64,
     weights: Option<(&'w WeightCache, bool)>,
@@ -1061,6 +812,10 @@ struct PlaceContext<'a, 'w, 'm, 'p> {
     weight_base: usize,
     stages: &'a mut WaveStages,
     native_model: Option<NativeModel<'a>>,
+    missed_rows: Vec<usize>,
+    has_partial_flags: bool,
+    partial_flag_cells: Vec<(u32, u8)>,
+    partial_flag_overflow: bool,
 }
 
 impl<'w, 'm, 'p> PlaceContext<'_, 'w, 'm, 'p> {
@@ -1102,6 +857,8 @@ impl<'w, 'm, 'p> PlaceContext<'_, 'w, 'm, 'p> {
             owners: domain.router.owners(),
             planes: self.planes,
             native_residuals: self.native_residuals,
+            direct_metal_savemodel: self.direct_predictions.is_some(),
+            fused_linear_metal: self.fused_linear_metal,
             shape: self.shape,
             weights: self.weights.filter(|_| index == 0),
             cube_weights: self.pass.cube_weights,
@@ -1136,12 +893,37 @@ impl<'w, 'm, 'p> PlaceContext<'_, 'w, 'm, 'p> {
         let domain = &mut self.domains[index];
         let chunks = &self.chunks[..count];
         domain.add_row_work(chunks);
+        if self.direct_predictions.is_some() {
+            for chunk in chunks {
+                self.has_partial_flags |= chunk.has_partial_flags;
+                if chunk.partial_flag_overflow {
+                    self.partial_flag_overflow = true;
+                } else if !self.partial_flag_overflow && !chunk.partial_flag_cells.is_empty() {
+                    if self.partial_flag_cells.len() + chunk.partial_flag_cells.len()
+                        <= chunk::MAX_PARTIAL_FLAG_CELLS
+                    {
+                        self.partial_flag_cells
+                            .extend_from_slice(&chunk.partial_flag_cells);
+                    } else {
+                        self.partial_flag_overflow = true;
+                    }
+                }
+                if !chunk.missed_rows.is_empty() {
+                    self.missed_rows.extend_from_slice(&chunk.missed_rows);
+                }
+            }
+        }
         self.stages.placing += placing.elapsed();
         let accumulating = std::time::Instant::now();
         let model = domain.model.filter(|_| !self.native_residuals);
         let native = self.native_model;
         let weight_owner = domain.router.weight_owner();
-        let subtract = Subtract { model, native };
+        let subtract = Subtract {
+            model,
+            native,
+            direct_predictions: self.direct_predictions,
+            fused_linear_metal: self.fused_linear_metal,
+        };
         if let [owner] = domain.owners.as_mut_slice()
             && matches!(owner.backend, OwnerBackend::Metal(_))
         {
@@ -1201,6 +983,8 @@ where
             owners: domain.router.owners(),
             planes: self.planes,
             native_residuals: self.native_residuals,
+            direct_metal_savemodel: self.direct_predictions.is_some(),
+            fused_linear_metal: self.fused_linear_metal,
             shape: self.shape,
             weights: self.weights.filter(|_| index == 0),
             cube_weights: self.pass.cube_weights,
@@ -1231,14 +1015,19 @@ where
     pub(super) fn finish_gridding(
         self,
         team: &WorkerTeam,
+        metal_cache: Option<&mut MetalPassCache>,
     ) -> Result<GriddedWave<'w, 'p>, PassError> {
         let Self {
             pass,
             planes,
             mut domains,
             mut prediction,
+            direct_predictions,
+            mut direct_fill,
+            samples,
             chunks,
             predicted,
+            predicted_samples,
             cube_block_weights,
             cube_channel_map,
             mut stages,
@@ -1249,9 +1038,42 @@ where
         // whether any failed, before freeing gridding scratch or reading any
         // accumulator.
         prediction.complete()?;
+        if let Some(cache) = metal_cache {
+            for (index, backend) in prediction.take_metal_predictors().into_iter().enumerate() {
+                cache.put_predictor(index, backend)?;
+            }
+        }
+        let mut place_stats = direct_fill.place_stats;
+        for chunk in &chunks {
+            place_stats.merge(chunk.place_stats);
+        }
+        if place_stats.total_samples() > 0 {
+            tracing::info!(
+                iquv_fast = place_stats.iquv_fast,
+                iquv_fast_rows = place_stats.iquv_fast_rows,
+                linear_fallback_rows = place_stats.linear_fallback_rows,
+                linear_partial_cache_samples = place_stats.linear_partial_cache_samples,
+                emit_gen = place_stats.emit_gen,
+                direct_uniform = place_stats.direct_uniform,
+                nearest_uniform = place_stats.nearest_uniform,
+                scalar_fallback = place_stats.scalar_fallback,
+                fallback_desc = place_stats.fallback_desc,
+                fallback_non_uniform = place_stats.fallback_non_uniform,
+                fallback_edge = place_stats.fallback_edge,
+                fallback_npol = place_stats.fallback_npol,
+                fallback_no_stored = place_stats.fallback_no_stored,
+                "placement path counts"
+            );
+        }
+        if !direct_fill.active() {
+            direct_fill.sample_buffer_samples = samples;
+        }
+        direct_fill.log_wave();
         drop((
             chunks,
+            direct_fill,
             prediction,
+            direct_predictions,
             predicted,
             cube_block_weights,
             cube_channel_map,
@@ -1284,6 +1106,7 @@ where
             pass,
             planes,
             domains: domains.into_iter().map(|domain| domain.owners).collect(),
+            predicted_samples,
             stages,
         })
     }
@@ -1291,20 +1114,43 @@ where
 
 impl<'w, 'p> GriddedWave<'w, 'p> {
     /// Merge region owners and transform the accumulated grids into this wave's
-    /// normal images, one per domain, dropping owners before their transforms.
-    pub(super) fn finish(self, team: &WorkerTeam) -> Result<Vec<NormalImages>, PassError> {
+    /// normal images, one per domain, dropping (or returning to `metal_cache`)
+    /// owners before their transforms.
+    pub(super) fn finish(
+        self,
+        team: &WorkerTeam,
+        mut metal_cache: Option<&mut MetalPassCache>,
+    ) -> Result<Vec<NormalImages>, PassError> {
         let pass = self.pass;
         let planes = self.planes;
+        let predicted_samples = self.predicted_samples;
         let stages = self.stages;
         let transforming = std::time::Instant::now();
         let images = self
             .domains
             .into_iter()
+            .enumerate()
             .zip(pass.domains)
-            .map(|(mut owners, target)| {
+            .map(|((domain_index, mut owners), target)| {
                 let operator = target.operator;
+                let return_single_metal = |owners: Vec<Owner>,
+                                           cache: &mut Option<&mut MetalPassCache>|
+                 -> Result<(), PassError> {
+                    if let Some(cache) = cache.as_deref_mut()
+                        && let Ok([owner]) = <[Owner; 1]>::try_from(owners)
+                        && let OwnerBackend::Metal(backend) = owner.backend
+                    {
+                        cache.put_owner(domain_index, *backend)?;
+                    }
+                    Ok(())
+                };
                 match &target.partition {
                     Partition::Planes { .. } => {
+                        if let [owner] = owners.as_mut_slice() {
+                            let acc = owner.acc.take().expect("each owner finishes once");
+                            return_single_metal(owners, &mut metal_cache)?;
+                            return Ok(operator.finish_with(acc, team)?);
+                        }
                         team.for_each_mut(&mut owners, |_, owner| {
                             let acc = owner.acc.take().expect("each owner finishes once");
                             owner.images = Some(operator.finish(acc)?);
@@ -1323,7 +1169,7 @@ impl<'w, 'p> GriddedWave<'w, 'p> {
                         // count (`DomainDemand`).
                         if let [owner] = owners.as_mut_slice() {
                             let acc = owner.acc.take().expect("each owner finishes once");
-                            drop(owners);
+                            return_single_metal(owners, &mut metal_cache)?;
                             return Ok(operator.finish_with(acc, team)?);
                         }
                         // How evenly the strips shared the gridding (#736).
@@ -1361,6 +1207,17 @@ impl<'w, 'p> GriddedWave<'w, 'p> {
                 }
             })
             .collect::<Result<Vec<_>, PassError>>()?;
+        if let Some(cache) = metal_cache {
+            let cfs: Vec<&dyn ConvolutionFunctionSet> = pass
+                .domains
+                .iter()
+                .map(|domain| domain.operator.cf())
+                .collect();
+            let npol = pass.domains.first().map_or(1, |domain| {
+                domain.operator.polarization().correlations().len()
+            });
+            cache.update_admitted_bytes(&cfs, npol, predicted_samples);
+        }
         if stages.pipelined {
             tracing::info!(
                 "wave stages (owners pipelined): predicting {:.1} s, placing {:.1} s \
@@ -1394,6 +1251,8 @@ impl<'w, 'p> GriddedWave<'w, 'p> {
 struct Subtract<'a> {
     model: Option<&'a PreparedModelGrids>,
     native: Option<NativeModel<'a>>,
+    direct_predictions: Option<&'a DeviceNativeCells>,
+    fused_linear_metal: bool,
 }
 
 /// Grid one owner's share of a slice, through `apply`, in the data and PSF
@@ -1434,6 +1293,74 @@ fn accumulate(
     Ok(())
 }
 
+/// Construct or check out a Metal owner backend and accumulator for one
+/// domain owner with its admitted `svd22` budget configured.
+#[allow(clippy::too_many_arguments)]
+fn build_metal_owner(
+    pass: &MajorCyclePass<'_>,
+    operator: &casa_imaging_operator::MeasurementOperator,
+    domain_index: usize,
+    (range, tile, half_plane): (PlaneRange, Option<casa_imaging_operator::Tile>, bool),
+    single_owner: bool,
+    kernels: &DeviceKernels,
+    metal_cache: Option<&mut MetalPassCache>,
+    model_layout: Option<&casa_imaging_operator::AccumulatorLayout>,
+    weights: Option<WeightSums>,
+) -> Result<Owner, PassError> {
+    assert_eq!(
+        operator.precision(),
+        GridPrecision::F32,
+        "Metal grids are f32 (D2)"
+    );
+    let mut backend = match (single_owner, metal_cache) {
+        (true, Some(cache)) => match cache.take_owner(domain_index)? {
+            Some(cached) => cached,
+            None => MetalBackend::with_kernels(kernels, pass.metal_stage_timing)?
+                .with_deferred_grid_completion(),
+        },
+        _ => MetalBackend::with_kernels(kernels, pass.metal_stage_timing)?
+            .with_deferred_grid_completion(),
+    };
+    let acc_layout = if half_plane {
+        operator.accumulator_layout_half_plane(range, tile, pass.modes)
+    } else {
+        operator.accumulator_layout(range, tile, pass.modes)
+    };
+    let svd_budget = owner_svd_budget(pass.metal_svd, operator.cf(), &acc_layout, model_layout);
+    backend.set_svd_budget(Some(svd_budget));
+    Ok(Owner {
+        acc: Some(pass.summing(MetalBackend::accumulator(acc_layout)?)),
+        backend: OwnerBackend::Metal(Box::new(backend)),
+        images: None,
+        busy: std::time::Duration::ZERO,
+        weights,
+    })
+}
+
+/// Admitted Metal `svd22` device-byte cap for one owner accumulator and
+/// optional prepared model under `admission`.
+fn owner_svd_budget(
+    admission: MetalSvdAdmission,
+    cf: &dyn ConvolutionFunctionSet,
+    acc_layout: &casa_imaging_operator::AccumulatorLayout,
+    model_layout: Option<&casa_imaging_operator::AccumulatorLayout>,
+) -> u64 {
+    let tuning = casa_imaging_metal::MetalTuning::default();
+    match admission {
+        MetalSvdAdmission::None => 0,
+        MetalSvdAdmission::GridOnly => {
+            casa_imaging_metal::svd22_extra_bytes(cf, acc_layout, tuning)
+        }
+        MetalSvdAdmission::GridAndModel => {
+            let grid = casa_imaging_metal::svd22_extra_bytes(cf, acc_layout, tuning);
+            let model = model_layout.map_or(0, |ml| {
+                casa_imaging_metal::svd22_model_extra_bytes(cf, acc_layout, ml, tuning)
+            });
+            grid.saturating_add(model)
+        }
+    }
+}
+
 /// Join per-owner images of consecutive plane ranges.
 pub(super) fn concatenate(parts: impl IntoIterator<Item = NormalImages>) -> NormalImages {
     let mut parts = parts.into_iter();
@@ -1453,8 +1380,8 @@ pub(super) fn concatenate(parts: impl IntoIterator<Item = NormalImages>) -> Norm
 
 #[cfg(test)]
 mod tests {
-    use super::super::{CHUNK_PLACEMENTS, REGION_CHUNK_PLACEMENTS};
-    use super::{CHUNKS_PER_WORKER, chunk_placements, chunks};
+    use super::super::{CHUNK_PLACEMENTS, REGION_CHUNK_PLACEMENTS, chunk_placements};
+    use super::{CHUNKS_PER_WORKER, chunks};
 
     /// Every owner's buffer in a chunk can take all of the chunk's
     /// placements, and a pass has four chunks per worker and up to one

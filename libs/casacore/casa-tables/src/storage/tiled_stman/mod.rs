@@ -148,6 +148,7 @@ pub(crate) use header::tiled_2d_channel_tile_width;
 pub(crate) use header::tiled_bucket_bytes;
 pub(crate) use header::tiled_tile_shape;
 use header::*;
+pub use read_session::TileReadSession;
 use read_session::*;
 pub(crate) use save_columns::SingleColumnTiledSaveOptions;
 pub(crate) use save_columns::save_empty_tiled_shape_column;
@@ -187,10 +188,12 @@ pub use streamed_shape::install_streamed_tiled_column;
 pub use streamed_shape::install_streamed_tiled_shape_column;
 use streamed_shape::*;
 use tile_bytes::*;
-pub(crate) use typed_1d::fill_tiled_column_rows_1d_typed;
+pub(crate) use typed_1d::fill_tiled_column_rows_1d_typed_with_session;
 pub(crate) use typed_1d::load_tiled_column_rows_1d_typed;
 use typed_1d::*;
-pub(crate) use typed_2d::fill_tiled_column_rows_2d_channel_range_typed;
+pub use typed_2d::RowChannelSliceMut;
+pub(crate) use typed_2d::fill_tiled_column_rows_2d_channel_range_slice_with_session;
+pub(crate) use typed_2d::fill_tiled_column_rows_2d_channel_range_typed_with_session;
 pub(crate) use typed_2d::load_tiled_column_rows_2d_channel_range_typed;
 use typed_2d::*;
 pub use typed_array::DEFAULT_TILED_ARRAY_CACHE_BYTES;
@@ -198,9 +201,9 @@ pub use typed_array::TiledArrayStorage;
 pub use typed_array::TiledArrayStorageLayout;
 use typed_array::*;
 pub(crate) use typed_patch::MAX_COALESCED_RUN_BYTES;
-pub(crate) use typed_patch::prepare_tiled_column_bool_rows;
 pub(crate) use typed_patch::prepare_tiled_column_float32_rows;
 pub(crate) use typed_patch::prepare_tiled_column_float32_vec1d_rows;
+pub(crate) use typed_patch::{PreparedTiledBoolRowsPatch, prepare_tiled_column_bool_rows};
 
 /// Pixel types supported by the generic tile I/O path.
 ///
@@ -288,12 +291,13 @@ mod casacore_tiled_data_tests;
 #[cfg(test)]
 mod casacore_tiled_order_tests;
 mod selected_cells;
-use selected_cells::load_selected_rows_from_touched_cubes;
+use selected_cells::load_selected_rows_from_touched_cubes_with_session;
 pub(crate) use selected_cells::{batch_read_buffer_bytes, cell_read_buffer_bytes};
 mod selected_tiles;
 use selected_tiles::{SelectedTiles, copy_pixels};
 mod coord_columns;
 mod metadata_shapes;
+mod packed_bool;
 pub(crate) mod packed_update;
 pub(crate) mod shape_append;
 mod shape_cube;
@@ -315,6 +319,33 @@ pub use undefined_column::install_undefined_tiled_shape_column;
 /// Construct the path to a TSM data file.
 fn tsm_data_path(table_path: &Path, dm_seq_nr: u32, file_seq_nr: u32) -> std::path::PathBuf {
     table_path.join(format!("table.f{dm_seq_nr}_TSM{file_seq_nr}"))
+}
+
+#[cfg(target_os = "macos")]
+fn clone_or_copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let src_c = CString::new(src.as_os_str().as_bytes())
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+    let dst_c = CString::new(dst.as_os_str().as_bytes())
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+    // SAFETY: `src_c` and `dst_c` are valid NUL-terminated C strings.
+    if unsafe { libc::clonefile(src_c.as_ptr(), dst_c.as_ptr(), 0) } == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::EXDEV | libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL | libc::EEXIST) => {
+            std::fs::copy(src, dst).map(|_| ())
+        }
+        _ => Err(err),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clone_or_copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::copy(src, dst).map(|_| ())
 }
 
 /// Clone an existing tiled storage manager's header and payload files to a new
@@ -344,7 +375,7 @@ pub(crate) fn clone_tiled_manager_files(
     for file_info in header.files.iter().flatten() {
         let source_data_path = tsm_data_path(table_path, source_dm_seq_nr, file_info.seq_nr);
         let target_data_path = tsm_data_path(table_path, target_dm_seq_nr, file_info.seq_nr);
-        std::fs::copy(&source_data_path, &target_data_path)?;
+        clone_or_copy_file(&source_data_path, &target_data_path)?;
     }
 
     header.seq_nr = target_dm_seq_nr;
@@ -352,6 +383,60 @@ pub(crate) fn clone_tiled_manager_files(
     write_tiled_header(&target_header_path, &variant, &header)?;
     invalidate_shared_tile_cache_for_table(table_path);
     Ok(())
+}
+
+/// Clone an existing single-column tiled manager's header and create same-sized
+/// sparse `.tsm` payload files without copying the source payload bytes.
+///
+/// Intended for full-column overwrites where the caller defers publishing the
+/// new column in `table.dat` until every row has been written and deletes the
+/// staged files on failure.
+pub(crate) fn clone_tiled_manager_sparse(
+    table_path: &Path,
+    source_dm_seq_nr: u32,
+    target_dm_seq_nr: u32,
+    target_dm_name: &str,
+) -> Result<(), StorageError> {
+    let source_header_path = table_path.join(format!("table.f{source_dm_seq_nr}"));
+    let target_header_path = table_path.join(format!("table.f{target_dm_seq_nr}"));
+    let (variant, mut header) = read_tiled_header(&source_header_path)?;
+
+    if header.col_data_types.len() != 1 {
+        return Err(StorageError::UnsupportedDataManager(format!(
+            "tiled data manager {source_dm_seq_nr} has {} columns; clone_tiled_manager_sparse supports single-column managers",
+            header.col_data_types.len()
+        )));
+    }
+
+    let mut created = Vec::new();
+    let result = (|| -> Result<(), StorageError> {
+        for file_info in header.files.iter().flatten() {
+            let source_data_path = tsm_data_path(table_path, source_dm_seq_nr, file_info.seq_nr);
+            let target_data_path = tsm_data_path(table_path, target_dm_seq_nr, file_info.seq_nr);
+            let source_len = std::fs::metadata(&source_data_path)?.len();
+            let header_len = u64::try_from(file_info.length).unwrap_or(0);
+            let target_len = source_len.max(header_len);
+            let file = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&target_data_path)?;
+            created.push(target_data_path);
+            file.set_len(target_len)?;
+        }
+
+        header.seq_nr = target_dm_seq_nr;
+        header.hypercolumn_name = target_dm_name.to_string();
+        created.push(target_header_path.clone());
+        write_tiled_header(&target_header_path, &variant, &header)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        for path in created {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    result
 }
 
 mod sparse_write_bytes;
@@ -377,3 +462,25 @@ impl Drop for TiledFileIO {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod clone_or_copy_tests {
+    use super::clone_or_copy_file;
+
+    #[test]
+    fn clone_or_copy_handles_fresh_and_existing_destinations() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = dir.path().join("src.bin");
+        let dst = dir.path().join("dst.bin");
+        let payload = vec![0x5a_u8; 4096];
+        std::fs::write(&src, &payload).expect("write src");
+
+        clone_or_copy_file(&src, &dst).expect("fresh clone or copy");
+        assert_eq!(std::fs::read(&dst).expect("read dst"), payload);
+
+        let updated = vec![0xa5_u8; 4096];
+        std::fs::write(&src, &updated).expect("rewrite src");
+        clone_or_copy_file(&src, &dst).expect("overwrite existing dst");
+        assert_eq!(std::fs::read(&dst).expect("read overwritten dst"), updated);
+    }
+}

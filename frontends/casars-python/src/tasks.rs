@@ -150,11 +150,22 @@ fn clearcal_lock_targets(path: &Path) -> PyResult<Vec<PathBuf>> {
     Ok(targets.into_iter().collect())
 }
 
+#[cfg(test)]
 pub(crate) fn decode_plot_documents(
     surface_id: &str,
     result: serde_json::Value,
     payload_bytes: u64,
 ) -> Result<Vec<casa_plot_data::plot_document::PlotFigure>, String> {
+    decode_plot_documents_ref(surface_id, &result, payload_bytes)
+}
+
+pub(crate) fn decode_plot_documents_ref(
+    surface_id: &str,
+    result: &serde_json::Value,
+    payload_bytes: u64,
+) -> Result<Vec<casa_plot_data::plot_document::PlotFigure>, String> {
+    use serde::Deserialize;
+
     #[derive(serde::Deserialize)]
     struct PlotReply {
         #[serde(default)]
@@ -162,8 +173,8 @@ pub(crate) fn decode_plot_documents(
         #[serde(default)]
         artifacts: Vec<casa_tasks::simulation::SimobserveArtifact>,
     }
-    let reply: PlotReply =
-        serde_json::from_value(result).map_err(|e| format!("{surface_id} plot reply: {e}"))?;
+    let reply =
+        PlotReply::deserialize(result).map_err(|e| format!("{surface_id} plot reply: {e}"))?;
     for plot in &reply.plots {
         plot.document
             .validate_payload(payload_bytes)

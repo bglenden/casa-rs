@@ -174,18 +174,19 @@ impl TableImpl {
         Ok(values)
     }
 
-    pub(super) fn fill_array_column_rows_2d_channel_range_typed_now(
+    pub(super) fn fill_array_column_rows_2d_channel_range_typed_now_with_session(
         source: &LazyRowsSource,
         column: &str,
         row_indices: &[usize],
         channel_start: usize,
         channel_count: usize,
         destination: SelectedArray2DCellsMut<'_>,
+        session: &mut crate::storage::TileReadSession,
     ) -> Result<Option<SelectedArray2DShape>, TableError> {
         let storage = CompositeStorage;
         let read_metadata = source.read_metadata()?;
         storage
-            .fill_array_column_rows_2d_channel_range_typed_from_plain(
+            .fill_array_column_rows_2d_channel_range_typed_from_plain_with_session(
                 &source.path,
                 &read_metadata.table_dat,
                 &read_metadata.tiled,
@@ -194,10 +195,43 @@ impl TableImpl {
                 channel_start,
                 channel_count,
                 destination,
+                session,
             )
             .map_err(|err| {
                 TableError::Storage(format!(
                     "failed to fill typed selected channel range for array column '{column}' from table {}: {err}",
+                    source.path.display()
+                ))
+            })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn fill_array_column_rows_2d_channel_range_slice_now_with_session(
+        source: &LazyRowsSource,
+        column: &str,
+        row_indices: &[usize],
+        channel_start: usize,
+        channel_count: usize,
+        destination: crate::storage::RowChannelSliceMut<'_>,
+        session: &mut crate::storage::TileReadSession,
+    ) -> Result<Option<SelectedArray2DShape>, TableError> {
+        let storage = CompositeStorage;
+        let read_metadata = source.read_metadata()?;
+        storage
+            .fill_array_column_rows_2d_channel_range_slice_from_plain_with_session(
+                &source.path,
+                &read_metadata.table_dat,
+                &read_metadata.tiled,
+                column,
+                row_indices,
+                channel_start,
+                channel_count,
+                destination,
+                session,
+            )
+            .map_err(|err| {
+                TableError::Storage(format!(
+                    "failed to fill typed selected channel slice for array column '{column}' from table {}: {err}",
                     source.path.display()
                 ))
             })
@@ -242,22 +276,24 @@ impl TableImpl {
         Ok(values)
     }
 
-    pub(super) fn fill_array_column_rows_1d_typed_now(
+    pub(super) fn fill_array_column_rows_1d_typed_now_with_session(
         source: &LazyRowsSource,
         column: &str,
         row_indices: &[usize],
         destination: SelectedArray1DCellsMut<'_>,
+        session: &mut crate::storage::TileReadSession,
     ) -> Result<SelectedArray1DShape, TableError> {
         let storage = CompositeStorage;
         let read_metadata = source.read_metadata()?;
         storage
-            .fill_array_column_rows_1d_typed_from_plain(
+            .fill_array_column_rows_1d_typed_from_plain_with_session(
                 &source.path,
                 &read_metadata.table_dat,
                 &read_metadata.tiled,
                 column,
                 row_indices,
                 destination,
+                session,
             )
             .map_err(|err| {
                 TableError::Storage(format!(

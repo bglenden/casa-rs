@@ -10,6 +10,7 @@ mod noise;
 mod publication;
 mod row_order;
 mod selection;
+mod strip_reader;
 use metadata::{MetadataInput, MetadataMaps, rewrite_metadata};
 use publication::{OutputRows, OutputSpectra, OutputWrite, publish_transform};
 use row_order::{RowOrderInput, order_rows};

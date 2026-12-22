@@ -34,18 +34,126 @@ mod backend;
 #[cfg(all(target_os = "macos", not(coverage)))]
 mod device;
 #[cfg(all(target_os = "macos", not(coverage)))]
+mod dirty;
+#[cfg(all(target_os = "macos", not(coverage)))]
 mod records;
+mod svd_budget;
 #[cfg(not(all(target_os = "macos", not(coverage))))]
 mod unavailable;
 
-use casa_imaging_operator::ConvolutionFunctionSet;
+use casa_imaging_operator::{AccumulatorLayout, ConvolutionFunctionSet};
+
+pub use svd_budget::{svd22_extra_bytes, svd22_model_extra_bytes};
 
 #[cfg(all(target_os = "macos", not(coverage)))]
-pub use backend::{DeviceKernels, MetalBackend, ParallelFor};
+pub use backend::{
+    CommandToken, DeviceKernels, DirectFillScratch, DirectFillWork, DirectRingFiller, DirectSlice,
+    MetalBackend, MetalTuning, ParallelFor, uv_tile_order_max_bytes,
+};
 /// The rows and noise terms [`MetalBackend::add_cell_noise`] reads.
 pub use casa_numerics::cell_noise::{MetalNoiseRow, MetalNoiseTerm};
 #[cfg(not(all(target_os = "macos", not(coverage))))]
-pub use unavailable::{DeviceKernels, MetalBackend, ParallelFor};
+pub use unavailable::{
+    CommandToken, DeviceKernels, DirectFillScratch, DirectFillWork, DirectRingFiller, DirectSlice,
+    MetalBackend, MetalTuning, ParallelFor, uv_tile_order_max_bytes,
+};
+
+/// Two pre-scaled output-plane forward gathers for one placed sample of a
+/// fused linear-cube residual pass ([`MetalBackend::linear_cube_residual`]).
+///
+/// Packed to 32 bytes: `freq_delta` stores `ν_p / ν_sample - 1.0` in `f32`
+/// (preserving `u * (1.0 + f64::from(delta))` accuracy), `plane` uses
+/// `u16::MAX` ([`Self::UNUSED_PLANE`]) for unused legs, and `cf_group` packs
+/// `CfKey::group` in bits `0..15` with `prediction_w_positive` in bit `15`
+/// ([`Self::W_POSITIVE_FLAG`]) for kernel sets where `cube == 0` and
+/// `w_plane == 0`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinearCubePair {
+    /// `ν_p / ν_sample − 1.0` (`axis.centre_hz(plane) / sample_hz − 1.0`) for each leg.
+    pub freq_delta: [f32; 2],
+    /// Complex factor `β_p · e^{i(φ_sample − φ_p)}` (`[re, im]`) for each leg.
+    pub alpha: [[f32; 2]; 2],
+    /// Output-plane index on the operator's spectral axis
+    /// ([`Self::UNUSED_PLANE`] when unused).
+    pub plane: [u16; 2],
+    /// Forward convolution-function group (`bits 0..15`) and
+    /// `prediction_w_positive` ([`Self::W_POSITIVE_FLAG`], bit `15`).
+    pub cf_group: [u16; 2],
+}
+
+impl Default for LinearCubePair {
+    fn default() -> Self {
+        Self {
+            freq_delta: [0.0; 2],
+            alpha: [[0.0; 2]; 2],
+            plane: [Self::UNUSED_PLANE; 2],
+            cf_group: [0; 2],
+        }
+    }
+}
+
+impl LinearCubePair {
+    /// Sentinel value stored in [`Self::plane`] for an unused leg.
+    pub const UNUSED_PLANE: u16 = u16::MAX;
+    /// Bit 15 in [`Self::cf_group`] carrying `prediction_w_positive`.
+    pub const W_POSITIVE_FLAG: u16 = 0x8000;
+    /// Mask extracting `CfKey::group` from [`Self::cf_group`].
+    pub const CF_GROUP_MASK: u16 = 0x7fff;
+
+    /// Pack one leg if `plane < u16::MAX` and `cf` fits the 15-bit group field
+    /// with `cube == 0 && w_plane == 0`.
+    #[must_use]
+    pub const fn pack_leg(
+        plane: u32,
+        freq_scale: f64,
+        alpha: [f32; 2],
+        cf: casa_imaging_operator::CfKey,
+        w_positive: bool,
+    ) -> Option<(f32, [f32; 2], u16, u16)> {
+        if plane >= Self::UNUSED_PLANE as u32
+            || cf.cube != 0
+            || cf.w_plane != 0
+            || cf.group > Self::CF_GROUP_MASK
+        {
+            return None;
+        }
+        let delta = (freq_scale - 1.0) as f32;
+        let cf_word = cf.group | if w_positive { Self::W_POSITIVE_FLAG } else { 0 };
+        Some((delta, alpha, plane as u16, cf_word))
+    }
+
+    /// Output-plane index for `leg`, or [`casa_imaging_operator::NO_CELL`] if unused.
+    #[must_use]
+    pub const fn plane_index(self, leg: usize) -> u32 {
+        let p = self.plane[leg];
+        if p == Self::UNUSED_PLANE {
+            casa_imaging_operator::NO_CELL
+        } else {
+            p as u32
+        }
+    }
+
+    /// Forward convolution-function key reconstructed for `leg`.
+    #[must_use]
+    pub const fn cf_key(self, leg: usize) -> casa_imaging_operator::CfKey {
+        casa_imaging_operator::CfKey::new(self.cf_group[leg] & Self::CF_GROUP_MASK, 0)
+    }
+
+    /// Whether `leg` predicts with `w > 0`.
+    #[must_use]
+    pub const fn w_positive(self, leg: usize) -> bool {
+        (self.cf_group[leg] & Self::W_POSITIVE_FLAG) != 0
+    }
+
+    /// Reconstructed `ν_p / ν_sample` scale factor in `f64` for `leg`.
+    #[must_use]
+    pub fn freq_scale(self, leg: usize) -> f64 {
+        1.0 + f64::from(self.freq_delta[leg])
+    }
+}
+
+const _: () = assert!(size_of::<LinearCubePair>() == 32);
 
 /// The `tracing` target of the event a backend made with stage timing logs
 /// when it drops: its dispatches, samples and sub-blocks, the kernel cells
@@ -66,16 +174,18 @@ pub const METAL_STAGE_TIMING: &str = "casa_imaging::metal_stage_timing";
 const RING: usize = 2 * SPLIT;
 /// Sub-blocks one apply is split into, so the host prepares one while the
 /// device runs another.
-const SPLIT: usize = 3;
+const SPLIT: usize = 2;
 /// The most samples in one ring sub-block.
-const MAX_SUB: usize = 32_768;
+const MAX_SUB: usize = 65_536;
 /// Device bytes per sample of a ring slot: the record, its native endpoints
-/// (or a native term), and per visibility polarization a value, a weight,
-/// an inverse norm and an output.
+/// (or a native term / prediction output record), its bucketed order index,
+/// and per visibility polarization a value, a weight, an inverse norm and an
+/// output.
 // The forward cell and its fine offsets share the grid anchor but
 // may differ from the adjoint. Both dispatches use one ring record.
 const SAMPLE_BYTES: usize = 64;
 const SOURCE_BYTES: usize = 40;
+const ORDER_BYTES: usize = 4;
 const POLARIZATION_BYTES: usize = 8 + 4 + 8 + 8;
 
 /// The most host/device memory one backend's ring holds for blocks of `npol`
@@ -88,7 +198,9 @@ pub const fn ring_bytes(npol: usize) -> u64 {
     let host = backend::ring_host_bytes();
     #[cfg(not(all(target_os = "macos", not(coverage))))]
     let host = 0;
-    (RING * MAX_SUB * (SAMPLE_BYTES + SOURCE_BYTES + npol * POLARIZATION_BYTES)) as u64 + host
+    (RING * MAX_SUB * (SAMPLE_BYTES + SOURCE_BYTES + ORDER_BYTES + npol * POLARIZATION_BYTES))
+        as u64
+        + host
 }
 
 /// Additional device-grid bytes for compensated f32 accumulation (#991).
@@ -96,6 +208,26 @@ pub const fn ring_bytes(npol: usize) -> u64 {
 #[must_use]
 pub const fn accumulator_extra_bytes(cells: u64) -> u64 {
     cells.saturating_mul(16)
+}
+
+/// Side length in cells of one dirty-tracking tile for compensated `fold_grid`.
+pub(crate) const FOLD_TILE_SIDE: usize = 128;
+
+/// Host bytes retained by one backend to track per-plane dirty bounds,
+/// `128×128` tile-dirty bitsets, and per-block `ever_tile_bits` for sparse
+/// fixed-point rescales on `layout`.
+#[must_use]
+pub const fn fold_state_bytes(layout: &AccumulatorLayout) -> u64 {
+    let planes = layout.planes().len();
+    let [nx, ny] = layout.tile().shape;
+    let tiles_x = nx.div_ceil(FOLD_TILE_SIDE);
+    let tiles_y = ny.div_ceil(FOLD_TILE_SIDE);
+    let words_per_plane = (tiles_x * tiles_y).div_ceil(64);
+    let per_block_bits = layout.pols() * layout.terms() * words_per_plane * size_of::<u64>();
+    // Per-plane header (32 B: low, high, samples, touched index) + u64 tile
+    // bitset, doubled for the live tracker and the active preparation batch,
+    // plus per-block cumulative tile bitsets for sparse rescale/fallback.
+    (planes * (2 * (32 + words_per_plane * size_of::<u64>()) + per_block_bits)) as u64
 }
 
 /// Device bytes of one kernel table record (`records::TableRecord`).
