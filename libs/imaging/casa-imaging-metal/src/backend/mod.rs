@@ -111,6 +111,9 @@ pub struct MetalBackend {
     last_committed: Option<Command>,
     /// Last auxiliary command (e.g., `zero_native_cells` blit).
     aux_command: Option<Command>,
+    /// Bitmask of `(tiled, cache_tap, ilv_mode, uint_addr)` combinations
+    /// already logged at `INFO` for this backend instance.
+    logged_dispatch_mask: u64,
     /// The rows and terms of the last cell noise added
     /// ([`Self::add_cell_noise`]), made at the first and grown to the
     /// largest ([`crate::noise_bytes`]), and its command: the buffers are
@@ -223,6 +226,7 @@ impl MetalBackend {
             overflow_flag: device.buffer(0)?,
             last_committed: None,
             aux_command: None,
+            logged_dispatch_mask: 0,
             noise_rows: None,
             noise_terms: None,
             noise_command: None,
@@ -836,38 +840,24 @@ impl MetalBackend {
                 if let (Some(grid), Some(sw)) = (grid, sumwt.as_deref()) {
                     grid.lock_meta().record_sumwt(sw);
                 }
-                let step = (|| -> Result<bool, OperatorError> {
-                    let (use_fixed, layout_code) = if let Some(grid) = grid {
-                        self.prepare_fixed_for_dispatch(
-                            slot, kernel, grid, &dirty, &bounds, &params,
-                        )?
-                    } else {
-                        (false, 0)
-                    };
-                    let mut dispatch_params = params;
-                    dispatch_params.ilv28 = layout_code;
-                    self.commit(
-                        slot,
-                        kernel,
-                        grid.map(Arc::as_ref),
-                        model_buf,
-                        native,
-                        dispatch_params,
-                        start..start + count,
-                        dirty.has_ramp,
-                        half_plane,
-                        use_fixed,
-                    )?;
-                    self.ring[slot].reads_back = reads_back;
-                    if grid.is_some() && !use_fixed {
-                        used_twosum = true;
-                        self.record_and_maybe_fold(&dirty)?;
-                    }
-                    Ok(use_fixed)
-                })();
+                let step = self.dispatch_prepared_slot(
+                    slot,
+                    kernel,
+                    grid,
+                    model_buf,
+                    native,
+                    &dirty,
+                    &bounds,
+                    &params,
+                    start..start + count,
+                    half_plane,
+                    reads_back,
+                )?;
+                if step {
+                    used_twosum = true;
+                }
                 self.fill_scratch.merged_dirty = dirty;
                 self.fill_scratch.merged_bounds = bounds;
-                step?;
                 start += count;
             }
             if grid.is_some() && !defer {
@@ -904,25 +894,7 @@ impl MetalBackend {
             self.fold_tracker.clear();
             let _ = self.flush_fixed_publishes();
         }
-        let mut drained = Ok(());
-        for slot in 0..RING {
-            let retired = self.retire(slot, &parts[0], &mut readback);
-            if drained.is_ok() {
-                drained = retired;
-            }
-        }
-        let folds = self.wait_folds();
-        if drained.is_ok() {
-            drained = folds;
-        }
-        let published = self.wait_publish();
-        if drained.is_ok() {
-            drained = published;
-        }
-        let overflow = self.check_overflow_flag();
-        if drained.is_ok() {
-            drained = overflow;
-        }
+        let drained = self.drain_run_slots(&parts[0], &mut readback);
         let result = match dispatched {
             Ok(outcome) => outcome.and(drained),
             Err(panic) => {
@@ -966,7 +938,7 @@ impl MetalBackend {
     }
 
     /// Wait for slot `slot`'s command, if any, and read its output back.
-    fn retire(
+    pub(super) fn retire(
         &mut self,
         slot: usize,
         block: &SampleBlock<'_>,

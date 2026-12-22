@@ -359,13 +359,22 @@ impl Wave<'_, '_, '_> {
         self.stages.accumulating += waiting;
         self.stages.pipelined = true;
         let Pipeline { sets, lanes, .. } = pipeline;
+        let mut sets = sets.into_iter();
         self.chunks = sets
-            .into_iter()
             .next()
             .expect("the first set")
             .chunks
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
+        for extra in sets {
+            for chunk in extra
+                .chunks
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner)
+            {
+                self.chunks[0].place_stats.merge(chunk.place_stats);
+            }
+        }
         self.domains[0].owners = lanes
             .into_iter()
             .map(|lane| {

@@ -324,45 +324,291 @@ fn micro_bench_direct_uniform_3c75_like() {
     );
 }
 
+fn build_nearest_uniform_fixture(
+    npol: usize,
+) -> (
+    MeasurementOperator,
+    SpectralResampler,
+    Vec<f64>,
+    Vec<Complex32>,
+    Vec<f32>,
+    Vec<bool>,
+) {
+    let g = GridGeometry::new(
+        ImageExtent {
+            shape: [256; 2],
+            increment_rad: [-1.6e-5, 1.6e-5],
+            reference_pixel: [128; 2],
+        },
+        GridPadding::CasaComposite(PaddingFactor::TCLEAN),
+    )
+    .unwrap();
+    let (c, r): (&[_], &[_]) = if npol == 2 {
+        (&[XX, YY], &[StokesI, StokesQ])
+    } else {
+        (&[XX, XY, YX, YY], &[StokesI, StokesQ, StokesU, StokesV])
+    };
+    let pol = PolarizationRouting::compile(c, r).unwrap();
+    let cf = Box::new(Spheroidal::new(&g, &pol));
+    let op = MeasurementOperator::new(
+        g,
+        Basis::ChannelLocal { planes: 12 },
+        pol,
+        cf,
+        GridPrecision::F32,
+    );
+    let ax = SpectralAxis::new(2.0e9, 2.0e7, 12).unwrap();
+    let res = SpectralResampler::channel_local(ax, SpectralKernel::Nearest);
+    let channels = 19usize;
+    // Start below channel 0 and end past channel 11, hitting midpoints too.
+    let freqs: Vec<f64> = (0..channels).map(|c| 1.97e9 + c as f64 * 1.5e7).collect();
+    let mut values: Vec<Complex32> = (0..channels * npol)
+        .map(|i| Complex32::new((i as f32 * 0.19).sin(), -(i as f32 * 0.29).cos()))
+        .collect();
+    values[0] = Complex32::new(f32::from_bits(1), -0.0);
+    let weights = vec![0.43_f32; channels * npol];
+    let mut flags = vec![false; channels * npol];
+    flags[3 * npol] = true;
+    flags[11 * npol + npol - 1] = true;
+    (op, res, freqs, values, weights, flags)
+}
+
+fn scale_expected_values(
+    row: &NativeRow<'_>,
+    ch: usize,
+    npol: usize,
+    weight: f32,
+    narrow_scale: bool,
+) -> Vec<(u32, u32)> {
+    let w64 = f64::from(weight);
+    (0..npol)
+        .map(|pol| {
+            let val = row.values[ch * npol + pol];
+            if narrow_scale {
+                ((val.re * weight).to_bits(), (val.im * weight).to_bits())
+            } else {
+                (
+                    ((f64::from(val.re) * w64) as f32).to_bits(),
+                    ((f64::from(val.im) * w64) as f32).to_bits(),
+                )
+            }
+        })
+        .collect()
+}
+
+fn assert_nearest_cube_case(
+    op: &MeasurementOperator,
+    res: &SpectralResampler,
+    row: &NativeRow<'_>,
+    npol: usize,
+    padding: u32,
+    narrow_scale: bool,
+) {
+    let image = op.geometry().image();
+    let shape = DensityGridShape {
+        width: image.shape[0],
+        height: image.shape[1],
+        planes: 12 + 2 * padding as usize,
+        padding,
+        box_half_width: 0,
+        increment_rad: image.increment_rad,
+        rule: DensityCellRule::Cube,
+        fields: None,
+    };
+    let mut dbuf = crate::sample::SampleBuffer::new(1);
+    res.place_density(op, row, &shape, &mut dbuf).unwrap();
+    let mut grid = DensityGrid::new(shape);
+    grid.accumulate(&dbuf.block());
+    let wt_cube = WeightingGeneration::density(grid, Some(0.5), None, None).unwrap();
+    let dax = res.density_axis(padding).unwrap();
+    let channels = row.frequencies_hz.len();
+    let slots_a: Vec<AtomicU32> = (0..channels).map(|_| AtomicU32::new(0)).collect();
+    let slots_b: Vec<AtomicU32> = (0..channels).map(|_| AtomicU32::new(0)).collect();
+    for filled in [false, true] {
+        if filled {
+            slots_a[5].store(ZERO_WEIGHT_BITS, Ordering::Relaxed);
+            slots_b[5].store(ZERO_WEIGHT_BITS, Ordering::Relaxed);
+            slots_a[6].store(0, Ordering::Relaxed);
+            slots_b[6].store(0, Ordering::Relaxed);
+        }
+        let (mut fast, mut slow) = (Vec::new(), Vec::new());
+        let mut pl_f = RowPlacing::new(op.cf(), op.geometry(), row)
+            .unwrap()
+            .unwrap();
+        let used = res.try_place_uniform(
+            op.cf(),
+            op,
+            &wt_cube,
+            row,
+            npol,
+            (
+                narrow_scale,
+                Some(WeightSlots::DirectCache {
+                    slots: &slots_a,
+                    filled,
+                }),
+                Some(&dax),
+            ),
+            &mut pl_f,
+            &mut |p, v, w, _, s, f| {
+                fast.push((
+                    p.plane,
+                    p.u.to_bits(),
+                    p.v.to_bits(),
+                    p.w.to_bits(),
+                    p.cf,
+                    v.iter()
+                        .map(|z| (z.re.to_bits(), z.im.to_bits()))
+                        .collect::<Vec<_>>(),
+                    w.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                    (s.re.to_bits(), s.im.to_bits()),
+                    f.to_bits(),
+                ));
+            },
+        );
+        assert!(used);
+        let mut pl_s = RowPlacing::new(op.cf(), op.geometry(), row)
+            .unwrap()
+            .unwrap();
+        let slot_b = WeightSlots::DirectCache {
+            slots: &slots_b,
+            filled,
+        };
+        res.for_each_sample(row, |plane, freq_hz, source| {
+            let Source::Channel(ch) = source else {
+                unreachable!()
+            };
+            if channel_flagged(row.flags, npol, ch) {
+                return;
+            }
+            let Some((p, _)) = locate_sample(
+                op.cf(),
+                op.geometry(),
+                res.basis,
+                row,
+                plane,
+                (freq_hz, None),
+                &mut pl_s,
+            ) else {
+                return;
+            };
+            let weight = if let Some(c) = slot_b.cached_cube_weight(ch) {
+                c
+            } else {
+                let w = sample_weight(&wt_cube, row, npol, source, &p, Some(&dax), (1.0, false));
+                slot_b.keep_cached_cube(ch, w);
+                w
+            };
+            if weight <= 0.0 {
+                return;
+            }
+            let scale = Complex32::new(weight, 0.0);
+            slow.push((
+                p.plane,
+                p.u.to_bits(),
+                p.v.to_bits(),
+                p.w.to_bits(),
+                p.cf,
+                scale_expected_values(row, ch, npol, weight, narrow_scale),
+                vec![weight.to_bits(); npol],
+                (scale.re.to_bits(), scale.im.to_bits()),
+                freq_hz.to_bits(),
+            ));
+        });
+        assert_eq!(
+            fast, slow,
+            "npol={npol} pad={padding} narrow={narrow_scale} filled={filled}"
+        );
+        assert_eq!(
+            slots_a
+                .iter()
+                .map(|s| s.load(Ordering::Relaxed))
+                .collect::<Vec<_>>(),
+            slots_b
+                .iter()
+                .map(|s| s.load(Ordering::Relaxed))
+                .collect::<Vec<_>>(),
+        );
+    }
+}
+
+fn assert_nearest_natural_case(
+    op: &MeasurementOperator,
+    res: &SpectralResampler,
+    row: &NativeRow<'_>,
+    npol: usize,
+    narrow_scale: bool,
+) {
+    let wt_nat = WeightingGeneration::Natural { taper: None };
+    let (mut fast, mut slow) = (Vec::new(), Vec::new());
+    let mut pl_f = RowPlacing::new(op.cf(), op.geometry(), row)
+        .unwrap()
+        .unwrap();
+    assert!(res.try_place_uniform(
+        op.cf(),
+        op,
+        &wt_nat,
+        row,
+        npol,
+        (narrow_scale, None, None),
+        &mut pl_f,
+        &mut |p, v, w, _, s, f| {
+            fast.push((
+                p.plane,
+                p.u.to_bits(),
+                p.v.to_bits(),
+                v.iter()
+                    .map(|z| (z.re.to_bits(), z.im.to_bits()))
+                    .collect::<Vec<_>>(),
+                w.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                (s.re.to_bits(), s.im.to_bits()),
+                f.to_bits(),
+            ));
+        },
+    ));
+    let mut pl_s = RowPlacing::new(op.cf(), op.geometry(), row)
+        .unwrap()
+        .unwrap();
+    res.for_each_sample(row, |plane, freq_hz, source| {
+        let Source::Channel(ch) = source else {
+            unreachable!()
+        };
+        if channel_flagged(row.flags, npol, ch) {
+            return;
+        }
+        let Some((p, _)) = locate_sample(
+            op.cf(),
+            op.geometry(),
+            res.basis,
+            row,
+            plane,
+            (freq_hz, None),
+            &mut pl_s,
+        ) else {
+            return;
+        };
+        let weight = sample_weight(&wt_nat, row, npol, source, &p, None, (1.0, false));
+        if weight <= 0.0 {
+            return;
+        }
+        let scale = Complex32::new(weight, 0.0);
+        slow.push((
+            p.plane,
+            p.u.to_bits(),
+            p.v.to_bits(),
+            scale_expected_values(row, ch, npol, weight, narrow_scale),
+            vec![weight.to_bits(); npol],
+            (scale.re.to_bits(), scale.im.to_bits()),
+            freq_hz.to_bits(),
+        ));
+    });
+    assert_eq!(fast, slow, "nat npol={npol} narrow={narrow_scale}");
+}
+
 #[test]
 fn nearest_uniform_matches_scalar_bitwise_with_and_without_cube_cache() {
     for npol in [2usize, 4usize] {
-        let g = GridGeometry::new(
-            ImageExtent {
-                shape: [256; 2],
-                increment_rad: [-1.6e-5, 1.6e-5],
-                reference_pixel: [128; 2],
-            },
-            GridPadding::CasaComposite(PaddingFactor::TCLEAN),
-        )
-        .unwrap();
-        let (c, r): (&[_], &[_]) = if npol == 2 {
-            (&[XX, YY], &[StokesI, StokesQ])
-        } else {
-            (&[XX, XY, YX, YY], &[StokesI, StokesQ, StokesU, StokesV])
-        };
-        let pol = PolarizationRouting::compile(c, r).unwrap();
-        let cf = Box::new(Spheroidal::new(&g, &pol));
-        let op = MeasurementOperator::new(
-            g,
-            Basis::ChannelLocal { planes: 12 },
-            pol,
-            cf,
-            GridPrecision::F32,
-        );
-        let ax = SpectralAxis::new(2.0e9, 2.0e7, 12).unwrap();
-        let res = SpectralResampler::channel_local(ax, SpectralKernel::Nearest);
-        let channels = 19usize;
-        // Start below channel 0 and end past channel 11, hitting midpoints too.
-        let freqs: Vec<f64> = (0..channels).map(|c| 1.97e9 + c as f64 * 1.5e7).collect();
-        let mut values: Vec<Complex32> = (0..channels * npol)
-            .map(|i| Complex32::new((i as f32 * 0.19).sin(), -(i as f32 * 0.29).cos()))
-            .collect();
-        values[0] = Complex32::new(f32::from_bits(1), -0.0);
-        let weights = vec![0.43_f32; channels * npol];
-        let mut flags = vec![false; channels * npol];
-        flags[3 * npol] = true;
-        flags[11 * npol + npol - 1] = true;
+        let (op, res, freqs, values, weights, flags) = build_nearest_uniform_fixture(npol);
         let row = NativeRow {
             uvw_m: [185.25, -240.75, 33.5],
             phase_shift_m: 0.0,
@@ -384,237 +630,11 @@ fn nearest_uniform_matches_scalar_bitwise_with_and_without_cube_cache() {
                 original_uvw_m: None,
             },
         };
-        let image = op.geometry().image();
-        for padding in [0u32, 2u32] {
-            let shape = DensityGridShape {
-                width: image.shape[0],
-                height: image.shape[1],
-                planes: 12 + 2 * padding as usize,
-                padding,
-                box_half_width: 0,
-                increment_rad: image.increment_rad,
-                rule: DensityCellRule::Cube,
-                fields: None,
-            };
-            let mut dbuf = crate::sample::SampleBuffer::new(1);
-            res.place_density(&op, &row, &shape, &mut dbuf).unwrap();
-            let mut grid = DensityGrid::new(shape.clone());
-            grid.accumulate(&dbuf.block());
-            let wt_cube = WeightingGeneration::density(grid, Some(0.5), None, None).unwrap();
-            let wt_nat = WeightingGeneration::Natural { taper: None };
-            let dax = res.density_axis(padding).unwrap();
-            for narrow_scale in [false, true] {
-                let slots_a: Vec<AtomicU32> = (0..channels).map(|_| AtomicU32::new(0)).collect();
-                let slots_b: Vec<AtomicU32> = (0..channels).map(|_| AtomicU32::new(0)).collect();
-                for filled in [false, true] {
-                    if filled {
-                        slots_a[5].store(ZERO_WEIGHT_BITS, Ordering::Relaxed);
-                        slots_b[5].store(ZERO_WEIGHT_BITS, Ordering::Relaxed);
-                        slots_a[6].store(0, Ordering::Relaxed);
-                        slots_b[6].store(0, Ordering::Relaxed);
-                    }
-                    let (mut fast, mut slow) = (Vec::new(), Vec::new());
-                    let mut pl_f = RowPlacing::new(op.cf(), op.geometry(), &row)
-                        .unwrap()
-                        .unwrap();
-                    let used = res.try_place_uniform(
-                        op.cf(),
-                        &op,
-                        &wt_cube,
-                        &row,
-                        npol,
-                        (
-                            narrow_scale,
-                            Some(WeightSlots::DirectCache {
-                                slots: &slots_a,
-                                filled,
-                            }),
-                            Some(&dax),
-                        ),
-                        &mut pl_f,
-                        &mut |p, v, w, _, s, f| {
-                            fast.push((
-                                p.plane,
-                                p.u.to_bits(),
-                                p.v.to_bits(),
-                                p.w.to_bits(),
-                                p.cf,
-                                v.iter()
-                                    .map(|z| (z.re.to_bits(), z.im.to_bits()))
-                                    .collect::<Vec<_>>(),
-                                w.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-                                (s.re.to_bits(), s.im.to_bits()),
-                                f.to_bits(),
-                            ));
-                        },
-                    );
-                    assert!(used);
-                    let mut pl_s = RowPlacing::new(op.cf(), op.geometry(), &row)
-                        .unwrap()
-                        .unwrap();
-                    let slot_b = WeightSlots::DirectCache {
-                        slots: &slots_b,
-                        filled,
-                    };
-                    res.for_each_sample(&row, |plane, freq_hz, source| {
-                        let Source::Channel(ch) = source else {
-                            unreachable!()
-                        };
-                        if channel_flagged(row.flags, npol, ch) {
-                            return;
-                        }
-                        let Some((p, _)) = locate_sample(
-                            op.cf(),
-                            op.geometry(),
-                            res.basis,
-                            &row,
-                            plane,
-                            (freq_hz, None),
-                            &mut pl_s,
-                        ) else {
-                            return;
-                        };
-                        let weight = if let Some(c) = slot_b.cached_cube_weight(ch) {
-                            c
-                        } else {
-                            let w = sample_weight(
-                                &wt_cube,
-                                &row,
-                                npol,
-                                source,
-                                &p,
-                                Some(&dax),
-                                (1.0, false),
-                            );
-                            slot_b.keep_cached_cube(ch, w);
-                            w
-                        };
-                        if weight <= 0.0 {
-                            return;
-                        }
-                        let scale = Complex32::new(weight, 0.0);
-                        let w64 = f64::from(weight);
-                        let vals = (0..npol)
-                            .map(|pol| {
-                                let val = row.values[ch * npol + pol];
-                                if narrow_scale {
-                                    ((val.re * weight).to_bits(), (val.im * weight).to_bits())
-                                } else {
-                                    (
-                                        ((f64::from(val.re) * w64) as f32).to_bits(),
-                                        ((f64::from(val.im) * w64) as f32).to_bits(),
-                                    )
-                                }
-                            })
-                            .collect::<Vec<_>>();
-                        slow.push((
-                            p.plane,
-                            p.u.to_bits(),
-                            p.v.to_bits(),
-                            p.w.to_bits(),
-                            p.cf,
-                            vals,
-                            vec![weight.to_bits(); npol],
-                            (scale.re.to_bits(), scale.im.to_bits()),
-                            freq_hz.to_bits(),
-                        ));
-                    });
-                    assert_eq!(
-                        fast, slow,
-                        "npol={npol} pad={padding} narrow={narrow_scale} filled={filled}"
-                    );
-                    assert_eq!(
-                        slots_a
-                            .iter()
-                            .map(|s| s.load(Ordering::Relaxed))
-                            .collect::<Vec<_>>(),
-                        slots_b
-                            .iter()
-                            .map(|s| s.load(Ordering::Relaxed))
-                            .collect::<Vec<_>>(),
-                    );
-                }
-                if padding == 0 {
-                    let (mut fast, mut slow) = (Vec::new(), Vec::new());
-                    let mut pl_f = RowPlacing::new(op.cf(), op.geometry(), &row)
-                        .unwrap()
-                        .unwrap();
-                    assert!(res.try_place_uniform(
-                        op.cf(),
-                        &op,
-                        &wt_nat,
-                        &row,
-                        npol,
-                        (narrow_scale, None, None),
-                        &mut pl_f,
-                        &mut |p, v, w, _, s, f| {
-                            fast.push((
-                                p.plane,
-                                p.u.to_bits(),
-                                p.v.to_bits(),
-                                v.iter()
-                                    .map(|z| (z.re.to_bits(), z.im.to_bits()))
-                                    .collect::<Vec<_>>(),
-                                w.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-                                (s.re.to_bits(), s.im.to_bits()),
-                                f.to_bits(),
-                            ));
-                        },
-                    ));
-                    let mut pl_s = RowPlacing::new(op.cf(), op.geometry(), &row)
-                        .unwrap()
-                        .unwrap();
-                    res.for_each_sample(&row, |plane, freq_hz, source| {
-                        let Source::Channel(ch) = source else {
-                            unreachable!()
-                        };
-                        if channel_flagged(row.flags, npol, ch) {
-                            return;
-                        }
-                        let Some((p, _)) = locate_sample(
-                            op.cf(),
-                            op.geometry(),
-                            res.basis,
-                            &row,
-                            plane,
-                            (freq_hz, None),
-                            &mut pl_s,
-                        ) else {
-                            return;
-                        };
-                        let weight =
-                            sample_weight(&wt_nat, &row, npol, source, &p, None, (1.0, false));
-                        if weight <= 0.0 {
-                            return;
-                        }
-                        let scale = Complex32::new(weight, 0.0);
-                        let w64 = f64::from(weight);
-                        let vals = (0..npol)
-                            .map(|pol| {
-                                let val = row.values[ch * npol + pol];
-                                if narrow_scale {
-                                    ((val.re * weight).to_bits(), (val.im * weight).to_bits())
-                                } else {
-                                    (
-                                        ((f64::from(val.re) * w64) as f32).to_bits(),
-                                        ((f64::from(val.im) * w64) as f32).to_bits(),
-                                    )
-                                }
-                            })
-                            .collect::<Vec<_>>();
-                        slow.push((
-                            p.plane,
-                            p.u.to_bits(),
-                            p.v.to_bits(),
-                            vals,
-                            vec![weight.to_bits(); npol],
-                            (scale.re.to_bits(), scale.im.to_bits()),
-                            freq_hz.to_bits(),
-                        ));
-                    });
-                    assert_eq!(fast, slow, "nat npol={npol} narrow={narrow_scale}");
-                }
+        for narrow_scale in [false, true] {
+            for padding in [0u32, 2u32] {
+                assert_nearest_cube_case(&op, &res, &row, npol, padding, narrow_scale);
             }
+            assert_nearest_natural_case(&op, &res, &row, npol, narrow_scale);
         }
     }
 }

@@ -18,6 +18,79 @@ use crate::device::{Buffer, KernelKind, PsoKey};
 use crate::records::{Params, permutation_stride};
 
 impl MetalBackend {
+    /// Prepare fixed-point state, commit `slot`, and queue TwoSum folds when
+    /// needed; returns `true` when TwoSum fallback ran.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn dispatch_prepared_slot(
+        &mut self,
+        slot: usize,
+        kernel: Kernel,
+        grid: Option<&std::sync::Arc<MetalGrid>>,
+        model_buf: Option<&Buffer>,
+        native: Option<&Buffer>,
+        dirty: &crate::records::DirtyBatch,
+        bounds: &super::fixed::BlockBounds,
+        params: &Params,
+        range: Range<usize>,
+        half_plane: bool,
+        reads_back: bool,
+    ) -> Result<bool, OperatorError> {
+        let (use_fixed, layout_code) = if let Some(grid) = grid {
+            self.prepare_fixed_for_dispatch(slot, kernel, grid, dirty, bounds, params)?
+        } else {
+            (false, 0)
+        };
+        let mut dispatch_params = *params;
+        dispatch_params.ilv28 = layout_code;
+        self.commit(
+            slot,
+            kernel,
+            grid.map(std::sync::Arc::as_ref),
+            model_buf,
+            native,
+            dispatch_params,
+            range,
+            dirty.has_ramp,
+            half_plane,
+            use_fixed,
+        )?;
+        self.ring[slot].reads_back = reads_back;
+        let used_twosum = grid.is_some() && !use_fixed;
+        if used_twosum {
+            self.record_and_maybe_fold(dirty)?;
+        }
+        Ok(used_twosum)
+    }
+
+    /// Retire every ring slot, wait on pending folds/publishes, and check the
+    /// fixed-point overflow guard.
+    pub(super) fn drain_run_slots(
+        &mut self,
+        block: &casa_imaging_operator::SampleBlock<'_>,
+        readback: &mut super::Readback<'_>,
+    ) -> Result<(), OperatorError> {
+        let mut drained = Ok(());
+        for slot in 0..crate::RING {
+            let retired = self.retire(slot, block, readback);
+            if drained.is_ok() {
+                drained = retired;
+            }
+        }
+        let folds = self.wait_folds();
+        if drained.is_ok() {
+            drained = folds;
+        }
+        let published = self.wait_publish();
+        if drained.is_ok() {
+            drained = published;
+        }
+        let overflow = self.check_overflow_flag();
+        if drained.is_ok() {
+            drained = overflow;
+        }
+        drained
+    }
+
     /// Encode and commit `kernel` over all W-plane support buckets (or native
     /// terms for [`Kernel::NativeModel`]) in slot `slot_index` using a single
     /// command buffer and compute encoder.
@@ -54,6 +127,36 @@ impl MetalBackend {
             model.is_none_or(|m| m.bytes / size_of::<num_complex::Complex32>() < (1usize << 31));
         let uint_addr = tuning.enable_uint_addr && grid_floats_ok && model_ok;
         let use_tiled = slot.tile_plan.active && kernel != Kernel::NativeModel;
+        let any_cache_tap = !use_tiled
+            && matches!(kernel, Kernel::Residual | Kernel::PredictAndGridResidual)
+            && slot.buckets.iter().any(|b| b.cache_tap && !b.single);
+        let log_bit = 1_u64
+            << ((u32::from(use_tiled))
+                | (u32::from(any_cache_tap) << 1)
+                | (params.ilv28.min(2) << 2)
+                | (u32::from(uint_addr) << 4));
+        if (self.logged_dispatch_mask & log_bit) == 0 && kernel != Kernel::NativeModel {
+            self.logged_dispatch_mask |= log_bit;
+            let wave_tiles = if use_tiled {
+                let n = tiled_wave_tiles(params, tuning);
+                if n == usize::MAX { 0 } else { n }
+            } else {
+                0
+            };
+            tracing::info!(
+                kernel = kernel_name(kernel),
+                tile_shape = ?params.tile_shape,
+                tiled = use_tiled,
+                tile_dim = tuning.tile_dim,
+                wave_tiles,
+                ilv28 = params.ilv28 == 1,
+                ilv46 = params.ilv28 == 2,
+                uint_addr,
+                cache_tap = any_cache_tap,
+                fine_bucket_min_len = tuning.fine_bucket_min_len,
+                "metal dispatch mode"
+            );
+        }
 
         let result = objc2::rc::autoreleasepool(|_| {
             let command = device.queue.commandBuffer().ok_or(failed.clone())?;
@@ -158,6 +261,42 @@ impl MetalBackend {
         self.last_committed = Some(committed);
         Ok(())
     }
+}
+
+const fn kernel_name(kernel: Kernel) -> &'static str {
+    match kernel {
+        Kernel::Spread => "spread",
+        Kernel::SpreadDataPsf => "spread_data_psf",
+        Kernel::Predict => "predict",
+        Kernel::Residual => "residual",
+        Kernel::ResidualPredictOnly => "residual_predict_only",
+        Kernel::PredictAndGridResidual => "predict_and_grid_residual",
+        Kernel::LinearCubeResidual => "linear_cube_residual",
+        Kernel::PredictNative => "predict_native",
+        Kernel::NativeModel => "native_model",
+        Kernel::NativeResidual => "native_residual",
+    }
+}
+
+fn tiled_wave_tiles(params: Params, tuning: super::tile::MetalTuning) -> usize {
+    let side = u64::from(tuning.tile_dim);
+    let tile_cells = side * side;
+    let is_ilv46 = params.ilv28 == 2;
+    let lo_bytes = if is_ilv46 {
+        let data_u32 = u64::from(params.term_count) * 2;
+        let psf_u32 = u64::from(params.psf_term_count) * 2;
+        tile_cells * (data_u32 + psf_u32) * 4
+    } else {
+        let terms = u64::from(params.term_count + params.psf_term_count);
+        tile_cells * u64::from(params.gpols) * terms * 8
+    };
+    if tuning.slc_wave_bytes == u64::MAX {
+        return usize::MAX;
+    }
+    tuning
+        .slc_wave_bytes
+        .checked_div(lo_bytes)
+        .map_or(1, |n| n.max(1).min(usize::MAX as u64) as usize)
 }
 
 #[inline]
@@ -330,21 +469,7 @@ fn dispatch_tiled_waves(
         kernel
     };
     bind_buffer(encoder, &slot.tile_order, 11);
-    let side = u64::from(tuning.tile_dim);
-    let tile_cells = side * side;
-    let is_ilv46 = params.ilv28 == 2;
-    let lo_bytes = if is_ilv46 {
-        let data_u32 = u64::from(params.term_count) * 2;
-        let psf_u32 = u64::from(params.psf_term_count) * 2;
-        tile_cells * (data_u32 + psf_u32) * 4
-    } else {
-        let terms = u64::from(params.term_count + params.psf_term_count);
-        tile_cells * u64::from(params.gpols) * terms * 8
-    };
-    let wave_tiles = tuning
-        .slc_wave_bytes
-        .checked_div(lo_bytes)
-        .map_or(1, |n| n.clamp(1, 8) as usize);
+    let wave_tiles = tiled_wave_tiles(params, tuning);
     let mut wave_seen = 0_usize;
     let mut last_tile: Option<u32> = None;
     for tb in &slot.tile_plan.buckets {

@@ -91,6 +91,7 @@ type SpwChannelPlan = (HashMap<usize, Shape>, Vec<Option<(i32, usize)>>, DirectP
 
 fn finalize_direct_plan(
     layout: ScopeLayout,
+    oa_span: usize,
     scope_dd: &[u32],
     dd_info: &[Option<(i32, usize)>],
     shapes: &HashMap<usize, Shape>,
@@ -108,7 +109,7 @@ fn finalize_direct_plan(
         size_of::<WeightedSum>()
     };
     let bucketed_budget = direct_bucketed_acc_bytes();
-    let mut flat_to_compact = vec![u32::MAX; layout.domain];
+    let mut flat_to_compact = vec![u32::MAX; scope_dd.len()];
     let mut dd_slot_map = vec![u32::MAX; dd_info.len()];
     let mut dd_meta: Vec<(usize, usize)> = Vec::new();
     let mut dd_panel: Vec<Option<usize>> = Vec::new();
@@ -147,7 +148,7 @@ fn finalize_direct_plan(
         };
         let local_group = dd_meta[dd_slot].1;
         dd_meta[dd_slot].1 += 1;
-        let (w, field, scan, ant1, ant2) = layout.decode(s);
+        let (w, field, scan, ant1, ant2) = layout.decode(s / oa_span);
         let pid = if iter_spw { w } else { 0 };
         if panels.last().is_none_or(|(p, _)| *p != pid) {
             panels.push((pid, scopes.len()..scopes.len()));
@@ -285,6 +286,7 @@ fn build_direct_scopes(
     }
     Ok(Ok(finalize_direct_plan(
         layout,
+        1,
         &scope_dd,
         dd_info,
         shapes,
@@ -577,23 +579,54 @@ fn flush_direct_scopes(
     })
 }
 
-fn is_uniform_i32_col(
+fn load_obs_array_ids(
+    table: &casa_tables::Table,
+    rows: &[usize],
+) -> Result<Option<(Vec<u32>, usize)>, String> {
+    let obs = load_non_uniform_i32_col(table, "OBSERVATION_ID", rows)?;
+    let arr = load_non_uniform_i32_col(table, "ARRAY_ID", rows)?;
+    if obs.is_none() && arr.is_none() {
+        return Ok(None);
+    }
+    let mut map: HashMap<(i32, i32), u32> = HashMap::new();
+    let mut ids = Vec::with_capacity(rows.len());
+    for i in 0..rows.len() {
+        let key = (
+            obs.as_ref().map_or(0, |v| v[i]),
+            arr.as_ref().map_or(0, |v| v[i]),
+        );
+        let next = map.len() as u32;
+        ids.push(*map.entry(key).or_insert(next));
+    }
+    let span = map.len();
+    Ok((span > 1).then_some((ids, span)))
+}
+
+fn load_non_uniform_i32_col(
     table: &casa_tables::Table,
     col: &'static str,
     rows: &[usize],
-) -> Result<bool, String> {
+) -> Result<Option<Vec<i32>>, String> {
     let Some(first_row) = rows.first().copied() else {
-        return Ok(true);
+        return Ok(None);
     };
-    let mut vals = selected_i32_values(table, col, &[first_row])?;
-    let first = vals.pop().unwrap_or(0);
+    let mut first_vals = selected_i32_values(table, col, &[first_row])?;
+    let first = first_vals.pop().unwrap_or(0);
+    let mut out: Option<Vec<i32>> = None;
+    let mut offset = 0usize;
     for chunk in rows.chunks(STREAM_BLOCK_ROWS) {
         let block = selected_i32_values(table, col, chunk)?;
-        if block.iter().any(|&v| v != first) {
-            return Ok(false);
+        if let Some(buf) = out.as_mut() {
+            buf.extend_from_slice(&block);
+        } else if block.iter().any(|&v| v != first) {
+            let mut buf = Vec::with_capacity(rows.len());
+            buf.resize(offset, first);
+            buf.extend_from_slice(&block);
+            out = Some(buf);
         }
+        offset += chunk.len();
     }
-    Ok(true)
+    Ok(out)
 }
 
 fn spw_channel_eligible(
@@ -669,8 +702,10 @@ fn build_spw_channel_plan(
     input: &PlotMsInput<'_>,
     selected_rows: &[ResolvedMsSelectionRow],
     scans: Option<&[i32]>,
+    obs_arr: Option<(&[u32], usize)>,
 ) -> Result<Option<SpwChannelPlan>, String> {
     let (use_field, use_scan) = (!plot.averaging.avgfield, !plot.averaging.avgscan);
+    let oa_span = obs_arr.map_or(1, |(_, span)| span);
     let mut loader = ShapeLoader::new(ms, spec, false, false)?;
     let (mut shapes, mut dd_info) = (HashMap::new(), Vec::new());
     let mut dims = ScopeDims::new(use_field, use_scan, true);
@@ -699,10 +734,17 @@ fn build_spw_channel_plan(
     if valid == 0 {
         return Ok(None);
     }
-    let Some(layout) = dims.layout().filter(|l| l.domain <= DENSE_BUCKET_LIMIT) else {
+    let Some(layout) = dims.layout() else {
         return Ok(None);
     };
-    let mut scope_dd = vec![u32::MAX; layout.domain];
+    let Some(total_domain) = layout
+        .domain
+        .checked_mul(oa_span)
+        .filter(|&d| d <= DENSE_BUCKET_LIMIT)
+    else {
+        return Ok(None);
+    };
+    let mut scope_dd = vec![u32::MAX; total_domain];
     for (slot, r) in selected_rows.iter().enumerate() {
         if r.data_desc_id < 0 {
             continue;
@@ -711,13 +753,15 @@ fn build_spw_channel_plan(
         let Some(&(w, _)) = dd_info.get(d).and_then(Option::as_ref) else {
             continue;
         };
-        let s = layout.encode(
+        let oa_idx = obs_arr.map_or(0, |(ids, _)| ids[slot] as usize);
+        let base_s = layout.encode(
             w,
             if use_field { r.field_id } else { 0 },
             scans.filter(|_| use_scan).map_or(0, |v| v[slot]),
             r.antenna1_id,
             r.antenna2_id,
         );
+        let s = base_s * oa_span + oa_idx;
         if scope_dd[s] == u32::MAX {
             scope_dd[s] = d as u32;
         } else if scope_dd[s] != d as u32 {
@@ -726,6 +770,7 @@ fn build_spw_channel_plan(
     }
     Ok(finalize_direct_plan(
         layout,
+        oa_span,
         &scope_dd,
         &dd_info,
         &shapes,
@@ -876,16 +921,17 @@ fn stream_panel_waves(
     let (mut panels, mut spectra, mut total_rows, mut total_points) =
         (Vec::new(), Vec::new(), 0usize, 0usize);
     let wave_budget = direct_wave_acc_bytes();
+    let total_entries: usize = panel_entries.iter().map(Vec::len).sum();
     let mut panel_slice_ranges: Vec<Vec<PanelSlicePlan>> = Vec::with_capacity(dp.panels.len());
+    let mut total_slices = 0usize;
     for (p_idx, (_, range)) in dp.panels.iter().enumerate() {
-        panel_slice_ranges.push(build_panel_slices_with_budget(
-            shapes,
-            dp,
-            p_idx,
-            range.clone(),
-            wave_budget,
-        ));
+        let p_slices =
+            build_panel_slices_with_budget(shapes, dp, p_idx, range.clone(), wave_budget);
+        total_slices += p_slices.len();
+        panel_slice_ranges.push(p_slices);
     }
+    let mut wave_count = 0usize;
+    let mut wave_scatter = false;
     let mut p_idx = 0usize;
     while p_idx < dp.panels.len() {
         let p_slices = &panel_slice_ranges[p_idx];
@@ -900,6 +946,7 @@ fn stream_panel_waves(
                 wave_bytes = wave_bytes.saturating_add(next_bytes);
                 wave_end += 1;
             }
+            wave_count += 1;
             let wave: Vec<&PanelSlicePlan> = (p_idx..wave_end)
                 .map(|i| &panel_slice_ranges[i][0])
                 .collect();
@@ -958,6 +1005,8 @@ fn stream_panel_waves(
                 s_end += 1;
             }
             let wave_slices = &p_slices[si..s_end];
+            wave_count += 1;
+            wave_scatter |= wave_slices.len() > 1;
             let results =
                 execute_wave_single_read(ctx, shapes, dp, wave_slices, &panel_entries[p_idx])?;
             for (sl, local_sums) in wave_slices.iter().zip(results) {
@@ -979,6 +1028,14 @@ fn stream_panel_waves(
         );
         p_idx += 1;
     }
+    tracing::info!(
+        wave_entries = total_entries,
+        slices = total_slices,
+        wave_count,
+        wave_budget_bytes = wave_budget,
+        wave_scatter,
+        "plotms direct panel waves completed"
+    );
     writer.finish().map_err(|e| e.to_string())?;
     Ok(DirectOutcome::Done {
         panels,
@@ -1015,15 +1072,15 @@ pub(super) fn try_stream_direct_spw_channel(
             }
         }
         if !tbounds.is_unbounded(avgtime) {
+            tracing::info!(
+                rows = selected_rows.len(),
+                "plotms direct spw_channel skipped: time not unbounded"
+            );
             return Ok(None);
         }
     }
     let row_indices: Vec<usize> = selected_rows.iter().map(|r| r.row_index).collect();
-    if !is_uniform_i32_col(ms.main_table(), "OBSERVATION_ID", &row_indices)?
-        || !is_uniform_i32_col(ms.main_table(), "ARRAY_ID", &row_indices)?
-    {
-        return Ok(None);
-    }
+    let obs_arr = load_obs_array_ids(ms.main_table(), &row_indices)?;
     let (use_field, use_scan) = (!plot.averaging.avgfield, !plot.averaging.avgscan);
     let scans = (use_scan || plot.color_by == MsColorAxis::Scan)
         .then(|| selected_i32_values(ms.main_table(), "SCAN_NUMBER", &row_indices))
@@ -1060,9 +1117,20 @@ pub(super) fn try_stream_direct_spw_channel(
         phasecenter: None,
     };
     spec.validate_with_plotms(false, false, true)?;
-    let Some((shapes, dd_info, dp)) =
-        build_spw_channel_plan(ms, spec, plot, &input, selected_rows, scans.as_deref())?
+    let Some((shapes, dd_info, dp)) = build_spw_channel_plan(
+        ms,
+        spec,
+        plot,
+        &input,
+        selected_rows,
+        scans.as_deref(),
+        obs_arr.as_ref().map(|(ids, span)| (ids.as_slice(), *span)),
+    )?
     else {
+        tracing::info!(
+            rows = selected_rows.len(),
+            "plotms direct spw_channel skipped: plan unavailable"
+        );
         return Ok(None);
     };
     let kinds = super::plotms_columns::weight_kinds(ms, plot, &input);
@@ -1117,7 +1185,9 @@ pub(super) fn try_stream_direct_spw_channel(
         let Some(&(w, _)) = dd_info.get(d).and_then(Option::as_ref) else {
             continue;
         };
-        let s = dp.layout.encode(
+        let oa_idx = obs_arr.as_ref().map_or(0, |(ids, _)| ids[slot] as usize);
+        let oa_span = obs_arr.as_ref().map_or(1, |(_, span)| *span);
+        let base_s = dp.layout.encode(
             w,
             if use_field { r.field_id } else { 0 },
             ctx.meta
@@ -1128,6 +1198,7 @@ pub(super) fn try_stream_direct_spw_channel(
             r.antenna1_id,
             r.antenna2_id,
         );
+        let s = base_s * oa_span + oa_idx;
         let sc = &dp.scopes[dp.flat_to_compact[s] as usize];
         panel_rows[sc.panel_idx] += 1;
         panel_entries[sc.panel_idx].push((r.row_index, sc.dd_slot, sc.local_group));
@@ -1219,5 +1290,66 @@ mod tests {
         for pair in slices.windows(2) {
             assert_eq!(pair[1].dd_base[&0], pair[0].scope_range.end);
         }
+    }
+
+    #[test]
+    fn finalize_direct_plan_keeps_spw_panels_contiguous_with_obs_array_span() {
+        let mut dims = ScopeDims::new(false, false, true);
+        for w in 0..3 {
+            dims.observe(w, 0, 0, 0, 1);
+        }
+        let layout = dims.layout().unwrap();
+        let oa_span = 3usize;
+        let mut scope_dd = vec![u32::MAX; layout.domain * oa_span];
+        for w in 0..3i32 {
+            let base = layout.encode(w, 0, 0, 0, 1);
+            for oa in 0..oa_span {
+                scope_dd[base * oa_span + oa] = w as u32;
+            }
+        }
+        let dd_info: Vec<Option<(i32, usize)>> = (0..3).map(|w| Some((w, 2))).collect();
+        let bins = vec![crate::msexplore::ChannelBin {
+            start: 0,
+            end: 1,
+            stride: 1,
+            ordinal: 0,
+            averaged: false,
+            selection: None,
+            selection_width: 1,
+        }];
+        let shapes: HashMap<usize, Shape> = (0..3usize)
+            .map(|w| {
+                (
+                    w,
+                    Shape {
+                        window: w as i32,
+                        nchan: 4,
+                        ncorr: 2,
+                        spectral: ChannelShape::build(bins.clone(), 4, None, w as i32, None, false)
+                            .unwrap(),
+                        correlations: vec![0, 1],
+                        corr_labels: vec!["XX".into(), "YY".into()],
+                        is_identity_layout: true,
+                    },
+                )
+            })
+            .collect();
+        let dp = finalize_direct_plan(
+            layout,
+            oa_span,
+            &scope_dd,
+            &dd_info,
+            &shapes,
+            DirectPlanShape {
+                mx_c: 2,
+                mx_k: 4,
+                iter_spw: true,
+                use_direct_single: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(dp.panels, vec![(0, 0..3), (1, 3..6), (2, 6..9)]);
+        assert!(dp.disjoint_panel_dds);
+        assert_eq!(dp.dd_meta, vec![(0, 3), (1, 3), (2, 3)]);
     }
 }

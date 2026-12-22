@@ -32,6 +32,68 @@ use self::fine_grid::{FineGrid, IntegralWidths};
 pub use self::prediction::{PlacedRow, PredictionScratch};
 use self::tabular::TabularAxis;
 pub use self::weights::{CubeWeightEvaluator, WeightSlots};
+
+/// Zero-contention per-chunk counters tracking which placement fast path
+/// emitted each sample (summed and logged once per major-cycle wave).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlaceStats {
+    /// Samples emitted by `place_iquv_fast` (register-resident linear cube).
+    pub iquv_fast: u64,
+    /// Rows that entered `place_iquv_fast`.
+    pub iquv_fast_rows: u64,
+    /// Rows that missed `place_iquv_fast` and used `emit_gen`.
+    pub linear_fallback_rows: u64,
+    /// Samples that dropped from `place_iquv_fast` to `emit_gen` for an uncached
+    /// cube-density `DirectCache` slot (`0`).
+    pub linear_partial_cache_samples: u64,
+    /// Samples emitted by `emit_gen`.
+    pub emit_gen: u64,
+    /// Samples emitted by `try_place_uniform` under `Sampling::Direct`.
+    pub direct_uniform: u64,
+    /// Samples emitted by `try_place_uniform` under `Sampling::Nearest`.
+    pub nearest_uniform: u64,
+    /// Samples emitted by the scalar `for_each_sample` fallback.
+    pub scalar_fallback: u64,
+    /// Linear-pair fallback rows with descending frequency order.
+    pub fallback_desc: u64,
+    /// Linear-pair fallback rows with a non-uniform CF.
+    pub fallback_non_uniform: u64,
+    /// Linear-pair fallback rows with non-`Whole` edge or off-grid weighting.
+    pub fallback_edge: u64,
+    /// Linear-pair fallback rows with `npol != 4`.
+    pub fallback_npol: u64,
+    /// Linear-pair fallback rows lacking stored/promoted cube weights and not natural.
+    pub fallback_no_stored: u64,
+}
+
+impl PlaceStats {
+    /// Add `other`'s counts into `self`.
+    pub fn merge(&mut self, other: Self) {
+        self.iquv_fast += other.iquv_fast;
+        self.iquv_fast_rows += other.iquv_fast_rows;
+        self.linear_fallback_rows += other.linear_fallback_rows;
+        self.linear_partial_cache_samples += other.linear_partial_cache_samples;
+        self.emit_gen += other.emit_gen;
+        self.direct_uniform += other.direct_uniform;
+        self.nearest_uniform += other.nearest_uniform;
+        self.scalar_fallback += other.scalar_fallback;
+        self.fallback_desc += other.fallback_desc;
+        self.fallback_non_uniform += other.fallback_non_uniform;
+        self.fallback_edge += other.fallback_edge;
+        self.fallback_npol += other.fallback_npol;
+        self.fallback_no_stored += other.fallback_no_stored;
+    }
+
+    /// Total placed samples counted across all paths.
+    #[must_use]
+    pub const fn total_samples(&self) -> u64 {
+        self.iquv_fast
+            + self.emit_gen
+            + self.direct_uniform
+            + self.nearest_uniform
+            + self.scalar_fallback
+    }
+}
 use crate::accumulator::PlaneRange;
 use crate::convolution::{CellHold, ConvolutionFunctionSet, GridEdge, RowContext};
 use crate::error::OperatorError;
@@ -878,6 +940,19 @@ impl SpectralResampler {
         weighting: &WeightingGeneration,
         row: &NativeRow<'_>,
         slots: Option<WeightSlots<'_>>,
+        sample: impl FnMut(Placement, &[Complex32], &[f32]),
+    ) -> Result<(), OperatorError> {
+        self.place_each_counted(operator, weighting, row, slots, None, sample)
+    }
+
+    /// [`Self::place_each`], adding per-path sample counts into `stats` when given.
+    pub fn place_each_counted(
+        &self,
+        operator: &MeasurementOperator,
+        weighting: &WeightingGeneration,
+        row: &NativeRow<'_>,
+        slots: Option<WeightSlots<'_>>,
+        stats: Option<&mut PlaceStats>,
         mut sample: impl FnMut(Placement, &[Complex32], &[f32]),
     ) -> Result<(), OperatorError> {
         self.place_with(
@@ -885,6 +960,7 @@ impl SpectralResampler {
             weighting,
             row,
             (false, slots),
+            stats,
             |placement, values, weights, _, _, _| {
                 sample(placement, values, weights);
             },
@@ -906,6 +982,21 @@ impl SpectralResampler {
         row: &NativeRow<'_>,
         first_cell: u32,
         slots: Option<WeightSlots<'_>>,
+        sample: impl FnMut(Placement, &[Complex32], &[f32], NativeSource),
+    ) -> Result<(), OperatorError> {
+        self.place_each_sourced_counted(operator, weighting, row, first_cell, slots, None, sample)
+    }
+
+    /// [`Self::place_each_sourced`], adding per-path sample counts into `stats` when given.
+    #[allow(clippy::too_many_arguments)]
+    pub fn place_each_sourced_counted(
+        &self,
+        operator: &MeasurementOperator,
+        weighting: &WeightingGeneration,
+        row: &NativeRow<'_>,
+        first_cell: u32,
+        slots: Option<WeightSlots<'_>>,
+        stats: Option<&mut PlaceStats>,
         mut sample: impl FnMut(Placement, &[Complex32], &[f32], NativeSource),
     ) -> Result<(), OperatorError> {
         self.place_with(
@@ -913,6 +1004,7 @@ impl SpectralResampler {
             weighting,
             row,
             (true, slots),
+            stats,
             |placement, values, weights, source, scale, _| {
                 sample(
                     placement,
@@ -934,6 +1026,7 @@ impl SpectralResampler {
         weighting: &WeightingGeneration,
         row: &NativeRow<'_>,
         (narrow_scale, slots): (bool, Option<WeightSlots<'_>>),
+        stats: Option<&mut PlaceStats>,
         mut sample: impl FnMut(Placement, &[Complex32], &[f32], Source, Complex32, f64),
     ) -> Result<(), OperatorError> {
         let npol = operator.polarization().correlations().len();
@@ -975,6 +1068,7 @@ impl SpectralResampler {
         let Some(mut placing) = RowPlacing::new(cf, geometry, row)? else {
             return Ok(());
         };
+        let mut fast_count = 0u64;
         if stored_cube.is_none()
             && self.try_place_uniform(
                 cf,
@@ -984,11 +1078,22 @@ impl SpectralResampler {
                 npol,
                 (narrow_scale, slots, density_axis.as_ref()),
                 &mut placing,
-                &mut sample,
+                &mut |p, v, w, src, sc, f| {
+                    fast_count += 1;
+                    sample(p, v, w, src, sc, f);
+                },
             )
         {
+            if let Some(stats) = stats {
+                if self.sampling == Sampling::Direct {
+                    stats.direct_uniform += fast_count;
+                } else {
+                    stats.nearest_uniform += fast_count;
+                }
+            }
             return Ok(());
         }
+        let mut scalar_count = 0u64;
         // A directly sampled row's slot per native channel; a cube-density
         // row's slot per nearest native channel (`cube_source_channel`).
         let direct_slots = match slots {
@@ -1087,8 +1192,12 @@ impl SpectralResampler {
                 };
                 weights[pol] = weight;
             }
+            scalar_count += 1;
             sample(placement, values, weights, source, scale, frequency_hz);
         });
+        if let Some(stats) = stats {
+            stats.scalar_fallback += scalar_count;
+        }
         Ok(())
     }
 

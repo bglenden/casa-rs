@@ -67,15 +67,54 @@ impl UniformBounds {
 
     #[inline]
     pub(super) fn locate_one(self, uvw: [f64; 3], freq_hz: f64) -> Option<(f64, f64, f64)> {
+        self.locate_one_xy(uvw, freq_hz)
+            .map(|(u, v, w, _, _)| (u, v, w))
+    }
+
+    /// Like [`Self::locate_one`], retaining the rounded grid anchor `(x, y)`
+    /// so callers can derive [`crate::geometry::CellLocation`] without calling
+    /// [`crate::geometry::GridGeometry::locate`] a second time.
+    #[inline]
+    pub(super) fn locate_one_xy(
+        self,
+        uvw: [f64; 3],
+        freq_hz: f64,
+    ) -> Option<(f64, f64, f64, i64, i64)> {
         let scale = freq_hz / SPEED_OF_LIGHT_M_PER_S;
         let u = uvw[0] * scale;
         let v = uvw[1] * scale;
         let rx = (u * self.sx + self.hnx).round();
         let ry = (v * self.sy + self.hny).round();
         if rx >= self.min_x && rx < self.max_x && ry >= self.min_y && ry < self.max_y {
-            Some((u, v, uvw[2] * scale))
+            Some((u, v, uvw[2] * scale, rx as i64, ry as i64))
         } else {
             None
+        }
+    }
+
+    /// Complete a [`crate::geometry::CellLocation`] from coordinates already
+    /// rounded by [`Self::locate_one_xy`] without re-computing the anchor.
+    #[allow(dead_code, reason = "ready for Wave 2B direct Metal ring fill bypass")]
+    #[inline]
+    pub(super) fn finish_cell(
+        self,
+        u: f64,
+        v: f64,
+        x: i64,
+        y: i64,
+        oversampling: u16,
+    ) -> crate::geometry::CellLocation {
+        let fine_centre = f64::from(crate::geometry::CellLocation::fine_centre(oversampling));
+        let ov = f64::from(oversampling);
+        let cx = u * self.sx + self.hnx;
+        let cy = v * self.sy + self.hny;
+        let ox = ((x as f64 - cx) * ov).round() + fine_centre;
+        let oy = ((y as f64 - cy) * ov).round() + fine_centre;
+        crate::geometry::CellLocation {
+            x,
+            y,
+            ox: ox as u16,
+            oy: oy as u16,
         }
     }
 
@@ -641,26 +680,27 @@ fn run_uniform_loop<const IS_NEAREST: bool, const HAS_DENSITY: bool>(
             );
         }
     }
-    for ch in rem_start..freqs.len() {
+    for (offset, &freq) in freqs[rem_start..].iter().enumerate() {
+        let ch = rem_start + offset;
         let (keep, cached) = load_cache_one(cache, row.flags, npol, ch);
         if !keep {
             continue;
         }
         let plane = if IS_NEAREST {
-            let Some(p) = axes.out.and_then(|ax| ax.nearest_channel(freqs[ch])) else {
+            let Some(p) = axes.out.and_then(|ax| ax.nearest_channel(freq)) else {
                 continue;
             };
             p
         } else {
             0
         };
-        let Some((u, v, w)) = bounds.locate_one(row.uvw_m, freqs[ch]) else {
+        let Some((u, v, w)) = bounds.locate_one(row.uvw_m, freq) else {
             continue;
         };
         let d_plane = if HAS_DENSITY && cached.is_none() {
             match axes.density {
                 Some(_) if axes.same_density_axis => Some(plane),
-                Some(dax) => dax.nearest_channel(freqs[ch]),
+                Some(dax) => dax.nearest_channel(freq),
                 None => None,
             }
         } else {

@@ -124,7 +124,7 @@ fn ref_place(
         }
         o
     };
-    r.place_with(op, wt, row, (true, slots), |p, v, ws, src, _, f| {
+    r.place_with(op, wt, row, (true, slots), None, |p, v, ws, src, _, f| {
         if bad {
             return;
         }
@@ -438,6 +438,50 @@ fn cube_density_direct_cache_matches_uncached_linear_pair_bitwise() {
     assert_eq!((ok_c, cached.len()), (ok_u, uncached.len()));
     assert!(!cached.is_empty());
     for (a, b) in cached.iter().zip(&uncached) {
+        assert_eq!(a.0, b.0);
+        assert_eq!(
+            a.1.iter()
+                .map(|z| (z.re.to_bits(), z.im.to_bits()))
+                .collect::<Vec<_>>(),
+            b.1.iter()
+                .map(|z| (z.re.to_bits(), z.im.to_bits()))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            a.2.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            b.2.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(a.3, b.3);
+    }
+
+    // Partial cube DirectCache (edge + interior unflagged slots cleared to 0,
+    // mimicking pass-1 RFI-adjacent or LSRK-shifted unvisited channels) must
+    // still enter `place_iquv_fast` and match uncached output bitwise.
+    slots[0].store(0, Ordering::Relaxed);
+    slots[30].store(0, Ordering::Relaxed);
+    slots[channels - 1].store(0, Ordering::Relaxed);
+    let mut partial = Vec::new();
+    let mut stats = PlaceStats::default();
+    let ok_p = res
+        .place_each_linear_pair_counted(
+            &op,
+            &wt,
+            &row,
+            win,
+            Some(WeightSlots::DirectCache {
+                slots: &slots,
+                filled: true,
+            }),
+            Some(&mut stats),
+            |p, v, w, l| partial.push((p, v.to_vec(), w.to_vec(), l)),
+        )
+        .unwrap();
+    assert_eq!((ok_p, partial.len()), (ok_u, uncached.len()));
+    assert_eq!(stats.iquv_fast_rows, 1);
+    assert_eq!(stats.linear_fallback_rows, 0);
+    assert!(stats.iquv_fast > 0);
+    assert!(stats.linear_partial_cache_samples > 0);
+    for (a, b) in partial.iter().zip(&uncached) {
         assert_eq!(a.0, b.0);
         assert_eq!(
             a.1.iter()

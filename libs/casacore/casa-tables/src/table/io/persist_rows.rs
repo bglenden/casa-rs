@@ -314,6 +314,70 @@ impl<'a> TablePatch<'a> {
         )
     }
 
+    /// Directly patch whole 2-D `Bool` cells for `rows` with one constant boolean
+    /// value without allocating an unpacked `Vec<bool>` grid.
+    ///
+    /// Returns `Ok(false)` when the destination or table state requires `save_selected_rows`.
+    pub fn patch_tiled_bool_constant(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        value: bool,
+    ) -> Result<bool, TableError> {
+        self.table.patch_tiled_bool_with_in_place(
+            column,
+            rows,
+            cell_shape,
+            self.write_lock,
+            self.max_run_bytes,
+            |prepared| prepared.apply_constant(value),
+        )
+    }
+
+    /// Directly patch whole 2-D `Bool` cells for `rows` with one constant boolean
+    /// per row (`row_values.len() == rows.len()`).
+    ///
+    /// Returns `Ok(false)` when the destination or table state requires `save_selected_rows`.
+    pub fn patch_tiled_bool_row_constants(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        row_values: &[bool],
+    ) -> Result<bool, TableError> {
+        self.table.patch_tiled_bool_with_in_place(
+            column,
+            rows,
+            cell_shape,
+            self.write_lock,
+            self.max_run_bytes,
+            |prepared| prepared.apply_row_constants(row_values),
+        )
+    }
+
+    /// Directly patch whole 2-D `Bool` cells for `rows` from LSB-first packed bits
+    /// (`[row][row_bytes]`, where `row_bytes == (cell_shape[0] * cell_shape[1]).div_ceil(8)`).
+    ///
+    /// Returns `Ok(false)` when the destination or table state requires `save_selected_rows`.
+    pub fn patch_tiled_bool_packed_bits(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        row_bytes: usize,
+        bytes: &[u8],
+    ) -> Result<bool, TableError> {
+        self.table.patch_tiled_bool_with_in_place(
+            column,
+            rows,
+            cell_shape,
+            self.write_lock,
+            self.max_run_bytes,
+            |prepared| prepared.apply_packed_bits(row_bytes, bytes),
+        )
+    }
+
     /// Directly patch whole 1-D `Float32` cells for `rows` in `[row][element]` order.
     ///
     /// Returns `Ok(false)` when the destination or table state requires `save_selected_rows`.
@@ -866,6 +930,27 @@ impl Table {
         lock: Option<&crate::TableWriteLock>,
         max_run_bytes: usize,
     ) -> Result<bool, TableError> {
+        self.patch_tiled_bool_with_in_place(
+            column,
+            rows,
+            cell_shape,
+            lock,
+            max_run_bytes,
+            |prepared| prepared.apply_slice(values),
+        )
+    }
+
+    pub(crate) fn patch_tiled_bool_with_in_place(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        lock: Option<&crate::TableWriteLock>,
+        max_run_bytes: usize,
+        apply: impl FnOnce(
+            crate::storage::tiled_stman::PreparedTiledBoolRowsPatch,
+        ) -> Result<(), crate::storage::StorageError>,
+    ) -> Result<bool, TableError> {
         self.require_column(column)?;
         self.validate_unique_selected_rows(rows.iter().copied(), rows.len())?;
         self.patch_single_column_tiled_in_place(
@@ -883,7 +968,7 @@ impl Table {
                     max_run_bytes,
                 )
             },
-            |prepared| prepared.apply_slice(values),
+            apply,
         )
     }
 

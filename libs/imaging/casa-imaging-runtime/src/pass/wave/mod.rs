@@ -33,8 +33,8 @@ use std::time::Duration;
 use casa_imaging_metal::{CommandToken, DeviceKernels, MetalBackend};
 use casa_imaging_operator::{
     ConvolutionFunctionSet, CpuBackend, DeviceNativeCells, GridAccumulator, GridBackend,
-    GridPrecision, Mode, NativeModel, NormalImages, PlaneRange, PreparedModelGrids, SampleBlock,
-    Work,
+    GridPrecision, Mode, NativeModel, NormalImages, PlaceStats, PlaneRange, PreparedModelGrids,
+    SampleBlock, Work,
 };
 use num_complex::Complex32;
 
@@ -1034,6 +1034,28 @@ where
             for (index, backend) in prediction.take_metal_predictors().into_iter().enumerate() {
                 cache.put_predictor(index, backend)?;
             }
+        }
+        let mut place_stats = PlaceStats::default();
+        for chunk in &chunks {
+            place_stats.merge(chunk.place_stats);
+        }
+        if place_stats.total_samples() > 0 {
+            tracing::info!(
+                iquv_fast = place_stats.iquv_fast,
+                iquv_fast_rows = place_stats.iquv_fast_rows,
+                linear_fallback_rows = place_stats.linear_fallback_rows,
+                linear_partial_cache_samples = place_stats.linear_partial_cache_samples,
+                emit_gen = place_stats.emit_gen,
+                direct_uniform = place_stats.direct_uniform,
+                nearest_uniform = place_stats.nearest_uniform,
+                scalar_fallback = place_stats.scalar_fallback,
+                fallback_desc = place_stats.fallback_desc,
+                fallback_non_uniform = place_stats.fallback_non_uniform,
+                fallback_edge = place_stats.fallback_edge,
+                fallback_npol = place_stats.fallback_npol,
+                fallback_no_stored = place_stats.fallback_no_stored,
+                "placement path counts"
+            );
         }
         drop((
             chunks,

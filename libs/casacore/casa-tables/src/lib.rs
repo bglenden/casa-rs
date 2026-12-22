@@ -316,7 +316,7 @@ pub use table::{
     ColumnOverride, ColumnOverrides, CompressedComplexArray, DataManagerKind, EncodedArrayAppend,
     EndianFormat, GeneratedArrayColumn, GeneratedArrayValueRun, GeneratedScalarColumn,
     GeneratedScalarValueRun, IncrementalCorruption, IncrementalLayoutCheck, ManagerAddition,
-    PlainReferenceRead, PreparedRowAppender, PreparedTableEdit, PreparedTableRow,
+    PackedBoolBits2D, PlainReferenceRead, PreparedRowAppender, PreparedTableEdit, PreparedTableRow,
     PreparedTableRowMut, QueryResult, RecordAppendOptions, RecordColumnCell, RecordColumnIter,
     RequiredScalarColumnDestination, RequiredScalarColumnValues, RequiredScalarColumnValuesMut,
     RowRange, STREAMING_SCALAR_COLUMN_BUFFER_BYTES, SelectedArray1DCells, SelectedArray1DCellsMut,

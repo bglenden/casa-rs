@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use super::*;
-use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 
 impl<'lock> MeasurementSetWriteSession<'lock> {
     /// Start the physical column writers described by `plan`.
@@ -1170,6 +1169,25 @@ fn configure_direct_patch<'a>(
     }
 }
 
+fn push_fallback_arrays(
+    fallback: &mut Vec<MeasurementSetMutationColumnBatch>,
+    name: String,
+    values: MeasurementSetMutationColumnValues,
+) {
+    let arrays = values
+        .into_values()
+        .into_iter()
+        .map(|value| match value {
+            Value::Array(array) => array,
+            _ => unreachable!("packed array fallback produces array values"),
+        })
+        .collect();
+    fallback.push(MeasurementSetMutationColumnBatch {
+        name,
+        values: MeasurementSetMutationColumnValues::Arrays(arrays),
+    });
+}
+
 fn write_direct_tiled_mutation_columns(
     measurement_set: &mut MeasurementSet,
     guard: &TableWriteLock,
@@ -1179,163 +1197,96 @@ fn write_direct_tiled_mutation_columns(
 ) -> Result<Vec<MeasurementSetMutationColumnBatch>, MeasurementSetWriteError> {
     let mut fallback = Vec::new();
     for column in columns {
-        match column.values {
+        let name = column.name;
+        let values = column.values;
+        let applied = match &values {
             MeasurementSetMutationColumnValues::Complex32Grid { cell_shape, values } => {
-                let applied = measurement_set
+                measurement_set
                     .main_table_mut()
                     .prepare_patch()
                     .and_then(|patch| {
                         configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
-                            .patch_tiled_complex32_rows(
-                                &column.name,
-                                row_indices,
-                                cell_shape,
-                                &values,
-                            )
+                            .patch_tiled_complex32_rows(&name, row_indices, *cell_shape, values)
                     })
-                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                if !applied {
-                    let samples = cell_shape[0] * cell_shape[1];
-                    let shape = IxDyn(&cell_shape).f();
-                    let arrays = values
-                        .chunks_exact(samples)
-                        .map(|row| {
-                            ArrayValue::Complex32(
-                                ArrayD::from_shape_vec(shape.clone(), row.to_vec())
-                                    .expect("validated Complex32Grid row length"),
-                            )
-                        })
-                        .collect();
-                    fallback.push(MeasurementSetMutationColumnBatch {
-                        name: column.name,
-                        values: MeasurementSetMutationColumnValues::Arrays(arrays),
-                    });
-                }
             }
             MeasurementSetMutationColumnValues::Complex32Constant {
-                cell_shape,
-                value,
-                row_count,
-            } => {
-                let applied = measurement_set
-                    .main_table_mut()
-                    .prepare_patch()
-                    .and_then(|patch| {
-                        configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
-                            .patch_tiled_complex32_constant(
-                                &column.name,
-                                row_indices,
-                                cell_shape,
-                                value,
-                            )
-                    })
-                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                if !applied {
-                    let samples = cell_shape[0] * cell_shape[1];
-                    let cell = ArrayValue::Complex32(
-                        ArrayD::from_shape_vec(IxDyn(&cell_shape).f(), vec![value; samples])
-                            .expect("validated Complex32Constant shape"),
-                    );
-                    fallback.push(MeasurementSetMutationColumnBatch {
-                        name: column.name,
-                        values: MeasurementSetMutationColumnValues::Arrays(vec![cell; row_count]),
-                    });
-                }
-            }
+                cell_shape, value, ..
+            } => measurement_set
+                .main_table_mut()
+                .prepare_patch()
+                .and_then(|patch| {
+                    configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
+                        .patch_tiled_complex32_constant(&name, row_indices, *cell_shape, *value)
+                }),
             MeasurementSetMutationColumnValues::Float32Grid { cell_shape, values } => {
-                let applied = measurement_set
+                measurement_set
                     .main_table_mut()
                     .prepare_patch()
                     .and_then(|patch| {
                         configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
-                            .patch_tiled_float32_rows(
-                                &column.name,
-                                row_indices,
-                                cell_shape,
-                                &values,
-                            )
+                            .patch_tiled_float32_rows(&name, row_indices, *cell_shape, values)
                     })
-                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                if !applied {
-                    let samples = cell_shape[0] * cell_shape[1];
-                    let shape = IxDyn(&cell_shape).f();
-                    let arrays = values
-                        .chunks_exact(samples)
-                        .map(|row| {
-                            ArrayValue::Float32(
-                                ArrayD::from_shape_vec(shape.clone(), row.to_vec())
-                                    .expect("validated Float32Grid row length"),
-                            )
-                        })
-                        .collect();
-                    fallback.push(MeasurementSetMutationColumnBatch {
-                        name: column.name,
-                        values: MeasurementSetMutationColumnValues::Arrays(arrays),
-                    });
-                }
             }
-            MeasurementSetMutationColumnValues::BoolGrid { cell_shape, values } => {
-                let applied = measurement_set
-                    .main_table_mut()
-                    .prepare_patch()
-                    .and_then(|patch| {
-                        configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
-                            .patch_tiled_bool_rows(&column.name, row_indices, cell_shape, &values)
-                    })
-                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                if !applied {
-                    let samples = cell_shape[0] * cell_shape[1];
-                    let shape = IxDyn(&cell_shape).f();
-                    let arrays = values
-                        .chunks_exact(samples)
-                        .map(|row| {
-                            ArrayValue::Bool(
-                                ArrayD::from_shape_vec(shape.clone(), row.to_vec())
-                                    .expect("validated BoolGrid row length"),
-                            )
-                        })
-                        .collect();
-                    fallback.push(MeasurementSetMutationColumnBatch {
-                        name: column.name,
-                        values: MeasurementSetMutationColumnValues::Arrays(arrays),
-                    });
-                }
-            }
+            MeasurementSetMutationColumnValues::BoolGrid { cell_shape, values } => measurement_set
+                .main_table_mut()
+                .prepare_patch()
+                .and_then(|patch| {
+                    configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
+                        .patch_tiled_bool_rows(&name, row_indices, *cell_shape, values)
+                }),
+            MeasurementSetMutationColumnValues::BoolConstant {
+                cell_shape, value, ..
+            } => measurement_set
+                .main_table_mut()
+                .prepare_patch()
+                .and_then(|patch| {
+                    configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
+                        .patch_tiled_bool_constant(&name, row_indices, *cell_shape, *value)
+                }),
+            MeasurementSetMutationColumnValues::BoolRowConstants {
+                cell_shape,
+                row_values,
+            } => measurement_set
+                .main_table_mut()
+                .prepare_patch()
+                .and_then(|patch| {
+                    configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
+                        .patch_tiled_bool_row_constants(&name, row_indices, *cell_shape, row_values)
+                }),
+            MeasurementSetMutationColumnValues::BoolPackedGrid {
+                cell_shape,
+                row_bytes,
+                bytes,
+            } => measurement_set
+                .main_table_mut()
+                .prepare_patch()
+                .and_then(|patch| {
+                    configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
+                        .patch_tiled_bool_packed_bits(
+                            &name,
+                            row_indices,
+                            *cell_shape,
+                            *row_bytes,
+                            bytes,
+                        )
+                }),
             MeasurementSetMutationColumnValues::Float32Vec1D { cell_len, values } => {
-                let applied = measurement_set
+                measurement_set
                     .main_table_mut()
                     .prepare_patch()
                     .and_then(|patch| {
                         configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
-                            .patch_tiled_float32_vec1d_rows(
-                                &column.name,
-                                row_indices,
-                                cell_len,
-                                &values,
-                            )
+                            .patch_tiled_float32_vec1d_rows(&name, row_indices, *cell_len, values)
                     })
-                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                if !applied {
-                    let shape = IxDyn(&[cell_len]).f();
-                    let arrays = values
-                        .chunks_exact(cell_len)
-                        .map(|row| {
-                            ArrayValue::Float32(
-                                ArrayD::from_shape_vec(shape.clone(), row.to_vec())
-                                    .expect("validated Float32Vec1D row length"),
-                            )
-                        })
-                        .collect();
-                    fallback.push(MeasurementSetMutationColumnBatch {
-                        name: column.name,
-                        values: MeasurementSetMutationColumnValues::Arrays(arrays),
-                    });
-                }
             }
-            other => fallback.push(MeasurementSetMutationColumnBatch {
-                name: column.name,
-                values: other,
-            }),
+            _ => {
+                fallback.push(MeasurementSetMutationColumnBatch { name, values });
+                continue;
+            }
+        }
+        .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+        if !applied {
+            push_fallback_arrays(&mut fallback, name, values);
         }
     }
     Ok(fallback)
@@ -1390,6 +1341,9 @@ fn write_fallback_mutation_columns(
             | MeasurementSetMutationColumnValues::Complex32Constant { .. }
             | MeasurementSetMutationColumnValues::Float32Grid { .. }
             | MeasurementSetMutationColumnValues::BoolGrid { .. }
+            | MeasurementSetMutationColumnValues::BoolConstant { .. }
+            | MeasurementSetMutationColumnValues::BoolRowConstants { .. }
+            | MeasurementSetMutationColumnValues::BoolPackedGrid { .. }
             | MeasurementSetMutationColumnValues::Float32Vec1D { .. } => {
                 unreachable!("direct packed tiled columns already resolved")
             }

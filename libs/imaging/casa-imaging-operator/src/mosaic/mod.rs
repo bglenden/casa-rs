@@ -911,8 +911,7 @@ impl MosaicScreens {
                 resampled * resampled * (2 * size_of::<Complex32>() + 2 * size_of::<f32>())
                     + scaled * scaled * size_of::<Complex32>();
         }
-        let records =
-            kinds as usize * self.cell_count * pair_planes(self.dishes) * size_of::<DenseCell>();
+        let records = kinds * self.cell_count * pair_planes(self.dishes) * size_of::<DenseCell>();
         cells + (transients + records) as u64 + ImageCorrection::bytes(self.grid)
     }
 

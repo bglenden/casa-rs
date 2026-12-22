@@ -102,6 +102,13 @@ impl StagedRows {
                     let repeated = vec![value; cell_elems];
                     write_values(writer, &repeated, encode_scratch, encode_complex32)?;
                 }
+                MeasurementSetMutationColumnValues::BoolConstant { .. }
+                | MeasurementSetMutationColumnValues::BoolRowConstants { .. }
+                | MeasurementSetMutationColumnValues::BoolPackedGrid { .. } => {
+                    return Err(invalid(
+                        "staged packed bool mutation is not supported by applycal spool",
+                    ));
+                }
                 MeasurementSetMutationColumnValues::Scalars(_) => {
                     return Err(invalid("expected staged array column"));
                 }
@@ -377,6 +384,9 @@ fn reserve_column_values(values: &mut MeasurementSetMutationColumnValues, extra_
             }
         }
         MeasurementSetMutationColumnValues::Complex32Constant { .. }
+        | MeasurementSetMutationColumnValues::BoolConstant { .. }
+        | MeasurementSetMutationColumnValues::BoolRowConstants { .. }
+        | MeasurementSetMutationColumnValues::BoolPackedGrid { .. }
         | MeasurementSetMutationColumnValues::Scalars(_) => {}
     }
 }

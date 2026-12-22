@@ -699,11 +699,9 @@ impl FastArrayPath {
         let inputs = HanningNoiseInputs {
             scalar_weight,
             scalar_sigma,
-            weight_spec: self
-                .read_weight_spec
+            weight_spec: (self.read_weight_spec && self.front.has_weight_spec)
                 .then_some(self.front.weight_spec_in.as_slice()),
-            sigma_spec: self
-                .read_sigma_spec
+            sigma_spec: (self.read_sigma_spec && self.front.has_sigma_spec)
                 .then_some(self.front.sigma_spec_in.as_slice()),
             flags: &self.front.flag_in,
             bins,
@@ -1216,9 +1214,9 @@ impl FastArrayPath {
                 fast_hanning::build_unaveraged_spectra(
                     w_slice,
                     s_slice,
-                    self.read_weight_spec
+                    (self.read_weight_spec && self.front.has_weight_spec)
                         .then_some(self.front.weight_spec_in.as_slice()),
-                    self.read_sigma_spec
+                    (self.read_sigma_spec && self.front.has_sigma_spec)
                         .then_some(self.front.sigma_spec_in.as_slice()),
                     bins,
                     corr_axes,
@@ -1252,13 +1250,13 @@ impl FastArrayPath {
         for (id, has_source, input, output) in [
             (
                 self.write_weight_spec,
-                self.read_weight_spec,
+                self.read_weight_spec && self.front.has_weight_spec,
                 &self.front.weight_spec_in,
                 &mut self.weight_spec_out,
             ),
             (
                 self.write_sigma_spec,
-                self.read_sigma_spec,
+                self.read_sigma_spec && self.front.has_sigma_spec,
                 &self.front.sigma_spec_in,
                 &mut self.sigma_spec_out,
             ),

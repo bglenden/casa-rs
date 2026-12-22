@@ -51,6 +51,13 @@ pub(super) fn adaptive_flag_scan_block_rows(n_corr: usize, n_chan: usize) -> usi
     ((32 * 1024 * 1024) / row_bytes).clamp(TILE_SCAN_BLOCK_ROWS, 131_072)
 }
 
+/// Choose a 1-bit packed flag scan chunk size near ~32 MiB of packed bytes
+/// (256 MiB of logical flags) within `[TILE_SCAN_BLOCK_ROWS, 262_144]`.
+pub(super) fn adaptive_flag_bits_scan_block_rows(n_corr: usize, n_chan: usize) -> usize {
+    let row_bytes = n_corr.saturating_mul(n_chan).div_ceil(8).max(1);
+    ((32 * 1024 * 1024) / row_bytes).clamp(TILE_SCAN_BLOCK_ROWS, 262_144)
+}
+
 /// Count `true` entries in a `bool` slice using word-level byte summation.
 #[inline]
 pub(super) fn count_true_bools(flags: &[bool]) -> usize {
@@ -774,6 +781,20 @@ impl<'a> PackedFlagBlock<'a> {
     pub(super) fn flag(&self, row_slot: usize, corr: usize, chan: usize) -> bool {
         self.flags[(row_slot * self.n_chan + chan) * self.n_corr + corr]
     }
+}
+
+pub(super) fn read_packed_flag_bits_block(
+    table: &Table,
+    rows: &[usize],
+    path: &str,
+) -> Result<Option<casa_tables::PackedBoolBits2D>, FlaggingError> {
+    table
+        .column_accessor(FLAG_COLUMN)
+        .and_then(|acc| acc.read_packed_bool_bits_uncached(rows))
+        .map_err(|e| FlaggingError::MutateFlags {
+            path: path.to_string(),
+            reason: format!("read packed {FLAG_COLUMN} bits: {e}"),
+        })
 }
 
 pub(super) fn read_packed_flag_block(

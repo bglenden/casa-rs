@@ -17,9 +17,15 @@ pub const DEFAULT_TILE_DIM: u32 = 256;
 /// activates (`32 MiB`, keeping SLC-resident grids on the untiled path).
 pub const DEFAULT_TILE_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
 
-/// Default active grid byte budget per concurrent UV-tile wave (`5 MiB`,
-/// leaving headroom inside Apple M4's ~8 MiB SLC).
-pub const DEFAULT_SLC_WAVE_BYTES: u64 = 5 * 1024 * 1024;
+/// Default active grid byte budget per concurrent UV-tile wave (`u64::MAX` =
+/// zero inter-tile barriers).
+///
+/// Spatially disjoint UV tiles never touch the same grid cell, so barriers
+/// between tile waves are only an SLC hint. Gate 0 M14 Wave 2A on Apple M4
+/// measured `t256_wMAX` (`0` barriers) `-17.5% to -18.6%` faster on `MC1`
+/// (`SpreadDataPsf`) and `-5.9% to -7.0%` faster on `MC2` (`Residual`) vs
+/// `5 MiB` (`wave_tiles = 2`) while preserving tile-ordered SLC locality.
+pub const DEFAULT_SLC_WAVE_BYTES: u64 = u64::MAX;
 
 /// Default minimum sample count in a large-support table bucket before
 /// splitting into up to 25 `(table, oy * fine_rows + ox)` sub-buckets.
@@ -109,6 +115,7 @@ pub(super) struct TileScratch {
     sub_write: Vec<usize>,
     sub_bins: Vec<u32>,
     sub_ramp: Vec<usize>,
+    tmp_buckets: Vec<Bucket>,
 }
 
 impl TileScratch {
@@ -127,6 +134,7 @@ impl TileScratch {
             sub_write: Vec::new(),
             sub_bins: Vec::new(),
             sub_ramp: Vec::new(),
+            tmp_buckets: Vec::new(),
         }
     }
 }
@@ -142,6 +150,12 @@ pub(super) fn fine_rows_for_table(t: TableRecord) -> usize {
 
 /// Maximum `threadgroup` bytes needed to cache `t`'s dense complex taps for one
 /// SIMD group (`16`-byte aligned), or `None` when caching is ineligible.
+///
+/// Caps total per-SIMD-group TG memory at `max_tg_bytes / 16` (`2 KiB` per
+/// SIMD group / `8 KiB` per 4-SIMD-group threadgroup on Apple M4's `32 KiB`
+/// limit), guaranteeing `samples_per_group == 4` and >= 4 resident threadgroups
+/// per core. Gate 0 M14 Wave 2A measured `1.19–4.37×` regressions above `~2 KiB`
+/// (`31²–63²`), vs `0.73×` at `11²` cold mosaic and `0.92×` at `15²` `3c129`.
 #[inline]
 pub(super) fn tap_cache_bytes(
     t: TableRecord,
@@ -176,7 +190,8 @@ pub(super) fn tap_cache_bytes(
     } else {
         super::SIMD_SPREAD_STATE_BYTES
     };
-    if tap_bytes + ramp_bytes + state_bytes > max_tg_bytes {
+    let per_simd_budget = max_tg_bytes / 16;
+    if tap_bytes + ramp_bytes + state_bytes > per_simd_budget {
         return None;
     }
     Some((stride_elems, tap_bytes))
@@ -357,10 +372,13 @@ impl TileConfig {
             let terms = u64::from(self.active_terms + self.psf_active_terms);
             tile_cells * u64::from(self.gpols) * terms * 8
         };
+        if self.tuning.slc_wave_bytes == u64::MAX {
+            return usize::MAX;
+        }
         self.tuning
             .slc_wave_bytes
             .checked_div(lo_bytes)
-            .map_or(1, |n| n.clamp(1, 8) as usize)
+            .map_or(1, |n| n.max(1).min(usize::MAX as u64) as usize)
     }
 }
 
@@ -471,7 +489,7 @@ pub(super) fn build_tile_plan(
     };
     let num_tables = tables.len();
     let total_bins = 2 + num_tables;
-    let mut tmp_buckets = Vec::new();
+    let mut tmp_buckets = std::mem::take(&mut scratch.tmp_buckets);
     let mut tile_indices = std::mem::take(&mut scratch.tile_indices);
     for tid in 0..num_tiles {
         let len = scratch.tile_counts[tid];
@@ -483,6 +501,7 @@ pub(super) fn build_tile_plan(
         let ty = (tid / tiles_x) as u32;
         let clip_low = [tx * tile_dim, ty * tile_dim];
         let clip_high = [((tx + 1) * tile_dim).min(nx), ((ty + 1) * tile_dim).min(ny)];
+        tmp_buckets.clear();
         sub_bucket_tile(
             records,
             tables,
@@ -506,6 +525,7 @@ pub(super) fn build_tile_plan(
             });
         }
     }
+    scratch.tmp_buckets = tmp_buckets;
     scratch.tile_indices = tile_indices;
     plan.active = !plan.buckets.is_empty();
     plan.wave_tiles = cfg.wave_tiles();
@@ -787,4 +807,59 @@ pub(super) fn build_anchor_predict_buckets(
 #[must_use]
 pub const fn uv_tile_order_max_bytes() -> u64 {
     (crate::RING * crate::MAX_SUB * 4 * size_of::<u32>()) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dense_table(support: u16) -> TableRecord {
+        TableRecord {
+            offset: 0,
+            support: [support, support],
+            oversampling: 4,
+            mueller_planes: 1,
+            dense: 1,
+        }
+    }
+
+    #[test]
+    fn tap_cache_bytes_enforces_quarter_tg_occupancy_cap() {
+        let max_tg = 32 * 1024;
+        assert!(tap_cache_bytes(dense_table(11), true, true, max_tg).is_some());
+        assert!(tap_cache_bytes(dense_table(11), false, true, max_tg).is_some());
+        assert!(tap_cache_bytes(dense_table(15), true, false, max_tg).is_some());
+        assert!(tap_cache_bytes(dense_table(15), true, true, max_tg).is_some());
+        for sup in [17, 25, 31, 33, 45, 47, 63, 65] {
+            assert!(
+                tap_cache_bytes(dense_table(sup), true, false, max_tg).is_none(),
+                "sup={sup} must stay uncached to preserve spg=4 occupancy"
+            );
+        }
+    }
+
+    #[test]
+    fn wave_tiles_unbounded_when_slc_wave_bytes_is_max() {
+        let cfg = TileConfig {
+            kernel: super::super::Kernel::SpreadDataPsf,
+            tile_shape: [2971, 5833],
+            planes: 1,
+            gpols: 1,
+            active_terms: 2,
+            psf_active_terms: 3,
+            all_separable: false,
+            is_ilv46: true,
+            tuning: MetalTuning::default(),
+            write_residual: false,
+        };
+        assert_eq!(cfg.wave_tiles(), usize::MAX);
+        let limited = TileConfig {
+            tuning: MetalTuning {
+                slc_wave_bytes: 5 * 1024 * 1024,
+                ..MetalTuning::default()
+            },
+            ..cfg
+        };
+        assert_eq!(limited.wave_tiles(), 2);
+    }
 }

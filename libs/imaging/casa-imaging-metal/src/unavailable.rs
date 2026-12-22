@@ -65,7 +65,7 @@ impl Default for MetalTuning {
         Self {
             tile_dim: 256,
             tile_threshold_bytes: 32 * 1024 * 1024,
-            slc_wave_bytes: 5 * 1024 * 1024,
+            slc_wave_bytes: u64::MAX,
             fine_bucket_min_len: 4096,
             enable_cache_tap: true,
             enable_ilv46: true,

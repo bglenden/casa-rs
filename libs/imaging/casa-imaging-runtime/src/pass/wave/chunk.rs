@@ -5,7 +5,9 @@
 use std::ops::Range;
 
 use casa_imaging_metal::LinearCubePair;
-use casa_imaging_operator::{CpuBackend, HermitianSymmetry, KernelNormalisation, SampleBuffer};
+use casa_imaging_operator::{
+    CpuBackend, HermitianSymmetry, KernelNormalisation, PlaceStats, SampleBuffer,
+};
 use num_complex::Complex32;
 
 use super::CHUNKS_PER_WORKER;
@@ -65,6 +67,8 @@ pub(super) struct Chunk {
     /// placed samples than unflagged channels, or direct rows whose
     /// `prediction_key` differs from `key`).
     pub(super) missed_rows: Vec<usize>,
+    /// Cumulative placement path counts across the wave for this chunk.
+    pub(super) place_stats: PlaceStats,
 }
 
 /// The largest chunk of a wave over blocks of `block`: at most
@@ -252,6 +256,7 @@ impl Chunk {
             partial_flag_cells: Vec::with_capacity(shape.partial_flag_capacity()),
             partial_flag_overflow: false,
             missed_rows: Vec::new(),
+            place_stats: PlaceStats::default(),
         }
     }
 

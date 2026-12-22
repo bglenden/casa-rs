@@ -105,7 +105,7 @@ impl ConvolutionFunctionSet for Spheroidal {
 
 /// One fractional-offset row per fine offset `o ∈ 0..=oversampling`, each
 /// normalised to unit sum so `sumwt = ΣW` exactly.
-fn build_rows() -> Vec<f32> {
+pub(super) fn build_rows() -> Vec<f32> {
     let oversampling = i64::from(SPHEROIDAL_OVERSAMPLING);
     let taps = SPHEROIDAL_SUPPORT as usize;
     let mut rows = Vec::with_capacity((oversampling as usize + 1) * taps);

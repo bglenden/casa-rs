@@ -284,6 +284,31 @@ fn push_direct_single_slice(
     contributed
 }
 
+fn push_direct_single_scalar_corr(
+    dst: &mut [TimeSum32],
+    d_row: &[Complex32],
+    f_row: &[bool],
+    len: usize,
+    weights: &[f32],
+    n_corr: usize,
+) -> bool {
+    match n_corr {
+        1 => {
+            let w0 = weights[0];
+            push_direct_single_slice(dst, d_row, f_row, len, |_| w0)
+        }
+        2 => {
+            let w = [weights[0], weights[1]];
+            push_direct_single_slice(dst, d_row, f_row, len, |idx| w[idx & 1])
+        }
+        4 => {
+            let w = [weights[0], weights[1], weights[2], weights[3]];
+            push_direct_single_slice(dst, d_row, f_row, len, |idx| w[idx & 3])
+        }
+        _ => push_direct_single_slice(dst, d_row, f_row, len, |idx| weights[idx % n_corr]),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn push_direct_single_identity_row(
     dst: &mut [TimeSum32],
@@ -305,13 +330,13 @@ pub(super) fn push_direct_single_identity_row(
             push_direct_single_slice(dst, d_row, f_row, len, |idx| ws[idx])
         }
         (WeightKind::Calibrated, None, _) if n_corr > 0 => {
-            push_direct_single_slice(dst, d_row, f_row, len, |idx| cal[idx % n_corr])
+            push_direct_single_scalar_corr(dst, d_row, f_row, len, cal, n_corr)
         }
         (WeightKind::Observed, _, Some(ss)) => {
             push_direct_single_slice(dst, d_row, f_row, len, |idx| weight_from_sigma(ss[idx]))
         }
         (WeightKind::Observed, _, None) if n_corr > 0 => {
-            push_direct_single_slice(dst, d_row, f_row, len, |idx| obs[idx % n_corr])
+            push_direct_single_scalar_corr(dst, d_row, f_row, len, obs, n_corr)
         }
         _ => false,
     }

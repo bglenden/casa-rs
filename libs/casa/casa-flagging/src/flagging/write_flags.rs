@@ -252,15 +252,31 @@ fn dedup_rows_cow(selected_rows: &[usize]) -> Cow<'_, [usize]> {
     }
 }
 
-type PackedFlagSubblock = (Vec<usize>, ArrayD<bool>);
+enum PackedFlagData {
+    Bits(casa_tables::PackedBoolBits2D),
+    Bool(ArrayD<bool>),
+}
+
+type PackedFlagSubblock = (Vec<usize>, PackedFlagData);
+
+fn read_single_packed_flag_block(
+    table: &Table,
+    rows: &[usize],
+    path: &str,
+) -> Result<Option<PackedFlagData>, FlaggingError> {
+    if let Some(bits) = tile_scan::read_packed_flag_bits_block(table, rows, path)? {
+        return Ok(Some(PackedFlagData::Bits(bits)));
+    }
+    Ok(tile_scan::read_packed_flag_block(table, rows, path)?.map(PackedFlagData::Bool))
+}
 
 fn read_flag_rows_packed(
     table: &Table,
     rows: &[usize],
     path: &str,
 ) -> Result<Option<Vec<PackedFlagSubblock>>, FlaggingError> {
-    if let Some(arr) = tile_scan::read_packed_flag_block(table, rows, path)? {
-        return Ok(Some(vec![(rows.to_vec(), arr)]));
+    if let Some(data) = read_single_packed_flag_block(table, rows, path)? {
+        return Ok(Some(vec![(rows.to_vec(), data)]));
     }
     let ddids = match load_i32_cells(table, rows, "DATA_DESC_ID", path) {
         Ok(ids) => ids,
@@ -275,10 +291,10 @@ fn read_flag_rows_packed(
     }
     let mut out = Vec::with_capacity(by_ddid.len());
     for sub_rows in by_ddid.into_values() {
-        let Some(arr) = tile_scan::read_packed_flag_block(table, &sub_rows, path)? else {
+        let Some(data) = read_single_packed_flag_block(table, &sub_rows, path)? else {
             return Ok(None);
         };
-        out.push((sub_rows, arr));
+        out.push((sub_rows, data));
     }
     Ok(Some(out))
 }
@@ -290,6 +306,10 @@ fn count_flipped_in_row(flags: &[bool], target: bool) -> usize {
 }
 
 fn flag_scan_chunk_rows(table: &Table, first_row: usize, path: &str) -> usize {
+    if let Ok(Some(bits)) = tile_scan::read_packed_flag_bits_block(table, &[first_row], path) {
+        let shape = bits.shape();
+        return tile_scan::adaptive_flag_bits_scan_block_rows(shape[0], shape[1]);
+    }
     let Ok(Some(arr)) = tile_scan::read_packed_flag_block(table, &[first_row], path) else {
         return tile_scan::TILE_SCAN_BLOCK_ROWS;
     };
@@ -383,6 +403,45 @@ fn scan_packed_flag_chunks(
     })
 }
 
+fn count_flipped_by_row_data(
+    data: &PackedFlagData,
+    n_rows: usize,
+    target: bool,
+) -> ([usize; 2], Vec<usize>) {
+    use rayon::prelude::*;
+    match data {
+        PackedFlagData::Bits(bits) => {
+            let shape = bits.shape();
+            let [n_corr, n_chan] = [shape[0], shape[1]];
+            let cell_len = n_corr * n_chan;
+            let count_one = |slot: usize| {
+                let ones = bits.count_row_ones(slot);
+                if target { cell_len - ones } else { ones }
+            };
+            let counts = if cell_len == 0 {
+                vec![0usize; n_rows]
+            } else if n_rows >= 1_024 && bits.bytes().len() >= 8_192 {
+                (0..n_rows).into_par_iter().map(count_one).collect()
+            } else {
+                (0..n_rows).map(count_one).collect()
+            };
+            ([n_corr, n_chan], counts)
+        }
+        PackedFlagData::Bool(arr) => {
+            let shape = arr.shape();
+            let [n_corr, n_chan] = [shape[0], shape[1]];
+            let cell_len = n_corr * n_chan;
+            let counts = if cell_len == 0 {
+                vec![0usize; n_rows]
+            } else {
+                let flat = arr.as_slice_memory_order().expect("checked layout");
+                count_flipped_by_row(flat, n_rows, cell_len, target)
+            };
+            ([n_corr, n_chan], counts)
+        }
+    }
+}
+
 fn count_flipped_by_row(flat: &[bool], n_rows: usize, cell_len: usize, target: bool) -> Vec<usize> {
     use rayon::prelude::*;
     if n_rows >= 1_024 && flat.len() >= 65_536 {
@@ -423,13 +482,6 @@ struct ChangedWholeRow {
     flag: bool,
 }
 
-struct CachedBoolFill {
-    shape: [usize; 2],
-    len: usize,
-    flag: bool,
-    buf: Arc<Vec<bool>>,
-}
-
 fn write_whole_rows_direct_bool_grid(
     ms: &mut MeasurementSet,
     mut changed_rows: Vec<ChangedWholeRow>,
@@ -448,7 +500,7 @@ fn write_whole_rows_direct_bool_grid(
     let plan_rows: Vec<usize> = changed_rows.iter().map(|e| e.row).collect();
     let max_flag_bytes = changed_rows
         .iter()
-        .map(|e| e.cell_shape[0] * e.cell_shape[1])
+        .map(|e| e.cell_shape[0].saturating_mul(e.cell_shape[1]).div_ceil(8))
         .max()
         .unwrap_or(0);
     let flag_row_info = if let Some((next, flipped)) = preloaded_flag_row_count {
@@ -510,7 +562,6 @@ fn write_whole_rows_direct_bool_grid(
     let mut write_session = start_flag_mutation(ms, write_plan, &ms_path, cancellation)?;
     let flag_row_vals = flag_row_info.as_ref().map(|(vals, _)| vals.as_slice());
     let mut offset = 0usize;
-    let mut cached_fill: Option<CachedBoolFill> = None;
     while offset < changed_rows.len() {
         check_cancelled(cancellation)?;
         let chunk_end = (offset + batch_rows).min(changed_rows.len());
@@ -522,49 +573,23 @@ fn write_whole_rows_direct_bool_grid(
                 .iter()
                 .position(|e| e.cell_shape != shape)
                 .unwrap_or(chunk.len());
-        let (batch_slice, batch_range) =
-            if uniform_run_end - offset >= 64 || uniform_run_end == chunk_end {
-                (
-                    &changed_rows[offset..uniform_run_end],
-                    offset..uniform_run_end,
-                )
-            } else {
-                (chunk, offset..chunk_end)
-            };
-        let uniform_shape =
-            batch_slice.iter().all(|e| e.cell_shape == shape) && shape[0] > 0 && shape[1] > 0;
+        let batch_slice = &changed_rows[offset..uniform_run_end];
+        let batch_range = offset..uniform_run_end;
+        let uniform_shape = shape[0] > 0 && shape[1] > 0;
         let flag_values = if uniform_shape {
-            let cell_len = shape[0] * shape[1];
             let all_same_flag = batch_slice.iter().all(|e| e.flag == first_flag);
-            let values = if all_same_flag {
-                if let Some(ref c) = cached_fill
-                    && c.shape == shape
-                    && c.len == batch_slice.len()
-                    && c.flag == first_flag
-                {
-                    Arc::clone(&c.buf)
-                } else {
-                    let buf = Arc::new(vec![first_flag; batch_slice.len() * cell_len]);
-                    cached_fill = Some(CachedBoolFill {
-                        shape,
-                        len: batch_slice.len(),
-                        flag: first_flag,
-                        buf: Arc::clone(&buf),
-                    });
-                    buf
+            if all_same_flag {
+                MeasurementSetMutationColumnValues::BoolConstant {
+                    cell_shape: shape,
+                    value: first_flag,
+                    row_count: batch_slice.len(),
                 }
             } else {
-                let mut packed = vec![false; batch_slice.len() * cell_len];
-                for (i, entry) in batch_slice.iter().enumerate() {
-                    if entry.flag {
-                        packed[i * cell_len..(i + 1) * cell_len].fill(true);
-                    }
+                let row_values = Arc::new(batch_slice.iter().map(|entry| entry.flag).collect());
+                MeasurementSetMutationColumnValues::BoolRowConstants {
+                    cell_shape: shape,
+                    row_values,
                 }
-                Arc::new(packed)
-            };
-            MeasurementSetMutationColumnValues::BoolGrid {
-                cell_shape: shape,
-                values,
             }
         } else {
             let arrays = batch_slice
@@ -602,11 +627,7 @@ fn write_whole_rows_direct_bool_grid(
                 path: ms_path.clone(),
                 reason: format!("write direct FLAG batch: {error}"),
             })?;
-        offset = if uniform_run_end - offset >= 64 || uniform_run_end == chunk_end {
-            uniform_run_end
-        } else {
-            chunk_end
-        };
+        offset = uniform_run_end;
     }
     write_session
         .finish_mutation()
@@ -668,15 +689,13 @@ fn set_whole_row_flags_direct(
                 }
                 map
             });
-            for (sub_rows, arr) in subblocks {
-                let shape = arr.shape();
-                let [n_corr, n_chan] = [shape[0], shape[1]];
+            for (sub_rows, data) in subblocks {
+                let ([n_corr, n_chan], flipped_counts) =
+                    count_flipped_by_row_data(&data, sub_rows.len(), flag);
                 let cell_len = n_corr * n_chan;
                 if cell_len == 0 {
                     continue;
                 }
-                let flat = arr.as_slice_memory_order().expect("checked layout");
-                let flipped_counts = count_flipped_by_row(flat, sub_rows.len(), cell_len, flag);
                 for (&row, flipped) in sub_rows.iter().zip(flipped_counts) {
                     if compute_summary {
                         total_samples += cell_len;
@@ -798,16 +817,9 @@ pub(super) fn apply_whole_row_manual_sequence(
         cancellation,
         |chunk, subblocks, fr_vals| {
             let multi_subblock = subblocks.len() > 1;
-            for (sub_rows, arr) in subblocks {
-                let shape = arr.shape();
-                let [n_corr, n_chan] = [shape[0], shape[1]];
-                let cell_len = n_corr * n_chan;
-                let flat = arr.as_slice_memory_order().expect("checked layout");
-                let flagged_counts = if cell_len == 0 {
-                    vec![0usize; sub_rows.len()]
-                } else {
-                    count_flipped_by_row(flat, sub_rows.len(), cell_len, false)
-                };
+            for (sub_rows, data) in subblocks {
+                let ([n_corr, n_chan], flagged_counts) =
+                    count_flipped_by_row_data(&data, sub_rows.len(), false);
                 for (local_idx, (row, cnt)) in sub_rows.into_iter().zip(flagged_counts).enumerate()
                 {
                     let idx = if !multi_subblock {

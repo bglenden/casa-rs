@@ -201,9 +201,9 @@ pub use typed_array::TiledArrayStorage;
 pub use typed_array::TiledArrayStorageLayout;
 use typed_array::*;
 pub(crate) use typed_patch::MAX_COALESCED_RUN_BYTES;
-pub(crate) use typed_patch::prepare_tiled_column_bool_rows;
 pub(crate) use typed_patch::prepare_tiled_column_float32_rows;
 pub(crate) use typed_patch::prepare_tiled_column_float32_vec1d_rows;
+pub(crate) use typed_patch::{PreparedTiledBoolRowsPatch, prepare_tiled_column_bool_rows};
 
 /// Pixel types supported by the generic tile I/O path.
 ///
@@ -297,6 +297,7 @@ mod selected_tiles;
 use selected_tiles::{SelectedTiles, copy_pixels};
 mod coord_columns;
 mod metadata_shapes;
+mod packed_bool;
 pub(crate) mod packed_update;
 pub(crate) mod shape_append;
 mod shape_cube;

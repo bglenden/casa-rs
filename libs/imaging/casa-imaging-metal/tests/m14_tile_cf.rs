@@ -539,6 +539,18 @@ fn m14_ilv46_and_uint_addr_match_cpu_planar_rescale_psf_deferred_and_twosum() {
         "uint32 addr must match uint64 addr identically"
     );
 
+    assert_ilv46_deferred_and_twosum_fallback(&op, &layout, &mut cpu, &b1, ilv46_32, ilv46_32_acc);
+    assert_ilv46_separable_spheroidal_matches_cpu(&mut cpu, ilv46_32);
+}
+
+fn assert_ilv46_deferred_and_twosum_fallback(
+    op: &MeasurementOperator,
+    layout: &casa_imaging_operator::AccumulatorLayout,
+    cpu: &mut CpuBackend,
+    b1: &SampleBuffer,
+    ilv46_32: MetalTuning,
+    mut fb_acc: casa_imaging_operator::GridAccumulator,
+) {
     // Deferred CPU publish on `ilv46`.
     let mut deferred = MetalBackend::new(op.cf(), false)
         .unwrap()
@@ -577,7 +589,6 @@ fn m14_ilv46_and_uint_addr_match_cpu_planar_rescale_psf_deferred_and_twosum() {
     let mut metal_fb = MetalBackend::new(op.cf(), false)
         .unwrap()
         .with_tuning(ilv46_32);
-    let mut fb_acc = ilv46_32_acc;
     let mut extreme = SampleBuffer::new(2);
     extreme.push(
         Placement {
@@ -607,7 +618,9 @@ fn m14_ilv46_and_uint_addr_match_cpu_planar_rescale_psf_deferred_and_twosum() {
     metal_fb.complete().unwrap();
     let cells: &[Complex32] = GridScalar::cells(fb_acc.storage());
     assert!(cells.iter().all(|c| c.re.is_finite() && c.im.is_finite()));
+}
 
+fn assert_ilv46_separable_spheroidal_matches_cpu(cpu: &mut CpuBackend, ilv46_32: MetalTuning) {
     // Separable Spheroidal `gpols=1, terms=5` also uses `ilv46` cleanly.
     let geom = GridGeometry::new(
         ImageExtent {
@@ -671,8 +684,16 @@ fn m14_cache_tap_matches_uncached_and_cpu_across_supports_ramps_and_routes() {
     if !casa_imaging_metal::available() {
         return;
     }
-    // 25x25 (5 KB TG), 63x63 (31.7 KB TG, fits <= 32 KB), 65x65 (> 32 KB guard!).
-    for (sup, ramped) in [(25u16, false), (25u16, true), (63u16, false), (65u16, true)] {
+    // 11x11 (1.0 KB, cached), 15x15 (1.8 KB, cached), 25x25 (4.9 KB, capped off),
+    // 63x63 (31.0 KB, capped off), 65x65 (> 32 KB, capped off).
+    for (sup, ramped) in [
+        (11u16, true),
+        (15u16, false),
+        (15u16, true),
+        (25u16, false),
+        (63u16, false),
+        (65u16, true),
+    ] {
         let cf = MultiDenseCf::new(128, &[sup], 4, ramped, 300 + u64::from(sup));
         let side = 128;
         let op = make_op(side, Box::new(cf), stokes_i_routing(), 2);
@@ -746,8 +767,8 @@ fn m14_cache_tap_matches_uncached_and_cpu_across_supports_ramps_and_routes() {
             uncached_out.as_deref().unwrap(),
         );
 
-        if sup == 25 {
-            // Also verify `predict_and_grid_residual` with `FC_CACHE_TAP`.
+        if sup == 11 {
+            // Also verify `predict_and_grid_residual` with active `FC_CACHE_TAP`.
             let indices: Vec<u32> = (0..blk.len() as u32).collect();
             let run_pgr = |cache_tap: bool| {
                 let tuning = MetalTuning {
@@ -786,8 +807,8 @@ fn m14_cache_tap_matches_uncached_and_cpu_across_supports_ramps_and_routes() {
         }
     }
 
-    // Multi-route (`gpols=4, mueller_planes=1`) ramped `cache_tap`.
-    let cf = MultiDenseCf::new_quad_pol_shared_mueller(128, 25, 4, 777);
+    // Multi-route (`gpols=4, mueller_planes=1`) ramped `cache_tap` (11x11 fits 2 KiB cap).
+    let cf = MultiDenseCf::new_quad_pol_shared_mueller(128, 11, 4, 777);
     let op = make_op(128, Box::new(cf), stokes_iquv_routing(), 2);
     let model = op
         .prepare_model(&make_model(&op, 4, 2), ModelPrescale::Unit)
