@@ -2,12 +2,27 @@
 
 All notable high-level changes to `casa-rs` are summarized in this file.
 
-## [1.1.0-rc1] — since `v1.0.0-rc2`
+## [1.1.0] — since [1.0.0](https://github.com/bglenden/casa-rs/releases/tag/v1.0.0)
 
-Compared with 1.0 RC2, the Python package exposes 42 additional CASA tasks,
-13 additional top-level tool classes and the `casars.tools.msuvbinner`
-submodule. Check the [coverage tables](docs/casa-coverage.md) for supported
-modes and restrictions. This release targets headless use.
+- The Python package adds 42 CASA tasks, 13 top-level tool classes and
+  `casars.tools.msuvbinner`. Try joint single-dish and interferometric
+  imaging with `sdintimaging` or run the [synthesis cycle example](frontends/casars-python/examples/synthesis_cycle.py).
+- For image cubes with per-plane restoring beams, `imstat` now uses each
+  beam area to report integrated flux. Version 1.0.0 could omit the value.
+  See the [comparison with CASA](https://github.com/bglenden/casa-rs/blob/eb092747a2aed5d8a7d8f8145851776beb634eb3/docs/tutorial-parity/artifacts/1.1-rc1/irc10216.md).
+- Seven new [CASA Guide scripts](tutorials/README.md) bring the total to 27.
+  The [comparison report](https://github.com/bglenden/casa-rs/blob/eb092747a2aed5d8a7d8f8145851776beb634eb3/docs/tutorial-parity/artifacts/1.1-rc1/comparison.md)
+  records the measurements, accepted differences and deferred M100 case.
+
+The implementation and dependencies match [1.1 RC1](https://github.com/bglenden/casa-rs/tree/v1.1.0-rc1).
+The wheels and source distribution carry the final version.
+[Install 1.1.0](docs/install.md) in a separate environment to keep your
+previous version available.
+
+### Changes from 1.0 RC2 through 1.1 RC1
+
+Check the [coverage tables](docs/casa-coverage.md) for supported modes
+and restrictions. This release targets headless use.
 
 - **Imaging.** Use `sdintimaging` to combine single-dish and interferometric
   data. The [synthesis example](frontends/casars-python/examples/synthesis_cycle.py)
@@ -56,37 +71,40 @@ modes and restrictions. This release targets headless use.
   shallow or `--no-tags` checkouts overwrite the local annotated tag ref
   (#2816).
 
-### Trying 1.1 RC1
+### Trying 1.1.0
 
-After publication, use CPython 3.10–3.12 on Linux x86-64 (glibc 2.17 or
-later) or Apple silicon. These commands install the wheel with plotting
-support and fetch the matching scripts. The scripts live in the checkout.
+Use CPython 3.10–3.12 on Linux x86-64 (glibc 2.17 or later) or Apple
+silicon (macOS 11 or later). These commands install the wheel with plotting
+support and fetch the matching scripts in a separate checkout.
 
 ```sh
-python3.12 -m venv "$HOME/venvs/casars-1.1-rc1"
-source "$HOME/venvs/casars-1.1-rc1/bin/activate"
+python3.12 -m venv "$HOME/venvs/casars-1.1.0"
+source "$HOME/venvs/casars-1.1.0/bin/activate"
 python -m pip install --prefer-binary --only-binary=casa-rs-python \
-  --find-links https://github.com/bglenden/casa-rs/releases/expanded_assets/v1.1.0-rc1 \
-  'casa-rs-python[plot]==1.1.0rc1'
+  --find-links https://github.com/bglenden/casa-rs/releases/expanded_assets/v1.1.0 \
+  'casa-rs-python[plot]==1.1.0'
 python -c 'import casars; print(casars.__version__)'
-export CASA_RS_MEASURESPATH="$HOME/.casa-rs/1.1-rc1-data"
+export CASA_RS_MEASURESPATH="$HOME/.casa-rs/1.1.0-data"
 casars-update-measures --data-dir "$CASA_RS_MEASURESPATH"
-git clone --depth 1 --branch v1.1.0-rc1 https://github.com/bglenden/casa-rs.git casa-rs-1.1-rc1
-cd casa-rs-1.1-rc1
+git clone --depth 1 --branch v1.1.0 https://github.com/bglenden/casa-rs.git casa-rs-1.1.0
+cd casa-rs-1.1.0
 ```
 
-Start with the [disk simulation](https://github.com/bglenden/casa-rs/blob/v1.1.0-rc1/tutorials/README.md).
+Start with the [disk simulation](https://github.com/bglenden/casa-rs/blob/v1.1.0/tutorials/README.md).
 It uses the included FITS input and produces images and plots. Then try
 the TW Hya automask restart or line imaging guide, or check flags,
 calibrated visibilities and restored images on a disposable copy of your
 own MS. Keep your original observations separate. Use `deactivate` and
 reactivate the previous environment to
-[roll back](https://github.com/bglenden/casa-rs/blob/v1.1.0-rc1/docs/install.md).
+[roll back](https://github.com/bglenden/casa-rs/blob/v1.1.0/docs/install.md).
 
-The [comparison notes](https://github.com/bglenden/casa-rs/blob/v1.1.0-rc1/docs/tutorial-parity/1.1-rc1.md)
-and the [1.1 RC1 tutorial comparison report](https://github.com/bglenden/casa-rs/blob/codex/1.1-rc1-evidence/docs/tutorial-parity/artifacts/1.1-rc1/comparison.md)
+The [comparison notes](https://github.com/bglenden/casa-rs/blob/v1.1.0/docs/tutorial-parity/1.1-rc1.md)
+and the [1.1 RC1 tutorial comparison report](https://github.com/bglenden/casa-rs/blob/eb092747a2aed5d8a7d8f8145851776beb634eb3/docs/tutorial-parity/artifacts/1.1-rc1/comparison.md)
 cover differences in long CLEAN runs, mask boundaries and data selection.
-Headless workflows exclude interactive GUIs, MPI and HPG; the raw M100
+For Antennae Band 7 on the 1.1.0 tag, [stage the verified archive](https://github.com/bglenden/casa-rs/blob/eb092747a2aed5d8a7d8f8145851776beb634eb3/docs/tutorial-parity/artifacts/1.1-rc1/README.md#reproducing-antennae-band-7)
+before using `--download`. The original NRAO URL returns HTTP 404.
+
+Headless workflows exclude interactive GUIs, MPI and HPG. The raw M100
 single-dish import requires unsupported ASDM options, `vla_leda44055_hi21cm_line`
 (#173) remains pending, and `alma_renormalization` (#166) and
 `sim_corruptions_tool` are reference-only. Please
