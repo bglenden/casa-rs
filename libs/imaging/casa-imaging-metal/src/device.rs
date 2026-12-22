@@ -172,7 +172,9 @@ impl PsoKey {
             && svd22_model
             && matches!(
                 kind,
-                KernelKind::ResidualSvd22 | KernelKind::PredictAndGridResidualSvd22
+                KernelKind::ResidualSvd22
+                    | KernelKind::PredictAndGridResidualSvd22
+                    | KernelKind::LinearCubeResidualSvd22
             );
         Self {
             kind,

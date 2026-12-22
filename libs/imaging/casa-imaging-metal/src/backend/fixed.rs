@@ -65,6 +65,8 @@ pub(super) struct GridDims {
     /// True when the accumulator covers the entire full grid or entire
     /// Hermitian half-plane (not a sub-tile region strip).
     pub(super) is_full_grid: bool,
+    /// True when the accumulator uses a Hermitian half-plane domain.
+    pub(super) is_half_plane: bool,
 }
 
 impl GridDims {
@@ -76,6 +78,7 @@ impl GridDims {
             terms: layout.terms(),
             tile_shape: layout.tile().shape.map(|n| n as u32),
             is_full_grid: layout.is_full_grid(),
+            is_half_plane: layout.is_half_plane(),
         }
     }
 
@@ -85,6 +88,13 @@ impl GridDims {
 
     pub(super) fn tile_cells(self) -> usize {
         (self.tile_shape[0] as usize) * (self.tile_shape[1] as usize)
+    }
+
+    /// Full-plane-equivalent cell count for `SVD22_MIN_CELLS` comparisons so
+    /// half-plane grids of the same sky size keep `svd22` active.
+    pub(super) fn equiv_tile_cells(self) -> usize {
+        self.tile_cells()
+            .saturating_mul(if self.is_half_plane { 2 } else { 1 })
     }
 
     pub(super) fn comp_floats(self) -> usize {

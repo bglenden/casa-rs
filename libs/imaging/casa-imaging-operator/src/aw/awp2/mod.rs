@@ -609,8 +609,9 @@ impl Awp2Screens {
                 }));
             }
         }
-        let mut mueller = MuellerRouting::scalar(polarization.pol_map(), polarization.grid_pols());
+        let mut mueller = MuellerRouting::scalar_for(polarization);
         if self.muellers == 2 {
+            mueller.conj_partner = MuellerRouting::IDENTITY_CONJ_PARTNER;
             for table in mueller.adjoint.iter_mut().chain(&mut mueller.forward) {
                 for row in table {
                     for (plane, correlation) in row.iter_mut().zip(polarization.correlations()) {

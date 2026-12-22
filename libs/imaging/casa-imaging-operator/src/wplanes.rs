@@ -356,7 +356,7 @@ impl WPlanes {
             planes: cells,
             w_scale,
             screen_size: conv_size,
-            mueller: MuellerRouting::scalar(polarization.pol_map(), polarization.grid_pols()),
+            mueller: MuellerRouting::scalar_for(polarization),
             correction: build_correction(geometry.grid_shape(), sampling),
         })
     }

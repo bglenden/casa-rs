@@ -35,7 +35,7 @@ impl Spheroidal {
         let [nx, ny] = geometry.grid_shape();
         Self {
             rows: build_rows().into_boxed_slice(),
-            mueller: MuellerRouting::scalar(polarization.pol_map(), polarization.grid_pols()),
+            mueller: MuellerRouting::scalar_for(polarization),
             correction: ImageCorrection::new(correction_axis(nx), correction_axis(ny)),
         }
     }

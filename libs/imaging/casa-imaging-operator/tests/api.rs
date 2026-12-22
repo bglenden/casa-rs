@@ -11,6 +11,7 @@ mod dense_layout;
 mod density_fields;
 mod device_cells;
 mod half_plane_laws;
+mod iquv_half_plane_laws;
 mod mosaic_laws;
 mod polarization;
 mod predict;

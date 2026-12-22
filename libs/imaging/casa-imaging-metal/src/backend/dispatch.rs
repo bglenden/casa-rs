@@ -45,8 +45,10 @@ impl MetalBackend {
         dispatch_params.ilv28 = layout_code;
         let svd_model = if use_fixed
             && layout_code >= super::svd_grid::SVD22_CODE_ILV28
-            && matches!(kernel, Kernel::Residual | Kernel::PredictAndGridResidual)
-        {
+            && matches!(
+                kernel,
+                Kernel::Residual | Kernel::PredictAndGridResidual | Kernel::LinearCubeResidual
+            ) {
             let active_grid_bytes = grid.map_or(0, |g| {
                 g.lock_meta()
                     .svd

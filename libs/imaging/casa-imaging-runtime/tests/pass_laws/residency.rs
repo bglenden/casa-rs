@@ -483,13 +483,17 @@ fn spheroidal_pol_operator(
 fn metal_owners_and_predictors_are_shared_one_kernel_copy_per_domain() {
     use casa_core::Correlation;
     use casa_imaging_model::PolarizationCoordinate;
-    // Cross-hand routing forces full-plane grids on both CPU and Metal so the
-    // exact Metal-vs-CPU ring, shared kernel copy, and extra accumulator difference holds.
+    // Uncoupled cross-hand correlation outputs force full-plane grids on both CPU
+    // and Metal so the exact Metal-vs-CPU ring, shared kernel copy, and extra
+    // accumulator difference holds.
     let operator = spheroidal_pol_operator(
         IMAGE,
         GridPrecision::F32,
         &[Correlation::XY, Correlation::YX],
-        &[PolarizationCoordinate::StokesU],
+        &[
+            PolarizationCoordinate::LinearXy,
+            PolarizationCoordinate::LinearYx,
+        ],
     );
     let resampler = SpectralResampler::direct(Basis::Constant).expect("direct");
     let rows = Rows::random(50, 17, operator.geometry());
@@ -617,18 +621,45 @@ fn metal_owners_and_predictors_are_shared_one_kernel_copy_per_domain() {
 fn cpu_half_plane_reduces_grid_and_transform_demand() {
     use casa_core::Correlation;
     use casa_imaging_model::PolarizationCoordinate;
-    let resampler = SpectralResampler::direct(Basis::Constant).expect("direct");
-    let half_op = spheroidal_pol_operator(
-        256,
-        GridPrecision::F64,
+    let basis = Basis::ChannelLocal { planes: 4 };
+    let axis = casa_imaging_operator::SpectralAxis::new(1.0e9, 1.0e7, 4).expect("axis");
+    let resampler =
+        SpectralResampler::channel_local(axis, casa_imaging_operator::SpectralKernel::Nearest);
+    let mk_cpu_op = |corrs: &[Correlation], req: &[PolarizationCoordinate]| {
+        let geometry = casa_imaging_operator::GridGeometry::new(
+            casa_imaging_operator::ImageExtent {
+                shape: [256, 256],
+                increment_rad: [-2.0e-5, 2.0e-5],
+                reference_pixel: [128, 128],
+            },
+            casa_imaging_operator::GridPadding::CasaComposite(
+                casa_imaging_operator::PaddingFactor::TCLEAN,
+            ),
+        )
+        .expect("geometry");
+        let routing = casa_imaging_operator::PolarizationRouting::compile(corrs, req).unwrap();
+        let cf = casa_imaging_operator::Spheroidal::new(&geometry, &routing);
+        casa_imaging_operator::MeasurementOperator::new(
+            geometry,
+            basis,
+            routing,
+            Box::new(cf),
+            GridPrecision::F64,
+        )
+    };
+    let half_op = mk_cpu_op(
         &[Correlation::XX, Correlation::YY],
-        &[PolarizationCoordinate::StokesI],
+        &[
+            PolarizationCoordinate::StokesI,
+            PolarizationCoordinate::StokesQ,
+        ],
     );
-    let full_op = spheroidal_pol_operator(
-        256,
-        GridPrecision::F64,
+    let full_op = mk_cpu_op(
         &[Correlation::XY, Correlation::YX],
-        &[PolarizationCoordinate::StokesU],
+        &[
+            PolarizationCoordinate::LinearXy,
+            PolarizationCoordinate::LinearYx,
+        ],
     );
     assert!(half_op.supports_half_plane(ModeSet::DATA_PSF));
     assert!(!full_op.supports_half_plane(ModeSet::DATA_PSF));
@@ -648,7 +679,7 @@ fn cpu_half_plane_reduces_grid_and_transform_demand() {
         writes_predictions: false,
         stitched_bytes_per_channel: 0,
     }
-    .bytes(1);
+    .bytes(4);
     let full_demand = WaveDemand {
         domains: &full_domains,
         modes: ModeSet::DATA_PSF,
@@ -662,7 +693,7 @@ fn cpu_half_plane_reduces_grid_and_transform_demand() {
         writes_predictions: false,
         stitched_bytes_per_channel: 0,
     }
-    .bytes(1);
+    .bytes(4);
     assert!(
         half_demand * 100 <= full_demand * 65,
         "expected >=35% WaveDemand reduction from half-plane gridding: half={half_demand} vs full={full_demand}"
@@ -747,5 +778,308 @@ fn wave_demand_separates_gridding_merging_transforming_and_appending() {
     assert!(
         bytes.windows(2).all(|pair| pair[0] <= pair[1]),
         "WaveDemand::bytes must be monotonic in planes: {bytes:?}"
+    );
+}
+
+fn metal_iquv_cube_operator(
+    side: usize,
+    planes: u32,
+) -> casa_imaging_operator::MeasurementOperator {
+    use casa_core::Correlation;
+    use casa_imaging_model::PolarizationCoordinate;
+    use casa_imaging_operator::{
+        GridGeometry, GridPadding, ImageExtent, MeasurementOperator, PolarizationRouting,
+        Spheroidal,
+    };
+
+    let geometry = GridGeometry::new(
+        ImageExtent {
+            shape: [side, side],
+            increment_rad: [-1.0e-4, 1.0e-4],
+            reference_pixel: [side / 2, side / 2],
+        },
+        GridPadding::None,
+    )
+    .expect("geometry");
+    let routing = PolarizationRouting::compile(
+        &[
+            Correlation::RR,
+            Correlation::RL,
+            Correlation::LR,
+            Correlation::LL,
+        ],
+        &[
+            PolarizationCoordinate::StokesI,
+            PolarizationCoordinate::StokesQ,
+            PolarizationCoordinate::StokesU,
+            PolarizationCoordinate::StokesV,
+        ],
+    )
+    .expect("IQUV routing");
+    let cf = Spheroidal::new(&geometry, &routing);
+    MeasurementOperator::new(
+        geometry,
+        Basis::ChannelLocal { planes },
+        routing,
+        Box::new(cf),
+        GridPrecision::F32,
+    )
+}
+
+/// #2837: `3C75 #60` (`8ch x 960^2` circular `IQUV` linear cube on Metal)
+/// automatically selects bounded `2x4ch` half-plane waves with `svd22` +
+/// `FC_SVD22_MODEL` on 24/32 GB budgets, steps down to `4x2ch` under a tighter
+/// budget, and stays on `Residency::All` when `writes_predictions = true`.
+#[test]
+fn metal_cube_3c75_60_selects_bounded_2x4ch_svd22_waves() {
+    use casa_imaging_operator::{SpectralAxis, SpectralKernel};
+    use casa_imaging_runtime::pass::MetalSvdAdmission;
+
+    let op = metal_iquv_cube_operator(960, 8);
+    assert!(op.supports_half_plane(ModeSet::DATA_PSF));
+    assert!(op.supports_half_plane(ModeSet::DATA));
+    // Matches `3C75 #60`: 8 output channels spanning 64 native channels (8:1 ratio),
+    // giving `model_halo = 2` and `supports_fused_linear_residual == true`.
+    let axis = SpectralAxis::new(1.0e9, 8.0e7, 8).expect("axis");
+    let resampler = SpectralResampler::channel_local(axis, SpectralKernel::Linear);
+    assert_eq!(resampler.model_halo(1.0e7), 2);
+    assert!(resampler.supports_fused_linear_residual(1.0e7));
+    let domains = [planes(&op, &resampler, 1)];
+    let mk = |modes, with_model, writes_predictions| WaveDemand {
+        domains: &domains,
+        modes,
+        with_model,
+        native_spacing_hz: 1.0e7,
+        workers: 4,
+        backend: BackendChoice::Metal,
+        block: BlockShape::default(),
+        chunk_placements: CHUNK_PLACEMENTS,
+        chunk_sets: 1,
+        writes_predictions,
+        stitched_bytes_per_channel: 0,
+    };
+
+    let ample_budget = 16_u64 << 30;
+    // MC1 (`ModeSet::DATA_PSF`, 1 data + 1 psf term) is not an `Ilv28` (2+3) layout
+    // so `svd22` is ineligible and MC1 stays on `Residency::All` (zero extra MS passes).
+    let mc1 = mk(ModeSet::DATA_PSF, false, false);
+    assert_eq!(
+        Residency::plan(&mc1, ample_budget),
+        Residency::All,
+        "MC1 cube DATA_PSF (SVD-ineligible) must stay on Residency::All"
+    );
+
+    // Data-only pass without model (`Dense{1}`): selects bounded `2x4ch` SVD waves.
+    let data_only = mk(ModeSet::DATA, false, false);
+    assert_eq!(
+        Residency::plan(&data_only, ample_budget),
+        Residency::Waves { planes_per_wave: 4 },
+        "8ch x 960^2 IQUV DATA pass must select 2x4ch SVD waves"
+    );
+    assert_eq!(
+        data_only.plan_metal_svd(4, ample_budget),
+        MetalSvdAdmission::GridAndModel
+    );
+
+    // MC2+ (`ModeSet::DATA`, `with_model: true`): `2x4ch` keeps both `svd_lo(4)`
+    // (`1.22 GiB <= 2 GiB`) and one-sided-halo `svd_model(6)` (`1.83 GiB <= 2 GiB`).
+    let mc2 = mk(ModeSet::DATA, true, false);
+    assert_eq!(
+        Residency::plan(&mc2, ample_budget),
+        Residency::Waves { planes_per_wave: 4 },
+        "MC2 8ch x 960^2 IQUV must select 2x4ch waves"
+    );
+    assert_eq!(
+        mc2.plan_metal_svd(4, ample_budget),
+        MetalSvdAdmission::GridAndModel
+    );
+    let svd_delta_4 = mc2.bytes_with_svd(4, MetalSvdAdmission::GridAndModel)
+        - mc2.bytes_with_svd(4, MetalSvdAdmission::None);
+    assert!(
+        svd_delta_4 > (2_u64 << 30),
+        "expected both svd22 (~1.22 GiB) and svd_model (~1.83 GiB) active on 4ch wave, got {svd_delta_4}"
+    );
+    assert_eq!(
+        mc2.bytes_with_svd(8, MetalSvdAdmission::GridAndModel),
+        mc2.bytes_with_svd(8, MetalSvdAdmission::None),
+        "8ch wave exceeds 2 GiB cap and drops svd22"
+    );
+
+    // Tight budget fitting 4x2ch with full SVD (`svd_lo(2) + svd_model(6)`) but not
+    // 2x4ch (`svd_lo(4) + svd_model(6)`) skips 3ch (whose interior halo needs 7 model
+    // planes > 2 GiB) and selects 4x2ch.
+    let budget_2ch = mc2.bytes_with_svd(2, MetalSvdAdmission::GridAndModel);
+    assert!(budget_2ch < mc2.bytes_with_svd(4, MetalSvdAdmission::GridAndModel));
+    assert_eq!(
+        Residency::plan(&mc2, budget_2ch),
+        Residency::Waves { planes_per_wave: 2 },
+        "tight budget fitting 4x2ch full SVD must select 4x2ch"
+    );
+    assert_eq!(
+        mc2.plan_metal_svd(2, budget_2ch),
+        MetalSvdAdmission::GridAndModel
+    );
+
+    // Writing visibility predictions forbids wave splits (avoids VisibilityWriteWaves).
+    let savemodel = mk(ModeSet::DATA, true, true);
+    assert_eq!(
+        Residency::plan(&savemodel, ample_budget),
+        Residency::All,
+        "writes_predictions must never split a cube into SVD waves"
+    );
+}
+
+/// #2837: Long spectral cubes (e.g. 200ch x 960^2 IQUV) must NOT split into
+/// dozens of waves solely to chase `svd22`, staying on monotonic non-SVD
+/// residency when `planes.div_ceil(svd_planes) > 4`.
+#[test]
+fn metal_long_200ch_cube_does_not_split_excessively_for_svd22() {
+    use casa_imaging_operator::{SpectralAxis, SpectralKernel};
+
+    let op = metal_iquv_cube_operator(960, 200);
+    let axis = SpectralAxis::new(1.0e9, 1.0e7, 200).expect("axis");
+    let resampler = SpectralResampler::channel_local(axis, SpectralKernel::Linear);
+    let domains = [planes(&op, &resampler, 1)];
+    let demand = WaveDemand {
+        domains: &domains,
+        modes: ModeSet::DATA,
+        with_model: true,
+        native_spacing_hz: 1.0e7,
+        workers: 4,
+        backend: BackendChoice::Metal,
+        block: BlockShape::default(),
+        chunk_placements: CHUNK_PLACEMENTS,
+        chunk_sets: 1,
+        writes_predictions: false,
+        stitched_bytes_per_channel: 0,
+    };
+    let budget = 16_u64 << 30;
+    let plan = Residency::plan(&demand, budget);
+    let wave_count = plan.waves(200).len();
+    assert!(
+        wave_count <= 4,
+        "200ch cube under 16 GiB must not split excessively for svd22: plan={plan:?} ({wave_count} waves)"
+    );
+}
+
+/// #2837: Half-plane model-prep scratch charges `+1` `half_cells * complex_bytes`
+/// per active lane that prepares a conjugate cross-hand pair (`work_im`).
+#[test]
+fn cross_hand_half_plane_model_prepare_scratch_charges_pair_lanes() {
+    use casa_core::Correlation;
+    use casa_imaging_model::PolarizationCoordinate;
+    use casa_imaging_operator::{
+        GridGeometry, GridPadding, ImageExtent, MeasurementOperator, PolarizationRouting,
+        Spheroidal, half_plane_planning_bytes,
+    };
+
+    let side = 512;
+    let geometry = GridGeometry::new(
+        ImageExtent {
+            shape: [side, side],
+            increment_rad: [-1.0e-4, 1.0e-4],
+            reference_pixel: [side / 2, side / 2],
+        },
+        GridPadding::None,
+    )
+    .expect("geometry");
+    let mk_op = |corrs: &[Correlation], req: &[PolarizationCoordinate]| {
+        let routing = PolarizationRouting::compile(corrs, req).expect("routing");
+        let cf = Spheroidal::new(&geometry, &routing);
+        MeasurementOperator::new(
+            geometry.clone(),
+            Basis::ChannelLocal { planes: 1 },
+            routing,
+            Box::new(cf),
+            GridPrecision::F64,
+        )
+    };
+    let axis = casa_imaging_operator::SpectralAxis::new(1.0e9, 1.0e7, 1).expect("axis");
+    let resampler =
+        SpectralResampler::channel_local(axis, casa_imaging_operator::SpectralKernel::Nearest);
+    let half_cells = ((side / 2 + 1) * side) as u64;
+    let complex_bytes = 16_u64; // f64
+    let planning = half_plane_planning_bytes([side, side]);
+    let image_bytes = (side * side * size_of::<f32>()) as u64;
+    let sample_read = (side * side * size_of::<casa_imaging_model::ModelSample>()) as u64;
+
+    // QU ([RL, LR] -> [Q, U]): 1 Pair task -> 1 lane holding work + work_im = 2 buffers.
+    let qu_op = mk_op(
+        &[Correlation::RL, Correlation::LR],
+        &[
+            PolarizationCoordinate::StokesQ,
+            PolarizationCoordinate::StokesU,
+        ],
+    );
+    // RR/LL -> [I, V]: 2 Single tasks -> 2 lanes holding work only = 2 buffers at workers=4.
+    let iv_op = mk_op(
+        &[Correlation::RR, Correlation::LL],
+        &[
+            PolarizationCoordinate::StokesI,
+            PolarizationCoordinate::StokesV,
+        ],
+    );
+    // IQUV: 2 Single + 1 Pair = 3 tasks; at workers=1, 1 lane has work + work_im (2 buffers);
+    // at workers=4, 3 lanes have work + 1 lane has work_im (4 buffers).
+    let iquv_op = mk_op(
+        &[
+            Correlation::RR,
+            Correlation::RL,
+            Correlation::LR,
+            Correlation::LL,
+        ],
+        &[
+            PolarizationCoordinate::StokesI,
+            PolarizationCoordinate::StokesQ,
+            PolarizationCoordinate::StokesU,
+            PolarizationCoordinate::StokesV,
+        ],
+    );
+
+    let prep_scratch = |op: &MeasurementOperator, workers: usize| {
+        let domains = [planes(op, &resampler, 1)];
+        // `ModeSet { data: false, psf: false, weight: false }` with
+        // `with_model: true` makes Preparing the dominant stage so
+        // `owners.scratch` equals `model_prepare_scratch` directly.
+        WaveDemand {
+            domains: &domains,
+            modes: ModeSet {
+                data: false,
+                psf: false,
+                weight: false,
+            },
+            with_model: true,
+            native_spacing_hz: WIDTH_HZ,
+            workers,
+            backend: BackendChoice::Cpu,
+            block: BlockShape::default(),
+            chunk_placements: 1,
+            chunk_sets: 1,
+            writes_predictions: false,
+            stitched_bytes_per_channel: 0,
+        }
+        .owners(1)
+        .scratch
+    };
+
+    assert_eq!(
+        prep_scratch(&qu_op, 1),
+        2 * image_bytes + sample_read + 2 * half_cells * complex_bytes + planning
+    );
+    assert_eq!(
+        prep_scratch(&qu_op, 4),
+        2 * image_bytes + sample_read + 2 * half_cells * complex_bytes + planning
+    );
+    assert_eq!(
+        prep_scratch(&iv_op, 1),
+        2 * image_bytes + sample_read + half_cells * complex_bytes + planning
+    );
+    assert_eq!(
+        prep_scratch(&iquv_op, 1),
+        4 * image_bytes + sample_read + 2 * half_cells * complex_bytes + planning
+    );
+    assert_eq!(
+        prep_scratch(&iquv_op, 4),
+        4 * image_bytes + sample_read + 4 * half_cells * complex_bytes + planning
     );
 }

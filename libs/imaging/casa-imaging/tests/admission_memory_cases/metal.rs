@@ -454,18 +454,20 @@ fn standard_spheroidal_svd22_stays_within_admission() {
             !ample_out.minor_cycles.is_empty(),
             "expected >= 1 minor cycle so both MC1 svd22 and MC2 FC_SVD22_MODEL run"
         );
-        // 576^2 IQUV nterms=2 svd22 + svd_model adds ~922 MiB to the pass peak.
+        // 576^2 IQUV nterms=2 half-plane ([292, 577]) svd22 + svd_model adds
+        // ~484 MiB to the pass peak (~226 MiB svd_lo + 32 MiB hi_hash + ~226 MiB svd_model).
         assert!(
-            ample.peak > (800_i64 << 20),
-            "expected ample run to activate svd22 (>800 MiB peak), got {} B",
+            ample.peak > (400_i64 << 20),
+            "expected ample run to activate svd22 (>400 MiB peak), got {} B",
             ample.peak
         );
         (ample.peak, ample.reserved)
     };
 
-    // Tight explicit ceiling below svd22 (~922 MiB extra) yet well above non-SVD base:
-    // Metal must cleanly decline svd22/svd_model pre-dispatch and still succeed.
-    let tight_budget = held_by_process() + ample_reserved.saturating_sub(750 << 20);
+    // Tight explicit ceiling below half-plane svd22 (~484 MiB extra) yet well
+    // above non-SVD base: Metal must cleanly decline svd22/svd_model pre-dispatch
+    // and still succeed.
+    let tight_budget = held_by_process() + ample_reserved.saturating_sub(420 << 20);
     {
         let tight = check_on(
             &mut breaches,
@@ -480,13 +482,13 @@ fn standard_spheroidal_svd22_stays_within_admission() {
             .expect("tight explicit budget must decline svd22 cleanly and still succeed on Metal");
         assert_eq!(tight_out.summary.backend, BackendChoice::Metal);
         assert!(
-            tight.reserved + (500 << 20) < ample_reserved,
+            tight.reserved + (250 << 20) < ample_reserved,
             "tight budget must step down svd22 reservation: tight={} ample={}",
             tight.reserved,
             ample_reserved
         );
         assert!(
-            tight.peak + (500_i64 << 20) < ample_peak,
+            tight.peak + (250_i64 << 20) < ample_peak,
             "tight budget must decline svd22 device allocation: tight={} ample={}",
             tight.peak,
             ample_peak

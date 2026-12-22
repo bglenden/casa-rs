@@ -179,7 +179,7 @@ pub(crate) struct TableRecord {
 
 /// Per-dispatch constants (`Params`).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Params {
     pub samples: u32,
     pub npol: u32,
@@ -230,8 +230,48 @@ pub(crate) struct Params {
     pub uv_clip_high: [u32; 2],
     /// Per-SIMD-group `float2` tap-cache stride when `FC_CACHE_TAP` is true.
     pub tap_cache_stride: u32,
-    /// Explicit trailing padding keeping `Params` 8-byte aligned (360 bytes).
-    pub _pad_tile: u32,
+    /// Conjugate-partner grid polarization under half-plane reflection (`u < 0`),
+    /// packed into the trailing 4-byte slot (`Params` stays 360 bytes).
+    pub conj_gpol: [u8; 4],
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Self {
+            samples: 0,
+            npol: 0,
+            gpols: 0,
+            terms: 0,
+            term_base: 0,
+            term_count: 0,
+            model_terms: 0,
+            weighted: 0,
+            write_residual: 0,
+            lanes: 0,
+            batch_offset: 0,
+            native: 0,
+            add: 0,
+            stride: 0,
+            tile_shape: [0; 2],
+            tile_origin: [0; 2],
+            grid_shape: [0; 2],
+            model_shape: [0; 2],
+            model_origin: [0; 2],
+            adjoint: [RouteTable::default(); 2],
+            forward: [RouteTable::default(); 2],
+            compensation: 0,
+            ramp_stride: 0,
+            psf_term_base: 0,
+            psf_term_count: 0,
+            bucket_offset: 0,
+            use_order: 0,
+            ilv28: 0,
+            uv_clip_low: [0; 2],
+            uv_clip_high: [0; 2],
+            tap_cache_stride: 0,
+            conj_gpol: [0, 1, 2, 3],
+        }
+    }
 }
 
 /// The [`Params::stride`] that spreads an accumulating dispatch of

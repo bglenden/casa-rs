@@ -30,7 +30,7 @@ impl Boxcar {
         };
         let [nx, ny] = geometry.grid_shape();
         Self {
-            mueller: MuellerRouting::scalar(polarization.pol_map(), polarization.grid_pols()),
+            mueller: MuellerRouting::scalar_for(polarization),
             correction: ImageCorrection::new(axis(nx), axis(ny)),
         }
     }

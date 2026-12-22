@@ -826,3 +826,50 @@ fn metal_full_stokes_mtmfs_svd22_model_column_matches_the_cpu() {
     assert_masks_agree(&metal, &cpu);
     assert_model_data_agree(&metal_obs, &cpu_obs, "IQUV MT-MFS svd22");
 }
+
+/// #2837: full-Stokes `IQUV` linear-interpolation cube on Metal (4 output
+/// channels across 12 native channels, `width = "3"`) exercises Hermitian
+/// half-plane gridding and fused 2-plane `LinearCubeResidual` against CPU `f64`.
+#[test]
+fn metal_full_stokes_linear_interpolation_cube_matches_the_cpu() {
+    use super::fixture::Setup;
+    use casa_simulation::synthetic::{PolarizationBasis, PolarizationSetup};
+
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let observation = Observation::synthesise_polarized(
+        Setup::vla_q_band(12),
+        PolarizationSetup {
+            basis: PolarizationBasis::Linear,
+            correlation_count: 4,
+            source_stokes_fractional_quv: [0.25, -0.3, 0.35],
+        },
+        &[("point", POINT)],
+    );
+    let controls = json!({
+        "stokes": "IQUV",
+        "specmode": "cube",
+        "channel_count": 4,
+        "width": "3",
+        "interpolation": "linear",
+        "weighting": "briggs",
+        "robust": 0.5,
+        "deconvolver": "hogbom",
+        "cycleniter": 15,
+        "niter": 45,
+        "threshold": "0.01Jy",
+    });
+    let metal = observation.try_image("metal-iquv-lincube", on_metal(controls.clone()));
+    if no_device(&metal) {
+        return;
+    }
+    let (metal_run, metal) = metal.expect("Metal IQUV linear cube");
+    let (cpu_run, cpu) = observation.image("cpu-iquv-lincube", controls);
+    assert_eq!(metal_run.planes, [1, 4, 4]);
+    assert_eq!(cpu_run.planes, metal_run.planes);
+    assert!(metal_run.major_cycles >= 2);
+    assert_eq!(cpu_run.major_cycles, metal_run.major_cycles);
+    assert_products_agree(&metal, &cpu, "IQUV linear cube");
+    assert_masks_agree(&metal, &cpu);
+}

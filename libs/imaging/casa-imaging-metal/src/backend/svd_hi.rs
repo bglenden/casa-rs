@@ -464,6 +464,7 @@ mod tests {
             terms,
             tile_shape: [w as u32, h as u32],
             is_full_grid: true,
+            is_half_plane: false,
         }
     }
 

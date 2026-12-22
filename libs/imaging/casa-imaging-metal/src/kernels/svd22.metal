@@ -305,7 +305,7 @@ kernel void spread_data_psf_svd22(device const Sample *samples [[buffer(0)]],
             if (any) {
                 st->carried_data[used] = conj_val ? cconj(data_sum) : data_sum;
                 st->carried_psf[used] = psf_sum;
-                st->gpol[used] = routes.gpol[r];
+                st->gpol[used] = mapped_gpol(p, routes.gpol[r], conj_val);
                 st->mueller[used] = routes.mueller[r];
                 used += 1u;
             }
@@ -471,6 +471,7 @@ static inline void gather_svd22_model_simd(Sample s, device const float2 *invers
         }
         return;
     }
+    bool conj_pred = FC_HALF_PLANE && ((s.flags & CONJUGATE_PREDICTED) != 0u);
     float2 sums[MAX_POLS] = {float2(0.0f), float2(0.0f), float2(0.0f), float2(0.0f)};
     float w_m = 0.0f;
     if (lane < 22u) {
@@ -488,7 +489,8 @@ static inline void gather_svd22_model_simd(Sample s, device const float2 *invers
                        + ulong(mcx);
             ulong m_base = cell * ulong(ncomp) * 22UL + ulong(lane);
             for (uint r = 0u; r < routes.count; ++r) {
-                ulong at = m_base + ulong(uint(routes.gpol[r]) * p.model_terms) * 22UL;
+                uint gpol_m = uint(mapped_gpol(p, routes.gpol[r], conj_pred));
+                ulong at = m_base + ulong(gpol_m * p.model_terms) * 22UL;
                 float2 m_sum = model_svd[at];
                 if (FC_NTERMS == 2u) {
                     m_sum += model_svd[at + 22UL] * s.spectral;
@@ -509,13 +511,58 @@ static inline void gather_svd22_model_simd(Sample s, device const float2 *invers
             }
         }
     }
-    bool conj_pred = FC_HALF_PLANE && ((s.flags & CONJUGATE_PREDICTED) != 0u);
     for (uint vpol = 0u; vpol < p.npol; ++vpol) {
         float2 sum = simd_sum(sums[vpol] * w_m);
         if (conj_pred) {
             sum = cconj(sum);
         }
         predicted[vpol] = cmul(sum, inverse_norms[index * p.npol + vpol]);
+    }
+}
+
+// Single-cell coalesced `M = 22` forward gather for one output-plane leg of
+// `linear_cube_residual_svd22` (`p.model_terms == 1`, `gpols == 4`).
+static inline void gather_svd22_linear_leg(int2 model_origin, uint model_plane, ushort2 fine,
+                                           uint w_positive, bool conj_pred, float2 alpha,
+                                           device const float2 *model_svd,
+                                           constant SvdTables &svd, constant Params &p,
+                                           uint lane, thread float2 *pred) {
+    int mcx = model_origin.x + 3;
+    int mcy = model_origin.y + 3;
+    if (mcx < 0 || mcy < 0 || mcx >= int(p.model_shape.x) || mcy >= int(p.model_shape.y)) {
+        return;
+    }
+    float2 sums[MAX_POLS] = {float2(0.0f), float2(0.0f), float2(0.0f), float2(0.0f)};
+    float w_m = 0.0f;
+    if (lane < 22u) {
+        uint r_m = svd.mode_r[lane];
+        uint c_m = svd.mode_c[lane];
+        w_m = svd.a[uint(fine.y) * 5u + r_m] * svd.a[uint(fine.x) * 5u + c_m];
+        if (w_m != 0.0f) {
+            constant RouteTable &routes = p.forward[w_positive];
+            ulong model_cells = ulong(p.model_shape.x) * ulong(p.model_shape.y);
+            ulong cell = ulong(model_plane) * model_cells
+                       + ulong(mcy) * ulong(p.model_shape.x)
+                       + ulong(mcx);
+            ulong m_base = cell * (4UL * 22UL) + ulong(lane);
+            for (uint r = 0u; r < routes.count; ++r) {
+                uint gpol_m = uint(mapped_gpol(p, routes.gpol[r], conj_pred));
+                float2 m_sum = model_svd[m_base + ulong(gpol_m) * 22UL];
+                uchar mask = routes.vpols[r];
+                for (uint vpol = 0u; vpol < p.npol; ++vpol) {
+                    if ((mask >> vpol) & 1u) {
+                        sums[vpol] += m_sum;
+                    }
+                }
+            }
+        }
+    }
+    for (uint vpol = 0u; vpol < p.npol; ++vpol) {
+        float2 sum = simd_sum(sums[vpol] * w_m);
+        if (conj_pred) {
+            sum = cconj(sum);
+        }
+        pred[vpol] += cmul(sum, alpha);
     }
 }
 
@@ -658,6 +705,7 @@ kernel void linear_cube_residual_svd22(device const Sample *samples [[buffer(0)]
                                        device atomic_uint *hi_keys [[buffer(19)]],
                                        device atomic_int *hi_vals [[buffer(20)]],
                                        device atomic_uint *hi_meta [[buffer(21)]],
+                                       device const float2 *model_svd [[buffer(22)]],
                                        threadgroup SimdSpreadState *tg_state [[threadgroup(1)]],
                                        uint group [[threadgroup_position_in_grid]],
                                        uint simdgroup [[simdgroup_index_in_threadgroup]],
@@ -674,28 +722,40 @@ kernel void linear_cube_residual_svd22(device const Sample *samples [[buffer(0)]
     LinearPairRecord lp = pairs[index];
     float2 pred[MAX_POLS] = {float2(0.0f), float2(0.0f), float2(0.0f), float2(0.0f)};
     if ((s.flags & PREDICTS) != 0u) {
-        Table t0 = tables[s.prediction_table];
-        Sample s0 = s;
-        s0.fine = s.prediction_fine;
-        bool rev0 = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_FORWARD) != 0u);
-        gather_model_simd(s0, t0, lp.p0_origin, (s.flags >> 1u) & 1u,
-                          (s.flags & CONJUGATE_FORWARD) != 0u,
-                          FC_HALF_PLANE && ((s.flags & CONJUGATE_PREDICTED) != 0u),
-                          rev0, lp.p0_alpha, rows, dense, model, p,
-                          simd_lane, simd_width, nullptr, false, pred);
+        bool conj0 = FC_HALF_PLANE && ((s.flags & CONJUGATE_PREDICTED) != 0u);
+        if (FC_SVD22_MODEL) {
+            gather_svd22_linear_leg(lp.p0_origin, s.model_plane, s.prediction_fine,
+                                    (s.flags >> 1u) & 1u, conj0, lp.p0_alpha,
+                                    model_svd, svd, p, simd_lane, pred);
+        } else {
+            Table t0 = tables[s.prediction_table];
+            Sample s0 = s;
+            s0.fine = s.prediction_fine;
+            bool rev0 = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_FORWARD) != 0u);
+            gather_model_simd(s0, t0, lp.p0_origin, (s.flags >> 1u) & 1u,
+                              (s.flags & CONJUGATE_FORWARD) != 0u, conj0,
+                              rev0, lp.p0_alpha, rows, dense, model, p,
+                              simd_lane, simd_width, nullptr, false, pred);
+        }
     }
     if ((s.flags & P1_PREDICTS) != 0u) {
-        uint t1_idx = as_type<uint>(s.spectral);
-        Table t1 = tables[t1_idx];
-        Sample s1 = s;
-        s1.fine = lp.p1_fine;
-        s1.model_plane = lp.p1_plane;
-        bool rev1 = FC_HALF_PLANE && ((s.flags & P1_REVERSE_TAPS_FORWARD) != 0u);
-        gather_model_simd(s1, t1, lp.p1_origin, (s.flags >> 11u) & 1u,
-                          (s.flags & P1_CONJUGATE_FORWARD) != 0u,
-                          FC_HALF_PLANE && ((s.flags & P1_CONJUGATE_PREDICTED) != 0u),
-                          rev1, lp.p1_alpha, rows, dense, model, p,
-                          simd_lane, simd_width, nullptr, false, pred);
+        bool conj1 = FC_HALF_PLANE && ((s.flags & P1_CONJUGATE_PREDICTED) != 0u);
+        if (FC_SVD22_MODEL) {
+            gather_svd22_linear_leg(lp.p1_origin, lp.p1_plane, lp.p1_fine,
+                                    (s.flags >> 11u) & 1u, conj1, lp.p1_alpha,
+                                    model_svd, svd, p, simd_lane, pred);
+        } else {
+            uint t1_idx = as_type<uint>(s.spectral);
+            Table t1 = tables[t1_idx];
+            Sample s1 = s;
+            s1.fine = lp.p1_fine;
+            s1.model_plane = lp.p1_plane;
+            bool rev1 = FC_HALF_PLANE && ((s.flags & P1_REVERSE_TAPS_FORWARD) != 0u);
+            gather_model_simd(s1, t1, lp.p1_origin, (s.flags >> 11u) & 1u,
+                              (s.flags & P1_CONJUGATE_FORWARD) != 0u, conj1,
+                              rev1, lp.p1_alpha, rows, dense, model, p,
+                              simd_lane, simd_width, nullptr, false, pred);
+        }
     }
     threadgroup SimdSpreadState *st = tg_state + simdgroup;
     if (simd_lane == 0u) {

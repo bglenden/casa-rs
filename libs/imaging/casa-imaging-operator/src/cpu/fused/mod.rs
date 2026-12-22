@@ -8,8 +8,8 @@ use num_complex::{Complex32, Complex64};
 
 use super::dense::{self, DenseBlock, PreparedRamp};
 use super::{
-    Clip, CpuBackend, GatherContext, PredictionGrid, gather_mueller_terms, kernel, narrow,
-    spectral_powers, spread_mueller_terms, spread_sample, targets, widen,
+    Clip, CpuBackend, GatherContext, PredictionGrid, gather_mueller_terms, kernel, mapped_gpol,
+    narrow, spectral_powers, spread_mueller_terms, spread_sample, targets, widen,
 };
 use crate::accumulator::{AccumulatorLayout, CpuGridParts, GridAccumulator, Mode};
 use crate::backend::PreparedModelGrids;
@@ -36,6 +36,7 @@ struct PreparedSample<'a> {
     loc_use: CellLocation,
     conj_use: bool,
     reflect: bool,
+    conj_partner: [u8; 4],
     reverse_general: bool,
     max_taps: usize,
     kept: Option<CellBox>,
@@ -170,6 +171,7 @@ pub(super) fn grid_data_and_psf_f64(
             loc_use,
             conj_use,
             reflect,
+            conj_partner: cf.mueller().conj_partner(),
             reverse_general,
             max_taps,
             kept,
@@ -383,6 +385,7 @@ fn spread_data_and_psf_sample(
             values,
             weights,
         );
+        let dst_gpol = mapped_gpol(sample.conj_partner, gpol, sample.reflect);
         for &(mueller, d_base, p_re) in &planes[..used] {
             let d_use = if sample.reflect {
                 d_base.conj()
@@ -394,7 +397,7 @@ fn spread_data_and_psf_sample(
                 cells,
                 correction,
                 plane,
-                gpol,
+                dst_gpol,
                 data_terms,
                 data_powers,
                 sample.location,
@@ -414,7 +417,7 @@ fn spread_data_and_psf_sample(
                 cells,
                 correction,
                 plane,
-                gpol,
+                dst_gpol,
                 psf_terms,
                 psf_powers,
                 sample.location,
@@ -510,7 +513,8 @@ fn spread_dense_data_psf_sample(
             } else {
                 raw
             };
-            let off = layout.block_offset(plane, gpol, data_terms.start);
+            let dst_gpol = mapped_gpol(sample.conj_partner, gpol, sample.reflect);
+            let off = layout.block_offset(plane, dst_gpol, data_terms.start);
             let (d_buf, p_buf) =
                 cells[off..off + (nd + np) * block_cells].split_at_mut(nd * block_cells);
             if d_use == Complex64::default() {
@@ -680,9 +684,15 @@ fn try_spread_7_data_psf_2_3(
         }
     }
     if sample.reflect {
-        for v in &mut data_vals {
-            *v = v.conj();
+        let mut d_mapped = [Complex64::default(); 4];
+        let mut p_mapped = [0.0_f64; 4];
+        for gpol in 0..table.len() {
+            let dst = usize::from(sample.conj_partner[gpol]);
+            d_mapped[dst] = data_vals[gpol].conj();
+            p_mapped[dst] = psf_vals_re[gpol];
         }
+        data_vals = d_mapped;
+        psf_vals_re = p_mapped;
     }
     let rx = &rows[usize::from(sample.loc_use.ox) * 7..][..7];
     let ry = &rows[usize::from(sample.loc_use.oy) * 7..][..7];
@@ -715,7 +725,8 @@ fn try_spread_7_data_psf_2_3(
             [psf_powers[1], psf_powers[2]],
         ) {
             for (gpol, (dv, pv)) in data_vals.into_iter().zip(psf_vals_re).enumerate() {
-                let off = layout.block_offset(plane, gpol, data_terms.start);
+                let dst_gpol = mapped_gpol(sample.conj_partner, gpol, sample.reflect);
+                let off = layout.block_offset(plane, dst_gpol, data_terms.start);
                 let (d, q) = split_dp_2_3(
                     &mut cells[off..off + 5 * block_cells],
                     0,
@@ -787,6 +798,7 @@ pub(super) fn try_spread_separable_7_4pol_f64(
     rule: KernelNormalisation,
     plane: usize,
     table: &[Vec<Option<u8>>],
+    conj_partner: [u8; 4],
     taps: &TapLayout<'_>,
     location: CellLocation,
     loc_use: CellLocation,
@@ -843,7 +855,11 @@ pub(super) fn try_spread_separable_7_4pol_f64(
     let base = layout.block_offset(plane, 0, 0);
     let term_start = terms.start * block_cells;
     let vals_use = if reflect {
-        vals.map(|v| v.conj())
+        let mut mapped = [Complex64::default(); 4];
+        for gpol in 0..4 {
+            mapped[usize::from(conj_partner[gpol])] = vals[gpol].conj();
+        }
+        mapped
     } else {
         vals
     };

@@ -119,6 +119,7 @@ pub fn dense_support_operator(
         mueller: MuellerRouting {
             adjoint: [leak(1, 0), leak(0, 1)],
             forward: [leak(0, 0), leak(1, 1)],
+            conj_partner: MuellerRouting::IDENTITY_CONJ_PARTNER,
         },
         correction: ImageCorrection::new(corr.x().to_vec(), corr.y().to_vec()),
     };
@@ -348,6 +349,7 @@ impl Dense {
                 // Exercise forward routes that are not a swap of the
                 // adjoint tables, as CASA's AW routing requires.
                 forward: [leak(0, 0), leak(1, 1)],
+                conj_partner: MuellerRouting::IDENTITY_CONJ_PARTNER,
             },
             correction: correction(),
         }

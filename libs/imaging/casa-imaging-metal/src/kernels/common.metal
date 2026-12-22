@@ -130,7 +130,7 @@ struct Params {
     uint2 uv_clip_low;      // inclusive [x, y] UV-tile clip corner when FC_TILED
     uint2 uv_clip_high;     // exclusive [x, y] UV-tile clip corner when FC_TILED
     uint tap_cache_stride;  // float2 slots per SIMD group in threadgroup(2)
-    uint _pad_tile;
+    uchar conj_gpol[4];     // conjugate-partner gpol under half-plane reflection (u < 0)
 };
 
 #define NO_CELL 0xffffffffu
@@ -200,6 +200,10 @@ static inline uint eff_gpols(constant Params &p) {
 
 static inline uint eff_term_count(constant Params &p) {
     return FC_NTERMS != 0u ? FC_NTERMS : p.term_count;
+}
+
+static inline uchar mapped_gpol(constant Params &p, uchar gpol, bool reflected) {
+    return (FC_HALF_PLANE && reflected) ? p.conj_gpol[gpol] : gpol;
 }
 
 static inline float2 cmul(float2 a, float2 b) {

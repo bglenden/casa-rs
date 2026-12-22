@@ -447,12 +447,12 @@ pub(in crate::pass) fn direct_fill_skip_reason(
         return Some("linear_multi_term");
     }
     if !fused_linear_metal {
-        let grid_shape = if domain.operator.supports_half_plane(modes) {
-            let [nx, ny] = domain.operator.geometry().grid_shape();
-            [nx / 2 + 1, ny + 1]
-        } else {
-            domain.operator.geometry().grid_shape()
-        };
+        // Measure full-plane-equivalent accumulator bytes against
+        // `DIRECT_FILL_MIN_ACC_BYTES` so half-plane `IQUV` passes such as
+        // `3C75 #39` (`576^2 nterms=2 DATA`, `21.2 MiB` full-equiv vs `10.7 MiB`
+        // half-plane) stay on `DirectRingFiller`, while smaller Stokes-I and
+        // `300^2` passes (`< 16 MiB` full-equiv) remain on `SampleBuffer`.
+        let grid_shape = domain.operator.geometry().grid_shape();
         let active_terms = usize::from(modes.data) * basis.data_terms()
             + usize::from(modes.psf) * basis.psf_terms();
         let acc_bytes = (grid_shape[0] as u64)

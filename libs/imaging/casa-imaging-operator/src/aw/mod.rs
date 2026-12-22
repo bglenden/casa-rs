@@ -1460,7 +1460,11 @@ fn routing(
             }
         }
     }
-    Some(MuellerRouting { adjoint, forward })
+    Some(MuellerRouting {
+        adjoint,
+        forward,
+        conj_partner: MuellerRouting::IDENTITY_CONJ_PARTNER,
+    })
 }
 
 /// The diagonal Mueller element of a parallel or cross hand.

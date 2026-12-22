@@ -26,7 +26,8 @@ use super::{Kernel, MetalBackend};
 use crate::device::Buffer;
 use crate::records::{DirtyBatch, Params};
 pub(super) use crate::svd_budget::{
-    SVD22_LO_BYTES_CAP, SVD22_MODES, SVD22_TABLES_BYTES, SVD22_TOTAL_BYTES_CAP,
+    SVD22_GRID_BYTES_CAP, SVD22_LO_BYTES_CAP, SVD22_MODES, SVD22_TABLES_BYTES,
+    SVD22_TOTAL_BYTES_CAP,
 };
 
 const ROWS: usize = SPHEROIDAL_OVERSAMPLING as usize + 1;
@@ -318,11 +319,12 @@ pub(super) fn svd22_eligible(
         || !dims.is_full_grid
         || tiled
         || dims.gpols != 4
+        || dims.planes == 0
         || params.weighted != 0
         || params.write_residual != 0
         || dims.tile_shape[0] < TAPS as u32
         || dims.tile_shape[1] < TAPS as u32
-        || dims.tile_cells() < min_cells
+        || dims.equiv_tile_cells() < min_cells
     {
         return None;
     }
@@ -383,10 +385,14 @@ pub(super) fn svd22_eligible(
         }
         _ => None,
     }?;
-    // Automatic activation (`min_cells > 0`) excludes `Dense { terms: 1 }` and
-    // multi-plane cubes (`3c75 #60` 8ch sparse 5.22 GB regressed +19.45s vs
-    // planar/ilv); explicit `min_cells == 0` overrides keep test coverage intact.
-    if min_cells > 0 && (dims.planes != 1 || matches!(layout, SvdLayout::Dense { terms: 1 })) {
+    // Automatic activation (`min_cells > 0`) keeps multi-term layouts (`Ilv28`,
+    // `Dense { terms >= 2 }`) on single-plane grids and admits `Dense { terms: 1 }`
+    // across `dims.planes >= 1` bounded by `SVD22_GRID_BYTES_CAP` (`2 GiB`).
+    if matches!(layout, SvdLayout::Dense { terms: 1 }) {
+        if svd22_bytes_for(dims, layout).is_none_or(|(lo, _, _)| lo > SVD22_GRID_BYTES_CAP) {
+            return None;
+        }
+    } else if min_cells > 0 && dims.planes != 1 {
         return None;
     }
     Some(layout)
@@ -419,7 +425,12 @@ pub(super) fn try_allocate_svd_state(
     let max_buf = device.device.maxBufferLength() as u64;
     let over_ws = working_set > 0 && allocated.saturating_add(total_bytes) > (working_set * 3) / 4;
     let over_admitted = svd_budget.is_some_and(|budget| required_budget > budget);
-    if lo_bytes > SVD22_LO_BYTES_CAP
+    let lo_cap = if matches!(kind, SvdLayout::Dense { terms: 1 }) {
+        SVD22_GRID_BYTES_CAP
+    } else {
+        SVD22_LO_BYTES_CAP
+    };
+    if lo_bytes > lo_cap
         || total_bytes > SVD22_TOTAL_BYTES_CAP
         || over_ws
         || over_admitted
@@ -1279,6 +1290,7 @@ mod tests {
             terms: 5,
             tile_shape: [32, 32],
             is_full_grid: true,
+            is_half_plane: false,
         };
         let (lo_bytes, hi_bytes, _) = svd22_bytes_for(d, SvdLayout::Ilv28).unwrap();
         let exact_budget = lo_bytes + hi_bytes + SVD22_TABLES_BYTES;
@@ -1307,6 +1319,7 @@ mod tests {
             terms,
             tile_shape: [w as u32, h as u32],
             is_full_grid,
+            is_half_plane: false,
         };
         let params = Params {
             term_base: 0,
@@ -1329,9 +1342,19 @@ mod tests {
             ),
             None
         );
+        // 576^2 HP ([292, 577] = 168,484 -> full-equiv 336,968 >= 230,400) keeps svd22.
+        let hp_576 = GridDims {
+            cells: 292 * 577 * 4,
+            planes: 1,
+            gpols: 4,
+            terms: 1,
+            tile_shape: [292, 577],
+            is_full_grid: true,
+            is_half_plane: true,
+        };
         assert_eq!(
             svd22_eligible(
-                mk_dims(576, 576, 1, true),
+                hp_576,
                 Kernel::Spread,
                 &params,
                 true,
@@ -1340,19 +1363,21 @@ mod tests {
                 false,
                 None,
             ),
-            None
+            Some(SvdLayout::Dense { terms: 1 })
         );
-        let multi_plane_60 = GridDims {
-            cells: 8 * 960 * 960 * 4,
+        // 8ch x 960^2 HP (2.44 GiB > 2 GiB cap) is rejected; 4ch x 960^2 HP (1.22 GiB) activates.
+        let hp_8ch_60 = GridDims {
+            cells: 8 * 484 * 961 * 4,
             planes: 8,
             gpols: 4,
             terms: 1,
-            tile_shape: [960, 960],
+            tile_shape: [484, 961],
             is_full_grid: true,
+            is_half_plane: true,
         };
         assert_eq!(
             svd22_eligible(
-                multi_plane_60,
+                hp_8ch_60,
                 Kernel::LinearCubeResidual,
                 &params,
                 true,
@@ -1362,6 +1387,24 @@ mod tests {
                 None,
             ),
             None
+        );
+        let hp_4ch_60 = GridDims {
+            cells: 4 * 484 * 961 * 4,
+            planes: 4,
+            ..hp_8ch_60
+        };
+        assert_eq!(
+            svd22_eligible(
+                hp_4ch_60,
+                Kernel::LinearCubeResidual,
+                &params,
+                true,
+                SVD22_MIN_CELLS,
+                true,
+                false,
+                None,
+            ),
+            Some(SvdLayout::Dense { terms: 1 })
         );
         assert_eq!(
             svd22_eligible(

@@ -372,9 +372,16 @@ pub struct MuellerRouting {
     pub adjoint: [Vec<Vec<Option<u8>>>; 2],
     /// Forward tables, indexed by `usize::from(w > 0)`.
     pub forward: [Vec<Vec<Option<u8>>>; 2],
+    /// Conjugate-partner grid polarization under Hermitian half-plane
+    /// reflection `u -> -u` (`[0, 1, 2, 3]` for real-only planes; e.g.
+    /// `[0, 2, 1, 3]` for `IQUV` where `RL <-> LR` or `XY <-> YX`).
+    pub conj_partner: [u8; 4],
 }
 
 impl MuellerRouting {
+    /// Identity conjugate-partner mapping for real-only or full-plane grids.
+    pub const IDENTITY_CONJ_PARTNER: [u8; 4] = [0, 1, 2, 3];
+
     /// Scalar routing: Mueller plane 0 for every pair `pol_map` joins
     /// (visibility polarization `p` feeds grid polarization `pol_map[p]`),
     /// with identical tables for both directions and signs of w.
@@ -391,7 +398,45 @@ impl MuellerRouting {
         Self {
             adjoint: [direct.clone(), direct.clone()],
             forward: [direct.clone(), direct],
+            conj_partner: Self::IDENTITY_CONJ_PARTNER,
         }
+    }
+
+    /// Scalar routing configured from `polarization`, propagating its
+    /// half-plane conjugate-partner involution when closed under conjugation.
+    #[must_use]
+    pub fn scalar_for(polarization: &crate::polarization::PolarizationRouting) -> Self {
+        Self::scalar(polarization.pol_map(), polarization.grid_pols()).with_conj_partner(
+            polarization
+                .conj_partner()
+                .unwrap_or(Self::IDENTITY_CONJ_PARTNER),
+        )
+    }
+
+    /// Set the Hermitian half-plane conjugate-partner involution.
+    #[must_use]
+    pub const fn with_conj_partner(mut self, conj_partner: [u8; 4]) -> Self {
+        self.conj_partner = conj_partner;
+        self
+    }
+
+    /// Conjugate-partner grid polarization mapping under `u -> -u`.
+    #[must_use]
+    pub const fn conj_partner(&self) -> [u8; 4] {
+        self.conj_partner
+    }
+
+    /// Whether every active route uses Mueller plane `0` and all four
+    /// `(direction, w_positive)` routing tables are identical.
+    #[must_use]
+    pub fn is_scalar(&self) -> bool {
+        let base = &self.adjoint[0];
+        self.adjoint[1] == *base
+            && self.forward[0] == *base
+            && self.forward[1] == *base
+            && base
+                .iter()
+                .all(|row| row.iter().all(|plane| matches!(plane, None | Some(0))))
     }
 
     /// Bytes a routing of at most four correlations and four grid

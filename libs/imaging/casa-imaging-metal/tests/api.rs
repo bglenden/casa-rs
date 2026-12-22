@@ -14,4 +14,5 @@ mod m15_svd22;
 mod m17_svd_hardening;
 mod m9_parity;
 mod metal_versus_cpu;
+mod r12_iquv_half_plane;
 mod r2_measurement;
