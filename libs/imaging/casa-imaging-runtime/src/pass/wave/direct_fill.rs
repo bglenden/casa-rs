@@ -5,8 +5,6 @@
 //! `GridGeometry::locate` calls.
 
 use std::ops::Range;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use casa_imaging_metal::{DirectFillScratch, DirectFillWork, DirectSlice};
@@ -16,7 +14,7 @@ use super::chunk::DIRECT_FILL_MAX_SUB;
 use super::placer::pack_linear_pair;
 use super::{OwnerBackend, Wave};
 use crate::pass::block::row_at;
-use crate::pass::{NativeBlock, PassError, WorkerTeam, chunk_ranges};
+use crate::pass::{NativeBlock, PassError, WorkerTeam};
 
 /// Per-wave state and hit-rate counters for direct-to-ring placement.
 pub(super) struct DirectFillState {
@@ -99,6 +97,138 @@ struct SliceTask<'s, 'w> {
     slice: DirectSlice<'s>,
     row_weights: Option<&'w mut Vec<f32>>,
     range: Range<usize>,
+    result: Result<(u64, u64, PlaceStats), PassError>,
+}
+
+struct DirectSliceContext<'a, 'p> {
+    block: &'a NativeBlock,
+    target: &'p crate::pass::PassDomain<'p>,
+    pass: &'a crate::pass::MajorCyclePass<'p>,
+    planes: casa_imaging_operator::PlaneRange,
+    fused_linear_metal: bool,
+    model_planes: Option<casa_imaging_operator::PlaneRange>,
+    weights: Option<(&'a crate::pass::WeightCache, bool)>,
+    cube_weights: Option<&'a crate::pass::CubeWeightStore>,
+    cube_block_weights: &'a [f32],
+    cube_channel_map: &'a [usize],
+    cube_mapping: crate::pass::cube_weights::BlockChannelMapping,
+    weight_base: usize,
+    channels: usize,
+}
+
+fn fill_slice_task(ctx: &DirectSliceContext<'_, '_>, task: &mut SliceTask<'_, '_>) {
+    let mut local_stats = PlaceStats::default();
+    let mut local_placed = 0_u64;
+    let mut local_written = 0_u64;
+    let mut empty_row_weights = Vec::new();
+    for position in task.range.clone() {
+        let row_index = row_at(ctx.block, true, position);
+        let native = ctx.block.row(0, row_index);
+        let header = ctx.block.header(row_index);
+        let slots = if let Some(store) = ctx.cube_weights {
+            let row_slice = if store.is_spilled() {
+                &ctx.cube_block_weights[row_index * ctx.channels..(row_index + 1) * ctx.channels]
+            } else {
+                let buf = task
+                    .row_weights
+                    .as_deref_mut()
+                    .unwrap_or(&mut empty_row_weights);
+                store.row_in_memory(
+                    (
+                        ctx.block.partition(),
+                        header.context.field,
+                        header.field_row,
+                    ),
+                    ctx.cube_mapping,
+                    ctx.cube_channel_map,
+                    ctx.channels,
+                    buf,
+                )
+            };
+            Some(WeightSlots::StoredCube(row_slice))
+        } else {
+            ctx.weights.and_then(|(cache, filled)| {
+                cache.row(
+                    ctx.weight_base + row_index * ctx.channels,
+                    ctx.channels,
+                    filled,
+                )
+            })
+        };
+        let res = if ctx.fused_linear_metal {
+            let model_planes = ctx
+                .model_planes
+                .expect("fused linear metal computes model planes");
+            ctx.target
+                .resampler
+                .place_each_linear_pair_located_counted(
+                    ctx.target.operator,
+                    ctx.pass.weighting,
+                    &native,
+                    model_planes,
+                    slots,
+                    Some(&mut local_stats),
+                    |placement, loc, values, weights, legs| {
+                        if !ctx.planes.contains(placement.plane) {
+                            return;
+                        }
+                        local_placed += 1;
+                        let pair = pack_linear_pair(legs);
+                        if task
+                            .slice
+                            .push_linear_cube(&placement, loc, &pair, values, weights)
+                        {
+                            local_written += 1;
+                        }
+                    },
+                )
+                .map_err(PassError::from)
+                .and_then(|ok| {
+                    if ok {
+                        Ok(())
+                    } else {
+                        let observed_hz = native
+                            .frequencies_hz
+                            .windows(2)
+                            .fold(0.0_f64, |widest, pair| {
+                                widest.max((pair[1] - pair[0]).abs())
+                            });
+                        Err(PassError::NativeSpacing {
+                            observed_hz,
+                            bound_hz: ctx.pass.native_spacing_hz,
+                        })
+                    }
+                })
+        } else {
+            ctx.target
+                .resampler
+                .place_each_located_counted(
+                    ctx.target.operator,
+                    ctx.pass.weighting,
+                    &native,
+                    slots,
+                    Some(&mut local_stats),
+                    |placement, loc, values, weights| {
+                        if !ctx.planes.contains(placement.plane) {
+                            return;
+                        }
+                        local_placed += 1;
+                        if task
+                            .slice
+                            .push_standard(&placement, Some(loc), values, weights)
+                        {
+                            local_written += 1;
+                        }
+                    },
+                )
+                .map_err(PassError::from)
+        };
+        if let Err(err) = res {
+            task.result = Err(err);
+            return;
+        }
+    }
+    task.result = Ok((local_placed, local_written, local_stats));
 }
 
 enum BatchOutcome {
@@ -230,134 +360,90 @@ where
         };
         let mut filler = filler;
         let placing_started = Instant::now();
-        let ranges: Vec<Range<usize>> = chunk_ranges(rows, slice_count).collect();
+        let row_len = rows.len();
+        let slice_range = |i: usize| {
+            let lo = rows.start + i * row_len / slice_count;
+            let hi = rows.start + (i + 1) * row_len / slice_count;
+            lo..hi
+        };
         let slices = filler.slices_mut(slice_count, &mut scratch);
         let row_weights_pool = &mut self.direct_fill.row_weights;
         let mut tasks: Vec<SliceTask<'_, '_>> = if row_weights_pool.len() >= slice_count {
             slices
                 .into_iter()
                 .zip(row_weights_pool[..slice_count].iter_mut())
-                .zip(ranges)
-                .map(|((slice, row_weights), range)| SliceTask {
+                .enumerate()
+                .map(|(i, (slice, row_weights))| SliceTask {
                     slice,
                     row_weights: Some(row_weights),
-                    range,
+                    range: slice_range(i),
+                    result: Ok((0, 0, PlaceStats::default())),
                 })
                 .collect()
         } else {
             slices
                 .into_iter()
-                .zip(ranges)
-                .map(|(slice, range)| SliceTask {
+                .enumerate()
+                .map(|(i, slice)| SliceTask {
                     slice,
                     row_weights: None,
-                    range,
+                    range: slice_range(i),
+                    result: Ok((0, 0, PlaceStats::default())),
                 })
                 .collect()
         };
-        let placed_total = AtomicU64::new(0);
-        let written_total = AtomicU64::new(0);
-        let stats_acc = Mutex::new(PlaceStats::default());
-        let fill_result = team.for_each_mut(&mut tasks, |_, task| {
-            let mut local_stats = PlaceStats::default();
-            let mut local_placed = 0_u64;
-            let mut local_written = 0_u64;
-            let mut empty_row_weights = Vec::new();
-            for position in task.range.clone() {
-                let row_index = row_at(block, true, position);
-                let native = block.row(0, row_index);
-                let header = block.header(row_index);
-                let slots = if let Some(store) = cube_weights {
-                    let row_slice = if store.is_spilled() {
-                        &cube_block_weights[row_index * channels..(row_index + 1) * channels]
-                    } else {
-                        let buf = task
-                            .row_weights
-                            .as_deref_mut()
-                            .unwrap_or(&mut empty_row_weights);
-                        store.row_in_memory(
-                            (block.partition(), header.context.field, header.field_row),
-                            cube_mapping,
-                            cube_channel_map,
-                            channels,
-                            buf,
-                        )
-                    };
-                    Some(WeightSlots::StoredCube(row_slice))
-                } else {
-                    weights.and_then(|(cache, filled)| {
-                        cache.row(weight_base + row_index * channels, channels, filled)
-                    })
-                };
-                if fused_linear_metal {
-                    let model_planes =
-                        model_planes.expect("fused linear metal computes model planes");
-                    let ok = target.resampler.place_each_linear_pair_located_counted(
-                        target.operator,
-                        pass.weighting,
-                        &native,
-                        model_planes,
-                        slots,
-                        Some(&mut local_stats),
-                        |placement, loc, values, weights, legs| {
-                            if !planes.contains(placement.plane) {
-                                return;
-                            }
-                            local_placed += 1;
-                            let pair = pack_linear_pair(legs);
-                            if task
-                                .slice
-                                .push_linear_cube(&placement, loc, &pair, values, weights)
-                            {
-                                local_written += 1;
-                            }
-                        },
-                    )?;
-                    if !ok {
-                        let observed_hz = native
-                            .frequencies_hz
-                            .windows(2)
-                            .fold(0.0_f64, |widest, pair| {
-                                widest.max((pair[1] - pair[0]).abs())
-                            });
-                        return Err(PassError::NativeSpacing {
-                            observed_hz,
-                            bound_hz: pass.native_spacing_hz,
-                        });
+        let ctx = DirectSliceContext {
+            block,
+            target,
+            pass,
+            planes,
+            fused_linear_metal,
+            model_planes,
+            weights,
+            cube_weights,
+            cube_block_weights,
+            cube_channel_map,
+            cube_mapping,
+            weight_base,
+            channels,
+        };
+        // Run slice 0 inline on the calling thread and spawn 1..slice_count on
+        // the team scope without `pool.install`, saving one worker wakeup and
+        // per-batch `Vec`/mutex churn across thousands of 65K-sample slots.
+        if slice_count > 1 && team.waits_off_team() {
+            if let Some((first, rest)) = tasks.split_first_mut() {
+                team.in_place_scope(|scope| {
+                    for task in rest.iter_mut() {
+                        scope.spawn(|_| fill_slice_task(&ctx, task));
                     }
-                } else {
-                    target.resampler.place_each_located_counted(
-                        target.operator,
-                        pass.weighting,
-                        &native,
-                        slots,
-                        Some(&mut local_stats),
-                        |placement, loc, values, weights| {
-                            if !planes.contains(placement.plane) {
-                                return;
-                            }
-                            local_placed += 1;
-                            if task
-                                .slice
-                                .push_standard(&placement, Some(loc), values, weights)
-                            {
-                                local_written += 1;
-                            }
-                        },
-                    )?;
+                    fill_slice_task(&ctx, first);
+                });
+            }
+        } else {
+            for task in &mut tasks {
+                fill_slice_task(&ctx, task);
+            }
+        }
+        let mut placed_total = 0_u64;
+        let mut written_total = 0_u64;
+        let mut merged_stats = PlaceStats::default();
+        let mut first_err: Option<PassError> = None;
+        for task in tasks {
+            match task.result {
+                Ok((placed, written, stats)) => {
+                    placed_total += placed;
+                    written_total += written;
+                    merged_stats.merge(stats);
+                }
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
                 }
             }
-            placed_total.fetch_add(local_placed, Ordering::Relaxed);
-            written_total.fetch_add(local_written, Ordering::Relaxed);
-            stats_acc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .merge(local_stats);
-            Ok::<_, PassError>(())
-        });
-        drop(tasks);
+        }
         self.stages.placing += placing_started.elapsed();
-        if let Err(err) = fill_result {
+        if let Some(err) = first_err {
             drop(filler);
             self.direct_fill.scratch = Some(scratch);
             return Err(err);
@@ -367,14 +453,10 @@ where
         self.stages.accumulating += committing.elapsed();
         self.direct_fill.scratch = Some(scratch);
         commit_res?;
-        self.direct_fill.place_stats.merge(
-            stats_acc
-                .into_inner()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        self.direct_fill.place_stats.merge(merged_stats);
         Ok(BatchOutcome::Committed {
-            placed: placed_total.load(Ordering::Relaxed),
-            written: written_total.load(Ordering::Relaxed),
+            placed: placed_total,
+            written: written_total,
         })
     }
 
@@ -564,7 +646,7 @@ mod tests {
     use casa_core::Correlation;
     use casa_imaging_model::PolarizationCoordinate;
     use casa_imaging_operator::{
-        GridGeometry, GridPadding, GridPrecision, ImageExtent, MeasurementOperator, ModeSet,
+        Basis, GridGeometry, GridPadding, GridPrecision, ImageExtent, MeasurementOperator, ModeSet,
         PaddingFactor, PolarizationRouting, RowSpectrum, SpectralAxis, SpectralKernel,
         SpectralResampler, Spheroidal,
     };
@@ -638,6 +720,35 @@ mod tests {
         }
     }
 
+    fn stokes_i_op(image: usize, terms: usize) -> (MeasurementOperator, SpectralResampler) {
+        let basis = if terms == 2 {
+            Basis::Taylor {
+                terms: 2,
+                reference_hz: 1.0e9,
+            }
+        } else {
+            Basis::Constant
+        };
+        let resampler = SpectralResampler::direct(basis).expect("direct");
+        let geom = GridGeometry::new(
+            ImageExtent {
+                shape: [image, image],
+                increment_rad: [-2.0e-5, 2.0e-5],
+                reference_pixel: [image / 2, image / 2],
+            },
+            GridPadding::CasaComposite(PaddingFactor::TCLEAN),
+        )
+        .expect("geometry");
+        let routing = PolarizationRouting::compile(
+            &[Correlation::XX, Correlation::YY],
+            &[PolarizationCoordinate::StokesI],
+        )
+        .expect("routing");
+        let cf = Spheroidal::new(&geom, &routing);
+        let op = MeasurementOperator::new(geom, basis, routing, Box::new(cf), GridPrecision::F32);
+        (op, resampler)
+    }
+
     #[test]
     fn direct_fill_skip_reason_and_chunk_bytes_3c75_60_delta() {
         let (op, resampler) = iquv_op(800, 8);
@@ -657,148 +768,150 @@ mod tests {
             correlations: 4,
             domains: 1,
         };
-        assert_eq!(
-            direct_fill_skip_reason(
-                &single,
+        let d = ModeSet::DATA;
+        let no_modes = ModeSet {
+            data: false,
+            psf: false,
+            weight: false,
+        };
+        let huge_block = BlockShape {
+            spectrum: RowSpectrum::evenly_spaced(DIRECT_FILL_MAX_SUB + 1),
+            ..block
+        };
+        let empty_block = BlockShape {
+            spectrum: RowSpectrum::evenly_spaced(0),
+            ..block
+        };
+        let cases = [
+            (
+                &single[..],
                 BackendChoice::Metal,
-                ModeSet::DATA,
+                d,
                 true,
                 false,
                 false,
                 true,
-                block
+                block,
+                None,
             ),
-            None
-        );
-        assert_eq!(
-            direct_fill_skip_reason(
-                &single,
+            (
+                &single[..],
                 BackendChoice::Cpu,
-                ModeSet::DATA,
+                d,
                 true,
                 false,
                 false,
                 true,
-                block
+                block,
+                Some("cpu_backend"),
             ),
-            Some("cpu_backend")
-        );
-        assert_eq!(
-            direct_fill_skip_reason(
-                &multi,
+            (
+                &multi[..],
                 BackendChoice::Metal,
-                ModeSet::DATA,
+                d,
                 true,
                 false,
                 false,
                 true,
-                block
+                block,
+                Some("multi_owner"),
             ),
-            Some("multi_owner")
-        );
-        assert_eq!(
-            direct_fill_skip_reason(
-                &single,
+            (
+                &single[..],
                 BackendChoice::Metal,
                 ModeSet::ALL,
                 false,
                 false,
                 false,
                 false,
-                block
+                block,
+                Some("weight_mode"),
             ),
-            Some("weight_mode")
-        );
-        assert_eq!(
-            direct_fill_skip_reason(
-                &single,
+            (
+                &single[..],
                 BackendChoice::Metal,
-                ModeSet::DATA,
+                d,
                 true,
                 false,
                 true,
                 false,
-                block
+                block,
+                Some("writes_predictions"),
             ),
-            Some("writes_predictions")
-        );
-        assert_eq!(
-            direct_fill_skip_reason(
-                &single,
+            (
+                &single[..],
                 BackendChoice::Metal,
-                ModeSet::DATA,
+                d,
                 true,
                 true,
                 false,
                 false,
-                block
+                block,
+                Some("native_residuals"),
             ),
-            Some("native_residuals")
-        );
-        assert_eq!(
-            direct_fill_skip_reason(
-                &single,
+            (
+                &single[..],
                 BackendChoice::Metal,
                 ModeSet::DATA_PSF,
                 true,
                 false,
                 false,
                 true,
-                block
+                block,
+                Some("model_with_psf"),
             ),
-            Some("model_with_psf")
-        );
-        assert_eq!(
-            direct_fill_skip_reason(
-                &single,
+            (
+                &single[..],
                 BackendChoice::Metal,
-                ModeSet {
-                    data: false,
-                    psf: false,
-                    weight: false,
-                },
+                no_modes,
                 false,
                 false,
                 false,
                 false,
-                block
+                block,
+                Some("no_modes"),
             ),
-            Some("no_modes")
-        );
-        let huge_block = BlockShape {
-            spectrum: RowSpectrum::evenly_spaced(DIRECT_FILL_MAX_SUB + 1),
-            ..block
-        };
-        assert_eq!(
-            direct_fill_skip_reason(
-                &single,
+            (
+                &single[..],
                 BackendChoice::Metal,
-                ModeSet::DATA,
+                d,
                 true,
                 false,
                 false,
                 true,
-                huge_block
+                huge_block,
+                Some("row_gt_max_sub"),
             ),
-            Some("row_gt_max_sub")
-        );
-        let empty_block = BlockShape {
-            spectrum: RowSpectrum::evenly_spaced(0),
-            ..block
-        };
-        assert_eq!(
-            direct_fill_skip_reason(
-                &single,
+            (
+                &single[..],
                 BackendChoice::Metal,
-                ModeSet::DATA,
+                d,
                 true,
                 false,
                 false,
                 true,
-                empty_block
+                empty_block,
+                Some("empty_row"),
             ),
-            Some("empty_row")
-        );
+        ];
+        for (domains, backend, modes, with_model, native_res, writes_pred, fused, blk, expected) in
+            cases
+        {
+            assert_eq!(
+                direct_fill_skip_reason(
+                    domains,
+                    backend,
+                    modes,
+                    8,
+                    with_model,
+                    native_res,
+                    writes_pred,
+                    fused,
+                    blk,
+                ),
+                expected
+            );
+        }
 
         let full_block = BlockShape {
             rows: 8192,
@@ -838,6 +951,158 @@ mod tests {
         assert!(
             fallback_pool_bytes > 65 * 1024 * 1024 && saved_bytes > 65 * 1024 * 1024,
             "expected >65 MiB saved on 3c75 #60 shape, got fallback={fallback_pool_bytes} dir={dir_bytes} saved={saved_bytes}"
+        );
+    }
+
+    #[test]
+    fn direct_fill_skips_small_accumulators_and_keeps_large_and_linear_cube() {
+        // mg0414 #39-51: 341-ch Stokes I half-plane [161, 321], 2 terms (< 16 MiB).
+        let (mg_op, mg_resampler) = stokes_i_op(256, 2);
+        let mg_domain = [PassDomain {
+            operator: &mg_op,
+            resampler: &mg_resampler,
+            partition: Partition::regions(&mg_op, 1),
+        }];
+        let mg_block = BlockShape {
+            rows: 4096,
+            spectrum: RowSpectrum::evenly_spaced(341),
+            correlations: 2,
+            domains: 1,
+        };
+        for modes in [ModeSet::DATA_PSF, ModeSet::DATA] {
+            assert_eq!(
+                direct_fill_skip_reason(
+                    &mg_domain,
+                    BackendChoice::Metal,
+                    modes,
+                    1,
+                    modes == ModeSet::DATA,
+                    false,
+                    false,
+                    false,
+                    mg_block
+                ),
+                Some("small_accumulator"),
+                "mg0414-like 341-ch direct_uniform {modes:?} must fall back to SampleBuffer"
+            );
+        }
+
+        // 3c75 #48/#52: 64-ch Stokes I half-plane ~[289, 577], 2 terms (< 16 MiB).
+        let (i_op, i_resampler) = stokes_i_op(480, 2);
+        let i_domain = [PassDomain {
+            operator: &i_op,
+            resampler: &i_resampler,
+            partition: Partition::regions(&i_op, 1),
+        }];
+        let c64_block = BlockShape {
+            rows: 4096,
+            spectrum: RowSpectrum::evenly_spaced(64),
+            correlations: 2,
+            domains: 1,
+        };
+        for modes in [ModeSet::DATA_PSF, ModeSet::DATA] {
+            assert_eq!(
+                direct_fill_skip_reason(
+                    &i_domain,
+                    BackendChoice::Metal,
+                    modes,
+                    1,
+                    modes == ModeSet::DATA,
+                    false,
+                    false,
+                    false,
+                    c64_block
+                ),
+                Some("small_accumulator"),
+                "3c75 #48/#52-like Stokes I {modes:?} must fall back to SampleBuffer"
+            );
+        }
+
+        // 3c286: 300x300 Stokes IQUV, 1 term (< 16 MiB).
+        let (small_iquv_op, small_iquv_resampler) = iquv_op(250, 1);
+        let small_iquv_domain = [PassDomain {
+            operator: &small_iquv_op,
+            resampler: &small_iquv_resampler,
+            partition: Partition::regions(&small_iquv_op, 1),
+        }];
+        assert_eq!(
+            direct_fill_skip_reason(
+                &small_iquv_domain,
+                BackendChoice::Metal,
+                ModeSet::DATA,
+                1,
+                true,
+                false,
+                false,
+                false,
+                BlockShape {
+                    correlations: 4,
+                    ..c64_block
+                }
+            ),
+            Some("small_accumulator")
+        );
+
+        // 3c75 #39/#54-like: 576x576 Stokes IQUV, 2 Taylor terms (>= 16 MiB).
+        let basis_t2 = Basis::Taylor {
+            terms: 2,
+            reference_hz: 1.0e9,
+        };
+        let resampler_t2 = SpectralResampler::direct(basis_t2).expect("direct");
+        let geom_576 = GridGeometry::new(
+            ImageExtent {
+                shape: [480, 480],
+                increment_rad: [-2.0e-5, 2.0e-5],
+                reference_pixel: [240, 240],
+            },
+            GridPadding::CasaComposite(PaddingFactor::TCLEAN),
+        )
+        .expect("geometry");
+        let routing_iquv = PolarizationRouting::compile(
+            &[
+                Correlation::RR,
+                Correlation::RL,
+                Correlation::LR,
+                Correlation::LL,
+            ],
+            &[
+                PolarizationCoordinate::StokesI,
+                PolarizationCoordinate::StokesQ,
+                PolarizationCoordinate::StokesU,
+                PolarizationCoordinate::StokesV,
+            ],
+        )
+        .expect("routing");
+        let cf_576 = Spheroidal::new(&geom_576, &routing_iquv);
+        let op_576 = MeasurementOperator::new(
+            geom_576,
+            basis_t2,
+            routing_iquv,
+            Box::new(cf_576),
+            GridPrecision::F32,
+        );
+        let domain_576 = [PassDomain {
+            operator: &op_576,
+            resampler: &resampler_t2,
+            partition: Partition::regions(&op_576, 1),
+        }];
+        assert_eq!(
+            direct_fill_skip_reason(
+                &domain_576,
+                BackendChoice::Metal,
+                ModeSet::DATA,
+                1,
+                true,
+                false,
+                false,
+                false,
+                BlockShape {
+                    correlations: 4,
+                    ..c64_block
+                }
+            ),
+            None,
+            "large Stokes IQUV Taylor accumulator stays on DirectRingFiller"
         );
     }
 }

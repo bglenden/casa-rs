@@ -448,6 +448,7 @@ mod mac {
             enable_ilv46: false,
             enable_uint_addr: true,
             enable_svd_spheroidal: false,
+            svd_min_cells: 0,
         };
         let configs = vec![
             ("untiled_ilv46=0", base),

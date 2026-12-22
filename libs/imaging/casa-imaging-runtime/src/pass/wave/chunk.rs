@@ -29,6 +29,13 @@ pub(super) const DIRECT_FILL_MAX_TAPS: usize = 81;
 const DIRECT_FILL_MAX_POLS: usize = 4;
 /// Maximum terms per mode supported by `casa-imaging-metal` (`MAX_TERMS`).
 const DIRECT_FILL_MAX_TERMS: usize = 16;
+/// Minimum accumulated complex-grid bytes (`2M` `Complex32` cells = `16 MiB`)
+/// for non-fused `DirectRingFiller` waves. Below this working-set size, Metal
+/// finishes fast enough in M15 Wave 1 measurements (`3c75 #48/#52`,
+/// `mg0414 #39-51`, `selfcal #5/#27`, `3c286`) that `SampleBuffer` beats
+/// `DirectRingFiller`'s higher per-sample CPU fill cost and `65K`-slice
+/// barrier rate.
+const DIRECT_FILL_MIN_ACC_BYTES: u64 = 16 * 1024 * 1024;
 /// Maximum samples in one `DirectRingFiller` ring slot (`MAX_SUB`).
 pub(super) const DIRECT_FILL_MAX_SUB: usize = 65_536;
 /// `128×128` dirty-tracking tile side matching `casa-imaging-metal::FOLD_TILE_SIDE`.
@@ -365,6 +372,7 @@ pub(in crate::pass) fn direct_fill_skip_reason(
     domains: &[PassDomain<'_>],
     backend: BackendChoice,
     modes: ModeSet,
+    planes: u32,
     with_model: bool,
     native_residuals: bool,
     writes_predictions: bool,
@@ -437,6 +445,25 @@ pub(in crate::pass) fn direct_fill_skip_reason(
     }
     if fused_linear_metal && basis.data_terms() != 1 {
         return Some("linear_multi_term");
+    }
+    if !fused_linear_metal {
+        let grid_shape = if domain.operator.supports_half_plane(modes) {
+            let [nx, ny] = domain.operator.geometry().grid_shape();
+            [nx / 2 + 1, ny + 1]
+        } else {
+            domain.operator.geometry().grid_shape()
+        };
+        let active_terms = usize::from(modes.data) * basis.data_terms()
+            + usize::from(modes.psf) * basis.psf_terms();
+        let acc_bytes = (grid_shape[0] as u64)
+            .saturating_mul(grid_shape[1] as u64)
+            .saturating_mul(mueller.grid_pols() as u64)
+            .saturating_mul(active_terms as u64)
+            .saturating_mul(planes.max(1) as u64)
+            .saturating_mul(size_of::<Complex32>() as u64);
+        if acc_bytes < DIRECT_FILL_MIN_ACC_BYTES {
+            return Some("small_accumulator");
+        }
     }
     let [hx, hy] = cf.max_half_support();
     let taps = (usize::from(hx) * 2 + 1) * (usize::from(hy) * 2 + 1);
@@ -539,6 +566,7 @@ pub(in crate::pass) fn chunk_bytes(
         domains,
         backend,
         modes,
+        planes,
         with_model,
         sourced,
         writes_predictions,

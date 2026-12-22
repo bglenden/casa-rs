@@ -16,6 +16,7 @@ mod kernels;
 mod linear_cube;
 mod state;
 pub(super) mod svd_grid;
+pub(super) mod svd_hi;
 #[cfg(test)]
 mod tests_ilv28;
 mod tile;

@@ -44,6 +44,7 @@ constant bool FC_ILV46 [[function_constant(8)]];
 constant bool FC_UINT_ADDR [[function_constant(9)]];
 constant bool FC_TILED [[function_constant(10)]];
 constant bool FC_SVD22 [[function_constant(11)]];
+constant bool FC_SVD22_HAS_HI [[function_constant(12)]];
 
 #define MAX_TERMS 16
 #define MAX_POLS 4
@@ -3466,6 +3467,12 @@ kernel void spread_single_dense_data_psf_tg32(device const Sample *samples [[buf
 // Symmetric M=22 Eckart-Young Spheroidal SVD (FC_SVD22, cell-major 22 lanes).
 // ---------------------------------------------------------------------------
 
+// Open-addressing atomic hash table for sparse signed 2^32 carries when
+// FC_SVD22_HAS_HI == false (4M slots = 16 MiB keys + 16 MiB vals + 16 B meta).
+#define SVD22_HI_HASH_SLOTS 4194304u
+#define SVD22_HI_HASH_MASK  (SVD22_HI_HASH_SLOTS - 1u)
+#define SVD22_HI_MAX_PROBES 128u
+
 struct SvdTables {
     float a[505];      // [101][5]: sigma[r] * U[o][r]
     float b[35];       // [5][7]:   V[t][r]
@@ -3487,6 +3494,8 @@ struct SvdRescaleParams {
     uint slot_count;
     uint plane;
     uint delta;
+    uint has_hi;
+    uint _pad;
 };
 
 struct SvdPostParams {
@@ -3503,21 +3512,111 @@ struct SvdPostParams {
     uint y0;
     uint x1;
     uint y1;
-    uint _pad;
+    uint has_hi;
 };
 
-static inline void accumulate_svd22_slot(device atomic_uint *lo, device atomic_int *hi,
-                                         device atomic_uint *ovf, ulong cell_base,
+struct SvdAccCtx {
+    device atomic_int *lo;
+    device atomic_int *hi_dense;
+    device atomic_uint *hi_keys;
+    device atomic_int *hi_vals;
+    device atomic_uint *hi_meta;
+    device const float *scales;
+    device atomic_uint *overflow_flag;
+};
+
+static inline void svd22_record_carry(device atomic_uint *hi_keys,
+                                      device atomic_int *hi_vals,
+                                      device atomic_uint *hi_meta,
+                                      uint idx, int dhi) {
+    uint key = idx + 1u;
+    uint h = key;
+    h ^= h >> 16u;
+    h *= 0x7feb352du;
+    h ^= h >> 15u;
+    h *= 0x846ca68bu;
+    h ^= h >> 16u;
+    for (uint probe = 0u; probe < SVD22_HI_MAX_PROBES; ++probe) {
+        uint slot = (h + probe) & SVD22_HI_HASH_MASK;
+        uint cur = atomic_load_explicit(&hi_keys[slot], memory_order_relaxed);
+        if (cur == key) {
+            atomic_fetch_add_explicit(&hi_vals[slot], dhi, memory_order_relaxed);
+            return;
+        }
+        if (cur == 0u) {
+            uint expected = 0u;
+            while (!atomic_compare_exchange_weak_explicit(
+                    &hi_keys[slot], &expected, key,
+                    memory_order_relaxed, memory_order_relaxed)) {
+                if (expected == key) {
+                    atomic_fetch_add_explicit(&hi_vals[slot], dhi, memory_order_relaxed);
+                    return;
+                }
+                if (expected != 0u) {
+                    break;
+                }
+            }
+            if (expected == 0u) {
+                atomic_fetch_add_explicit(&hi_meta[0], 1u, memory_order_relaxed);
+                atomic_fetch_add_explicit(&hi_vals[slot], dhi, memory_order_relaxed);
+                return;
+            }
+        }
+    }
+    atomic_store_explicit(&hi_meta[1], 1u, memory_order_relaxed);
+}
+
+// Signed `lo: atomic_int` representation: V = hi * 2^32 + lo with lo in [-2^31, 2^31).
+// Negative sums near zero never emit sign-extension carries into `hi`.
+static inline void accumulate_svd22_slot(SvdAccCtx acc, ulong cell_base,
                                          uint comp_idx, uint lane, float value, float scale) {
-    ulong at = cell_base + ulong(comp_idx) * 22UL + ulong(lane);
-    if (FC_UINT_ADDR) {
-        accumulate_fp_u(lo, hi, ovf, uint(at), value, scale);
+    if (value == 0.0f) {
+        return;
+    }
+    float scaled = value * scale;
+    if (!isfinite(scaled) || fabs(scaled) >= 18014398509481984.0f) {
+        atomic_store_explicit(acc.overflow_flag, 1u, memory_order_relaxed);
+        return;
+    }
+    int q_lo;
+    int q_hi;
+    if (fabs(scaled) < 1073741824.0f) {
+        q_lo = int(rint(scaled));
+        if (q_lo == 0) {
+            return;
+        }
+        q_hi = 0;
     } else {
-        accumulate_fp(lo, hi, ovf, at, value, scale);
+        long q = long(rint(scaled));
+        ulong q_bits = ulong(q);
+        q_lo = int(uint(q_bits));
+        q_hi = int(q_bits >> 32u) + ((q_lo < 0) ? 1 : 0);
+    }
+    ulong at = cell_base + ulong(comp_idx) * 22UL + ulong(lane);
+    int prev_lo = FC_UINT_ADDR
+        ? atomic_fetch_add_explicit(&acc.lo[uint(at)], q_lo, memory_order_relaxed)
+        : atomic_fetch_add_explicit(&acc.lo[at], q_lo, memory_order_relaxed);
+    uint uprev = uint(prev_lo);
+    uint uq = uint(q_lo);
+    uint usum = uprev + uq;
+    int carry = ((((uprev ^ usum) & (uq ^ usum)) & 0x80000000u) != 0u)
+        ? ((q_lo >= 0) ? 1 : -1)
+        : 0;
+    int dhi = q_hi + carry;
+    if (dhi != 0) {
+        if (FC_SVD22_HAS_HI) {
+            if (FC_UINT_ADDR) {
+                atomic_fetch_add_explicit(&acc.hi_dense[uint(at)], dhi, memory_order_relaxed);
+            } else {
+                atomic_fetch_add_explicit(&acc.hi_dense[at], dhi, memory_order_relaxed);
+            }
+        } else {
+            svd22_record_carry(acc.hi_keys, acc.hi_vals, acc.hi_meta, uint(at), dhi);
+        }
     }
 }
 
-static inline void spread_svd22_from_state(Sample s, AccCtx acc, constant Params &p,
+static inline void spread_svd22_from_state(Sample s, SvdAccCtx acc, constant Params &p,
                                            constant SvdTables &svd, uint lane,
                                            threadgroup const SimdSpreadState &st) {
     if (!FC_SVD22 || st.used == 0u || lane >= 22u
@@ -3552,31 +3651,31 @@ static inline void spread_svd22_from_state(Sample s, AccCtx acc, constant Params
             float sc0 = acc.scales[bb];
             float sc1 = acc.scales[bb + 1UL];
             float2 v1 = v0 * s.spectral;
-            accumulate_svd22_slot(acc.lo, acc.hi, acc.overflow_flag, cell_base, cbase, lane, v0.x, sc0);
-            accumulate_svd22_slot(acc.lo, acc.hi, acc.overflow_flag, cell_base, cbase + 1u, lane, v0.y, sc0);
-            accumulate_svd22_slot(acc.lo, acc.hi, acc.overflow_flag, cell_base, cbase + 2u, lane, v1.x, sc1);
-            accumulate_svd22_slot(acc.lo, acc.hi, acc.overflow_flag, cell_base, cbase + 3u, lane, v1.y, sc1);
+            accumulate_svd22_slot(acc, cell_base, cbase, lane, v0.x, sc0);
+            accumulate_svd22_slot(acc, cell_base, cbase + 1u, lane, v0.y, sc0);
+            accumulate_svd22_slot(acc, cell_base, cbase + 2u, lane, v1.x, sc1);
+            accumulate_svd22_slot(acc, cell_base, cbase + 3u, lane, v1.y, sc1);
         } else {
             ulong bb = ulong(s.plane * 4u + gpol) * ulong(p.terms);
             uint cbase = gpol * (2u * p.terms);
             if (FC_NTERMS == 1u) {
                 float sc = acc.scales[bb];
-                accumulate_svd22_slot(acc.lo, acc.hi, acc.overflow_flag, cell_base, cbase, lane, v0.x, sc);
-                accumulate_svd22_slot(acc.lo, acc.hi, acc.overflow_flag, cell_base, cbase + 1u, lane, v0.y, sc);
+                accumulate_svd22_slot(acc, cell_base, cbase, lane, v0.x, sc);
+                accumulate_svd22_slot(acc, cell_base, cbase + 1u, lane, v0.y, sc);
             } else if (FC_NTERMS == 2u) {
                 float sc0 = acc.scales[bb];
                 float sc1 = acc.scales[bb + 1UL];
                 float2 v1 = v0 * s.spectral;
-                accumulate_svd22_slot(acc.lo, acc.hi, acc.overflow_flag, cell_base, cbase, lane, v0.x, sc0);
-                accumulate_svd22_slot(acc.lo, acc.hi, acc.overflow_flag, cell_base, cbase + 1u, lane, v0.y, sc0);
-                accumulate_svd22_slot(acc.lo, acc.hi, acc.overflow_flag, cell_base, cbase + 2u, lane, v1.x, sc1);
-                accumulate_svd22_slot(acc.lo, acc.hi, acc.overflow_flag, cell_base, cbase + 3u, lane, v1.y, sc1);
+                accumulate_svd22_slot(acc, cell_base, cbase, lane, v0.x, sc0);
+                accumulate_svd22_slot(acc, cell_base, cbase + 1u, lane, v0.y, sc0);
+                accumulate_svd22_slot(acc, cell_base, cbase + 2u, lane, v1.x, sc1);
+                accumulate_svd22_slot(acc, cell_base, cbase + 3u, lane, v1.y, sc1);
             } else {
                 for (uint term = 0u; term < nterms; ++term) {
                     float sc = acc.scales[bb + ulong(term)];
                     float2 vt = v0 * st.powers[term];
-                    accumulate_svd22_slot(acc.lo, acc.hi, acc.overflow_flag, cell_base, cbase + 2u * term, lane, vt.x, sc);
-                    accumulate_svd22_slot(acc.lo, acc.hi, acc.overflow_flag, cell_base, cbase + 2u * term + 1u, lane, vt.y, sc);
+                    accumulate_svd22_slot(acc, cell_base, cbase + 2u * term, lane, vt.x, sc);
+                    accumulate_svd22_slot(acc, cell_base, cbase + 2u * term + 1u, lane, vt.y, sc);
                 }
             }
         }
@@ -3591,16 +3690,20 @@ kernel void spread_svd22(device const Sample *samples [[buffer(0)]],
                          device const NativeSource *sources [[buffer(8)]],
                          device const float2 *native_model [[buffer(9)]],
                          device const uint *order [[buffer(11)]],
-                         device atomic_uint *grid_lo [[buffer(13)]],
+                         device atomic_int *grid_lo [[buffer(13)]],
                          device atomic_int *grid_hi [[buffer(14)]],
                          device const float *block_scales [[buffer(15)]],
                          device atomic_uint *overflow_flag [[buffer(16)]],
                          constant SvdTables &svd [[buffer(18)]],
+                         device atomic_uint *hi_keys [[buffer(19)]],
+                         device atomic_int *hi_vals [[buffer(20)]],
+                         device atomic_uint *hi_meta [[buffer(21)]],
                          threadgroup SimdSpreadState *tg_state [[threadgroup(1)]],
                          uint group [[threadgroup_position_in_grid]],
                          uint simdgroup [[simdgroup_index_in_threadgroup]],
                          uint simdgroups [[simdgroups_per_threadgroup]],
                          uint simd_lane [[thread_index_in_simdgroup]]) {
+    (void)grid;
     uint slot = group * simdgroups + simdgroup;
     if (slot >= p.samples) {
         return;
@@ -3614,7 +3717,7 @@ kernel void spread_svd22(device const Sample *samples [[buffer(0)]],
         build_spread_state(s, spread_vals, weights, index, p, *st);
     }
     simdgroup_barrier(mem_flags::mem_threadgroup);
-    AccCtx acc = {grid, grid_lo, grid_hi, block_scales, overflow_flag, p.compensation};
+    SvdAccCtx acc = {grid_lo, grid_hi, hi_keys, hi_vals, hi_meta, block_scales, overflow_flag};
     spread_svd22_from_state(s, acc, p, svd, simd_lane, *st);
 }
 
@@ -3624,11 +3727,14 @@ kernel void spread_data_psf_svd22(device const Sample *samples [[buffer(0)]],
                                   device atomic_float *grid [[buffer(6)]],
                                   constant Params &p [[buffer(7)]],
                                   device const uint *order [[buffer(11)]],
-                                  device atomic_uint *grid_lo [[buffer(13)]],
+                                  device atomic_int *grid_lo [[buffer(13)]],
                                   device atomic_int *grid_hi [[buffer(14)]],
                                   device const float *block_scales [[buffer(15)]],
                                   device atomic_uint *overflow_flag [[buffer(16)]],
                                   constant SvdTables &svd [[buffer(18)]],
+                                  device atomic_uint *hi_keys [[buffer(19)]],
+                                  device atomic_int *hi_vals [[buffer(20)]],
+                                  device atomic_uint *hi_meta [[buffer(21)]],
                                   threadgroup SimdSpreadDataPsfState *tg_state [[threadgroup(1)]],
                                   uint group [[threadgroup_position_in_grid]],
                                   uint simdgroup [[simdgroup_index_in_threadgroup]],
@@ -3697,6 +3803,7 @@ kernel void spread_data_psf_svd22(device const Sample *samples [[buffer(0)]],
     float sp = st->powers[1];
     float sp2 = st->powers[2];
     (void)grid;
+    SvdAccCtx acc = {grid_lo, grid_hi, hi_keys, hi_vals, hi_meta, block_scales, overflow_flag};
     for (uint r = 0u; r < st->used; ++r) {
         uint gpol = uint(st->gpol[r]);
         ulong bb = ulong(s.plane * 4u + gpol) * 5UL;
@@ -3709,13 +3816,13 @@ kernel void spread_data_psf_svd22(device const Sample *samples [[buffer(0)]],
         float sc2 = block_scales[bb + 2UL];
         float sc3 = block_scales[bb + 3UL];
         float sc4 = block_scales[bb + 4UL];
-        accumulate_svd22_slot(grid_lo, grid_hi, overflow_flag, cell_base, cbase, simd_lane, dv0.x, sc0);
-        accumulate_svd22_slot(grid_lo, grid_hi, overflow_flag, cell_base, cbase + 1u, simd_lane, dv0.y, sc0);
-        accumulate_svd22_slot(grid_lo, grid_hi, overflow_flag, cell_base, cbase + 2u, simd_lane, dv1.x, sc1);
-        accumulate_svd22_slot(grid_lo, grid_hi, overflow_flag, cell_base, cbase + 3u, simd_lane, dv1.y, sc1);
-        accumulate_svd22_slot(grid_lo, grid_hi, overflow_flag, cell_base, cbase + 4u, simd_lane, pv0, sc2);
-        accumulate_svd22_slot(grid_lo, grid_hi, overflow_flag, cell_base, cbase + 5u, simd_lane, pv0 * sp, sc3);
-        accumulate_svd22_slot(grid_lo, grid_hi, overflow_flag, cell_base, cbase + 6u, simd_lane, pv0 * sp2, sc4);
+        accumulate_svd22_slot(acc, cell_base, cbase, simd_lane, dv0.x, sc0);
+        accumulate_svd22_slot(acc, cell_base, cbase + 1u, simd_lane, dv0.y, sc0);
+        accumulate_svd22_slot(acc, cell_base, cbase + 2u, simd_lane, dv1.x, sc1);
+        accumulate_svd22_slot(acc, cell_base, cbase + 3u, simd_lane, dv1.y, sc1);
+        accumulate_svd22_slot(acc, cell_base, cbase + 4u, simd_lane, pv0, sc2);
+        accumulate_svd22_slot(acc, cell_base, cbase + 5u, simd_lane, pv0 * sp, sc3);
+        accumulate_svd22_slot(acc, cell_base, cbase + 6u, simd_lane, pv0 * sp2, sc4);
     }
 }
 
@@ -3730,17 +3837,21 @@ kernel void residual_svd22(device const Sample *samples [[buffer(0)]],
                            device const float2 *model [[buffer(9)]],
                            device const float2 *inverse_norms [[buffer(10)]],
                            device const uint *order [[buffer(11)]],
-                           device atomic_uint *grid_lo [[buffer(13)]],
+                           device atomic_int *grid_lo [[buffer(13)]],
                            device atomic_int *grid_hi [[buffer(14)]],
                            device const float *block_scales [[buffer(15)]],
                            device atomic_uint *overflow_flag [[buffer(16)]],
                            constant SvdTables &svd [[buffer(18)]],
+                           device atomic_uint *hi_keys [[buffer(19)]],
+                           device atomic_int *hi_vals [[buffer(20)]],
+                           device atomic_uint *hi_meta [[buffer(21)]],
                            threadgroup SimdSpreadState *tg_state [[threadgroup(1)]],
                            uint group [[threadgroup_position_in_grid]],
                            uint simdgroup [[simdgroup_index_in_threadgroup]],
                            uint simdgroups [[simdgroups_per_threadgroup]],
                            uint simd_lane [[thread_index_in_simdgroup]],
                            uint simd_width [[threads_per_simdgroup]]) {
+    (void)grid;
     uint slot = group * simdgroups + simdgroup;
     if (slot >= p.samples) {
         return;
@@ -3761,7 +3872,7 @@ kernel void residual_svd22(device const Sample *samples [[buffer(0)]],
         build_spread_state(s, res, weights, index, p, *st);
     }
     simdgroup_barrier(mem_flags::mem_threadgroup);
-    AccCtx acc = {grid, grid_lo, grid_hi, block_scales, overflow_flag, p.compensation};
+    SvdAccCtx acc = {grid_lo, grid_hi, hi_keys, hi_vals, hi_meta, block_scales, overflow_flag};
     spread_svd22_from_state(s, acc, p, svd, simd_lane, *st);
 }
 
@@ -3776,17 +3887,21 @@ kernel void linear_cube_residual_svd22(device const Sample *samples [[buffer(0)]
                                        device const LinearPairRecord *pairs [[buffer(8)]],
                                        device const float2 *model [[buffer(9)]],
                                        device const uint *order [[buffer(11)]],
-                                       device atomic_uint *grid_lo [[buffer(13)]],
+                                       device atomic_int *grid_lo [[buffer(13)]],
                                        device atomic_int *grid_hi [[buffer(14)]],
                                        device const float *block_scales [[buffer(15)]],
                                        device atomic_uint *overflow_flag [[buffer(16)]],
                                        constant SvdTables &svd [[buffer(18)]],
+                                       device atomic_uint *hi_keys [[buffer(19)]],
+                                       device atomic_int *hi_vals [[buffer(20)]],
+                                       device atomic_uint *hi_meta [[buffer(21)]],
                                        threadgroup SimdSpreadState *tg_state [[threadgroup(1)]],
                                        uint group [[threadgroup_position_in_grid]],
                                        uint simdgroup [[simdgroup_index_in_threadgroup]],
                                        uint simdgroups [[simdgroups_per_threadgroup]],
                                        uint simd_lane [[thread_index_in_simdgroup]],
                                        uint simd_width [[threads_per_simdgroup]]) {
+    (void)grid;
     uint slot = group * simdgroups + simdgroup;
     if (slot >= p.samples) {
         return;
@@ -3827,11 +3942,11 @@ kernel void linear_cube_residual_svd22(device const Sample *samples [[buffer(0)]
         build_spread_state(s, pred, weights, index, p, *st);
     }
     simdgroup_barrier(mem_flags::mem_threadgroup);
-    AccCtx acc = {grid, grid_lo, grid_hi, block_scales, overflow_flag, p.compensation};
+    SvdAccCtx acc = {grid_lo, grid_hi, hi_keys, hi_vals, hi_meta, block_scales, overflow_flag};
     spread_svd22_from_state(s, acc, p, svd, simd_lane, *st);
 }
 
-kernel void rescale_svd22_block(device uint *lo [[buffer(0)]],
+kernel void rescale_svd22_block(device int *lo [[buffer(0)]],
                                 device int *hi [[buffer(1)]],
                                 constant SvdRescaleParams &p [[buffer(2)]],
                                 uint2 pos [[thread_position_in_grid]]) {
@@ -3847,24 +3962,36 @@ kernel void rescale_svd22_block(device uint *lo [[buffer(0)]],
     for (uint s = 0u; s < p.slot_count; ++s) {
         ulong at = base + ulong(p.slot_base + s) * 22UL;
         if (p.delta >= 64u) {
-            lo[at] = 0u;
-            hi[at] = 0;
+            lo[at] = 0;
+            if (p.has_hi != 0u) {
+                hi[at] = 0;
+            }
             continue;
         }
-        long hi64 = long(hi[at]);
-        ulong lo64 = ulong(lo[at]);
-        ulong bits = (ulong(hi64) << 32) | lo64;
-        bool neg = hi64 < 0L;
-        ulong mag = neg ? (0UL - bits) : bits;
-        ulong shifted = (mag + (1UL << (p.delta - 1u))) >> p.delta;
-        ulong res = neg ? (0UL - shifted) : shifted;
-        lo[at] = uint(res);
-        hi[at] = int(res >> 32);
+        if (p.has_hi != 0u) {
+            long total = (long(hi[at]) << 32) + long(lo[at]);
+            bool neg = total < 0L;
+            ulong mag = neg ? (0UL - ulong(total)) : ulong(total);
+            ulong shifted = (mag + (1UL << (p.delta - 1u))) >> p.delta;
+            ulong rbits = neg ? (0UL - shifted) : shifted;
+            int new_lo = int(uint(rbits));
+            int new_hi = int(rbits >> 32u) + ((new_lo < 0) ? 1 : 0);
+            lo[at] = new_lo;
+            hi[at] = new_hi;
+        } else if (p.delta >= 32u) {
+            lo[at] = 0;
+        } else {
+            int v = lo[at];
+            bool neg = v < 0;
+            uint mag = neg ? (0u - uint(v)) : uint(v);
+            uint shifted = (mag + (1u << (p.delta - 1u))) >> p.delta;
+            lo[at] = neg ? int(0u - shifted) : int(shifted);
+        }
     }
 }
 
 kernel void post_convolve_svd22(device float *pub [[buffer(0)]],
-                                device const uint *lo [[buffer(1)]],
+                                device const int *lo [[buffer(1)]],
                                 device const int *hi [[buffer(2)]],
                                 device const float *inv_scales [[buffer(3)]],
                                 constant SvdTables &svd [[buffer(4)]],
@@ -3926,14 +4053,17 @@ kernel void post_convolve_svd22(device float *pub [[buffer(0)]],
                 if (lane < 22u) {
                     if (ax >= 0 && ax < int(f.nx)) {
                         ulong at = ((row_base + ulong(ax)) * ulong(f.ncomp) + ulong(comp)) * 22UL + ulong(lane);
-                        long hi64 = long(hi[at]);
-                        ulong lo64 = ulong(lo[at]);
-                        ulong bits = (ulong(hi64) << 32) | lo64;
-                        bool neg = hi64 < 0L;
-                        ulong mag = neg ? (0UL - bits) : bits;
-                        float val = float(mag);
-                        if (neg) {
-                            val = -val;
+                        float val;
+                        if (f.has_hi != 0u) {
+                            long total = (long(hi[at]) << 32) + long(lo[at]);
+                            bool neg = total < 0L;
+                            ulong mag = neg ? (0UL - ulong(total)) : ulong(total);
+                            val = float(mag);
+                            if (neg) {
+                                val = -val;
+                            }
+                        } else {
+                            val = float(lo[at]);
                         }
                         tg_in[col][lane] = val * inv_scale;
                     } else {

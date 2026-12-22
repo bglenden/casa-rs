@@ -449,18 +449,19 @@ pub fn run_major_cycle_with_metal_cache(
         && !fused_linear_metal
         && (pass.native_residuals() || (pass.model.is_some() && sink_predictions));
     let max_block = source.maximum_block();
-    let direct_fill_skip_reason = wave::direct_fill_skip_reason(
-        pass.domains,
-        pass.backend,
-        pass.modes,
-        pass.model.is_some(),
-        native_residuals,
-        sink_predictions,
-        fused_linear_metal,
-        max_block,
-    );
     let mut summary = PassSummary::default();
     for planes in pass.residency.waves(total) {
+        let direct_fill_skip_reason = wave::direct_fill_skip_reason(
+            pass.domains,
+            pass.backend,
+            pass.modes,
+            planes.len() as u32,
+            pass.model.is_some(),
+            native_residuals,
+            sink_predictions,
+            fused_linear_metal,
+            max_block,
+        );
         source
             .begin(planes, restrict, SampleContent::Visibilities)
             .map_err(PassError::Source)?;

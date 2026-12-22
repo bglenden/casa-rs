@@ -855,6 +855,7 @@ impl MetalBackend {
             kernel,
             params,
             self.tuning.enable_svd_spheroidal,
+            self.tuning.svd_min_cells,
             self.ring[slot].all_spheroidal7,
             self.ring[slot].tile_plan.active,
             existing_svd,
@@ -1010,13 +1011,13 @@ impl MetalBackend {
                             BlockOp::ToTwoSum(_) => None,
                         })
                         .collect();
-                    (Arc::clone(&sv.buffers), sv.kind, jobs)
+                    jobs
                 })
             })
             .flatten();
         drop(meta);
-        if let Some((bufs, kind, jobs)) = svd_rescale {
-            self.dispatch_svd_rescale(grid, &bufs, kind, &jobs)?;
+        if let Some(jobs) = svd_rescale {
+            self.dispatch_svd_rescale(grid, &jobs)?;
         } else if !rescale_jobs.is_empty() {
             self.dispatch_block_ops(grid, &rescale_jobs, layout_code)?;
         }

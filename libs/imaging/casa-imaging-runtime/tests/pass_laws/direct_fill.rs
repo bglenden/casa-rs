@@ -22,8 +22,8 @@ use ndarray::Array2;
 use num_complex::Complex32;
 
 use super::fixture::{
-    CHANNELS, IMAGE, Rng, Rows, Run, SPEED_OF_LIGHT, WIDTH_HZ, context, operator, sparse_model,
-    try_run_on, window_of, worst_relative,
+    CHANNELS, IMAGE, Rng, Rows, Run, SPEED_OF_LIGHT, WIDTH_HZ, context, operator, try_run_on,
+    window_of, worst_relative,
 };
 
 const DIRECT_FILL_TOLERANCE: f64 = 1.0e-6;
@@ -293,13 +293,39 @@ fn direct_fill_uniform_data_psf_and_residual_match_sample_buffer() {
     if !available() {
         return;
     }
-    let op = operator(GridPrecision::F32, Basis::Constant);
-    let resampler = SpectralResampler::direct(Basis::Constant).expect("direct");
-    let model = sparse_model(IMAGE, 1, 211);
-    let prepare = |_: usize, planes: PlaneRange| -> Result<_, PassError> {
-        Ok(window_of(&op, &model, planes))
+    // Use a >= 16 MiB Stokes IQUV accumulator below `SVD22_MIN_CELLS`
+    // (padded 432x432x4x1x3x8 = 17.1 MiB, 432^2 = 186,624 < 480^2) so
+    // `DirectRingFiller` vs `SampleBuffer` compares at exact 1e-6 parity
+    // without mixing `svd22` tile layouts across 1 vs 2 owners.
+    let image = 360usize;
+    let planes = 3u32;
+    let step_hz = 1.0e6;
+    let freqs: Vec<f64> = (0..CHANNELS).map(|c| 1.0e9 + c as f64 * step_hz).collect();
+    let axis = SpectralAxis::new(1.0e9 + 0.5 * step_hz, 2.0 * step_hz, planes).expect("axis");
+    let resampler = SpectralResampler::channel_local(axis, SpectralKernel::Nearest);
+    let geom = GridGeometry::new(
+        ImageExtent {
+            shape: [image, image],
+            increment_rad: [-2.0e-5, 2.0e-5],
+            reference_pixel: [image / 2, image / 2],
+        },
+        GridPadding::CasaComposite(PaddingFactor::TCLEAN),
+    )
+    .expect("geometry");
+    let routing = stokes_iquv_routing();
+    let cf = Spheroidal::new(&geom, &routing);
+    let op = MeasurementOperator::new(
+        geom,
+        resampler.basis(),
+        routing,
+        Box::new(cf),
+        GridPrecision::F32,
+    );
+    let model = quad_model(image, planes as usize, 211);
+    let prepare = |_: usize, plane_range: PlaneRange| -> Result<_, PassError> {
+        Ok(window_of(&op, &model, plane_range))
     };
-    let mut rows = Rows::random(240, 223, op.geometry());
+    let mut rows = QuadPolRows::random(120, 223, op.geometry(), freqs);
     let team = WorkerTeam::new(4).expect("team");
     let weighting = WeightingGeneration::Natural { taper: None };
 
@@ -313,7 +339,7 @@ fn direct_fill_uniform_data_psf_and_residual_match_sample_buffer() {
             let domain = PassDomain {
                 operator: &op,
                 resampler: &resampler,
-                partition: Partition::regions(&op, owners),
+                partition: Partition::Planes { owners },
             };
             let cache = use_cache.then(|| WeightCache::new(rows.rows.len() * CHANNELS));
             let mut metal_cache = MetalPassCache::new();
@@ -658,4 +684,38 @@ fn direct_fill_falls_back_cleanly_for_non_uniform_and_cpu() {
     assert_eq!(cpu_events[0].direct_fill_samples, 0);
     assert_eq!(cpu_events[0].skip_reason, "cpu_backend");
     let _: PassSummary = PassSummary::default();
+}
+
+#[test]
+fn direct_fill_skips_mg0414_341ch_small_accumulator() {
+    if !available() {
+        return;
+    }
+    let basis = Basis::Taylor {
+        terms: 2,
+        reference_hz: 3.0e8,
+    };
+    let op = operator(GridPrecision::F32, basis);
+    let direct = SpectralResampler::direct(basis).expect("direct");
+    let freqs: Vec<f64> = (0..341).map(|c| 3.0e8 + c as f64 * 1.0e5).collect();
+    let mut rows = Rows::at(32, 349, op.geometry(), freqs);
+    let domain = [PassDomain {
+        operator: &op,
+        resampler: &direct,
+        partition: Partition::regions(&op, 1),
+    }];
+    let run = Run {
+        backend: BackendChoice::Metal,
+        modes: ModeSet::DATA_PSF,
+        workers: 2,
+        ..Run::initial()
+    };
+    let team = WorkerTeam::new(2).expect("team");
+    let (res, events) = capture_direct_fill(|| try_run_on(&domain, &mut rows, &run, &team));
+    let (_, summary) = res.expect("mg0414 341-ch fallback");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].direct_fill_samples, 0);
+    assert_eq!(events[0].sample_buffer_samples, summary.samples);
+    assert_eq!(events[0].direct_fill_slices, 0);
+    assert_eq!(events[0].skip_reason, "small_accumulator");
 }

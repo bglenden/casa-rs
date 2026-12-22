@@ -3,6 +3,7 @@
 //! accumulation, budget gating, GPU `2d` post-convolution, rescale, TwoSum
 //! exit, and deferred CPU publish fallback for [`super::MetalBackend`].
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use casa_imaging_operator::{
@@ -16,6 +17,11 @@ use objc2_metal::{
 
 use super::fixed::{BlockMode, FixedMeta, GridDims, MetalGrid, inv_scale_for_exp};
 use super::state::Command;
+use super::svd_hi::{
+    CpuHi, SVD22_HI_HASH_BYTES, SVD22_HI_HASH_SLOTS, SVD22_HI_PROMOTE_SLOTS, SvdHiBuffers,
+    apply_sparse_hi_to_pub, drain_hi_log, plan_sparse_rescale_fixups, svd_hi_overflow_err,
+    try_promote_to_dense,
+};
 use super::{Kernel, MetalBackend};
 use crate::device::Buffer;
 use crate::records::{DirtyBatch, Params};
@@ -30,10 +36,13 @@ pub(super) const SVD22_MODES: usize = SPHEROIDAL_SVD_EY21_MODES + 1;
 pub(super) const SVD22_CODE_ILV28: u32 = 3;
 /// Layout code stored in `Params::ilv28` for `gpols = 4, terms = T` (`2T` floats).
 pub(super) const SVD22_CODE_DENSE: u32 = 4;
+/// Minimum per-plane tile cell count (`480 × 480 = 230,400`) before `svd22`
+/// activates, keeping small grids (e.g. `3c286` `300 × 300`) on `ilv28`/planar.
+pub(super) const SVD22_MIN_CELLS: usize = 480 * 480;
 /// Automatic activation cap on the hot `lo` accumulator buffer (`6.0 GiB`).
 pub(super) const SVD22_LO_BYTES_CAP: u64 = 6 * 1024 * 1024 * 1024;
-/// Automatic activation cap on combined `lo + hi` SVD buffers (`8.0 GiB`).
-pub(super) const SVD22_TOTAL_BYTES_CAP: u64 = 8 * 1024 * 1024 * 1024;
+/// Automatic activation cap on `lo + sparse hi_hash` SVD buffers (`6.5 GiB`).
+pub(super) const SVD22_TOTAL_BYTES_CAP: u64 = (13 * 1024 * 1024 * 1024) / 2;
 /// Output tile dimensions of `post_convolve_svd22` in `kernels.metal`.
 const POST_TILE_W: u32 = 64;
 const POST_TILE_H: u32 = 32;
@@ -82,7 +91,7 @@ pub(crate) struct SvdTablesGpu {
 
 const _: () = assert!(size_of::<SvdTablesGpu>() == 2448);
 
-/// Matches `struct SvdRescaleParams` in `kernels.metal` (`48 B`).
+/// Matches `struct SvdRescaleParams` in `kernels.metal` (`56 B`).
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct SvdRescaleParams {
@@ -97,9 +106,11 @@ struct SvdRescaleParams {
     slot_count: u32,
     plane: u32,
     delta: u32,
+    has_hi: u32,
+    _pad: u32,
 }
 
-const _: () = assert!(size_of::<SvdRescaleParams>() == 48);
+const _: () = assert!(size_of::<SvdRescaleParams>() == 56);
 
 /// Matches `struct SvdPostParams` in `kernels.metal` (`64 B`).
 #[repr(C)]
@@ -118,7 +129,7 @@ struct SvdPostParams {
     y0: u32,
     x1: u32,
     y1: u32,
-    _pad: u32,
+    has_hi: u32,
 }
 
 const _: () = assert!(size_of::<SvdPostParams>() == 64);
@@ -228,8 +239,21 @@ impl SvdLayout {
 
 /// Device buffers holding the cell-major `M = 22` fixed-point accumulators.
 pub(super) struct SvdBuffers {
-    pub(super) lo: Buffer,
-    pub(super) hi: Buffer,
+    pub(super) lo: Arc<Buffer>,
+    pub(super) hi: SvdHiBuffers,
+}
+
+impl SvdBuffers {
+    pub(super) const fn has_dense_hi(&self) -> bool {
+        matches!(self.hi, SvdHiBuffers::Dense { .. })
+    }
+
+    pub(super) fn hi_or_dummy(&self) -> &Buffer {
+        match &self.hi {
+            SvdHiBuffers::Sparse { meta, .. } => meta,
+            SvdHiBuffers::Dense { hi } => hi,
+        }
+    }
 }
 
 /// Per-accumulator `M = 22` SVD accumulator state attached to [`FixedMeta`].
@@ -240,13 +264,25 @@ pub(super) struct SvdGridState {
     /// Per-plane flag set when a rescale bumps `exp`, so the next publish
     /// refreshes `ever_low..ever_high` across the whole plane.
     pub(super) rescaled_planes: Vec<bool>,
+    /// Coalesced host map of distinct non-zero `hi` carries in `Sparse` mode.
+    pub(super) sparse_hi: HashMap<u32, i64>,
+    /// Sticky flag set if `hi_hash` ever overflows before draining.
+    pub(super) hi_overflowed: bool,
 }
 
 /// Snapshot kept inside `MetalBackend::pending_publish` so `lo`/`hi` outlive
-/// an in-flight `post_convolve_svd22` command buffer.
-pub(super) type SvdPublishGuard = Arc<SvdBuffers>;
+/// an in-flight `post_convolve_svd22` command buffer and sparse `hi` deltas
+/// can be applied after completion.
+pub(super) struct SvdPublishInfo {
+    pub(super) guard: Arc<SvdBuffers>,
+    pub(super) inv_scales: Vec<f32>,
+    pub(super) bboxes: Vec<(u32, u32, u32, u32, u32)>,
+    pub(super) used_dense_hi: bool,
+}
 
-/// Compute `(lo_bytes, hi_bytes, lo_elems)` for `dims` and `kind`.
+pub(super) type SvdPublishGuard = SvdPublishInfo;
+
+/// Compute `(lo_bytes, hi_bytes, lo_elems)` for `dims` and `kind` using sparse `hi_hash`.
 pub(super) fn svd22_bytes_for(dims: GridDims, kind: SvdLayout) -> Option<(u64, u64, usize)> {
     let planes = u64::try_from(dims.planes).ok()?;
     let cells = u64::try_from(dims.tile_cells()).ok()?;
@@ -256,18 +292,20 @@ pub(super) fn svd22_bytes_for(dims: GridDims, kind: SvdLayout) -> Option<(u64, u
         .checked_mul(cells)?
         .checked_mul(ncomp)?
         .checked_mul(modes)?;
-    let lo_bytes = elems.checked_mul(size_of::<u32>() as u64)?;
+    let lo_bytes = elems.checked_mul(size_of::<i32>() as u64)?;
     let lo_elems = usize::try_from(elems).ok()?;
-    Some((lo_bytes, lo_bytes, lo_elems))
+    Some((lo_bytes, SVD22_HI_HASH_BYTES, lo_elems))
 }
 
 /// Decide whether `kernel` and `params` qualify for symmetric `M = 22` SVD
 /// accumulation, returning the target [`SvdLayout`] when eligible.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn svd22_eligible(
     dims: GridDims,
     kernel: Kernel,
     params: &Params,
     enable: bool,
+    min_cells: usize,
     all_spheroidal7: bool,
     tiled: bool,
     existing: Option<SvdLayout>,
@@ -280,6 +318,7 @@ pub(super) fn svd22_eligible(
         || params.write_residual != 0
         || dims.tile_shape[0] < TAPS as u32
         || dims.tile_shape[1] < TAPS as u32
+        || dims.tile_cells() < min_cells
     {
         return None;
     }
@@ -338,8 +377,8 @@ pub(super) fn svd22_eligible(
     }
 }
 
-/// Attempt to allocate `(svd_lo, svd_hi)` within explicit byte and device
-/// working-set caps, logging one `INFO` line on activation or skip.
+/// Attempt to allocate `(svd_lo, sparse hi_hash)` within explicit byte and
+/// device working-set caps, logging one `INFO` line on activation or skip.
 pub(super) fn try_allocate_svd_state(
     device: &crate::device::Device,
     dims: GridDims,
@@ -356,6 +395,7 @@ pub(super) fn try_allocate_svd_state(
         return None;
     };
     let total_bytes = lo_bytes.saturating_add(hi_bytes);
+    let keys_bytes = (SVD22_HI_HASH_SLOTS * size_of::<u32>()) as u64;
     let working_set = device.device.recommendedMaxWorkingSetSize();
     let allocated = device.device.currentAllocatedSize() as u64;
     let max_buf = device.device.maxBufferLength() as u64;
@@ -364,12 +404,15 @@ pub(super) fn try_allocate_svd_state(
         || total_bytes > SVD22_TOTAL_BYTES_CAP
         || over_ws
         || lo_bytes > max_buf
+        || keys_bytes > max_buf
+        || lo_elems >= u32::MAX as usize
     {
         tracing::info!(
             kind = ?kind,
             planes = dims.planes,
             tile_shape = ?dims.tile_shape,
             lo_bytes,
+            hi_bytes,
             total_bytes,
             allocated,
             working_set,
@@ -391,15 +434,20 @@ pub(super) fn try_allocate_svd_state(
         );
         return None;
     };
-    let Ok(hi) = device.buffer(hi_bytes as usize) else {
+    let (Ok(keys), Ok(vals), Ok(meta)) = (
+        device.buffer(keys_bytes as usize),
+        device.buffer(keys_bytes as usize),
+        device.buffer(16),
+    ) else {
         drop(lo);
         tracing::info!(
             kind = ?kind,
             planes = dims.planes,
             tile_shape = ?dims.tile_shape,
             lo_bytes,
+            hi_bytes,
             total_bytes,
-            reason = "hi_alloc_failed",
+            reason = "hi_hash_alloc_failed",
             "metal svd22 skipped"
         );
         return None;
@@ -410,23 +458,38 @@ pub(super) fn try_allocate_svd_state(
         tile_shape = ?dims.tile_shape,
         ncomp = kind.ncomp(),
         modes = SVD22_MODES,
+        hi_mode = "sparse",
         lo_bytes,
+        hi_bytes,
         total_bytes,
         allocated,
         working_set,
         "metal svd22 activated"
     );
     Some(SvdGridState {
-        buffers: Arc::new(SvdBuffers { lo, hi }),
+        buffers: Arc::new(SvdBuffers {
+            lo: Arc::new(lo),
+            hi: SvdHiBuffers::Sparse { keys, vals, meta },
+        }),
         kind,
         lo_elems,
         rescaled_planes: vec![false; dims.planes],
+        sparse_hi: HashMap::new(),
+        hi_overflowed: false,
     })
 }
 
 /// CPU fallback for `MetalGrid::publish_cpu_if_needed` when a caller reads a
 /// deferred `svd22` accumulator directly without calling `MetalBackend::complete`.
 pub(super) fn publish_svd_cpu(buffer: &Buffer, dims: GridDims, meta: &mut FixedMeta) {
+    let Some(svd_state) = meta.svd.as_mut() else {
+        return;
+    };
+    if !svd_state.buffers.has_dense_hi()
+        && let Err(err) = drain_hi_log(svd_state)
+    {
+        tracing::error!(error = ?err, "metal svd22 sparse hi overflow during deferred CPU publish");
+    }
     let Some(svd_state) = meta.svd.as_ref() else {
         return;
     };
@@ -436,8 +499,11 @@ pub(super) fn publish_svd_cpu(buffer: &Buffer, dims: GridDims, meta: &mut FixedM
     let ny = dims.tile_shape[1] as usize;
     let tile_cells = dims.tile_cells();
     let comp_floats = dims.comp_floats();
-    let lo_slice = svd_state.buffers.lo.slice::<u32>(svd_state.lo_elems);
-    let hi_slice = svd_state.buffers.hi.slice::<i32>(svd_state.lo_elems);
+    let lo_slice = svd_state.buffers.lo.slice::<i32>(svd_state.lo_elems);
+    let hi_source = match &svd_state.buffers.hi {
+        SvdHiBuffers::Dense { hi } => CpuHi::Dense(hi.slice::<i32>(svd_state.lo_elems)),
+        SvdHiBuffers::Sparse { .. } => CpuHi::Sparse(&svd_state.sparse_hi),
+    };
     let svd_basis = SpheroidalSvd::compute();
     let basis = svd_basis.basis_taps();
 
@@ -486,7 +552,7 @@ pub(super) fn publish_svd_cpu(buffer: &Buffer, dims: GridDims, meta: &mut FixedM
                     let comp = (slot_base + s_off) as usize;
                     convolve_component_cpu(
                         lo_slice,
-                        hi_slice,
+                        &hi_source,
                         basis,
                         plane,
                         comp,
@@ -520,8 +586,8 @@ pub(super) fn publish_svd_cpu(buffer: &Buffer, dims: GridDims, meta: &mut FixedM
 
 #[allow(clippy::too_many_arguments)]
 fn convolve_component_cpu(
-    lo_slice: &[u32],
-    hi_slice: &[i32],
+    lo_slice: &[i32],
+    hi_source: &CpuHi<'_>,
     basis: &[[f32; TAPS]; RANK],
     plane: usize,
     comp: usize,
@@ -554,13 +620,10 @@ fn convolve_component_cpu(
             for (ax, dst) in in_row.iter_mut().enumerate().take(ax_hi).skip(ax_lo) {
                 let base = ((plane * tile_cells + ay_u * nx + ax) * ncomp + comp) * SVD22_MODES;
                 for (m, out) in dst.iter_mut().enumerate() {
-                    let lo = lo_slice[base + m] as u64;
-                    let hi = hi_slice[base + m] as i64;
-                    let bits = ((hi as u64) << 32) | lo;
-                    let neg = hi < 0;
-                    let mag = if neg { 0_u64.wrapping_sub(bits) } else { bits };
-                    let val = mag as f32;
-                    *out = if neg { -val } else { val } * inv_scale;
+                    let lo = i128::from(lo_slice[base + m]);
+                    let hi = hi_source.get(base + m);
+                    let total = (hi << 32) + lo;
+                    *out = (total as f32) * inv_scale;
                 }
             }
             for x in x0..x1 {
@@ -670,29 +733,62 @@ fn collect_plane_bboxes(
 
 impl MetalBackend {
     /// Dispatch `rescale_svd22_block` over dirty `128×128` tiles of `jobs` on
-    /// `grid`'s `M = 22` buffers.
+    /// `grid`'s `M = 22` buffers, preserving exact `hi * 2^32 + lo` carries
+    /// across `Sparse` or `Dense` high-word storage.
     pub(super) fn dispatch_svd_rescale(
         &mut self,
         grid: &Arc<MetalGrid>,
-        buffers: &Arc<SvdBuffers>,
-        kind: SvdLayout,
         jobs: &[(usize, [u32; 2], [u32; 2], u32)],
     ) -> Result<(), OperatorError> {
         let dims = grid.dims;
         let tile_cells = dims.tile_cells() as u64;
         let nx = dims.tile_shape[0];
+        let is_sparse = !grid
+            .lock_meta()
+            .svd
+            .as_ref()
+            .expect("svd state present")
+            .buffers
+            .has_dense_hi();
+        if is_sparse {
+            if let Some(last) = self.last_committed.clone() {
+                let started = std::time::Instant::now();
+                last.wait_until_completed();
+                self.usage.wait += started.elapsed();
+            }
+            let mut meta = grid.lock_meta();
+            let svd_state = meta.svd.as_mut().expect("svd state present");
+            drain_hi_log(svd_state)?;
+            if svd_state.sparse_hi.len() >= SVD22_HI_PROMOTE_SLOTS {
+                try_promote_to_dense(self.device, dims, svd_state)?;
+            }
+        }
+        let (buffers, kind, fixups, removals) = {
+            let meta = grid.lock_meta();
+            let svd_state = meta.svd.as_ref().expect("svd state present");
+            let buffers = Arc::clone(&svd_state.buffers);
+            let kind = svd_state.kind;
+            let (fixups, removals) = if !buffers.has_dense_hi() && !svd_state.sparse_hi.is_empty() {
+                let lo_slice = buffers.lo.slice::<i32>(svd_state.lo_elems);
+                plan_sparse_rescale_fixups(dims, kind, &svd_state.sparse_hi, lo_slice, jobs)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            (buffers, kind, fixups, removals)
+        };
         let ncomp = kind.ncomp();
+        let has_hi = u32::from(buffers.has_dense_hi());
         let pipeline = &self.device.svd_rescale;
         let failed = OperatorError::Device(DeviceFailure::CommandFailed { code: -1 });
         let command = objc2::rc::autoreleasepool(|_| {
             let command = self.device.queue.commandBuffer().ok_or(failed.clone())?;
             let encoder = command.computeCommandEncoder().ok_or(failed)?;
             encoder.setComputePipelineState(&pipeline.state);
-            // SAFETY: command retains `buffers.lo` and `buffers.hi`; indices match
-            // `rescale_svd22_block` in `kernels.metal`.
+            // SAFETY: command retains `buffers.lo` and `buffers.hi_or_dummy()`;
+            // indices match `rescale_svd22_block` in `kernels.metal`.
             unsafe {
                 encoder.setBuffer_offset_atIndex(Some(&buffers.lo.raw), 0, 0);
-                encoder.setBuffer_offset_atIndex(Some(&buffers.hi.raw), 0, 1);
+                encoder.setBuffer_offset_atIndex(Some(&buffers.hi_or_dummy().raw), 0, 1);
             }
             for &(block, low, high, delta) in jobs {
                 let width = high[0] - low[0];
@@ -717,6 +813,8 @@ impl MetalBackend {
                     slot_count,
                     plane: plane as u32,
                     delta,
+                    has_hi,
+                    _pad: 0,
                 };
                 // SAFETY: Metal copies `params` bytes during the call.
                 unsafe {
@@ -744,8 +842,41 @@ impl MetalBackend {
             command.commit();
             Ok::<_, OperatorError>(Command(command))
         })?;
-        self.last_committed = Some(command.clone());
-        self.fold_commands.push(command);
+        if !fixups.is_empty() || !removals.is_empty() {
+            let started = std::time::Instant::now();
+            command.wait_until_completed();
+            self.usage.wait += started.elapsed();
+            if self.stage_timing {
+                self.usage.completed(&command.0, true);
+            }
+            if command.0.status() == MTLCommandBufferStatus::Error {
+                let code = command.0.error().map_or(-1, |e| e.code() as i64);
+                return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
+            }
+            let mut meta = grid.lock_meta();
+            let svd_state = meta.svd.as_mut().expect("svd state present");
+            // SAFETY: `command` has completed so no GPU command writes `lo`.
+            let lo_slice = unsafe {
+                std::slice::from_raw_parts_mut(
+                    svd_state.buffers.lo.contents().cast::<i32>().as_ptr(),
+                    svd_state.lo_elems,
+                )
+            };
+            for idx in removals {
+                svd_state.sparse_hi.remove(&idx);
+            }
+            for (idx, new_lo, new_hi) in fixups {
+                lo_slice[idx as usize] = new_lo;
+                if new_hi == 0 {
+                    svd_state.sparse_hi.remove(&idx);
+                } else {
+                    svd_state.sparse_hi.insert(idx, new_hi);
+                }
+            }
+        } else {
+            self.last_committed = Some(command.clone());
+            self.fold_commands.push(command);
+        }
         Ok(())
     }
 
@@ -823,6 +954,7 @@ impl MetalBackend {
             .slice_mut::<f32>(num_blocks)
             .copy_from_slice(&inv_scales);
 
+        let used_dense_hi = guard.has_dense_hi();
         let command = self.encode_svd_post_convolve(
             &grid,
             &guard,
@@ -838,7 +970,13 @@ impl MetalBackend {
             .sum();
         self.usage.fold_cells += area * active_blocks;
         self.last_committed = Some(command.clone());
-        self.pending_publish = Some((command, grid, Some(guard), target_gen));
+        let publish_info = SvdPublishInfo {
+            guard,
+            inv_scales,
+            bboxes,
+            used_dense_hi,
+        };
+        self.pending_publish = Some((command, grid, Some(publish_info), target_gen));
         Ok(())
     }
 
@@ -856,18 +994,19 @@ impl MetalBackend {
         let tile_cells = dims.tile_cells() as u64;
         let ncomp = kind.ncomp();
         let layout_code = kind.layout_code();
+        let has_hi = u32::from(guard.has_dense_hi());
         let pipeline = &self.device.svd_post_convolve;
         let failed = OperatorError::Device(DeviceFailure::CommandFailed { code: -1 });
         objc2::rc::autoreleasepool(|_| {
             let command = self.device.queue.commandBuffer().ok_or(failed.clone())?;
             let encoder = command.computeCommandEncoder().ok_or(failed)?;
             encoder.setComputePipelineState(&pipeline.state);
-            // SAFETY: command retains `grid.buffer`, `guard.{lo, hi}`, `scales_buf`,
-            // and `table_buf`; indices match `post_convolve_svd22` in `kernels.metal`.
+            // SAFETY: command retains `grid.buffer`, `guard.lo`, `guard.hi_or_dummy()`,
+            // `scales_buf`, and `table_buf`; indices match `post_convolve_svd22` in `kernels.metal`.
             unsafe {
                 encoder.setBuffer_offset_atIndex(Some(&grid.buffer.raw), 0, 0);
                 encoder.setBuffer_offset_atIndex(Some(&guard.lo.raw), 0, 1);
-                encoder.setBuffer_offset_atIndex(Some(&guard.hi.raw), 0, 2);
+                encoder.setBuffer_offset_atIndex(Some(&guard.hi_or_dummy().raw), 0, 2);
                 encoder.setBuffer_offset_atIndex(Some(&scales_buf.raw), 0, 3);
                 encoder.setBuffer_offset_atIndex(Some(&table_buf.raw), 0, 4);
             }
@@ -886,7 +1025,7 @@ impl MetalBackend {
                     y0,
                     x1,
                     y1,
-                    _pad: 0,
+                    has_hi,
                 };
                 // SAFETY: Metal copies `params` bytes during the call.
                 unsafe {
@@ -938,7 +1077,7 @@ impl MetalBackend {
             })
             .collect();
         let bboxes = collect_plane_bboxes(dims, &mut meta, true);
-        let svd_state = meta.svd.take().expect("caller verified meta.svd.is_some()");
+        let mut svd_state = meta.svd.take().expect("caller verified meta.svd.is_some()");
         for s in &mut meta.blocks {
             if matches!(s.mode, BlockMode::Fixed { .. }) {
                 s.mode = BlockMode::TwoSum;
@@ -985,6 +1124,21 @@ impl MetalBackend {
             if post_cmd.0.status() == MTLCommandBufferStatus::Error {
                 let code = post_cmd.0.error().map_or(-1, |e| e.code() as i64);
                 return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
+            }
+            if !svd_state.buffers.has_dense_hi() {
+                drain_hi_log(&mut svd_state)?;
+                if !svd_state.sparse_hi.is_empty() {
+                    apply_sparse_hi_to_pub(
+                        &grid.buffer,
+                        dims,
+                        svd_state.kind,
+                        &svd_state.sparse_hi,
+                        &inv_scales,
+                        &bboxes,
+                    );
+                }
+            } else if svd_state.hi_overflowed {
+                return Err(svd_hi_overflow_err());
             }
         }
         let failed = OperatorError::Device(DeviceFailure::CommandFailed { code: -1 });
@@ -1062,22 +1216,83 @@ mod tests {
             terms,
             tile_shape: [w as u32, h as u32],
         };
-        // 3c75 #39 hp 289x576 (2c+3r): ~0.82 GB total
+        // 3c75 #39 hp 289x576 (2c+3r): lo ~0.41 GB + 32 MiB sparse hi_hash
         let (lo39, hi39, _) = svd22_bytes_for(dims(1, 289, 576, 5), SvdLayout::Ilv28).unwrap();
-        assert_eq!(lo39 + hi39, 289 * 576 * 28 * 22 * 8);
+        assert_eq!(lo39, 289 * 576 * 28 * 22 * 4);
+        assert_eq!(hi39, SVD22_HI_HASH_BYTES);
         assert!(lo39 <= SVD22_LO_BYTES_CAP && lo39 + hi39 <= SVD22_TOTAL_BYTES_CAP);
-        // 3c75 #54 hp 481x960 (2c+3r): ~2.27 GB total
-        let (lo54, hi54, _) = svd22_bytes_for(dims(1, 481, 960, 5), SvdLayout::Ilv28).unwrap();
-        assert_eq!(lo54 + hi54, 481 * 960 * 28 * 22 * 8);
+        // 3c75 #54 full 960x960 (2c+3r): lo ~2.27 GB + 32 MiB sparse hi_hash
+        let (lo54, hi54, _) = svd22_bytes_for(dims(1, 960, 960, 5), SvdLayout::Ilv28).unwrap();
+        assert_eq!(lo54, 960 * 960 * 28 * 22 * 4);
         assert!(lo54 <= SVD22_LO_BYTES_CAP && lo54 + hi54 <= SVD22_TOTAL_BYTES_CAP);
-        // 3c75 #60 hp 8ch x 481x960 (1c): ~5.19 GB total
-        let (lo60, hi60, _) =
-            svd22_bytes_for(dims(8, 481, 960, 1), SvdLayout::Dense { terms: 1 }).unwrap();
-        assert_eq!(lo60 + hi60, 8 * 481 * 960 * 8 * 22 * 8);
-        assert!(lo60 <= SVD22_LO_BYTES_CAP && lo60 + hi60 <= SVD22_TOTAL_BYTES_CAP);
-        // 3c75 #60 full 8ch x 960x960 (1c): ~10.38 GB total -> capped cleanly.
+        // 3c75 #60 full 8ch x 960x960 (1c): lo ~5.19 GB + 32 MiB sparse hi_hash -> NOW ACTIVATES!
         let (lo60f, hi60f, _) =
             svd22_bytes_for(dims(8, 960, 960, 1), SvdLayout::Dense { terms: 1 }).unwrap();
-        assert!(lo60f + hi60f > SVD22_TOTAL_BYTES_CAP);
+        assert_eq!(lo60f, 8 * 960 * 960 * 8 * 22 * 4);
+        assert_eq!(hi60f, SVD22_HI_HASH_BYTES);
+        assert!(lo60f <= SVD22_LO_BYTES_CAP && lo60f + hi60f <= SVD22_TOTAL_BYTES_CAP);
+        // Oversized 16ch x 960x960 (1c): lo ~10.38 GB -> still capped cleanly.
+        let (lo_big, hi_big, _) =
+            svd22_bytes_for(dims(16, 960, 960, 1), SvdLayout::Dense { terms: 1 }).unwrap();
+        assert!(lo_big + hi_big > SVD22_TOTAL_BYTES_CAP);
+    }
+
+    #[test]
+    fn svd22_min_cells_gate_and_sparse_hi_math() {
+        let mk_dims = |w: usize, h: usize, terms: usize| GridDims {
+            cells: w * h * 4 * terms,
+            planes: 1,
+            gpols: 4,
+            terms,
+            tile_shape: [w as u32, h as u32],
+        };
+        let params = Params {
+            term_base: 0,
+            term_count: 1,
+            psf_term_count: 0,
+            weighted: 0,
+            write_residual: 0,
+            ..Params::default()
+        };
+        // 3c286 (300x300 = 90,000) skipped; 3c75 #39/#54/#60 activated.
+        assert_eq!(
+            svd22_eligible(
+                mk_dims(300, 300, 1),
+                Kernel::Spread,
+                &params,
+                true,
+                SVD22_MIN_CELLS,
+                true,
+                false,
+                None,
+            ),
+            None
+        );
+        assert_eq!(
+            svd22_eligible(
+                mk_dims(576, 576, 1),
+                Kernel::Spread,
+                &params,
+                true,
+                SVD22_MIN_CELLS,
+                true,
+                false,
+                None,
+            ),
+            Some(SvdLayout::Dense { terms: 1 })
+        );
+        assert_eq!(
+            svd22_eligible(
+                mk_dims(960, 960, 1),
+                Kernel::LinearCubeResidual,
+                &params,
+                true,
+                SVD22_MIN_CELLS,
+                true,
+                false,
+                None,
+            ),
+            Some(SvdLayout::Dense { terms: 1 })
+        );
     }
 }

@@ -73,6 +73,9 @@ pub struct MetalTuning {
     /// Enable symmetric `M=22` Eckart–Young Spheroidal SVD SIMD-group
     /// cell-major accumulation and GPU 2D post-convolution (`FC_SVD22`).
     pub enable_svd_spheroidal: bool,
+    /// Minimum per-plane tile cell count before `svd22` activates
+    /// (`480 × 480 = 230,400` by default).
+    pub svd_min_cells: usize,
 }
 
 impl Default for MetalTuning {
@@ -87,6 +90,7 @@ impl Default for MetalTuning {
             enable_ilv46: true,
             enable_uint_addr: true,
             enable_svd_spheroidal: true,
+            svd_min_cells: super::svd_grid::SVD22_MIN_CELLS,
         }
     }
 }

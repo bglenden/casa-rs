@@ -381,15 +381,21 @@ fn m15_svd22_gpu_parity_data_psf_rescale_deferred_half_plane_and_fallback() {
                 .unwrap();
             }
         }
-        let mut m_svd = MetalBackend::new(f32_op.cf(), false).unwrap();
+        let mut m_svd = MetalBackend::new(f32_op.cf(), false)
+            .unwrap()
+            .with_tuning(MetalTuning {
+                svd_min_cells: 0,
+                ..MetalTuning::default()
+            });
         let before = casa_imaging_metal::device_bytes();
         let mut acc_svd = MetalBackend::accumulator(layout.clone()).unwrap();
         let base_bytes = casa_imaging_metal::device_bytes();
         m_svd
             .apply_data_and_psf_parts(&[b1.block()], f32_op.cf(), &mut acc_svd, None)
             .unwrap();
-        let expected_svd_bytes =
-            (layout.tile().shape[0] * layout.tile().shape[1] * 28 * 22 * 8) as u64;
+        let expected_lo_bytes =
+            (layout.tile().shape[0] * layout.tile().shape[1] * 28 * 22 * 4) as u64;
+        let expected_svd_bytes = expected_lo_bytes + ((1_u64 << 22) * 8 + 16);
         let peak_delta = casa_imaging_metal::device_bytes() - base_bytes;
         assert!(
             peak_delta >= expected_svd_bytes,
@@ -429,6 +435,10 @@ fn m15_svd22_gpu_parity_data_psf_rescale_deferred_half_plane_and_fallback() {
         // Deferred CPU publish fallback (`publish_svd_cpu`).
         let mut def_m = MetalBackend::new(f32_op.cf(), false)
             .unwrap()
+            .with_tuning(MetalTuning {
+                svd_min_cells: 0,
+                ..MetalTuning::default()
+            })
             .with_deferred_grid_completion();
         let mut def_acc = MetalBackend::accumulator(layout.clone()).unwrap();
         def_m
@@ -611,7 +621,12 @@ fn m15_svd22_residual_and_linear_cube_residual_parity_and_direct_fill() {
         .unwrap();
     ref_m.complete().unwrap();
 
-    let mut svd_m = MetalBackend::new(op.cf(), false).unwrap();
+    let mut svd_m = MetalBackend::new(op.cf(), false)
+        .unwrap()
+        .with_tuning(MetalTuning {
+            svd_min_cells: 0,
+            ..MetalTuning::default()
+        });
     let mut svd_acc = MetalBackend::accumulator(layout.clone()).unwrap();
     svd_m
         .linear_cube_residual(&[lc_blk], &[&pairs], op.cf(), &model, &mut svd_acc, None)
@@ -628,7 +643,12 @@ fn m15_svd22_residual_and_linear_cube_residual_parity_and_direct_fill() {
     );
 
     // DirectRingFiller LinearCubeResidual with svd22=true matches fill() svd22=true.
-    let mut dir_m = MetalBackend::new(op.cf(), false).unwrap();
+    let mut dir_m = MetalBackend::new(op.cf(), false)
+        .unwrap()
+        .with_tuning(MetalTuning {
+            svd_min_cells: 0,
+            ..MetalTuning::default()
+        });
     let mut dir_acc = MetalBackend::accumulator(layout.clone()).unwrap();
     let mut scratch = DirectFillScratch::new();
     let mut filler = dir_m
@@ -738,7 +758,12 @@ fn m15_svd22_residual_and_off_grid_parity() {
         .unwrap();
     r_off.complete().unwrap();
 
-    let mut r_svd = MetalBackend::new(r_op.cf(), false).unwrap();
+    let mut r_svd = MetalBackend::new(r_op.cf(), false)
+        .unwrap()
+        .with_tuning(MetalTuning {
+            svd_min_cells: 0,
+            ..MetalTuning::default()
+        });
     let mut r_svd_acc = MetalBackend::accumulator(r_layout).unwrap();
     r_svd
         .apply(
@@ -799,5 +824,194 @@ fn m15_svd22_residual_and_off_grid_parity() {
     assert!(
         nrms_og <= 5.0e-4,
         "svd22 off-grid DataPsf nrms={nrms_og:.3e}"
+    );
+}
+
+#[test]
+fn m15_svd22_min_cells_gate_and_sparse_hi_forced_carries() {
+    if !casa_imaging_metal::available() {
+        return;
+    }
+    let hi_hash_bytes = (1_u64 << 22) * 8 + 16;
+
+    // 1. Default MetalTuning skips svd22 on 300x300 (3c286 regression gate).
+    let op_300 = make_sph_op(300, Basis::Constant, GridPrecision::F32);
+    let b_300 = make_samples(300, 64, 1, 7, 1.0);
+    let layout_300 = op_300.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA);
+    let mut m_300 = MetalBackend::new(op_300.cf(), false).unwrap();
+    let mut acc_300 = MetalBackend::accumulator(layout_300).unwrap();
+    let base_300 = casa_imaging_metal::device_bytes();
+    m_300
+        .apply_parts(
+            &[b_300.block()],
+            op_300.cf(),
+            Work::Grid {
+                mode: Mode::Data,
+                acc: &mut acc_300,
+            },
+        )
+        .unwrap();
+    m_300.complete().unwrap();
+    let delta_300 = casa_imaging_metal::device_bytes().saturating_sub(base_300);
+    assert!(
+        delta_300 < hi_hash_bytes,
+        "300x300 unexpectedly allocated svd22 buffers ({delta_300} B)"
+    );
+    drop(acc_300);
+    drop(m_300);
+
+    // 2. Default MetalTuning activates lo-only + sparse hi_hash on 576x576 (< 2 * lo_bytes!).
+    let op_576 = make_sph_op(576, Basis::Constant, GridPrecision::F32);
+    let b_576 = make_samples(576, 64, 1, 11, 1.0);
+    let layout_576 = op_576.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA);
+    let mut m_576 = MetalBackend::new(op_576.cf(), false).unwrap();
+    let mut acc_576 = MetalBackend::accumulator(layout_576).unwrap();
+    let base_576 = casa_imaging_metal::device_bytes();
+    m_576
+        .apply_parts(
+            &[b_576.block()],
+            op_576.cf(),
+            Work::Grid {
+                mode: Mode::Data,
+                acc: &mut acc_576,
+            },
+        )
+        .unwrap();
+    m_576.complete().unwrap();
+    let lo_576 = 576_u64 * 576 * 8 * 22 * 4;
+    let delta_576 = casa_imaging_metal::device_bytes().saturating_sub(base_576);
+    assert!(
+        delta_576 >= lo_576 + hi_hash_bytes && delta_576 < 2 * lo_576,
+        "576x576 delta={delta_576} expected in [{}..{})",
+        lo_576 + hi_hash_bytes,
+        2 * lo_576
+    );
+    drop(acc_576);
+    drop(m_576);
+
+    // 3. Forced positive & negative signed i32 wraps + rescale + deferred CPU publish + exit.
+    let taylor2 = Basis::Taylor {
+        terms: 2,
+        reference_hz: 1.0e9,
+    };
+    let op = make_sph_op(64, taylor2, GridPrecision::F32);
+    let cell_uv = 1.0 / (64.0 * 1e-4_f64);
+    let make_hotspot = |amp: f32| {
+        let mut buf = SampleBuffer::new(4);
+        for _ in 0..16 {
+            buf.push(
+                Placement {
+                    u: 0.0,
+                    v: 0.0,
+                    w: 0.0,
+                    phase: 0.0,
+                    plane: 0,
+                    spectral: 0.1,
+                    cf: CfKey::new(0, 0),
+                    gradient: [0.0; 2],
+                    prediction_w_positive: false,
+                },
+                &[Complex32::new(amp, -amp); 4],
+                &[amp.abs(); 4],
+            );
+            buf.push(
+                Placement {
+                    u: 8.0 * cell_uv,
+                    v: -6.0 * cell_uv,
+                    w: 0.0,
+                    phase: 0.0,
+                    plane: 0,
+                    spectral: -0.1,
+                    cf: CfKey::new(0, 0),
+                    gradient: [0.0; 2],
+                    prediction_w_positive: false,
+                },
+                &[Complex32::new(-amp, amp); 4],
+                &[amp.abs(); 4],
+            );
+        }
+        buf
+    };
+    let b1 = make_hotspot(100.0);
+    let b2 = make_hotspot(25_600.0);
+    let layout = op.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA_PSF);
+    let ref_b1 = direct_m22_reference(&op, &b1.block(), &layout, true);
+    let ref_b2 = direct_m22_reference(&op, &b2.block(), &layout, true);
+    let ref_both: Vec<Complex32> = ref_b1.iter().zip(&ref_b2).map(|(a, b)| a + b).collect();
+
+    let mut m = MetalBackend::new(op.cf(), false)
+        .unwrap()
+        .with_tuning(MetalTuning {
+            svd_min_cells: 0,
+            ..MetalTuning::default()
+        });
+    let mut acc = MetalBackend::accumulator(layout.clone()).unwrap();
+    let base = casa_imaging_metal::device_bytes();
+    m.apply_data_and_psf_parts(&[b1.block()], op.cf(), &mut acc, None)
+        .unwrap();
+    m.complete().unwrap();
+    let (nrms_b1, _) = error_metrics(GridScalar::cells(acc.storage()), &ref_b1);
+    assert!(nrms_b1 <= 1.0e-5, "forced-carry b1 nrms={nrms_b1:.3e}");
+
+    // Second wave bumps exp by 8 bits -> rescale_svd22_block + sparse hi fixups.
+    m.apply_data_and_psf_parts(&[b2.block()], op.cf(), &mut acc, None)
+        .unwrap();
+    m.complete().unwrap();
+    let (nrms_both, _) = error_metrics(GridScalar::cells(acc.storage()), &ref_both);
+    assert!(
+        nrms_both <= 1.0e-5,
+        "forced-carry rescale b1+b2 nrms={nrms_both:.3e}"
+    );
+
+    // Exit cleanly to TwoSum with active sparse_hi.
+    let mut extreme = SampleBuffer::new(4);
+    extreme.push(
+        Placement {
+            u: 0.0,
+            v: 0.0,
+            w: 0.0,
+            phase: 0.0,
+            plane: 0,
+            spectral: 0.0,
+            cf: CfKey::new(0, 0),
+            gradient: [0.0; 2],
+            prediction_w_positive: false,
+        },
+        &[Complex32::new(1.0e38, 0.0); 4],
+        &[1.0; 4],
+    );
+    m.apply_parts(
+        &[extreme.block()],
+        op.cf(),
+        Work::Grid {
+            mode: Mode::Data,
+            acc: &mut acc,
+        },
+    )
+    .unwrap();
+    m.complete().unwrap();
+    assert!(casa_imaging_metal::device_bytes().saturating_sub(base) < hi_hash_bytes);
+    assert!(
+        <f32 as GridScalar>::cells(acc.storage())
+            .iter()
+            .all(|c| c.re.is_finite() && c.im.is_finite())
+    );
+
+    // Deferred CPU publish with forced carries matches direct M=22 reference.
+    let mut def_m = MetalBackend::new(op.cf(), false)
+        .unwrap()
+        .with_tuning(MetalTuning {
+            svd_min_cells: 0,
+            ..MetalTuning::default()
+        })
+        .with_deferred_grid_completion();
+    let mut def_acc = MetalBackend::accumulator(layout).unwrap();
+    def_m
+        .apply_data_and_psf_parts(&[b1.block()], op.cf(), &mut def_acc, None)
+        .unwrap();
+    let (nrms_def, _) = error_metrics(GridScalar::cells(def_acc.storage()), &ref_b1);
+    assert!(
+        nrms_def <= 1.0e-5,
+        "forced-carry deferred CPU publish nrms={nrms_def:.3e}"
     );
 }

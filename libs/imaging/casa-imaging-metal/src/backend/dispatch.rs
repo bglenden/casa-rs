@@ -113,6 +113,15 @@ impl MetalBackend {
         let svd_active = fixed_point && params.ilv28 >= super::svd_grid::SVD22_CODE_ILV28;
         let svd_binding = if svd_active {
             let g = grid.expect("svd22 dispatch has a grid");
+            if self
+                .pending_publish
+                .as_ref()
+                .is_some_and(|(_, pg, info, _)| {
+                    pg.ptr_id() == g.ptr_id() && info.as_ref().is_some_and(|i| !i.used_dense_hi)
+                })
+            {
+                self.wait_publish()?;
+            }
             let meta = g.lock_meta();
             let s = meta.svd.as_ref().expect("svd22 state present");
             let (table_buf, _) = device.svd_tables()?;
@@ -140,6 +149,9 @@ impl MetalBackend {
         let model_ok =
             model.is_none_or(|m| m.bytes / size_of::<num_complex::Complex32>() < (1usize << 31));
         let uint_addr = tuning.enable_uint_addr && grid_floats_ok && model_ok;
+        let svd_has_hi = svd_binding
+            .as_ref()
+            .is_some_and(|(b, _, _)| b.has_dense_hi());
         let use_tiled = !svd_active && slot.tile_plan.active && kernel != Kernel::NativeModel;
         let any_cache_tap = !use_tiled
             && !svd_active
@@ -169,6 +181,7 @@ impl MetalBackend {
                 ilv28 = params.ilv28 == 1,
                 ilv46 = params.ilv28 == 2,
                 svd22 = svd_active,
+                svd22_has_hi = svd_has_hi,
                 uint_addr,
                 cache_tap = any_cache_tap,
                 write_residual = params.write_residual != 0,
@@ -264,6 +277,7 @@ impl MetalBackend {
                             accumulating,
                             uint_addr,
                             false,
+                            svd_has_hi,
                         )?;
                     }
                 }
@@ -368,7 +382,20 @@ fn bind_common_buffers(
     if let Some(grid) = grid {
         if let Some((svd_bufs, table_buf)) = svd_binding {
             bind_buffer(encoder, &svd_bufs.lo, 13);
-            bind_buffer(encoder, &svd_bufs.hi, 14);
+            match &svd_bufs.hi {
+                super::svd_hi::SvdHiBuffers::Dense { hi } => {
+                    bind_buffer(encoder, hi, 14);
+                    bind_buffer(encoder, overflow_flag, 19);
+                    bind_buffer(encoder, overflow_flag, 20);
+                    bind_buffer(encoder, overflow_flag, 21);
+                }
+                super::svd_hi::SvdHiBuffers::Sparse { keys, vals, meta } => {
+                    bind_buffer(encoder, meta, 14);
+                    bind_buffer(encoder, keys, 19);
+                    bind_buffer(encoder, vals, 20);
+                    bind_buffer(encoder, meta, 21);
+                }
+            }
             bind_buffer(encoder, table_buf, 18);
         } else {
             let comp_bytes = grid.dims.comp_floats() * size_of::<f32>();
@@ -499,6 +526,7 @@ fn dispatch_tiled_waves(
             true,
             uint_addr,
             true,
+            false,
         )?;
     }
     Ok(())
@@ -518,6 +546,7 @@ fn encode_bucket(
     accumulating: bool,
     uint_addr: bool,
     tiled: bool,
+    svd22_has_hi: bool,
 ) -> Result<(), OperatorError> {
     let is_svd22 = fixed_point && params.ilv28 >= super::svd_grid::SVD22_CODE_ILV28;
     let hot_tile = bucket.hot_tile.filter(|_| {
@@ -585,6 +614,7 @@ fn encode_bucket(
         uint_addr,
         tiled,
         is_svd22,
+        svd22_has_hi,
     );
     let pipeline = device.pipeline(key);
     params.samples = bucket.len as u32;
@@ -731,7 +761,8 @@ fn encode_bucket(
 
 impl MetalBackend {
     pub(super) fn wait_publish(&mut self) -> Result<(), OperatorError> {
-        let Some((Command(cmd), grid, _svd_guard, target_gen)) = self.pending_publish.take() else {
+        let Some((Command(cmd), grid, svd_publish, target_gen)) = self.pending_publish.take()
+        else {
             return Ok(());
         };
         let started = std::time::Instant::now();
@@ -744,9 +775,14 @@ impl MetalBackend {
             let code = cmd.error().map_or(-1, |e| e.code() as i64);
             return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
         }
+        let svd_result = if let Some(info) = svd_publish {
+            super::svd_hi::finish_svd_publish(self.device, &grid, info)
+        } else {
+            Ok(())
+        };
         let mut meta = grid.lock_meta();
         meta.published_gen = meta.published_gen.max(target_gen);
-        Ok(())
+        svd_result
     }
 
     pub(super) fn check_overflow_flag(&mut self) -> Result<(), OperatorError> {

@@ -108,6 +108,9 @@ pub(crate) struct PsoKey {
     /// True for symmetric `M=22` Eckart–Young Spheroidal SVD accumulation
     /// (`[[function_constant(11)]]`); false for all non-SVD PSOs.
     pub svd22: bool,
+    /// True when `svd22` uses a dense `hi` buffer (`[[function_constant(12)]]`);
+    /// false for the default `lo`-only + sparse `hi_hash` path.
+    pub svd22_has_hi: bool,
 }
 
 impl PsoKey {
@@ -126,6 +129,7 @@ impl PsoKey {
         uint_addr: bool,
         tiled: bool,
         svd22: bool,
+        svd22_has_hi: bool,
     ) -> Self {
         let fc_gpols = match gpols {
             1 => 1,
@@ -165,6 +169,7 @@ impl PsoKey {
             uint_addr,
             tiled,
             svd22: is_svd22,
+            svd22_has_hi: is_svd22 && svd22_has_hi,
         }
     }
 }
@@ -331,8 +336,9 @@ impl Device {
         let uint_addr = key.uint_addr;
         let tiled = key.tiled;
         let svd22 = key.svd22;
+        let svd22_has_hi = key.svd22_has_hi;
         // SAFETY: each pointer refers to a stack value of the exact Metal type
-        // matching `[[function_constant(0..=11)]]` in `kernels.metal`; Metal
+        // matching `[[function_constant(0..=12)]]` in `kernels.metal`; Metal
         // copies the value during the call.
         unsafe {
             constants.setConstantValue_type_atIndex(
@@ -394,6 +400,11 @@ impl Device {
                 NonNull::from(&svd22).cast(),
                 MTLDataType::Bool,
                 11,
+            );
+            constants.setConstantValue_type_atIndex(
+                NonNull::from(&svd22_has_hi).cast(),
+                MTLDataType::Bool,
+                12,
             );
         }
         let name = key.kind.function_name();
