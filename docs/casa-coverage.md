@@ -60,7 +60,7 @@ Use [tasks](#tasks) to check a call or [tools](#tools) to find a method. The [co
 | `immoments` | Available | Entry point verified. Parameter review pending. |
 | `impbcor` | Available | Entry point verified. Parameter review pending. |
 | `importasap` | Not implemented | Legacy ASAP/ATNF Scantable single-dish format importer superseded by modern SDM/MSv2/MSv4 workflows. |
-| `importasdm` | Partial | Entry point verified. Parameter review pending. Default only on `createmms`, `separationaxis`, `numsubms`, `corr_mode`, `srt`, `time_sampling`, `ocorr_mode`, `compression`, `lazy`, `asis`, `wvr_corrected_data`, `ignore_time`, `savecmds`, `outfile`, `overwrite`, `bdfflags`, `with_pointing_correction`, `polyephem_tabtimestep`. Eager import of selected fixed-field scans. |
+| `importasdm` | Partial | Entry point verified. Parameter review pending. Default only on `createmms`, `separationaxis`, `numsubms`, `corr_mode`, `srt`, `time_sampling`, `ocorr_mode`, `compression`, `lazy`, `wvr_corrected_data`, `ignore_time`, `savecmds`, `outfile`, `overwrite`, `with_pointing_correction`, `polyephem_tabtimestep`. Eager import of selected fixed-field scans. |
 | `importatca` | Not implemented | Telescope-specific importer for legacy ATCA RPFITS raw data. |
 | `importfits` | Available | Entry point verified. Parameter review pending. |
 | `importfitsidi` | Available | Entry point verified. Parameter review pending. |

@@ -5,16 +5,20 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::mpsc;
 
-use casa_core::{Complex32, RecordField, RecordValue, ScalarValue, Value};
+use casa_core::{ArrayValue, Complex32, RecordField, RecordValue, ScalarValue, Value};
 use casa_tables::{ColumnOverrides, ColumnSchema, StreamedScalarValues, Table};
 
 use super::archive::{Acquisition, Integration, Plan};
-use super::flags::OnlineFlags;
+use super::asis;
+use super::flags::{Mask, OnlineFlags};
 use super::metadata::{ArchiveMetadata, ancillary_table};
 use super::{ImportOptions, Result, invalid, storage};
 use crate::observation_io::creation::{Stage, msv2_array_columns, msv2_main_plan};
 use crate::write_session::{
-    ArrayColumnId, MeasurementSetColumnStorage, MeasurementSetWriteSession, ScalarColumnId,
+    ArrayColumnId, MeasurementSetArrayShapePlan, MeasurementSetColumnStorage,
+    MeasurementSetColumnWriteMode, MeasurementSetMutationBatch, MeasurementSetMutationColumnBatch,
+    MeasurementSetMutationColumnValues, MeasurementSetWriteColumnPlan, MeasurementSetWritePlan,
+    MeasurementSetWriteSession, ScalarColumnId,
 };
 use crate::{
     MeasurementSet, MeasurementSetBuilder, MeasurementSetWriteResources, OptionalMainColumn,
@@ -29,13 +33,19 @@ const ASDM_WRITE_BATCH_BYTES: usize = 32 << 20;
 
 pub(super) fn write(
     options: &ImportOptions,
-    mut metadata: ArchiveMetadata,
+    metadata: &mut ArchiveMetadata,
     archive: &Plan,
     flags: &OnlineFlags,
-) -> Result<()> {
-    let table_builder = builder(&metadata);
+    apply_flags: bool,
+) -> Result<Vec<MeasurementSetArrayShapePlan>> {
+    let table_builder = builder(metadata);
     let telescope = &metadata.main[0].telescope;
     let columns = msv2_array_columns(archive.histogram(), &["DATA"], telescope, 1)?;
+    let flag_shapes = columns
+        .iter()
+        .find(|col| col.name == "FLAG")
+        .map(|col| col.shapes.clone())
+        .unwrap_or_default();
     let mut resources = MeasurementSetWriteResources::from_system_memory(1).map_err(storage)?;
     resources.available_bytes = resources.available_bytes.min(archive.writer_budget());
     // Reserve up to 2 * 32 MiB (and at most 1/8 of available_bytes) for the
@@ -45,6 +55,7 @@ pub(super) fn write(
         .available_bytes
         .saturating_sub(batch_budget.saturating_mul(2));
     let write_plan = msv2_main_plan(archive.rows(), columns, resources)?;
+    let asis_tables = asis::read_asis_tables(&options.input, &options.asis, options.memory_bytes)?;
     let stage = Stage::reserve(&options.output, "asdm")?;
     let result = (|| {
         let mut ms = MeasurementSet::create(stage.path(), table_builder).map_err(storage)?;
@@ -59,15 +70,16 @@ pub(super) fn write(
         let session =
             MeasurementSetWriteSession::start(stage.path(), write_plan).map_err(storage)?;
         let cols = WriterColumns::resolve(&session)?;
-        let extras = populate(&mut ms, &mut metadata, flags, options.apply_flags)?;
+        let mut extras = populate(&mut ms, metadata, flags, apply_flags)?;
+        extras.extend(asis_tables);
         write_extras(&mut ms, stage.path(), extras)?;
         let session = stream_acquisitions(
             session,
             &cols,
             archive,
-            &metadata,
+            metadata,
             flags,
-            options.apply_flags,
+            apply_flags,
             batch_budget,
         )?;
         session
@@ -77,10 +89,134 @@ pub(super) fn write(
     })();
     if result.is_ok() {
         stage.release();
+        Ok(flag_shapes)
     } else {
         stage.remove();
+        result.map(|()| Vec::new())
     }
-    result
+}
+
+/// Apply online flag commands to a newly published MS after an initial
+/// `flags.Original` snapshot has been saved (CASA `flagbackup=True, applyflags=True` order).
+pub(super) fn apply_online_flags_in_place(
+    output: &Path,
+    metadata: &ArchiveMetadata,
+    archive: &Plan,
+    flags: &OnlineFlags,
+) -> Result<()> {
+    let updates = archive.online_flag_rows(metadata, flags);
+    let mut ms = MeasurementSet::open(output).map_err(storage)?;
+    if !updates.is_empty() {
+        let lookup: BTreeMap<usize, Mask> = updates.iter().copied().collect();
+        let selected_rows: Vec<usize> = updates.iter().map(|&(row, _)| row).collect();
+        let max_samples = archive
+            .histogram()
+            .keys()
+            .map(|&(corr, chan)| corr.saturating_mul(chan))
+            .max()
+            .unwrap_or(1);
+        let resources = MeasurementSetWriteResources::from_system_memory(1).map_err(storage)?;
+        let plan = MeasurementSetWritePlan::selected_row_mutation(
+            selected_rows,
+            vec![
+                MeasurementSetWriteColumnPlan {
+                    name: "FLAG".to_owned(),
+                    bytes_per_row: max_samples.max(1),
+                    mode: MeasurementSetColumnWriteMode::Replace,
+                    storage_manager: MeasurementSetColumnStorage::Persisted,
+                    tile_shape: None,
+                    create_source_column: None,
+                },
+                MeasurementSetWriteColumnPlan {
+                    name: "FLAG_ROW".to_owned(),
+                    bytes_per_row: size_of::<bool>(),
+                    mode: MeasurementSetColumnWriteMode::Replace,
+                    storage_manager: MeasurementSetColumnStorage::Persisted,
+                    tile_shape: None,
+                    create_source_column: None,
+                },
+            ],
+            resources,
+        )
+        .map_err(storage)?;
+        let mut session = MeasurementSetWriteSession::start_selected_row_mutation(&mut ms, plan)
+            .map_err(storage)?;
+        loop {
+            let rows = session.next_mutation_rows().map_err(storage)?.to_vec();
+            if rows.is_empty() {
+                break;
+            }
+            let main = ms.main_table();
+            let mut flag_cells = Vec::with_capacity(rows.len());
+            let mut flag_rows = Vec::with_capacity(rows.len());
+            for &row in &rows {
+                let mask = lookup[&row];
+                let ArrayValue::Bool(existing) = main
+                    .cell_accessor(row, "FLAG")
+                    .and_then(|c| c.array())
+                    .map_err(storage)?
+                else {
+                    return Err(invalid("MAIN FLAG cell is not Bool array"));
+                };
+                let mut cell = existing.clone();
+                if mask.products != 0 {
+                    let products = cell.shape()[0];
+                    for ((product, _), value) in
+                        cell.indexed_iter_mut().map(|(ix, v)| ((ix[0], ix[1]), v))
+                    {
+                        if product < 8 && (mask.products & (1_u8 << product)) != 0 {
+                            *value = true;
+                        }
+                    }
+                    let _ = products;
+                }
+                flag_cells.push(ArrayValue::Bool(cell));
+                let current_row = match main
+                    .cell_accessor(row, "FLAG_ROW")
+                    .and_then(|c| c.value())
+                    .map_err(storage)?
+                {
+                    Some(Value::Scalar(ScalarValue::Bool(flagged))) => *flagged,
+                    _ => return Err(invalid("MAIN FLAG_ROW cell is not Bool")),
+                };
+                flag_rows.push(ScalarValue::Bool(current_row || mask.row));
+            }
+            session
+                .write_mutation_batch(
+                    &mut ms,
+                    MeasurementSetMutationBatch {
+                        row_indices: rows,
+                        columns: vec![
+                            MeasurementSetMutationColumnBatch {
+                                name: "FLAG".to_owned(),
+                                values: MeasurementSetMutationColumnValues::Arrays(flag_cells),
+                            },
+                            MeasurementSetMutationColumnBatch {
+                                name: "FLAG_ROW".to_owned(),
+                                values: MeasurementSetMutationColumnValues::Scalars(flag_rows),
+                            },
+                        ],
+                    },
+                )
+                .map_err(storage)?;
+        }
+        session.finish_mutation().map_err(storage)?;
+    }
+    let flag_cmd_path = output.join("FLAG_CMD");
+    if let Some(flag_cmd) = ms.subtable_mut(SubtableId::FlagCmd)
+        && flag_cmd.row_count() > 0
+    {
+        for row in 0..flag_cmd.row_count() {
+            flag_cmd
+                .cell_accessor_mut(row, "APPLIED")
+                .and_then(|mut cell| cell.set(Value::Scalar(ScalarValue::Bool(true))))
+                .map_err(storage)?;
+        }
+        flag_cmd
+            .save(measurement_set_table_options(&flag_cmd_path))
+            .map_err(storage)?;
+    }
+    Ok(())
 }
 
 pub(super) fn builder(metadata: &ArchiveMetadata) -> MeasurementSetBuilder {

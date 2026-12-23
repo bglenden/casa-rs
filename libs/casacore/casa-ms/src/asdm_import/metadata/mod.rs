@@ -53,11 +53,26 @@ pub(crate) struct ArchiveMetadata {
     pub flags: Vec<FlagCommand>,
     pub tables: BTreeMap<String, Vec<RecordValue>>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProcessorKind {
+    Correlator,
+    Radiometer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CorrelationMode {
+    CrossAndAuto,
+    AutoOnly,
+}
+
 #[derive(Debug)]
 pub(crate) struct MainEntry {
     pub bdf: PathBuf,
     pub uid: String,
     pub telescope: String,
+    pub config_id: usize,
+    pub processor_kind: ProcessorKind,
+    pub correlation_mode: CorrelationMode,
     pub scan: u32,
     pub subscan: u32,
     pub field: usize,
@@ -286,7 +301,7 @@ pub(crate) fn read_metadata(
     catalogue::spectra(root, &mut out, &mut joins)?;
     let times = selection::selected_main(root, scans, &mut out, &mut joins)?;
     let syscal = supplemental_rows(root, "SysCal", cardinalities.get("SysCal").copied())?;
-    ancillary::require_no_selected_syscal(syscal, &times)?;
+    ancillary::syscals(syscal, &times, &joins, &mut out)?;
     ancillary::read(root, &times, &stations, &joins, &mut out)?;
     ancillary::caldevices(caldevice_rows, &times, &joins, &mut out)?;
     selection::flags(flag_rows, &mut out, &joins)?;

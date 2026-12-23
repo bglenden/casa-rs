@@ -222,6 +222,8 @@ fn syspower_binary_keeps_selected_scans_and_excludes_out_of_scan_rows() {
         process_pointing: false,
         process_caldevice: false,
         process_syspower: true,
+        asis: String::new(),
+        bdfflags: false,
         flag_backup: false,
         flag_time_buffer_s: 0.0,
         memory_bytes: usize::MAX,
@@ -237,4 +239,74 @@ fn syspower_binary_keeps_selected_scans_and_excludes_out_of_scan_rows() {
         })
         .collect::<Vec<_>>();
     assert_eq!(times, vec![150e-9, 250e-9]);
+}
+
+#[test]
+fn single_polarization_and_syscal_spectra_match_casa_layout() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(
+        tmp.path().join("SpectralWindow.xml"),
+        "<SpectralWindowTable><row><spectralWindowId>SpectralWindow_0</spectralWindowId>\
+         <numChan>2</numChan><chanFreqStart>100</chanFreqStart><chanFreqStep>1</chanFreqStep>\
+         <chanWidth>1</chanWidth><effectiveBw>1</effectiveBw><resolution>1</resolution>\
+         <refFreq>100</refFreq><totBandwidth>2</totBandwidth><basebandName>NOBB</basebandName>\
+         <netSideband>DSB</netSideband><windowFunction>UNIFORM</windowFunction></row></SpectralWindowTable>",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("Polarization.xml"),
+        "<PolarizationTable><row><polarizationId>Polarization_0</polarizationId>\
+         <numCorr>1</numCorr><corrType>1 1 XX</corrType><corrProduct>2 1 2 X X</corrProduct>\
+         </row></PolarizationTable>",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("DataDescription.xml"),
+        "<DataDescriptionTable><row><dataDescriptionId>DataDescription_0</dataDescriptionId>\
+         <polOrHoloId>Polarization_0</polOrHoloId><spectralWindowId>SpectralWindow_0</spectralWindowId>\
+         </row></DataDescriptionTable>",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("SysCal.xml"),
+        "<SysCalTable><row><antennaId>Antenna_0</antennaId><spectralWindowId>SpectralWindow_0</spectralWindowId>\
+         <feedId>0</feedId><timeInterval>1500000000 1000000000</timeInterval>\
+         <numReceptor>2</numReceptor><numChan>2</numChan>\
+         <tsysFlag>true</tsysFlag><tsysSpectrum>2 2 2 60.0 61.0 50.0 51.0</tsysSpectrum>\
+         </row></SysCalTable>",
+    )
+    .unwrap();
+    let mut out = ArchiveMetadata {
+        limit: usize::MAX,
+        ..Default::default()
+    };
+    let mut joins = Joins {
+        antennas: BTreeMap::from([(0, 0)]),
+        ..Default::default()
+    };
+    catalogue::spectra(tmp.path(), &mut out, &mut joins).unwrap();
+    assert_eq!(out.polarizations[0].products, ["XX"]);
+    let syscal_rows = xml::supplemental_rows(tmp.path(), "SysCal", Some(1)).unwrap();
+    super::ancillary::syscals(
+        syscal_rows,
+        &[(1_000_000_000, 2_000_000_000)],
+        &joins,
+        &mut out,
+    )
+    .unwrap();
+    let rows = &out.tables["SYSCAL"];
+    assert_eq!(rows.len(), 1);
+    let Some(Value::Array(casa_core::ArrayValue::Float32(tsys))) = rows[0].get("TSYS_SPECTRUM")
+    else {
+        panic!("missing TSYS_SPECTRUM");
+    };
+    assert_eq!(tsys.shape(), &[2, 2]);
+    assert_eq!(tsys[[0, 0]], 60.0);
+    assert_eq!(tsys[[0, 1]], 61.0);
+    assert_eq!(tsys[[1, 0]], 50.0);
+    assert_eq!(tsys[[1, 1]], 51.0);
+    assert_eq!(
+        rows[0].get("TSYS_FLAG"),
+        Some(&Value::Scalar(ScalarValue::Bool(true)))
+    );
 }
