@@ -103,7 +103,7 @@
 <a href=#103 id=103 data-nosnippet>103</a>    table
 <a href=#104 id=104 data-nosnippet>104</a>        .column_accessor(column)
 <a href=#105 id=105 data-nosnippet>105</a>        .map_err(|error| error.to_string())<span class="question-mark">?
-<a href=#106 id=106 data-nosnippet>106</a>        </span>.array_cells_owned(rows)
+<a href=#106 id=106 data-nosnippet>106</a>        </span>.array_cells_owned_uncached(rows)
 <a href=#107 id=107 data-nosnippet>107</a>        .map_err(|error| error.to_string())<span class="question-mark">?
 <a href=#108 id=108 data-nosnippet>108</a>        </span>.into_iter()
 <a href=#109 id=109 data-nosnippet>109</a>        .zip(rows.iter().copied())
@@ -235,7 +235,7 @@
 <a href=#235 id=235 data-nosnippet>235</a>            </span>.table
 <a href=#236 id=236 data-nosnippet>236</a>            .column_accessor(<span class="self">self</span>.column)
 <a href=#237 id=237 data-nosnippet>237</a>            .map_err(|error| error.to_string())<span class="question-mark">?
-<a href=#238 id=238 data-nosnippet>238</a>            </span>.array_cells_owned(<span class="kw-2">&amp;</span><span class="self">self</span>.row_indices[row_slot..end])
+<a href=#238 id=238 data-nosnippet>238</a>            </span>.array_cells_owned_uncached(<span class="kw-2">&amp;</span><span class="self">self</span>.row_indices[row_slot..end])
 <a href=#239 id=239 data-nosnippet>239</a>            .map_err(|error| error.to_string())<span class="question-mark">?</span>;
 <a href=#240 id=240 data-nosnippet>240</a>        <span class="kw">let </span>next_window_rows = cells.iter().flatten().next().map_or(window_rows, |sample| {
 <a href=#241 id=241 data-nosnippet>241</a>            <span class="kw">let </span>cell_bytes = estimate_cell_bytes(sample).max(<span class="number">1</span>);
@@ -289,7 +289,7 @@
 <a href=#289 id=289 data-nosnippet>289</a>                </span>.table
 <a href=#290 id=290 data-nosnippet>290</a>                .column_accessor(<span class="self">self</span>.column)
 <a href=#291 id=291 data-nosnippet>291</a>                .map_err(|error| error.to_string())<span class="question-mark">?
-<a href=#292 id=292 data-nosnippet>292</a>                </span>.array_cells_owned(<span class="kw-2">&amp;</span>[<span class="self">self</span>.row_indices[row_slot]])
+<a href=#292 id=292 data-nosnippet>292</a>                </span>.array_cells_owned_uncached(<span class="kw-2">&amp;</span>[<span class="self">self</span>.row_indices[row_slot]])
 <a href=#293 id=293 data-nosnippet>293</a>                .map_err(|error| error.to_string())<span class="question-mark">?
 <a href=#294 id=294 data-nosnippet>294</a>                </span>.first()
 <a href=#295 id=295 data-nosnippet>295</a>                .is_some_and(Option::is_some),

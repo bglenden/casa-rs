@@ -584,34 +584,21 @@
 <a href=#584 id=584 data-nosnippet>584</a>}
 <a href=#585 id=585 data-nosnippet>585</a>
 <a href=#586 id=586 data-nosnippet>586</a><span class="doccomment">/// `shutil.copytree(from, to)`: copy the directory `from`, a table, to
-<a href=#587 id=587 data-nosnippet>587</a>/// `to`, which must not exist.
-<a href=#588 id=588 data-nosnippet>588</a></span><span class="kw">fn </span>copy_tree(from: <span class="kw-2">&amp;</span>Path, to: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;(), SimobserveError&gt; {
-<a href=#589 id=589 data-nosnippet>589</a>    std::fs::create_dir(to).map_err(SimobserveError::io(to))<span class="question-mark">?</span>;
-<a href=#590 id=590 data-nosnippet>590</a>    <span class="kw">for </span>entry <span class="kw">in </span>std::fs::read_dir(from).map_err(SimobserveError::io(from))<span class="question-mark">? </span>{
-<a href=#591 id=591 data-nosnippet>591</a>        <span class="kw">let </span>entry = entry.map_err(SimobserveError::io(from))<span class="question-mark">?</span>;
-<a href=#592 id=592 data-nosnippet>592</a>        <span class="kw">let </span>source = entry.path();
-<a href=#593 id=593 data-nosnippet>593</a>        <span class="kw">let </span>target = to.join(entry.file_name());
-<a href=#594 id=594 data-nosnippet>594</a>        <span class="kw">if </span>entry
-<a href=#595 id=595 data-nosnippet>595</a>            .file_type()
-<a href=#596 id=596 data-nosnippet>596</a>            .map_err(SimobserveError::io(<span class="kw-2">&amp;</span>source))<span class="question-mark">?
-<a href=#597 id=597 data-nosnippet>597</a>            </span>.is_dir()
-<a href=#598 id=598 data-nosnippet>598</a>        {
-<a href=#599 id=599 data-nosnippet>599</a>            copy_tree(<span class="kw-2">&amp;</span>source, <span class="kw-2">&amp;</span>target)<span class="question-mark">?</span>;
-<a href=#600 id=600 data-nosnippet>600</a>        } <span class="kw">else </span>{
-<a href=#601 id=601 data-nosnippet>601</a>            std::fs::copy(<span class="kw-2">&amp;</span>source, <span class="kw-2">&amp;</span>target).map_err(SimobserveError::io(<span class="kw-2">&amp;</span>source))<span class="question-mark">?</span>;
-<a href=#602 id=602 data-nosnippet>602</a>        }
-<a href=#603 id=603 data-nosnippet>603</a>    }
-<a href=#604 id=604 data-nosnippet>604</a>    <span class="prelude-val">Ok</span>(())
-<a href=#605 id=605 data-nosnippet>605</a>}
-<a href=#606 id=606 data-nosnippet>606</a>
-<a href=#607 id=607 data-nosnippet>607</a><span class="doccomment">/// A simulator session on the new MeasurementSet `path`.
-<a href=#608 id=608 data-nosnippet>608</a></span><span class="kw">fn </span>open_session(run: <span class="kw-2">&amp;</span>Run&lt;<span class="lifetime">'_</span>&gt;, path: <span class="kw-2">&amp;</span>Path) -&gt; Simulator {
-<a href=#609 id=609 data-nosnippet>609</a>    Simulator::open_with_format(path, run.request.options.clone(), run.parameters.outformat)
-<a href=#610 id=610 data-nosnippet>610</a>}
-<a href=#611 id=611 data-nosnippet>611</a>
-<a href=#612 id=612 data-nosnippet>612</a><span class="doccomment">/// Python's `str(x)` of a float, as CASA writes numbers into messages and
-<a href=#613 id=613 data-nosnippet>613</a>/// quantities.
-<a href=#614 id=614 data-nosnippet>614</a></span><span class="kw">fn </span>python(value: f64) -&gt; String {
-<a href=#615 id=615 data-nosnippet>615</a>    simutil::python_float(value)
-<a href=#616 id=616 data-nosnippet>616</a>}
+<a href=#587 id=587 data-nosnippet>587</a>/// `to`, which must not exist. Uses `casa_tables`'s table tree copy so
+<a href=#588 id=588 data-nosnippet>588</a>/// regular files are copy-on-write cloned on APFS and `table.lock` gets a
+<a href=#589 id=589 data-nosnippet>589</a>/// fresh request list without disturbing source locks.
+<a href=#590 id=590 data-nosnippet>590</a></span><span class="kw">fn </span>copy_tree(from: <span class="kw-2">&amp;</span>Path, to: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;(), SimobserveError&gt; {
+<a href=#591 id=591 data-nosnippet>591</a>    casa_tables::publication::copy_locked_table_tree(from, to).map_err(SimobserveError::io(to))
+<a href=#592 id=592 data-nosnippet>592</a>}
+<a href=#593 id=593 data-nosnippet>593</a>
+<a href=#594 id=594 data-nosnippet>594</a><span class="doccomment">/// A simulator session on the new MeasurementSet `path`.
+<a href=#595 id=595 data-nosnippet>595</a></span><span class="kw">fn </span>open_session(run: <span class="kw-2">&amp;</span>Run&lt;<span class="lifetime">'_</span>&gt;, path: <span class="kw-2">&amp;</span>Path) -&gt; Simulator {
+<a href=#596 id=596 data-nosnippet>596</a>    Simulator::open_with_format(path, run.request.options.clone(), run.parameters.outformat)
+<a href=#597 id=597 data-nosnippet>597</a>}
+<a href=#598 id=598 data-nosnippet>598</a>
+<a href=#599 id=599 data-nosnippet>599</a><span class="doccomment">/// Python's `str(x)` of a float, as CASA writes numbers into messages and
+<a href=#600 id=600 data-nosnippet>600</a>/// quantities.
+<a href=#601 id=601 data-nosnippet>601</a></span><span class="kw">fn </span>python(value: f64) -&gt; String {
+<a href=#602 id=602 data-nosnippet>602</a>    simutil::python_float(value)
+<a href=#603 id=603 data-nosnippet>603</a>}
 </code></pre></div></section></main></body></html>

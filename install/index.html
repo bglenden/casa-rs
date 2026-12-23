@@ -386,6 +386,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#offline-vla-antenna-position-baseline-archive" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Offline VLA antenna-position baseline archive
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -906,6 +917,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#offline-vla-antenna-position-baseline-archive" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Offline VLA antenna-position baseline archive
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1061,6 +1083,19 @@ explicit antenna configuration path to simulation tasks or copy <code>alma/simmo
 from the
 <a href="https://casa.nrao.edu/download/casaconfig/data/">CASA runtime data archives</a>
 into the measures data root.</p>
+<h2 id="offline-vla-antenna-position-baseline-archive">Offline VLA antenna-position baseline archive<a class="headerlink" href="#offline-vla-antenna-position-baseline-archive" title="Permanent link">&para;</a></h2>
+<p>Automatic VLA antenna-position lookup (<code>gencal(caltype="antpos")</code> with an empty
+<code>antenna</code>) normally queries the NRAO baseline-correction web archive
+(<code>evlais_blines.cgi</code>) for every year from 2010 through the current year. To run
+offline or during NRAO outages, point <code>CASA_RS_VLA_ANTPOS_DIR</code> at a local
+directory containing contiguous yearly archive snapshots (<code>2010.htm</code>,
+<code>2011.htm</code>, ...; <code>.htm</code>, <code>.html</code>, or <code>.txt</code> files):</p>
+<div class="codehilite"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">CASA_RS_VLA_ANTPOS_DIR</span><span class="o">=</span>/path/to/vla-blines
+</code></pre></div>
+
+<p>When set, <code>casa-rs</code> reads the local yearly files without making network requests
+and reports an error if the directory is unreadable, missing a year, or stops
+before the observation's year.</p>
 
 
 

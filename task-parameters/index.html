@@ -396,6 +396,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#single-node-tclean-parallelism" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Single-node tclean parallelism
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#sources-and-precedence" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -830,6 +841,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#single-node-tclean-parallelism" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Single-node tclean parallelism
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#sources-and-precedence" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -999,6 +1021,12 @@ reference frequency alone; without the aperture CASA drops it), <code>conjbeams<
 (the weight cell's conjugate beam) and <code>wprojplanes</code> (one plane is co-planar).
 An imported CASA cache already holds the cells its run made; with it only
 <code>conjbeams</code> changes the run, choosing the cell each sample grids with.</p>
+<h2 id="single-node-tclean-parallelism">Single-node <code>tclean</code> parallelism<a class="headerlink" href="#single-node-tclean-parallelism" title="Permanent link">&para;</a></h2>
+<p><code>tclean</code>'s <code>parallel</code> parameter applies only to multi-node/multi-process
+distributed imaging, which <code>casa-rs</code> does not yet implement. Single-node runs
+always use balanced host multithreading and memory admission
+(<code>ResourcePolicy::Balanced</code>), including when <code>parallel = false</code> (matching CASA
+C++ OpenMP multithreading when <code>parallel=False</code>).</p>
 <h2 id="sources-and-precedence">Sources and precedence<a class="headerlink" href="#sources-and-precedence" title="Permanent link">&para;</a></h2>
 <p>Every task run resolves its parameters from exactly one base source:</p>
 <ul>

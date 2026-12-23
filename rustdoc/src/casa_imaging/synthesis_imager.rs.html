@@ -7,7 +7,7 @@
 <a href=#7 id=7 data-nosnippet>7</a>//! Replacing a masked cube also reads one Boolean cube to update mask0.
 <a href=#8 id=8 data-nosnippet>8</a>
 <a href=#9 id=9 data-nosnippet>9</a></span><span class="kw">use crate</span>::{
-<a href=#10 id=10 data-nosnippet>10</a>    Cancel, HostResources, ImagingRequest, RunContext,
+<a href=#10 id=10 data-nosnippet>10</a>    Cancel, ImagingRequest, RunContext,
 <a href=#11 id=11 data-nosnippet>11</a>    normalizer::Store,
 <a href=#12 id=12 data-nosnippet>12</a>    restart::product_path,
 <a href=#13 id=13 data-nosnippet>13</a>    synthesis_density::{<span class="self">self</span>, Density},
@@ -61,7 +61,7 @@
 <a href=#61 id=61 data-nosnippet>61</a><span class="kw">fn </span>request(options: <span class="kw-2">&amp;</span>Options) -&gt; <span class="prelude-ty">Result</span>&lt;(ImagingRequest, RunContext), String&gt; {
 <a href=#62 id=62 data-nosnippet>62</a>    <span class="kw">let </span>request = ImagingRequest::from_tclean_with_defaults(options).map_err(err)<span class="question-mark">?</span>;
 <a href=#63 id=63 data-nosnippet>63</a>    <span class="kw">let </span>context = RunContext {
-<a href=#64 id=64 data-nosnippet>64</a>        host: HostResources::detect().map_err(err)<span class="question-mark">?</span>,
+<a href=#64 id=64 data-nosnippet>64</a>        host: <span class="kw">crate</span>::detect_host().map_err(err)<span class="question-mark">?</span>,
 <a href=#65 id=65 data-nosnippet>65</a>        policy: request.resource_policy(),
 <a href=#66 id=66 data-nosnippet>66</a>        cancel: Cancel::new(),
 <a href=#67 id=67 data-nosnippet>67</a>        summary: <span class="prelude-val">None</span>,

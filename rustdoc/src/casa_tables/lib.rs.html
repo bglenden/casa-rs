@@ -291,13 +291,13 @@
 <a href=#291 id=291 data-nosnippet>291</a><span class="attr">#[doc(hidden)]
 <a href=#292 id=292 data-nosnippet>292</a></span><span class="kw">pub use </span>storage::virtual_compress::{ComplexCompression, ComplexScale};
 <a href=#293 id=293 data-nosnippet>293</a><span class="kw">pub use </span>storage::{
-<a href=#294 id=294 data-nosnippet>294</a>    DEFAULT_TILE_IO_BYTES, DEFAULT_TILED_ARRAY_CACHE_BYTES, DataManagerInfo, StorageError,
-<a href=#295 id=295 data-nosnippet>295</a>    TableInfo, TileLayoutError, TileLayoutPlan, TileLayoutPlanner, TilePixel, TiledArrayStorage,
-<a href=#296 id=296 data-nosnippet>296</a>    TiledArrayStorageLayout, TiledFileIoStats, set_table_cache_budget_bytes,
-<a href=#297 id=297 data-nosnippet>297</a>    streamed_scalar_columns_resident_bytes, table_cache_budget_bytes,
+<a href=#294 id=294 data-nosnippet>294</a>    DEFAULT_TILE_IO_BYTES, DEFAULT_TILED_ARRAY_CACHE_BYTES, DataManagerInfo, RowChannelSliceMut,
+<a href=#295 id=295 data-nosnippet>295</a>    StorageError, TableInfo, TileLayoutError, TileLayoutPlan, TileLayoutPlanner, TilePixel,
+<a href=#296 id=296 data-nosnippet>296</a>    TileReadSession, TiledArrayStorage, TiledArrayStorageLayout, TiledFileIoStats,
+<a href=#297 id=297 data-nosnippet>297</a>    set_table_cache_budget_bytes, streamed_scalar_columns_resident_bytes, table_cache_budget_bytes,
 <a href=#298 id=298 data-nosnippet>298</a>};
 <a href=#299 id=299 data-nosnippet>299</a><span class="attr">#[doc(hidden)]
-<a href=#300 id=300 data-nosnippet>300</a></span><span class="kw">pub use </span>storage::{TiledComplex32Fill, TiledComplex32WindowPatch};
+<a href=#300 id=300 data-nosnippet>300</a></span><span class="kw">pub use </span>storage::{TiledComplex32Fill, TiledComplex32WindowPatch, TiledPatchFileCache};
 <a href=#301 id=301 data-nosnippet>301</a>
 <a href=#302 id=302 data-nosnippet>302</a><span class="doccomment">/// Encode and install streamed tiled columns.
 <a href=#303 id=303 data-nosnippet>303</a></span><span class="kw">pub mod </span>streamed_tiled {
@@ -316,7 +316,7 @@
 <a href=#316 id=316 data-nosnippet>316</a>    ColumnOverride, ColumnOverrides, CompressedComplexArray, DataManagerKind, EncodedArrayAppend,
 <a href=#317 id=317 data-nosnippet>317</a>    EndianFormat, GeneratedArrayColumn, GeneratedArrayValueRun, GeneratedScalarColumn,
 <a href=#318 id=318 data-nosnippet>318</a>    GeneratedScalarValueRun, IncrementalCorruption, IncrementalLayoutCheck, ManagerAddition,
-<a href=#319 id=319 data-nosnippet>319</a>    PlainReferenceRead, PreparedRowAppender, PreparedTableEdit, PreparedTableRow,
+<a href=#319 id=319 data-nosnippet>319</a>    PackedBoolBits2D, PlainReferenceRead, PreparedRowAppender, PreparedTableEdit, PreparedTableRow,
 <a href=#320 id=320 data-nosnippet>320</a>    PreparedTableRowMut, QueryResult, RecordAppendOptions, RecordColumnCell, RecordColumnIter,
 <a href=#321 id=321 data-nosnippet>321</a>    RequiredScalarColumnDestination, RequiredScalarColumnValues, RequiredScalarColumnValuesMut,
 <a href=#322 id=322 data-nosnippet>322</a>    RowRange, STREAMING_SCALAR_COLUMN_BUFFER_BYTES, SelectedArray1DCells, SelectedArray1DCellsMut,
@@ -327,37 +327,58 @@
 <a href=#327 id=327 data-nosnippet>327</a>    TableOptions, TablePartNames, TablePatch, TableRow, TableRowMut, TableWritePlan,
 <a href=#328 id=328 data-nosnippet>328</a>    table_cache_name,
 <a href=#329 id=329 data-nosnippet>329</a>};
-<a href=#330 id=330 data-nosnippet>330</a><span class="kw">pub use </span>table_path::{add_directory, lexical_absolute, strip_directory};
-<a href=#331 id=331 data-nosnippet>331</a>
-<a href=#332 id=332 data-nosnippet>332</a><span class="doccomment">/// `array`'s elements in casacore's (Fortran) order, the first axis
-<a href=#333 id=333 data-nosnippet>333</a>/// fastest: its reversed axes in logical order, which is a contiguous walk
-<a href=#334 id=334 data-nosnippet>334</a>/// of memory for an array in Fortran layout.
-<a href=#335 id=335 data-nosnippet>335</a></span><span class="kw">fn </span>casacore_order&lt;T&gt;(array: <span class="kw-2">&amp;</span>ndarray::ArrayD&lt;T&gt;) -&gt; <span class="kw">impl </span>Iterator&lt;Item = <span class="kw-2">&amp;</span>T&gt; {
-<a href=#336 id=336 data-nosnippet>336</a>    array.t().into_iter()
-<a href=#337 id=337 data-nosnippet>337</a>}
-<a href=#338 id=338 data-nosnippet>338</a>
-<a href=#339 id=339 data-nosnippet>339</a><span class="doccomment">/// Read the outer object type tag from a table directory's `table.dat`.
-<a href=#340 id=340 data-nosnippet>340</a>///
-<a href=#341 id=341 data-nosnippet>341</a>/// A casacore table has the tag `"Table"` regardless of its storage manager
-<a href=#342 id=342 data-nosnippet>342</a>/// or whether it is a plain, reference, or concatenated table. This probe
-<a href=#343 id=343 data-nosnippet>343</a>/// reads only the tag and does not open the table or validate its contents.
-<a href=#344 id=344 data-nosnippet>344</a>///
-<a href=#345 id=345 data-nosnippet>345</a>/// # Errors
-<a href=#346 id=346 data-nosnippet>346</a>///
-<a href=#347 id=347 data-nosnippet>347</a>/// Returns a storage error if the control file is unavailable or its tag
-<a href=#348 id=348 data-nosnippet>348</a>/// cannot be read.
-<a href=#349 id=349 data-nosnippet>349</a></span><span class="kw">pub fn </span>table_type_tag(path: <span class="kw-2">&amp;</span>std::path::Path) -&gt; <span class="prelude-ty">Result</span>&lt;String, StorageError&gt; {
-<a href=#350 id=350 data-nosnippet>350</a>    <span class="kw">use </span>casa_aipsio::{AipsIo, AipsOpenOption};
-<a href=#351 id=351 data-nosnippet>351</a>
-<a href=#352 id=352 data-nosnippet>352</a>    <span class="kw">let </span><span class="kw-2">mut </span>control = AipsIo::open(path.join(storage::TABLE_CONTROL_FILE), AipsOpenOption::Old)<span class="question-mark">?</span>;
-<a href=#353 id=353 data-nosnippet>353</a>    <span class="prelude-val">Ok</span>(control.get_next_type()<span class="question-mark">?</span>)
-<a href=#354 id=354 data-nosnippet>354</a>}
-<a href=#355 id=355 data-nosnippet>355</a>
-<a href=#356 id=356 data-nosnippet>356</a><span class="comment">// Tracing callsite interest is process-global, even for thread-local subscribers.
-<a href=#357 id=357 data-nosnippet>357</a></span><span class="attr">#[cfg(test)]
-<a href=#358 id=358 data-nosnippet>358</a></span><span class="kw">fn </span>tracing_test_lock() -&gt; std::sync::MutexGuard&lt;<span class="lifetime">'static</span>, ()&gt; {
-<a href=#359 id=359 data-nosnippet>359</a>    <span class="kw">static </span>LOCK: std::sync::Mutex&lt;()&gt; = std::sync::Mutex::new(());
-<a href=#360 id=360 data-nosnippet>360</a>    LOCK.lock()
-<a href=#361 id=361 data-nosnippet>361</a>        .unwrap_or_else(std::sync::PoisonError::into_inner)
-<a href=#362 id=362 data-nosnippet>362</a>}
+<a href=#330 id=330 data-nosnippet>330</a><span class="attr">#[doc(hidden)]
+<a href=#331 id=331 data-nosnippet>331</a></span><span class="kw">pub use </span>table::{
+<a href=#332 id=332 data-nosnippet>332</a>    StagedTiledColumnClone, StagedTiledComplex32Column, TiledColumnPatchSpec,
+<a href=#333 id=333 data-nosnippet>333</a>    TiledColumnPatchValues,
+<a href=#334 id=334 data-nosnippet>334</a>};
+<a href=#335 id=335 data-nosnippet>335</a><span class="kw">pub use </span>table_path::{add_directory, lexical_absolute, strip_directory};
+<a href=#336 id=336 data-nosnippet>336</a>
+<a href=#337 id=337 data-nosnippet>337</a><span class="doccomment">/// `array`'s elements in casacore's (Fortran) order, the first axis
+<a href=#338 id=338 data-nosnippet>338</a>/// fastest: its reversed axes in logical order, which is a contiguous walk
+<a href=#339 id=339 data-nosnippet>339</a>/// of memory for an array in Fortran layout.
+<a href=#340 id=340 data-nosnippet>340</a></span><span class="kw">fn </span>casacore_order&lt;T&gt;(array: <span class="kw-2">&amp;</span>ndarray::ArrayD&lt;T&gt;) -&gt; <span class="kw">impl </span>Iterator&lt;Item = <span class="kw-2">&amp;</span>T&gt; {
+<a href=#341 id=341 data-nosnippet>341</a>    array.t().into_iter()
+<a href=#342 id=342 data-nosnippet>342</a>}
+<a href=#343 id=343 data-nosnippet>343</a>
+<a href=#344 id=344 data-nosnippet>344</a><span class="kw">static </span>WRITE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(<span class="number">0</span>);
+<a href=#345 id=345 data-nosnippet>345</a>
+<a href=#346 id=346 data-nosnippet>346</a><span class="doccomment">/// Monotonic process-local epoch incremented on table and storage-manager writes.
+<a href=#347 id=347 data-nosnippet>347</a>///
+<a href=#348 id=348 data-nosnippet>348</a>/// Caches keyed by on-disk table state can include this epoch alongside
+<a href=#349 id=349 data-nosnippet>349</a>/// directory fingerprints so same-millisecond in-process mutations always
+<a href=#350 id=350 data-nosnippet>350</a>/// invalidate cached entries.
+<a href=#351 id=351 data-nosnippet>351</a></span><span class="kw">pub fn </span>write_epoch() -&gt; u64 {
+<a href=#352 id=352 data-nosnippet>352</a>    WRITE_EPOCH.load(std::sync::atomic::Ordering::Acquire)
+<a href=#353 id=353 data-nosnippet>353</a>}
+<a href=#354 id=354 data-nosnippet>354</a>
+<a href=#355 id=355 data-nosnippet>355</a><span class="doccomment">/// Advance the process-local table write epoch.
+<a href=#356 id=356 data-nosnippet>356</a></span><span class="kw">pub fn </span>bump_write_epoch() {
+<a href=#357 id=357 data-nosnippet>357</a>    WRITE_EPOCH.fetch_add(<span class="number">1</span>, std::sync::atomic::Ordering::AcqRel);
+<a href=#358 id=358 data-nosnippet>358</a>}
+<a href=#359 id=359 data-nosnippet>359</a>
+<a href=#360 id=360 data-nosnippet>360</a><span class="doccomment">/// Read the outer object type tag from a table directory's `table.dat`.
+<a href=#361 id=361 data-nosnippet>361</a>///
+<a href=#362 id=362 data-nosnippet>362</a>/// A casacore table has the tag `"Table"` regardless of its storage manager
+<a href=#363 id=363 data-nosnippet>363</a>/// or whether it is a plain, reference, or concatenated table. This probe
+<a href=#364 id=364 data-nosnippet>364</a>/// reads only the tag and does not open the table or validate its contents.
+<a href=#365 id=365 data-nosnippet>365</a>///
+<a href=#366 id=366 data-nosnippet>366</a>/// # Errors
+<a href=#367 id=367 data-nosnippet>367</a>///
+<a href=#368 id=368 data-nosnippet>368</a>/// Returns a storage error if the control file is unavailable or its tag
+<a href=#369 id=369 data-nosnippet>369</a>/// cannot be read.
+<a href=#370 id=370 data-nosnippet>370</a></span><span class="kw">pub fn </span>table_type_tag(path: <span class="kw-2">&amp;</span>std::path::Path) -&gt; <span class="prelude-ty">Result</span>&lt;String, StorageError&gt; {
+<a href=#371 id=371 data-nosnippet>371</a>    <span class="kw">use </span>casa_aipsio::{AipsIo, AipsOpenOption};
+<a href=#372 id=372 data-nosnippet>372</a>
+<a href=#373 id=373 data-nosnippet>373</a>    <span class="kw">let </span><span class="kw-2">mut </span>control = AipsIo::open(path.join(storage::TABLE_CONTROL_FILE), AipsOpenOption::Old)<span class="question-mark">?</span>;
+<a href=#374 id=374 data-nosnippet>374</a>    <span class="prelude-val">Ok</span>(control.get_next_type()<span class="question-mark">?</span>)
+<a href=#375 id=375 data-nosnippet>375</a>}
+<a href=#376 id=376 data-nosnippet>376</a>
+<a href=#377 id=377 data-nosnippet>377</a><span class="comment">// Tracing callsite interest is process-global, even for thread-local subscribers.
+<a href=#378 id=378 data-nosnippet>378</a></span><span class="attr">#[cfg(test)]
+<a href=#379 id=379 data-nosnippet>379</a></span><span class="kw">fn </span>tracing_test_lock() -&gt; std::sync::MutexGuard&lt;<span class="lifetime">'static</span>, ()&gt; {
+<a href=#380 id=380 data-nosnippet>380</a>    <span class="kw">static </span>LOCK: std::sync::Mutex&lt;()&gt; = std::sync::Mutex::new(());
+<a href=#381 id=381 data-nosnippet>381</a>    LOCK.lock()
+<a href=#382 id=382 data-nosnippet>382</a>        .unwrap_or_else(std::sync::PoisonError::into_inner)
+<a href=#383 id=383 data-nosnippet>383</a>}
 </code></pre></div></section></main></body></html>

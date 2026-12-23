@@ -451,173 +451,269 @@
 <a href=#451 id=451 data-nosnippet>451</a>    <span class="kw">fn </span>send(<span class="kw-2">&amp;mut </span><span class="self">self</span>, batch: VisibilityColumns) -&gt; SimulatorResult&lt;()&gt;;
 <a href=#452 id=452 data-nosnippet>452</a>}
 <a href=#453 id=453 data-nosnippet>453</a>
-<a href=#454 id=454 data-nosnippet>454</a><span class="doccomment">/// MAIN's write session and the scalar runs of the integration being
-<a href=#455 id=455 data-nosnippet>455</a>/// pushed.
-<a href=#456 id=456 data-nosnippet>456</a></span><span class="kw">struct </span>MainWriter {
-<a href=#457 id=457 data-nosnippet>457</a>    session: Msv2MainWriter,
-<a href=#458 id=458 data-nosnippet>458</a>    columns: ScalarColumns,
-<a href=#459 id=459 data-nosnippet>459</a>    antenna1: Vec&lt;i32&gt;,
-<a href=#460 id=460 data-nosnippet>460</a>    antenna2: Vec&lt;i32&gt;,
-<a href=#461 id=461 data-nosnippet>461</a>    flag_row: Vec&lt;bool&gt;,
-<a href=#462 id=462 data-nosnippet>462</a>    variable: <span class="prelude-ty">Option</span>&lt;(usize, usize)&gt;,
-<a href=#463 id=463 data-nosnippet>463</a>    _reservation: casa_imaging_runtime::Reservation,
-<a href=#464 id=464 data-nosnippet>464</a>}
-<a href=#465 id=465 data-nosnippet>465</a>
-<a href=#466 id=466 data-nosnippet>466</a><span class="kw">impl </span>MainWriter {
-<a href=#467 id=467 data-nosnippet>467</a>    <span class="kw">fn </span>create(
-<a href=#468 id=468 data-nosnippet>468</a>        simulator: <span class="kw-2">&amp;</span>Simulator,
-<a href=#469 id=469 data-nosnippet>469</a>        staging: <span class="kw-2">&amp;</span>std::path::Path,
-<a href=#470 id=470 data-nosnippet>470</a>        plan: MeasurementSetWritePlan,
-<a href=#471 id=471 data-nosnippet>471</a>    ) -&gt; SimulatorResult&lt;(MeasurementSet, <span class="self">Self</span>)&gt; {
-<a href=#472 id=472 data-nosnippet>472</a>        <span class="comment">// The native creation writer creates the descriptor and MAIN row
-<a href=#473 id=473 data-nosnippet>473</a>        // plans together. The simulator then adds its own subtables.
-<a href=#474 id=474 data-nosnippet>474</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>builder = ms_builder();
-<a href=#475 id=475 data-nosnippet>475</a>        <span class="kw">for </span>column <span class="kw">in </span>[
-<a href=#476 id=476 data-nosnippet>476</a>            OptionalMainColumn::ModelData,
-<a href=#477 id=477 data-nosnippet>477</a>            OptionalMainColumn::CorrectedData,
-<a href=#478 id=478 data-nosnippet>478</a>        ] {
-<a href=#479 id=479 data-nosnippet>479</a>            <span class="kw">if </span>plan
-<a href=#480 id=480 data-nosnippet>480</a>                .columns()
-<a href=#481 id=481 data-nosnippet>481</a>                .iter()
-<a href=#482 id=482 data-nosnippet>482</a>                .any(|planned| planned.name == column.name())
-<a href=#483 id=483 data-nosnippet>483</a>            {
-<a href=#484 id=484 data-nosnippet>484</a>                builder = builder.with_main_column(column);
-<a href=#485 id=485 data-nosnippet>485</a>            }
-<a href=#486 id=486 data-nosnippet>486</a>        }
-<a href=#487 id=487 data-nosnippet>487</a>        <span class="kw">let </span>(<span class="kw-2">mut </span>ms, writer) = Msv2MainWriter::create(staging, builder, plan)
-<a href=#488 id=488 data-nosnippet>488</a>            .map_err(creation_error(<span class="string">"start the MeasurementSet creation"</span>))<span class="question-mark">?</span>;
-<a href=#489 id=489 data-nosnippet>489</a>        std::fs::create_dir_all(staging).map_err(|error| {
-<a href=#490 id=490 data-nosnippet>490</a>            SimulatorError::raised(<span class="macro">format!</span>(<span class="string">"create {}: {error}"</span>, staging.display()))
-<a href=#491 id=491 data-nosnippet>491</a>        })<span class="question-mark">?</span>;
-<a href=#492 id=492 data-nosnippet>492</a>        prepare_descriptor(simulator, <span class="kw-2">&amp;mut </span>ms)<span class="question-mark">?</span>;
-<a href=#493 id=493 data-nosnippet>493</a>        <span class="prelude-val">Ok</span>((ms, <span class="self">Self</span>::from_session(writer)<span class="question-mark">?</span>))
-<a href=#494 id=494 data-nosnippet>494</a>    }
-<a href=#495 id=495 data-nosnippet>495</a>
-<a href=#496 id=496 data-nosnippet>496</a>    <span class="kw">fn </span>from_session(session: Msv2MainWriter) -&gt; SimulatorResult&lt;<span class="self">Self</span>&gt; {
-<a href=#497 id=497 data-nosnippet>497</a>        <span class="kw">let </span>id = |name: <span class="kw-2">&amp;</span>str| {
-<a href=#498 id=498 data-nosnippet>498</a>            session
-<a href=#499 id=499 data-nosnippet>499</a>                .scalar_column(name)
-<a href=#500 id=500 data-nosnippet>500</a>                .map_err(creation_error(<span class="string">"MAIN scalar column"</span>))
-<a href=#501 id=501 data-nosnippet>501</a>        };
-<a href=#502 id=502 data-nosnippet>502</a>        <span class="kw">let </span>constant = |name: <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str| id(name).map(|column| (column, name));
-<a href=#503 id=503 data-nosnippet>503</a>        <span class="kw">let </span>columns = ScalarColumns {
-<a href=#504 id=504 data-nosnippet>504</a>            antenna1: id(<span class="string">"ANTENNA1"</span>)<span class="question-mark">?</span>,
-<a href=#505 id=505 data-nosnippet>505</a>            antenna2: id(<span class="string">"ANTENNA2"</span>)<span class="question-mark">?</span>,
-<a href=#506 id=506 data-nosnippet>506</a>            flag_row: id(<span class="string">"FLAG_ROW"</span>)<span class="question-mark">?</span>,
-<a href=#507 id=507 data-nosnippet>507</a>            time: id(<span class="string">"TIME"</span>)<span class="question-mark">?</span>,
-<a href=#508 id=508 data-nosnippet>508</a>            time_centroid: id(<span class="string">"TIME_CENTROID"</span>)<span class="question-mark">?</span>,
-<a href=#509 id=509 data-nosnippet>509</a>            constants: [
-<a href=#510 id=510 data-nosnippet>510</a>                constant(<span class="string">"ARRAY_ID"</span>)<span class="question-mark">?</span>,
-<a href=#511 id=511 data-nosnippet>511</a>                constant(<span class="string">"DATA_DESC_ID"</span>)<span class="question-mark">?</span>,
-<a href=#512 id=512 data-nosnippet>512</a>                constant(<span class="string">"EXPOSURE"</span>)<span class="question-mark">?</span>,
-<a href=#513 id=513 data-nosnippet>513</a>                constant(<span class="string">"FEED1"</span>)<span class="question-mark">?</span>,
-<a href=#514 id=514 data-nosnippet>514</a>                constant(<span class="string">"FEED2"</span>)<span class="question-mark">?</span>,
-<a href=#515 id=515 data-nosnippet>515</a>                constant(<span class="string">"FIELD_ID"</span>)<span class="question-mark">?</span>,
-<a href=#516 id=516 data-nosnippet>516</a>                constant(<span class="string">"INTERVAL"</span>)<span class="question-mark">?</span>,
-<a href=#517 id=517 data-nosnippet>517</a>                constant(<span class="string">"OBSERVATION_ID"</span>)<span class="question-mark">?</span>,
-<a href=#518 id=518 data-nosnippet>518</a>                constant(<span class="string">"PROCESSOR_ID"</span>)<span class="question-mark">?</span>,
-<a href=#519 id=519 data-nosnippet>519</a>                constant(<span class="string">"SCAN_NUMBER"</span>)<span class="question-mark">?</span>,
-<a href=#520 id=520 data-nosnippet>520</a>                constant(<span class="string">"STATE_ID"</span>)<span class="question-mark">?</span>,
-<a href=#521 id=521 data-nosnippet>521</a>            ],
-<a href=#522 id=522 data-nosnippet>522</a>        };
-<a href=#523 id=523 data-nosnippet>523</a>        <span class="prelude-val">Ok</span>(<span class="self">Self </span>{
-<a href=#524 id=524 data-nosnippet>524</a>            session,
-<a href=#525 id=525 data-nosnippet>525</a>            columns,
-<a href=#526 id=526 data-nosnippet>526</a>            antenna1: Vec::new(),
-<a href=#527 id=527 data-nosnippet>527</a>            antenna2: Vec::new(),
-<a href=#528 id=528 data-nosnippet>528</a>            flag_row: Vec::new(),
-<a href=#529 id=529 data-nosnippet>529</a>            variable: <span class="prelude-val">None</span>,
-<a href=#530 id=530 data-nosnippet>530</a>            _reservation: casa_imaging_runtime::Reservation::none(),
-<a href=#531 id=531 data-nosnippet>531</a>        })
-<a href=#532 id=532 data-nosnippet>532</a>    }
-<a href=#533 id=533 data-nosnippet>533</a>
-<a href=#534 id=534 data-nosnippet>534</a>    <span class="kw">fn </span>finish(
-<a href=#535 id=535 data-nosnippet>535</a>        <span class="self">self</span>,
-<a href=#536 id=536 data-nosnippet>536</a>        ms: <span class="kw-2">&amp;mut </span>MeasurementSet,
-<a href=#537 id=537 data-nosnippet>537</a>        generated: <span class="kw-2">&amp;</span>casa_ms::SubtableColumnOverrides,
-<a href=#538 id=538 data-nosnippet>538</a>    ) -&gt; SimulatorResult&lt;MeasurementSetWriteTelemetry&gt; {
-<a href=#539 id=539 data-nosnippet>539</a>        <span class="self">self</span>.session
-<a href=#540 id=540 data-nosnippet>540</a>            .finish_with_subtables(ms, generated)
-<a href=#541 id=541 data-nosnippet>541</a>            .map_err(creation_error(<span class="string">"finish the MAIN write"</span>))
-<a href=#542 id=542 data-nosnippet>542</a>    }
-<a href=#543 id=543 data-nosnippet>543</a>}
-<a href=#544 id=544 data-nosnippet>544</a>
-<a href=#545 id=545 data-nosnippet>545</a><span class="kw">impl </span>BatchWriter <span class="kw">for </span>MainWriter {
-<a href=#546 id=546 data-nosnippet>546</a>    <span class="doccomment">/// Append the scalar columns of one integration of `scan` at stored
-<a href=#547 id=547 data-nosnippet>547</a>    /// TIME `time_s`, whose rows are `rows`.
-<a href=#548 id=548 data-nosnippet>548</a>    </span><span class="kw">fn </span>push_scalars(
-<a href=#549 id=549 data-nosnippet>549</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
-<a href=#550 id=550 data-nosnippet>550</a>        PlannedScan {
-<a href=#551 id=551 data-nosnippet>551</a>            scan,
-<a href=#552 id=552 data-nosnippet>552</a>            rows: planned,
-<a href=#553 id=553 data-nosnippet>553</a>        }: PlannedScan&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#554 id=554 data-nosnippet>554</a>        time_s: f64,
-<a href=#555 id=555 data-nosnippet>555</a>        rows: <span class="kw-2">&amp;</span>[RowGeometry],
-<a href=#556 id=556 data-nosnippet>556</a>    ) -&gt; SimulatorResult&lt;()&gt; {
-<a href=#557 id=557 data-nosnippet>557</a>        <span class="self">self</span>.antenna1.clear();
-<a href=#558 id=558 data-nosnippet>558</a>        <span class="self">self</span>.antenna2.clear();
-<a href=#559 id=559 data-nosnippet>559</a>        <span class="self">self</span>.flag_row.clear();
-<a href=#560 id=560 data-nosnippet>560</a>        <span class="kw">for </span>row <span class="kw">in </span>rows {
-<a href=#561 id=561 data-nosnippet>561</a>            <span class="self">self</span>.antenna1.push(row.antenna1 <span class="kw">as </span>i32);
-<a href=#562 id=562 data-nosnippet>562</a>            <span class="self">self</span>.antenna2.push(row.antenna2 <span class="kw">as </span>i32);
-<a href=#563 id=563 data-nosnippet>563</a>            <span class="self">self</span>.flag_row.push(row.flagged);
-<a href=#564 id=564 data-nosnippet>564</a>        }
-<a href=#565 id=565 data-nosnippet>565</a>        <span class="kw">let </span>count = rows.len();
-<a href=#566 id=566 data-nosnippet>566</a>        <span class="kw">let </span>error = creation_error(<span class="string">"MAIN scalars"</span>);
-<a href=#567 id=567 data-nosnippet>567</a>        <span class="kw">let </span>columns = <span class="kw-2">&amp;</span><span class="self">self</span>.columns;
-<a href=#568 id=568 data-nosnippet>568</a>        <span class="kw">let </span>session = <span class="kw-2">&amp;mut </span><span class="self">self</span>.session;
-<a href=#569 id=569 data-nosnippet>569</a>        session
-<a href=#570 id=570 data-nosnippet>570</a>            .push_scalar_column(
-<a href=#571 id=571 data-nosnippet>571</a>                columns.antenna1,
-<a href=#572 id=572 data-nosnippet>572</a>                StreamedScalarValues::Int32(<span class="kw-2">&amp;</span><span class="self">self</span>.antenna1),
-<a href=#573 id=573 data-nosnippet>573</a>            )
-<a href=#574 id=574 data-nosnippet>574</a>            .map_err(<span class="kw-2">&amp;</span>error)<span class="question-mark">?</span>;
-<a href=#575 id=575 data-nosnippet>575</a>        session
-<a href=#576 id=576 data-nosnippet>576</a>            .push_scalar_column(
-<a href=#577 id=577 data-nosnippet>577</a>                columns.antenna2,
-<a href=#578 id=578 data-nosnippet>578</a>                StreamedScalarValues::Int32(<span class="kw-2">&amp;</span><span class="self">self</span>.antenna2),
-<a href=#579 id=579 data-nosnippet>579</a>            )
-<a href=#580 id=580 data-nosnippet>580</a>            .map_err(<span class="kw-2">&amp;</span>error)<span class="question-mark">?</span>;
-<a href=#581 id=581 data-nosnippet>581</a>        session
-<a href=#582 id=582 data-nosnippet>582</a>            .push_scalar_column(columns.flag_row, StreamedScalarValues::Bool(<span class="kw-2">&amp;</span><span class="self">self</span>.flag_row))
-<a href=#583 id=583 data-nosnippet>583</a>            .map_err(<span class="kw-2">&amp;</span>error)<span class="question-mark">?</span>;
-<a href=#584 id=584 data-nosnippet>584</a>        <span class="kw">for </span>column <span class="kw">in </span>[columns.time, columns.time_centroid] {
-<a href=#585 id=585 data-nosnippet>585</a>            session
-<a href=#586 id=586 data-nosnippet>586</a>                .push_repeated_scalar(column, ScalarValue::Float64(time_s), count)
-<a href=#587 id=587 data-nosnippet>587</a>                .map_err(<span class="kw-2">&amp;</span>error)<span class="question-mark">?</span>;
-<a href=#588 id=588 data-nosnippet>588</a>        }
-<a href=#589 id=589 data-nosnippet>589</a>        <span class="kw">for </span>(column, name) <span class="kw">in </span>columns.constants {
-<a href=#590 id=590 data-nosnippet>590</a>            <span class="kw">let </span>value = <span class="kw">match </span>name {
-<a href=#591 id=591 data-nosnippet>591</a>                <span class="string">"ARRAY_ID" </span>=&gt; ScalarValue::Int32(planned.array_id),
-<a href=#592 id=592 data-nosnippet>592</a>                <span class="string">"DATA_DESC_ID" </span>=&gt; ScalarValue::Int32(scan.data_description_id <span class="kw">as </span>i32),
-<a href=#593 id=593 data-nosnippet>593</a>                <span class="string">"EXPOSURE" </span>| <span class="string">"INTERVAL" </span>=&gt; ScalarValue::Float64(planned.integration_s),
-<a href=#594 id=594 data-nosnippet>594</a>                <span class="string">"FIELD_ID" </span>=&gt; ScalarValue::Int32(scan.field_id <span class="kw">as </span>i32),
-<a href=#595 id=595 data-nosnippet>595</a>                <span class="string">"OBSERVATION_ID" </span>=&gt; ScalarValue::Int32(planned.observation_id),
-<a href=#596 id=596 data-nosnippet>596</a>                <span class="string">"SCAN_NUMBER" </span>=&gt; ScalarValue::Int32(scan.scan_number),
-<a href=#597 id=597 data-nosnippet>597</a>                <span class="string">"STATE_ID" </span>=&gt; ScalarValue::Int32(planned.state_id <span class="kw">as </span>i32),
-<a href=#598 id=598 data-nosnippet>598</a>                <span class="string">"FEED1" </span>| <span class="string">"FEED2" </span>=&gt; ScalarValue::Int32(planned.feed_id),
-<a href=#599 id=599 data-nosnippet>599</a>                <span class="comment">// PROCESSOR_ID.
-<a href=#600 id=600 data-nosnippet>600</a>                </span><span class="kw">_ </span>=&gt; ScalarValue::Int32(<span class="number">0</span>),
-<a href=#601 id=601 data-nosnippet>601</a>            };
-<a href=#602 id=602 data-nosnippet>602</a>            session
-<a href=#603 id=603 data-nosnippet>603</a>                .push_repeated_scalar(column, value, count)
-<a href=#604 id=604 data-nosnippet>604</a>                .map_err(<span class="kw-2">&amp;</span>error)<span class="question-mark">?</span>;
-<a href=#605 id=605 data-nosnippet>605</a>        }
-<a href=#606 id=606 data-nosnippet>606</a>        <span class="prelude-val">Ok</span>(())
-<a href=#607 id=607 data-nosnippet>607</a>    }
-<a href=#608 id=608 data-nosnippet>608</a>
-<a href=#609 id=609 data-nosnippet>609</a>    <span class="doccomment">/// An empty batch, with the buffers of one the writer has finished with
-<a href=#610 id=610 data-nosnippet>610</a>    /// when there is one.
-<a href=#611 id=611 data-nosnippet>611</a>    </span><span class="kw">fn </span>visibility_columns(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; VisibilityColumns {
-<a href=#612 id=612 data-nosnippet>612</a>        <span class="self">self</span>.session.visibility_columns(<span class="self">self</span>.variable.is_some())
-<a href=#613 id=613 data-nosnippet>613</a>    }
-<a href=#614 id=614 data-nosnippet>614</a>
-<a href=#615 id=615 data-nosnippet>615</a>    <span class="doccomment">/// Queue a full batch for the writer's thread; blocks while its queue is
-<a href=#616 id=616 data-nosnippet>616</a>    /// full.
-<a href=#617 id=617 data-nosnippet>617</a>    </span><span class="kw">fn </span>send(<span class="kw-2">&amp;mut </span><span class="self">self</span>, batch: VisibilityColumns) -&gt; SimulatorResult&lt;()&gt; {
-<a href=#618 id=618 data-nosnippet>618</a>        <span class="self">self</span>.session
-<a href=#619 id=619 data-nosnippet>619</a>            .send_visibility_columns(batch, <span class="self">self</span>.variable)
-<a href=#620 id=620 data-nosnippet>620</a>            .map_err(creation_error(<span class="string">"MAIN visibility batch"</span>))
-<a href=#621 id=621 data-nosnippet>621</a>    }
-<a href=#622 id=622 data-nosnippet>622</a>}
+<a href=#454 id=454 data-nosnippet>454</a><span class="doccomment">/// A constant scalar column value buffered across integrations until it changes.
+<a href=#455 id=455 data-nosnippet>455</a></span><span class="attr">#[derive(Clone, Copy)]
+<a href=#456 id=456 data-nosnippet>456</a></span><span class="kw">enum </span>ConstantValue {
+<a href=#457 id=457 data-nosnippet>457</a>    Int32(i32),
+<a href=#458 id=458 data-nosnippet>458</a>    Float64(f64),
+<a href=#459 id=459 data-nosnippet>459</a>}
+<a href=#460 id=460 data-nosnippet>460</a>
+<a href=#461 id=461 data-nosnippet>461</a><span class="kw">impl </span>ConstantValue {
+<a href=#462 id=462 data-nosnippet>462</a>    <span class="kw">fn </span>same(<span class="self">self</span>, other: <span class="self">Self</span>) -&gt; bool {
+<a href=#463 id=463 data-nosnippet>463</a>        <span class="kw">match </span>(<span class="self">self</span>, other) {
+<a href=#464 id=464 data-nosnippet>464</a>            (<span class="self">Self</span>::Int32(a), <span class="self">Self</span>::Int32(b)) =&gt; a == b,
+<a href=#465 id=465 data-nosnippet>465</a>            (<span class="self">Self</span>::Float64(a), <span class="self">Self</span>::Float64(b)) =&gt; a.to_bits() == b.to_bits(),
+<a href=#466 id=466 data-nosnippet>466</a>            <span class="kw">_ </span>=&gt; <span class="bool-val">false</span>,
+<a href=#467 id=467 data-nosnippet>467</a>        }
+<a href=#468 id=468 data-nosnippet>468</a>    }
+<a href=#469 id=469 data-nosnippet>469</a>
+<a href=#470 id=470 data-nosnippet>470</a>    <span class="kw">fn </span>into_scalar(<span class="self">self</span>) -&gt; ScalarValue {
+<a href=#471 id=471 data-nosnippet>471</a>        <span class="kw">match </span><span class="self">self </span>{
+<a href=#472 id=472 data-nosnippet>472</a>            <span class="self">Self</span>::Int32(value) =&gt; ScalarValue::Int32(value),
+<a href=#473 id=473 data-nosnippet>473</a>            <span class="self">Self</span>::Float64(value) =&gt; ScalarValue::Float64(value),
+<a href=#474 id=474 data-nosnippet>474</a>        }
+<a href=#475 id=475 data-nosnippet>475</a>    }
+<a href=#476 id=476 data-nosnippet>476</a>}
+<a href=#477 id=477 data-nosnippet>477</a>
+<a href=#478 id=478 data-nosnippet>478</a><span class="doccomment">/// MAIN's write session, cached baseline indices, and run-length coalesced
+<a href=#479 id=479 data-nosnippet>479</a>/// scalar runs across integrations and batches.
+<a href=#480 id=480 data-nosnippet>480</a></span><span class="kw">struct </span>MainWriter {
+<a href=#481 id=481 data-nosnippet>481</a>    session: Msv2MainWriter,
+<a href=#482 id=482 data-nosnippet>482</a>    columns: ScalarColumns,
+<a href=#483 id=483 data-nosnippet>483</a>    antenna1: Vec&lt;i32&gt;,
+<a href=#484 id=484 data-nosnippet>484</a>    antenna2: Vec&lt;i32&gt;,
+<a href=#485 id=485 data-nosnippet>485</a>    flag_row: Vec&lt;bool&gt;,
+<a href=#486 id=486 data-nosnippet>486</a>    cached_baselines: <span class="prelude-ty">Option</span>&lt;(usize, bool)&gt;,
+<a href=#487 id=487 data-nosnippet>487</a>    pending_flag_row: <span class="prelude-ty">Option</span>&lt;(bool, usize)&gt;,
+<a href=#488 id=488 data-nosnippet>488</a>    pending_constants: [<span class="prelude-ty">Option</span>&lt;(ConstantValue, usize)&gt;; <span class="number">11</span>],
+<a href=#489 id=489 data-nosnippet>489</a>    variable: <span class="prelude-ty">Option</span>&lt;(usize, usize)&gt;,
+<a href=#490 id=490 data-nosnippet>490</a>    _reservation: casa_imaging_runtime::Reservation,
+<a href=#491 id=491 data-nosnippet>491</a>}
+<a href=#492 id=492 data-nosnippet>492</a>
+<a href=#493 id=493 data-nosnippet>493</a><span class="kw">impl </span>MainWriter {
+<a href=#494 id=494 data-nosnippet>494</a>    <span class="kw">fn </span>create(
+<a href=#495 id=495 data-nosnippet>495</a>        simulator: <span class="kw-2">&amp;</span>Simulator,
+<a href=#496 id=496 data-nosnippet>496</a>        staging: <span class="kw-2">&amp;</span>std::path::Path,
+<a href=#497 id=497 data-nosnippet>497</a>        plan: MeasurementSetWritePlan,
+<a href=#498 id=498 data-nosnippet>498</a>    ) -&gt; SimulatorResult&lt;(MeasurementSet, <span class="self">Self</span>)&gt; {
+<a href=#499 id=499 data-nosnippet>499</a>        <span class="comment">// The native creation writer creates the descriptor and MAIN row
+<a href=#500 id=500 data-nosnippet>500</a>        // plans together. The simulator then adds its own subtables.
+<a href=#501 id=501 data-nosnippet>501</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>builder = ms_builder();
+<a href=#502 id=502 data-nosnippet>502</a>        <span class="kw">for </span>column <span class="kw">in </span>[
+<a href=#503 id=503 data-nosnippet>503</a>            OptionalMainColumn::ModelData,
+<a href=#504 id=504 data-nosnippet>504</a>            OptionalMainColumn::CorrectedData,
+<a href=#505 id=505 data-nosnippet>505</a>        ] {
+<a href=#506 id=506 data-nosnippet>506</a>            <span class="kw">if </span>plan
+<a href=#507 id=507 data-nosnippet>507</a>                .columns()
+<a href=#508 id=508 data-nosnippet>508</a>                .iter()
+<a href=#509 id=509 data-nosnippet>509</a>                .any(|planned| planned.name == column.name())
+<a href=#510 id=510 data-nosnippet>510</a>            {
+<a href=#511 id=511 data-nosnippet>511</a>                builder = builder.with_main_column(column);
+<a href=#512 id=512 data-nosnippet>512</a>            }
+<a href=#513 id=513 data-nosnippet>513</a>        }
+<a href=#514 id=514 data-nosnippet>514</a>        <span class="kw">let </span>(<span class="kw-2">mut </span>ms, writer) = Msv2MainWriter::create(staging, builder, plan)
+<a href=#515 id=515 data-nosnippet>515</a>            .map_err(creation_error(<span class="string">"start the MeasurementSet creation"</span>))<span class="question-mark">?</span>;
+<a href=#516 id=516 data-nosnippet>516</a>        std::fs::create_dir_all(staging).map_err(|error| {
+<a href=#517 id=517 data-nosnippet>517</a>            SimulatorError::raised(<span class="macro">format!</span>(<span class="string">"create {}: {error}"</span>, staging.display()))
+<a href=#518 id=518 data-nosnippet>518</a>        })<span class="question-mark">?</span>;
+<a href=#519 id=519 data-nosnippet>519</a>        prepare_descriptor(simulator, <span class="kw-2">&amp;mut </span>ms)<span class="question-mark">?</span>;
+<a href=#520 id=520 data-nosnippet>520</a>        <span class="prelude-val">Ok</span>((ms, <span class="self">Self</span>::from_session(writer)<span class="question-mark">?</span>))
+<a href=#521 id=521 data-nosnippet>521</a>    }
+<a href=#522 id=522 data-nosnippet>522</a>
+<a href=#523 id=523 data-nosnippet>523</a>    <span class="kw">fn </span>from_session(session: Msv2MainWriter) -&gt; SimulatorResult&lt;<span class="self">Self</span>&gt; {
+<a href=#524 id=524 data-nosnippet>524</a>        <span class="kw">let </span>id = |name: <span class="kw-2">&amp;</span>str| {
+<a href=#525 id=525 data-nosnippet>525</a>            session
+<a href=#526 id=526 data-nosnippet>526</a>                .scalar_column(name)
+<a href=#527 id=527 data-nosnippet>527</a>                .map_err(creation_error(<span class="string">"MAIN scalar column"</span>))
+<a href=#528 id=528 data-nosnippet>528</a>        };
+<a href=#529 id=529 data-nosnippet>529</a>        <span class="kw">let </span>constant = |name: <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str| id(name).map(|column| (column, name));
+<a href=#530 id=530 data-nosnippet>530</a>        <span class="kw">let </span>columns = ScalarColumns {
+<a href=#531 id=531 data-nosnippet>531</a>            antenna1: id(<span class="string">"ANTENNA1"</span>)<span class="question-mark">?</span>,
+<a href=#532 id=532 data-nosnippet>532</a>            antenna2: id(<span class="string">"ANTENNA2"</span>)<span class="question-mark">?</span>,
+<a href=#533 id=533 data-nosnippet>533</a>            flag_row: id(<span class="string">"FLAG_ROW"</span>)<span class="question-mark">?</span>,
+<a href=#534 id=534 data-nosnippet>534</a>            time: id(<span class="string">"TIME"</span>)<span class="question-mark">?</span>,
+<a href=#535 id=535 data-nosnippet>535</a>            time_centroid: id(<span class="string">"TIME_CENTROID"</span>)<span class="question-mark">?</span>,
+<a href=#536 id=536 data-nosnippet>536</a>            constants: [
+<a href=#537 id=537 data-nosnippet>537</a>                constant(<span class="string">"ARRAY_ID"</span>)<span class="question-mark">?</span>,
+<a href=#538 id=538 data-nosnippet>538</a>                constant(<span class="string">"DATA_DESC_ID"</span>)<span class="question-mark">?</span>,
+<a href=#539 id=539 data-nosnippet>539</a>                constant(<span class="string">"EXPOSURE"</span>)<span class="question-mark">?</span>,
+<a href=#540 id=540 data-nosnippet>540</a>                constant(<span class="string">"FEED1"</span>)<span class="question-mark">?</span>,
+<a href=#541 id=541 data-nosnippet>541</a>                constant(<span class="string">"FEED2"</span>)<span class="question-mark">?</span>,
+<a href=#542 id=542 data-nosnippet>542</a>                constant(<span class="string">"FIELD_ID"</span>)<span class="question-mark">?</span>,
+<a href=#543 id=543 data-nosnippet>543</a>                constant(<span class="string">"INTERVAL"</span>)<span class="question-mark">?</span>,
+<a href=#544 id=544 data-nosnippet>544</a>                constant(<span class="string">"OBSERVATION_ID"</span>)<span class="question-mark">?</span>,
+<a href=#545 id=545 data-nosnippet>545</a>                constant(<span class="string">"PROCESSOR_ID"</span>)<span class="question-mark">?</span>,
+<a href=#546 id=546 data-nosnippet>546</a>                constant(<span class="string">"SCAN_NUMBER"</span>)<span class="question-mark">?</span>,
+<a href=#547 id=547 data-nosnippet>547</a>                constant(<span class="string">"STATE_ID"</span>)<span class="question-mark">?</span>,
+<a href=#548 id=548 data-nosnippet>548</a>            ],
+<a href=#549 id=549 data-nosnippet>549</a>        };
+<a href=#550 id=550 data-nosnippet>550</a>        <span class="prelude-val">Ok</span>(<span class="self">Self </span>{
+<a href=#551 id=551 data-nosnippet>551</a>            session,
+<a href=#552 id=552 data-nosnippet>552</a>            columns,
+<a href=#553 id=553 data-nosnippet>553</a>            antenna1: Vec::new(),
+<a href=#554 id=554 data-nosnippet>554</a>            antenna2: Vec::new(),
+<a href=#555 id=555 data-nosnippet>555</a>            flag_row: Vec::new(),
+<a href=#556 id=556 data-nosnippet>556</a>            cached_baselines: <span class="prelude-val">None</span>,
+<a href=#557 id=557 data-nosnippet>557</a>            pending_flag_row: <span class="prelude-val">None</span>,
+<a href=#558 id=558 data-nosnippet>558</a>            pending_constants: [<span class="prelude-val">None</span>; <span class="number">11</span>],
+<a href=#559 id=559 data-nosnippet>559</a>            variable: <span class="prelude-val">None</span>,
+<a href=#560 id=560 data-nosnippet>560</a>            _reservation: casa_imaging_runtime::Reservation::none(),
+<a href=#561 id=561 data-nosnippet>561</a>        })
+<a href=#562 id=562 data-nosnippet>562</a>    }
+<a href=#563 id=563 data-nosnippet>563</a>
+<a href=#564 id=564 data-nosnippet>564</a>    <span class="kw">fn </span>finish(
+<a href=#565 id=565 data-nosnippet>565</a>        <span class="kw-2">mut </span><span class="self">self</span>,
+<a href=#566 id=566 data-nosnippet>566</a>        ms: <span class="kw-2">&amp;mut </span>MeasurementSet,
+<a href=#567 id=567 data-nosnippet>567</a>        generated: <span class="kw-2">&amp;</span>casa_ms::SubtableColumnOverrides,
+<a href=#568 id=568 data-nosnippet>568</a>    ) -&gt; SimulatorResult&lt;MeasurementSetWriteTelemetry&gt; {
+<a href=#569 id=569 data-nosnippet>569</a>        <span class="kw">let </span>error = creation_error(<span class="string">"MAIN scalars"</span>);
+<a href=#570 id=570 data-nosnippet>570</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>((flagged, count)) = <span class="self">self</span>.pending_flag_row.take() {
+<a href=#571 id=571 data-nosnippet>571</a>            <span class="self">self</span>.session
+<a href=#572 id=572 data-nosnippet>572</a>                .push_repeated_scalar(<span class="self">self</span>.columns.flag_row, ScalarValue::Bool(flagged), count)
+<a href=#573 id=573 data-nosnippet>573</a>                .map_err(<span class="kw-2">&amp;</span>error)<span class="question-mark">?</span>;
+<a href=#574 id=574 data-nosnippet>574</a>        }
+<a href=#575 id=575 data-nosnippet>575</a>        <span class="kw">for </span>(slot, (column, <span class="kw">_</span>)) <span class="kw">in </span><span class="self">self
+<a href=#576 id=576 data-nosnippet>576</a>            </span>.pending_constants
+<a href=#577 id=577 data-nosnippet>577</a>            .iter_mut()
+<a href=#578 id=578 data-nosnippet>578</a>            .zip(<span class="self">self</span>.columns.constants)
+<a href=#579 id=579 data-nosnippet>579</a>        {
+<a href=#580 id=580 data-nosnippet>580</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>((value, count)) = slot.take() {
+<a href=#581 id=581 data-nosnippet>581</a>                <span class="self">self</span>.session
+<a href=#582 id=582 data-nosnippet>582</a>                    .push_repeated_scalar(column, value.into_scalar(), count)
+<a href=#583 id=583 data-nosnippet>583</a>                    .map_err(<span class="kw-2">&amp;</span>error)<span class="question-mark">?</span>;
+<a href=#584 id=584 data-nosnippet>584</a>            }
+<a href=#585 id=585 data-nosnippet>585</a>        }
+<a href=#586 id=586 data-nosnippet>586</a>        <span class="self">self</span>.session
+<a href=#587 id=587 data-nosnippet>587</a>            .finish_with_subtables(ms, generated)
+<a href=#588 id=588 data-nosnippet>588</a>            .map_err(creation_error(<span class="string">"finish the MAIN write"</span>))
+<a href=#589 id=589 data-nosnippet>589</a>    }
+<a href=#590 id=590 data-nosnippet>590</a>}
+<a href=#591 id=591 data-nosnippet>591</a>
+<a href=#592 id=592 data-nosnippet>592</a><span class="kw">impl </span>BatchWriter <span class="kw">for </span>MainWriter {
+<a href=#593 id=593 data-nosnippet>593</a>    <span class="doccomment">/// Append the scalar columns of one integration of `scan` at stored
+<a href=#594 id=594 data-nosnippet>594</a>    /// TIME `time_s`, whose rows are `rows`.
+<a href=#595 id=595 data-nosnippet>595</a>    ///
+<a href=#596 id=596 data-nosnippet>596</a>    /// Baseline indices are reused while `(antenna_count, has_autocorrelations)`
+<a href=#597 id=597 data-nosnippet>597</a>    /// stays unchanged, and uniform `FLAG_ROW` and constant metadata columns are
+<a href=#598 id=598 data-nosnippet>598</a>    /// run-length coalesced across integrations and batches until their value
+<a href=#599 id=599 data-nosnippet>599</a>    /// changes or [`Self::finish`] flushes them.
+<a href=#600 id=600 data-nosnippet>600</a>    </span><span class="kw">fn </span>push_scalars(
+<a href=#601 id=601 data-nosnippet>601</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#602 id=602 data-nosnippet>602</a>        PlannedScan {
+<a href=#603 id=603 data-nosnippet>603</a>            scan,
+<a href=#604 id=604 data-nosnippet>604</a>            rows: planned,
+<a href=#605 id=605 data-nosnippet>605</a>        }: PlannedScan&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#606 id=606 data-nosnippet>606</a>        time_s: f64,
+<a href=#607 id=607 data-nosnippet>607</a>        rows: <span class="kw-2">&amp;</span>[RowGeometry],
+<a href=#608 id=608 data-nosnippet>608</a>    ) -&gt; SimulatorResult&lt;()&gt; {
+<a href=#609 id=609 data-nosnippet>609</a>        <span class="kw">let </span>count = rows.len();
+<a href=#610 id=610 data-nosnippet>610</a>        <span class="kw">if </span>count == <span class="number">0 </span>{
+<a href=#611 id=611 data-nosnippet>611</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#612 id=612 data-nosnippet>612</a>        }
+<a href=#613 id=613 data-nosnippet>613</a>        <span class="kw">let </span>baseline_key = (planned.antenna_count, planned.autocorrelation_weight &gt; <span class="number">0.0</span>);
+<a href=#614 id=614 data-nosnippet>614</a>        <span class="kw">if </span><span class="self">self</span>.cached_baselines != <span class="prelude-val">Some</span>(baseline_key) || <span class="self">self</span>.antenna1.len() != count {
+<a href=#615 id=615 data-nosnippet>615</a>            <span class="self">self</span>.antenna1.clear();
+<a href=#616 id=616 data-nosnippet>616</a>            <span class="self">self</span>.antenna2.clear();
+<a href=#617 id=617 data-nosnippet>617</a>            <span class="self">self</span>.antenna1.reserve(count);
+<a href=#618 id=618 data-nosnippet>618</a>            <span class="self">self</span>.antenna2.reserve(count);
+<a href=#619 id=619 data-nosnippet>619</a>            <span class="kw">for </span>row <span class="kw">in </span>rows {
+<a href=#620 id=620 data-nosnippet>620</a>                <span class="self">self</span>.antenna1.push(row.antenna1 <span class="kw">as </span>i32);
+<a href=#621 id=621 data-nosnippet>621</a>                <span class="self">self</span>.antenna2.push(row.antenna2 <span class="kw">as </span>i32);
+<a href=#622 id=622 data-nosnippet>622</a>            }
+<a href=#623 id=623 data-nosnippet>623</a>            <span class="self">self</span>.cached_baselines = <span class="prelude-val">Some</span>(baseline_key);
+<a href=#624 id=624 data-nosnippet>624</a>        }
+<a href=#625 id=625 data-nosnippet>625</a>        <span class="macro">debug_assert!</span>(
+<a href=#626 id=626 data-nosnippet>626</a>            rows.iter()
+<a href=#627 id=627 data-nosnippet>627</a>                .zip(<span class="kw-2">&amp;</span><span class="self">self</span>.antenna1)
+<a href=#628 id=628 data-nosnippet>628</a>                .zip(<span class="kw-2">&amp;</span><span class="self">self</span>.antenna2)
+<a href=#629 id=629 data-nosnippet>629</a>                .all(|((row, <span class="kw-2">&amp;</span>a1), <span class="kw-2">&amp;</span>a2)| row.antenna1 <span class="kw">as </span>i32 == a1 &amp;&amp; row.antenna2 <span class="kw">as </span>i32 == a2)
+<a href=#630 id=630 data-nosnippet>630</a>        );
+<a href=#631 id=631 data-nosnippet>631</a>        <span class="kw">let </span>error = creation_error(<span class="string">"MAIN scalars"</span>);
+<a href=#632 id=632 data-nosnippet>632</a>        <span class="kw">let </span>columns = <span class="kw-2">&amp;</span><span class="self">self</span>.columns;
+<a href=#633 id=633 data-nosnippet>633</a>        <span class="kw">let </span>session = <span class="kw-2">&amp;mut </span><span class="self">self</span>.session;
+<a href=#634 id=634 data-nosnippet>634</a>        session
+<a href=#635 id=635 data-nosnippet>635</a>            .push_scalar_column(
+<a href=#636 id=636 data-nosnippet>636</a>                columns.antenna1,
+<a href=#637 id=637 data-nosnippet>637</a>                StreamedScalarValues::Int32(<span class="kw-2">&amp;</span><span class="self">self</span>.antenna1),
+<a href=#638 id=638 data-nosnippet>638</a>            )
+<a href=#639 id=639 data-nosnippet>639</a>            .map_err(<span class="kw-2">&amp;</span>error)<span class="question-mark">?</span>;
+<a href=#640 id=640 data-nosnippet>640</a>        session
+<a href=#641 id=641 data-nosnippet>641</a>            .push_scalar_column(
+<a href=#642 id=642 data-nosnippet>642</a>                columns.antenna2,
+<a href=#643 id=643 data-nosnippet>643</a>                StreamedScalarValues::Int32(<span class="kw-2">&amp;</span><span class="self">self</span>.antenna2),
+<a href=#644 id=644 data-nosnippet>644</a>            )
+<a href=#645 id=645 data-nosnippet>645</a>            .map_err(<span class="kw-2">&amp;</span>error)<span class="question-mark">?</span>;
+<a href=#646 id=646 data-nosnippet>646</a>        <span class="kw">let </span>first_flag = rows[<span class="number">0</span>].flagged;
+<a href=#647 id=647 data-nosnippet>647</a>        <span class="kw">if </span>rows[<span class="number">1</span>..].iter().all(|row| row.flagged == first_flag) {
+<a href=#648 id=648 data-nosnippet>648</a>            <span class="kw">match </span><span class="self">self</span>.pending_flag_row {
+<a href=#649 id=649 data-nosnippet>649</a>                <span class="prelude-val">Some</span>((current, <span class="kw-2">ref mut </span>pending)) <span class="kw">if </span>current == first_flag =&gt; <span class="kw-2">*</span>pending += count,
+<a href=#650 id=650 data-nosnippet>650</a>                <span class="prelude-val">Some</span>((current, pending)) =&gt; {
+<a href=#651 id=651 data-nosnippet>651</a>                    session
+<a href=#652 id=652 data-nosnippet>652</a>                        .push_repeated_scalar(columns.flag_row, ScalarValue::Bool(current), pending)
+<a href=#653 id=653 data-nosnippet>653</a>                        .map_err(<span class="kw-2">&amp;</span>error)<span class="question-mark">?</span>;
+<a href=#654 id=654 data-nosnippet>654</a>                    <span class="self">self</span>.pending_flag_row = <span class="prelude-val">Some</span>((first_flag, count));
+<a href=#655 id=655 data-nosnippet>655</a>                }
+<a href=#656 id=656 data-nosnippet>656</a>                <span class="prelude-val">None </span>=&gt; <span class="self">self</span>.pending_flag_row = <span class="prelude-val">Some</span>((first_flag, count)),
+<a href=#657 id=657 data-nosnippet>657</a>            }
+<a href=#658 id=658 data-nosnippet>658</a>        } <span class="kw">else </span>{
+<a href=#659 id=659 data-nosnippet>659</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>((current, pending)) = <span class="self">self</span>.pending_flag_row.take() {
+<a href=#660 id=660 data-nosnippet>660</a>                session
+<a href=#661 id=661 data-nosnippet>661</a>                    .push_repeated_scalar(columns.flag_row, ScalarValue::Bool(current), pending)
+<a href=#662 id=662 data-nosnippet>662</a>                    .map_err(<span class="kw-2">&amp;</span>error)<span class="question-mark">?</span>;
+<a href=#663 id=663 data-nosnippet>663</a>            }
+<a href=#664 id=664 data-nosnippet>664</a>            <span class="self">self</span>.flag_row.clear();
+<a href=#665 id=665 data-nosnippet>665</a>            <span class="self">self</span>.flag_row.reserve(count);
+<a href=#666 id=666 data-nosnippet>666</a>            <span class="kw">for </span>row <span class="kw">in </span>rows {
+<a href=#667 id=667 data-nosnippet>667</a>                <span class="self">self</span>.flag_row.push(row.flagged);
+<a href=#668 id=668 data-nosnippet>668</a>            }
+<a href=#669 id=669 data-nosnippet>669</a>            session
+<a href=#670 id=670 data-nosnippet>670</a>                .push_scalar_column(columns.flag_row, StreamedScalarValues::Bool(<span class="kw-2">&amp;</span><span class="self">self</span>.flag_row))
+<a href=#671 id=671 data-nosnippet>671</a>                .map_err(<span class="kw-2">&amp;</span>error)<span class="question-mark">?</span>;
+<a href=#672 id=672 data-nosnippet>672</a>        }
+<a href=#673 id=673 data-nosnippet>673</a>        <span class="kw">for </span>column <span class="kw">in </span>[columns.time, columns.time_centroid] {
+<a href=#674 id=674 data-nosnippet>674</a>            session
+<a href=#675 id=675 data-nosnippet>675</a>                .push_repeated_scalar(column, ScalarValue::Float64(time_s), count)
+<a href=#676 id=676 data-nosnippet>676</a>                .map_err(<span class="kw-2">&amp;</span>error)<span class="question-mark">?</span>;
+<a href=#677 id=677 data-nosnippet>677</a>        }
+<a href=#678 id=678 data-nosnippet>678</a>        <span class="kw">for </span>(slot, (column, name)) <span class="kw">in </span><span class="self">self</span>.pending_constants.iter_mut().zip(columns.constants) {
+<a href=#679 id=679 data-nosnippet>679</a>            <span class="kw">let </span>value = <span class="kw">match </span>name {
+<a href=#680 id=680 data-nosnippet>680</a>                <span class="string">"ARRAY_ID" </span>=&gt; ConstantValue::Int32(planned.array_id),
+<a href=#681 id=681 data-nosnippet>681</a>                <span class="string">"DATA_DESC_ID" </span>=&gt; ConstantValue::Int32(scan.data_description_id <span class="kw">as </span>i32),
+<a href=#682 id=682 data-nosnippet>682</a>                <span class="string">"EXPOSURE" </span>| <span class="string">"INTERVAL" </span>=&gt; ConstantValue::Float64(planned.integration_s),
+<a href=#683 id=683 data-nosnippet>683</a>                <span class="string">"FIELD_ID" </span>=&gt; ConstantValue::Int32(scan.field_id <span class="kw">as </span>i32),
+<a href=#684 id=684 data-nosnippet>684</a>                <span class="string">"OBSERVATION_ID" </span>=&gt; ConstantValue::Int32(planned.observation_id),
+<a href=#685 id=685 data-nosnippet>685</a>                <span class="string">"SCAN_NUMBER" </span>=&gt; ConstantValue::Int32(scan.scan_number),
+<a href=#686 id=686 data-nosnippet>686</a>                <span class="string">"STATE_ID" </span>=&gt; ConstantValue::Int32(planned.state_id <span class="kw">as </span>i32),
+<a href=#687 id=687 data-nosnippet>687</a>                <span class="string">"FEED1" </span>| <span class="string">"FEED2" </span>=&gt; ConstantValue::Int32(planned.feed_id),
+<a href=#688 id=688 data-nosnippet>688</a>                <span class="comment">// PROCESSOR_ID.
+<a href=#689 id=689 data-nosnippet>689</a>                </span><span class="kw">_ </span>=&gt; ConstantValue::Int32(<span class="number">0</span>),
+<a href=#690 id=690 data-nosnippet>690</a>            };
+<a href=#691 id=691 data-nosnippet>691</a>            <span class="kw">match </span><span class="kw-2">*</span>slot {
+<a href=#692 id=692 data-nosnippet>692</a>                <span class="prelude-val">Some</span>((current, <span class="kw-2">ref mut </span>pending)) <span class="kw">if </span>current.same(value) =&gt; <span class="kw-2">*</span>pending += count,
+<a href=#693 id=693 data-nosnippet>693</a>                <span class="prelude-val">Some</span>((current, pending)) =&gt; {
+<a href=#694 id=694 data-nosnippet>694</a>                    session
+<a href=#695 id=695 data-nosnippet>695</a>                        .push_repeated_scalar(column, current.into_scalar(), pending)
+<a href=#696 id=696 data-nosnippet>696</a>                        .map_err(<span class="kw-2">&amp;</span>error)<span class="question-mark">?</span>;
+<a href=#697 id=697 data-nosnippet>697</a>                    <span class="kw-2">*</span>slot = <span class="prelude-val">Some</span>((value, count));
+<a href=#698 id=698 data-nosnippet>698</a>                }
+<a href=#699 id=699 data-nosnippet>699</a>                <span class="prelude-val">None </span>=&gt; <span class="kw-2">*</span>slot = <span class="prelude-val">Some</span>((value, count)),
+<a href=#700 id=700 data-nosnippet>700</a>            }
+<a href=#701 id=701 data-nosnippet>701</a>        }
+<a href=#702 id=702 data-nosnippet>702</a>        <span class="prelude-val">Ok</span>(())
+<a href=#703 id=703 data-nosnippet>703</a>    }
+<a href=#704 id=704 data-nosnippet>704</a>
+<a href=#705 id=705 data-nosnippet>705</a>    <span class="doccomment">/// An empty batch, with the buffers of one the writer has finished with
+<a href=#706 id=706 data-nosnippet>706</a>    /// when there is one.
+<a href=#707 id=707 data-nosnippet>707</a>    </span><span class="kw">fn </span>visibility_columns(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; VisibilityColumns {
+<a href=#708 id=708 data-nosnippet>708</a>        <span class="self">self</span>.session.visibility_columns(<span class="self">self</span>.variable.is_some())
+<a href=#709 id=709 data-nosnippet>709</a>    }
+<a href=#710 id=710 data-nosnippet>710</a>
+<a href=#711 id=711 data-nosnippet>711</a>    <span class="doccomment">/// Queue a full batch for the writer's thread; blocks while its queue is
+<a href=#712 id=712 data-nosnippet>712</a>    /// full.
+<a href=#713 id=713 data-nosnippet>713</a>    </span><span class="kw">fn </span>send(<span class="kw-2">&amp;mut </span><span class="self">self</span>, batch: VisibilityColumns) -&gt; SimulatorResult&lt;()&gt; {
+<a href=#714 id=714 data-nosnippet>714</a>        <span class="self">self</span>.session
+<a href=#715 id=715 data-nosnippet>715</a>            .send_visibility_columns(batch, <span class="self">self</span>.variable)
+<a href=#716 id=716 data-nosnippet>716</a>            .map_err(creation_error(<span class="string">"MAIN visibility batch"</span>))
+<a href=#717 id=717 data-nosnippet>717</a>    }
+<a href=#718 id=718 data-nosnippet>718</a>}
 </code></pre></div></section></main></body></html>

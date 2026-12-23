@@ -227,95 +227,114 @@
 <a href=#227 id=227 data-nosnippet>227</a>        previous: <span class="prelude-ty">Option</span>&lt;ArrayD&lt;Complex32&gt;&gt;,
 <a href=#228 id=228 data-nosnippet>228</a>        uvw_cell: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>ArrayValue&gt;,
 <a href=#229 id=229 data-nosnippet>229</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;ArrayD&lt;Complex32&gt;&gt;, GainSolveError&gt; {
-<a href=#230 id=230 data-nosnippet>230</a>        <span class="kw">match </span><span class="self">self</span>.rows.get(<span class="kw-2">&amp;</span>row) {
-<a href=#231 id=231 data-nosnippet>231</a>            <span class="prelude-val">Some</span>(row) =&gt; {
-<a href=#232 id=232 data-nosnippet>232</a>                <span class="self">self</span>.models
-<a href=#233 id=233 data-nosnippet>233</a>                    .predict_model(ms, row, correlations, (flags, previous), <span class="bool-val">true</span>, uvw_cell)
-<a href=#234 id=234 data-nosnippet>234</a>            }
-<a href=#235 id=235 data-nosnippet>235</a>            <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>),
-<a href=#236 id=236 data-nosnippet>236</a>        }
-<a href=#237 id=237 data-nosnippet>237</a>    }
-<a href=#238 id=238 data-nosnippet>238</a>}
-<a href=#239 id=239 data-nosnippet>239</a>
-<a href=#240 id=240 data-nosnippet>240</a><span class="kw">fn </span>transform_model_rows(
-<a href=#241 id=241 data-nosnippet>241</a>    ms: <span class="kw-2">&amp;</span>MeasurementSet,
-<a href=#242 id=242 data-nosnippet>242</a>    rows: <span class="kw-2">&amp;</span>[ResolvedMsSelectionRow],
-<a href=#243 id=243 data-nosnippet>243</a>    fields: <span class="kw-2">&amp;</span>std::collections::BTreeSet&lt;i32&gt;,
-<a href=#244 id=244 data-nosnippet>244</a>    recipe_slots: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>[usize]&gt;,
-<a href=#245 id=245 data-nosnippet>245</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(Vec&lt;SelectedSolveRow&gt;, BTreeMap&lt;usize, i32&gt;), GainSolveError&gt; {
-<a href=#246 id=246 data-nosnippet>246</a>    <span class="kw">if </span>recipe_slots.is_some_and(|slots| {
-<a href=#247 id=247 data-nosnippet>247</a>        slots.len() != rows.len() || slots.iter().any(|<span class="kw-2">&amp;</span>slot| slot &gt;= rows.len())
-<a href=#248 id=248 data-nosnippet>248</a>    }) {
-<a href=#249 id=249 data-nosnippet>249</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(GainSolveError::VirtualModel(
-<a href=#250 id=250 data-nosnippet>250</a>            <span class="string">"PlotMS recipe slots do not match the selected rows"</span>.into(),
-<a href=#251 id=251 data-nosnippet>251</a>        ));
-<a href=#252 id=252 data-nosnippet>252</a>    }
-<a href=#253 id=253 data-nosnippet>253</a>    <span class="kw">let </span>rows = rows
-<a href=#254 id=254 data-nosnippet>254</a>        .iter()
-<a href=#255 id=255 data-nosnippet>255</a>        .enumerate()
-<a href=#256 id=256 data-nosnippet>256</a>        .filter_map(|(slot, row)| {
-<a href=#257 id=257 data-nosnippet>257</a>            <span class="kw">let </span>recipe = recipe_slots.map_or(row, |slots| <span class="kw-2">&amp;</span>rows[slots[slot]]);
-<a href=#258 id=258 data-nosnippet>258</a>            fields.contains(<span class="kw-2">&amp;</span>recipe.field_id).then_some((row, recipe))
-<a href=#259 id=259 data-nosnippet>259</a>        })
-<a href=#260 id=260 data-nosnippet>260</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#261 id=261 data-nosnippet>261</a>    <span class="kw">let </span>indices = rows
-<a href=#262 id=262 data-nosnippet>262</a>        .iter()
-<a href=#263 id=263 data-nosnippet>263</a>        .map(|(row, <span class="kw">_</span>)| row.row_index)
-<a href=#264 id=264 data-nosnippet>264</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#265 id=265 data-nosnippet>265</a>    <span class="kw">let </span>recipe_indices = (recipe_slots.is_some()
-<a href=#266 id=266 data-nosnippet>266</a>        &amp;&amp; rows
-<a href=#267 id=267 data-nosnippet>267</a>            .iter()
-<a href=#268 id=268 data-nosnippet>268</a>            .any(|(row, recipe)| row.row_index != recipe.row_index))
-<a href=#269 id=269 data-nosnippet>269</a>    .then(|| {
-<a href=#270 id=270 data-nosnippet>270</a>        rows.iter()
-<a href=#271 id=271 data-nosnippet>271</a>            .map(|(<span class="kw">_</span>, recipe)| recipe.row_index)
-<a href=#272 id=272 data-nosnippet>272</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;()
-<a href=#273 id=273 data-nosnippet>273</a>    });
-<a href=#274 id=274 data-nosnippet>274</a>    <span class="kw">let </span>recipe_rows = recipe_indices.as_deref().unwrap_or(<span class="kw-2">&amp;</span>indices);
-<a href=#275 id=275 data-nosnippet>275</a>    <span class="kw">let </span>read = |name, indices| {
-<a href=#276 id=276 data-nosnippet>276</a>        ms.main_table()
-<a href=#277 id=277 data-nosnippet>277</a>            .column_accessor(name)
-<a href=#278 id=278 data-nosnippet>278</a>            .and_then(|column| column.scalar_cells_owned_for_rows(indices))
-<a href=#279 id=279 data-nosnippet>279</a>            .map_err(|source| GainSolveError::VirtualModel(source.to_string()))
-<a href=#280 id=280 data-nosnippet>280</a>    };
-<a href=#281 id=281 data-nosnippet>281</a>    <span class="kw">let </span>arrays = read(<span class="string">"ARRAY_ID"</span>, <span class="kw-2">&amp;</span>indices)<span class="question-mark">?</span>;
-<a href=#282 id=282 data-nosnippet>282</a>    <span class="kw">let </span>observations = read(<span class="string">"OBSERVATION_ID"</span>, <span class="kw-2">&amp;</span>indices)<span class="question-mark">?</span>;
-<a href=#283 id=283 data-nosnippet>283</a>    <span class="kw">let </span>scans = read(<span class="string">"SCAN_NUMBER"</span>, recipe_rows)<span class="question-mark">?</span>;
-<a href=#284 id=284 data-nosnippet>284</a>    <span class="kw">let </span>states = read(<span class="string">"STATE_ID"</span>, recipe_rows)<span class="question-mark">?</span>;
-<a href=#285 id=285 data-nosnippet>285</a>    <span class="kw">let </span>centroids = read(<span class="string">"TIME_CENTROID"</span>, <span class="kw-2">&amp;</span>indices)<span class="question-mark">?</span>;
-<a href=#286 id=286 data-nosnippet>286</a>    <span class="kw">let </span>intervals = read(<span class="string">"INTERVAL"</span>, <span class="kw-2">&amp;</span>indices)<span class="question-mark">?</span>;
-<a href=#287 id=287 data-nosnippet>287</a>    <span class="kw">let </span><span class="kw-2">mut </span>selected = Vec::with_capacity(rows.len());
-<a href=#288 id=288 data-nosnippet>288</a>    <span class="kw">let </span><span class="kw-2">mut </span>state_ids = BTreeMap::new();
-<a href=#289 id=289 data-nosnippet>289</a>    <span class="kw">for </span>(slot, (row, recipe)) <span class="kw">in </span>rows.into_iter().enumerate() {
-<a href=#290 id=290 data-nosnippet>290</a>        <span class="kw">let </span>error = |name| {
-<a href=#291 id=291 data-nosnippet>291</a>            GainSolveError::VirtualModel(<span class="macro">format!</span>(<span class="string">"invalid {name} in MAIN row {}"</span>, row.row_index))
-<a href=#292 id=292 data-nosnippet>292</a>        };
-<a href=#293 id=293 data-nosnippet>293</a>        <span class="kw">let </span>integer = |column: <span class="kw-2">&amp;</span>[<span class="prelude-ty">Option</span>&lt;ScalarValue&gt;], name| <span class="kw">match </span><span class="kw-2">&amp;</span>column[slot] {
-<a href=#294 id=294 data-nosnippet>294</a>            <span class="prelude-val">Some</span>(ScalarValue::Int32(value)) =&gt; <span class="prelude-val">Ok</span>(<span class="kw-2">*</span>value),
-<a href=#295 id=295 data-nosnippet>295</a>            <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(error(name)),
-<a href=#296 id=296 data-nosnippet>296</a>        };
-<a href=#297 id=297 data-nosnippet>297</a>        <span class="kw">let </span>double = |column: <span class="kw-2">&amp;</span>[<span class="prelude-ty">Option</span>&lt;ScalarValue&gt;], name| <span class="kw">match </span><span class="kw-2">&amp;</span>column[slot] {
-<a href=#298 id=298 data-nosnippet>298</a>            <span class="prelude-val">Some</span>(ScalarValue::Float64(value)) =&gt; <span class="prelude-val">Ok</span>(<span class="kw-2">*</span>value),
-<a href=#299 id=299 data-nosnippet>299</a>            <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(error(name)),
-<a href=#300 id=300 data-nosnippet>300</a>        };
-<a href=#301 id=301 data-nosnippet>301</a>        state_ids.insert(row.row_index, integer(<span class="kw-2">&amp;</span>states, <span class="string">"STATE_ID"</span>)<span class="question-mark">?</span>);
-<a href=#302 id=302 data-nosnippet>302</a>        selected.push(SelectedSolveRow {
-<a href=#303 id=303 data-nosnippet>303</a>            row_index: row.row_index,
-<a href=#304 id=304 data-nosnippet>304</a>            array_id: integer(<span class="kw-2">&amp;</span>arrays, <span class="string">"ARRAY_ID"</span>)<span class="question-mark">?</span>,
-<a href=#305 id=305 data-nosnippet>305</a>            field_id: recipe.field_id,
-<a href=#306 id=306 data-nosnippet>306</a>            observation_id: integer(<span class="kw-2">&amp;</span>observations, <span class="string">"OBSERVATION_ID"</span>)<span class="question-mark">?</span>,
-<a href=#307 id=307 data-nosnippet>307</a>            data_desc_id: row.data_desc_id,
-<a href=#308 id=308 data-nosnippet>308</a>            data_spw_id: recipe.spectral_window_id,
-<a href=#309 id=309 data-nosnippet>309</a>            channel_selection: <span class="prelude-val">None</span>,
-<a href=#310 id=310 data-nosnippet>310</a>            antenna1: row.antenna1_id,
-<a href=#311 id=311 data-nosnippet>311</a>            antenna2: row.antenna2_id,
-<a href=#312 id=312 data-nosnippet>312</a>            time_seconds: row.time_mjd_seconds,
-<a href=#313 id=313 data-nosnippet>313</a>            time_centroid_seconds: double(<span class="kw-2">&amp;</span>centroids, <span class="string">"TIME_CENTROID"</span>)<span class="question-mark">?</span>,
-<a href=#314 id=314 data-nosnippet>314</a>            interval_seconds: double(<span class="kw-2">&amp;</span>intervals, <span class="string">"INTERVAL"</span>)<span class="question-mark">?</span>,
-<a href=#315 id=315 data-nosnippet>315</a>            scan_number: integer(<span class="kw-2">&amp;</span>scans, <span class="string">"SCAN_NUMBER"</span>)<span class="question-mark">?</span>,
-<a href=#316 id=316 data-nosnippet>316</a>            flag_row: row.flag_row,
-<a href=#317 id=317 data-nosnippet>317</a>        });
-<a href=#318 id=318 data-nosnippet>318</a>    }
-<a href=#319 id=319 data-nosnippet>319</a>    <span class="prelude-val">Ok</span>((selected, state_ids))
-<a href=#320 id=320 data-nosnippet>320</a>}
+<a href=#230 id=230 data-nosnippet>230</a>        <span class="self">self</span>.predict_scratch_with_uvw(ms, row, correlations, flags, previous, uvw_cell, <span class="prelude-val">None</span>)
+<a href=#231 id=231 data-nosnippet>231</a>    }
+<a href=#232 id=232 data-nosnippet>232</a>
+<a href=#233 id=233 data-nosnippet>233</a>    <span class="attr">#[allow(clippy::too_many_arguments)]
+<a href=#234 id=234 data-nosnippet>234</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>predict_scratch_with_uvw(
+<a href=#235 id=235 data-nosnippet>235</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#236 id=236 data-nosnippet>236</a>        ms: <span class="kw-2">&amp;</span>MeasurementSet,
+<a href=#237 id=237 data-nosnippet>237</a>        row: usize,
+<a href=#238 id=238 data-nosnippet>238</a>        correlations: <span class="kw-2">&amp;</span>[i32],
+<a href=#239 id=239 data-nosnippet>239</a>        flags: <span class="kw-2">&amp;</span>ArrayD&lt;bool&gt;,
+<a href=#240 id=240 data-nosnippet>240</a>        previous: <span class="prelude-ty">Option</span>&lt;ArrayD&lt;Complex32&gt;&gt;,
+<a href=#241 id=241 data-nosnippet>241</a>        uvw_cell: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>ArrayValue&gt;,
+<a href=#242 id=242 data-nosnippet>242</a>        uvw_override: <span class="prelude-ty">Option</span>&lt;[f64; <span class="number">3</span>]&gt;,
+<a href=#243 id=243 data-nosnippet>243</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;ArrayD&lt;Complex32&gt;&gt;, GainSolveError&gt; {
+<a href=#244 id=244 data-nosnippet>244</a>        <span class="kw">match </span><span class="self">self</span>.rows.get(<span class="kw-2">&amp;</span>row) {
+<a href=#245 id=245 data-nosnippet>245</a>            <span class="prelude-val">Some</span>(row) =&gt; <span class="self">self</span>.models.predict_model_with_uvw(
+<a href=#246 id=246 data-nosnippet>246</a>                ms,
+<a href=#247 id=247 data-nosnippet>247</a>                row,
+<a href=#248 id=248 data-nosnippet>248</a>                correlations,
+<a href=#249 id=249 data-nosnippet>249</a>                (flags, previous),
+<a href=#250 id=250 data-nosnippet>250</a>                <span class="bool-val">true</span>,
+<a href=#251 id=251 data-nosnippet>251</a>                uvw_cell,
+<a href=#252 id=252 data-nosnippet>252</a>                uvw_override,
+<a href=#253 id=253 data-nosnippet>253</a>            ),
+<a href=#254 id=254 data-nosnippet>254</a>            <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>),
+<a href=#255 id=255 data-nosnippet>255</a>        }
+<a href=#256 id=256 data-nosnippet>256</a>    }
+<a href=#257 id=257 data-nosnippet>257</a>}
+<a href=#258 id=258 data-nosnippet>258</a>
+<a href=#259 id=259 data-nosnippet>259</a><span class="kw">fn </span>transform_model_rows(
+<a href=#260 id=260 data-nosnippet>260</a>    ms: <span class="kw-2">&amp;</span>MeasurementSet,
+<a href=#261 id=261 data-nosnippet>261</a>    rows: <span class="kw-2">&amp;</span>[ResolvedMsSelectionRow],
+<a href=#262 id=262 data-nosnippet>262</a>    fields: <span class="kw-2">&amp;</span>std::collections::BTreeSet&lt;i32&gt;,
+<a href=#263 id=263 data-nosnippet>263</a>    recipe_slots: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>[usize]&gt;,
+<a href=#264 id=264 data-nosnippet>264</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(Vec&lt;SelectedSolveRow&gt;, BTreeMap&lt;usize, i32&gt;), GainSolveError&gt; {
+<a href=#265 id=265 data-nosnippet>265</a>    <span class="kw">if </span>recipe_slots.is_some_and(|slots| {
+<a href=#266 id=266 data-nosnippet>266</a>        slots.len() != rows.len() || slots.iter().any(|<span class="kw-2">&amp;</span>slot| slot &gt;= rows.len())
+<a href=#267 id=267 data-nosnippet>267</a>    }) {
+<a href=#268 id=268 data-nosnippet>268</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(GainSolveError::VirtualModel(
+<a href=#269 id=269 data-nosnippet>269</a>            <span class="string">"PlotMS recipe slots do not match the selected rows"</span>.into(),
+<a href=#270 id=270 data-nosnippet>270</a>        ));
+<a href=#271 id=271 data-nosnippet>271</a>    }
+<a href=#272 id=272 data-nosnippet>272</a>    <span class="kw">let </span>rows = rows
+<a href=#273 id=273 data-nosnippet>273</a>        .iter()
+<a href=#274 id=274 data-nosnippet>274</a>        .enumerate()
+<a href=#275 id=275 data-nosnippet>275</a>        .filter_map(|(slot, row)| {
+<a href=#276 id=276 data-nosnippet>276</a>            <span class="kw">let </span>recipe = recipe_slots.map_or(row, |slots| <span class="kw-2">&amp;</span>rows[slots[slot]]);
+<a href=#277 id=277 data-nosnippet>277</a>            fields.contains(<span class="kw-2">&amp;</span>recipe.field_id).then_some((row, recipe))
+<a href=#278 id=278 data-nosnippet>278</a>        })
+<a href=#279 id=279 data-nosnippet>279</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#280 id=280 data-nosnippet>280</a>    <span class="kw">let </span>indices = rows
+<a href=#281 id=281 data-nosnippet>281</a>        .iter()
+<a href=#282 id=282 data-nosnippet>282</a>        .map(|(row, <span class="kw">_</span>)| row.row_index)
+<a href=#283 id=283 data-nosnippet>283</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#284 id=284 data-nosnippet>284</a>    <span class="kw">let </span>recipe_indices = (recipe_slots.is_some()
+<a href=#285 id=285 data-nosnippet>285</a>        &amp;&amp; rows
+<a href=#286 id=286 data-nosnippet>286</a>            .iter()
+<a href=#287 id=287 data-nosnippet>287</a>            .any(|(row, recipe)| row.row_index != recipe.row_index))
+<a href=#288 id=288 data-nosnippet>288</a>    .then(|| {
+<a href=#289 id=289 data-nosnippet>289</a>        rows.iter()
+<a href=#290 id=290 data-nosnippet>290</a>            .map(|(<span class="kw">_</span>, recipe)| recipe.row_index)
+<a href=#291 id=291 data-nosnippet>291</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;()
+<a href=#292 id=292 data-nosnippet>292</a>    });
+<a href=#293 id=293 data-nosnippet>293</a>    <span class="kw">let </span>recipe_rows = recipe_indices.as_deref().unwrap_or(<span class="kw-2">&amp;</span>indices);
+<a href=#294 id=294 data-nosnippet>294</a>    <span class="kw">let </span>read = |name, indices| {
+<a href=#295 id=295 data-nosnippet>295</a>        ms.main_table()
+<a href=#296 id=296 data-nosnippet>296</a>            .column_accessor(name)
+<a href=#297 id=297 data-nosnippet>297</a>            .and_then(|column| column.scalar_cells_owned_for_rows(indices))
+<a href=#298 id=298 data-nosnippet>298</a>            .map_err(|source| GainSolveError::VirtualModel(source.to_string()))
+<a href=#299 id=299 data-nosnippet>299</a>    };
+<a href=#300 id=300 data-nosnippet>300</a>    <span class="kw">let </span>arrays = read(<span class="string">"ARRAY_ID"</span>, <span class="kw-2">&amp;</span>indices)<span class="question-mark">?</span>;
+<a href=#301 id=301 data-nosnippet>301</a>    <span class="kw">let </span>observations = read(<span class="string">"OBSERVATION_ID"</span>, <span class="kw-2">&amp;</span>indices)<span class="question-mark">?</span>;
+<a href=#302 id=302 data-nosnippet>302</a>    <span class="kw">let </span>scans = read(<span class="string">"SCAN_NUMBER"</span>, recipe_rows)<span class="question-mark">?</span>;
+<a href=#303 id=303 data-nosnippet>303</a>    <span class="kw">let </span>states = read(<span class="string">"STATE_ID"</span>, recipe_rows)<span class="question-mark">?</span>;
+<a href=#304 id=304 data-nosnippet>304</a>    <span class="kw">let </span>centroids = read(<span class="string">"TIME_CENTROID"</span>, <span class="kw-2">&amp;</span>indices)<span class="question-mark">?</span>;
+<a href=#305 id=305 data-nosnippet>305</a>    <span class="kw">let </span>intervals = read(<span class="string">"INTERVAL"</span>, <span class="kw-2">&amp;</span>indices)<span class="question-mark">?</span>;
+<a href=#306 id=306 data-nosnippet>306</a>    <span class="kw">let </span><span class="kw-2">mut </span>selected = Vec::with_capacity(rows.len());
+<a href=#307 id=307 data-nosnippet>307</a>    <span class="kw">let </span><span class="kw-2">mut </span>state_ids = BTreeMap::new();
+<a href=#308 id=308 data-nosnippet>308</a>    <span class="kw">for </span>(slot, (row, recipe)) <span class="kw">in </span>rows.into_iter().enumerate() {
+<a href=#309 id=309 data-nosnippet>309</a>        <span class="kw">let </span>error = |name| {
+<a href=#310 id=310 data-nosnippet>310</a>            GainSolveError::VirtualModel(<span class="macro">format!</span>(<span class="string">"invalid {name} in MAIN row {}"</span>, row.row_index))
+<a href=#311 id=311 data-nosnippet>311</a>        };
+<a href=#312 id=312 data-nosnippet>312</a>        <span class="kw">let </span>integer = |column: <span class="kw-2">&amp;</span>[<span class="prelude-ty">Option</span>&lt;ScalarValue&gt;], name| <span class="kw">match </span><span class="kw-2">&amp;</span>column[slot] {
+<a href=#313 id=313 data-nosnippet>313</a>            <span class="prelude-val">Some</span>(ScalarValue::Int32(value)) =&gt; <span class="prelude-val">Ok</span>(<span class="kw-2">*</span>value),
+<a href=#314 id=314 data-nosnippet>314</a>            <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(error(name)),
+<a href=#315 id=315 data-nosnippet>315</a>        };
+<a href=#316 id=316 data-nosnippet>316</a>        <span class="kw">let </span>double = |column: <span class="kw-2">&amp;</span>[<span class="prelude-ty">Option</span>&lt;ScalarValue&gt;], name| <span class="kw">match </span><span class="kw-2">&amp;</span>column[slot] {
+<a href=#317 id=317 data-nosnippet>317</a>            <span class="prelude-val">Some</span>(ScalarValue::Float64(value)) =&gt; <span class="prelude-val">Ok</span>(<span class="kw-2">*</span>value),
+<a href=#318 id=318 data-nosnippet>318</a>            <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(error(name)),
+<a href=#319 id=319 data-nosnippet>319</a>        };
+<a href=#320 id=320 data-nosnippet>320</a>        state_ids.insert(row.row_index, integer(<span class="kw-2">&amp;</span>states, <span class="string">"STATE_ID"</span>)<span class="question-mark">?</span>);
+<a href=#321 id=321 data-nosnippet>321</a>        selected.push(SelectedSolveRow {
+<a href=#322 id=322 data-nosnippet>322</a>            row_index: row.row_index,
+<a href=#323 id=323 data-nosnippet>323</a>            array_id: integer(<span class="kw-2">&amp;</span>arrays, <span class="string">"ARRAY_ID"</span>)<span class="question-mark">?</span>,
+<a href=#324 id=324 data-nosnippet>324</a>            field_id: recipe.field_id,
+<a href=#325 id=325 data-nosnippet>325</a>            observation_id: integer(<span class="kw-2">&amp;</span>observations, <span class="string">"OBSERVATION_ID"</span>)<span class="question-mark">?</span>,
+<a href=#326 id=326 data-nosnippet>326</a>            data_desc_id: row.data_desc_id,
+<a href=#327 id=327 data-nosnippet>327</a>            data_spw_id: recipe.spectral_window_id,
+<a href=#328 id=328 data-nosnippet>328</a>            channel_selection: <span class="prelude-val">None</span>,
+<a href=#329 id=329 data-nosnippet>329</a>            antenna1: row.antenna1_id,
+<a href=#330 id=330 data-nosnippet>330</a>            antenna2: row.antenna2_id,
+<a href=#331 id=331 data-nosnippet>331</a>            time_seconds: row.time_mjd_seconds,
+<a href=#332 id=332 data-nosnippet>332</a>            time_centroid_seconds: double(<span class="kw-2">&amp;</span>centroids, <span class="string">"TIME_CENTROID"</span>)<span class="question-mark">?</span>,
+<a href=#333 id=333 data-nosnippet>333</a>            interval_seconds: double(<span class="kw-2">&amp;</span>intervals, <span class="string">"INTERVAL"</span>)<span class="question-mark">?</span>,
+<a href=#334 id=334 data-nosnippet>334</a>            scan_number: integer(<span class="kw-2">&amp;</span>scans, <span class="string">"SCAN_NUMBER"</span>)<span class="question-mark">?</span>,
+<a href=#335 id=335 data-nosnippet>335</a>            flag_row: row.flag_row,
+<a href=#336 id=336 data-nosnippet>336</a>        });
+<a href=#337 id=337 data-nosnippet>337</a>    }
+<a href=#338 id=338 data-nosnippet>338</a>    <span class="prelude-val">Ok</span>((selected, state_ids))
+<a href=#339 id=339 data-nosnippet>339</a>}
 </code></pre></div></section></main></body></html>

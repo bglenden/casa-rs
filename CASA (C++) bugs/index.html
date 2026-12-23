@@ -10002,6 +10002,39 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#sdblistaggregatetimecentroid-rounding-drift-triggers-false-neighbor-flagging-on-solintint-171" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        SDBList::aggregateTimeCentroid rounding drift triggers false neighbor flagging on solint='int' (#171)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#solvedatabufferenforceapondatap-leaves-unscaled-weight-on-zero-amplitude-visibilities-171" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        SolveDataBuffer::enforceAPonData("P") leaves unscaled weight on zero-amplitude visibilities (#171)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#multitermmatrixcleaner-double-subtracts-earlier-step-models-when-cycleniter-5000-171" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        MultiTermMatrixCleaner double-subtracts earlier step models when cycleniter &gt;= 5000 (#171)
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -13830,7 +13863,16 @@ passes select cross-hands and then parallel hands. On five baselines in
 SPW 11, the fits agree when automatic extension is disabled. With extension
 enabled CASA changes unselected planes. Restoring just those planes after
 each pass makes all 1,809,920 flags agree, including after the guide's
-separate <code>extend</code> step.</p>
+separate <code>extend</code> step. Full-MS replay on all 4,275,936 Hanning-smoothed rows
+(2,189,279,232 flags) confirms the exact mechanism: with default
+<code>extendflags=True</code>, CASA mutates 24,939,777 flags in each unselected parallel
+hand on Pass 1 (<code>49,879,554</code> total diffs, <code>0</code> in <code>XY</code>/<code>YX</code>), yields the exact
+<code>71,284,446</code> flag difference reported in <code>#171</code> after Pass 2 (<code>22,120,667</code>
+mutated in each unselected cross-hand plus downstream propagation into <code>XX</code>/<code>YY</code>),
+and leaves <code>53,951,892</code> diffs after the separate <code>extend</code> step. Both disabling
+automatic extension (<code>extendflags=False</code>) and restoring CASA's unselected planes
+after each TFCrop pass produce <code>0</code> flag differences across all 2,189,279,232
+samples at every checkpoint.</p>
 <h2 id="an-invalid-flagdata-interval-can-yield-inconsistent-time-averaged-flags">An invalid flagdata interval can yield inconsistent time-averaged flags<a class="headerlink" href="#an-invalid-flagdata-interval-can-yield-inconsistent-time-averaged-flags" title="Permanent link">&para;</a></h2>
 <p>In CASA 6.7.6.14, run <code>flagdata(mode="clip", timeavg=True, timebin="40s",
 clipminmax=[1.2, 2.2], ntime="-1s")</code> on fresh copies of the same 120-row
@@ -22029,6 +22071,140 @@ with no flags, with natural weighting, or with nearest interpolation.
 <code>casa-rs</code> applies one flag decision to the gridded data and PSF. This
 preserves point-source flux even when an interpolation neighbour is
 flagged. Preserve the independent CASA comparison and its failed metrics.</p>
+<h2 id="sdblistaggregatetimecentroid-rounding-drift-triggers-false-neighbor-flagging-on-solintint-171"><code>SDBList::aggregateTimeCentroid</code> rounding drift triggers false neighbor flagging on <code>solint='int'</code> (#171)<a class="headerlink" href="#sdblistaggregatetimecentroid-rounding-drift-triggers-false-neighbor-flagging-on-solintint-171" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Status: CASA 6.7.6.14 bug; <code>casa-rs</code> uses an epoch-shifted centroid and does not follow the drift</li>
+<li>Affected code:</li>
+<li><code>casatools/src/code/synthesis/MeasurementComponents/SolveDataBuffer.cc</code>
+    (<code>SDBList::aggregateTimeCentroid</code>, lines 639–665)</li>
+<li><code>casatools/src/code/synthesis/CalTables/CTTimeInterp1.cc</code>
+    (<code>CTTimeInterp1::interpolate</code>, lines 131–199)</li>
+</ul>
+<p><code>SDBList::aggregateTimeCentroid</code> computes the weighted average timestamp as
+<code>sum(wtvD * sdb.timeCentroid()) / sum(wtvD)</code> in double precision without
+subtracting an epoch offset. For 2015 MJD seconds (<code>~4.93e9 s</code>, occupying ~32
+mantissa bits), summing hundreds of weighted cross-baseline timestamps loses
+ULP precision and drifts by up to <code>±6.7 µs</code> even when every row in a
+<code>solint='int'</code> interval has the identical timestamp. Even changing table row
+order between <code>asdm2MS</code> and <code>casa-rs importasdm</code> flips the rounding sign inside
+CASA itself.</p>
+<p>When downstream solves or <code>applycal</code> interpolate that table,
+<code>CTTimeInterp1::interpolate</code> converts <code>newtime - timeRef_</code> to <code>Float</code> and
+checks exact registration (<code>exact</code>). Any non-zero drift takes the non-exact
+interpolation branch (<code>rflag_ = flaglist_.xyPlane(newIdx) ||
+flaglist_.xyPlane(newIdx + 1)</code> at line 198), spuriously flagging valid
+integrations adjacent to RFI-flagged intervals.</p>
+<p>In the <a href="../tutorial-parity/vla-3c129-pband/">3C129 P-band controlled replay</a>
+from identical post-TFCrop flags, data, and weights (<code>G0</code> on <code>3C147</code>,
+<code>solint='int'</code>), only 21 of 149 CASA timestamps in SPW 8 are exact (128 drift
+by up to <code>6.7 µs</code>), whereas <code>casa-rs</code>'s epoch-shifted <code>WeightedTime</code> is
+<code>0.000000 s</code> exact on all 149 intervals. When <code>G0</code> is applied pre-solve to
+<code>K0</code>, CASA's false neighbor flagging drops valid <code>3C147</code> integrations in SPWs
+2, 3, 8, 9, 11, 14, and 15, shifting <code>K0</code> centroids by up to <code>1.44 s</code> / <code>4.24 ns</code>
+in SPW 8 and <code>2.34 s</code> / <code>4.67 ns</code> in SPW 11. <code>casa-rs</code> retains epoch-shifted
+time accumulation so constant-timestamp intervals stay exact.</p>
+<h2 id="solvedatabufferenforceapondatap-leaves-unscaled-weight-on-zero-amplitude-visibilities-171"><code>SolveDataBuffer::enforceAPonData("P")</code> leaves unscaled weight on zero-amplitude visibilities (#171)<a class="headerlink" href="#solvedatabufferenforceapondatap-leaves-unscaled-weight-on-zero-amplitude-visibilities-171" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Status: CASA 6.7.6.14 bug; <code>casa-rs</code> zeroes weight on exact-zero phase-only visibilities</li>
+<li>Affected code:</li>
+<li><code>casatools/src/code/synthesis/MeasurementComponents/SolveDataBuffer.cc</code>
+    (<code>SolveDataBuffer::enforceAPonData</code>, lines 205–234)</li>
+</ul>
+<p>In phase-only mode (<code>apmode == "P"</code>), <code>enforceAPonData</code> checks <code>if (amp &gt; 0.0f)</code>
+before dividing <code>vC</code> by <code>amp</code> and scaling <code>wS *= square(amp)</code>. It has no <code>else</code>
+branch for an unflagged visibility whose amplitude is identically <code>0.0f</code>, so
+its raw unscaled weight <code>wS</code> remains active in the weighted normal equations
+(typically ~200× larger than scaled non-zero baselines when <code>amp ~ 0.07</code>).</p>
+<p>In the <a href="../tutorial-parity/vla-3c129-pband/">3C129 P-band controlled replay</a>
+(<code>G0</code>, <code>calmode='p'</code>), exact-zero unflagged cross-baselines occur at SPW 7
+<code>23:03:13</code> (144 baselines), SPW 7 <code>23:03:15</code> (97 baselines), and SPW 13
+<code>23:00:31</code> (14 baselines). At SPW 7 <code>23:03:15</code>, those 97 unscaled weights cause
+CASA to fail all 50 antenna/polarization solutions (<code>34</code> flag differences
+relative to <code>casa-rs</code>, plus a <code>0.77 rad</code> YY shift on affected antennas).
+<code>casa-rs</code> sets <code>wS = 0</code> when <code>amp == 0</code>, matching the continuous limit
+<code>lim_{amp -&gt; 0} amp^2 * wS = 0</code>.</p>
+<h2 id="multitermmatrixcleaner-double-subtracts-earlier-step-models-when-cycleniter-5000-171"><code>MultiTermMatrixCleaner</code> double-subtracts earlier step models when <code>cycleniter &gt;= 5000</code> (#171)<a class="headerlink" href="#multitermmatrixcleaner-double-subtracts-earlier-step-models-when-cycleniter-5000-171" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Status: CASA 6.7.6.14 bug; <code>casa-rs</code> refreshes each step's own delta cleanly and does not follow the double-subtraction</li>
+<li>Affected code:</li>
+<li><code>casatools/src/code/synthesis/MeasurementEquations/MultiTermMatrixCleaner.cc</code>
+    (<code>setmodel</code>, lines 267–273; <code>mtclean</code>, lines 470–491)</li>
+<li><code>casatools/src/code/synthesis/ImagerObjects/SDAlgorithmMSMFS.cc</code>
+    (<code>initializeDeconvolver</code>, lines 161–166; <code>takeOneStep</code>, lines 212–240)</li>
+<li><code>casatools/src/code/synthesis/ImagerObjects/SDAlgorithmBase.cc</code>
+    (<code>deconvolve</code>, line 244)</li>
+</ul>
+<p>This is the multi-term dual of
+<a href="#matrixcleaners-step-residual-forgets-earlier-steps">MatrixCleaner's step residual forgets earlier steps</a>.
+When <code>cycleniter &gt;= 5000</code>, <code>SDAlgorithmBase::deconvolve</code> splits the minor cycle
+into <code>2,000</code>-iteration <code>takeOneStep</code> calls. <code>SDAlgorithmMSMFS::initializeDeconvolver</code>
+records <code>vecInitialModel_p</code> once before the step loop and aliases <code>vecDirty_p</code>
+to <code>itsMatResiduals</code>. At the end of each <code>mtclean()</code> call, lines 480–489
+compute <code>newModel = vecModel_p - vecInitialModel_p</code> and overwrite
+<code>vecDirty_p -= PSF ⊛ newModel</code> in place, but never advance
+<code>vecInitialModel_p = vecModel_p</code>. Step 1 subtracts <code>ΔM_1</code> once (correct); Step 2
+subtracts <code>ΔM_1 + ΔM_2</code> again (<code>R_0 - 2·PSF ⊛ ΔM_1 - PSF ⊛ ΔM_2</code>); Step 3
+cleans the resulting double-subtracted negative ghosts into <code>vecModel_p</code> and
+then subtracts <code>ΔM_1 + ΔM_2 + ΔM_3</code> a third time, inflating <code>peakresidual</code> and
+falsely tripping <code>stopCode = 4</code> (<code>Possible divergence</code>).</p>
+<p>Reproduction on <code>refim_eptwochan.ms</code> (<code>imsize=256</code>, <code>cell='8arcsec'</code>,
+<code>deconvolver='mtmfs'</code>, <code>nterms=2</code>, <code>scales=[0, 6]</code>, <code>weighting='briggs'</code>,
+<code>robust=0.0</code>, <code>gain=0.002</code>, <code>threshold='0Jy'</code>, <code>nmajor=1</code>):</p>
+<table>
+<thead>
+<tr>
+<th>Control</th>
+<th>CASA <code>iterdone</code> / <code>stopCode</code></th>
+<th style="text-align: right;">CASA minor <code>peakRes</code> (true <code>residual.tt0</code> max)</th>
+<th><code>casa-rs</code> <code>iterdone</code> / <code>stopCode</code></th>
+<th style="text-align: right;"><code>casa-rs</code> minor <code>peakRes</code> (true <code>residual.tt0</code> max)</th>
+<th style="text-align: right;"><code>image.tt0</code> NRMS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>niter=2000, cycleniter=2000</code> (1 step)</td>
+<td><code>2000</code> / <code>1</code></td>
+<td style="text-align: right;"><code>0.109090</code> (<code>0.109089</code>)</td>
+<td><code>2000</code> / <code>1</code></td>
+<td style="text-align: right;"><code>0.109089</code> (<code>0.109089</code>)</td>
+<td style="text-align: right;"><code>0.00000086</code></td>
+</tr>
+<tr>
+<td><code>niter=4000, cycleniter=4000</code> (1 step)</td>
+<td><code>4000</code> / <code>1</code></td>
+<td style="text-align: right;"><code>0.072832</code> (<code>0.072831</code>)</td>
+<td><code>4000</code> / <code>1</code></td>
+<td style="text-align: right;"><code>0.072833</code> (<code>0.072833</code>)</td>
+<td style="text-align: right;"><code>0.0000950</code></td>
+</tr>
+<tr>
+<td><code>niter=6000, cycleniter=6000</code> (<code>2,000</code>-iter steps)</td>
+<td><code>4000</code> / <code>4</code></td>
+<td style="text-align: right;"><code>0.757170</code> (<code>0.072831</code>)</td>
+<td><code>5717</code> / <code>2</code></td>
+<td style="text-align: right;"><code>0.057108</code> (<code>0.057108</code>)</td>
+<td style="text-align: right;"><code>0.02626</code></td>
+</tr>
+</tbody>
+</table>
+<p>At <code>cycleniter=6000</code>, CASA stops at iteration 4,000 with the exact same
+<code>modelFlux = 2.16533</code> and true post-major-cycle residual peak <code>0.0728314</code> as
+<code>cycleniter=4000</code>, yet reports a 10.4× inflated minor-cycle <code>peakRes = 0.757170</code>
+and aborts on false divergence. In the
+<a href="../tutorial-parity/vla-3c129-pband/">3C129 P-band controlled replay</a>
+(<code>niter=20000</code>, <code>cycleniter=-1</code>), Major Cycles 1–3 (<code>23</code>, <code>367</code>, <code>1,852</code> iters,
+each <code>&lt; 2,000</code>) match <code>casa-rs</code> to six significant figures; starting at Major
+Cycle 4 (<code>cycleniter = 17,758 &gt;= 5,000</code>), CASA's Step 2 double-subtraction jumps
+<code>Peak convolved residual</code> from <code>0.0126655</code> to <code>0.0168105</code>, Step 3 cleans
+spurious negative ghosts into <code>vecModel_p</code> (driving Taylor <code>[1]</code> flux from
+<code>-46.88</code> to <code>-53.23</code>), and Step 3's triple-subtraction jumps <code>peakres</code> from
+<code>0.00867088</code> to <code>0.0266478</code>, falsely tripping <code>stopCode = 4</code> (repeating through
+Cycles 5–6 and <code>3C129_clean_sc0</code> Cycles 4–6).</p>
+<p><code>casa-rs</code> (<code>Taylor::finalize</code>) performs the full-plane circular FFT residual
+refresh <code>residual[t] -= sum_q (PSF_{t+q} ⊛ step_delta_q)</code> after each step and
+evaluates <code>max(|residual[0] * mask|)</code>, carrying each step's exact residual into
+the next without double-subtracting earlier steps.</p>
 
 
 

@@ -113,7 +113,7 @@
 <a href=#113 id=113 data-nosnippet>113</a>    /// Returns an error if the destination is not a plain table with a
 <a href=#114 id=114 data-nosnippet>114</a>    /// writable regular control file, or the new keywords cannot be saved.
 <a href=#115 id=115 data-nosnippet>115</a>    </span><span class="kw">pub fn </span>save_keywords_atomically(<span class="kw-2">&amp;</span><span class="self">self</span>, path: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;(), TableError&gt; {
-<a href=#116 id=116 data-nosnippet>116</a>        <span class="self">self</span>.save_keywords_with_sync(path, std::fs::File::sync_all)
+<a href=#116 id=116 data-nosnippet>116</a>        <span class="self">self</span>.save_keywords_with_sync(path, <span class="kw">crate</span>::publication::sync_publication_file)
 <a href=#117 id=117 data-nosnippet>117</a>    }
 <a href=#118 id=118 data-nosnippet>118</a>
 <a href=#119 id=119 data-nosnippet>119</a>    <span class="doccomment">/// Publish keywords for a cache that can be rebuilt from persisted rows.

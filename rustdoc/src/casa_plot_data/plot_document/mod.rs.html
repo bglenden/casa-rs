@@ -38,7 +38,7 @@
 <a href=#38 id=38 data-nosnippet>38</a></span><span class="kw">pub fn </span>plotms_visibility_document(payload: <span class="kw-2">&amp;</span>MsPlotPayload) -&gt; PlotDocument {
 <a href=#39 id=39 data-nosnippet>39</a>    <span class="kw">let </span>preset = MsPlotPreset::AmplitudeVsTime;
 <a href=#40 id=40 data-nosnippet>40</a>    <span class="kw">let </span>metadata = plot_payload_metadata(payload, preset, u64::MAX);
-<a href=#41 id=41 data-nosnippet>41</a>    <span class="kw">let </span><span class="kw-2">mut </span>document = plot_document(payload, <span class="kw-2">&amp;</span>metadata, preset);
+<a href=#41 id=41 data-nosnippet>41</a>    <span class="kw">let </span><span class="kw-2">mut </span>document = plot_document(payload, <span class="kw-2">&amp;</span>metadata, preset, <span class="bool-val">false</span>);
 <a href=#42 id=42 data-nosnippet>42</a>    document.id = <span class="string">"plotms-visibility"</span>.into();
 <a href=#43 id=43 data-nosnippet>43</a>    document.subtitle.clear();
 <a href=#44 id=44 data-nosnippet>44</a>    document
@@ -248,7 +248,7 @@
 <a href=#248 id=248 data-nosnippet>248</a>    <span class="kw">let </span><span class="kw-2">mut </span>metadata = plot_payload_metadata(<span class="kw-2">&amp;</span>payload, request.preset, max_plot_points <span class="kw">as </span>u64);
 <a href=#249 id=249 data-nosnippet>249</a>    <span class="kw">let </span>metadata_elapsed = metadata_started.elapsed();
 <a href=#250 id=250 data-nosnippet>250</a>    <span class="kw">let </span>document_started = Instant::now();
-<a href=#251 id=251 data-nosnippet>251</a>    <span class="kw">let </span>document = plot_document(<span class="kw-2">&amp;</span>payload, <span class="kw-2">&amp;</span>metadata, request.preset);
+<a href=#251 id=251 data-nosnippet>251</a>    <span class="kw">let </span>document = plot_document(<span class="kw-2">&amp;</span>payload, <span class="kw-2">&amp;</span>metadata, request.preset, <span class="bool-val">true</span>);
 <a href=#252 id=252 data-nosnippet>252</a>    <span class="kw">let </span>document_elapsed = document_started.elapsed();
 <a href=#253 id=253 data-nosnippet>253</a>    metadata.sampling.diagnostics.push(<span class="macro">format!</span>(
 <a href=#254 id=254 data-nosnippet>254</a>        <span class="string">"timing: payload={} ms, metadata={} ms, document={} ms"</span>,

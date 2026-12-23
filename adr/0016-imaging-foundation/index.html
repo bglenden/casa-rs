@@ -718,10 +718,13 @@ kept in git at the location above as a record, not a binding document.</p>
    factors) live in the operator's kernel contract: the <code>Placement</code>,
    <code>SampleBlock</code> and <code>GridBackend</code> rustdoc (the plan's section 5.3 records
    the design as landed).</li>
-<li><strong>One pass.</strong> Every major cycle re-traverses the selected MeasurementSet
-   through <code>MajorCyclePass</code> and grids residual samples. No replay cache of
-   visibility-independent factors is retained; a bounded tap-plan cache may be
-   added later only as a measured execution strategy over the same operator.</li>
+<li><strong>One pass.</strong> Every major cycle executes through <code>MajorCyclePass</code> over the
+   same <code>MeasurementOperator</code> and grids residual samples. As a measured
+   execution strategy, bounded cross-cycle <code>BlockCache</code> (compact observation
+   blocks) and <code>WeightCache</code> (kept imaging weights) may retain visibility and
+   weight state in RAM across major cycles within the <code>HostResources</code> /
+   <code>OwnerBytes</code> admission budget, falling back cleanly to streaming when
+   unadmitted.</li>
 <li><strong>One driver.</strong> <code>casa-imaging-deconvolution</code> owns the minor-cycle driver,
    the controller (thresholds, <code>cycleniter</code>, convergence and divergence rules)
    and a <code>Solver</code> trait with Hogbom, Clark, multiscale and Taylor
@@ -799,6 +802,20 @@ kept in git at the location above as a record, not a binding document.</p>
     simulator's total-power prediction uses, its adjoint. It admits its grids
     through the runtime and grids on its worker team. (Amended 2026-10-28, on
     owner direction of 2026-10-27, #938.)</li>
+<li><strong>GPU portability seam and capability-driven tuning.</strong>
+    <code>casa-imaging-operator</code> defines the backend-agnostic GPU portability seam
+    (<code>DeviceCapabilities</code>, <code>DeviceTuning</code>, <code>DeviceAccounting</code>, <code>DeviceDriver</code>,
+    <code>DeviceGridBackend</code>, <code>DirectRingLease</code>, <code>DirectFillSlice</code>,
+    <code>StagedDeviceCells</code>) so <code>casa-imaging-runtime</code> carries zero dependency on
+    <code>casa-imaging-metal</code> and stays portable across unified-memory (Apple
+    Silicon Metal) and non-mappable discrete GPUs (staged host↔device DMA
+    leases). The unconditional <code>casa-imaging-metal</code> dependency moves to the
+    <code>casa-imaging</code> application composition layer, which wires <code>MetalDriver</code>
+    into generic <code>casa-imaging-runtime</code>. Runtime/backend tuning thresholds
+    (UV-tile dimensions, SLC residency thresholds, <code>svd22</code> minimum grid size
+    and memory caps, direct-fill thresholds, and multi-domain GPU routing
+    working-set budgets) are derived from explicit capability/cost formulas
+    parameterized by <code>DeviceCapabilities</code>. (Amended 2026-12-22, #2840.)</li>
 </ol>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
 <p>Positive:

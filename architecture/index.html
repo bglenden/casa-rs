@@ -746,6 +746,19 @@ Developer and user guides are indexed in <a href="../"><code>docs/README.md</cod
   Unsupported requests return a typed refusal; a failure in the selected
   implementation is terminal (no silent fallback). Extend automatic Metal
   selection only after a T1 CPU comparison covers the case.</li>
+<li><strong>Single-node parallelism (<code>tclean</code> <code>parallel</code>):</strong> <code>parallel</code> applies only
+  to multi-node/multi-process distributed execution (which <code>casa-rs</code> does not
+  yet implement). Single-node imaging always runs with
+  <code>ResourcePolicy::Balanced</code> host multithreading and memory admission,
+  including when <code>parallel=False</code> (matching CASA C++ OpenMP threading when
+  <code>parallel=False</code>).</li>
+<li><strong>Imaging support and minor-cycle precision:</strong> Mosaic gridding trims
+  visibility-imaging convolution functions at the <code>1e-2</code> support threshold
+  while keeping full <code>1e-3</code> support for <code>pb²</code> weight grids and conjugate-beam
+  cells (matching CASA <code>HetArrayConvFunc</code> / <code>MosaicFT</code> support conventions).
+  MT-MFS minor-cycle Taylor updates may run in <code>f32</code> while preserving the
+  <code>~0.001</code> normalized RMS scientific parity contract
+  (<a href="../adr/0016-imaging-foundation/">ADR-0016</a>).</li>
 <li><strong>Persistence and live oracles:</strong> Visibility-column updates remain
   independent of staged image publication
   (<a href="../adr/0014-trusted-product-generation-without-content-attestation/">ADR-0014</a>,

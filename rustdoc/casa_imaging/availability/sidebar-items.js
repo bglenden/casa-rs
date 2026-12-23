@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["Unsupported"],"fn":["check","resolve_backend"],"struct":["ImplementationUnavailable"]};
+window.SIDEBAR_ITEMS = {"enum":["Unsupported"],"fn":["check","resolve_backend","resolve_backend_with_capabilities"],"struct":["ImplementationUnavailable"]};

@@ -656,10 +656,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#first-flag-difference" class="md-nav__link">
+  <a href="#full-ms-pre-tfcrop-identity-and-tfcrop-selection-check" class="md-nav__link">
     <span class="md-ellipsis">
       
-        First flag difference
+        Full-MS pre-TFCrop identity and TFCrop selection check
       
     </span>
   </a>
@@ -667,10 +667,60 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#calibration-on-common-data" class="md-nav__link">
+  <a href="#controlled-comparison-through-calibration-and-self-calibration" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Calibration on common data
+        Controlled comparison through calibration and self-calibration
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Controlled comparison through calibration and self-calibration">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#all-12-calibration-tables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        All 12 calibration tables
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#all-32-continuum-spectral-index-psf-mask-and-sumwt-images" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        All 32 continuum, spectral-index, PSF, mask, and sumwt images
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#minor-cycle-verification-and-mt-mfs-multi-step-root-cause" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Minor-cycle verification and MT-MFS multi-step root cause
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#plots-22-paired-plots-and-separate-optional-antenna-map" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Plots: 22 paired plots and separate optional antenna map
       
     </span>
   </a>
@@ -678,6 +728,40 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#matched-input-performance-comparison-2838" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Matched-input performance comparison (#2838)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#11-targeted-controls-retained" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1.1 targeted controls (retained)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="1.1 targeted controls (retained)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#calibration-on-common-data-scan-3-subset" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Calibration on common data (scan 3 subset)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#median-smoothing-on-common-gains" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -687,8 +771,8 @@
   </a>
   
 </li>
-      
-        <li class="md-nav__item">
+        
+          <li class="md-nav__item">
   <a href="#a-large-weight-difference-on-the-calibrator" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -698,8 +782,8 @@
   </a>
   
 </li>
-      
-        <li class="md-nav__item">
+        
+          <li class="md-nav__item">
   <a href="#separating-weights-from-imaging" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -707,6 +791,11 @@
       
     </span>
   </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -729,60 +818,612 @@
 
 <h1 id="3c129-p-band-continuum">3C129 P-band continuum<a class="headerlink" href="#3c129-p-band-continuum" title="Permanent link">&para;</a></h1>
 <p>Truth class: current descriptive
-Last reality check: 2026-12-16
+Last reality check: 2026-12-23
 Verification: just docs-check</p>
-<p>The <a href="https://github.com/bglenden/casa-rs/blob/41f192c3dc29d22bcc3c9de1e39331ca4738a004/tutorials/vla_3c129_pband_continuum.py">guide</a> uses the VLA P-band
-data for 3C129 and calibrator 3C147. Both CASA 6.7.6.14 and the native
-1.0 RC3 rehearsal completed the numerical sequence. The full run preceded
-the gain, timestamp and smoothing corrections below. Its restored Taylor-zero images
-differed by <strong>0.07025</strong> before self-calibration and <strong>0.08130</strong> afterwards
-in normalized RMS relative to CASA. Both image masks matched. These are
-open product differences for <a href="https://github.com/bglenden/casa-rs/issues/171">#171</a>.
-The controls below do not establish full guide parity.</p>
-<h2 id="first-flag-difference">First flag difference<a class="headerlink" href="#first-flag-difference" title="Permanent link">&para;</a></h2>
-<p>All 3,420,748,800 imported sample flags agree. DATA matches exactly
-on the 2,545,497,600 common unflagged samples. The
-Hanning-smoothed data have 4,275,936 rows and 2,189,279,232 flags.
-Matching by row keys, the two engines agree before TFCrop. They differ
-on 71,284,446 flags at the backup before the separate extension step.</p>
-<p>Replay all 707 integrations of baselines 18–22, 1–3, 7–25, 4–5 and
-8–8 in window 11. Start with the first flag backup. Run the guide's
-cross-hand TFCrop pass, then its parallel-hand pass and finally <code>extend</code>.
-This reproduces each engine's saved flags on the selected rows.</p>
+<p>The <a href="https://github.com/bglenden/casa-rs/blob/41f192c3dc29d22bcc3c9de1e39331ca4738a004/tutorials/vla_3c129_pband_continuum.py">guide</a>
+uses VLA P-band data for 3C129 and calibrator 3C147. Both CASA 6.7.6.14
+and <code>casa-rs</code> complete the full 48-call workflow. Original acceptance
+thresholds are retained throughout: normalized RMS <code>&lt;= 0.001</code> on array
+values, <code>0</code> flag and image-mask differences, and <code>&lt;= 5e-5</code> relative error
+on <code>.sumwt</code>.</p>
+<p>In the <strong>1.2 independent run</strong> (<code>casa-rs</code> on M4 vs golden CASA 6.7.6.14),
+restored Taylor-zero images differ by <strong>0.06996</strong> normalized RMS before
+self-calibration (<code>3C129_initial_clean.image.tt0</code>) and <strong>0.08067</strong>
+afterwards (<code>3C129_clean_sc0.image.tt0</code>), matching the 1.1 independent
+baseline (<code>0.07016</code> / <code>0.08057</code>). Both <code>.mask</code> and <code>.pb.tt0</code> products
+match identically (<code>0</code> diffs). All <strong>22 paired plots</strong> pass; the
+optional antenna map (<code>3C129_pband_plotants.png</code>) is tracked separately
+below.</p>
+<p>The 1.2 controlled comparison traces every downstream divergence across
+the full 4,275,936-row measurement set, all 12 calibration tables, all
+32 continuum/spectral-index/mask/sumwt images, and self-calibration:</p>
+<ol>
+<li><strong>Upstream CASA TFCrop cross-correlation extension</strong> accounts for all
+   <code>71,284,446</code> flag differences at the TFCrop checkpoint (<code>0 /
+   2,189,279,232</code> diffs when controlled).</li>
+<li><strong>Upstream CASA <code>G0</code> solver defects</strong> (<code>SDBList::aggregateTimeCentroid</code>
+   rounding drift triggering false <code>CTTimeInterp1</code> neighbor flagging on
+   <code>solint='int'</code>, and <code>SolveDataBuffer::enforceAPonData("P")</code> leaving
+   unscaled weights on zero-amplitude visibilities) plus <code>#2799</code> (54
+   out-of-scan <code>SYSPOWER</code> rows in <code>rq</code>) account for the remaining
+   calibration and dirty-PSF divergence. Controlling for those brings
+   all 10 initial calibration tables, target flags (<code>62.9693%</code> ==
+   <code>62.9693%</code>), <code>statwt</code> (<code>0</code> diff on <code>spw=3~8</code>), and
+   <code>3C129_initial_clean</code> <code>psf.tt0/1/2</code> (<code>0.00015–0.00018</code>),
+   <code>sumwt.tt0/1/2</code> (<code>8.9e-7</code>), <code>pb.tt0</code> (<code>0</code>), and <code>mask</code> (<code>0</code>) into
+   parity.</li>
+<li><strong><code>casa-rs</code> MT-MFS <code>Taylor::finalize</code> fix (landed in 1.2):</strong>
+   <code>Taylor::finalize</code> previously copied patch-updated <code>rhs</code> instead of
+   refreshing the full plane via circular FFT and computing
+   <code>max(|residual[0] * mask|)</code> after each step. Fixing <code>Taylor::finalize</code>
+   matches golden CASA to six significant figures through <code>3C129_initial_clean</code>
+   Major Cycles 1–3 (exact <code>iters = 23, 367, 1,852</code> and <code>stopCode = 2, 5, 5</code>),
+   cuts self-cal <code>ScG0</code> NRMS by 69% (<code>0.00710 -&gt; 0.00223</code>, <code>0</code> flag diffs),
+   <code>ScB0</code> by 48% (<code>0.00663 -&gt; 0.00345</code>), <code>3C129_initial_clean.image.tt0</code>
+   from <code>0.02135 -&gt; 0.01484</code>, and <code>3C129_clean_sc0.image.tt0</code> from
+   <code>0.02912 -&gt; 0.01747</code>.</li>
+<li><strong>Upstream CASA <code>MultiTermMatrixCleaner</code> multi-step double-subtraction</strong>
+   (<code>cycleniter &gt;= 5000</code>) accounts for the remaining <code>0.01484</code> /
+   <code>0.01747</code> restored-image NRMS starting at Major Cycle 4.</li>
+</ol>
+<p>The independent results remain open against the original thresholds for
+<a href="https://github.com/bglenden/casa-rs/issues/171">#171</a>; controlled results
+are reported alongside them rather than replacing them.</p>
+<h2 id="full-ms-pre-tfcrop-identity-and-tfcrop-selection-check">Full-MS pre-TFCrop identity and TFCrop selection check<a class="headerlink" href="#full-ms-pre-tfcrop-identity-and-tfcrop-selection-check" title="Permanent link">&para;</a></h2>
+<p>All 3,420,748,800 imported sample flags and 2,545,497,600 common
+unflagged visibilities match before smoothing. After <code>hanningsmooth</code>
+(<code>spw='0~15'</code>), <code>3C129_pband.ms</code> has <strong>4,275,936 rows</strong> and
+<strong>2,189,279,232 flags</strong> (<code>585,615,744</code> flagged, <code>146,403,936</code> per
+correlation). Comparing genuine CASA 6.7.6.14 <code>hanningsmooth</code> against
+<code>casa-rs hanningsmooth</code> by row key gives bit-exact agreement across all
+4,275,936 rows: <code>DATA NRMS = 0</code>, <code>WEIGHT max_rel = 0</code>, <code>SIGMA max_rel = 0</code>,
+<code>0</code> sample flag differences, and <code>0</code> row flag differences. (Note that
+Hanning-smoothed <code>WEIGHT</code> is scaled by <code>(126 * 8/3 + 2) / 128</code> relative
+to <code>1 / SIGMA^2</code>, a <code>0.982%</code> difference if reconstructed from <code>SIGMA</code>,
+so the controlled MS is staged directly from <code>hanningsmooth</code>.)</p>
+<p>Starting from that identical pre-TFCrop MS, running the guide's two
+TFCrop passes (<code>correlation='ABS_XY,ABS_YX'</code> then
+<code>correlation='ABS_XX,ABS_YY'</code>) and separate <code>flagdata(mode='extend')</code>
+across the full 4,275,936-row MS reproduces the exact <code>#171</code> count:</p>
 <table>
 <thead>
 <tr>
-<th>Differing flags</th>
-<th style="text-align: right;">Cross-hand pass</th>
-<th style="text-align: right;">Parallel-hand pass</th>
-<th style="text-align: right;">Separate extension</th>
+<th>Full-MS control (2,189,279,232 flags)</th>
+<th style="text-align: right;">After Pass 1 (<code>ABS_XY,ABS_YX</code>)</th>
+<th style="text-align: right;">After Pass 2 (<code>ABS_XX,ABS_YY</code>)</th>
+<th style="text-align: right;">After separate <code>extend</code></th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Independent guide calls</td>
-<td style="text-align: right;">99,260</td>
-<td style="text-align: right;">264,516</td>
-<td style="text-align: right;">265,968</td>
+<td>Guide defaults (<code>extendflags=True</code>)</td>
+<td style="text-align: right;">49,879,554 (<code>XY/YX</code> diff <code>0</code>; CASA mutated <code>24,939,777</code> each in unselected <code>XX,YY</code>)</td>
+<td style="text-align: right;"><strong>71,284,446</strong> (<code>XY/YX</code> CASA mutated <code>22,120,667</code> each; <code>XX/YY</code> <code>10,447,615</code> CASA-only, <code>3,073,941</code> native-only each)</td>
+<td style="text-align: right;">53,951,892 (<code>780,532,176</code> CASA vs <code>751,362,348</code> native)</td>
+</tr>
+<tr>
+<td>Disable automatic extension (<code>extendflags=False</code>)</td>
+<td style="text-align: right;"><strong>0</strong> (<code>605,532,323</code>)</td>
+<td style="text-align: right;"><strong>0</strong> (<code>630,116,639</code>)</td>
+<td style="text-align: right;"><strong>0</strong> (<code>736,181,420</code>)</td>
 </tr>
 <tr>
 <td>Restore CASA's unselected planes after each TFCrop pass</td>
-<td style="text-align: right;">0</td>
-<td style="text-align: right;">0</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td>Disable automatic extension on both engines</td>
-<td style="text-align: right;">0</td>
-<td style="text-align: right;">0</td>
-<td style="text-align: right;">0</td>
+<td style="text-align: right;"><strong>0</strong> (<code>635,495,298</code>)</td>
+<td style="text-align: right;"><strong>0</strong> (<code>714,868,838</code>)</td>
+<td style="text-align: right;"><strong>0</strong> (<code>751,362,348</code>)</td>
 </tr>
 </tbody>
 </table>
-<p>This reproduces <a href="../../CASA%20%28C%2B%2B%29%20bugs/#tfcrop-post-extension-can-flag-channels-outside-an-explicit-selection">CASA's extension outside an explicit selection</a>.
-The native path respects the correlation selection. The guide retains
-both automatic and explicit extension.</p>
-<h2 id="calibration-on-common-data">Calibration on common data<a class="headerlink" href="#calibration-on-common-data" title="Permanent link">&para;</a></h2>
+<p>In all three full-MS runs <code>casa-rs</code> never mutates unselected correlation
+planes (<code>0</code> mutations), matching the 1.1 five-baseline SPW 11 replay
+(<code>99,260</code> / <code>264,516</code> / <code>265,968</code> -&gt; <code>0</code> / <code>0</code> / <code>0</code>) and confirming
+<a href="../../CASA%20%28C%2B%2B%29%20bugs/#tfcrop-post-extension-can-flag-channels-outside-an-explicit-selection">CASA's extension outside an explicit selection</a>.</p>
+<h2 id="controlled-comparison-through-calibration-and-self-calibration">Controlled comparison through calibration and self-calibration<a class="headerlink" href="#controlled-comparison-through-calibration-and-self-calibration" title="Permanent link">&para;</a></h2>
+<p>Three downstream configurations are compared against golden CASA 6.7.6.14
+under the original thresholds (<code>NRMS &lt;= 0.001</code>, <code>0</code> flag/mask diffs,
+<code>sumwt &lt;= 5e-5</code>):</p>
+<ul>
+<li><strong>Independent (1.2):</strong> full unmodified 48-call guide from the raw ASDM.</li>
+<li><strong>Controlled (post-TFCrop):</strong> starts from identical post-TFCrop/extend
+  flags (<code>780,532,176</code>), smoothed data, and weights.</li>
+<li><strong>Controlled (+<code>G0</code>/<code>rq</code>, pre-fix and post-fix):</strong> also supplies golden
+  CASA's <code>G0</code> and <code>rq</code> (isolating upstream CASA <code>G0</code> time-centroid and
+  zero-amplitude bugs and <code>#2799</code>), evaluated before and after the 1.2
+  <code>Taylor::finalize</code> full-plane FFT refresh fix.</li>
+</ul>
+<h3 id="all-12-calibration-tables">All 12 calibration tables<a class="headerlink" href="#all-12-calibration-tables" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Table</th>
+<th style="text-align: right;">Independent (1.2)</th>
+<th style="text-align: right;">Controlled (post-TFCrop)</th>
+<th style="text-align: right;">Controlled (+<code>G0</code>/<code>rq</code>, pre-fix)</th>
+<th style="text-align: right;">Controlled (+<code>G0</code>/<code>rq</code>, post-fix)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>3C129_pband.antpos</code></td>
+<td style="text-align: right;"><code>0.000e+00</code> (<code>0</code> fd)</td>
+<td style="text-align: right;"><code>0.000e+00</code> (<code>0</code> fd)</td>
+<td style="text-align: right;"><code>0.000e+00</code> (<code>0</code> fd)</td>
+<td style="text-align: right;"><code>0.000e+00</code> (<code>0</code> fd)</td>
+</tr>
+<tr>
+<td><code>3C129_pband.rq</code></td>
+<td style="text-align: right;">rows <code>728,001/727,947</code> (<code>#2799</code>)</td>
+<td style="text-align: right;">rows <code>728,001/727,947</code> (<code>#2799</code>)</td>
+<td style="text-align: right;"><code>0.000e+00</code> (<code>0</code> fd)</td>
+<td style="text-align: right;"><code>0.000e+00</code> (<code>0</code> fd)</td>
+</tr>
+<tr>
+<td><code>3C129_pband.tecim</code></td>
+<td style="text-align: right;"><code>4.957e-08</code> (<code>0</code> fd)</td>
+<td style="text-align: right;"><code>4.957e-08</code> (<code>0</code> fd)</td>
+<td style="text-align: right;"><code>0.000e+00</code> (<code>0</code> fd)</td>
+<td style="text-align: right;"><code>0.000e+00</code> (<code>0</code> fd)</td>
+</tr>
+<tr>
+<td><code>3C129_pband.G0</code></td>
+<td style="text-align: right;"><code>5.689e-01</code> (<code>6,462</code> fd)</td>
+<td style="text-align: right;"><code>1.040e-02</code> (<code>34</code> fd)</td>
+<td style="text-align: right;"><code>0.000e+00</code> (<code>0</code> fd)</td>
+<td style="text-align: right;"><code>0.000e+00</code> (<code>0</code> fd)</td>
+</tr>
+<tr>
+<td><code>3C129_pband.K0</code></td>
+<td style="text-align: right;"><code>8.326e-01</code> (<code>18</code> fd)</td>
+<td style="text-align: right;"><code>8.496e-04</code> (<code>0</code> fd)</td>
+<td style="text-align: right;"><code>1.170e-05</code> (<code>0</code> fd)</td>
+<td style="text-align: right;"><code>1.170e-05</code> (<code>0</code> fd)</td>
+</tr>
+<tr>
+<td><code>3C129_pband.B0</code></td>
+<td style="text-align: right;"><code>5.638e-01</code> (<code>4,211</code> fd)</td>
+<td style="text-align: right;"><code>3.374e-02</code> (<code>107</code> fd)</td>
+<td style="text-align: right;"><code>2.091e-03</code> (<code>2</code> fd)</td>
+<td style="text-align: right;"><code>2.091e-03</code> (<code>2</code> fd)</td>
+</tr>
+<tr>
+<td><code>3C129_pband.K1</code></td>
+<td style="text-align: right;">rows <code>378/405</code></td>
+<td style="text-align: right;"><code>1.408e-03</code> (<code>2</code> fd)</td>
+<td style="text-align: right;"><code>1.007e-05</code> (<code>0</code> fd)</td>
+<td style="text-align: right;"><code>1.007e-05</code> (<code>0</code> fd)</td>
+</tr>
+<tr>
+<td><code>3C129_pband.B1</code></td>
+<td style="text-align: right;">rows <code>351/378</code></td>
+<td style="text-align: right;"><code>1.148e-01</code> (<code>532</code> fd)</td>
+<td style="text-align: right;"><code>1.379e-04</code> (<code>0</code> fd)</td>
+<td style="text-align: right;"><code>1.379e-04</code> (<code>0</code> fd)</td>
+</tr>
+<tr>
+<td><code>3C129_pband.G1</code></td>
+<td style="text-align: right;">rows <code>51,300/54,729</code></td>
+<td style="text-align: right;">rows <code>51,300/51,327</code></td>
+<td style="text-align: right;"><code>1.565e-05</code> (<code>0</code> fd)</td>
+<td style="text-align: right;"><code>1.565e-05</code> (<code>0</code> fd)</td>
+</tr>
+<tr>
+<td><code>3C129_pband.Gs1</code></td>
+<td style="text-align: right;">rows <code>51,300/54,729</code></td>
+<td style="text-align: right;">rows <code>51,300/51,327</code></td>
+<td style="text-align: right;"><code>8.190e-06</code> (<code>0</code> fd)</td>
+<td style="text-align: right;"><code>8.190e-06</code> (<code>0</code> fd)</td>
+</tr>
+<tr>
+<td><code>3C129_pband_target.ScG0</code></td>
+<td style="text-align: right;"><code>1.288e-02</code> (<code>16</code> fd)</td>
+<td style="text-align: right;"><code>8.242e-03</code> (<code>16</code> fd)</td>
+<td style="text-align: right;"><code>7.098e-03</code> (<code>0</code> fd)</td>
+<td style="text-align: right;"><strong><code>2.234e-03</code> (<code>0</code> fd)</strong></td>
+</tr>
+<tr>
+<td><code>3C129_pband_target.ScB0</code></td>
+<td style="text-align: right;"><code>5.332e-02</code> (<code>661</code> fd)</td>
+<td style="text-align: right;"><code>1.364e-02</code> (<code>646</code> fd)</td>
+<td style="text-align: right;"><code>6.628e-03</code> (<code>4</code> fd)</td>
+<td style="text-align: right;"><strong><code>3.453e-03</code> (<code>4</code> fd)</strong></td>
+</tr>
+</tbody>
+</table>
+<p>Why the post-TFCrop <code>G0</code> control still differs by <code>34</code> flags and cascades
+into <code>K0</code>/<code>B0</code>/<code>B1</code>:</p>
+<ul>
+<li><strong>CASA <code>SDBList::aggregateTimeCentroid</code> ±6.7 µs drift:</strong> on identical
+  post-TFCrop inputs (<code>solint='int'</code>), only 21/149 CASA timestamps in
+  SPW 8 are exact while <code>casa-rs</code> is <code>0.000000 s</code> exact on 149/149.
+  <code>CTTimeInterp1::interpolate</code> treats non-exact timestamps as linear
+  interpolation and unions neighbor flags, dropping valid 3C147
+  integrations in SPWs 2, 3, 8, 9, 11, 14, and 15 and shifting <code>K0</code> by
+  up to <code>1.44 s</code> / <code>4.24 ns</code> (SPW 8) and <code>2.34 s</code> / <code>4.67 ns</code> (SPW 11).
+  See <a href="../../CASA%20%28C%2B%2B%29%20bugs/#sdblistaggregatetimecentroid-rounding-drift-triggers-false-neighbor-flagging-on-solintint-171">SDBList::aggregateTimeCentroid rounding drift</a>.</li>
+<li><strong>CASA <code>SolveDataBuffer::enforceAPonData("P")</code> zero-visibility weights:</strong>
+  unflagged exact-zero cross-baselines at SPW 7 <code>23:03:13</code> (144
+  baselines), SPW 7 <code>23:03:15</code> (97 baselines), and SPW 13 <code>23:00:31</code>
+  (14 baselines) retain ~200× unscaled weights in CASA, failing all 50
+  solutions at SPW 7 <code>23:03:15</code> (<code>34</code> flag diffs, <code>0.77 rad</code> YY shift).
+  See <a href="../../CASA%20%28C%2B%2B%29%20bugs/#solvedatabufferenforceapondatap-leaves-unscaled-weight-on-zero-amplitude-visibilities-171">SolveDataBuffer::enforceAPonData("P")</a>.</li>
+<li><strong><code>3C129_pband.rq</code> (<code>#2799</code>):</strong> CASA includes 54 out-of-scan <code>SYSPOWER</code>
+  rows (<code>728,001</code> vs <code>727,947</code>).</li>
+</ul>
+<p>Once <code>G0</code> and <code>rq</code> are matched, <code>K0</code>, <code>K1</code>, <code>B1</code>, <code>G1</code>, and <code>Gs1</code> all
+agree to <code>8.2e-6</code>–<code>1.4e-4</code> NRMS with <code>0</code> flag differences, post-<code>statwt</code>
+target flags match (<code>996,394,808</code> vs <code>996,395,108</code>, both <code>62.9693%</code>),
+and <code>statwt</code> on <code>spw=3~8</code> is bit-exact (<code>0</code> diff).</p>
+<h3 id="all-32-continuum-spectral-index-psf-mask-and-sumwt-images">All 32 continuum, spectral-index, PSF, mask, and sumwt images<a class="headerlink" href="#all-32-continuum-spectral-index-psf-mask-and-sumwt-images" title="Permanent link">&para;</a></h3>
+<p>Normalized RMS relative to golden CASA 6.7.6.14 (mask pixel differences
+in parentheses; all non-<code>alpha</code> images have <code>0</code> mask differences in all
+four columns):</p>
+<table>
+<thead>
+<tr>
+<th>Product</th>
+<th style="text-align: right;">Independent (1.2)</th>
+<th style="text-align: right;">Controlled (post-TFCrop)</th>
+<th style="text-align: right;">Controlled (+<code>G0</code>/<code>rq</code>, pre-fix)</th>
+<th style="text-align: right;">Controlled (+<code>G0</code>/<code>rq</code>, post-fix)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>3C129_initial_clean.psf.tt0</code></td>
+<td style="text-align: right;"><code>0.05112</code></td>
+<td style="text-align: right;"><code>0.04944</code></td>
+<td style="text-align: right;"><code>0.00015</code></td>
+<td style="text-align: right;"><code>0.00015</code></td>
+</tr>
+<tr>
+<td><code>3C129_initial_clean.psf.tt1</code></td>
+<td style="text-align: right;"><code>0.13126</code></td>
+<td style="text-align: right;"><code>0.10705</code></td>
+<td style="text-align: right;"><code>0.00018</code></td>
+<td style="text-align: right;"><code>0.00018</code></td>
+</tr>
+<tr>
+<td><code>3C129_initial_clean.psf.tt2</code></td>
+<td style="text-align: right;"><code>0.13028</code></td>
+<td style="text-align: right;"><code>0.10031</code></td>
+<td style="text-align: right;"><code>0.00015</code></td>
+<td style="text-align: right;"><code>0.00015</code></td>
+</tr>
+<tr>
+<td><code>3C129_initial_clean.sumwt.tt0</code></td>
+<td style="text-align: right;"><code>0.00091</code></td>
+<td style="text-align: right;"><code>0.00201</code></td>
+<td style="text-align: right;"><code>8.9e-07</code></td>
+<td style="text-align: right;"><code>8.9e-07</code></td>
+</tr>
+<tr>
+<td><code>3C129_initial_clean.sumwt.tt1</code></td>
+<td style="text-align: right;"><code>0.02287</code></td>
+<td style="text-align: right;"><code>0.02368</code></td>
+<td style="text-align: right;"><code>4.1e-06</code></td>
+<td style="text-align: right;"><code>4.1e-06</code></td>
+</tr>
+<tr>
+<td><code>3C129_initial_clean.sumwt.tt2</code></td>
+<td style="text-align: right;"><code>0.00716</code></td>
+<td style="text-align: right;"><code>0.00707</code></td>
+<td style="text-align: right;"><code>1.3e-06</code></td>
+<td style="text-align: right;"><code>1.3e-06</code></td>
+</tr>
+<tr>
+<td><code>3C129_initial_clean.pb.tt0</code></td>
+<td style="text-align: right;"><code>0.00000</code></td>
+<td style="text-align: right;"><code>0.00000</code></td>
+<td style="text-align: right;"><code>0.00000</code></td>
+<td style="text-align: right;"><code>0.00000</code></td>
+</tr>
+<tr>
+<td><code>3C129_initial_clean.mask</code></td>
+<td style="text-align: right;"><code>0.00000</code> (<code>0</code>)</td>
+<td style="text-align: right;"><code>0.00000</code> (<code>0</code>)</td>
+<td style="text-align: right;"><code>0.00000</code> (<code>0</code>)</td>
+<td style="text-align: right;"><code>0.00000</code> (<code>0</code>)</td>
+</tr>
+<tr>
+<td><code>3C129_initial_clean.model.tt0</code></td>
+<td style="text-align: right;"><code>0.04749</code></td>
+<td style="text-align: right;"><code>0.04723</code></td>
+<td style="text-align: right;"><code>0.03313</code></td>
+<td style="text-align: right;"><code>0.03205</code></td>
+</tr>
+<tr>
+<td><code>3C129_initial_clean.model.tt1</code></td>
+<td style="text-align: right;"><code>0.28014</code></td>
+<td style="text-align: right;"><code>0.20832</code></td>
+<td style="text-align: right;"><code>0.18322</code></td>
+<td style="text-align: right;"><code>0.17040</code></td>
+</tr>
+<tr>
+<td><code>3C129_initial_clean.residual.tt0</code></td>
+<td style="text-align: right;"><code>0.18471</code></td>
+<td style="text-align: right;"><code>0.09933</code></td>
+<td style="text-align: right;"><code>0.04282</code></td>
+<td style="text-align: right;"><code>0.03393</code></td>
+</tr>
+<tr>
+<td><code>3C129_initial_clean.residual.tt1</code></td>
+<td style="text-align: right;"><code>0.29603</code></td>
+<td style="text-align: right;"><code>0.14472</code></td>
+<td style="text-align: right;"><code>0.05073</code></td>
+<td style="text-align: right;"><code>0.03581</code></td>
+</tr>
+<tr>
+<td><code>3C129_initial_clean.image.tt0</code></td>
+<td style="text-align: right;"><code>0.06996</code></td>
+<td style="text-align: right;"><code>0.05392</code></td>
+<td style="text-align: right;"><code>0.02135</code></td>
+<td style="text-align: right;"><strong><code>0.01484</code></strong></td>
+</tr>
+<tr>
+<td><code>3C129_initial_clean.image.tt1</code></td>
+<td style="text-align: right;"><code>0.27974</code></td>
+<td style="text-align: right;"><code>0.15493</code></td>
+<td style="text-align: right;"><code>0.05122</code></td>
+<td style="text-align: right;"><strong><code>0.03398</code></strong></td>
+</tr>
+<tr>
+<td><code>3C129_initial_clean.alpha</code></td>
+<td style="text-align: right;"><code>0.32534</code> (<code>1,020,944</code>)</td>
+<td style="text-align: right;"><code>0.19112</code> (<code>787,903</code>)</td>
+<td style="text-align: right;"><code>0.06226</code> (<code>456,790</code>)</td>
+<td style="text-align: right;"><strong><code>0.04521</code> (<code>427,679</code>)</strong></td>
+</tr>
+<tr>
+<td><code>3C129_initial_clean.alpha.error</code></td>
+<td style="text-align: right;"><code>0.31363</code> (<code>1,020,944</code>)</td>
+<td style="text-align: right;"><code>0.18947</code> (<code>787,903</code>)</td>
+<td style="text-align: right;"><code>0.06961</code> (<code>456,790</code>)</td>
+<td style="text-align: right;"><strong><code>0.05155</code> (<code>427,679</code>)</strong></td>
+</tr>
+<tr>
+<td><code>3C129_clean_sc0.psf.tt0</code></td>
+<td style="text-align: right;"><code>0.05759</code></td>
+<td style="text-align: right;"><code>0.05236</code></td>
+<td style="text-align: right;"><code>0.00242</code></td>
+<td style="text-align: right;"><code>0.00162</code></td>
+</tr>
+<tr>
+<td><code>3C129_clean_sc0.psf.tt1</code></td>
+<td style="text-align: right;"><code>0.14288</code></td>
+<td style="text-align: right;"><code>0.11075</code></td>
+<td style="text-align: right;"><code>0.00401</code></td>
+<td style="text-align: right;"><code>0.00242</code></td>
+</tr>
+<tr>
+<td><code>3C129_clean_sc0.psf.tt2</code></td>
+<td style="text-align: right;"><code>0.14208</code></td>
+<td style="text-align: right;"><code>0.10377</code></td>
+<td style="text-align: right;"><code>0.00371</code></td>
+<td style="text-align: right;"><code>0.00243</code></td>
+</tr>
+<tr>
+<td><code>3C129_clean_sc0.sumwt.tt0</code></td>
+<td style="text-align: right;"><code>0.00780</code></td>
+<td style="text-align: right;"><code>0.00921</code></td>
+<td style="text-align: right;"><code>0.01029</code></td>
+<td style="text-align: right;"><code>0.00111</code></td>
+</tr>
+<tr>
+<td><code>3C129_clean_sc0.sumwt.tt1</code></td>
+<td style="text-align: right;"><code>0.00254</code></td>
+<td style="text-align: right;"><code>0.03545</code></td>
+<td style="text-align: right;"><code>0.01185</code></td>
+<td style="text-align: right;"><code>0.00329</code></td>
+</tr>
+<tr>
+<td><code>3C129_clean_sc0.sumwt.tt2</code></td>
+<td style="text-align: right;"><code>0.00799</code></td>
+<td style="text-align: right;"><code>0.00337</code></td>
+<td style="text-align: right;"><code>0.01067</code></td>
+<td style="text-align: right;"><code>0.00184</code></td>
+</tr>
+<tr>
+<td><code>3C129_clean_sc0.pb.tt0</code></td>
+<td style="text-align: right;"><code>0.00000</code></td>
+<td style="text-align: right;"><code>0.00000</code></td>
+<td style="text-align: right;"><code>0.00000</code></td>
+<td style="text-align: right;"><code>0.00000</code></td>
+</tr>
+<tr>
+<td><code>3C129_clean_sc0.mask</code></td>
+<td style="text-align: right;"><code>0.00000</code> (<code>0</code>)</td>
+<td style="text-align: right;"><code>0.00000</code> (<code>0</code>)</td>
+<td style="text-align: right;"><code>0.00000</code> (<code>0</code>)</td>
+<td style="text-align: right;"><code>0.00000</code> (<code>0</code>)</td>
+</tr>
+<tr>
+<td><code>3C129_clean_sc0.model.tt0</code></td>
+<td style="text-align: right;"><code>0.05524</code></td>
+<td style="text-align: right;"><code>0.05534</code></td>
+<td style="text-align: right;"><code>0.04624</code></td>
+<td style="text-align: right;"><code>0.04629</code></td>
+</tr>
+<tr>
+<td><code>3C129_clean_sc0.model.tt1</code></td>
+<td style="text-align: right;"><code>0.28543</code></td>
+<td style="text-align: right;"><code>0.20901</code></td>
+<td style="text-align: right;"><code>0.19296</code></td>
+<td style="text-align: right;"><code>0.17404</code></td>
+</tr>
+<tr>
+<td><code>3C129_clean_sc0.residual.tt0</code></td>
+<td style="text-align: right;"><code>0.22061</code></td>
+<td style="text-align: right;"><code>0.10773</code></td>
+<td style="text-align: right;"><code>0.05721</code></td>
+<td style="text-align: right;"><code>0.03687</code></td>
+</tr>
+<tr>
+<td><code>3C129_clean_sc0.residual.tt1</code></td>
+<td style="text-align: right;"><code>0.33736</code></td>
+<td style="text-align: right;"><code>0.15262</code></td>
+<td style="text-align: right;"><code>0.08151</code></td>
+<td style="text-align: right;"><code>0.04971</code></td>
+</tr>
+<tr>
+<td><code>3C129_clean_sc0.image.tt0</code></td>
+<td style="text-align: right;"><code>0.08067</code></td>
+<td style="text-align: right;"><code>0.05814</code></td>
+<td style="text-align: right;"><code>0.02912</code></td>
+<td style="text-align: right;"><strong><code>0.01747</code></strong></td>
+</tr>
+<tr>
+<td><code>3C129_clean_sc0.image.tt1</code></td>
+<td style="text-align: right;"><code>0.31824</code></td>
+<td style="text-align: right;"><code>0.16257</code></td>
+<td style="text-align: right;"><code>0.07872</code></td>
+<td style="text-align: right;"><strong><code>0.04916</code></strong></td>
+</tr>
+<tr>
+<td><code>3C129_clean_sc0.alpha</code></td>
+<td style="text-align: right;"><code>0.35961</code> (<code>1,106,572</code>)</td>
+<td style="text-align: right;"><code>0.21278</code> (<code>834,825</code>)</td>
+<td style="text-align: right;"><code>0.09301</code> (<code>267,686</code>)</td>
+<td style="text-align: right;"><strong><code>0.06264</code> (<code>172,727</code>)</strong></td>
+</tr>
+<tr>
+<td><code>3C129_clean_sc0.alpha.error</code></td>
+<td style="text-align: right;"><code>0.34403</code> (<code>1,106,572</code>)</td>
+<td style="text-align: right;"><code>0.21153</code> (<code>834,825</code>)</td>
+<td style="text-align: right;"><code>0.09813</code> (<code>267,686</code>)</td>
+<td style="text-align: right;"><strong><code>0.06800</code> (<code>172,727</code>)</strong></td>
+</tr>
+</tbody>
+</table>
+<h3 id="minor-cycle-verification-and-mt-mfs-multi-step-root-cause">Minor-cycle verification and MT-MFS multi-step root cause<a class="headerlink" href="#minor-cycle-verification-and-mt-mfs-multi-step-root-cause" title="Permanent link">&para;</a></h3>
+<p>With the 1.2 <code>Taylor::finalize</code> full-plane circular FFT refresh,
+<code>3C129_initial_clean</code> matches golden CASA 6.7.6.14 to six significant
+figures across every single-step major cycle (Major Cycles 1–3, where
+each minor cycle finishes in <code>&lt; 2,000</code> iterations):</p>
+<table>
+<thead>
+<tr>
+<th>Major Cycle (<code>3C129_initial_clean</code>)</th>
+<th>Golden CASA (<code>iters</code>, <code>peakRes</code>, <code>modelFlux</code>, <code>stopCode</code>)</th>
+<th><code>casa-rs</code> post-fix (<code>iters</code>, <code>peakRes</code>, <code>modelFlux</code>, <code>stopCode</code>)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Cycle 1</td>
+<td><code>23</code>, <code>1.60951 -&gt; 0.425038</code>, <code>0 -&gt; 5.17906</code>, <code>stop=2</code></td>
+<td><code>23</code>, <code>1.60951 -&gt; 0.425037</code>, <code>0 -&gt; 5.17907</code>, <code>stop=2</code></td>
+</tr>
+<tr>
+<td>Cycle 2</td>
+<td><code>367</code>, <code>0.423372 -&gt; 0.114659</code>, <code>5.17906 -&gt; 23.8003</code>, <code>stop=5</code></td>
+<td><code>367</code>, <code>0.423372 -&gt; 0.114659</code>, <code>5.17907 -&gt; 23.8004</code>, <code>stop=5</code></td>
+</tr>
+<tr>
+<td>Cycle 3</td>
+<td><code>1852</code>, <code>0.114985 -&gt; 0.0310402</code>, <code>23.8003 -&gt; 37.2244</code>, <code>stop=5</code></td>
+<td><code>1852</code>, <code>0.114985 -&gt; 0.0310404</code>, <code>23.8004 -&gt; 37.2242</code>, <code>stop=5</code></td>
+</tr>
+<tr>
+<td>Cycle 4 entry</td>
+<td><code>startPeak=0.0316624</code>, <code>cycleThresh=0.00845988</code></td>
+<td><code>startPeak=0.0316623</code>, <code>cycleThresh=0.00845985</code></td>
+</tr>
+<tr>
+<td>Cycle 4 end</td>
+<td><code>6000</code>, <code>peakRes=0.0266478</code>, <code>model=42.9591</code>, <code>stop=4</code> (CASA double-/triple-subtraction bug)</td>
+<td><code>8085</code>, <code>peakRes=0.00847151</code>, <code>model=44.3731</code>, <code>stop=5</code> (clean convergence to threshold)</td>
+</tr>
+</tbody>
+</table>
+<p>Starting at Major Cycle 4 (<code>cycleniter = 17,758 &gt;= 5,000</code>, which splits
+the minor cycle into <code>2,000</code>-iteration <code>takeOneStep</code> chunks), CASA
+6.7.6.14's <code>MultiTermMatrixCleaner::mtclean</code> never advances
+<code>vecInitialModel_p</code> between steps, double-subtracting Step 1 on Step 2
+and triple-subtracting Step 1 on Step 3 (<code>peakRes</code> jumps from <code>0.00867</code>
+to <code>0.02665</code>, falsely tripping <code>stopCode = 4</code> divergence; see
+<a href="../../CASA%20%28C%2B%2B%29%20bugs/#multitermmatrixcleaner-double-subtracts-earlier-step-models-when-cycleniter--5000-171">MultiTermMatrixCleaner double-subtracts earlier step models</a>).
+<code>casa-rs</code> reaches a lower final <code>3C129_initial_clean</code> residual peak
+(<code>0.00664</code> vs CASA <code>0.00690</code> Jy/beam) and keeps <code>3C129_clean_sc0.image.tt0</code>
+peak flux at <code>1.5281</code> vs CASA <code>1.5279</code> Jy/beam (<code>0.01747</code> NRMS across
+the full 4860² field).</p>
+<h2 id="plots-22-paired-plots-and-separate-optional-antenna-map">Plots: 22 paired plots and separate optional antenna map<a class="headerlink" href="#plots-22-paired-plots-and-separate-optional-antenna-map" title="Permanent link">&para;</a></h2>
+<p><code>tools/tutorial-parity/compare_tranche5.py</code> and <code>html_report.py</code> now
+separate the optional antenna map from the 22 paired plots:</p>
+<ul>
+<li><strong>22 paired plots (<code>22/22</code> pass):</strong> <code>3C129_pband.ms.IGS_TEC_at_site.png</code>
+  and all 21 <code>plotms</code> diagnostic PNGs are present, non-blank, and paired
+  between golden CASA and <code>casa-rs</code>.</li>
+<li><strong>1 optional antenna map (reported separately, <code>+1 opt</code>):</strong>
+  <code>3C129_pband_plotants.png</code> is produced by CASA <code>plotants</code> and deferred
+  in <code>casa-rs</code> (<code>#2699</code>). It is excluded from the 22 paired-plot pass
+  denominator and rendered in its own optional-plot section (<code>22/22 (+1 opt)</code>).</li>
+</ul>
+<h2 id="matched-input-performance-comparison-2838">Matched-input performance comparison (#2838)<a class="headerlink" href="#matched-input-performance-comparison-2838" title="Permanent link">&para;</a></h2>
+<p>All native M4 timings below use the NEON SIMD FFTW build (<code>n1fv_ = 80</code>)
+with <code>CASA_RS_VLA_ANTPOS_DIR</code> configured locally:</p>
+<table>
+<thead>
+<tr>
+<th>Stage</th>
+<th style="text-align: right;">CASA 6.7.6.14</th>
+<th style="text-align: right;"><code>casa-rs</code> independent (quiet M4 <code>277_r12</code>)</th>
+<th style="text-align: right;"><code>casa-rs</code> matched-input post-fix (quiet M4)</th>
+<th style="text-align: right;"><code>casa-rs</code> 24 GB M2 (<code>m2_09</code>)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hanningsmooth</code> (4,275,936 rows)</td>
+<td style="text-align: right;"><code>82.92 s</code> (M4)</td>
+<td style="text-align: right;"><code>24.96 s</code></td>
+<td style="text-align: right;"><code>24.96 s</code> (3.3× faster)</td>
+<td style="text-align: right;">—</td>
+</tr>
+<tr>
+<td>TFCrop ×2 + <code>extend</code> (full MS)</td>
+<td style="text-align: right;"><code>140.99 s</code> (M4)</td>
+<td style="text-align: right;"><code>23.20 s</code></td>
+<td style="text-align: right;"><code>23.20 s</code> (6.1× faster)</td>
+<td style="text-align: right;">—</td>
+</tr>
+<tr>
+<td>Target <code>statwt</code> (<code>spw=3~8</code> / all)</td>
+<td style="text-align: right;"><code>675.7 s</code> (<code>spw=3~8</code>, M4)</td>
+<td style="text-align: right;"><code>33.55 s</code> (all spws)</td>
+<td style="text-align: right;"><code>35.10 s</code> (all spws; <code>7.14 s</code> <code>spw=3~8</code>)</td>
+<td style="text-align: right;">—</td>
+</tr>
+<tr>
+<td><code>tclean</code> <code>3C129_initial_clean</code> (4860², w128, 20k iters)</td>
+<td style="text-align: right;"><code>~9,200 s</code> (golden Linux)</td>
+<td style="text-align: right;"><code>370.17 s</code></td>
+<td style="text-align: right;"><code>391.18 s</code> (CPU <code>261.57 s</code>)</td>
+<td style="text-align: right;">—</td>
+</tr>
+<tr>
+<td><code>tclean</code> <code>3C129_clean_sc0</code> (4860², w128, 20k iters)</td>
+<td style="text-align: right;"><code>~8,500 s</code> (golden Linux)</td>
+<td style="text-align: right;"><code>362.07 s</code></td>
+<td style="text-align: right;"><code>361.48 s</code> (CPU <code>270.99 s</code>)</td>
+<td style="text-align: right;">—</td>
+</tr>
+<tr>
+<td>Full 48-call guide wall time</td>
+<td style="text-align: right;"><code>~5.8 h</code> (golden Linux)</td>
+<td style="text-align: right;"><code>1,014.11 s</code> (16.9 min)</td>
+<td style="text-align: right;"><code>~1,035 s</code> (est. +20.4 s for full-plane FFT refreshes)</td>
+<td style="text-align: right;"><code>2,427.90 s</code> (<code>FP = 17.30 GB</code>, <code>sw = 0</code>, <code>spills = 0</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>On matched inputs, adding the exact full-plane FFT residual refresh in
+<code>Taylor::finalize</code> changes the combined two-<code>tclean</code> wall time by only
+<code>+20.4 s</code> (<code>752.66 s</code> vs <code>732.24 s</code>, <code>+2.8%</code>) while keeping peak working
+memory strictly within <code>Taylor::working_bytes_prepared</code> (<code>0</code> extra
+reservation for <code>scales = [0, 20, 30]</code>).</p>
+<h2 id="11-targeted-controls-retained">1.1 targeted controls (retained)<a class="headerlink" href="#11-targeted-controls-retained" title="Permanent link">&para;</a></h2>
+<h3 id="calibration-on-common-data-scan-3-subset">Calibration on common data (scan 3 subset)<a class="headerlink" href="#calibration-on-common-data-scan-3-subset" title="Permanent link">&para;</a></h3>
 <p>Use the 337,932 rows of scan 3 in windows 2, 5, 9, 11, 14 and 15.
 Use the CASA flags saved before the first <code>applycal</code> for G0 and before
 the second for K1, B1 and G1. Restore the input weights from SIGMA,
@@ -840,7 +1481,7 @@ or real delays on the common unflagged cells.</p>
   includes that centroid with its spectral weight. The native path
   formerly dropped these baselines from the timestamp calculation.</li>
 </ul>
-<h2 id="median-smoothing-on-common-gains">Median smoothing on common gains<a class="headerlink" href="#median-smoothing-on-common-gains" title="Permanent link">&para;</a></h2>
+<h3 id="median-smoothing-on-common-gains">Median smoothing on common gains<a class="headerlink" href="#median-smoothing-on-common-gains" title="Permanent link">&para;</a></h3>
 <p>On identical G1 input in window 15, <code>smoothcal(smoothtype='median',
 smoothtime=3600)</code> initially differed from CASA by up to 0.003122
 normalized RMS. CASA's <code>CTGlobals.cc</code> calls <code>median(p(mask), false)</code>.
@@ -855,7 +1496,7 @@ smoothing with both engines on each of five G1 inputs from the flag
 and prior substitutions gives identical flags and zero normalized RMS
 on the common unflagged gains. This isolates smoothing from differences
 already present in its inputs.</p>
-<h2 id="a-large-weight-difference-on-the-calibrator">A large weight difference on the calibrator<a class="headerlink" href="#a-large-weight-difference-on-the-calibrator" title="Permanent link">&para;</a></h2>
+<h3 id="a-large-weight-difference-on-the-calibrator">A large weight difference on the calibrator<a class="headerlink" href="#a-large-weight-difference-on-the-calibrator" title="Permanent link">&para;</a></h3>
 <p>For antenna 25's XX autocorrelation at MS time 4931794827 s, window 15,
 both reductions leave 76 channels usable. The calibrated weight is
 7,576.25 in CASA and 951,327.13 in the native run. This is on 3C147,
@@ -876,7 +1517,7 @@ relative weight error on the full smoothed measurement set.</p>
    table as well gives the same large weight. This reproduces the
    amplification in CASA without changing its calibration arithmetic.</li>
 </ol>
-<h2 id="separating-weights-from-imaging">Separating weights from imaging<a class="headerlink" href="#separating-weights-from-imaging" title="Permanent link">&para;</a></h2>
+<h3 id="separating-weights-from-imaging">Separating weights from imaging<a class="headerlink" href="#separating-weights-from-imaging" title="Permanent link">&para;</a></h3>
 <p>On the first 30 target integrations in windows 3 and 6, start from the
 pre-<code>statwt</code> flags and the same DATA column without a corrected column.
 <code>statwt(datacolumn='data', timebin=30)</code> agrees exactly on all 90,720

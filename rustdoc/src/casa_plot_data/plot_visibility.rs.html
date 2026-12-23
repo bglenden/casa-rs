@@ -321,7 +321,7 @@
 <a href=#321 id=321 data-nosnippet>321</a>        <span class="kw">let </span>values = table
 <a href=#322 id=322 data-nosnippet>322</a>            .column_accessor(column)
 <a href=#323 id=323 data-nosnippet>323</a>            .map_err(|error| error.to_string())<span class="question-mark">?
-<a href=#324 id=324 data-nosnippet>324</a>            </span>.array_cells_owned(row_indices)
+<a href=#324 id=324 data-nosnippet>324</a>            </span>.array_cells_owned_uncached(row_indices)
 <a href=#325 id=325 data-nosnippet>325</a>            .map_err(|error| error.to_string())<span class="question-mark">?</span>;
 <a href=#326 id=326 data-nosnippet>326</a>        <span class="prelude-val">Ok</span>(<span class="self">Self </span>{ column, values })
 <a href=#327 id=327 data-nosnippet>327</a>    }

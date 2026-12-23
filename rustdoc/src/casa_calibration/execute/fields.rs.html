@@ -243,94 +243,85 @@
 <a href=#243 id=243 data-nosnippet>243</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(solution) = solution <span class="kw">else </span>{
 <a href=#244 id=244 data-nosnippet>244</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(table.missing_grids.get(<span class="kw-2">&amp;</span>window).cloned().map(pinned));
 <a href=#245 id=245 data-nosnippet>245</a>    };
-<a href=#246 id=246 data-nosnippet>246</a>    <span class="kw">let </span>shape = IxDyn(<span class="kw-2">&amp;</span>[solution.receptors, solution.channels]);
-<a href=#247 id=247 data-nosnippet>247</a>    <span class="kw">let </span>values =
-<a href=#248 id=248 data-nosnippet>248</a>        ArrayD::from_shape_vec(shape.clone(), solution.values).expect(<span class="string">"time grid dimensions"</span>);
-<a href=#249 id=249 data-nosnippet>249</a>    <span class="kw">let </span>flags = ArrayD::from_shape_vec(shape, solution.flags).expect(<span class="string">"time flag dimensions"</span>);
-<a href=#250 id=250 data-nosnippet>250</a>    <span class="kw">let </span>raw = Arc::new(CalibrationGrid::Complex(GainGrid {
-<a href=#251 id=251 data-nosnippet>251</a>        receptor_count: solution.receptors,
-<a href=#252 id=252 data-nosnippet>252</a>        channel_count: solution.channels,
-<a href=#253 id=253 data-nosnippet>253</a>        values,
-<a href=#254 id=254 data-nosnippet>254</a>        flags,
-<a href=#255 id=255 data-nosnippet>255</a>    }));
-<a href=#256 id=256 data-nosnippet>256</a>    physical_grid(<span class="kw-2">&amp;</span>table.path, table.time_parameter_family, raw).map(|grid| {
-<a href=#257 id=257 data-nosnippet>257</a>        <span class="prelude-val">Some</span>(GridAtTime {
-<a href=#258 id=258 data-nosnippet>258</a>            grid,
-<a href=#259 id=259 data-nosnippet>259</a>            interpolated: <span class="bool-val">true</span>,
-<a href=#260 id=260 data-nosnippet>260</a>        })
-<a href=#261 id=261 data-nosnippet>261</a>    })
-<a href=#262 id=262 data-nosnippet>262</a>}
-<a href=#263 id=263 data-nosnippet>263</a>
-<a href=#264 id=264 data-nosnippet>264</a><span class="doccomment">/// FPARAM interpolation operates on coefficients, not on their geometry-dependent gains.
-<a href=#265 id=265 data-nosnippet>265</a></span><span class="kw">fn </span>physical_grid(
-<a href=#266 id=266 data-nosnippet>266</a>    path: <span class="kw-2">&amp;</span>Path,
-<a href=#267 id=267 data-nosnippet>267</a>    family: <span class="prelude-ty">Option</span>&lt;TimeParameterFamily&gt;,
-<a href=#268 id=268 data-nosnippet>268</a>    raw: Arc&lt;CalibrationGrid&gt;,
-<a href=#269 id=269 data-nosnippet>269</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;CalibrationGrid&gt;, ApplyExecutionError&gt; {
-<a href=#270 id=270 data-nosnippet>270</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(family) = family <span class="kw">else </span>{
-<a href=#271 id=271 data-nosnippet>271</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(raw);
-<a href=#272 id=272 data-nosnippet>272</a>    };
-<a href=#273 id=273 data-nosnippet>273</a>    <span class="kw">if </span><span class="macro">matches!</span>(
-<a href=#274 id=274 data-nosnippet>274</a>        family,
-<a href=#275 id=275 data-nosnippet>275</a>        TimeParameterFamily::Tsys
-<a href=#276 id=276 data-nosnippet>276</a>            | TimeParameterFamily::Sky
-<a href=#277 id=277 data-nosnippet>277</a>            | TimeParameterFamily::PositionAngle
-<a href=#278 id=278 data-nosnippet>278</a>            | TimeParameterFamily::Tec
-<a href=#279 id=279 data-nosnippet>279</a>    ) {
-<a href=#280 id=280 data-nosnippet>280</a>        <span class="comment">// These coefficients require real interpolation in both dimensions.
-<a href=#281 id=281 data-nosnippet>281</a>        </span><span class="kw">return </span><span class="prelude-val">Ok</span>(raw);
+<a href=#246 id=246 data-nosnippet>246</a>    <span class="kw">let </span>raw = Arc::new(CalibrationGrid::Complex(solution.into_gain_grid()));
+<a href=#247 id=247 data-nosnippet>247</a>    physical_grid(<span class="kw-2">&amp;</span>table.path, table.time_parameter_family, raw).map(|grid| {
+<a href=#248 id=248 data-nosnippet>248</a>        <span class="prelude-val">Some</span>(GridAtTime {
+<a href=#249 id=249 data-nosnippet>249</a>            grid,
+<a href=#250 id=250 data-nosnippet>250</a>            interpolated: <span class="bool-val">true</span>,
+<a href=#251 id=251 data-nosnippet>251</a>        })
+<a href=#252 id=252 data-nosnippet>252</a>    })
+<a href=#253 id=253 data-nosnippet>253</a>}
+<a href=#254 id=254 data-nosnippet>254</a>
+<a href=#255 id=255 data-nosnippet>255</a><span class="doccomment">/// FPARAM interpolation operates on coefficients, not on their geometry-dependent gains.
+<a href=#256 id=256 data-nosnippet>256</a></span><span class="kw">fn </span>physical_grid(
+<a href=#257 id=257 data-nosnippet>257</a>    path: <span class="kw-2">&amp;</span>Path,
+<a href=#258 id=258 data-nosnippet>258</a>    family: <span class="prelude-ty">Option</span>&lt;TimeParameterFamily&gt;,
+<a href=#259 id=259 data-nosnippet>259</a>    raw: Arc&lt;CalibrationGrid&gt;,
+<a href=#260 id=260 data-nosnippet>260</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;CalibrationGrid&gt;, ApplyExecutionError&gt; {
+<a href=#261 id=261 data-nosnippet>261</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(family) = family <span class="kw">else </span>{
+<a href=#262 id=262 data-nosnippet>262</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(raw);
+<a href=#263 id=263 data-nosnippet>263</a>    };
+<a href=#264 id=264 data-nosnippet>264</a>    <span class="kw">if </span><span class="macro">matches!</span>(
+<a href=#265 id=265 data-nosnippet>265</a>        family,
+<a href=#266 id=266 data-nosnippet>266</a>        TimeParameterFamily::Tsys
+<a href=#267 id=267 data-nosnippet>267</a>            | TimeParameterFamily::Sky
+<a href=#268 id=268 data-nosnippet>268</a>            | TimeParameterFamily::PositionAngle
+<a href=#269 id=269 data-nosnippet>269</a>            | TimeParameterFamily::Tec
+<a href=#270 id=270 data-nosnippet>270</a>    ) {
+<a href=#271 id=271 data-nosnippet>271</a>        <span class="comment">// These coefficients require real interpolation in both dimensions.
+<a href=#272 id=272 data-nosnippet>272</a>        </span><span class="kw">return </span><span class="prelude-val">Ok</span>(raw);
+<a href=#273 id=273 data-nosnippet>273</a>    }
+<a href=#274 id=274 data-nosnippet>274</a>    <span class="kw">let </span>CalibrationGrid::Complex(grid) = raw.as_ref() <span class="kw">else </span>{
+<a href=#275 id=275 data-nosnippet>275</a>        <span class="macro">unreachable!</span>(<span class="string">"real parameter carrier"</span>);
+<a href=#276 id=276 data-nosnippet>276</a>    };
+<a href=#277 id=277 data-nosnippet>277</a>    <span class="kw">if </span><span class="macro">matches!</span>(family, TimeParameterFamily::Fringe) {
+<a href=#278 id=278 data-nosnippet>278</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(Arc::new(CalibrationGrid::Fringe(grid.clone())));
+<a href=#279 id=279 data-nosnippet>279</a>    }
+<a href=#280 id=280 data-nosnippet>280</a>    <span class="kw">if </span><span class="macro">matches!</span>(family, TimeParameterFamily::SpectralOpacity) {
+<a href=#281 id=281 data-nosnippet>281</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(Arc::new(CalibrationGrid::SpectralOpacity(grid.clone())));
 <a href=#282 id=282 data-nosnippet>282</a>    }
-<a href=#283 id=283 data-nosnippet>283</a>    <span class="kw">let </span>CalibrationGrid::Complex(grid) = raw.as_ref() <span class="kw">else </span>{
-<a href=#284 id=284 data-nosnippet>284</a>        <span class="macro">unreachable!</span>(<span class="string">"real parameter carrier"</span>);
-<a href=#285 id=285 data-nosnippet>285</a>    };
-<a href=#286 id=286 data-nosnippet>286</a>    <span class="kw">if </span><span class="macro">matches!</span>(family, TimeParameterFamily::Fringe) {
-<a href=#287 id=287 data-nosnippet>287</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(Arc::new(CalibrationGrid::Fringe(grid.clone())));
-<a href=#288 id=288 data-nosnippet>288</a>    }
-<a href=#289 id=289 data-nosnippet>289</a>    <span class="kw">if </span><span class="macro">matches!</span>(family, TimeParameterFamily::SpectralOpacity) {
-<a href=#290 id=290 data-nosnippet>290</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(Arc::new(CalibrationGrid::SpectralOpacity(grid.clone())));
-<a href=#291 id=291 data-nosnippet>291</a>    }
-<a href=#292 id=292 data-nosnippet>292</a>    <span class="kw">let </span>values = ArrayValue::Float32(grid.values.mapv(|value| value.re));
-<a href=#293 id=293 data-nosnippet>293</a>    <span class="kw">let </span>flags = ArrayValue::Bool(grid.flags.clone());
-<a href=#294 id=294 data-nosnippet>294</a>    <span class="prelude-val">Ok</span>(Arc::new(<span class="kw">match </span>family {
-<a href=#295 id=295 data-nosnippet>295</a>        TimeParameterFamily::Delay =&gt; {
-<a href=#296 id=296 data-nosnippet>296</a>            CalibrationGrid::Delay(DelayGrid::from_arrays(path, <span class="kw-2">&amp;</span>values, <span class="kw-2">&amp;</span>flags)<span class="question-mark">?</span>)
+<a href=#283 id=283 data-nosnippet>283</a>    <span class="kw">let </span>values = ArrayValue::Float32(grid.values.mapv(|value| value.re));
+<a href=#284 id=284 data-nosnippet>284</a>    <span class="kw">let </span>flags = ArrayValue::Bool(grid.flags.clone());
+<a href=#285 id=285 data-nosnippet>285</a>    <span class="prelude-val">Ok</span>(Arc::new(<span class="kw">match </span>family {
+<a href=#286 id=286 data-nosnippet>286</a>        TimeParameterFamily::Delay =&gt; {
+<a href=#287 id=287 data-nosnippet>287</a>            CalibrationGrid::Delay(DelayGrid::from_arrays(path, <span class="kw-2">&amp;</span>values, <span class="kw-2">&amp;</span>flags)<span class="question-mark">?</span>)
+<a href=#288 id=288 data-nosnippet>288</a>        }
+<a href=#289 id=289 data-nosnippet>289</a>        TimeParameterFamily::Antpos =&gt; {
+<a href=#290 id=290 data-nosnippet>290</a>            CalibrationGrid::Antpos(AntposGrid::from_arrays(path, <span class="kw-2">&amp;</span>values, <span class="kw-2">&amp;</span>flags)<span class="question-mark">?</span>)
+<a href=#291 id=291 data-nosnippet>291</a>        }
+<a href=#292 id=292 data-nosnippet>292</a>        TimeParameterFamily::GainCurve { power } =&gt; {
+<a href=#293 id=293 data-nosnippet>293</a>            CalibrationGrid::GainCurve(GainCurveGrid::from_arrays(path, <span class="kw-2">&amp;</span>values, <span class="kw-2">&amp;</span>flags, power)<span class="question-mark">?</span>)
+<a href=#294 id=294 data-nosnippet>294</a>        }
+<a href=#295 id=295 data-nosnippet>295</a>        TimeParameterFamily::Opacity =&gt; {
+<a href=#296 id=296 data-nosnippet>296</a>            CalibrationGrid::Opacity(OpacityGrid::from_arrays(path, <span class="kw-2">&amp;</span>values, <span class="kw-2">&amp;</span>flags)<span class="question-mark">?</span>)
 <a href=#297 id=297 data-nosnippet>297</a>        }
-<a href=#298 id=298 data-nosnippet>298</a>        TimeParameterFamily::Antpos =&gt; {
-<a href=#299 id=299 data-nosnippet>299</a>            CalibrationGrid::Antpos(AntposGrid::from_arrays(path, <span class="kw-2">&amp;</span>values, <span class="kw-2">&amp;</span>flags)<span class="question-mark">?</span>)
-<a href=#300 id=300 data-nosnippet>300</a>        }
-<a href=#301 id=301 data-nosnippet>301</a>        TimeParameterFamily::GainCurve { power } =&gt; {
-<a href=#302 id=302 data-nosnippet>302</a>            CalibrationGrid::GainCurve(GainCurveGrid::from_arrays(path, <span class="kw-2">&amp;</span>values, <span class="kw-2">&amp;</span>flags, power)<span class="question-mark">?</span>)
-<a href=#303 id=303 data-nosnippet>303</a>        }
-<a href=#304 id=304 data-nosnippet>304</a>        TimeParameterFamily::Opacity =&gt; {
-<a href=#305 id=305 data-nosnippet>305</a>            CalibrationGrid::Opacity(OpacityGrid::from_arrays(path, <span class="kw-2">&amp;</span>values, <span class="kw-2">&amp;</span>flags)<span class="question-mark">?</span>)
-<a href=#306 id=306 data-nosnippet>306</a>        }
-<a href=#307 id=307 data-nosnippet>307</a>        TimeParameterFamily::Tsys
-<a href=#308 id=308 data-nosnippet>308</a>        | TimeParameterFamily::Sky
-<a href=#309 id=309 data-nosnippet>309</a>        | TimeParameterFamily::PositionAngle
-<a href=#310 id=310 data-nosnippet>310</a>        | TimeParameterFamily::Tec
-<a href=#311 id=311 data-nosnippet>311</a>        | TimeParameterFamily::Fringe
-<a href=#312 id=312 data-nosnippet>312</a>        | TimeParameterFamily::SpectralOpacity =&gt; {
-<a href=#313 id=313 data-nosnippet>313</a>            <span class="macro">unreachable!</span>(<span class="string">"coefficient uses the raw interpolated value"</span>)
-<a href=#314 id=314 data-nosnippet>314</a>        }
-<a href=#315 id=315 data-nosnippet>315</a>        TimeParameterFamily::SwitchedPower =&gt; CalibrationGrid::SwitchedPower(
-<a href=#316 id=316 data-nosnippet>316</a>            switched_power::SwitchedPowerGrid::from_grid(path, grid)<span class="question-mark">?</span>,
-<a href=#317 id=317 data-nosnippet>317</a>        ),
-<a href=#318 id=318 data-nosnippet>318</a>    }))
-<a href=#319 id=319 data-nosnippet>319</a>}
-<a href=#320 id=320 data-nosnippet>320</a>
-<a href=#321 id=321 data-nosnippet>321</a><span class="doccomment">/// A missing slice has unity effect with flags, retaining its partner's gain.
-<a href=#322 id=322 data-nosnippet>322</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>flagged(grid: <span class="kw-2">&amp;</span>CalibrationGrid) -&gt; Arc&lt;CalibrationGrid&gt; {
-<a href=#323 id=323 data-nosnippet>323</a>    <span class="kw">let </span><span class="kw-2">mut </span>grid = grid.clone();
-<a href=#324 id=324 data-nosnippet>324</a>    <span class="kw">match </span><span class="kw-2">&amp;mut </span>grid {
-<a href=#325 id=325 data-nosnippet>325</a>        CalibrationGrid::Complex(grid)
-<a href=#326 id=326 data-nosnippet>326</a>        | CalibrationGrid::Fringe(grid)
-<a href=#327 id=327 data-nosnippet>327</a>        | CalibrationGrid::SpectralOpacity(grid) =&gt; grid.flags.fill(<span class="bool-val">true</span>),
-<a href=#328 id=328 data-nosnippet>328</a>        CalibrationGrid::Delay(grid) =&gt; grid.flags.fill(<span class="bool-val">true</span>),
-<a href=#329 id=329 data-nosnippet>329</a>        CalibrationGrid::Antpos(grid) =&gt; grid.flagged = <span class="bool-val">true</span>,
-<a href=#330 id=330 data-nosnippet>330</a>        CalibrationGrid::GainCurve(grid) =&gt; grid.flags.fill(<span class="bool-val">true</span>),
-<a href=#331 id=331 data-nosnippet>331</a>        CalibrationGrid::Opacity(grid) =&gt; grid.flagged = <span class="bool-val">true</span>,
-<a href=#332 id=332 data-nosnippet>332</a>        CalibrationGrid::SwitchedPower(grid) =&gt; grid.flag_all(),
-<a href=#333 id=333 data-nosnippet>333</a>    }
-<a href=#334 id=334 data-nosnippet>334</a>    Arc::new(grid)
-<a href=#335 id=335 data-nosnippet>335</a>}
+<a href=#298 id=298 data-nosnippet>298</a>        TimeParameterFamily::Tsys
+<a href=#299 id=299 data-nosnippet>299</a>        | TimeParameterFamily::Sky
+<a href=#300 id=300 data-nosnippet>300</a>        | TimeParameterFamily::PositionAngle
+<a href=#301 id=301 data-nosnippet>301</a>        | TimeParameterFamily::Tec
+<a href=#302 id=302 data-nosnippet>302</a>        | TimeParameterFamily::Fringe
+<a href=#303 id=303 data-nosnippet>303</a>        | TimeParameterFamily::SpectralOpacity =&gt; {
+<a href=#304 id=304 data-nosnippet>304</a>            <span class="macro">unreachable!</span>(<span class="string">"coefficient uses the raw interpolated value"</span>)
+<a href=#305 id=305 data-nosnippet>305</a>        }
+<a href=#306 id=306 data-nosnippet>306</a>        TimeParameterFamily::SwitchedPower =&gt; CalibrationGrid::SwitchedPower(
+<a href=#307 id=307 data-nosnippet>307</a>            switched_power::SwitchedPowerGrid::from_grid(path, grid)<span class="question-mark">?</span>,
+<a href=#308 id=308 data-nosnippet>308</a>        ),
+<a href=#309 id=309 data-nosnippet>309</a>    }))
+<a href=#310 id=310 data-nosnippet>310</a>}
+<a href=#311 id=311 data-nosnippet>311</a>
+<a href=#312 id=312 data-nosnippet>312</a><span class="doccomment">/// A missing slice has unity effect with flags, retaining its partner's gain.
+<a href=#313 id=313 data-nosnippet>313</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>flagged(grid: <span class="kw-2">&amp;</span>CalibrationGrid) -&gt; Arc&lt;CalibrationGrid&gt; {
+<a href=#314 id=314 data-nosnippet>314</a>    <span class="kw">let </span><span class="kw-2">mut </span>grid = grid.clone();
+<a href=#315 id=315 data-nosnippet>315</a>    <span class="kw">match </span><span class="kw-2">&amp;mut </span>grid {
+<a href=#316 id=316 data-nosnippet>316</a>        CalibrationGrid::Complex(grid)
+<a href=#317 id=317 data-nosnippet>317</a>        | CalibrationGrid::Fringe(grid)
+<a href=#318 id=318 data-nosnippet>318</a>        | CalibrationGrid::SpectralOpacity(grid) =&gt; grid.flags.fill(<span class="bool-val">true</span>),
+<a href=#319 id=319 data-nosnippet>319</a>        CalibrationGrid::Delay(grid) =&gt; grid.flags.fill(<span class="bool-val">true</span>),
+<a href=#320 id=320 data-nosnippet>320</a>        CalibrationGrid::Antpos(grid) =&gt; grid.flagged = <span class="bool-val">true</span>,
+<a href=#321 id=321 data-nosnippet>321</a>        CalibrationGrid::GainCurve(grid) =&gt; grid.flags.fill(<span class="bool-val">true</span>),
+<a href=#322 id=322 data-nosnippet>322</a>        CalibrationGrid::Opacity(grid) =&gt; grid.flagged = <span class="bool-val">true</span>,
+<a href=#323 id=323 data-nosnippet>323</a>        CalibrationGrid::SwitchedPower(grid) =&gt; grid.flag_all(),
+<a href=#324 id=324 data-nosnippet>324</a>    }
+<a href=#325 id=325 data-nosnippet>325</a>    Arc::new(grid)
+<a href=#326 id=326 data-nosnippet>326</a>}
 </code></pre></div></section></main></body></html>

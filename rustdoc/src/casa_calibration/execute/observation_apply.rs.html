@@ -7,7 +7,7 @@
 <a href=#7 id=7 data-nosnippet>7</a>
 <a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span>casa_core::cancellation::Cancellation;
 <a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span>casa_core::measures::MjdHighPrec;
-<a href=#10 id=10 data-nosnippet>10</a><span class="kw">use </span>casa_core::{ArrayValue, Complex32, ScalarValue};
+<a href=#10 id=10 data-nosnippet>10</a><span class="kw">use </span>casa_core::{Complex32, ScalarValue};
 <a href=#11 id=11 data-nosnippet>11</a><span class="kw">use </span>casa_ms::MsError;
 <a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span>casa_ms::observation_io::{
 <a href=#13 id=13 data-nosnippet>13</a>    CalibrationObservation, OpenOptions, open_update, with_calibration_observation,
@@ -18,11 +18,11 @@
 <a href=#18 id=18 data-nosnippet>18</a>    WeightRequest, WritableRole,
 <a href=#19 id=19 data-nosnippet>19</a>};
 <a href=#20 id=20 data-nosnippet>20</a><span class="kw">use </span>casa_tables::{Table, TableOptions};
-<a href=#21 id=21 data-nosnippet>21</a><span class="kw">use </span>ndarray::{Array3, ArrayD, ArrayView2, IxDyn, ShapeBuilder, s};
+<a href=#21 id=21 data-nosnippet>21</a><span class="kw">use </span>ndarray::{Array3, ArrayView2, s};
 <a href=#22 id=22 data-nosnippet>22</a>
 <a href=#23 id=23 data-nosnippet>23</a><span class="kw">use super</span>::{
 <a href=#24 id=24 data-nosnippet>24</a>    ApplyChain, ApplyExecutionError, ApplyExecutionOptions, ApplyExecutionReport,
-<a href=#25 id=25 data-nosnippet>25</a>    ApplyExecutionTimings, RowGeometryCache, availability, row_apply, row_inputs,
+<a href=#25 id=25 data-nosnippet>25</a>    ApplyExecutionTimings, RowGeometryCache, availability, chunk_batch, row_apply,
 <a href=#26 id=26 data-nosnippet>26</a>};
 <a href=#27 id=27 data-nosnippet>27</a><span class="kw">use </span><span class="kw">crate</span>::observation_identities::validate_msv4_subtable_identities;
 <a href=#28 id=28 data-nosnippet>28</a><span class="kw">use </span><span class="kw">crate</span>::plan::{
@@ -631,167 +631,198 @@
 <a href=#631 id=631 data-nosnippet>631</a>        .apply_mode
 <a href=#632 id=632 data-nosnippet>632</a>        .writes_flags()
 <a href=#633 id=633 data-nosnippet>633</a>        .then(|| Array3::&lt;bool&gt;::from_elem(shape, <span class="bool-val">false</span>));
-<a href=#634 id=634 data-nosnippet>634</a>    <span class="kw">let </span><span class="kw-2">mut </span>out_weights = any_calwt.then(|| weights.to_owned());
-<a href=#635 id=635 data-nosnippet>635</a>
-<a href=#636 id=636 data-nosnippet>636</a>    <span class="kw">let </span>per_time = batch.samples_per_time().max(<span class="number">1</span>);
-<a href=#637 id=637 data-nosnippet>637</a>    <span class="kw">let </span><span class="kw-2">mut </span>batch_had_write = <span class="bool-val">false</span>;
-<a href=#638 id=638 data-nosnippet>638</a>    <span class="kw">for </span>time_index <span class="kw">in </span><span class="number">0</span>..batch.times() {
-<a href=#639 id=639 data-nosnippet>639</a>        <span class="kw">let </span>scan_id = batch.scan.map(|scans| scans[time_index]);
-<a href=#640 id=640 data-nosnippet>640</a>        <span class="kw">if </span>!selection.holds_scan(scan_id) {
-<a href=#641 id=641 data-nosnippet>641</a>            <span class="kw">continue</span>;
-<a href=#642 id=642 data-nosnippet>642</a>        }
-<a href=#643 id=643 data-nosnippet>643</a>        <span class="kw">for </span>baseline_offset <span class="kw">in </span><span class="number">0</span>..batch.baselines.len() {
-<a href=#644 id=644 data-nosnippet>644</a>            <span class="kw">let </span>sample = time_index * per_time + baseline_offset;
-<a href=#645 id=645 data-nosnippet>645</a>            <span class="kw">if </span>!sample_is_occupied(weights, sample) {
-<a href=#646 id=646 data-nosnippet>646</a>                <span class="kw">continue</span>;
-<a href=#647 id=647 data-nosnippet>647</a>            }
-<a href=#648 id=648 data-nosnippet>648</a>            <span class="kw">let </span>row = <span class="kw-2">&amp;</span>plan.selected_rows[<span class="kw-2">*</span>row_cursor];
-<a href=#649 id=649 data-nosnippet>649</a>            <span class="kw-2">*</span>row_cursor += <span class="number">1</span>;
-<a href=#650 id=650 data-nosnippet>650</a>
-<a href=#651 id=651 data-nosnippet>651</a>            <span class="kw">if </span>!availability::available(row, plan) {
-<a href=#652 id=652 data-nosnippet>652</a>                <span class="kw">if </span>strict &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(set) = set_flags.as_mut() {
-<a href=#653 id=653 data-nosnippet>653</a>                    <span class="kw">let </span><span class="kw-2">mut </span>changed = <span class="number">0usize</span>;
-<a href=#654 id=654 data-nosnippet>654</a>                    <span class="kw">let </span><span class="kw-2">mut </span>all_flagged = <span class="bool-val">true</span>;
-<a href=#655 id=655 data-nosnippet>655</a>                    <span class="kw">for </span>chan <span class="kw">in </span><span class="number">0</span>..n_chan {
-<a href=#656 id=656 data-nosnippet>656</a>                        <span class="kw">for </span>corr <span class="kw">in </span><span class="number">0</span>..n_corr {
-<a href=#657 id=657 data-nosnippet>657</a>                            <span class="kw">if </span>!flags[[sample, chan, corr]] {
-<a href=#658 id=658 data-nosnippet>658</a>                                set[[sample, chan, corr]] = <span class="bool-val">true</span>;
-<a href=#659 id=659 data-nosnippet>659</a>                                changed += <span class="number">1</span>;
-<a href=#660 id=660 data-nosnippet>660</a>                            }
-<a href=#661 id=661 data-nosnippet>661</a>                            all_flagged &amp;= <span class="bool-val">true</span>;
-<a href=#662 id=662 data-nosnippet>662</a>                        }
-<a href=#663 id=663 data-nosnippet>663</a>                    }
-<a href=#664 id=664 data-nosnippet>664</a>                    stats.flagged_sample_count += changed;
-<a href=#665 id=665 data-nosnippet>665</a>                    <span class="kw">if </span>changed &gt; <span class="number">0 </span>&amp;&amp; all_flagged {
-<a href=#666 id=666 data-nosnippet>666</a>                        stats.flagged_row_count += <span class="number">1</span>;
-<a href=#667 id=667 data-nosnippet>667</a>                    }
-<a href=#668 id=668 data-nosnippet>668</a>                    stats.updated_row_count += <span class="number">1</span>;
-<a href=#669 id=669 data-nosnippet>669</a>                    batch_had_write = <span class="bool-val">true</span>;
-<a href=#670 id=670 data-nosnippet>670</a>                }
-<a href=#671 id=671 data-nosnippet>671</a>                <span class="kw">continue</span>;
-<a href=#672 id=672 data-nosnippet>672</a>            }
-<a href=#673 id=673 data-nosnippet>673</a>
-<a href=#674 id=674 data-nosnippet>674</a>            <span class="kw">let </span>data_f = transpose_2d_to_fortran(values.slice(<span class="macro">s!</span>[sample, .., ..]));
-<a href=#675 id=675 data-nosnippet>675</a>            <span class="kw">let </span>flags_f = transpose_2d_to_fortran(flags.slice(<span class="macro">s!</span>[sample, .., ..]));
-<a href=#676 id=676 data-nosnippet>676</a>            <span class="kw">let </span>ws_f = transpose_2d_to_fortran(weights.slice(<span class="macro">s!</span>[sample, .., ..]));
-<a href=#677 id=677 data-nosnippet>677</a>            <span class="kw">let </span>summary_w = summarize_corr_weights(<span class="kw-2">&amp;</span>ws_f, n_corr, n_chan);
-<a href=#678 id=678 data-nosnippet>678</a>            <span class="kw">let </span>data_val = ArrayValue::Complex32(data_f);
-<a href=#679 id=679 data-nosnippet>679</a>            <span class="kw">let </span>flag_val = ArrayValue::Bool(flags_f);
-<a href=#680 id=680 data-nosnippet>680</a>            <span class="kw">let </span>weight_val = ArrayValue::Float32(summary_w);
-<a href=#681 id=681 data-nosnippet>681</a>            <span class="kw">let </span>ws_val = ArrayValue::Float32(ws_f);
+<a href=#634 id=634 data-nosnippet>634</a>    <span class="kw">let </span><span class="kw-2">mut </span>out_weights = any_calwt.then(|| {
+<a href=#635 id=635 data-nosnippet>635</a>        <span class="kw">if </span>weights.is_standard_layout() {
+<a href=#636 id=636 data-nosnippet>636</a>            weights.to_owned()
+<a href=#637 id=637 data-nosnippet>637</a>        } <span class="kw">else </span>{
+<a href=#638 id=638 data-nosnippet>638</a>            weights.as_standard_layout().into_owned()
+<a href=#639 id=639 data-nosnippet>639</a>        }
+<a href=#640 id=640 data-nosnippet>640</a>    });
+<a href=#641 id=641 data-nosnippet>641</a>
+<a href=#642 id=642 data-nosnippet>642</a>    <span class="kw">let </span>step_meta = chunk_batch::build_step_meta(plan, chain, <span class="bool-val">false</span>, <span class="bool-val">false</span>);
+<a href=#643 id=643 data-nosnippet>643</a>    <span class="kw">let </span><span class="kw-2">mut </span>work = Vec::new();
+<a href=#644 id=644 data-nosnippet>644</a>    <span class="kw">let </span>per_time = batch.samples_per_time().max(<span class="number">1</span>);
+<a href=#645 id=645 data-nosnippet>645</a>    <span class="kw">let </span><span class="kw-2">mut </span>batch_had_write = <span class="bool-val">false</span>;
+<a href=#646 id=646 data-nosnippet>646</a>    <span class="kw">for </span>time_index <span class="kw">in </span><span class="number">0</span>..batch.times() {
+<a href=#647 id=647 data-nosnippet>647</a>        <span class="kw">let </span>scan_id = batch.scan.map(|scans| scans[time_index]);
+<a href=#648 id=648 data-nosnippet>648</a>        <span class="kw">if </span>!selection.holds_scan(scan_id) {
+<a href=#649 id=649 data-nosnippet>649</a>            <span class="kw">continue</span>;
+<a href=#650 id=650 data-nosnippet>650</a>        }
+<a href=#651 id=651 data-nosnippet>651</a>        <span class="kw">for </span>baseline_offset <span class="kw">in </span><span class="number">0</span>..batch.baselines.len() {
+<a href=#652 id=652 data-nosnippet>652</a>            <span class="kw">let </span>sample = time_index * per_time + baseline_offset;
+<a href=#653 id=653 data-nosnippet>653</a>            <span class="kw">if </span>!sample_is_occupied(weights, sample) {
+<a href=#654 id=654 data-nosnippet>654</a>                <span class="kw">continue</span>;
+<a href=#655 id=655 data-nosnippet>655</a>            }
+<a href=#656 id=656 data-nosnippet>656</a>            <span class="kw">let </span>row = <span class="kw-2">&amp;</span>plan.selected_rows[<span class="kw-2">*</span>row_cursor];
+<a href=#657 id=657 data-nosnippet>657</a>            <span class="kw-2">*</span>row_cursor += <span class="number">1</span>;
+<a href=#658 id=658 data-nosnippet>658</a>
+<a href=#659 id=659 data-nosnippet>659</a>            <span class="kw">if </span>!availability::available(row, plan) {
+<a href=#660 id=660 data-nosnippet>660</a>                <span class="kw">if </span>strict &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(set) = set_flags.as_mut() {
+<a href=#661 id=661 data-nosnippet>661</a>                    <span class="kw">let </span><span class="kw-2">mut </span>changed = <span class="number">0usize</span>;
+<a href=#662 id=662 data-nosnippet>662</a>                    <span class="kw">for </span>chan <span class="kw">in </span><span class="number">0</span>..n_chan {
+<a href=#663 id=663 data-nosnippet>663</a>                        <span class="kw">for </span>corr <span class="kw">in </span><span class="number">0</span>..n_corr {
+<a href=#664 id=664 data-nosnippet>664</a>                            <span class="kw">if </span>!flags[[sample, chan, corr]] {
+<a href=#665 id=665 data-nosnippet>665</a>                                set[[sample, chan, corr]] = <span class="bool-val">true</span>;
+<a href=#666 id=666 data-nosnippet>666</a>                                changed += <span class="number">1</span>;
+<a href=#667 id=667 data-nosnippet>667</a>                            }
+<a href=#668 id=668 data-nosnippet>668</a>                        }
+<a href=#669 id=669 data-nosnippet>669</a>                    }
+<a href=#670 id=670 data-nosnippet>670</a>                    stats.flagged_sample_count += changed;
+<a href=#671 id=671 data-nosnippet>671</a>                    <span class="kw">if </span>changed &gt; <span class="number">0 </span>{
+<a href=#672 id=672 data-nosnippet>672</a>                        stats.flagged_row_count += <span class="number">1</span>;
+<a href=#673 id=673 data-nosnippet>673</a>                    }
+<a href=#674 id=674 data-nosnippet>674</a>                    stats.updated_row_count += <span class="number">1</span>;
+<a href=#675 id=675 data-nosnippet>675</a>                    batch_had_write = <span class="bool-val">true</span>;
+<a href=#676 id=676 data-nosnippet>676</a>                }
+<a href=#677 id=677 data-nosnippet>677</a>                <span class="kw">continue</span>;
+<a href=#678 id=678 data-nosnippet>678</a>            }
+<a href=#679 id=679 data-nosnippet>679</a>            work.push((sample, row));
+<a href=#680 id=680 data-nosnippet>680</a>        }
+<a href=#681 id=681 data-nosnippet>681</a>    }
 <a href=#682 id=682 data-nosnippet>682</a>
-<a href=#683 id=683 data-nosnippet>683</a>            <span class="kw">let </span>result = row_apply::apply_row_all_channels(
-<a href=#684 id=684 data-nosnippet>684</a>                row,
-<a href=#685 id=685 data-nosnippet>685</a>                row_inputs::ExecutionRowInputs {
-<a href=#686 id=686 data-nosnippet>686</a>                    correlation_types: corr_codes,
-<a href=#687 id=687 data-nosnippet>687</a>                    data: <span class="kw-2">&amp;</span>data_val,
-<a href=#688 id=688 data-nosnippet>688</a>                    original_flags: <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>flag_val),
-<a href=#689 id=689 data-nosnippet>689</a>                    original_weight: <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>weight_val),
-<a href=#690 id=690 data-nosnippet>690</a>                    original_weight_spectrum: <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>ws_val),
-<a href=#691 id=691 data-nosnippet>691</a>                    has_weight_spectrum: any_calwt,
-<a href=#692 id=692 data-nosnippet>692</a>                    preserved_corrected_data: <span class="prelude-val">None</span>,
-<a href=#693 id=693 data-nosnippet>693</a>                    preserved_weight_spectrum: <span class="prelude-val">None</span>,
-<a href=#694 id=694 data-nosnippet>694</a>                    channel_grid: <span class="prelude-val">None</span>,
-<a href=#695 id=695 data-nosnippet>695</a>                    forward_model: <span class="bool-val">false</span>,
-<a href=#696 id=696 data-nosnippet>696</a>                    skip_unavailable_terms: <span class="bool-val">false</span>,
-<a href=#697 id=697 data-nosnippet>697</a>                    trial: <span class="bool-val">false</span>,
-<a href=#698 id=698 data-nosnippet>698</a>                    parang_calwt: <span class="bool-val">false</span>,
-<a href=#699 id=699 data-nosnippet>699</a>                },
-<a href=#700 id=700 data-nosnippet>700</a>                plan,
-<a href=#701 id=701 data-nosnippet>701</a>                chain,
-<a href=#702 id=702 data-nosnippet>702</a>                <span class="prelude-val">Some</span>(geometry_cache),
-<a href=#703 id=703 data-nosnippet>703</a>                <span class="prelude-val">None</span>,
-<a href=#704 id=704 data-nosnippet>704</a>                <span class="prelude-val">None</span>,
-<a href=#705 id=705 data-nosnippet>705</a>            )<span class="question-mark">?</span>;
-<a href=#706 id=706 data-nosnippet>706</a>
-<a href=#707 id=707 data-nosnippet>707</a>            <span class="kw">if let </span>(<span class="prelude-val">Some</span>(vis), <span class="prelude-val">Some</span>(written)) = (out_vis.as_mut(), written_mask.as_mut())
-<a href=#708 id=708 data-nosnippet>708</a>                &amp;&amp; <span class="kw">let </span>ArrayValue::Complex32(corrected) = result.corrected_data
-<a href=#709 id=709 data-nosnippet>709</a>            {
-<a href=#710 id=710 data-nosnippet>710</a>                <span class="kw">for </span>chan <span class="kw">in </span><span class="number">0</span>..n_chan {
-<a href=#711 id=711 data-nosnippet>711</a>                    <span class="kw">for </span>corr <span class="kw">in </span><span class="number">0</span>..n_corr {
-<a href=#712 id=712 data-nosnippet>712</a>                        vis[[sample, chan, corr]] = corrected[[corr, chan]];
-<a href=#713 id=713 data-nosnippet>713</a>                        written[[sample, chan, corr]] = <span class="bool-val">true</span>;
-<a href=#714 id=714 data-nosnippet>714</a>                    }
-<a href=#715 id=715 data-nosnippet>715</a>                }
-<a href=#716 id=716 data-nosnippet>716</a>            }
-<a href=#717 id=717 data-nosnippet>717</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(set) = set_flags.as_mut()
-<a href=#718 id=718 data-nosnippet>718</a>                &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(ArrayValue::Bool(updated)) = result.updated_flags
-<a href=#719 id=719 data-nosnippet>719</a>            {
-<a href=#720 id=720 data-nosnippet>720</a>                <span class="kw">for </span>chan <span class="kw">in </span><span class="number">0</span>..n_chan {
-<a href=#721 id=721 data-nosnippet>721</a>                    <span class="kw">for </span>corr <span class="kw">in </span><span class="number">0</span>..n_corr {
-<a href=#722 id=722 data-nosnippet>722</a>                        <span class="kw">if </span>updated[[corr, chan]] &amp;&amp; !flags[[sample, chan, corr]] {
-<a href=#723 id=723 data-nosnippet>723</a>                            set[[sample, chan, corr]] = <span class="bool-val">true</span>;
-<a href=#724 id=724 data-nosnippet>724</a>                        }
-<a href=#725 id=725 data-nosnippet>725</a>                    }
-<a href=#726 id=726 data-nosnippet>726</a>                }
-<a href=#727 id=727 data-nosnippet>727</a>                <span class="kw">if </span>result.row_became_fully_flagged {
-<a href=#728 id=728 data-nosnippet>728</a>                    stats.flagged_row_count += <span class="number">1</span>;
-<a href=#729 id=729 data-nosnippet>729</a>                }
-<a href=#730 id=730 data-nosnippet>730</a>                stats.flagged_sample_count += result.newly_flagged_samples;
-<a href=#731 id=731 data-nosnippet>731</a>            }
-<a href=#732 id=732 data-nosnippet>732</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(w_out) = out_weights.as_mut()
-<a href=#733 id=733 data-nosnippet>733</a>                &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(ArrayValue::Float32(updated_ws)) = result.updated_weight_spectrum
-<a href=#734 id=734 data-nosnippet>734</a>            {
-<a href=#735 id=735 data-nosnippet>735</a>                <span class="kw">for </span>chan <span class="kw">in </span><span class="number">0</span>..n_chan {
-<a href=#736 id=736 data-nosnippet>736</a>                    <span class="kw">for </span>corr <span class="kw">in </span><span class="number">0</span>..n_corr {
-<a href=#737 id=737 data-nosnippet>737</a>                        w_out[[sample, chan, corr]] = updated_ws[[corr, chan]];
-<a href=#738 id=738 data-nosnippet>738</a>                    }
-<a href=#739 id=739 data-nosnippet>739</a>                }
-<a href=#740 id=740 data-nosnippet>740</a>            }
-<a href=#741 id=741 data-nosnippet>741</a>            stats.updated_row_count += <span class="number">1</span>;
-<a href=#742 id=742 data-nosnippet>742</a>            batch_had_write = <span class="bool-val">true</span>;
-<a href=#743 id=743 data-nosnippet>743</a>        }
-<a href=#744 id=744 data-nosnippet>744</a>    }
-<a href=#745 id=745 data-nosnippet>745</a>
-<a href=#746 id=746 data-nosnippet>746</a>    <span class="kw">if </span>!batch_had_write || n_samples == <span class="number">0 </span>{
-<a href=#747 id=747 data-nosnippet>747</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#748 id=748 data-nosnippet>748</a>    }
-<a href=#749 id=749 data-nosnippet>749</a>    <span class="kw">let </span><span class="kw-2">mut </span>patches = Vec::with_capacity(targets.len());
-<a href=#750 id=750 data-nosnippet>750</a>    <span class="kw">for </span>target <span class="kw">in </span>targets {
-<a href=#751 id=751 data-nosnippet>751</a>        <span class="kw">match </span>target.role {
-<a href=#752 id=752 data-nosnippet>752</a>            WritableRole::Visibilities =&gt; patches.push(PatchValues::Visibilities {
-<a href=#753 id=753 data-nosnippet>753</a>                values: out_vis.as_ref().expect(<span class="string">"visibilities"</span>).view(),
-<a href=#754 id=754 data-nosnippet>754</a>                written: written_mask.as_ref().map(|mask| mask.view()),
-<a href=#755 id=755 data-nosnippet>755</a>            }),
-<a href=#756 id=756 data-nosnippet>756</a>            WritableRole::Flags =&gt; patches.push(PatchValues::Flags {
-<a href=#757 id=757 data-nosnippet>757</a>                set: set_flags.as_ref().map(|set| set.view()),
-<a href=#758 id=758 data-nosnippet>758</a>                clear: <span class="prelude-val">None</span>,
-<a href=#759 id=759 data-nosnippet>759</a>            }),
-<a href=#760 id=760 data-nosnippet>760</a>            WritableRole::Weights =&gt; patches.push(PatchValues::Weights {
-<a href=#761 id=761 data-nosnippet>761</a>                values: out_weights.as_ref().expect(<span class="string">"weights"</span>).view(),
-<a href=#762 id=762 data-nosnippet>762</a>                channels: WeightChannels::Delivered,
-<a href=#763 id=763 data-nosnippet>763</a>            }),
-<a href=#764 id=764 data-nosnippet>764</a>        }
-<a href=#765 id=765 data-nosnippet>765</a>    }
-<a href=#766 id=766 data-nosnippet>766</a>    updater.write(batch, <span class="kw-2">&amp;</span>patches).map_err(Box::new)<span class="question-mark">?</span>;
-<a href=#767 id=767 data-nosnippet>767</a>    <span class="prelude-val">Ok</span>(())
-<a href=#768 id=768 data-nosnippet>768</a>}
-<a href=#769 id=769 data-nosnippet>769</a>
-<a href=#770 id=770 data-nosnippet>770</a><span class="kw">fn </span>transpose_2d_to_fortran&lt;T: Copy&gt;(src: ArrayView2&lt;<span class="lifetime">'_</span>, T&gt;) -&gt; ArrayD&lt;T&gt; {
-<a href=#771 id=771 data-nosnippet>771</a>    <span class="kw">let </span>(n_chan, n_corr) = src.dim();
-<a href=#772 id=772 data-nosnippet>772</a>    <span class="kw">let </span><span class="kw-2">mut </span>out = Vec::with_capacity(n_chan * n_corr);
-<a href=#773 id=773 data-nosnippet>773</a>    <span class="kw">for </span>chan <span class="kw">in </span><span class="number">0</span>..n_chan {
-<a href=#774 id=774 data-nosnippet>774</a>        <span class="kw">for </span>corr <span class="kw">in </span><span class="number">0</span>..n_corr {
-<a href=#775 id=775 data-nosnippet>775</a>            out.push(src[[chan, corr]]);
+<a href=#683 id=683 data-nosnippet>683</a>    <span class="kw">let </span>cell_len = n_chan * n_corr;
+<a href=#684 id=684 data-nosnippet>684</a>    <span class="kw">if </span>!work.is_empty() &amp;&amp; n_chan &gt; <span class="number">0 </span>&amp;&amp; n_corr &gt; <span class="number">0 </span>{
+<a href=#685 id=685 data-nosnippet>685</a>        <span class="kw">let </span>std_values = values.as_slice();
+<a href=#686 id=686 data-nosnippet>686</a>        <span class="kw">let </span>std_flags = flags.as_slice();
+<a href=#687 id=687 data-nosnippet>687</a>        <span class="kw">let </span><span class="kw-2">mut </span>scratch = row_apply::RowScratch::default();
+<a href=#688 id=688 data-nosnippet>688</a>        <span class="kw">let </span><span class="kw-2">mut </span>chunk = chunk_batch::ChunkContext::new(chain.tables.len());
+<a href=#689 id=689 data-nosnippet>689</a>        <span class="kw">let </span><span class="kw-2">mut </span>data_buf = Vec::&lt;Complex32&gt;::new();
+<a href=#690 id=690 data-nosnippet>690</a>        <span class="kw">let </span><span class="kw-2">mut </span>flag_buf = Vec::&lt;bool&gt;::new();
+<a href=#691 id=691 data-nosnippet>691</a>        <span class="kw">let </span><span class="kw-2">mut </span>weight_buf = Vec::&lt;f32&gt;::new();
+<a href=#692 id=692 data-nosnippet>692</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>(sample, row) <span class="kw">in </span><span class="kw-2">&amp;</span>work {
+<a href=#693 id=693 data-nosnippet>693</a>            <span class="kw">let </span>off = sample * cell_len;
+<a href=#694 id=694 data-nosnippet>694</a>            <span class="kw">let </span>data_slice: <span class="kw-2">&amp;mut </span>[Complex32] = <span class="kw">if let </span><span class="prelude-val">Some</span>(vis) = out_vis.as_mut() {
+<a href=#695 id=695 data-nosnippet>695</a>                <span class="kw">let </span>dst = <span class="kw-2">&amp;mut </span>vis.as_slice_mut().expect(<span class="string">"Array3 C-order"</span>)[off..off + cell_len];
+<a href=#696 id=696 data-nosnippet>696</a>                <span class="kw">if let </span><span class="prelude-val">Some</span>(src) = std_values {
+<a href=#697 id=697 data-nosnippet>697</a>                    dst.copy_from_slice(<span class="kw-2">&amp;</span>src[off..off + cell_len]);
+<a href=#698 id=698 data-nosnippet>698</a>                } <span class="kw">else </span>{
+<a href=#699 id=699 data-nosnippet>699</a>                    transpose_2d_into_slice(values.slice(<span class="macro">s!</span>[sample, .., ..]), dst);
+<a href=#700 id=700 data-nosnippet>700</a>                }
+<a href=#701 id=701 data-nosnippet>701</a>                dst
+<a href=#702 id=702 data-nosnippet>702</a>            } <span class="kw">else </span>{
+<a href=#703 id=703 data-nosnippet>703</a>                data_buf.resize(cell_len, Complex32::new(<span class="number">0.0</span>, <span class="number">0.0</span>));
+<a href=#704 id=704 data-nosnippet>704</a>                <span class="kw">if let </span><span class="prelude-val">Some</span>(src) = std_values {
+<a href=#705 id=705 data-nosnippet>705</a>                    data_buf.copy_from_slice(<span class="kw-2">&amp;</span>src[off..off + cell_len]);
+<a href=#706 id=706 data-nosnippet>706</a>                } <span class="kw">else </span>{
+<a href=#707 id=707 data-nosnippet>707</a>                    transpose_2d_into_slice(values.slice(<span class="macro">s!</span>[sample, .., ..]), <span class="kw-2">&amp;mut </span>data_buf);
+<a href=#708 id=708 data-nosnippet>708</a>                }
+<a href=#709 id=709 data-nosnippet>709</a>                <span class="kw-2">&amp;mut </span>data_buf
+<a href=#710 id=710 data-nosnippet>710</a>            };
+<a href=#711 id=711 data-nosnippet>711</a>            <span class="kw">let </span>flag_slice = <span class="kw">if </span>set_flags.is_some() {
+<a href=#712 id=712 data-nosnippet>712</a>                flag_buf.resize(cell_len, <span class="bool-val">false</span>);
+<a href=#713 id=713 data-nosnippet>713</a>                <span class="kw">if let </span><span class="prelude-val">Some</span>(src) = std_flags {
+<a href=#714 id=714 data-nosnippet>714</a>                    flag_buf.copy_from_slice(<span class="kw-2">&amp;</span>src[off..off + cell_len]);
+<a href=#715 id=715 data-nosnippet>715</a>                } <span class="kw">else </span>{
+<a href=#716 id=716 data-nosnippet>716</a>                    transpose_2d_into_slice(flags.slice(<span class="macro">s!</span>[sample, .., ..]), <span class="kw-2">&amp;mut </span>flag_buf);
+<a href=#717 id=717 data-nosnippet>717</a>                }
+<a href=#718 id=718 data-nosnippet>718</a>                <span class="prelude-val">Some</span>(flag_buf.as_mut_slice())
+<a href=#719 id=719 data-nosnippet>719</a>            } <span class="kw">else </span>{
+<a href=#720 id=720 data-nosnippet>720</a>                <span class="prelude-val">None
+<a href=#721 id=721 data-nosnippet>721</a>            </span>};
+<a href=#722 id=722 data-nosnippet>722</a>            <span class="kw">let </span>(weight_slice, ws_slice) = <span class="kw">if let </span><span class="prelude-val">Some</span>(w_out) = out_weights.as_mut() {
+<a href=#723 id=723 data-nosnippet>723</a>                <span class="kw">let </span>dst = <span class="kw-2">&amp;mut </span>w_out.as_slice_mut().expect(<span class="string">"Array3 C-order"</span>)[off..off + cell_len];
+<a href=#724 id=724 data-nosnippet>724</a>                summarize_corr_weights_slice(dst, n_corr, n_chan, <span class="kw-2">&amp;mut </span>weight_buf);
+<a href=#725 id=725 data-nosnippet>725</a>                (<span class="prelude-val">Some</span>(weight_buf.as_mut_slice()), <span class="prelude-val">Some</span>(dst))
+<a href=#726 id=726 data-nosnippet>726</a>            } <span class="kw">else </span>{
+<a href=#727 id=727 data-nosnippet>727</a>                (<span class="prelude-val">None</span>, <span class="prelude-val">None</span>)
+<a href=#728 id=728 data-nosnippet>728</a>            };
+<a href=#729 id=729 data-nosnippet>729</a>            <span class="kw">let </span>(newly_flagged, row_fully_flagged) = chunk_batch::apply_packed_row_in_place(
+<a href=#730 id=730 data-nosnippet>730</a>                row,
+<a href=#731 id=731 data-nosnippet>731</a>                corr_codes,
+<a href=#732 id=732 data-nosnippet>732</a>                data_slice,
+<a href=#733 id=733 data-nosnippet>733</a>                flag_slice,
+<a href=#734 id=734 data-nosnippet>734</a>                weight_slice,
+<a href=#735 id=735 data-nosnippet>735</a>                ws_slice,
+<a href=#736 id=736 data-nosnippet>736</a>                any_calwt,
+<a href=#737 id=737 data-nosnippet>737</a>                any_calwt,
+<a href=#738 id=738 data-nosnippet>738</a>                plan,
+<a href=#739 id=739 data-nosnippet>739</a>                chain,
+<a href=#740 id=740 data-nosnippet>740</a>                <span class="kw-2">&amp;</span>step_meta,
+<a href=#741 id=741 data-nosnippet>741</a>                geometry_cache,
+<a href=#742 id=742 data-nosnippet>742</a>                <span class="kw-2">&amp;mut </span>scratch,
+<a href=#743 id=743 data-nosnippet>743</a>                <span class="kw-2">&amp;mut </span>chunk,
+<a href=#744 id=744 data-nosnippet>744</a>            )<span class="question-mark">?</span>;
+<a href=#745 id=745 data-nosnippet>745</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(written) = written_mask.as_mut() {
+<a href=#746 id=746 data-nosnippet>746</a>                written.as_slice_mut().expect(<span class="string">"Array3 C-order"</span>)[off..off + cell_len].fill(<span class="bool-val">true</span>);
+<a href=#747 id=747 data-nosnippet>747</a>            }
+<a href=#748 id=748 data-nosnippet>748</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(set) = set_flags.as_mut() {
+<a href=#749 id=749 data-nosnippet>749</a>                <span class="kw">if </span>newly_flagged &gt; <span class="number">0 </span>{
+<a href=#750 id=750 data-nosnippet>750</a>                    <span class="kw">let </span>set_slice =
+<a href=#751 id=751 data-nosnippet>751</a>                        <span class="kw-2">&amp;mut </span>set.as_slice_mut().expect(<span class="string">"Array3 C-order"</span>)[off..off + cell_len];
+<a href=#752 id=752 data-nosnippet>752</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(orig) = std_flags {
+<a href=#753 id=753 data-nosnippet>753</a>                        <span class="kw">for </span>k <span class="kw">in </span><span class="number">0</span>..cell_len {
+<a href=#754 id=754 data-nosnippet>754</a>                            <span class="kw">if </span>flag_buf[k] &amp;&amp; !orig[off + k] {
+<a href=#755 id=755 data-nosnippet>755</a>                                set_slice[k] = <span class="bool-val">true</span>;
+<a href=#756 id=756 data-nosnippet>756</a>                            }
+<a href=#757 id=757 data-nosnippet>757</a>                        }
+<a href=#758 id=758 data-nosnippet>758</a>                    } <span class="kw">else </span>{
+<a href=#759 id=759 data-nosnippet>759</a>                        <span class="kw">for </span>chan <span class="kw">in </span><span class="number">0</span>..n_chan {
+<a href=#760 id=760 data-nosnippet>760</a>                            <span class="kw">for </span>corr <span class="kw">in </span><span class="number">0</span>..n_corr {
+<a href=#761 id=761 data-nosnippet>761</a>                                <span class="kw">let </span>k = chan * n_corr + corr;
+<a href=#762 id=762 data-nosnippet>762</a>                                <span class="kw">if </span>flag_buf[k] &amp;&amp; !flags[[sample, chan, corr]] {
+<a href=#763 id=763 data-nosnippet>763</a>                                    set_slice[k] = <span class="bool-val">true</span>;
+<a href=#764 id=764 data-nosnippet>764</a>                                }
+<a href=#765 id=765 data-nosnippet>765</a>                            }
+<a href=#766 id=766 data-nosnippet>766</a>                        }
+<a href=#767 id=767 data-nosnippet>767</a>                    }
+<a href=#768 id=768 data-nosnippet>768</a>                }
+<a href=#769 id=769 data-nosnippet>769</a>                <span class="kw">if </span>row_fully_flagged {
+<a href=#770 id=770 data-nosnippet>770</a>                    stats.flagged_row_count += <span class="number">1</span>;
+<a href=#771 id=771 data-nosnippet>771</a>                }
+<a href=#772 id=772 data-nosnippet>772</a>                stats.flagged_sample_count += newly_flagged;
+<a href=#773 id=773 data-nosnippet>773</a>            }
+<a href=#774 id=774 data-nosnippet>774</a>            stats.updated_row_count += <span class="number">1</span>;
+<a href=#775 id=775 data-nosnippet>775</a>            batch_had_write = <span class="bool-val">true</span>;
 <a href=#776 id=776 data-nosnippet>776</a>        }
 <a href=#777 id=777 data-nosnippet>777</a>    }
-<a href=#778 id=778 data-nosnippet>778</a>    ArrayD::from_shape_vec(IxDyn(<span class="kw-2">&amp;</span>[n_corr, n_chan]).f(), out)
-<a href=#779 id=779 data-nosnippet>779</a>        .expect(<span class="string">"transposed Fortran array shape matches"</span>)
-<a href=#780 id=780 data-nosnippet>780</a>}
-<a href=#781 id=781 data-nosnippet>781</a>
-<a href=#782 id=782 data-nosnippet>782</a><span class="kw">fn </span>summarize_corr_weights(ws: <span class="kw-2">&amp;</span>ArrayD&lt;f32&gt;, n_corr: usize, n_chan: usize) -&gt; ArrayD&lt;f32&gt; {
-<a href=#783 id=783 data-nosnippet>783</a>    <span class="kw">let </span><span class="kw-2">mut </span>summary = Vec::with_capacity(n_corr);
-<a href=#784 id=784 data-nosnippet>784</a>    <span class="kw">for </span>corr <span class="kw">in </span><span class="number">0</span>..n_corr {
-<a href=#785 id=785 data-nosnippet>785</a>        <span class="kw">let </span><span class="kw-2">mut </span>chosen = <span class="number">1.0_f32</span>;
-<a href=#786 id=786 data-nosnippet>786</a>        <span class="kw">for </span>chan <span class="kw">in </span><span class="number">0</span>..n_chan {
-<a href=#787 id=787 data-nosnippet>787</a>            <span class="kw">let </span>value = ws[[corr, chan]];
-<a href=#788 id=788 data-nosnippet>788</a>            <span class="kw">if </span>value.is_finite() {
-<a href=#789 id=789 data-nosnippet>789</a>                chosen = value;
-<a href=#790 id=790 data-nosnippet>790</a>                <span class="kw">break</span>;
-<a href=#791 id=791 data-nosnippet>791</a>            }
-<a href=#792 id=792 data-nosnippet>792</a>        }
-<a href=#793 id=793 data-nosnippet>793</a>        summary.push(chosen);
-<a href=#794 id=794 data-nosnippet>794</a>    }
-<a href=#795 id=795 data-nosnippet>795</a>    ArrayD::from_shape_vec(IxDyn(<span class="kw-2">&amp;</span>[n_corr]).f(), summary).expect(<span class="string">"1D weight summary shape matches"</span>)
-<a href=#796 id=796 data-nosnippet>796</a>}
+<a href=#778 id=778 data-nosnippet>778</a>
+<a href=#779 id=779 data-nosnippet>779</a>    <span class="kw">if </span>!batch_had_write || n_samples == <span class="number">0 </span>{
+<a href=#780 id=780 data-nosnippet>780</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#781 id=781 data-nosnippet>781</a>    }
+<a href=#782 id=782 data-nosnippet>782</a>    <span class="kw">let </span><span class="kw-2">mut </span>patches = Vec::with_capacity(targets.len());
+<a href=#783 id=783 data-nosnippet>783</a>    <span class="kw">for </span>target <span class="kw">in </span>targets {
+<a href=#784 id=784 data-nosnippet>784</a>        <span class="kw">match </span>target.role {
+<a href=#785 id=785 data-nosnippet>785</a>            WritableRole::Visibilities =&gt; patches.push(PatchValues::Visibilities {
+<a href=#786 id=786 data-nosnippet>786</a>                values: out_vis.as_ref().expect(<span class="string">"visibilities"</span>).view(),
+<a href=#787 id=787 data-nosnippet>787</a>                written: written_mask.as_ref().map(|mask| mask.view()),
+<a href=#788 id=788 data-nosnippet>788</a>            }),
+<a href=#789 id=789 data-nosnippet>789</a>            WritableRole::Flags =&gt; patches.push(PatchValues::Flags {
+<a href=#790 id=790 data-nosnippet>790</a>                set: set_flags.as_ref().map(|set| set.view()),
+<a href=#791 id=791 data-nosnippet>791</a>                clear: <span class="prelude-val">None</span>,
+<a href=#792 id=792 data-nosnippet>792</a>            }),
+<a href=#793 id=793 data-nosnippet>793</a>            WritableRole::Weights =&gt; patches.push(PatchValues::Weights {
+<a href=#794 id=794 data-nosnippet>794</a>                values: out_weights.as_ref().expect(<span class="string">"weights"</span>).view(),
+<a href=#795 id=795 data-nosnippet>795</a>                channels: WeightChannels::Delivered,
+<a href=#796 id=796 data-nosnippet>796</a>            }),
+<a href=#797 id=797 data-nosnippet>797</a>        }
+<a href=#798 id=798 data-nosnippet>798</a>    }
+<a href=#799 id=799 data-nosnippet>799</a>    updater.write(batch, <span class="kw-2">&amp;</span>patches).map_err(Box::new)<span class="question-mark">?</span>;
+<a href=#800 id=800 data-nosnippet>800</a>    <span class="prelude-val">Ok</span>(())
+<a href=#801 id=801 data-nosnippet>801</a>}
+<a href=#802 id=802 data-nosnippet>802</a>
+<a href=#803 id=803 data-nosnippet>803</a><span class="kw">fn </span>transpose_2d_into_slice&lt;T: Copy&gt;(src: ArrayView2&lt;<span class="lifetime">'_</span>, T&gt;, dst: <span class="kw-2">&amp;mut </span>[T]) {
+<a href=#804 id=804 data-nosnippet>804</a>    <span class="kw">let </span>(n_chan, n_corr) = src.dim();
+<a href=#805 id=805 data-nosnippet>805</a>    <span class="kw">for </span>chan <span class="kw">in </span><span class="number">0</span>..n_chan {
+<a href=#806 id=806 data-nosnippet>806</a>        <span class="kw">let </span>base = chan * n_corr;
+<a href=#807 id=807 data-nosnippet>807</a>        <span class="kw">for </span>corr <span class="kw">in </span><span class="number">0</span>..n_corr {
+<a href=#808 id=808 data-nosnippet>808</a>            dst[base + corr] = src[[chan, corr]];
+<a href=#809 id=809 data-nosnippet>809</a>        }
+<a href=#810 id=810 data-nosnippet>810</a>    }
+<a href=#811 id=811 data-nosnippet>811</a>}
+<a href=#812 id=812 data-nosnippet>812</a>
+<a href=#813 id=813 data-nosnippet>813</a><span class="kw">fn </span>summarize_corr_weights_slice(ws: <span class="kw-2">&amp;</span>[f32], n_corr: usize, n_chan: usize, out: <span class="kw-2">&amp;mut </span>Vec&lt;f32&gt;) {
+<a href=#814 id=814 data-nosnippet>814</a>    out.clear();
+<a href=#815 id=815 data-nosnippet>815</a>    out.reserve(n_corr);
+<a href=#816 id=816 data-nosnippet>816</a>    <span class="kw">for </span>corr <span class="kw">in </span><span class="number">0</span>..n_corr {
+<a href=#817 id=817 data-nosnippet>817</a>        <span class="kw">let </span><span class="kw-2">mut </span>chosen = <span class="number">1.0_f32</span>;
+<a href=#818 id=818 data-nosnippet>818</a>        <span class="kw">for </span>chan <span class="kw">in </span><span class="number">0</span>..n_chan {
+<a href=#819 id=819 data-nosnippet>819</a>            <span class="kw">let </span>value = ws[corr + chan * n_corr];
+<a href=#820 id=820 data-nosnippet>820</a>            <span class="kw">if </span>value.is_finite() {
+<a href=#821 id=821 data-nosnippet>821</a>                chosen = value;
+<a href=#822 id=822 data-nosnippet>822</a>                <span class="kw">break</span>;
+<a href=#823 id=823 data-nosnippet>823</a>            }
+<a href=#824 id=824 data-nosnippet>824</a>        }
+<a href=#825 id=825 data-nosnippet>825</a>        out.push(chosen);
+<a href=#826 id=826 data-nosnippet>826</a>    }
+<a href=#827 id=827 data-nosnippet>827</a>}
 </code></pre></div></section></main></body></html>

@@ -150,54 +150,65 @@
 <a href=#150 id=150 data-nosnippet>150</a>    <span class="prelude-val">Ok</span>(targets.into_iter().collect())
 <a href=#151 id=151 data-nosnippet>151</a>}
 <a href=#152 id=152 data-nosnippet>152</a>
-<a href=#153 id=153 data-nosnippet>153</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>decode_plot_documents(
-<a href=#154 id=154 data-nosnippet>154</a>    surface_id: <span class="kw-2">&amp;</span>str,
-<a href=#155 id=155 data-nosnippet>155</a>    result: serde_json::Value,
-<a href=#156 id=156 data-nosnippet>156</a>    payload_bytes: u64,
-<a href=#157 id=157 data-nosnippet>157</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;casa_plot_data::plot_document::PlotFigure&gt;, String&gt; {
-<a href=#158 id=158 data-nosnippet>158</a>    <span class="attr">#[derive(serde::Deserialize)]
-<a href=#159 id=159 data-nosnippet>159</a>    </span><span class="kw">struct </span>PlotReply {
-<a href=#160 id=160 data-nosnippet>160</a>        <span class="attr">#[serde(default)]
-<a href=#161 id=161 data-nosnippet>161</a>        </span>plots: Vec&lt;casa_plot_data::plot_document::PlotFigure&gt;,
-<a href=#162 id=162 data-nosnippet>162</a>        <span class="attr">#[serde(default)]
-<a href=#163 id=163 data-nosnippet>163</a>        </span>artifacts: Vec&lt;casa_tasks::simulation::SimobserveArtifact&gt;,
-<a href=#164 id=164 data-nosnippet>164</a>    }
-<a href=#165 id=165 data-nosnippet>165</a>    <span class="kw">let </span>reply: PlotReply =
-<a href=#166 id=166 data-nosnippet>166</a>        serde_json::from_value(result).map_err(|e| <span class="macro">format!</span>(<span class="string">"{surface_id} plot reply: {e}"</span>))<span class="question-mark">?</span>;
-<a href=#167 id=167 data-nosnippet>167</a>    <span class="kw">for </span>plot <span class="kw">in </span><span class="kw-2">&amp;</span>reply.plots {
-<a href=#168 id=168 data-nosnippet>168</a>        plot.document
-<a href=#169 id=169 data-nosnippet>169</a>            .validate_payload(payload_bytes)
-<a href=#170 id=170 data-nosnippet>170</a>            .map_err(|e| e.to_string())<span class="question-mark">?</span>;
-<a href=#171 id=171 data-nosnippet>171</a>        <span class="kw">if </span>surface_id != <span class="string">"plotms"
-<a href=#172 id=172 data-nosnippet>172</a>            </span>&amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(path) = <span class="kw-2">&amp;</span>plot.output_file
-<a href=#173 id=173 data-nosnippet>173</a>            &amp;&amp; reply
-<a href=#174 id=174 data-nosnippet>174</a>                .artifacts
-<a href=#175 id=175 data-nosnippet>175</a>                .iter()
-<a href=#176 id=176 data-nosnippet>176</a>                .filter(|a| {
-<a href=#177 id=177 data-nosnippet>177</a>                    a.render_pending
-<a href=#178 id=178 data-nosnippet>178</a>                        &amp;&amp; a.resource_kind == RunProductKind::File
-<a href=#179 id=179 data-nosnippet>179</a>                        &amp;&amp; Path::new(<span class="kw-2">&amp;</span>a.path) == path
-<a href=#180 id=180 data-nosnippet>180</a>                })
-<a href=#181 id=181 data-nosnippet>181</a>                .count()
-<a href=#182 id=182 data-nosnippet>182</a>                != <span class="number">1
-<a href=#183 id=183 data-nosnippet>183</a>        </span>{
-<a href=#184 id=184 data-nosnippet>184</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="string">"a simulation figure needs one declared pending file product"</span>.into());
-<a href=#185 id=185 data-nosnippet>185</a>        }
-<a href=#186 id=186 data-nosnippet>186</a>    }
-<a href=#187 id=187 data-nosnippet>187</a>    <span class="kw">for </span>artifact <span class="kw">in </span>reply.artifacts.iter().filter(|a| a.render_pending) {
-<a href=#188 id=188 data-nosnippet>188</a>        <span class="kw">let </span>figures = reply
-<a href=#189 id=189 data-nosnippet>189</a>            .plots
-<a href=#190 id=190 data-nosnippet>190</a>            .iter()
-<a href=#191 id=191 data-nosnippet>191</a>            .filter(|plot| plot.output_file.as_deref() == <span class="prelude-val">Some</span>(Path::new(<span class="kw-2">&amp;</span>artifact.path)))
-<a href=#192 id=192 data-nosnippet>192</a>            .count();
-<a href=#193 id=193 data-nosnippet>193</a>        <span class="kw">if </span>artifact.resource_kind != RunProductKind::File || figures != <span class="number">1 </span>{
-<a href=#194 id=194 data-nosnippet>194</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="string">"a pending plot artifact needs exactly one matching figure"</span>.into());
-<a href=#195 id=195 data-nosnippet>195</a>        }
-<a href=#196 id=196 data-nosnippet>196</a>    }
-<a href=#197 id=197 data-nosnippet>197</a>    <span class="prelude-val">Ok</span>(reply.plots)
-<a href=#198 id=198 data-nosnippet>198</a>}
-<a href=#199 id=199 data-nosnippet>199</a>
-<a href=#200 id=200 data-nosnippet>200</a><span class="attr">#[cfg(test)]
-<a href=#201 id=201 data-nosnippet>201</a>#[path = <span class="string">"tasks_tests.rs"</span>]
-<a href=#202 id=202 data-nosnippet>202</a></span><span class="kw">mod </span>tests;
+<a href=#153 id=153 data-nosnippet>153</a><span class="attr">#[cfg(test)]
+<a href=#154 id=154 data-nosnippet>154</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>decode_plot_documents(
+<a href=#155 id=155 data-nosnippet>155</a>    surface_id: <span class="kw-2">&amp;</span>str,
+<a href=#156 id=156 data-nosnippet>156</a>    result: serde_json::Value,
+<a href=#157 id=157 data-nosnippet>157</a>    payload_bytes: u64,
+<a href=#158 id=158 data-nosnippet>158</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;casa_plot_data::plot_document::PlotFigure&gt;, String&gt; {
+<a href=#159 id=159 data-nosnippet>159</a>    decode_plot_documents_ref(surface_id, <span class="kw-2">&amp;</span>result, payload_bytes)
+<a href=#160 id=160 data-nosnippet>160</a>}
+<a href=#161 id=161 data-nosnippet>161</a>
+<a href=#162 id=162 data-nosnippet>162</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>decode_plot_documents_ref(
+<a href=#163 id=163 data-nosnippet>163</a>    surface_id: <span class="kw-2">&amp;</span>str,
+<a href=#164 id=164 data-nosnippet>164</a>    result: <span class="kw-2">&amp;</span>serde_json::Value,
+<a href=#165 id=165 data-nosnippet>165</a>    payload_bytes: u64,
+<a href=#166 id=166 data-nosnippet>166</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;casa_plot_data::plot_document::PlotFigure&gt;, String&gt; {
+<a href=#167 id=167 data-nosnippet>167</a>    <span class="kw">use </span>serde::Deserialize;
+<a href=#168 id=168 data-nosnippet>168</a>
+<a href=#169 id=169 data-nosnippet>169</a>    <span class="attr">#[derive(serde::Deserialize)]
+<a href=#170 id=170 data-nosnippet>170</a>    </span><span class="kw">struct </span>PlotReply {
+<a href=#171 id=171 data-nosnippet>171</a>        <span class="attr">#[serde(default)]
+<a href=#172 id=172 data-nosnippet>172</a>        </span>plots: Vec&lt;casa_plot_data::plot_document::PlotFigure&gt;,
+<a href=#173 id=173 data-nosnippet>173</a>        <span class="attr">#[serde(default)]
+<a href=#174 id=174 data-nosnippet>174</a>        </span>artifacts: Vec&lt;casa_tasks::simulation::SimobserveArtifact&gt;,
+<a href=#175 id=175 data-nosnippet>175</a>    }
+<a href=#176 id=176 data-nosnippet>176</a>    <span class="kw">let </span>reply =
+<a href=#177 id=177 data-nosnippet>177</a>        PlotReply::deserialize(result).map_err(|e| <span class="macro">format!</span>(<span class="string">"{surface_id} plot reply: {e}"</span>))<span class="question-mark">?</span>;
+<a href=#178 id=178 data-nosnippet>178</a>    <span class="kw">for </span>plot <span class="kw">in </span><span class="kw-2">&amp;</span>reply.plots {
+<a href=#179 id=179 data-nosnippet>179</a>        plot.document
+<a href=#180 id=180 data-nosnippet>180</a>            .validate_payload(payload_bytes)
+<a href=#181 id=181 data-nosnippet>181</a>            .map_err(|e| e.to_string())<span class="question-mark">?</span>;
+<a href=#182 id=182 data-nosnippet>182</a>        <span class="kw">if </span>surface_id != <span class="string">"plotms"
+<a href=#183 id=183 data-nosnippet>183</a>            </span>&amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(path) = <span class="kw-2">&amp;</span>plot.output_file
+<a href=#184 id=184 data-nosnippet>184</a>            &amp;&amp; reply
+<a href=#185 id=185 data-nosnippet>185</a>                .artifacts
+<a href=#186 id=186 data-nosnippet>186</a>                .iter()
+<a href=#187 id=187 data-nosnippet>187</a>                .filter(|a| {
+<a href=#188 id=188 data-nosnippet>188</a>                    a.render_pending
+<a href=#189 id=189 data-nosnippet>189</a>                        &amp;&amp; a.resource_kind == RunProductKind::File
+<a href=#190 id=190 data-nosnippet>190</a>                        &amp;&amp; Path::new(<span class="kw-2">&amp;</span>a.path) == path
+<a href=#191 id=191 data-nosnippet>191</a>                })
+<a href=#192 id=192 data-nosnippet>192</a>                .count()
+<a href=#193 id=193 data-nosnippet>193</a>                != <span class="number">1
+<a href=#194 id=194 data-nosnippet>194</a>        </span>{
+<a href=#195 id=195 data-nosnippet>195</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="string">"a simulation figure needs one declared pending file product"</span>.into());
+<a href=#196 id=196 data-nosnippet>196</a>        }
+<a href=#197 id=197 data-nosnippet>197</a>    }
+<a href=#198 id=198 data-nosnippet>198</a>    <span class="kw">for </span>artifact <span class="kw">in </span>reply.artifacts.iter().filter(|a| a.render_pending) {
+<a href=#199 id=199 data-nosnippet>199</a>        <span class="kw">let </span>figures = reply
+<a href=#200 id=200 data-nosnippet>200</a>            .plots
+<a href=#201 id=201 data-nosnippet>201</a>            .iter()
+<a href=#202 id=202 data-nosnippet>202</a>            .filter(|plot| plot.output_file.as_deref() == <span class="prelude-val">Some</span>(Path::new(<span class="kw-2">&amp;</span>artifact.path)))
+<a href=#203 id=203 data-nosnippet>203</a>            .count();
+<a href=#204 id=204 data-nosnippet>204</a>        <span class="kw">if </span>artifact.resource_kind != RunProductKind::File || figures != <span class="number">1 </span>{
+<a href=#205 id=205 data-nosnippet>205</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="string">"a pending plot artifact needs exactly one matching figure"</span>.into());
+<a href=#206 id=206 data-nosnippet>206</a>        }
+<a href=#207 id=207 data-nosnippet>207</a>    }
+<a href=#208 id=208 data-nosnippet>208</a>    <span class="prelude-val">Ok</span>(reply.plots)
+<a href=#209 id=209 data-nosnippet>209</a>}
+<a href=#210 id=210 data-nosnippet>210</a>
+<a href=#211 id=211 data-nosnippet>211</a><span class="attr">#[cfg(test)]
+<a href=#212 id=212 data-nosnippet>212</a>#[path = <span class="string">"tasks_tests.rs"</span>]
+<a href=#213 id=213 data-nosnippet>213</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

@@ -32,7 +32,7 @@
 <a href=#32 id=32 data-nosnippet>32</a><span class="kw">use </span>ndarray::{ArrayD, ArrayView2, ArrayView3, IxDyn, ShapeBuilder};
 <a href=#33 id=33 data-nosnippet>33</a>
 <a href=#34 id=34 data-nosnippet>34</a><span class="kw">use </span><span class="kw">crate</span>::SingleDishError;
-<a href=#35 id=35 data-nosnippet>35</a><span class="kw">use </span><span class="kw">crate</span>::kernel::{KernelTable, Tap};
+<a href=#35 id=35 data-nosnippet>35</a><span class="kw">use </span><span class="kw">crate</span>::kernel::KernelTable;
 <a href=#36 id=36 data-nosnippet>36</a>
 <a href=#37 id=37 data-nosnippet>37</a><span class="doccomment">/// The most bytes the gridder's per-pass tap scratch holds: the kernel's
 <a href=#38 id=38 data-nosnippet>38</a>/// taps of the spectra gridded in one pass over the channels.
@@ -209,271 +209,466 @@
 <a href=#209 id=209 data-nosnippet>209</a>        <span class="self">self</span>.shape
 <a href=#210 id=210 data-nosnippet>210</a>    }
 <a href=#211 id=211 data-nosnippet>211</a>
-<a href=#212 id=212 data-nosnippet>212</a>    <span class="doccomment">/// Grid `block`, its image channels in parallel on `team`.
-<a href=#213 id=213 data-nosnippet>213</a>    ///
-<a href=#214 id=214 data-nosnippet>214</a>    /// # Errors
+<a href=#212 id=212 data-nosnippet>212</a>    <span class="doccomment">/// Grid `block`, its image channels in parallel on `team` (or disjoint
+<a href=#213 id=213 data-nosnippet>213</a>    /// image row bands when there is a single channel, preserving exact
+<a href=#214 id=214 data-nosnippet>214</a>    /// per-pixel accumulation order with zero extra grid memory).
 <a href=#215 id=215 data-nosnippet>215</a>    ///
-<a href=#216 id=216 data-nosnippet>216</a>    /// A block whose arrays and maps disagree in shape, or that maps outside
-<a href=#217 id=217 data-nosnippet>217</a>    /// the image.
-<a href=#218 id=218 data-nosnippet>218</a>    </span><span class="kw">pub fn </span>grid(
-<a href=#219 id=219 data-nosnippet>219</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
-<a href=#220 id=220 data-nosnippet>220</a>        block: <span class="kw-2">&amp;</span>SpectrumBlock&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#221 id=221 data-nosnippet>221</a>        team: <span class="kw-2">&amp;</span>WorkerTeam,
-<a href=#222 id=222 data-nosnippet>222</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), SingleDishError&gt; {
-<a href=#223 id=223 data-nosnippet>223</a>        block.check(<span class="self">self</span>.shape)<span class="question-mark">?</span>;
-<a href=#224 id=224 data-nosnippet>224</a>        <span class="kw">let </span>sources = Sources::of(block.channel_map, <span class="self">self</span>.shape.channels);
-<a href=#225 id=225 data-nosnippet>225</a>        <span class="kw">let </span>per_channel = <span class="self">self</span>.shape.planes * <span class="self">self</span>.shape.plane_pixels();
-<a href=#226 id=226 data-nosnippet>226</a>        <span class="kw">let </span>rows = tap_scratch_rows(<span class="kw-2">&amp;</span><span class="self">self</span>.kernel);
-<a href=#227 id=227 data-nosnippet>227</a>        <span class="kw">let </span><span class="kw-2">mut </span>taps = Taps::new(<span class="kw-2">&amp;</span><span class="self">self</span>.kernel);
-<a href=#228 id=228 data-nosnippet>228</a>        <span class="kw">let </span><span class="kw-2">mut </span>start = <span class="number">0</span>;
-<a href=#229 id=229 data-nosnippet>229</a>        <span class="kw">while </span>start &lt; block.pixels.len() {
-<a href=#230 id=230 data-nosnippet>230</a>            <span class="kw">let </span>end = block.pixels.len().min(start + rows);
-<a href=#231 id=231 data-nosnippet>231</a>            taps.fill(<span class="kw-2">&amp;</span><span class="self">self</span>.kernel, block, start..end, <span class="self">self</span>.shape);
-<a href=#232 id=232 data-nosnippet>232</a>            <span class="kw">let </span><span class="kw-2">mut </span>channels: Vec&lt;ChannelGrids&lt;<span class="lifetime">'_</span>&gt;&gt; = <span class="self">self
-<a href=#233 id=233 data-nosnippet>233</a>                </span>.data
-<a href=#234 id=234 data-nosnippet>234</a>                .chunks_mut(per_channel)
-<a href=#235 id=235 data-nosnippet>235</a>                .zip(<span class="self">self</span>.weight.chunks_mut(per_channel))
-<a href=#236 id=236 data-nosnippet>236</a>                .enumerate()
-<a href=#237 id=237 data-nosnippet>237</a>                .map(|(channel, (data, weight))| ChannelGrids {
-<a href=#238 id=238 data-nosnippet>238</a>                    data,
-<a href=#239 id=239 data-nosnippet>239</a>                    weight,
-<a href=#240 id=240 data-nosnippet>240</a>                    sources: sources.of_channel(channel),
-<a href=#241 id=241 data-nosnippet>241</a>                })
-<a href=#242 id=242 data-nosnippet>242</a>                .collect();
-<a href=#243 id=243 data-nosnippet>243</a>            <span class="kw">let </span>plane_pixels = <span class="self">self</span>.shape.plane_pixels();
-<a href=#244 id=244 data-nosnippet>244</a>            <span class="kw">let </span>flags = <span class="self">self</span>.flags;
-<a href=#245 id=245 data-nosnippet>245</a>            team.for_each_mut(<span class="kw-2">&amp;mut </span>channels, |<span class="kw">_</span>, grids| {
-<a href=#246 id=246 data-nosnippet>246</a>                grids.accumulate(block, <span class="kw-2">&amp;</span>taps, (plane_pixels, flags));
-<a href=#247 id=247 data-nosnippet>247</a>                <span class="prelude-val">Ok</span>::&lt;<span class="kw">_</span>, SingleDishError&gt;(())
-<a href=#248 id=248 data-nosnippet>248</a>            })<span class="question-mark">?</span>;
-<a href=#249 id=249 data-nosnippet>249</a>            start = end;
-<a href=#250 id=250 data-nosnippet>250</a>        }
-<a href=#251 id=251 data-nosnippet>251</a>        <span class="prelude-val">Ok</span>(())
-<a href=#252 id=252 data-nosnippet>252</a>    }
-<a href=#253 id=253 data-nosnippet>253</a>
-<a href=#254 id=254 data-nosnippet>254</a>    <span class="doccomment">/// The image and its weight, as `tsdimaging` forms them: the data grid
-<a href=#255 id=255 data-nosnippet>255</a>    /// over the weight grid where the weight is positive and zero
-<a href=#256 id=256 data-nosnippet>256</a>    /// elsewhere (`SDGrid::getImage` unnormalised, then
-<a href=#257 id=257 data-nosnippet>257</a>    /// `SIImageStore::divideResidualByWeightSD`), and the weight grid
-<a href=#258 id=258 data-nosnippet>258</a>    /// (`SDGrid::getWeightImage`). `tsdimaging`'s `minweight` then masks
-<a href=#259 id=259 data-nosnippet>259</a>    /// the image ([`crate::weight_mask_threshold`]).
-<a href=#260 id=260 data-nosnippet>260</a>    ///
-<a href=#261 id=261 data-nosnippet>261</a>    /// The image and weight are the grids, so they keep the grids'
-<a href=#262 id=262 data-nosnippet>262</a>    /// [`TotalPowerImage::bytes`] of the admission; the kernel's and the
-<a href=#263 id=263 data-nosnippet>263</a>    /// passes' bytes are released. A grid formed without an admission
-<a href=#264 id=264 data-nosnippet>264</a>    /// ([`Reservation::none`]) hands nothing on.
-<a href=#265 id=265 data-nosnippet>265</a>    </span><span class="attr">#[must_use]
-<a href=#266 id=266 data-nosnippet>266</a>    </span><span class="kw">pub fn </span>finish(<span class="self">self</span>) -&gt; Admitted&lt;TotalPowerImage&gt; {
-<a href=#267 id=267 data-nosnippet>267</a>        <span class="kw">let </span><span class="self">Self </span>{
-<a href=#268 id=268 data-nosnippet>268</a>            shape,
-<a href=#269 id=269 data-nosnippet>269</a>            <span class="kw-2">mut </span>data,
-<a href=#270 id=270 data-nosnippet>270</a>            weight,
-<a href=#271 id=271 data-nosnippet>271</a>            _reservation: <span class="kw-2">mut </span>reservation,
-<a href=#272 id=272 data-nosnippet>272</a>            ..
-<a href=#273 id=273 data-nosnippet>273</a>        } = <span class="self">self</span>;
-<a href=#274 id=274 data-nosnippet>274</a>        reservation.retain(reservation.memory().min(TotalPowerImage::bytes(shape)));
-<a href=#275 id=275 data-nosnippet>275</a>        <span class="kw">for </span>(value, <span class="kw-2">&amp;</span>weight) <span class="kw">in </span>data.iter_mut().zip(<span class="kw-2">&amp;</span>weight) {
-<a href=#276 id=276 data-nosnippet>276</a>            <span class="kw-2">*</span>value = <span class="kw">if </span>weight &gt; <span class="number">0.0 </span>{ <span class="kw-2">*</span>value / weight } <span class="kw">else </span>{ <span class="number">0.0 </span>};
-<a href=#277 id=277 data-nosnippet>277</a>        }
-<a href=#278 id=278 data-nosnippet>278</a>        <span class="kw">let </span>dims = IxDyn(<span class="kw-2">&amp;</span>[shape.nx, shape.ny, shape.planes, shape.channels]).f();
-<a href=#279 id=279 data-nosnippet>279</a>        <span class="kw">let </span>array = |values| ArrayD::from_shape_vec(dims.clone(), values).expect(<span class="string">"grid shape"</span>);
-<a href=#280 id=280 data-nosnippet>280</a>        Admitted {
-<a href=#281 id=281 data-nosnippet>281</a>            value: TotalPowerImage {
-<a href=#282 id=282 data-nosnippet>282</a>                image: array(data),
-<a href=#283 id=283 data-nosnippet>283</a>                weight: array(weight),
-<a href=#284 id=284 data-nosnippet>284</a>            },
-<a href=#285 id=285 data-nosnippet>285</a>            reservation,
-<a href=#286 id=286 data-nosnippet>286</a>        }
-<a href=#287 id=287 data-nosnippet>287</a>    }
-<a href=#288 id=288 data-nosnippet>288</a>}
-<a href=#289 id=289 data-nosnippet>289</a>
-<a href=#290 id=290 data-nosnippet>290</a><span class="doccomment">/// A tap of a pointing's kernel as an index into an image plane.
-<a href=#291 id=291 data-nosnippet>291</a></span><span class="attr">#[derive(Debug, Clone, Copy)]
-<a href=#292 id=292 data-nosnippet>292</a></span><span class="kw">struct </span>PlaneTap {
-<a href=#293 id=293 data-nosnippet>293</a>    pixel: u32,
-<a href=#294 id=294 data-nosnippet>294</a>    weight: f32,
-<a href=#295 id=295 data-nosnippet>295</a>}
-<a href=#296 id=296 data-nosnippet>296</a>
-<a href=#297 id=297 data-nosnippet>297</a><span class="doccomment">/// The taps of a run of spectra: each spectrum's, in order.
-<a href=#298 id=298 data-nosnippet>298</a></span><span class="attr">#[derive(Debug)]
-<a href=#299 id=299 data-nosnippet>299</a></span><span class="kw">struct </span>Taps {
-<a href=#300 id=300 data-nosnippet>300</a>    <span class="doccomment">/// The taps, spectrum after spectrum.
-<a href=#301 id=301 data-nosnippet>301</a>    </span>taps: Vec&lt;PlaneTap&gt;,
-<a href=#302 id=302 data-nosnippet>302</a>    <span class="doccomment">/// `[spectrum in the run + 1]`: where each spectrum's taps start; a
-<a href=#303 id=303 data-nosnippet>303</a>    /// spectrum not gridded has none.
-<a href=#304 id=304 data-nosnippet>304</a>    </span>starts: Vec&lt;usize&gt;,
-<a href=#305 id=305 data-nosnippet>305</a>    <span class="doccomment">/// The first spectrum of the run.
-<a href=#306 id=306 data-nosnippet>306</a>    </span>first: usize,
-<a href=#307 id=307 data-nosnippet>307</a>    <span class="doccomment">/// One spectrum's taps as the kernel gives them.
-<a href=#308 id=308 data-nosnippet>308</a>    </span>scratch: Vec&lt;Tap&gt;,
-<a href=#309 id=309 data-nosnippet>309</a>}
-<a href=#310 id=310 data-nosnippet>310</a>
-<a href=#311 id=311 data-nosnippet>311</a><span class="kw">impl </span>Taps {
-<a href=#312 id=312 data-nosnippet>312</a>    <span class="doccomment">/// Room for the taps of a pass's spectra, held at once so that filling
-<a href=#313 id=313 data-nosnippet>313</a>    /// it never grows it.
-<a href=#314 id=314 data-nosnippet>314</a>    </span><span class="kw">fn </span>new(kernel: <span class="kw-2">&amp;</span>KernelTable) -&gt; <span class="self">Self </span>{
-<a href=#315 id=315 data-nosnippet>315</a>        <span class="kw">let </span>rows = tap_scratch_rows(kernel);
-<a href=#316 id=316 data-nosnippet>316</a>        <span class="kw">let </span>per_spectrum = taps_per_spectrum(kernel);
-<a href=#317 id=317 data-nosnippet>317</a>        <span class="self">Self </span>{
-<a href=#318 id=318 data-nosnippet>318</a>            taps: Vec::with_capacity(rows * per_spectrum),
-<a href=#319 id=319 data-nosnippet>319</a>            starts: Vec::with_capacity(rows + <span class="number">1</span>),
-<a href=#320 id=320 data-nosnippet>320</a>            first: <span class="number">0</span>,
-<a href=#321 id=321 data-nosnippet>321</a>            scratch: Vec::with_capacity(per_spectrum),
+<a href=#216 id=216 data-nosnippet>216</a>    /// # Errors
+<a href=#217 id=217 data-nosnippet>217</a>    ///
+<a href=#218 id=218 data-nosnippet>218</a>    /// A block whose arrays and maps disagree in shape, or that maps outside
+<a href=#219 id=219 data-nosnippet>219</a>    /// the image.
+<a href=#220 id=220 data-nosnippet>220</a>    </span><span class="kw">pub fn </span>grid(
+<a href=#221 id=221 data-nosnippet>221</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#222 id=222 data-nosnippet>222</a>        block: <span class="kw-2">&amp;</span>SpectrumBlock&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#223 id=223 data-nosnippet>223</a>        team: <span class="kw-2">&amp;</span>WorkerTeam,
+<a href=#224 id=224 data-nosnippet>224</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), SingleDishError&gt; {
+<a href=#225 id=225 data-nosnippet>225</a>        block.check(<span class="self">self</span>.shape)<span class="question-mark">?</span>;
+<a href=#226 id=226 data-nosnippet>226</a>        <span class="kw">let </span>sources = Sources::of(block.channel_map, <span class="self">self</span>.shape.channels);
+<a href=#227 id=227 data-nosnippet>227</a>        <span class="kw">let </span>per_channel = <span class="self">self</span>.shape.planes * <span class="self">self</span>.shape.plane_pixels();
+<a href=#228 id=228 data-nosnippet>228</a>        <span class="kw">let </span>rows = tap_scratch_rows(<span class="kw-2">&amp;</span><span class="self">self</span>.kernel);
+<a href=#229 id=229 data-nosnippet>229</a>        <span class="kw">let </span><span class="kw-2">mut </span>taps = Taps::new(<span class="kw-2">&amp;</span><span class="self">self</span>.kernel);
+<a href=#230 id=230 data-nosnippet>230</a>        <span class="kw">let </span><span class="kw-2">mut </span>start = <span class="number">0</span>;
+<a href=#231 id=231 data-nosnippet>231</a>        <span class="kw">while </span>start &lt; block.pixels.len() {
+<a href=#232 id=232 data-nosnippet>232</a>            <span class="kw">let </span>end = block.pixels.len().min(start + rows);
+<a href=#233 id=233 data-nosnippet>233</a>            taps.fill(<span class="kw-2">&amp;</span><span class="self">self</span>.kernel, block, start..end, <span class="self">self</span>.shape, team);
+<a href=#234 id=234 data-nosnippet>234</a>            <span class="kw">let </span>plane_pixels = <span class="self">self</span>.shape.plane_pixels();
+<a href=#235 id=235 data-nosnippet>235</a>            <span class="kw">let </span>flags = <span class="self">self</span>.flags;
+<a href=#236 id=236 data-nosnippet>236</a>            <span class="kw">if </span><span class="self">self</span>.shape.channels == <span class="number">1
+<a href=#237 id=237 data-nosnippet>237</a>                </span>&amp;&amp; team.workers() &gt; <span class="number">1
+<a href=#238 id=238 data-nosnippet>238</a>                </span>&amp;&amp; <span class="self">self</span>.shape.nx &gt; <span class="number">0
+<a href=#239 id=239 data-nosnippet>239</a>                </span>&amp;&amp; <span class="self">self</span>.shape.ny &gt;= <span class="number">2
+<a href=#240 id=240 data-nosnippet>240</a>            </span>{
+<a href=#241 id=241 data-nosnippet>241</a>                <span class="kw">let </span>channel_sources = sources.of_channel(<span class="number">0</span>);
+<a href=#242 id=242 data-nosnippet>242</a>                <span class="kw">if </span>!channel_sources.is_empty() {
+<a href=#243 id=243 data-nosnippet>243</a>                    <span class="kw">let </span>nx = <span class="self">self</span>.shape.nx;
+<a href=#244 id=244 data-nosnippet>244</a>                    <span class="kw">let </span>ny = <span class="self">self</span>.shape.ny;
+<a href=#245 id=245 data-nosnippet>245</a>                    <span class="kw">let </span>bands = team.workers().min(ny);
+<a href=#246 id=246 data-nosnippet>246</a>                    <span class="kw">let </span>rows_per_band = ny.div_ceil(bands);
+<a href=#247 id=247 data-nosnippet>247</a>                    <span class="kw">let </span><span class="kw-2">mut </span>jobs: Vec&lt;RowBandGrids&lt;<span class="lifetime">'_</span>&gt;&gt; =
+<a href=#248 id=248 data-nosnippet>248</a>                        Vec::with_capacity(<span class="self">self</span>.shape.planes * bands);
+<a href=#249 id=249 data-nosnippet>249</a>                    <span class="kw">for </span>(plane, (plane_data, plane_weight)) <span class="kw">in </span><span class="self">self
+<a href=#250 id=250 data-nosnippet>250</a>                        </span>.data
+<a href=#251 id=251 data-nosnippet>251</a>                        .chunks_mut(plane_pixels)
+<a href=#252 id=252 data-nosnippet>252</a>                        .zip(<span class="self">self</span>.weight.chunks_mut(plane_pixels))
+<a href=#253 id=253 data-nosnippet>253</a>                        .enumerate()
+<a href=#254 id=254 data-nosnippet>254</a>                    {
+<a href=#255 id=255 data-nosnippet>255</a>                        <span class="kw">let </span><span class="kw-2">mut </span>y_start = <span class="number">0</span>;
+<a href=#256 id=256 data-nosnippet>256</a>                        <span class="kw">for </span>(data, weight) <span class="kw">in </span>plane_data
+<a href=#257 id=257 data-nosnippet>257</a>                            .chunks_mut(rows_per_band * nx)
+<a href=#258 id=258 data-nosnippet>258</a>                            .zip(plane_weight.chunks_mut(rows_per_band * nx))
+<a href=#259 id=259 data-nosnippet>259</a>                        {
+<a href=#260 id=260 data-nosnippet>260</a>                            <span class="kw">let </span>band_rows = data.len() / nx;
+<a href=#261 id=261 data-nosnippet>261</a>                            jobs.push(RowBandGrids {
+<a href=#262 id=262 data-nosnippet>262</a>                                plane,
+<a href=#263 id=263 data-nosnippet>263</a>                                pixel_start: (y_start * nx) <span class="kw">as </span>u32,
+<a href=#264 id=264 data-nosnippet>264</a>                                pixel_end: ((y_start + band_rows) * nx) <span class="kw">as </span>u32,
+<a href=#265 id=265 data-nosnippet>265</a>                                data,
+<a href=#266 id=266 data-nosnippet>266</a>                                weight,
+<a href=#267 id=267 data-nosnippet>267</a>                                sources: channel_sources,
+<a href=#268 id=268 data-nosnippet>268</a>                            });
+<a href=#269 id=269 data-nosnippet>269</a>                            y_start += band_rows;
+<a href=#270 id=270 data-nosnippet>270</a>                        }
+<a href=#271 id=271 data-nosnippet>271</a>                    }
+<a href=#272 id=272 data-nosnippet>272</a>                    team.for_each_mut(<span class="kw-2">&amp;mut </span>jobs, |<span class="kw">_</span>, band| {
+<a href=#273 id=273 data-nosnippet>273</a>                        band.accumulate(block, <span class="kw-2">&amp;</span>taps, flags);
+<a href=#274 id=274 data-nosnippet>274</a>                        <span class="prelude-val">Ok</span>::&lt;<span class="kw">_</span>, SingleDishError&gt;(())
+<a href=#275 id=275 data-nosnippet>275</a>                    })<span class="question-mark">?</span>;
+<a href=#276 id=276 data-nosnippet>276</a>                }
+<a href=#277 id=277 data-nosnippet>277</a>            } <span class="kw">else </span>{
+<a href=#278 id=278 data-nosnippet>278</a>                <span class="kw">let </span><span class="kw-2">mut </span>channels: Vec&lt;ChannelGrids&lt;<span class="lifetime">'_</span>&gt;&gt; = <span class="self">self
+<a href=#279 id=279 data-nosnippet>279</a>                    </span>.data
+<a href=#280 id=280 data-nosnippet>280</a>                    .chunks_mut(per_channel)
+<a href=#281 id=281 data-nosnippet>281</a>                    .zip(<span class="self">self</span>.weight.chunks_mut(per_channel))
+<a href=#282 id=282 data-nosnippet>282</a>                    .enumerate()
+<a href=#283 id=283 data-nosnippet>283</a>                    .map(|(channel, (data, weight))| ChannelGrids {
+<a href=#284 id=284 data-nosnippet>284</a>                        data,
+<a href=#285 id=285 data-nosnippet>285</a>                        weight,
+<a href=#286 id=286 data-nosnippet>286</a>                        sources: sources.of_channel(channel),
+<a href=#287 id=287 data-nosnippet>287</a>                    })
+<a href=#288 id=288 data-nosnippet>288</a>                    .collect();
+<a href=#289 id=289 data-nosnippet>289</a>                team.for_each_mut(<span class="kw-2">&amp;mut </span>channels, |<span class="kw">_</span>, grids| {
+<a href=#290 id=290 data-nosnippet>290</a>                    grids.accumulate(block, <span class="kw-2">&amp;</span>taps, (plane_pixels, flags));
+<a href=#291 id=291 data-nosnippet>291</a>                    <span class="prelude-val">Ok</span>::&lt;<span class="kw">_</span>, SingleDishError&gt;(())
+<a href=#292 id=292 data-nosnippet>292</a>                })<span class="question-mark">?</span>;
+<a href=#293 id=293 data-nosnippet>293</a>            }
+<a href=#294 id=294 data-nosnippet>294</a>            start = end;
+<a href=#295 id=295 data-nosnippet>295</a>        }
+<a href=#296 id=296 data-nosnippet>296</a>        <span class="prelude-val">Ok</span>(())
+<a href=#297 id=297 data-nosnippet>297</a>    }
+<a href=#298 id=298 data-nosnippet>298</a>
+<a href=#299 id=299 data-nosnippet>299</a>    <span class="doccomment">/// The image and its weight, as `tsdimaging` forms them: the data grid
+<a href=#300 id=300 data-nosnippet>300</a>    /// over the weight grid where the weight is positive and zero
+<a href=#301 id=301 data-nosnippet>301</a>    /// elsewhere (`SDGrid::getImage` unnormalised, then
+<a href=#302 id=302 data-nosnippet>302</a>    /// `SIImageStore::divideResidualByWeightSD`), and the weight grid
+<a href=#303 id=303 data-nosnippet>303</a>    /// (`SDGrid::getWeightImage`). `tsdimaging`'s `minweight` then masks
+<a href=#304 id=304 data-nosnippet>304</a>    /// the image ([`crate::weight_mask_threshold`]).
+<a href=#305 id=305 data-nosnippet>305</a>    ///
+<a href=#306 id=306 data-nosnippet>306</a>    /// The image and weight are the grids, so they keep the grids'
+<a href=#307 id=307 data-nosnippet>307</a>    /// [`TotalPowerImage::bytes`] of the admission; the kernel's and the
+<a href=#308 id=308 data-nosnippet>308</a>    /// passes' bytes are released. A grid formed without an admission
+<a href=#309 id=309 data-nosnippet>309</a>    /// ([`Reservation::none`]) hands nothing on.
+<a href=#310 id=310 data-nosnippet>310</a>    </span><span class="attr">#[must_use]
+<a href=#311 id=311 data-nosnippet>311</a>    </span><span class="kw">pub fn </span>finish(<span class="self">self</span>) -&gt; Admitted&lt;TotalPowerImage&gt; {
+<a href=#312 id=312 data-nosnippet>312</a>        <span class="kw">let </span><span class="self">Self </span>{
+<a href=#313 id=313 data-nosnippet>313</a>            shape,
+<a href=#314 id=314 data-nosnippet>314</a>            <span class="kw-2">mut </span>data,
+<a href=#315 id=315 data-nosnippet>315</a>            weight,
+<a href=#316 id=316 data-nosnippet>316</a>            _reservation: <span class="kw-2">mut </span>reservation,
+<a href=#317 id=317 data-nosnippet>317</a>            ..
+<a href=#318 id=318 data-nosnippet>318</a>        } = <span class="self">self</span>;
+<a href=#319 id=319 data-nosnippet>319</a>        reservation.retain(reservation.memory().min(TotalPowerImage::bytes(shape)));
+<a href=#320 id=320 data-nosnippet>320</a>        <span class="kw">for </span>(value, <span class="kw-2">&amp;</span>weight) <span class="kw">in </span>data.iter_mut().zip(<span class="kw-2">&amp;</span>weight) {
+<a href=#321 id=321 data-nosnippet>321</a>            <span class="kw-2">*</span>value = <span class="kw">if </span>weight &gt; <span class="number">0.0 </span>{ <span class="kw-2">*</span>value / weight } <span class="kw">else </span>{ <span class="number">0.0 </span>};
 <a href=#322 id=322 data-nosnippet>322</a>        }
-<a href=#323 id=323 data-nosnippet>323</a>    }
-<a href=#324 id=324 data-nosnippet>324</a>
-<a href=#325 id=325 data-nosnippet>325</a>    <span class="doccomment">/// The bytes [`Self::new`] holds.
-<a href=#326 id=326 data-nosnippet>326</a>    </span><span class="kw">fn </span>bytes(kernel: <span class="kw-2">&amp;</span>KernelTable) -&gt; usize {
-<a href=#327 id=327 data-nosnippet>327</a>        <span class="kw">let </span>rows = tap_scratch_rows(kernel);
-<a href=#328 id=328 data-nosnippet>328</a>        <span class="kw">let </span>per_spectrum = taps_per_spectrum(kernel);
-<a href=#329 id=329 data-nosnippet>329</a>        rows * per_spectrum * size_of::&lt;PlaneTap&gt;()
-<a href=#330 id=330 data-nosnippet>330</a>            + (rows + <span class="number">1</span>) * size_of::&lt;usize&gt;()
-<a href=#331 id=331 data-nosnippet>331</a>            + per_spectrum * size_of::&lt;Tap&gt;()
+<a href=#323 id=323 data-nosnippet>323</a>        <span class="kw">let </span>dims = IxDyn(<span class="kw-2">&amp;</span>[shape.nx, shape.ny, shape.planes, shape.channels]).f();
+<a href=#324 id=324 data-nosnippet>324</a>        <span class="kw">let </span>array = |values| ArrayD::from_shape_vec(dims.clone(), values).expect(<span class="string">"grid shape"</span>);
+<a href=#325 id=325 data-nosnippet>325</a>        Admitted {
+<a href=#326 id=326 data-nosnippet>326</a>            value: TotalPowerImage {
+<a href=#327 id=327 data-nosnippet>327</a>                image: array(data),
+<a href=#328 id=328 data-nosnippet>328</a>                weight: array(weight),
+<a href=#329 id=329 data-nosnippet>329</a>            },
+<a href=#330 id=330 data-nosnippet>330</a>            reservation,
+<a href=#331 id=331 data-nosnippet>331</a>        }
 <a href=#332 id=332 data-nosnippet>332</a>    }
-<a href=#333 id=333 data-nosnippet>333</a>
-<a href=#334 id=334 data-nosnippet>334</a>    <span class="doccomment">/// The taps of `block`'s spectra `spectra`.
-<a href=#335 id=335 data-nosnippet>335</a>    </span><span class="kw">fn </span>fill(
-<a href=#336 id=336 data-nosnippet>336</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
-<a href=#337 id=337 data-nosnippet>337</a>        kernel: <span class="kw-2">&amp;</span>KernelTable,
-<a href=#338 id=338 data-nosnippet>338</a>        block: <span class="kw-2">&amp;</span>SpectrumBlock&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#339 id=339 data-nosnippet>339</a>        spectra: std::ops::Range&lt;usize&gt;,
-<a href=#340 id=340 data-nosnippet>340</a>        shape: GridShape,
-<a href=#341 id=341 data-nosnippet>341</a>    ) {
-<a href=#342 id=342 data-nosnippet>342</a>        <span class="self">self</span>.taps.clear();
-<a href=#343 id=343 data-nosnippet>343</a>        <span class="self">self</span>.starts.clear();
-<a href=#344 id=344 data-nosnippet>344</a>        <span class="self">self</span>.first = spectra.start;
-<a href=#345 id=345 data-nosnippet>345</a>        <span class="self">self</span>.starts.push(<span class="number">0</span>);
-<a href=#346 id=346 data-nosnippet>346</a>        <span class="kw">for </span>spectrum <span class="kw">in </span>spectra {
-<a href=#347 id=347 data-nosnippet>347</a>            <span class="kw">if let </span>(<span class="bool-val">false</span>, <span class="prelude-val">Some</span>(pixel)) = (block.row_flags[spectrum], block.pixels[spectrum]) {
-<a href=#348 id=348 data-nosnippet>348</a>                <span class="self">self</span>.scratch.clear();
-<a href=#349 id=349 data-nosnippet>349</a>                kernel.taps(pixel, (shape.nx, shape.ny), <span class="kw-2">&amp;mut </span><span class="self">self</span>.scratch);
-<a href=#350 id=350 data-nosnippet>350</a>                <span class="self">self</span>.taps.extend(<span class="self">self</span>.scratch.iter().map(|tap| PlaneTap {
-<a href=#351 id=351 data-nosnippet>351</a>                    pixel: (tap.y * shape.nx + tap.x) <span class="kw">as </span>u32,
-<a href=#352 id=352 data-nosnippet>352</a>                    weight: tap.weight,
-<a href=#353 id=353 data-nosnippet>353</a>                }));
-<a href=#354 id=354 data-nosnippet>354</a>            }
-<a href=#355 id=355 data-nosnippet>355</a>            <span class="self">self</span>.starts.push(<span class="self">self</span>.taps.len());
-<a href=#356 id=356 data-nosnippet>356</a>        }
-<a href=#357 id=357 data-nosnippet>357</a>    }
-<a href=#358 id=358 data-nosnippet>358</a>
-<a href=#359 id=359 data-nosnippet>359</a>    <span class="doccomment">/// The spectra of the run, each with its taps.
-<a href=#360 id=360 data-nosnippet>360</a>    </span><span class="kw">fn </span>spectra(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw">impl </span>Iterator&lt;Item = (usize, <span class="kw-2">&amp;</span>[PlaneTap])&gt; {
-<a href=#361 id=361 data-nosnippet>361</a>        <span class="self">self</span>.starts
-<a href=#362 id=362 data-nosnippet>362</a>            .windows(<span class="number">2</span>)
-<a href=#363 id=363 data-nosnippet>363</a>            .enumerate()
-<a href=#364 id=364 data-nosnippet>364</a>            .map(|(i, range)| (<span class="self">self</span>.first + i, <span class="kw-2">&amp;</span><span class="self">self</span>.taps[range[<span class="number">0</span>]..range[<span class="number">1</span>]]))
-<a href=#365 id=365 data-nosnippet>365</a>    }
-<a href=#366 id=366 data-nosnippet>366</a>}
-<a href=#367 id=367 data-nosnippet>367</a>
-<a href=#368 id=368 data-nosnippet>368</a><span class="doccomment">/// The data channels each image channel takes, in order: a counting sort
-<a href=#369 id=369 data-nosnippet>369</a>/// of `chanMap`.
-<a href=#370 id=370 data-nosnippet>370</a></span><span class="kw">struct </span>Sources {
-<a href=#371 id=371 data-nosnippet>371</a>    <span class="doccomment">/// `[image channel + 1]`: where each image channel's data channels
-<a href=#372 id=372 data-nosnippet>372</a>    /// start in `order`.
-<a href=#373 id=373 data-nosnippet>373</a>    </span>starts: Vec&lt;usize&gt;,
-<a href=#374 id=374 data-nosnippet>374</a>    <span class="doccomment">/// The mapped data channels, by image channel.
-<a href=#375 id=375 data-nosnippet>375</a>    </span>order: Vec&lt;usize&gt;,
-<a href=#376 id=376 data-nosnippet>376</a>}
-<a href=#377 id=377 data-nosnippet>377</a>
-<a href=#378 id=378 data-nosnippet>378</a><span class="kw">impl </span>Sources {
-<a href=#379 id=379 data-nosnippet>379</a>    <span class="kw">fn </span>of(channel_map: <span class="kw-2">&amp;</span>[<span class="prelude-ty">Option</span>&lt;usize&gt;], channels: usize) -&gt; <span class="self">Self </span>{
-<a href=#380 id=380 data-nosnippet>380</a>        <span class="kw">let </span><span class="kw-2">mut </span>starts = <span class="macro">vec!</span>[<span class="number">0</span>; channels + <span class="number">1</span>];
-<a href=#381 id=381 data-nosnippet>381</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>target <span class="kw">in </span>channel_map.iter().flatten() {
-<a href=#382 id=382 data-nosnippet>382</a>            starts[target + <span class="number">1</span>] += <span class="number">1</span>;
-<a href=#383 id=383 data-nosnippet>383</a>        }
-<a href=#384 id=384 data-nosnippet>384</a>        <span class="kw">for </span>channel <span class="kw">in </span><span class="number">0</span>..channels {
-<a href=#385 id=385 data-nosnippet>385</a>            starts[channel + <span class="number">1</span>] += starts[channel];
-<a href=#386 id=386 data-nosnippet>386</a>        }
-<a href=#387 id=387 data-nosnippet>387</a>        <span class="kw">let </span><span class="kw-2">mut </span>next = starts.clone();
-<a href=#388 id=388 data-nosnippet>388</a>        <span class="kw">let </span><span class="kw-2">mut </span>order = <span class="macro">vec!</span>[<span class="number">0</span>; starts[channels]];
-<a href=#389 id=389 data-nosnippet>389</a>        <span class="kw">for </span>(channel, target) <span class="kw">in </span>channel_map.iter().enumerate() {
-<a href=#390 id=390 data-nosnippet>390</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(target) = <span class="kw-2">*</span>target {
-<a href=#391 id=391 data-nosnippet>391</a>                order[next[target]] = channel;
-<a href=#392 id=392 data-nosnippet>392</a>                next[target] += <span class="number">1</span>;
-<a href=#393 id=393 data-nosnippet>393</a>            }
-<a href=#394 id=394 data-nosnippet>394</a>        }
-<a href=#395 id=395 data-nosnippet>395</a>        <span class="self">Self </span>{ starts, order }
-<a href=#396 id=396 data-nosnippet>396</a>    }
-<a href=#397 id=397 data-nosnippet>397</a>
-<a href=#398 id=398 data-nosnippet>398</a>    <span class="doccomment">/// The bytes [`Self::of`] holds at most, with its scratch.
-<a href=#399 id=399 data-nosnippet>399</a>    </span><span class="kw">const fn </span>bytes(channels: usize, data_channels: usize) -&gt; usize {
-<a href=#400 id=400 data-nosnippet>400</a>        (<span class="number">2 </span>* (channels + <span class="number">1</span>) + data_channels) * size_of::&lt;usize&gt;()
-<a href=#401 id=401 data-nosnippet>401</a>    }
-<a href=#402 id=402 data-nosnippet>402</a>
-<a href=#403 id=403 data-nosnippet>403</a>    <span class="kw">fn </span>of_channel(<span class="kw-2">&amp;</span><span class="self">self</span>, channel: usize) -&gt; <span class="kw-2">&amp;</span>[usize] {
-<a href=#404 id=404 data-nosnippet>404</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.order[<span class="self">self</span>.starts[channel]..<span class="self">self</span>.starts[channel + <span class="number">1</span>]]
-<a href=#405 id=405 data-nosnippet>405</a>    }
-<a href=#406 id=406 data-nosnippet>406</a>}
-<a href=#407 id=407 data-nosnippet>407</a>
-<a href=#408 id=408 data-nosnippet>408</a><span class="doccomment">/// One image channel's grids, and the data channels gridded into it.
-<a href=#409 id=409 data-nosnippet>409</a></span><span class="kw">struct </span>ChannelGrids&lt;<span class="lifetime">'a</span>&gt; {
-<a href=#410 id=410 data-nosnippet>410</a>    data: <span class="kw-2">&amp;</span><span class="lifetime">'a </span><span class="kw-2">mut </span>[f32],
-<a href=#411 id=411 data-nosnippet>411</a>    weight: <span class="kw-2">&amp;</span><span class="lifetime">'a </span><span class="kw-2">mut </span>[f32],
-<a href=#412 id=412 data-nosnippet>412</a>    sources: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>[usize],
-<a href=#413 id=413 data-nosnippet>413</a>}
-<a href=#414 id=414 data-nosnippet>414</a>
-<a href=#415 id=415 data-nosnippet>415</a><span class="kw">impl </span>ChannelGrids&lt;<span class="lifetime">'_</span>&gt; {
-<a href=#416 id=416 data-nosnippet>416</a>    <span class="doccomment">/// `ggridsd` for this channel, over the spectra of `taps`.
-<a href=#417 id=417 data-nosnippet>417</a>    </span><span class="kw">fn </span>accumulate(
-<a href=#418 id=418 data-nosnippet>418</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
-<a href=#419 id=419 data-nosnippet>419</a>        block: <span class="kw-2">&amp;</span>SpectrumBlock&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#420 id=420 data-nosnippet>420</a>        taps: <span class="kw-2">&amp;</span>Taps,
-<a href=#421 id=421 data-nosnippet>421</a>        (plane_pixels, flags): (usize, FlagMerge),
-<a href=#422 id=422 data-nosnippet>422</a>    ) {
-<a href=#423 id=423 data-nosnippet>423</a>        <span class="kw">if </span><span class="self">self</span>.sources.is_empty() {
-<a href=#424 id=424 data-nosnippet>424</a>            <span class="kw">return</span>;
-<a href=#425 id=425 data-nosnippet>425</a>        }
-<a href=#426 id=426 data-nosnippet>426</a>        <span class="kw">for </span>(spectrum, spectrum_taps) <span class="kw">in </span>taps.spectra() {
-<a href=#427 id=427 data-nosnippet>427</a>            <span class="kw">if </span>spectrum_taps.is_empty() {
-<a href=#428 id=428 data-nosnippet>428</a>                <span class="kw">continue</span>;
-<a href=#429 id=429 data-nosnippet>429</a>            }
-<a href=#430 id=430 data-nosnippet>430</a>            <span class="kw">for </span><span class="kw-2">&amp;</span>channel <span class="kw">in </span><span class="self">self</span>.sources {
-<a href=#431 id=431 data-nosnippet>431</a>                <span class="kw">let </span>weight = block.weights[[spectrum, channel]];
-<a href=#432 id=432 data-nosnippet>432</a>                <span class="comment">// `ggridsd` grids where `weight &gt; 0`, which a NaN is not.
-<a href=#433 id=433 data-nosnippet>433</a>                </span><span class="kw">if </span>weight.is_nan() || weight &lt;= <span class="number">0.0 </span>{
-<a href=#434 id=434 data-nosnippet>434</a>                    <span class="kw">continue</span>;
-<a href=#435 id=435 data-nosnippet>435</a>                }
-<a href=#436 id=436 data-nosnippet>436</a>                <span class="kw">let </span>merged = || {
-<a href=#437 id=437 data-nosnippet>437</a>                    block
-<a href=#438 id=438 data-nosnippet>438</a>                        .flags
-<a href=#439 id=439 data-nosnippet>439</a>                        .slice(<span class="macro">ndarray::s!</span>[spectrum, channel, ..])
-<a href=#440 id=440 data-nosnippet>440</a>                        .iter()
-<a href=#441 id=441 data-nosnippet>441</a>                        .any(|<span class="kw-2">&amp;</span>f| f)
-<a href=#442 id=442 data-nosnippet>442</a>                };
-<a href=#443 id=443 data-nosnippet>443</a>                <span class="kw">if </span>flags == FlagMerge::AnyCorrelation &amp;&amp; merged() {
-<a href=#444 id=444 data-nosnippet>444</a>                    <span class="kw">continue</span>;
-<a href=#445 id=445 data-nosnippet>445</a>                }
-<a href=#446 id=446 data-nosnippet>446</a>                <span class="kw">for </span>(correlation, plane) <span class="kw">in </span>block.correlation_map.iter().enumerate() {
-<a href=#447 id=447 data-nosnippet>447</a>                    <span class="kw">let </span><span class="prelude-val">Some</span>(plane) = plane <span class="kw">else </span>{ <span class="kw">continue </span>};
-<a href=#448 id=448 data-nosnippet>448</a>                    <span class="kw">if </span>block.flags[[spectrum, channel, correlation]] {
-<a href=#449 id=449 data-nosnippet>449</a>                        <span class="kw">continue</span>;
-<a href=#450 id=450 data-nosnippet>450</a>                    }
-<a href=#451 id=451 data-nosnippet>451</a>                    <span class="kw">let </span>value = weight * block.values[[spectrum, channel, correlation]];
-<a href=#452 id=452 data-nosnippet>452</a>                    <span class="kw">let </span>offset = plane * plane_pixels;
-<a href=#453 id=453 data-nosnippet>453</a>                    <span class="kw">let </span>data = <span class="kw-2">&amp;mut </span><span class="self">self</span>.data[offset..offset + plane_pixels];
-<a href=#454 id=454 data-nosnippet>454</a>                    <span class="kw">let </span>grid_weight = <span class="kw-2">&amp;mut </span><span class="self">self</span>.weight[offset..offset + plane_pixels];
-<a href=#455 id=455 data-nosnippet>455</a>                    <span class="kw">for </span>tap <span class="kw">in </span>spectrum_taps {
-<a href=#456 id=456 data-nosnippet>456</a>                        <span class="kw">let </span>pixel = tap.pixel <span class="kw">as </span>usize;
-<a href=#457 id=457 data-nosnippet>457</a>                        data[pixel] += value * tap.weight;
-<a href=#458 id=458 data-nosnippet>458</a>                        grid_weight[pixel] += weight * tap.weight;
-<a href=#459 id=459 data-nosnippet>459</a>                    }
-<a href=#460 id=460 data-nosnippet>460</a>                }
-<a href=#461 id=461 data-nosnippet>461</a>            }
-<a href=#462 id=462 data-nosnippet>462</a>        }
-<a href=#463 id=463 data-nosnippet>463</a>    }
-<a href=#464 id=464 data-nosnippet>464</a>}
-<a href=#465 id=465 data-nosnippet>465</a>
-<a href=#466 id=466 data-nosnippet>466</a><span class="doccomment">/// The most taps the kernel gives one spectrum.
-<a href=#467 id=467 data-nosnippet>467</a></span><span class="kw">fn </span>taps_per_spectrum(kernel: <span class="kw-2">&amp;</span>KernelTable) -&gt; usize {
-<a href=#468 id=468 data-nosnippet>468</a>    (<span class="number">2 </span>* kernel.support() + <span class="number">1</span>).pow(<span class="number">2</span>)
-<a href=#469 id=469 data-nosnippet>469</a>}
-<a href=#470 id=470 data-nosnippet>470</a>
-<a href=#471 id=471 data-nosnippet>471</a><span class="doccomment">/// Spectra whose taps one pass holds: as many as fit
-<a href=#472 id=472 data-nosnippet>472</a>/// [`TAP_SCRATCH_BYTES`], at least one.
-<a href=#473 id=473 data-nosnippet>473</a></span><span class="kw">fn </span>tap_scratch_rows(kernel: <span class="kw-2">&amp;</span>KernelTable) -&gt; usize {
-<a href=#474 id=474 data-nosnippet>474</a>    (TAP_SCRATCH_BYTES / (taps_per_spectrum(kernel) * size_of::&lt;PlaneTap&gt;())).max(<span class="number">1</span>)
-<a href=#475 id=475 data-nosnippet>475</a>}
-<a href=#476 id=476 data-nosnippet>476</a>
-<a href=#477 id=477 data-nosnippet>477</a><span class="attr">#[cfg(test)]
-<a href=#478 id=478 data-nosnippet>478</a></span><span class="kw">mod </span>tests;
+<a href=#333 id=333 data-nosnippet>333</a>}
+<a href=#334 id=334 data-nosnippet>334</a>
+<a href=#335 id=335 data-nosnippet>335</a><span class="doccomment">/// A tap of a pointing's kernel as an index into an image plane.
+<a href=#336 id=336 data-nosnippet>336</a></span><span class="attr">#[derive(Debug, Clone, Copy)]
+<a href=#337 id=337 data-nosnippet>337</a></span><span class="kw">struct </span>PlaneTap {
+<a href=#338 id=338 data-nosnippet>338</a>    pixel: u32,
+<a href=#339 id=339 data-nosnippet>339</a>    weight: f32,
+<a href=#340 id=340 data-nosnippet>340</a>}
+<a href=#341 id=341 data-nosnippet>341</a>
+<a href=#342 id=342 data-nosnippet>342</a><span class="doccomment">/// The taps of a run of spectra: each spectrum's, in order, laid out in
+<a href=#343 id=343 data-nosnippet>343</a>/// fixed-stride slots so workers fill disjoint slices in parallel with zero
+<a href=#344 id=344 data-nosnippet>344</a>/// extra allocation beyond [`Self::bytes`].
+<a href=#345 id=345 data-nosnippet>345</a></span><span class="attr">#[derive(Debug)]
+<a href=#346 id=346 data-nosnippet>346</a></span><span class="kw">struct </span>Taps {
+<a href=#347 id=347 data-nosnippet>347</a>    <span class="doccomment">/// Fixed-stride tap storage: spectrum `i` occupies
+<a href=#348 id=348 data-nosnippet>348</a>    /// `i * per_spectrum .. i * per_spectrum + counts[i]`.
+<a href=#349 id=349 data-nosnippet>349</a>    </span>taps: Vec&lt;PlaneTap&gt;,
+<a href=#350 id=350 data-nosnippet>350</a>    <span class="doccomment">/// Number of taps written for each spectrum in the run.
+<a href=#351 id=351 data-nosnippet>351</a>    </span>counts: Vec&lt;usize&gt;,
+<a href=#352 id=352 data-nosnippet>352</a>    <span class="doccomment">/// Maximum taps any spectrum can emit (`(2 * support + 1)^2`).
+<a href=#353 id=353 data-nosnippet>353</a>    </span>per_spectrum: usize,
+<a href=#354 id=354 data-nosnippet>354</a>    <span class="doccomment">/// The first spectrum of the run.
+<a href=#355 id=355 data-nosnippet>355</a>    </span>first: usize,
+<a href=#356 id=356 data-nosnippet>356</a>}
+<a href=#357 id=357 data-nosnippet>357</a>
+<a href=#358 id=358 data-nosnippet>358</a><span class="kw">impl </span>Taps {
+<a href=#359 id=359 data-nosnippet>359</a>    <span class="doccomment">/// Room for the taps of a pass's spectra, held at once so that filling
+<a href=#360 id=360 data-nosnippet>360</a>    /// it never grows it.
+<a href=#361 id=361 data-nosnippet>361</a>    </span><span class="kw">fn </span>new(kernel: <span class="kw-2">&amp;</span>KernelTable) -&gt; <span class="self">Self </span>{
+<a href=#362 id=362 data-nosnippet>362</a>        <span class="kw">let </span>rows = tap_scratch_rows(kernel);
+<a href=#363 id=363 data-nosnippet>363</a>        <span class="kw">let </span>per_spectrum = taps_per_spectrum(kernel);
+<a href=#364 id=364 data-nosnippet>364</a>        <span class="self">Self </span>{
+<a href=#365 id=365 data-nosnippet>365</a>            taps: Vec::with_capacity(rows * per_spectrum),
+<a href=#366 id=366 data-nosnippet>366</a>            counts: Vec::with_capacity(rows),
+<a href=#367 id=367 data-nosnippet>367</a>            per_spectrum,
+<a href=#368 id=368 data-nosnippet>368</a>            first: <span class="number">0</span>,
+<a href=#369 id=369 data-nosnippet>369</a>        }
+<a href=#370 id=370 data-nosnippet>370</a>    }
+<a href=#371 id=371 data-nosnippet>371</a>
+<a href=#372 id=372 data-nosnippet>372</a>    <span class="doccomment">/// The bytes [`Self::new`] holds.
+<a href=#373 id=373 data-nosnippet>373</a>    </span><span class="kw">fn </span>bytes(kernel: <span class="kw-2">&amp;</span>KernelTable) -&gt; usize {
+<a href=#374 id=374 data-nosnippet>374</a>        <span class="kw">let </span>rows = tap_scratch_rows(kernel);
+<a href=#375 id=375 data-nosnippet>375</a>        <span class="kw">let </span>per_spectrum = taps_per_spectrum(kernel);
+<a href=#376 id=376 data-nosnippet>376</a>        rows * per_spectrum * size_of::&lt;PlaneTap&gt;() + (rows + <span class="number">1</span>) * size_of::&lt;usize&gt;()
+<a href=#377 id=377 data-nosnippet>377</a>    }
+<a href=#378 id=378 data-nosnippet>378</a>
+<a href=#379 id=379 data-nosnippet>379</a>    <span class="doccomment">/// The taps of `block`'s spectra `spectra`, parallelized across `team`
+<a href=#380 id=380 data-nosnippet>380</a>    /// when the run is large enough to amortize dispatch.
+<a href=#381 id=381 data-nosnippet>381</a>    </span><span class="kw">fn </span>fill(
+<a href=#382 id=382 data-nosnippet>382</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#383 id=383 data-nosnippet>383</a>        kernel: <span class="kw-2">&amp;</span>KernelTable,
+<a href=#384 id=384 data-nosnippet>384</a>        block: <span class="kw-2">&amp;</span>SpectrumBlock&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#385 id=385 data-nosnippet>385</a>        spectra: std::ops::Range&lt;usize&gt;,
+<a href=#386 id=386 data-nosnippet>386</a>        shape: GridShape,
+<a href=#387 id=387 data-nosnippet>387</a>        team: <span class="kw-2">&amp;</span>WorkerTeam,
+<a href=#388 id=388 data-nosnippet>388</a>    ) {
+<a href=#389 id=389 data-nosnippet>389</a>        <span class="kw">let </span>count = spectra.len();
+<a href=#390 id=390 data-nosnippet>390</a>        <span class="kw">let </span>per_spectrum = <span class="self">self</span>.per_spectrum;
+<a href=#391 id=391 data-nosnippet>391</a>        <span class="kw">let </span>needed = count * per_spectrum;
+<a href=#392 id=392 data-nosnippet>392</a>        <span class="self">self</span>.first = spectra.start;
+<a href=#393 id=393 data-nosnippet>393</a>        <span class="self">self</span>.counts.clear();
+<a href=#394 id=394 data-nosnippet>394</a>        <span class="self">self</span>.counts.resize(count, <span class="number">0</span>);
+<a href=#395 id=395 data-nosnippet>395</a>        <span class="kw">if </span><span class="self">self</span>.taps.len() &lt; needed {
+<a href=#396 id=396 data-nosnippet>396</a>            <span class="self">self</span>.taps.resize(
+<a href=#397 id=397 data-nosnippet>397</a>                needed,
+<a href=#398 id=398 data-nosnippet>398</a>                PlaneTap {
+<a href=#399 id=399 data-nosnippet>399</a>                    pixel: <span class="number">0</span>,
+<a href=#400 id=400 data-nosnippet>400</a>                    weight: <span class="number">0.0</span>,
+<a href=#401 id=401 data-nosnippet>401</a>                },
+<a href=#402 id=402 data-nosnippet>402</a>            );
+<a href=#403 id=403 data-nosnippet>403</a>        }
+<a href=#404 id=404 data-nosnippet>404</a>        <span class="kw">let </span>taps_slice = <span class="kw-2">&amp;mut </span><span class="self">self</span>.taps[..needed];
+<a href=#405 id=405 data-nosnippet>405</a>        <span class="kw">let </span>counts_slice = <span class="kw-2">&amp;mut </span><span class="self">self</span>.counts[..count];
+<a href=#406 id=406 data-nosnippet>406</a>        <span class="kw">let </span>fill_one = |local: usize, slot: <span class="kw-2">&amp;mut </span>[PlaneTap], out_len: <span class="kw-2">&amp;mut </span>usize| {
+<a href=#407 id=407 data-nosnippet>407</a>            <span class="kw">let </span>spectrum = spectra.start + local;
+<a href=#408 id=408 data-nosnippet>408</a>            <span class="kw">let </span><span class="kw-2">mut </span>written = <span class="number">0usize</span>;
+<a href=#409 id=409 data-nosnippet>409</a>            <span class="kw">if let </span>(<span class="bool-val">false</span>, <span class="prelude-val">Some</span>(pixel)) = (block.row_flags[spectrum], block.pixels[spectrum]) {
+<a href=#410 id=410 data-nosnippet>410</a>                kernel.push_flat_taps(pixel, (shape.nx, shape.ny), |pixel, weight| {
+<a href=#411 id=411 data-nosnippet>411</a>                    slot[written] = PlaneTap { pixel, weight };
+<a href=#412 id=412 data-nosnippet>412</a>                    written += <span class="number">1</span>;
+<a href=#413 id=413 data-nosnippet>413</a>                });
+<a href=#414 id=414 data-nosnippet>414</a>            }
+<a href=#415 id=415 data-nosnippet>415</a>            <span class="kw-2">*</span>out_len = written;
+<a href=#416 id=416 data-nosnippet>416</a>        };
+<a href=#417 id=417 data-nosnippet>417</a>        <span class="kw">if </span>team.workers() &gt; <span class="number">1 </span>&amp;&amp; count &gt;= <span class="number">128 </span>&amp;&amp; per_spectrum &gt; <span class="number">0 </span>{
+<a href=#418 id=418 data-nosnippet>418</a>            <span class="kw">let </span>chunk_rows = count.div_ceil(team.workers());
+<a href=#419 id=419 data-nosnippet>419</a>            <span class="kw">let </span><span class="kw-2">mut </span>jobs: Vec&lt;(usize, <span class="kw-2">&amp;mut </span>[PlaneTap], <span class="kw-2">&amp;mut </span>[usize])&gt; = taps_slice
+<a href=#420 id=420 data-nosnippet>420</a>                .chunks_mut(chunk_rows * per_spectrum)
+<a href=#421 id=421 data-nosnippet>421</a>                .zip(counts_slice.chunks_mut(chunk_rows))
+<a href=#422 id=422 data-nosnippet>422</a>                .enumerate()
+<a href=#423 id=423 data-nosnippet>423</a>                .map(|(chunk_idx, (tap_chunk, count_chunk))| {
+<a href=#424 id=424 data-nosnippet>424</a>                    (chunk_idx * chunk_rows, tap_chunk, count_chunk)
+<a href=#425 id=425 data-nosnippet>425</a>                })
+<a href=#426 id=426 data-nosnippet>426</a>                .collect();
+<a href=#427 id=427 data-nosnippet>427</a>            <span class="kw">let _ </span>= team.for_each_mut(<span class="kw-2">&amp;mut </span>jobs, |<span class="kw">_</span>, (base, tap_chunk, count_chunk)| {
+<a href=#428 id=428 data-nosnippet>428</a>                <span class="kw">for </span>(offset, out_len) <span class="kw">in </span>count_chunk.iter_mut().enumerate() {
+<a href=#429 id=429 data-nosnippet>429</a>                    <span class="kw">let </span>slot = <span class="kw-2">&amp;mut </span>tap_chunk[offset * per_spectrum..(offset + <span class="number">1</span>) * per_spectrum];
+<a href=#430 id=430 data-nosnippet>430</a>                    fill_one(<span class="kw-2">*</span>base + offset, slot, out_len);
+<a href=#431 id=431 data-nosnippet>431</a>                }
+<a href=#432 id=432 data-nosnippet>432</a>                <span class="prelude-val">Ok</span>::&lt;<span class="kw">_</span>, SingleDishError&gt;(())
+<a href=#433 id=433 data-nosnippet>433</a>            });
+<a href=#434 id=434 data-nosnippet>434</a>        } <span class="kw">else </span>{
+<a href=#435 id=435 data-nosnippet>435</a>            <span class="kw">for </span>(local, out_len) <span class="kw">in </span>counts_slice.iter_mut().enumerate() {
+<a href=#436 id=436 data-nosnippet>436</a>                <span class="kw">let </span>slot = <span class="kw-2">&amp;mut </span>taps_slice[local * per_spectrum..(local + <span class="number">1</span>) * per_spectrum];
+<a href=#437 id=437 data-nosnippet>437</a>                fill_one(local, slot, out_len);
+<a href=#438 id=438 data-nosnippet>438</a>            }
+<a href=#439 id=439 data-nosnippet>439</a>        }
+<a href=#440 id=440 data-nosnippet>440</a>    }
+<a href=#441 id=441 data-nosnippet>441</a>
+<a href=#442 id=442 data-nosnippet>442</a>    <span class="doccomment">/// The spectra of the run, each with its taps.
+<a href=#443 id=443 data-nosnippet>443</a>    </span><span class="kw">fn </span>spectra(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw">impl </span>Iterator&lt;Item = (usize, <span class="kw-2">&amp;</span>[PlaneTap])&gt; {
+<a href=#444 id=444 data-nosnippet>444</a>        <span class="kw">let </span>per_spectrum = <span class="self">self</span>.per_spectrum;
+<a href=#445 id=445 data-nosnippet>445</a>        <span class="self">self</span>.counts.iter().enumerate().map(<span class="kw">move </span>|(i, <span class="kw-2">&amp;</span>len)| {
+<a href=#446 id=446 data-nosnippet>446</a>            <span class="kw">let </span>start = i * per_spectrum;
+<a href=#447 id=447 data-nosnippet>447</a>            (<span class="self">self</span>.first + i, <span class="kw-2">&amp;</span><span class="self">self</span>.taps[start..start + len])
+<a href=#448 id=448 data-nosnippet>448</a>        })
+<a href=#449 id=449 data-nosnippet>449</a>    }
+<a href=#450 id=450 data-nosnippet>450</a>}
+<a href=#451 id=451 data-nosnippet>451</a>
+<a href=#452 id=452 data-nosnippet>452</a><span class="doccomment">/// The data channels each image channel takes, in order: a counting sort
+<a href=#453 id=453 data-nosnippet>453</a>/// of `chanMap`.
+<a href=#454 id=454 data-nosnippet>454</a></span><span class="kw">struct </span>Sources {
+<a href=#455 id=455 data-nosnippet>455</a>    <span class="doccomment">/// `[image channel + 1]`: where each image channel's data channels
+<a href=#456 id=456 data-nosnippet>456</a>    /// start in `order`.
+<a href=#457 id=457 data-nosnippet>457</a>    </span>starts: Vec&lt;usize&gt;,
+<a href=#458 id=458 data-nosnippet>458</a>    <span class="doccomment">/// The mapped data channels, by image channel.
+<a href=#459 id=459 data-nosnippet>459</a>    </span>order: Vec&lt;usize&gt;,
+<a href=#460 id=460 data-nosnippet>460</a>}
+<a href=#461 id=461 data-nosnippet>461</a>
+<a href=#462 id=462 data-nosnippet>462</a><span class="kw">impl </span>Sources {
+<a href=#463 id=463 data-nosnippet>463</a>    <span class="kw">fn </span>of(channel_map: <span class="kw-2">&amp;</span>[<span class="prelude-ty">Option</span>&lt;usize&gt;], channels: usize) -&gt; <span class="self">Self </span>{
+<a href=#464 id=464 data-nosnippet>464</a>        <span class="kw">let </span><span class="kw-2">mut </span>starts = <span class="macro">vec!</span>[<span class="number">0</span>; channels + <span class="number">1</span>];
+<a href=#465 id=465 data-nosnippet>465</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>target <span class="kw">in </span>channel_map.iter().flatten() {
+<a href=#466 id=466 data-nosnippet>466</a>            starts[target + <span class="number">1</span>] += <span class="number">1</span>;
+<a href=#467 id=467 data-nosnippet>467</a>        }
+<a href=#468 id=468 data-nosnippet>468</a>        <span class="kw">for </span>channel <span class="kw">in </span><span class="number">0</span>..channels {
+<a href=#469 id=469 data-nosnippet>469</a>            starts[channel + <span class="number">1</span>] += starts[channel];
+<a href=#470 id=470 data-nosnippet>470</a>        }
+<a href=#471 id=471 data-nosnippet>471</a>        <span class="kw">let </span><span class="kw-2">mut </span>next = starts.clone();
+<a href=#472 id=472 data-nosnippet>472</a>        <span class="kw">let </span><span class="kw-2">mut </span>order = <span class="macro">vec!</span>[<span class="number">0</span>; starts[channels]];
+<a href=#473 id=473 data-nosnippet>473</a>        <span class="kw">for </span>(channel, target) <span class="kw">in </span>channel_map.iter().enumerate() {
+<a href=#474 id=474 data-nosnippet>474</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(target) = <span class="kw-2">*</span>target {
+<a href=#475 id=475 data-nosnippet>475</a>                order[next[target]] = channel;
+<a href=#476 id=476 data-nosnippet>476</a>                next[target] += <span class="number">1</span>;
+<a href=#477 id=477 data-nosnippet>477</a>            }
+<a href=#478 id=478 data-nosnippet>478</a>        }
+<a href=#479 id=479 data-nosnippet>479</a>        <span class="self">Self </span>{ starts, order }
+<a href=#480 id=480 data-nosnippet>480</a>    }
+<a href=#481 id=481 data-nosnippet>481</a>
+<a href=#482 id=482 data-nosnippet>482</a>    <span class="doccomment">/// The bytes [`Self::of`] holds at most, with its scratch.
+<a href=#483 id=483 data-nosnippet>483</a>    </span><span class="kw">const fn </span>bytes(channels: usize, data_channels: usize) -&gt; usize {
+<a href=#484 id=484 data-nosnippet>484</a>        (<span class="number">2 </span>* (channels + <span class="number">1</span>) + data_channels) * size_of::&lt;usize&gt;()
+<a href=#485 id=485 data-nosnippet>485</a>    }
+<a href=#486 id=486 data-nosnippet>486</a>
+<a href=#487 id=487 data-nosnippet>487</a>    <span class="kw">fn </span>of_channel(<span class="kw-2">&amp;</span><span class="self">self</span>, channel: usize) -&gt; <span class="kw-2">&amp;</span>[usize] {
+<a href=#488 id=488 data-nosnippet>488</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.order[<span class="self">self</span>.starts[channel]..<span class="self">self</span>.starts[channel + <span class="number">1</span>]]
+<a href=#489 id=489 data-nosnippet>489</a>    }
+<a href=#490 id=490 data-nosnippet>490</a>}
+<a href=#491 id=491 data-nosnippet>491</a>
+<a href=#492 id=492 data-nosnippet>492</a><span class="doccomment">/// One disjoint row band of a single-channel image plane, gridded in exact
+<a href=#493 id=493 data-nosnippet>493</a>/// `(spectrum, channel, correlation, tap)` order with zero extra grid memory.
+<a href=#494 id=494 data-nosnippet>494</a></span><span class="kw">struct </span>RowBandGrids&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#495 id=495 data-nosnippet>495</a>    plane: usize,
+<a href=#496 id=496 data-nosnippet>496</a>    pixel_start: u32,
+<a href=#497 id=497 data-nosnippet>497</a>    pixel_end: u32,
+<a href=#498 id=498 data-nosnippet>498</a>    data: <span class="kw-2">&amp;</span><span class="lifetime">'a </span><span class="kw-2">mut </span>[f32],
+<a href=#499 id=499 data-nosnippet>499</a>    weight: <span class="kw-2">&amp;</span><span class="lifetime">'a </span><span class="kw-2">mut </span>[f32],
+<a href=#500 id=500 data-nosnippet>500</a>    sources: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>[usize],
+<a href=#501 id=501 data-nosnippet>501</a>}
+<a href=#502 id=502 data-nosnippet>502</a>
+<a href=#503 id=503 data-nosnippet>503</a><span class="kw">impl </span>RowBandGrids&lt;<span class="lifetime">'_</span>&gt; {
+<a href=#504 id=504 data-nosnippet>504</a>    <span class="kw">fn </span>accumulate(<span class="kw-2">&amp;mut </span><span class="self">self</span>, block: <span class="kw-2">&amp;</span>SpectrumBlock&lt;<span class="lifetime">'_</span>&gt;, taps: <span class="kw-2">&amp;</span>Taps, flags: FlagMerge) {
+<a href=#505 id=505 data-nosnippet>505</a>        <span class="kw">let </span>p_start = <span class="self">self</span>.pixel_start;
+<a href=#506 id=506 data-nosnippet>506</a>        <span class="kw">let </span>p_end = <span class="self">self</span>.pixel_end;
+<a href=#507 id=507 data-nosnippet>507</a>        <span class="kw">let </span>plane = <span class="self">self</span>.plane;
+<a href=#508 id=508 data-nosnippet>508</a>        <span class="kw">let </span>base = p_start <span class="kw">as </span>usize;
+<a href=#509 id=509 data-nosnippet>509</a>        <span class="kw">let </span>n_corr = block.values.dim().<span class="number">2</span>;
+<a href=#510 id=510 data-nosnippet>510</a>        <span class="kw">let </span>n_chan = block.values.dim().<span class="number">1</span>;
+<a href=#511 id=511 data-nosnippet>511</a>        <span class="kw">let </span>values_s = block.values.as_slice();
+<a href=#512 id=512 data-nosnippet>512</a>        <span class="kw">let </span>flags_s = block.flags.as_slice();
+<a href=#513 id=513 data-nosnippet>513</a>        <span class="kw">let </span>weights_s = block.weights.as_slice();
+<a href=#514 id=514 data-nosnippet>514</a>        <span class="kw">for </span>(spectrum, spectrum_taps) <span class="kw">in </span>taps.spectra() {
+<a href=#515 id=515 data-nosnippet>515</a>            <span class="kw">let </span>(<span class="prelude-val">Some</span>(first), <span class="prelude-val">Some</span>(last)) = (spectrum_taps.first(), spectrum_taps.last()) <span class="kw">else </span>{
+<a href=#516 id=516 data-nosnippet>516</a>                <span class="kw">continue</span>;
+<a href=#517 id=517 data-nosnippet>517</a>            };
+<a href=#518 id=518 data-nosnippet>518</a>            <span class="comment">// Taps are emitted in y-outer, x-inner order, so pixel indices are
+<a href=#519 id=519 data-nosnippet>519</a>            // strictly increasing.
+<a href=#520 id=520 data-nosnippet>520</a>            </span><span class="kw">if </span>last.pixel &lt; p_start || first.pixel &gt;= p_end {
+<a href=#521 id=521 data-nosnippet>521</a>                <span class="kw">continue</span>;
+<a href=#522 id=522 data-nosnippet>522</a>            }
+<a href=#523 id=523 data-nosnippet>523</a>            <span class="kw">let </span>slice_start = spectrum_taps.partition_point(|tap| tap.pixel &lt; p_start);
+<a href=#524 id=524 data-nosnippet>524</a>            <span class="kw">let </span>slice_end =
+<a href=#525 id=525 data-nosnippet>525</a>                slice_start + spectrum_taps[slice_start..].partition_point(|tap| tap.pixel &lt; p_end);
+<a href=#526 id=526 data-nosnippet>526</a>            <span class="kw">let </span>band_taps = <span class="kw-2">&amp;</span>spectrum_taps[slice_start..slice_end];
+<a href=#527 id=527 data-nosnippet>527</a>            <span class="kw">if </span>band_taps.is_empty() {
+<a href=#528 id=528 data-nosnippet>528</a>                <span class="kw">continue</span>;
+<a href=#529 id=529 data-nosnippet>529</a>            }
+<a href=#530 id=530 data-nosnippet>530</a>            <span class="kw">let </span>w_base = spectrum * n_chan;
+<a href=#531 id=531 data-nosnippet>531</a>            <span class="kw">let </span>sc_base = w_base * n_corr;
+<a href=#532 id=532 data-nosnippet>532</a>            <span class="kw">for </span><span class="kw-2">&amp;</span>channel <span class="kw">in </span><span class="self">self</span>.sources {
+<a href=#533 id=533 data-nosnippet>533</a>                <span class="kw">let </span>weight = <span class="kw">match </span>weights_s {
+<a href=#534 id=534 data-nosnippet>534</a>                    <span class="prelude-val">Some</span>(ws) =&gt; ws[w_base + channel],
+<a href=#535 id=535 data-nosnippet>535</a>                    <span class="prelude-val">None </span>=&gt; block.weights[[spectrum, channel]],
+<a href=#536 id=536 data-nosnippet>536</a>                };
+<a href=#537 id=537 data-nosnippet>537</a>                <span class="kw">if </span>weight.is_nan() || weight &lt;= <span class="number">0.0 </span>{
+<a href=#538 id=538 data-nosnippet>538</a>                    <span class="kw">continue</span>;
+<a href=#539 id=539 data-nosnippet>539</a>                }
+<a href=#540 id=540 data-nosnippet>540</a>                <span class="kw">let </span>cell_base = sc_base + channel * n_corr;
+<a href=#541 id=541 data-nosnippet>541</a>                <span class="kw">if </span>flags == FlagMerge::AnyCorrelation {
+<a href=#542 id=542 data-nosnippet>542</a>                    <span class="kw">let </span>any_flagged = <span class="kw">match </span>flags_s {
+<a href=#543 id=543 data-nosnippet>543</a>                        <span class="prelude-val">Some</span>(fs) =&gt; fs[cell_base..cell_base + n_corr].iter().any(|<span class="kw-2">&amp;</span>f| f),
+<a href=#544 id=544 data-nosnippet>544</a>                        <span class="prelude-val">None </span>=&gt; block
+<a href=#545 id=545 data-nosnippet>545</a>                            .flags
+<a href=#546 id=546 data-nosnippet>546</a>                            .slice(<span class="macro">ndarray::s!</span>[spectrum, channel, ..])
+<a href=#547 id=547 data-nosnippet>547</a>                            .iter()
+<a href=#548 id=548 data-nosnippet>548</a>                            .any(|<span class="kw-2">&amp;</span>f| f),
+<a href=#549 id=549 data-nosnippet>549</a>                    };
+<a href=#550 id=550 data-nosnippet>550</a>                    <span class="kw">if </span>any_flagged {
+<a href=#551 id=551 data-nosnippet>551</a>                        <span class="kw">continue</span>;
+<a href=#552 id=552 data-nosnippet>552</a>                    }
+<a href=#553 id=553 data-nosnippet>553</a>                }
+<a href=#554 id=554 data-nosnippet>554</a>                <span class="kw">for </span>(correlation, target_plane) <span class="kw">in </span>block.correlation_map.iter().enumerate() {
+<a href=#555 id=555 data-nosnippet>555</a>                    <span class="kw">if </span><span class="kw-2">*</span>target_plane != <span class="prelude-val">Some</span>(plane) {
+<a href=#556 id=556 data-nosnippet>556</a>                        <span class="kw">continue</span>;
+<a href=#557 id=557 data-nosnippet>557</a>                    }
+<a href=#558 id=558 data-nosnippet>558</a>                    <span class="kw">let </span>flagged = <span class="kw">match </span>flags_s {
+<a href=#559 id=559 data-nosnippet>559</a>                        <span class="prelude-val">Some</span>(fs) =&gt; fs[cell_base + correlation],
+<a href=#560 id=560 data-nosnippet>560</a>                        <span class="prelude-val">None </span>=&gt; block.flags[[spectrum, channel, correlation]],
+<a href=#561 id=561 data-nosnippet>561</a>                    };
+<a href=#562 id=562 data-nosnippet>562</a>                    <span class="kw">if </span>flagged {
+<a href=#563 id=563 data-nosnippet>563</a>                        <span class="kw">continue</span>;
+<a href=#564 id=564 data-nosnippet>564</a>                    }
+<a href=#565 id=565 data-nosnippet>565</a>                    <span class="kw">let </span>raw = <span class="kw">match </span>values_s {
+<a href=#566 id=566 data-nosnippet>566</a>                        <span class="prelude-val">Some</span>(vs) =&gt; vs[cell_base + correlation],
+<a href=#567 id=567 data-nosnippet>567</a>                        <span class="prelude-val">None </span>=&gt; block.values[[spectrum, channel, correlation]],
+<a href=#568 id=568 data-nosnippet>568</a>                    };
+<a href=#569 id=569 data-nosnippet>569</a>                    <span class="kw">let </span>value = weight * raw;
+<a href=#570 id=570 data-nosnippet>570</a>                    <span class="kw">for </span>tap <span class="kw">in </span>band_taps {
+<a href=#571 id=571 data-nosnippet>571</a>                        <span class="kw">let </span>local = tap.pixel <span class="kw">as </span>usize - base;
+<a href=#572 id=572 data-nosnippet>572</a>                        <span class="self">self</span>.data[local] += value * tap.weight;
+<a href=#573 id=573 data-nosnippet>573</a>                        <span class="self">self</span>.weight[local] += weight * tap.weight;
+<a href=#574 id=574 data-nosnippet>574</a>                    }
+<a href=#575 id=575 data-nosnippet>575</a>                }
+<a href=#576 id=576 data-nosnippet>576</a>            }
+<a href=#577 id=577 data-nosnippet>577</a>        }
+<a href=#578 id=578 data-nosnippet>578</a>    }
+<a href=#579 id=579 data-nosnippet>579</a>}
+<a href=#580 id=580 data-nosnippet>580</a>
+<a href=#581 id=581 data-nosnippet>581</a><span class="doccomment">/// One image channel's grids, and the data channels gridded into it.
+<a href=#582 id=582 data-nosnippet>582</a></span><span class="kw">struct </span>ChannelGrids&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#583 id=583 data-nosnippet>583</a>    data: <span class="kw-2">&amp;</span><span class="lifetime">'a </span><span class="kw-2">mut </span>[f32],
+<a href=#584 id=584 data-nosnippet>584</a>    weight: <span class="kw-2">&amp;</span><span class="lifetime">'a </span><span class="kw-2">mut </span>[f32],
+<a href=#585 id=585 data-nosnippet>585</a>    sources: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>[usize],
+<a href=#586 id=586 data-nosnippet>586</a>}
+<a href=#587 id=587 data-nosnippet>587</a>
+<a href=#588 id=588 data-nosnippet>588</a><span class="kw">impl </span>ChannelGrids&lt;<span class="lifetime">'_</span>&gt; {
+<a href=#589 id=589 data-nosnippet>589</a>    <span class="doccomment">/// `ggridsd` for this channel, over the spectra of `taps`.
+<a href=#590 id=590 data-nosnippet>590</a>    </span><span class="kw">fn </span>accumulate(
+<a href=#591 id=591 data-nosnippet>591</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#592 id=592 data-nosnippet>592</a>        block: <span class="kw-2">&amp;</span>SpectrumBlock&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#593 id=593 data-nosnippet>593</a>        taps: <span class="kw-2">&amp;</span>Taps,
+<a href=#594 id=594 data-nosnippet>594</a>        (plane_pixels, flags): (usize, FlagMerge),
+<a href=#595 id=595 data-nosnippet>595</a>    ) {
+<a href=#596 id=596 data-nosnippet>596</a>        <span class="kw">if </span><span class="self">self</span>.sources.is_empty() {
+<a href=#597 id=597 data-nosnippet>597</a>            <span class="kw">return</span>;
+<a href=#598 id=598 data-nosnippet>598</a>        }
+<a href=#599 id=599 data-nosnippet>599</a>        <span class="kw">let </span>n_corr = block.values.dim().<span class="number">2</span>;
+<a href=#600 id=600 data-nosnippet>600</a>        <span class="kw">let </span>n_chan = block.values.dim().<span class="number">1</span>;
+<a href=#601 id=601 data-nosnippet>601</a>        <span class="kw">let </span>values_s = block.values.as_slice();
+<a href=#602 id=602 data-nosnippet>602</a>        <span class="kw">let </span>flags_s = block.flags.as_slice();
+<a href=#603 id=603 data-nosnippet>603</a>        <span class="kw">let </span>weights_s = block.weights.as_slice();
+<a href=#604 id=604 data-nosnippet>604</a>        <span class="kw">for </span>(spectrum, spectrum_taps) <span class="kw">in </span>taps.spectra() {
+<a href=#605 id=605 data-nosnippet>605</a>            <span class="kw">if </span>spectrum_taps.is_empty() {
+<a href=#606 id=606 data-nosnippet>606</a>                <span class="kw">continue</span>;
+<a href=#607 id=607 data-nosnippet>607</a>            }
+<a href=#608 id=608 data-nosnippet>608</a>            <span class="kw">let </span>w_base = spectrum * n_chan;
+<a href=#609 id=609 data-nosnippet>609</a>            <span class="kw">let </span>sc_base = w_base * n_corr;
+<a href=#610 id=610 data-nosnippet>610</a>            <span class="kw">for </span><span class="kw-2">&amp;</span>channel <span class="kw">in </span><span class="self">self</span>.sources {
+<a href=#611 id=611 data-nosnippet>611</a>                <span class="kw">let </span>weight = <span class="kw">match </span>weights_s {
+<a href=#612 id=612 data-nosnippet>612</a>                    <span class="prelude-val">Some</span>(ws) =&gt; ws[w_base + channel],
+<a href=#613 id=613 data-nosnippet>613</a>                    <span class="prelude-val">None </span>=&gt; block.weights[[spectrum, channel]],
+<a href=#614 id=614 data-nosnippet>614</a>                };
+<a href=#615 id=615 data-nosnippet>615</a>                <span class="comment">// `ggridsd` grids where `weight &gt; 0`, which a NaN is not.
+<a href=#616 id=616 data-nosnippet>616</a>                </span><span class="kw">if </span>weight.is_nan() || weight &lt;= <span class="number">0.0 </span>{
+<a href=#617 id=617 data-nosnippet>617</a>                    <span class="kw">continue</span>;
+<a href=#618 id=618 data-nosnippet>618</a>                }
+<a href=#619 id=619 data-nosnippet>619</a>                <span class="kw">let </span>cell_base = sc_base + channel * n_corr;
+<a href=#620 id=620 data-nosnippet>620</a>                <span class="kw">if </span>flags == FlagMerge::AnyCorrelation {
+<a href=#621 id=621 data-nosnippet>621</a>                    <span class="kw">let </span>any_flagged = <span class="kw">match </span>flags_s {
+<a href=#622 id=622 data-nosnippet>622</a>                        <span class="prelude-val">Some</span>(fs) =&gt; fs[cell_base..cell_base + n_corr].iter().any(|<span class="kw-2">&amp;</span>f| f),
+<a href=#623 id=623 data-nosnippet>623</a>                        <span class="prelude-val">None </span>=&gt; block
+<a href=#624 id=624 data-nosnippet>624</a>                            .flags
+<a href=#625 id=625 data-nosnippet>625</a>                            .slice(<span class="macro">ndarray::s!</span>[spectrum, channel, ..])
+<a href=#626 id=626 data-nosnippet>626</a>                            .iter()
+<a href=#627 id=627 data-nosnippet>627</a>                            .any(|<span class="kw-2">&amp;</span>f| f),
+<a href=#628 id=628 data-nosnippet>628</a>                    };
+<a href=#629 id=629 data-nosnippet>629</a>                    <span class="kw">if </span>any_flagged {
+<a href=#630 id=630 data-nosnippet>630</a>                        <span class="kw">continue</span>;
+<a href=#631 id=631 data-nosnippet>631</a>                    }
+<a href=#632 id=632 data-nosnippet>632</a>                }
+<a href=#633 id=633 data-nosnippet>633</a>                <span class="kw">for </span>(correlation, plane) <span class="kw">in </span>block.correlation_map.iter().enumerate() {
+<a href=#634 id=634 data-nosnippet>634</a>                    <span class="kw">let </span><span class="prelude-val">Some</span>(plane) = plane <span class="kw">else </span>{ <span class="kw">continue </span>};
+<a href=#635 id=635 data-nosnippet>635</a>                    <span class="kw">let </span>flagged = <span class="kw">match </span>flags_s {
+<a href=#636 id=636 data-nosnippet>636</a>                        <span class="prelude-val">Some</span>(fs) =&gt; fs[cell_base + correlation],
+<a href=#637 id=637 data-nosnippet>637</a>                        <span class="prelude-val">None </span>=&gt; block.flags[[spectrum, channel, correlation]],
+<a href=#638 id=638 data-nosnippet>638</a>                    };
+<a href=#639 id=639 data-nosnippet>639</a>                    <span class="kw">if </span>flagged {
+<a href=#640 id=640 data-nosnippet>640</a>                        <span class="kw">continue</span>;
+<a href=#641 id=641 data-nosnippet>641</a>                    }
+<a href=#642 id=642 data-nosnippet>642</a>                    <span class="kw">let </span>raw = <span class="kw">match </span>values_s {
+<a href=#643 id=643 data-nosnippet>643</a>                        <span class="prelude-val">Some</span>(vs) =&gt; vs[cell_base + correlation],
+<a href=#644 id=644 data-nosnippet>644</a>                        <span class="prelude-val">None </span>=&gt; block.values[[spectrum, channel, correlation]],
+<a href=#645 id=645 data-nosnippet>645</a>                    };
+<a href=#646 id=646 data-nosnippet>646</a>                    <span class="kw">let </span>value = weight * raw;
+<a href=#647 id=647 data-nosnippet>647</a>                    <span class="kw">let </span>offset = plane * plane_pixels;
+<a href=#648 id=648 data-nosnippet>648</a>                    <span class="kw">let </span>data = <span class="kw-2">&amp;mut </span><span class="self">self</span>.data[offset..offset + plane_pixels];
+<a href=#649 id=649 data-nosnippet>649</a>                    <span class="kw">let </span>grid_weight = <span class="kw-2">&amp;mut </span><span class="self">self</span>.weight[offset..offset + plane_pixels];
+<a href=#650 id=650 data-nosnippet>650</a>                    <span class="kw">for </span>tap <span class="kw">in </span>spectrum_taps {
+<a href=#651 id=651 data-nosnippet>651</a>                        <span class="kw">let </span>pixel = tap.pixel <span class="kw">as </span>usize;
+<a href=#652 id=652 data-nosnippet>652</a>                        data[pixel] += value * tap.weight;
+<a href=#653 id=653 data-nosnippet>653</a>                        grid_weight[pixel] += weight * tap.weight;
+<a href=#654 id=654 data-nosnippet>654</a>                    }
+<a href=#655 id=655 data-nosnippet>655</a>                }
+<a href=#656 id=656 data-nosnippet>656</a>            }
+<a href=#657 id=657 data-nosnippet>657</a>        }
+<a href=#658 id=658 data-nosnippet>658</a>    }
+<a href=#659 id=659 data-nosnippet>659</a>}
+<a href=#660 id=660 data-nosnippet>660</a>
+<a href=#661 id=661 data-nosnippet>661</a><span class="doccomment">/// The most taps the kernel gives one spectrum.
+<a href=#662 id=662 data-nosnippet>662</a></span><span class="kw">fn </span>taps_per_spectrum(kernel: <span class="kw-2">&amp;</span>KernelTable) -&gt; usize {
+<a href=#663 id=663 data-nosnippet>663</a>    (<span class="number">2 </span>* kernel.support() + <span class="number">1</span>).pow(<span class="number">2</span>)
+<a href=#664 id=664 data-nosnippet>664</a>}
+<a href=#665 id=665 data-nosnippet>665</a>
+<a href=#666 id=666 data-nosnippet>666</a><span class="doccomment">/// Spectra whose taps one pass holds: as many as fit
+<a href=#667 id=667 data-nosnippet>667</a>/// [`TAP_SCRATCH_BYTES`], at least one.
+<a href=#668 id=668 data-nosnippet>668</a></span><span class="kw">fn </span>tap_scratch_rows(kernel: <span class="kw-2">&amp;</span>KernelTable) -&gt; usize {
+<a href=#669 id=669 data-nosnippet>669</a>    (TAP_SCRATCH_BYTES / (taps_per_spectrum(kernel) * size_of::&lt;PlaneTap&gt;())).max(<span class="number">1</span>)
+<a href=#670 id=670 data-nosnippet>670</a>}
+<a href=#671 id=671 data-nosnippet>671</a>
+<a href=#672 id=672 data-nosnippet>672</a><span class="attr">#[cfg(test)]
+<a href=#673 id=673 data-nosnippet>673</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

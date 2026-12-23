@@ -22,8 +22,8 @@
 <a href=#22 id=22 data-nosnippet>22</a><span class="kw">use </span>casa_imaging_operator::{
 <a href=#23 id=23 data-nosnippet>23</a>    Basis, Boxcar, ConvolutionFunctionSet, CpuBackend, GridGeometry, GridPadding, GridPrecision,
 <a href=#24 id=24 data-nosnippet>24</a>    ImageExtent, MeasurementOperator, NativeRow, PaddingFactor, PlaneRange, PolarizationRouting,
-<a href=#25 id=25 data-nosnippet>25</a>    PredictionScratch, PreparedModelGrids, RowContext, SpectralAxis, SpectralKernel,
-<a href=#26 id=26 data-nosnippet>26</a>    SpectralResampler, Spheroidal, WPlaneCount, WPlanes,
+<a href=#25 id=25 data-nosnippet>25</a>    PredictionScratch, PreparedModelGrids, RowContext, RowFlags, RowWeights, SpectralAxis,
+<a href=#26 id=26 data-nosnippet>26</a>    SpectralKernel, SpectralResampler, Spheroidal, WPlaneCount, WPlanes,
 <a href=#27 id=27 data-nosnippet>27</a>};
 <a href=#28 id=28 data-nosnippet>28</a><span class="kw">use </span>casa_imaging_runtime::Reservation;
 <a href=#29 id=29 data-nosnippet>29</a><span class="kw">use </span>casa_ms::derived::engine::MsCalEngine;
@@ -559,8 +559,8 @@
 <a href=#559 id=559 data-nosnippet>559</a>            pointing_offset_rad,
 <a href=#560 id=560 data-nosnippet>560</a>            frequencies_hz: <span class="kw-2">&amp;</span><span class="self">self</span>.frequencies,
 <a href=#561 id=561 data-nosnippet>561</a>            values: <span class="kw-2">&amp;</span><span class="self">self</span>.data,
-<a href=#562 id=562 data-nosnippet>562</a>            weights: <span class="kw-2">&amp;</span><span class="self">self</span>.weights,
-<a href=#563 id=563 data-nosnippet>563</a>            flags: <span class="kw-2">&amp;</span><span class="self">self</span>.flags,
+<a href=#562 id=562 data-nosnippet>562</a>            weights: RowWeights::Full(<span class="kw-2">&amp;</span><span class="self">self</span>.weights),
+<a href=#563 id=563 data-nosnippet>563</a>            flags: RowFlags::Bool(<span class="kw-2">&amp;</span><span class="self">self</span>.flags),
 <a href=#564 id=564 data-nosnippet>564</a>            row_flag: row.row.flag_row,
 <a href=#565 id=565 data-nosnippet>565</a>            context: RowContext {
 <a href=#566 id=566 data-nosnippet>566</a>                native_frequency_ratio: <span class="number">1.0 </span>/ ratio,

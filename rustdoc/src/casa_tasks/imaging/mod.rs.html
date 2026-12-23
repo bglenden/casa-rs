@@ -24,7 +24,7 @@
 <a href=#24 id=24 data-nosnippet>24</a>
 <a href=#25 id=25 data-nosnippet>25</a><span class="kw">use crate</span>::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess, resolve_plain_values};
 <a href=#26 id=26 data-nosnippet>26</a><span class="kw">use </span>casa_contracts::{ParameterValue, SurfaceContractBundle};
-<a href=#27 id=27 data-nosnippet>27</a><span class="kw">use </span>casa_imaging::{Cancel, HostResources, ImagingRequest, RunContext, SummaryTarget, execute};
+<a href=#27 id=27 data-nosnippet>27</a><span class="kw">use </span>casa_imaging::{Cancel, ImagingRequest, RunContext, SummaryTarget, execute};
 <a href=#28 id=28 data-nosnippet>28</a><span class="kw">use </span>serde_json::{Map, Value};
 <a href=#29 id=29 data-nosnippet>29</a>
 <a href=#30 id=30 data-nosnippet>30</a><span class="kw">pub use </span>casa_return::{RunReturn, tclean_record};
@@ -334,7 +334,7 @@
 <a href=#334 id=334 data-nosnippet>334</a>        }
 <a href=#335 id=335 data-nosnippet>335</a>    });
 <a href=#336 id=336 data-nosnippet>336</a>    <span class="prelude-val">Ok</span>(RunContext {
-<a href=#337 id=337 data-nosnippet>337</a>        host: HostResources::detect().map_err(|error| error.to_string())<span class="question-mark">?</span>,
+<a href=#337 id=337 data-nosnippet>337</a>        host: casa_imaging::detect_host().map_err(|error| error.to_string())<span class="question-mark">?</span>,
 <a href=#338 id=338 data-nosnippet>338</a>        policy: request.resource_policy(),
 <a href=#339 id=339 data-nosnippet>339</a>        cancel: options.cancel.clone(),
 <a href=#340 id=340 data-nosnippet>340</a>        summary,

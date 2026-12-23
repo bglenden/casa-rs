@@ -1460,38 +1460,42 @@
 <a href=#1460 id=1460 data-nosnippet>1460</a>            }
 <a href=#1461 id=1461 data-nosnippet>1461</a>        }
 <a href=#1462 id=1462 data-nosnippet>1462</a>    }
-<a href=#1463 id=1463 data-nosnippet>1463</a>    <span class="prelude-val">Some</span>(MuellerRouting { adjoint, forward })
-<a href=#1464 id=1464 data-nosnippet>1464</a>}
-<a href=#1465 id=1465 data-nosnippet>1465</a>
-<a href=#1466 id=1466 data-nosnippet>1466</a><span class="doccomment">/// The diagonal Mueller element of a parallel or cross hand.
-<a href=#1467 id=1467 data-nosnippet>1467</a></span><span class="kw">fn </span>mueller_element(correlation: Correlation) -&gt; <span class="prelude-ty">Option</span>&lt;u32&gt; {
-<a href=#1468 id=1468 data-nosnippet>1468</a>    <span class="prelude-val">Some</span>(<span class="kw">match </span>correlation {
-<a href=#1469 id=1469 data-nosnippet>1469</a>        Correlation::RR | Correlation::XX =&gt; <span class="number">0</span>,
-<a href=#1470 id=1470 data-nosnippet>1470</a>        Correlation::RL | Correlation::XY =&gt; <span class="number">5</span>,
-<a href=#1471 id=1471 data-nosnippet>1471</a>        Correlation::LR | Correlation::YX =&gt; <span class="number">10</span>,
-<a href=#1472 id=1472 data-nosnippet>1472</a>        Correlation::LL | Correlation::YY =&gt; <span class="number">15</span>,
-<a href=#1473 id=1473 data-nosnippet>1473</a>        <span class="kw">_ </span>=&gt; <span class="kw">return </span><span class="prelude-val">None</span>,
-<a href=#1474 id=1474 data-nosnippet>1474</a>    })
-<a href=#1475 id=1475 data-nosnippet>1475</a>}
-<a href=#1476 id=1476 data-nosnippet>1476</a>
-<a href=#1477 id=1477 data-nosnippet>1477</a><span class="doccomment">/// `SynthesisUtils::conjFreq`: `√(2f₀² − f²)`.
-<a href=#1478 id=1478 data-nosnippet>1478</a></span><span class="kw">fn </span>conjugate_frequency(frequency_hz: f64, reference_hz: f64) -&gt; f64 {
-<a href=#1479 id=1479 data-nosnippet>1479</a>    (<span class="number">2.0 </span>* reference_hz * reference_hz - frequency_hz * frequency_hz).sqrt()
-<a href=#1480 id=1480 data-nosnippet>1480</a>}
-<a href=#1481 id=1481 data-nosnippet>1481</a>
-<a href=#1482 id=1482 data-nosnippet>1482</a><span class="doccomment">/// `SynthesisUtils::nearestValue`: the first listed value at the smallest
-<a href=#1483 id=1483 data-nosnippet>1483</a>/// distance.
-<a href=#1484 id=1484 data-nosnippet>1484</a></span><span class="kw">fn </span>nearest(values: <span class="kw-2">&amp;</span>[f64], target: f64) -&gt; (usize, f64) {
-<a href=#1485 id=1485 data-nosnippet>1485</a>    <span class="kw">let </span><span class="kw-2">mut </span>best = (<span class="number">0</span>, f64::INFINITY);
-<a href=#1486 id=1486 data-nosnippet>1486</a>    <span class="kw">for </span>(index, value) <span class="kw">in </span>values.iter().enumerate() {
-<a href=#1487 id=1487 data-nosnippet>1487</a>        <span class="kw">let </span>distance = (value - target).abs();
-<a href=#1488 id=1488 data-nosnippet>1488</a>        <span class="kw">if </span>distance &lt; best.<span class="number">1 </span>{
-<a href=#1489 id=1489 data-nosnippet>1489</a>            best = (index, distance);
-<a href=#1490 id=1490 data-nosnippet>1490</a>        }
-<a href=#1491 id=1491 data-nosnippet>1491</a>    }
-<a href=#1492 id=1492 data-nosnippet>1492</a>    (best.<span class="number">0</span>, values[best.<span class="number">0</span>])
-<a href=#1493 id=1493 data-nosnippet>1493</a>}
-<a href=#1494 id=1494 data-nosnippet>1494</a>
-<a href=#1495 id=1495 data-nosnippet>1495</a><span class="attr">#[cfg(test)]
-<a href=#1496 id=1496 data-nosnippet>1496</a></span><span class="kw">mod </span>tests;
+<a href=#1463 id=1463 data-nosnippet>1463</a>    <span class="prelude-val">Some</span>(MuellerRouting {
+<a href=#1464 id=1464 data-nosnippet>1464</a>        adjoint,
+<a href=#1465 id=1465 data-nosnippet>1465</a>        forward,
+<a href=#1466 id=1466 data-nosnippet>1466</a>        conj_partner: MuellerRouting::IDENTITY_CONJ_PARTNER,
+<a href=#1467 id=1467 data-nosnippet>1467</a>    })
+<a href=#1468 id=1468 data-nosnippet>1468</a>}
+<a href=#1469 id=1469 data-nosnippet>1469</a>
+<a href=#1470 id=1470 data-nosnippet>1470</a><span class="doccomment">/// The diagonal Mueller element of a parallel or cross hand.
+<a href=#1471 id=1471 data-nosnippet>1471</a></span><span class="kw">fn </span>mueller_element(correlation: Correlation) -&gt; <span class="prelude-ty">Option</span>&lt;u32&gt; {
+<a href=#1472 id=1472 data-nosnippet>1472</a>    <span class="prelude-val">Some</span>(<span class="kw">match </span>correlation {
+<a href=#1473 id=1473 data-nosnippet>1473</a>        Correlation::RR | Correlation::XX =&gt; <span class="number">0</span>,
+<a href=#1474 id=1474 data-nosnippet>1474</a>        Correlation::RL | Correlation::XY =&gt; <span class="number">5</span>,
+<a href=#1475 id=1475 data-nosnippet>1475</a>        Correlation::LR | Correlation::YX =&gt; <span class="number">10</span>,
+<a href=#1476 id=1476 data-nosnippet>1476</a>        Correlation::LL | Correlation::YY =&gt; <span class="number">15</span>,
+<a href=#1477 id=1477 data-nosnippet>1477</a>        <span class="kw">_ </span>=&gt; <span class="kw">return </span><span class="prelude-val">None</span>,
+<a href=#1478 id=1478 data-nosnippet>1478</a>    })
+<a href=#1479 id=1479 data-nosnippet>1479</a>}
+<a href=#1480 id=1480 data-nosnippet>1480</a>
+<a href=#1481 id=1481 data-nosnippet>1481</a><span class="doccomment">/// `SynthesisUtils::conjFreq`: `√(2f₀² − f²)`.
+<a href=#1482 id=1482 data-nosnippet>1482</a></span><span class="kw">fn </span>conjugate_frequency(frequency_hz: f64, reference_hz: f64) -&gt; f64 {
+<a href=#1483 id=1483 data-nosnippet>1483</a>    (<span class="number">2.0 </span>* reference_hz * reference_hz - frequency_hz * frequency_hz).sqrt()
+<a href=#1484 id=1484 data-nosnippet>1484</a>}
+<a href=#1485 id=1485 data-nosnippet>1485</a>
+<a href=#1486 id=1486 data-nosnippet>1486</a><span class="doccomment">/// `SynthesisUtils::nearestValue`: the first listed value at the smallest
+<a href=#1487 id=1487 data-nosnippet>1487</a>/// distance.
+<a href=#1488 id=1488 data-nosnippet>1488</a></span><span class="kw">fn </span>nearest(values: <span class="kw-2">&amp;</span>[f64], target: f64) -&gt; (usize, f64) {
+<a href=#1489 id=1489 data-nosnippet>1489</a>    <span class="kw">let </span><span class="kw-2">mut </span>best = (<span class="number">0</span>, f64::INFINITY);
+<a href=#1490 id=1490 data-nosnippet>1490</a>    <span class="kw">for </span>(index, value) <span class="kw">in </span>values.iter().enumerate() {
+<a href=#1491 id=1491 data-nosnippet>1491</a>        <span class="kw">let </span>distance = (value - target).abs();
+<a href=#1492 id=1492 data-nosnippet>1492</a>        <span class="kw">if </span>distance &lt; best.<span class="number">1 </span>{
+<a href=#1493 id=1493 data-nosnippet>1493</a>            best = (index, distance);
+<a href=#1494 id=1494 data-nosnippet>1494</a>        }
+<a href=#1495 id=1495 data-nosnippet>1495</a>    }
+<a href=#1496 id=1496 data-nosnippet>1496</a>    (best.<span class="number">0</span>, values[best.<span class="number">0</span>])
+<a href=#1497 id=1497 data-nosnippet>1497</a>}
+<a href=#1498 id=1498 data-nosnippet>1498</a>
+<a href=#1499 id=1499 data-nosnippet>1499</a><span class="attr">#[cfg(test)]
+<a href=#1500 id=1500 data-nosnippet>1500</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
