@@ -206,3 +206,197 @@ fn partial_prefix_replays_cached_head_streams_tail_and_clears_on_prediction() {
     assert_eq!(after_pred.cached_blocks, 0);
     assert_eq!(after_pred.cached_bytes, 0);
 }
+
+#[test]
+fn restricted_subwaves_hit_complete_full_band_cache_and_skip_partial_full_band() {
+    use crate::counting_heap::synthetic_observation::two_window_observation;
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let ms = two_window_observation(root.path(), 4);
+    let req = base_request(json!({
+        "vis": ms,
+        "imagename": root.path().join("superset"),
+        "imsize": 128,
+        "cell": format!("{CELL_ARCSEC}arcsec"),
+        "specmode": "cube",
+        "weighting": "natural",
+        "niter": 10,
+    }));
+    let ctx = crate::RunContext {
+        host: HOST,
+        ..context(ResourcePolicy::Explicit {
+            workers: 2,
+            memory: 4 << 30,
+        })
+    };
+    let resolved = std::cell::Cell::new(None);
+    let (problem, input, native, _resident) =
+        crate::compile_run(&req, &ctx, &resolved).expect("compile");
+    let admitted = crate::native::batch_route(
+        &problem,
+        input.observation,
+        (
+            input.write_model_column,
+            input.write_corrected_data,
+            input.predicts_final_model,
+        ),
+        &native.runtime,
+    )
+    .expect("route");
+    let casa_imaging_model::ReconstructionBasis::ChannelLocal { channels } =
+        problem.reconstruction().basis()
+    else {
+        panic!("expected ChannelLocal cube basis");
+    };
+    let count = channels as u32;
+    assert!(count >= 4, "expected multi-plane cube: {count}");
+    let all = PlaneRange::new(0, count);
+    let lo = PlaneRange::new(0, count / 2);
+    let hi = PlaneRange::new(count / 2, count);
+
+    let drain = |src: &mut ObservationSource<'_>,
+                 blk: &mut NativeBlock,
+                 planes: PlaneRange,
+                 restrict: bool| {
+        src.begin(planes, restrict, SampleContent::Visibilities)
+            .expect("begin");
+        let mut rows = Vec::new();
+        let mut shared_count = 0usize;
+        let mut total = 0usize;
+        while src.fill(blk).expect("fill") {
+            if blk.is_shared_payload() {
+                shared_count += 1;
+            }
+            total += 1;
+            let ch = blk.channels();
+            let corr = blk.correlations();
+            for row in 0..blk.len() {
+                let h = blk.header(row);
+                let r = blk.row(0, row);
+                rows.push((
+                    blk.partition(),
+                    h.field_row,
+                    h.context.time_s.to_bits(),
+                    r.frequencies_hz
+                        .iter()
+                        .copied()
+                        .map(f64::to_bits)
+                        .collect::<Vec<_>>(),
+                    r.values
+                        .iter()
+                        .map(|v| (v.re.to_bits(), v.im.to_bits()))
+                        .collect::<Vec<_>>(),
+                    r.weights
+                        .to_vec(ch, corr)
+                        .into_iter()
+                        .map(f32::to_bits)
+                        .collect::<Vec<_>>(),
+                    r.flags.to_vec(),
+                ));
+            }
+        }
+        (rows, shared_count, total)
+    };
+
+    // Part 1: Complete full-band entry -> restricted sub-waves hit zero-copy!
+    let mut source = ObservationSource::new(
+        &problem,
+        &admitted.value,
+        count,
+        crate::imaging::plane_bounds(&problem),
+        false,
+    );
+    let mut spare =
+        casa_imaging_runtime::free_memory(&native.runtime.host, &native.runtime.resource_policy);
+    source
+        .admit_cache(
+            &native.runtime.host,
+            &native.runtime.resource_policy,
+            spare / 2,
+            &mut spare,
+        )
+        .expect("admit cache");
+    let mut block = NativeBlock::with_layout(source.maximum_block_layout());
+    let (full_rows, _, full_blocks) = drain(&mut source, &mut block, all, false);
+    let after_full = source.cache_stats();
+    assert_eq!(after_full.entries, 1);
+    assert_eq!(after_full.hits, 0);
+    assert_eq!(after_full.misses, 1);
+    assert_eq!(after_full.ms_blocks_packed, full_blocks);
+
+    for sub in [lo, hi] {
+        let (sub_rows, sub_shared, sub_blocks) = drain(&mut source, &mut block, sub, true);
+        assert_eq!(sub_blocks, full_blocks);
+        assert_eq!(
+            sub_shared, full_blocks,
+            "superset hit must replay zero-copy"
+        );
+        assert_eq!(sub_rows, full_rows, "superset replay must be bit-identical");
+    }
+    let after_subs = source.cache_stats();
+    assert_eq!(after_subs.hits, 2);
+    assert_eq!(after_subs.misses, 1);
+    assert_eq!(after_subs.entries, 1);
+    assert_eq!(after_subs.ms_blocks_packed, full_blocks);
+
+    // Part 2: Partial full-band entry -> restricted sub-wave MUST NOT reuse the
+    // partial prefix (whose resume window/time may belong to an excluded partition).
+    let first_block_bytes = {
+        let mut probe = ObservationSource::new(
+            &problem,
+            &admitted.value,
+            count,
+            crate::imaging::plane_bounds(&problem),
+            false,
+        );
+        let mut blk = NativeBlock::with_layout(probe.maximum_block_layout());
+        probe
+            .begin(all, false, SampleContent::Visibilities)
+            .expect("probe");
+        assert!(probe.fill(&mut blk).expect("first block"));
+        CompactBlockPayload::estimate_bytes(&blk)
+    };
+    let resume_bytes = admitted
+        .value
+        .stores
+        .iter()
+        .map(|s| s.observation().catalogue().fields.len())
+        .max()
+        .unwrap_or(0)
+        * size_of::<u64>();
+    assert!(full_blocks >= 2, "expected >=2 blocks across two windows");
+    let partial_budget = first_block_bytes + 512 + resume_bytes;
+    assert!(partial_budget < after_full.cached_bytes);
+
+    let mut partial_src = ObservationSource::new(
+        &problem,
+        &admitted.value,
+        count,
+        crate::imaging::plane_bounds(&problem),
+        false,
+    );
+    partial_src.set_cache_for_test(partial_budget, true, resume_bytes);
+    let mut pblk = NativeBlock::with_layout(partial_src.maximum_block_layout());
+    let _ = drain(&mut partial_src, &mut pblk, all, false);
+    let after_partial = partial_src.cache_stats();
+    assert_eq!(after_partial.entries, 1);
+    assert!(after_partial.cached_blocks > 0 && after_partial.cached_blocks < full_blocks);
+
+    // Reference restricted `hi` traversal with cache disabled.
+    let mut uncached = ObservationSource::new(
+        &problem,
+        &admitted.value,
+        count,
+        crate::imaging::plane_bounds(&problem),
+        false,
+    );
+    let mut ublk = NativeBlock::with_layout(uncached.maximum_block_layout());
+    let (expected_hi, _, _) = drain(&mut uncached, &mut ublk, hi, true);
+    let (actual_hi, _, _) = drain(&mut partial_src, &mut pblk, hi, true);
+    assert_eq!(
+        partial_src.cache_stats().hits,
+        0,
+        "restricted sub-wave must not superset-hit a partial full-band entry"
+    );
+    assert_eq!(actual_hi, expected_hi);
+}

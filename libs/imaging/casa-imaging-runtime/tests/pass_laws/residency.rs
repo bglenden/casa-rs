@@ -826,12 +826,14 @@ fn metal_iquv_cube_operator(
     )
 }
 
-/// #2837: `3C75 #60` (`8ch x 960^2` circular `IQUV` linear cube on Metal)
-/// automatically selects bounded `2x4ch` half-plane waves with `svd22` +
-/// `FC_SVD22_MODEL` on 24/32 GB budgets, steps down to `4x2ch` under a tighter
-/// budget, and stays on `Residency::All` when `writes_predictions = true`.
+/// #2837: `Residency::plan` must NEVER split a cube that already fits in
+/// `Residency::All` without `svd22` (preserving 1-pass `BlockCache` +
+/// `StoredCube` NEON on `3C75 #60`'s `8ch x 960^2` IQUV cube), while cubes
+/// whose planned wave fits `svd22` (`4ch x 960^2` IQUV in `Residency::All`,
+/// or `8ch x 960^2` when a genuine non-SVD memory bound forces `<= 4ch`
+/// waves) still activate `MetalSvdAdmission::GridAndModel` + `FC_SVD22_MODEL`.
 #[test]
-fn metal_cube_3c75_60_selects_bounded_2x4ch_svd22_waves() {
+fn metal_cube_residency_preserves_single_pass_and_enables_svd22_when_fitting() {
     use casa_imaging_operator::{SpectralAxis, SpectralKernel};
     use casa_imaging_runtime::pass::MetalSvdAdmission;
 
@@ -845,7 +847,7 @@ fn metal_cube_3c75_60_selects_bounded_2x4ch_svd22_waves() {
     assert_eq!(resampler.model_halo(1.0e7), 2);
     assert!(resampler.supports_fused_linear_residual(1.0e7));
     let domains = [planes(&op, &resampler, 1)];
-    let mk = |modes, with_model, writes_predictions| WaveDemand {
+    let mk = |modes, with_model, writes_predictions, stitched_bytes_per_channel| WaveDemand {
         domains: &domains,
         modes,
         with_model,
@@ -856,76 +858,105 @@ fn metal_cube_3c75_60_selects_bounded_2x4ch_svd22_waves() {
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
         writes_predictions,
-        stitched_bytes_per_channel: 0,
+        stitched_bytes_per_channel,
     };
 
     let ample_budget = 16_u64 << 30;
-    // MC1 (`ModeSet::DATA_PSF`, 1 data + 1 psf term) is not an `Ilv28` (2+3) layout
-    // so `svd22` is ineligible and MC1 stays on `Residency::All` (zero extra MS passes).
-    let mc1 = mk(ModeSet::DATA_PSF, false, false);
-    assert_eq!(
-        Residency::plan(&mc1, ample_budget),
-        Residency::All,
-        "MC1 cube DATA_PSF (SVD-ineligible) must stay on Residency::All"
-    );
+    // MC1 (`ModeSet::DATA_PSF`), data-only (`ModeSet::DATA`), MC2+ (`with_model`),
+    // and savemodel (`writes_predictions`) all fit 8ch without `svd22` under
+    // 16 GiB and must stay on `Residency::All` with zero extra MS traversals.
+    for (label, demand) in [
+        ("MC1 DATA_PSF", mk(ModeSet::DATA_PSF, false, false, 0)),
+        ("DATA only", mk(ModeSet::DATA, false, false, 0)),
+        ("MC2 with model", mk(ModeSet::DATA, true, false, 0)),
+        ("savemodel", mk(ModeSet::DATA, true, true, 0)),
+    ] {
+        let min_all = demand.bytes_with_svd(8, MetalSvdAdmission::None);
+        assert!(min_all <= ample_budget, "{label}: {min_all} > ample_budget");
+        assert_eq!(
+            Residency::plan(&demand, ample_budget),
+            Residency::All,
+            "{label} must stay on Residency::All under ample budget"
+        );
+        assert_eq!(
+            Residency::plan(&demand, min_all),
+            Residency::All,
+            "{label} must stay on Residency::All at exact non-SVD budget"
+        );
+    }
 
-    // Data-only pass without model (`Dense{1}`): selects bounded `2x4ch` SVD waves.
-    let data_only = mk(ModeSet::DATA, false, false);
-    assert_eq!(
-        Residency::plan(&data_only, ample_budget),
-        Residency::Waves { planes_per_wave: 4 },
-        "8ch x 960^2 IQUV DATA pass must select 2x4ch SVD waves"
-    );
-    assert_eq!(
-        data_only.plan_metal_svd(4, ample_budget),
-        MetalSvdAdmission::GridAndModel
-    );
-
-    // MC2+ (`ModeSet::DATA`, `with_model: true`): `2x4ch` keeps both `svd_lo(4)`
-    // (`1.22 GiB <= 2 GiB`) and one-sided-halo `svd_model(6)` (`1.83 GiB <= 2 GiB`).
-    let mc2 = mk(ModeSet::DATA, true, false);
-    assert_eq!(
-        Residency::plan(&mc2, ample_budget),
-        Residency::Waves { planes_per_wave: 4 },
-        "MC2 8ch x 960^2 IQUV must select 2x4ch waves"
-    );
-    assert_eq!(
-        mc2.plan_metal_svd(4, ample_budget),
-        MetalSvdAdmission::GridAndModel
-    );
-    let svd_delta_4 = mc2.bytes_with_svd(4, MetalSvdAdmission::GridAndModel)
-        - mc2.bytes_with_svd(4, MetalSvdAdmission::None);
-    assert!(
-        svd_delta_4 > (2_u64 << 30),
-        "expected both svd22 (~1.22 GiB) and svd_model (~1.83 GiB) active on 4ch wave, got {svd_delta_4}"
-    );
+    let mc2 = mk(ModeSet::DATA, true, false, 0);
     assert_eq!(
         mc2.bytes_with_svd(8, MetalSvdAdmission::GridAndModel),
         mc2.bytes_with_svd(8, MetalSvdAdmission::None),
         "8ch wave exceeds 2 GiB cap and drops svd22"
     );
 
-    // Tight budget fitting 4x2ch with full SVD (`svd_lo(2) + svd_model(6)`) but not
-    // 2x4ch (`svd_lo(4) + svd_model(6)`) skips 3ch (whose interior halo needs 7 model
-    // planes > 2 GiB) and selects 4x2ch.
-    let budget_2ch = mc2.bytes_with_svd(2, MetalSvdAdmission::GridAndModel);
-    assert!(budget_2ch < mc2.bytes_with_svd(4, MetalSvdAdmission::GridAndModel));
+    // A 4ch x 960^2 IQUV cube stays on `Residency::All` and activates full
+    // `svd22` + `FC_SVD22_MODEL` when `budget` fits, stepping down gracefully
+    // to `GridOnly` and `None` without splitting into waves.
+    let op4 = metal_iquv_cube_operator(960, 4);
+    let axis4 = SpectralAxis::new(1.0e9, 8.0e7, 4).expect("axis4");
+    let resampler4 = SpectralResampler::channel_local(axis4, SpectralKernel::Linear);
+    let domains4 = [planes(&op4, &resampler4, 1)];
+    let mc2_4 = WaveDemand {
+        domains: &domains4,
+        modes: ModeSet::DATA,
+        with_model: true,
+        native_spacing_hz: 1.0e7,
+        workers: 4,
+        backend: BackendChoice::Metal,
+        block: BlockShape::default(),
+        chunk_placements: CHUNK_PLACEMENTS,
+        chunk_sets: 1,
+        writes_predictions: false,
+        stitched_bytes_per_channel: 0,
+    };
+    assert_eq!(Residency::plan(&mc2_4, ample_budget), Residency::All);
     assert_eq!(
-        Residency::plan(&mc2, budget_2ch),
-        Residency::Waves { planes_per_wave: 2 },
-        "tight budget fitting 4x2ch full SVD must select 4x2ch"
-    );
-    assert_eq!(
-        mc2.plan_metal_svd(2, budget_2ch),
+        mc2_4.plan_metal_svd(4, ample_budget),
         MetalSvdAdmission::GridAndModel
     );
-
-    // Writing visibility predictions forbids wave splits (avoids VisibilityWriteWaves).
-    let savemodel = mk(ModeSet::DATA, true, true);
+    let svd_full_4 = mc2_4.bytes_with_svd(4, MetalSvdAdmission::GridAndModel);
+    let svd_grid_4 = mc2_4.bytes_with_svd(4, MetalSvdAdmission::GridOnly);
+    let svd_none_4 = mc2_4.bytes_with_svd(4, MetalSvdAdmission::None);
+    assert!(
+        svd_full_4 - svd_none_4 > (2_u64 << 30),
+        "expected both svd22 and svd_model active on 4ch cube, got {}",
+        svd_full_4 - svd_none_4
+    );
+    assert!(svd_none_4 < svd_grid_4 && svd_grid_4 < svd_full_4);
+    assert_eq!(Residency::plan(&mc2_4, svd_grid_4), Residency::All);
     assert_eq!(
-        Residency::plan(&savemodel, ample_budget),
-        Residency::All,
-        "writes_predictions must never split a cube into SVD waves"
+        mc2_4.plan_metal_svd(4, svd_grid_4),
+        MetalSvdAdmission::GridOnly
+    );
+    assert_eq!(Residency::plan(&mc2_4, svd_none_4), Residency::All);
+    assert_eq!(mc2_4.plan_metal_svd(4, svd_none_4), MetalSvdAdmission::None);
+
+    // When a genuine non-SVD constraint forces an 8ch cube into 2x4ch waves,
+    // `plan_metal_svd` still activates `GridAndModel` + `FC_SVD22_MODEL` on each
+    // 4ch wave whenever the gridding stage fits within `budget`.
+    let constrained = mk(ModeSet::DATA, true, false, 3_u64 << 30);
+    let constrained_budget = 14_u64 << 30;
+    assert!(constrained.bytes_with_svd(8, MetalSvdAdmission::None) > constrained_budget);
+    assert!(constrained.bytes_with_svd(5, MetalSvdAdmission::None) > constrained_budget);
+    assert!(constrained.bytes_with_svd(4, MetalSvdAdmission::None) <= constrained_budget);
+    assert_eq!(
+        Residency::plan(&constrained, constrained_budget),
+        Residency::Waves { planes_per_wave: 4 },
+        "genuine non-SVD memory bound must split 8ch cube into 2x4ch waves"
+    );
+    assert_eq!(
+        constrained.plan_metal_svd(4, constrained_budget),
+        MetalSvdAdmission::GridAndModel,
+        "forced 4ch wave must still activate svd22 + FC_SVD22_MODEL when it fits"
+    );
+    let svd_delta_4 = mc2.bytes_with_svd(4, MetalSvdAdmission::GridAndModel)
+        - mc2.bytes_with_svd(4, MetalSvdAdmission::None);
+    assert!(
+        svd_delta_4 > (2_u64 << 30),
+        "expected both svd22 (~1.22 GiB) and svd_model (~1.83 GiB) active on 4ch wave, got {svd_delta_4}"
     );
 }
 

@@ -50418,11 +50418,7 @@
               "group": "Imaging"
             }
           },
-          "reviewed_homonym": null,
-          "unimplemented": {
-            "issue": 938,
-            "equivalent": []
-          }
+          "reviewed_homonym": null
         },
         {
           "name": "mode",
@@ -50468,10 +50464,6 @@
           "reviewed_homonym": {
             "review_id": "ADR-0016",
             "reason": "Single-dish mode selects channel, frequency or velocity imaging, rather than calibration or simulation modes."
-          },
-          "unimplemented": {
-            "issue": 938,
-            "equivalent": []
           }
         },
         {
@@ -50652,11 +50644,7 @@
               "group": "Imaging"
             }
           },
-          "reviewed_homonym": null,
-          "unimplemented": {
-            "issue": 938,
-            "equivalent": []
-          }
+          "reviewed_homonym": null
         },
         {
           "name": "specmode",
@@ -51069,11 +51057,7 @@
               "group": "Imaging"
             }
           },
-          "reviewed_homonym": null,
-          "unimplemented": {
-            "issue": 938,
-            "equivalent": []
-          }
+          "reviewed_homonym": null
         },
         {
           "name": "gridfunction",

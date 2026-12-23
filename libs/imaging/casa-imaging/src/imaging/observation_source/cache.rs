@@ -128,6 +128,15 @@ impl BlockCache {
         self.entries.iter().position(|entry| entry.key == key)
     }
 
+    /// Find a complete (non-partial) cached traversal matching `key`, suitable
+    /// for zero-copy superset replay by restricted sub-waves without resuming
+    /// a mismatched partial tail.
+    pub(super) fn find_complete(&self, key: CacheKey) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|entry| entry.key == key && entry.resume.is_none())
+    }
+
     pub(super) fn get_block(
         &self,
         entry: usize,
