@@ -2,7 +2,9 @@
 //! CASA scratch-column initialization and model removal.
 
 mod compression;
+mod streamed;
 mod tiled_replace;
+use streamed::install_initial_corrected_from_observed;
 use tiled_replace::{data_accessor_packed_complex32, try_patch_replace_holding};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -638,6 +640,27 @@ fn reset_holding(
                 .prepare_patch()?
                 .using_write_lock(Some(lock))
                 .add_tiled_column_clone(observed, CORRECTED.name(), "TiledCORRECTED_DATA")?;
+            if columns.contains(&MODEL) && !has_column(ms, MODEL) {
+                casa_ms::prepare_write_holding(ms, MODEL, true, lock)?;
+                install_initial_model(ms, &rows, observed, lock)?;
+            }
+            return Ok(());
+        }
+        if columns.contains(&CORRECTED)
+            && !has_column(ms, CORRECTED)
+            && ms
+                .main_table()
+                .can_add_tiled_shape_column(CORRECTED.name())?
+            && (!columns.contains(&MODEL)
+                || has_column(ms, MODEL)
+                || ms.main_table().can_add_tiled_shape_column(MODEL.name())?)
+        {
+            check_main_lock(ms, lock)?;
+            ms.main_table().validate_write_snapshot(lock)?;
+            let rows = selected.row_indices().collect::<Vec<_>>();
+            drop(selected);
+            casa_ms::prepare_write_holding(ms, CORRECTED, true, lock)?;
+            install_initial_corrected_from_observed(ms, &rows, observed, lock)?;
             if columns.contains(&MODEL) && !has_column(ms, MODEL) {
                 casa_ms::prepare_write_holding(ms, MODEL, true, lock)?;
                 install_initial_model(ms, &rows, observed, lock)?;

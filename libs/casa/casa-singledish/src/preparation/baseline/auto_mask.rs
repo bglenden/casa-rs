@@ -185,8 +185,15 @@ fn masked_median(values: &[f32], mask: &[bool], fraction: f32) -> f32 {
     if count == 0 {
         return f32::NAN;
     }
-    samples.sort_unstable_by(f32::total_cmp);
-    (samples[(count - 1) / 2] + samples[count / 2]) / 2.
+    let hi_idx = count / 2;
+    let lo_idx = (count - 1) / 2;
+    let (left, &mut hi, _) = samples.select_nth_unstable_by(hi_idx, f32::total_cmp);
+    let lo = if lo_idx == hi_idx {
+        hi
+    } else {
+        left.iter().copied().max_by(f32::total_cmp).unwrap_or(hi)
+    };
+    (lo + hi) / 2.
 }
 
 fn bin_spectrum(

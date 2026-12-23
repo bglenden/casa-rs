@@ -30,6 +30,7 @@ casa-mstransform.workspace = true
 casa-numerics.workspace = true
 casa-tables.workspace = true
 ndarray.workspace = true
+rayon = "1"
 tempfile = "3"
 tracing.workspace = true
 

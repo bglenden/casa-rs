@@ -4,8 +4,10 @@
 use super::*;
 
 mod packed;
+use packed::{
+    PackedCalwtMode, chain_eligible_for_packed, execute_packed_steps, prepare_packed_steps,
+};
 pub(in crate::execute) use packed::{PackedStep, apply_packed_row_for_prior};
-use packed::{execute_packed_steps, prepare_packed_steps};
 
 #[derive(Clone, Copy)]
 pub(super) struct TableStepMeta {
@@ -73,8 +75,7 @@ impl TableStepMeta {
             && subtype != "TfOpac";
         let pol_matrix = polarization::JonesMatrix::from_subtype(subtype);
         let is_ionosphere = loaded_table.ionosphere.is_some();
-        let packed_step_ok =
-            !is_x_mueller && !loaded_table.baseline && !is_sky && !is_tsys && !ordered_gains;
+        let packed_step_ok = !is_x_mueller && !loaded_table.baseline && !ordered_gains;
         Self {
             is_spline,
             is_tsys,
@@ -219,6 +220,7 @@ struct ChunkKey {
 }
 
 const MAX_CACHED_ANTENNA_ID: usize = 4096;
+const MAX_TSYS_RECENT_ENTRIES: usize = 256;
 
 struct CachedPreparedAntenna {
     grid: Arc<CalibrationGrid>,
@@ -233,6 +235,8 @@ struct CachedAntenna {
     prepared: Option<CachedPreparedAntenna>,
 }
 
+type TsysRecentEntry = (Arc<CalibrationGrid>, bool, [f32; 2]);
+
 struct ChunkTableCache {
     header: Option<(i32, usize, i32, f64)>,
     cal_ref_freq_hz: f64,
@@ -242,6 +246,7 @@ struct ChunkTableCache {
     unavailable_cursor: usize,
     last_row_index: usize,
     antennas: Vec<Option<CachedAntenna>>,
+    tsys_recent: HashMap<(i32, i32), TsysRecentEntry>,
 }
 
 impl ChunkTableCache {
@@ -311,6 +316,7 @@ impl ChunkContext {
                     unavailable_cursor: 0,
                     last_row_index: 0,
                     antennas: Vec::new(),
+                    tsys_recent: HashMap::new(),
                 })
                 .collect(),
         }
@@ -501,7 +507,7 @@ impl ChunkContext {
             return Ok(None);
         };
         if slot.prepared.is_none() {
-            let bandpass_power = (meta.is_bandpass && meta.calibrate_weights)
+            let bandpass_power = (meta.is_bandpass && !meta.is_tsys && meta.calibrate_weights)
                 .then(|| match raw.grid.as_ref() {
                     CalibrationGrid::Complex(g) => Some([bp_mean_power(g, 0), bp_mean_power(g, 1)]),
                     _ => None,
@@ -574,6 +580,35 @@ impl ChunkContext {
             p.gain_curve,
             p.opacity,
         )))
+    }
+
+    pub(super) fn tsys_inv_mean(
+        &mut self,
+        table_index: usize,
+        ant_id: i32,
+        data_spw: &crate::plan::SpectralWindowPlan,
+        grid: &Arc<CalibrationGrid>,
+        ordered_tsys: bool,
+    ) -> Option<[f32; 2]> {
+        let CalibrationGrid::Complex(gain) = grid.as_ref() else {
+            return None;
+        };
+        let tc = &mut self.tables[table_index];
+        let key = (ant_id, data_spw.spw_id);
+        if let Some((cached_grid, cached_ordered, values)) = tc.tsys_recent.get(&key)
+            && *cached_ordered == ordered_tsys
+            && Arc::ptr_eq(cached_grid, grid)
+        {
+            return Some(*values);
+        }
+        let channels = DataChannelGrid::all(&data_spw.channel_frequencies_hz);
+        let values = bandpass::inverse_mean_tsys_receptors(gain, channels, ordered_tsys);
+        if tc.tsys_recent.len() >= MAX_TSYS_RECENT_ENTRIES && !tc.tsys_recent.contains_key(&key) {
+            tc.tsys_recent.clear();
+        }
+        tc.tsys_recent
+            .insert(key, (Arc::clone(grid), ordered_tsys, values));
+        Some(values)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -768,6 +803,27 @@ fn corr_factors(
     Ok(out)
 }
 
+fn bandpass_corr_factors(
+    corr_types: &[i32],
+    data_desc_id: i32,
+    f: impl Fn(usize, usize) -> f32,
+) -> Result<[f32; FAST_GAIN_RECEPTOR_LIMIT], ApplyExecutionError> {
+    let mut out = [1.0_f32; FAST_GAIN_RECEPTOR_LIMIT];
+    for (i, slot) in out.iter_mut().enumerate().take(corr_types.len()) {
+        let (r0, r1) = bandpass::receptors(corr_types, i).ok_or_else(|| {
+            ApplyExecutionError::UnsupportedCorrelationLayout {
+                data_desc_id,
+                correlation_types: corr_types
+                    .iter()
+                    .map(|c| stokes_name(*c).to_string())
+                    .collect(),
+            }
+        })?;
+        *slot = f(r0, r1);
+    }
+    Ok(out)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_packed_row_in_place(
     row: &ApplyRowPlan,
@@ -792,10 +848,16 @@ pub(super) fn apply_packed_row_in_place(
     let n_corr = corr_types.len();
     let n_chan = data_slice.len() / n_corr;
     chunk.prepare_row(row, plan, chain, step_meta);
+    let calwt_mode = if any_calwt && has_weight_spectrum {
+        PackedCalwtMode::WithSpectrumSlice
+    } else {
+        PackedCalwtMode::ScalarOnly
+    };
     if !prepare_packed_steps::<false>(
         row,
         corr_types,
         flag_slice.is_some(),
+        calwt_mode,
         plan,
         chain,
         step_meta,
@@ -828,11 +890,31 @@ pub(super) fn apply_packed_row_in_place(
             Some(step_meta),
         );
     }
+    let has_per_channel_ws = scratch.packed_steps.iter().any(|step| {
+        matches!(
+            step,
+            PackedStep::Tsys {
+                calibrate_ws: true,
+                ..
+            }
+        )
+    });
+    if any_calwt
+        && has_weight_spectrum
+        && !has_sigma_spectrum
+        && has_per_channel_ws
+        && let (Some(ws), Some(w)) = (ws_slice.as_deref_mut(), weight_slice.as_deref())
+    {
+        for ch in ws.chunks_exact_mut(n_corr) {
+            ch.copy_from_slice(w);
+        }
+    }
     let newly_flagged = execute_packed_steps::<false>(
         row,
         corr_types,
         data_slice,
         flag_slice.as_deref_mut(),
+        ws_slice.as_deref_mut(),
         plan,
         chain,
         cache,
@@ -841,7 +923,7 @@ pub(super) fn apply_packed_row_in_place(
     )?;
     if any_calwt && let Some(w_dst) = weight_slice {
         if let Some(ws) = ws_slice {
-            if !has_sigma_spectrum {
+            if !has_sigma_spectrum && !has_per_channel_ws {
                 let mut scaled = [0.0_f32; FAST_GAIN_RECEPTOR_LIMIT];
                 for c in 0..n_corr {
                     let mut v = w_dst[c];
@@ -1060,11 +1142,11 @@ pub(super) fn apply_row_prefetched_owned(
     has_weight_spectrum: bool,
     plan: &ApplyPlan,
     chain: &ApplyChain,
-    geometry_cache: Option<&mut RowGeometryCache>,
+    mut geometry_cache: Option<&mut RowGeometryCache>,
     compute_profile: Option<&mut ApplyRowComputeProfile>,
     activity: Option<&mut ToolApplyActivity>,
-    scratch: Option<&mut RowScratch>,
-    chunk: Option<&mut ChunkContext>,
+    mut scratch: Option<&mut RowScratch>,
+    mut chunk: Option<&mut ChunkContext>,
     step_meta: Option<&[TableStepMeta]>,
 ) -> Result<(ExecutionRowResult, Option<ArrayValue>), ApplyExecutionError> {
     if inputs.trial || plan.channel_selections.contains_key(&row.data_spw_id) {
@@ -1137,6 +1219,77 @@ pub(super) fn apply_row_prefetched_owned(
     } else {
         None
     };
+    let mut data = data;
+    let mut flags = flags;
+    let mut weight = weight;
+    let mut weight_spectrum = weight_spectrum;
+    if !inputs.parang_calwt
+        && activity.is_none()
+        && compute_profile.is_none()
+        && let (Some(cache), Some(scratch), Some(chunk), Some(step_meta)) = (
+            geometry_cache.as_deref_mut(),
+            scratch.as_deref_mut(),
+            chunk.as_deref_mut(),
+            step_meta,
+        )
+        && chain_eligible_for_packed(correlation_types.len(), chain, step_meta)
+        && fortran_2d_shape(&data).is_some()
+        && (!propagate_flags || fortran_2d_shape(&flags).is_some())
+        && (!any_calwt
+            || weight
+                .as_ref()
+                .is_some_and(|w| w.as_slice_memory_order().is_some()))
+        && (!(any_calwt && has_weight_spectrum)
+            || weight_spectrum
+                .as_ref()
+                .is_some_and(|ws| fortran_2d_shape(ws).is_some()))
+    {
+        let data_slice = data.as_slice_memory_order_mut().expect("fortran data");
+        let flag_slice =
+            propagate_flags.then(|| flags.as_slice_memory_order_mut().expect("fortran flags"));
+        let weight_slice = weight
+            .as_mut()
+            .map(|w| w.as_slice_memory_order_mut().expect("weight slice"));
+        let ws_slice = weight_spectrum
+            .as_mut()
+            .map(|ws| ws.as_slice_memory_order_mut().expect("fortran ws"));
+        let (newly_flagged_samples, row_became_fully_flagged) = apply_packed_row_in_place(
+            row,
+            correlation_types,
+            data_slice,
+            flag_slice,
+            weight_slice,
+            ws_slice,
+            has_weight_spectrum,
+            true,
+            plan,
+            chain,
+            step_meta,
+            cache,
+            scratch,
+            chunk,
+        )?;
+        let flags_changed = newly_flagged_samples > 0;
+        let (updated_flags, unchanged_flags) = if plan.apply_mode.writes_flags() && flags_changed {
+            (Some(ArrayValue::Bool(flags)), None)
+        } else if propagate_flags {
+            (None, Some(ArrayValue::Bool(flags)))
+        } else {
+            (None, None)
+        };
+        return Ok((
+            ExecutionRowResult {
+                corrected_data: ArrayValue::Complex32(data),
+                updated_flags,
+                updated_weight: any_calwt
+                    .then(|| ArrayValue::Float32(weight.expect("calwt weight"))),
+                updated_weight_spectrum: weight_spectrum.map(ArrayValue::Float32),
+                newly_flagged_samples,
+                row_became_fully_flagged,
+            },
+            unchanged_flags,
+        ));
+    }
     apply_row_all_channels_core(
         row,
         OwnedRowBuffers {
@@ -1315,5 +1468,7 @@ pub(super) fn pack_sigma_1d_to_weights(
     Some(out)
 }
 
+#[cfg(test)]
+mod sd_tests;
 #[cfg(test)]
 mod tests;

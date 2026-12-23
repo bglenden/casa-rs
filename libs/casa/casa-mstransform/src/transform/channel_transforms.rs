@@ -302,6 +302,9 @@ pub(super) fn transform_data_channels(
     bins: &[Vec<usize>],
 ) -> Result<ArrayValue, TableError> {
     if bins_are_single_channel(bins) {
+        if value.shape().len() == 2 && bins_are_identity(bins, value.shape()[1]) {
+            return Ok(value);
+        }
         let channels = bins.iter().map(|bin| bin[0]).collect::<Vec<_>>();
         return select_channels(value, &channels);
     }
@@ -367,6 +370,9 @@ pub(super) fn transform_flag_channels(
     bins: &[Vec<usize>],
 ) -> Result<ArrayValue, TableError> {
     if bins_are_single_channel(bins) {
+        if value.shape().len() == 2 && bins_are_identity(bins, value.shape()[1]) {
+            return Ok(value);
+        }
         let channels = bins.iter().map(|bin| bin[0]).collect::<Vec<_>>();
         return select_channels(value, &channels);
     }
@@ -525,6 +531,14 @@ pub(super) fn transform_sigma_channels(
 
 pub(super) fn bins_are_single_channel(bins: &[Vec<usize>]) -> bool {
     bins.iter().all(|bin| bin.len() == 1)
+}
+
+fn bins_are_identity(bins: &[Vec<usize>], channel_count: usize) -> bool {
+    bins.len() == channel_count
+        && bins
+            .iter()
+            .enumerate()
+            .all(|(index, bin)| bin.len() == 1 && bin[0] == index)
 }
 
 pub(super) fn validate_channel_bins(

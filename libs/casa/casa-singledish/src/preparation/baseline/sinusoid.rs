@@ -3,11 +3,20 @@
 
 use std::collections::BTreeSet;
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
 use casa_core::Complex32;
 use casa_fft::RealFft2;
 
-use super::linear_fit::{Fit, LinearFit};
+use super::linear_fit::{FitScratch, LinearFit, PreparedDesign};
+
+pub(super) struct PreparedSinusoid {
+    channels: usize,
+    waves: Vec<usize>,
+    included: Vec<bool>,
+    linear: LinearFit,
+    design: Option<PreparedDesign>,
+}
 
 /// Invalid wave selector error message.
 pub const INVALID_WAVE: &str = "wrong value given for addwn/rejwn";
@@ -281,14 +290,18 @@ impl SingleDishSinusoid {
         }
     }
 
-    pub(super) fn fit(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn fit_in_place(
         &self,
-        spectrum: &[f32],
+        spectrum: &mut [f32],
         included: &[bool],
         clip_sigma: f64,
         max_fits: usize,
         has_unflagged_data: bool,
-    ) -> Result<Option<(Fit, Vec<usize>)>, String> {
+        need_rms: bool,
+        prepared: &mut Option<Arc<PreparedSinusoid>>,
+        scratch: &mut FitScratch,
+    ) -> Result<Option<(f32, bool, Vec<usize>)>, String> {
         let maximum = (spectrum.len() / 2).checked_sub(1).ok_or(NO_WAVES)?;
         let extended = matches!(self.exclude, WaveSelection::ThroughNyquist(_));
         let first_rejected = match self.exclude {
@@ -332,8 +345,8 @@ impl SingleDishSinusoid {
             }
             waves.sort_unstable();
         }
-        let terms = terms(&waves);
-        if included.iter().filter(|&&value| value).count() < terms {
+        let term_count = terms(&waves);
+        if included.iter().filter(|&&value| value).count() < term_count {
             return Ok(None);
         }
         let largest = *waves.last().expect("nonempty waves");
@@ -344,18 +357,54 @@ impl SingleDishSinusoid {
             return Err(INVALID_FIT.into());
         }
         let size = spectrum.len();
-        let basis = (0..size)
-            .map(|channel| basis(channel, size, &waves))
-            .collect();
-        let linear = LinearFit {
-            basis,
-            terms,
-            segment_ends: vec![size],
-            failure: "sakura_LSQFitSinusoidFloat() failed -- NG",
+        let cache_hit = prepared.as_ref().is_some_and(|cached| {
+            cached.channels == size && cached.waves == waves && cached.included == included
+        });
+        let outcome = if cache_hit {
+            let cached = prepared.as_mut().expect("cache hit");
+            if let Some(shared) = cached.design.as_ref() {
+                cached.linear.solve_in_place_with_shared_design(
+                    spectrum, included, clip_sigma, max_fits, need_rms, shared, scratch,
+                )?
+            } else if let Some(inner) = Arc::get_mut(cached) {
+                inner.linear.solve_in_place(
+                    spectrum,
+                    included,
+                    clip_sigma,
+                    max_fits,
+                    need_rms,
+                    Some(&mut inner.design),
+                    scratch,
+                )?
+            } else {
+                let mut fresh = build_sinusoid(size, waves.clone(), included, term_count);
+                let result = fresh.linear.solve_in_place(
+                    spectrum,
+                    included,
+                    clip_sigma,
+                    max_fits,
+                    need_rms,
+                    Some(&mut fresh.design),
+                    scratch,
+                );
+                *cached = Arc::new(fresh);
+                result?
+            }
+        } else {
+            let mut fresh = build_sinusoid(size, waves.clone(), included, term_count);
+            let result = fresh.linear.solve_in_place(
+                spectrum,
+                included,
+                clip_sigma,
+                max_fits,
+                need_rms,
+                Some(&mut fresh.design),
+                scratch,
+            );
+            *prepared = Some(Arc::new(fresh));
+            result?
         };
-        Ok(linear
-            .solve(spectrum, included, clip_sigma, max_fits, None)?
-            .map(|fit| (fit, waves)))
+        Ok(outcome.map(|(rms, clipped_used)| (rms, clipped_used, waves)))
     }
 }
 
@@ -452,18 +501,47 @@ pub(super) fn terms(waves: &[usize]) -> usize {
     2 * waves.len() - usize::from(waves.first() == Some(&0))
 }
 
-fn basis(channel: usize, channels: usize, waves: &[usize]) -> Vec<f64> {
+fn build_sinusoid(
+    channels: usize,
+    waves: Vec<usize>,
+    included: &[bool],
+    term_count: usize,
+) -> PreparedSinusoid {
     let norm = TAU / channels.saturating_sub(1).max(1) as f64;
-    let mut result = Vec::with_capacity(terms(waves));
-    for &wave in waves {
+    let mut basis = vec![0.0_f64; term_count * channels];
+    let mut term = 0;
+    for &wave in &waves {
         if wave == 0 {
-            result.push(1.);
+            basis[term * channels..(term + 1) * channels].fill(1.0);
+            term += 1;
         } else {
-            let (sine, cosine) = (channel as f64 * wave as f64 * norm).sin_cos();
-            result.extend([sine, cosine]);
+            let step = wave as f64 * norm;
+            let (head, tail) = basis.split_at_mut((term + 1) * channels);
+            let sin_row = &mut head[term * channels..(term + 1) * channels];
+            let cos_row = &mut tail[..channels];
+            for channel in 0..channels {
+                let (sine, cosine) = (channel as f64 * step).sin_cos();
+                sin_row[channel] = sine;
+                cos_row[channel] = cosine;
+            }
+            term += 2;
         }
     }
-    result
+    let linear = LinearFit {
+        basis,
+        channels,
+        terms: term_count,
+        unit_first_term: waves.first() == Some(&0),
+        segment_ends: vec![channels],
+        failure: "sakura_LSQFitSinusoidFloat() failed -- NG",
+    };
+    PreparedSinusoid {
+        channels,
+        waves,
+        included: included.to_vec(),
+        linear,
+        design: None,
+    }
 }
 
 pub(super) fn subtract(
@@ -475,13 +553,21 @@ pub(super) fn subtract(
         return Err("Invalid sinusoidal baseline coefficients.".into());
     }
     let channels = spectrum.len();
+    let norm = TAU / channels.saturating_sub(1).max(1) as f64;
     for (channel, sample) in spectrum.iter_mut().enumerate() {
-        let terms = basis(channel, channels, waves);
-        let fitted = terms
-            .iter()
-            .zip(coefficients)
-            .map(|(basis, coefficient)| basis * coefficient)
-            .sum::<f64>();
+        let mut fitted = 0.0_f64;
+        let mut index = 0;
+        let angle_base = channel as f64 * norm;
+        for &wave in waves {
+            if wave == 0 {
+                fitted += coefficients[index];
+                index += 1;
+            } else {
+                let (sine, cosine) = (angle_base * wave as f64).sin_cos();
+                fitted += sine * coefficients[index] + cosine * coefficients[index + 1];
+                index += 2;
+            }
+        }
         *sample -= fitted as f32;
     }
     Ok(())

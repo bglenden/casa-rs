@@ -2,12 +2,15 @@
 //! Fit single-dish baselines and apply saved spectra models.
 
 mod auto_mask;
+mod batch;
 mod diagnostics;
 mod linear_fit;
 mod polynomial;
 pub mod sinusoid;
 mod spline;
 pub mod table;
+#[cfg(test)]
+mod tests;
 pub mod variable;
 
 use std::collections::{BTreeMap, btree_map::Entry};
@@ -16,15 +19,16 @@ use std::path::Path;
 use casa_core::{ArrayValue, Complex32, RecordValue};
 use casa_ms::MeasurementSet;
 use casa_mstransform::{
-    MsTransformReport, MsTransformRequest, MsTransformTiling, SpectrumBaseline, SpectrumRow,
-    SpectrumWeights, TransformTaskHistory, transform_baseline_spectra,
+    MsTransformReport, MsTransformRequest, MsTransformTiling, PackedBaselineStrip,
+    SpectrumBaseline, SpectrumRow, SpectrumWeights, TransformTaskHistory,
+    transform_baseline_spectra,
 };
 use ndarray::{Array1, ArrayD, Axis};
 
 pub use auto_mask::SingleDishLineFinder;
+use batch::{FitCaches, FitOutcome};
 use diagnostics::Diagnostics;
-use linear_fit::Fit;
-use polynomial::{Polynomial, PolynomialFit, PreparedPolynomial};
+use polynomial::{Polynomial, PolynomialFit};
 pub use sinusoid::SingleDishSinusoid;
 use table::{AppliedBaseline, BaselineRow, BaselineTable, SpectrumModel, mask_ranges};
 use variable::{StoredLineFinder, VariableParameters};
@@ -264,6 +268,8 @@ impl SingleDishSession {
             noise,
             omit_spectral_weights: request.update_weight && request.history.is_some(),
             subtract: request.subtract,
+            apply_values: Vec::new(),
+            apply_mask: Vec::new(),
         };
         let mut options = self.line_averaging.operation_options()?;
         options.history = request.history;
@@ -425,7 +431,7 @@ impl FitRequest<'_> {
 struct FitOperation<'a> {
     request: FitRequest<'a>,
     bases: BTreeMap<(usize, bool, usize), PolynomialFit>,
-    polynomial_design: Option<PreparedPolynomial>,
+    caches: FitCaches,
     records: Vec<RecordValue>,
     record_models: bool,
     diagnostics: Diagnostics,
@@ -442,14 +448,8 @@ struct BaselineWorker<'a> {
     noise: Option<Noise>,
     omit_spectral_weights: bool,
     subtract: bool,
-}
-
-struct SpectrumFit {
-    result: Fit,
-    basis: ModelBasis,
-    clip_threshold: f32,
-    clip_iterations: u32,
-    line_finder: StoredLineFinder,
+    apply_values: Vec<f32>,
+    apply_mask: Vec<bool>,
 }
 
 impl<'a> FitOperation<'a> {
@@ -457,21 +457,22 @@ impl<'a> FitOperation<'a> {
         Self {
             request,
             bases: BTreeMap::new(),
-            polynomial_design: None,
+            caches: FitCaches::default(),
             records: Vec::new(),
             record_models,
             diagnostics,
         }
     }
 
-    fn fit(
+    fn fit_current_buffers(
         &mut self,
         row: &SpectrumRow,
         receptor: usize,
-        values: &[f32],
-        mask: &mut [bool],
         has_unflagged_data: bool,
-    ) -> Result<Option<SpectrumFit>, String> {
+        need_rms: bool,
+    ) -> Result<Option<FitOutcome>, String> {
+        let values = &mut self.caches.values;
+        let mask = &mut self.caches.mask;
         let (settings, stored_line_finder) = match &self.request {
             FitRequest::Fixed {
                 settings,
@@ -545,34 +546,56 @@ impl<'a> FitOperation<'a> {
                     }
                 };
                 basis
-                    .fit(
+                    .fit_in_place(
                         values,
                         mask,
                         clip_sigma,
                         max_fits,
-                        &mut self.polynomial_design,
+                        need_rms,
+                        &mut self.caches.polynomial,
+                        &mut self.caches.scratch,
                     )?
-                    .map(|fit| (fit, ModelBasis::Polynomial(family, *order)))
+                    .map(|(rms, clipped_used)| {
+                        (rms, clipped_used, ModelBasis::Polynomial(family, *order))
+                    })
             }
-            SingleDishBaselineBasis::CubicSpline { pieces } => {
-                spline::fit(values, mask, *pieces, clip_sigma, max_fits)?.map(|mut fit| {
-                    let boundaries = std::mem::take(&mut fit.boundaries);
-                    (
-                        fit,
-                        ModelBasis::Spline {
-                            pieces: *pieces,
-                            boundaries,
-                        },
-                    )
-                })
-            }
+            SingleDishBaselineBasis::CubicSpline { pieces } => spline::fit_in_place(
+                values,
+                mask,
+                *pieces,
+                clip_sigma,
+                max_fits,
+                need_rms,
+                &mut self.caches.spline,
+                &mut self.caches.scratch,
+            )?
+            .map(|(rms, clipped_used, boundaries)| {
+                (
+                    rms,
+                    clipped_used,
+                    ModelBasis::Spline {
+                        pieces: *pieces,
+                        boundaries,
+                    },
+                )
+            }),
             SingleDishBaselineBasis::Sinusoid(sinusoid) => sinusoid
-                .fit(values, mask, clip_sigma, max_fits, has_unflagged_data)?
-                .map(|(fit, waves)| (fit, ModelBasis::Sinusoid(waves))),
+                .fit_in_place(
+                    values,
+                    mask,
+                    clip_sigma,
+                    max_fits,
+                    has_unflagged_data,
+                    need_rms,
+                    &mut self.caches.sinusoid,
+                    &mut self.caches.scratch,
+                )?
+                .map(|(rms, clipped_used, waves)| (rms, clipped_used, ModelBasis::Sinusoid(waves))),
         };
-        Ok(fitted.map(|(result, basis)| SpectrumFit {
-            result,
+        Ok(fitted.map(|(rms, clipped_used, basis)| FitOutcome {
             basis,
+            rms,
+            clipped_used,
             clip_threshold: clip_sigma as f32,
             clip_iterations: max_fits.saturating_sub(1) as u32,
             line_finder: stored_line_finder,
@@ -591,6 +614,14 @@ impl SpectrumBaseline for BaselineWorker<'_> {
 
     fn omit_spectral_weights(&self) -> bool {
         self.omit_spectral_weights
+    }
+
+    fn supports_packed_strip(&self) -> bool {
+        true
+    }
+
+    fn process_packed_strip(&mut self, strip: PackedBaselineStrip<'_>) -> Result<bool, String> {
+        batch::process_packed_strip(self, strip)
     }
 
     fn process(
@@ -641,45 +672,63 @@ impl SpectrumBaseline for BaselineWorker<'_> {
             None
         };
         for receptor in 0..receptors {
-            let mut values = real_spectrum(data, receptor)?;
             let mut flags = flags.index_axis_mut(Axis(0), receptor);
-            let mut mask = (0..channels)
-                .map(|channel| {
-                    !flags[channel]
-                        && fit_mask.is_none_or(|mask| mask.get(channel).copied().unwrap_or(false))
-                })
-                .collect::<Vec<_>>();
-            let mut noise_mask = None;
             match &mut self.operation {
                 Operation::Fit(fitting) => {
-                    let has_unflagged_data = flags.iter().any(|&flag| !flag);
-                    let fit = fitting.fit(row, receptor, &values, &mut mask, has_unflagged_data)?;
-                    if let Some(SpectrumFit {
-                        result:
-                            Fit {
-                                coefficients,
-                                residuals,
-                                included,
-                                rms,
-                                ..
-                            },
+                    read_real_spectrum(data, receptor, &mut fitting.caches.values)?;
+                    fitting.caches.mask.clear();
+                    fitting
+                        .caches
+                        .mask
+                        .reserve(channels.saturating_sub(fitting.caches.mask.capacity()));
+                    let mut has_unflagged_data = false;
+                    for channel in 0..channels {
+                        let unflagged = !flags[channel];
+                        has_unflagged_data |= unflagged;
+                        fitting.caches.mask.push(
+                            unflagged
+                                && fit_mask
+                                    .is_none_or(|mask| mask.get(channel).copied().unwrap_or(false)),
+                        );
+                    }
+                    let need_models = fitting.record_models || fitting.diagnostics.enabled();
+                    let is_variable = fitting.request.fixed_family().is_none();
+                    let outcome = fitting.fit_current_buffers(
+                        row,
+                        receptor,
+                        has_unflagged_data,
+                        need_models,
+                    )?;
+                    if let Some(FitOutcome {
                         basis,
+                        rms,
+                        clipped_used,
                         clip_threshold,
                         clip_iterations,
                         line_finder,
-                    }) = fit
+                    }) = outcome
                     {
-                        values = residuals;
-                        if fitting.record_models || fitting.diagnostics.enabled() {
-                            let clipped = mask
-                                .iter()
-                                .zip(&included)
-                                .filter(|(before, after)| **before && !**after)
-                                .count();
+                        let final_mask: &[bool] = if clipped_used {
+                            &fitting.caches.scratch.included[..channels]
+                        } else {
+                            &fitting.caches.mask[..channels]
+                        };
+                        if need_models {
+                            let clipped = if clipped_used {
+                                fitting
+                                    .caches
+                                    .mask
+                                    .iter()
+                                    .zip(final_mask)
+                                    .filter(|(before, after)| **before && !**after)
+                                    .count()
+                            } else {
+                                0
+                            };
                             models.push(Some(SpectrumModel {
                                 basis,
-                                coefficients,
-                                mask: mask_ranges(&included),
+                                coefficients: fitting.caches.scratch.coefficients.clone(),
+                                mask: mask_ranges(final_mask),
                                 rms,
                                 clipped,
                                 clip_threshold,
@@ -687,21 +736,42 @@ impl SpectrumBaseline for BaselineWorker<'_> {
                                 line_finder,
                             }));
                         }
-                        // Variable baselines derive weights from their original fit mask,
-                        // including residuals excluded by the clipping iterations.
-                        noise_mask = Some(if fitting.request.fixed_family().is_none() {
-                            mask
-                        } else {
-                            included
-                        });
+                        if let (Some(noise), Some(weights)) = (self.noise, &mut weights) {
+                            let weight = weights
+                                .get_mut(receptor)
+                                .ok_or("Baseline weight and correlation axes disagree.")?;
+                            // Variable baselines derive weights from their original fit mask,
+                            // including residuals excluded by the clipping iterations.
+                            let noise_mask = if is_variable {
+                                &fitting.caches.mask[..channels]
+                            } else {
+                                final_mask
+                            };
+                            *weight = noise.weight(&fitting.caches.values, noise_mask);
+                        }
                     } else {
-                        if fitting.record_models || fitting.diagnostics.enabled() {
+                        if need_models {
                             models.push(None);
                         }
                         flags.fill(true);
                     }
+                    put_real_spectrum(data, receptor, &fitting.caches.values);
                 }
                 Operation::Apply(table) => {
+                    read_real_spectrum(data, receptor, &mut self.apply_values)?;
+                    self.apply_mask.clear();
+                    self.apply_mask
+                        .reserve(channels.saturating_sub(self.apply_mask.capacity()));
+                    let mut has_unflagged_data = false;
+                    for channel in 0..channels {
+                        let unflagged = !flags[channel];
+                        has_unflagged_data |= unflagged;
+                        self.apply_mask.push(
+                            unflagged
+                                && fit_mask
+                                    .is_none_or(|mask| mask.get(channel).copied().unwrap_or(false)),
+                        );
+                    }
                     let model = matching
                         .map(|index| table.model(index, receptor))
                         .transpose()?
@@ -717,28 +787,24 @@ impl SpectrumBaseline for BaselineWorker<'_> {
                                 "Baseline table channel count differs from its spectrum.".into()
                             );
                         }
-                        if flags.iter().any(|&flag| !flag) {
-                            basis.subtract(&mut values, &coefficients)?;
-                            noise_mask = Some(
-                                mask.into_iter()
-                                    .zip(included)
-                                    .map(|(left, right)| left && right)
-                                    .collect(),
-                            );
+                        if has_unflagged_data {
+                            basis.subtract(&mut self.apply_values, &coefficients)?;
+                            if let (Some(noise), Some(weights)) = (self.noise, &mut weights) {
+                                let weight = weights
+                                    .get_mut(receptor)
+                                    .ok_or("Baseline weight and correlation axes disagree.")?;
+                                for (left, right) in self.apply_mask.iter_mut().zip(included) {
+                                    *left &= right;
+                                }
+                                *weight = noise.weight(&self.apply_values, &self.apply_mask);
+                            }
                         }
                     } else {
                         flags.fill(true);
                     }
+                    put_real_spectrum(data, receptor, &self.apply_values);
                 }
             }
-            if let (Some(noise), Some(weights), Some(mask)) = (self.noise, &mut weights, noise_mask)
-            {
-                let weight = weights
-                    .get_mut(receptor)
-                    .ok_or("Baseline weight and correlation axes disagree.")?;
-                *weight = noise.weight(&values, &mask);
-            }
-            put_real_spectrum(data, receptor, values);
         }
         if let Operation::Fit(fitting) = &mut self.operation
             && models.iter().any(Option::is_some)
@@ -773,26 +839,33 @@ fn row_ids(row: &SpectrumRow) -> Result<BaselineRow, String> {
     })
 }
 
-fn real_spectrum(data: &ArrayValue, receptor: usize) -> Result<Vec<f32>, String> {
+fn read_real_spectrum(
+    data: &ArrayValue,
+    receptor: usize,
+    output: &mut Vec<f32>,
+) -> Result<(), String> {
+    output.clear();
     match data {
-        ArrayValue::Float32(values) => Ok(values
-            .index_axis(Axis(0), receptor)
-            .iter()
-            .copied()
-            .collect()),
-        ArrayValue::Complex32(values) => Ok(values
-            .index_axis(Axis(0), receptor)
-            .iter()
-            .map(|value| value.re)
-            .collect()),
+        ArrayValue::Float32(values) => {
+            let view = values.index_axis(Axis(0), receptor);
+            output.reserve(view.len().saturating_sub(output.capacity()));
+            output.extend(view.iter().copied());
+            Ok(())
+        }
+        ArrayValue::Complex32(values) => {
+            let view = values.index_axis(Axis(0), receptor);
+            output.reserve(view.len().saturating_sub(output.capacity()));
+            output.extend(view.iter().map(|value| value.re));
+            Ok(())
+        }
         _ => Err("Unexpected single-dish spectrum type.".into()),
     }
 }
 
-fn put_real_spectrum(data: &mut ArrayValue, receptor: usize, values: Vec<f32>) {
+fn put_real_spectrum(data: &mut ArrayValue, receptor: usize, values: &[f32]) {
     match data {
         ArrayValue::Float32(data) => {
-            for (output, value) in data
+            for (output, &value) in data
                 .index_axis_mut(Axis(0), receptor)
                 .iter_mut()
                 .zip(values)
@@ -801,7 +874,7 @@ fn put_real_spectrum(data: &mut ArrayValue, receptor: usize, values: Vec<f32>) {
             }
         }
         ArrayValue::Complex32(data) => {
-            for (output, value) in data
+            for (output, &value) in data
                 .index_axis_mut(Axis(0), receptor)
                 .iter_mut()
                 .zip(values)

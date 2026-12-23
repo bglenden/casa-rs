@@ -4,6 +4,7 @@ use super::*;
 
 mod batches;
 mod fast_arrays;
+mod fast_baseline;
 mod fast_hanning;
 mod metadata;
 mod noise;
@@ -722,6 +723,13 @@ fn prepare_write(input: WritePreparation<'_, '_>) -> Result<PreparedWrite, MsTra
             hanning: mode.hanning,
             hanning_windows: &options.hanning_windows,
             has_operation: operation.is_some(),
+            packed_baseline: matches!(
+                operation,
+                Some(SpectralOperation {
+                    kernel: SpectrumOperator::Baseline(handler),
+                    ..
+                }) if handler.supports_packed_strip()
+            ),
             has_continuum: continuum.is_some(),
             has_polarization: polarization.is_some(),
             has_input_view,

@@ -49,6 +49,88 @@ pub(super) fn apply_grid(
     Ok(())
 }
 
+/// Apply single-dish sky subtraction directly on flat Fortran `[n_corr, n_chan]` slices.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_slice<const FORWARD: bool>(
+    grid: &CalibrationGrid,
+    path: &Path,
+    n_corr: usize,
+    data_channels: DataChannelGrid<'_>,
+    data_slice: &mut [Complex32],
+    mut flag_slice: Option<&mut [bool]>,
+    newly_flagged_samples: &mut usize,
+) -> Result<(), ApplyExecutionError> {
+    let CalibrationGrid::Complex(grid) = grid else {
+        return Err(ApplyExecutionError::UnsupportedCalibrationTable {
+            path: path.display().to_string(),
+            reason: "single-dish sky requires a real spectrum".into(),
+        });
+    };
+    if grid.receptor_count < n_corr {
+        return Err(ApplyExecutionError::UnsupportedParameterShape {
+            path: path.display().to_string(),
+            shape: grid.values.shape().to_vec(),
+        });
+    }
+    let n_chan = data_channels.frequencies_hz.len();
+    if data_channels.is_all()
+        && grid.channel_count >= n_chan
+        && let Some((gvals, gflags)) = grid.as_fortran_slices()
+    {
+        let rc = grid.receptor_count;
+        for chan in 0..n_chan {
+            let d_base = chan * n_corr;
+            let g_base = chan * rc;
+            for corr in 0..n_corr {
+                let off = gvals[g_base + corr].re;
+                let invalid_off = !off.is_finite() || off == 0.0;
+                if (gflags[g_base + corr] || invalid_off)
+                    && let Some(flags) = flag_slice.as_deref_mut()
+                    && !flags[d_base + corr]
+                {
+                    flags[d_base + corr] = true;
+                    *newly_flagged_samples += 1;
+                }
+                if invalid_off {
+                    continue;
+                }
+                let value = &mut data_slice[d_base + corr];
+                *value = if FORWARD {
+                    *value * off + off
+                } else {
+                    (*value - off) / off
+                };
+            }
+        }
+        return Ok(());
+    }
+    for chan in 0..n_chan {
+        let source = data_channels.original_index(chan);
+        let d_base = chan * n_corr;
+        for corr in 0..n_corr {
+            let off = grid.value_at(corr, source).re;
+            let invalid_off = !off.is_finite() || off == 0.0;
+            if (grid.flag_at(corr, source) || invalid_off)
+                && let Some(flags) = flag_slice.as_deref_mut()
+                && !flags[d_base + corr]
+            {
+                flags[d_base + corr] = true;
+                *newly_flagged_samples += 1;
+            }
+            if invalid_off {
+                continue;
+            }
+            let value = &mut data_slice[d_base + corr];
+            *value = if FORWARD {
+                *value * off + off
+            } else {
+                (*value - off) / off
+            };
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 struct OffIntegration {
     time: f64,
@@ -60,7 +142,31 @@ pub(super) struct SkyExposures {
     off_integrations: HashMap<(i32, i32, i32), Vec<OffIntegration>>,
 }
 
+#[cfg(test)]
+pub(super) type TestSkyOffEntry = ((i32, i32, i32), Vec<(f64, f64)>);
+
 impl SkyExposures {
+    #[cfg(test)]
+    pub(super) fn for_test(on_exposures: Vec<f64>, off: Vec<TestSkyOffEntry>) -> Self {
+        let off_integrations = off
+            .into_iter()
+            .map(|(key, mut items)| {
+                items.sort_by(|a, b| a.0.total_cmp(&b.0));
+                (
+                    key,
+                    items
+                        .into_iter()
+                        .map(|(time, exposure)| OffIntegration { time, exposure })
+                        .collect(),
+                )
+            })
+            .collect();
+        Self {
+            on_exposures,
+            off_integrations,
+        }
+    }
+
     pub(super) fn read(
         ms: &MeasurementSet,
         table: &Table,
