@@ -15,6 +15,7 @@ pub(super) struct ApplyReadState {
     flag_session: TileReadSession,
     sigma_spec_session: TileReadSession,
     row_indices: Vec<usize>,
+    float_buf: Vec<f32>,
     data_buf: Vec<Complex32>,
     flag_buf: Vec<bool>,
     packed_flag_buf: Vec<u8>,
@@ -29,6 +30,7 @@ impl ApplyReadState {
             flag_session: TileReadSession::new(),
             sigma_spec_session: TileReadSession::new(),
             row_indices: Vec::new(),
+            float_buf: Vec::new(),
             data_buf: Vec::new(),
             flag_buf: Vec::new(),
             packed_flag_buf: Vec::new(),
@@ -187,6 +189,46 @@ fn fill_column_slice(
                 && got.channel_count == shape[1]
         }
         Ok(None) | Err(_) => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_observed_slice(
+    table: &Table,
+    observed_column: &str,
+    row_indices: &[usize],
+    shape: [usize; 2],
+    data_buf: &mut Vec<Complex32>,
+    float_buf: &mut Vec<f32>,
+    session: &mut TileReadSession,
+) -> bool {
+    let total_elems = row_indices.len() * shape[0] * shape[1];
+    if observed_column == "FLOAT_DATA" {
+        float_buf.resize(total_elems, 0.0);
+        if !fill_column_slice(
+            table,
+            observed_column,
+            row_indices,
+            shape,
+            RowChannelSliceMut::Float32(float_buf),
+            session,
+        ) {
+            return false;
+        }
+        data_buf.clear();
+        data_buf.reserve(total_elems);
+        data_buf.extend(float_buf.iter().map(|&v| Complex32::new(v, 0.0)));
+        true
+    } else {
+        data_buf.resize(total_elems, Complex32::default());
+        fill_column_slice(
+            table,
+            observed_column,
+            row_indices,
+            shape,
+            RowChannelSliceMut::Complex32(data_buf),
+            session,
+        )
     }
 }
 
@@ -370,7 +412,7 @@ fn read_packed_batch_from_table(
     cached_shape: Option<[usize; 2]>,
     overlap_io: bool,
 ) -> Result<Option<[usize; 2]>, ApplyExecutionError> {
-    if params.observed_column == "FLOAT_DATA" || planned_rows.is_empty() {
+    if planned_rows.is_empty() {
         return Ok(None);
     }
     state.row_indices.clear();
@@ -395,7 +437,6 @@ fn read_packed_batch_from_table(
     let [n_corr, n_chan] = shape;
     let row_count = planned_rows.len();
     let total_elems = row_count * n_corr * n_chan;
-    state.data_buf.resize(total_elems, Complex32::default());
     if params.writes_flags {
         state.flag_buf.resize(total_elems, false);
     }
@@ -406,55 +447,63 @@ fn read_packed_batch_from_table(
         state.ws_buf.resize(total_elems, 0.0);
     }
     let row_indices = state.row_indices.as_slice();
+    let shape = [n_corr, n_chan];
+    let (data_buf, float_buf, data_session) = (
+        &mut state.data_buf,
+        &mut state.float_buf,
+        &mut state.data_session,
+    );
+    let (flag_buf, flag_session) = (&mut state.flag_buf, &mut state.flag_session);
+    let (ws_buf, sigma_spec_session) = (&mut state.ws_buf, &mut state.sigma_spec_session);
+    let weight_buf = &mut state.weight_buf;
+    let read_data = || {
+        fill_observed_slice(
+            table,
+            params.observed_column,
+            row_indices,
+            shape,
+            data_buf,
+            float_buf,
+            data_session,
+        )
+    };
+    let read_flag = || {
+        !params.writes_flags
+            || fill_column_slice(
+                table,
+                "FLAG",
+                row_indices,
+                shape,
+                RowChannelSliceMut::Bool(flag_buf),
+                flag_session,
+            )
+    };
+    let read_ws = || {
+        !params.has_sigma_spectrum
+            || fill_column_slice(
+                table,
+                "SIGMA_SPECTRUM",
+                row_indices,
+                shape,
+                RowChannelSliceMut::Float32(ws_buf),
+                sigma_spec_session,
+            )
+    };
+    let mut read_sigma = || {
+        if params.any_calwt {
+            read_sigma_into(table, row_indices, n_corr, weight_buf, params.ms_path)
+        } else {
+            Ok(true)
+        }
+    };
     let (data_ok, flag_ok, ws_ok, sigma_ok) = if overlap_io {
         // Use OS threads for overlapping tile I/O so blocking reads never
         // contend with Rayon compute workers.
         std::thread::scope(|scope| {
-            let h_data = scope.spawn(|| {
-                fill_column_slice(
-                    table,
-                    params.observed_column,
-                    row_indices,
-                    [n_corr, n_chan],
-                    RowChannelSliceMut::Complex32(&mut state.data_buf),
-                    &mut state.data_session,
-                )
-            });
-            let h_flag = params.writes_flags.then(|| {
-                scope.spawn(|| {
-                    fill_column_slice(
-                        table,
-                        "FLAG",
-                        row_indices,
-                        [n_corr, n_chan],
-                        RowChannelSliceMut::Bool(&mut state.flag_buf),
-                        &mut state.flag_session,
-                    )
-                })
-            });
-            let h_ws = params.has_sigma_spectrum.then(|| {
-                scope.spawn(|| {
-                    fill_column_slice(
-                        table,
-                        "SIGMA_SPECTRUM",
-                        row_indices,
-                        [n_corr, n_chan],
-                        RowChannelSliceMut::Float32(&mut state.ws_buf),
-                        &mut state.sigma_spec_session,
-                    )
-                })
-            });
-            let sigma_ok = if params.any_calwt {
-                read_sigma_into(
-                    table,
-                    row_indices,
-                    n_corr,
-                    &mut state.weight_buf,
-                    params.ms_path,
-                )
-            } else {
-                Ok(true)
-            };
+            let h_data = scope.spawn(read_data);
+            let h_flag = params.writes_flags.then(|| scope.spawn(read_flag));
+            let h_ws = params.has_sigma_spectrum.then(|| scope.spawn(read_ws));
+            let sigma_ok = read_sigma();
             (
                 h_data.join().expect("applycal data reader panicked"),
                 h_flag
@@ -466,61 +515,9 @@ fn read_packed_batch_from_table(
             )
         })
     } else {
-        let (data_ok, (flag_ok, (ws_ok, sigma_ok))) = rayon::join(
-            || {
-                fill_column_slice(
-                    table,
-                    params.observed_column,
-                    row_indices,
-                    [n_corr, n_chan],
-                    RowChannelSliceMut::Complex32(&mut state.data_buf),
-                    &mut state.data_session,
-                )
-            },
-            || {
-                rayon::join(
-                    || {
-                        !params.writes_flags
-                            || fill_column_slice(
-                                table,
-                                "FLAG",
-                                row_indices,
-                                [n_corr, n_chan],
-                                RowChannelSliceMut::Bool(&mut state.flag_buf),
-                                &mut state.flag_session,
-                            )
-                    },
-                    || {
-                        rayon::join(
-                            || {
-                                !params.has_sigma_spectrum
-                                    || fill_column_slice(
-                                        table,
-                                        "SIGMA_SPECTRUM",
-                                        row_indices,
-                                        [n_corr, n_chan],
-                                        RowChannelSliceMut::Float32(&mut state.ws_buf),
-                                        &mut state.sigma_spec_session,
-                                    )
-                            },
-                            || {
-                                if params.any_calwt {
-                                    read_sigma_into(
-                                        table,
-                                        row_indices,
-                                        n_corr,
-                                        &mut state.weight_buf,
-                                        params.ms_path,
-                                    )
-                                } else {
-                                    Ok(true)
-                                }
-                            },
-                        )
-                    },
-                )
-            },
-        );
+        let (data_ok, (flag_ok, (ws_ok, sigma_ok))) = rayon::join(read_data, || {
+            rayon::join(read_flag, || rayon::join(read_ws, read_sigma))
+        });
         (data_ok, flag_ok, ws_ok, sigma_ok)
     };
     if !(data_ok && flag_ok && ws_ok && sigma_ok?) {

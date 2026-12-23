@@ -230,6 +230,72 @@ pub(super) fn temperature_weight_factors(
         .collect()
 }
 
+pub(super) fn inverse_mean_tsys_receptors(
+    grid: &GainGrid,
+    channels: DataChannelGrid<'_>,
+    ordered_tsys: bool,
+) -> [f32; 2] {
+    let n_chan = channels.frequencies_hz.len();
+    if channels.is_all()
+        && grid.channel_count >= n_chan
+        && let Some((vals, flags)) = grid.as_fortran_slices()
+    {
+        let rc = grid.receptor_count;
+        if rc == 1 {
+            let mut total = 0.0_f64;
+            let mut count = 0_u32;
+            for ch in 0..n_chan {
+                let gain = f64::from(vals[ch].re);
+                if !flags[ch] && gain > 0.0 {
+                    let power = gain * gain;
+                    total += if ordered_tsys { power } else { power.recip() };
+                    count += 1;
+                }
+            }
+            let r0 = if count == 0 {
+                1.0
+            } else {
+                (f64::from(count) / total) as f32
+            };
+            return [r0, r0];
+        }
+        if rc >= 2 {
+            let (mut total0, mut count0) = (0.0_f64, 0_u32);
+            let (mut total1, mut count1) = (0.0_f64, 0_u32);
+            for ch in 0..n_chan {
+                let base = ch * rc;
+                let g0 = f64::from(vals[base].re);
+                if !flags[base] && g0 > 0.0 {
+                    let p0 = g0 * g0;
+                    total0 += if ordered_tsys { p0 } else { p0.recip() };
+                    count0 += 1;
+                }
+                let g1 = f64::from(vals[base + 1].re);
+                if !flags[base + 1] && g1 > 0.0 {
+                    let p1 = g1 * g1;
+                    total1 += if ordered_tsys { p1 } else { p1.recip() };
+                    count1 += 1;
+                }
+            }
+            let r0 = if count0 == 0 {
+                1.0
+            } else {
+                (f64::from(count0) / total0) as f32
+            };
+            let r1 = if count1 == 0 {
+                1.0
+            } else {
+                (f64::from(count1) / total1) as f32
+            };
+            return [r0, r1];
+        }
+    }
+    [
+        inverse_mean_tsys(grid, 0, channels, ordered_tsys),
+        inverse_mean_tsys(grid, 1, channels, ordered_tsys),
+    ]
+}
+
 fn inverse_mean_tsys(
     grid: &GainGrid,
     receptor: usize,

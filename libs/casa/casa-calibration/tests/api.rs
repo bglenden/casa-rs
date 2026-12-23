@@ -16,6 +16,7 @@ mod gain_solve;
 mod gencal;
 mod imager_prediction;
 mod model_operations;
+mod single_dish_opt;
 mod solve_semantics;
 mod stats;
 mod summary;

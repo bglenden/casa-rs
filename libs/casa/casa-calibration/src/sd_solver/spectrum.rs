@@ -8,7 +8,7 @@ use std::path::Path;
 use casa_core::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
 use casa_ms::MeasurementSet;
 use casa_tables::Table;
-use ndarray::{ArrayD, Axis, IxDyn, Zip};
+use ndarray::{ArrayD, Axis, IxDyn, ShapeBuilder};
 
 use crate::constants::*;
 use crate::output::CalibrationOutputMode;
@@ -43,18 +43,29 @@ impl Integrations {
 
 pub(super) struct SkySpectrum {
     spw: usize,
-    signal: ArrayD<f32>,
-    exposure: ArrayD<f32>,
+    shape: [usize; 2],
+    signal: Vec<f32>,
+    exposure: Vec<f32>,
     all: Integrations,
     usable: Integrations,
 }
 
 impl SkySpectrum {
     pub(super) fn new(spw: usize, template: &ArrayD<f32>) -> Self {
+        let shape = match template.shape() {
+            &[correlations, channels] => [correlations, channels],
+            _ => [0, 0],
+        };
+        Self::from_shape(spw, shape)
+    }
+
+    pub(super) fn from_shape(spw: usize, shape: [usize; 2]) -> Self {
+        let len = shape[0].saturating_mul(shape[1]);
         Self {
             spw,
-            signal: ArrayD::zeros(template.raw_dim()),
-            exposure: ArrayD::zeros(template.raw_dim()),
+            shape,
+            signal: vec![0.0; len],
+            exposure: vec![0.0; len],
             all: Integrations::default(),
             usable: Integrations::default(),
         }
@@ -67,26 +78,131 @@ impl SkySpectrum {
         time: f64,
         exposure: f64,
     ) -> Result<(), String> {
-        if self.signal.shape() != data.shape()
+        if data.ndim() != 2
+            || data.shape() != self.shape
             || data.shape() != flags.shape()
-            || data.ndim() != 2
-            || !(1..=2).contains(&data.shape()[0])
+            || !(1..=2).contains(&self.shape[0])
+        {
+            return Err("Sky calibration data and FLAG shapes disagree.".into());
+        }
+        if crate::execute::fortran_2d_shape(data) == Some(self.shape)
+            && crate::execute::fortran_2d_shape(flags) == Some(self.shape)
+            && let (Some(data_slice), Some(flag_slice)) =
+                (data.as_slice_memory_order(), flags.as_slice_memory_order())
+        {
+            return self.add_slice(self.shape, data_slice, flag_slice, time, exposure);
+        }
+        self.all.add(time, exposure);
+        let weight = exposure as f32;
+        let [correlations, channels] = self.shape;
+        let mut has_usable_channel = false;
+        for ch in 0..channels {
+            let base = ch * correlations;
+            for corr in 0..correlations {
+                if !flags[[corr, ch]] {
+                    self.signal[base + corr] += weight * data[[corr, ch]];
+                    self.exposure[base + corr] += weight;
+                    has_usable_channel = true;
+                }
+            }
+        }
+        if has_usable_channel {
+            self.usable.add(time, exposure);
+        }
+        Ok(())
+    }
+
+    /// Accumulate one Fortran-ordered `[n_corr, n_chan]` power slice and bool flag slice.
+    pub(super) fn add_slice(
+        &mut self,
+        shape: [usize; 2],
+        data: &[f32],
+        flags: &[bool],
+        time: f64,
+        exposure: f64,
+    ) -> Result<(), String> {
+        if self.shape != shape
+            || !(1..=2).contains(&shape[0])
+            || data.len() != self.signal.len()
+            || flags.len() != self.signal.len()
         {
             return Err("Sky calibration data and FLAG shapes disagree.".into());
         }
         self.all.add(time, exposure);
+        let weight = exposure as f32;
         let mut has_usable_channel = false;
-        Zip::from(&mut self.signal)
-            .and(&mut self.exposure)
-            .and(data)
-            .and(flags)
-            .for_each(|signal, weight, &power, &flagged| {
-                if !flagged {
-                    *signal += exposure as f32 * power;
-                    *weight += exposure as f32;
+        for ((sig, exp), (&power, &flagged)) in self
+            .signal
+            .iter_mut()
+            .zip(&mut self.exposure)
+            .zip(data.iter().zip(flags))
+        {
+            if !flagged {
+                *sig += weight * power;
+                *exp += weight;
+                has_usable_channel = true;
+            }
+        }
+        if has_usable_channel {
+            self.usable.add(time, exposure);
+        }
+        Ok(())
+    }
+
+    /// Accumulate one Fortran-ordered `[n_corr, n_chan]` power slice with casacore
+    /// LSB-first packed-bit flags.
+    pub(super) fn add_packed_flags_slice(
+        &mut self,
+        shape: [usize; 2],
+        data: &[f32],
+        packed_flags: &[u8],
+        time: f64,
+        exposure: f64,
+    ) -> Result<(), String> {
+        let len = self.signal.len();
+        if self.shape != shape
+            || !(1..=2).contains(&shape[0])
+            || data.len() != len
+            || packed_flags.len().saturating_mul(8) < len
+        {
+            return Err("Sky calibration data and FLAG shapes disagree.".into());
+        }
+        self.all.add(time, exposure);
+        let weight = exposure as f32;
+        let mut has_usable_channel = false;
+        let full_bytes = len / 8;
+        for (byte_idx, &bits) in packed_flags[..full_bytes].iter().enumerate() {
+            if bits == 0xFF {
+                continue;
+            }
+            let base = byte_idx * 8;
+            if bits == 0 {
+                has_usable_channel = true;
+                for k in 0..8 {
+                    self.signal[base + k] += weight * data[base + k];
+                    self.exposure[base + k] += weight;
+                }
+            } else {
+                for k in 0..8 {
+                    if (bits & (1u8 << k)) == 0 {
+                        self.signal[base + k] += weight * data[base + k];
+                        self.exposure[base + k] += weight;
+                        has_usable_channel = true;
+                    }
+                }
+            }
+        }
+        let rem_base = full_bytes * 8;
+        if rem_base < len {
+            let bits = packed_flags[full_bytes];
+            for k in 0..(len - rem_base) {
+                if (bits & (1u8 << k)) == 0 {
+                    self.signal[rem_base + k] += weight * data[rem_base + k];
+                    self.exposure[rem_base + k] += weight;
                     has_usable_channel = true;
                 }
-            });
+            }
+        }
         if has_usable_channel {
             self.usable.add(time, exposure);
         }
@@ -109,17 +225,20 @@ impl SkySpectrum {
         let time = stamps.time_sum / stamps.count as f64;
         let interval = stamps.exposure_sum;
         let scan = scans.at(time);
-        Zip::from(&mut self.signal)
-            .and(&self.exposure)
-            .for_each(|signal, &exposure| {
-                if exposure != 0. {
-                    *signal /= exposure;
-                }
-            });
-        let input_shape = self.signal.raw_dim();
-        let signal = two_receptors(self.signal, 0.);
+        for (sig, &exp) in self.signal.iter_mut().zip(&self.exposure) {
+            if exp != 0. {
+                *sig /= exp;
+            }
+        }
+        let dim = IxDyn(&self.shape).f();
+        let input_shape = IxDyn(&self.shape);
+        let signal_arr =
+            ArrayD::from_shape_vec(dim.clone(), self.signal).expect("sky signal shape matches");
+        let flags_vec: Vec<bool> = self.exposure.into_iter().map(|exp| exp == 0.).collect();
+        let flags_arr = ArrayD::from_shape_vec(dim, flags_vec).expect("sky flag shape matches");
+        let signal = two_receptors(signal_arr, 0.);
         let shape = signal.raw_dim();
-        let flags = two_receptors(self.exposure.mapv(|exposure| exposure == 0.), true);
+        let flags = two_receptors(flags_arr, true);
         let error = two_receptors(ArrayD::from_elem(input_shape.clone(), 0.1), 0.);
         let snr = two_receptors(ArrayD::from_elem(input_shape, 1.), 0.);
         let integer =
