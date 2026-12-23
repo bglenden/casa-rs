@@ -5,8 +5,8 @@ use std::ops::Range;
 
 use casa_imaging_deconvolution::resident_bytes_per_cell;
 use casa_imaging_operator::{
-    Basis, CpuBackend, GridPrecision, MeasurementOperator, ModeSet, Placement, PlaneRange, Tile,
-    grid_planning_bytes, half_plane_planning_bytes,
+    Basis, CpuBackend, DeviceAccounting, GridPrecision, MeasurementOperator, ModeSet, Placement,
+    PlaneRange, Tile, grid_planning_bytes, half_plane_planning_bytes,
 };
 
 use super::{BackendChoice, BlockShape, PassDomain};
@@ -312,6 +312,9 @@ pub struct WaveDemand<'a> {
     pub workers: usize,
     /// Where the owners grid.
     pub backend: BackendChoice,
+    /// Active GPU backend accounting seam when `backend == BackendChoice::Metal`
+    /// (`None` for CPU passes).
+    pub device: Option<&'a dyn DeviceAccounting>,
     /// The layout of the source's rows ([`super::BoundedSource::maximum_block`]).
     pub block: BlockShape,
     /// Placements a row chunk takes at once ([`super::CHUNK_PLACEMENTS`],
@@ -453,6 +456,7 @@ impl WaveDemand<'_> {
                 self.writes_predictions,
                 self.native_spacing_hz,
                 self.chunk_placements,
+                self.device,
             )
             + pipeline;
         let mut tiles: u64 = per_domain.iter().map(|d| d.tiles + d.extra).sum();
@@ -464,13 +468,22 @@ impl WaveDemand<'_> {
             self.with_model,
             self.writes_predictions,
         );
-        // Double-buffered direct Metal savemodel holds a 2nd `DeviceNativeCells`
-        // (the 1st is in `source_block_bytes`) plus 1 retained pending
-        // `NativeBlock` (the stream's 2 base slots are in `source_block_bytes`).
-        let direct_savemodel_bytes = if direct_metal_savemodel {
-            super::wave::prediction_bytes(self.block) + self.block.bytes()
+        let native_cells = self.block.rows * self.block.channels() * self.block.correlations;
+        let readback_staging = if self.backend == BackendChoice::Metal && self.writes_predictions {
+            self.device
+                .map_or(0, |d| d.native_readback_staging_bytes(native_cells))
         } else {
             0
+        };
+        // Double-buffered direct device savemodel holds a 2nd `DeviceNativeCells`
+        // (the 1st is in `source_block_bytes`) plus 1 retained pending
+        // `NativeBlock` (the stream's 2 base slots are in `source_block_bytes`),
+        // plus host readback staging on non-mappable discrete GPUs (`0` on
+        // unified memory).
+        let direct_savemodel_bytes = if direct_metal_savemodel {
+            super::wave::prediction_bytes(self.block) + self.block.bytes() + readback_staging
+        } else {
+            readback_staging
         };
         let gridding = OwnerBytes {
             workers: workers + row_work_all,
@@ -602,9 +615,11 @@ impl WaveDemand<'_> {
         if self.backend != BackendChoice::Metal || svd == MetalSvdAdmission::None || planes == 0 {
             return (0, 0);
         }
+        let Some(device) = self.device else {
+            return (0, 0);
+        };
         let operator = domain.operator;
         let cf = operator.cf();
-        let tuning = casa_imaging_metal::MetalTuning::default();
         let model_layout = (self.with_model && svd == MetalSvdAdmission::GridAndModel).then(|| {
             let model_planes = max_wave_model_planes(
                 self.planes(),
@@ -626,12 +641,9 @@ impl WaveDemand<'_> {
             } else {
                 operator.accumulator_layout(range, tile, self.modes)
             };
-            svd_grid =
-                svd_grid.saturating_add(casa_imaging_metal::svd22_extra_bytes(cf, &layout, tuning));
+            svd_grid = svd_grid.saturating_add(device.svd_extra_bytes(cf, &layout));
             if let Some(ml) = model_layout.as_ref() {
-                svd_model = svd_model.max(casa_imaging_metal::svd22_model_extra_bytes(
-                    cf, &layout, ml, tuning,
-                ));
+                svd_model = svd_model.max(device.svd_model_extra_bytes(cf, &layout, ml));
             }
         };
         match &domain.partition {
@@ -699,8 +711,8 @@ impl WaveDemand<'_> {
         let extra = if self.backend == BackendChoice::Metal {
             let extra = |tile| {
                 let layout = acc_layout(tile);
-                casa_imaging_metal::accumulator_extra_bytes(layout.cells() as u64)
-                    + casa_imaging_metal::fold_state_bytes(&layout)
+                self.device
+                    .map_or(0, |d| d.accumulator_extra_bytes(&layout))
             };
             (match &domain.partition {
                 Partition::Planes { .. } => extra(None),
@@ -754,8 +766,10 @@ impl WaveDemand<'_> {
 
         let owner_scratch = if self.backend == BackendChoice::Metal {
             let npol = operator.polarization().correlations().len();
-            domain.partition.owners() as u64 * casa_imaging_metal::ring_bytes(npol)
-                + casa_imaging_metal::kernel_bytes(operator.cf())
+            self.device.map_or(0, |d| {
+                domain.partition.owners() as u64 * d.ring_bytes(npol)
+                    + d.kernel_bytes(operator.cf())
+            })
         } else if self.backend == BackendChoice::Cpu
             && (acc_half_plane || (self.with_model && model_half_plane))
         {

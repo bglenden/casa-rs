@@ -558,6 +558,40 @@ fn auto_takes_the_gpu_where_it_runs_the_problem_and_the_cpu_otherwise() {
         }
         .compile(),
     );
+    // Multi-domain GPU auto-routing obeys the capability-driven working-set
+    // budget: the same outlier problem routes to GPU on M4/M2 budgets and
+    // falls back cleanly to CPU on a small-VRAM device.
+    let multi_domain_outlier = ProblemFixture {
+        outlier: true,
+        algorithm: ReconstructionAlgorithm::Hogbom,
+        ..ProblemFixture::standard()
+    }
+    .compile();
+    assert_eq!(
+        casa_imaging::availability::resolve_backend_with_capabilities(
+            &multi_domain_outlier,
+            BackendRequest::Auto,
+            None,
+            &host(true),
+            Some(casa_imaging_operator::DeviceCapabilities::APPLE_M4_REFERENCE),
+        ),
+        Metal
+    );
+    let tiny_vram = casa_imaging_operator::DeviceCapabilities {
+        unified_memory: false,
+        max_working_set_bytes: 128 << 20,
+        ..casa_imaging_operator::DeviceCapabilities::APPLE_M4_REFERENCE
+    };
+    assert_eq!(
+        casa_imaging::availability::resolve_backend_with_capabilities(
+            &multi_domain_outlier,
+            BackendRequest::Auto,
+            None,
+            &host(true),
+            Some(tiny_vram),
+        ),
+        Cpu
+    );
     for coordinate in [
         PolarizationCoordinate::StokesQ,
         PolarizationCoordinate::CircularRl,

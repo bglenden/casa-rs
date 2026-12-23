@@ -4,9 +4,9 @@
 //! transforms.
 
 mod chunk;
+mod device_cache;
 mod direct_fill;
 mod direct_savemodel;
-mod metal_cache;
 mod pipeline;
 mod placer;
 mod weight_sums;
@@ -16,7 +16,7 @@ pub(super) use chunk::{
     chunk_bytes, chunks, direct_fill_skip_reason, prediction_bytes,
     uses_direct_metal_predict_and_residual, uses_fused_linear_metal_residual,
 };
-pub use metal_cache::MetalPassCache;
+pub use device_cache::DevicePassCache;
 pub(super) use pipeline::pipeline_bytes;
 use placer::Placer;
 use weight_sums::WeightSums;
@@ -31,11 +31,11 @@ pub(super) fn weight_sums_bytes(npol: usize) -> u64 {
 use std::sync::PoisonError;
 use std::time::Duration;
 
-use casa_imaging_metal::{CommandToken, DeviceKernels, MetalBackend};
 use casa_imaging_operator::{
-    ConvolutionFunctionSet, CpuBackend, DeviceNativeCells, GridAccumulator, GridBackend,
-    GridPrecision, Mode, NativeModel, NormalImages, PlaneRange, PreparedModelGrids, SampleBlock,
-    Work,
+    ConvolutionFunctionSet, CpuBackend, DeviceCapabilities, DeviceDriver, DeviceFailure,
+    DeviceGridBackend, DeviceNativeCells, GridAccumulator, GridBackend, GridPrecision, Mode,
+    NativeModel, NormalImages, OperatorError, ParallelFor, PlaneRange, PreparedModelGrids,
+    SampleBlock, Work,
 };
 use num_complex::Complex32;
 
@@ -52,9 +52,9 @@ use super::{
 const CHUNKS_PER_WORKER: usize = 4;
 
 /// One owner's accumulator and backend.
-struct Owner {
+struct Owner<D: DeviceDriver> {
     acc: Option<GridAccumulator>,
-    backend: OwnerBackend,
+    backend: OwnerBackend<D>,
     images: Option<NormalImages>,
     /// Time the owner spent accumulating in the wave, which a region pass
     /// reports beside its strips (#736).
@@ -65,7 +65,7 @@ struct Owner {
     weights: Option<WeightSums>,
 }
 
-impl Owner {
+impl<D: DeviceDriver> Owner<D> {
     /// Wait for the owner's grid work still on the device, reporting
     /// whether it failed.
     fn complete(&mut self) -> Result<(), PassError> {
@@ -75,9 +75,9 @@ impl Owner {
         }
     }
 
-    /// Handle to the chronologically latest Metal command committed by this
+    /// Handle to the chronologically latest device command committed by this
     /// owner, if any command is tracked.
-    fn last_command_token(&self) -> Option<CommandToken> {
+    fn last_command_token(&self) -> Option<D::CommandToken> {
         match &self.backend {
             OwnerBackend::Cpu(_) => None,
             OwnerBackend::Metal(backend) => backend.last_command_token(),
@@ -86,22 +86,50 @@ impl Owner {
 
     /// Wait for `token` (and earlier commands on the shared queue) without
     /// waiting for later commands.
-    fn wait_command_token(&mut self, token: CommandToken) -> Result<(), PassError> {
+    fn wait_command_token(&mut self, token: D::CommandToken) -> Result<(), PassError> {
         match &mut self.backend {
-            OwnerBackend::Cpu(_) => unreachable!("wait_command_token is Metal-only"),
+            OwnerBackend::Cpu(_) => unreachable!("wait_command_token is device-only"),
             OwnerBackend::Metal(backend) => Ok(backend.wait_command_token(token)?),
         }
     }
 
-    /// Blit-zero the first `len` complex cells of `cells` on the Metal queue.
+    /// Blit-zero the first `len` complex cells of `cells` on the device queue.
     fn zero_native_cells(
         &mut self,
         cells: &DeviceNativeCells,
         len: usize,
     ) -> Result<(), PassError> {
         match &mut self.backend {
-            OwnerBackend::Cpu(_) => unreachable!("zero_native_cells is Metal-only"),
+            OwnerBackend::Cpu(_) => unreachable!("zero_native_cells is device-only"),
             OwnerBackend::Metal(backend) => Ok(backend.zero_native_cells(cells, len)?),
+        }
+    }
+
+    /// Host-readable view of the first `len` complex cells of `cells` (zero-copy
+    /// on unified memory; explicit D2H staging on non-mappable discrete GPUs).
+    fn read_native_cells<'s>(
+        &self,
+        cells: &'s DeviceNativeCells,
+        len: usize,
+        staging: &'s mut Vec<Complex32>,
+    ) -> Result<&'s [Complex32], PassError> {
+        match &self.backend {
+            OwnerBackend::Cpu(_) => unreachable!("read_native_cells is device-only"),
+            OwnerBackend::Metal(backend) => Ok(backend.read_native_cells(cells, len, staging)?),
+        }
+    }
+
+    /// Host-mutable view of the first `len` complex cells of `cells` (zero-copy
+    /// on unified memory; explicit D2H staging on non-mappable discrete GPUs).
+    fn read_native_cells_mut<'s>(
+        &self,
+        cells: &'s mut DeviceNativeCells,
+        len: usize,
+        staging: &'s mut Vec<Complex32>,
+    ) -> Result<&'s mut [Complex32], PassError> {
+        match &self.backend {
+            OwnerBackend::Cpu(_) => unreachable!("read_native_cells_mut is device-only"),
+            OwnerBackend::Metal(backend) => Ok(backend.read_native_cells_mut(cells, len, staging)?),
         }
     }
 
@@ -118,7 +146,7 @@ impl Owner {
         (index, weight_owner): (usize, Option<usize>),
         subtract: Subtract<'_>,
         chunks: &[Chunk],
-        parallel: Option<casa_imaging_metal::ParallelFor<'_>>,
+        parallel: Option<ParallelFor<'_>>,
     ) -> Result<(), PassError> {
         let started = std::time::Instant::now();
         let Self {
@@ -274,8 +302,8 @@ impl Owner {
 
 /// Grid a block of summed weight-image contributions on `backend` into
 /// `acc` ([`WeightSums`]).
-fn weight_grid<'a>(
-    backend: &'a mut OwnerBackend,
+fn weight_grid<'a, D: DeviceDriver>(
+    backend: &'a mut OwnerBackend<D>,
     cf: &'a dyn ConvolutionFunctionSet,
     acc: &'a mut GridAccumulator,
 ) -> impl FnMut(&SampleBlock<'_>) -> Result<(), PassError> + 'a {
@@ -292,24 +320,23 @@ fn weight_grid<'a>(
 }
 
 /// The backend an owner dispatches to. The CPU grids each placement chunk
-/// as it comes; a Metal owner dispatches its share of every chunk of a slice
-/// at once, read from the chunks' buffers ([`MetalBackend::apply_parts`]),
-/// so each device dispatch is a slice's worth of samples rather than one
-/// chunk's, and leaves it running while the workers place the next slice
-/// ([`MetalBackend::with_deferred_grid_completion`]).
+/// as it comes; a device owner dispatches its share of every chunk of a slice
+/// at once, read from the chunks' buffers, so each device dispatch is a
+/// slice's worth of samples rather than one chunk's, and leaves it running
+/// while the workers place the next slice.
 #[allow(
     clippy::large_enum_variant,
     reason = "each pass uses one backend throughout; keeping CpuBackend inline avoids extra heap allocations"
 )]
-enum OwnerBackend {
+enum OwnerBackend<D: DeviceDriver> {
     Cpu(CpuBackend),
-    Metal(Box<MetalBackend>),
+    Metal(Box<D::Backend>),
 }
 
 /// One image domain's share of a wave.
-struct Domain<'m> {
+struct Domain<'m, D: DeviceDriver> {
     router: Router,
-    owners: Vec<Owner>,
+    owners: Vec<Owner<D>>,
     model: Option<&'m PreparedModelGrids>,
     /// The wave's gridding work by anchor row when the domain is split into
     /// regions ([`Router::owner_and_work`]), for later passes' boundaries
@@ -317,7 +344,7 @@ struct Domain<'m> {
     row_work: Option<Vec<u64>>,
 }
 
-impl Domain<'_> {
+impl<D: DeviceDriver> Domain<'_, D> {
     /// Add the gridding work by anchor row `chunks` placed.
     fn add_row_work(&mut self, chunks: &[Chunk]) {
         if let Some(total) = &mut self.row_work {
@@ -330,20 +357,23 @@ impl Domain<'_> {
     }
 }
 
-pub(super) struct Wave<'w, 'm, 'p> {
+pub(super) struct Wave<'w, 'm, 'p, D: DeviceDriver> {
     pass: &'w MajorCyclePass<'p>,
     planes: PlaneRange,
-    domains: Vec<Domain<'m>>,
+    domains: Vec<Domain<'m, D>>,
     native_residuals: bool,
-    /// Double-buffered single-pass Metal `predict_and_grid_residual` output
+    /// Double-buffered single-pass device `predict_and_grid_residual` output
     /// cells when bypassing `BlockPrediction` for direct/nearest single-domain
     /// `savemodel`.
     direct_predictions: Option<[DeviceNativeCells; 2]>,
+    /// Reusable host readback staging buffer for `direct_predictions` on
+    /// non-mappable discrete GPUs (remains empty on unified memory).
+    direct_readback_staging: Vec<Complex32>,
     /// True when bypassing `BlockPrediction`, `NativeSource`, and
-    /// `DeviceNativeCells` via fused 2-plane Metal `linear_cube_residual`.
+    /// `DeviceNativeCells` via fused 2-plane device `linear_cube_residual`.
     fused_linear_metal: bool,
     /// Direct-to-ring-slot placement state and per-wave counters when active.
-    direct_fill: direct_fill::DirectFillState,
+    direct_fill: direct_fill::DirectFillState<D>,
     check_spacing: bool,
     /// What each chunk was allocated for.
     shape: ChunkShape,
@@ -353,8 +383,8 @@ pub(super) struct Wave<'w, 'm, 'p> {
     predicted: Vec<PredictionDomain<'m>>,
     /// The model at the block's native cells, which the wave forms on the
     /// same slices of chunks as it places.
-    prediction: BlockPrediction,
-    /// Predicted samples per chunk for updating [`MetalPassCache`] admission.
+    prediction: BlockPrediction<D>,
+    /// Predicted samples per chunk for updating [`DevicePassCache`] admission.
     predicted_samples: usize,
     samples: u64,
     /// The pass's kept weights and whether an earlier pass filled them.
@@ -376,10 +406,10 @@ pub(super) struct Wave<'w, 'm, 'p> {
 /// A wave after gridding, prediction and weight-image flushing have completed
 /// and dropped their scratch buffers and model grids, leaving only each
 /// domain's accumulators to merge, transform and log (#728).
-pub(super) struct GriddedWave<'w, 'p> {
+pub(super) struct GriddedWave<'w, 'p, D: DeviceDriver> {
     pass: &'w MajorCyclePass<'p>,
     planes: PlaneRange,
-    domains: Vec<Vec<Owner>>,
+    domains: Vec<Vec<Owner<D>>>,
     predicted_samples: usize,
     stages: WaveStages,
 }
@@ -420,7 +450,7 @@ struct WaveStages {
     pipelined: bool,
 }
 
-impl<'w, 'm, 'p> Wave<'w, 'm, 'p>
+impl<'w, 'm, 'p, D: DeviceDriver> Wave<'w, 'm, 'p, D>
 where
     'p: 'm,
 {
@@ -437,7 +467,8 @@ where
         direct_metal_savemodel: bool,
         fused_linear_metal: bool,
         direct_fill_skip_reason: Option<&'static str>,
-        mut metal_cache: Option<&mut MetalPassCache>,
+        driver: Option<&D>,
+        mut device_cache: Option<&mut DevicePassCache<D>>,
         block: BlockShape,
         workers: usize,
     ) -> Result<Self, PassError> {
@@ -454,22 +485,15 @@ where
             count,
             pass.chunk_placements,
         );
-        let metal_kernels = (pass.backend == BackendChoice::Metal)
+        let active_driver = (pass.backend == BackendChoice::Metal)
             .then(|| {
-                let cfs: Vec<&dyn ConvolutionFunctionSet> = pass
-                    .domains
-                    .iter()
-                    .map(|domain| domain.operator.cf())
-                    .collect();
-                match metal_cache.as_deref_mut() {
-                    Some(cache) => cache.kernels_for(&cfs),
-                    None => cfs
-                        .iter()
-                        .map(|cf| DeviceKernels::new(*cf))
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(PassError::from),
-                }
+                driver.ok_or(PassError::Operator(OperatorError::Device(
+                    DeviceFailure::Unavailable,
+                )))
             })
+            .transpose()?;
+        let device_kernels = active_driver
+            .map(|drv| resolve_device_kernels(pass.domains, drv, device_cache.as_deref_mut()))
             .transpose()?;
         let domains = pass
             .domains
@@ -481,7 +505,7 @@ where
                     super::partition::domain_uses_half_plane(operator, pass.modes, pass.backend);
                 let router = Router::new(&domain.partition, planes, half_plane);
                 let weight_owner = router.weight_owner();
-                let domain_kernels = metal_kernels.as_ref().map(|kernels| &kernels[index]);
+                let domain_kernels = device_kernels.as_ref().map(|kernels| &kernels[index]);
                 let single_owner = router.owners() == 1;
                 let owners = (0..router.owners())
                     .map(|owner| {
@@ -491,35 +515,23 @@ where
                             && weight_owner.is_none_or(|holder| holder == owner))
                         .then(|| WeightSums::new(block.correlations, WEIGHT_GROUPS));
                         Ok(match pass.backend {
-                            BackendChoice::Cpu => Owner {
-                                acc: Some(pass.summing(if half_plane {
-                                    operator.accumulator_half_plane(range, tile, pass.modes)
-                                } else {
-                                    operator.accumulator(range, tile, pass.modes)
-                                })),
-                                backend: OwnerBackend::Cpu(
-                                    if native_residuals && pass.model.is_some() {
-                                        CpuBackend::for_prediction(
-                                            operator.polarization().correlations().len(),
-                                            operator.basis().data_terms(),
-                                            shape.placements,
-                                        )
-                                    } else {
-                                        CpuBackend::new()
-                                    },
-                                ),
-                                images: None,
-                                busy: std::time::Duration::ZERO,
+                            BackendChoice::Cpu => build_cpu_owner(
+                                pass,
+                                operator,
+                                (range, tile, half_plane),
+                                native_residuals && pass.model.is_some(),
+                                shape.placements,
                                 weights,
-                            },
-                            BackendChoice::Metal => build_metal_owner(
+                            ),
+                            BackendChoice::Metal => build_device_owner(
                                 pass,
                                 operator,
                                 index,
                                 (range, tile, half_plane),
                                 single_owner,
-                                domain_kernels.expect("Metal waves create shared DeviceKernels"),
-                                metal_cache.as_deref_mut(),
+                                active_driver.expect("device waves checked active_driver"),
+                                domain_kernels.expect("device waves create shared kernels"),
+                                device_cache.as_deref_mut(),
                                 models.map(|m| m[index].layout()),
                                 weights,
                             )?,
@@ -560,8 +572,9 @@ where
                 .map(|domain| (domain.operator, domain.resampler)),
             pass.backend,
             native_residuals && pass.model.is_some(),
-            metal_kernels.as_deref(),
-            metal_cache,
+            active_driver,
+            device_kernels.as_deref(),
+            device_cache,
             pass.metal_stage_timing,
             prediction_shape,
             native_residuals && pass.model.is_some(),
@@ -573,14 +586,15 @@ where
         )?;
         let direct_predictions = direct_metal_savemodel
             .then(|| -> Result<_, PassError> {
+                let drv = active_driver.expect("direct savemodel requires device driver");
                 let cells = block.rows * shape.cells;
                 Ok([
-                    MetalBackend::native_cells(cells)?,
-                    MetalBackend::native_cells(cells)?,
+                    drv.create_native_cells(cells)?,
+                    drv.create_native_cells(cells)?,
                 ])
             })
             .transpose()?;
-        drop(metal_kernels);
+        drop(device_kernels);
         let (cube_row_channels, cube_block_weights, cube_channel_map) = match pass.cube_weights {
             Some(store) if store.is_spilled() => (
                 0,
@@ -594,8 +608,16 @@ where
             ),
             None => (0, Vec::new(), Vec::new()),
         };
-        let direct_fill =
-            direct_fill::DirectFillState::new(direct_fill_skip_reason, workers, cube_row_channels);
+        let max_sub = active_driver.map_or(
+            DeviceCapabilities::APPLE_M4_REFERENCE.max_sub_samples,
+            |drv| drv.planning_capabilities().max_sub_samples,
+        );
+        let direct_fill = direct_fill::DirectFillState::new(
+            direct_fill_skip_reason,
+            workers,
+            cube_row_channels,
+            max_sub,
+        );
         let wave_chunks = if direct_fill_active {
             Vec::new()
         } else {
@@ -609,6 +631,7 @@ where
             domains,
             native_residuals,
             direct_predictions,
+            direct_readback_staging: Vec::new(),
             fused_linear_metal,
             direct_fill,
             check_spacing: false,
@@ -805,14 +828,14 @@ where
     }
 }
 
-struct PlaceContext<'a, 'w, 'm, 'p> {
+struct PlaceContext<'a, 'w, 'm, 'p, D: DeviceDriver> {
     pass: &'w MajorCyclePass<'p>,
     planes: PlaneRange,
     native_residuals: bool,
     direct_predictions: Option<&'a DeviceNativeCells>,
     fused_linear_metal: bool,
     shape: ChunkShape,
-    domains: &'a mut [Domain<'m>],
+    domains: &'a mut [Domain<'m, D>],
     chunks: &'a mut Vec<Chunk>,
     samples: &'a mut u64,
     weights: Option<(&'w WeightCache, bool)>,
@@ -828,7 +851,7 @@ struct PlaceContext<'a, 'w, 'm, 'p> {
     partial_flag_overflow: bool,
 }
 
-impl<'w, 'm, 'p> PlaceContext<'_, 'w, 'm, 'p> {
+impl<'w, 'm, 'p, D: DeviceDriver> PlaceContext<'_, 'w, 'm, 'p, D> {
     fn place_slices(
         &mut self,
         block: &NativeBlock,
@@ -972,7 +995,7 @@ impl<'w, 'm, 'p> PlaceContext<'_, 'w, 'm, 'p> {
     }
 }
 
-impl<'w, 'm, 'p> Wave<'w, 'm, 'p>
+impl<'w, 'm, 'p, D: DeviceDriver> Wave<'w, 'm, 'p, D>
 where
     'p: 'm,
 {
@@ -1025,14 +1048,15 @@ where
     pub(super) fn finish_gridding(
         self,
         team: &WorkerTeam,
-        metal_cache: Option<&mut MetalPassCache>,
-    ) -> Result<GriddedWave<'w, 'p>, PassError> {
+        device_cache: Option<&mut DevicePassCache<D>>,
+    ) -> Result<GriddedWave<'w, 'p, D>, PassError> {
         let Self {
             pass,
             planes,
             mut domains,
             mut prediction,
             direct_predictions,
+            direct_readback_staging,
             mut direct_fill,
             samples,
             chunks,
@@ -1043,12 +1067,12 @@ where
             mut stages,
             ..
         } = self;
-        // Metal owners leave their last grid work running on the device, and
-        // Metal predictors their native models: complete both, and learn
+        // Device owners leave their last grid work running on the device, and
+        // device predictors their native models: complete both, and learn
         // whether any failed, before freeing gridding scratch or reading any
         // accumulator.
         prediction.complete()?;
-        if let Some(cache) = metal_cache {
+        if let Some(cache) = device_cache {
             for (index, backend) in prediction.take_metal_predictors().into_iter().enumerate() {
                 cache.put_predictor(index, backend)?;
             }
@@ -1084,6 +1108,7 @@ where
             direct_fill,
             prediction,
             direct_predictions,
+            direct_readback_staging,
             predicted,
             cube_block_weights,
             cube_channel_map,
@@ -1122,14 +1147,15 @@ where
     }
 }
 
-impl<'w, 'p> GriddedWave<'w, 'p> {
+impl<'w, 'p, D: DeviceDriver> GriddedWave<'w, 'p, D> {
     /// Merge region owners and transform the accumulated grids into this wave's
-    /// normal images, one per domain, dropping (or returning to `metal_cache`)
+    /// normal images, one per domain, dropping (or returning to `device_cache`)
     /// owners before their transforms.
     pub(super) fn finish(
         self,
         team: &WorkerTeam,
-        mut metal_cache: Option<&mut MetalPassCache>,
+        driver: Option<&D>,
+        mut device_cache: Option<&mut DevicePassCache<D>>,
     ) -> Result<Vec<NormalImages>, PassError> {
         let pass = self.pass;
         let planes = self.planes;
@@ -1143,11 +1169,11 @@ impl<'w, 'p> GriddedWave<'w, 'p> {
             .zip(pass.domains)
             .map(|((domain_index, mut owners), target)| {
                 let operator = target.operator;
-                let return_single_metal = |owners: Vec<Owner>,
-                                           cache: &mut Option<&mut MetalPassCache>|
+                let return_single_device = |owners: Vec<Owner<D>>,
+                                            cache: &mut Option<&mut DevicePassCache<D>>|
                  -> Result<(), PassError> {
                     if let Some(cache) = cache.as_deref_mut()
-                        && let Ok([owner]) = <[Owner; 1]>::try_from(owners)
+                        && let Ok([owner]) = <[Owner<D>; 1]>::try_from(owners)
                         && let OwnerBackend::Metal(backend) = owner.backend
                     {
                         cache.put_owner(domain_index, *backend)?;
@@ -1158,7 +1184,7 @@ impl<'w, 'p> GriddedWave<'w, 'p> {
                     Partition::Planes { .. } => {
                         if let [owner] = owners.as_mut_slice() {
                             let acc = owner.acc.take().expect("each owner finishes once");
-                            return_single_metal(owners, &mut metal_cache)?;
+                            return_single_device(owners, &mut device_cache)?;
                             return Ok(operator.finish_with(acc, team)?);
                         }
                         team.for_each_mut(&mut owners, |_, owner| {
@@ -1179,7 +1205,7 @@ impl<'w, 'p> GriddedWave<'w, 'p> {
                         // count (`DomainDemand`).
                         if let [owner] = owners.as_mut_slice() {
                             let acc = owner.acc.take().expect("each owner finishes once");
-                            return_single_metal(owners, &mut metal_cache)?;
+                            return_single_device(owners, &mut device_cache)?;
                             return Ok(operator.finish_with(acc, team)?);
                         }
                         // How evenly the strips shared the gridding (#736).
@@ -1217,7 +1243,7 @@ impl<'w, 'p> GriddedWave<'w, 'p> {
                 }
             })
             .collect::<Result<Vec<_>, PassError>>()?;
-        if let Some(cache) = metal_cache {
+        if let (Some(cache), Some(drv)) = (device_cache, driver) {
             let cfs: Vec<&dyn ConvolutionFunctionSet> = pass
                 .domains
                 .iter()
@@ -1226,7 +1252,7 @@ impl<'w, 'p> GriddedWave<'w, 'p> {
             let npol = pass.domains.first().map_or(1, |domain| {
                 domain.operator.polarization().correlations().len()
             });
-            cache.update_admitted_bytes(&cfs, npol, predicted_samples);
+            cache.update_admitted_bytes(drv, &cfs, npol, predicted_samples);
         }
         if stages.pipelined {
             tracing::info!(
@@ -1303,43 +1329,97 @@ fn accumulate(
     Ok(())
 }
 
-/// Construct or check out a Metal owner backend and accumulator for one
+/// Fetch or allocate shared per-domain device kernel stores for `domains`.
+fn resolve_device_kernels<D: DeviceDriver>(
+    domains: &[PassDomain<'_>],
+    driver: &D,
+    cache: Option<&mut DevicePassCache<D>>,
+) -> Result<Vec<D::Kernels>, PassError> {
+    let cfs: Vec<&dyn ConvolutionFunctionSet> = domains.iter().map(|d| d.operator.cf()).collect();
+    match cache {
+        Some(cache) => cache.kernels_for(driver, &cfs),
+        None => cfs
+            .iter()
+            .map(|cf| driver.create_kernels(*cf))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(PassError::from),
+    }
+}
+
+/// Construct a CPU owner accumulator and backend for one domain owner.
+fn build_cpu_owner<D: DeviceDriver>(
+    pass: &MajorCyclePass<'_>,
+    operator: &casa_imaging_operator::MeasurementOperator,
+    (range, tile, half_plane): (PlaneRange, Option<casa_imaging_operator::Tile>, bool),
+    predict_native: bool,
+    placements: usize,
+    weights: Option<WeightSums>,
+) -> Owner<D> {
+    let acc = if half_plane {
+        operator.accumulator_half_plane(range, tile, pass.modes)
+    } else {
+        operator.accumulator(range, tile, pass.modes)
+    };
+    let cpu = if predict_native {
+        CpuBackend::for_prediction(
+            operator.polarization().correlations().len(),
+            operator.basis().data_terms(),
+            placements,
+        )
+    } else {
+        CpuBackend::new()
+    };
+    Owner {
+        acc: Some(pass.summing(acc)),
+        backend: OwnerBackend::Cpu(cpu),
+        images: None,
+        busy: std::time::Duration::ZERO,
+        weights,
+    }
+}
+
+/// Construct or check out a device owner backend and accumulator for one
 /// domain owner with its admitted `svd22` budget configured.
 #[allow(clippy::too_many_arguments)]
-fn build_metal_owner(
+fn build_device_owner<D: DeviceDriver>(
     pass: &MajorCyclePass<'_>,
     operator: &casa_imaging_operator::MeasurementOperator,
     domain_index: usize,
     (range, tile, half_plane): (PlaneRange, Option<casa_imaging_operator::Tile>, bool),
     single_owner: bool,
-    kernels: &DeviceKernels,
-    metal_cache: Option<&mut MetalPassCache>,
+    driver: &D,
+    kernels: &D::Kernels,
+    device_cache: Option<&mut DevicePassCache<D>>,
     model_layout: Option<&casa_imaging_operator::AccumulatorLayout>,
     weights: Option<WeightSums>,
-) -> Result<Owner, PassError> {
+) -> Result<Owner<D>, PassError> {
     assert_eq!(
         operator.precision(),
         GridPrecision::F32,
-        "Metal grids are f32 (D2)"
+        "device grids are f32 (D2)"
     );
-    let mut backend = match (single_owner, metal_cache) {
+    let mut backend = match (single_owner, device_cache) {
         (true, Some(cache)) => match cache.take_owner(domain_index)? {
             Some(cached) => cached,
-            None => MetalBackend::with_kernels(kernels, pass.metal_stage_timing)?
-                .with_deferred_grid_completion(),
+            None => driver.create_backend(kernels, pass.metal_stage_timing, true)?,
         },
-        _ => MetalBackend::with_kernels(kernels, pass.metal_stage_timing)?
-            .with_deferred_grid_completion(),
+        _ => driver.create_backend(kernels, pass.metal_stage_timing, true)?,
     };
     let acc_layout = if half_plane {
         operator.accumulator_layout_half_plane(range, tile, pass.modes)
     } else {
         operator.accumulator_layout(range, tile, pass.modes)
     };
-    let svd_budget = owner_svd_budget(pass.metal_svd, operator.cf(), &acc_layout, model_layout);
+    let svd_budget = owner_svd_budget(
+        pass.metal_svd,
+        driver,
+        operator.cf(),
+        &acc_layout,
+        model_layout,
+    );
     backend.set_svd_budget(Some(svd_budget));
     Ok(Owner {
-        acc: Some(pass.summing(MetalBackend::accumulator(acc_layout)?)),
+        acc: Some(pass.summing(driver.create_accumulator(acc_layout)?)),
         backend: OwnerBackend::Metal(Box::new(backend)),
         images: None,
         busy: std::time::Duration::ZERO,
@@ -1347,25 +1427,22 @@ fn build_metal_owner(
     })
 }
 
-/// Admitted Metal `svd22` device-byte cap for one owner accumulator and
-/// optional prepared model under `admission`.
-fn owner_svd_budget(
+/// Admitted device `svd22` byte cap for one owner accumulator and optional
+/// prepared model under `admission`.
+fn owner_svd_budget<D: DeviceDriver>(
     admission: MetalSvdAdmission,
+    driver: &D,
     cf: &dyn ConvolutionFunctionSet,
     acc_layout: &casa_imaging_operator::AccumulatorLayout,
     model_layout: Option<&casa_imaging_operator::AccumulatorLayout>,
 ) -> u64 {
-    let tuning = casa_imaging_metal::MetalTuning::default();
     match admission {
         MetalSvdAdmission::None => 0,
-        MetalSvdAdmission::GridOnly => {
-            casa_imaging_metal::svd22_extra_bytes(cf, acc_layout, tuning)
-        }
+        MetalSvdAdmission::GridOnly => driver.svd_extra_bytes(cf, acc_layout),
         MetalSvdAdmission::GridAndModel => {
-            let grid = casa_imaging_metal::svd22_extra_bytes(cf, acc_layout, tuning);
-            let model = model_layout.map_or(0, |ml| {
-                casa_imaging_metal::svd22_model_extra_bytes(cf, acc_layout, ml, tuning)
-            });
+            let grid = driver.svd_extra_bytes(cf, acc_layout);
+            let model =
+                model_layout.map_or(0, |ml| driver.svd_model_extra_bytes(cf, acc_layout, ml));
             grid.saturating_add(model)
         }
     }

@@ -825,6 +825,7 @@ fn build_buckets(
                 has_ramp && !separable,
                 tuning.enable_cache_tap,
                 per_plane_lo_bytes,
+                tuning.tile_threshold_bytes,
                 max_tg_bytes,
             );
             super::tile::push_table_buckets_with_fine(

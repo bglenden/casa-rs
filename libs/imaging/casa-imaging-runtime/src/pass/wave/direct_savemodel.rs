@@ -8,8 +8,7 @@
 //! a 3-slot owned source stream so holding 1 pending [`NativeBlock`] never
 //! clones, deadlocks, or stalls the producer.
 
-use casa_imaging_metal::CommandToken;
-use casa_imaging_operator::{CpuBackend, PredictionScratch, PreparedModelGrids};
+use casa_imaging_operator::{CpuBackend, DeviceDriver, PredictionScratch, PreparedModelGrids};
 use num_complex::Complex32;
 
 use super::{PlaceContext, Wave};
@@ -22,10 +21,10 @@ use crate::pass::{
 /// the producer, one submitted to the GPU, and one retained across `sink.write`.
 pub(in crate::pass) const DIRECT_SAVEMODEL_SLOTS: usize = 3;
 
-struct PendingDirect {
+struct PendingDirect<D: DeviceDriver> {
     block: NativeBlock,
     slot: usize,
-    token: Option<CommandToken>,
+    token: Option<D::CommandToken>,
     total_cells: usize,
     missed_rows: Vec<usize>,
     has_partial_flags: bool,
@@ -33,11 +32,11 @@ struct PendingDirect {
     partial_flag_overflow: bool,
 }
 
-impl<'w, 'm, 'p> Wave<'w, 'm, 'p>
+impl<'w, 'm, 'p, D: DeviceDriver> Wave<'w, 'm, 'p, D>
 where
     'p: 'm,
 {
-    /// Stream `source` through single-pass double-buffered Metal
+    /// Stream `source` through single-pass double-buffered device
     /// `predict_and_grid_residual`, overlapping block `N`'s GPU dispatch with
     /// block `N - 1`'s synchronous `sink.write`, and flushing the final
     /// pending block plus `owner.complete()` at EOF.
@@ -52,7 +51,7 @@ where
         team: &WorkerTeam,
         sink: &mut VisibilitySink<'_>,
     ) -> Result<u64, PassError> {
-        let mut pending: Option<PendingDirect> = None;
+        let mut pending: Option<PendingDirect<D>> = None;
         let mut block_idx = 0usize;
         let mut missed_rows_total = 0u64;
         let mut partial_flag_blocks = 0u64;
@@ -141,7 +140,7 @@ where
         block: NativeBlock,
         slot: usize,
         team: &WorkerTeam,
-    ) -> Result<PendingDirect, PassError> {
+    ) -> Result<PendingDirect<D>, PassError> {
         let dispatched = self.dispatch_direct_block(&block, slot, team)?;
         Ok(PendingDirect {
             block,
@@ -160,7 +159,7 @@ where
         block: &NativeBlock,
         slot: usize,
         team: &WorkerTeam,
-    ) -> Result<DispatchedDirect, PassError> {
+    ) -> Result<DispatchedDirect<D>, PassError> {
         let rows = block.len();
         let total_cells = rows * block.channels() * block.correlations();
         if total_cells == 0 {
@@ -235,7 +234,7 @@ where
 
     fn flush_pending_direct(
         &mut self,
-        pending: PendingDirect,
+        pending: PendingDirect<D>,
         team: &WorkerTeam,
         sink: &mut VisibilitySink<'_>,
         release: &mut dyn FnMut(NativeBlock),
@@ -271,7 +270,7 @@ where
         &mut self,
         block: &NativeBlock,
         slot: usize,
-        token: Option<CommandToken>,
+        token: Option<D::CommandToken>,
         total_cells: usize,
         missed_rows: Vec<usize>,
         has_partial_flags: bool,
@@ -287,28 +286,38 @@ where
             (sink.write)(block, &[]).map_err(PassError::VisibilityWrite)?;
             return Ok(std::time::Duration::ZERO);
         }
-        let direct_pair = self
-            .direct_predictions
+        let Wave {
+            pass,
+            domains,
+            direct_predictions,
+            direct_readback_staging,
+            ..
+        } = self;
+        let direct_pair = direct_predictions
             .as_mut()
             .expect("direct_predictions checked above");
         if missed_rows.is_empty() && !has_partial_flags {
-            // SAFETY: `wait_command_token(token)` waited for `zero_native_cells` and
+            // `wait_command_token(token)` waited for `zero_native_cells` and
             // every `predict_and_grid_residual` command writing `direct_pair[slot]`.
             // The next block runs against `direct_pair[slot ^ 1]`, and `direct_pair[slot]`
             // is not touched again until after `sink.write` returns.
-            let host_preds = unsafe { &direct_pair[slot].host_cells()[..total_cells] };
+            let host_preds = domains[0].owners[0].read_native_cells(
+                &direct_pair[slot],
+                total_cells,
+                direct_readback_staging,
+            )?;
             (sink.write)(block, host_preds).map_err(PassError::VisibilityWrite)?;
             return Ok(std::time::Duration::ZERO);
         }
-        // SAFETY: `MetalBackend::native_cells` allocates `StorageModeShared`
-        // unified memory; `wait_command_token(token)` waited for every command
-        // accessing `direct_pair[slot]`; the next block targets `slot ^ 1`; and
-        // `direct_pair[slot]` is not submitted again until `sink.write` returns.
-        let cells = unsafe { &mut direct_pair[slot].host_cells_mut()[..total_cells] };
+        let cells = domains[0].owners[0].read_native_cells_mut(
+            &mut direct_pair[slot],
+            total_cells,
+            direct_readback_staging,
+        )?;
         let missed_empty = missed_rows.is_empty();
         if !missed_empty {
-            let target = &self.pass.domains[0];
-            let model = self.domains[0]
+            let target = &pass.domains[0];
+            let model = domains[0]
                 .model
                 .expect("direct Metal savemodel has a prepared model");
             predict_missed_rows(target, model, block, missed_rows, cells, team)?;
@@ -329,8 +338,8 @@ where
     }
 }
 
-struct DispatchedDirect {
-    token: Option<CommandToken>,
+struct DispatchedDirect<D: DeviceDriver> {
+    token: Option<D::CommandToken>,
     total_cells: usize,
     missed_rows: Vec<usize>,
     has_partial_flags: bool,
@@ -338,7 +347,7 @@ struct DispatchedDirect {
     partial_flag_overflow: bool,
 }
 
-impl DispatchedDirect {
+impl<D: DeviceDriver> DispatchedDirect<D> {
     fn empty() -> Self {
         Self {
             token: None,

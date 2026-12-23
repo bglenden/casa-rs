@@ -43,6 +43,8 @@ use fixture::{
     prediction_rows_at, prediction_shape, sparse_model, try_run_on, window_of_for,
 };
 
+#[path = "pass_memory_cases/metal_fused.rs"]
+mod metal_fused;
 #[path = "pass_memory_cases/metal_svd22.rs"]
 mod metal_svd22;
 
@@ -405,6 +407,7 @@ fn a_pass_with_a_model_holds_at_most_its_admission_over_wide_native_spectra() {
             native_spacing_hz: 1.0e4,
             workers,
             backend: BackendChoice::Cpu,
+            device: None,
             block: rows.maximum_block(),
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
@@ -539,7 +542,9 @@ fn predictor_holds_at_most_its_bytes(
         key: [41, 0x0100_0000 | ordinal],
         sigma: 0.1,
     });
-    let predict = |predictor: &mut BlockPredictor<'_>, index: usize, out: &mut [Complex32]| {
+    let predict = |predictor: &mut BlockPredictor<'_, casa_imaging_metal::MetalDriver>,
+                   index: usize,
+                   out: &mut [Complex32]| {
         let block = &blocks[index];
         let out = &mut out[..block.len() * cells];
         match backend {
@@ -559,19 +564,33 @@ fn predictor_holds_at_most_its_bytes(
     // threads allocate when they first park ([`held_in_a_clean_window`]).
     // A whole prediction on the team and a 50 ms pause let most threads
     // park first, so a case rarely needs a second window.
+    let drv = Some(&casa_imaging_metal::MetalDriver);
     {
-        let mut warm = BlockPredictor::new(domains, backend, shape, workers, false).expect("warm");
+        let mut warm =
+            BlockPredictor::new_with_device(domains, backend, shape, workers, false, drv)
+                .expect("warm");
         for index in 0..blocks.len() {
             predict(&mut warm, index, &mut out).expect("warm prediction");
         }
     }
     std::thread::sleep(std::time::Duration::from_millis(50));
-    let admitted = BlockPredictor::bytes(domains, backend, shape, workers)
-        + BlockPredictor::noise_bytes(backend, shape, terms.len());
+    let admitted = BlockPredictor::bytes(
+        domains,
+        backend,
+        shape,
+        workers,
+        Some(&casa_imaging_metal::MetalDriver),
+    ) + BlockPredictor::noise_bytes(
+        backend,
+        shape,
+        terms.len(),
+        Some(&casa_imaging_metal::MetalDriver),
+    );
     let (heap_held, device_held) = held_in_a_clean_window(&label, || {
         let device = casa_imaging_metal::device_bytes();
         let mut predictor =
-            BlockPredictor::new(domains, backend, shape, workers, false).expect("predictor");
+            BlockPredictor::new_with_device(domains, backend, shape, workers, false, drv)
+                .expect("predictor");
         for index in 0..blocks.len() {
             predict(&mut predictor, index, &mut out).expect("prediction");
         }
@@ -760,6 +779,7 @@ fn a_pipelined_pass_holds_at_most_its_admission_at_two_sets() {
             native_spacing_hz: fixture::WIDTH_HZ,
             workers,
             backend: BackendChoice::Cpu,
+            device: None,
             block: rows.maximum_block(),
             chunk_placements: 64,
             chunk_sets: 2,
@@ -1149,6 +1169,7 @@ fn verify_stored_cube_wave(
         native_spacing_hz: 1.0e4,
         workers,
         backend: BackendChoice::Cpu,
+        device: None,
         block,
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
@@ -1326,7 +1347,7 @@ fn measure_writing_pass(
     workers: usize,
     chunk_placements: usize,
 ) -> (u64, u64) {
-    use casa_imaging_runtime::pass::{MajorCyclePass, VisibilitySink, run_major_cycle};
+    use casa_imaging_runtime::pass::{MajorCyclePass, VisibilitySink, run_major_cycle_with_device};
     let block = rows.maximum_block();
     let demand = WaveDemand {
         domains,
@@ -1335,6 +1356,7 @@ fn measure_writing_pass(
         native_spacing_hz: 1.0e4,
         workers,
         backend,
+        device: (backend == BackendChoice::Metal).then_some(&casa_imaging_metal::MetalDriver as _),
         block,
         chunk_placements,
         chunk_sets: 1,
@@ -1382,13 +1404,15 @@ fn measure_writing_pass(
             predictions: true,
             write: &mut write,
         };
-        run_major_cycle(
+        run_major_cycle_with_device(
             &pass,
             rows,
             &team,
             &Cancel::new(),
             &mut |_, _| Ok(()),
             Some(&mut sink),
+            Some(&casa_imaging_metal::MetalDriver),
+            None,
         )
         .expect("writing pass");
         assert_eq!(seen, expected_rows);
@@ -1409,91 +1433,4 @@ fn measure_writing_pass(
     run_once(rows);
     MEASURING.store(false, Ordering::Relaxed);
     (admitted, PEAK.load(Ordering::Relaxed) - baseline)
-}
-
-/// Fused 2-plane Metal linear-cube residual bypasses `BlockPrediction`,
-/// `NativeSource`, and `DeviceNativeCells`, charging its `LinearCubePair`
-/// sidecar for a strict net memory reduction vs `NativeResidual` while keeping
-/// peak heap + device allocations within `WaveDemand::bytes + source_block_bytes`.
-#[test]
-fn a_fused_linear_cube_metal_pass_bypasses_block_prediction_and_fits_admission() {
-    if !alone("a_fused_linear_cube_metal_pass_bypasses_block_prediction_and_fits_admission") {
-        return;
-    }
-    if !casa_imaging_metal::available() {
-        eprintln!("skipped: no Metal device");
-        return;
-    }
-    let step_hz = 1.0e5;
-    let fused = SpectralResampler::channel_local(
-        SpectralAxis::new(1.0e9 + 1.5e5, 4.0 * step_hz, 2).expect("axis"),
-        SpectralKernel::Linear,
-    );
-    let fallback = SpectralResampler::channel_local(
-        SpectralAxis::new(1.0e9 + 1.5e5, 1.5 * step_hz, 2).expect("axis"),
-        SpectralKernel::Linear,
-    );
-    let operator = operator_of(32, GridPrecision::F32, fused.basis());
-    let model = sparse_model(32, 2, 113);
-    let prepare =
-        |_: usize, p: PlaneRange| Ok(window_of_for(&operator, &model, p, BackendChoice::Metal));
-    let mut rows = Rows::at(
-        120,
-        115,
-        operator.geometry(),
-        (0..12).map(|c| 1.0e9 + c as f64 * step_hz).collect(),
-    );
-    let block = rows.maximum_block();
-    let workers = 2;
-    let fused_domains = [planes(&operator, &fused, workers)];
-    let fallback_domains = [planes(&operator, &fallback, workers)];
-    let demand_for = |domains| WaveDemand {
-        domains,
-        modes: ModeSet::DATA,
-        with_model: true,
-        native_spacing_hz: step_hz,
-        workers,
-        backend: BackendChoice::Metal,
-        block,
-        chunk_placements: CHUNK_PLACEMENTS,
-        chunk_sets: 1,
-        writes_predictions: false,
-        stitched_bytes_per_channel: 0,
-    };
-    let (fused_demand, fallback_demand) =
-        (demand_for(&fused_domains), demand_for(&fallback_domains));
-    assert!(
-        fused_demand.bytes(2) < fallback_demand.bytes(2),
-        "fused linear cube ({}) must cost strictly less than NativeResidual ({})",
-        fused_demand.bytes(2),
-        fallback_demand.bytes(2)
-    );
-    let admitted = fused_demand.bytes(2) + source_block_bytes(block);
-    let team = WorkerTeam::new(workers).expect("team");
-    let run = Run {
-        residency: Residency::All,
-        workers,
-        model: Some(&prepare),
-        modes: ModeSet::DATA,
-        native_spacing_hz: step_hz,
-        backend: BackendChoice::Metal,
-        ..Run::initial()
-    };
-    let _ = try_run_on(&fused_domains, &mut rows, &run, &team).expect("warm pass");
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    let (heap, device) = held_in_a_clean_window("Metal fused linear cube", || {
-        let before_dev = casa_imaging_metal::device_bytes();
-        let (images, summary) = try_run_on(&fused_domains, &mut rows, &run, &team).expect("pass");
-        assert!(summary.samples > 0 && !images.is_empty());
-        casa_imaging_metal::device_bytes().saturating_sub(before_dev)
-    });
-    assert!(
-        heap + device <= admitted,
-        "Metal fused linear cube held {} (heap={heap}, device={device}) > {admitted} admitted",
-        heap + device
-    );
-    assert!(
-        rows.restricted.last().copied().unwrap_or(false),
-        "eligible fused linear cube pass must restrict wave reads"
-    );
 }

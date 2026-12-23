@@ -145,6 +145,20 @@ kept in git at the location above as a record, not a binding document.
     simulator's total-power prediction uses, its adjoint. It admits its grids
     through the runtime and grids on its worker team. (Amended 2026-10-28, on
     owner direction of 2026-10-27, #938.)
+14. **GPU portability seam and capability-driven tuning.**
+    `casa-imaging-operator` defines the backend-agnostic GPU portability seam
+    (`DeviceCapabilities`, `DeviceTuning`, `DeviceAccounting`, `DeviceDriver`,
+    `DeviceGridBackend`, `DirectRingLease`, `DirectFillSlice`,
+    `StagedDeviceCells`) so `casa-imaging-runtime` carries zero dependency on
+    `casa-imaging-metal` and stays portable across unified-memory (Apple
+    Silicon Metal) and non-mappable discrete GPUs (staged host↔device DMA
+    leases). The unconditional `casa-imaging-metal` dependency moves to the
+    `casa-imaging` application composition layer, which wires `MetalDriver`
+    into generic `casa-imaging-runtime`. Runtime/backend tuning thresholds
+    (UV-tile dimensions, SLC residency thresholds, `svd22` minimum grid size
+    and memory caps, direct-fill thresholds, and multi-domain GPU routing
+    working-set budgets) are derived from explicit capability/cost formulas
+    parameterized by `DeviceCapabilities`. (Amended 2026-12-22, #2840.)
 
 ## Consequences
 

@@ -25,6 +25,7 @@ tracing.workspace = true
 casa-coordinates.workspace = true
 casa-images.workspace = true
 casa-imaging-deconvolution.workspace = true
+casa-imaging-metal.workspace = true
 casa-imaging-model.workspace = true
 casa-imaging-operator.workspace = true
 casa-imaging-products.workspace = true
@@ -49,7 +50,6 @@ casa-simulation = { path = "../../casa/casa-simulation" }
 base64 = "0.22"
 flate2 = "1"
 tar = "0.4"
-casa-imaging-metal.workspace = true
 casa-tables.workspace = true
 casa-test-support = { path = "../../../dev/casa-test-support" }
 sha2 = "0.10"

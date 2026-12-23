@@ -7,7 +7,7 @@
 //! Replacing a masked cube also reads one Boolean cube to update mask0.
 
 use crate::{
-    Cancel, HostResources, ImagingRequest, RunContext,
+    Cancel, ImagingRequest, RunContext,
     normalizer::Store,
     restart::product_path,
     synthesis_density::{self, Density},
@@ -61,7 +61,7 @@ pub enum Product {
 fn request(options: &Options) -> Result<(ImagingRequest, RunContext), String> {
     let request = ImagingRequest::from_tclean_with_defaults(options).map_err(err)?;
     let context = RunContext {
-        host: HostResources::detect().map_err(err)?,
+        host: crate::detect_host().map_err(err)?,
         policy: request.resource_policy(),
         cancel: Cancel::new(),
         summary: None,

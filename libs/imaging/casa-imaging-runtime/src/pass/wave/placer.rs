@@ -4,10 +4,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use casa_imaging_metal::LinearCubePair;
 use casa_imaging_operator::{
     Basis, CellHold, CellLocation, CfKey, ConvolutionFunctionSet, GridEdge, GridGeometry,
-    NativeRow, Placement, PlaneRange, SampleBuffer, WeightSlots,
+    LinearCubePair, NativeRow, Placement, PlaneRange, SampleBuffer, WeightSlots,
 };
 use num_complex::Complex32;
 

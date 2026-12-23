@@ -14,9 +14,7 @@ use super::Kernel;
 use super::fixed::{RESIDUAL_HEADROOM, SQRT2_BOUND};
 use crate::records::{MAX_POLS, RouteTable};
 
-/// Max `num_blocks` kept in a flat `Vec` inside [`BlockBounds`] before
-/// switching to a sparse map for large cubes.
-const DENSE_BOUNDS_LIMIT: usize = 1024;
+use crate::DENSE_BOUNDS_LIMIT;
 
 /// Per-block maximum contribution bounds gathered in `fill.rs` without
 /// `unsafe` or `rayon`.

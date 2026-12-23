@@ -61,17 +61,32 @@ pub struct NativeSource {
     pub scale: Complex32,
 }
 
-/// Model cells a device backend allocated in memory it addresses, for one
-/// block's native cells. The host reads them through [`Self::host_cells`] and,
-/// when backed by host-writable memory, may adjust them in place through
-/// [`Self::host_cells_mut`], once the device's accesses are done.
-pub struct DeviceNativeCells {
-    cells: std::ptr::NonNull<Complex32>,
-    len: usize,
-    owner: Box<dyn Any + Send + Sync>,
+enum NativeCellsBacking {
+    Mapped {
+        cells: std::ptr::NonNull<Complex32>,
+        owner: Box<dyn Any + Send + Sync>,
+    },
+    Opaque {
+        owner: Box<dyn Any + Send + Sync>,
+    },
 }
 
-// SAFETY: shared access only reads the cells through `host_cells` (excluding
+/// Model cells a device backend allocated in memory it addresses, for one
+/// block's native cells.
+///
+/// Unified-memory backends construct host-mapped cells via [`Self::new`] for
+/// zero-copy reads/writes once device work completes; non-mappable discrete
+/// GPUs construct opaque VRAM handles via [`Self::new_opaque`] that cannot be
+/// dereferenced directly by the host and must be transferred through
+/// [`DeviceGridBackend::read_native_cells`](crate::DeviceGridBackend::read_native_cells)
+/// or
+/// [`DeviceGridBackend::copy_native_cells_to_host`](crate::DeviceGridBackend::copy_native_cells_to_host).
+pub struct DeviceNativeCells {
+    len: usize,
+    backing: NativeCellsBacking,
+}
+
+// SAFETY: shared access only reads mapped cells through `host_cells` (excluding
 // concurrent device writes), mutable access requires `&mut self` through
 // `host_cells_mut` (excluding concurrent device reads or writes), and the owner
 // is `Send + Sync`.
@@ -80,7 +95,7 @@ unsafe impl Send for DeviceNativeCells {}
 unsafe impl Sync for DeviceNativeCells {}
 
 impl DeviceNativeCells {
-    /// `len` cells at `cells`, kept alive by `owner`.
+    /// `len` host-mapped unified-memory cells at `cells`, kept alive by `owner`.
     ///
     /// # Safety
     ///
@@ -94,7 +109,28 @@ impl DeviceNativeCells {
         len: usize,
         owner: Box<dyn Any + Send + Sync>,
     ) -> Self {
-        Self { cells, len, owner }
+        Self {
+            len,
+            backing: NativeCellsBacking::Mapped { cells, owner },
+        }
+    }
+
+    /// `len` non-mappable device-only cells kept alive by `owner`. The host
+    /// cannot read or write these cells directly without an explicit backend
+    /// device→host transfer.
+    #[must_use]
+    pub fn new_opaque(len: usize, owner: Box<dyn Any + Send + Sync>) -> Self {
+        Self {
+            len,
+            backing: NativeCellsBacking::Opaque { owner },
+        }
+    }
+
+    /// Whether these cells are host-mapped unified memory (`true`) or opaque
+    /// non-mappable device VRAM (`false`).
+    #[must_use]
+    pub const fn is_mapped(&self) -> bool {
+        matches!(self.backing, NativeCellsBacking::Mapped { .. })
     }
 
     /// Number of cells.
@@ -112,10 +148,56 @@ impl DeviceNativeCells {
     /// The allocation that keeps the cells alive.
     #[must_use]
     pub fn owner(&self) -> &(dyn Any + Send + Sync) {
-        self.owner.as_ref()
+        match &self.backing {
+            NativeCellsBacking::Mapped { owner, .. } | NativeCellsBacking::Opaque { owner } => {
+                owner.as_ref()
+            }
+        }
+    }
+
+    /// The cells as a host slice when backed by host-mapped memory, or `None`
+    /// for opaque non-mappable device VRAM.
+    ///
+    /// # Safety
+    ///
+    /// Every device command that writes the cells must have completed, and
+    /// none may be issued while the slice lives.
+    #[must_use]
+    pub unsafe fn mapped_cells(&self) -> Option<&[Complex32]> {
+        match &self.backing {
+            NativeCellsBacking::Mapped { cells, .. } => {
+                // SAFETY: `new`'s contract and the caller's.
+                Some(unsafe { std::slice::from_raw_parts(cells.as_ptr(), self.len) })
+            }
+            NativeCellsBacking::Opaque { .. } => None,
+        }
+    }
+
+    /// The cells as a mutable host slice when backed by host-mapped memory, or
+    /// `None` for opaque non-mappable device VRAM.
+    ///
+    /// # Safety
+    ///
+    /// The backing allocation must be host-writable, every device command that
+    /// reads or writes the cells must have completed, and none may be issued
+    /// while the slice lives.
+    #[must_use]
+    pub unsafe fn mapped_cells_mut(&mut self) -> Option<&mut [Complex32]> {
+        match &mut self.backing {
+            NativeCellsBacking::Mapped { cells, .. } => {
+                // SAFETY: `new`'s contract, exclusive `&mut self`, and the caller's.
+                Some(unsafe { std::slice::from_raw_parts_mut(cells.as_ptr(), self.len) })
+            }
+            NativeCellsBacking::Opaque { .. } => None,
+        }
     }
 
     /// The cells, as the host reads them.
+    ///
+    /// # Panics
+    ///
+    /// Panics if these cells are opaque non-mappable device VRAM
+    /// ([`Self::new_opaque`]).
     ///
     /// # Safety
     ///
@@ -123,11 +205,17 @@ impl DeviceNativeCells {
     /// none may be issued while the slice lives.
     #[must_use]
     pub unsafe fn host_cells(&self) -> &[Complex32] {
-        // SAFETY: `new`'s contract and the caller's.
-        unsafe { std::slice::from_raw_parts(self.cells.as_ptr(), self.len) }
+        // SAFETY: caller upholds `mapped_cells` preconditions.
+        unsafe { self.mapped_cells() }
+            .expect("opaque discrete-GPU native cells cannot be dereferenced directly on the host")
     }
 
     /// The cells, as the host mutates them in place.
+    ///
+    /// # Panics
+    ///
+    /// Panics if these cells are opaque non-mappable device VRAM
+    /// ([`Self::new_opaque`]).
     ///
     /// # Safety
     ///
@@ -136,8 +224,9 @@ impl DeviceNativeCells {
     /// cells must have completed, and none may be issued while the slice lives.
     #[must_use]
     pub unsafe fn host_cells_mut(&mut self) -> &mut [Complex32] {
-        // SAFETY: `new`'s contract, exclusive `&mut self`, and the caller's.
-        unsafe { std::slice::from_raw_parts_mut(self.cells.as_ptr(), self.len) }
+        // SAFETY: caller upholds `mapped_cells_mut` preconditions.
+        unsafe { self.mapped_cells_mut() }
+            .expect("opaque discrete-GPU native cells cannot be mutated directly on the host")
     }
 }
 

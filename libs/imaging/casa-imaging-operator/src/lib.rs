@@ -46,6 +46,7 @@ mod continuum;
 mod convolution;
 mod cpu;
 mod dense;
+mod device;
 mod edge;
 mod error;
 mod fft;
@@ -66,7 +67,7 @@ mod wplanes;
 
 pub use accumulator::{
     AccumulatorLayout, DeferredWork, DeviceCells, GridAccumulator, GridDomain, GridPrecision,
-    GridScalar, GridStorage, Mode, ModeSet, PlaneRange, Tile,
+    GridScalar, GridStorage, Mode, ModeSet, PlaneRange, StagedDeviceCells, Tile,
 };
 pub use aw::{
     AwCatalog, AwCatalogError, AwIndexing, AwLegacyFrequencyMap, AwPaRotation, Awp2, Awp2Sampling,
@@ -87,6 +88,13 @@ pub use convolution::{
     KernelNormalisation, MuellerRouting, RowContext, TapFootprint, TapLayout, TapUse,
 };
 pub use cpu::CpuBackend;
+pub use device::{
+    DEVICE_STAGE_TIMING, DeviceAccounting, DeviceCapabilities, DeviceDriver, DeviceGridBackend,
+    DeviceKernelStore, DeviceNoiseRow, DeviceNoiseTerm, DeviceTuning, DirectFillSlice,
+    DirectFillWork, DirectRingLease, LinearCubePair, NoDeviceBackend, NoDeviceCommandToken,
+    NoDeviceDirectLease, NoDeviceDirectScratch, NoDeviceDirectSlice, NoDeviceDriver,
+    NoDeviceKernels, ParallelFor, SvdMemoryCaps,
+};
 pub use edge::{CellBox, Reach, clipped_kernel_sum};
 pub use error::{DeviceFailure, OperatorError};
 pub use geometry::{CellLocation, GridGeometry, GridPadding, ImageExtent, PaddingFactor};

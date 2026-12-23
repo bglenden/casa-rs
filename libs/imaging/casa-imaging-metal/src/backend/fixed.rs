@@ -134,11 +134,12 @@ fn ilv46_eligible(
     params: &crate::records::Params,
     enable_ilv46: bool,
     single_route: bool,
+    tile_threshold_bytes: u64,
 ) -> bool {
     if !enable_ilv46 || !single_route || dims.gpols != 1 || params.weighted != 0 {
         return false;
     }
-    // Keep split `ilv4`/`ilv6` on SLC-resident grids (`<= 32 MiB` active `lo`).
+    // Keep split `ilv4`/`ilv6` on SLC-resident grids (`<= tile_threshold_bytes` active `lo`).
     // On large W-projection grids (e.g., `3c129 [3004, 5833]`), interleaved
     // `ilv4`/`ilv6` cells regressed `MC1` (`SpreadDataPsf`) by `+50 s` vs planar.
     if super::tile::per_plane_lo_bytes(
@@ -146,7 +147,7 @@ fn ilv46_eligible(
         dims.gpols as u32,
         params.term_count,
         params.psf_term_count,
-    ) > super::tile::DEFAULT_TILE_THRESHOLD_BYTES
+    ) > tile_threshold_bytes
     {
         return false;
     }
@@ -812,7 +813,14 @@ impl MetalBackend {
             self.tuning.enable_ilv28,
             all_separable,
         );
-        let ilv46_ok = ilv46_eligible(dims, kernel, params, self.tuning.enable_ilv46, single_route);
+        let ilv46_ok = ilv46_eligible(
+            dims,
+            kernel,
+            params,
+            self.tuning.enable_ilv46,
+            single_route,
+            self.tuning.tile_threshold_bytes,
+        );
         let active_data =
             params.term_base as usize..(params.term_base + params.term_count) as usize;
         let active_psf = (params.psf_term_count > 0).then_some(
@@ -838,6 +846,7 @@ impl MetalBackend {
                 params,
                 self.tuning.enable_svd_spheroidal,
                 self.tuning.svd_min_cells,
+                self.device.capabilities.svd_memory_caps().cube_grid_cap,
                 is_canonical_sph,
                 self.ring[slot].tile_plan.active,
                 existing_svd,

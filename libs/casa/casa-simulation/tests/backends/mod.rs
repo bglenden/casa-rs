@@ -81,7 +81,7 @@ const LONG_SCAN_INTEGRATIONS: usize = 1_500;
 
 /// Whether this host has a Metal device, saying so when it has none.
 fn metal_device() -> bool {
-    let metal = HostResources::detect().expect("host").metal;
+    let metal = casa_imaging::detect_host().expect("host").metal;
     if !metal {
         eprintln!("skipped: no Metal device");
     }
@@ -96,7 +96,7 @@ fn resources(backend: BackendRequest) -> SessionResources {
             threads: 8,
             performance_cores: 8,
             available_memory: 8 << 30,
-            metal: HostResources::detect().expect("host").metal,
+            metal: casa_imaging::detect_host().expect("host").metal,
         },
         ResourcePolicy::Explicit {
             workers: 3,

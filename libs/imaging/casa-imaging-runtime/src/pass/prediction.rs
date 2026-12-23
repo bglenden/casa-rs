@@ -17,16 +17,16 @@
 use std::ops::{Deref, Range};
 use std::sync::Arc;
 
-use casa_imaging_metal::{DeviceKernels, MetalBackend, MetalNoiseRow, MetalNoiseTerm};
 use casa_imaging_operator::{
-    ConvolutionFunctionSet, CpuBackend, DeviceNativeCells, GridBackend, GridPrecision,
-    MeasurementOperator, NativeModel, NativeTarget, OperatorError, PredictionScratch,
-    PreparedModelGrids, SampleBlock, SpectralResampler, Work,
+    ConvolutionFunctionSet, CpuBackend, DeviceAccounting, DeviceDriver, DeviceFailure,
+    DeviceGridBackend, DeviceNativeCells, DeviceNoiseRow, DeviceNoiseTerm, GridBackend,
+    GridPrecision, MeasurementOperator, NativeModel, NativeTarget, NoDeviceDriver, OperatorError,
+    ParallelFor, PredictionScratch, PreparedModelGrids, SampleBlock, SpectralResampler, Work,
 };
 use num_complex::Complex32;
 
 use super::block::{cell_of, row_at};
-use super::wave::MetalPassCache;
+use super::wave::DevicePassCache;
 use super::{
     BackendChoice, BlockShape, CHUNK_PLACEMENTS, NativeBlock, PassError, WorkerTeam, chunk_ranges,
     chunk_rows, slices,
@@ -82,9 +82,9 @@ impl<'a> From<&'a PreparedModelGrids> for DomainModel<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct DeviceNoise<'a> {
     /// One per row of the block, in order.
-    pub rows: &'a [MetalNoiseRow],
+    pub rows: &'a [DeviceNoiseRow],
     /// The noise terms.
-    pub terms: &'a [MetalNoiseTerm],
+    pub terms: &'a [DeviceNoiseTerm],
 }
 
 /// What a block prediction's row chunks are allocated for.
@@ -116,14 +116,15 @@ impl PredictionShape {
 }
 
 /// Adapter forwarding [`GridBackend::apply`] to
-/// [`MetalBackend::apply_parts_parallel`] so [`PredictionScratch::apply_native`]
-/// can fan host record preparation across the worker team.
-struct ParallelMetalBackend<'a> {
-    backend: &'a mut MetalBackend,
-    parallel: Option<casa_imaging_metal::ParallelFor<'a>>,
+/// [`DeviceGridBackend::apply_parts_parallel`] so
+/// [`PredictionScratch::apply_native`] can fan host record preparation across
+/// the worker team.
+struct ParallelDeviceBackend<'a, B: DeviceGridBackend> {
+    backend: &'a mut B,
+    parallel: Option<ParallelFor<'a>>,
 }
 
-impl GridBackend for ParallelMetalBackend<'_> {
+impl<B: DeviceGridBackend> GridBackend for ParallelDeviceBackend<'_, B> {
     fn apply(
         &mut self,
         block: &SampleBlock<'_>,
@@ -145,7 +146,7 @@ struct PredictionChunk {
 
 /// The model at a block's native cells, `[position][channel][correlation]`
 /// by the rows' positions in the block: in host memory for CPU predictors,
-/// in the device's for Metal ones, which form it and read it there.
+/// in the device's for GPU ones, which form it and read it there.
 enum NativeStore {
     Host(Vec<Complex32>),
     Device(DeviceNativeCells),
@@ -158,33 +159,30 @@ impl NativeStore {
             Self::Device(cells) => NativeModel::Device(cells),
         }
     }
-
-    fn host_cells_ready(&self, len: usize) -> &[Complex32] {
-        match self {
-            Self::Host(cells) => &cells[..len],
-            Self::Device(cells) => {
-                // SAFETY: only the predictors' work writes the cells, the
-                // caller waited for completion via `complete_metal`, and no
-                // prediction command is issued while the returned slice lives.
-                let host = unsafe { cells.host_cells() };
-                &host[..len]
-            }
-        }
-    }
 }
 
-/// Completion handle that waits for pending Metal prediction work and exposes
+/// Completion handle that waits for pending device prediction work and exposes
 /// the block's host-readable native cells while placement and gridding run in
 /// parallel reading the same immutable [`NativeModel`].
-pub(super) struct PendingSinkPredictions<'a> {
-    metal_predictors: &'a mut [MetalBackend],
+pub(super) struct PendingSinkPredictions<'a, D: DeviceDriver> {
+    metal_predictors: &'a mut [D::Backend],
     store: &'a NativeStore,
+    readback_staging: &'a mut Vec<Complex32>,
 }
 
-impl PendingSinkPredictions<'_> {
+impl<D: DeviceDriver> PendingSinkPredictions<'_, D> {
     pub(super) fn wait_and_read(&mut self, len: usize) -> Result<&[Complex32], PassError> {
-        complete_metal(self.metal_predictors)?;
-        Ok(self.store.host_cells_ready(len))
+        complete_device(self.metal_predictors)?;
+        match self.store {
+            NativeStore::Host(cells) => Ok(&cells[..len]),
+            NativeStore::Device(cells) => {
+                let backend = self
+                    .metal_predictors
+                    .first()
+                    .expect("a device store has at least one device predictor");
+                Ok(backend.read_native_cells(cells, len, self.readback_staging)?)
+            }
+        }
     }
 }
 
@@ -198,34 +196,33 @@ enum Cells<'a> {
 
 /// The row chunks that predict a block, with their predictors and the
 /// model at the block's native cells.
-pub(super) struct BlockPrediction {
+pub(super) struct BlockPrediction<D: DeviceDriver> {
     chunks: Vec<PredictionChunk>,
-    /// One Metal predictor per domain when `BackendChoice::Metal` and
+    /// One device predictor per domain when `BackendChoice::Metal` and
     /// `with_model`, shared across all chunks with `ParallelFor` host record
     /// preparation instead of duplicating rings per chunk.
-    metal_predictors: Vec<MetalBackend>,
+    metal_predictors: Vec<D::Backend>,
     /// Rows a chunk predicts at once.
     rows: usize,
     /// Bytes each chunk's batch was allocated with, which predicting never
     /// grows.
     scratch_bytes: u64,
     store: NativeStore,
+    /// Reusable host readback staging buffer for `PendingSinkPredictions` on
+    /// non-mappable discrete GPUs (remains empty on unified memory).
+    readback_staging: Vec<Complex32>,
 }
 
-impl BlockPrediction {
+impl<D: DeviceDriver> BlockPrediction<D> {
     /// Bytes [`Self::new`] holds for the domains of `domains` on `backend`
     /// with chunks of `shape`, apart from the store and any shared kernel
-    /// table store: each chunk's batch
-    /// ([`SpectralResampler::prediction_scratch_bytes`]) and, `with_model`,
-    /// its predictors' own (`CpuBackend::batch_bytes`; on Metal, each chunk
-    /// predictor's [`casa_imaging_metal::ring_bytes`] and
-    /// [`casa_imaging_metal::batch_bytes`], while the wave shares one
-    /// [`DeviceKernels`] copy per domain across owners and predictors, #794).
+    /// table store.
     pub(super) fn bytes<'d>(
         domains: impl Iterator<Item = (&'d MeasurementOperator, &'d SpectralResampler)> + Clone,
         backend: BackendChoice,
         with_model: bool,
         shape: PredictionShape,
+        device: Option<&dyn DeviceAccounting>,
     ) -> u64 {
         let count = shape.chunks as u64;
         let scratch = SpectralResampler::prediction_scratch_bytes(
@@ -255,66 +252,64 @@ impl BlockPrediction {
                             })
                             .sum::<u64>())
             }
-            BackendChoice::Metal if with_model => {
-                domain_count
-                    * (casa_imaging_metal::ring_bytes(shape.npol)
-                        + casa_imaging_metal::batch_bytes(shape.npol, predicted))
-            }
+            BackendChoice::Metal if with_model => device.map_or(0, |d| {
+                domain_count * (d.ring_bytes(shape.npol) + d.batch_bytes(shape.npol, predicted))
+            }),
             BackendChoice::Cpu | BackendChoice::Metal => 0,
         };
         count * scratch + predictors
     }
 
     /// Chunks of `shape` for the domains of `domains`, each with a predictor
-    /// per domain on `backend` when `with_model` (sharing `shared_kernels` on
-    /// Metal when provided, or allocating one [`DeviceKernels`] per domain
-    /// across chunks otherwise; with `stage_timing`, a Metal predictor logs its
-    /// usage when it drops), and a store of `cells` native cells: in device
-    /// memory on Metal, in host memory, which grows to the block, otherwise.
-    ///
-    /// With `allocate_batches` a CPU predictor's batch is allocated once, at
-    /// its largest, as a [`super::BlockPredictor`], which predicts every
-    /// block, needs. A wave leaves it to grow with the blocks it predicts,
-    /// as it always has: a fused-residual or pipelined pass never predicts
-    /// through it.
+    /// per domain on `backend` when `with_model`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new<'w>(
         domains: impl Iterator<Item = (&'w MeasurementOperator, &'w SpectralResampler)> + Clone,
         backend: BackendChoice,
         with_model: bool,
-        shared_kernels: Option<&[DeviceKernels]>,
-        mut metal_cache: Option<&mut MetalPassCache>,
+        driver: Option<&D>,
+        shared_kernels: Option<&[D::Kernels]>,
+        mut device_cache: Option<&mut DevicePassCache<D>>,
         stage_timing: bool,
         shape: PredictionShape,
         allocate_batches: bool,
         cells: usize,
     ) -> Result<Self, PassError> {
         let samples = shape.predicted(domains.clone().map(|(_, resampler)| resampler));
+        let active_driver = if backend == BackendChoice::Metal && (with_model || cells > 0) {
+            Some(driver.ok_or(PassError::Operator(OperatorError::Device(
+                DeviceFailure::Unavailable,
+            )))?)
+        } else {
+            None
+        };
         let owned_kernels =
             (with_model && backend == BackendChoice::Metal && shared_kernels.is_none())
                 .then(|| {
+                    let drv = active_driver.expect("device driver checked above");
                     domains
                         .clone()
-                        .map(|(operator, _)| DeviceKernels::new(operator.cf()))
+                        .map(|(operator, _)| drv.create_kernels(operator.cf()))
                         .collect::<Result<Vec<_>, _>>()
                 })
                 .transpose()?;
-        let metal_kernels = shared_kernels.or(owned_kernels.as_deref());
+        let device_kernels = shared_kernels.or(owned_kernels.as_deref());
         // Records of exactly the chunks and domains, as `record_bytes`
         // charges them: collecting fallibly would size them by growth.
         let mut metal_predictors = if with_model && backend == BackendChoice::Metal {
+            let drv = active_driver.expect("device driver checked above");
             let kernels =
-                metal_kernels.expect("Metal prediction creates or receives shared kernels");
+                device_kernels.expect("device prediction creates or receives shared kernels");
             let mut predictors = Vec::with_capacity(kernels.len());
             for (index, kernel) in kernels.iter().enumerate() {
-                let mut backend = match metal_cache
+                let mut backend = match device_cache
                     .as_deref_mut()
                     .map(|cache| cache.take_predictor(index))
                     .transpose()?
                     .flatten()
                 {
                     Some(cached) => cached,
-                    None => MetalBackend::with_kernels(kernel, stage_timing)?,
+                    None => drv.create_backend(kernel, stage_timing, false)?,
                 };
                 backend.set_svd_budget(Some(0));
                 predictors.push(backend);
@@ -356,7 +351,8 @@ impl BlockPrediction {
         }
         let store = match backend {
             BackendChoice::Metal if cells > 0 => {
-                NativeStore::Device(MetalBackend::native_cells(cells)?)
+                let drv = active_driver.expect("device driver checked above");
+                NativeStore::Device(drv.create_native_cells(cells)?)
             }
             BackendChoice::Cpu | BackendChoice::Metal => {
                 NativeStore::Host(Vec::with_capacity(cells))
@@ -374,6 +370,7 @@ impl BlockPrediction {
                 shape.rows,
             ),
             store,
+            readback_staging: Vec::new(),
         })
     }
 
@@ -476,11 +473,12 @@ impl BlockPrediction {
                         (block.channels(), block.correlations()),
                     )?;
                 }
-                complete_metal(&mut self.metal_predictors)?;
-                // SAFETY: only the predictors' work writes the cells, every
-                // command of it has completed, and none is issued while the
-                // slice lives.
-                out.copy_from_slice(&unsafe { store.host_cells() }[..out.len()]);
+                complete_device(&mut self.metal_predictors)?;
+                let backend = self
+                    .metal_predictors
+                    .first()
+                    .expect("a device store has at least one device predictor");
+                backend.copy_native_cells_to_host(store, out)?;
             }
         }
         debug_assert!(
@@ -493,14 +491,12 @@ impl BlockPrediction {
     }
 
     /// Bytes [`Self::new`]'s records hold for the domains of `domains` on
-    /// `backend` with `chunks` chunks, beside [`Self::bytes`]: each chunk's
-    /// record and its predictors' (on CPU per chunk, on Metal one per domain),
-    /// a CPU predictor's per-sample buffers ([`CpuBackend::prediction_sample_bytes`]),
-    /// and a slice's hand-off of the chunks to the team, with each chunk's result.
+    /// `backend` with `chunks` chunks, beside [`Self::bytes`].
     pub(super) fn record_bytes<'d>(
         domains: impl Iterator<Item = (&'d MeasurementOperator, &'d SpectralResampler)>,
         backend: BackendChoice,
         chunks: usize,
+        device: Option<&dyn DeviceAccounting>,
     ) -> u64 {
         let per_domain = domains
             .map(|(operator, _)| match backend {
@@ -511,7 +507,9 @@ impl BlockPrediction {
                             operator.basis().data_terms(),
                         )
                 }
-                BackendChoice::Metal => size_of::<MetalBackend>() as u64,
+                BackendChoice::Metal => {
+                    device.map_or(0, DeviceAccounting::backend_record_bytes) as u64
+                }
             })
             .sum::<u64>();
         match backend {
@@ -534,13 +532,14 @@ impl BlockPrediction {
 
     /// Split into the read-only native model reference (for concurrent GPU
     /// residual gridding) and a completion handle that waits for pending
-    /// Metal predictions before exposing host cells to a visibility writer.
+    /// device predictions before exposing host cells to a visibility writer.
     pub(super) fn split_for_pipelined_sink(
         &mut self,
-    ) -> (NativeModel<'_>, PendingSinkPredictions<'_>) {
+    ) -> (NativeModel<'_>, PendingSinkPredictions<'_, D>) {
         let Self {
             metal_predictors,
             store,
+            readback_staging,
             ..
         } = self;
         (
@@ -548,52 +547,135 @@ impl BlockPrediction {
             PendingSinkPredictions {
                 metal_predictors,
                 store,
+                readback_staging,
             },
         )
     }
 
-    /// Take the Metal predictor backends out so a wave can return them to its
-    /// [`MetalPassCache`] for reuse across major cycles.
-    pub(super) fn take_metal_predictors(&mut self) -> Vec<MetalBackend> {
+    /// Take the device predictor backends out so a wave can return them to its
+    /// [`DevicePassCache`] for reuse across major cycles.
+    pub(super) fn take_metal_predictors(&mut self) -> Vec<D::Backend> {
         std::mem::take(&mut self.metal_predictors)
     }
 
-    /// Wait for every Metal predictor's work, and learn whether any failed.
+    /// Wait for every device predictor's work, and learn whether any failed.
     pub(super) fn complete(&mut self) -> Result<(), PassError> {
-        complete_metal(&mut self.metal_predictors)
+        complete_device(&mut self.metal_predictors)
     }
 }
 
 /// Predicts blocks of native rows, `Σ_d A_d·m_d` over its image domains
 /// (`SIMapperCollection::degrid`), for a caller that is not a major cycle:
-/// the simulator, which predicts the rows it writes. It is the major-cycle
-/// pass's own prediction ([`super::MajorCyclePass`]): each row as
-/// [`SpectralResampler::predict_row`] predicts it, a flagged row, a flagged
-/// sample and an autocorrelation (unless the domain's resampler is
-/// [`SpectralResampler::predicting_autocorrelations`]) predicting zero.
-///
-/// The rows are predicted in row chunks on a [`WorkerTeam`], on the CPU or
-/// on Metal ([`BackendChoice`]). Each chunk keeps one prediction batch and
-/// one backend per domain, so a predictor holds [`Self::bytes`] whatever
-/// blocks within its [`BlockShape`] it predicts; on Metal the model at the
-/// block's native cells is formed in device memory and copied out. A
-/// domain's model grids, and on Metal their device copy, are the caller's
-/// to admit ([`PreparedModelGrids::bytes`]).
-///
-/// The CPU's predictions do not depend on the workers, the chunking or how
-/// the rows are split into blocks; Metal's agree with them to the device's
-/// `f32` arithmetic.
-pub struct BlockPredictor<'w> {
+/// the simulator, which predicts the rows it writes.
+pub struct BlockPredictor<'w, D: DeviceDriver = NoDeviceDriver> {
     domains: Vec<PredictionDomain<'w>>,
     block: BlockShape,
-    prediction: BlockPrediction,
+    prediction: BlockPrediction<D>,
 }
 
-impl<'w> BlockPredictor<'w> {
+impl<'w> BlockPredictor<'w, NoDeviceDriver> {
+    /// Bytes [`Self::new_with_device`] holds, and [`Self::predict_into`] while
+    /// it runs, for the same arguments.
+    #[must_use]
+    pub fn bytes(
+        domains: &[PredictionDomain<'_>],
+        backend: BackendChoice,
+        block: BlockShape,
+        workers: usize,
+        device: Option<&dyn DeviceAccounting>,
+    ) -> u64 {
+        Self::bytes_for(
+            domains
+                .iter()
+                .map(|domain| (domain.operator, domain.resampler)),
+            backend,
+            block,
+            workers,
+            device,
+        )
+    }
+
+    /// [`Self::bytes`] for domains of `domains`' operators and resamplers,
+    /// known before their models are prepared.
+    #[must_use]
+    pub fn bytes_for<'d>(
+        domains: impl ExactSizeIterator<Item = (&'d MeasurementOperator, &'d SpectralResampler)> + Clone,
+        backend: BackendChoice,
+        block: BlockShape,
+        workers: usize,
+        device: Option<&dyn DeviceAccounting>,
+    ) -> u64 {
+        let count = domains.len();
+        let shape = Self::shape(
+            domains.clone().map(|(_, resampler)| resampler),
+            block,
+            workers,
+        );
+        let kernels = match backend {
+            BackendChoice::Cpu => 0,
+            BackendChoice::Metal => device.map_or(0, |d| {
+                domains
+                    .clone()
+                    .map(|(operator, _)| d.kernel_bytes(operator.cf()))
+                    .sum::<u64>()
+            }),
+        };
+        let store = match backend {
+            BackendChoice::Cpu => 0,
+            BackendChoice::Metal => super::wave::prediction_bytes(block),
+        };
+        BlockPrediction::<NoDeviceDriver>::bytes(domains.clone(), backend, true, shape, device)
+            + BlockPrediction::<NoDeviceDriver>::record_bytes(
+                domains,
+                backend,
+                shape.chunks,
+                device,
+            )
+            + kernels
+            + (count * size_of::<PredictionDomain<'_>>()) as u64
+            + store
+    }
+
+    /// Bytes a predictor of blocks of at most `block` on `backend` holds
+    /// beyond [`Self::bytes`] once [`Self::predict_into_with_noise`] has
+    /// added noise of at most `terms` terms.
+    #[must_use]
+    pub fn noise_bytes(
+        backend: BackendChoice,
+        block: BlockShape,
+        terms: usize,
+        device: Option<&dyn DeviceAccounting>,
+    ) -> u64 {
+        match backend {
+            BackendChoice::Cpu => 0,
+            BackendChoice::Metal => device.map_or(0, |d| d.noise_bytes(block.rows, terms)),
+        }
+    }
+
+    /// A CPU predictor of blocks of at most `block` over `domains` (returns
+    /// [`DeviceFailure::Unavailable`] if `backend == BackendChoice::Metal`;
+    /// use [`BlockPredictor::new_with_device`] with a concrete driver for GPU
+    /// execution).
+    ///
+    /// # Errors
+    ///
+    /// [`PassError::NoDomains`] without a domain, [`PassError::Workers`]
+    /// for no workers, or [`PassError::Operator`] when requesting a GPU
+    /// backend without a driver.
+    pub fn new(
+        domains: &[PredictionDomain<'w>],
+        backend: BackendChoice,
+        block: BlockShape,
+        workers: usize,
+        stage_timing: bool,
+    ) -> Result<Self, PassError> {
+        Self::new_with_device(domains, backend, block, workers, stage_timing, None)
+    }
+}
+
+impl<'w, D: DeviceDriver> BlockPredictor<'w, D> {
     /// The chunks a predictor over `domains` for blocks of `block` on
-    /// `workers` workers predicts in: as many as a major-cycle wave's, each
-    /// of the rows whose degridded samples fit [`CHUNK_PLACEMENTS`] and at
-    /// most a block's share.
+    /// `workers` workers predicts in.
     fn shape<'r>(
         resamplers: impl Iterator<Item = &'r SpectralResampler>,
         block: BlockShape,
@@ -612,101 +694,26 @@ impl<'w> BlockPredictor<'w> {
         }
     }
 
-    /// Bytes [`Self::new`] holds, and [`Self::predict_into`] while it runs,
-    /// for the same arguments: each chunk's prediction batch and record,
-    /// each chunk's backend per domain with what it keeps
-    /// ([`CpuBackend::batch_bytes`] and its per-sample buffers; on Metal
-    /// [`casa_imaging_metal::ring_bytes`], [`casa_imaging_metal::batch_bytes`],
-    /// and one shared [`casa_imaging_metal::kernel_bytes`] store per domain, #794),
-    /// on Metal the model at the largest block's native cells in device memory,
-    /// and a call's hand-off of the chunks to the team. The rows, the model
-    /// grids and the output are the caller's.
-    #[must_use]
-    pub fn bytes(
-        domains: &[PredictionDomain<'_>],
-        backend: BackendChoice,
-        block: BlockShape,
-        workers: usize,
-    ) -> u64 {
-        Self::bytes_for(
-            domains
-                .iter()
-                .map(|domain| (domain.operator, domain.resampler)),
-            backend,
-            block,
-            workers,
-        )
-    }
-
-    /// [`Self::bytes`] for domains of `domains`' operators and resamplers,
-    /// known before their models are prepared: what a predictor holds does
-    /// not depend on its domains' models.
-    #[must_use]
-    pub fn bytes_for<'d>(
-        domains: impl ExactSizeIterator<Item = (&'d MeasurementOperator, &'d SpectralResampler)> + Clone,
-        backend: BackendChoice,
-        block: BlockShape,
-        workers: usize,
-    ) -> u64 {
-        let count = domains.len();
-        let shape = Self::shape(
-            domains.clone().map(|(_, resampler)| resampler),
-            block,
-            workers,
-        );
-        let kernels = match backend {
-            BackendChoice::Cpu => 0,
-            BackendChoice::Metal => domains
-                .clone()
-                .map(|(operator, _)| casa_imaging_metal::kernel_bytes(operator.cf()))
-                .sum::<u64>(),
-        };
-        let store = match backend {
-            BackendChoice::Cpu => 0,
-            BackendChoice::Metal => super::wave::prediction_bytes(block),
-        };
-        BlockPrediction::bytes(domains.clone(), backend, true, shape)
-            + BlockPrediction::record_bytes(domains, backend, shape.chunks)
-            + kernels
-            + (count * size_of::<PredictionDomain<'_>>()) as u64
-            + store
-    }
-
-    /// Bytes a predictor of blocks of at most `block` on `backend` holds
-    /// beyond [`Self::bytes`] once [`Self::predict_into_with_noise`] has
-    /// added noise of at most `terms` terms: on Metal the one backend that
-    /// adds it keeps the rows and the terms on the device
-    /// ([`casa_imaging_metal::noise_bytes`]); nothing on the CPU, where the
-    /// predictor adds none. The [`DeviceNoise`] is the caller's.
-    #[must_use]
-    pub const fn noise_bytes(backend: BackendChoice, block: BlockShape, terms: usize) -> u64 {
-        match backend {
-            BackendChoice::Cpu => 0,
-            BackendChoice::Metal => casa_imaging_metal::noise_bytes(block.rows, terms),
-        }
-    }
-
     /// A predictor of blocks of at most `block` (rows, channels and
     /// correlations; each row projected on every domain) over `domains` on
-    /// `backend`, in the chunks of `workers` workers; with `stage_timing`,
-    /// each Metal backend logs its usage when it drops
-    /// ([`casa_imaging_metal::METAL_STAGE_TIMING`]).
+    /// `backend`, wired to `driver` when `backend == BackendChoice::Metal`.
     ///
     /// # Errors
     ///
     /// [`PassError::NoDomains`] without a domain, [`PassError::Workers`]
-    /// for no workers, and on Metal [`PassError::Operator`] when the host
-    /// has no device.
+    /// for no workers, and on a device backend [`PassError::Operator`] when
+    /// no driver or device is available.
     ///
     /// # Panics
     ///
-    /// On Metal, when an operator is not `f32`: the device grids are `f32`.
-    pub fn new(
+    /// On a device backend, when an operator is not `f32`: device grids are `f32`.
+    pub fn new_with_device(
         domains: &[PredictionDomain<'w>],
         backend: BackendChoice,
         block: BlockShape,
         workers: usize,
         stage_timing: bool,
+        driver: Option<&D>,
     ) -> Result<Self, PassError> {
         if domains.is_empty() {
             return Err(PassError::NoDomains);
@@ -719,7 +726,7 @@ impl<'w> BlockPredictor<'w> {
                 domains
                     .iter()
                     .all(|domain| domain.operator.precision() == GridPrecision::F32),
-                "Metal predicts from f32 grids (D2)"
+                "device predicts from f32 grids (D2)"
             );
         }
         let shape = Self::shape(
@@ -737,6 +744,7 @@ impl<'w> BlockPredictor<'w> {
                 .map(|domain| (domain.operator, domain.resampler)),
             backend,
             true,
+            driver,
             None,
             None,
             stage_timing,
@@ -833,8 +841,8 @@ impl<'w> BlockPredictor<'w> {
     }
 }
 
-/// Wait for every Metal predictor, reporting the first failure.
-fn complete_metal(predictors: &mut [MetalBackend]) -> Result<(), PassError> {
+/// Wait for every device predictor, reporting the first failure.
+fn complete_device<B: DeviceGridBackend>(predictors: &mut [B]) -> Result<(), PassError> {
     for backend in predictors {
         backend.complete()?;
     }
@@ -842,17 +850,11 @@ fn complete_metal(predictors: &mut [MetalBackend]) -> Result<(), PassError> {
 }
 
 /// The model at native cells of every row of `block` into `cells`, in
-/// slices of `chunks.len()` chunks of at most `rows` rows each: domain by
-/// domain, each chunk places its rows' samples in one batch with their
-/// native terms and hands it to its predictor; the first domain writes the
-/// cells and later ones add to them. On Metal, chunks place in parallel on
-/// `team` and then dispatch through one shared `MetalBackend` per domain with
-/// `ParallelFor` host record preparation, leaving the work running on the
-/// device queue before any later device work that reads the cells.
+/// slices of `chunks.len()` chunks of at most `rows` rows each.
 #[allow(clippy::too_many_arguments)]
-fn predict_rows(
+fn predict_rows<B: DeviceGridBackend>(
     chunks: &mut [PredictionChunk],
-    metal_predictors: &mut [MetalBackend],
+    metal_predictors: &mut [B],
     rows: usize,
     block: &NativeBlock,
     team: &WorkerTeam,
@@ -908,9 +910,9 @@ fn predict_rows(
                             Ok::<_, ()>(())
                         });
                     };
-                    let parallel: Option<casa_imaging_metal::ParallelFor<'_>> =
+                    let parallel: Option<ParallelFor<'_>> =
                         use_parallel.then_some(&parallel_runner);
-                    let mut adapter = ParallelMetalBackend { backend, parallel };
+                    let mut adapter = ParallelDeviceBackend { backend, parallel };
                     for chunk in &chunks[..used] {
                         chunk.scratch.apply_native(
                             &mut adapter,

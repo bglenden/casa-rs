@@ -1,31 +1,40 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Reusable Metal device kernels and backends retained across major cycles of
+//! Reusable GPU device kernels and backends retained across major cycles of
 //! one imaging run to eliminate repeated kernel uploads and ring buffer
 //! allocation/unmapping churn (#802).
 
-use casa_imaging_metal::{DeviceKernels, MetalBackend};
-use casa_imaging_operator::ConvolutionFunctionSet;
+use casa_imaging_operator::{ConvolutionFunctionSet, DeviceDriver, DeviceGridBackend};
 
 use crate::pass::PassError;
 
-/// Reusable Metal device kernels and backends checked out at the start of a
+/// Reusable device kernels and backends checked out at the start of a
 /// major-cycle wave and returned when the wave finishes.
-#[derive(Default)]
-pub struct MetalPassCache {
-    kernels: Vec<DeviceKernels>,
-    /// One persistent owner backend per image domain (for single-owner Metal
+pub struct DevicePassCache<D: DeviceDriver> {
+    kernels: Vec<D::Kernels>,
+    /// One persistent owner backend per image domain (for single-owner device
     /// continuum and cube domains).
-    owners: Vec<Option<MetalBackend>>,
+    owners: Vec<Option<D::Backend>>,
     /// One persistent predictor backend per image domain (for `BlockPrediction`
-    /// passes on Metal, such as linearly interpolated cubes).
-    predictors: Vec<Option<MetalBackend>>,
+    /// passes on the device, such as linearly interpolated cubes).
+    predictors: Vec<Option<D::Backend>>,
     /// Upper-bound byte charge for the live backends and kernels currently
     /// held in this cache, matching `WaveDemand` owner/predictor scratch.
     admitted_bytes: u64,
 }
 
-impl MetalPassCache {
-    /// An empty cache ready to populate on the first Metal major-cycle wave.
+impl<D: DeviceDriver> Default for DevicePassCache<D> {
+    fn default() -> Self {
+        Self {
+            kernels: Vec::new(),
+            owners: Vec::new(),
+            predictors: Vec::new(),
+            admitted_bytes: 0,
+        }
+    }
+}
+
+impl<D: DeviceDriver> DevicePassCache<D> {
+    /// An empty cache ready to populate on the first device major-cycle wave.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -37,7 +46,7 @@ impl MetalPassCache {
         self.admitted_bytes
     }
 
-    /// Whether the cache currently retains any live Metal resources.
+    /// Whether the cache currently retains any live device resources.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.kernels.is_empty()
@@ -45,29 +54,30 @@ impl MetalPassCache {
             && self.predictors.iter().all(Option::is_none)
     }
 
-    /// Return the cached [`DeviceKernels`] for `cfs`, creating them on the
-    /// first call.
+    /// Return the cached shared kernels for `cfs`, creating them through
+    /// `driver` on the first call.
     pub(super) fn kernels_for(
         &mut self,
+        driver: &D,
         cfs: &[&dyn ConvolutionFunctionSet],
-    ) -> Result<Vec<DeviceKernels>, PassError> {
+    ) -> Result<Vec<D::Kernels>, PassError> {
         if self.kernels.len() == cfs.len() {
             return Ok(self.kernels.clone());
         }
         let created = cfs
             .iter()
-            .map(|cf| DeviceKernels::new(*cf))
+            .map(|cf| driver.create_kernels(*cf))
             .collect::<Result<Vec<_>, _>>()?;
         self.kernels = created.clone();
         Ok(created)
     }
 
-    /// Check out a cached owner [`MetalBackend`] for `domain_index`, resetting
-    /// its fold-tracking state so it starts the wave cleanly.
+    /// Check out a cached owner backend for `domain_index`, resetting its
+    /// fold-tracking state so it starts the wave cleanly.
     pub(super) fn take_owner(
         &mut self,
         domain_index: usize,
-    ) -> Result<Option<MetalBackend>, PassError> {
+    ) -> Result<Option<D::Backend>, PassError> {
         let Some(slot) = self.owners.get_mut(domain_index) else {
             return Ok(None);
         };
@@ -78,12 +88,12 @@ impl MetalPassCache {
         Ok(Some(backend))
     }
 
-    /// Return a single-owner [`MetalBackend`] for `domain_index` to the cache
-    /// after its wave finishes.
+    /// Return a single-owner backend for `domain_index` to the cache after its
+    /// wave finishes.
     pub(super) fn put_owner(
         &mut self,
         domain_index: usize,
-        mut backend: MetalBackend,
+        mut backend: D::Backend,
     ) -> Result<(), PassError> {
         backend.reset_accumulators(&mut [])?;
         if self.owners.len() <= domain_index {
@@ -93,11 +103,11 @@ impl MetalPassCache {
         Ok(())
     }
 
-    /// Check out a cached predictor [`MetalBackend`] for `domain_index`.
+    /// Check out a cached predictor backend for `domain_index`.
     pub(in crate::pass) fn take_predictor(
         &mut self,
         domain_index: usize,
-    ) -> Result<Option<MetalBackend>, PassError> {
+    ) -> Result<Option<D::Backend>, PassError> {
         let Some(slot) = self.predictors.get_mut(domain_index) else {
             return Ok(None);
         };
@@ -108,11 +118,11 @@ impl MetalPassCache {
         Ok(Some(backend))
     }
 
-    /// Return a predictor [`MetalBackend`] for `domain_index` to the cache.
+    /// Return a predictor backend for `domain_index` to the cache.
     pub(in crate::pass) fn put_predictor(
         &mut self,
         domain_index: usize,
-        mut backend: MetalBackend,
+        mut backend: D::Backend,
     ) -> Result<(), PassError> {
         backend.reset_accumulators(&mut [])?;
         if self.predictors.len() <= domain_index {
@@ -126,6 +136,7 @@ impl MetalPassCache {
     /// owner backends, and predictor backends currently retained.
     pub(super) fn update_admitted_bytes(
         &mut self,
+        driver: &D,
         cfs: &[&dyn ConvolutionFunctionSet],
         npol: usize,
         predicted_samples: usize,
@@ -133,14 +144,12 @@ impl MetalPassCache {
         let kernel_bytes: u64 = if self.kernels.is_empty() {
             0
         } else {
-            cfs.iter()
-                .map(|cf| casa_imaging_metal::kernel_bytes(*cf))
-                .sum()
+            cfs.iter().map(|cf| driver.kernel_bytes(*cf)).sum()
         };
         let owner_count = self.owners.iter().filter(|slot| slot.is_some()).count() as u64;
         let predictor_count = self.predictors.iter().filter(|slot| slot.is_some()).count() as u64;
-        let ring = casa_imaging_metal::ring_bytes(npol);
-        let batch = casa_imaging_metal::batch_bytes(npol, predicted_samples);
+        let ring = driver.ring_bytes(npol);
+        let batch = driver.batch_bytes(npol, predicted_samples);
         self.admitted_bytes = kernel_bytes + owner_count * ring + predictor_count * (ring + batch);
     }
 }

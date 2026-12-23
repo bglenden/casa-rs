@@ -54,6 +54,7 @@ fn region_owners_take_the_largest_chunks_that_fit() {
         native_spacing_hz: WIDTH_HZ,
         workers: 3,
         backend: BackendChoice::Cpu,
+        device: None,
         block,
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
@@ -107,6 +108,7 @@ fn region_owners_take_the_largest_chunks_that_fit() {
     }
     let metal = WaveDemand {
         backend: BackendChoice::Metal,
+        device: Some(&casa_imaging_metal::MetalDriver),
         ..demand
     };
     assert_eq!(
@@ -169,6 +171,7 @@ fn a_cube_wave_admits_stitched_images_for_each_channel_it_holds() {
         native_spacing_hz: WIDTH_HZ,
         workers: 1,
         backend: BackendChoice::Cpu,
+        device: None,
         block: rows.maximum_block(),
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
@@ -208,6 +211,8 @@ fn one_plane_budget(backend: BackendChoice, precision: GridPrecision) {
             native_spacing_hz: WIDTH_HZ,
             workers: 1,
             backend,
+            device: (backend == BackendChoice::Metal)
+                .then_some(&casa_imaging_metal::MetalDriver as _),
             block: rows.maximum_block(),
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
@@ -510,6 +515,7 @@ fn metal_owners_and_predictors_are_shared_one_kernel_copy_per_domain() {
         native_spacing_hz: WIDTH_HZ,
         workers: 2,
         backend,
+        device: (backend == BackendChoice::Metal).then_some(&casa_imaging_metal::MetalDriver as _),
         block: rows.maximum_block(),
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
@@ -584,6 +590,7 @@ fn metal_owners_and_predictors_are_shared_one_kernel_copy_per_domain() {
             native_spacing_hz: WIDTH_HZ,
             workers: 4,
             backend: BackendChoice::Metal,
+            device: Some(&casa_imaging_metal::MetalDriver),
             block: rows.maximum_block(),
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
@@ -604,6 +611,7 @@ fn metal_owners_and_predictors_are_shared_one_kernel_copy_per_domain() {
                 BackendChoice::Metal,
                 rows.maximum_block(),
                 workers,
+                Some(&casa_imaging_metal::MetalDriver),
             )
         };
         assert_eq!(
@@ -673,6 +681,7 @@ fn cpu_half_plane_reduces_grid_and_transform_demand() {
         native_spacing_hz: WIDTH_HZ,
         workers: 1,
         backend: BackendChoice::Cpu,
+        device: None,
         block: rows.maximum_block(),
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
@@ -687,6 +696,7 @@ fn cpu_half_plane_reduces_grid_and_transform_demand() {
         native_spacing_hz: WIDTH_HZ,
         workers: 1,
         backend: BackendChoice::Cpu,
+        device: None,
         block: rows.maximum_block(),
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
@@ -720,6 +730,7 @@ fn wave_demand_separates_gridding_merging_transforming_and_appending() {
         native_spacing_hz: WIDTH_HZ,
         workers: 4,
         backend: BackendChoice::Cpu,
+        device: None,
         block: rows.maximum_block(),
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 2,
@@ -742,6 +753,7 @@ fn wave_demand_separates_gridding_merging_transforming_and_appending() {
         native_spacing_hz: WIDTH_HZ,
         workers: 1,
         backend: BackendChoice::Cpu,
+        device: None,
         block: BlockShape::default(),
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
@@ -768,6 +780,7 @@ fn wave_demand_separates_gridding_merging_transforming_and_appending() {
         native_spacing_hz: WIDTH_HZ,
         workers: 2,
         backend: BackendChoice::Cpu,
+        device: None,
         block: rows.maximum_block(),
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
@@ -854,6 +867,7 @@ fn metal_cube_residency_preserves_single_pass_and_enables_svd22_when_fitting() {
         native_spacing_hz: 1.0e7,
         workers: 4,
         backend: BackendChoice::Metal,
+        device: Some(&casa_imaging_metal::MetalDriver),
         block: BlockShape::default(),
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
@@ -906,6 +920,7 @@ fn metal_cube_residency_preserves_single_pass_and_enables_svd22_when_fitting() {
         native_spacing_hz: 1.0e7,
         workers: 4,
         backend: BackendChoice::Metal,
+        device: Some(&casa_imaging_metal::MetalDriver),
         block: BlockShape::default(),
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
@@ -978,6 +993,7 @@ fn metal_long_200ch_cube_does_not_split_excessively_for_svd22() {
         native_spacing_hz: 1.0e7,
         workers: 4,
         backend: BackendChoice::Metal,
+        device: Some(&casa_imaging_metal::MetalDriver),
         block: BlockShape::default(),
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
@@ -1083,6 +1099,7 @@ fn cross_hand_half_plane_model_prepare_scratch_charges_pair_lanes() {
             native_spacing_hz: WIDTH_HZ,
             workers,
             backend: BackendChoice::Cpu,
+            device: None,
             block: BlockShape::default(),
             chunk_placements: 1,
             chunk_sets: 1,

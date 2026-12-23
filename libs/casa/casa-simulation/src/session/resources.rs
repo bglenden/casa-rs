@@ -112,7 +112,7 @@ impl SessionResources {
     /// The host's threads or free memory could not be read, or `Metal` was
     /// asked for on a host without a Metal device.
     pub fn from_controls(controls: &ExecutionControls) -> SimulatorResult<Self> {
-        let host = HostResources::detect()
+        let host = casa_imaging::detect_host()
             .map_err(|error| SimulatorError::raised(format!("host resources: {error}")))?;
         Self::on_host(host, controls)
     }

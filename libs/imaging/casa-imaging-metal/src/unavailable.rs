@@ -4,10 +4,11 @@
 use std::convert::Infallible;
 
 use casa_imaging_operator::{
-    AccumulatorLayout, CellLocation, ConvolutionFunctionSet, DeviceFailure, DeviceNativeCells,
-    GridAccumulator, GridBackend, Mode, OperatorError, Placement, PreparedModelGrids, SampleBlock,
-    Work,
+    AccumulatorLayout, CellLocation, ConvolutionFunctionSet, DeviceCapabilities, DeviceFailure,
+    DeviceNativeCells, GridAccumulator, GridBackend, OperatorError, Placement, PreparedModelGrids,
+    SampleBlock, Work,
 };
+pub use casa_imaging_operator::{DeviceTuning as MetalTuning, DirectFillWork, ParallelFor};
 use num_complex::Complex32;
 
 /// Shared Metal device buffers and lookup tables for one kernel set; this
@@ -37,53 +38,6 @@ pub struct CommandToken {
     never: Infallible,
 }
 
-/// Host parallel loop callback: invokes `body(index)` for each `0..count`.
-pub type ParallelFor<'a> = &'a (dyn Fn(usize, &(dyn Fn(usize) + Sync)) + Sync);
-
-/// Runtime specialization and UV-tiling knobs for [`MetalBackend`] (no-op on
-/// hosts without Metal).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MetalTuning {
-    /// Square UV-tile side length in complex cells (`0` disables UV-tiling).
-    pub tile_dim: u32,
-    /// Minimum per-plane active `lo` byte size before UV-tiling activates.
-    pub tile_threshold_bytes: u64,
-    /// Minimum samples in a large-support table bucket before `(table, fine)`
-    /// sub-bucketing (`usize::MAX` disables sub-bucketing).
-    pub fine_bucket_min_len: usize,
-    /// Enable `threadgroup float2` CF-tap caching in `residual` and
-    /// `predict_and_grid_residual`.
-    pub enable_cache_tap: bool,
-    /// Enable 28-`u32`/cell interleaved fixed-point layout for `gpols == 4`,
-    /// `2(+3)`-term separable grids.
-    pub enable_ilv28: bool,
-    /// Enable split `ilv4` (`data`) + `ilv6` (`psf`) cell-interleaved layout.
-    pub enable_ilv46: bool,
-    /// Enable 32-bit `uint` grid addressing when `grid_floats < 2^31`.
-    pub enable_uint_addr: bool,
-    /// Enable symmetric `M=22` Eckart–Young Spheroidal SVD SIMD-group
-    /// cell-major accumulation and GPU 2D post-convolution.
-    pub enable_svd_spheroidal: bool,
-    /// Minimum per-plane tile cell count before `svd22` activates.
-    pub svd_min_cells: usize,
-}
-
-impl Default for MetalTuning {
-    fn default() -> Self {
-        Self {
-            tile_dim: 512,
-            tile_threshold_bytes: 32 * 1024 * 1024,
-            fine_bucket_min_len: 4096,
-            enable_cache_tap: true,
-            enable_ilv28: true,
-            enable_ilv46: true,
-            enable_uint_addr: true,
-            enable_svd_spheroidal: true,
-            svd_min_cells: crate::svd_budget::SVD22_MIN_CELLS,
-        }
-    }
-}
-
 /// Reusable host scratch across [`DirectRingFiller`] dispatches (no-op on
 /// hosts without Metal).
 #[derive(Default)]
@@ -97,36 +51,6 @@ impl DirectFillScratch {
     pub fn new() -> Self {
         Self::default()
     }
-}
-
-/// Target operation for [`MetalBackend::begin_direct_fill`].
-pub enum DirectFillWork<'a> {
-    /// Fused `Mode::Data` and `Mode::Psf` spread into `acc`.
-    DataPsf {
-        /// Destination accumulator.
-        acc: &'a mut GridAccumulator,
-    },
-    /// Single-mode `Mode::Data` or `Mode::Psf` spread into `acc`.
-    Grid {
-        /// Spread mode (`Mode::Data` or `Mode::Psf`).
-        mode: Mode,
-        /// Destination accumulator.
-        acc: &'a mut GridAccumulator,
-    },
-    /// Fused predict-subtract-spread residual (`residual_out == None`).
-    Residual {
-        /// Prepared model grids.
-        model: &'a PreparedModelGrids,
-        /// Destination accumulator.
-        acc: &'a mut GridAccumulator,
-    },
-    /// Fused 2-plane linear-cube residual spread.
-    LinearCubeResidual {
-        /// Single-term prepared model grids.
-        model: &'a PreparedModelGrids,
-        /// Single-term destination accumulator.
-        acc: &'a mut GridAccumulator,
-    },
 }
 
 /// Reserved ring-slot writer for direct worker placement into Metal shared
@@ -326,6 +250,18 @@ impl MetalBackend {
     /// Unreachable: no backend exists on this host.
     #[must_use]
     pub fn with_deferred_grid_completion(self) -> Self {
+        match self.never {}
+    }
+
+    /// Unreachable: no backend exists on this host.
+    #[must_use]
+    pub fn capabilities(&self) -> DeviceCapabilities {
+        match self.never {}
+    }
+
+    /// Unreachable: no backend exists on this host.
+    #[must_use]
+    pub fn tuning(&self) -> MetalTuning {
         match self.never {}
     }
 

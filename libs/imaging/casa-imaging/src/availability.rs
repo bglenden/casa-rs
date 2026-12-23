@@ -10,7 +10,7 @@ use casa_imaging_model::{
     PolarizationCoordinate, ProductKind, ReconstructionAlgorithm, ReconstructionBasis,
     RequiredCapability, SpectralFrameAnchor, SpectralKernel, WeightingScheme,
 };
-use casa_imaging_operator::GridPrecision;
+use casa_imaging_operator::{DeviceAccounting, DeviceCapabilities, GridPrecision};
 use casa_imaging_runtime::HostResources;
 use casa_imaging_runtime::pass::BackendChoice;
 
@@ -149,17 +149,68 @@ pub fn resolve_backend(
     precision: Option<GridPrecision>,
     host: &HostResources,
 ) -> BackendChoice {
+    let caps = crate::default_device_driver()
+        .capabilities()
+        .map(|mut caps| {
+            let host_ws =
+                DeviceCapabilities::from_host_memory(host.available_memory).max_working_set_bytes;
+            if host_ws < caps.max_working_set_bytes {
+                caps.max_working_set_bytes = host_ws;
+            }
+            caps
+        })
+        .unwrap_or_else(|| DeviceCapabilities::from_host_memory(host.available_memory));
+    resolve_backend_with_capabilities(problem, requested, precision, host, Some(caps))
+}
+
+/// As [`resolve_backend`], evaluating capability-driven GPU routing formulas
+/// (such as the multi-domain simultaneous working-set ceiling) against
+/// explicit `capabilities` (`None` falls back to
+/// [`DeviceCapabilities::from_host_memory`]).
+#[must_use]
+pub fn resolve_backend_with_capabilities(
+    problem: &CompiledProblem,
+    requested: BackendRequest,
+    precision: Option<GridPrecision>,
+    host: &HostResources,
+    capabilities: Option<DeviceCapabilities>,
+) -> BackendChoice {
+    let caps =
+        capabilities.unwrap_or_else(|| DeviceCapabilities::from_host_memory(host.available_memory));
     match requested {
         BackendRequest::Cpu => BackendChoice::Cpu,
         BackendRequest::Gpu => BackendChoice::Metal,
         BackendRequest::Auto
-            if gpu_checked(problem)
+            if gpu_checked(problem, caps)
                 && check(problem, BackendChoice::Metal, precision, host).is_ok() =>
         {
             BackendChoice::Metal
         }
         BackendRequest::Auto => BackendChoice::Cpu,
     }
+}
+
+/// Estimated simultaneous device working-set bytes for a multi-domain standard
+/// Stokes I Constant MFS outlier pass: each domain's `1.2×` padded `f32`
+/// primary + compensated rounding-loss grids (data + PSF = `2 × 24 B/cell`)
+/// plus its device ring buffer.
+fn multi_domain_working_set_bytes(problem: &CompiledProblem) -> u64 {
+    const BYTES_PER_CELL_DATA_PSF: u64 = 2 * (8 + 16);
+    let per_domain_ring = crate::default_device_driver().ring_bytes(2);
+    problem
+        .geometry()
+        .domains()
+        .iter()
+        .map(|domain| {
+            let [w, h] = domain.shape().pixels();
+            let padded_w = ((w as u64).saturating_mul(6)).div_ceil(5);
+            let padded_h = ((h as u64).saturating_mul(6)).div_ceil(5);
+            padded_w
+                .saturating_mul(padded_h)
+                .saturating_mul(BYTES_PER_CELL_DATA_PSF)
+                .saturating_add(per_domain_ring)
+        })
+        .fold(0_u64, u64::saturating_add)
 }
 
 /// Whether a T1 law compares this GPU route with the CPU and benchmarks show
@@ -171,12 +222,14 @@ pub fn resolve_backend(
 /// `Constant`/`ChannelLocal`/`Taylor` with optional `MODEL_DATA` writes.
 /// Multi-domain standard Stokes I `Constant` MFS outlier runs (`#822`, and
 /// `g55` call #13 `SNR.MS.MFS-Main` verified CPU-vs-Metal `<= 1.11e-5` peak /
-/// `<= 2.96e-6` NRMS across all 3 domains and `MODEL_DATA`) also route to Metal
+/// `<= 2.96e-6` NRMS across all 3 domains and `MODEL_DATA`) also route to GPU
 /// for `Natural`/`Briggs` weighting and `Hogbom`/`Multiscale` deconvolution
-/// with optional `MODEL_DATA` writes. Single-polarization non-I (`StokesQ`,
-/// `CircularRl`), other outlier runs (including `Dirty`), `AW`/`AWP2`, and
-/// conjugate mosaic beams stay on the CPU under `auto`.
-fn gpu_checked(problem: &CompiledProblem) -> bool {
+/// with optional `MODEL_DATA` writes whenever their simultaneous multi-domain
+/// device working set fits `capabilities.multi_domain_working_set_budget()`.
+/// Single-polarization non-I (`StokesQ`, `CircularRl`), other outlier runs
+/// (including `Dirty`), `AW`/`AWP2`, and conjugate mosaic beams stay on the
+/// CPU under `auto`.
+fn gpu_checked(problem: &CompiledProblem, capabilities: DeviceCapabilities) -> bool {
     use PolarizationCoordinate::{StokesI, StokesQ, StokesU, StokesV};
     use ReconstructionBasis::{ChannelLocal, Constant, Taylor};
 
@@ -224,7 +277,11 @@ fn gpu_checked(problem: &CompiledProblem) -> bool {
             ReconstructionAlgorithm::Hogbom | ReconstructionAlgorithm::Multiscale { .. }
         )
         && !faceted;
-    standard_mfs_outlier && domains >= 2 && coordinates == [StokesI] && allow_writes
+    standard_mfs_outlier
+        && domains >= 2
+        && coordinates == [StokesI]
+        && allow_writes
+        && multi_domain_working_set_bytes(problem) <= capabilities.multi_domain_working_set_budget()
 }
 
 /// Require the installed implementation to run `problem` on `backend` at

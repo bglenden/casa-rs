@@ -785,11 +785,11 @@ def dependency_rules(package: dict, by_name: dict, definitional: set[str]) -> li
                 failures.append(f"{name} depends on objc2-metal outside casa-imaging-metal")
             elif not requires_macos(dependency.get("target") or ""):
                 failures.append("objc2-metal must be behind a macOS target dependency")
-    if name == "casa-imaging-runtime" and not any(
+    if name == "casa-imaging" and not any(
         d["name"] == "casa-imaging-metal" and d["kind"] is None
         and not d["optional"] and d.get("target") is None for d in package["dependencies"]
     ):
-        failures.append("casa-imaging-runtime needs an unconditional casa-imaging-metal dependency")
+        failures.append("casa-imaging needs an unconditional casa-imaging-metal dependency")
     return failures
 
 
@@ -1116,7 +1116,7 @@ def check_workspace_self_test() -> None:
         'use {bare as alias, ::direct}; extern crate named as renamed; use std::{nested::Path, internal};'
     ) == {"used", "bare", "direct", "named", "std"}
 
-    metal = package("casa-imaging-runtime", "libs/imaging/casa-imaging-runtime/Cargo.toml")
+    metal = package("casa-imaging", "libs/imaging/casa-imaging/Cargo.toml")
     metal["dependencies"] = [{
         "name": "casa-imaging-metal", "kind": None, "optional": False,
         "target": 'cfg(target_os = "macos")',

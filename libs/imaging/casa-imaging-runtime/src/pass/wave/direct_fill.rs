@@ -1,24 +1,27 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Direct-to-ring-slot placement for eligible single-owner Metal waves via
-//! `casa_imaging_metal::DirectRingFiller`, bypassing intermediate
+//! Direct-to-ring-slot placement for eligible single-owner GPU waves via
+//! [`casa_imaging_operator::DirectRingLease`], bypassing intermediate
 //! `SampleBuffer` and `LinearCubePair` allocations and duplicate
 //! `GridGeometry::locate` calls.
 
 use std::ops::Range;
 use std::time::Instant;
 
-use casa_imaging_metal::{DirectFillScratch, DirectFillWork, DirectSlice};
-use casa_imaging_operator::{Mode, PlaceStats, SampleBuffer, WeightSlots, Work};
+use casa_imaging_operator::{
+    DeviceDriver, DeviceGridBackend, DirectFillSlice, DirectFillWork, DirectRingLease, Mode,
+    ParallelFor, PlaceStats, SampleBuffer, WeightSlots, Work,
+};
 
-use super::chunk::DIRECT_FILL_MAX_SUB;
 use super::placer::pack_linear_pair;
 use super::{OwnerBackend, Wave};
 use crate::pass::block::row_at;
 use crate::pass::{NativeBlock, PassError, WorkerTeam};
 
 /// Per-wave state and hit-rate counters for direct-to-ring placement.
-pub(super) struct DirectFillState {
-    pub(super) scratch: Option<DirectFillScratch>,
+pub(super) struct DirectFillState<D: DeviceDriver> {
+    pub(super) scratch: Option<D::DirectScratch>,
+    /// Maximum samples per ring slot / staged DMA lease for this backend.
+    pub(super) max_sub: usize,
     /// Per-worker channel-gather buffers used only when reading an in-memory
     /// `CubeWeightStore` during direct fill.
     pub(super) row_weights: Vec<Vec<f32>>,
@@ -29,11 +32,12 @@ pub(super) struct DirectFillState {
     pub(super) skip_reason: Option<&'static str>,
 }
 
-impl DirectFillState {
+impl<D: DeviceDriver> DirectFillState<D> {
     pub(super) fn new(
         skip_reason: Option<&'static str>,
         workers: usize,
         in_memory_cube_channels: usize,
+        max_sub: usize,
     ) -> Self {
         let active = skip_reason.is_none();
         let row_weights = if active && in_memory_cube_channels > 0 {
@@ -44,7 +48,8 @@ impl DirectFillState {
             Vec::new()
         };
         Self {
-            scratch: active.then(DirectFillScratch::new),
+            scratch: active.then(D::DirectScratch::default),
+            max_sub,
             row_weights,
             place_stats: PlaceStats::default(),
             samples: 0,
@@ -71,30 +76,29 @@ impl DirectFillState {
 }
 
 /// Partition `remaining` rows into one direct-fill ring batch bounded by
-/// [`DIRECT_FILL_MAX_SUB`], returning `(batch_rows, slice_count, capacity)`
-/// such that every slice receives at most `capacity / slice_count` worst-case
-/// placements (`rows_per_slice * row_cap`).
+/// `max_sub`, returning `(batch_rows, slice_count, capacity)` such that every
+/// slice receives at most `capacity / slice_count` worst-case placements
+/// (`rows_per_slice * row_cap`).
 pub(super) fn direct_fill_batch_plan(
     remaining: usize,
     workers: usize,
     row_cap: usize,
+    max_sub: usize,
 ) -> (usize, usize, usize) {
-    debug_assert!(remaining > 0 && workers > 0 && row_cap > 0);
-    let max_slices = (DIRECT_FILL_MAX_SUB / row_cap)
-        .clamp(1, workers)
-        .min(remaining);
-    let rows_per_slice_cap = (DIRECT_FILL_MAX_SUB / max_slices) / row_cap;
+    debug_assert!(remaining > 0 && workers > 0 && row_cap > 0 && max_sub >= row_cap);
+    let max_slices = (max_sub / row_cap).clamp(1, workers).min(remaining);
+    let rows_per_slice_cap = (max_sub / max_slices) / row_cap;
     let batch_rows = remaining.min(max_slices * rows_per_slice_cap);
     let slice_count = max_slices.min(batch_rows);
     let rows_per_slice = batch_rows.div_ceil(slice_count);
     let capacity = slice_count * rows_per_slice * row_cap;
-    debug_assert!(capacity <= DIRECT_FILL_MAX_SUB);
+    debug_assert!(capacity <= max_sub);
     debug_assert!(batch_rows > 0 && slice_count > 0);
     (batch_rows, slice_count, capacity)
 }
 
-struct SliceTask<'s, 'w> {
-    slice: DirectSlice<'s>,
+struct SliceTask<'w, S: DirectFillSlice> {
+    slice: S,
     row_weights: Option<&'w mut Vec<f32>>,
     range: Range<usize>,
     result: Result<(u64, u64, PlaceStats), PassError>,
@@ -116,7 +120,10 @@ struct DirectSliceContext<'a, 'p> {
     channels: usize,
 }
 
-fn fill_slice_task(ctx: &DirectSliceContext<'_, '_>, task: &mut SliceTask<'_, '_>) {
+fn fill_slice_task<S: DirectFillSlice>(
+    ctx: &DirectSliceContext<'_, '_>,
+    task: &mut SliceTask<'_, S>,
+) {
     let mut local_stats = PlaceStats::default();
     let mut local_placed = 0_u64;
     let mut local_written = 0_u64;
@@ -236,13 +243,13 @@ enum BatchOutcome {
     Declined,
 }
 
-impl<'w, 'm, 'p> Wave<'w, 'm, 'p>
+impl<'w, 'm, 'p, D: DeviceDriver> Wave<'w, 'm, 'p, D>
 where
     'p: 'm,
 {
-    /// Place and dispatch `block` straight into Metal's ring slots using
-    /// `DirectRingFiller`, falling back transparently if the backend declines
-    /// a batch.
+    /// Place and dispatch `block` straight into device ring slots or staged
+    /// DMA leases using [`DirectRingLease`], falling back transparently if the
+    /// backend declines a batch.
     pub(super) fn consume_direct_fill(
         &mut self,
         block: &NativeBlock,
@@ -260,10 +267,11 @@ where
                 .resampler
                 .model_planes(self.planes, self.pass.native_spacing_hz)
         });
+        let max_sub = self.direct_fill.max_sub;
         let mut start = 0usize;
         while start < rows {
             let (batch_rows, slice_count, capacity) =
-                direct_fill_batch_plan(rows - start, workers, self.shape.row);
+                direct_fill_batch_plan(rows - start, workers, self.shape.row, max_sub);
             let end = start + batch_rows;
             let outcome = self.fill_direct_batch(
                 block,
@@ -368,7 +376,7 @@ where
         };
         let slices = filler.slices_mut(slice_count, &mut scratch);
         let row_weights_pool = &mut self.direct_fill.row_weights;
-        let mut tasks: Vec<SliceTask<'_, '_>> = if row_weights_pool.len() >= slice_count {
+        let mut tasks: Vec<SliceTask<'_, _>> = if row_weights_pool.len() >= slice_count {
             slices
                 .into_iter()
                 .zip(row_weights_pool[..slice_count].iter_mut())
@@ -578,7 +586,7 @@ where
                 Ok::<_, ()>(())
             });
         };
-        let parallel: Option<casa_imaging_metal::ParallelFor<'_>> =
+        let parallel: Option<ParallelFor<'_>> =
             (team.workers() > 1 && team.waits_off_team()).then_some(&parallel_body);
         let parts = [sample_block];
         match (
@@ -646,15 +654,66 @@ mod tests {
     use casa_core::Correlation;
     use casa_imaging_model::PolarizationCoordinate;
     use casa_imaging_operator::{
-        Basis, GridGeometry, GridPadding, GridPrecision, ImageExtent, MeasurementOperator, ModeSet,
+        AccumulatorLayout, Basis, ConvolutionFunctionSet, DeviceAccounting, DeviceCapabilities,
+        GridGeometry, GridPadding, GridPrecision, ImageExtent, MeasurementOperator, ModeSet,
         PaddingFactor, PolarizationRouting, RowSpectrum, SpectralAxis, SpectralKernel,
         SpectralResampler, Spheroidal,
     };
 
-    use super::{DIRECT_FILL_MAX_SUB, direct_fill_batch_plan};
+    use super::direct_fill_batch_plan;
     use crate::pass::wave::chunk::{ChunkShape, chunks};
     use crate::pass::wave::{chunk_bytes, direct_fill_skip_reason};
     use crate::pass::{BackendChoice, BlockShape, CHUNK_PLACEMENTS, Partition, PassDomain};
+
+    const M4_MAX_SUB: usize = DeviceCapabilities::APPLE_M4_REFERENCE.max_sub_samples;
+
+    struct M4TestAccounting;
+
+    impl DeviceAccounting for M4TestAccounting {
+        fn capabilities(&self) -> Option<DeviceCapabilities> {
+            Some(DeviceCapabilities::APPLE_M4_REFERENCE)
+        }
+        fn kernel_bytes(&self, _: &dyn ConvolutionFunctionSet) -> u64 {
+            0
+        }
+        fn ring_bytes(&self, _: usize) -> u64 {
+            0
+        }
+        fn batch_bytes(&self, _: usize, _: usize) -> u64 {
+            0
+        }
+        fn accumulator_extra_bytes(&self, _: &AccumulatorLayout) -> u64 {
+            0
+        }
+        fn svd_extra_bytes(&self, _: &dyn ConvolutionFunctionSet, _: &AccumulatorLayout) -> u64 {
+            0
+        }
+        fn svd_model_extra_bytes(
+            &self,
+            _: &dyn ConvolutionFunctionSet,
+            _: &AccumulatorLayout,
+            _: &AccumulatorLayout,
+        ) -> u64 {
+            0
+        }
+        fn noise_bytes(&self, _: usize, _: usize) -> u64 {
+            0
+        }
+        fn direct_fill_scratch_bytes(
+            &self,
+            grid_shape: [usize; 2],
+            planes: usize,
+            gpols: usize,
+            terms: usize,
+            workers: usize,
+        ) -> u64 {
+            let [nx, ny] = grid_shape;
+            let words = (nx.div_ceil(128) * (ny + 1).div_ceil(128)).div_ceil(64);
+            let blocks = planes.max(1) * gpols * terms;
+            let per_state = planes.max(1) * (24 + words * 8 + 4) + blocks * 16;
+            ((workers.max(1) + 1) * per_state + 2048) as u64
+        }
+    }
 
     fn iquv_op(image: usize, planes: u32) -> (MeasurementOperator, SpectralResampler) {
         let axis = SpectralAxis::new(1.0e9 + 3.0e5, 4.0e5, planes).expect("axis");
@@ -700,10 +759,10 @@ mod tests {
             for row_cap in [1, 3, 16, 64, 128, 1024, 4096, 16_384, 32_768, 65_536] {
                 for remaining in [1, 2, 5, workers, workers + 1, 1000, 1001] {
                     let (batch_rows, slice_count, capacity) =
-                        direct_fill_batch_plan(remaining, workers, row_cap);
+                        direct_fill_batch_plan(remaining, workers, row_cap, M4_MAX_SUB);
                     assert!(batch_rows >= 1 && batch_rows <= remaining);
                     assert!(slice_count >= 1 && slice_count <= workers.min(batch_rows));
-                    assert!(capacity <= DIRECT_FILL_MAX_SUB);
+                    assert!(capacity <= M4_MAX_SUB);
                     assert_eq!(capacity % slice_count, 0);
                     let slice_cap = capacity / slice_count;
                     for i in 0..slice_count {
@@ -775,143 +834,142 @@ mod tests {
             weight: false,
         };
         let huge_block = BlockShape {
-            spectrum: RowSpectrum::evenly_spaced(DIRECT_FILL_MAX_SUB + 1),
+            spectrum: RowSpectrum::evenly_spaced(M4_MAX_SUB + 1),
             ..block
         };
         let empty_block = BlockShape {
             spectrum: RowSpectrum::evenly_spaced(0),
             ..block
         };
-        let cases = [
-            (
-                &single[..],
-                BackendChoice::Metal,
-                d,
-                true,
-                false,
-                false,
-                true,
-                block,
-                None,
-            ),
-            (
-                &single[..],
-                BackendChoice::Cpu,
-                d,
-                true,
-                false,
-                false,
-                true,
-                block,
-                Some("cpu_backend"),
-            ),
-            (
-                &multi[..],
-                BackendChoice::Metal,
-                d,
-                true,
-                false,
-                false,
-                true,
-                block,
-                Some("multi_owner"),
-            ),
-            (
-                &single[..],
-                BackendChoice::Metal,
-                ModeSet::ALL,
-                false,
-                false,
-                false,
-                false,
-                block,
-                Some("weight_mode"),
-            ),
-            (
-                &single[..],
-                BackendChoice::Metal,
-                d,
-                true,
-                false,
-                true,
-                false,
-                block,
-                Some("writes_predictions"),
-            ),
-            (
-                &single[..],
-                BackendChoice::Metal,
-                d,
-                true,
-                true,
-                false,
-                false,
-                block,
-                Some("native_residuals"),
-            ),
-            (
-                &single[..],
-                BackendChoice::Metal,
-                ModeSet::DATA_PSF,
-                true,
-                false,
-                false,
-                true,
-                block,
-                Some("model_with_psf"),
-            ),
-            (
-                &single[..],
-                BackendChoice::Metal,
-                no_modes,
-                false,
-                false,
-                false,
-                false,
-                block,
-                Some("no_modes"),
-            ),
-            (
-                &single[..],
-                BackendChoice::Metal,
-                d,
-                true,
-                false,
-                false,
-                true,
-                huge_block,
-                Some("row_gt_max_sub"),
-            ),
-            (
-                &single[..],
-                BackendChoice::Metal,
-                d,
-                true,
-                false,
-                false,
-                true,
-                empty_block,
-                Some("empty_row"),
-            ),
-        ];
-        for (domains, backend, modes, with_model, native_res, writes_pred, fused, blk, expected) in
-            cases
-        {
-            assert_eq!(
-                direct_fill_skip_reason(
-                    domains,
-                    backend,
-                    modes,
-                    8,
-                    with_model,
-                    native_res,
-                    writes_pred,
-                    fused,
-                    blk,
-                ),
-                expected
-            );
-        }
+        let m4: &dyn DeviceAccounting = &M4TestAccounting;
+        let check =
+            |domains, backend, modes, with_model, native_res, writes_pred, fused, blk, expected| {
+                assert_eq!(
+                    direct_fill_skip_reason(
+                        domains,
+                        backend,
+                        modes,
+                        8,
+                        with_model,
+                        native_res,
+                        writes_pred,
+                        fused,
+                        blk,
+                        Some(m4),
+                    ),
+                    expected
+                );
+            };
+        check(
+            &single,
+            BackendChoice::Metal,
+            d,
+            true,
+            false,
+            false,
+            true,
+            block,
+            None,
+        );
+        check(
+            &single,
+            BackendChoice::Cpu,
+            d,
+            true,
+            false,
+            false,
+            true,
+            block,
+            Some("cpu_backend"),
+        );
+        check(
+            &multi,
+            BackendChoice::Metal,
+            d,
+            true,
+            false,
+            false,
+            true,
+            block,
+            Some("multi_owner"),
+        );
+        check(
+            &single,
+            BackendChoice::Metal,
+            ModeSet::ALL,
+            false,
+            false,
+            false,
+            false,
+            block,
+            Some("weight_mode"),
+        );
+        check(
+            &single,
+            BackendChoice::Metal,
+            d,
+            true,
+            false,
+            true,
+            false,
+            block,
+            Some("writes_predictions"),
+        );
+        check(
+            &single,
+            BackendChoice::Metal,
+            d,
+            true,
+            true,
+            false,
+            false,
+            block,
+            Some("native_residuals"),
+        );
+        check(
+            &single,
+            BackendChoice::Metal,
+            ModeSet::DATA_PSF,
+            true,
+            false,
+            false,
+            true,
+            block,
+            Some("model_with_psf"),
+        );
+        check(
+            &single,
+            BackendChoice::Metal,
+            no_modes,
+            false,
+            false,
+            false,
+            false,
+            block,
+            Some("no_modes"),
+        );
+        check(
+            &single,
+            BackendChoice::Metal,
+            d,
+            true,
+            false,
+            false,
+            true,
+            huge_block,
+            Some("row_gt_max_sub"),
+        );
+        check(
+            &single,
+            BackendChoice::Metal,
+            d,
+            true,
+            false,
+            false,
+            true,
+            empty_block,
+            Some("empty_row"),
+        );
 
         let full_block = BlockShape {
             rows: 8192,
@@ -928,6 +986,7 @@ mod tests {
             false,
             1.0e5,
             CHUNK_PLACEMENTS,
+            Some(m4),
         );
         // Compare against exact single-owner SampleBuffer + LinearCubePair chunk pool.
         let count = chunks(4);
@@ -969,6 +1028,7 @@ mod tests {
             correlations: 2,
             domains: 1,
         };
+        let m4: &dyn DeviceAccounting = &M4TestAccounting;
         for modes in [ModeSet::DATA_PSF, ModeSet::DATA] {
             assert_eq!(
                 direct_fill_skip_reason(
@@ -980,7 +1040,8 @@ mod tests {
                     false,
                     false,
                     false,
-                    mg_block
+                    mg_block,
+                    Some(m4),
                 ),
                 Some("small_accumulator"),
                 "mg0414-like 341-ch direct_uniform {modes:?} must fall back to SampleBuffer"
@@ -1011,7 +1072,8 @@ mod tests {
                     false,
                     false,
                     false,
-                    c64_block
+                    c64_block,
+                    Some(m4),
                 ),
                 Some("small_accumulator"),
                 "3c75 #48/#52-like Stokes I {modes:?} must fall back to SampleBuffer"
@@ -1038,7 +1100,8 @@ mod tests {
                 BlockShape {
                     correlations: 4,
                     ..c64_block
-                }
+                },
+                Some(m4),
             ),
             Some("small_accumulator")
         );
@@ -1099,7 +1162,8 @@ mod tests {
                 BlockShape {
                     correlations: 4,
                     ..c64_block
-                }
+                },
+                Some(m4),
             ),
             None,
             "large Stokes IQUV Taylor accumulator stays on DirectRingFiller"

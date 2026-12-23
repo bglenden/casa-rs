@@ -22,7 +22,8 @@
    "observation",
    "reconstruction",
    "product",
-   "execution"
+   "execution",
+   "backend"
   ],
   "science": [],
   "observation": [
@@ -39,8 +40,7 @@
    "science",
    "observation",
    "reconstruction",
-   "product",
-   "backend"
+   "product"
   ],
   "backend": [
    "science",
@@ -102,7 +102,6 @@
   ],
   "casa-imaging-runtime": [
    "casa-imaging-deconvolution",
-   "casa-imaging-metal",
    "casa-imaging-model",
    "casa-imaging-operator",
    "casa-imaging-products",
@@ -119,6 +118,7 @@
    "casa-imageanalysis",
    "casa-images",
    "casa-imaging-deconvolution",
+   "casa-imaging-metal",
    "casa-imaging-model",
    "casa-imaging-operator",
    "casa-imaging-products",
@@ -257,6 +257,18 @@
     ".rs"
    ],
    "regex": "(?m)^\\s*(?:pub\\s+)?(?:use|extern\\s+crate)\\s+(?:ash|cuda|cudarc|metal|objc2_metal|opencl|vulkano|wgpu)\\b|\\b(?:ash|cudarc|objc2_metal|vulkano|wgpu)::|\\b(?:MTLCreateSystemDefaultDevice|MTLCopyAllDevices)\\s*\\(",
+   "grandfathered": []
+  },
+  {
+   "id": "no-metal-in-imaging-runtime",
+   "message": "casa-imaging-runtime must remain backend-agnostic and talk to GPU backends solely through casa-imaging-operator's portability seam (#2840)",
+   "roots": [
+    "libs/imaging/casa-imaging-runtime/src"
+   ],
+   "extensions": [
+    ".rs"
+   ],
+   "regex": "\\bcasa_imaging_metal\\b",
    "grandfathered": []
   },
   {

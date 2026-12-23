@@ -17,7 +17,7 @@ use super::svd_grid::SVD22_MODES;
 use super::{Kernel, MetalBackend};
 use crate::device::Buffer;
 use crate::records::Params;
-use crate::svd_budget::{SVD22_MODEL_BYTES_CAP, SVD22_MODEL_MAX_GRID_Z};
+use crate::svd_budget::SVD22_MODEL_MAX_GRID_Z;
 
 const TAPS: u32 = SPHEROIDAL_SUPPORT as u32;
 /// Output tile dimensions of `pre_convolve_svd22_model` in `kernels.metal`.
@@ -166,7 +166,8 @@ impl MetalBackend {
         let over_admitted = self
             .svd_budget
             .is_some_and(|budget| active_svd_grid_bytes.saturating_add(bytes) > budget);
-        if bytes > SVD22_MODEL_BYTES_CAP || bytes > max_buf || over_ws || over_admitted {
+        let model_cap = self.device.capabilities.svd_memory_caps().model_cap;
+        if bytes > model_cap || bytes > max_buf || over_ws || over_admitted {
             tracing::info!(
                 planes,
                 model_shape = ?params.model_shape,
