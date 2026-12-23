@@ -580,6 +580,12 @@ pub(crate) fn jyperk_url() -> Option<String> {
     std::env::var("JYPERKDB_URL").ok()
 }
 
+pub(crate) fn vla_antpos_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("CASA_RS_VLA_ANTPOS_DIR")
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
 #[cfg(test)]
 mod casa_tests;
 #[cfg(test)]

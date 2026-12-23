@@ -175,3 +175,20 @@ explicit antenna configuration path to simulation tasks or copy `alma/simmos`
 from the
 [CASA runtime data archives](https://casa.nrao.edu/download/casaconfig/data/)
 into the measures data root.
+
+## Offline VLA antenna-position baseline archive
+
+Automatic VLA antenna-position lookup (`gencal(caltype="antpos")` with an empty
+`antenna`) normally queries the NRAO baseline-correction web archive
+(`evlais_blines.cgi`) for every year from 2010 through the current year. To run
+offline or during NRAO outages, point `CASA_RS_VLA_ANTPOS_DIR` at a local
+directory containing contiguous yearly archive snapshots (`2010.htm`,
+`2011.htm`, ...; `.htm`, `.html`, or `.txt` files):
+
+```bash
+export CASA_RS_VLA_ANTPOS_DIR=/path/to/vla-blines
+```
+
+When set, `casa-rs` reads the local yearly files without making network requests
+and reports an error if the directory is unreadable, missing a year, or stops
+before the observation's year.
