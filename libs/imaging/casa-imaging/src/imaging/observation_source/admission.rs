@@ -3,12 +3,14 @@
 //! and the charge of everything the source and the passes' blocks hold,
 //! admitted before the run opens the source.
 
+use std::sync::Arc;
+
 use casa_imaging_model::{
     CompiledProblem, GeometryPlan, MsColumnKind, SpectralKernel, WeightColumn,
 };
 use casa_imaging_runtime::pass::{
-    BlockShape, DomainProjection, NativeRowHeader, OVERLAPPED_BLOCKS, RowSamples,
-    chunk_bytes_per_row, source_block_bytes,
+    BlockShape, CompactBlockLayout, CompactBlockPayload, DomainProjection, NativeRowHeader,
+    OVERLAPPED_BLOCKS, RowSamples, chunk_bytes_per_row, source_block_bytes_for_layout,
 };
 use casa_imaging_runtime::{
     Admitted, BOOTSTRAP_SOURCE_BYTES, Demand, HostResources, ResourcePolicy, admit_owned,
@@ -49,11 +51,11 @@ pub(crate) struct CachePlan {
 
 /// How the batch route's traversals divide each partition: whole times
 /// per batch, and the most samples one batch holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Batching {
     /// Per store, per selected partition.
     times_per_batch: Vec<Vec<usize>>,
-    rows: usize,
+    block_layout: CompactBlockLayout,
     survey_bytes: usize,
     decode_lanes: usize,
     cache_plan: CachePlan,
@@ -66,10 +68,10 @@ impl Batching {
         self.times_per_batch[store][index]
     }
 
-    /// The most samples (padding included) one batch holds: the passes'
-    /// block rows.
-    pub(super) fn rows(&self) -> usize {
-        self.rows
+    /// Exact compact allocation layout admitted for this route's streaming
+    /// blocks.
+    pub(super) fn block_layout(&self) -> CompactBlockLayout {
+        self.block_layout
     }
 
     /// The most bytes one batch of the payload-free survey and its decode
@@ -238,10 +240,27 @@ pub(crate) fn admit_batches(
         .unwrap_or(0)
         + geometry_per_row
         + 1;
-    let passes = |rows: usize| source_block_bytes(BlockShape { rows, ..layout });
+    let (channel_constant_weights, separate_prediction_flags) = block_layout_flags(problem, stores);
+    let min_baselines = costs
+        .iter()
+        .map(|cost| cost.baselines)
+        .min()
+        .unwrap_or(1)
+        .max(1);
+    let passes_for = |rows: usize, max_spectra: usize| {
+        source_block_bytes_for_layout(CompactBlockLayout {
+            shape: BlockShape { rows, ..layout },
+            max_spectra,
+            channel_constant_weights,
+            separate_prediction_flags,
+        })
+    };
     let workers = policy.cores(host).streaming_workers;
-    let passes_per_row = passes(1) - passes(0) + chunk_bytes_per_row(layout, row, workers);
     let minimum_rows = costs.iter().map(|cost| cost.baselines).max().unwrap_or(1);
+    let passes_per_row = (passes_for(minimum_rows, minimum_rows.div_ceil(min_baselines))
+        - passes_for(0, 0))
+    .div_ceil(minimum_rows as u64)
+        + chunk_bytes_per_row(layout, row, workers);
     let io_staging_bytes = costs
         .iter()
         .map(|cost| cost.io_staging_bytes)
@@ -297,22 +316,7 @@ pub(crate) fn admit_batches(
         .unwrap_or(0)
         .max(SURVEY_BATCH_BYTES);
     let linear = problem.science().spectral().sampling().kernel() == SpectralKernel::Linear;
-    let mut keys = 0;
-    let mut kept = 0;
-    let mut pointing = 0;
-    let mut max_fields = 0;
-    for (store, costs) in stores.iter().zip(&store_costs) {
-        let store_keys = costs.iter().map(|cost| cost.times).sum::<usize>();
-        keys += store_keys;
-        max_fields = max_fields.max(store.observation.catalogue().fields.len());
-        kept += store.plan.cache_bound(store_keys)
-            + store.selection.predicate_bytes()
-            + survey::retained_bytes(store.selection, linear);
-        if store.plan.reads_pointing() {
-            pointing += store.pointing_budget;
-        }
-    }
-    kept += max_fields * size_of::<u64>();
+    let (keys, kept, pointing, max_fields) = retained_store_state(stores, &store_costs, linear);
     let geometry = stores
         .iter()
         .map(|store| store.plan.geometry_bytes(rows, longest, widest))
@@ -338,7 +342,18 @@ pub(crate) fn admit_batches(
         .map(|(cost, times)| max_chunks_in_batch(*times, cost.natural_times, cost.times))
         .max()
         .unwrap_or(1);
-    let remaining = free.saturating_sub((base_source as u64).saturating_add(passes(rows)));
+    let block_layout = CompactBlockLayout {
+        shape: BlockShape { rows, ..layout },
+        max_spectra: if rows == 0 {
+            0
+        } else {
+            longest.min(rows).max(1)
+        },
+        channel_constant_weights,
+        separate_prediction_flags,
+    };
+    let pass_bytes = source_block_bytes_for_layout(block_layout);
+    let remaining = free.saturating_sub((base_source as u64).saturating_add(pass_bytes));
     let (decode_lanes, extra_decode_staging) =
         select_decode_lanes(lane_bytes, workers, max_chunks, quarter, remaining);
     let estimated_cache_bytes = estimate_cache_bytes(problem, stores, &batches, layout.domains);
@@ -354,7 +369,7 @@ pub(crate) fn admit_batches(
     tracing::info!(
         rows_per_block = rows,
         source_bytes = source,
-        pass_bytes = passes(rows),
+        pass_bytes,
         pointing_bytes = pointing,
         survey_bytes,
         io_staging_bytes,
@@ -366,7 +381,7 @@ pub(crate) fn admit_batches(
         partial_cache_allowed = partial_allowed,
         "observation-batch source plan"
     );
-    let memory = (source as u64).saturating_add(passes(rows));
+    let memory = (source as u64).saturating_add(pass_bytes);
     let reservation = admit_owned(
         host,
         policy,
@@ -386,13 +401,53 @@ pub(crate) fn admit_batches(
     Ok(Admitted {
         value: Batching {
             times_per_batch,
-            rows,
+            block_layout,
             survey_bytes,
             decode_lanes,
             cache_plan,
         },
         reservation,
     })
+}
+
+fn block_layout_flags(problem: &CompiledProblem, stores: &[StoreBatches<'_>]) -> (bool, bool) {
+    let channel_constant_weights = !stores.is_empty()
+        && (0..stores.len()).all(|store_index| {
+            problem
+                .observation()
+                .sources()
+                .get(store_index)
+                .is_some_and(|src| src.columns().weights() == WeightColumn::Weight)
+        });
+    let separate_prediction_flags = stores.iter().any(|store| {
+        store
+            .selection
+            .partitions
+            .iter()
+            .any(|partition| partition.prediction_channels.is_some())
+    });
+    (channel_constant_weights, separate_prediction_flags)
+}
+
+fn retained_store_state(
+    stores: &[StoreBatches<'_>],
+    store_costs: &[Vec<PartitionCost>],
+    linear: bool,
+) -> (usize, usize, usize, usize) {
+    let (mut keys, mut kept, mut pointing, mut max_fields) = (0, 0, 0, 0);
+    for (store, costs) in stores.iter().zip(store_costs) {
+        let store_keys = costs.iter().map(|cost| cost.times).sum::<usize>();
+        keys += store_keys;
+        max_fields = max_fields.max(store.observation.catalogue().fields.len());
+        kept += store.plan.cache_bound(store_keys)
+            + store.selection.predicate_bytes()
+            + survey::retained_bytes(store.selection, linear);
+        if store.plan.reads_pointing() {
+            pointing += store.pointing_budget;
+        }
+    }
+    kept += max_fields * size_of::<u64>();
+    (keys, kept, pointing, max_fields)
 }
 
 fn align_times_per_batch(raw: usize, natural_times: usize, decode_lane_bytes: usize) -> usize {
@@ -576,6 +631,7 @@ pub(super) fn compact_partition_upper_bound(
         cells_per_row.saturating_mul(size_of::<f32>() as u64)
     };
     let per_row = (size_of::<NativeRowHeader>() as u64)
+        .saturating_add(2 * size_of::<u32>() as u64)
         .saturating_add((domains as u64).saturating_mul(size_of::<DomainProjection>() as u64))
         .saturating_add(cells_per_row.saturating_mul(size_of::<Complex32>() as u64))
         .saturating_add(weight_bytes_per_row);
@@ -588,12 +644,10 @@ pub(super) fn compact_partition_upper_bound(
     } else {
         blocks
     };
-    let freq_bytes = freq_runs.saturating_mul(
-        ch.saturating_mul(size_of::<f64>() as u64)
-            .saturating_add(size_of::<u32>() as u64),
-    );
+    let freq_bytes = freq_runs.saturating_mul(ch.saturating_mul(size_of::<f64>() as u64));
     let block_meta = blocks.saturating_mul(
-        (2 * size_of::<super::cache::CompactBlock>() as u64)
+        (CompactBlockPayload::arc_overhead() as u64)
+            .saturating_add(2 * size_of::<Arc<CompactBlockPayload>>() as u64)
             .saturating_add(ch.saturating_mul(size_of::<u32>() as u64))
             .saturating_add(corr.saturating_mul(size_of::<u32>() as u64)),
     );

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use std::hint::black_box;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use casa_core::Correlation::{LL, LR, RL, RR};
-use casa_imaging_model::PolarizationCoordinate::{StokesI, StokesQ, StokesU, StokesV};
+use casa_imaging_model::PolarizationCoordinate::{CircularRr, StokesI, StokesQ, StokesU, StokesV};
 use num_complex::Complex64;
 
 use super::super::weights::{cube_source_channel, sample_weight};
@@ -14,7 +15,9 @@ use crate::convolution::RowContext;
 use crate::geometry::{GridGeometry, GridPadding, ImageExtent, PaddingFactor};
 use crate::operator::Basis;
 use crate::polarization::PolarizationRouting;
+use crate::sample::SampleBuffer;
 use crate::spheroidal::Spheroidal;
+use crate::weighting::{DensityCellRule, DensityGrid, DensityGridShape};
 use crate::{GridPrecision, SpectralKernel, WeightSlots};
 
 fn make_op(planes: u32, npol: usize) -> MeasurementOperator {
@@ -27,11 +30,12 @@ fn make_op(planes: u32, npol: usize) -> MeasurementOperator {
         GridPadding::CasaComposite(PaddingFactor::TCLEAN),
     )
     .unwrap();
-    let pol = if npol == 4 {
-        PolarizationRouting::compile(&[RR, RL, LR, LL], &[StokesI, StokesQ, StokesU, StokesV])
-            .unwrap()
-    } else {
-        PolarizationRouting::compile(&[RR, LL], &[StokesI, StokesQ]).unwrap()
+    let pol = match npol {
+        1 => PolarizationRouting::compile(&[RR], &[CircularRr]).unwrap(),
+        2 => PolarizationRouting::compile(&[RR, LL], &[StokesI, StokesQ]).unwrap(),
+        4 => PolarizationRouting::compile(&[RR, RL, LR, LL], &[StokesI, StokesQ, StokesU, StokesV])
+            .unwrap(),
+        _ => unreachable!("unsupported test npol {npol}"),
     };
     let cf = Box::new(Spheroidal::new(&g, &pol));
     MeasurementOperator::new(
@@ -257,8 +261,8 @@ fn linear_fast_matches_scalar_bitwise_and_handles_fallbacks() {
         frequencies_hz: &freqs,
         selection_centres_hz: None,
         values: &values,
-        weights: &weights,
-        flags: &flags,
+        weights: super::super::RowWeights::Full(&weights),
+        flags: super::super::RowFlags::Bool(&flags),
         row_flag: false,
         context: row_ctx(),
     };
@@ -269,8 +273,8 @@ fn linear_fast_matches_scalar_bitwise_and_handles_fallbacks() {
         frequencies_hz: &freqs[8..56],
         selection_centres_hz: Some([freqs[0], freqs[1]]),
         values: &values[8 * 4..56 * 4],
-        weights: &weights[8 * 4..56 * 4],
-        flags: &flags[8 * 4..56 * 4],
+        weights: super::super::RowWeights::Full(&weights[8 * 4..56 * 4]),
+        flags: super::super::RowFlags::Bool(&flags[8 * 4..56 * 4]),
         ..row
     };
     check_case(&op, &res, &nat_wt, &sub_row, Some(&stored[8..56]), true);
@@ -281,7 +285,7 @@ fn linear_fast_matches_scalar_bitwise_and_handles_fallbacks() {
     let res_fine = SpectralResampler::channel_local(ax_fine, SpectralKernel::Linear);
     check_case(&op_fine, &res_fine, &nat_wt, &row, Some(&stored), true);
     check_case(&op_fine, &res_fine, &nat_wt, &row, None, true);
-    // Fallbacks: phase shift, descending frequencies, npol=2.
+    // Fallbacks: phase shift, descending frequencies.
     let phased = NativeRow {
         phase_shift_m: 0.025,
         ..row
@@ -293,20 +297,190 @@ fn linear_fast_matches_scalar_bitwise_and_handles_fallbacks() {
         ..row
     };
     check_case(&op, &res, &nat_wt, &desc, Some(&stored), false);
-    let op2 = make_op(8, 2);
-    let row2 = NativeRow {
-        values: &values[..nch * 2],
-        weights: &weights[..nch * 2],
-        flags: &flags[..nch * 2],
-        ..row
-    };
-    check_case(&op2, &res, &nat_wt, &row2, Some(&stored), false);
+    // npol=1 and npol=2 now take the fast path bitwise across stored & natural.
+    for npol in [1usize, 2] {
+        let op_p = make_op(8, npol);
+        let row_p = NativeRow {
+            values: &values[..nch * npol],
+            weights: super::super::RowWeights::Full(&weights[..nch * npol]),
+            flags: super::super::RowFlags::Bool(&flags[..nch * npol]),
+            ..row
+        };
+        check_case(&op_p, &res, &nat_wt, &row_p, Some(&stored), true);
+        check_case(&op_p, &res, &nat_wt, &row_p, None, true);
+        // Descending and gapped channels match scalar reference bitwise.
+        let desc_p = NativeRow {
+            frequencies_hz: &desc_freqs,
+            ..row_p
+        };
+        check_case(&op_p, &res, &nat_wt, &desc_p, Some(&stored), false);
+        let mut gapped_freqs = Vec::new();
+        let mut gapped_vals = Vec::new();
+        let mut gapped_wts = Vec::new();
+        let mut gapped_fl = Vec::new();
+        let mut gapped_st = Vec::new();
+        for c in (0..nch).filter(|c| !(16..24).contains(c) && *c != 41) {
+            gapped_freqs.push(freqs[c]);
+            gapped_vals.extend_from_slice(&values[c * npol..(c + 1) * npol]);
+            gapped_wts.extend_from_slice(&weights[c * npol..(c + 1) * npol]);
+            gapped_fl.extend_from_slice(&flags[c * npol..(c + 1) * npol]);
+            gapped_st.push(stored[c]);
+        }
+        let gapped_p = NativeRow {
+            frequencies_hz: &gapped_freqs,
+            values: &gapped_vals,
+            weights: super::super::RowWeights::Full(&gapped_wts),
+            flags: super::super::RowFlags::Bool(&gapped_fl),
+            ..row_p
+        };
+        check_case(&op_p, &res, &nat_wt, &gapped_p, Some(&gapped_st), true);
+        check_case(&op_p, &res, &nat_wt, &gapped_p, None, true);
+    }
     // Off-grid UVW drops cleanly.
     let off = NativeRow {
         uvw_m: [1.0e9, 0.0, 0.0],
         ..row
     };
     check_case(&op, &res, &nat_wt, &off, Some(&stored), true);
+}
+
+#[test]
+fn linear_fast_promotes_cube_density_direct_cache_for_npol_1_2_4() {
+    let ax = SpectralAxis::new(2.551e9, 1.28e8, 8).unwrap();
+    let res = SpectralResampler::channel_local(ax, SpectralKernel::Linear);
+    let nch = 64usize;
+    let freqs: Vec<f64> = (0..nch).map(|c| 2.488e9 + c as f64 * 2.0e6).collect();
+    for npol in [1usize, 2, 4] {
+        let op = make_op(8, npol);
+        let values: Vec<Complex32> = (0..nch * npol)
+            .map(|i| Complex32::new((i as f32 * 0.17).sin(), -(i as f32 * 0.23).cos()))
+            .collect();
+        let weights: Vec<f32> = (0..nch * npol)
+            .map(|i| 0.75 + (i % 5) as f32 * 0.2)
+            .collect();
+        let mut flags = vec![false; nch * npol];
+        flags[5 * npol] = true;
+        flags[18 * npol..20 * npol].fill(true);
+        let row = NativeRow {
+            uvw_m: [160.0, -195.0, 22.0],
+            phase_shift_m: 0.0,
+            pointing_offset_rad: [0.0; 2],
+            frequencies_hz: &freqs,
+            selection_centres_hz: None,
+            values: &values,
+            weights: super::super::RowWeights::Full(&weights),
+            flags: super::super::RowFlags::Bool(&flags),
+            row_flag: false,
+            context: row_ctx(),
+        };
+        let image = op.geometry().image();
+        let shape = DensityGridShape {
+            width: image.shape[0],
+            height: image.shape[1],
+            planes: 12,
+            padding: 2,
+            box_half_width: 0,
+            increment_rad: image.increment_rad,
+            rule: DensityCellRule::Cube,
+            fields: None,
+        };
+        let mut density_buf = SampleBuffer::new(1);
+        res.place_density(&op, &row, &shape, &mut density_buf)
+            .unwrap();
+        let mut grid = DensityGrid::new(shape);
+        grid.accumulate(&density_buf.block());
+        let wt = WeightingGeneration::density(grid, Some(0.5), None, None).unwrap();
+        let slots: Vec<AtomicU32> = (0..nch).map(|_| AtomicU32::new(0)).collect();
+
+        // Pass 1 (unfilled) populates DirectCache via scalar fallback.
+        let mut p1_stats = PlaceStats::default();
+        res.place_each_counted(
+            &op,
+            &wt,
+            &row,
+            Some(WeightSlots::DirectCache {
+                slots: &slots,
+                filled: false,
+            }),
+            Some(&mut p1_stats),
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(p1_stats.iquv_fast_rows, 0);
+        assert!(p1_stats.scalar_fallback > 0);
+        assert!(slots.iter().any(|s| s.load(Ordering::Relaxed) != 0));
+
+        // Full and partial filled DirectCache both take linear_fast bitwise.
+        for partial in [false, true] {
+            if partial {
+                slots[0].store(0, Ordering::Relaxed);
+                slots[30].store(0, Ordering::Relaxed);
+                slots[nch - 1].store(0, Ordering::Relaxed);
+            }
+            let dc = Some(WeightSlots::DirectCache {
+                slots: &slots,
+                filled: true,
+            });
+            for (narrow_scale, with_loc) in [(false, false), (false, true), (true, false)] {
+                let mut stats = PlaceStats::default();
+                let mut got = Vec::new();
+                if with_loc {
+                    res.place_each_located_counted(
+                        &op,
+                        &wt,
+                        &row,
+                        dc,
+                        Some(&mut stats),
+                        |p, loc, v, w| got.push(collect_bits(p, Some(loc), v, w)),
+                    )
+                    .unwrap();
+                } else if narrow_scale {
+                    res.place_each_sourced_counted(
+                        &op,
+                        &wt,
+                        &row,
+                        0,
+                        dc,
+                        Some(&mut stats),
+                        |p, v, w, _| got.push(collect_bits(p, None, v, w)),
+                    )
+                    .unwrap();
+                } else {
+                    res.place_each_counted(&op, &wt, &row, dc, Some(&mut stats), |p, v, w| {
+                        got.push(collect_bits(p, None, v, w));
+                    })
+                    .unwrap();
+                }
+                let mut uncached = Vec::new();
+                if with_loc {
+                    res.place_each_located_counted(&op, &wt, &row, None, None, |p, loc, v, w| {
+                        uncached.push(collect_bits(p, Some(loc), v, w));
+                    })
+                    .unwrap();
+                } else if narrow_scale {
+                    res.place_each_sourced_counted(&op, &wt, &row, 0, None, None, |p, v, w, _| {
+                        uncached.push(collect_bits(p, None, v, w));
+                    })
+                    .unwrap();
+                } else {
+                    res.place_each_counted(&op, &wt, &row, None, None, |p, v, w| {
+                        uncached.push(collect_bits(p, None, v, w));
+                    })
+                    .unwrap();
+                }
+                assert_eq!(
+                    got, uncached,
+                    "npol={npol} partial={partial} narrow={narrow_scale} loc={with_loc}"
+                );
+                assert_eq!(stats.iquv_fast_rows, 1);
+                assert_eq!(stats.scalar_fallback, 0);
+                assert_eq!(stats.iquv_fast, uncached.len() as u64);
+                if partial {
+                    assert!(stats.linear_partial_cache_samples > 0);
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -341,8 +515,8 @@ fn micro_bench_linear_fast_3c75_60_mc1() {
         frequencies_hz: &freqs,
         selection_centres_hz: None,
         values: &values,
-        weights: &weights,
-        flags: &flags,
+        weights: super::super::RowWeights::Full(&weights),
+        flags: super::super::RowFlags::Bool(&flags),
         row_flag: false,
         context: row_ctx(),
     };

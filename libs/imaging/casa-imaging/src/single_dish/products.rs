@@ -2,7 +2,7 @@
 //! CASA image/weight publication and the single-dish raster beam.
 use super::{TotalPowerError, TotalPowerOutcome, TotalPowerRequest, failure, grid_observation};
 use crate::RunContext;
-use casa_coordinates::{Coordinate, CoordinateModel};
+use casa_coordinates::{Coordinate, CoordinateModel, DirectionCoordinate};
 use casa_images::{GaussianBeam, ImageBeamSet, ImageInfo, PagedImage};
 use casa_imaging_products::publish_staged_image;
 use casa_imaging_runtime::{Demand, Reservation, admit};
@@ -11,7 +11,7 @@ use casa_imaging_singledish::{
     weight_mask_threshold,
 };
 use casa_numerics::PrimaryBeam;
-use casa_observation::Observation;
+use casa_observation::{AntennaId, Catalogue, Observation, PartitionId};
 use std::path::{Path, PathBuf};
 
 const ARCSEC: f64 = std::f64::consts::PI / (180. * 3600.);
@@ -37,6 +37,44 @@ pub struct PublishedTotalPower {
     /// Circular raster/kernel beam, when sampling is measurable.
     pub beam: Option<GaussianBeam>,
     _metadata: Reservation,
+}
+
+/// Representative telescope/antenna metadata needed to compute the raster beam
+/// without retaining an open observation handle.
+#[derive(Debug, Clone)]
+pub(super) struct BeamSource {
+    pub telescope: String,
+    pub antenna_name: String,
+    pub dish_diameter_m: f64,
+}
+
+impl BeamSource {
+    pub(super) fn from_catalogue(
+        catalogue: &Catalogue,
+        partition: PartitionId,
+        selected_antennas: &[AntennaId],
+    ) -> Result<Self, TotalPowerError> {
+        let entry = catalogue.partition(partition);
+        let antenna_id = entry
+            .baselines
+            .iter()
+            .find(|b| {
+                b.is_auto()
+                    && (selected_antennas.is_empty() || selected_antennas.contains(&b.antenna1))
+            })
+            .ok_or_else(|| failure("no selected autocorrelation"))?
+            .antenna1;
+        let antenna = &catalogue.antennas[antenna_id.0 as usize];
+        let dish_diameter_m = antenna
+            .dish_diameter
+            .get_value_in(&casa_core::quanta::Unit::new("m").map_err(failure)?)
+            .map_err(failure)?;
+        Ok(Self {
+            telescope: catalogue.observation(entry.observation).telescope.clone(),
+            antenna_name: antenna.name.clone(),
+            dish_diameter_m,
+        })
+    }
 }
 
 /// Grid and publish both CASA products, retaining previous results through
@@ -71,13 +109,13 @@ pub fn publish_total_power(
     publish_prepared(observation, request, products, context, result, prepared)
 }
 
-struct PreparedPublication {
+pub(super) struct PreparedPublication {
     metadata: Reservation,
     image: PathBuf,
     weight: PathBuf,
 }
 
-fn prepare(
+pub(super) fn prepare(
     products: &TotalPowerProducts,
     context: &RunContext,
 ) -> Result<PreparedPublication, TotalPowerError> {
@@ -125,6 +163,31 @@ fn publish_prepared(
     result: TotalPowerOutcome,
     prepared: PreparedPublication,
 ) -> Result<PublishedTotalPower, TotalPowerError> {
+    let source = BeamSource::from_catalogue(
+        observation.catalogue(),
+        result.source_partition,
+        &request.antennas,
+    )?;
+    publish_prepared_with_beam(
+        &source,
+        request.kernel,
+        &request.direction,
+        products,
+        context,
+        result,
+        prepared,
+    )
+}
+
+pub(super) fn publish_prepared_with_beam(
+    beam_source: &BeamSource,
+    kernel: GridFunction,
+    direction: &DirectionCoordinate,
+    products: &TotalPowerProducts,
+    context: &RunContext,
+    result: TotalPowerOutcome,
+    prepared: PreparedPublication,
+) -> Result<PublishedTotalPower, TotalPowerError> {
     let PreparedPublication {
         metadata,
         image,
@@ -145,7 +208,7 @@ fn publish_prepared(
         },
     )
     .map_err(failure)?;
-    let beam = beam(observation, request, &result)?;
+    let beam = beam(beam_source, kernel, direction, &result)?;
     if context.cancel.is_cancelled() {
         return Err(failure("cancelled before publication"));
     }
@@ -222,8 +285,9 @@ fn write(
 }
 
 fn beam(
-    observation: &dyn Observation,
-    request: &TotalPowerRequest,
+    source: &BeamSource,
+    kernel_fn: GridFunction,
+    direction: &DirectionCoordinate,
     result: &TotalPowerOutcome,
 ) -> Result<Option<GaussianBeam>, TotalPowerError> {
     let Some(raster) = raster_sampling(&result.sampling) else {
@@ -232,43 +296,26 @@ fn beam(
     let Some(sampling) = beam_sampling(raster.interval_rad.map(|v| v / ARCSEC)) else {
         return Ok(None);
     };
-    let catalogue = observation.catalogue();
-    let entry = catalogue.partition(result.source_partition);
-    let antenna = &catalogue.antennas[entry
-        .baselines
-        .iter()
-        .find(|b| {
-            b.is_auto() && (request.antennas.is_empty() || request.antennas.contains(&b.antenna1))
-        })
-        .ok_or_else(|| failure("no selected autocorrelation"))?
-        .antenna1
-        .0 as usize];
     let CoordinateModel::Spectral(spectral) = result.coordinates.coordinate(2) else {
         return Err(failure("no spectral coordinate"));
     };
     let frequency = spectral.rest_frequency();
-    let kernel = if request.kernel == GridFunction::PrimaryBeam {
-        let primary = PrimaryBeam::for_telescope(
-            &catalogue.observation(entry.observation).telescope,
-            spectral.reference_value()[0],
-        )
-        .ok_or_else(|| failure("unsupported primary beam"))?;
+    let kernel = if kernel_fn == GridFunction::PrimaryBeam {
+        let primary = PrimaryBeam::for_telescope(&source.telescope, spectral.reference_value()[0])
+            .ok_or_else(|| failure("unsupported primary beam"))?;
         KernelTable::primary_beam(
             &primary.pattern(),
-            request.direction.increment()[0],
+            direction.increment()[0],
             spectral.reference_value()[0],
         )
     } else {
-        KernelTable::new(request.kernel).map_err(failure)?
+        KernelTable::new(kernel_fn).map_err(failure)?
     };
     let fwhm = theoretical_beam_arcsec(&BeamSetup {
-        diameter_m: antenna
-            .dish_diameter
-            .get_value_in(&casa_core::quanta::Unit::new("m").map_err(failure)?)
-            .map_err(failure)?,
+        diameter_m: source.dish_diameter_m,
         obscuration_m: if ["PM", "DV", "DA", "CM"]
             .iter()
-            .any(|prefix| antenna.name.starts_with(prefix))
+            .any(|prefix| source.antenna_name.starts_with(prefix))
         {
             0.75
         } else {
@@ -276,10 +323,10 @@ fn beam(
         },
         frequency_hz: frequency,
         cell_arcsec: [
-            request.direction.increment()[0].abs() / ARCSEC,
-            request.direction.increment()[1].abs() / ARCSEC,
+            direction.increment()[0].abs() / ARCSEC,
+            direction.increment()[1].abs() / ARCSEC,
         ],
-        kernel: (request.kernel, &kernel),
+        kernel: (kernel_fn, &kernel),
         sampling_arcsec: &sampling,
     });
     if !fwhm.is_finite() || fwhm <= 0. {

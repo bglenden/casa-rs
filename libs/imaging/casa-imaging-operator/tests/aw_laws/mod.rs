@@ -20,8 +20,8 @@ use casa_imaging_operator::{
     GridGeometry, GridPadding, GridPrecision, GridScalar, ImageExtent, KernelNormalisation,
     MeasurementOperator, Mode, ModeSet, ModelImages, ModelPlane, ModelPrescale, NativeCacheLock,
     NativeCacheState, NativeManifest, NativeRow, Placement, PlaneRange, PolarizationRouting,
-    RowContext, SampleBuffer, SpectralAxis, SpectralKernel, SpectralResampler, TapLayout,
-    WeightingGeneration, Work,
+    RowContext, RowFlags, RowWeights, SampleBuffer, SpectralAxis, SpectralKernel,
+    SpectralResampler, TapLayout, WeightingGeneration, Work,
 };
 use common::{IMAGE, Rng, buffer, placements, samples};
 use ndarray::Array2;
@@ -423,8 +423,8 @@ fn linear_aw_places_the_interpolated_frequency_in_each_output_plane() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &[1.4e9, 1.6e9, 1.8e9],
         values: &[Complex32::new(1.0, 0.0); 6],
-        weights: &[1.0; 6],
-        flags: &[false; 6],
+        weights: RowWeights::Full(&[1.0; 6]),
+        flags: RowFlags::Bool(&[false; 6]),
         row_flag: false,
         context: context(17.0, 0),
     };
@@ -521,8 +521,8 @@ fn prediction_uses_original_ms_w_while_gridding_uses_rotated_w() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &[frequency],
         values: &[Complex32::new(1.0, 0.0); 2],
-        weights: &[1.0; 2],
-        flags: &[false; 2],
+        weights: RowWeights::Full(&[1.0; 2]),
+        flags: RowFlags::Bool(&[false; 2]),
         row_flag: false,
         context: RowContext {
             native_frequency_ratio: 1.0,

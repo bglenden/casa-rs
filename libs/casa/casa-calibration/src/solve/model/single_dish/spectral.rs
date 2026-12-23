@@ -4,7 +4,8 @@
 use casa_coordinates::SpectralCoordinate;
 use casa_core::{ArrayValue, Complex32, RecordValue, ScalarValue, Value};
 use casa_imaging_operator::{
-    Basis, NativeRow, PredictionScratch, RowContext, SpectralAxis, SpectralResampler,
+    Basis, NativeRow, PredictionScratch, RowContext, RowFlags, RowWeights, SpectralAxis,
+    SpectralResampler,
 };
 use casa_imaging_runtime::{Demand, HostResources, Reservation, ResourcePolicy, admit};
 use casa_ms::MeasurementSet;
@@ -144,8 +145,8 @@ impl ImageSpectrum {
             pointing_offset_rad: [0.; 2],
             frequencies_hz: &self.frequencies,
             values: &[],
-            weights: &[],
-            flags: &self.flags,
+            weights: RowWeights::Full(&[]),
+            flags: RowFlags::Bool(&self.flags),
             row_flag: row.row.flag_row,
             context: RowContext {
                 native_frequency_ratio: ratio.recip(),
@@ -245,8 +246,8 @@ mod tests {
             pointing_offset_rad: [0.; 2],
             frequencies_hz: &model.frequencies,
             values: &[],
-            weights: &[],
-            flags: &model.flags,
+            weights: RowWeights::Full(&[]),
+            flags: RowFlags::Bool(&model.flags),
             row_flag: false,
             context: RowContext {
                 native_frequency_ratio: 1.,

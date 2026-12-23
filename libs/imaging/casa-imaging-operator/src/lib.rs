@@ -102,8 +102,8 @@ pub use operator::{
 };
 pub use polarization::{FeedBasis, GridPolarization, PolarizationRouting, SumwtSource};
 pub use resample::{
-    CubeWeightEvaluator, NativeRow, PlaceStats, PlacedRow, PredictionScratch, RowSpectrum,
-    SpectralAxis, SpectralKernel, SpectralResampler, WeightSlots,
+    CubeWeightEvaluator, NativeRow, PlaceStats, PlacedRow, PredictionScratch, RowFlags,
+    RowSpectrum, RowWeights, SpectralAxis, SpectralKernel, SpectralResampler, WeightSlots,
 };
 pub use runner::TaskRunner;
 pub use sample::{CfKey, Placement, SampleBlock, SampleBuffer};

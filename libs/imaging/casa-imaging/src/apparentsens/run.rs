@@ -248,7 +248,7 @@ fn measure(
     source
         .begin(PlaneRange::new(0, 1), false, SampleContent::FlagsAndWeights)
         .map_err(PassError::Source)?;
-    let mut block = NativeBlock::with_capacity(source.maximum_block());
+    let mut block = NativeBlock::with_layout(source.maximum_block_layout());
     let mut sum_w_nat = 0.0_f64;
     let mut sum_w_img = 0.0_f64;
     let mut sum_w_img2_over_nat = 0.0_f64;
@@ -268,12 +268,10 @@ fn measure(
             }
             let uvw_m = row.context.original_uvw_m.unwrap_or(row.uvw_m);
             for (ch, &freq_hz) in row.frequencies_hz.iter().enumerate() {
-                let flags = &row.flags[ch * npol..(ch + 1) * npol];
-                if flags.iter().any(|&flag| flag) {
+                if row.flags.channel_any_flagged(npol, ch) {
                     continue;
                 }
-                let weights = &row.weights[ch * npol..(ch + 1) * npol];
-                let w_unpol = (weights[0] + weights[npol - 1]) / 2.0;
+                let w_unpol = row.weights.unpolarized_channel(npol, ch);
                 if !w_unpol.is_finite() || w_unpol <= 0.0 {
                     continue;
                 }

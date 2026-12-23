@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Small XML trees for the size-limited main and subset MIME headers only.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
@@ -18,6 +18,7 @@ pub(super) struct Node {
 impl Node {
     fn from_tag(tag: &BytesStart<'_>) -> Result<Self> {
         let mut attributes = BTreeMap::new();
+        let mut seen_raw = BTreeSet::new();
         for attr in tag.attributes() {
             let attr = attr.map_err(invalid)?;
             // XML namespace declarations are outside the application's attribute set.
@@ -25,15 +26,17 @@ impl Node {
             if key == "xmlns" || key.starts_with("xmlns:") {
                 continue;
             }
+            if !seen_raw.insert(key.to_owned()) {
+                return Err(invalid(format!("duplicate XML attribute {key}")));
+            }
             let name = attr.key.local_name().into_inner();
             let value = attr
                 .normalized_value(XmlVersion::Implicit1_0)
                 .map_err(invalid)?;
-            if attributes
-                .insert(name.to_owned(), value.into_owned())
-                .is_some()
-            {
-                return Err(invalid(format!("duplicate XML attribute {name}")));
+            // ALMA WVR headers carry both `schemaVersion="2"` and `xvers:schemaVersion="0"`.
+            // Keep unprefixed attributes over prefixed ones with the same local name.
+            if !key.contains(':') || !attributes.contains_key(name) {
+                attributes.insert(name.to_owned(), value.into_owned());
             }
         }
         Ok(Self {
@@ -44,21 +47,28 @@ impl Node {
     }
 
     pub(super) fn attr(&self, name: &str) -> Result<&str> {
-        self.attributes
-            .get(name)
-            .map(String::as_str)
+        self.opt_attr(name)
             .ok_or_else(|| invalid(format!("{} lacks {name}", self.name)))
     }
 
+    pub(super) fn opt_attr(&self, name: &str) -> Option<&str> {
+        self.attributes.get(name).map(String::as_str)
+    }
+
     pub(super) fn child(&self, name: &str) -> Result<&Self> {
+        self.opt_child(name)?
+            .ok_or_else(|| invalid(format!("{} lacks {name}", self.name)))
+    }
+
+    pub(super) fn opt_child(&self, name: &str) -> Result<Option<&Self>> {
         let mut matches = self.children.iter().filter(|n| n.name == name);
-        let child = matches
-            .next()
-            .ok_or_else(|| invalid(format!("{} lacks {name}", self.name)))?;
+        let Some(child) = matches.next() else {
+            return Ok(None);
+        };
         if matches.next().is_some() {
             return Err(invalid(format!("duplicate {name} in {}", self.name)));
         }
-        Ok(child)
+        Ok(Some(child))
     }
 }
 

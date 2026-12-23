@@ -424,54 +424,28 @@ fn zero_flagged_cells(
             if native.row_flag {
                 continue;
             }
-            match npol {
-                4 => {
-                    for (dst, fl) in row_slice
-                        .as_chunks_mut::<4>()
-                        .0
-                        .iter_mut()
-                        .zip(native.flags.as_chunks::<4>().0)
-                    {
-                        let word = u32::from_ne_bytes([
-                            fl[0] as u8,
-                            fl[1] as u8,
-                            fl[2] as u8,
-                            fl[3] as u8,
-                        ]);
-                        if word == 0 || (skip_all_flagged && word == 0x0101_0101) {
-                            continue;
-                        }
-                        for (cell, &flag) in dst.iter_mut().zip(fl) {
-                            if flag {
-                                *cell = Complex32::default();
-                            }
-                        }
+            if npol <= 32 {
+                let all_mask = if npol == 32 {
+                    u32::MAX
+                } else {
+                    (1u32 << npol) - 1
+                };
+                for (ch, dst) in row_slice.chunks_exact_mut(npol).enumerate() {
+                    let bits = native.flags.channel_flag_bits(npol, ch);
+                    if bits == 0 || (skip_all_flagged && bits == all_mask) {
+                        continue;
+                    }
+                    let mut mask = bits;
+                    while mask != 0 {
+                        let pol = mask.trailing_zeros() as usize;
+                        mask &= mask - 1;
+                        dst[pol] = Complex32::default();
                     }
                 }
-                2 => {
-                    for (dst, fl) in row_slice
-                        .as_chunks_mut::<2>()
-                        .0
-                        .iter_mut()
-                        .zip(native.flags.as_chunks::<2>().0)
-                    {
-                        let word = u16::from_ne_bytes([fl[0] as u8, fl[1] as u8]);
-                        if word == 0 || (skip_all_flagged && word == 0x0101) {
-                            continue;
-                        }
-                        if fl[0] {
-                            dst[0] = Complex32::default();
-                        }
-                        if fl[1] {
-                            dst[1] = Complex32::default();
-                        }
-                    }
-                }
-                _ => {
-                    for (dst, &flag) in row_slice.iter_mut().zip(native.flags) {
-                        if flag {
-                            *dst = Complex32::default();
-                        }
+            } else {
+                for (cell, dst) in row_slice.iter_mut().enumerate() {
+                    if native.flags.get(cell) {
+                        *dst = Complex32::default();
                     }
                 }
             }

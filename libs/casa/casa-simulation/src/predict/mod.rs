@@ -89,8 +89,8 @@ use casa_imaging_operator::{
     Boxcar, ConvolutionFunctionSet, CpuBackend, GridGeometry, GridPadding, GridPrecision,
     ImageExtent, MeasurementOperator, ModeSet, ModelPlane, ModelPlaneGrids, MosaicPb, MosaicRules,
     MosaicWindow, NativeRow, OperatorError, PaddingFactor, PlaneRange, PolarizationRouting,
-    PredictionScratch, PreparedModelGrids, RowContext, SpectralAxis, SpectralKernel,
-    SpectralResampler, Spheroidal, WPlaneCount, WPlanes,
+    PredictionScratch, PreparedModelGrids, RowContext, RowFlags, RowWeights, SpectralAxis,
+    SpectralKernel, SpectralResampler, Spheroidal, WPlaneCount, WPlanes,
 };
 use casa_imaging_runtime::pass::WorkerTeam;
 use num_complex::Complex32;
@@ -669,8 +669,8 @@ impl ModelPredictor {
             pointing_offset_rad: [0.0; 2],
             frequencies_hz: row.frequencies_hz,
             values: &workspace.values,
-            weights: &workspace.weights,
-            flags: row.flags,
+            weights: RowWeights::Full(&workspace.weights),
+            flags: RowFlags::Bool(row.flags),
             row_flag: row.row_flag,
             context: RowContext {
                 native_frequency_ratio: 1.0,

@@ -19,6 +19,8 @@ pub(super) fn options(archive: &Path, output: &Path, format: OutputFormat) -> Im
         process_pointing: true,
         process_caldevice: true,
         process_syspower: false,
+        asis: String::new(),
+        bdfflags: false,
         flag_backup: false,
         flag_time_buffer_s: 0.,
         memory_bytes: 1 << 30,
@@ -41,6 +43,30 @@ fn refuses_existing_destination_without_opening_or_changing_it() {
     );
     assert_eq!(fs::read(marker).unwrap(), b"previous data");
     assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn refuses_msv4_asis_and_flagbackup_before_reading_archive() {
+    let scratch = tempfile::tempdir().unwrap();
+    let input = scratch.path().join("archive.asdm");
+    fs::create_dir(&input).unwrap();
+    let output = scratch.path().join("out.ps.zarr");
+
+    let mut opt = options(&input, &output, OutputFormat::Msv4);
+    opt.asis = "Antenna".into();
+    let err = import_asdm(&opt).unwrap_err();
+    assert!(
+        matches!(err, ObservationError::Unsupported { what, .. } if what.contains("asis")),
+        "unexpected error: {err}"
+    );
+
+    let mut opt = options(&input, &output, OutputFormat::Msv4);
+    opt.flag_backup = true;
+    let err = import_asdm(&opt).unwrap_err();
+    assert!(
+        matches!(err, ObservationError::Unsupported { what, .. } if what.contains("flagbackup")),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]
@@ -105,10 +131,10 @@ fn changed_binary_attachment_rolls_back_both_staged_writers() {
         metadata.main[0].bdf = selected.clone();
         let memory = metadata.retained_bytes();
         assert!(matches!(
-            archive::Plan::new(&metadata, memory + 512),
+            archive::Plan::new(&metadata, memory + 512, false),
             Err(ObservationError::OverBudget { .. }),
         ));
-        let plan = archive::Plan::new(&metadata, options.memory_bytes).unwrap();
+        let plan = archive::Plan::new(&metadata, options.memory_bytes, false).unwrap();
         let flags = flags::OnlineFlags::new(&metadata, 0.).unwrap();
 
         // Replay sees a changed file after the writer has prepared its
@@ -117,7 +143,9 @@ fn changed_binary_attachment_rolls_back_both_staged_writers() {
         file.set_len(file.metadata().unwrap().len() - 1).unwrap();
         drop(file);
         let result = match format {
-            OutputFormat::Msv2 => msv2::write(&options, metadata, &plan, &flags),
+            OutputFormat::Msv2 => {
+                msv2::write(&options, &mut metadata, &plan, &flags, options.apply_flags).map(|_| ())
+            }
             OutputFormat::Msv4 => msv4::write(&options, metadata, &plan, &flags).map(|_| ()),
         };
         let error = result.unwrap_err();

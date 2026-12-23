@@ -29,8 +29,8 @@ fn rest_aw_density_accumulates_rest_and_looks_up_stored_wavelengths() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &[frequency],
         values: &[Complex32::new(1.0, 0.0); 2],
-        weights: &[1.0; 2],
-        flags: &[false; 2],
+        weights: RowWeights::Full(&[1.0; 2]),
+        flags: RowFlags::Bool(&[false; 2]),
         row_flag: false,
         context: RowContext {
             native_frequency_ratio: ratio,
