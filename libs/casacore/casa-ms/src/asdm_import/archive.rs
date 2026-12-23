@@ -15,7 +15,9 @@ use super::flags::{Mask, OnlineFlags};
 use super::metadata::{ArchiveMetadata, CorrelationMode, MainEntry, ProcessorKind};
 use super::{Result, invalid, storage, unsupported};
 
-const NS_S: f64 = 1e-9;
+const NS_PER_SECOND: f64 = 1_000_000_000.0;
+const NS_PER_DAY: f64 = 86_400_000_000_000.0;
+const SECONDS_PER_DAY: f64 = 86_400.0;
 
 pub(super) struct Plan {
     pub(super) files: Vec<BdfPlan>,
@@ -381,9 +383,17 @@ impl Integration<'_, '_> {
 }
 
 pub(super) fn integration_time(integration: &BdfIntegration) -> (f64, f64) {
+    integration_time_from_ns(integration.time_ns, integration.interval_ns)
+}
+
+fn integration_time_from_ns(time_ns: i64, interval_ns: i64) -> (f64, f64) {
+    // Match CASA `sdm_cmpt.cc` (`ArrayTime(time_ns).getMJD() * 86400.0` and
+    // `interval_ns / 1e9`), avoiding the +0.5 ULP bias of multiplying by
+    // binary64-inexact `1e-9` which flips half-interval POINTING boundary
+    // lookups (e.g. ALMA M100 TP 1.008 s integrations vs 0.048 s POINTING).
     (
-        integration.time_ns as f64 * NS_S,
-        integration.interval_ns as f64 * NS_S,
+        (time_ns as f64 / NS_PER_DAY) * SECONDS_PER_DAY,
+        interval_ns as f64 / NS_PER_SECOND,
     )
 }
 
@@ -406,5 +416,40 @@ fn bdf_error(error: BdfError) -> ObservationError {
         }
         BdfError::Unsupported(reason) => invalid(format!("unsupported ASDM BDF layout: {reason}")),
         error => storage(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integration_time_matches_casa_array_time_mjd_seconds_and_interval() {
+        // Boundary timestamps from ALMA M100 TP ASDM uid___A002_X85c183_X36f
+        // where MAIN.TIME falls on exact 0.024 s POINTING half-interval edges.
+        let cases: &[(i64, u64)] = &[
+            (4_910_968_622_256_000_000, 4_910_968_622.256_f64.to_bits()),
+            (
+                4_910_968_782_600_000_000,
+                4_910_968_782.599_999_f64.to_bits(),
+            ),
+            (4_910_968_783_608_000_000, 4_910_968_783.608_f64.to_bits()),
+            (
+                4_910_968_784_616_000_000,
+                4_910_968_784.615_999_f64.to_bits(),
+            ),
+            (4_910_968_801_272_000_000, 4_910_968_801.272_f64.to_bits()),
+            (4_910_968_813_368_000_000, 4_910_968_813.368_f64.to_bits()),
+        ];
+        for &(time_ns, expected_bits) in cases {
+            let (time_s, interval_s) = integration_time_from_ns(time_ns, 1_008_000_000);
+            assert_eq!(
+                time_s.to_bits(),
+                expected_bits,
+                "time_ns={time_ns}: got {time_s:.12} (bits={:#x}), expected bits={expected_bits:#x}",
+                time_s.to_bits()
+            );
+            assert_eq!(interval_s.to_bits(), 1.008_f64.to_bits());
+        }
     }
 }

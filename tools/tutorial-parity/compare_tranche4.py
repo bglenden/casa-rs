@@ -39,10 +39,19 @@ def _compare_ms_if_present(
     np: Any,
     *,
     columns: tuple[str, ...],
+    align_by_key: bool = False,
 ) -> dict[str, Any]:
     if not (c_ms.is_dir() and n_ms.is_dir()):
         return {"casa_exists": c_ms.is_dir(), "native_exists": n_ms.is_dir(), "passed": False}
-    return compare_deterministic_ms(c_ms, n_ms, casatools, np, columns=columns, nrms_limit=NRMS_LIMIT)
+    return compare_deterministic_ms(
+        c_ms,
+        n_ms,
+        casatools,
+        np,
+        columns=columns,
+        nrms_limit=NRMS_LIMIT,
+        align_by_key=align_by_key,
+    )
 
 
 def _compare_cal_if_present(c_cal: Path, n_cal: Path, casatools: Any, np: Any) -> dict[str, Any]:
@@ -72,6 +81,7 @@ def compare_alma_m100_band3_singledish(
         casatools,
         np,
         columns=("DATA", "CORRECTED_DATA", "WEIGHT", "SIGMA"),
+        align_by_key=True,
     )
     all_passed &= bool(ms_reports[first_ms]["passed"])
 
@@ -99,7 +109,12 @@ def compare_alma_m100_band3_singledish(
             all_passed &= bool(rep["passed"])
 
     images: dict[str, Any] = {}
-    for im_name in ("M100_TP_CO_cube.spw3.image.image", "M100_TP_CO_cube.spw3.image.bl", "M100_TP_CO_cube.spw3.image.integ"):
+    for im_name in (
+        "M100_TP_CO_cube.spw3.image.image",
+        "M100_TP_CO_cube.spw3.image.weight",
+        "M100_TP_CO_cube.spw3.image.bl",
+        "M100_TP_CO_cube.spw3.image.integ",
+    ):
         c_im, n_im = casa_dir / im_name, native_dir / im_name
         if c_im.is_dir() and n_im.is_dir():
             rep = compare_sim_deterministic_image(c_im, n_im, casatools, np, nrms_limit=NRMS_LIMIT)

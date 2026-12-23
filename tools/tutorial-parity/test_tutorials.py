@@ -912,5 +912,69 @@ def test_sim_alma_ppdisk_synthetic_smoke(tmp_path: Path) -> None:
         assert path.is_file() and path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
 
+def test_m100_singledish_comparator_partitions_raw_ms_and_checks_weight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import types
+
+    import compare_tranche4 as tranche4
+
+    casa, native = tmp_path / "casa", tmp_path / "native"
+    obs = {"uid___A002_X85c183_X36f.ms": {"nfields": 2, "numrecords": 76161, "scan_1": {}}}
+    imstat = {"M100_TP_CO_cube.spw3.image.image": {"max": [8.38], "min": [-0.88], "flux": [2784.0], "rms": [1.29]}}
+    for root in (casa, native):
+        root.mkdir()
+        (root / "summary.json").write_text(json.dumps({"listobs": obs, "imstat": imstat}), encoding="utf-8")
+        (root / f"{tranche4.TP_ASDMS[0]}.ms").mkdir()
+        (root / f"{tranche4.TP_ASDMS[0]}.ms.tsys").mkdir()
+        for uid in tranche4.TP_ASDMS:
+            (root / f"{uid}.ms.bl").mkdir()
+            (root / f"{uid}.ms.nlc").mkdir()
+            (root / f"{uid}.ms.jy").mkdir()
+        for im in (
+            "M100_TP_CO_cube.spw3.image.image",
+            "M100_TP_CO_cube.spw3.image.weight",
+            "M100_TP_CO_cube.spw3.image.bl",
+            "M100_TP_CO_cube.spw3.image.integ",
+        ):
+            (root / im).mkdir()
+
+    ms_calls: dict[str, bool] = {}
+    img_calls: list[str] = []
+
+    def fake_ms(c_ms, n_ms, casatools, np, *, columns, nrms_limit=1e-3, align_by_key=False):
+        del n_ms, casatools, np, columns, nrms_limit
+        ms_calls[c_ms.name] = align_by_key
+        return {"passed": True}
+
+    def fake_cal(c_cal, n_cal, casatools, np, *, nrms_limit=1e-3):
+        del c_cal, n_cal, casatools, np, nrms_limit
+        return {"passed": True}
+
+    def fake_img(c_im, n_im, casatools, np, *, nrms_limit=1e-3):
+        del n_im, casatools, np, nrms_limit
+        img_calls.append(c_im.name)
+        return {"passed": True, "nrms": 1.5e-5, "mask_mismatch": 0}
+
+    fake_casatools = types.SimpleNamespace(version_string=lambda: "6.7.6-14")
+    monkeypatch.setitem(sys.modules, "casatools", fake_casatools)
+    monkeypatch.setattr(tranche4, "compare_deterministic_ms", fake_ms)
+    monkeypatch.setattr(tranche4, "compare_caltable", fake_cal)
+    monkeypatch.setattr(tranche4, "compare_sim_deterministic_image", fake_img)
+    monkeypatch.setattr(tranche4, "_compare_plots", lambda *a, **kw: {"vis.png": {"passed": True}})
+
+    result = tranche4.compare_alma_m100_band3_singledish(casa, native)
+    assert result["passed"] is True
+    assert ms_calls[f"{tranche4.TP_ASDMS[0]}.ms"] is True
+    assert all(ms_calls[f"{uid}.ms.bl"] is False for uid in tranche4.TP_ASDMS)
+    assert img_calls == [
+        "M100_TP_CO_cube.spw3.image.image",
+        "M100_TP_CO_cube.spw3.image.weight",
+        "M100_TP_CO_cube.spw3.image.bl",
+        "M100_TP_CO_cube.spw3.image.integ",
+    ]
+    assert len(result["caltables"]) == 19
+
+
 if __name__ == "__main__":
     unittest.main()
