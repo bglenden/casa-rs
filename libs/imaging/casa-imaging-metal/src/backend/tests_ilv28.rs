@@ -705,3 +705,85 @@ fn fixed_overflow_flag_poisons_deferred_read() {
     drop(acc);
     let _ = metal.complete();
 }
+
+#[test]
+fn svd22_sparse_hi_is_bit_exact_deterministic_across_runs() {
+    if !crate::available() {
+        return;
+    }
+    let op = iquv_mtmfs_operator();
+    // Cluster 1,600 samples onto two inner UV cells so signed lo wraps into
+    // sparse_hi with cancelling polarizations (the RR - LL Stokes V regime).
+    let mut buf = SampleBuffer::new(4);
+    for i in 0..1600_usize {
+        let off = (i % 17) as f64 * 0.03;
+        let sign = if i % 3 == 0 { -1.0_f32 } else { 1.0_f32 };
+        let base = Complex32::new(10.0 * sign + (i % 7) as f32 * 0.1, -6.0 * sign);
+        buf.push(
+            Placement {
+                u: 0.25 + off,
+                v: -0.15 + off * 0.5,
+                w: 0.0,
+                prediction_w_positive: false,
+                phase: 0.0,
+                plane: 0,
+                spectral: ((i % 9) as f32 - 4.0) * 0.05,
+                cf: CfKey::default(),
+                gradient: [0.0; 2],
+            },
+            &[
+                base,
+                Complex32::new(0.2 * sign, -0.1 * sign),
+                Complex32::new(0.2 * sign, 0.1 * sign),
+                base + Complex32::new(1e-3, -1e-3),
+            ],
+            &[10.0, 10.0, 10.0, 10.0],
+        );
+    }
+    let blk = buf.block();
+    let layout = op.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA_PSF);
+
+    let run = || {
+        let mut metal =
+            MetalBackend::new(op.cf(), false)
+                .unwrap()
+                .with_tuning(super::MetalTuning {
+                    svd_min_cells: 0,
+                    ..super::MetalTuning::default()
+                });
+        let mut acc = MetalBackend::accumulator(layout.clone()).unwrap();
+        metal
+            .apply_data_and_psf_parts(&[blk], op.cf(), &mut acc, None)
+            .unwrap();
+        metal.complete().unwrap();
+        let hi_entries = {
+            let (_, storage, _) = acc.backend_parts();
+            let grid = device_cells(storage)
+                .owner()
+                .downcast_ref::<std::sync::Arc<MetalGrid>>()
+                .unwrap();
+            let meta = grid.lock_meta();
+            meta.svd
+                .as_ref()
+                .expect("svd22 must activate")
+                .sparse_hi
+                .len()
+        };
+        let cells: Vec<Complex32> = GridScalar::cells(acc.storage()).to_vec();
+        (hi_entries, cells)
+    };
+
+    let (hi1, c1) = run();
+    let (hi2, c2) = run();
+    assert!(
+        hi1 > 0 && hi1 == hi2,
+        "expected non-empty sparse_hi carries, got {hi1} vs {hi2}"
+    );
+    for (i, (a, b)) in c1.iter().zip(&c2).enumerate() {
+        assert_eq!(
+            (a.re.to_bits(), a.im.to_bits()),
+            (b.re.to_bits(), b.im.to_bits()),
+            "svd22 sparse_hi cell {i} was non-deterministic: {a:?} vs {b:?}"
+        );
+    }
+}

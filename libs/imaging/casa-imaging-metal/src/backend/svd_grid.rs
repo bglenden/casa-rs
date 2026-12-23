@@ -1193,8 +1193,10 @@ impl MetalBackend {
                     return Err(err);
                 }
                 if !svd_state.sparse_hi.is_empty() {
+                    let lo_slice = svd_state.buffers.lo.slice::<i32>(svd_state.lo_elems);
                     apply_sparse_hi_to_pub(
                         &grid.buffer,
+                        lo_slice,
                         dims,
                         svd_state.kind,
                         &svd_state.sparse_hi,
