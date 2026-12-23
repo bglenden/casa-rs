@@ -1001,7 +1001,7 @@ where
 {
     /// What placing `block`'s rows on domain `index` reads: the wave's
     /// state at this block. Chunks hold positions in the block's locality
-    /// order when `ordered`, else row indices ([`row_at`]).
+    /// order when `ordered`, else row indices (`row_at`).
     fn placer<'b>(
         &'b self,
         block: &'b NativeBlock,

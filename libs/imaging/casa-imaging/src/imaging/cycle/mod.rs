@@ -1167,7 +1167,7 @@ impl<'a> Run<'a> {
 
     /// Keep the first pass's gridding work by anchor row, and the work in
     /// each mode a row-work pass measured, for the passes' strips
-    /// ([`Partition::regions_balanced`]), charged before it is kept. Every
+    /// (`Partition::regions_balanced`), charged before it is kept. Every
     /// pass places the same samples, so one histogram serves the run.
     /// Without a region-split domain, or without room, the later passes
     /// keep strips of equal height.

@@ -889,7 +889,7 @@ impl MetalBackend {
         Some((info, lut))
     }
 
-    /// Reserve one ring slot (at most [`MAX_SUB`] samples) for direct worker
+    /// Reserve one ring slot (at most `MAX_SUB` samples) for direct worker
     /// placement bypassing `SampleBuffer`, `LinearCubePair`, `order`, and
     /// compaction.
     ///

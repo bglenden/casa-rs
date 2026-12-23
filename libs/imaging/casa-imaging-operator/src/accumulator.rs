@@ -323,7 +323,7 @@ impl PartialEq for GridStorage {
 ///
 /// The host cannot dereference discrete VRAM directly; [`DeviceCells::cells`]
 /// runs [`Self::download_to_host`] into a host mirror once deferred GPU work
-/// completes, and [`DeviceCells::clear`] invokes [`Self::clear_device`].
+/// completes, and `DeviceCells::clear` invokes [`Self::clear_device`].
 ///
 /// Justified by imaging code rule 7 in `docs/architecture.md`: separates
 /// non-mappable discrete GPU memory (CUDA/Vulkan/mock) behind the
