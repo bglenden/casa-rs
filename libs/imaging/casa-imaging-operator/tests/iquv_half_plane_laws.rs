@@ -556,8 +556,7 @@ fn iquv_qu_uv_half_plane_satisfies_adjoint_identity() {
         let correction = op.cf().image_correction();
         let offset = op.geometry().image_origin();
         let mut image_side = 0.0_f64;
-        for p in 0..pols {
-            let xp = &x.planes[0].images[p];
+        for (p, xp) in x.planes[0].images.iter().enumerate() {
             let hp = a_star_y.data(0, 0, p);
             for ((y, x_col), &hv) in hp.indexed_iter() {
                 let (gx, gy) = (x_col + offset[0], y + offset[1]);
