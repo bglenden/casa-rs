@@ -39,6 +39,10 @@ pub(super) struct Usage {
     pub(super) fold_cells: u64,
     pub(super) gpu_span: Option<(f64, f64)>,
     pub(super) uploaded_cells: u64,
+    pub(super) bin_slots: u64,
+    pub(super) bin_chunks: u64,
+    pub(super) bin_unique_legs: u64,
+    pub(super) bin_leg_overflows: u64,
     pub(super) failed: bool,
 }
 
@@ -54,6 +58,10 @@ impl Usage {
             gpu,
             gpu_span,
             uploaded_cells,
+            bin_slots,
+            bin_chunks,
+            bin_unique_legs,
+            bin_leg_overflows,
             failed,
             fold_gpu,
             copy,
@@ -68,6 +76,10 @@ impl Usage {
                 predicted,
                 sub_blocks,
                 kernel_cells = uploaded_cells,
+                bin_slots,
+                bin_chunks,
+                bin_unique_legs,
+                bin_leg_overflows,
                 prepare_seconds = prepare.as_secs_f64(),
                 wait_seconds = wait.as_secs_f64(),
                 copy_seconds = copy.as_secs_f64(),
@@ -158,6 +170,16 @@ pub(super) struct Slot {
     /// Per-`(plane, gpol, term)` fixed-point scale snapshot (`2^(30 - exp)`)
     /// retained for the duration of this slot's GPU command.
     pub(super) scales: Buffer,
+    /// Lazily allocated `2×2`-anchor-binned `8×8` chunk descriptors (`BinChunk`).
+    pub(super) bin_chunks: Buffer,
+    /// Lazily allocated deduplicated forward legs (`UniqueModelLeg`).
+    pub(super) unique_legs: Buffer,
+    /// Lazily allocated pre-gathered forward sums (`Complex32` × `npol` per unique leg).
+    pub(super) leg_sums: Buffer,
+    /// Lazily allocated per-sample packed `[p0_leg: u16, p1_leg: u16]` indices.
+    pub(super) leg_refs: Buffer,
+    /// Active `bin_tile` dispatch plan for this slot.
+    pub(super) bin_plan: super::bin_tile::BinPlan,
     /// Reusable host staging for bucket descriptors of the active sub-block.
     pub(super) buckets: Vec<Bucket>,
     /// Reusable UV-tiled dispatch plan for the active sub-block.

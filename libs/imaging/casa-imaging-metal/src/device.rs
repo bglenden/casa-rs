@@ -29,6 +29,8 @@ const SOURCE: &str = concat!(
     include_str!("kernels/hot_tile.metal"),
     "\n",
     include_str!("kernels/svd22.metal"),
+    "\n",
+    include_str!("kernels/bin_tile.metal"),
 );
 
 /// Threads per threadgroup; each serves one sample, or each SIMD group of it
@@ -58,6 +60,14 @@ pub(crate) enum KernelKind {
     ResidualSvd22,
     PredictAndGridResidualSvd22,
     LinearCubeResidualSvd22,
+    BinGatherUniqueLegs,
+    Bin2x2LinearCubeResidual,
+    Bin2x2SpreadT1,
+    Bin2x2SpreadT2,
+    Bin2x2DataPsfT1,
+    Bin2x2DataPsfT2,
+    Bin2x2ResidualT1,
+    Bin2x2ResidualT2,
 }
 
 impl KernelKind {
@@ -83,6 +93,14 @@ impl KernelKind {
             Self::ResidualSvd22 => "residual_svd22",
             Self::PredictAndGridResidualSvd22 => "predict_and_grid_residual_svd22",
             Self::LinearCubeResidualSvd22 => "linear_cube_residual_svd22",
+            Self::BinGatherUniqueLegs => "bin_gather_unique_legs",
+            Self::Bin2x2LinearCubeResidual => "bin2x2_8x8_linear_cube_residual",
+            Self::Bin2x2SpreadT1 => "bin2x2_8x8_spread_t1",
+            Self::Bin2x2SpreadT2 => "bin2x2_8x8_spread_t2",
+            Self::Bin2x2DataPsfT1 => "bin2x2_8x8_data_psf_t1",
+            Self::Bin2x2DataPsfT2 => "bin2x2_8x8_data_psf_t2",
+            Self::Bin2x2ResidualT1 => "bin2x2_8x8_residual_t1",
+            Self::Bin2x2ResidualT2 => "bin2x2_8x8_residual_t2",
         }
     }
 }

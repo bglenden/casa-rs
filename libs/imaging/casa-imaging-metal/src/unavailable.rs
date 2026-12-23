@@ -154,6 +154,11 @@ impl DirectSlice<'_> {
     }
 
     /// Unreachable: no backend exists on this host.
+    pub fn begin_linear_row(&mut self) {
+        match self.never {}
+    }
+
+    /// Unreachable: no backend exists on this host.
     pub fn push_linear_cube(
         &mut self,
         _placement: &Placement,
@@ -186,6 +191,12 @@ pub struct MetalBackend {
 }
 
 impl MetalBackend {
+    /// Always [`DeviceFailure::Unavailable`] on this host.
+    #[must_use]
+    pub fn with_bin_tile(self, _enabled: bool) -> Self {
+        match self.never {}
+    }
+
     /// Always [`DeviceFailure::Unavailable`] on this host.
     pub fn new(
         _kernels: &dyn ConvolutionFunctionSet,

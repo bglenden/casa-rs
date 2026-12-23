@@ -392,9 +392,11 @@ fn linear_fast_promotes_cube_density_direct_cache_for_npol_1_2_4() {
         let wt = WeightingGeneration::density(grid, Some(0.5), None, None).unwrap();
         let slots: Vec<AtomicU32> = (0..nch).map(|_| AtomicU32::new(0)).collect();
 
-        // Pass 1 (unfilled) populates DirectCache via scalar fallback.
+        // Pass 1 (unfilled) now takes linear_fast and populates DirectCache
+        // bitwise identically to an independent CubeWeightEvaluator oracle.
         let mut p1_stats = PlaceStats::default();
-        res.place_each_counted(
+        let mut p1_got = Vec::new();
+        res.place_each_located_counted(
             &op,
             &wt,
             &row,
@@ -403,12 +405,28 @@ fn linear_fast_promotes_cube_density_direct_cache_for_npol_1_2_4() {
                 filled: false,
             }),
             Some(&mut p1_stats),
-            |_, _, _| {},
+            |p, loc, v, w| p1_got.push(collect_bits(p, Some(loc), v, w)),
         )
         .unwrap();
-        assert_eq!(p1_stats.iquv_fast_rows, 0);
-        assert!(p1_stats.scalar_fallback > 0);
+        assert_eq!(p1_stats.iquv_fast_rows, 1);
+        assert_eq!(p1_stats.scalar_fallback, 0);
         assert!(slots.iter().any(|s| s.load(Ordering::Relaxed) != 0));
+        // Verify bit-for-bit equality against CubeWeightEvaluator + StoredCube.
+        let eval = res.cube_weight_evaluator(2).unwrap();
+        let mut ref_cube = vec![0.0_f32; nch];
+        eval.evaluate_row(&res, &op, &wt, &row, &mut ref_cube)
+            .unwrap();
+        let mut ref_out = Vec::new();
+        res.place_each_located_counted(
+            &op,
+            &WeightingGeneration::StoredCube,
+            &row,
+            Some(WeightSlots::StoredCube(&ref_cube)),
+            None,
+            |p, loc, v, w| ref_out.push(collect_bits(p, Some(loc), v, w)),
+        )
+        .unwrap();
+        assert_eq!(p1_got, ref_out, "npol={npol} Pass 1 unfilled DirectCache");
 
         // Full and partial filled DirectCache both take linear_fast bitwise.
         for partial in [false, true] {

@@ -434,6 +434,232 @@ impl<'a> BoundsTracker<'a> {
         );
     }
 
+    /// Single-pass fast path for uniform-table `DirectSlice::push_linear_cube`,
+    /// avoiding repeated `lut` indexing and double `0..npol` loops.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_linear_cube_uniform(
+        &mut self,
+        plane: usize,
+        w_positive: bool,
+        adj_tap_abs: f32,
+        adj_dense: bool,
+        fwd_l1: f32,
+        fwd_dense: bool,
+        gradient: [f32; 2],
+        p0: (bool, [f32; 2]),
+        p1: (bool, [f32; 2]),
+        values: &[Complex32],
+        weights: &[f32],
+    ) {
+        if !self.active {
+            return;
+        }
+        let slot = usize::from(w_positive);
+        if self.runs[slot].valid && self.runs[slot].plane != plane {
+            self.flush_slot(slot);
+            if !self.active {
+                return;
+            }
+        }
+        let mut any_nonzero = false;
+        let run = &mut self.runs[slot];
+        for vpol in 0..self.npol {
+            let w = weights[vpol];
+            if !w.is_finite() {
+                self.fail_nonfinite();
+                return;
+            }
+            if w != 0.0 {
+                let v = values[vpol];
+                if !(v.re.is_finite() && v.im.is_finite()) {
+                    self.fail_nonfinite();
+                    return;
+                }
+                let vm = v.re.abs().max(v.im.abs());
+                if vm > run.v_max[vpol] {
+                    run.v_max[vpol] = vm;
+                }
+                let wa = w.abs();
+                if wa > run.w_max[vpol] {
+                    run.w_max[vpol] = wa;
+                }
+                any_nonzero = true;
+            }
+        }
+        if !any_nonzero {
+            return;
+        }
+        if !run.valid {
+            run.valid = true;
+            run.plane = plane;
+        }
+        let (pred_amp, pred_est) = if self.is_residual && self.model_max > 0.0 {
+            let ramp = if fwd_dense && gradient != [0.0; 2] {
+                SQRT2_BOUND
+            } else {
+                1.0
+            };
+            let mut a_sum = 0.0_f32;
+            if p0.0 {
+                a_sum += p0.1[0].abs() + p0.1[1].abs();
+            }
+            if p1.0 {
+                a_sum += p1.1[0].abs() + p1.1[1].abs();
+            }
+            let est = self.model_max * a_sum;
+            let amp = est * fwd_l1 * ramp * 2.0;
+            if !amp.is_finite() || !est.is_finite() {
+                self.fail_nonfinite();
+                return;
+            }
+            (amp, est)
+        } else {
+            (0.0, 0.0)
+        };
+        let ramp_factor = if adj_dense && gradient != [0.0; 2] {
+            SQRT2_BOUND
+        } else {
+            1.0
+        };
+        let f_data = adj_tap_abs * ramp_factor * 2.0;
+        let est_f = pred_est * f_data;
+        let amp_f = pred_amp * f_data;
+        if f_data > run.max_data_factor {
+            run.max_data_factor = f_data;
+        }
+        if est_f > run.max_pred_est_factor {
+            run.max_pred_est_factor = est_f;
+        }
+        if amp_f > run.max_pred_amp_factor {
+            run.max_pred_amp_factor = amp_f;
+        }
+    }
+
+    /// Single-pass fast path for uniform-table `DirectSlice::push_standard`,
+    /// avoiding repeated `lut` indexing and double `0..npol` loops.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_sample_uniform(
+        &mut self,
+        plane: usize,
+        w_positive: bool,
+        adj_tap_abs: f32,
+        adj_dense: bool,
+        fwd_l1: f32,
+        fwd_dense: bool,
+        predicts: bool,
+        gradient: [f32; 2],
+        spectral: f32,
+        has_unit_norm: bool,
+        values: &[Complex32],
+        weights: &[f32],
+    ) {
+        if !self.active {
+            return;
+        }
+        if !spectral.is_finite() {
+            self.fail_nonfinite();
+            return;
+        }
+        let slot = usize::from(w_positive);
+        if self.runs[slot].valid && self.runs[slot].plane != plane {
+            self.flush_slot(slot);
+            if !self.active {
+                return;
+            }
+        }
+        let mut any_nonzero = false;
+        let need_values = self.need_values;
+        let run = &mut self.runs[slot];
+        for vpol in 0..self.npol {
+            let w = weights[vpol];
+            if !w.is_finite() {
+                self.fail_nonfinite();
+                return;
+            }
+            if w != 0.0 {
+                if need_values {
+                    let v = values[vpol];
+                    if !(v.re.is_finite() && v.im.is_finite()) {
+                        self.fail_nonfinite();
+                        return;
+                    }
+                    let vm = v.re.abs().max(v.im.abs());
+                    if vm > run.v_max[vpol] {
+                        run.v_max[vpol] = vm;
+                    }
+                }
+                let wa = w.abs();
+                if wa > run.w_max[vpol] {
+                    run.w_max[vpol] = wa;
+                }
+                any_nonzero = true;
+            }
+        }
+        if !any_nonzero {
+            return;
+        }
+        if !run.valid {
+            run.valid = true;
+            run.plane = plane;
+        }
+        let abs_s = spectral.abs();
+        let (pred_amp, pred_est) = if self.is_residual && self.model_max > 0.0 && predicts {
+            let max_norm = if has_unit_norm { 1.0_f32 } else { 0.0_f32 };
+            let ramp = if fwd_dense && gradient != [0.0; 2] {
+                SQRT2_BOUND
+            } else {
+                1.0
+            };
+            let mut taylor = 1.0_f32;
+            let mut p = abs_s;
+            for _ in 1..self.model_terms {
+                taylor += p;
+                p *= abs_s;
+            }
+            let amp = self.model_max * fwd_l1 * ramp * 2.0 * max_norm * 2.0 * taylor;
+            let est = self.model_max * max_norm * taylor;
+            if !amp.is_finite() || !est.is_finite() {
+                self.fail_nonfinite();
+                return;
+            }
+            (amp, est)
+        } else {
+            (0.0, 0.0)
+        };
+        let ramp_factor = if adj_dense && gradient != [0.0; 2] {
+            SQRT2_BOUND
+        } else {
+            1.0
+        };
+        let cmul_data = if adj_dense || self.is_residual {
+            2.0
+        } else {
+            1.0
+        };
+        let cmul_psf = if adj_dense { 2.0 } else { 1.0 };
+        let f_data = adj_tap_abs * ramp_factor * cmul_data;
+        let f_psf = adj_tap_abs * ramp_factor * cmul_psf;
+        let est_f = pred_est * f_data;
+        let amp_f = pred_amp * f_data;
+        if f_data > run.max_data_factor {
+            run.max_data_factor = f_data;
+        }
+        if f_psf > run.max_psf_factor {
+            run.max_psf_factor = f_psf;
+        }
+        if est_f > run.max_pred_est_factor {
+            run.max_pred_est_factor = est_f;
+        }
+        if amp_f > run.max_pred_amp_factor {
+            run.max_pred_amp_factor = amp_f;
+        }
+        if abs_s > run.max_abs_spectral {
+            run.max_abs_spectral = abs_s;
+        }
+    }
+
     #[inline]
     fn scan_pols(
         &mut self,

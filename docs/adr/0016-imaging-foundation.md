@@ -160,6 +160,18 @@ kept in git at the location above as a record, not a binding document.
     working-set budgets) are derived from explicit capability/cost formulas
     parameterized by `DeviceCapabilities`. (Amended 2026-12-22, #2840.)
 
+### Metal ring-slot `bin_tile` scratch counting law (#2837 Wave 2)
+
+For `2×2`-anchor-binned `8×8` cell-owned `Spheroidal7` Metal kernels
+(`bin_tile.metal` / `bin_tile.rs`), each ring slot lazily allocates bounded
+scratch buffers on activation (`MAX_BIN_CHUNKS_PER_SLOT = 4096` × `24 B`
+chunk descriptors, `MAX_UNIQUE_LEGS_PER_SLOT = 8192` × `24 B` deduplicated
+forward legs, `MAX_SUB = 65,536` × `4 B` per-sample packed leg indices, and
+`8192 × npol × 8 B` pre-gathered leg sums). The exact compile-time upper bound
+across `RING = 4` slots (`4 × (557,056 + 65,536 × npol)` bytes; `3.20 MiB`
+at `npol = 4`) is charged directly in `casa_imaging_metal::ring_bytes(npol)`
+under `OwnerBytes`, adding `0 B` of extra grid or model memory.
+
 ## Consequences
 
 Positive:

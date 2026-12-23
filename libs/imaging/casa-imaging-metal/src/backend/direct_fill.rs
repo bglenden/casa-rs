@@ -16,9 +16,16 @@ use casa_imaging_operator::{
 };
 use num_complex::Complex32;
 
+use super::bin_tile::{
+    MAX_UNIQUE_LEGS_PER_SLOT, NO_UNIQUE_LEG, SliceBinner, UniqueModelLeg, bin_tile_kernel_eligible,
+    ensure_bin_leg_refs, merge_direct_bin_plans,
+};
 use super::bounds::{BoundsSpec, BoundsTracker};
 use super::fixed::{BlockBounds, MetalGrid, ModelCopy};
-use super::linear_cube::{LinearTableInfo, PackedLinearSample, pack_linear_sample_located};
+use super::linear_cube::{
+    LinearTableInfo, PackedLinearSample, ResolvedLeg, pack_linear_sample_with_legs,
+    resolve_uniform_leg,
+};
 use super::state::Bucket;
 use super::{Kernel, MetalBackend, THREAD_TAPS, device_cells};
 use crate::records::{
@@ -69,6 +76,7 @@ struct DirectChunkState {
     dirty: DirtyBatch,
     bounds: BlockBounds,
     sumwt: Vec<f64>,
+    binner: SliceBinner,
 }
 
 impl DirectChunkState {
@@ -77,12 +85,25 @@ impl DirectChunkState {
             dirty: DirtyBatch::empty(),
             bounds: BlockBounds::empty(),
             sumwt: Vec::new(),
+            binner: SliceBinner::new(),
         }
     }
 
-    fn reset_for(&mut self, planes: usize, tile_shape: [u32; 2], num_blocks: usize, sw_len: usize) {
+    #[allow(clippy::too_many_arguments)]
+    fn reset_for(
+        &mut self,
+        planes: usize,
+        tile_shape: [u32; 2],
+        num_blocks: usize,
+        sw_len: usize,
+        bin_enabled: bool,
+        leg_cap: usize,
+        track_legs: bool,
+    ) {
         self.dirty.reset_for(planes, tile_shape);
         self.bounds.reset_for(num_blocks);
+        self.binner
+            .reset(bin_enabled, tile_shape, leg_cap, track_legs);
         if sw_len > 0 {
             self.sumwt.clear();
             self.sumwt.resize(sw_len, 0.0_f64);
@@ -211,29 +232,29 @@ impl<'a> DirectRingFiller<'a> {
             self.capacity
         );
         self.slice_count = slice_count;
-        scratch.offsets.clear();
-        scratch.written.clear();
-        scratch.offsets.reserve(slice_count);
-        scratch.written.resize(slice_count, 0);
-        while scratch.chunks.len() < slice_count {
-            scratch.chunks.push(DirectChunkState::new());
-        }
-
-        let planes = self.adj_layout.planes().len();
-        let tile_shape = self.params.tile_shape;
-        let num_blocks = self.grid.dims.num_blocks();
-        let sw_len = self.sumwt.as_deref().map_or(0, |s| s.len());
-        for chunk in &mut scratch.chunks[..slice_count] {
-            chunk.reset_for(planes, tile_shape, num_blocks, sw_len);
-        }
-
-        let base_len = self.capacity / slice_count;
-        let rem = self.capacity % slice_count;
-        let mut cursor = 0_usize;
-        for i in 0..slice_count {
-            scratch.offsets.push(cursor);
-            cursor += base_len + usize::from(i < rem);
-        }
+        let model_aligned = self
+            .model_layout
+            .is_none_or(|_| self.adjoint_hp == self.model_hp);
+        let bin_enabled = bin_tile_kernel_eligible(
+            self.kernel,
+            self.grid.dims,
+            &self.params,
+            self.table.all_spheroidal7,
+            self.backend.bin_tile_enabled,
+            model_aligned,
+        );
+        let track_legs = bin_enabled && self.kernel == Kernel::LinearCubeResidual;
+        let (base_len, rem) = reset_slice_scratch(
+            scratch,
+            slice_count,
+            self.capacity,
+            self.adj_layout.planes().len(),
+            self.params.tile_shape,
+            self.grid.dims.num_blocks(),
+            self.sumwt.as_deref().map_or(0, <[f64]>::len),
+            bin_enabled,
+            track_legs,
+        );
 
         let slot_ref = &mut self.backend.ring[self.slot];
         let mut records = slot_ref.records.slice_mut::<SampleRecord>(self.capacity);
@@ -241,6 +262,10 @@ impl<'a> DirectRingFiller<'a> {
             .values
             .slice_mut::<Complex32>(self.capacity * self.npol);
         let mut weights = slot_ref.weights.slice_mut::<f32>(self.capacity * self.npol);
+        let mut order = slot_ref.order.slice_mut::<u32>(self.capacity);
+        let mut leg_refs = (track_legs
+            && slot_ref.leg_refs.bytes >= self.capacity * size_of::<u32>())
+        .then(|| slot_ref.leg_refs.slice_mut::<u32>(self.capacity));
         let mut norms = (self.kernel == Kernel::Residual).then(|| {
             slot_ref
                 .norms
@@ -257,12 +282,12 @@ impl<'a> DirectRingFiller<'a> {
         let cx = (shape[0] / 2) as i64;
         let tile_full_clip = [[0; 2], self.adj_layout.tile().shape.map(tile_extent)];
         let is_linear = self.kernel == Kernel::LinearCubeResidual;
-        let has_model = self.model_layout.is_some();
-        let linear_term = self.term_range.start;
         let npol = self.npol;
         let gpols = self.params.gpols as usize;
         let data_terms = self.term_range.len();
         let psf_term_len = self.psf_terms.as_ref().map_or(0, Range::len);
+        let (adj_tap_abs, _, adj_dense) = self.lut[self.table.adj.index as usize];
+        let (_, fwd_l1, fwd_dense) = self.lut[self.table.fwd_index as usize];
         let spec = SliceParams {
             kernel: self.kernel,
             npol,
@@ -274,13 +299,13 @@ impl<'a> DirectRingFiller<'a> {
             psf_term_count: self.params.psf_term_count as usize,
             model_terms: self.params.model_terms as usize,
             weighted: self.params.weighted != 0,
-            has_model,
+            has_model: self.model_layout.is_some(),
             adjoint_hp: self.adjoint_hp,
             model_hp: self.model_hp,
             shape,
             cx,
             tile_full_clip,
-            linear_term,
+            linear_term: self.term_range.start,
             adj_layout: self.adj_layout,
             model_layout: self.model_layout,
             term_range: self.term_range.clone(),
@@ -294,6 +319,10 @@ impl<'a> DirectRingFiller<'a> {
             adjoint_routes: &self.adjoint_routes,
             model_info: self.model_info,
             table: self.table,
+            adj_tap_abs,
+            adj_dense,
+            fwd_l1,
+            fwd_dense,
             lut: self.lut.as_slice(),
         };
 
@@ -304,6 +333,7 @@ impl<'a> DirectRingFiller<'a> {
             .enumerate()
         {
             let slice_len = base_len + usize::from(i < rem);
+            let slice_offset = scratch.offsets[i];
             let cell_len = slice_len * npol;
             let (rec_s, rest_rec) = records.split_at_mut(slice_len);
             records = rest_rec;
@@ -311,6 +341,13 @@ impl<'a> DirectRingFiller<'a> {
             values = rest_val;
             let (wt_s, rest_wt) = weights.split_at_mut(cell_len);
             weights = rest_wt;
+            let (ord_s, rest_ord) = order.split_at_mut(slice_len);
+            order = rest_ord;
+            let leg_ref_s = leg_refs.take().map(|slice| {
+                let (head, tail) = slice.split_at_mut(slice_len);
+                leg_refs = Some(tail);
+                head
+            });
             let norm_s = norms.take().map(|slice| {
                 let (head, tail) = slice.split_at_mut(cell_len);
                 norms = Some(tail);
@@ -343,11 +380,21 @@ impl<'a> DirectRingFiller<'a> {
                 model_info: spec.model_info,
                 lut: spec.lut,
             };
-            let tracker = Some(BoundsTracker::new(bounds_spec, &mut chunk.bounds));
+            if !adj_tap_abs.is_finite() {
+                chunk.bounds.has_nonfinite = true;
+            }
+            let tracker = if chunk.bounds.has_nonfinite {
+                None
+            } else {
+                Some(BoundsTracker::new(bounds_spec, &mut chunk.bounds))
+            };
             out.push(DirectSlice {
                 records: rec_s,
                 values: val_s,
                 weights: wt_s,
+                order: ord_s,
+                leg_refs: leg_ref_s,
+                slice_offset,
                 norms: norm_s,
                 pair_out: pair_s,
                 dirty: &mut chunk.dirty,
@@ -356,6 +403,9 @@ impl<'a> DirectRingFiller<'a> {
                 sumwt_run,
                 single_sumwt_run,
                 tracker,
+                binner: &mut chunk.binner,
+                row_leg_cache: [(u64::MAX, ResolvedLeg::default(), NO_UNIQUE_LEG); 2],
+                row_leg_cache_active: false,
                 written: written_slot,
                 finished: false,
                 spec: spec.clone(),
@@ -383,9 +433,22 @@ impl<'a> DirectRingFiller<'a> {
         scratch.merged_bounds.reset_for(num_blocks);
 
         let mut total_written = 0_usize;
+        let model_aligned = self
+            .model_layout
+            .is_none_or(|_| self.adjoint_hp == self.model_hp);
+        let device = self.backend.device;
+        let bin_tile_ok = bin_tile_kernel_eligible(
+            self.kernel,
+            self.grid.dims,
+            &self.params,
+            self.table.all_spheroidal7,
+            self.backend.bin_tile_enabled,
+            model_aligned,
+        );
         let slot_ref = &mut self.backend.ring[self.slot];
         slot_ref.buckets.clear();
         slot_ref.tile_plan.clear();
+        slot_ref.bin_plan.clear();
         slot_ref.all_separable = self.table.all_separable;
         slot_ref.all_spheroidal7 = self.table.all_spheroidal7;
         for i in 0..slice_count {
@@ -417,6 +480,35 @@ impl<'a> DirectRingFiller<'a> {
         if total_written == 0 {
             return Ok(());
         }
+        if bin_tile_ok {
+            let binners: Vec<&SliceBinner> = scratch.chunks[..slice_count]
+                .iter()
+                .map(|c| &c.binner)
+                .collect();
+            merge_direct_bin_plans(
+                device,
+                slot_ref,
+                self.kernel,
+                self.npol,
+                model_aligned,
+                &scratch.written[..slice_count],
+                &binners,
+            )?;
+        } else {
+            slot_ref.bin_plan.direct_fill = true;
+        }
+        if self.kernel == Kernel::Residual && bin_tile_ok && !slot_ref.bin_plan.active {
+            let norms_all = slot_ref
+                .norms
+                .slice_mut::<Complex32>(self.capacity * self.npol);
+            for i in 0..slice_count {
+                let len = scratch.written[i];
+                if len > 0 {
+                    let base = scratch.offsets[i] * self.npol;
+                    norms_all[base..base + len * self.npol].fill(Complex32::new(1.0, 0.0));
+                }
+            }
+        }
         self.backend.usage.applies += 1;
         self.backend.usage.samples += total_written as u64;
         if matches!(self.kernel, Kernel::Residual | Kernel::LinearCubeResidual) {
@@ -438,6 +530,7 @@ impl<'a> DirectRingFiller<'a> {
             &self.params,
             0..total_written,
             self.half_plane,
+            model_aligned,
             false,
         )?;
         let defer = self.backend.defer_grid;
@@ -507,6 +600,10 @@ struct SliceParams<'a> {
     adjoint_routes: &'a [crate::records::Routes; 2],
     model_info: Option<(f32, bool)>,
     table: DirectTableInfo,
+    adj_tap_abs: f32,
+    adj_dense: bool,
+    fwd_l1: f32,
+    fwd_dense: bool,
     lut: &'a [(f32, f32, bool)],
 }
 
@@ -516,6 +613,9 @@ pub struct DirectSlice<'a> {
     records: &'a mut [SampleRecord],
     values: &'a mut [Complex32],
     weights: &'a mut [f32],
+    order: &'a mut [u32],
+    leg_refs: Option<&'a mut [u32]>,
+    slice_offset: usize,
     norms: Option<&'a mut [Complex32]>,
     pair_out: Option<&'a mut [LinearPairRecord]>,
     dirty: &'a mut DirtyBatch,
@@ -524,6 +624,9 @@ pub struct DirectSlice<'a> {
     sumwt_run: Option<SumwtRun>,
     single_sumwt_run: Option<SingleSumwtRun>,
     tracker: Option<BoundsTracker<'a>>,
+    binner: &'a mut SliceBinner,
+    row_leg_cache: [(u64, ResolvedLeg, u16); 2],
+    row_leg_cache_active: bool,
     written: &'a mut usize,
     finished: bool,
     spec: SliceParams<'a>,
@@ -613,11 +716,14 @@ impl DirectSlice<'_> {
         self.values[base..base + npol].copy_from_slice(values);
         self.weights[base..base + npol].copy_from_slice(weights);
         let has_unit_norm = if let Some(norms) = self.norms.as_deref_mut() {
-            norms[base..base + npol].fill(Complex32::new(1.0, 0.0));
+            if !self.binner.is_enabled() {
+                norms[base..base + npol].fill(Complex32::new(1.0, 0.0));
+            }
             true
         } else {
             false
         };
+        self.binner.record_sample(plane, record_val.origin);
         let lo_x = record_val.origin[0] as u32;
         let lo_y = record_val.origin[1] as u32;
         let hi_x = lo_x + 2 * u32::from(self.spec.table.adj.half_support[0]) + 1;
@@ -641,22 +747,100 @@ impl DirectSlice<'_> {
         if let Some(tracker) = self.tracker.as_mut()
             && tracker.is_active()
         {
-            tracker.record_sample(
+            tracker.record_sample_uniform(
                 plane as usize,
                 w_positive,
-                self.spec.table.adj.index,
-                self.spec.table.fwd_index,
+                self.spec.adj_tap_abs,
+                self.spec.adj_dense,
+                self.spec.fwd_l1,
+                self.spec.fwd_dense,
                 predicts,
                 placement.gradient,
                 placement.spectral,
                 has_unit_norm,
-                None,
                 values,
                 weights,
             );
         }
         *self.written = idx + 1;
         true
+    }
+
+    /// Hint that a new baseline row is starting so subsequent
+    /// [`Self::push_linear_cube`] calls may cache per-plane model cell
+    /// locations and deduplicated leg indices across channels of this row.
+    #[inline]
+    pub fn begin_linear_row(&mut self) {
+        self.row_leg_cache_active = true;
+        self.row_leg_cache = [(u64::MAX, ResolvedLeg::default(), NO_UNIQUE_LEG); 2];
+    }
+
+    #[inline]
+    fn resolve_cached_leg(
+        &mut self,
+        model_layout: &AccumulatorLayout,
+        placement: &Placement,
+        location: CellLocation,
+        pair: &LinearCubePair,
+        leg: usize,
+    ) -> (ResolvedLeg, u16) {
+        let plane_u16 = pair.plane[leg];
+        let alpha = pair.alpha[leg];
+        if plane_u16 == LinearCubePair::UNUSED_PLANE || (alpha[0] == 0.0 && alpha[1] == 0.0) {
+            return (ResolvedLeg::default(), NO_UNIQUE_LEG);
+        }
+        let cache_key = u64::from(plane_u16)
+            | (u64::from(pair.cf_group[leg]) << 16)
+            | (u64::from(pair.w_positive(leg)) << 32);
+        if self.row_leg_cache_active {
+            if self.row_leg_cache[leg].0 == cache_key {
+                let (_, mut resolved, leg_idx) = self.row_leg_cache[leg];
+                resolved.alpha = alpha;
+                return (resolved, leg_idx);
+            }
+            let other = leg ^ 1;
+            if self.row_leg_cache[other].0 == cache_key {
+                let entry = self.row_leg_cache[other];
+                self.row_leg_cache[leg] = entry;
+                let (_, mut resolved, leg_idx) = entry;
+                resolved.alpha = alpha;
+                return (resolved, leg_idx);
+            }
+        }
+        let resolved = resolve_uniform_leg(
+            model_layout,
+            model_layout.geometry(),
+            model_layout.planes(),
+            self.spec.model_hp,
+            self.spec.cx,
+            self.spec.shape,
+            placement.u,
+            placement.v,
+            location,
+            self.spec.table.adj.oversampling,
+            self.spec.table.linear_fwd(),
+            pair,
+            leg,
+        );
+        let leg_idx = if resolved.predicts {
+            self.binner.intern_leg(
+                leg,
+                UniqueModelLeg {
+                    model_origin: resolved.origin,
+                    model_plane: resolved.plane,
+                    table: resolved.table,
+                    fine: resolved.fine,
+                    flags: u32::from(resolved.w_positive)
+                        | (u32::from(resolved.conj_predicted) << 1),
+                },
+            )
+        } else {
+            NO_UNIQUE_LEG
+        };
+        if self.row_leg_cache_active {
+            self.row_leg_cache[leg] = (cache_key, resolved, leg_idx);
+        }
+        (resolved, leg_idx)
     }
 
     /// Prepare and write one standard 2-plane linear-cube residual sample
@@ -693,7 +877,14 @@ impl DirectSlice<'_> {
         let location = located.unwrap_or_else(|| {
             geometry.locate(placement.u, placement.v, self.spec.table.adj.oversampling)
         });
+        if !geometry.fits(location, self.spec.table.adj.half_support) {
+            return false;
+        }
         let model_layout = self.spec.model_layout.expect("linear cube has model");
+        let (l0_res, leg0_idx) =
+            self.resolve_cached_leg(model_layout, placement, location, pair, 0);
+        let (l1_res, leg1_idx) =
+            self.resolve_cached_leg(model_layout, placement, location, pair, 1);
         let PackedLinearSample {
             record: record_val,
             pair: pair_val,
@@ -701,18 +892,16 @@ impl DirectSlice<'_> {
             l0,
             l1,
             has_ramp,
-        } = pack_linear_sample_located(
+        } = pack_linear_sample_with_legs(
             self.spec.adj_layout,
-            model_layout,
             self.spec.tile_full_clip,
             self.spec.adjoint_hp,
-            self.spec.model_hp,
             self.spec.table.pointing_shift,
             self.spec.table.linear_adj(),
-            self.spec.table.linear_fwd(),
             placement,
             location,
-            pair,
+            l0_res,
+            l1_res,
         );
         if !whole {
             return false;
@@ -728,6 +917,10 @@ impl DirectSlice<'_> {
         self.values[base..base + npol].copy_from_slice(values);
         self.weights[base..base + npol].copy_from_slice(weights);
         let plane = record_val.plane;
+        self.binner.record_sample(plane, record_val.origin);
+        if let Some(leg_refs) = self.leg_refs.as_deref_mut() {
+            leg_refs[idx] = u32::from(leg0_idx) | (u32::from(leg1_idx) << 16);
+        }
         let lo_x = record_val.origin[0] as u32;
         let lo_y = record_val.origin[1] as u32;
         let hi_x = lo_x + 2 * u32::from(self.spec.table.adj.half_support[0]) + 1;
@@ -749,13 +942,16 @@ impl DirectSlice<'_> {
         if let Some(tracker) = self.tracker.as_mut()
             && tracker.is_active()
         {
-            tracker.record_linear_cube(
+            tracker.record_linear_cube_uniform(
                 plane as usize,
                 w_positive,
-                self.spec.table.adj.index,
+                self.spec.adj_tap_abs,
+                self.spec.adj_dense,
+                self.spec.fwd_l1,
+                self.spec.fwd_dense,
                 placement.gradient,
-                l0,
-                l1,
+                (l0.0, l0.2),
+                (l1.0, l1.2),
                 values,
                 weights,
             );
@@ -769,6 +965,8 @@ impl DirectSlice<'_> {
             return;
         }
         self.finished = true;
+        self.binner
+            .finalize(self.slice_offset, *self.written, self.order);
         self.dirty_run.flush(self.dirty);
         if let (Some(run), Some(sw)) = (self.sumwt_run.as_mut(), self.sumwt.as_deref_mut()) {
             run.flush(
@@ -799,6 +997,47 @@ impl Drop for DirectSlice<'_> {
     fn drop(&mut self) {
         self.flush_runs();
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reset_slice_scratch(
+    scratch: &mut DirectFillScratch,
+    slice_count: usize,
+    capacity: usize,
+    planes: usize,
+    tile_shape: [u32; 2],
+    num_blocks: usize,
+    sw_len: usize,
+    bin_enabled: bool,
+    track_legs: bool,
+) -> (usize, usize) {
+    scratch.offsets.clear();
+    scratch.written.clear();
+    scratch.offsets.reserve(slice_count);
+    scratch.written.resize(slice_count, 0);
+    while scratch.chunks.len() < slice_count {
+        scratch.chunks.push(DirectChunkState::new());
+    }
+    let leg_cap = (MAX_UNIQUE_LEGS_PER_SLOT / slice_count.max(1)).max(1);
+    for chunk in &mut scratch.chunks[..slice_count] {
+        chunk.reset_for(
+            planes,
+            tile_shape,
+            num_blocks,
+            sw_len,
+            bin_enabled,
+            leg_cap,
+            track_legs,
+        );
+    }
+    let base_len = capacity / slice_count;
+    let rem = capacity % slice_count;
+    let mut cursor = 0_usize;
+    for i in 0..slice_count {
+        scratch.offsets.push(cursor);
+        cursor += base_len + usize::from(i < rem);
+    }
+    (base_len, rem)
 }
 
 fn ensure_direct_slot_capacity(
@@ -1074,6 +1313,9 @@ impl MetalBackend {
         self.next = (self.next + 1) % RING;
         let _ = self.wait(slot)?;
         ensure_direct_slot_capacity(self.device, &mut self.ring[slot], capacity, npol)?;
+        if kernel == Kernel::LinearCubeResidual && table.all_spheroidal7 && self.bin_tile_enabled {
+            ensure_bin_leg_refs(self.device, &mut self.ring[slot], capacity)?;
+        }
 
         Ok(Some(DirectRingFiller {
             backend: self,

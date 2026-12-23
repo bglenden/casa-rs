@@ -176,6 +176,11 @@ impl DirectFillSlice for DirectSlice<'_> {
     }
 
     #[inline]
+    fn begin_linear_row(&mut self) {
+        DirectSlice::begin_linear_row(self);
+    }
+
+    #[inline]
     fn push_linear_cube(
         &mut self,
         placement: &Placement,
