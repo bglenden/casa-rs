@@ -21,15 +21,25 @@ if str(_THIS_DIR) not in sys.path:
 
 from compare_helpers import (  # noqa: E402
     FEATHER_ERROR,
+    PPDISK_STEM,
+    compare_3c391_products,
     compare_caltable,
+    compare_coordinates,
     compare_deterministic_ms,
+    compare_fits_headers,
+    compare_imhead_summary,
+    compare_imstat_summary,
     compare_listobs_summary,
+    compare_metadata,
+    compare_ppdisk_ms,
     compare_sim_deterministic_image,
     compare_stochastic_image,
     compare_stochastic_ms,
+    compare_vla_ms,
     discover_image_relpaths,
     discover_ms_relpaths,
     inspect_native_only_image,
+    read_casa_image,
     task_errors,
 )
 from compare_tranche3 import (  # noqa: E402
@@ -122,9 +132,7 @@ def compare_sim_alma_ppdisk(
     import casatools
     import numpy as np
 
-    sys.path.insert(0, str(REPO_ROOT / "tools" / "simulation"))
-    ppd = _load_module("compare_ppdisk_tutorial", REPO_ROOT / "tools" / "simulation" / "compare_ppdisk_tutorial.py")
-    stem = "psim2/psim2.alma.out20"
+    stem = PPDISK_STEM
 
     images: dict[str, Any] = {}
     all_passed = True
@@ -146,11 +154,11 @@ def compare_sim_alma_ppdisk(
         "fidelity",
     ]
     for suffix in suffixes:
-        truth = ppd.read(casa_dir / f"{stem}.{suffix}")
-        actual = ppd.read(native_dir / f"{stem}.{suffix}")
+        truth = read_casa_image(casa_dir / f"{stem}.{suffix}")
+        actual = read_casa_image(native_dir / f"{stem}.{suffix}")
         mask_diff = int(np.count_nonzero(actual["mask"] != truth["mask"]))
-        ppd.compare_metadata(actual["beam"], truth["beam"])
-        ppd.compare_coordinates(actual, truth)
+        compare_metadata(actual["beam"], truth["beam"])
+        compare_coordinates(actual, truth)
         if suffix != "fidelity":
             err = _nrms(actual["pixels"], truth["pixels"])
             unit_ok = actual["unit"] == truth["unit"]
@@ -159,8 +167,8 @@ def compare_sim_alma_ppdisk(
             # CASA's fidelity uses a 6-decimal %f floor (docs/CASA (C++) bugs.md).
             # Recompute full-precision dimensionless ratio from CASA's own conv & diff
             # using the same medabsdevmed / sqrt(2) floor formula as simanalyze.
-            conv = ppd.read(casa_dir / f"{stem}.skymodel.flat.regrid.conv")
-            diff = ppd.read(casa_dir / f"{stem}.diff")
+            conv = read_casa_image(casa_dir / f"{stem}.skymodel.flat.regrid.conv")
+            diff = read_casa_image(casa_dir / f"{stem}.diff")
             valid_diff = diff["pixels"][diff["mask"]]
             med = float(np.median(valid_diff))
             mad = float(np.median(np.abs(valid_diff - med)))
@@ -177,7 +185,7 @@ def compare_sim_alma_ppdisk(
             "passed": bool(ok),
         }
 
-    ms_report = ppd.compare_ms(casa_dir, native_dir)
+    ms_report = compare_ppdisk_ms(casa_dir, native_dir, stem=stem, nrms_limit=NRMS_LIMIT)
     ms_ok = ms_report["data_nrms"] <= NRMS_LIMIT and ms_report["uvw_max_m"] <= NRMS_LIMIT
     all_passed &= ms_ok
 
@@ -219,35 +227,20 @@ def compare_alma_first_look_image_analysis(
     casa_summary = json.loads((casa_dir / "summary.json").read_text(encoding="utf-8"))
     native_summary = json.loads((native_dir / "summary.json").read_text(encoding="utf-8"))
 
-    # Compare imstat outputs directly (core numeric statistics)
-    stat_fields = ["npts", "min", "max", "mean", "median", "rms", "sigma", "sum", "sumsq", "flux"]
+    # Compare imstat outputs directly (core numeric statistics + extremum positions)
     imstat_checks: dict[str, Any] = {}
     all_passed = True
     for key in ("imstat_cont", "imstat_cont_box", "imstat_n2hp_cube", "imstat_n2hp_chan12", "imstat_mom0"):
-        c_stat = casa_summary.get(key, {})
-        n_stat = native_summary.get(key, {})
-        diffs = {}
-        ok = True
-        for f in stat_fields:
-            if f in c_stat and f in n_stat:
-                cv = float(np.asarray(c_stat[f]).ravel()[0])
-                nv = float(np.asarray(n_stat[f]).ravel()[0])
-                if not np.isclose(nv, cv, rtol=1e-4, atol=1e-7):
-                    diffs[f] = {"casa": cv, "native": nv}
-                    ok = False
-        imstat_checks[key] = {"passed": ok, "diffs": diffs}
-        all_passed &= ok
+        check = compare_imstat_summary(casa_summary.get(key, {}), native_summary.get(key, {}))
+        imstat_checks[key] = check
+        all_passed &= bool(check["passed"])
 
-    # Compare imhead summaries (shape, unit, beam, axisnames)
+    # Compare imhead summaries (shape, unit, masks, restoring beam, and WCS axes)
     imhead_checks: dict[str, Any] = {}
     for key in ("imhead_cont", "imhead_n2hp"):
-        ch = casa_summary.get(key, {})
-        nh = native_summary.get(key, {})
-        shape_ok = list(ch.get("shape", [])) == list(nh.get("shape", []))
-        unit_ok = ch.get("unit") == nh.get("unit")
-        ok = shape_ok and unit_ok
-        imhead_checks[key] = {"shape_ok": shape_ok, "unit_ok": unit_ok, "passed": ok}
-        all_passed &= ok
+        check = compare_imhead_summary(casa_summary.get(key, {}), native_summary.get(key, {}))
+        imhead_checks[key] = check
+        all_passed &= bool(check["passed"])
 
     # Compare moment images
     images: dict[str, Any] = {}
@@ -257,7 +250,7 @@ def compare_alma_first_look_image_analysis(
             images[name] = res
             all_passed &= bool(res["passed"])
 
-    # Compare exported FITS via casatools.image open + read
+    # Compare exported FITS via casatools.image pixels/masks/units plus primary FITS header cards
     fits_checks: dict[str, Any] = {}
     for fname in ("twhya_cont.fits", "twhya_n2hp.fits"):
         ia = casatools.image()
@@ -272,12 +265,14 @@ def compare_alma_first_look_image_analysis(
         mask_diff = int(np.count_nonzero(cm != nm))
         valid = cm & nm
         err = _nrms(na[valid], ca[valid])
-        ok = ca.shape == na.shape and mask_diff == 0 and cu == nu and err <= NRMS_LIMIT
+        header_rep = compare_fits_headers(casa_dir / fname, native_dir / fname)
+        ok = ca.shape == na.shape and mask_diff == 0 and cu == nu and err <= NRMS_LIMIT and header_rep["passed"]
         fits_checks[fname] = {
             "shape": list(ca.shape),
             "mask_mismatch": mask_diff,
             "unit_equal": cu == nu,
             "nrms": err,
+            "headers": header_rep["headers"],
             "passed": bool(ok),
         }
         all_passed &= bool(ok)
@@ -304,7 +299,6 @@ def compare_alma_first_look_imaging(
 
     sys.path.insert(0, str(REPO_ROOT / "tools" / "casa-compat"))
     tc = _load_module("tclean_compare", REPO_ROOT / "tools" / "casa-compat" / "tclean_compare.py")
-    vla = _load_module("vla_3c391_tutorial", REPO_ROOT / "tools" / "casa-compat" / "vla_3c391_tutorial.py")
     reader = tc.load_reader()
 
     listobs_rep = compare_listobs_summary(casa_dir, native_dir, keys=("listobs", "smoothed_listobs"))
@@ -327,7 +321,12 @@ def compare_alma_first_look_imaging(
                 all_passed &= bool(res["passed"])
 
     # Compare split MS
-    ms_report = vla.compare_ms(casa_dir / "twhya_smoothed.ms", native_dir / "twhya_smoothed.ms", ("DATA", "WEIGHT", "SIGMA"))
+    ms_report = compare_vla_ms(
+        casa_dir / "twhya_smoothed.ms",
+        native_dir / "twhya_smoothed.ms",
+        ("DATA", "WEIGHT", "SIGMA"),
+        nrms_limit=NRMS_LIMIT,
+    )
     all_passed &= bool(ms_report["passed"])
 
     # Check plot PNGs exist, are non-blank, and render side-by-side composites
@@ -359,9 +358,20 @@ def compare_vla_3c391_continuum_mosaic(
     plots_dir: Path | None = None,
     rel_root: Path | None = None,
 ) -> dict[str, Any]:
+    import casatools
+    import numpy as np
+
     sys.path.insert(0, str(REPO_ROOT / "tools" / "casa-compat"))
-    vla = _load_module("vla_3c391_tutorial", REPO_ROOT / "tools" / "casa-compat" / "vla_3c391_tutorial.py")
-    result = vla.compare(casa_dir, native_dir)
+    tc = _load_module("tclean_compare", REPO_ROOT / "tools" / "casa-compat" / "tclean_compare.py")
+    result = compare_3c391_products(
+        casa_dir,
+        native_dir,
+        compare_product_fn=tc.compare_product,
+        reader=tc.load_reader(),
+        casatools=casatools,
+        np=np,
+        nrms_limit=NRMS_LIMIT,
+    )
     result["listobs"] = compare_listobs_summary(casa_dir, native_dir, keys=("obs_dict",))
     result["passed"] &= result["listobs"]["passed"]
     if any(casa_dir.rglob("*.png")) or any(native_dir.rglob("*.png")):
@@ -391,7 +401,6 @@ def compare_alma_first_look_selfcal(
 
     sys.path.insert(0, str(REPO_ROOT / "tools" / "casa-compat"))
     tc = _load_module("tclean_compare", REPO_ROOT / "tools" / "casa-compat" / "tclean_compare.py")
-    vla = _load_module("vla_3c391_tutorial", REPO_ROOT / "tools" / "casa-compat" / "vla_3c391_tutorial.py")
     reader = tc.load_reader()
 
     listobs_rep = compare_listobs_summary(casa_dir, native_dir)
@@ -416,7 +425,12 @@ def compare_alma_first_look_selfcal(
     ms_products: dict[str, Any] = {}
     for ms_name in ("twhya_selfcal_1.ms", "twhya_selfcal_2.ms", "twhya_selfcal_3.ms", "twhya_selfcal.ms"):
         if (casa_dir / ms_name).is_dir() or (native_dir / ms_name).is_dir():
-            ms_rep = vla.compare_ms(casa_dir / ms_name, native_dir / ms_name, ("DATA", "WEIGHT", "SIGMA"))
+            ms_rep = compare_vla_ms(
+                casa_dir / ms_name,
+                native_dir / ms_name,
+                ("DATA", "WEIGHT", "SIGMA"),
+                nrms_limit=NRMS_LIMIT,
+            )
             ms_products[ms_name] = ms_rep
             all_passed &= bool(ms_rep["passed"])
 
@@ -520,9 +534,6 @@ def _compare_sim_suite(
     import casatools
     import numpy as np
 
-    sys.path.insert(0, str(REPO_ROOT / "tools" / "simulation"))
-    ppd = _load_module("compare_ppdisk_tutorial", REPO_ROOT / "tools" / "simulation" / "compare_ppdisk_tutorial.py")
-
     all_passed = True
     images: dict[str, Any] = {}
     ms_reports: dict[str, Any] = {}
@@ -550,7 +561,9 @@ def _compare_sim_suite(
                 conv_rel = rel[: -len(".fidelity")] + ".skymodel.flat.regrid.conv"
                 diff_rel = rel[: -len(".fidelity")] + ".diff"
                 if (casa_dir / conv_rel).is_dir() and (casa_dir / diff_rel).is_dir():
-                    conv, diff, actual = ppd.read(casa_dir / conv_rel), ppd.read(casa_dir / diff_rel), ppd.read(n_path)
+                    conv = read_casa_image(casa_dir / conv_rel)
+                    diff = read_casa_image(casa_dir / diff_rel)
+                    actual = read_casa_image(n_path)
                     valid_diff = diff["pixels"][diff["mask"]]
                     mad = float(np.median(np.abs(valid_diff - float(np.median(valid_diff)))))
                     floor = np.float32(mad / np.sqrt(2.0))

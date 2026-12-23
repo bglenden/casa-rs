@@ -17,7 +17,7 @@
 # %% [markdown]
 # # 3C286 Band6Pol Imaging for CASA 6.6.6
 #
-# > **Source attribution:** Explanatory prose and scientific workflow adapted from the NRAO CASA Guide [3C286 Band6Pol Imaging for CASA 6.6.6](https://casaguides.nrao.edu/index.php?title=3C286_Band6Pol_Imaging_for_CASA_6.6.6&oldid=41655) (revision `oldid=41655`), Copyright (c) Associated Universities, Inc. / NRAO, and cross-checked against [docs/tutorial-parity/alma-3c286.md](file:///Users/brianglendenning/SoftwareProjects/casa-rs/docs/tutorial-parity/alma-3c286.md). Run directly with `python` (defaults to `casars`; set `CASA_RS_TUTORIAL_ENGINE=casa` to run under CASA 6.7.6.14) or convert to a notebook via `jupytext --to ipynb`.
+# > **Source attribution:** Explanatory prose and scientific workflow adapted from the NRAO CASA Guide [3C286 Band6Pol Imaging for CASA 6.6.6](https://casaguides.nrao.edu/index.php?title=3C286_Band6Pol_Imaging_for_CASA_6.6.6&oldid=41655) (revision `oldid=41655`), Copyright (c) Associated Universities, Inc. / NRAO, and cross-checked against [docs/tutorial-parity/alma-3c286.md](../docs/tutorial-parity/alma-3c286.md). Run directly with `python` (defaults to `casars`; set `CASA_RS_TUTORIAL_ENGINE=casa` to run under CASA 6.7.6.14) or convert to a notebook via `jupytext --to ipynb`.
 
 # %%
 import glob
@@ -93,7 +93,7 @@ def _json_safe(value: Any) -> Any:
 
 # %% [markdown]
 # ## Overview
-# > *Note (original guide & parity baseline): Interactive CLEAN viewer steps and CARTA polarization vector overlays are omitted in headless Python (`interactive=False` with explicit circular/box CLEAN masks). Self-calibration uses the approved 248x248 pixel grid (`cell=['0.1arcsec']`) after verifying the 250x250 dirty check, and explicitly recovers CASA's `nmajor=2` `MODEL_DATA` prediction per [docs/tutorial-parity/alma-3c286.md](file:///Users/brianglendenning/SoftwareProjects/casa-rs/docs/tutorial-parity/alma-3c286.md).*
+# > *Note (original guide & parity baseline): Interactive CLEAN viewer steps and CARTA polarization vector overlays are omitted in headless Python (`interactive=False` with explicit circular/box CLEAN masks). Self-calibration uses the approved 248x248 pixel grid (`cell=['0.1arcsec']`) after verifying the 250x250 dirty check, and explicitly recovers CASA's `nmajor=2` `MODEL_DATA` prediction per [docs/tutorial-parity/alma-3c286.md](../docs/tutorial-parity/alma-3c286.md).*
 #
 # This portion of the **[3C286 Polarization](https://casaguides.nrao.edu/index.php/3C286_Polarization)** CASA Guide covers the imaging of the total intensity and polarized emission. This guide picks up where the **[Calibration](https://casaguides.nrao.edu/index.php/3C286_Band6Pol_Calibration)** section left off: right after running `split` to split off the science target from the rest of the measurement set following calibration (*3c286_Band6.pol.cal.ms* from *3C286_Band6_CalibratedData.tgz*).
 #

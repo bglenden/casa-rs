@@ -1,75 +1,101 @@
 # CASA Tutorial Parity
 
 Truth class: current descriptive
-Last reality check: 2026-12-14
+Last reality check: 2026-12-23
 Verification: just docs-check
 
-The CASA Guide "First Look" tutorials are checked section by section by the
-declarative runner in `scripts/tutorial_parity`. Its twelve version-1 section
-manifests (`scripts/tutorial_parity/sections/`) cover First Look at Image
-Analysis (`imhead`, `imstat`, `immoments`, `exportfits`) and First Look at
-Imaging (from `listobs` and the uv-coverage plots through cleaning and
-primary-beam correction). Each section runs on three surfaces, CASA, the
-command line and Python, and compares their products.
+All executable CASA Guide tutorials live as Jupytext Python scripts in
+`tutorials/` (indexed in `tutorials/README.md`) and are validated and compared
+against CASA 6.7.6.14 through the single shared harness
+`tools/tutorial-parity/run_tutorial_parity.py` (backed by
+`tools/tutorial-parity/registry.json` and
+`tools/tutorial-parity/compare_products.py`).
 
-The [M100 replay](m100-data-weights.md) compares reweighting and visibility
-weight plots on the public full-resolution 12 m and 7 m archives.
+See `TESTING.md` (section *CASA Guide tutorial parity*) for the full
+release-check workflow and thresholds, [Release process](../release-process.md#rc-acceptance-checks)
+for RC qualification and golden CASA oracle retention, and
+[1.1 RC1 guide notes](1.1-rc1.md) for the Phase 1.0/1.1 qualification overview.
 
 ## Runtime contract
 
-- `CASA_RS_TUTORIAL_DATA_ROOT` is the only tutorial-data root; it holds the
-  pack paths the manifests declare.
-- `CASA_RS_CASA_PYTHON` selects the optional CASA oracle interpreter.
-- Native Python is found by `scripts/resolve-python.sh` and counts only when
-  it can import the installed `casars._core` extension.
-- Task and parameter names are allowlisted by the schema. Workers accept only
-  JSON requests produced from validated manifests, never Python or shell
-  fragments.
-- A missing CASA, native Python, network or dataset is recorded as typed
-  `unavailable` evidence, never as a success or a fallback to another surface.
-- Plot sections compare text point manifests; casa-rs does not render PNG
-  plots.
-
-The [G192 bandpass sequence](vla-bandpass-slope.md) covers both calibration passes,
-the fitted spectrum and [all 17 guide figures](artifacts/g192-guide-review.pdf).
-The [3C286 replay](alma-3c286.md) covers self-calibration, the Q residual investigation and derived polarization.
-
-The [VLA self-calibration replay](vla-self-calibration.md) records the
-visibility split, gain solutions and MT-MFS images from both calibration chains.
+- `CASA_RS_TUTORIAL_DATA_ROOT` (or `--data-root`) caches staged public archives
+  by tutorial ID, kept separate from disposable `--work-root` run directories.
+- `CASA_RS_CASA_PYTHON` (or `--casa-python`) selects the CASA 6.7.6.14
+  reference interpreter with `casatools`, `casatasks`, and `casaplotms`.
+- `CASA_RS_MEASURESPATH` (or `--measures-path`) selects the measures runtime
+  data; set `CASA_RS_VLA_ANTPOS_DIR` for offline VLA `gencal(caltype="antpos")`
+  lookups ([install guide](../install.md#offline-vla-antenna-position-baseline-archive)).
+- Every paired run writes machine-readable `summary.json`, `summary.md`, and
+  interactive `report.html`, plus per-guide `casa.log`, `native.log`,
+  `compare.log`, `comparison.json`, and side-by-side PNG composites.
+- Preserved golden CASA outputs (`<oracle-root>/<id>/casa/`) are reused
+  read-only via `--casa-reference-root` with a fresh `--work-root`, never
+  overwritten in place.
 
 ## Commands
 
-Validate the manifests and list the sections, without external resources:
+Validate the registry and Jupytext tutorial scripts offline:
 
 ```sh
-python3 scripts/tutorial_parity/runner.py validate --all
-python3 scripts/tutorial_parity/runner.py run --dry-run --all
+python3 tools/tutorial-parity/run_tutorial_parity.py --list
+python3 tools/tutorial-parity/run_tutorial_parity.py --check --require-jupytext
 ```
 
-Run one section (omit `--surface` for all three):
+Run a single paired comparison (add `--download` for external archives, or use
+`--casa-reference-root /path/to/verified-casa-oracles` to reuse a preserved
+CASA reference without overwriting it):
 
 ```sh
-python3 scripts/tutorial_parity/runner.py run \
-  --section alma-first-look-image-analysis:01-imhead-continuum-header \
-  --surface casa --surface cli --surface python
+mkdir -p target
+work="$(mktemp -d "$PWD/target/tutorial-parity.XXXXXXXX")"
+python3 tools/tutorial-parity/run_tutorial_parity.py \
+  --run sim_alma_ppdisk \
+  --native-python "$NATIVE_PYTHON" --casa-python "$CASA_RS_CASA_PYTHON" \
+  --measures-path "$CASA_RS_MEASURESPATH" \
+  --data-root "${CASA_RS_TUTORIAL_DATA_ROOT:-$PWD/target/tutorial-data}" \
+  --work-root "$work" --timeout 36000
 ```
 
-Evidence, review records and the section's Markdown and HTML documentation are
-written atomically under the pack paths the manifest declares. The runner's
-tests run with `scripts/test-perf-tools.sh`.
+Rebuild the reports offline from retained run outputs:
 
-The [VLA 3C391 continuum replay](vla-3c391.md) compares the published
-headless calibration and imaging script on real data.
+```sh
+python3 tools/tutorial-parity/run_tutorial_parity.py \
+  --report-only --work-root "$work" --embed-images
+```
 
-## ALMA IRAS 16293 Band 9
+The harness unit tests run with `scripts/test-perf-tools.sh`.
 
-The [Band 9 replay](iras16293-band9.md) records the visibility preparation and
-matched H13CN moment products from NRAO’s frozen cube.
+## Per-guide parity reports and controls
 
-## VLA IRC+10216
-
-The [IRC+10216 replay](irc10216-calibration-transform.md) records
-paired prior calibration, transform and continuum residual evidence.
+- [ALMA protoplanetary disk simulation](ppdisk-alma.md): paired `simobserve` /
+  `simanalyze` products, UTC alignment, full-precision fidelity, and artist checks.
+- [TW Hya product validity](twhya-product-validity.md): First Look product and
+  flag-gridding controls.
+- [M100 data weights](m100-data-weights.md): reweighting and visibility weight
+  plots on the public full-resolution 12 m and 7 m archives.
+- [G192 bandpass sequence](vla-bandpass-slope.md): both calibration passes,
+  the fitted spectrum, and [all 17 guide figures](artifacts/g192-guide-review.pdf).
+- [ALMA 3C286 polarization](alma-3c286.md): self-calibration, Q/U residual
+  investigation, and derived polarization.
+- [VLA self-calibration](vla-self-calibration.md): visibility split, gain
+  solutions, SNR checks, and MT-MFS images.
+- [VLA 3C391 continuum mosaic](vla-3c391.md): canonical guide replay and the
+  distinct control replaying the exact published CASA 6.5.4 script.
+- [ALMA IRAS 16293 Band 9](alma-iras16293.md) and [Band 9 frozen moments](iras16293-band9.md):
+  visibility preparation, self-calibration, and H13CN cube/moment controls.
+- [VLA IRC+10216 spectral line](irc10216-calibration-transform.md): paired prior
+  calibration, transform, and isolated downstream checks.
+- [ALMA Band 6 Sunspot](sunspot-band6.md) and
+  [image-domain comparison](sunspot-band6-images.md): paired dirty mosaics,
+  solar-coordinate shifts, feathering, and Kelvin export with all seven guide figures.
+- [VLA W49A data combination](w49a.md) and [W49A PlotMS controls](w49a-plotms.md):
+  multi-configuration combination, compact-array weighting, and plot checks.
+- [VLA Sgr A source subtraction](vla-source-subtraction.md): visibility
+  prediction separated from image comparisons across A, B, and C configurations.
+- [VLA 3C75 polarization](vla-3c75-polarization.md): polarization calibration,
+  residual-flagging controls, and per-channel Briggs cube normalization.
+- [VLA 3C129 P-band continuum](vla-3c129-pband.md): full-MS TFCrop selection,
+  calibration, MT-MFS controls, and 22 paired plots (+1 optional antenna map).
 
 ## VLA adaptive-scale examples
 
@@ -80,30 +106,6 @@ to the tutorial's `fusedthreshold` and `largestscale` combinations, including
 the requests that save model visibilities.
 [VLA guide, revision 36701](https://casaguides.nrao.edu/index.php?oldid=36701) ·
 [CASA 6.7.6 release notes](https://casadocs.readthedocs.io/en/v6.7.6/notebooks/introduction.html#tclean)
-
-## ALMA Band 6 Sunspot
-
-The [image-domain comparison](sunspot-band6-images.md) records paired FITS imports,
-solar-coordinate shifts, disk rescaling, regridding, crops, feathering and
-Kelvin export with all seven guide figures.
-
-The [Sunspot comparison](sunspot-band6.md) records paired dirty mosaics and the
-image-domain feathering through Kelvin FITS export on the public data.
-
-## VLA Sgr A source subtraction
-
-The [Sgr A replay](vla-source-subtraction.md) separates visibility prediction
-from image comparisons for the three array configurations.
-
-## VLA 3C75 polarization
-
-The [3C75 replay](vla-3c75-polarization.md) compares the calibration tables
-and calibrated target visibilities from the published starting dataset.
-
-## VLA 3C129 P-band continuum
-
-The [3C129 comparison](vla-3c129-pband.md) separates correlation flagging,
-gain and delay solves, visibility weights and wide-field imaging.
 
 ## Source pages
 

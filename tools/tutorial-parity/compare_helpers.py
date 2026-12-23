@@ -7,9 +7,24 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Iterator
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from typing import Any
+
+PPDISK_STEM = "psim2/psim2.alma.out20"
+VLA_3C391_INPUT_MS = "3c391_ctm_mosaic_10s_spw0.ms"
+VLA_3C391_TARGET_MS = "3c391_ctm_mosaic_spw0.ms"
+VLA_3C391_IMAGE = "3c391_ctm_spw0_multiscale"
+VLA_3C391_PRODUCTS = (
+    f"{VLA_3C391_IMAGE}.image",
+    f"{VLA_3C391_IMAGE}.pb",
+    f"{VLA_3C391_IMAGE}.pbcorimage",
+    f"{VLA_3C391_IMAGE}.residual",
+    "3c391_ctm_spw0_ms_I.image",
+    f"{VLA_3C391_IMAGE}_selfcal1.image",
+)
+IMSTAT_SCALAR_FIELDS = ("npts", "min", "max", "mean", "median", "rms", "sigma", "sum", "sumsq", "flux")
+IMSTAT_POSITION_FIELDS = ("maxpos", "minpos")
 
 
 def nrms(actual: Any, expected: Any) -> float:
@@ -559,3 +574,435 @@ def compare_stochastic_ms(
         "rel_rms_diff": rel_rms_diff,
         "passed": bool(passed),
     }
+
+
+def assert_close(actual: Any, expected: Any, tolerance: float = 1e-3) -> None:
+    """Assert finite arrays match within tolerance * max(|expected|)."""
+    import numpy as np
+
+    a, e = np.asarray(actual), np.asarray(expected)
+    assert a.shape == e.shape and np.all(np.isfinite(a)) and np.all(np.isfinite(e))
+    scale = max(float(np.max(np.abs(e), initial=0)), np.finfo(float).tiny)
+    assert np.max(np.abs(a - e), initial=0) <= tolerance * scale, (a, e)
+
+
+def read_casa_image(path: Path | str) -> dict[str, Any]:
+    """Read CASA image pixels, mask, beam, units, and coordinate metadata via casatools."""
+    from casatools import image  # type: ignore[import-not-found]
+
+    tool = image()
+    assert tool.open(str(path))
+    try:
+        cs = tool.coordsys()
+        try:
+            return {
+                "pixels": tool.getchunk(),
+                "mask": tool.getchunk(getmask=True),
+                "unit": tool.brightnessunit(),
+                "beam": tool.restoringbeam(),
+                "reference": cs.referencevalue()["numeric"],
+                "increment": cs.increment()["numeric"],
+                "reference_pixel": cs.referencepixel()["numeric"],
+                "projection": cs.projection(),
+                "frames": {
+                    kind: cs.referencecode(kind)
+                    for kind in ("direction", "spectral")
+                    if cs.findcoordinate(kind)["return"]
+                },
+            }
+        finally:
+            cs.done()
+    finally:
+        tool.done()
+
+
+def compare_metadata(actual: Any, expected: Any) -> None:
+    """Recursively verify nested image metadata dictionaries, strings, and numbers."""
+    if isinstance(expected, dict):
+        assert actual.keys() == expected.keys()
+        for key in expected:
+            compare_metadata(actual[key], expected[key])
+    elif isinstance(expected, str):
+        assert actual == expected
+    else:
+        assert_close(actual, expected)
+
+
+def compare_coordinates(actual: dict[str, Any], expected: dict[str, Any]) -> None:
+    """Compare WCS reference, increment, reference pixel, frames, and projection per axis."""
+    import numpy as np
+
+    # Each axis has its own physical unit. A frequency value must never set
+    # the tolerance for an angle, pixel position or angular cell increment.
+    for key in ("reference", "increment", "reference_pixel"):
+        a, e = np.asarray(actual[key]), np.asarray(expected[key])
+        assert a.shape == e.shape and np.all(np.isfinite(a)) and np.all(np.isfinite(e))
+        np.testing.assert_allclose(a, e, rtol=1e-10, atol=1e-15)
+    assert actual["frames"] == expected["frames"]
+    compare_metadata(actual["projection"], expected["projection"])
+
+
+def compare_utc_seconds(
+    actual: Any,
+    expected: Any,
+    actual_keywords: dict[str, Any],
+    expected_keywords: dict[str, Any],
+) -> float:
+    """Verify UTC epoch seconds columns match within one binary64 ULP."""
+    import numpy as np
+
+    for keywords in (actual_keywords, expected_keywords):
+        assert keywords["MEASINFO"] == {"type": "epoch", "Ref": "UTC"}
+        assert list(keywords["QuantumUnits"]) == ["s"]
+    assert actual.shape == expected.shape
+    assert actual.dtype == expected.dtype == np.dtype("float64")
+    assert np.all(np.isfinite(actual)) and np.all(np.isfinite(expected))
+    # The guide compensates for CASA's UTC/TAI convention before comparing.
+    # The J2000-to-HADEC conversion can place a midpoint on either side of
+    # the same binary64 rounding boundary when stored in MJD seconds.
+    np.testing.assert_array_max_ulp(actual, expected, maxulp=1)
+    return float(np.max(np.abs(actual - expected), initial=0.0))
+
+
+def compare_ppdisk_ms(
+    casa: Path,
+    native: Path,
+    *,
+    stem: str = PPDISK_STEM,
+    nrms_limit: float = 1e-3,
+) -> dict[str, Any]:
+    """Compare ALMA protoplanetary disk MeasurementSet DATA, UVW, exact flags/weights, and UTC time."""
+    import numpy as np
+    from casatools import table  # type: ignore[import-not-found]
+
+    sets = []
+    time_columns = ("TIME", "TIME_CENTROID")
+    for root in (casa, native):
+        tool = table()
+        assert tool.open(f"{root / stem}.ms")
+        try:
+            columns = {
+                key: tool.getcol(key)
+                for key in ("DATA", "UVW", "FLAG", "WEIGHT", "SIGMA", *time_columns)
+            }
+            keywords = {key: tool.getcolkeywords(key) for key in time_columns}
+            sets.append((columns, keywords))
+        finally:
+            tool.done()
+    (truth, truth_keywords), (actual, actual_keywords) = sets
+    error = nrms(actual["DATA"], truth["DATA"])
+    assert error <= nrms_limit
+    uvw = float(np.max(np.abs(actual["UVW"] - truth["UVW"])))
+    assert uvw <= nrms_limit
+    for key in ("FLAG", "WEIGHT", "SIGMA"):
+        assert np.array_equal(actual[key], truth[key]), key
+    time_max_abs_s = {
+        key: compare_utc_seconds(actual[key], truth[key], actual_keywords[key], truth_keywords[key])
+        for key in time_columns
+    }
+    return {
+        "rows": len(truth["TIME"]),
+        "data_nrms": error,
+        "uvw_max_m": uvw,
+        "flags_weights_sigma": "exact",
+        "time_reference": "UTC",
+        "time_max_abs_s": time_max_abs_s,
+    }
+
+
+@contextmanager
+def opened_casa_tool(factory: Any, path: Path | str) -> Iterator[Any]:
+    """Open a casatools table or image handle and always close it with done()."""
+    tool = factory()
+    try:
+        if not tool.open(str(path)):
+            raise OSError(f"Could not open {path}")
+        yield tool
+    finally:
+        tool.done()
+
+
+def _array_energy(values: Any) -> float:
+    import numpy as np
+
+    arr = np.asarray(values, dtype=np.complex128)
+    return float(np.vdot(arr, arr).real)
+
+
+def compare_vla_ms(
+    reference: Path,
+    candidate: Path,
+    columns: tuple[str, ...],
+    *,
+    check_spectral_weights: bool = False,
+    nrms_limit: float = 1e-3,
+) -> dict[str, Any]:
+    """Compare MeasurementSet row keys, flags, row flags, and selected columns in 4,096-row chunks."""
+    import numpy as np
+    from casatools import table  # type: ignore[import-not-found]
+
+    flags_differ = row_flags_differ = common_valid = 0
+    with opened_casa_tool(table, reference) as expected, opened_casa_tool(table, candidate) as actual:
+        rows = expected.nrows()
+        if rows == 0 or actual.nrows() != rows:
+            raise ValueError(f"Row counts differ or are empty for {reference.name}")
+        if check_spectral_weights and any(
+            "WEIGHT_SPECTRUM" in tool.colnames() and tool.iscelldefined("WEIGHT_SPECTRUM", 0)
+            for tool in (expected, actual)
+        ):
+            columns = (*columns, "WEIGHT_SPECTRUM")
+        differences = dict.fromkeys(columns, 0.0)
+        signal = dict.fromkeys(columns, 0.0)
+        for start in range(0, rows, 4096):
+            count = min(4096, rows - start)
+            for key in ("TIME", "ANTENNA1", "ANTENNA2", "DATA_DESC_ID", "FIELD_ID", "SCAN_NUMBER"):
+                np.testing.assert_array_equal(
+                    actual.getcol(key, start, count),
+                    expected.getcol(key, start, count),
+                    err_msg=f"{reference.name} {key}, rows starting at {start}",
+                )
+            left_flag = expected.getcol("FLAG", start, count)
+            right_flag = actual.getcol("FLAG", start, count)
+            left_row_flag = expected.getcol("FLAG_ROW", start, count)
+            right_row_flag = actual.getcol("FLAG_ROW", start, count)
+            flags_differ += int(np.count_nonzero(left_flag != right_flag))
+            row_flags_differ += int(np.count_nonzero(left_row_flag != right_row_flag))
+            valid = ~(left_flag | right_flag | left_row_flag | right_row_flag)
+            common_valid += int(np.count_nonzero(valid))
+            for key in columns:
+                selection = valid.any(axis=1) if key in ("WEIGHT", "SIGMA") else valid
+                left = expected.getcol(key, start, count)[selection]
+                right = actual.getcol(key, start, count)[selection]
+                if not np.all(np.isfinite(left)) or not np.all(np.isfinite(right)):
+                    raise ValueError(f"{key} has nonfinite unflagged values at row {start}")
+                differences[key] += _array_energy(right.astype(np.complex128) - left)
+                signal[key] += _array_energy(left)
+    col_nrms = {key: (differences[key] / signal[key]) ** 0.5 if signal[key] else None for key in columns}
+    return {
+        "rows": rows,
+        "flag_disagreements": flags_differ,
+        "row_flag_disagreements": row_flags_differ,
+        "common_unflagged_samples": common_valid,
+        "nrms": col_nrms,
+        "passed": bool(
+            common_valid
+            and not flags_differ
+            and not row_flags_differ
+            and all(value is not None and value <= nrms_limit for value in col_nrms.values())
+        ),
+    }
+
+
+def product_report(compare_fn: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+    """Run a single product comparator and return a JSON-safe pass/fail record."""
+    try:
+        result = compare_fn(*args, **kwargs)
+        val = result.get("nrms")
+        if isinstance(val, float) and not math.isfinite(val):
+            result.update(nrms=None, passed=False, error="NRMS is nonfinite")
+        json.dumps(result, allow_nan=False)
+        return result
+    except (OSError, RuntimeError, ValueError, AssertionError, IndexError, StopIteration) as error:
+        return {"passed": False, "error": str(error) or type(error).__name__}
+
+
+def compare_3c391_products(
+    reference: Path,
+    candidate: Path,
+    *,
+    compare_product_fn: Any,
+    reader: Any,
+    casatools: Any,
+    np: Any,
+    nrms_limit: float = 1e-3,
+    script_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Compare VLA 3C391 calibrated MeasurementSets and six mosaic/selfcal images."""
+    version = casatools.version_string().replace("-", ".")
+    if reference.resolve() == candidate.resolve():
+        raise ValueError("Compare separate CASA and native working directories")
+    measurement_sets = {
+        VLA_3C391_INPUT_MS: product_report(
+            compare_vla_ms,
+            reference / VLA_3C391_INPUT_MS,
+            candidate / VLA_3C391_INPUT_MS,
+            ("CORRECTED_DATA",),
+            nrms_limit=nrms_limit,
+        ),
+        VLA_3C391_TARGET_MS: product_report(
+            compare_vla_ms,
+            reference / VLA_3C391_TARGET_MS,
+            candidate / VLA_3C391_TARGET_MS,
+            ("DATA", "CORRECTED_DATA", "WEIGHT", "SIGMA"),
+            check_spectral_weights=True,
+            nrms_limit=nrms_limit,
+        ),
+    }
+    images = {
+        name: product_report(
+            compare_product_fn,
+            candidate / name,
+            reference / name,
+            name,
+            reader,
+            casatools,
+            np,
+        )
+        for name in VLA_3C391_PRODUCTS
+    }
+    report: dict[str, Any] = {
+        "reference": f"CASA {version}",
+        "nrms_limit": nrms_limit,
+        "passed": all(product["passed"] for product in (*measurement_sets.values(), *images.values())),
+        "measurement_sets": measurement_sets,
+        "images": images,
+    }
+    if script_sha256 is not None:
+        report["script_sha256"] = script_sha256
+    return report
+
+
+def compare_imhead_summary(
+    casa_head: dict[str, Any],
+    native_head: dict[str, Any],
+    *,
+    beam_tolerance: float = 1e-9,
+    axis_tolerance: float = 1e-6,
+    spectral_tolerance_hz: float = 10.0,
+) -> dict[str, Any]:
+    """Compare imhead(mode='summary') dictionaries: shape, unit, masks, restoring beam, and axes."""
+    shape_ok = list(casa_head.get("shape", [])) == list(native_head.get("shape", []))
+    unit_ok = casa_head.get("unit") == native_head.get("unit")
+    diffs: dict[str, Any] = {}
+
+    if "defaultmask" in casa_head or "defaultmask" in native_head:
+        if casa_head.get("defaultmask") != native_head.get("defaultmask"):
+            diffs["defaultmask"] = {"casa": casa_head.get("defaultmask"), "native": native_head.get("defaultmask")}
+    if "masks" in casa_head or "masks" in native_head:
+        if list(casa_head.get("masks", [])) != list(native_head.get("masks", [])):
+            diffs["masks"] = {"casa": list(casa_head.get("masks", [])), "native": list(native_head.get("masks", []))}
+
+    c_beam = casa_head.get("restoringbeam")
+    n_beam = native_head.get("restoringbeam")
+    if isinstance(c_beam, dict) or isinstance(n_beam, dict):
+        c_beam_dict = c_beam if isinstance(c_beam, dict) else {}
+        n_beam_dict = n_beam if isinstance(n_beam, dict) else {}
+        for field in ("major", "minor", "positionangle"):
+            cv = c_beam_dict.get(field)
+            nv = n_beam_dict.get(field)
+            if isinstance(cv, dict) and isinstance(nv, dict):
+                if cv.get("unit") != nv.get("unit") or abs(float(nv["value"]) - float(cv["value"])) > beam_tolerance:
+                    diffs[f"restoringbeam.{field}"] = {"casa": cv, "native": nv}
+            elif cv != nv:
+                diffs[f"restoringbeam.{field}"] = {"casa": cv, "native": nv}
+
+    for key in ("axisnames", "axisunits"):
+        if key in casa_head or key in native_head:
+            if list(casa_head.get(key, [])) != list(native_head.get(key, [])):
+                diffs[key] = {"casa": list(casa_head.get(key, [])), "native": list(native_head.get(key, []))}
+
+    axisunits = list(casa_head.get("axisunits", []))
+    for key in ("refpix", "refval", "incr"):
+        if key in casa_head or key in native_head:
+            c_vals = [float(v) for v in casa_head.get(key, [])]
+            n_vals = [float(v) for v in native_head.get(key, [])]
+            if len(c_vals) != len(n_vals):
+                diffs[key] = {"casa": c_vals, "native": n_vals}
+            else:
+                for idx, (cv, nv) in enumerate(zip(c_vals, n_vals, strict=True)):
+                    unit = axisunits[idx] if idx < len(axisunits) else ""
+                    tol = spectral_tolerance_hz if unit == "Hz" and key in {"refval", "incr"} else axis_tolerance
+                    if abs(nv - cv) > tol:
+                        diffs[f"{key}[{idx}]"] = {"casa": cv, "native": nv, "tolerance": tol}
+
+    passed = bool(shape_ok and unit_ok and not diffs)
+    return {
+        "shape_ok": shape_ok,
+        "unit_ok": unit_ok,
+        "diffs": diffs,
+        "passed": passed,
+    }
+
+
+def compare_imstat_summary(
+    casa_stat: dict[str, Any],
+    native_stat: dict[str, Any],
+    *,
+    fields: tuple[str, ...] = IMSTAT_SCALAR_FIELDS,
+    position_fields: tuple[str, ...] = IMSTAT_POSITION_FIELDS,
+    rtol: float = 1e-4,
+    atol: float = 1e-7,
+) -> dict[str, Any]:
+    """Compare imstat summary scalar statistics and integer extremum positions."""
+    import numpy as np
+
+    diffs: dict[str, Any] = {}
+    ok = True
+    for field in fields:
+        if field in casa_stat and field in native_stat:
+            cv = float(np.asarray(casa_stat[field]).ravel()[0])
+            nv = float(np.asarray(native_stat[field]).ravel()[0])
+            if not np.isclose(nv, cv, rtol=rtol, atol=atol):
+                diffs[field] = {"casa": cv, "native": nv}
+                ok = False
+    for field in position_fields:
+        if field in casa_stat and field in native_stat:
+            c_pos = [int(v) for v in np.asarray(casa_stat[field]).ravel().tolist()]
+            n_pos = [int(v) for v in np.asarray(native_stat[field]).ravel().tolist()]
+            if c_pos != n_pos:
+                diffs[field] = {"casa": c_pos, "native": n_pos}
+                ok = False
+    return {"passed": ok, "diffs": diffs}
+
+
+def _parse_fits_card_value(raw: str) -> Any:
+    raw = raw.strip()
+    if not raw:
+        return None
+    if raw.startswith("'"):
+        end = raw.find("'", 1)
+        return raw[1:end].strip() if end >= 0 else raw.strip("' ")
+    token = raw.split()[0]
+    if token in {"T", "F"}:
+        return token == "T"
+    try:
+        return float(token.replace("D", "E").replace("d", "e")) if any(c in token for c in ".eEdD") else int(token)
+    except ValueError:
+        return token
+
+
+def read_fits_primary_header(path: Path) -> dict[str, Any]:
+    """Parse primary HDU FITS header keywords without an external FITS dependency."""
+    header: dict[str, Any] = {}
+    with path.open("rb") as handle:
+        while True:
+            block = handle.read(2880)
+            if len(block) != 2880:
+                raise ValueError(f"{path} ended before FITS END card")
+            for offset in range(0, 2880, 80):
+                card = block[offset : offset + 80].decode("ascii", "replace")
+                if card.startswith("END"):
+                    return header
+                key = card[:8].strip()
+                if key and key not in {"COMMENT", "HISTORY"} and card[8:10] == "= ":
+                    header[key] = _parse_fits_card_value(card[10:].split("/", 1)[0])
+
+
+def compare_fits_headers(
+    casa_fits: Path,
+    native_fits: Path,
+    *,
+    fields: tuple[str, ...] = ("NAXIS", "BUNIT", "CTYPE1", "CTYPE2"),
+) -> dict[str, Any]:
+    """Compare selected primary FITS header keywords between CASA and native exports."""
+    c_header = read_fits_primary_header(casa_fits)
+    n_header = read_fits_primary_header(native_fits)
+    details: dict[str, Any] = {}
+    all_matched = True
+    for key in fields:
+        cv = c_header.get(key)
+        nv = n_header.get(key)
+        matched = cv == nv
+        details[key] = {"casa": cv, "native": nv, "matched": matched}
+        all_matched &= matched
+    return {"passed": all_matched, "headers": details}

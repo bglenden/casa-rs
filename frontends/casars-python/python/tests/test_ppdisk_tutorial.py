@@ -3,6 +3,7 @@
 import copy
 import gzip
 import json
+import os
 import subprocess
 import unittest
 from pathlib import Path
@@ -11,9 +12,61 @@ import sys
 import numpy as np
 import pytest
 
-SIMULATION_TOOLS = Path(__file__).resolve().parents[4] / "tools" / "simulation"
-sys.path.insert(0, str(SIMULATION_TOOLS))
-from compare_ppdisk_tutorial import compare_coordinates, compare_utc_seconds
+REPO_ROOT = Path(__file__).resolve().parents[4]
+PARITY_TOOLS = REPO_ROOT / "tools" / "tutorial-parity"
+SIMULATION_TOOLS = REPO_ROOT / "tools" / "simulation"
+sys.path.insert(0, str(PARITY_TOOLS))
+from compare_helpers import compare_coordinates, compare_utc_seconds  # noqa: E402
+
+_CAPTURE_DRIVER = """
+import gzip
+import json
+import os
+import runpy
+import shutil
+import sys
+from pathlib import Path
+
+os.environ.setdefault("MPLBACKEND", "Agg")
+sys.path.insert(0, sys.argv[1])
+root = Path(sys.argv[2]).resolve()
+tutorial = Path(sys.argv[3]).resolve()
+
+from matplotlib.figure import Figure
+from simobserve_graphics_oracle import artists
+from casars.tasks import _runner
+
+captured = {}
+savefig = Figure.savefig
+
+
+def capture(figure, filename, *args, **kwargs):
+    name = Path(filename).name
+    if name.startswith("."):  # native atomic PNG staging filename
+        name = name[1:].rsplit(".", 2)[0]
+    captured[name] = artists(figure)
+    return savefig(figure, filename, *args, **kwargs)
+
+
+Figure.savefig = capture
+
+render = _runner._render_task_plots
+
+
+def retain(plots, payload, workspace, plotms=None):
+    name = "observe" if any("observe" in str(p["output_file"]) for p in plots) else "analyze"
+    directory = root / "plots" / name
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "plots.json").write_text(json.dumps(plots), encoding="utf-8")
+    shutil.copy2(payload, directory / "arrays.bin")
+    return render(plots, payload, workspace, plotms)
+
+
+_runner._render_task_plots = retain
+runpy.run_path(str(tutorial), run_name="__main__")
+with gzip.open(root / "artists.json.gz", "wt", encoding="utf-8") as output:
+    json.dump(captured, output, separators=(",", ":"))
+"""
 
 
 class CoordinateComparison(unittest.TestCase):
@@ -58,7 +111,9 @@ def test_time_comparison_allows_one_float64_step_in_utc_seconds():
 def test_native_tutorial_renders_and_retains_both_stages(tmp_path):
     pytest.importorskip("matplotlib")
     fits = pytest.importorskip("astropy.io.fits")
-    model = tmp_path / "disk.fits"
+    output = tmp_path / "native"
+    output.mkdir()
+    model = output / "ppdisk672_GHz_50pc.fits"
     header = fits.Header()
     header.update(
         CTYPE1="RA---SIN", CTYPE2="DEC--SIN", CTYPE3="STOKES", CTYPE4="FREQ",
@@ -78,12 +133,27 @@ def test_native_tutorial_renders_and_retains_both_stages(tmp_path):
         f"{2225021.1636 + dx} {-5440082.36994 + dy} -2481681.15054 12 A{index:02d}\n"
         for index, (dx, dy) in enumerate(offsets)
     ))
-    output = tmp_path / "native"
-    subprocess.run([
-        sys.executable, str(SIMULATION_TOOLS / "ppdisk_tutorial.py"),
-        "--engine", "native", "--out", str(output), "--model", str(model),
-        "--config", str(config),
-    ], check=True, cwd=tmp_path)
+    env = os.environ.copy()
+    env.update(
+        CASA_RS_TUTORIAL_ENGINE="native",
+        CASA_RS_TUTORIAL_WORK_DIR=str(output),
+        CASA_RS_TUTORIAL_ANTENNALIST=str(config),
+        CASA_RS_TUTORIAL_ALIGN_CASA_UTC="1",
+        MPLBACKEND="Agg",
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _CAPTURE_DRIVER,
+            str(SIMULATION_TOOLS),
+            str(output),
+            str(REPO_ROOT / "tutorials" / "sim_alma_ppdisk.py"),
+        ],
+        check=True,
+        cwd=output,
+        env=env,
+    )
 
     with gzip.open(output / "artists.json.gz", "rt") as records:
         artists = json.load(records)

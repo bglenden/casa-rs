@@ -1,7 +1,7 @@
 # Testing Strategy
 
 Truth class: normative
-Last reality check: 2026-12-03
+Last reality check: 2026-12-23
 Verification: just docs-check (policy); applicable domain gates below (code)
 
 ## Test categories
@@ -45,9 +45,11 @@ Verification: just docs-check (policy); applicable domain gates below (code)
   casatestdata checkout. The resolver also searches local checkouts such as
   `../casatestdata`. Long gates preflight the first existing root and report
   any required paths missing there.
-- Tutorial parity datasets are registry-backed and staged separately under
-  `CASA_RS_TUTORIAL_DATA_ROOT/tutorial-parity/...`. Select them explicitly
-  for tutorial gates.
+- Tutorial parity datasets are registry-backed: Rust/Python test-support
+  fixtures live under `CASA_RS_TUTORIAL_DATA_ROOT/tutorial-parity/...`, while
+  paired CASA Guide replays stage archives by tutorial ID under `--data-root`
+  (defaulting to `CASA_RS_TUTORIAL_DATA_ROOT` or `target/tutorial-data`). See
+  [CASA Guide tutorial parity](#casa-guide-tutorial-parity) below.
 - Heavy parity suites stay behind explicit opt-in gates such as `scripts/test-slow.sh`.
 - Release-only Cargo integration suites stay out of the default compile path
   via explicit `[[test]]` entries and `required-features`, not only file-local
@@ -267,6 +269,108 @@ without an installed CASA runtime (or `--implementation both` to run CASA
 6.7.6.14 side-by-side). Each run retains per-suite logs, JUnit XMLs,
 `summary.json`, and `summary.md`. `tclean` and `plotms` continue to use their
 separate qualification harnesses under `resources/casa-compat/upstream-plot-imaging-tests/`.
+
+### CASA Guide tutorial parity
+
+All CASA Guide tutorial parity checks share one entry point,
+`tools/tutorial-parity/run_tutorial_parity.py`, backed by the 30-entry
+registry in `tools/tutorial-parity/registry.json` and the Jupytext scripts in
+[tutorials/](tutorials/README.md). See [docs/release-process.md](docs/release-process.md#rc-acceptance-checks)
+for RC qualification and oracle retention policy, and
+[docs/tutorial-parity/README.md](docs/tutorial-parity/README.md) for per-guide
+parity reports.
+
+**Offline registry and Jupytext check.** Validate all implemented tutorial
+scripts without CASA, native wheels, or external archives (checks SPDX headers,
+Jupytext `py:percent` metadata, pinned CASA Guide `oldid` links, Python syntax,
+cell structure, prose completeness, and absence of machine-local `file://` URLs;
+`--require-jupytext` also verifies lossless `.ipynb` round-trip conversion):
+
+```bash
+python3 tools/tutorial-parity/run_tutorial_parity.py --list
+python3 tools/tutorial-parity/run_tutorial_parity.py --check --require-jupytext
+```
+
+**Single paired run.** Use separate native and CASA 6.7.6.14 Python
+interpreters, a fresh `--work-root` separate from `--data-root` on a
+lock-capable filesystem without spaces (APFS on macOS; raise `ulimit -Sn 8192`
+for large mosaics), and pass `--download` on first use when public archives are
+not yet cached:
+
+```bash
+mkdir -p target
+work="$(mktemp -d "$PWD/target/tutorial-parity.XXXXXXXX")"
+python3 tools/tutorial-parity/run_tutorial_parity.py \
+  --run sim_alma_ppdisk \
+  --native-python "$NATIVE_PYTHON" \
+  --casa-python "$CASA_RS_CASA_PYTHON" \
+  --measures-path "$CASA_RS_MEASURESPATH" \
+  --data-root "${CASA_RS_TUTORIAL_DATA_ROOT:-$PWD/target/tutorial-data}" \
+  --work-root "$work" \
+  --timeout 36000
+```
+
+Replace `--run sim_alma_ppdisk` with `--all-implemented` or a list of IDs for
+release batches. Each run writes machine-readable `$work/summary.json`,
+`$work/summary.md`, and `$work/report.html`, alongside per-guide
+`$work/<id>/{casa.log,native.log,compare.log,comparison.json,plots/}`. Rebuild
+the reports offline from retained outputs with:
+
+```bash
+python3 tools/tutorial-parity/run_tutorial_parity.py \
+  --report-only --work-root "$work" --embed-images
+```
+
+Original acceptance thresholds apply throughout: normalized RMS `<= 0.001` on
+deterministic arrays, relative peak error `<= 5e-5` on `.sumwt`, `0` discrete
+flag and image-mask differences, and separate statistical checks for stochastic
+noise simulations. Documented causes in
+[docs/CASA (C++) bugs.md](<docs/CASA (C++) bugs.md>) never convert a failed raw
+comparison into a silent pass.
+
+**Reusing a verified CASA reference without overwriting it.** Point
+`--casa-reference-root` at a preserved read-only CASA 6.7.6.14 oracle tree
+(`<ref>/<id>/casa/` plus optional `<ref>/<id>/casa.log`) while writing the
+native run and reports into a fresh `--work-root`:
+
+```bash
+work="$(mktemp -d "$PWD/target/tutorial-recheck.XXXXXXXX")"
+python3 tools/tutorial-parity/run_tutorial_parity.py \
+  --run sim_alma_ppdisk \
+  --casa-reference-root /path/to/verified-casa-oracles \
+  --native-python "$NATIVE_PYTHON" \
+  --casa-python "$CASA_RS_CASA_PYTHON" \
+  --measures-path "$CASA_RS_MEASURESPATH" \
+  --data-root "${CASA_RS_TUTORIAL_DATA_ROOT:-$PWD/target/tutorial-data}" \
+  --work-root "$work"
+```
+
+The runner refuses overlapping `--casa-reference-root` and `--work-root` paths,
+leaves the preserved CASA directory untouched, runs only `casa-rs` into
+`$work/<id>/native/`, copies any archived `casa.log` for provenance/timings,
+and runs `tools/tutorial-parity/compare_products.py` against the preserved
+reference. To re-compare existing CASA and native directories without rerunning
+either engine, invoke `compare_products.py --tutorial <id> --casa-dir <ref>/<id>/casa --native-dir <work>/<id>/native --out <work>/<id>/comparison.json`
+directly under `$CASA_RS_CASA_PYTHON`.
+
+**Offline VLA antenna-position baseline archive.** VLA guides calling
+`gencal(caltype="antpos")` (`vla_3c391_continuum_mosaic`,
+`vla_3c129_pband_continuum`, `vla_mg0414_pband_line`,
+`vla_irc10216_spectral_line`) normally query NRAO's `evlais_blines.cgi` yearly
+tables. Set `CASA_RS_VLA_ANTPOS_DIR` to a local contiguous yearly snapshot
+(`2010.htm`, `2011.htm`, ...) to run offline without network access (see
+[docs/install.md](docs/install.md#offline-vla-antenna-position-baseline-archive)):
+
+```bash
+export CASA_RS_VLA_ANTPOS_DIR=/path/to/vla-blines
+```
+
+**Distinct diagnostic controls.** Standalone controls that answer questions
+outside the standard paired guide script remain documented alongside their
+parity reports: `tools/casa-compat/vla_3c391_tutorial.py` replays NRAO's exact
+published CASA 6.5.4 3C391 script ([docs/tutorial-parity/vla-3c391.md](docs/tutorial-parity/vla-3c391.md)),
+and `tools/tutorial-parity/run_3c129_controlled_parity.py` runs stage-isolated
+3C129 TFCrop, calibration, and MT-MFS controls ([docs/tutorial-parity/vla-3c129-pband.md](docs/tutorial-parity/vla-3c129-pband.md)).
 
 **Live calibration parity.** Run `cargo nextest run -p casa-parity --features
 live-casa --test calibration_oracle` with `CASA_RS_CASA_PYTHON` pointing
