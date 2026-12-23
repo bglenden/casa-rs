@@ -92,8 +92,15 @@ pub(crate) fn subtract_segment_only(row: &mut [f64], sources: &[(&[f64], f64)], 
             #[cfg(target_arch = "aarch64")]
             {
                 crate::neon::sub1_f64(row, k0, s0);
+                return;
             }
-            #[cfg(not(target_arch = "aarch64"))]
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe { crate::avx2::sub1_f64(row, k0, s0) };
+                return;
+            }
+            #[allow(unreachable_code)]
             for (dst, &a) in row.iter_mut().zip(k0) {
                 *dst -= s0 * a;
             }
@@ -104,8 +111,15 @@ pub(crate) fn subtract_segment_only(row: &mut [f64], sources: &[(&[f64], f64)], 
             #[cfg(target_arch = "aarch64")]
             {
                 crate::neon::sub2_f64(row, k0, s0, k1, s1);
+                return;
             }
-            #[cfg(not(target_arch = "aarch64"))]
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe { crate::avx2::sub2_f64(row, k0, s0, k1, s1) };
+                return;
+            }
+            #[allow(unreachable_code)]
             for ((dst, &a), &b) in row.iter_mut().zip(k0).zip(k1) {
                 *dst = *dst - s0 * a - s1 * b;
             }
@@ -117,8 +131,15 @@ pub(crate) fn subtract_segment_only(row: &mut [f64], sources: &[(&[f64], f64)], 
             #[cfg(target_arch = "aarch64")]
             {
                 crate::neon::sub3_f64(row, k0, s0, k1, s1, k2, s2);
+                return;
             }
-            #[cfg(not(target_arch = "aarch64"))]
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe { crate::avx2::sub3_f64(row, k0, s0, k1, s1, k2, s2) };
+                return;
+            }
+            #[allow(unreachable_code)]
             for (((dst, &a), &b), &c) in row.iter_mut().zip(k0).zip(k1).zip(k2) {
                 *dst = *dst - s0 * a - s1 * b - s2 * c;
             }
@@ -144,25 +165,34 @@ fn subtract_segment_minmax_unmasked(
     col_min: &mut f64,
 ) {
     let len = row.len();
-    let mut mx = *col_max;
-    let mut mn = *col_min;
     match *sources {
         [(k0, s0)] => {
             let k0 = &k0[src_offset..src_offset + len];
             #[cfg(target_arch = "aarch64")]
             {
-                crate::neon::sub1_minmax_unmasked_f64(row, k0, s0, &mut mx, &mut mn);
+                crate::neon::sub1_minmax_unmasked_f64(row, k0, s0, col_max, col_min);
+                return;
             }
-            #[cfg(not(target_arch = "aarch64"))]
-            for (dst, &a) in row.iter_mut().zip(k0) {
-                let value = *dst - s0 * a;
-                *dst = value;
-                if value > mx {
-                    mx = value;
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe { crate::avx2::sub1_minmax_unmasked_f64(row, k0, s0, col_max, col_min) };
+                return;
+            }
+            #[allow(unreachable_code)]
+            {
+                let (mut mx, mut mn) = (*col_max, *col_min);
+                for (dst, &a) in row.iter_mut().zip(k0) {
+                    let value = *dst - s0 * a;
+                    *dst = value;
+                    if value > mx {
+                        mx = value;
+                    }
+                    if value < mn {
+                        mn = value;
+                    }
                 }
-                if value < mn {
-                    mn = value;
-                }
+                (*col_max, *col_min) = (mx, mn);
             }
         }
         [(k0, s0), (k1, s1)] => {
@@ -170,18 +200,31 @@ fn subtract_segment_minmax_unmasked(
             let k1 = &k1[src_offset..src_offset + len];
             #[cfg(target_arch = "aarch64")]
             {
-                crate::neon::sub2_minmax_unmasked_f64(row, k0, s0, k1, s1, &mut mx, &mut mn);
+                crate::neon::sub2_minmax_unmasked_f64(row, k0, s0, k1, s1, col_max, col_min);
+                return;
             }
-            #[cfg(not(target_arch = "aarch64"))]
-            for ((dst, &a), &b) in row.iter_mut().zip(k0).zip(k1) {
-                let value = *dst - s0 * a - s1 * b;
-                *dst = value;
-                if value > mx {
-                    mx = value;
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe {
+                    crate::avx2::sub2_minmax_unmasked_f64(row, k0, s0, k1, s1, col_max, col_min);
                 }
-                if value < mn {
-                    mn = value;
+                return;
+            }
+            #[allow(unreachable_code)]
+            {
+                let (mut mx, mut mn) = (*col_max, *col_min);
+                for ((dst, &a), &b) in row.iter_mut().zip(k0).zip(k1) {
+                    let value = *dst - s0 * a - s1 * b;
+                    *dst = value;
+                    if value > mx {
+                        mx = value;
+                    }
+                    if value < mn {
+                        mn = value;
+                    }
                 }
+                (*col_max, *col_min) = (mx, mn);
             }
         }
         [(k0, s0), (k1, s1), (k2, s2)] => {
@@ -191,22 +234,38 @@ fn subtract_segment_minmax_unmasked(
             #[cfg(target_arch = "aarch64")]
             {
                 crate::neon::sub3_minmax_unmasked_f64(
-                    row, k0, s0, k1, s1, k2, s2, &mut mx, &mut mn,
+                    row, k0, s0, k1, s1, k2, s2, col_max, col_min,
                 );
+                return;
             }
-            #[cfg(not(target_arch = "aarch64"))]
-            for (((dst, &a), &b), &c) in row.iter_mut().zip(k0).zip(k1).zip(k2) {
-                let value = *dst - s0 * a - s1 * b - s2 * c;
-                *dst = value;
-                if value > mx {
-                    mx = value;
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe {
+                    crate::avx2::sub3_minmax_unmasked_f64(
+                        row, k0, s0, k1, s1, k2, s2, col_max, col_min,
+                    );
                 }
-                if value < mn {
-                    mn = value;
+                return;
+            }
+            #[allow(unreachable_code)]
+            {
+                let (mut mx, mut mn) = (*col_max, *col_min);
+                for (((dst, &a), &b), &c) in row.iter_mut().zip(k0).zip(k1).zip(k2) {
+                    let value = *dst - s0 * a - s1 * b - s2 * c;
+                    *dst = value;
+                    if value > mx {
+                        mx = value;
+                    }
+                    if value < mn {
+                        mn = value;
+                    }
                 }
+                (*col_max, *col_min) = (mx, mn);
             }
         }
         _ => {
+            let (mut mx, mut mn) = (*col_max, *col_min);
             for (i, dst) in row.iter_mut().enumerate() {
                 let mut value = *dst;
                 for &(k, s) in sources {
@@ -220,10 +279,9 @@ fn subtract_segment_minmax_unmasked(
                     mn = value;
                 }
             }
+            (*col_max, *col_min) = (mx, mn);
         }
     }
-    *col_max = mx;
-    *col_min = mn;
 }
 
 #[inline]
@@ -236,27 +294,38 @@ fn subtract_segment_minmax_masked(
     col_min: &mut f64,
 ) {
     let len = row.len();
-    let mut mx = *col_max;
-    let mut mn = *col_min;
     match *sources {
         [(k0, s0)] => {
             let k0 = &k0[src_offset..src_offset + len];
             #[cfg(target_arch = "aarch64")]
             {
-                crate::neon::sub1_minmax_masked_f64(row, row_sup, k0, s0, &mut mx, &mut mn);
+                crate::neon::sub1_minmax_masked_f64(row, row_sup, k0, s0, col_max, col_min);
+                return;
             }
-            #[cfg(not(target_arch = "aarch64"))]
-            for ((dst, &supported), &a) in row.iter_mut().zip(row_sup).zip(k0) {
-                let value = *dst - s0 * a;
-                *dst = value;
-                let max_cand = if supported { value } else { f64::NEG_INFINITY };
-                let min_cand = if supported { value } else { f64::INFINITY };
-                if max_cand > mx {
-                    mx = max_cand;
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe {
+                    crate::avx2::sub1_minmax_masked_f64(row, row_sup, k0, s0, col_max, col_min);
                 }
-                if min_cand < mn {
-                    mn = min_cand;
+                return;
+            }
+            #[allow(unreachable_code)]
+            {
+                let (mut mx, mut mn) = (*col_max, *col_min);
+                for ((dst, &supported), &a) in row.iter_mut().zip(row_sup).zip(k0) {
+                    let value = *dst - s0 * a;
+                    *dst = value;
+                    let max_cand = if supported { value } else { f64::NEG_INFINITY };
+                    let min_cand = if supported { value } else { f64::INFINITY };
+                    if max_cand > mx {
+                        mx = max_cand;
+                    }
+                    if min_cand < mn {
+                        mn = min_cand;
+                    }
                 }
+                (*col_max, *col_min) = (mx, mn);
             }
         }
         [(k0, s0), (k1, s1)] => {
@@ -264,20 +333,35 @@ fn subtract_segment_minmax_masked(
             let k1 = &k1[src_offset..src_offset + len];
             #[cfg(target_arch = "aarch64")]
             {
-                crate::neon::sub2_minmax_masked_f64(row, row_sup, k0, s0, k1, s1, &mut mx, &mut mn);
+                crate::neon::sub2_minmax_masked_f64(row, row_sup, k0, s0, k1, s1, col_max, col_min);
+                return;
             }
-            #[cfg(not(target_arch = "aarch64"))]
-            for (((dst, &supported), &a), &b) in row.iter_mut().zip(row_sup).zip(k0).zip(k1) {
-                let value = *dst - s0 * a - s1 * b;
-                *dst = value;
-                let max_cand = if supported { value } else { f64::NEG_INFINITY };
-                let min_cand = if supported { value } else { f64::INFINITY };
-                if max_cand > mx {
-                    mx = max_cand;
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe {
+                    crate::avx2::sub2_minmax_masked_f64(
+                        row, row_sup, k0, s0, k1, s1, col_max, col_min,
+                    );
                 }
-                if min_cand < mn {
-                    mn = min_cand;
+                return;
+            }
+            #[allow(unreachable_code)]
+            {
+                let (mut mx, mut mn) = (*col_max, *col_min);
+                for (((dst, &supported), &a), &b) in row.iter_mut().zip(row_sup).zip(k0).zip(k1) {
+                    let value = *dst - s0 * a - s1 * b;
+                    *dst = value;
+                    let max_cand = if supported { value } else { f64::NEG_INFINITY };
+                    let min_cand = if supported { value } else { f64::INFINITY };
+                    if max_cand > mx {
+                        mx = max_cand;
+                    }
+                    if min_cand < mn {
+                        mn = min_cand;
+                    }
                 }
+                (*col_max, *col_min) = (mx, mn);
             }
         }
         [(k0, s0), (k1, s1), (k2, s2)] => {
@@ -287,26 +371,42 @@ fn subtract_segment_minmax_masked(
             #[cfg(target_arch = "aarch64")]
             {
                 crate::neon::sub3_minmax_masked_f64(
-                    row, row_sup, k0, s0, k1, s1, k2, s2, &mut mx, &mut mn,
+                    row, row_sup, k0, s0, k1, s1, k2, s2, col_max, col_min,
                 );
+                return;
             }
-            #[cfg(not(target_arch = "aarch64"))]
-            for ((((dst, &supported), &a), &b), &c) in
-                row.iter_mut().zip(row_sup).zip(k0).zip(k1).zip(k2)
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe {
+                    crate::avx2::sub3_minmax_masked_f64(
+                        row, row_sup, k0, s0, k1, s1, k2, s2, col_max, col_min,
+                    );
+                }
+                return;
+            }
+            #[allow(unreachable_code)]
             {
-                let value = *dst - s0 * a - s1 * b - s2 * c;
-                *dst = value;
-                let max_cand = if supported { value } else { f64::NEG_INFINITY };
-                let min_cand = if supported { value } else { f64::INFINITY };
-                if max_cand > mx {
-                    mx = max_cand;
+                let (mut mx, mut mn) = (*col_max, *col_min);
+                for ((((dst, &supported), &a), &b), &c) in
+                    row.iter_mut().zip(row_sup).zip(k0).zip(k1).zip(k2)
+                {
+                    let value = *dst - s0 * a - s1 * b - s2 * c;
+                    *dst = value;
+                    let max_cand = if supported { value } else { f64::NEG_INFINITY };
+                    let min_cand = if supported { value } else { f64::INFINITY };
+                    if max_cand > mx {
+                        mx = max_cand;
+                    }
+                    if min_cand < mn {
+                        mn = min_cand;
+                    }
                 }
-                if min_cand < mn {
-                    mn = min_cand;
-                }
+                (*col_max, *col_min) = (mx, mn);
             }
         }
         _ => {
+            let (mut mx, mut mn) = (*col_max, *col_min);
             for (i, (dst, &supported)) in row.iter_mut().zip(row_sup).enumerate() {
                 let mut value = *dst;
                 for &(k, s) in sources {
@@ -322,10 +422,9 @@ fn subtract_segment_minmax_masked(
                     mn = min_cand;
                 }
             }
+            (*col_max, *col_min) = (mx, mn);
         }
     }
-    *col_max = mx;
-    *col_min = mn;
 }
 
 /// Subtract `sources` across columns `col_start..col_start + cols` of `target_block`

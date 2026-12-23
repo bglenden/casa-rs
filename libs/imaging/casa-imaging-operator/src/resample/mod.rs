@@ -13,6 +13,8 @@
 //! bypasses interpolation and maps like `nearest`.
 
 mod direct;
+#[cfg(target_arch = "x86_64")]
+mod direct_avx2;
 mod fine_grid;
 mod linear_fast;
 mod linear_kernel;

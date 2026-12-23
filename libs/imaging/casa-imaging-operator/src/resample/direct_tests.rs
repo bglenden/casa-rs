@@ -996,3 +996,214 @@ fn micro_bench_located_uniform_direct_and_nearest() {
         best_ms * 1e6 / cnt as f64,
     );
 }
+
+#[test]
+fn locate_4_edge_cases_match_scalar_bitwise() {
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = super::super::direct_avx2::has_avx2_fma();
+    #[cfg(not(target_arch = "x86_64"))]
+    let use_avx2 = false;
+
+    let run_locate =
+        |bounds: UniformBounds, uvw: [f64; 3], freqs: &[f64; 4], ov: u16, with_loc: bool| {
+            let got = match (with_loc, use_avx2) {
+                // SAFETY: `use_avx2` is true only when `x86_64` AVX2+FMA was verified.
+                (true, true) => unsafe { bounds.locate_4_inner::<true, true>(uvw, freqs, ov) },
+                (false, true) => unsafe { bounds.locate_4_inner::<false, true>(uvw, freqs, ov) },
+                (true, false) => unsafe { bounds.locate_4_inner::<true, false>(uvw, freqs, ov) },
+                (false, false) => unsafe { bounds.locate_4_inner::<false, false>(uvw, freqs, ov) },
+            };
+            let exp = if with_loc {
+                bounds.locate_4_scalar::<true>(uvw, freqs, ov)
+            } else {
+                bounds.locate_4_scalar::<false>(uvw, freqs, ov)
+            };
+            assert_eq!(got.mask, exp.mask, "uvw={uvw:?} freqs={freqs:?} ov={ov}");
+            for k in 0..4 {
+                if (exp.mask & (1u8 << k)) != 0 {
+                    assert_eq!(got.us[k].to_bits(), exp.us[k].to_bits());
+                    assert_eq!(got.vs[k].to_bits(), exp.vs[k].to_bits());
+                    assert_eq!(got.ws[k].to_bits(), exp.ws[k].to_bits());
+                    if with_loc {
+                        assert_eq!(got.xs[k], exp.xs[k]);
+                        assert_eq!(got.ys[k], exp.ys[k]);
+                        assert_eq!(got.oxs[k], exp.oxs[k]);
+                        assert_eq!(got.oys[k], exp.oys[k]);
+                    }
+                }
+            }
+        };
+
+    // Exact `.5` half-ties (both even & odd integers, positive & negative),
+    // `0.5 - 1 ULP`, `-0.0`, positive & negative W, and exact boundary clamping.
+    let bounds = UniformBounds::from_grid([64, 64], [1.0, -1.0], [4, 4]).unwrap();
+    let c = SPEED_OF_LIGHT_M_PER_S;
+    let half_minus_ulp = f64::from_bits(0x3fdf_ffff_ffff_ffff);
+    let tie_offsets = [
+        -28.5,
+        -28.0,
+        -27.5,
+        -2.5,
+        -1.5,
+        -0.5,
+        -half_minus_ulp,
+        -0.0,
+        0.0,
+        half_minus_ulp,
+        0.5,
+        1.5,
+        2.5,
+        27.5,
+        28.0,
+        28.5,
+    ];
+    for ov in [4u16, 8, 9, 100] {
+        for w_sign in [-17.25_f64, -0.0, 0.0, 17.25] {
+            for chunk in tie_offsets.chunks(4) {
+                let f4 = [chunk[0] * c, chunk[1] * c, chunk[2] * c, chunk[3] * c];
+                for with_loc in [false, true] {
+                    run_locate(bounds, [1.0, 1.0, w_sign], &f4, ov, with_loc);
+                    run_locate(bounds, [-1.0, 1.0, w_sign], &f4, ov, with_loc);
+                }
+            }
+        }
+    }
+
+    // Exercise all 16 4-lane in/out boundary masks including `min - 1`, `min`, `max - 1`, `max`.
+    let x_in = 0.0 * c;
+    let x_out_lo = -29.0 * c; // rx = 32 - 29 = 3 < min_x (4)
+    let x_out_hi = 28.0 * c; // rx = 32 + 28 = 60 == max_x (60)
+    for mask_pat in 0u8..16 {
+        let f4 = std::array::from_fn(|k| {
+            if (mask_pat & (1 << k)) != 0 {
+                x_in
+            } else if k % 2 == 0 {
+                x_out_lo
+            } else {
+                x_out_hi
+            }
+        });
+        run_locate(bounds, [1.0, 0.5, -5.0], &f4, 9, true);
+        run_locate(bounds, [1.0, 0.5, 5.0], &f4, 9, false);
+    }
+
+    // FMA-contraction sensitive coordinates where `u * sx + hnx` differs from `u.mul_add(sx, hnx)`.
+    let fma_bounds = UniformBounds::from_grid(
+        [128, 128],
+        [
+            1.0 + f64::from_bits(0x3e50_0000_0000_0000),
+            -1.0 - f64::from_bits(0x3e50_0000_0000_0000),
+        ],
+        [3, 3],
+    )
+    .unwrap();
+    let fma_freqs = [
+        (1.0 + f64::from_bits(0x3e50_0000_0000_0000)) * c,
+        (2.5 + f64::from_bits(0x3e50_0000_0000_0000)) * c,
+        (-3.5 - f64::from_bits(0x3e50_0000_0000_0000)) * c,
+        f64::NAN,
+    ];
+    run_locate(fma_bounds, [1.0, -1.0, -12.5], &fma_freqs, 16, true);
+}
+
+#[test]
+fn nearest_spectral_and_scale_edge_cases_match_scalar_bitwise() {
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = super::super::direct_avx2::has_avx2_fma();
+    #[cfg(not(target_arch = "x86_64"))]
+    let use_avx2 = false;
+
+    // `nearest_4`: ascending and descending axes, exact `.5` midpoints, boundary & NaN.
+    for (first, inc, chs) in [(1.0e9, 1.0e6, 16u32), (1.0e9, -1.0e6, 16u32)] {
+        let cases = [
+            [
+                first - 0.5 * inc,
+                first - 0.5000001 * inc,
+                first + 0.5 * inc,
+                first + 15.5 * inc,
+            ],
+            [
+                first,
+                first + 15.0 * inc,
+                first + 15.4999999 * inc,
+                f64::NAN,
+            ],
+        ];
+        for f4 in cases {
+            let got = if use_avx2 {
+                // SAFETY: AVX2+FMA verified above.
+                unsafe { nearest_4::<true>(first, inc, chs, &f4) }
+            } else {
+                // SAFETY: `USE_AVX2 = false`.
+                unsafe { nearest_4::<false>(first, inc, chs, &f4) }
+            };
+            let exp = nearest_4_scalar(first, inc, chs, &f4);
+            assert_eq!(got, exp, "first={first} inc={inc} f4={f4:?}");
+        }
+    }
+
+    // `spectral_4`: exact f64->f32->f64 parity.
+    let spec_freqs = [1.4e9, 2.0e9 + 1.0, 3.0e9, 3.0e9 - 0.25];
+    let got_s = if use_avx2 {
+        // SAFETY: AVX2+FMA verified above.
+        unsafe { spectral_4::<true>(2.0e9, &spec_freqs) }
+    } else {
+        // SAFETY: `USE_AVX2 = false`.
+        unsafe { spectral_4::<false>(2.0e9, &spec_freqs) }
+    };
+    let exp_s = spectral_4_scalar(2.0e9, &spec_freqs);
+    for k in 0..4 {
+        assert_eq!(got_s[k].to_bits(), exp_s[k].to_bits());
+    }
+
+    // `scale_values_zero_phase`: NPOL ∈ {1, 2, 4}, narrow ∈ {false, true}, subnormals & -0.0.
+    let src_all = [
+        Complex32::new(f32::from_bits(1), -0.0),
+        Complex32::new(1.0e-38, -1.0e-38),
+        Complex32::new(1.375, -2.625),
+        Complex32::new(f32::MAX * 0.25, -f32::MIN_POSITIVE),
+    ];
+    for npol in [1usize, 2, 4] {
+        for narrow in [false, true] {
+            for weight in [0.0_f32, -0.0, 0.37, 1.0 + 2.0_f32.powi(-12)] {
+                let mut got = [Complex32::default(); 4];
+                let mut exp = [Complex32::default(); 4];
+                if use_avx2 {
+                    // SAFETY: AVX2+FMA verified above.
+                    unsafe {
+                        scale_values_zero_phase::<true>(
+                            &src_all[..npol],
+                            &mut got[..npol],
+                            weight,
+                            narrow,
+                        );
+                    }
+                } else {
+                    // SAFETY: `USE_AVX2 = false`.
+                    unsafe {
+                        scale_values_zero_phase::<false>(
+                            &src_all[..npol],
+                            &mut got[..npol],
+                            weight,
+                            narrow,
+                        );
+                    }
+                }
+                for p in 0..npol {
+                    let v = src_all[p];
+                    exp[p] = if narrow {
+                        Complex32::new(v.re * weight, v.im * weight)
+                    } else {
+                        let w = f64::from(weight);
+                        Complex32::new((f64::from(v.re) * w) as f32, (f64::from(v.im) * w) as f32)
+                    };
+                    assert_eq!(
+                        (got[p].re.to_bits(), got[p].im.to_bits()),
+                        (exp[p].re.to_bits(), exp[p].im.to_bits()),
+                        "npol={npol} narrow={narrow} weight={weight:?} p={p}",
+                    );
+                }
+            }
+        }
+    }
+}

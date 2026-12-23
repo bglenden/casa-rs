@@ -79,7 +79,7 @@ impl Default for MetalTuning {
             enable_ilv46: true,
             enable_uint_addr: true,
             enable_svd_spheroidal: true,
-            svd_min_cells: 480 * 480,
+            svd_min_cells: crate::svd_budget::SVD22_MIN_CELLS,
         }
     }
 }
@@ -483,6 +483,24 @@ impl MetalBackend {
         _work: DirectFillWork<'a>,
         _max_samples: usize,
     ) -> Result<Option<DirectRingFiller<'a>>, OperatorError> {
+        match self.never {}
+    }
+}
+
+impl Drop for DirectRingFiller<'_> {
+    fn drop(&mut self) {
+        match self.never {}
+    }
+}
+
+impl Drop for DirectSlice<'_> {
+    fn drop(&mut self) {
+        match self.never {}
+    }
+}
+
+impl Drop for MetalBackend {
+    fn drop(&mut self) {
         match self.never {}
     }
 }

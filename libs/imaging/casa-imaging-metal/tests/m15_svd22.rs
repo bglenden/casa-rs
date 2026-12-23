@@ -155,8 +155,7 @@ fn direct_m22_reference(
     let os = SPHEROIDAL_OVERSAMPLING;
     let sup = SPHEROIDAL_SUPPORT as usize;
     let half = [3_u16, 3_u16];
-    for i in 0..block.len() {
-        let pl = &block.placements[i];
+    for (i, pl) in block.placements.iter().enumerate() {
         let mut loc = op.geometry().locate(pl.u, pl.v, os);
         if !op.geometry().fits(loc, half) {
             continue;
@@ -1096,8 +1095,7 @@ fn direct_m22_predict_reference(
     };
     let mut out = Vec::with_capacity(block.len());
     let mut w_m = [0.0_f64; 22];
-    for i in 0..block.len() {
-        let pl = &block.placements[i];
+    for pl in block.placements {
         let mut loc = op.geometry().locate(pl.u, pl.v, os);
         if !op.geometry().fits(loc, half) {
             out.push([Complex64::default(); 4]);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Shared linear-cube resampling primitives (`FineCursor`, `PhaseTracker`,
 //! channel flag/weight helpers, cube-slot promotion, and `const NPOL ∈ {1, 2, 4}`
-//! bit-exact non-FMA NEON/scalar interpolation and scaling).
+//! bit-exact non-FMA NEON/AVX2/scalar interpolation and scaling).
 
 use num_complex::{Complex32, Complex64};
 
@@ -440,6 +440,208 @@ unsafe fn interp_and_scale_neon2<const HAS_PHASE: bool, const NARROW_SCALE: bool
     }
 }
 
+/// Bit-exact non-FMA x86_64 AVX2 `NPOL == 4` interpolation and scaling (`8` `f32`s = 1 `__m256`).
+///
+/// # Safety
+/// Caller guarantees `b + 8 <= rv_all_complex_len`, `dp` points to at least 8
+/// writable `f32`s (`4` `Complex32`s), and the host CPU supports AVX2 and FMA.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[inline]
+unsafe fn interp_and_scale_avx2_4<const HAS_PHASE: bool, const NARROW_SCALE: bool>(
+    sp: *const f32,
+    b: usize,
+    (el, er, rf, wt): (bool, bool, f64, f32),
+    phasor: Complex64,
+    dp: *mut f32,
+) {
+    use std::arch::x86_64::*;
+
+    // SAFETY: caller upholds slice bounds (`b + 8` Complex32 = 16 f32s; `dp` holds 8 f32s).
+    let v = unsafe {
+        if el {
+            _mm256_loadu_ps(sp.add(b * 2))
+        } else if er {
+            _mm256_loadu_ps(sp.add((b + 4) * 2))
+        } else {
+            let lp = sp.add(b * 2);
+            let rp = lp.add(8);
+            let lf_v = _mm256_set1_ps((1.0 - rf) as f32);
+            let rf_v = _mm256_set1_ps(rf as f32);
+            _mm256_add_ps(
+                _mm256_mul_ps(_mm256_loadu_ps(lp), lf_v),
+                _mm256_mul_ps(_mm256_loadu_ps(rp), rf_v),
+            )
+        }
+    };
+    match (HAS_PHASE, NARROW_SCALE) {
+        (false, true) => {
+            let out = _mm256_mul_ps(v, _mm256_set1_ps(wt));
+            // SAFETY: `dp` holds 8 writable `f32`s.
+            unsafe { _mm256_storeu_ps(dp, out) };
+        }
+        (true, true) => {
+            let sr = _mm256_set1_ps(phasor.re as f32);
+            let si = _mm256_set1_ps(phasor.im as f32);
+            let v_swap = _mm256_permute_ps::<0b10_11_00_01>(v);
+            let out = _mm256_addsub_ps(_mm256_mul_ps(v, sr), _mm256_mul_ps(v_swap, si));
+            // SAFETY: `dp` holds 8 writable `f32`s.
+            unsafe { _mm256_storeu_ps(dp, out) };
+        }
+        (false, false) => {
+            let wv = _mm256_set1_pd(f64::from(wt));
+            let lo = _mm256_cvtps_pd(_mm256_castps256_ps128(v));
+            let hi = _mm256_cvtps_pd(_mm256_extractf128_ps::<1>(v));
+            let lo_out = _mm256_cvtpd_ps(_mm256_mul_pd(lo, wv));
+            let hi_out = _mm256_cvtpd_ps(_mm256_mul_pd(hi, wv));
+            // SAFETY: `dp` holds 8 writable `f32`s.
+            unsafe {
+                _mm_storeu_ps(dp, lo_out);
+                _mm_storeu_ps(dp.add(4), hi_out);
+            }
+        }
+        (true, false) => {
+            let sr = _mm256_set1_pd(phasor.re);
+            let si = _mm256_set1_pd(phasor.im);
+            let lo = _mm256_cvtps_pd(_mm256_castps256_ps128(v));
+            let hi = _mm256_cvtps_pd(_mm256_extractf128_ps::<1>(v));
+            let lo_out = _mm256_cvtpd_ps(_mm256_addsub_pd(
+                _mm256_mul_pd(lo, sr),
+                _mm256_mul_pd(_mm256_permute_pd::<0b0101>(lo), si),
+            ));
+            let hi_out = _mm256_cvtpd_ps(_mm256_addsub_pd(
+                _mm256_mul_pd(hi, sr),
+                _mm256_mul_pd(_mm256_permute_pd::<0b0101>(hi), si),
+            ));
+            // SAFETY: `dp` holds 8 writable `f32`s.
+            unsafe {
+                _mm_storeu_ps(dp, lo_out);
+                _mm_storeu_ps(dp.add(4), hi_out);
+            }
+        }
+    }
+}
+
+/// Bit-exact non-FMA x86_64 AVX2 `NPOL == 2` interpolation and scaling (`4` `f32`s = 1 `__m128`).
+///
+/// # Safety
+/// Caller guarantees `b + 4 <= rv_all_complex_len`, `dp` points to at least 4
+/// writable `f32`s (`2` `Complex32`s), and the host CPU supports AVX2 and FMA.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[inline]
+unsafe fn interp_and_scale_avx2_2<const HAS_PHASE: bool, const NARROW_SCALE: bool>(
+    sp: *const f32,
+    b: usize,
+    (el, er, rf, wt): (bool, bool, f64, f32),
+    phasor: Complex64,
+    dp: *mut f32,
+) {
+    use std::arch::x86_64::*;
+
+    // SAFETY: caller upholds slice bounds (`b + 4` Complex32 = 8 f32s; `dp` holds 4 f32s).
+    let v0 = unsafe {
+        if el {
+            _mm_loadu_ps(sp.add(b * 2))
+        } else if er {
+            _mm_loadu_ps(sp.add((b + 2) * 2))
+        } else {
+            let lp = sp.add(b * 2);
+            let rp = lp.add(4);
+            let lf_v = _mm_set1_ps((1.0 - rf) as f32);
+            let rf_v = _mm_set1_ps(rf as f32);
+            _mm_add_ps(
+                _mm_mul_ps(_mm_loadu_ps(lp), lf_v),
+                _mm_mul_ps(_mm_loadu_ps(rp), rf_v),
+            )
+        }
+    };
+    let out = match (HAS_PHASE, NARROW_SCALE) {
+        (false, true) => _mm_mul_ps(v0, _mm_set1_ps(wt)),
+        (true, true) => {
+            let sr = _mm_set1_ps(phasor.re as f32);
+            let si = _mm_set1_ps(phasor.im as f32);
+            let v_swap = _mm_permute_ps::<0b10_11_00_01>(v0);
+            _mm_addsub_ps(_mm_mul_ps(v0, sr), _mm_mul_ps(v_swap, si))
+        }
+        (false, false) => {
+            let wv = _mm256_set1_pd(f64::from(wt));
+            _mm256_cvtpd_ps(_mm256_mul_pd(_mm256_cvtps_pd(v0), wv))
+        }
+        (true, false) => {
+            let sr = _mm256_set1_pd(phasor.re);
+            let si = _mm256_set1_pd(phasor.im);
+            let v64 = _mm256_cvtps_pd(v0);
+            _mm256_cvtpd_ps(_mm256_addsub_pd(
+                _mm256_mul_pd(v64, sr),
+                _mm256_mul_pd(_mm256_permute_pd::<0b0101>(v64), si),
+            ))
+        }
+    };
+    // SAFETY: `dp` holds 4 writable `f32`s.
+    unsafe { _mm_storeu_ps(dp, out) };
+}
+
+/// Bit-exact non-FMA x86_64 AVX2 `NPOL == 1` interpolation and scaling (`2` `f32`s).
+///
+/// # Safety
+/// Caller guarantees `b + 2 <= rv_all_complex_len`, `dp` points to at least 2
+/// writable `f32`s (`1` `Complex32`), and the host CPU supports AVX2 and FMA.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[inline]
+unsafe fn interp_and_scale_avx2_1<const HAS_PHASE: bool, const NARROW_SCALE: bool>(
+    sp: *const f32,
+    b: usize,
+    (el, er, rf, wt): (bool, bool, f64, f32),
+    phasor: Complex64,
+    dp: *mut f32,
+) {
+    use std::arch::x86_64::*;
+
+    // SAFETY: caller upholds slice bounds (`b + 2` Complex32 = 4 f32s; `dp` holds 2 f32s).
+    let v0 = unsafe {
+        if el {
+            _mm_castsi128_ps(_mm_loadu_si64(sp.add(b * 2).cast::<u8>()))
+        } else if er {
+            _mm_castsi128_ps(_mm_loadu_si64(sp.add((b + 1) * 2).cast::<u8>()))
+        } else {
+            let lp = sp.add(b * 2);
+            let rp = lp.add(2);
+            let lv = _mm_castsi128_ps(_mm_loadu_si64(lp.cast::<u8>()));
+            let rv = _mm_castsi128_ps(_mm_loadu_si64(rp.cast::<u8>()));
+            _mm_add_ps(
+                _mm_mul_ps(lv, _mm_set1_ps((1.0 - rf) as f32)),
+                _mm_mul_ps(rv, _mm_set1_ps(rf as f32)),
+            )
+        }
+    };
+    let out = match (HAS_PHASE, NARROW_SCALE) {
+        (false, true) => _mm_mul_ps(v0, _mm_set1_ps(wt)),
+        (true, true) => {
+            let sr = _mm_set1_ps(phasor.re as f32);
+            let si = _mm_set1_ps(phasor.im as f32);
+            let v_swap = _mm_permute_ps::<0b10_11_00_01>(v0);
+            _mm_addsub_ps(_mm_mul_ps(v0, sr), _mm_mul_ps(v_swap, si))
+        }
+        (false, false) => {
+            let wv = _mm_set1_pd(f64::from(wt));
+            _mm_cvtpd_ps(_mm_mul_pd(_mm_cvtps_pd(v0), wv))
+        }
+        (true, false) => {
+            let sr = _mm_set1_pd(phasor.re);
+            let si = _mm_set1_pd(phasor.im);
+            let v64 = _mm_cvtps_pd(v0);
+            _mm_cvtpd_ps(_mm_addsub_pd(
+                _mm_mul_pd(v64, sr),
+                _mm_mul_pd(_mm_permute_pd::<0b01>(v64), si),
+            ))
+        }
+    };
+    // SAFETY: `dp` holds 2 writable `f32`s (`8` bytes).
+    unsafe { _mm_storeu_si64(dp.cast::<u8>(), _mm_castps_si128(out)) };
+}
+
 /// Interpolate `NPOL ∈ {1, 2, 4}` complex polarizations linearly between
 /// channels `left` (`b = left * NPOL`) and `left + 1`, then multiply by `wt`
 /// (or `phasor` when `HAS_PHASE`) in `f32` (`NARROW_SCALE`) or `f64`
@@ -457,6 +659,50 @@ pub(super) fn interp_and_scale<
     out: &mut [Complex32; NPOL],
 ) {
     debug_assert!(b + 2 * NPOL <= rv_all.len());
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        let sp = rv_all.as_ptr().cast::<f32>();
+        let dp = out.as_mut_ptr().cast::<f32>();
+        if NPOL == 4 {
+            // SAFETY: `b + 8 <= rv_all.len()`, `out` has 4 `Complex32`s, AVX2+FMA checked above.
+            unsafe {
+                interp_and_scale_avx2_4::<HAS_PHASE, NARROW_SCALE>(
+                    sp,
+                    b,
+                    (el, er, rf, wt),
+                    phasor,
+                    dp,
+                );
+            }
+            return;
+        }
+        if NPOL == 2 {
+            // SAFETY: `b + 4 <= rv_all.len()`, `out` has 2 `Complex32`s, AVX2+FMA checked above.
+            unsafe {
+                interp_and_scale_avx2_2::<HAS_PHASE, NARROW_SCALE>(
+                    sp,
+                    b,
+                    (el, er, rf, wt),
+                    phasor,
+                    dp,
+                );
+            }
+            return;
+        }
+        if NPOL == 1 {
+            // SAFETY: `b + 2 <= rv_all.len()`, `out` has 1 `Complex32`, AVX2+FMA checked above.
+            unsafe {
+                interp_and_scale_avx2_1::<HAS_PHASE, NARROW_SCALE>(
+                    sp,
+                    b,
+                    (el, er, rf, wt),
+                    phasor,
+                    dp,
+                );
+            }
+            return;
+        }
+    }
     #[cfg(target_arch = "aarch64")]
     {
         if NPOL == 4 {
@@ -566,11 +812,20 @@ mod tests {
             .collect();
         rv[0] = Complex32::new(f32::from_bits(1), -0.0);
         rv[NPOL] = Complex32::new(1.0e-38, -1.0e-38);
+        // Include inputs where FMA contraction would differ from non-contracted
+        // mul + add (`1 + 2^-12` squared cancels leading bits) and exact `.5` ties.
+        if rv.len() >= 4 * NPOL {
+            rv[2 * NPOL] = Complex32::new(1.0 + f32::from_bits(0x3980_0000), -0.5);
+            rv[3 * NPOL] = Complex32::new(-(1.0 + f32::from_bits(0x3980_0000)), 0.5);
+        }
         let cases = [
             (true, false, 0.0, 1.375_f32, 0.0_f64),
             (false, true, 1.0, 0.625_f32, 0.73_f64),
+            (false, false, 0.5, 1.0_f32, 0.0_f64),
+            (false, false, 0.5, -0.0_f32, -std::f64::consts::FRAC_PI_2),
             (false, false, 0.3125, 2.125_f32, -1.17_f64),
             (false, false, 0.777, 1.0e-12_f32, 2.5_f64),
+            (false, false, 1.0 / 3.0, 1.0 + 2.0_f32.powi(-12), 1.0 / 7.0),
         ];
         for (el, er, rf, wt, phase) in cases {
             let phasor = Complex64::from_polar(f64::from(wt), phase);

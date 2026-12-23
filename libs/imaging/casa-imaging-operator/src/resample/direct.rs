@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Hoisted uniform-CF direct- and nearest-sampling placement fast paths with
-//! bit-exact non-FMA NEON 4-channel `locate`, `nearest_channel`, and scaling
-//! on AArch64.
+//! bit-exact non-FMA 4-channel `locate`, `nearest_channel`, `spectral`, and
+//! scaling on AArch64 (NEON) and `x86_64` (runtime-dispatched AVX2+FMA).
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -21,27 +21,27 @@ use crate::operator::MeasurementOperator;
 use crate::sample::Placement;
 use crate::weighting::{SPEED_OF_LIGHT_M_PER_S, WeightingGeneration};
 
-struct Locate4 {
-    mask: u8,
-    us: [f64; 4],
-    vs: [f64; 4],
-    ws: [f64; 4],
-    xs: [i64; 4],
-    ys: [i64; 4],
-    oxs: [u16; 4],
-    oys: [u16; 4],
+pub(super) struct Locate4 {
+    pub(super) mask: u8,
+    pub(super) us: [f64; 4],
+    pub(super) vs: [f64; 4],
+    pub(super) ws: [f64; 4],
+    pub(super) xs: [i64; 4],
+    pub(super) ys: [i64; 4],
+    pub(super) oxs: [u16; 4],
+    pub(super) oys: [u16; 4],
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct UniformBounds {
-    sx: f64,
-    sy: f64,
-    hnx: f64,
-    hny: f64,
-    min_x: f64,
-    max_x: f64,
-    min_y: f64,
-    max_y: f64,
+    pub(super) sx: f64,
+    pub(super) sy: f64,
+    pub(super) hnx: f64,
+    pub(super) hny: f64,
+    pub(super) min_x: f64,
+    pub(super) max_x: f64,
+    pub(super) min_y: f64,
+    pub(super) max_y: f64,
 }
 
 impl UniformBounds {
@@ -145,7 +145,7 @@ impl UniformBounds {
 
     #[cfg(target_arch = "aarch64")]
     #[inline]
-    fn locate_4_inner<const WITH_LOC: bool>(
+    unsafe fn locate_4_inner<const WITH_LOC: bool, const USE_AVX2: bool>(
         self,
         uvw: [f64; 3],
         freqs: &[f64; 4],
@@ -232,9 +232,9 @@ impl UniformBounds {
         }
     }
 
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(any(test, not(target_arch = "aarch64")))]
     #[inline]
-    fn locate_4_inner<const WITH_LOC: bool>(
+    fn locate_4_scalar<const WITH_LOC: bool>(
         self,
         uvw: [f64; 3],
         freqs: &[f64; 4],
@@ -269,13 +269,31 @@ impl UniformBounds {
             oys,
         }
     }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    #[inline(always)]
+    unsafe fn locate_4_inner<const WITH_LOC: bool, const USE_AVX2: bool>(
+        self,
+        uvw: [f64; 3],
+        freqs: &[f64; 4],
+        oversampling: u16,
+    ) -> Locate4 {
+        #[cfg(target_arch = "x86_64")]
+        if USE_AVX2 {
+            // SAFETY: caller guarantees AVX2+FMA availability when `USE_AVX2` is true.
+            return unsafe {
+                super::direct_avx2::locate_4::<WITH_LOC>(self, uvw, freqs, oversampling)
+            };
+        }
+        self.locate_4_scalar::<WITH_LOC>(uvw, freqs, oversampling)
+    }
 }
 
 /// Bit-exact non-FMA NEON 4-lane equivalent of
 /// `Basis::Taylor { reference_hz, .. }.spectral(freq_hz)`.
 #[cfg(target_arch = "aarch64")]
 #[inline]
-fn spectral_4(reference_hz: f64, freqs: &[f64; 4]) -> [f32; 4] {
+unsafe fn spectral_4<const USE_AVX2: bool>(reference_hz: f64, freqs: &[f64; 4]) -> [f32; 4] {
     use std::arch::aarch64::{
         vcvt_f32_f64, vcvt_f64_f32, vdivq_f64, vdupq_n_f64, vld1q_f64, vst1_f32, vsubq_f64,
     };
@@ -294,20 +312,36 @@ fn spectral_4(reference_hz: f64, freqs: &[f64; 4]) -> [f32; 4] {
     out
 }
 
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(any(test, not(target_arch = "aarch64")))]
 #[inline]
-fn spectral_4(reference_hz: f64, freqs: &[f64; 4]) -> [f32; 4] {
+fn spectral_4_scalar(reference_hz: f64, freqs: &[f64; 4]) -> [f32; 4] {
     std::array::from_fn(|i| {
         let f = f64::from(freqs[i] as f32);
         ((f - reference_hz) / reference_hz) as f32
     })
 }
 
+#[cfg(not(target_arch = "aarch64"))]
+#[inline(always)]
+unsafe fn spectral_4<const USE_AVX2: bool>(reference_hz: f64, freqs: &[f64; 4]) -> [f32; 4] {
+    #[cfg(target_arch = "x86_64")]
+    if USE_AVX2 {
+        // SAFETY: caller guarantees AVX2+FMA availability when `USE_AVX2` is true.
+        return unsafe { super::direct_avx2::spectral_4(reference_hz, freqs) };
+    }
+    spectral_4_scalar(reference_hz, freqs)
+}
+
 /// Bit-exact non-FMA NEON 4-lane `((f - first_hz) / inc_hz + 0.5).floor()`
 /// range check against `0..channels`.
 #[cfg(target_arch = "aarch64")]
 #[inline]
-fn nearest_4(first_hz: f64, inc_hz: f64, channels: u32, freqs: &[f64; 4]) -> (u8, [u32; 4]) {
+unsafe fn nearest_4<const USE_AVX2: bool>(
+    first_hz: f64,
+    inc_hz: f64,
+    channels: u32,
+    freqs: &[f64; 4],
+) -> (u8, [u32; 4]) {
     use std::arch::aarch64::{
         vaddq_f64, vandq_u64, vcgeq_f64, vcltq_f64, vdivq_f64, vdupq_n_f64, vgetq_lane_f64,
         vgetq_lane_u64, vld1q_f64, vrndmq_f64, vsubq_f64,
@@ -341,9 +375,9 @@ fn nearest_4(first_hz: f64, inc_hz: f64, channels: u32, freqs: &[f64; 4]) -> (u8
     (mask, planes)
 }
 
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(any(test, not(target_arch = "aarch64")))]
 #[inline]
-fn nearest_4(first_hz: f64, inc_hz: f64, channels: u32, freqs: &[f64; 4]) -> (u8, [u32; 4]) {
+fn nearest_4_scalar(first_hz: f64, inc_hz: f64, channels: u32, freqs: &[f64; 4]) -> (u8, [u32; 4]) {
     let mut planes = [0u32; 4];
     let mut mask = 0u8;
     for i in 0..4 {
@@ -356,18 +390,41 @@ fn nearest_4(first_hz: f64, inc_hz: f64, channels: u32, freqs: &[f64; 4]) -> (u8
     (mask, planes)
 }
 
+#[cfg(not(target_arch = "aarch64"))]
+#[inline(always)]
+unsafe fn nearest_4<const USE_AVX2: bool>(
+    first_hz: f64,
+    inc_hz: f64,
+    channels: u32,
+    freqs: &[f64; 4],
+) -> (u8, [u32; 4]) {
+    #[cfg(target_arch = "x86_64")]
+    if USE_AVX2 {
+        // SAFETY: caller guarantees AVX2+FMA availability when `USE_AVX2` is true.
+        return unsafe { super::direct_avx2::nearest_4(first_hz, inc_hz, channels, freqs) };
+    }
+    nearest_4_scalar(first_hz, inc_hz, channels, freqs)
+}
+
 #[inline]
 fn channel_flagged(flags: RowFlags<'_>, npol: usize, ch: usize) -> bool {
     flags.channel_any_flagged(npol, ch)
 }
 
-#[inline]
-fn scale_values_zero_phase(
+#[inline(always)]
+unsafe fn scale_values_zero_phase<const USE_AVX2: bool>(
     src: &[Complex32],
     dst: &mut [Complex32],
     weight: f32,
     narrow_scale: bool,
 ) {
+    #[cfg(target_arch = "x86_64")]
+    if USE_AVX2 {
+        // SAFETY: caller guarantees AVX2+FMA availability when `USE_AVX2` is true.
+        if unsafe { super::direct_avx2::scale_values_zero_phase(src, dst, weight, narrow_scale) } {
+            return;
+        }
+    }
     #[cfg(target_arch = "aarch64")]
     if src.len() == 4 {
         use std::arch::aarch64::{
@@ -501,19 +558,30 @@ struct UniformAxes<'a> {
 }
 
 impl UniformAxes<'_> {
-    #[inline]
-    fn nearest_chunk(self, freqs: &[f64; 4]) -> (u8, [u32; 4]) {
+    #[inline(always)]
+    unsafe fn nearest_chunk<const USE_AVX2: bool>(self, freqs: &[f64; 4]) -> (u8, [u32; 4]) {
         match self.out {
-            Some(ax) => nearest_4(ax.first_hz, ax.increment_hz, ax.channels, freqs),
+            // SAFETY: caller guarantees AVX2+FMA availability when `USE_AVX2` is true.
+            Some(ax) => unsafe {
+                nearest_4::<USE_AVX2>(ax.first_hz, ax.increment_hz, ax.channels, freqs)
+            },
             None => (0x0f, [0; 4]),
         }
     }
 
-    #[inline]
-    fn density_chunk(self, freqs: &[f64; 4], out_mask: u8, out_planes: [u32; 4]) -> (u8, [u32; 4]) {
+    #[inline(always)]
+    unsafe fn density_chunk<const USE_AVX2: bool>(
+        self,
+        freqs: &[f64; 4],
+        out_mask: u8,
+        out_planes: [u32; 4],
+    ) -> (u8, [u32; 4]) {
         match self.density {
             Some(_) if self.same_density_axis => (out_mask, out_planes),
-            Some(dax) => nearest_4(dax.first_hz, dax.increment_hz, dax.channels, freqs),
+            // SAFETY: caller guarantees AVX2+FMA availability when `USE_AVX2` is true.
+            Some(dax) => unsafe {
+                nearest_4::<USE_AVX2>(dax.first_hz, dax.increment_hz, dax.channels, freqs)
+            },
             None => (0, [0; 4]),
         }
     }
@@ -628,10 +696,129 @@ fn compute_uniform_weight(
 
 /// Hoisted inner loop specialized on `(IS_NEAREST, HAS_DENSITY, WITH_LOC)` so
 /// `Sampling::Direct` compiles with zero `nearest_4`, cube-cache, or
-/// `finish_cell` overhead when unused.
+/// `finish_cell` overhead when unused. Dispatches once per row to AVX2+FMA on
+/// `x86_64` when available.
 #[allow(clippy::too_many_arguments)]
 #[inline]
 fn run_uniform_loop<const IS_NEAREST: bool, const HAS_DENSITY: bool, const WITH_LOC: bool>(
+    basis: crate::operator::Basis,
+    weighting: &WeightingGeneration,
+    row: &NativeRow<'_>,
+    npol: usize,
+    narrow_scale: bool,
+    key: crate::sample::CfKey,
+    oversampling: u16,
+    gradient: [f32; 2],
+    bounds: UniformBounds,
+    axes: UniformAxes<'_>,
+    cache: UniformCache<'_>,
+    wt_ctx: (f64, bool),
+    sample: &mut impl FnMut(
+        Placement,
+        Option<CellLocation>,
+        &[Complex32],
+        &[f32],
+        Source,
+        Complex32,
+        f64,
+    ),
+) {
+    #[cfg(target_arch = "x86_64")]
+    if super::direct_avx2::has_avx2_fma() {
+        // SAFETY: AVX2 and FMA support was verified immediately above.
+        unsafe {
+            run_uniform_loop_avx2::<IS_NEAREST, HAS_DENSITY, WITH_LOC>(
+                basis,
+                weighting,
+                row,
+                npol,
+                narrow_scale,
+                key,
+                oversampling,
+                gradient,
+                bounds,
+                axes,
+                cache,
+                wt_ctx,
+                sample,
+            );
+        }
+        return;
+    }
+    // SAFETY: `USE_AVX2` is `false`, so no AVX2 instructions are executed.
+    unsafe {
+        run_uniform_loop_body::<IS_NEAREST, HAS_DENSITY, WITH_LOC, false>(
+            basis,
+            weighting,
+            row,
+            npol,
+            narrow_scale,
+            key,
+            oversampling,
+            gradient,
+            bounds,
+            axes,
+            cache,
+            wt_ctx,
+            sample,
+        );
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+fn run_uniform_loop_avx2<const IS_NEAREST: bool, const HAS_DENSITY: bool, const WITH_LOC: bool>(
+    basis: crate::operator::Basis,
+    weighting: &WeightingGeneration,
+    row: &NativeRow<'_>,
+    npol: usize,
+    narrow_scale: bool,
+    key: crate::sample::CfKey,
+    oversampling: u16,
+    gradient: [f32; 2],
+    bounds: UniformBounds,
+    axes: UniformAxes<'_>,
+    cache: UniformCache<'_>,
+    wt_ctx: (f64, bool),
+    sample: &mut impl FnMut(
+        Placement,
+        Option<CellLocation>,
+        &[Complex32],
+        &[f32],
+        Source,
+        Complex32,
+        f64,
+    ),
+) {
+    // SAFETY: this function is compiled with `avx2,fma` enabled.
+    unsafe {
+        run_uniform_loop_body::<IS_NEAREST, HAS_DENSITY, WITH_LOC, true>(
+            basis,
+            weighting,
+            row,
+            npol,
+            narrow_scale,
+            key,
+            oversampling,
+            gradient,
+            bounds,
+            axes,
+            cache,
+            wt_ctx,
+            sample,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+unsafe fn run_uniform_loop_body<
+    const IS_NEAREST: bool,
+    const HAS_DENSITY: bool,
+    const WITH_LOC: bool,
+    const USE_AVX2: bool,
+>(
     basis: crate::operator::Basis,
     weighting: &WeightingGeneration,
     row: &NativeRow<'_>,
@@ -699,7 +886,8 @@ fn run_uniform_loop<const IS_NEAREST: bool, const HAS_DENSITY: bool, const WITH_
             return;
         }
         let src = &row.values[ch * npol..(ch + 1) * npol];
-        scale_values_zero_phase(src, values, weight, narrow_scale);
+        // SAFETY: caller guarantees AVX2+FMA availability when `USE_AVX2` is true.
+        unsafe { scale_values_zero_phase::<USE_AVX2>(src, values, weight, narrow_scale) };
         weights.fill(weight);
         sample(
             placement,
@@ -750,13 +938,16 @@ fn run_uniform_loop<const IS_NEAREST: bool, const HAS_DENSITY: bool, const WITH_
             freqs[base + 2],
             freqs[base + 3],
         ];
-        let loc4 = bounds.locate_4_inner::<WITH_LOC>(row.uvw_m, &f4, oversampling);
+        // SAFETY: caller guarantees AVX2+FMA availability when `USE_AVX2` is true.
+        let loc4 =
+            unsafe { bounds.locate_4_inner::<WITH_LOC, USE_AVX2>(row.uvw_m, &f4, oversampling) };
         let mut live = loc4.mask & !skip_mask;
         if live == 0 {
             continue;
         }
         let (plane_mask, planes) = if IS_NEAREST {
-            axes.nearest_chunk(&f4)
+            // SAFETY: caller guarantees AVX2+FMA availability when `USE_AVX2` is true.
+            unsafe { axes.nearest_chunk::<USE_AVX2>(&f4) }
         } else {
             (0x0f, [0; 4])
         };
@@ -767,11 +958,13 @@ fn run_uniform_loop<const IS_NEAREST: bool, const HAS_DENSITY: bool, const WITH_
             }
         }
         let spectrals = match taylor_ref {
-            Some(ref_hz) => spectral_4(ref_hz, &f4),
+            // SAFETY: caller guarantees AVX2+FMA availability when `USE_AVX2` is true.
+            Some(ref_hz) => unsafe { spectral_4::<USE_AVX2>(ref_hz, &f4) },
             None => [0.0; 4],
         };
         let (d_mask, d_planes) = if HAS_DENSITY && (live & uncached_mask) != 0 {
-            axes.density_chunk(&f4, plane_mask, planes)
+            // SAFETY: caller guarantees AVX2+FMA availability when `USE_AVX2` is true.
+            unsafe { axes.density_chunk::<USE_AVX2>(&f4, plane_mask, planes) }
         } else {
             (0, [0; 4])
         };

@@ -44,6 +44,8 @@ mod synthetic_observation;
 
 #[path = "admission_memory_cases/aw.rs"]
 mod aw;
+#[path = "admission_memory_cases/just_above.rs"]
+mod just_above_probe;
 #[path = "admission_memory_cases/metal.rs"]
 mod metal;
 #[path = "admission_memory_cases/mosaic_cube_restart.rs"]
@@ -54,6 +56,7 @@ mod outliers;
 mod single_dish;
 #[path = "admission_memory_cases/staging.rs"]
 mod staging;
+use just_above_probe::just_above;
 use synthetic_observation::{CELL_ARCSEC, observation, observation_as};
 
 #[global_allocator]
@@ -747,38 +750,6 @@ fn an_automatic_cube_mask_stays_within_its_admission() {
         );
     }
     assert!(breaches.is_empty(), "{breaches:#?}");
-}
-
-/// Run `request` on four workers just above what it needs, recording
-/// breaches under `label`: the ceiling rises from 1 MiB by what each
-/// refusal reports missing, and a third more, until the run completes, so
-/// a cube runs in waves. A refused attempt keeps the law as a completed
-/// one does. Each solved plane's terms are admitted as it finishes, and
-/// such a refusal misses only the plane's terms, so the ceiling grows by
-/// an eighth at least. The completed run's planes per wave.
-fn just_above(breaches: &mut Vec<String>, label: &str, request: &ImagingRequest) -> Option<u32> {
-    let mut memory = 1 << 20;
-    let mut refusals = 0;
-    loop {
-        let label = format!("{label} at {memory} bytes");
-        eprintln!("{label}");
-        let measured = measure(request, 4, memory);
-        breaches.extend(admission_breach(&label, &measured));
-        match &measured.outcome {
-            Ok(outcome) => return outcome.planes_per_wave,
-            Err(ApplicationDispatchError::Admission(Admission {
-                required,
-                available,
-                ..
-            })) => {
-                let gap = required - available;
-                memory += (gap + gap.div_ceil(3)).max(memory / 8);
-                refusals += 1;
-                assert!(refusals < 48, "the ceiling converges");
-            }
-            Err(error) => panic!("only admission refuses a small ceiling: {error}"),
-        }
-    }
 }
 
 /// The observation's batches (#932, step 4) hold no more than they are
