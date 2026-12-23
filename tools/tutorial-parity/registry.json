@@ -218,8 +218,21 @@
           "requires": ["M100_Band3_TP_UncalibratedData/uid___A002_X85c183_X36f"]
         }
       ],
-      "tasks": ["importasdm", "listobs", "gencal", "plotbandpass", "flagdata", "sdcal", "plotms", "split", "applycal", "sdbaseline", "tsdimaging", "immoments", "imstat", "msmetadata"],
-      "known_dispositions": ["The raw TP import requires ASDM options outside the 1.0 profile. The optional imcontsub section belongs to 1.1 (#2699)."]
+      "tasks": ["importasdm", "listobs", "gencal", "plotbandpass", "flagdata", "sdcal", "plotms", "split", "applycal", "sdbaseline", "tsdimaging", "imcontsub", "immoments", "imstat", "msmetadata"],
+      "known_dispositions": [
+        "Full 9-EB paired CASA 6.7.6-14 vs casa-rs run (docs/tutorial-parity/alma-m100-singledish.md, #2841) completed 4.41x faster under load (255.89s vs 1128.93s) and 7.20x faster on quiet M4 (156.76s). listobs, all 10 checked MSs (X36f.ms + 9 .ms.bl, 0 flag/row-flag diffs, 0.0s time_max, DATA/CORRECTED_DATA <=3.97e-6), all 19 caltables (1 tsys + 9 nlc + 9 jy, 0.0 NRMS, 0 flags), all 4 images (image 2.00e-5, weight 1.86e-5, bl 1.95e-5, integ 1.03e-5, 0 mask diffs), and all 7 PNGs (3 plotbandpass + 4 plotms) pass strictly.",
+        "imstat npts/max/min/rms/sum pass strictly (<=2.41e-5 relative diff); imstat.flux differs by 1.099e-3..1.100e-3 (above rtol=1e-3) solely from the documented intentional TheoreticalBeam SF kernel departure (56.7297\" vs CASA 56.6986\", 0.055% -> 0.110% beam area, docs/CASA (C++) bugs.md, #938). Optional third-party analysisUtils and amplitude-calibrator (CASA_RS_TUTORIAL_RUN_AMPCAL=1) sections are omitted in headless mode."
+      ],
+      "known_disposition_products": [
+        "M100_TP_CO_cube.spw3.image.image",
+        "M100_TP_CO_cube.spw3.image.bl",
+        "M100_TP_CO_cube.spw3.image.integ"
+      ],
+      "product_notes": {
+        "M100_TP_CO_cube.spw3.image.image": "Image array passes strictly (NRMS 2.00e-5, 0 mask diffs); imstat.flux differs by 1.100e-3 (2781.60 vs 2784.66) solely from documented TheoreticalBeam SF kernel beam area (56.7297\" vs 56.6986\", docs/CASA (C++) bugs.md, #938).",
+        "M100_TP_CO_cube.spw3.image.bl": "Image array passes strictly (NRMS 1.95e-5, 0 mask diffs); imstat.flux differs by 1.099e-3 (3538.38 vs 3542.28) solely from documented TheoreticalBeam SF kernel beam area (docs/CASA (C++) bugs.md, #938).",
+        "M100_TP_CO_cube.spw3.image.integ": "Moment-0 map passes strictly (NRMS 1.03e-5, 0 mask diffs); imstat.flux differs by 1.099e-3 (3538.38 vs 3542.28) solely from documented TheoreticalBeam SF kernel beam area (docs/CASA (C++) bugs.md, #938)."
+      }
     },
     {
       "id": "alma_first_look_line_imaging",
