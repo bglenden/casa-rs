@@ -933,12 +933,11 @@ pub(super) fn project_direct_single_channel_scope(
     y_hi: &mut f64,
 ) {
     let nc = sh.correlations.len();
-    let n_bins = sh.spectral.bins.len();
     let val_base = local_group * soa.row_stride;
     let pres_base = local_group * soa.bit_stride;
     let mut cell = 0usize;
-    for ci in 0..n_bins {
-        let xr = sh.spectral.bins[ci].display_channel() as f64;
+    for bin in &sh.spectral.bins {
+        let xr = bin.display_channel() as f64;
         let xs_bytes = xr.to_le_bytes();
         let mut ci_hit = false;
         for _ki in 0..nc {
