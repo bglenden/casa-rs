@@ -14,7 +14,8 @@ use casa_imaging_model::PolarizationCoordinate;
 use casa_imaging_operator::{
     Basis, CpuBackend, GridBackend, GridPrecision, MeasurementOperator, ModelImages, ModelPlane,
     ModelPrescale, NativeRow, PlaneRange, PredictionScratch, PreparedModelGrids, RowContext,
-    SampleBuffer, SpectralAxis, SpectralKernel, SpectralResampler, WeightingGeneration, Work,
+    RowFlags, RowWeights, SampleBuffer, SpectralAxis, SpectralKernel, SpectralResampler,
+    WeightingGeneration, Work,
 };
 use common::{IMAGE, operator};
 use ndarray::Array2;
@@ -85,8 +86,8 @@ fn predict(
         pointing_offset_rad: [0.0; 2],
         frequencies_hz,
         values: &values,
-        weights: &weights,
-        flags,
+        weights: RowWeights::Full(&weights),
+        flags: RowFlags::Bool(flags),
         row_flag,
         context: context(),
     };
@@ -146,8 +147,8 @@ fn direct_prediction_is_the_degridded_value_at_each_native_channel() {
             pointing_offset_rad: [0.0; 2],
             frequencies_hz: std::slice::from_ref(frequency_hz),
             values: &values,
-            weights: &[1.0, 1.0],
-            flags: &[false, false],
+            weights: RowWeights::Full(&[1.0, 1.0]),
+            flags: RowFlags::Bool(&[false, false]),
             row_flag: false,
             context: context(),
         };
@@ -518,8 +519,8 @@ fn tracked_wave_keeps_the_selected_pair_in_gridding_and_prediction() {
         selection_centres_hz: Some([native[0], native[1]]),
         frequencies_hz: &native[40..],
         values: &values[80..],
-        weights: &weights[80..],
-        flags: &flags[80..],
+        weights: RowWeights::Full(&weights[80..]),
+        flags: RowFlags::Bool(&flags[80..]),
         ..complete
     };
     let wrong_pair = NativeRow {
@@ -681,8 +682,8 @@ fn row_on<'a>(
         pointing_offset_rad: [0.0; 2],
         frequencies_hz,
         values: cells.0,
-        weights: cells.1,
-        flags: cells.2,
+        weights: RowWeights::Full(cells.1),
+        flags: RowFlags::Bool(cells.2),
         row_flag: false,
         context: RowContext {
             antennas,
@@ -948,8 +949,8 @@ fn a_batch_predicts_each_row_as_alone_within_what_it_charges() {
                 pointing_offset_rad: [0.0; 2],
                 frequencies_hz: &frequencies[index],
                 values: &values[index],
-                weights: &weights[index],
-                flags: &flags[index],
+                weights: RowWeights::Full(&weights[index]),
+                flags: RowFlags::Bool(&flags[index]),
                 // The middle row predicts nothing: flagged in the first
                 // batch, an autocorrelation in the others.
                 row_flag: index == 1 && widths[0] == 3,

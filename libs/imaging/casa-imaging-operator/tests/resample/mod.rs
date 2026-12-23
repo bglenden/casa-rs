@@ -14,9 +14,9 @@ use casa_imaging_model::PolarizationCoordinate;
 use casa_imaging_operator::{
     Basis, DensityCellRule, DensityFieldKeys, DensityGridShape, DensityUv, GridGeometry,
     GridPadding, GridPrecision, ImageExtent, MeasurementOperator, NativeRow, OperatorError,
-    PaddingFactor, PolarizationRouting, RowContext, SampleBuffer, SpectralAxis, SpectralKernel,
-    SpectralResampler, Spheroidal, Taper, WPlaneCount, WPlanes, WeightingGeneration,
-    build_density_grid,
+    PaddingFactor, PolarizationRouting, RowContext, RowFlags, RowWeights, SampleBuffer,
+    SpectralAxis, SpectralKernel, SpectralResampler, Spheroidal, Taper, WPlaneCount, WPlanes,
+    WeightingGeneration, build_density_grid,
 };
 use common::{geometry, geometry_of, operator, operator_on};
 use num_complex::Complex32;
@@ -79,8 +79,8 @@ fn placed_with(
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &frequencies,
         values: &values,
-        weights: &weights,
-        flags: &flags,
+        weights: RowWeights::Full(&weights),
+        flags: RowFlags::Bool(&flags),
         row_flag: false,
         context: context(),
     };
@@ -121,8 +121,8 @@ fn the_standard_density_bins_the_measurement_set_uvw() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &frequencies,
         values: &values,
-        weights: &weights,
-        flags: &flags,
+        weights: RowWeights::Full(&weights),
+        flags: RowFlags::Bool(&flags),
         row_flag: false,
         context: RowContext {
             native_frequency_ratio: 1.0,
@@ -186,8 +186,8 @@ fn the_uv_taper_weighs_each_channel_at_its_own_frequency_after_the_density() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &frequencies,
         values: &values,
-        weights: &weights,
-        flags: &flags,
+        weights: RowWeights::Full(&weights),
+        flags: RowFlags::Bool(&flags),
         row_flag: false,
         context: context(),
     };
@@ -263,8 +263,8 @@ fn a_per_field_density_weighs_each_field_by_its_own_samples() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &frequencies,
         values: &values,
-        weights: &weights,
-        flags: &flags,
+        weights: RowWeights::Full(&weights),
+        flags: RowFlags::Bool(&flags),
         row_flag: false,
         context: RowContext { field, ..context() },
     };
@@ -352,8 +352,8 @@ fn the_cube_density_bins_and_looks_up_the_rotated_uvw() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &frequencies,
         values: &values,
-        weights: &weights,
-        flags: &flags,
+        weights: RowWeights::Full(&weights),
+        flags: RowFlags::Bool(&flags),
         row_flag: false,
         context: RowContext {
             native_frequency_ratio: 1.0,
@@ -421,8 +421,8 @@ fn cube_density_lookup_narrows_the_reporting_wavelength() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &[frequency],
         values: &[Complex32::new(1.0, 0.0); 2],
-        weights: &[1.0; 2],
-        flags: &[false; 2],
+        weights: RowWeights::Full(&[1.0; 2]),
+        flags: RowFlags::Bool(&[false; 2]),
         row_flag: false,
         context: context(),
     };
@@ -438,7 +438,7 @@ fn cube_density_lookup_narrows_the_reporting_wavelength() {
         let donor = NativeRow {
             selection_centres_hz: None,
             uvw_m: [row.uvw_m[0], v_metres, 0.0],
-            weights: &[weight; 2],
+            weights: RowWeights::Full(&[weight; 2]),
             ..row
         };
         resampler
@@ -478,8 +478,8 @@ fn direct_sampling_places_every_unflagged_channel_on_plane_zero() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &frequencies,
         values: &values,
-        weights: &weights,
-        flags: &flags,
+        weights: RowWeights::Full(&weights),
+        flags: RowFlags::Bool(&flags),
         row_flag: false,
         context: context(),
     };
@@ -545,8 +545,8 @@ fn samples_whose_support_leaves_the_grid_are_dropped() {
             pointing_offset_rad: [0.0; 2],
             frequencies_hz: &frequencies,
             values: &values,
-            weights: &weights,
-            flags: &flags,
+            weights: RowWeights::Full(&weights),
+            flags: RowFlags::Bool(&flags),
             row_flag: false,
             context: context(),
         };
@@ -577,8 +577,8 @@ fn taylor_basis_sets_the_spectral_variable() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &frequencies,
         values: &values,
-        weights: &weights,
-        flags: &flags,
+        weights: RowWeights::Full(&weights),
+        flags: RowFlags::Bool(&flags),
         row_flag: false,
         context: context(),
     };
@@ -628,8 +628,8 @@ fn linear_mapping_interpolates_values_and_channel_weights_and_ors_flags() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &frequencies,
         values: &values,
-        weights: &weights,
-        flags: &flags,
+        weights: RowWeights::Full(&weights),
+        flags: RowFlags::Bool(&flags),
         row_flag: false,
         context: context(),
     };
@@ -718,7 +718,7 @@ fn linear_mapping_interpolates_values_and_channel_weights_and_ors_flags() {
     let mut flagged = [false; 6];
     flagged[2] = true;
     let row = NativeRow {
-        flags: &flagged,
+        flags: RowFlags::Bool(&flagged),
         ..row
     };
     out.clear();
@@ -780,8 +780,8 @@ fn cube_briggs_weights_come_from_the_nearest_native_channel_on_the_padded_axis()
             pointing_offset_rad: [0.0; 2],
             frequencies_hz,
             values,
-            weights,
-            flags,
+            weights: RowWeights::Full(weights),
+            flags: RowFlags::Bool(flags),
             row_flag: false,
             context: context(),
         }
@@ -902,8 +902,8 @@ fn a_density_axis_padded_below_zero_hertz_still_numbers_its_planes() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &frequencies,
         values: &values,
-        weights: &weights,
-        flags: &flags,
+        weights: RowWeights::Full(&weights),
+        flags: RowFlags::Bool(&flags),
         row_flag: false,
         context: context(),
     };
@@ -950,8 +950,8 @@ fn an_end_point_sample_takes_its_own_channel_value() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &frequencies,
         values: &values,
-        weights: &[1.0; 6],
-        flags: &flags,
+        weights: RowWeights::Full(&[1.0; 6]),
+        flags: RowFlags::Bool(&flags),
         row_flag: false,
         context: context(),
     };
@@ -1003,8 +1003,8 @@ fn a_one_step_out_of_band_channel_is_not_extrapolated() {
                 pointing_offset_rad: [0.0; 2],
                 frequencies_hz: &frequencies,
                 values: &[Complex32::new(1.0, 0.0); 10],
-                weights: &[1.0; 10],
-                flags: &[false; 10],
+                weights: RowWeights::Full(&[1.0; 10]),
+                flags: RowFlags::Bool(&[false; 10]),
                 row_flag: false,
                 context: context(),
             };
@@ -1093,8 +1093,8 @@ fn density_pass_carries_the_unpolarized_weight_without_a_support_test() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &frequencies,
         values: &values,
-        weights: &weights,
-        flags: &flags,
+        weights: RowWeights::Full(&weights),
+        flags: RowFlags::Bool(&flags),
         row_flag: false,
         context: context(),
     };
@@ -1142,8 +1142,8 @@ fn cube_density_samples_interpolate_native_weights_linearly() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &frequencies,
         values: &[Complex32::new(1.0, 0.0); 4],
-        weights: &[2.0, 2.0, 6.0, 6.0],
-        flags: &[false; 4],
+        weights: RowWeights::Full(&[2.0, 2.0, 6.0, 6.0]),
+        flags: RowFlags::Bool(&[false; 4]),
         row_flag: false,
         context: context(),
     };
@@ -1170,7 +1170,7 @@ fn cube_density_samples_interpolate_native_weights_linearly() {
     // In the TW Hya guide a single flagged hand used to bias both
     // interpolated density samples, even though their data were excluded.
     let partial = NativeRow {
-        flags: &[false, true, false, false],
+        flags: RowFlags::Bool(&[false, true, false, false]),
         ..row
     };
     let mut flagged = SampleBuffer::new(1);
@@ -1196,8 +1196,8 @@ fn cube_and_standard_density_reject_partly_flagged_channels() {
             pointing_offset_rad: [0.0; 2],
             frequencies_hz: &frequencies,
             values: &values,
-            weights: &weights,
-            flags,
+            weights: RowWeights::Full(&weights),
+            flags: RowFlags::Bool(flags),
             row_flag: false,
             context: context(),
         };
@@ -1250,8 +1250,8 @@ fn autocorrelations_reach_the_density_but_not_the_grid() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &frequencies,
         values: &[Complex32::new(1.0, 0.0); 2],
-        weights: &[1.0, 1.0],
-        flags: &[false; 2],
+        weights: RowWeights::Full(&[1.0, 1.0]),
+        flags: RowFlags::Bool(&[false; 2]),
         row_flag: false,
         context: RowContext {
             antennas: [3, 3],
@@ -1324,8 +1324,8 @@ fn standard_density_cells_use_casa_single_precision_coordinates() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &frequencies,
         values: &values,
-        weights: &weights,
-        flags: &flags,
+        weights: RowWeights::Full(&weights),
+        flags: RowFlags::Bool(&flags),
         row_flag: false,
         context: context(),
     };
@@ -1386,8 +1386,8 @@ fn a_row_past_the_last_w_plane_is_not_placed() {
             pointing_offset_rad: [0.0; 2],
             frequencies_hz: &frequencies,
             values: &values,
-            weights: &weights,
-            flags: &flags,
+            weights: RowWeights::Full(&weights),
+            flags: RowFlags::Bool(&flags),
             row_flag: false,
             context: context(),
         };

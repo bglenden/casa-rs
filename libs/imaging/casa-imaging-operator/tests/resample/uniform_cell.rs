@@ -2,8 +2,8 @@
 
 use casa_imaging_operator::{
     CellHold, CfKey, ConvolutionFunctionSet, GridPrecision, ImageCorrection, KernelNormalisation,
-    MeasurementOperator, MuellerRouting, NativeRow, PolarizationRouting, RowContext, SampleBuffer,
-    SpectralKernel, SpectralResampler, Spheroidal, TapLayout,
+    MeasurementOperator, MuellerRouting, NativeRow, PolarizationRouting, RowContext, RowFlags,
+    RowWeights, SampleBuffer, SpectralKernel, SpectralResampler, Spheroidal, TapLayout,
 };
 use num_complex::Complex32;
 
@@ -98,8 +98,8 @@ fn a_declared_uniform_cell_places_as_the_per_sample_route() {
             pointing_offset_rad: [0.0; 2],
             frequencies_hz: &frequencies,
             values: &values,
-            weights: &weights,
-            flags: &flags,
+            weights: RowWeights::Full(&weights),
+            flags: RowFlags::Bool(&flags),
             row_flag: false,
             context: context(),
         };

@@ -11,7 +11,7 @@ use super::weights::{
     ZERO_WEIGHT_BITS, cube_channel_weight_with_plane, sample_weight, unpolarized_channel_weight,
 };
 use super::{
-    NativeRow, PlaceStats, RowPlacing, Sampling, Source, SpectralAxis, SpectralResampler,
+    NativeRow, PlaceStats, RowFlags, RowPlacing, Sampling, Source, SpectralAxis, SpectralResampler,
     WeightSlots,
 };
 use crate::convolution::{ConvolutionFunctionSet, GridEdge};
@@ -357,14 +357,8 @@ fn nearest_4(first_hz: f64, inc_hz: f64, channels: u32, freqs: &[f64; 4]) -> (u8
 }
 
 #[inline]
-fn channel_flagged(flags: &[bool], npol: usize, ch: usize) -> bool {
-    let b = ch * npol;
-    match npol {
-        1 => flags[b],
-        2 => flags[b] | flags[b + 1],
-        4 => (flags[b] | flags[b + 1]) | (flags[b + 2] | flags[b + 3]),
-        _ => flags[b..b + npol].iter().any(|&f| f),
-    }
+fn channel_flagged(flags: RowFlags<'_>, npol: usize, ch: usize) -> bool {
+    flags.channel_any_flagged(npol, ch)
 }
 
 #[inline]
@@ -452,7 +446,7 @@ enum UniformCache<'a> {
 #[inline]
 fn load_cache_4(
     cache: UniformCache<'_>,
-    flags: &[bool],
+    flags: RowFlags<'_>,
     npol: usize,
     base: usize,
 ) -> (u8, u8, [f32; 4]) {
@@ -545,7 +539,7 @@ fn uniform_cache_for<'a>(
 #[inline]
 fn load_cache_one(
     cache: UniformCache<'_>,
-    flags: &[bool],
+    flags: RowFlags<'_>,
     npol: usize,
     ch: usize,
 ) -> (bool, Option<f32>) {

@@ -15,8 +15,8 @@ use casa_core::Correlation;
 use casa_imaging_model::PolarizationCoordinate;
 use casa_imaging_operator::{
     CpuBackend, GridPrecision, MeasurementOperator, ModelImages, ModelPlane, ModelPrescale,
-    NativeRow, PredictionScratch, PreparedModelGrids, RowContext, SampleBuffer, SpectralAxis,
-    SpectralKernel, SpectralResampler, WeightingGeneration,
+    NativeRow, PredictionScratch, PreparedModelGrids, RowContext, RowFlags, RowWeights,
+    SampleBuffer, SpectralAxis, SpectralKernel, SpectralResampler, WeightingGeneration,
 };
 use common::{IMAGE, operator};
 use ndarray::Array2;
@@ -86,8 +86,8 @@ fn placed(kernel: SpectralKernel, flags: &[bool]) -> Vec<(f64, Complex32, f32)> 
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &native,
         values: &values,
-        weights: &weights,
-        flags: &flags,
+        weights: RowWeights::Full(&weights),
+        flags: RowFlags::Bool(&flags),
         row_flag: false,
         context: context(),
     };
@@ -217,8 +217,8 @@ fn predict(
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: native,
         values: &values,
-        weights: &weights,
-        flags: &flags,
+        weights: RowWeights::Full(&weights),
+        flags: RowFlags::Bool(&flags),
         row_flag: false,
         context: context(),
     };
@@ -335,8 +335,8 @@ fn a_cubic_residual_fits_a_flagged_channels_value_and_no_model_there() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &native,
         values: &values,
-        weights: &weights,
-        flags: &flags,
+        weights: RowWeights::Full(&weights),
+        flags: RowFlags::Bool(&flags),
         row_flag: false,
         context: context(),
     };

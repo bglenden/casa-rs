@@ -22,8 +22,8 @@ use casa_imaging_model::GridFtProjection;
 use casa_imaging_operator::{
     Basis, Boxcar, ConvolutionFunctionSet, CpuBackend, GridGeometry, GridPadding, GridPrecision,
     ImageExtent, MeasurementOperator, NativeRow, PaddingFactor, PlaneRange, PolarizationRouting,
-    PredictionScratch, PreparedModelGrids, RowContext, SpectralAxis, SpectralKernel,
-    SpectralResampler, Spheroidal, WPlaneCount, WPlanes,
+    PredictionScratch, PreparedModelGrids, RowContext, RowFlags, RowWeights, SpectralAxis,
+    SpectralKernel, SpectralResampler, Spheroidal, WPlaneCount, WPlanes,
 };
 use casa_imaging_runtime::Reservation;
 use casa_ms::derived::engine::MsCalEngine;
@@ -559,8 +559,8 @@ impl PreparedFourierModel {
             pointing_offset_rad,
             frequencies_hz: &self.frequencies,
             values: &self.data,
-            weights: &self.weights,
-            flags: &self.flags,
+            weights: RowWeights::Full(&self.weights),
+            flags: RowFlags::Bool(&self.flags),
             row_flag: row.row.flag_row,
             context: RowContext {
                 native_frequency_ratio: 1.0 / ratio,

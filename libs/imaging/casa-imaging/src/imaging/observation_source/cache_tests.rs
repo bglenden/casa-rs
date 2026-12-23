@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+use std::sync::Arc;
+
 use casa_imaging_operator::RowContext;
-use casa_imaging_runtime::pass::{BlockShape, RowAddress};
+use casa_imaging_runtime::pass::{
+    BlockShape, CompactBlockPayload, CompactWeights, DomainProjection, NativeRowHeader, RowAddress,
+};
+use num_complex::Complex32;
 
 use super::super::admission::{compact_partition_upper_bound, select_cache_budget};
 use super::*;
@@ -71,6 +76,8 @@ fn assert_block_bitwise_equal(original: &NativeBlock, replayed: &NativeBlock) {
         replayed.correlation_indices(),
         original.correlation_indices()
     );
+    let channels = original.channels();
+    let correlations = original.correlations();
     for row in 0..original.len() {
         let (oh, rh) = (original.header(row), replayed.header(row));
         assert_eq!(rh.field_row, oh.field_row);
@@ -133,13 +140,13 @@ fn assert_block_bitwise_equal(original: &NativeBlock, replayed: &NativeBlock) {
             );
             assert_eq!(
                 a.weights
-                    .iter()
-                    .copied()
+                    .to_vec(channels, correlations)
+                    .into_iter()
                     .map(f32::to_bits)
                     .collect::<Vec<_>>(),
                 b.weights
-                    .iter()
-                    .copied()
+                    .to_vec(channels, correlations)
+                    .into_iter()
                     .map(f32::to_bits)
                     .collect::<Vec<_>>()
             );
@@ -268,14 +275,14 @@ fn dirty_block_like(template: &NativeBlock, shape: BlockShape) -> NativeBlock {
 }
 
 #[test]
-fn compact_block_round_trips_unaligned_flags_and_counts_exact_bytes() {
+fn compact_payload_attaches_zero_copy_and_counts_exact_bytes() {
     let original = sample_block(5, 17, 2, 2);
-    let compact = CompactBlock::from_block(&original);
+    let compact = Arc::new(CompactBlockPayload::from_block(&original));
     assert_eq!(
-        compact.heap_bytes(),
-        CompactBlock::estimate_bytes(&original)
+        compact.total_bytes(),
+        CompactBlockPayload::estimate_bytes(&original)
     );
-    assert_eq!(compact.freq_run_lens.as_ref(), &[2, 2, 1]);
+    assert_eq!(compact.freq_spectra().len() / 17, 3);
     let shape = BlockShape {
         rows: 5,
         spectrum: casa_imaging_operator::RowSpectrum::evenly_spaced(17),
@@ -283,59 +290,33 @@ fn compact_block_round_trips_unaligned_flags_and_counts_exact_bytes() {
         domains: 2,
     };
     let mut replayed = NativeBlock::with_capacity(shape);
-    compact.replay_into(&mut replayed);
+    replayed.attach_shared(Arc::clone(&compact));
+    assert!(replayed.is_shared_payload());
+    assert_eq!(replayed.capacity_bytes(), 0);
     assert_block_bitwise_equal(&original, &replayed);
-    assert!(replayed.capacity_bytes() <= shape.bytes());
     assert!(
-        compact.heap_bytes() as u64
+        compact.total_bytes() as u64
             <= compact_partition_upper_bound(3, 2, 17, 2, 2, 3, 0.0, 0, true, false)
     );
 
     let run_lengths = [1usize, 5, 2, 11];
     for &(channels, correlations) in &[(16usize, 4usize), (17, 2), (7, 3), (3, 1)] {
-        let (block, case_shape) = build_run_pattern_block(&run_lengths, channels, correlations);
-        let compact = CompactBlock::from_block(&block);
-        assert_eq!(compact.heap_bytes(), CompactBlock::estimate_bytes(&block));
-        assert_eq!(compact.freq_run_lens.as_ref(), &[1, 5, 2, 11]);
+        let (mut block, case_shape) = build_run_pattern_block(&run_lengths, channels, correlations);
+        let compact = Arc::new(CompactBlockPayload::from_block(&block));
+        assert_eq!(
+            compact.total_bytes(),
+            CompactBlockPayload::estimate_bytes(&block)
+        );
+        assert_eq!(compact.freq_spectra().len() / channels, 4);
         let mut dst = dirty_block_like(&block, case_shape);
-        compact.replay_into(&mut dst);
-        assert_eq!(dst.ordered_row(1), 1, "replay clears locality order");
+        dst.attach_shared(Arc::clone(&compact));
+        assert_eq!(dst.ordered_row(1), 1, "attach starts in arrival order");
         assert_block_bitwise_equal(&block, &dst);
-        assert!(dst.capacity_bytes() <= case_shape.bytes());
-    }
-}
-
-#[test]
-fn unpack_bits_onto_zeroed_matches_pack_across_word_boundaries() {
-    for len in [0usize, 1, 7, 8, 9, 63, 64, 65, 127, 128, 129, 255] {
-        for pattern in 0..3 {
-            let flags: Vec<bool> = (0..len)
-                .map(|i| match pattern {
-                    0 => false,
-                    1 => true,
-                    _ => (i * 5 + i / 7) % 3 == 0,
-                })
-                .collect();
-            let mut words = vec![0u64; len.div_ceil(64)];
-            pack_bits(&flags, &mut words, 0);
-            let mut unpacked = vec![false; len];
-            unpack_bits_onto_zeroed(&words, &mut unpacked);
-            assert_eq!(unpacked, flags, "len={len} pattern={pattern}");
-            let view = PackedFlags(&words);
-            for (bit, &expected) in flags.iter().enumerate() {
-                assert_eq!(view.is_flagged(bit), expected, "bit={bit}");
-            }
-            for corr in [1usize, 2, 4] {
-                let chs = len / corr;
-                for ch in 0..chs {
-                    let expected = flags[ch * corr..(ch + 1) * corr].iter().any(|&f| f);
-                    assert_eq!(
-                        view.channel_any_flagged(0, ch, corr),
-                        expected,
-                        "len={len} corr={corr} ch={ch}"
-                    );
-                }
-            }
+        assert_eq!(dst.capacity_bytes(), 0);
+        block.order_rows_by_baseline();
+        dst.order_rows_by_baseline();
+        for pos in 0..block.len() {
+            assert_eq!(dst.ordered_row(pos), block.ordered_row(pos));
         }
     }
 }
@@ -343,18 +324,19 @@ fn unpack_bits_onto_zeroed_matches_pack_across_word_boundaries() {
 #[test]
 fn block_cache_spills_cleanly_when_over_budget_without_partial_entry() {
     let block = sample_block(4, 9, 2, 1);
-    let one_block = CompactBlock::estimate_bytes(&block);
+    let one_block = CompactBlockPayload::estimate_bytes(&block);
     let key = CacheKey {
         planes: PlaneRange::new(0, 1),
         restrict: false,
         field_filter: None,
     };
-    let tight = size_of::<CachedTraversal>() + one_block + size_of::<CompactBlock>() * 2;
+    let tight =
+        size_of::<CachedTraversal>() + one_block + size_of::<Arc<CompactBlockPayload>>() * 2;
     let mut cache = BlockCache::new(tight);
     assert!(cache.begin_recording(key));
-    assert!(cache.record_block(&block));
+    assert!(cache.record_block(&block).is_some());
     assert!(cache.used_bytes() <= tight);
-    assert!(!cache.record_block(&block));
+    assert!(cache.record_block(&block).is_none());
     assert_eq!(cache.stats().spills, 1);
     assert_eq!(cache.stats().entries, 0);
     assert_eq!(cache.stats().cached_blocks, 0);
@@ -364,10 +346,12 @@ fn block_cache_spills_cleanly_when_over_budget_without_partial_entry() {
 #[test]
 fn block_cache_retains_prefix_and_resume_when_partial_enabled() {
     let block = sample_block(4, 9, 2, 1);
-    let one_block = CompactBlock::estimate_bytes(&block);
+    let one_block = CompactBlockPayload::estimate_bytes(&block);
     let resume_bytes = 4 * size_of::<u64>();
-    let budget =
-        size_of::<CachedTraversal>() + 2 * one_block + 3 * size_of::<CompactBlock>() + resume_bytes;
+    let budget = size_of::<CachedTraversal>()
+        + 2 * one_block
+        + 3 * size_of::<Arc<CompactBlockPayload>>()
+        + resume_bytes;
     let key = CacheKey {
         planes: PlaneRange::new(0, 1),
         restrict: false,
@@ -375,11 +359,11 @@ fn block_cache_retains_prefix_and_resume_when_partial_enabled() {
     };
     let mut cache = BlockCache::with_policy(budget, true, resume_bytes);
     assert!(cache.begin_recording(key));
-    assert!(cache.record_block(&block));
+    assert!(cache.record_block(&block).is_some());
     cache.set_recording_resume(0, Some(10.0), &[4, 0, 0, 0]);
-    assert!(cache.record_block(&block));
+    assert!(cache.record_block(&block).is_some());
     cache.set_recording_resume(0, Some(20.0), &[8, 0, 0, 0]);
-    assert!(!cache.record_block(&block));
+    assert!(cache.record_block(&block).is_none());
     assert!(cache.has_pending_recording());
     cache.finish_recording();
     let stats = cache.stats();
@@ -409,7 +393,7 @@ fn block_cache_handles_many_small_split_blocks_without_spilling() {
     let mut cache = BlockCache::new(budget);
     assert!(cache.begin_recording(key));
     for _ in 0..64 {
-        assert!(cache.record_block(&block));
+        assert!(cache.record_block(&block).is_some());
     }
     cache.finish_recording();
     assert_eq!(cache.stats().spills, 0);
@@ -478,7 +462,7 @@ fn compact_weights_round_trip_all_encodings_bitwise() {
         usize,
         fn(usize, usize, usize) -> f32,
     );
-    let cases: [WeightCase; 6] = [
+    let cases: [WeightCase; 5] = [
         ("uniform", 5, 17, 4, |_, _, _| -0.0_f32),
         ("per_row", 5, 17, 4, |r, _, _| 1.0 + r as f32),
         ("per_row_pol", 5, 17, 4, |r, _, p| {
@@ -491,43 +475,39 @@ fn compact_weights_round_trip_all_encodings_bitwise() {
             }
         }),
         ("per_channel", 5, 17, 4, |r, c, _| 0.5 + (r * 31 + c) as f32),
-        ("rle", 4, 32, 4, |r, c, p| {
-            ((r * 4 + c / 8) as f32) + if c == 31 && p == 3 { 99.0 } else { 0.0 }
-        }),
         ("full", 4, 7, 3, |r, c, p| {
             0.25 + (r * 21 + c * 3 + p) as f32
         }),
     ];
     for (name, rows, ch, corr, f) in cases {
         let (block, shape) = make_with(rows, ch, corr, &f);
-        let compact = CompactBlock::from_block(&block);
+        let compact = Arc::new(CompactBlockPayload::from_block(&block));
         assert_eq!(
-            compact.heap_bytes(),
-            CompactBlock::estimate_bytes(&block),
+            compact.total_bytes(),
+            CompactBlockPayload::estimate_bytes(&block),
             "{name}"
         );
         match name {
-            "uniform" => assert!(matches!(compact.weights, CompactWeights::Uniform(_))),
-            "per_row" => assert!(matches!(compact.weights, CompactWeights::PerRow(_))),
+            "uniform" => assert!(matches!(compact.weights(), CompactWeights::Uniform(_))),
+            "per_row" => assert!(matches!(compact.weights(), CompactWeights::PerRow(_))),
             "per_row_pol" => {
-                assert!(matches!(compact.weights, CompactWeights::PerRowPol(_)));
+                assert!(matches!(compact.weights(), CompactWeights::PerRowPol(_)));
                 assert!(
-                    compact.heap_bytes() as u64
+                    compact.total_bytes() as u64
                         <= compact_partition_upper_bound(
                             rows, 1, ch, corr, 1, rows, 0.0, 0, false, true
                         )
                 );
             }
-            "per_channel" => assert!(matches!(compact.weights, CompactWeights::PerChannel(_))),
-            "rle" => assert!(matches!(compact.weights, CompactWeights::Rle { .. })),
-            "full" => assert!(matches!(compact.weights, CompactWeights::Full(_))),
+            "per_channel" => assert!(matches!(compact.weights(), CompactWeights::PerChannel(_))),
+            "full" => assert!(matches!(compact.weights(), CompactWeights::Full(_))),
             _ => unreachable!(),
         }
         let mut replayed = dirty_block_like(&block, shape);
-        compact.replay_into(&mut replayed);
-        assert_eq!(replayed.ordered_row(0), 0, "{name}: replay clears order");
+        replayed.attach_shared(Arc::clone(&compact));
+        assert_eq!(replayed.ordered_row(0), 0, "{name}: attach clears order");
         assert_block_bitwise_equal(&block, &replayed);
-        assert!(replayed.capacity_bytes() <= shape.bytes(), "{name}");
+        assert_eq!(replayed.capacity_bytes(), 0, "{name}");
     }
     for corr in [1usize, 2, 3, 4] {
         let (block, shape) = make_with(3, 9, corr, &|r, c, p| {
@@ -537,21 +517,21 @@ fn compact_weights_round_trip_all_encodings_bitwise() {
                 (r + 1) as f32 + p as f32 * 0.125
             }
         });
-        let compact = CompactBlock::from_block(&block);
+        let compact = Arc::new(CompactBlockPayload::from_block(&block));
         let mut replayed = dirty_block_like(&block, shape);
-        compact.replay_into(&mut replayed);
+        replayed.attach_shared(compact);
         assert_block_bitwise_equal(&block, &replayed);
-        assert!(replayed.capacity_bytes() <= shape.bytes());
+        assert_eq!(replayed.capacity_bytes(), 0);
         let (ch_block, ch_shape) = make_with(3, 9, corr, &|r, c, _| 0.25 + (r * 13 + c) as f32);
-        let ch_compact = CompactBlock::from_block(&ch_block);
+        let ch_compact = Arc::new(CompactBlockPayload::from_block(&ch_block));
         let mut ch_replayed = dirty_block_like(&ch_block, ch_shape);
-        ch_compact.replay_into(&mut ch_replayed);
+        ch_replayed.attach_shared(ch_compact);
         assert_block_bitwise_equal(&ch_block, &ch_replayed);
-        assert!(ch_replayed.capacity_bytes() <= ch_shape.bytes());
+        assert_eq!(ch_replayed.capacity_bytes(), 0);
     }
     let (empty, empty_shape) = make_with(0, 4, 2, &|_, _, _| 1.0);
-    let empty_compact = CompactBlock::from_block(&empty);
+    let empty_compact = Arc::new(CompactBlockPayload::from_block(&empty));
     let mut empty_replayed = NativeBlock::with_capacity(empty_shape);
-    empty_compact.replay_into(&mut empty_replayed);
+    empty_replayed.attach_shared(empty_compact);
     assert_eq!(empty_replayed.len(), 0);
 }

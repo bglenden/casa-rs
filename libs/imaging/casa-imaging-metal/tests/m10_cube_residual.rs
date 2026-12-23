@@ -9,7 +9,8 @@ use casa_imaging_metal::MetalBackend;
 use casa_imaging_operator::{
     Basis, CfKey, CpuBackend, GridBackend, GridPrecision, GridScalar, MeasurementOperator, ModeSet,
     ModelImages, ModelPrescale, NativeModel, NativeRow, PlaneRange, PredictionScratch, RowContext,
-    SampleBuffer, SpectralAxis, SpectralKernel, SpectralResampler, WeightingGeneration, Work,
+    RowFlags, RowWeights, SampleBuffer, SpectralAxis, SpectralKernel, SpectralResampler,
+    WeightingGeneration, Work,
 };
 use common::{Rng, metal};
 use num_complex::{Complex32, Complex64};
@@ -193,8 +194,8 @@ fn run_linear_cube_parity_case(case: LinearCubeCase<'_>, rng: &mut Rng) {
             pointing_offset_rad: [0.0; 2],
             frequencies_hz: &freqs,
             values: &vals[r],
-            weights: &wts[r],
-            flags: &flgs[r],
+            weights: RowWeights::Full(&wts[r]),
+            flags: RowFlags::Bool(&flgs[r]),
             row_flag: false,
             context: RowContext {
                 antennas: [0, 1 + (r % 5) as u32],
@@ -521,8 +522,8 @@ fn linear_cube_residual_rejects_narrow_and_special_axes_cleanly() {
         pointing_offset_rad: [0.0; 2],
         frequencies_hz: &freqs,
         values: &[Complex32::new(1.0, 0.0); 12],
-        weights: &[1.0; 12],
-        flags: &[false; 12],
+        weights: RowWeights::Full(&[1.0; 12]),
+        flags: RowFlags::Bool(&[false; 12]),
         row_flag: false,
         context: RowContext {
             antennas: [0, 1],

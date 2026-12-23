@@ -23,7 +23,7 @@ pub(super) fn write_corrected(run: &mut Run<'_>) -> Result<u64, ImagingError> {
             SampleContent::Visibilities,
         )
         .map_err(|error| ImagingError::Pass(PassError::Source(error)))?;
-    let mut block = NativeBlock::with_capacity(run.source.maximum_block());
+    let mut block = NativeBlock::with_layout(run.source.maximum_block_layout());
     while run
         .source
         .fill(&mut block)
@@ -46,7 +46,8 @@ pub(super) fn write_corrected(run: &mut Run<'_>) -> Result<u64, ImagingError> {
 /// traversal, whose source and writer are a subset of this demand.
 pub(super) fn admit_model(run: &Run<'_>) -> Result<Admitted<PassPlan>, ImagingError> {
     let team = run.teams.streaming();
-    let shape = run.source.maximum_block();
+    let layout = run.source.maximum_block_layout();
+    let shape = layout.shape;
     let predictor_bytes = BlockPredictor::bytes_for(
         run.domains
             .iter()
@@ -115,7 +116,8 @@ fn write_prediction_stream(
     content: SampleContent,
 ) -> Result<u64, ImagingError> {
     let team = run.teams.streaming();
-    let shape = run.source.maximum_block();
+    let layout = run.source.maximum_block_layout();
+    let shape = layout.shape;
     let planes = PlaneRange::new(0, run.domains[0].operator.basis().planes());
     let models = run
         .domains
@@ -162,7 +164,7 @@ fn write_prediction_stream(
         let (free_tx, free_rx) = std::sync::mpsc::sync_channel::<NativeBlock>(2);
         for _ in 0..2 {
             free_tx
-                .send(NativeBlock::with_capacity(shape))
+                .send(NativeBlock::with_layout(layout))
                 .expect("free queue holds both slots");
         }
         let producer = scope.spawn(move || {

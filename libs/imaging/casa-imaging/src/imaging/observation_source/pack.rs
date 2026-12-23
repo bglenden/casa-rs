@@ -11,12 +11,14 @@ use casa_imaging_model::{
 };
 use casa_imaging_operator::RowContext;
 use casa_imaging_runtime::pass::{
-    BlockShape, DomainProjection, NativeBlock, NativeRowHeader, RowAddress, SourceError,
+    BlockShape, CompactBlockPayload, DomainProjection, NativeBlock, NativeRowHeader, RowAddress,
+    SourceError,
 };
 use casa_observation::{Correlation, PartitionEntry, VisibilityBatch};
 use num_complex::Complex32;
 
 use super::keys::StoreKeys;
+use super::pack_compact::{CompactPack, PackSink};
 use super::selection::{PartitionSelection, SelectedPartition};
 use crate::imaging::continuum::{ContinuumRow, flag_unimaged_channels, subtract_continuum};
 
@@ -170,6 +172,21 @@ impl Layout {
         self.channel_indices.len()
     }
 
+    /// How many routed correlations this layout carries.
+    pub(super) fn correlation_count(&self) -> usize {
+        self.correlation_indices.len()
+    }
+
+    /// Native channel indices held by this layout.
+    pub(super) fn channel_indices(&self) -> &[u32] {
+        &self.channel_indices
+    }
+
+    /// Stored correlation indices held by this layout.
+    pub(super) fn correlation_indices(&self) -> &[u32] {
+        &self.correlation_indices
+    }
+
     /// The native channels a binding reads: from the first channel the
     /// block holds to the last.
     pub(super) fn native_channels(&self) -> std::ops::Range<usize> {
@@ -253,6 +270,8 @@ pub(super) struct PackScratch {
     /// One sample's weight per delivered product, for weights stored per
     /// correlation.
     row_weights: Vec<f32>,
+    /// Reusable per-row unpacked bool flags packed into 1-bit words on push.
+    row_flags: Vec<bool>,
     /// Full fit/output union for one row, before the output is compacted.
     fit_values: Vec<Complex32>,
     fit_weights: Vec<f32>,
@@ -267,7 +286,8 @@ impl PackScratch {
     pub(super) fn bound(layout: BlockShape) -> usize {
         2 * (layout.domains * size_of::<DomainProjection>()
             + layout.channels() * (size_of::<f64>() + 2 * size_of::<bool>())
-            + layout.correlations * (size_of::<usize>() + size_of::<f32>()))
+            + layout.correlations * (size_of::<usize>() + size_of::<f32>())
+            + layout.channels() * layout.correlations * size_of::<bool>())
             + Layout::compacted_bound(layout)
             + Self::fit_bound(layout)
     }
@@ -642,16 +662,7 @@ impl Packer<'_> {
     )]
     pub(super) fn pack(
         &self,
-        PackInput {
-            batch,
-            store,
-            partition,
-            partition_ordinal,
-            layout,
-            input_layout,
-            selection_bands,
-            selection_rule,
-        }: PackInput<'_, '_>,
+        input: PackInput<'_, '_>,
         geometry: &BatchGeometry,
         keep: &[bool],
         (values, writing, prediction): (bool, bool, bool),
@@ -659,13 +670,90 @@ impl Packer<'_> {
         scratch: &mut PackScratch,
         out: &mut NativeBlock,
     ) -> Result<(), SourceError> {
-        out.reset(
+        let arrays = Arrays::new(input.batch, values)?;
+        let per_pol_weights = arrays.weights.is_none() || input.layout.channel_count() == 1;
+        out.reset_compact(
             self.charts,
-            &layout.channel_indices,
-            &layout.correlation_indices,
+            &input.layout.channel_indices,
+            &input.layout.correlation_indices,
+            per_pol_weights,
         );
-        out.set_partition(partition_ordinal);
-        let arrays = Arrays::new(batch, values)?;
+        out.set_partition(input.partition_ordinal);
+        self.pack_into(
+            input,
+            &arrays,
+            geometry,
+            keep,
+            (values, writing, prediction, per_pol_weights),
+            field_rows,
+            scratch,
+            &mut PackSink::Owned(out),
+        )
+    }
+
+    /// Pack `batch`'s samples `keep` names directly into an exact-sized
+    /// immutable [`CompactBlockPayload`] on pass 1 (zero extra copy between
+    /// the block buffer and the single-run visibility cache).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "packs one batch directly into a compact cache payload"
+    )]
+    pub(super) fn pack_compact(
+        &self,
+        input: PackInput<'_, '_>,
+        geometry: &BatchGeometry,
+        keep: &[bool],
+        kept_rows: usize,
+        field_rows: &mut [u64],
+        scratch: &mut PackScratch,
+    ) -> Result<CompactBlockPayload, SourceError> {
+        let arrays = Arrays::new(input.batch, true)?;
+        let per_pol_weights = arrays.weights.is_none() || input.layout.channel_count() == 1;
+        let mut compact = CompactPack::new(
+            input.partition_ordinal,
+            self.charts,
+            input.layout,
+            kept_rows,
+            input.batch.times(),
+            per_pol_weights,
+        );
+        self.pack_into(
+            input,
+            &arrays,
+            geometry,
+            keep,
+            (true, false, false, per_pol_weights),
+            field_rows,
+            scratch,
+            &mut PackSink::Compact(&mut compact),
+        )?;
+        Ok(compact.into_payload())
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "shared packing loop over owned NativeBlock or direct CompactBlockPayload"
+    )]
+    fn pack_into(
+        &self,
+        PackInput {
+            batch,
+            store,
+            partition,
+            layout,
+            input_layout,
+            selection_bands,
+            selection_rule,
+            ..
+        }: PackInput<'_, '_>,
+        arrays: &Arrays<'_>,
+        geometry: &BatchGeometry,
+        keep: &[bool],
+        (values, writing, prediction, per_pol_weights): (bool, bool, bool, bool),
+        field_rows: &mut [u64],
+        scratch: &mut PackScratch,
+        sink: &mut PackSink<'_>,
+    ) -> Result<(), SourceError> {
         scratch.routed.clear();
         for product in &layout.correlations {
             scratch.routed.push(
@@ -811,22 +899,26 @@ impl Packer<'_> {
                 fit_sample(
                     &row,
                     input_layout,
-                    &arrays,
+                    arrays,
                     rule.expect("a compact fit has a rule"),
                     scratch,
                     (flagged, reject_flagged),
                 )?;
             }
-            out.push_row_with(
+            let mut row_flags = std::mem::take(&mut scratch.row_flags);
+            let projections = std::mem::take(&mut scratch.projections);
+            let frequencies_hz = std::mem::take(&mut scratch.frequencies_hz);
+            let push_result = sink.push_row_with_scratch(
                 header,
-                &scratch.projections,
-                &scratch.frequencies_hz,
+                &projections,
+                &frequencies_hz,
+                &mut row_flags,
                 |values_out, weights_out, flags_out| {
                     fill_row_cells(
                         &row,
                         rule,
                         layout,
-                        &arrays,
+                        arrays,
                         scratch,
                         (
                             prefit,
@@ -835,13 +927,18 @@ impl Packer<'_> {
                             flagged,
                             nonfinite_uvw,
                             reject_flagged,
+                            per_pol_weights,
                         ),
                         (values_out, weights_out, flags_out),
                     )
                 },
-            )?;
+            );
+            scratch.row_flags = row_flags;
+            scratch.projections = projections;
+            scratch.frequencies_hz = frequencies_hz;
+            push_result?;
             if prediction {
-                out.separate_last_row_selection(&scratch.in_band, &scratch.in_prediction);
+                sink.separate_last_row_selection(&scratch.in_band, &scratch.in_prediction);
             }
         }
         Ok(())
@@ -909,7 +1006,7 @@ fn fit_sample(
             &mut scratch.fit_weights,
             &mut scratch.fit_flags,
         ),
-        reject_flagged,
+        (reject_flagged, false),
     )?;
     let fit_row = ContinuumRow {
         channels: &input_layout.channel_indices,
@@ -1003,13 +1100,18 @@ fn nonfinite_input(what: &str, at: &str) -> SourceError {
     .into()
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "fills one packed row with optional continuum subtraction and per-pol weight mode"
+)]
 fn fill_row_cells(
     row: &Row<'_, '_>,
     rule: Option<&ContinuumFitRule>,
     layout: &Layout,
     arrays: &Arrays<'_>,
-    scratch: &PackScratch,
-    (prefit, values, prediction, flagged, nonfinite_uvw, reject_flagged): (
+    scratch: &mut PackScratch,
+    (prefit, values, prediction, flagged, nonfinite_uvw, reject_flagged, per_pol_weights): (
+        bool,
         bool,
         bool,
         bool,
@@ -1022,21 +1124,26 @@ fn fill_row_cells(
     let routed = &scratch.routed;
     if prefit {
         for (output, input) in scratch.fit_positions.iter().copied().enumerate() {
-            let output = output * routed.len();
-            let input = input * routed.len();
-            values_out[output..output + routed.len()]
-                .copy_from_slice(&scratch.fit_values[input..input + routed.len()]);
-            weights_out[output..output + routed.len()]
-                .copy_from_slice(&scratch.fit_weights[input..input + routed.len()]);
-            flags_out[output..output + routed.len()]
-                .copy_from_slice(&scratch.fit_flags[input..input + routed.len()]);
+            let output_off = output * routed.len();
+            let input_off = input * routed.len();
+            values_out[output_off..output_off + routed.len()]
+                .copy_from_slice(&scratch.fit_values[input_off..input_off + routed.len()]);
+            if !per_pol_weights {
+                weights_out[output_off..output_off + routed.len()]
+                    .copy_from_slice(&scratch.fit_weights[input_off..input_off + routed.len()]);
+            } else if output == 0 {
+                weights_out[..routed.len()]
+                    .copy_from_slice(&scratch.fit_weights[input_off..input_off + routed.len()]);
+            }
+            flags_out[output_off..output_off + routed.len()]
+                .copy_from_slice(&scratch.fit_flags[input_off..input_off + routed.len()]);
         }
     } else {
         fill_samples(
             row,
             (arrays, &scratch.row_weights, routed, layout),
             (values_out, weights_out, flags_out),
-            reject_flagged,
+            (reject_flagged, per_pol_weights),
         )?;
     }
     if !prediction {
@@ -1063,7 +1170,23 @@ fn fill_row_cells(
         row_flag: flagged,
     };
     if values {
-        subtract_continuum(rule, &continuum_row, values_out, weights_out, flags_out)
+        if per_pol_weights {
+            let ncorr = routed.len();
+            let cells = layout.channels.len() * ncorr;
+            scratch.fit_weights.resize(cells, 0.0);
+            for dst in scratch.fit_weights[..cells].chunks_exact_mut(ncorr) {
+                dst.copy_from_slice(weights_out);
+            }
+            subtract_continuum(
+                rule,
+                &continuum_row,
+                values_out,
+                &scratch.fit_weights[..cells],
+                flags_out,
+            )
+        } else {
+            subtract_continuum(rule, &continuum_row, values_out, weights_out, flags_out)
+        }
     } else {
         flag_unimaged_channels(rule, &continuum_row, flags_out)
     }
@@ -1077,7 +1200,7 @@ fn fill_samples(
     row: &Row<'_, '_>,
     (arrays, row_weights, routed, layout): (&Arrays<'_>, &[f32], &[usize], &Layout),
     (values, weights, flags): (&mut [Complex32], &mut [f32], &mut [bool]),
-    reject_flagged: bool,
+    (reject_flagged, per_pol_weights): (bool, bool),
 ) -> Result<(), SourceError> {
     let stride = arrays.correlations;
     let base = row.sample * arrays.channels * stride;
@@ -1105,7 +1228,11 @@ fn fill_samples(
                 ));
             }
             values[cell] = sample;
-            weights[cell] = weight;
+            if !per_pol_weights {
+                weights[cell] = weight;
+            } else if ordinal == 0 {
+                weights[k] = weight;
+            }
             flags[cell] = flagged || nonfinite;
             cell += 1;
         }

@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 
 use casa_imaging_operator::{
     CpuBackend, GridBackend, MeasurementOperator, Mode, ModeSet, NativeRow, PlaneRange, RowContext,
-    SampleBuffer, SpectralAxis, SpectralKernel, SpectralResampler, WeightingGeneration, Work,
+    RowFlags, RowWeights, SampleBuffer, SpectralAxis, SpectralKernel, SpectralResampler,
+    WeightingGeneration, Work,
 };
 use casa_observation::{
     BufferPool, FilledBatch, Observation, OwnedEvent, PartitionId, VisibilityBatch,
@@ -189,8 +190,8 @@ impl Unit {
                 pointing_offset_rad: [0.0; 2],
                 frequencies_hz: &frequency,
                 values: &row_values,
-                weights: &row_weights,
-                flags: &row_flags,
+                weights: RowWeights::Full(&row_weights),
+                flags: RowFlags::Bool(&row_flags),
                 row_flag: false,
                 context: RowContext {
                     native_frequency_ratio: 1.0,

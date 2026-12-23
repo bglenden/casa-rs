@@ -188,9 +188,7 @@ pub(super) fn cube_source_channel(source: Source) -> usize {
 
 /// Whether any selected correlation of `channel` of `row` is flagged.
 pub(super) fn channel_flagged(row: &NativeRow<'_>, npol: usize, channel: usize) -> bool {
-    row.flags[channel * npol..(channel + 1) * npol]
-        .iter()
-        .any(|flag| *flag)
+    row.flags.channel_any_flagged(npol, channel)
 }
 
 /// `Σ factor · weight(channel)` over a cubic stencil, where a flagged
@@ -231,10 +229,11 @@ pub(super) fn unflagged_weight(row: &NativeRow<'_>, npol: usize, source: Source)
     (weight.is_finite() && weight > 0.0).then_some(weight)
 }
 
-/// CASA's unpolarized input weight `(w_first + w_last)/2` of a native channel.
+/// CASA's unpolarized input weight `(w_first + w_last)/2` of a native channel
+/// (`w_0` directly for single-polarization, uniform, or per-channel weights to
+/// avoid `(w + w) * 0.5` overflow).
 fn unpolarized_weight(row: &NativeRow<'_>, npol: usize, channel: usize) -> f32 {
-    let weights = &row.weights[channel * npol..(channel + 1) * npol];
-    (weights[0] + weights[npol - 1]) / 2.0
+    row.weights.unpolarized_channel(npol, channel)
 }
 
 /// Cube density imaging weight of one native `channel` on `density_axis`.

@@ -15,10 +15,12 @@
 mod direct;
 mod fine_grid;
 mod linear_fast;
+mod linear_kernel;
 mod linear_pair;
 mod prediction;
 #[cfg(test)]
 mod reporting_axis_tests;
+mod row_views;
 mod spline;
 mod stencil;
 mod tabular;
@@ -31,6 +33,7 @@ use num_complex::{Complex32, Complex64};
 
 use self::fine_grid::{FineGrid, IntegralWidths};
 pub use self::prediction::{PlacedRow, PredictionScratch};
+pub use self::row_views::{RowFlags, RowWeights};
 use self::tabular::TabularAxis;
 pub use self::weights::{CubeWeightEvaluator, WeightSlots};
 
@@ -61,7 +64,7 @@ pub struct PlaceStats {
     pub fallback_non_uniform: u64,
     /// Linear-pair fallback rows with non-`Whole` edge or off-grid weighting.
     pub fallback_edge: u64,
-    /// Linear-pair fallback rows with `npol != 4`.
+    /// Linear-pair fallback rows with `!matches!(npol, 1 | 2 | 4)`.
     pub fallback_npol: u64,
     /// Linear-pair fallback rows lacking stored/promoted cube weights and not natural.
     pub fallback_no_stored: u64,
@@ -131,10 +134,10 @@ pub struct NativeRow<'a> {
     pub selection_centres_hz: Option<[f64; 2]>,
     /// Visibilities.
     pub values: &'a [Complex32],
-    /// Input weights (`WEIGHT_SPECTRUM` or `WEIGHT` repeated per channel).
-    pub weights: &'a [f32],
-    /// Flags.
-    pub flags: &'a [bool],
+    /// Input weights (`WEIGHT_SPECTRUM` or compact `WEIGHT`).
+    pub weights: RowWeights<'a>,
+    /// Per-sample flags (unpacked `bool` slice or 1-bit packed words).
+    pub flags: RowFlags<'a>,
     /// Row flag.
     pub row_flag: bool,
     /// Per-row context for kernel-set cell selection.
@@ -493,11 +496,7 @@ fn native_source(source: Source, first_cell: u32, scale: Complex32) -> NativeSou
 /// the right channel at its end and of either between (casacore
 /// `InterpolateArray1D` linear with flags).
 fn sample_flagged(row: &NativeRow<'_>, npol: usize, source: Source) -> bool {
-    let flagged = |channel: usize| {
-        row.flags[channel * npol..(channel + 1) * npol]
-            .iter()
-            .any(|flag| *flag)
-    };
+    let flagged = |channel: usize| row.flags.channel_any_flagged(npol, channel);
     row.row_flag
         || match source {
             Source::Channel(channel) => flagged(channel),
@@ -1109,7 +1108,7 @@ impl SpectralResampler {
             weighting,
             row,
             npol,
-            (narrow_scale, stored_cube),
+            (narrow_scale, stored_cube, slots, density_axis.as_ref()),
             &mut placing,
             stats.as_deref_mut(),
             &mut sample,
@@ -1369,7 +1368,7 @@ impl SpectralResampler {
             });
         }
         if row.values.len() != channels * npol
-            || row.weights.len() != channels * npol
+            || !row.weights.is_valid_for(channels, npol)
             || row.flags.len() != channels * npol
         {
             return Err(OperatorError::NativeRow {

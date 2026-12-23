@@ -634,7 +634,17 @@ pub(in crate::pass) fn chunk_bytes(
                 backend,
                 with_model,
                 shape.prediction(count),
-            )
+            ) + if with_model {
+                BlockPrediction::record_bytes(
+                    domains
+                        .iter()
+                        .map(|domain| (domain.operator, domain.resampler)),
+                    backend,
+                    count,
+                )
+            } else {
+                0
+            }
         } else {
             0
         }

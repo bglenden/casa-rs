@@ -63,8 +63,8 @@ fn mk_row<'a>(
         frequencies_hz: f,
         selection_centres_hz: None,
         values: v,
-        weights: w,
-        flags: fl,
+        weights: super::super::RowWeights::Full(w),
+        flags: super::super::RowFlags::Bool(fl),
         row_flag: false,
         context,
     }
@@ -716,5 +716,111 @@ fn linear_pair_located_counted_matches_bitwise_across_all_paths() {
             PlaneRange::new(w0, w1),
             sl,
         );
+    }
+}
+
+#[test]
+fn linear_pair_fast_path_fires_and_matches_oracle_for_npol_1_2_4() {
+    let ax = SpectralAxis::new(1.0e9, 6.4e6, 8).unwrap();
+    let res = SpectralResampler::channel_local(ax, SpectralKernel::Linear);
+    let win = PlaneRange::new(0, 8);
+    let base_freqs: Vec<f64> = (0..128).map(|i| 0.996e9 + i as f64 * 2.0e5).collect();
+    let gapped_freqs: Vec<f64> = (0..128)
+        .filter(|c| !(30..38).contains(c) && *c != 80)
+        .map(|i| 0.996e9 + i as f64 * 2.0e5)
+        .collect();
+    let desc_freqs: Vec<f64> = base_freqs.iter().copied().rev().collect();
+
+    for npol in [1usize, 2, 4] {
+        let op = make_op(8, npol);
+        for (label, freqs, expect_fast) in [
+            ("ascending", &base_freqs, true),
+            ("gapped", &gapped_freqs, true),
+            ("descending", &desc_freqs, false),
+        ] {
+            let nch = freqs.len();
+            let v: Vec<Complex32> = (0..nch * npol)
+                .map(|i| Complex32::new((i as f32 * 0.11).sin(), -(i as f32 * 0.17).cos()))
+                .collect();
+            let mut w: Vec<f32> = (0..nch * npol)
+                .map(|i| 0.8 + (i % 7) as f32 * 0.15)
+                .collect();
+            if npol == 1 {
+                w[0] = f32::MAX * 0.75; // would overflow `(w + w) * 0.5`
+            }
+            let mut fl = vec![false; nch * npol];
+            fl[npol] = true;
+            fl[10 * npol..12 * npol].fill(true);
+            let st: Vec<f32> = (0..nch).map(|c| 0.5 + (c % 5) as f32 * 0.2).collect();
+
+            for phase in [0.0, 0.025] {
+                for use_stored in [true, false] {
+                    let row = mk_row(([150.0, -90.0, 20.0], phase), (freqs, &v, &w, &fl));
+                    let wt = if use_stored {
+                        WeightingGeneration::StoredCube
+                    } else {
+                        WeightingGeneration::Natural { taper: None }
+                    };
+                    let sl = use_stored.then_some(WeightSlots::StoredCube(&st));
+                    let mut stats = PlaceStats::default();
+                    let (mut fv, mut rv) = (Vec::new(), Vec::new());
+                    let ok_f = res
+                        .place_each_linear_pair_counted(
+                            &op,
+                            &wt,
+                            &row,
+                            win,
+                            sl,
+                            Some(&mut stats),
+                            |p, x, y, l| fv.push((p, x.to_vec(), y.to_vec(), l)),
+                        )
+                        .unwrap();
+                    let ok_r = ref_place(&res, &op, &wt, &row, win, sl, |p, x, y, l| {
+                        rv.push((p, x.to_vec(), y.to_vec(), l))
+                    });
+                    assert_eq!((ok_f, fv.len()), (ok_r, rv.len()));
+                    assert!(!fv.is_empty(), "{label} npol={npol} phase={phase}");
+                    assert_eq!(stats.fallback_npol, 0);
+                    if expect_fast {
+                        assert_eq!(
+                            stats.iquv_fast_rows, 1,
+                            "{label} npol={npol} phase={phase} stored={use_stored}"
+                        );
+                        assert_eq!(stats.linear_fallback_rows, 0);
+                        assert!(stats.iquv_fast > 0);
+                    } else {
+                        assert_eq!(stats.iquv_fast_rows, 0);
+                        assert_eq!(stats.fallback_desc, 1);
+                    }
+                    for (a, b) in fv.iter().zip(&rv) {
+                        assert_eq!((a.0, a.1.len()), (b.0, b.1.len()));
+                        for k in 0..npol {
+                            if phase == 0.0 {
+                                assert_eq!(
+                                    (a.1[k].re.to_bits(), a.1[k].im.to_bits()),
+                                    (b.1[k].re.to_bits(), b.1[k].im.to_bits()),
+                                    "{label} npol={npol} k={k}"
+                                );
+                            } else {
+                                assert!((a.1[k] - b.1[k]).norm() <= 1e-5);
+                            }
+                            assert_eq!(a.2[k].to_bits(), b.2[k].to_bits());
+                        }
+                        for s in 0..2 {
+                            if let (Some(x), Some(y)) = (a.3[s], b.3[s]) {
+                                assert_eq!(
+                                    (x.0, x.1.to_bits(), x.3, x.4),
+                                    (y.0, y.1.to_bits(), y.3, y.4)
+                                );
+                                assert!((x.2 - y.2).norm() <= 1e-5);
+                            } else {
+                                assert_eq!(a.3[s], b.3[s]);
+                            }
+                        }
+                    }
+                    assert_linear_pair_located_matches_bitwise(&op, &res, &wt, &row, win, sl);
+                }
+            }
+        }
     }
 }
