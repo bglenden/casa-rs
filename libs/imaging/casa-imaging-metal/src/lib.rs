@@ -84,6 +84,12 @@ const SAMPLE_BYTES: usize = 64;
 const SOURCE_BYTES: usize = 40;
 const ORDER_BYTES: usize = 4;
 const POLARIZATION_BYTES: usize = 8 + 4 + 8 + 8;
+/// Bounded per-slot device scratch for `2×2`-anchor-binned `8×8` cell-owned
+/// `Spheroidal7` kernels (`4096 × 24 B` chunk descriptors + `8192 × 24 B`
+/// deduplicated forward legs + `MAX_SUB × 4 B` leg-ref indices, plus
+/// `8192 × npol × 8 B` pre-gathered leg sums; allocated lazily on activation).
+pub(crate) const BIN_TILE_SLOT_FIXED_BYTES: usize = 4096 * 24 + 8192 * 24 + MAX_SUB * 4;
+pub(crate) const BIN_TILE_SLOT_PER_POL_BYTES: usize = 8192 * 8;
 
 /// The most host/device memory one backend's ring holds for blocks of `npol`
 /// visibility polarizations;
@@ -95,8 +101,10 @@ pub const fn ring_bytes(npol: usize) -> u64 {
     let host = backend::ring_host_bytes();
     #[cfg(not(all(target_os = "macos", not(coverage))))]
     let host = 0;
-    (RING * MAX_SUB * (SAMPLE_BYTES + SOURCE_BYTES + ORDER_BYTES + npol * POLARIZATION_BYTES))
-        as u64
+    (RING
+        * (MAX_SUB * (SAMPLE_BYTES + SOURCE_BYTES + ORDER_BYTES + npol * POLARIZATION_BYTES)
+            + BIN_TILE_SLOT_FIXED_BYTES
+            + npol * BIN_TILE_SLOT_PER_POL_BYTES)) as u64
         + host
 }
 

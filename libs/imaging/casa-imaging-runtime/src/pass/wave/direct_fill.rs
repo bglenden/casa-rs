@@ -166,6 +166,7 @@ fn fill_slice_task<S: DirectFillSlice>(
             let model_planes = ctx
                 .model_planes
                 .expect("fused linear metal computes model planes");
+            task.slice.begin_linear_row();
             ctx.target
                 .resampler
                 .place_each_linear_pair_located_counted(

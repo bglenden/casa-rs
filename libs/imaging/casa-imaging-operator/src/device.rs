@@ -583,6 +583,12 @@ pub trait DirectFillSlice: Send {
         weights: &[f32],
     ) -> bool;
 
+    /// Hint that a new baseline row is starting on a linear-cube direct fill so
+    /// the slice may cache per-plane model cell locations across channels of
+    /// that row without repeating `GridGeometry::locate`.
+    #[inline]
+    fn begin_linear_row(&mut self) {}
+
     /// Prepare and write one 2-plane linear-cube residual sample directly into
     /// the reserved ring slot or staging buffer.
     fn push_linear_cube(

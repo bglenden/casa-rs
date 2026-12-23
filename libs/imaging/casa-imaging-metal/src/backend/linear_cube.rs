@@ -25,18 +25,18 @@ use crate::records::{
 /// Resolved forward gather state for one output-plane leg of a
 /// [`LinearCubePair`].
 #[derive(Clone, Copy, Default)]
-struct ResolvedLeg {
-    predicts: bool,
-    w_positive: bool,
-    conj_forward: bool,
-    conj_predicted: bool,
-    reverse_taps: bool,
-    dense: bool,
-    table: u32,
-    plane: u32,
-    fine: [u16; 2],
-    origin: [i32; 2],
-    alpha: [f32; 2],
+pub(super) struct ResolvedLeg {
+    pub(super) predicts: bool,
+    pub(super) w_positive: bool,
+    pub(super) conj_forward: bool,
+    pub(super) conj_predicted: bool,
+    pub(super) reverse_taps: bool,
+    pub(super) dense: bool,
+    pub(super) table: u32,
+    pub(super) plane: u32,
+    pub(super) fine: [u16; 2],
+    pub(super) origin: [i32; 2],
+    pub(super) alpha: [f32; 2],
 }
 
 struct LegContext<'a> {
@@ -587,7 +587,7 @@ pub(super) struct LinearTableInfo {
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn resolve_uniform_leg(
+pub(super) fn resolve_uniform_leg(
     model_layout: &AccumulatorLayout,
     model_geometry: &GridGeometry,
     model_planes: PlaneRange,
@@ -656,28 +656,23 @@ pub(super) struct PackedLinearSample {
 
 /// Pack one `Standard` (`GridEdge::Whole`, `UnitSum`, `HermitianSymmetry::Even`,
 /// `same_geometry`) linear-cube residual sample from a precomputed adjoint
-/// [`CellLocation`], skipping duplicate `geometry.locate` when leg
-/// `freq_delta == 0.0` and oversampling matches.
+/// [`CellLocation`] and pre-resolved forward legs `(l0, l1)`.
 #[inline]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn pack_linear_sample_located(
+pub(super) fn pack_linear_sample_with_legs(
     adj_layout: &AccumulatorLayout,
-    model_layout: &AccumulatorLayout,
     tile_full_clip: [[i32; 2]; 2],
     adjoint_hp: bool,
-    model_hp: bool,
     pointing_shift: bool,
     adj_table: LinearTableInfo,
-    fwd_table: LinearTableInfo,
     placement: &casa_imaging_operator::Placement,
     located: CellLocation,
-    pair: &LinearCubePair,
+    l0: ResolvedLeg,
+    l1: ResolvedLeg,
 ) -> PackedLinearSample {
     let geometry = adj_layout.geometry();
-    let model_geometry = model_layout.geometry();
     let shape = geometry.grid_shape();
     let cx = (shape[0] / 2) as i64;
-    let model_planes = model_layout.planes();
     let whole = geometry.fits(located, adj_table.half_support);
     let adj_reflect = adjoint_hp && located.x < cx;
     let loc_use = if adj_reflect {
@@ -689,44 +684,6 @@ pub(super) fn pack_linear_sample_located(
     let [clip_low, clip_high] = if whole { tile_full_clip } else { [[0; 2]; 2] };
     let w_positive = placement.w > 0.0;
     let adj_conj = adj_table.conj[usize::from(w_positive)];
-    let l0 = if pair.plane[0] == LinearCubePair::UNUSED_PLANE {
-        ResolvedLeg::default()
-    } else {
-        resolve_uniform_leg(
-            model_layout,
-            model_geometry,
-            model_planes,
-            model_hp,
-            cx,
-            shape,
-            placement.u,
-            placement.v,
-            located,
-            adj_table.oversampling,
-            fwd_table,
-            pair,
-            0,
-        )
-    };
-    let l1 = if pair.plane[1] == LinearCubePair::UNUSED_PLANE {
-        ResolvedLeg::default()
-    } else {
-        resolve_uniform_leg(
-            model_layout,
-            model_geometry,
-            model_planes,
-            model_hp,
-            cx,
-            shape,
-            placement.u,
-            placement.v,
-            located,
-            adj_table.oversampling,
-            fwd_table,
-            pair,
-            1,
-        )
-    };
     let has_ramp = placement.gradient != [0.0; 2] && (adj_table.dense || l0.dense || l1.dense);
     let plane = adj_layout.planes().local(placement.plane) as u32;
     let (record_val, pair_val) = pack_linear_sample(

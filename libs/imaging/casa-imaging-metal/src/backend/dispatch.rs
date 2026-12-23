@@ -12,11 +12,14 @@ use objc2_metal::{
     MTLComputeCommandEncoder, MTLDispatchType, MTLSize,
 };
 
+use super::bin_tile::{bin_tile_kernel_eligible, encode_bin_tile, plan_sample_buffer_bins};
 use super::fixed::MetalGrid;
 use super::state::{Bucket, Command};
 use super::{Kernel, MetalBackend, SIMD_SPREAD_DATA_PSF_STATE_BYTES, SIMD_SPREAD_STATE_BYTES};
 use crate::device::{Buffer, KernelKind, PsoKey};
 use crate::records::{Params, permutation_stride};
+
+type SvdBinding = (Arc<super::svd_grid::SvdBuffers>, usize, &'static Buffer);
 
 impl MetalBackend {
     /// Prepare fixed-point state, commit `slot`, and queue TwoSum folds when
@@ -34,6 +37,7 @@ impl MetalBackend {
         params: &Params,
         range: Range<usize>,
         half_plane: bool,
+        model_aligned: bool,
         reads_back: bool,
     ) -> Result<bool, OperatorError> {
         let (use_fixed, layout_code) = if let Some(grid) = grid {
@@ -41,6 +45,32 @@ impl MetalBackend {
         } else {
             (false, 0)
         };
+        if use_fixed
+            && layout_code == 0
+            && !self.ring[slot].bin_plan.active
+            && !self.ring[slot].bin_plan.direct_fill
+            && let Some(g) = grid
+            && bin_tile_kernel_eligible(
+                kernel,
+                g.dims,
+                params,
+                self.ring[slot].all_spheroidal7,
+                self.bin_tile_enabled,
+                model_aligned,
+            )
+            && !self.ring[slot].tile_plan.active
+        {
+            plan_sample_buffer_bins(
+                self.device,
+                &mut self.ring[slot],
+                &mut self.sample_binner,
+                kernel,
+                range.len(),
+                params.npol as usize,
+                params.tile_shape,
+                model_aligned,
+            )?;
+        }
         let mut dispatch_params = *params;
         dispatch_params.ilv28 = layout_code;
         let svd_model = if use_fixed
@@ -220,6 +250,30 @@ impl MetalBackend {
         Ok(())
     }
 
+    fn resolve_svd_binding(
+        &mut self,
+        grid: Option<&MetalGrid>,
+        svd_active: bool,
+    ) -> Result<Option<SvdBinding>, OperatorError> {
+        if !svd_active {
+            return Ok(None);
+        }
+        let g = grid.expect("svd22 dispatch has a grid");
+        if self
+            .pending_publish
+            .as_ref()
+            .is_some_and(|(_, pg, info, _)| {
+                pg.ptr_id() == g.ptr_id() && info.as_ref().is_some_and(|i| !i.used_dense_hi)
+            })
+        {
+            self.wait_publish()?;
+        }
+        let meta = g.lock_meta();
+        let s = meta.svd.as_ref().expect("svd22 state present");
+        let (table_buf, _) = self.device.svd_tables()?;
+        Ok(Some((Arc::clone(&s.buffers), s.lo_elems, table_buf)))
+    }
+
     /// Encode and commit `kernel` over all W-plane support buckets (or native
     /// terms for [`Kernel::NativeModel`]) in slot `slot_index` using a single
     /// command buffer and compute encoder.
@@ -239,26 +293,9 @@ impl MetalBackend {
         fixed_point: bool,
     ) -> Result<(), OperatorError> {
         let failed = OperatorError::Device(DeviceFailure::CommandFailed { code: -1 });
-        let device = self.device;
         let svd_active = fixed_point && params.ilv28 >= super::svd_grid::SVD22_CODE_ILV28;
-        let svd_binding = if svd_active {
-            let g = grid.expect("svd22 dispatch has a grid");
-            if self
-                .pending_publish
-                .as_ref()
-                .is_some_and(|(_, pg, info, _)| {
-                    pg.ptr_id() == g.ptr_id() && info.as_ref().is_some_and(|i| !i.used_dense_hi)
-                })
-            {
-                self.wait_publish()?;
-            }
-            let meta = g.lock_meta();
-            let s = meta.svd.as_ref().expect("svd22 state present");
-            let (table_buf, _) = device.svd_tables()?;
-            Some((std::sync::Arc::clone(&s.buffers), s.lo_elems, table_buf))
-        } else {
-            None
-        };
+        let svd_binding = self.resolve_svd_binding(grid, svd_active)?;
+        let device = self.device;
         let kernel_state = self.kernels.read_state();
         params.native = u32::from(matches!(
             kernel,
@@ -285,38 +322,46 @@ impl MetalBackend {
         let svd_model_active = svd_active && svd_model.is_some();
         let quadrant_cf = self.kernels.all_quadrant_cf() && !svd_active;
         let use_tiled = !svd_active && slot.tile_plan.active && kernel != Kernel::NativeModel;
+        let use_bin_tile = fixed_point
+            && params.ilv28 == 0
+            && !svd_active
+            && !use_tiled
+            && slot.bin_plan.active
+            && grid.is_some_and(|g| {
+                bin_tile_kernel_eligible(
+                    kernel,
+                    g.dims,
+                    &params,
+                    slot.all_spheroidal7,
+                    self.bin_tile_enabled,
+                    slot.bin_plan.model_aligned,
+                )
+            });
         let any_cache_tap = !use_tiled
             && !svd_active
+            && !use_bin_tile
             && matches!(kernel, Kernel::Residual | Kernel::PredictAndGridResidual)
             && slot.buckets.iter().any(|b| b.cache_tap && !b.single);
-        let log_bit = 1_u128
-            << ((u32::from(use_tiled))
-                | (u32::from(any_cache_tap) << 1)
-                | (params.ilv28.min(4) << 2)
-                | (u32::from(uint_addr) << 5)
-                | (u32::from(params.write_residual != 0) << 6));
-        let kidx = kernel as usize;
-        let midx = (usize::from(svd_model_active) << 1) | usize::from(svd_has_hi);
-        if (self.logged_dispatch_mask[midx][kidx] & log_bit) == 0 && kernel != Kernel::NativeModel {
-            self.logged_dispatch_mask[midx][kidx] |= log_bit;
-            tracing::info!(
-                kernel = kernel_name(kernel),
-                tile_shape = ?params.tile_shape,
-                tiled = use_tiled,
-                tile_dim = tuning.tile_dim,
-                ilv28 = params.ilv28 == 1,
-                ilv46 = params.ilv28 == 2,
-                svd22 = svd_active,
-                svd22_has_hi = svd_has_hi,
-                svd22_model = svd_model_active,
-                quadrant_cf,
-                uint_addr,
-                cache_tap = any_cache_tap,
-                write_residual = params.write_residual != 0,
-                fine_bucket_min_len = tuning.fine_bucket_min_len,
-                "metal dispatch mode"
-            );
+        if use_bin_tile {
+            self.usage.bin_slots += 1;
+            self.usage.bin_chunks += slot.bin_plan.chunks as u64;
+            self.usage.bin_unique_legs += slot.bin_plan.unique_legs as u64;
+            self.usage.bin_leg_overflows += slot.bin_plan.overflowed_legs;
         }
+        log_dispatch_mode(
+            &mut self.logged_dispatch_mask,
+            kernel,
+            &params,
+            tuning,
+            use_tiled,
+            use_bin_tile,
+            svd_active,
+            svd_has_hi,
+            svd_model_active,
+            quadrant_cf,
+            uint_addr,
+            any_cache_tap,
+        );
 
         let result = objc2::rc::autoreleasepool(|_| {
             let command = device.queue.commandBuffer().ok_or(failed.clone())?;
@@ -392,6 +437,17 @@ impl MetalBackend {
                         uint_addr,
                         quadrant_cf,
                     )?;
+                } else if use_bin_tile {
+                    encode_bin_tile(
+                        device,
+                        &encoder,
+                        kernel,
+                        slot,
+                        params,
+                        half_plane,
+                        single_route,
+                        uint_addr,
+                    )?;
                 } else {
                     for &bucket in &slot.buckets {
                         encode_bucket(
@@ -426,6 +482,60 @@ impl MetalBackend {
         let committed = result?;
         self.last_committed = Some(committed);
         Ok(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn log_dispatch_mode(
+    mask: &mut [[u128; super::KERNEL_COUNT]; 4],
+    kernel: Kernel,
+    params: &Params,
+    tuning: super::MetalTuning,
+    use_tiled: bool,
+    use_bin_tile: bool,
+    svd_active: bool,
+    svd_has_hi: bool,
+    svd_model_active: bool,
+    quadrant_cf: bool,
+    uint_addr: bool,
+    any_cache_tap: bool,
+) {
+    if kernel == Kernel::NativeModel {
+        return;
+    }
+    let layout_tag = if use_bin_tile {
+        5u32
+    } else {
+        params.ilv28.min(4)
+    };
+    let log_bit = 1_u128
+        << ((u32::from(use_tiled))
+            | (u32::from(any_cache_tap) << 1)
+            | (layout_tag << 2)
+            | (u32::from(uint_addr) << 5)
+            | (u32::from(params.write_residual != 0) << 6));
+    let kidx = kernel as usize;
+    let midx = (usize::from(svd_model_active) << 1) | usize::from(svd_has_hi);
+    if (mask[midx][kidx] & log_bit) == 0 {
+        mask[midx][kidx] |= log_bit;
+        tracing::info!(
+            kernel = kernel_name(kernel),
+            tile_shape = ?params.tile_shape,
+            tiled = use_tiled,
+            tile_dim = tuning.tile_dim,
+            bin_tile = use_bin_tile,
+            ilv28 = params.ilv28 == 1,
+            ilv46 = params.ilv28 == 2,
+            svd22 = svd_active,
+            svd22_has_hi = svd_has_hi,
+            svd22_model = svd_model_active,
+            quadrant_cf,
+            uint_addr,
+            cache_tap = any_cache_tap,
+            write_residual = params.write_residual != 0,
+            fine_bucket_min_len = tuning.fine_bucket_min_len,
+            "metal dispatch mode"
+        );
     }
 }
 

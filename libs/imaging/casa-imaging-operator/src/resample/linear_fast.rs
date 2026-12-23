@@ -23,6 +23,7 @@ struct LinearRunCtx<'a> {
     d_axis: Option<&'a SpectralAxis>,
     wt_ctx: (f64, bool),
     partial_cache: bool,
+    fill_slots: Option<WeightSlots<'a>>,
     key: CfKey,
     bounds: UniformBounds,
     ov: u16,
@@ -51,6 +52,7 @@ fn run_linear<
 >(
     row: &NativeRow<'_>,
     stored: &[f32],
+    mut cache_buf: Option<&mut [f32]>,
     ctx: &LinearRunCtx<'_>,
     mut cur: FineCursor,
     mut sample: impl FnMut(
@@ -87,8 +89,12 @@ fn run_linear<
             continue;
         }
         let (span, b) = (rhz - lhz, left * NPOL);
-        let (wl, wr) = if USE_STORED {
-            (stored[left], stored[left + 1])
+        let (mut wl, mut wr) = if USE_STORED {
+            if let Some(buf) = cache_buf.as_deref() {
+                (buf[left], buf[left + 1])
+            } else {
+                (stored[left], stored[left + 1])
+            }
         } else {
             (
                 nat_wt::<NPOL>(rw_all, left),
@@ -137,8 +143,23 @@ fn run_linear<
                         bounds.locate_one(uvw, f).map(|(u, v, w)| (u, v, w, None))
                     };
                     if let Some((u, v, w, loc)) = located {
-                        let ch = if er || rf > 0.5 { left + 1 } else { left };
+                        let ch = if !el && (er || rf > 0.5) {
+                            left + 1
+                        } else {
+                            left
+                        };
                         wt = eval_missing_cube_weight(ctx, row, NPOL, ch);
+                        if let Some(buf) = cache_buf.as_deref_mut() {
+                            buf[ch] = wt;
+                        }
+                        if ch == left {
+                            wl = wt;
+                        } else {
+                            wr = wt;
+                        }
+                        if let Some(slot) = ctx.fill_slots {
+                            slot.keep_cached_cube(ch, wt);
+                        }
                         partial += 1;
                         if wt > 0.0 {
                             interp_and_scale::<NPOL, false, NARROW_SCALE>(
@@ -227,16 +248,32 @@ fn run_linear<
 fn dispatch_npol<const NPOL: usize, const WITH_LOC: bool>(
     row: &NativeRow<'_>,
     stored: Option<&[f32]>,
+    cache_buf: Option<&mut [f32]>,
     narrow_scale: bool,
     ctx: &LinearRunCtx<'_>,
     cur: FineCursor,
     sample: impl FnMut(Placement, Option<CellLocation>, &[Complex32], &[f32], Source, Complex32, f64),
 ) -> (u64, u64) {
-    match (stored, narrow_scale) {
-        (Some(s), false) => run_linear::<NPOL, true, WITH_LOC, false>(row, s, ctx, cur, sample),
-        (Some(s), true) => run_linear::<NPOL, true, WITH_LOC, true>(row, s, ctx, cur, sample),
-        (None, false) => run_linear::<NPOL, false, WITH_LOC, false>(row, &[], ctx, cur, sample),
-        (None, true) => run_linear::<NPOL, false, WITH_LOC, true>(row, &[], ctx, cur, sample),
+    let use_stored = stored.is_some() || cache_buf.is_some();
+    let stored_slice = stored.unwrap_or(&[]);
+    match (use_stored, narrow_scale) {
+        (true, false) => run_linear::<NPOL, true, WITH_LOC, false>(
+            row,
+            stored_slice,
+            cache_buf,
+            ctx,
+            cur,
+            sample,
+        ),
+        (true, true) => {
+            run_linear::<NPOL, true, WITH_LOC, true>(row, stored_slice, cache_buf, ctx, cur, sample)
+        }
+        (false, false) => {
+            run_linear::<NPOL, false, WITH_LOC, false>(row, &[], None, ctx, cur, sample)
+        }
+        (false, true) => {
+            run_linear::<NPOL, false, WITH_LOC, true>(row, &[], None, ctx, cur, sample)
+        }
     }
 }
 
@@ -273,14 +310,22 @@ impl SpectralResampler {
         let Some(ax) = self.linear_axis() else {
             return false;
         };
+        let nat_len = row.frequencies_hz.len();
         let can_promote = density_axis.is_some()
             && matches!(slots, Some(WeightSlots::DirectCache { filled: true, .. }));
+        let can_fill_cube = density_axis.is_some()
+            && stored.is_none()
+            && nat_len <= 512
+            && matches!(
+                slots,
+                Some(WeightSlots::DirectCache { filled: false, .. }) | None
+            );
         let nat_ok =
             stored.is_none() && matches!(weighting, WeightingGeneration::Natural { taper: None });
         if !matches!(npol, 1 | 2 | 4)
-            || row.frequencies_hz.len() <= 1
+            || nat_len <= 1
             || row.phase_shift_m != 0.0
-            || (stored.is_none() && !can_promote && !nat_ok)
+            || (stored.is_none() && !can_promote && !can_fill_cube && !nat_ok)
             || cf.grid_edge() != GridEdge::Whole
             || cf.weighs_samples_off_the_grid()
         {
@@ -297,18 +342,33 @@ impl SpectralResampler {
             return false;
         }
         let mut cache_buf = [0.0_f32; 512];
-        let (stored, cube_slots) = promote_cube_slots(
-            stored,
-            density_axis.is_some(),
-            slots,
-            row.flags,
-            npol,
-            row.frequencies_hz.len(),
-            &mut cache_buf,
-        );
-        let nat_fast =
-            stored.is_none() && matches!(weighting, WeightingGeneration::Natural { taper: None });
-        if stored.is_none() && !nat_fast {
+        let (stored, cache_mut, partial_cache, fill_slots) = if can_fill_cube {
+            cache_buf[..nat_len].fill(f32::NAN);
+            (
+                None,
+                Some(&mut cache_buf[..nat_len]),
+                true,
+                match slots {
+                    Some(slot @ WeightSlots::DirectCache { filled: false, .. }) => Some(slot),
+                    _ => None,
+                },
+            )
+        } else {
+            let (s, cube_slots) = promote_cube_slots(
+                stored,
+                density_axis.is_some(),
+                slots,
+                row.flags,
+                npol,
+                nat_len,
+                &mut cache_buf,
+            );
+            (s, None, cube_slots.is_some(), None)
+        };
+        let nat_fast = stored.is_none()
+            && cache_mut.is_none()
+            && matches!(weighting, WeightingGeneration::Natural { taper: None });
+        if stored.is_none() && cache_mut.is_none() && !nat_fast {
             return false;
         }
         if placing.key != Some(key) {
@@ -326,7 +386,8 @@ impl SpectralResampler {
             weighting,
             d_axis: density_axis,
             wt_ctx: (self.density_wavelength_scale, self.rest_aw_density),
-            partial_cache: cube_slots.is_some(),
+            partial_cache,
+            fill_slots,
             key,
             bounds,
             ov: placing.oversampling,
@@ -334,9 +395,33 @@ impl SpectralResampler {
             nc: ax.channels,
         };
         let (emitted, partial) = match npol {
-            1 => dispatch_npol::<1, WITH_LOC>(row, stored, narrow_scale, &ctx, cur, sample),
-            2 => dispatch_npol::<2, WITH_LOC>(row, stored, narrow_scale, &ctx, cur, sample),
-            4 => dispatch_npol::<4, WITH_LOC>(row, stored, narrow_scale, &ctx, cur, sample),
+            1 => dispatch_npol::<1, WITH_LOC>(
+                row,
+                stored,
+                cache_mut,
+                narrow_scale,
+                &ctx,
+                cur,
+                sample,
+            ),
+            2 => dispatch_npol::<2, WITH_LOC>(
+                row,
+                stored,
+                cache_mut,
+                narrow_scale,
+                &ctx,
+                cur,
+                sample,
+            ),
+            4 => dispatch_npol::<4, WITH_LOC>(
+                row,
+                stored,
+                cache_mut,
+                narrow_scale,
+                &ctx,
+                cur,
+                sample,
+            ),
             _ => return false,
         };
         if let Some(stats) = stats {

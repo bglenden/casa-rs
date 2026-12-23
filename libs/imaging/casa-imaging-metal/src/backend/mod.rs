@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use std::sync::Arc;
 
+mod bin_tile;
 mod bounds;
 mod compensation;
 mod direct_fill;
@@ -93,6 +94,8 @@ pub struct MetalBackend {
     /// Whether grid-only work may still run when `apply` returns.
     defer_grid: bool,
     tuning: MetalTuning,
+    bin_tile_enabled: bool,
+    sample_binner: bin_tile::SliceBinner,
     /// Optional admitted device-byte budget capping `svd22` (`svd_lo + hi_hash`
     /// + `svd_model` + dense promotion) from `ResourcePolicy` / `OwnerBytes`.
     svd_budget: Option<u64>,
@@ -223,6 +226,11 @@ impl MetalBackend {
                 order: device.buffer(0)?,
                 tile_order: device.buffer(0)?,
                 scales: device.buffer(0)?,
+                bin_chunks: device.buffer(0)?,
+                unique_legs: device.buffer(0)?,
+                leg_sums: device.buffer(0)?,
+                leg_refs: device.buffer(0)?,
+                bin_plan: bin_tile::BinPlan::default(),
                 buckets: Vec::new(),
                 tile_plan: tile::TilePlan::default(),
             });
@@ -236,6 +244,8 @@ impl MetalBackend {
             stage_timing,
             defer_grid: false,
             tuning: MetalTuning::from_capabilities(device.capabilities),
+            bin_tile_enabled: true,
+            sample_binner: bin_tile::SliceBinner::new(),
             svd_budget: None,
             active_svd_model_bytes: 0,
             svd_model_declined_for: None,
@@ -293,6 +303,14 @@ impl MetalBackend {
     #[must_use]
     pub fn with_tuning(mut self, tuning: MetalTuning) -> Self {
         self.tuning = tuning;
+        self
+    }
+
+    /// Enable or disable `2×2`-anchor-binned `8×8` cell-owned `Spheroidal7`
+    /// dispatch (enabled by default).
+    #[must_use]
+    pub fn with_bin_tile(mut self, enabled: bool) -> Self {
+        self.bin_tile_enabled = enabled;
         self
     }
 
@@ -720,6 +738,11 @@ impl MetalBackend {
             .as_ref()
             .is_some_and(|(l, _)| l.is_half_plane())
             || targets.model.is_some_and(AccumulatorLayout::is_half_plane);
+        let model_aligned = targets
+            .adjoint
+            .as_ref()
+            .zip(targets.model)
+            .is_none_or(|((a, _), m)| a.is_half_plane() == m.is_half_plane());
         let plane_count = targets
             .adjoint
             .as_ref()
@@ -792,6 +815,7 @@ impl MetalBackend {
                     model_info,
                     num_blocks: g.dims.num_blocks(),
                 });
+                self.ring[slot].bin_plan.clear();
                 let filled = self.fill(
                     slot,
                     kernel,
@@ -829,6 +853,7 @@ impl MetalBackend {
                     &params,
                     start..start + count,
                     half_plane,
+                    model_aligned,
                     reads_back,
                 )?;
                 if step {

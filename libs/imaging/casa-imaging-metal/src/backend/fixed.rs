@@ -837,9 +837,10 @@ impl MetalBackend {
                 all_empty && !meta.ilv28 && !meta.ilv46,
             )
         };
+        let bin_tile_active = self.ring[slot].bin_plan.active;
         let is_canonical_sph =
             self.kernels.is_canonical_spheroidal() && self.ring[slot].all_spheroidal7;
-        let svd_target = if existing_svd.is_some() || can_activate_svd {
+        let svd_target = if existing_svd.is_some() || (can_activate_svd && !bin_tile_active) {
             super::svd_grid::svd22_eligible(
                 dims,
                 kernel,
@@ -912,7 +913,7 @@ impl MetalBackend {
                 return self.handle_fixed_fallback(grid, meta, dirty, active_data, active_psf);
             }
         }
-        if meta.svd.is_none() && !meta.ilv28 && !meta.ilv46 && all_empty {
+        if meta.svd.is_none() && !meta.ilv28 && !meta.ilv46 && all_empty && !bin_tile_active {
             if ilv28_ok && kernel == super::Kernel::SpreadDataPsf {
                 meta.ilv28 = true;
             } else if ilv46_ok
