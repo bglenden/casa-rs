@@ -57,7 +57,11 @@ pub enum HostError {
 }
 
 impl HostResources {
-    /// The host, detected on the first call and the same thereafter.
+    /// The host's CPU threads and free memory, detected on the first call
+    /// and cached thereafter, with `metal: false`.
+    ///
+    /// Callers that execute on a GPU backend detect host + device availability
+    /// through [`Self::detect_with_device`] (or `casa_imaging::detect_host`).
     ///
     /// # Errors
     ///
@@ -74,10 +78,24 @@ impl HostResources {
                     usize::try_from(cores).unwrap_or(threads).clamp(1, threads)
                 }),
                 available_memory: available_memory()?,
-                metal: casa_imaging_metal::available(),
+                metal: false,
             })
         })
         .clone()
+    }
+
+    /// The host's CPU threads, free memory, and GPU availability queried
+    /// through `device`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the thread count or the free memory cannot be read.
+    pub fn detect_with_device(
+        device: &dyn casa_imaging_operator::DeviceAccounting,
+    ) -> Result<Self, HostError> {
+        let mut host = Self::detect()?;
+        host.metal = device.is_available();
+        Ok(host)
     }
 }
 

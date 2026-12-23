@@ -327,7 +327,7 @@ pub(super) struct PredictionStage<'s> {
     most_terms: usize,
     projections: Vec<DomainProjection>,
     /// The predictor of the segment last predicted.
-    predictor: Option<(usize, BlockPredictor<'s>)>,
+    predictor: Option<(usize, BlockPredictor<'s, casa_imaging::DefaultDeviceDriver>)>,
     channel_indices: Vec<u32>,
     correlation_indices: Vec<u32>,
 }
@@ -661,6 +661,7 @@ impl<'s> PredictionStage<'s> {
     /// the predictor ([`BlockPredictor::noise_bytes`]); and what it keeps
     /// across blocks ([`Self::state_bytes`]).
     pub(super) fn bytes(&self, rows: usize, workers: usize) -> u64 {
+        let device = Some(casa_imaging::default_device_driver() as _);
         let predictor = self
             .segments
             .iter()
@@ -673,6 +674,7 @@ impl<'s> PredictionStage<'s> {
                     self.backend,
                     self.block_shape(rows, segment.steps.len()),
                     workers,
+                    device,
                 )
             })
             .max()
@@ -689,7 +691,7 @@ impl<'s> PredictionStage<'s> {
                 let noise = rows * size_of::<MetalNoiseRow>() + terms * size_of::<MetalNoiseTerm>();
                 self.prepared_bytes
                     + noise as u64
-                    + BlockPredictor::noise_bytes(self.backend, shape, terms)
+                    + BlockPredictor::noise_bytes(self.backend, shape, terms, device)
             }
         };
         predictor + shape.shared_bytes() + projections + grids + device + self.state_bytes()
@@ -993,12 +995,13 @@ impl<'s> PredictionStage<'s> {
                 model,
             });
         }
-        let predictor = BlockPredictor::new(
+        let predictor = BlockPredictor::new_with_device(
             &domains,
             self.backend,
             self.block_shape(self.block_rows, domains.len()),
             self.workers,
             tracing::enabled!(target: METAL_STAGE_TIMING, tracing::Level::INFO),
+            Some(casa_imaging::default_device_driver()),
         )
         .map_err(|error| SimulatorError::raised(format!("the predictor: {error}")))?;
         // The predictor keeps its own domains, and with them the grids.

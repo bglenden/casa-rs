@@ -2,7 +2,7 @@
 //! Imaging requests resolved through the provider catalog, as the `tclean`
 //! task resolves them, and the context a test runs them in.
 
-use casa_imaging::{Cancel, HostResources, ImagingRequest, ResourcePolicy, RunContext};
+use casa_imaging::{Cancel, ImagingRequest, ResourcePolicy, RunContext};
 
 /// The request for catalog `values`, plain JSON by tclean parameter name,
 /// defaulted and checked by the catalog and read as tclean's modes read
@@ -43,7 +43,7 @@ pub fn request(values: serde_json::Value) -> ImagingRequest {
 /// The detected host under `policy`, and no summary.
 pub fn context(policy: ResourcePolicy) -> RunContext {
     RunContext {
-        host: HostResources::detect().expect("host"),
+        host: casa_imaging::detect_host().expect("host"),
         policy,
         cancel: Cancel::new(),
         summary: None,

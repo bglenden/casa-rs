@@ -6,18 +6,18 @@
 use std::sync::atomic::Ordering;
 
 use casa_core::Correlation;
-use casa_imaging_metal::MetalTuning;
 use casa_imaging_model::PolarizationCoordinate;
 use casa_imaging_operator::{
-    Basis, GridGeometry, GridPadding, GridPrecision, ImageExtent, MeasurementOperator, ModeSet,
-    ModelImages, ModelPlane, ModelPrescale, PlaneRange, PolarizationRouting, PreparedModelGrids,
-    RowContext, RowSpectrum, SpectralResampler, Spheroidal, WeightingGeneration,
+    Basis, DeviceCapabilities, DeviceTuning, GridGeometry, GridPadding, GridPrecision, ImageExtent,
+    MeasurementOperator, ModeSet, ModelImages, ModelPlane, ModelPrescale, PlaneRange,
+    PolarizationRouting, PreparedModelGrids, RowContext, RowSpectrum, SpectralResampler,
+    Spheroidal, WeightingGeneration,
 };
 use casa_imaging_runtime::pass::{
     BackendChoice, BlockShape, BoundedSource, CHUNK_PLACEMENTS, Cancel, DomainProjection,
     MajorCyclePass, MetalSvdAdmission, NativeBlock, NativeRowHeader, Partition, PassDomain,
-    Residency, RowAddress, SampleContent, SourceError, WaveDemand, WorkerTeam, run_major_cycle,
-    source_block_bytes,
+    Residency, RowAddress, SampleContent, SourceError, WaveDemand, WorkerTeam,
+    run_major_cycle_with_device, source_block_bytes,
 };
 use ndarray::Array2;
 use num_complex::Complex32;
@@ -251,7 +251,17 @@ fn measure_pass(
     team: &WorkerTeam,
 ) -> (u64, u64) {
     // Warm thread/Metal caches once before measuring peak live heap + device.
-    run_major_cycle(pass, rows, team, &Cancel::new(), &mut |_, _| Ok(()), None).expect("warm pass");
+    run_major_cycle_with_device(
+        pass,
+        rows,
+        team,
+        &Cancel::new(),
+        &mut |_, _| Ok(()),
+        None,
+        Some(&casa_imaging_metal::MetalDriver),
+        None,
+    )
+    .expect("warm pass");
     std::thread::sleep(std::time::Duration::from_millis(30));
 
     let heap_base = LIVE.load(Ordering::Relaxed);
@@ -259,8 +269,17 @@ fn measure_pass(
     PEAK_DEVICE.store(dev_base, Ordering::Relaxed);
     PEAK_COMBINED.store(heap_base.saturating_add(dev_base), Ordering::Relaxed);
     MEASURING.store(true, Ordering::Relaxed);
-    let summary = run_major_cycle(pass, rows, team, &Cancel::new(), &mut |_, _| Ok(()), None)
-        .expect("measured pass");
+    let summary = run_major_cycle_with_device(
+        pass,
+        rows,
+        team,
+        &Cancel::new(),
+        &mut |_, _| Ok(()),
+        None,
+        Some(&casa_imaging_metal::MetalDriver),
+        None,
+    )
+    .expect("measured pass");
     MEASURING.store(false, Ordering::Relaxed);
     assert!(summary.samples > 0, "expected samples gridded");
 
@@ -295,7 +314,9 @@ fn standard_spheroidal_480sq_metal_svd22_stays_within_admission() {
     let block = rows.maximum_block();
     let team = WorkerTeam::new(2).expect("team");
     let weighting = WeightingGeneration::Natural { taper: None };
-    let tuning = MetalTuning::default();
+    let tuning = DeviceTuning::from_capabilities(
+        casa_imaging_metal::capabilities().unwrap_or(DeviceCapabilities::APPLE_M4_REFERENCE),
+    );
 
     // 1. MC1 (`ModeSet::DATA_PSF`, no model): `svd22` (`Ilv28`) activates on
     //    half-plane (`[244, 481]`, equiv 234,728 >= 230,400) and fits admission.
@@ -314,6 +335,7 @@ fn standard_spheroidal_480sq_metal_svd22_stays_within_admission() {
         native_spacing_hz: 1.0e7,
         workers: 2,
         backend: BackendChoice::Metal,
+        device: Some(&casa_imaging_metal::MetalDriver),
         block,
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
@@ -384,6 +406,7 @@ fn standard_spheroidal_480sq_metal_svd22_stays_within_admission() {
         native_spacing_hz: 1.0e7,
         workers: 2,
         backend: BackendChoice::Metal,
+        device: Some(&casa_imaging_metal::MetalDriver),
         block,
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
@@ -514,7 +537,9 @@ fn standard_spheroidal_480sq_linear_cube_2x4ch_svd22_stays_within_admission() {
     let block = rows.maximum_block();
     let team = WorkerTeam::new(2).expect("team");
     let weighting = WeightingGeneration::Natural { taper: None };
-    let tuning = MetalTuning::default();
+    let tuning = DeviceTuning::from_capabilities(
+        casa_imaging_metal::capabilities().unwrap_or(DeviceCapabilities::APPLE_M4_REFERENCE),
+    );
 
     // `model_halo = 2`, so each wave of `2x4ch` (`0..4`, `4..8`) holds 6 model planes.
     let wave_layout =
@@ -541,6 +566,7 @@ fn standard_spheroidal_480sq_linear_cube_2x4ch_svd22_stays_within_admission() {
         native_spacing_hz,
         workers: 2,
         backend: BackendChoice::Metal,
+        device: Some(&casa_imaging_metal::MetalDriver),
         block,
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,

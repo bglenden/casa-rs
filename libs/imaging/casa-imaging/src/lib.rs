@@ -111,6 +111,26 @@ use native::NativeInput;
 /// Boxed application failure accepted by the native application composition.
 pub type ApplicationError = Box<dyn Error + Send + Sync>;
 
+/// Production GPU [`casa_imaging_operator::DeviceDriver`] wired from the
+/// `casa-imaging` composition layer into generic `casa-imaging-runtime`.
+pub type DefaultDeviceDriver = casa_imaging_metal::MetalDriver;
+
+/// Return the process-global default GPU device driver.
+#[must_use]
+pub const fn default_device_driver() -> &'static DefaultDeviceDriver {
+    &casa_imaging_metal::MetalDriver
+}
+
+/// Detect host CPU threads, free memory, and GPU availability through
+/// [`default_device_driver`].
+///
+/// # Errors
+///
+/// Fails when the host's thread count or free memory cannot be read.
+pub fn detect_host() -> Result<HostResources, casa_imaging_runtime::HostError> {
+    HostResources::detect_with_device(default_device_driver())
+}
+
 /// What a run needs besides its request: the host, how much of it the run
 /// may use, the cancellation the caller sets, and where the run summary
 /// goes.

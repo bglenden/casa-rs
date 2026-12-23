@@ -8,7 +8,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
-use casa_imaging_operator::{DeviceFailure, OperatorError};
+use casa_imaging_operator::{DeviceCapabilities, DeviceFailure, OperatorError};
 use casa_numerics::cell_noise;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -230,6 +230,7 @@ pub(crate) struct Device {
     library: Retained<ProtocolObject<dyn MTLLibrary>>,
     pipelines: RwLock<HashMap<PsoKey, Arc<Pipeline>>>,
     pub max_tg_bytes: usize,
+    pub capabilities: DeviceCapabilities,
     pub native: Pipeline,
     /// The cell noise (`casa_numerics::cell_noise`).
     pub noise: Pipeline,
@@ -263,13 +264,14 @@ impl Device {
             .ok_or(OperatorError::Device(DeviceFailure::Unavailable))
     }
 
-    /// Whether the system default device qualifies, without compiling the
-    /// kernels; probed once per process.
-    pub(crate) fn present() -> bool {
-        static PRESENT: OnceLock<bool> = OnceLock::new();
-        *PRESENT.get_or_init(|| {
+    /// Hardware capabilities of the qualifying system Metal device, probed
+    /// once per process without compiling shaders.
+    pub(crate) fn probe_capabilities() -> Option<DeviceCapabilities> {
+        static PROBED: OnceLock<Option<DeviceCapabilities>> = OnceLock::new();
+        *PROBED.get_or_init(|| {
             objc2::rc::autoreleasepool(|_| {
-                MTLCreateSystemDefaultDevice().is_some_and(|device| qualifies(&device))
+                let device = MTLCreateSystemDefaultDevice()?;
+                qualifies(&device).then(|| capabilities_for(&device, 32))
             })
         })
     }
@@ -305,9 +307,12 @@ impl Device {
             build_pipeline(&device, name, &function)
         };
         let max_tg_bytes = device.maxThreadgroupMemoryLength();
+        let native = pipeline("native_model");
+        let capabilities = capabilities_for(&device, native.width);
         Some(Self {
             max_tg_bytes,
-            native: pipeline("native_model"),
+            capabilities,
+            native,
             noise: pipeline(cell_noise::METAL_KERNEL),
             fold: pipeline("fold_grid_tiles"),
             rescale_fp: pipeline("rescale_fixed_block"),
@@ -536,6 +541,58 @@ pub(crate) fn live_bytes() -> u64 {
 /// place).
 fn qualifies(device: &ProtocolObject<dyn MTLDevice>) -> bool {
     device.supportsFamily(MTLGPUFamily::Metal3) && device.hasUnifiedMemory()
+}
+
+/// Derive effective SLC/L2 atomic grid residency capacity from the Metal
+/// GPU family and tier (Apple9 M3/M4+ Dynamic Caching vs Apple7/8 M1/M2).
+fn detect_slc_bytes(device: &ProtocolObject<dyn MTLDevice>) -> u64 {
+    let name = device.name().to_string();
+    let is_ultra = name.contains("Ultra");
+    let is_max = name.contains("Max");
+    let is_pro = name.contains("Pro");
+    if device.supportsFamily(MTLGPUFamily::Apple9) {
+        if is_ultra {
+            96 << 20
+        } else if is_max {
+            64 << 20
+        } else if is_pro {
+            48 << 20
+        } else {
+            32 << 20
+        }
+    } else if device.supportsFamily(MTLGPUFamily::Apple7) {
+        if is_ultra {
+            64 << 20
+        } else if is_max {
+            48 << 20
+        } else if is_pro {
+            24 << 20
+        } else {
+            16 << 20
+        }
+    } else {
+        16 << 20
+    }
+}
+
+fn capabilities_for(
+    device: &ProtocolObject<dyn MTLDevice>,
+    simd_width: usize,
+) -> DeviceCapabilities {
+    DeviceCapabilities {
+        unified_memory: device.hasUnifiedMemory(),
+        max_working_set_bytes: device.recommendedMaxWorkingSetSize(),
+        max_buffer_bytes: device.maxBufferLength() as u64,
+        slc_bytes: detect_slc_bytes(device),
+        max_threadgroup_bytes: device.maxThreadgroupMemoryLength(),
+        simd_width,
+        max_sub_samples: crate::MAX_SUB,
+        max_single_lane_taps: crate::backend::THREAD_TAPS,
+        max_pols: crate::records::MAX_POLS,
+        max_terms: crate::records::MAX_TERMS,
+        supports_direct_fill: true,
+        supports_svd22: true,
+    }
 }
 
 /// A shared-storage Metal buffer.

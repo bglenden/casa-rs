@@ -25,10 +25,7 @@ use super::svd_hi::{
 use super::{Kernel, MetalBackend};
 use crate::device::Buffer;
 use crate::records::{DirtyBatch, Params};
-pub(super) use crate::svd_budget::{
-    SVD22_GRID_BYTES_CAP, SVD22_LO_BYTES_CAP, SVD22_MODES, SVD22_TABLES_BYTES,
-    SVD22_TOTAL_BYTES_CAP,
-};
+pub(super) use crate::svd_budget::{SVD22_MODES, SVD22_TABLES_BYTES};
 
 const ROWS: usize = SPHEROIDAL_OVERSAMPLING as usize + 1;
 const TAPS: usize = SPHEROIDAL_SUPPORT as usize;
@@ -310,6 +307,7 @@ pub(super) fn svd22_eligible(
     params: &Params,
     enable: bool,
     min_cells: usize,
+    cube_grid_cap: u64,
     all_spheroidal7: bool,
     tiled: bool,
     existing: Option<SvdLayout>,
@@ -387,9 +385,9 @@ pub(super) fn svd22_eligible(
     }?;
     // Automatic activation (`min_cells > 0`) keeps multi-term layouts (`Ilv28`,
     // `Dense { terms >= 2 }`) on single-plane grids and admits `Dense { terms: 1 }`
-    // across `dims.planes >= 1` bounded by `SVD22_GRID_BYTES_CAP` (`2 GiB`).
+    // across `dims.planes >= 1` bounded by `cube_grid_cap`.
     if matches!(layout, SvdLayout::Dense { terms: 1 }) {
-        if svd22_bytes_for(dims, layout).is_none_or(|(lo, _, _)| lo > SVD22_GRID_BYTES_CAP) {
+        if svd22_bytes_for(dims, layout).is_none_or(|(lo, _, _)| lo > cube_grid_cap) {
             return None;
         }
     } else if min_cells > 0 && dims.planes != 1 {
@@ -425,13 +423,14 @@ pub(super) fn try_allocate_svd_state(
     let max_buf = device.device.maxBufferLength() as u64;
     let over_ws = working_set > 0 && allocated.saturating_add(total_bytes) > (working_set * 3) / 4;
     let over_admitted = svd_budget.is_some_and(|budget| required_budget > budget);
+    let caps = device.capabilities.svd_memory_caps();
     let lo_cap = if matches!(kind, SvdLayout::Dense { terms: 1 }) {
-        SVD22_GRID_BYTES_CAP
+        caps.cube_grid_cap
     } else {
-        SVD22_LO_BYTES_CAP
+        caps.lo_cap
     };
     if lo_bytes > lo_cap
-        || total_bytes > SVD22_TOTAL_BYTES_CAP
+        || total_bytes > caps.total_cap
         || over_ws
         || over_admitted
         || lo_bytes > max_buf
@@ -1267,8 +1266,14 @@ pub(super) fn compute_needed_exps(
 
 #[cfg(test)]
 mod tests {
+    use casa_imaging_operator::DeviceCapabilities;
+
     use super::*;
-    use crate::svd_budget::SVD22_MIN_CELLS;
+
+    const SVD22_MIN_CELLS: usize = DeviceCapabilities::APPLE_M4_REFERENCE.svd_min_cells();
+    const CUBE_CAP: u64 = DeviceCapabilities::APPLE_M4_REFERENCE
+        .svd_memory_caps()
+        .cube_grid_cap;
 
     #[test]
     fn m22_symmetry_real_device_allocation_and_budget_gate() {
@@ -1321,6 +1326,8 @@ mod tests {
             is_full_grid,
             is_half_plane: false,
         };
+        let check =
+            |d, k, p: &Params, min| svd22_eligible(d, k, p, true, min, CUBE_CAP, true, false, None);
         let params = Params {
             term_base: 0,
             term_count: 1,
@@ -1330,15 +1337,11 @@ mod tests {
             ..Params::default()
         };
         assert_eq!(
-            svd22_eligible(
+            check(
                 mk_dims(300, 300, 1, true),
                 Kernel::Spread,
                 &params,
-                true,
-                SVD22_MIN_CELLS,
-                true,
-                false,
-                None,
+                SVD22_MIN_CELLS
             ),
             None
         );
@@ -1353,16 +1356,7 @@ mod tests {
             is_half_plane: true,
         };
         assert_eq!(
-            svd22_eligible(
-                hp_576,
-                Kernel::Spread,
-                &params,
-                true,
-                SVD22_MIN_CELLS,
-                true,
-                false,
-                None,
-            ),
+            check(hp_576, Kernel::Spread, &params, SVD22_MIN_CELLS),
             Some(SvdLayout::Dense { terms: 1 })
         );
         // 8ch x 960^2 HP (2.44 GiB > 2 GiB cap) is rejected; 4ch x 960^2 HP (1.22 GiB) activates.
@@ -1376,15 +1370,11 @@ mod tests {
             is_half_plane: true,
         };
         assert_eq!(
-            svd22_eligible(
+            check(
                 hp_8ch_60,
                 Kernel::LinearCubeResidual,
                 &params,
-                true,
-                SVD22_MIN_CELLS,
-                true,
-                false,
-                None,
+                SVD22_MIN_CELLS
             ),
             None
         );
@@ -1394,28 +1384,20 @@ mod tests {
             ..hp_8ch_60
         };
         assert_eq!(
-            svd22_eligible(
+            check(
                 hp_4ch_60,
                 Kernel::LinearCubeResidual,
                 &params,
-                true,
-                SVD22_MIN_CELLS,
-                true,
-                false,
-                None,
+                SVD22_MIN_CELLS
             ),
             Some(SvdLayout::Dense { terms: 1 })
         );
         assert_eq!(
-            svd22_eligible(
+            check(
                 mk_dims(960, 960, 1, true),
                 Kernel::LinearCubeResidual,
                 &params,
-                true,
-                0,
-                true,
-                false,
-                None,
+                0
             ),
             Some(SvdLayout::Dense { terms: 1 })
         );
@@ -1428,29 +1410,21 @@ mod tests {
             ..Params::default()
         };
         assert_eq!(
-            svd22_eligible(
+            check(
                 mk_dims(576, 576, 2, true),
                 Kernel::PredictAndGridResidual,
                 &taylor2_data,
-                true,
-                SVD22_MIN_CELLS,
-                true,
-                false,
-                None,
+                SVD22_MIN_CELLS
             ),
             Some(SvdLayout::Dense { terms: 2 })
         );
         // Sub-tile region >= 480^2 is NOT svd22-eligible.
         assert_eq!(
-            svd22_eligible(
+            check(
                 mk_dims(576, 576, 2, false),
                 Kernel::PredictAndGridResidual,
                 &taylor2_data,
-                true,
-                SVD22_MIN_CELLS,
-                true,
-                false,
-                None,
+                SVD22_MIN_CELLS
             ),
             None
         );
@@ -1464,28 +1438,20 @@ mod tests {
             ..Params::default()
         };
         assert_eq!(
-            svd22_eligible(
+            check(
                 mk_dims(576, 576, 5, true),
                 Kernel::SpreadDataPsf,
                 &taylor2_psf,
-                true,
-                SVD22_MIN_CELLS,
-                true,
-                false,
-                None,
+                SVD22_MIN_CELLS
             ),
             Some(SvdLayout::Ilv28)
         );
         assert_eq!(
-            svd22_eligible(
+            check(
                 mk_dims(576, 576, 5, false),
                 Kernel::SpreadDataPsf,
                 &taylor2_psf,
-                true,
-                SVD22_MIN_CELLS,
-                true,
-                false,
-                None,
+                SVD22_MIN_CELLS
             ),
             None
         );

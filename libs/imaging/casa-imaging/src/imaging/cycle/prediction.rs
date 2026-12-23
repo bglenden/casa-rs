@@ -55,6 +55,7 @@ pub(super) fn admit_model(run: &Run<'_>) -> Result<Admitted<PassPlan>, ImagingEr
         run.backend,
         shape,
         team.workers(),
+        Some(crate::default_device_driver()),
     );
     // The full major-wave demand bounds model preparation; predictor scratch
     // is admitted separately. The source already admits its blocks and output.
@@ -144,12 +145,13 @@ fn write_prediction_stream(
             model: model.into(),
         })
         .collect::<Vec<_>>();
-    let mut predictor = BlockPredictor::new(
+    let mut predictor = BlockPredictor::new_with_device(
         &domains,
         run.backend,
         shape,
         team.workers(),
         run.metal_stage_timing,
+        Some(crate::default_device_driver()),
     )?;
     run.source
         .begin(planes, false, content)

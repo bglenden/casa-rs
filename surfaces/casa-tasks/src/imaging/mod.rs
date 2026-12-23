@@ -24,7 +24,7 @@ use std::{path::PathBuf, time::Instant};
 
 use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess, resolve_plain_values};
 use casa_contracts::{ParameterValue, SurfaceContractBundle};
-use casa_imaging::{Cancel, HostResources, ImagingRequest, RunContext, SummaryTarget, execute};
+use casa_imaging::{Cancel, ImagingRequest, RunContext, SummaryTarget, execute};
 use serde_json::{Map, Value};
 
 pub use casa_return::{RunReturn, tclean_record};
@@ -334,7 +334,7 @@ pub(super) fn build_run_context(
         }
     });
     Ok(RunContext {
-        host: HostResources::detect().map_err(|error| error.to_string())?,
+        host: casa_imaging::detect_host().map_err(|error| error.to_string())?,
         policy: request.resource_policy(),
         cancel: options.cancel.clone(),
         summary,

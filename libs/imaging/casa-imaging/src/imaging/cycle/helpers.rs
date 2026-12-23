@@ -22,7 +22,7 @@ use super::{Forms, ImagingInputs};
 /// Outcome of sizing the run's kept imaging weights against pre-cache memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum KeptWeightPlan {
-    /// Admit `samples` slots (`bytes` bytes) inside [`SetupDemand::kept_weights`].
+    /// Admit `samples` slots (`bytes` bytes) inside `SetupDemand::kept_weights`.
     Admit { samples: usize, bytes: u64 },
     /// Do not keep weights; `bytes` is `Some` when the problem was eligible
     /// structurally but rejected for size or overflow.

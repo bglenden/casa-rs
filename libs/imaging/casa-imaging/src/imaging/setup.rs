@@ -356,6 +356,8 @@ impl SetupDemand<'_> {
             native_spacing_hz: self.native_spacing_hz,
             workers: cores.streaming_workers,
             backend: self.backend,
+            device: (self.backend == BackendChoice::Metal)
+                .then_some(crate::default_device_driver() as _),
             block: self.block,
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
@@ -391,6 +393,8 @@ impl SetupDemand<'_> {
             native_spacing_hz: self.native_spacing_hz,
             workers: cores.streaming_workers,
             backend: self.backend,
+            device: (self.backend == BackendChoice::Metal)
+                .then_some(crate::default_device_driver() as _),
             block: self.block,
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
@@ -506,6 +510,8 @@ impl SetupDemand<'_> {
             native_spacing_hz: self.native_spacing_hz,
             workers: streaming,
             backend: self.backend,
+            device: (self.backend == BackendChoice::Metal)
+                .then_some(crate::default_device_driver() as _),
             block: self.block,
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
@@ -1212,6 +1218,7 @@ mod tests {
                 native_spacing_hz: 1.0e6,
                 workers: 4,
                 backend: BackendChoice::Metal,
+                device: Some(crate::default_device_driver()),
                 block,
                 chunk_placements: CHUNK_PLACEMENTS,
                 chunk_sets: 1,

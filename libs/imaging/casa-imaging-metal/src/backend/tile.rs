@@ -2,6 +2,10 @@
 //! SLC-resident UV-tiling planner, 25-way `(table, fine)` sub-bucketing, and
 //! runtime [`MetalTuning`] controls for [`super::MetalBackend`].
 
+#[cfg(test)]
+use casa_imaging_operator::DeviceCapabilities;
+pub use casa_imaging_operator::DeviceTuning as MetalTuning;
+
 use super::THREAD_TAPS;
 use super::state::Bucket;
 use crate::records::{SampleRecord, TableRecord};
@@ -10,74 +14,16 @@ use crate::records::{SampleRecord, TableRecord};
 const MAX_FINE_ROWS: usize = 5;
 const MAX_FINE_BINS: usize = MAX_FINE_ROWS * MAX_FINE_ROWS;
 
-/// Default square UV-tile side length in complex cells (`512` enables
-/// single-pass `FC_TILED` on large DRAM-bound grids above
-/// [`DEFAULT_TILE_THRESHOLD_BYTES`]).
-///
-/// Keeping [`DEFAULT_TILE_THRESHOLD_BYTES`] at `32 MiB` keeps smaller grids
-/// untiled while `3c129` (`[3004, 5833]`) runs single-pass `512²` with zero
-/// inter-tile barriers.
-pub const DEFAULT_TILE_DIM: u32 = 512;
+/// Reference Apple M4 square UV-tile side length in complex cells (`512`,
+/// derived from [`DeviceCapabilities::APPLE_M4_REFERENCE`]).
+#[cfg(test)]
+const DEFAULT_TILE_DIM: u32 = DeviceCapabilities::APPLE_M4_REFERENCE.uv_tile_dim();
 
-/// Default per-plane active `lo` accumulator byte threshold (`32 MiB`) used to
-/// keep UV-tiling gated on large grids and `FC_CACHE_TAP` gated on
-/// SLC-resident grids.
-pub const DEFAULT_TILE_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
-
-/// Default minimum sample count in a large-support table bucket before
-/// splitting into up to 25 `(table, oy * fine_rows + ox)` sub-buckets.
-pub const DEFAULT_FINE_BUCKET_MIN_LEN: usize = 4096;
-
-/// Runtime specialization and UV-tiling knobs for [`super::MetalBackend`].
-///
-/// Defaults match the M14 Wave 2B configuration. Callers may override fields
-/// via [`super::MetalBackend::with_tuning`] to A/B test each optimization
-/// independently without environment variables.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MetalTuning {
-    /// Square UV-tile side length in complex cells (`0` disables UV-tiling).
-    pub tile_dim: u32,
-    /// Minimum per-plane active `lo` byte size before UV-tiling activates.
-    /// Setting `0` also permits UV-tiling on separable grids in tests.
-    pub tile_threshold_bytes: u64,
-    /// Minimum samples in a large-support table bucket before `(table, fine)`
-    /// sub-bucketing (`usize::MAX` disables sub-bucketing).
-    pub fine_bucket_min_len: usize,
-    /// Enable `threadgroup float2` CF-tap caching in `residual` and
-    /// `predict_and_grid_residual` (`FC_CACHE_TAP`).
-    pub enable_cache_tap: bool,
-    /// Enable 28-`u32`/cell interleaved fixed-point layout for `gpols == 4`,
-    /// `2(+3)`-term separable grids (`FC_ILV28`).
-    pub enable_ilv28: bool,
-    /// Enable split `ilv4` (`data`) + `ilv6` (`psf`) cell-interleaved layout
-    /// for `gpols == 1`, `2(+3)`-term fixed-point grids (`FC_ILV46`).
-    pub enable_ilv46: bool,
-    /// Enable 32-bit `uint` grid addressing when `grid_floats < 2^31`
-    /// (`FC_UINT_ADDR`).
-    pub enable_uint_addr: bool,
-    /// Enable symmetric `M=22` Eckart–Young Spheroidal SVD SIMD-group
-    /// cell-major accumulation and GPU 2D post-convolution (`FC_SVD22`).
-    pub enable_svd_spheroidal: bool,
-    /// Minimum per-plane tile cell count before `svd22` activates
-    /// (`480 × 480 = 230,400` by default).
-    pub svd_min_cells: usize,
-}
-
-impl Default for MetalTuning {
-    fn default() -> Self {
-        Self {
-            tile_dim: DEFAULT_TILE_DIM,
-            tile_threshold_bytes: DEFAULT_TILE_THRESHOLD_BYTES,
-            fine_bucket_min_len: DEFAULT_FINE_BUCKET_MIN_LEN,
-            enable_cache_tap: true,
-            enable_ilv28: true,
-            enable_ilv46: true,
-            enable_uint_addr: true,
-            enable_svd_spheroidal: true,
-            svd_min_cells: crate::svd_budget::SVD22_MIN_CELLS,
-        }
-    }
-}
+/// Reference Apple M4 per-plane active `lo` accumulator byte threshold
+/// (`32 MiB`, derived from [`DeviceCapabilities::APPLE_M4_REFERENCE`]).
+#[cfg(test)]
+const DEFAULT_TILE_THRESHOLD_BYTES: u64 =
+    DeviceCapabilities::APPLE_M4_REFERENCE.tile_threshold_bytes();
 
 /// One UV-tile dispatch bucket referencing `slot.tile_order[offset..offset + len]`.
 #[derive(Clone, Copy, Debug)]
@@ -218,10 +164,9 @@ pub(super) fn per_plane_lo_bytes(
 
 /// Compute `cache_tap` and aligned `tap_stride` for one large-support table bucket.
 ///
-/// Restricted to SLC-resident grids (`per_plane_lo_bytes <=
-/// DEFAULT_TILE_THRESHOLD_BYTES`) so `sunspot` (`~2–4 MiB`) and `3c391`
-/// (`~1–2 MiB`) keep CF-tap caching enabled while DRAM-bound grids like
-/// `3c129` (`~267 MiB`) stay uncached.
+/// Restricted to SLC-resident grids (`per_plane_lo_bytes <= tile_threshold_bytes`)
+/// so `sunspot` (`~2–4 MiB`) and `3c391` (`~1–2 MiB`) keep CF-tap caching enabled
+/// while DRAM-bound grids like `3c129` (`~267 MiB`) stay uncached.
 #[allow(clippy::too_many_arguments)]
 #[inline]
 pub(super) fn bucket_tap_cache(
@@ -231,10 +176,11 @@ pub(super) fn bucket_tap_cache(
     ramped: bool,
     enable_cache_tap: bool,
     per_plane_lo_bytes: u64,
+    tile_threshold_bytes: u64,
     max_tg_bytes: usize,
 ) -> (bool, usize) {
     if !enable_cache_tap
-        || per_plane_lo_bytes > DEFAULT_TILE_THRESHOLD_BYTES
+        || per_plane_lo_bytes > tile_threshold_bytes
         || !matches!(
             kernel,
             super::Kernel::Residual | super::Kernel::PredictAndGridResidual
@@ -734,15 +680,37 @@ mod tests {
                     true,
                     true,
                     sunspot_lo,
+                    DEFAULT_TILE_THRESHOLD_BYTES,
                     max_tg
                 )
                 .0
             );
-            assert!(bucket_tap_cache(kernel, dense_table(11), true, true, true, c391_lo, max_tg).0);
+            assert!(
+                bucket_tap_cache(
+                    kernel,
+                    dense_table(11),
+                    true,
+                    true,
+                    true,
+                    c391_lo,
+                    DEFAULT_TILE_THRESHOLD_BYTES,
+                    max_tg
+                )
+                .0
+            );
             for sup in [11, 15, 19] {
                 assert!(
-                    !bucket_tap_cache(kernel, dense_table(sup), true, false, true, c129_lo, max_tg)
-                        .0,
+                    !bucket_tap_cache(
+                        kernel,
+                        dense_table(sup),
+                        true,
+                        false,
+                        true,
+                        c129_lo,
+                        DEFAULT_TILE_THRESHOLD_BYTES,
+                        max_tg
+                    )
+                    .0,
                     "DRAM-bound 3c129 grid must disable cache_tap for sup={sup}"
                 );
             }
@@ -753,6 +721,7 @@ mod tests {
                     true,
                     false,
                     true,
+                    DEFAULT_TILE_THRESHOLD_BYTES,
                     DEFAULT_TILE_THRESHOLD_BYTES,
                     max_tg
                 )
@@ -766,6 +735,7 @@ mod tests {
                     false,
                     true,
                     DEFAULT_TILE_THRESHOLD_BYTES + 1,
+                    DEFAULT_TILE_THRESHOLD_BYTES,
                     max_tg
                 )
                 .0

@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use casa_imaging_operator::{
-    AccumulatorLayout, CellLocation, ConvolutionFunctionSet, DeviceCells, GridAccumulator,
-    GridEdge, HermitianSymmetry, KernelNormalisation, Mode, NativeSource, OperatorError, Placement,
+    AccumulatorLayout, CellLocation, ConvolutionFunctionSet, DeviceCells, GridEdge,
+    HermitianSymmetry, KernelNormalisation, Mode, NativeSource, OperatorError, Placement,
     PreparedModelGrids, TapUse,
 };
 use num_complex::Complex32;
@@ -122,35 +122,7 @@ impl DirectFillScratch {
     }
 }
 
-/// Target operation for [`MetalBackend::begin_direct_fill`].
-pub enum DirectFillWork<'a> {
-    /// Fused `Mode::Data` and `Mode::Psf` spread into `acc`.
-    DataPsf {
-        /// Destination accumulator.
-        acc: &'a mut GridAccumulator,
-    },
-    /// Single-mode `Mode::Data` or `Mode::Psf` spread into `acc`.
-    Grid {
-        /// Spread mode (`Mode::Data` or `Mode::Psf`; `Mode::Weight` returns `None`).
-        mode: Mode,
-        /// Destination accumulator.
-        acc: &'a mut GridAccumulator,
-    },
-    /// Fused predict-subtract-spread residual (`residual_out == None`).
-    Residual {
-        /// Prepared model grids.
-        model: &'a PreparedModelGrids,
-        /// Destination accumulator.
-        acc: &'a mut GridAccumulator,
-    },
-    /// Fused 2-plane linear-cube residual spread.
-    LinearCubeResidual {
-        /// Single-term prepared model grids.
-        model: &'a PreparedModelGrids,
-        /// Single-term destination accumulator.
-        acc: &'a mut GridAccumulator,
-    },
-}
+pub use casa_imaging_operator::DirectFillWork;
 
 /// Reserved ring-slot writer allowing worker threads to place samples directly
 /// into disjoint slices of Metal shared memory with zero intermediate buffers,
@@ -917,7 +889,7 @@ impl MetalBackend {
         Some((info, lut))
     }
 
-    /// Reserve one ring slot (at most [`MAX_SUB`] samples) for direct worker
+    /// Reserve one ring slot (at most `MAX_SUB` samples) for direct worker
     /// placement bypassing `SampleBuffer`, `LinearCubePair`, `order`, and
     /// compaction.
     ///

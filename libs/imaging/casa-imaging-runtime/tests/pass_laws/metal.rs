@@ -10,8 +10,8 @@ use casa_imaging_operator::{
     PlaneRange, SpectralAxis, SpectralKernel, SpectralResampler, WeightingGeneration,
 };
 use casa_imaging_runtime::pass::{
-    BackendChoice, CHUNK_PLACEMENTS, Cancel, MajorCyclePass, MetalPassCache, Partition, PassDomain,
-    PassError, Residency, VisibilitySink, WorkerTeam, run_major_cycle_with_metal_cache,
+    BackendChoice, CHUNK_PLACEMENTS, Cancel, DevicePassCache, MajorCyclePass, Partition,
+    PassDomain, PassError, Residency, VisibilitySink, WorkerTeam, run_major_cycle_with_device,
 };
 use num_complex::Complex32;
 
@@ -404,7 +404,7 @@ fn metal_direct_savemodel_single_pass_matches_cpu_predictions_and_residuals() {
             write: &mut write,
         };
         let mut images = Vec::new();
-        let summary = run_major_cycle_with_metal_cache(
+        let summary = run_major_cycle_with_device(
             &pass,
             &mut rows,
             &team,
@@ -414,6 +414,7 @@ fn metal_direct_savemodel_single_pass_matches_cpu_predictions_and_residuals() {
                 Ok(())
             },
             Some(&mut sink),
+            Some(&casa_imaging_metal::MetalDriver),
             None,
         )
         .expect("writing pass");
@@ -513,7 +514,7 @@ fn metal_direct_savemodel_double_buffered_edge_blocks_and_error_drain() {
             write: &mut write,
         };
         let mut images = Vec::new();
-        let result = run_major_cycle_with_metal_cache(
+        let result = run_major_cycle_with_device(
             &pass,
             &mut rows,
             &team,
@@ -523,6 +524,7 @@ fn metal_direct_savemodel_double_buffered_edge_blocks_and_error_drain() {
                 Ok(())
             },
             Some(&mut sink),
+            Some(&casa_imaging_metal::MetalDriver),
             None,
         );
         (result, images, per_block)
@@ -590,7 +592,7 @@ fn metal_pass_cache_reuses_backends_across_cycles_with_identical_results() {
     };
     let weighting = WeightingGeneration::Natural { taper: None };
     let team = WorkerTeam::new(2).expect("team");
-    let mut cache = MetalPassCache::new();
+    let mut cache = DevicePassCache::new();
     for (modes, with_model) in [(ModeSet::DATA_PSF, false), (ModeSet::DATA, true)] {
         let pass = MajorCyclePass {
             domains: std::slice::from_ref(&domain),
@@ -609,7 +611,7 @@ fn metal_pass_cache_reuses_backends_across_cycles_with_identical_results() {
             chunk_sets: 1,
         };
         let mut cached_img = Vec::new();
-        run_major_cycle_with_metal_cache(
+        run_major_cycle_with_device(
             &pass,
             &mut rows,
             &team,
@@ -619,13 +621,14 @@ fn metal_pass_cache_reuses_backends_across_cycles_with_identical_results() {
                 Ok(())
             },
             None,
+            Some(&casa_imaging_metal::MetalDriver),
             Some(&mut cache),
         )
         .expect("cached pass");
         assert!(!cache.is_empty());
         assert!(cache.admitted_bytes() > 0);
         let mut fresh_img = Vec::new();
-        run_major_cycle_with_metal_cache(
+        run_major_cycle_with_device(
             &pass,
             &mut rows,
             &team,
@@ -635,6 +638,7 @@ fn metal_pass_cache_reuses_backends_across_cycles_with_identical_results() {
                 Ok(())
             },
             None,
+            Some(&casa_imaging_metal::MetalDriver),
             None,
         )
         .expect("fresh pass");
@@ -698,7 +702,9 @@ fn metal_fused_linear_cube_restricts_waves_and_matches_cpu() {
                     Partition::Planes { owners: 2 }
                 },
             };
-            let run_one = |backend, rows: &mut Rows, cache: Option<&mut MetalPassCache>| {
+            let run_one = |backend,
+                           rows: &mut Rows,
+                           cache: Option<&mut DevicePassCache<casa_imaging_metal::MetalDriver>>| {
                 let pass = MajorCyclePass {
                     domains: std::slice::from_ref(&domain),
                     weighting: &WeightingGeneration::Natural { taper: None },
@@ -717,7 +723,7 @@ fn metal_fused_linear_cube_restricts_waves_and_matches_cpu() {
                 };
                 let mut joined: Option<casa_imaging_operator::NormalImages> = None;
                 rows.restricted.clear();
-                run_major_cycle_with_metal_cache(
+                run_major_cycle_with_device(
                     &pass,
                     rows,
                     &WorkerTeam::new(2).expect("team"),
@@ -730,6 +736,7 @@ fn metal_fused_linear_cube_restricts_waves_and_matches_cpu() {
                         Ok(())
                     },
                     None,
+                    Some(&casa_imaging_metal::MetalDriver),
                     cache,
                 )
                 .expect("linear cube pass");
@@ -740,7 +747,7 @@ fn metal_fused_linear_cube_restricts_waves_and_matches_cpu() {
                 cpu_restrict.iter().all(|&r| !r),
                 "{label} CPU native residual reads whole rows"
             );
-            let mut cache = MetalPassCache::new();
+            let mut cache = DevicePassCache::new();
             let (metal_img, metal_restrict) =
                 run_one(BackendChoice::Metal, &mut rows, Some(&mut cache));
             assert!(
@@ -846,7 +853,7 @@ fn metal_linear_cube_fallbacks_preserve_native_residual() {
             };
             let mut images = Vec::new();
             rows.restricted.clear();
-            run_major_cycle_with_metal_cache(
+            run_major_cycle_with_device(
                 &pass,
                 rows,
                 &WorkerTeam::new(2).expect("team"),
@@ -856,6 +863,7 @@ fn metal_linear_cube_fallbacks_preserve_native_residual() {
                     Ok(())
                 },
                 writes_predictions.then_some(&mut sink),
+                Some(&casa_imaging_metal::MetalDriver),
                 None,
             )
             .expect("fallback pass");
@@ -992,13 +1000,14 @@ fn metal_direct_savemodel_filled_cache_and_edge_rows_avoid_cpu_fallback() {
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
         };
-        run_major_cycle_with_metal_cache(
+        run_major_cycle_with_device(
             &mc1,
             &mut rows,
             &team,
             &Cancel::new(),
             &mut |_, _| Ok(()),
             None,
+            Some(&casa_imaging_metal::MetalDriver),
             None,
         )
         .expect("mc1");
@@ -1017,7 +1026,7 @@ fn metal_direct_savemodel_filled_cache_and_edge_rows_avoid_cpu_fallback() {
             write: &mut write,
         };
         let mut images = Vec::new();
-        let summary = run_major_cycle_with_metal_cache(
+        let summary = run_major_cycle_with_device(
             &mc2,
             &mut rows,
             &team,
@@ -1027,6 +1036,7 @@ fn metal_direct_savemodel_filled_cache_and_edge_rows_avoid_cpu_fallback() {
                 Ok(())
             },
             Some(&mut sink),
+            Some(&casa_imaging_metal::MetalDriver),
             None,
         )
         .expect("mc2");
@@ -1122,7 +1132,7 @@ fn metal_nearest_savemodel_parallel_missed_rows_matches_cpu() {
             write: &mut write,
         };
         let mut images = Vec::new();
-        let summary = run_major_cycle_with_metal_cache(
+        let summary = run_major_cycle_with_device(
             &pass,
             &mut rows,
             &team,
@@ -1132,6 +1142,7 @@ fn metal_nearest_savemodel_parallel_missed_rows_matches_cpu() {
                 Ok(())
             },
             Some(&mut sink),
+            Some(&casa_imaging_metal::MetalDriver),
             None,
         )
         .expect("nearest savemodel");

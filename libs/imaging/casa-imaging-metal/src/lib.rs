@@ -35,15 +35,20 @@ mod backend;
 mod device;
 #[cfg(all(target_os = "macos", not(coverage)))]
 mod dirty;
+mod driver;
 #[cfg(all(target_os = "macos", not(coverage)))]
 mod records;
 mod svd_budget;
 #[cfg(not(all(target_os = "macos", not(coverage))))]
 mod unavailable;
 
-use casa_imaging_operator::{AccumulatorLayout, ConvolutionFunctionSet};
+use casa_imaging_operator::{AccumulatorLayout, ConvolutionFunctionSet, DeviceCapabilities};
+pub use casa_imaging_operator::{DEVICE_STAGE_TIMING as METAL_STAGE_TIMING, LinearCubePair};
 
-pub use svd_budget::{svd22_extra_bytes, svd22_model_extra_bytes};
+pub use driver::MetalDriver;
+pub use svd_budget::{
+    svd22_extra_bytes, svd22_extra_bytes_for, svd22_model_extra_bytes, svd22_model_extra_bytes_for,
+};
 
 #[cfg(all(target_os = "macos", not(coverage)))]
 pub use backend::{
@@ -57,114 +62,6 @@ pub use unavailable::{
     CommandToken, DeviceKernels, DirectFillScratch, DirectFillWork, DirectRingFiller, DirectSlice,
     MetalBackend, MetalTuning, ParallelFor, uv_tile_order_max_bytes,
 };
-
-/// Two pre-scaled output-plane forward gathers for one placed sample of a
-/// fused linear-cube residual pass ([`MetalBackend::linear_cube_residual`]).
-///
-/// Packed to 32 bytes: `freq_delta` stores `ν_p / ν_sample - 1.0` in `f32`
-/// (preserving `u * (1.0 + f64::from(delta))` accuracy), `plane` uses
-/// `u16::MAX` ([`Self::UNUSED_PLANE`]) for unused legs, and `cf_group` packs
-/// `CfKey::group` in bits `0..15` with `prediction_w_positive` in bit `15`
-/// ([`Self::W_POSITIVE_FLAG`]) for kernel sets where `cube == 0` and
-/// `w_plane == 0`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LinearCubePair {
-    /// `ν_p / ν_sample − 1.0` (`axis.centre_hz(plane) / sample_hz − 1.0`) for each leg.
-    pub freq_delta: [f32; 2],
-    /// Complex factor `β_p · e^{i(φ_sample − φ_p)}` (`[re, im]`) for each leg.
-    pub alpha: [[f32; 2]; 2],
-    /// Output-plane index on the operator's spectral axis
-    /// ([`Self::UNUSED_PLANE`] when unused).
-    pub plane: [u16; 2],
-    /// Forward convolution-function group (`bits 0..15`) and
-    /// `prediction_w_positive` ([`Self::W_POSITIVE_FLAG`], bit `15`).
-    pub cf_group: [u16; 2],
-}
-
-impl Default for LinearCubePair {
-    fn default() -> Self {
-        Self {
-            freq_delta: [0.0; 2],
-            alpha: [[0.0; 2]; 2],
-            plane: [Self::UNUSED_PLANE; 2],
-            cf_group: [0; 2],
-        }
-    }
-}
-
-impl LinearCubePair {
-    /// Sentinel value stored in [`Self::plane`] for an unused leg.
-    pub const UNUSED_PLANE: u16 = u16::MAX;
-    /// Bit 15 in [`Self::cf_group`] carrying `prediction_w_positive`.
-    pub const W_POSITIVE_FLAG: u16 = 0x8000;
-    /// Mask extracting `CfKey::group` from [`Self::cf_group`].
-    pub const CF_GROUP_MASK: u16 = 0x7fff;
-
-    /// Pack one leg if `plane < u16::MAX` and `cf` fits the 15-bit group field
-    /// with `cube == 0 && w_plane == 0`.
-    #[must_use]
-    pub const fn pack_leg(
-        plane: u32,
-        freq_scale: f64,
-        alpha: [f32; 2],
-        cf: casa_imaging_operator::CfKey,
-        w_positive: bool,
-    ) -> Option<(f32, [f32; 2], u16, u16)> {
-        if plane >= Self::UNUSED_PLANE as u32
-            || cf.cube != 0
-            || cf.w_plane != 0
-            || cf.group > Self::CF_GROUP_MASK
-        {
-            return None;
-        }
-        let delta = (freq_scale - 1.0) as f32;
-        let cf_word = cf.group | if w_positive { Self::W_POSITIVE_FLAG } else { 0 };
-        Some((delta, alpha, plane as u16, cf_word))
-    }
-
-    /// Output-plane index for `leg`, or [`casa_imaging_operator::NO_CELL`] if unused.
-    #[must_use]
-    pub const fn plane_index(self, leg: usize) -> u32 {
-        let p = self.plane[leg];
-        if p == Self::UNUSED_PLANE {
-            casa_imaging_operator::NO_CELL
-        } else {
-            p as u32
-        }
-    }
-
-    /// Forward convolution-function key reconstructed for `leg`.
-    #[must_use]
-    pub const fn cf_key(self, leg: usize) -> casa_imaging_operator::CfKey {
-        casa_imaging_operator::CfKey::new(self.cf_group[leg] & Self::CF_GROUP_MASK, 0)
-    }
-
-    /// Whether `leg` predicts with `w > 0`.
-    #[must_use]
-    pub const fn w_positive(self, leg: usize) -> bool {
-        (self.cf_group[leg] & Self::W_POSITIVE_FLAG) != 0
-    }
-
-    /// Reconstructed `ν_p / ν_sample` scale factor in `f64` for `leg`.
-    #[must_use]
-    pub fn freq_scale(self, leg: usize) -> f64 {
-        1.0 + f64::from(self.freq_delta[leg])
-    }
-}
-
-const _: () = assert!(size_of::<LinearCubePair>() == 32);
-
-/// The `tracing` target of the event a backend made with stage timing logs
-/// when it drops: its dispatches, samples and sub-blocks, the kernel cells
-/// it uploaded, the host's preparation time and its waits for the device,
-/// and the device's time on its commands (summed, and the span from the
-/// first start to the last end). The copy timer covers gridding inputs
-/// written to shared buffers within preparation. Work and rounding-loss
-/// fold commands partition GPU time. The wait timer overlaps GPU time.
-/// A pass also logs, once per wave, its
-/// source stream: the producer's fill time and the pass's waits for it.
-pub const METAL_STAGE_TIMING: &str = "casa_imaging::metal_stage_timing";
 
 /// Ring slots of one backend: the host prepares one while the device runs
 /// the others. Twice the sub-blocks of one apply ([`SPLIT`]), so that an
@@ -212,6 +109,10 @@ pub const fn accumulator_extra_bytes(cells: u64) -> u64 {
 
 /// Side length in cells of one dirty-tracking tile for compensated `fold_grid`.
 pub(crate) const FOLD_TILE_SIDE: usize = 128;
+
+/// Max `num_blocks` kept in a flat `Vec` inside `BlockBounds` before switching
+/// to a sparse map for large cubes.
+pub(crate) const DENSE_BOUNDS_LIMIT: usize = 1024;
 
 /// Host bytes retained by one backend to track per-plane dirty bounds,
 /// `128×128` tile-dirty bitsets, and per-block `ever_tile_bits` for sparse
@@ -304,16 +205,23 @@ const fn buffer_bytes(bytes: usize) -> usize {
     if bytes > 16 { bytes } else { 16 }
 }
 
+/// Hardware capabilities of this host's qualifying Metal device, or `None`
+/// when no Metal 3 unified-memory device is present.
+#[must_use]
+pub fn capabilities() -> Option<DeviceCapabilities> {
+    #[cfg(all(target_os = "macos", not(coverage)))]
+    {
+        device::Device::probe_capabilities()
+    }
+    #[cfg(not(all(target_os = "macos", not(coverage))))]
+    {
+        None
+    }
+}
+
 /// Whether this host has a Metal device the backend can use: Metal 3 with
 /// memory shared with the host.
 #[must_use]
 pub fn available() -> bool {
-    #[cfg(all(target_os = "macos", not(coverage)))]
-    {
-        device::Device::present()
-    }
-    #[cfg(not(all(target_os = "macos", not(coverage))))]
-    {
-        false
-    }
+    capabilities().is_some()
 }

@@ -17,7 +17,7 @@ use casa_imaging_runtime::pass::{
     BackendChoice, BlockShape, BoundedSource, CHUNK_PLACEMENTS, Cancel, DomainProjection,
     MajorCyclePass, ModelPreparation, NativeBlock, NativeRowHeader, Partition, PassDomain,
     PassError, PassSummary, Residency, RowAddress, SampleContent, SourceError, WeightCache,
-    WorkerTeam, run_major_cycle,
+    WorkerTeam, run_major_cycle_with_device,
 };
 use ndarray::Array2;
 use num_complex::Complex32;
@@ -791,7 +791,7 @@ pub fn try_run_on(
         chunk_sets: run.chunk_sets,
     };
     let mut joined: Vec<Option<NormalImages>> = (0..domains.len()).map(|_| None).collect();
-    let summary = run_major_cycle(
+    let summary = run_major_cycle_with_device(
         &pass,
         source,
         team,
@@ -810,6 +810,8 @@ pub fn try_run_on(
             }
             Ok(())
         },
+        None,
+        Some(&casa_imaging_metal::MetalDriver),
         None,
     )?;
     Ok((

@@ -31,6 +31,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError, RwLock};
 
+use casa_imaging_operator::{DeviceDriver, NoDeviceDriver};
+
 use super::{Chunk, Owner, Subtract, Wave};
 use crate::pass::{
     BoundedSource, Cancel, MajorCyclePass, PassDomain, PassError, WorkerTeam, chunk_ranges, slices,
@@ -48,8 +50,8 @@ struct ChunkSet {
 
 /// One owner's lane: its accumulator, and the sets queued for it in
 /// placement order with whether a task is draining them.
-struct Lane {
-    owner: Mutex<Owner>,
+struct Lane<D: DeviceDriver> {
+    owner: Mutex<Owner<D>>,
     queue: Mutex<(VecDeque<usize>, bool)>,
 }
 
@@ -59,14 +61,15 @@ struct Lane {
 pub(in crate::pass) const fn pipeline_bytes(sets: usize, owners: usize) -> u64 {
     const SYNC_LOCK_BYTES: usize = 256;
     (sets * (size_of::<ChunkSet>() + SYNC_LOCK_BYTES)
-        + owners * (size_of::<Lane>() + SYNC_LOCK_BYTES + sets * size_of::<usize>())
+        + owners
+            * (size_of::<Lane<NoDeviceDriver>>() + SYNC_LOCK_BYTES + sets * size_of::<usize>())
         + 3 * SYNC_LOCK_BYTES) as u64
 }
 
 /// What a pipelined wave shares between its placer and its owners' tasks.
-struct Pipeline {
+struct Pipeline<D: DeviceDriver> {
     sets: Vec<ChunkSet>,
-    lanes: Vec<Lane>,
+    lanes: Vec<Lane<D>>,
     /// Signalled, under `released`, whenever a set comes free or the
     /// pipeline stops.
     released: Mutex<()>,
@@ -78,7 +81,7 @@ struct Pipeline {
     stopped: AtomicBool,
 }
 
-impl Pipeline {
+impl<D: DeviceDriver> Pipeline<D> {
     /// Record `error` unless an earlier one is recorded, and stop.
     fn fail(&self, error: PassError) {
         self.failure
@@ -125,12 +128,12 @@ impl Pipeline {
 
 /// Releases one owner's hold on a set when dropped, whether the owner
 /// accumulated it, skipped it, or unwound past it.
-struct Release<'a> {
-    pipeline: &'a Pipeline,
+struct Release<'a, D: DeviceDriver> {
+    pipeline: &'a Pipeline<D>,
     set: usize,
 }
 
-impl Drop for Release<'_> {
+impl<D: DeviceDriver> Drop for Release<'_, D> {
     fn drop(&mut self) {
         if std::thread::panicking() {
             self.pipeline.fail(PassError::OwnerPanicked);
@@ -164,7 +167,7 @@ struct Accumulation<'a> {
 /// accumulating fails the pipeline with [`PassError::OwnerPanicked`] and
 /// does not end the task, so the lane still releases every set queued
 /// behind it and the placer is never left waiting on one.
-fn drain(pipeline: &Pipeline, lane: usize, work: Accumulation<'_>) {
+fn drain<D: DeviceDriver>(pipeline: &Pipeline<D>, lane: usize, work: Accumulation<'_>) {
     loop {
         let set = {
             let mut queue = pipeline.lanes[lane]
@@ -209,7 +212,7 @@ fn drain(pipeline: &Pipeline, lane: usize, work: Accumulation<'_>) {
     }
 }
 
-impl Wave<'_, '_, '_> {
+impl<D: DeviceDriver> Wave<'_, '_, '_, D> {
     /// Whether this wave pipelines its owners over its sets of chunks: a
     /// pass that can ([`crate::pass::pipelines_owners`]) with more than one
     /// set, unless it hands its blocks to a visibility sink, which writes

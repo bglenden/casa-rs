@@ -23,7 +23,6 @@ workspace = true
 casa-core.workspace = true
 tracing.workspace = true
 casa-imaging-deconvolution.workspace = true
-casa-imaging-metal.workspace = true
 casa-imaging-model.workspace = true
 casa-imaging-operator.workspace = true
 casa-imaging-products.workspace = true
@@ -40,6 +39,8 @@ tempfile = "3"
 thiserror.workspace = true
 
 [dev-dependencies]
+casa-imaging-metal.workspace = true
+casa-numerics.workspace = true
 ndarray.workspace = true
 
 [[test]]

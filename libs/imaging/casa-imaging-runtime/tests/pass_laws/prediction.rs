@@ -34,12 +34,13 @@ fn predict(
     block_rows: usize,
 ) -> Vec<Complex32> {
     let team = WorkerTeam::new(workers).expect("team");
-    let mut predictor = BlockPredictor::new(
+    let mut predictor = BlockPredictor::new_with_device(
         domains,
         backend,
         prediction_shape(rows, BLOCK_ROWS),
         workers,
         false,
+        Some(&casa_imaging_metal::MetalDriver),
     )
     .expect("predictor");
     let cells = rows.frequencies.len() * 2;

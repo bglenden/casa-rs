@@ -542,6 +542,7 @@ dependencies = [
  "casa-imaging-products",
  "casa-lattices",
  "casa-ms",
+ "casa-numerics",
  "casa-tables",
  "fs2",
  "libc",

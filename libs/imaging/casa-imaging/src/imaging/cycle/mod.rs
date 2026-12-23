@@ -22,10 +22,10 @@ use casa_imaging_products::{
     AnalyticPrimaryBeam, FacetSumWeights, MinorCycleImageResponse, VisibilityProductCompletion,
 };
 use casa_imaging_runtime::pass::{
-    BackendChoice, BoundedSource, CHUNK_PLACEMENTS, Cancel, CubeWeightStore, MajorCyclePass,
-    MeasuredRowWork, MetalPassCache, MetalSvdAdmission, ModelPreparation, PassError, PassSummary,
+    BackendChoice, BoundedSource, CHUNK_PLACEMENTS, Cancel, CubeWeightStore, DevicePassCache,
+    MajorCyclePass, MeasuredRowWork, MetalSvdAdmission, ModelPreparation, PassError, PassSummary,
     Residency, VisibilitySink, WaveDemand, WorkerTeams, model_uses_half_plane, needs_row_work,
-    row_work_pass_bytes, run_major_cycle_with_metal_cache, run_row_work_pass,
+    row_work_pass_bytes, run_major_cycle_with_device, run_row_work_pass,
 };
 use casa_imaging_runtime::{
     Admitted, CubeState, Demand, Diagnostics, HostResources, MinorCycleOutcome, MinorCycleSetup,
@@ -231,10 +231,9 @@ struct Run<'a> {
     /// (#736), a pass that grids the weight image with its work on the
     /// centre row ([`casa_imaging_runtime::pass::ModeWork::weighed`]).
     row_work: Option<(MeasuredRowWork, Reservation)>,
-    /// Persistent Metal kernels and backends kept across major cycles of one
-    /// run with their admission charge (`MetalPassCache` drops before
-    /// `Reservation` by tuple drop order, #802).
-    metal_cache: Option<(MetalPassCache, Reservation)>,
+    /// Persistent GPU kernels and backends kept across major cycles with
+    /// their admission charge (cache drops before `Reservation`, #802).
+    metal_cache: Option<(DevicePassCache<crate::DefaultDeviceDriver>, Reservation)>,
     /// Whether the pass just reconciled should keep [`Self::metal_cache`]
     /// alive into the next cycle (true on non-final Metal passes).
     keep_metal_cache: bool,
@@ -1056,6 +1055,8 @@ impl<'a> Run<'a> {
             native_spacing_hz: self.native_spacing_hz,
             workers,
             backend: self.backend,
+            device: (self.backend == BackendChoice::Metal)
+                .then_some(crate::default_device_driver() as _),
             block: self.source.maximum_block(),
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
@@ -1166,7 +1167,7 @@ impl<'a> Run<'a> {
 
     /// Keep the first pass's gridding work by anchor row, and the work in
     /// each mode a row-work pass measured, for the passes' strips
-    /// ([`Partition::regions_balanced`]), charged before it is kept. Every
+    /// (`Partition::regions_balanced`), charged before it is kept. Every
     /// pass places the same samples, so one histogram serves the run.
     /// Without a region-split domain, or without room, the later passes
     /// keep strips of equal height.
@@ -1289,10 +1290,10 @@ impl<'a> Run<'a> {
         });
         let compute_team = self.teams.compute();
         if self.backend == BackendChoice::Metal && self.metal_cache.is_none() {
-            self.metal_cache = Some((MetalPassCache::new(), Reservation::none()));
+            self.metal_cache = Some((DevicePassCache::new(), Reservation::none()));
         }
         let mut metal_cache_slot = self.metal_cache.take();
-        let result = run_major_cycle_with_metal_cache(
+        let result = run_major_cycle_with_device(
             &pass,
             self.source.as_mut(),
             team,
@@ -1343,6 +1344,7 @@ impl<'a> Run<'a> {
                 }
             },
             sink.as_mut(),
+            (self.backend == BackendChoice::Metal).then_some(crate::default_device_driver()),
             metal_cache_slot.as_mut().map(|(cache, _)| cache),
         );
         self.metal_cache = metal_cache_slot;
@@ -1354,13 +1356,13 @@ impl<'a> Run<'a> {
 /// inside a quarter of `headroom`, fits inside `pass`, and leaves enough bytes
 /// across `retained_memory + pass.memory()` to cover `resident` (#497).
 fn retain_metal_cache(
-    cache: MetalPassCache,
+    cache: DevicePassCache<crate::DefaultDeviceDriver>,
     keep: bool,
     pass: &mut Reservation,
     retained_memory: u64,
     resident: u64,
     headroom: u64,
-) -> Option<(MetalPassCache, Reservation)> {
+) -> Option<(DevicePassCache<crate::DefaultDeviceDriver>, Reservation)> {
     let charge = split_metal_cache_charge(
         keep,
         !cache.is_empty(),
@@ -1417,7 +1419,7 @@ mod tests {
 
     #[test]
     fn retain_metal_cache_guard_never_drops_below_resident() {
-        let host = HostResources::detect().expect("host");
+        let host = crate::detect_host().expect("host");
         let policy = ResourcePolicy::Balanced;
         let admit_bytes = |bytes: u64| {
             casa_imaging_runtime::OwnerBytes {

@@ -20,8 +20,6 @@ pub(super) use crate::svd_budget::{SVD22_HI_HASH_BYTES, SVD22_HI_HASH_SLOTS};
 const TAPS: usize = SPHEROIDAL_SUPPORT as usize;
 const TWO_POW_32_F64: f64 = 4_294_967_296.0;
 
-/// Byte cap for lazy promotion to a dense `hi` buffer (`8.0 GiB`, matching M15 W1).
-pub(super) const SVD22_DENSE_HI_TOTAL_CAP: u64 = 8 * 1024 * 1024 * 1024;
 /// Promote sparse `hi_hash` to dense `hi` at 50% load when memory caps allow.
 pub(super) const SVD22_HI_PROMOTE_SLOTS: usize = SVD22_HI_HASH_SLOTS / 2;
 
@@ -192,7 +190,8 @@ pub(super) fn try_promote_to_dense(
         .saturating_add(SVD22_TABLES_BYTES)
         .saturating_add(active_model_bytes);
     let over_admitted = svd_budget.is_some_and(|budget| peak_with_dense > budget);
-    if total_bytes > SVD22_DENSE_HI_TOTAL_CAP || lo_bytes > max_buf || over_ws || over_admitted {
+    let dense_cap = device.capabilities.svd_memory_caps().dense_hi_total_cap;
+    if total_bytes > dense_cap || lo_bytes > max_buf || over_ws || over_admitted {
         tracing::info!(
             kind = ?svd_state.kind,
             planes = dims.planes,

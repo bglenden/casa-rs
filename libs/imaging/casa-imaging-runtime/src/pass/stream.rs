@@ -39,7 +39,7 @@ pub(super) const fn bytes_for_layout(layout: CompactBlockLayout) -> u64 {
 /// queue of free blocks, before the consumer reads the failure.
 ///
 /// With `timing` it logs one event under
-/// [`casa_imaging_metal::METAL_STAGE_TIMING`] when the stream ends: the
+/// [`casa_imaging_operator::DEVICE_STAGE_TIMING`] when the stream ends: the
 /// blocks, the stream's seconds, the producer's time filling and ordering
 /// blocks, the consumer's time in `consume`, and how long the consumer
 /// waited for a filled block, which says whether reading the source is on
@@ -160,7 +160,7 @@ pub(super) fn stream_blocks_owned(
         let filling = producer.join().map_err(|_| PassError::ProducerPanicked)?;
         if timing {
             tracing::info!(
-                target: casa_imaging_metal::METAL_STAGE_TIMING,
+                target: casa_imaging_operator::DEVICE_STAGE_TIMING,
                 blocks,
                 seconds = started.elapsed().as_secs_f64(),
                 fill_seconds = filling.as_secs_f64(),

@@ -31,9 +31,10 @@ mod weights;
 
 pub use casa_core::cancellation::Cancellation as Cancel;
 use casa_imaging_operator::{
-    DensityGrid, DensityGridShape, GridAccumulator, MeasurementOperator, ModeSet, NormalImages,
-    OperatorError, PlacedRow, PlaneRange, PredictionScratch, PreparedModelGrids, SampleBuffer,
-    SpectralResampler, WeightingGeneration,
+    DensityGrid, DensityGridShape, DeviceAccounting, DeviceDriver, GridAccumulator,
+    MeasurementOperator, ModeSet, NoDeviceDriver, NormalImages, OperatorError, PlacedRow,
+    PlaneRange, PredictionScratch, PreparedModelGrids, SampleBuffer, SpectralResampler,
+    WeightingGeneration,
 };
 
 /// Whether `backend` prepares and degrids Hermitian half-plane model grids for `operator`.
@@ -45,7 +46,10 @@ pub fn model_uses_half_plane(operator: &MeasurementOperator, backend: BackendCho
 pub use block::{
     BlockShape, CompactBlockLayout, DomainProjection, NativeBlock, NativeRowHeader, RowAddress,
 };
-pub use casa_imaging_metal::{MetalNoiseRow, MetalNoiseTerm};
+pub use casa_imaging_operator::{
+    DeviceNoiseRow, DeviceNoiseRow as MetalNoiseRow, DeviceNoiseTerm,
+    DeviceNoiseTerm as MetalNoiseTerm,
+};
 pub use compact::{CompactBlockPayload, CompactWeights, WeightPlan, pack_bits};
 pub use cube_weights::{
     CubeDensityRule, CubeWeightBacking, CubeWeightStore, per_field_cube_weight_pass_bytes,
@@ -59,7 +63,7 @@ pub use row_work::{
     MeasuredRowWork, ModeWork, needs_row_work, row_work_pass_bytes, run_row_work_pass,
 };
 pub use team::{WORKER_STACK_BYTES, WorkerTeam, WorkerTeams};
-pub use wave::MetalPassCache;
+pub use wave::DevicePassCache;
 pub use weights::WeightCache;
 
 use stream::stream_blocks;
@@ -263,7 +267,8 @@ pub enum BackendChoice {
     /// [`casa_imaging_operator::CpuBackend`].
     #[default]
     Cpu,
-    /// [`casa_imaging_metal::MetalBackend`].
+    /// GPU backend implementing [`casa_imaging_operator::DeviceGridBackend`]
+    /// (Metal in production via `casa-imaging`, or any custom [`DeviceDriver`]).
     Metal,
 }
 
@@ -329,8 +334,7 @@ impl MajorCyclePass<'_> {
 /// domain split among region owners, whose accumulation reads only its
 /// chunks and the pass's prepared model. A pass that forms residuals at
 /// native channels reads each block's predictions as it accumulates, and a
-/// Metal owner already overlaps its grid work with the next slice's
-/// placement ([`casa_imaging_metal::MetalBackend::with_deferred_grid_completion`]).
+/// GPU owner already overlaps its grid work with the next slice's placement.
 fn pipelines_owners(domains: &[PassDomain<'_>], backend: BackendChoice, with_model: bool) -> bool {
     backend == BackendChoice::Cpu
         && matches!(domains, [domain] if domain.partition.splits_rows())
@@ -400,9 +404,12 @@ pub struct PassSummary {
     pub row_work: Vec<Option<Vec<u64>>>,
 }
 
-/// Run `pass`, handing each wave's normal images of each domain to
+/// Run `pass` on the CPU, handing each wave's normal images of each domain to
 /// `images` (domain, images) in plane order and, on a final pass that
 /// writes visibilities, every block to `visibilities`.
+///
+/// For GPU execution (`BackendChoice::Metal`), call
+/// [`run_major_cycle_with_device`] with a concrete [`DeviceDriver`].
 pub fn run_major_cycle(
     pass: &MajorCyclePass<'_>,
     source: &mut dyn BoundedSource,
@@ -411,19 +418,31 @@ pub fn run_major_cycle(
     images: &mut dyn FnMut(usize, NormalImages) -> Result<(), PassError>,
     visibilities: Option<&mut VisibilitySink<'_>>,
 ) -> Result<PassSummary, PassError> {
-    run_major_cycle_with_metal_cache(pass, source, team, cancel, images, visibilities, None)
+    run_major_cycle_with_device::<NoDeviceDriver>(
+        pass,
+        source,
+        team,
+        cancel,
+        images,
+        visibilities,
+        None,
+        None,
+    )
 }
 
-/// As [`run_major_cycle`], reusing Metal kernels and backends in `metal_cache`
-/// across waves and across major cycles of one imaging run (#802).
-pub fn run_major_cycle_with_metal_cache(
+/// As [`run_major_cycle`], wired to a concrete GPU [`DeviceDriver`] and
+/// optional [`DevicePassCache`] reusing device kernels and backends across
+/// waves and major cycles of one imaging run (#802).
+#[allow(clippy::too_many_arguments)]
+pub fn run_major_cycle_with_device<D: DeviceDriver>(
     pass: &MajorCyclePass<'_>,
     source: &mut dyn BoundedSource,
     team: &WorkerTeam,
     cancel: &Cancel,
     images: &mut dyn FnMut(usize, NormalImages) -> Result<(), PassError>,
     mut visibilities: Option<&mut VisibilitySink<'_>>,
-    mut metal_cache: Option<&mut MetalPassCache>,
+    driver: Option<&D>,
+    mut device_cache: Option<&mut DevicePassCache<D>>,
 ) -> Result<PassSummary, PassError> {
     if visibilities.is_some() && pass.residency != Residency::All {
         return Err(PassError::VisibilityWriteWaves);
@@ -458,12 +477,13 @@ pub fn run_major_cycle_with_metal_cache(
     let restrict = fused_linear_metal || !pass.whole_rows();
     // Reuse native predictions already computed for `VisibilitySink` instead
     // of degridding the model a second time in `Work::ResidualGrid`, unless
-    // single-pass Metal `predict_and_grid_residual` or fused 2-plane Metal
+    // single-pass device `predict_and_grid_residual` or fused 2-plane device
     // `linear_cube_residual` handles it directly.
     let native_residuals = !direct_metal_savemodel
         && !fused_linear_metal
         && (pass.native_residuals() || (pass.model.is_some() && sink_predictions));
     let max_block = source.maximum_block();
+    let accounting = driver.map(|d| d as &dyn DeviceAccounting);
     let mut summary = PassSummary::default();
     for planes in pass.residency.waves(total) {
         let direct_fill_skip_reason = wave::direct_fill_skip_reason(
@@ -476,6 +496,7 @@ pub fn run_major_cycle_with_metal_cache(
             sink_predictions,
             fused_linear_metal,
             max_block,
+            accounting,
         );
         source
             .begin(planes, restrict, SampleContent::Visibilities)
@@ -505,7 +526,8 @@ pub fn run_major_cycle_with_metal_cache(
             direct_metal_savemodel,
             fused_linear_metal,
             direct_fill_skip_reason,
-            metal_cache.as_deref_mut(),
+            driver,
+            device_cache.as_deref_mut(),
             max_block,
             team.workers(),
         )?
@@ -536,10 +558,10 @@ pub fn run_major_cycle_with_metal_cache(
                 }
             }
         }
-        let gridded = wave.finish_gridding(team, metal_cache.as_deref_mut())?;
+        let gridded = wave.finish_gridding(team, device_cache.as_deref_mut())?;
         drop(models);
         for (domain, domain_images) in gridded
-            .finish(team, metal_cache.as_deref_mut())?
+            .finish(team, driver, device_cache.as_deref_mut())?
             .into_iter()
             .enumerate()
         {

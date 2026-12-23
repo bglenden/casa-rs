@@ -319,8 +319,45 @@ impl PartialEq for GridStorage {
     }
 }
 
-/// `f32` cells in memory another allocator owns: a buffer a device and the
-/// host share.
+/// Non-mappable discrete-GPU grid buffer backing [`DeviceCells::new_staged`].
+///
+/// The host cannot dereference discrete VRAM directly; [`DeviceCells::cells`]
+/// runs [`Self::download_to_host`] into a host mirror once deferred GPU work
+/// completes, and `DeviceCells::clear` invokes [`Self::clear_device`].
+///
+/// Justified by imaging code rule 7 in `docs/architecture.md`: separates
+/// non-mappable discrete GPU memory (CUDA/Vulkan/mock) behind the
+/// `casa-imaging-operator` seam alongside unified-memory [`DeviceCells::new`].
+pub trait StagedDeviceCells: std::any::Any + Send + Sync {
+    /// Downcast handle for the owning backend ([`DeviceCells::owner`]).
+    fn as_any(&self) -> &(dyn std::any::Any + Send + Sync);
+    /// Transfer `dst.len()` complex cells from device VRAM into host `dst`
+    /// after deferred GPU work has completed.
+    fn download_to_host(&self, dst: &mut [Complex32]);
+    /// Zero the device VRAM allocation (and any trailing accumulation scratch).
+    fn clear_device(&self);
+}
+
+enum DeviceCellsBacking {
+    /// Coherent unified / host-mapped memory (zero-copy direct pointer, e.g.
+    /// Apple Silicon Metal `StorageModeShared`).
+    Mapped {
+        cells: std::ptr::NonNull<Complex32>,
+        clear_len: usize,
+        owner: Box<dyn std::any::Any + Send + Sync>,
+    },
+    /// Non-mappable discrete device VRAM requiring explicit device→host DMA
+    /// staging into `host_mirror` on host reads.
+    Staged {
+        staged: Box<dyn StagedDeviceCells>,
+        host_mirror: std::cell::UnsafeCell<Vec<Complex32>>,
+        mirror_valid: std::sync::atomic::AtomicBool,
+    },
+}
+
+/// `f32` cells in memory a device allocator owns: either host-mapped unified
+/// memory ([`Self::new`], zero-copy on Apple Silicon) or non-mappable discrete
+/// device VRAM ([`Self::new_staged`], staged into a host mirror on read).
 ///
 /// A device backend dispatches against these cells only while it holds the
 /// accumulator in [`GridBackend::apply`](crate::GridBackend::apply). Work it
@@ -330,28 +367,27 @@ impl PartialEq for GridStorage {
 /// still writing. The owner keeps the memory alive and is dropped with the
 /// cells; a backend reads it back with [`DeviceCells::owner`].
 pub struct DeviceCells {
-    cells: std::ptr::NonNull<Complex32>,
     len: usize,
-    clear_len: usize,
-    owner: Box<dyn std::any::Any + Send + Sync>,
-    /// Waits for device work that may still write the cells.
+    backing: DeviceCellsBacking,
+    /// Waits for device work that may still write the cells (and serializes
+    /// lazy device→host mirror downloads for staged discrete buffers).
     pending: std::sync::Mutex<Option<DeferredWork>>,
 }
 
 /// Blocks until device work that writes a [`DeviceCells`] is done.
 pub type DeferredWork = Box<dyn FnOnce() + Send>;
 
-// SAFETY: the cells are plain `f32` pairs reached only through `&self` or
-// `&mut self` of this value after any deferred device work is done (see
-// `new`), and the owner and the pending wait are themselves `Send`.
+// SAFETY: `Mapped` cells are plain `f32` pairs reached only after deferred
+// device work completes; `Staged` populates `host_mirror` exclusively under
+// `pending` mutex before exposing shared slices, and invalidates it only when
+// the backend holds exclusive access (`&mut` or `defer` contract).
 unsafe impl Send for DeviceCells {}
-// SAFETY: as for `Send`: shared access only reads, and the pending wait is
-// behind a mutex held until the wait returns, so a reader on any thread
-// reaches the cells only after the device's work is done.
+// SAFETY: as for `Send`: concurrent shared readers serialize through `pending`
+// until `settle()` completes (and `mirror_valid` is true for `Staged`).
 unsafe impl Sync for DeviceCells {}
 
 impl DeviceCells {
-    /// Cells at `cells`, kept alive by `owner`.
+    /// Host-mapped unified-memory cells at `cells`, kept alive by `owner`.
     ///
     /// # Safety
     ///
@@ -371,12 +407,37 @@ impl DeviceCells {
     ) -> Self {
         assert!(clear_len >= len, "clear span includes exposed device cells");
         Self {
-            cells,
             len,
-            clear_len,
-            owner,
+            backing: DeviceCellsBacking::Mapped {
+                cells,
+                clear_len,
+                owner,
+            },
             pending: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Non-mappable discrete-GPU cells backed by `staged` VRAM storage; host
+    /// reads invoke [`StagedDeviceCells::download_to_host`] lazily after any
+    /// deferred GPU work finishes.
+    #[must_use]
+    pub fn new_staged(len: usize, staged: Box<dyn StagedDeviceCells>) -> Self {
+        Self {
+            len,
+            backing: DeviceCellsBacking::Staged {
+                staged,
+                host_mirror: std::cell::UnsafeCell::new(Vec::new()),
+                mirror_valid: std::sync::atomic::AtomicBool::new(false),
+            },
+            pending: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Whether these cells are directly host-mapped (`true` for unified memory,
+    /// `false` for non-mappable staged discrete VRAM).
+    #[must_use]
+    pub const fn is_mapped(&self) -> bool {
+        matches!(self.backing, DeviceCellsBacking::Mapped { .. })
     }
 
     /// Record device work that may still write the cells: `wait` blocks
@@ -402,15 +463,43 @@ impl DeviceCells {
     /// commit order gives this by waiting for the last of them). The device
     /// may write the cells afterwards only in work a later call records.
     pub unsafe fn defer(&self, wait: DeferredWork) {
-        *self.pending() = Some(wait);
+        let mut pending = self.pending();
+        if let DeviceCellsBacking::Staged { mirror_valid, .. } = &self.backing {
+            mirror_valid.store(false, std::sync::atomic::Ordering::Release);
+        }
+        *pending = Some(wait);
     }
 
-    /// Wait for any deferred device work. The lock is held through the
-    /// wait, so a reader on another thread waits for it too.
+    /// Mark any cached host mirror of staged discrete VRAM stale after
+    /// synchronous device writes that did not record a deferred wait.
+    pub fn invalidate_host_mirror(&mut self) {
+        if let DeviceCellsBacking::Staged { mirror_valid, .. } = &self.backing {
+            mirror_valid.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    /// Wait for any deferred device work and, for staged discrete VRAM,
+    /// download into the host mirror if stale. The lock is held through both,
+    /// so concurrent readers wait until the mirror is ready.
     fn settle(&self) {
         let mut pending = self.pending();
         if let Some(wait) = pending.take() {
             wait();
+        }
+        if let DeviceCellsBacking::Staged {
+            staged,
+            host_mirror,
+            mirror_valid,
+        } = &self.backing
+            && !mirror_valid.load(std::sync::atomic::Ordering::Acquire)
+        {
+            // SAFETY: `pending` mutex serializes mirror initialization, and no
+            // host slice can exist before `mirror_valid` becomes `true` (or
+            // while a backend invalidates it under exclusive access).
+            let mirror = unsafe { &mut *host_mirror.get() };
+            mirror.resize(self.len, Complex32::default());
+            staged.download_to_host(&mut mirror[..self.len]);
+            mirror_valid.store(true, std::sync::atomic::Ordering::Release);
         }
     }
 
@@ -426,29 +515,68 @@ impl DeviceCells {
     #[must_use]
     pub fn cells(&self) -> &[Complex32] {
         self.settle();
-        // SAFETY: `new`'s contract; the device's work is done.
-        unsafe { std::slice::from_raw_parts(self.cells.as_ptr(), self.len) }
+        match &self.backing {
+            DeviceCellsBacking::Mapped { cells, .. } => {
+                // SAFETY: `new`'s contract; the device's work is done.
+                unsafe { std::slice::from_raw_parts(cells.as_ptr(), self.len) }
+            }
+            DeviceCellsBacking::Staged { host_mirror, .. } => {
+                // SAFETY: `settle()` populated `host_mirror` to `self.len` and
+                // set `mirror_valid = true`; no writer can mutate it while
+                // `&self` lives.
+                unsafe { &(&*host_mirror.get())[..self.len] }
+            }
+        }
     }
 
     /// The cells, mutably, once any deferred device work is done.
     pub fn cells_mut(&mut self) -> &mut [Complex32] {
         self.settle();
-        // SAFETY: `new`'s contract; `&mut self` is the only access and the
-        // device's work is done.
-        unsafe { std::slice::from_raw_parts_mut(self.cells.as_ptr(), self.len) }
+        match &mut self.backing {
+            DeviceCellsBacking::Mapped { cells, .. } => {
+                // SAFETY: `new`'s contract; `&mut self` is the only access and
+                // the device's work is done.
+                unsafe { std::slice::from_raw_parts_mut(cells.as_ptr(), self.len) }
+            }
+            DeviceCellsBacking::Staged { host_mirror, .. } => {
+                &mut host_mirror.get_mut()[..self.len]
+            }
+        }
     }
 
     fn clear(&mut self) {
-        self.settle();
-        // SAFETY: the constructor guarantees this full initialized span;
-        // exclusive access and settlement exclude host/device access.
-        unsafe { self.cells.as_ptr().write_bytes(0, self.clear_len) };
+        let mut pending = self.pending();
+        if let Some(wait) = pending.take() {
+            wait();
+        }
+        drop(pending);
+        match &mut self.backing {
+            DeviceCellsBacking::Mapped {
+                cells, clear_len, ..
+            } => {
+                // SAFETY: the constructor guarantees this full initialized span;
+                // exclusive access and settlement exclude host/device access.
+                unsafe { cells.as_ptr().write_bytes(0, *clear_len) };
+            }
+            DeviceCellsBacking::Staged {
+                staged,
+                host_mirror,
+                mirror_valid,
+            } => {
+                staged.clear_device();
+                host_mirror.get_mut().clear();
+                mirror_valid.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
     }
 
     /// The allocation that keeps the cells alive.
     #[must_use]
     pub fn owner(&self) -> &(dyn std::any::Any + Send + Sync) {
-        self.owner.as_ref()
+        match &self.backing {
+            DeviceCellsBacking::Mapped { owner, .. } => owner.as_ref(),
+            DeviceCellsBacking::Staged { staged, .. } => staged.as_any(),
+        }
     }
 }
 
@@ -995,6 +1123,9 @@ impl GridAccumulator {
     /// [`GridStorage::Device`] and adds `sumwt` on the host. `sumwt` is
     /// `None` when the accumulator does not sum weights.
     pub fn backend_parts(&mut self) -> (&AccumulatorLayout, &GridStorage, Option<&mut [f64]>) {
+        if let GridStorage::Device(cells) = &mut self.storage {
+            cells.invalidate_host_mirror();
+        }
         let sumwt = self.sums_weights.then_some(self.sumwt.as_mut_slice());
         (&self.layout, &self.storage, sumwt)
     }

@@ -82,7 +82,7 @@ pub(crate) const fn dense_cell_bytes(planes: usize, sampling: u16, half_support:
     (rows * rows * planes * (taps * size_of::<Complex32>() + size_of::<Complex64>())) as u64
 }
 
-/// Bytes the taps of [`dense_cell_from_quadrant`]'s cell and their tiles'
+/// Bytes the taps of `dense_cell_from_quadrant_fn`'s cell and their tiles'
 /// sums hold for `sampling` and `half_support` ([`DenseCell::bytes`]).
 pub(crate) const fn dense_cell_from_quadrant_bytes(sampling: u16, half_support: u16) -> u64 {
     let oversampling = if sampling == 1 { 2 } else { sampling };

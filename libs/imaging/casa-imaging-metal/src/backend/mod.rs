@@ -149,8 +149,7 @@ pub struct MetalBackend {
 #[derive(Clone)]
 pub struct CommandToken(Command);
 
-/// Host parallel loop callback: invokes `body(index)` for each `0..count`.
-pub type ParallelFor<'a> = &'a (dyn Fn(usize, &(dyn Fn(usize) + Sync)) + Sync);
+pub use casa_imaging_operator::ParallelFor;
 
 const KERNEL_COUNT: usize = 9;
 
@@ -236,7 +235,7 @@ impl MetalBackend {
             usage: Usage::default(),
             stage_timing,
             defer_grid: false,
-            tuning: MetalTuning::default(),
+            tuning: MetalTuning::from_capabilities(device.capabilities),
             svd_budget: None,
             active_svd_model_bytes: 0,
             svd_model_declined_for: None,
@@ -276,6 +275,18 @@ impl MetalBackend {
     pub fn with_deferred_grid_completion(mut self) -> Self {
         self.defer_grid = true;
         self
+    }
+
+    /// Hardware capabilities queried from the underlying Metal device.
+    #[must_use]
+    pub fn capabilities(&self) -> casa_imaging_operator::DeviceCapabilities {
+        self.device.capabilities
+    }
+
+    /// Active runtime specialization and UV-tiling parameters.
+    #[must_use]
+    pub fn tuning(&self) -> MetalTuning {
+        self.tuning
     }
 
     /// Override runtime specialization and UV-tiling knobs ([`MetalTuning`]).

@@ -448,9 +448,9 @@ impl Default for BlockStorage {
 /// One block of native rows sharing a channel and correlation layout,
 /// projected on every image domain of the pass.
 ///
-/// Storage is either [`BlockStorage::Owned`] (reusable compact mutable vectors
+/// Storage is either `BlockStorage::Owned` (reusable compact mutable vectors
 /// with deduplicated frequency spectra, 1-bit packed flags, and optional
-/// per-polarization weights) or [`BlockStorage::Shared`] (an O(1) zero-copy
+/// per-polarization weights) or `BlockStorage::Shared` (an O(1) zero-copy
 /// `Arc<CompactBlockPayload>` reference from the single-run visibility cache).
 #[derive(Clone, Debug, Default)]
 pub struct NativeBlock {

@@ -1238,7 +1238,7 @@ impl SpectralResampler {
     /// The value of a sample: its channel's, or the linear interpolation of
     /// a pair, which takes the single end at an end point as casacore
     /// `InterpolateArray1D` does, so the other channel's value (unchecked
-    /// there by [`sample_flagged`]) cannot reach the sample.
+    /// there by `sample_flagged`) cannot reach the sample.
     pub(super) fn value(
         &self,
         row: &NativeRow<'_>,

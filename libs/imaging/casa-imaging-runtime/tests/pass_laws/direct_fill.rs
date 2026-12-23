@@ -13,10 +13,10 @@ use casa_imaging_operator::{
     SpectralResampler, Spheroidal, WeightingGeneration,
 };
 use casa_imaging_runtime::pass::{
-    BackendChoice, BlockShape, BoundedSource, CHUNK_PLACEMENTS, Cancel, DomainProjection,
-    MajorCyclePass, MetalPassCache, NativeBlock, NativeRowHeader, Partition, PassDomain, PassError,
-    PassSummary, Residency, RowAddress, SampleContent, SourceError, VisibilitySink, WaveDemand,
-    WeightCache, WorkerTeam, run_major_cycle_with_metal_cache,
+    BackendChoice, BlockShape, BoundedSource, CHUNK_PLACEMENTS, Cancel, DevicePassCache,
+    DomainProjection, MajorCyclePass, MetalSvdAdmission, NativeBlock, NativeRowHeader, Partition,
+    PassDomain, PassError, PassSummary, Residency, RowAddress, SampleContent, SourceError,
+    VisibilitySink, WaveDemand, WeightCache, WorkerTeam, run_major_cycle_with_device,
 };
 use ndarray::Array2;
 use num_complex::Complex32;
@@ -342,7 +342,7 @@ fn direct_fill_uniform_data_psf_and_residual_match_sample_buffer() {
                 partition: Partition::Planes { owners },
             };
             let cache = use_cache.then(|| WeightCache::new(rows.rows.len() * CHANNELS));
-            let mut metal_cache = MetalPassCache::new();
+            let mut metal_cache = DevicePassCache::new();
             let pass = MajorCyclePass {
                 domains: std::slice::from_ref(&domain),
                 weighting: &weighting,
@@ -353,7 +353,7 @@ fn direct_fill_uniform_data_psf_and_residual_match_sample_buffer() {
                 native_spacing_hz: WIDTH_HZ,
                 backend: BackendChoice::Metal,
                 metal_stage_timing: false,
-                metal_svd: casa_imaging_runtime::pass::MetalSvdAdmission::GridAndModel,
+                metal_svd: MetalSvdAdmission::None,
                 weights: cache.as_ref(),
                 cube_weights: None,
                 chunk_placements: CHUNK_PLACEMENTS,
@@ -361,7 +361,7 @@ fn direct_fill_uniform_data_psf_and_residual_match_sample_buffer() {
             };
             let mut images = Vec::new();
             let (summary, events) = capture_direct_fill(|| {
-                run_major_cycle_with_metal_cache(
+                run_major_cycle_with_device(
                     &pass,
                     &mut rows,
                     &team,
@@ -371,6 +371,7 @@ fn direct_fill_uniform_data_psf_and_residual_match_sample_buffer() {
                         Ok(())
                     },
                     None,
+                    Some(&casa_imaging_metal::MetalDriver),
                     Some(&mut metal_cache),
                 )
                 .expect("pass")
@@ -435,13 +436,14 @@ fn direct_fill_uniform_data_psf_and_residual_match_sample_buffer() {
         chunk_sets: 1,
     };
     let (_, sink_ev) = capture_direct_fill(|| {
-        run_major_cycle_with_metal_cache(
+        run_major_cycle_with_device(
             &pass,
             &mut rows,
             &team,
             &Cancel::new(),
             &mut |_, _| Ok(()),
             Some(&mut sink),
+            Some(&casa_imaging_metal::MetalDriver),
             None,
         )
         .expect("sink pass")
@@ -496,7 +498,7 @@ fn direct_fill_linear_cube_residual_3c75_60_shape_matches_sample_buffer() {
                 partition: Partition::Planes { owners },
             };
             rows.restricted.clear();
-            let mut metal_cache = MetalPassCache::new();
+            let mut metal_cache = DevicePassCache::new();
             let pass = MajorCyclePass {
                 domains: std::slice::from_ref(&domain),
                 weighting: &weighting,
@@ -507,7 +509,7 @@ fn direct_fill_linear_cube_residual_3c75_60_shape_matches_sample_buffer() {
                 native_spacing_hz: step_hz,
                 backend: BackendChoice::Metal,
                 metal_stage_timing: false,
-                metal_svd: casa_imaging_runtime::pass::MetalSvdAdmission::GridAndModel,
+                metal_svd: MetalSvdAdmission::GridAndModel,
                 weights: None,
                 cube_weights: None,
                 chunk_placements: CHUNK_PLACEMENTS,
@@ -515,7 +517,7 @@ fn direct_fill_linear_cube_residual_3c75_60_shape_matches_sample_buffer() {
             };
             let mut images = Vec::new();
             let (summary, events) = capture_direct_fill(|| {
-                run_major_cycle_with_metal_cache(
+                run_major_cycle_with_device(
                     &pass,
                     &mut rows,
                     &team,
@@ -525,6 +527,7 @@ fn direct_fill_linear_cube_residual_3c75_60_shape_matches_sample_buffer() {
                         Ok(())
                     },
                     None,
+                    Some(&casa_imaging_metal::MetalDriver),
                     Some(&mut metal_cache),
                 )
                 .expect("linear cube pass")
@@ -585,6 +588,7 @@ fn direct_fill_linear_cube_residual_3c75_60_shape_matches_sample_buffer() {
             native_spacing_hz: step_hz,
             workers: 4,
             backend: BackendChoice::Metal,
+            device: Some(&casa_imaging_metal::MetalDriver),
             block,
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
