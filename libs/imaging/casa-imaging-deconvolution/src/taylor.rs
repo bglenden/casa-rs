@@ -4,10 +4,11 @@
 //! (`synthesis/MeasurementEquations/MultiTermMatrixCleaner.cc`).
 
 use casa_numerics::invert_symmetric_positive_definite;
+use num_complex::Complex64;
 
 use crate::Error;
 use crate::extrema::{TaylorExtremaF32, TileExtremaF64, taylor_extrema_bytes, tile_extrema_bytes};
-use crate::plane::{PlaneShape, Support, beam_patch, subtract_window_bounds};
+use crate::plane::{PlaneShape, Support, beam_patch, peak_magnitude, subtract_window_bounds};
 use crate::scales::{
     LANE_OVERHEAD_BYTES, PlaneFft, ScaleBank, active_lanes, owned_plan_bytes, planning_bytes,
     run_lanes, spectrum_bytes,
@@ -776,27 +777,168 @@ impl Solver for Taylor {
     fn finalize(
         &self,
         prepared: &mut TaylorPrepared,
-        mut state: TaylorState,
-        _: &MinorCycleView<'_>,
+        state: TaylorState,
+        view: &MinorCycleView<'_>,
         residual: &mut [Vec<f64>],
-        _: &Delta,
+        delta: &Delta,
     ) -> Result<StepEnd, Error> {
-        let peak = state.principal_peak(prepared);
-        // The point-scale right-hand sides are the residuals the cleaner
-        // leaves (`mtclean` copies them back).
-        match &mut state.rhs {
-            RhsPlanes::F32(rhs) => {
-                for (term, plane) in residual.iter_mut().enumerate() {
-                    for (dst, &src) in plane.iter_mut().zip(&rhs[term]) {
-                        *dst = f64::from(src);
+        let shape = state.shape;
+        let terms = state.terms;
+        // Drop step working state (rhs planes, masks, extrema) before
+        // allocating full-plane refresh spectra so the two peaks do not
+        // overlap (#171).
+        drop(state);
+        let active_terms: Vec<usize> = (0..terms)
+            .filter(|&term| delta.non_zero_count(term) > 0)
+            .collect();
+        if active_terms.is_empty() {
+            return Ok(StepEnd {
+                peak: peak_magnitude(&residual[0], view.support),
+                refreshes: 0,
+            });
+        }
+        // Full-plane circular FFT residual refresh matching the evident intent
+        // of CASA's `MultiTermMatrixCleaner::mtclean` end-of-step update
+        // (`residual[t] -= sum_q (PSF_{t+q} ⊛ delta_q)`) without CASA's
+        // multi-step `vecInitialModel_p` double-subtraction defect (#171).
+        let psf_peak = prepared.psf_peak;
+        if terms == 1 {
+            let delta_spec = prepared.bank.fft.forward_delta(delta, 0)?;
+            let mut psf_spec = prepared.bank.fft.forward_centered(&view.psf[0], psf_peak)?;
+            for (p, &d) in psf_spec.iter_mut().zip(&delta_spec) {
+                *p *= d;
+            }
+            drop(delta_spec);
+            prepared
+                .bank
+                .fft
+                .inverse_real(psf_spec, |real, stride, norm| {
+                    subtract_real_plane(&mut residual[0], real, shape, stride, norm);
+                })?;
+            return Ok(StepEnd {
+                peak: peak_magnitude(&residual[0], view.support),
+                refreshes: 1,
+            });
+        }
+
+        let raw_deltas = if active_lanes(self.convolution_lanes, active_terms.len()) > 1 {
+            run_lanes(
+                self.convolution_lanes,
+                active_terms.len(),
+                || PlaneFft::new(shape, 1),
+                |lane_fft, idx| lane_fft.forward_delta(delta, active_terms[idx]),
+            )?
+        } else {
+            active_terms
+                .iter()
+                .map(|&term| prepared.bank.fft.forward_delta(delta, term))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut delta_spectra: Vec<Option<Vec<Complex64>>> = vec![None; terms];
+        for (term, spec) in active_terms.into_iter().zip(raw_deltas) {
+            delta_spectra[term] = Some(spec);
+        }
+
+        let moments = 2 * terms - 1;
+        let needed_moments: Vec<usize> = (0..moments)
+            .filter(|&moment| {
+                (0..terms).any(|t| {
+                    moment >= t && {
+                        let q = moment - t;
+                        q < terms && delta_spectra[q].is_some()
+                    }
+                })
+            })
+            .collect();
+        let storage_len = prepared.bank.fft.storage_len();
+        let mut acc: Vec<Vec<Complex64>> = (0..terms)
+            .map(|_| vec![Complex64::default(); storage_len])
+            .collect();
+        let chunk_size = if active_lanes(self.convolution_lanes, needed_moments.len()) > 1 {
+            active_lanes(self.convolution_lanes, needed_moments.len())
+                .min(terms)
+                .max(1)
+        } else {
+            1
+        };
+        for chunk in needed_moments.chunks(chunk_size) {
+            let psf_specs = if active_lanes(self.convolution_lanes, chunk.len()) > 1 {
+                run_lanes(
+                    self.convolution_lanes,
+                    chunk.len(),
+                    || PlaneFft::new(shape, 1),
+                    |lane_fft, idx| lane_fft.forward_centered(&view.psf[chunk[idx]], psf_peak),
+                )?
+            } else {
+                chunk
+                    .iter()
+                    .map(|&moment| {
+                        prepared
+                            .bank
+                            .fft
+                            .forward_centered(&view.psf[moment], psf_peak)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            for (&moment, psf_spec) in chunk.iter().zip(&psf_specs) {
+                for (t, acc_t) in acc.iter_mut().enumerate() {
+                    if moment < t {
+                        continue;
+                    }
+                    let q = moment - t;
+                    let Some(delta_spec) = delta_spectra.get(q).and_then(Option::as_ref) else {
+                        continue;
+                    };
+                    for ((dst, &p), &d) in acc_t.iter_mut().zip(psf_spec).zip(delta_spec) {
+                        *dst += p * d;
                     }
                 }
             }
-            RhsPlanes::F64(rhs) => {
-                std::mem::swap(&mut residual[0], &mut rhs[0]);
+        }
+        drop(delta_spectra);
+
+        let inv_lanes = active_lanes(self.convolution_lanes, terms);
+        if inv_lanes > 1 {
+            let mut acc_iter = acc.into_iter();
+            for res_chunk in residual.chunks_mut(inv_lanes) {
+                let acc_chunk: Vec<Vec<Complex64>> =
+                    acc_iter.by_ref().take(res_chunk.len()).collect();
+                let mut results: Vec<Result<(), Error>> =
+                    (0..res_chunk.len()).map(|_| Ok(())).collect();
+                rayon::in_place_scope(|scope| {
+                    for ((acc_t, res_t), slot) in acc_chunk
+                        .into_iter()
+                        .zip(res_chunk.iter_mut())
+                        .zip(&mut results)
+                    {
+                        scope.spawn(move |_| {
+                            *slot = (|| -> Result<(), Error> {
+                                let mut lane_fft = PlaneFft::new(shape, 1)?;
+                                lane_fft.inverse_real(acc_t, |real, stride, norm| {
+                                    subtract_real_plane(res_t, real, shape, stride, norm);
+                                })
+                            })();
+                        });
+                    }
+                });
+                for result in results {
+                    result?;
+                }
+            }
+        } else {
+            for (acc_t, res_t) in acc.into_iter().zip(residual.iter_mut()) {
+                prepared
+                    .bank
+                    .fft
+                    .inverse_real(acc_t, |real, stride, norm| {
+                        subtract_real_plane(res_t, real, shape, stride, norm);
+                    })?;
             }
         }
-        Ok(StepEnd { peak, refreshes: 0 })
+        Ok(StepEnd {
+            peak: peak_magnitude(&residual[0], view.support),
+            refreshes: 1,
+        })
     }
 
     /// The largest of building [`TaylorPrepared`] and running a step beside
@@ -836,7 +978,11 @@ impl Solver for Taylor {
     ///   beside the residual spectra and active lane product spectra;
     /// - building `S` masks beside the right-hand sides;
     /// - the step: masks plus `T·S` right-hand-side planes (zero `work` planes),
-    ///   `peak_coeffs` (`T` entries), and `1 + S` tiled extrema caches.
+    ///   `peak_coeffs` (`T` entries), and `1 + S` tiled extrema caches;
+    /// - finalizing after dropping `TaylorState`: `2` spectra for `T == 1`, or
+    ///   `T` delta spectra, `T` accumulated product spectra, and up to
+    ///   `min(lanes, 2·T − 1, T)` PSF moment spectra (all without intermediate
+    ///   dense `f64` planes).
     fn working_bytes_prepared(&self, shape: PlaneShape, terms: usize) -> u64 {
         let sizes = self.sizes(shape);
         let (scales, terms_u64) = (sizes.len() as u64, terms as u64);
@@ -865,12 +1011,27 @@ impl Solver for Taylor {
         } else {
             0
         };
+        let finalize_bytes = if terms <= 1 {
+            2 * spectrum
+        } else {
+            let moments = 2 * terms_u64 - 1;
+            let psf_chunk = if lanes > 1 {
+                (lanes as u64).min(moments).min(terms_u64).max(1)
+            } else {
+                1
+            };
+            let spectra_count = 2 * terms_u64 + psf_chunk;
+            spectra_count * spectrum
+                + spectra_count * size_of::<Vec<Complex64>>() as u64
+                + lane_extra
+        };
         [
             terms_u64 * scales * rhs_plane + rhs_spectra * spectrum + lane_extra,
             terms_u64 * scales * rhs_plane
                 + ScaleBank::masks_bytes(shape, sizes.len(), lanes)
                 + masks,
             masks + terms_u64 * scales * rhs_plane + extrema + lane_extra,
+            finalize_bytes,
         ]
         .into_iter()
         .max()
@@ -895,6 +1056,16 @@ impl Solver for Taylor {
             .max(0.0);
         let wrap = sizes.first().is_some_and(|&scale| scale > 0.0);
         (2 * (max_scale.ceil() as usize), wrap)
+    }
+}
+
+fn subtract_real_plane(dst: &mut [f64], real: &[f64], shape: PlaneShape, stride: usize, norm: f64) {
+    for x in 0..shape.nx {
+        let out_row = &mut dst[x * shape.ny..][..shape.ny];
+        let real_row = &real[x * stride..][..shape.ny];
+        for (value, &sample) in out_row.iter_mut().zip(real_row) {
+            *value -= sample * norm;
+        }
     }
 }
 

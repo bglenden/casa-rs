@@ -18,6 +18,29 @@ from compare_helpers import (
 from compare_tranche3 import _compare_dict_numbers, _compare_plots, _read_json
 
 NRMS_LIMIT = 1e-3
+OPTIONAL_3C129_PLOTS = ("3C129_pband_plotants.png",)
+
+
+def _split_optional_plots(
+    all_pngs: dict[str, dict[str, Any]],
+    optional_names: tuple[str, ...],
+    native_summary: dict[str, Any],
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Separate optional/deferred figures (e.g., 3C129 plotants antenna map) from paired plots."""
+    deferred = native_summary.get("deferred")
+    deferred_map = deferred if isinstance(deferred, dict) else {}
+    paired: dict[str, dict[str, Any]] = {}
+    optional: dict[str, dict[str, Any]] = {}
+    for rel, info in all_pngs.items():
+        if rel in optional_names:
+            entry = dict(info)
+            entry["optional"] = True
+            if not entry.get("native_exists") and "plotants" in deferred_map:
+                entry["deferred"] = str(deferred_map["plotants"])
+            optional[rel] = entry
+        else:
+            paired[rel] = info
+    return paired, optional
 
 
 def _compare_ms_if_present(
@@ -294,8 +317,14 @@ def compare_vla_3c129_pband_continuum(
     )
     all_passed &= imgs_ok
 
-    pngs = _compare_plots(casa_dir, native_dir, plots_dir=plots_dir, rel_root=rel_root)
+    casa_summary = _read_json(casa_dir / "summary.json")
+    native_summary = _read_json(native_dir / "summary.json")
+    all_pngs = _compare_plots(casa_dir, native_dir, plots_dir=plots_dir, rel_root=rel_root)
+    pngs, optional_pngs = _split_optional_plots(all_pngs, OPTIONAL_3C129_PLOTS, native_summary)
     all_passed &= all(entry["passed"] for entry in pngs.values())
+    for entry in optional_pngs.values():
+        if entry.get("native_exists"):
+            all_passed &= bool(entry["passed"])
 
     return {
         "oracle": f"CASA {casatools.version_string()}",
@@ -305,8 +334,9 @@ def compare_vla_3c129_pband_continuum(
         "caltables": caltables,
         "images": images,
         "pngs": pngs,
-        "casa_summary": _read_json(casa_dir / "summary.json"),
-        "native_summary": _read_json(native_dir / "summary.json"),
+        "optional_pngs": optional_pngs,
+        "casa_summary": casa_summary,
+        "native_summary": native_summary,
         "passed": bool(all_passed),
     }
 

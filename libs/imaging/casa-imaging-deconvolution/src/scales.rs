@@ -151,6 +151,11 @@ impl PlaneFft {
         })
     }
 
+    /// Half-spectrum storage length in complex bins.
+    pub(crate) fn storage_len(&self) -> usize {
+        self.fft.storage_len()
+    }
+
     /// The half spectrum of `plane`.
     pub(crate) fn forward(&mut self, plane: &[f64]) -> Result<Vec<Complex64>, Error> {
         let mut storage = vec![Complex64::default(); self.fft.storage_len()];
@@ -159,6 +164,51 @@ impl PlaneFft {
         for x in 0..self.shape.nx {
             real[x * stride..][..self.shape.ny]
                 .copy_from_slice(&plane[x * self.shape.ny..][..self.shape.ny]);
+        }
+        self.fft.forward(&mut storage)?;
+        Ok(storage)
+    }
+
+    /// The half spectrum of one [`crate::solver::Delta`] term, writing sparse
+    /// entries directly into the transform buffer without allocating a full
+    /// dense `f64` plane.
+    pub(crate) fn forward_delta(
+        &mut self,
+        delta: &crate::solver::Delta,
+        term: usize,
+    ) -> Result<Vec<Complex64>, Error> {
+        if let Some(dense) = delta.as_dense(term, self.shape.len()) {
+            return self.forward(dense);
+        }
+        let mut storage = vec![Complex64::default(); self.fft.storage_len()];
+        let stride = self.fft.real_row_stride();
+        let real: &mut [f64] = bytemuck::cast_slice_mut(&mut storage);
+        for (index, flux) in delta.term(term) {
+            let [x, y] = self.shape.pixel(index);
+            real[x * stride + y] = flux;
+        }
+        self.fft.forward(&mut storage)?;
+        Ok(storage)
+    }
+
+    /// The half spectrum of `plane` circularly shifted so `origin` sits at
+    /// `[0, 0]`, without allocating a separate shifted `f64` plane.
+    pub(crate) fn forward_centered(
+        &mut self,
+        plane: &[f64],
+        origin: [usize; 2],
+    ) -> Result<Vec<Complex64>, Error> {
+        let mut storage = vec![Complex64::default(); self.fft.storage_len()];
+        let stride = self.fft.real_row_stride();
+        let real: &mut [f64] = bytemuck::cast_slice_mut(&mut storage);
+        let [px, py] = origin;
+        for dx in 0..self.shape.nx {
+            let sx = (px + dx) % self.shape.nx;
+            let src_row = &plane[sx * self.shape.ny..][..self.shape.ny];
+            let dst_row = &mut real[dx * stride..][..self.shape.ny];
+            let tail = self.shape.ny - py;
+            dst_row[..tail].copy_from_slice(&src_row[py..]);
+            dst_row[tail..].copy_from_slice(&src_row[..py]);
         }
         self.fft.forward(&mut storage)?;
         Ok(storage)

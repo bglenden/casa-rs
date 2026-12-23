@@ -21,9 +21,16 @@ REPO_ROOT = TOOLS_DIR.parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
 
 from compare_helpers import compare_listobs_summary, compare_overlay_points, is_casa_image_dir, task_errors  # noqa: E402
+from compare_tranche5 import OPTIONAL_3C129_PLOTS, _split_optional_plots  # noqa: E402
 from fetch_casaguide import wikitext_to_jupytext  # noqa: E402
 from html_report import classify_result, collect_results_from_work_root, write_html_report  # noqa: E402
 from plot_compare import compare_png_pairs, inspect_png  # noqa: E402
+from run_3c129_controlled_parity import (  # noqa: E402
+    build_unified_report,
+    merge_flag_diff_summaries,
+    render_markdown_summary,
+    summarize_flag_diff_arrays,
+)
 from run_tutorial_parity import check_all, load_registry, write_summary  # noqa: E402
 
 
@@ -721,6 +728,119 @@ class HtmlReportTests(unittest.TestCase):
             self.assertEqual(results[0]["casa_seconds"], 9.8)
             self.assertEqual(results[0]["native_seconds"], 4.375)
             self.assertTrue(results[0]["passed"])
+
+
+def test_3c129_optional_antenna_map_reported_separately_from_22_paired_plots(tmp_path: Path) -> None:
+    all_pngs: dict[str, dict[str, object]] = {
+        f"plot_{idx:02d}.png": {
+            "passed": True,
+            "casa_exists": True,
+            "native_exists": True,
+            "casa_size": [600, 400],
+            "native_size": [600, 400],
+            "casa_non_blank": True,
+            "native_non_blank": True,
+            "side_by_side": None,
+        }
+        for idx in range(22)
+    }
+    all_pngs["3C129_pband_plotants.png"] = {
+        "passed": False,
+        "casa_exists": True,
+        "native_exists": False,
+        "casa_size": [600, 400],
+        "native_size": None,
+        "casa_non_blank": True,
+        "native_non_blank": False,
+        "side_by_side": None,
+    }
+    paired, optional = _split_optional_plots(
+        all_pngs,
+        OPTIONAL_3C129_PLOTS,
+        {"deferred": {"plotants": "Deferred to Phase 1.1 (#2699)"}},
+    )
+    assert len(paired) == 22
+    assert "3C129_pband_plotants.png" not in paired
+    assert list(optional) == ["3C129_pband_plotants.png"]
+    assert optional["3C129_pband_plotants.png"]["optional"] is True
+    assert optional["3C129_pband_plotants.png"]["deferred"] == "Deferred to Phase 1.1 (#2699)"
+
+    results = [
+        {
+            "id": "vla_3c129_pband_continuum",
+            "script": "tutorials/vla_3c129_pband_continuum.py",
+            "phase": "1.0",
+            "run_dir": str(tmp_path),
+            "casa_rc": 0,
+            "native_rc": 0,
+            "casa_seconds": 300.0,
+            "native_seconds": 10.0,
+            "passed": True,
+            "comparison": {
+                "passed": True,
+                "pngs": paired,
+                "optional_pngs": optional,
+            },
+        }
+    ]
+    assert classify_result(results[0])[0] == "PASS"
+    html_path = write_html_report(results, tmp_path, total_registered=30, embed_images=False)
+    html_text = html_path.read_text(encoding="utf-8")
+    assert "22/22 (+1 opt)" in html_text
+    assert '<h4 class="sub-heading">Optional Plots</h4>' in html_text
+    assert "OPTIONAL (DEFERRED)" in html_text
+
+
+def test_3c129_controlled_flag_diff_accounting_and_markdown_summary() -> None:
+    import numpy as np
+
+    before = np.zeros((4, 8, 2), dtype=bool)
+    before[0, 1, 0] = True  # Pre-existing XX flag
+    casa = before.copy()
+    native = before.copy()
+    # Both flag XY spike; CASA also extends into unselected XX/YY.
+    casa[1, 3, 0] = True
+    native[1, 3, 0] = True
+    casa[0, 3, 0] = True
+    casa[3, 3, 0] = True
+
+    part1 = summarize_flag_diff_arrays(casa[:, :, :1], native[:, :, :1], before_flags=before[:, :, :1])
+    part2 = summarize_flag_diff_arrays(casa[:, :, 1:], native[:, :, 1:], before_flags=before[:, :, 1:])
+    merged = merge_flag_diff_summaries([part1, part2])
+    assert merged["diff"] == 2
+    assert merged["casa_only"] == 2
+    assert merged["native_only"] == 0
+    assert merged["by_correlation"]["XX"]["native_mutated"] == 0
+    assert merged["by_correlation"]["YY"]["native_mutated"] == 0
+    assert merged["by_correlation"]["XX"]["casa_added"] == 1
+    assert merged["by_correlation"]["YY"]["casa_added"] == 1
+
+    unified = build_unified_report(
+        independent_comparison={
+            "passed": False,
+            "caltables": {"3C129_pband.K1": {"cparam_nrms": 1e-2, "flag_disagreements": 12, "passed": False}},
+            "images": {"3C129_initial_clean.image.tt0": {"nrms": 0.07016, "mask_mismatch": 0, "passed": False}},
+            "pngs": {"p1.png": {"passed": True}},
+            "optional_pngs": {"3C129_pband_plotants.png": {"casa_exists": True, "native_exists": False, "deferred": "#2699"}},
+        },
+        controlled_comparison={
+            "passed": True,
+            "caltables": {"3C129_pband.K1": {"cparam_nrms": 6e-6, "flag_disagreements": 0, "passed": True}},
+            "images": {"3C129_initial_clean.image.tt0": {"nrms": 2e-5, "mask_mismatch": 0, "passed": True}},
+            "pngs": {"p1.png": {"passed": True}},
+            "optional_pngs": {"3C129_pband_plotants.png": {"casa_exists": True, "native_exists": False, "deferred": "#2699"}},
+        },
+        pre_tfcrop_check={"diff": 0},
+        tfcrop_selection_checks={"no_auto_extend": {"after_separate_extend": {"diff": 0, "casa_only": 0, "native_only": 0}}},
+        controlled_extras={},
+        independent_timings={"total_wall_seconds": 1000.0},
+        controlled_timings={"total_wall_seconds": 950.0},
+    )
+    md = render_markdown_summary(unified)
+    assert "0.07016" in md
+    assert "2e-05" in md
+    assert "3C129_pband_plotants.png" in md
+    assert "#2838" in md
 
 
 def test_sim_alma_ppdisk_synthetic_smoke(tmp_path: Path) -> None:
