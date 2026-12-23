@@ -247,13 +247,6 @@ impl Partition {
     }
 }
 
-/// Maximum number of waves [`Residency::plan`] will split a Metal cube pass
-/// into solely to keep `svd22` (and `FC_SVD22_MODEL` when `with_model`) active.
-/// Keeps bounded cubes such as `3C75 #60` (`8ch x 960^2`) on `2x4ch` (or
-/// `4x2ch` under tighter budgets) while protecting long spectral cubes (e.g.
-/// 200ch) from excessive MS traversals.
-const MAX_METAL_SVD_WAVES: u32 = 4;
-
 /// Maximum model planes any single wave of `Residency::Waves { planes_per_wave: wave_planes }`
 /// holds over `total` planes with one-sided model `halo`. For 2 waves (e.g.
 /// `2x4ch` over `8` planes), every wave touches a boundary and only carries
@@ -929,70 +922,6 @@ impl WaveDemand<'_> {
         )
     }
 
-    /// Bounded Metal `svd22` wave plan (`<= MAX_METAL_SVD_WAVES` waves) when
-    /// `1` plane activates `svd22` on a cube pass that does not write
-    /// visibility predictions. Returns `None` when SVD is ineligible,
-    /// `writes_predictions` forbids waves, or no `<= 4`-wave split keeps full
-    /// SVD within `budget`.
-    fn plan_bounded_metal_svd(&self, budget: u64) -> Option<Residency> {
-        let planes = self.planes();
-        if self.backend != BackendChoice::Metal || self.writes_predictions || planes <= 1 {
-            return None;
-        }
-        let one: Vec<(u64, u64)> = self
-            .domains
-            .iter()
-            .map(|domain| {
-                let acc_hp = domain_uses_half_plane(domain.operator, self.modes, self.backend);
-                let model_hp = domain_uses_half_plane(domain.operator, ModeSet::DATA, self.backend);
-                self.domain_svd_bytes(domain, 1, acc_hp, model_hp, MetalSvdAdmission::GridAndModel)
-            })
-            .collect();
-        if one.iter().all(|&(grid, _)| grid == 0) {
-            return None;
-        }
-        let keeps_full_svd = |p: u32| {
-            self.domains
-                .iter()
-                .zip(one.iter())
-                .all(|(domain, &(grid_1, model_1))| {
-                    if grid_1 == 0 {
-                        return true;
-                    }
-                    let acc_hp = domain_uses_half_plane(domain.operator, self.modes, self.backend);
-                    let model_hp =
-                        domain_uses_half_plane(domain.operator, ModeSet::DATA, self.backend);
-                    let (grid_p, model_p) = self.domain_svd_bytes(
-                        domain,
-                        p,
-                        acc_hp,
-                        model_hp,
-                        MetalSvdAdmission::GridAndModel,
-                    );
-                    grid_p > 0 && (!self.with_model || model_1 == 0 || model_p > 0)
-                })
-        };
-        if keeps_full_svd(planes)
-            && self.bytes_with_svd(planes, MetalSvdAdmission::GridAndModel) <= budget
-        {
-            return Some(Residency::All);
-        }
-        let mut last_p = planes;
-        for waves in 2..=MAX_METAL_SVD_WAVES {
-            let p = planes.div_ceil(waves);
-            if p >= last_p {
-                continue;
-            }
-            last_p = p;
-            if keeps_full_svd(p)
-                && self.bytes_with_svd(p, MetalSvdAdmission::GridAndModel) <= budget
-            {
-                return Some(Residency::Waves { planes_per_wave: p });
-            }
-        }
-        None
-    }
-
     /// Bytes the normal state a run keeps resident between its passes
     /// holds, over every image domain: one plane's state with the PSF and
     /// sensitivity of the first pass, which a refresh keeps (`normal_bytes`).
@@ -1041,22 +970,17 @@ struct DomainDemand {
 }
 
 impl Residency {
-    /// The fewest waves whose [`WaveDemand::bytes`] fit `budget`: every
-    /// plane when they fit, otherwise the largest wave that does and at
-    /// least one plane. On Metal cube passes that do not write visibility
-    /// predictions, prefers up to 4 balanced waves when doing so keeps
-    /// `svd22` (and `FC_SVD22_MODEL`) active within `budget`. Whether a wave
-    /// fits at all is the admission of its bytes ([`crate::admit`]).
+    /// The fewest waves whose non-SVD [`WaveDemand::bytes_with_svd`] fit
+    /// `budget`: every plane when they fit, otherwise the largest wave that
+    /// does and at least one plane. Optional Metal `svd22` never splits a
+    /// pass that already fits in [`Self::All`]: each planned wave then selects
+    /// the largest fitting [`MetalSvdAdmission`] tier via
+    /// [`WaveDemand::plan_metal_svd`]. Whether a wave fits at all is the
+    /// admission of its bytes ([`crate::admit`]).
     #[must_use]
     pub fn plan(demand: &WaveDemand<'_>, budget: u64) -> Self {
         let planes = demand.planes();
-        if planes <= 1 {
-            return Self::All;
-        }
-        if let Some(svd_plan) = demand.plan_bounded_metal_svd(budget) {
-            return svd_plan;
-        }
-        if demand.bytes_with_svd(planes, MetalSvdAdmission::None) <= budget {
+        if planes <= 1 || demand.bytes_with_svd(planes, MetalSvdAdmission::None) <= budget {
             return Self::All;
         }
         if demand.bytes_with_svd(1, MetalSvdAdmission::None) > budget {

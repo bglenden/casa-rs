@@ -167,9 +167,10 @@ fn staged_spool_packs_bool_bits_skips_unchanged_and_splits_coalescing_on_mask_ch
     assert!(!noop_replay.has_any_changed_columns());
     let mut offset = 0;
     let rows: Vec<usize> = (0..8).collect();
+    assert!(noop_replay.changed_selected_rows(&rows).is_empty());
     assert!(
         noop_replay
-            .next_coalesced_batch(&rows, &mut offset, 64)
+            .next_coalesced_batch(&rows, &mut offset, 64, true)
             .unwrap()
             .is_none()
     );
@@ -225,9 +226,10 @@ fn staged_spool_packs_bool_bits_skips_unchanged_and_splits_coalescing_on_mask_ch
     }
     let mut replay = staged.finish().unwrap();
     assert!(replay.has_any_changed_columns());
+    assert_eq!(replay.changed_selected_rows(&all_rows), all_rows);
     let mut off = 0;
     let b0 = replay
-        .next_coalesced_batch(&all_rows, &mut off, 100)
+        .next_coalesced_batch(&all_rows, &mut off, 100, true)
         .unwrap()
         .expect("first coalesced batch");
     assert_eq!(b0.row_indices, vec![0, 1, 2, 3, 4, 5]);
@@ -236,7 +238,7 @@ fn staged_spool_packs_bool_bits_skips_unchanged_and_splits_coalescing_on_mask_ch
         MeasurementSetMutationColumnValues::Unchanged
     ));
     let b1 = replay
-        .next_coalesced_batch(&all_rows, &mut off, 100)
+        .next_coalesced_batch(&all_rows, &mut off, 100, true)
         .unwrap()
         .expect("second coalesced batch");
     assert_eq!(b1.row_indices, vec![6, 7, 8, 9, 10, 11]);
@@ -253,9 +255,103 @@ fn staged_spool_packs_bool_bits_skips_unchanged_and_splits_coalescing_on_mask_ch
     assert_eq!(bytes.as_slice(), expected_packed.as_slice());
     assert!(
         replay
-            .next_coalesced_batch(&all_rows, &mut off, 100)
+            .next_coalesced_batch(&all_rows, &mut off, 100, true)
             .unwrap()
             .is_none()
     );
     assert_eq!(off, 12);
+}
+
+#[test]
+fn staged_spool_changed_selected_rows_and_full_replay_cover_all_unchanged_patterns() {
+    let make_staged = |changed_chunks: &[bool]| {
+        let mut staged = StagedRows::new(None);
+        let mut all_rows = Vec::new();
+        for (chunk_idx, &changed) in changed_chunks.iter().enumerate() {
+            let row_indices = vec![chunk_idx * 4 + 10, chunk_idx * 4 + 11];
+            all_rows.extend_from_slice(&row_indices);
+            let values = if changed {
+                let byte = u8::try_from(chunk_idx + 1).unwrap();
+                MeasurementSetMutationColumnValues::BoolPackedGrid {
+                    cell_shape: [2, 2],
+                    row_bytes: 1,
+                    bytes: Arc::new(vec![byte, byte | 0x80]),
+                }
+            } else {
+                MeasurementSetMutationColumnValues::Unchanged
+            };
+            staged
+                .push(MeasurementSetMutationBatch {
+                    row_indices,
+                    columns: vec![MeasurementSetMutationColumnBatch {
+                        name: "FLAG".into(),
+                        values,
+                    }],
+                })
+                .unwrap();
+        }
+        (staged, all_rows)
+    };
+
+    // Patterns:
+    // A: leading unchanged + spilled + middle unchanged + spilled + trailing unchanged
+    // B: first retained + middle unchanged + spilled + trailing unchanged
+    // C: all unchanged
+    let patterns: &[&[bool]] = &[
+        &[false, false, true, true, false, true, false],
+        &[true, false, true, false],
+        &[false, false, false],
+    ];
+
+    for &pattern in patterns {
+        let expected_changed: Vec<usize> = pattern
+            .iter()
+            .enumerate()
+            .filter(|&(_, &c)| c)
+            .flat_map(|(i, _)| [i * 4 + 10, i * 4 + 11])
+            .collect();
+
+        // 1. skip_unchanged = true: emitted rows match changed_selected_rows() 1:1.
+        let (staged, all_rows) = make_staged(pattern);
+        let mut replay = staged.finish().unwrap();
+        let planned = replay.changed_selected_rows(&all_rows);
+        assert_eq!(planned, expected_changed);
+        let mut offset = 0usize;
+        let mut emitted = Vec::new();
+        while let Some(batch) = replay
+            .next_coalesced_batch(&all_rows, &mut offset, 100, true)
+            .unwrap()
+        {
+            assert!(!matches!(
+                batch.columns[0].values,
+                MeasurementSetMutationColumnValues::Unchanged
+            ));
+            emitted.extend_from_slice(&batch.row_indices);
+        }
+        assert_eq!(emitted, planned);
+        assert_eq!(offset, all_rows.len());
+
+        // 2. skip_unchanged = false: emitted batches cover all_rows 1:1 in exact order.
+        let (staged, all_rows) = make_staged(pattern);
+        let mut replay = staged.finish().unwrap();
+        let mut offset = 0usize;
+        let mut emitted = Vec::new();
+        while let Some(batch) = replay
+            .next_coalesced_batch(&all_rows, &mut offset, 4, false)
+            .unwrap()
+        {
+            assert!(batch.row_indices.len() <= 4);
+            let is_unchanged = matches!(
+                batch.columns[0].values,
+                MeasurementSetMutationColumnValues::Unchanged
+            );
+            for &row in &batch.row_indices {
+                let chunk_idx = (row - 10) / 4;
+                assert_eq!(!is_unchanged, pattern[chunk_idx]);
+            }
+            emitted.extend_from_slice(&batch.row_indices);
+        }
+        assert_eq!(emitted, all_rows);
+        assert_eq!(offset, all_rows.len());
+    }
 }

@@ -632,14 +632,26 @@ impl StagedMutation {
         if !rows.has_any_changed_columns() && !needs_column_create {
             return Ok(());
         }
+        let all_rows = plan.selected_rows().to_vec();
+        let skip_unchanged = !needs_column_create;
+        let plan = if skip_unchanged {
+            let changed_rows = rows.changed_selected_rows(&all_rows);
+            let Some(narrowed) = plan.with_selected_rows(changed_rows) else {
+                return Ok(());
+            };
+            narrowed
+        } else {
+            plan
+        };
         let bytes_per_row = plan
             .columns()
             .iter()
             .map(|c| c.bytes_per_row)
             .sum::<usize>()
             .max(1);
-        let max_publish_rows = ((MAX_PUBLISH_BATCH_BYTES / 2) / bytes_per_row).max(1);
-        let all_rows = plan.selected_rows().to_vec();
+        let max_publish_rows = ((MAX_PUBLISH_BATCH_BYTES / 2) / bytes_per_row)
+            .max(1)
+            .min(plan.batch_rows().max(1));
         let path = lock.path().to_path_buf();
         let write_error = |source| mutation_error(&path, source);
         MeasurementSetWriteSession::mutate_selected_rows(
@@ -650,7 +662,7 @@ impl StagedMutation {
             |writer, ms| {
                 let mut offset = 0usize;
                 let Some(mut current) = rows
-                    .next_coalesced_batch(&all_rows, &mut offset, max_publish_rows)
+                    .next_coalesced_batch(&all_rows, &mut offset, max_publish_rows, skip_unchanged)
                     .map_err(ApplyExecutionError::StageSelectedRows)?
                 else {
                     return Ok(());
@@ -658,7 +670,12 @@ impl StagedMutation {
                 loop {
                     let (write_res, read_res) = std::thread::scope(|scope| {
                         let reader = scope.spawn(|| {
-                            rows.next_coalesced_batch(&all_rows, &mut offset, max_publish_rows)
+                            rows.next_coalesced_batch(
+                                &all_rows,
+                                &mut offset,
+                                max_publish_rows,
+                                skip_unchanged,
+                            )
                         });
                         let write_res = writer.write_mutation_batch(ms, current);
                         let read_res = reader.join().expect("publish reader thread panicked");

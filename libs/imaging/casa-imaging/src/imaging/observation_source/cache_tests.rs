@@ -372,10 +372,41 @@ fn block_cache_retains_prefix_and_resume_when_partial_enabled() {
     assert_eq!(stats.cached_blocks, 2);
     assert!(stats.cached_bytes <= budget);
     let entry = cache.find(key).expect("partial entry");
+    assert!(
+        cache.find_complete(key).is_none(),
+        "partial entry with resume must not satisfy find_complete"
+    );
     let resume = cache.entry_resume(entry).expect("resume point");
     assert_eq!(resume.window_index, 0);
     assert_eq!(resume.after_time_s, Some(20.0));
     assert_eq!(resume.field_rows.as_slice(), &[8, 0, 0, 0]);
+}
+
+#[test]
+fn block_cache_find_complete_matches_only_complete_entries() {
+    let block = sample_block(4, 9, 2, 1);
+    let one_block = CompactBlockPayload::estimate_bytes(&block);
+    let key = CacheKey {
+        planes: PlaneRange::new(0, 8),
+        restrict: false,
+        field_filter: None,
+    };
+    let resume_bytes = 4 * size_of::<u64>();
+    let budget = size_of::<CachedTraversal>()
+        + 4 * one_block
+        + 8 * size_of::<Arc<CompactBlockPayload>>()
+        + resume_bytes;
+    let mut cache = BlockCache::with_policy(budget, true, resume_bytes);
+    assert!(cache.begin_recording(key));
+    assert!(cache.record_block(&block).is_some());
+    cache.set_recording_resume(0, Some(10.0), &[4, 0]);
+    assert!(cache.record_block(&block).is_some());
+    cache.set_recording_resume(0, Some(20.0), &[8, 0]);
+    // Finishes without hitting partial_stopped -> complete entry clears resume.
+    cache.finish_recording();
+    let entry = cache.find(key).expect("complete entry");
+    assert_eq!(cache.find_complete(key), Some(entry));
+    assert!(cache.entry_resume(entry).is_none());
 }
 
 #[test]

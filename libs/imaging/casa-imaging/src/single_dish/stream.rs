@@ -7,7 +7,9 @@ use std::sync::Arc;
 use casa_coordinates::DirectionCoordinate;
 use casa_core::measures::MeasuresProvider;
 use casa_core::measures::epoch::MEpoch;
+use casa_core::measures::frequency::FrequencyRef;
 use casa_core::measures::position::MPosition;
+use casa_core::measures::views::EpochView;
 use casa_imaging_runtime::{
     Demand, Reservation, admit,
     pass::{WORKER_STACK_BYTES, WorkerTeam},
@@ -15,13 +17,14 @@ use casa_imaging_runtime::{
 use casa_imaging_singledish::{
     FlagMerge, Pointing, SpectrumBlock, TotalPowerGrid, weights_from_spectra,
 };
+use casa_ms::CubeSpecMode;
 use casa_ms::derived::engine::MsCalEngine;
 use casa_observation::{
     AccessRequest, AntennaId, BatchBuffers, CorrelationRequest, FieldId, FieldSelection, Grouping,
     Observation, PartitionId, ReadEvent, Roles, ScanId, TimeSelection, VisibilityBatch,
     WeightRequest, WindowId,
 };
-use ndarray::{ArrayView2, ArrayView3};
+use ndarray::{ArrayView1, ArrayView2, ArrayView3};
 
 use super::spectral::{
     ResampleTap, ResolvedSpectralAxis, StokesSelection, TimestampResampler, row_doppler_scale,
@@ -34,6 +37,13 @@ const EPOCH_PROBE_BATCH_BYTES: usize = 64 << 10;
 // Only the beam estimator retains samples across batches. Admit the vector's
 // next capacity before growing it, capped at 128 MiB (5,592,405 Pointings).
 const MAX_SAMPLING_BYTES: usize = 128 << 20;
+// Conservative upper bound on |d(doppler_scale)/dt| (s^-1) across Earth
+// rotation, orbital motion, and moving-source direction change (~3 m/s^2,
+// >60x above real TOPO->LSRK rate).
+const MAX_DOPPLER_RATE_PER_S: f64 = 1.0e-8;
+// Maximum time span (1 day) over which endpoint/midpoint Doppler bracketing
+// is trusted to bypass per-timestamp evaluation on 1-channel batches.
+const MAX_SINGLE_CHANNEL_FAST_SPAN_S: f64 = 86_400.0;
 
 /// Per-observation selection slice streamed into a shared [`TotalPowerGrid`].
 pub(super) struct ObservationSlice<'a> {
@@ -249,25 +259,7 @@ impl StreamContext {
                     &mut self.row_flags_buf,
                 )?;
                 if identity_fast {
-                    let values_view =
-                        ArrayView3::from_shape(dim, &self.values_buf).map_err(failure)?;
-                    let flags_view =
-                        ArrayView3::from_shape(dim, &self.flags_buf).map_err(failure)?;
-                    let weights_view = ArrayView2::from_shape((dim.0, dim.1), &self.weights_buf)
-                        .map_err(failure)?;
-                    grid.grid(
-                        &SpectrumBlock {
-                            pixels: &pixels,
-                            values: values_view,
-                            flags: flags_view,
-                            row_flags: &self.row_flags_buf,
-                            weights: weights_view,
-                            channel_map: &identity_map,
-                            correlation_map: &corr_map,
-                        },
-                        &self.team,
-                    )
-                    .map_err(failure)?;
+                    self.grid_native_buffers(dim, &pixels, &identity_map, &corr_map, grid)?;
                 } else {
                     let engine = cal_engine
                         .as_ref()
@@ -365,13 +357,97 @@ impl StreamContext {
         Ok(())
     }
 
+    fn grid_native_buffers(
+        &self,
+        dim: (usize, usize, usize),
+        pixels: &[Option<[f64; 2]>],
+        channel_map: &[Option<usize>],
+        corr_map: &[Option<usize>],
+        grid: &mut TotalPowerGrid,
+    ) -> Result<(), TotalPowerError> {
+        let values_view = ArrayView3::from_shape(dim, &self.values_buf).map_err(failure)?;
+        let flags_view = ArrayView3::from_shape(dim, &self.flags_buf).map_err(failure)?;
+        let weights_view =
+            ArrayView2::from_shape((dim.0, dim.1), &self.weights_buf).map_err(failure)?;
+        grid.grid(
+            &SpectrumBlock {
+                pixels,
+                values: values_view,
+                flags: flags_view,
+                row_flags: &self.row_flags_buf,
+                weights: weights_view,
+                channel_map,
+                correlation_map: corr_map,
+            },
+            &self.team,
+        )
+        .map_err(failure)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn resample_and_grid_batch(
         &mut self,
         batch: &VisibilityBatch<'_>,
         dim: (usize, usize, usize),
-        source_frame: casa_core::measures::frequency::FrequencyRef,
+        source_frame: FrequencyRef,
         partition_freqs_hz: &[f64],
+        pixels: &[Option<[f64; 2]>],
+        axis: &ResolvedSpectralAxis,
+        flag_merge: FlagMerge,
+        corr_map: &[Option<usize>],
+        out_channel_map: &[Option<usize>],
+        engine: &MsCalEngine,
+        obs_pos: &MPosition,
+        measures: &Arc<dyn MeasuresProvider>,
+        grid: &mut TotalPowerGrid,
+        context: &RunContext,
+    ) -> Result<(), TotalPowerError> {
+        let slice_freqs = &partition_freqs_hz[batch.first_channel..batch.first_channel + dim.1];
+        if dim.1 == 1
+            && axis.nchan() == 1
+            && !batch.time.is_empty()
+            && is_single_channel_identity_batch(
+                batch.time,
+                batch.field,
+                source_frame,
+                slice_freqs[0],
+                axis,
+                engine,
+                obs_pos,
+                measures,
+            )?
+        {
+            return self.grid_native_buffers(dim, pixels, out_channel_map, corr_map, grid);
+        }
+        self.resample_and_grid_batch_full(
+            batch.time,
+            batch.field,
+            batch.samples_per_time(),
+            dim,
+            source_frame,
+            slice_freqs,
+            pixels,
+            axis,
+            flag_merge,
+            corr_map,
+            out_channel_map,
+            engine,
+            obs_pos,
+            measures,
+            grid,
+            context,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resample_and_grid_batch_full(
+        &mut self,
+        time: EpochView<'_>,
+        fields: ArrayView1<'_, FieldId>,
+        per_time: usize,
+        dim: (usize, usize, usize),
+        source_frame: FrequencyRef,
+        slice_freqs: &[f64],
         pixels: &[Option<[f64; 2]>],
         axis: &ResolvedSpectralAxis,
         flag_merge: FlagMerge,
@@ -387,35 +463,16 @@ impl StreamContext {
         let out_nchan = axis.nchan();
         self.ensure_resample_buffers(samples, out_nchan, correlations, context)?;
 
-        let slice_freqs = &partition_freqs_hz[batch.first_channel..batch.first_channel + in_nchan];
-        let n_times = batch.time.len();
-        let per_time = batch.samples_per_time();
-        let mut resamplers: Vec<Arc<TimestampResampler>> = Vec::with_capacity(n_times);
-        let mut last_scale = f64::NAN;
-        let mut last_resampler: Option<Arc<TimestampResampler>> = None;
-        for t in 0..n_times {
-            let epoch = batch.time.get(t);
-            let field = batch.field[t];
-            let scale = row_doppler_scale(
-                source_frame,
-                axis.specmode,
-                &epoch,
-                field,
-                engine,
-                obs_pos,
-                measures,
-            )?;
-            if let Some(prev) = &last_resampler
-                && (scale - last_scale).abs() == 0.0
-            {
-                resamplers.push(Arc::clone(prev));
-            } else {
-                let compiled = Arc::new(TimestampResampler::compile(axis, slice_freqs, scale));
-                last_scale = scale;
-                last_resampler = Some(Arc::clone(&compiled));
-                resamplers.push(compiled);
-            }
-        }
+        let resamplers = compile_batch_resamplers(
+            time,
+            fields,
+            source_frame,
+            slice_freqs,
+            axis,
+            engine,
+            obs_pos,
+            measures,
+        )?;
 
         let in_row_elems = in_nchan * correlations;
         let out_row_elems = out_nchan * correlations;
@@ -1110,3 +1167,137 @@ fn extract_batch_buffers(
     }
     Ok(dim)
 }
+
+/// Returns `true` when every timestamp in a 1-input-channel -> 1-output-channel
+/// batch is guaranteed to compile to the exact 1:1 identity tap (`0 -> 0`,
+/// `bypassed_interp = true`), allowing direct gridding without per-timestamp
+/// Doppler evaluation, `TimestampResampler` allocation, or buffer copies.
+#[allow(clippy::too_many_arguments)]
+fn is_single_channel_identity_batch(
+    time: EpochView<'_>,
+    fields: ArrayView1<'_, FieldId>,
+    source_frame: FrequencyRef,
+    freq_hz: f64,
+    axis: &ResolvedSpectralAxis,
+    engine: &MsCalEngine,
+    obs_pos: &MPosition,
+    measures: &Arc<dyn MeasuresProvider>,
+) -> Result<bool, TotalPowerError> {
+    let centre = axis.gridding_centres_hz[0];
+    let half = axis.gridding_widths_hz[0] * 0.5;
+    if !freq_hz.is_finite() || !centre.is_finite() || !half.is_finite() || half < 0.0 {
+        return Ok(false);
+    }
+    if axis.specmode == CubeSpecMode::Cubedata
+        || source_frame == FrequencyRef::LSRK
+        || source_frame == FrequencyRef::REST
+    {
+        return Ok((freq_hz - centre).abs() <= half);
+    }
+    let n_times = time.len();
+    if n_times == 0 || fields.len() != n_times {
+        return Ok(false);
+    }
+    let field = fields[0];
+    if !fields.iter().all(|&f| f == field) {
+        return Ok(false);
+    }
+    let offsets = time.offsets_s();
+    let (mut min_idx, mut max_idx) = (0usize, 0usize);
+    let (mut min_t, mut max_t) = (offsets[0], offsets[0]);
+    if !min_t.is_finite() {
+        return Ok(false);
+    }
+    for (idx, &t) in offsets.iter().enumerate().skip(1) {
+        if !t.is_finite() {
+            return Ok(false);
+        }
+        if t < min_t {
+            min_t = t;
+            min_idx = idx;
+        }
+        if t > max_t {
+            max_t = t;
+            max_idx = idx;
+        }
+    }
+    let span_s = max_t - min_t;
+    if !span_s.is_finite() || span_s > MAX_SINGLE_CHANNEL_FAST_SPAN_S {
+        return Ok(false);
+    }
+    let eval = |idx: usize| -> Result<f64, TotalPowerError> {
+        let epoch = time.get(idx);
+        row_doppler_scale(
+            source_frame,
+            axis.specmode,
+            &epoch,
+            field,
+            engine,
+            obs_pos,
+            measures,
+        )
+    };
+    let s_min = eval(min_idx)?;
+    if !s_min.is_finite() {
+        return Ok(false);
+    }
+    if span_s == 0.0 {
+        return Ok((freq_hz * s_min - centre).abs() <= half);
+    }
+    let s_mid = eval(n_times / 2)?;
+    let s_max = eval(max_idx)?;
+    if !s_mid.is_finite() || !s_max.is_finite() {
+        return Ok(false);
+    }
+    let s_lo = s_min.min(s_mid).min(s_max);
+    let s_hi = s_min.max(s_mid).max(s_max);
+    let max_offset = (freq_hz * s_lo - centre)
+        .abs()
+        .max((freq_hz * s_hi - centre).abs());
+    let margin_scale = (s_hi - s_lo) + 0.5 * span_s * MAX_DOPPLER_RATE_PER_S + 1.0e-6;
+    Ok(max_offset + freq_hz.abs() * margin_scale <= half)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_batch_resamplers(
+    time: EpochView<'_>,
+    fields: ArrayView1<'_, FieldId>,
+    source_frame: FrequencyRef,
+    slice_freqs: &[f64],
+    axis: &ResolvedSpectralAxis,
+    engine: &MsCalEngine,
+    obs_pos: &MPosition,
+    measures: &Arc<dyn MeasuresProvider>,
+) -> Result<Vec<Arc<TimestampResampler>>, TotalPowerError> {
+    let n_times = time.len();
+    let mut resamplers: Vec<Arc<TimestampResampler>> = Vec::with_capacity(n_times);
+    let mut last_scale = f64::NAN;
+    let mut last_resampler: Option<Arc<TimestampResampler>> = None;
+    for t in 0..n_times {
+        let epoch = time.get(t);
+        let scale = row_doppler_scale(
+            source_frame,
+            axis.specmode,
+            &epoch,
+            fields[t],
+            engine,
+            obs_pos,
+            measures,
+        )?;
+        if let Some(prev) = &last_resampler
+            && (scale - last_scale).abs() == 0.0
+        {
+            resamplers.push(Arc::clone(prev));
+        } else {
+            let compiled = Arc::new(TimestampResampler::compile(axis, slice_freqs, scale));
+            last_scale = scale;
+            last_resampler = Some(Arc::clone(&compiled));
+            resamplers.push(compiled);
+        }
+    }
+    Ok(resamplers)
+}
+
+#[cfg(test)]
+#[path = "stream_tests.rs"]
+mod tests;

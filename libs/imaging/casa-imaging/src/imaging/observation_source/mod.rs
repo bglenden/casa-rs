@@ -1072,7 +1072,17 @@ impl BoundedSource for ObservationSource<'_> {
             field_filter: None,
         };
         if values && !writing && !prediction && !mutates_read {
-            if let Some(entry) = self.cache.find(key) {
+            let full_key = CacheKey {
+                planes: PlaneRange::new(0, self.planes),
+                restrict: false,
+                field_filter: None,
+            };
+            let hit = self.cache.find(key).or_else(|| {
+                (key != full_key)
+                    .then(|| self.cache.find_complete(full_key))
+                    .flatten()
+            });
+            if let Some(entry) = hit {
                 self.cache.hits += 1;
                 self.state = State::Streaming(Box::new(Stream {
                     content,
@@ -1204,7 +1214,17 @@ impl BoundedSource for ObservationSource<'_> {
             field_filter: Some(field_id.0),
         };
         if content == SampleContent::Visibilities && !mutates_read {
-            if let Some(entry) = self.cache.find(key) {
+            let full_key = CacheKey {
+                planes: PlaneRange::new(0, self.planes),
+                restrict: false,
+                field_filter: Some(field_id.0),
+            };
+            let hit = self.cache.find(key).or_else(|| {
+                (key != full_key)
+                    .then(|| self.cache.find_complete(full_key))
+                    .flatten()
+            });
+            if let Some(entry) = hit {
                 self.cache.hits += 1;
                 self.state = State::Streaming(Box::new(Stream {
                     content,
