@@ -5,13 +5,13 @@ Last reality check: 2026-12-23
 Verification: just docs-check
 
 All executable CASA Guide tutorials live as Jupytext Python scripts in
-[tutorials/](../../tutorials/README.md) and are validated and compared against
-CASA 6.7.6.14 through the single shared harness
+`tutorials/` (indexed in `tutorials/README.md`) and are validated and compared
+against CASA 6.7.6.14 through the single shared harness
 `tools/tutorial-parity/run_tutorial_parity.py` (backed by
 `tools/tutorial-parity/registry.json` and
 `tools/tutorial-parity/compare_products.py`).
 
-See [TESTING.md](../../TESTING.md#casa-guide-tutorial-parity) for the full
+See `TESTING.md` (section *CASA Guide tutorial parity*) for the full
 release-check workflow and thresholds, [Release process](../release-process.md#rc-acceptance-checks)
 for RC qualification and golden CASA oracle retention, and
 [1.1 RC1 guide notes](1.1-rc1.md) for the Phase 1.0/1.1 qualification overview.

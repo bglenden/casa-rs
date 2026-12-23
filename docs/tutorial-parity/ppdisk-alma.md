@@ -85,13 +85,11 @@ of their versions; the current paired run is the scientific comparison.
 
 ## Reproduce
 
-Run the canonical Jupytext script
-[`tutorials/sim_alma_ppdisk.py`](../../tutorials/sim_alma_ppdisk.py) through the
-shared parity harness
-[`tools/tutorial-parity/run_tutorial_parity.py`](../../tools/tutorial-parity/run_tutorial_parity.py)
-(see [TESTING.md](../../TESTING.md#casa-guide-tutorial-parity) for full options,
-including `--casa-reference-root` to reuse a preserved CASA oracle without
-overwriting it). The registry stages the repository FITS model and
+Run the canonical Jupytext script `tutorials/sim_alma_ppdisk.py` through the
+shared parity harness `tools/tutorial-parity/run_tutorial_parity.py` (see
+`TESTING.md`, section *CASA Guide tutorial parity*, for full options, including
+`--casa-reference-root` to reuse a preserved CASA oracle without overwriting
+it). The registry stages the repository FITS model and
 `alma.out20.cfg` antenna list automatically, and each engine runs `importfits`
 before passing the CASA image to `simanalyze`. Set `NATIVE_PYTHON` to a Python
 interpreter with the release wheel and `plot` extra, `CASA_RS_CASA_PYTHON` to
