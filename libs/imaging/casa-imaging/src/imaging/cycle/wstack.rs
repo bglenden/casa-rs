@@ -24,8 +24,9 @@ use super::{PassPlan, Run, SeparatePsf, continuation};
 
 /// Persistent W-stacking state carried on [`Run`] across major cycles.
 ///
-/// Field declaration order guarantees `state` (owning [`WStackSampleStore`])
-/// drops BEFORE `store_reservation` returns its `OwnerBytes` to the global pool.
+/// Field declaration order guarantees `state` (owning
+/// [`casa_imaging_operator::WStackSampleStore`]) drops BEFORE `store_reservation`
+/// returns its `OwnerBytes` to the global pool.
 pub(super) struct WStackRunState {
     pub(super) plan: WStackPlan,
     pub(super) max_samples: usize,
@@ -133,7 +134,7 @@ pub(super) fn drop_store(slot: &mut Option<WStackRunState>) {
 }
 
 /// Transfer the exact `resident_bytes()` of a newly populated resident
-/// [`WStackSampleStore`] from the pass reservation into `store_reservation`,
+/// [`casa_imaging_operator::WStackSampleStore`] from the pass reservation into `store_reservation`,
 /// or drop the store on the final pass.
 pub(super) fn retain_store(
     slot: &mut Option<WStackRunState>,

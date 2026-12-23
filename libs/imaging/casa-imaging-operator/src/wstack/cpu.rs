@@ -496,7 +496,7 @@ pub(crate) fn expand_model_to_grid_pols(
 }
 
 /// Apply image de-apodization and convert complex grid-polarization sky
-/// accumulators into [`NormalImages`] matching [`MeasurementOperator::finish`].
+/// accumulators into [`NormalImages`] matching [`crate::MeasurementOperator::finish`].
 pub fn finalize_normal_images(
     plan: &WStackPlan,
     store: &WStackSampleStore,
