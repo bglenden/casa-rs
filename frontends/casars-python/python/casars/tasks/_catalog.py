@@ -494,10 +494,9 @@ def importasdm(
     CASA's ``importasdm``: its parameters, defaults and return value.
     Only CASA's defaults are accepted for ``createmms``, ``separationaxis``,
     ``numsubms``, ``corr_mode``, ``srt``, ``time_sampling``, ``ocorr_mode``,
-    ``compression``, ``lazy``, ``asis``, ``wvr_corrected_data``,
-    ``ignore_time``, ``savecmds``, ``outfile``, ``overwrite``, ``bdfflags``,
-    ``with_pointing_correction``, ``polyephem_tabtimestep`` where CASA reads
-    them (see #644).
+    ``compression``, ``lazy``, ``wvr_corrected_data``, ``ignore_time``,
+    ``savecmds``, ``outfile``, ``overwrite``, ``with_pointing_correction``,
+    ``polyephem_tabtimestep`` where CASA reads them (see #644).
 
     Parameters:
         asdm: Name of input ASDM file (directory)
@@ -3715,9 +3714,8 @@ def tsdimaging(
 
     CASA's ``tsdimaging``: its parameters, defaults and return value.
     Only CASA's defaults are accepted for ``scan``, ``timerange``,
-    ``outframe``, ``mode``, ``veltype``, ``specmode``, ``interpolation``,
-    ``pointingcolumn``, ``convertfirst``, ``projection``, ``stokes``,
-    ``clipminmax`` where CASA reads them (see #938).
+    ``specmode``, ``interpolation``, ``pointingcolumn``, ``convertfirst``,
+    ``projection``, ``clipminmax`` where CASA reads them (see #938).
 
     Parameters:
         infiles: CASA tsdimaging's infiles.

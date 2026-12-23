@@ -17,7 +17,7 @@ use casa_imaging_runtime::{Admitted, Demand, admit};
 use casa_imaging_singledish::Pointing;
 use casa_observation::{
     AntennaId, AntennaPointing, FieldEphemeris, FieldId, Observation, PointingDirection,
-    PointingRequest, VisibilityBatch,
+    PointingRequest, ScanId, VisibilityBatch,
 };
 
 use super::{MovingSource, TotalPowerError, failure, geometry};
@@ -114,11 +114,16 @@ fn project_sample_direction(
     measures: &Arc<dyn MeasuresProvider>,
     selected_antennas: &[AntennaId],
     selected_fields: &[FieldId],
+    selected_scans: &[ScanId],
 ) -> Result<Option<SampleDirection>, TotalPowerError> {
     let sample = batch.sample(row);
     if !sample.baseline.is_auto()
         || (!selected_antennas.is_empty() && !selected_antennas.contains(&sample.baseline.antenna1))
         || (!selected_fields.is_empty() && !selected_fields.contains(&sample.field))
+        || (!selected_scans.is_empty()
+            && batch.scan.is_some_and(|scans| {
+                !selected_scans.contains(&scans[row / batch.samples_per_time()])
+            }))
     {
         return Ok(None);
     }
@@ -195,6 +200,7 @@ pub(super) fn visit_directions(
             measures,
             selected_antennas,
             selected_fields,
+            &[],
         )?;
         visit(entry)?;
     }
@@ -209,6 +215,7 @@ pub(super) fn pixels(
     measures: &Arc<dyn MeasuresProvider>,
     selected_antennas: &[AntennaId],
     selected_fields: &[FieldId],
+    selected_scans: &[ScanId],
     moving_source: Option<MovingSource>,
     first_moving_pixel: &mut Option<[f64; 2]>,
     context: &RunContext,
@@ -238,6 +245,7 @@ pub(super) fn pixels(
             measures,
             selected_antennas,
             selected_fields,
+            selected_scans,
         )?
         else {
             return Ok(None);

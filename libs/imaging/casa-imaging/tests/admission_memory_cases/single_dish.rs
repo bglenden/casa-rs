@@ -3,7 +3,7 @@
 use super::*;
 use casa_coordinates::{DirectionCoordinate, Projection, ProjectionType};
 use casa_core::measures::direction::DirectionRef;
-use casa_imaging::single_dish::{TotalPowerRequest, grid_observation};
+use casa_imaging::single_dish::{StokesSelection, TotalPowerRequest, grid_observation};
 use casa_imaging_singledish::GridFunction;
 
 #[test]
@@ -35,9 +35,13 @@ fn grid_weight_and_streaming_are_admitted_and_retained() {
         kernel: GridFunction::Spheroidal { support: 6 },
         rest_frequency_hz: None,
         windows: Vec::new(),
+        window_channels: Default::default(),
         antennas: Vec::new(),
         fields: Vec::new(),
+        scans: Vec::new(),
         moving_source: None,
+        spectral: None,
+        stokes: StokesSelection::default(),
     };
     let context = RunContext {
         host: HOST,
@@ -164,9 +168,13 @@ fn large_raster_publication_charges_sampling_before_beam() {
         kernel: GridFunction::Spheroidal { support: 6 },
         rest_frequency_hz: None,
         windows: Vec::new(),
+        window_channels: Default::default(),
         antennas: Vec::new(),
         fields: Vec::new(),
+        scans: Vec::new(),
         moving_source: None,
+        spectral: None,
+        stokes: StokesSelection::default(),
     };
     let context = RunContext {
         host: HOST,
@@ -242,5 +250,72 @@ fn large_raster_publication_charges_sampling_before_beam() {
         RESERVED_PEAK.load(Ordering::Relaxed)
     );
     assert!(excess <= 0, "large raster escaped admission: {excess}");
+    assert!(output.image.is_dir() && output.weight.is_dir());
+}
+
+#[test]
+fn multi_ms_velocity_regridding_is_admitted() {
+    if !alone("single_dish::multi_ms_velocity_regridding_is_admitted") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let data =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tsdimaging_task_inputs.tar.gz");
+    tar::Archive::new(flate2::read::GzDecoder::new(
+        std::fs::File::open(data).unwrap(),
+    ))
+    .unpack(root.path())
+    .unwrap();
+    let map = root.path().join("map.ms");
+    let sparse = json!({
+        "infiles": [&map, &map],
+        "outfile": root.path().join("multi-vel"),
+        "overwrite": true,
+        "imsize": [64, 64],
+        "cell": "3arcsec",
+        "phasecenter": "J2000 270deg -23deg",
+        "gridfunction": "SF",
+        "convsupport": 6,
+        "mode": "velocity",
+        "start": "-30km/s",
+        "width": "15km/s",
+        "nchan": 4,
+        "outframe": "lsrk",
+        "veltype": "radio",
+        "restfreq": "230.0GHz",
+        "stokes": "I"
+    });
+    let mut resolved = casa_imaging::single_dish::default_parameters();
+    for (key, value) in sparse.as_object().unwrap() {
+        resolved.insert(key.clone(), value.clone());
+    }
+    let context = RunContext {
+        host: HOST,
+        ..imaging::context(ResourcePolicy::Explicit {
+            workers: 2,
+            memory: AMPLE,
+        })
+    };
+    drop(casa_imaging::single_dish::image_from_parameters(&resolved, &context).unwrap());
+    FIXED.store(held_by_process(), Ordering::Relaxed);
+    PEAK.store(0, Ordering::Relaxed);
+    EXCESS.store(i64::MIN, Ordering::Relaxed);
+    RESERVED_PEAK.store(0, Ordering::Relaxed);
+    STARTED.get_or_init(Instant::now);
+    BASELINE.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+    MEASURING.store(true, Ordering::Relaxed);
+    let result = casa_imaging::single_dish::image_from_parameters(&resolved, &context);
+    MEASURING.store(false, Ordering::Relaxed);
+    let output = result.unwrap();
+    let excess = EXCESS.load(Ordering::Relaxed);
+    println!(
+        "multi-ms velocity heap={} reserved={} excess={excess}",
+        PEAK.load(Ordering::Relaxed),
+        RESERVED_PEAK.load(Ordering::Relaxed)
+    );
+    assert!(
+        excess <= 0,
+        "multi-ms velocity allocation escaped admission: {excess}"
+    );
     assert!(output.image.is_dir() && output.weight.is_dir());
 }

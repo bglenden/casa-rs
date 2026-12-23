@@ -121,10 +121,6 @@ fn later_modes_refuse_before_publishing_any_products() {
     for (name, value) in [
         ("pointingcolumn", json!("target")),
         ("clipminmax", json!(true)),
-        ("outframe", json!("BARY")),
-        ("mode", json!("frequency")),
-        ("width", json!(2)),
-        ("infiles", json!([&input, &input])),
     ] {
         let out = root.path().join(name);
         let mut values = parameters(&input, &out);
