@@ -817,6 +817,7 @@ dependencies = [
  "casa-tables",
  "libc",
  "ndarray",
+ "rayon",
  "tempfile",
  "tracing",
 ]

@@ -183,9 +183,13 @@ pub(super) fn run_visibility_batches<'op, 'lock>(
                     (
                         &context.output_input_rows[batch_start..fast_end],
                         &context.output_input_ddids[batch_start..fast_end],
+                        context
+                            .spectral_rows
+                            .map(|rows| &rows[batch_start..fast_end]),
                     ),
                     (context.ddid_to_spw, context.channel_bins),
                     (context.correlations, context.visibility),
+                    operation,
                     &mut touched_spws,
                     (write_session, &context.request.output_ms, &|| {
                         context.options.check_cancelled()

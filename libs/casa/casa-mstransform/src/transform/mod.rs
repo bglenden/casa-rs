@@ -86,7 +86,9 @@ mod uvbin;
 pub use uvbin::{MsUvBinMode, MsUvBinOptions, MsUvBinReport, MsUvBinner, msuvbin};
 mod visibility_columns;
 
-pub use baseline::{SpectrumBaseline, SpectrumRow, SpectrumWeights};
+pub use baseline::{
+    PackedBaselineData, PackedBaselineStrip, SpectrumBaseline, SpectrumRow, SpectrumWeights,
+};
 use channel_average::{ChannelAverages, SpectrumCells, unaveraged_spectra};
 pub use channel_average::{
     WeightKind, mean_weight_preferring_unflagged, sigma_from_weight, visibility_weight_kind,

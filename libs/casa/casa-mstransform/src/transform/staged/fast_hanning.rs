@@ -2,11 +2,11 @@
 //! Parallel packed-strip kernels for direct gather, unaveraged noise spectra,
 //! and Hanning smoothing matching the fallback row path bit-for-bit.
 
-use std::ops::{Add, Mul};
+use std::ops::{Add, AddAssign, Div, Mul};
 
 use rayon::prelude::*;
 
-use super::channel_average::{sigma_from_weight, weight_from_sigma};
+use super::channel_average::{WeightKind, sigma_from_weight, weight_from_sigma};
 
 pub(super) const PARALLEL_ROWS: usize = 64;
 /// Minimum rows before considering parallel Hanning dispatch (aligned with `PARALLEL_ROWS`).
@@ -839,6 +839,119 @@ fn filter_triplet(inputs: [f32; 3], masks: [bool; 3]) -> (bool, f32) {
         variance
     };
     (flagged, output)
+}
+
+pub(super) fn average_task_vis<T>(
+    input: &[T],
+    output: &mut Vec<T>,
+    (flags, bins, corr_axes): (&[bool], &[Vec<usize>], Option<&[usize]>),
+    (bin_flagged, bin_weights): (&[bool], &[[f32; 3]]),
+    (weight_in, sigma_in): (&[f32], &[f32]),
+    dims: StripDims,
+    kind: WeightKind,
+) where
+    T: Copy + Default + AddAssign + Mul<f32, Output = T> + Div<f32, Output = T> + Send + Sync,
+{
+    let out_chans = bins.len();
+    let in_row_len = dims.span_len * dims.in_corr;
+    let out_row_len = out_chans * dims.out_corr;
+    let bin_row_len = dims.out_corr * out_chans;
+    output.resize(dims.n * out_row_len, T::default());
+    let run_row = |(row, out_row): (usize, &mut [T])| {
+        let in_row = &input[row * in_row_len..(row + 1) * in_row_len];
+        let f_row = &flags[row * in_row_len..(row + 1) * in_row_len];
+        let bf_row = &bin_flagged[row * bin_row_len..(row + 1) * bin_row_len];
+        let bw_row = &bin_weights[row * bin_row_len..(row + 1) * bin_row_len];
+        for c in 0..dims.out_corr {
+            let in_c = corr_axes.map_or(c, |axes| axes[c]);
+            let scalar_w = match kind {
+                WeightKind::Observed => weight_from_sigma(sigma_in[row * dims.in_corr + in_c]),
+                WeightKind::Calibrated => weight_in[row * dims.in_corr + in_c],
+                WeightKind::Unit => 1.0,
+            };
+            for (out_c, bin) in bins.iter().enumerate() {
+                let row_bin_offset = c * out_chans + out_c;
+                let flagged = bf_row[row_bin_offset];
+                let normalization = bw_row[row_bin_offset][kind as usize];
+                let out_idx = out_c * dims.out_corr + c;
+                if normalization > 0.0 {
+                    let mut sum = T::default();
+                    for &chan in bin {
+                        let in_idx = (chan - dims.span_start) * dims.in_corr + in_c;
+                        if f_row[in_idx] == flagged {
+                            sum += in_row[in_idx] * scalar_w;
+                        }
+                    }
+                    out_row[out_idx] = sum / normalization;
+                } else {
+                    out_row[out_idx] = T::default();
+                }
+            }
+        }
+    };
+    if dims.n >= PARALLEL_ROWS {
+        output
+            .par_chunks_exact_mut(out_row_len)
+            .enumerate()
+            .for_each(run_row);
+    } else {
+        output
+            .chunks_exact_mut(out_row_len)
+            .enumerate()
+            .for_each(run_row);
+    }
+}
+
+pub(super) fn average_legacy_vis<T>(
+    input: &[T],
+    output: &mut Vec<T>,
+    flags: &[bool],
+    totals: &[f64],
+    bins: &[Vec<usize>],
+    corr_axes: Option<&[usize]>,
+    dims: StripDims,
+) where
+    T: Copy + Default + AddAssign + Mul<f32, Output = T> + Div<f32, Output = T> + Send + Sync,
+{
+    let out_chans = bins.len();
+    let in_row_len = dims.span_len * dims.in_corr;
+    let out_row_len = out_chans * dims.out_corr;
+    output.resize(dims.n * out_row_len, T::default());
+    let run_row = |(row, out_row): (usize, &mut [T])| {
+        let in_row = &input[row * in_row_len..(row + 1) * in_row_len];
+        let f_row = &flags[row * in_row_len..(row + 1) * in_row_len];
+        let tot_row = &totals[row * out_row_len..(row + 1) * out_row_len];
+        for (out_c, bin) in bins.iter().enumerate() {
+            for c in 0..dims.out_corr {
+                let in_c = corr_axes.map_or(c, |axes| axes[c]);
+                let out_idx = out_c * dims.out_corr + c;
+                let total = tot_row[out_idx];
+                if total <= 0.0 {
+                    out_row[out_idx] = T::default();
+                    continue;
+                }
+                let mut sum = T::default();
+                for &chan in bin {
+                    let in_idx = (chan - dims.span_start) * dims.in_corr + in_c;
+                    if !f_row[in_idx] {
+                        sum += in_row[in_idx] * 1.0_f32;
+                    }
+                }
+                out_row[out_idx] = sum / (total as f32);
+            }
+        }
+    };
+    if dims.n >= PARALLEL_ROWS {
+        output
+            .par_chunks_exact_mut(out_row_len)
+            .enumerate()
+            .for_each(run_row);
+    } else {
+        output
+            .chunks_exact_mut(out_row_len)
+            .enumerate()
+            .for_each(run_row);
+    }
 }
 
 #[cfg(test)]
