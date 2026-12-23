@@ -35,6 +35,19 @@ fn mk_vec(len: usize, off: usize) -> Vec<f32> {
         .collect()
 }
 
+fn assert_f32_ieee_eq(actual: f32, expected: f32) {
+    if actual.is_nan() && expected.is_nan() {
+        return;
+    }
+    assert_eq!(
+        actual.to_bits(),
+        expected.to_bits(),
+        "f32 mismatch: actual={actual} ({:#010x}) expected={expected} ({:#010x})",
+        actual.to_bits(),
+        expected.to_bits()
+    );
+}
+
 #[test]
 fn f32_avx2_sub_scan_and_taylor2_match_scalar_bit_for_bit() {
     if !has_avx2_fma() {
@@ -64,14 +77,11 @@ fn f32_avx2_sub_scan_and_taylor2_match_scalar_bit_for_bit() {
         }
         let (mut esmx, mut esmn) = (f32::NEG_INFINITY, f32::INFINITY);
         for i in 0..len {
-            assert_eq!(g1[i].to_bits(), (base0[i] - s[0] * k00[i]).to_bits());
-            assert_eq!(
-                g2[i].to_bits(),
-                (base0[i] - s[0] * k00[i] - s[1] * k01[i]).to_bits()
-            );
-            assert_eq!(
-                g3[i].to_bits(),
-                (base0[i] - s[0] * k00[i] - s[1] * k01[i] - s[2] * k02[i]).to_bits()
+            assert_f32_ieee_eq(g1[i], base0[i] - s[0] * k00[i]);
+            assert_f32_ieee_eq(g2[i], base0[i] - s[0] * k00[i] - s[1] * k01[i]);
+            assert_f32_ieee_eq(
+                g3[i],
+                base0[i] - s[0] * k00[i] - s[1] * k01[i] - s[2] * k02[i],
             );
             fold_scalar_minmax_f32(base0[i], &mut esmx, &mut esmn);
         }
@@ -121,15 +131,15 @@ fn f32_avx2_sub_scan_and_taylor2_match_scalar_bit_for_bit() {
             let nr0 = base0[i] - s[0] * k00[i] - s[1] * k01[i];
             let nr1 = base1[i] - s[0] * k01[i] - s[1] * k11[i];
             let w = eval_work2_f32_scalar(nr0, nr1, inv2);
-            assert_eq!(r0u[i].to_bits(), nr0.to_bits());
-            assert_eq!(r1u[i].to_bits(), nr1.to_bits());
-            assert_eq!(r0m[i].to_bits(), nr0.to_bits());
-            assert_eq!(r1m[i].to_bits(), nr1.to_bits());
-            assert_eq!(wu[i].to_bits(), w.to_bits());
+            assert_f32_ieee_eq(r0u[i], nr0);
+            assert_f32_ieee_eq(r1u[i], nr1);
+            assert_f32_ieee_eq(r0m[i], nr0);
+            assert_f32_ieee_eq(r1m[i], nr1);
+            assert_f32_ieee_eq(wu[i], w);
             fold_scalar_minmax_f32(w, &mut ewux, &mut ewun);
             fold_scalar_minmax_f32(nr0, &mut erux, &mut erun);
             if ms[i] {
-                assert_eq!(wm[i].to_bits(), w.to_bits());
+                assert_f32_ieee_eq(wm[i], w);
                 fold_scalar_minmax_f32(w, &mut ewmx, &mut ewmn);
                 fold_scalar_minmax_f32(nr0, &mut ermx, &mut ermn);
             }
@@ -259,17 +269,17 @@ fn f32_avx2_taylor3_matches_scalar_bit_for_bit() {
             let nr1 = base1[i] - s[0] * k01[i] - s[1] * k11[i] - s[2] * k12[i];
             let nr2 = base2[i] - s[0] * k02[i] - s[1] * k12[i] - s[2] * k22[i];
             let w = eval_work3_f32_scalar(nr0, nr1, nr2, inv3);
-            assert_eq!(a0[i].to_bits(), nr0.to_bits());
-            assert_eq!(a1[i].to_bits(), nr1.to_bits());
-            assert_eq!(a2[i].to_bits(), nr2.to_bits());
-            assert_eq!(b0[i].to_bits(), nr0.to_bits());
-            assert_eq!(b1[i].to_bits(), nr1.to_bits());
-            assert_eq!(b2[i].to_bits(), nr2.to_bits());
-            assert_eq!(aw[i].to_bits(), w.to_bits());
+            assert_f32_ieee_eq(a0[i], nr0);
+            assert_f32_ieee_eq(a1[i], nr1);
+            assert_f32_ieee_eq(a2[i], nr2);
+            assert_f32_ieee_eq(b0[i], nr0);
+            assert_f32_ieee_eq(b1[i], nr1);
+            assert_f32_ieee_eq(b2[i], nr2);
+            assert_f32_ieee_eq(aw[i], w);
             fold_scalar_minmax_f32(w, &mut eawx, &mut eawn);
             fold_scalar_minmax_f32(nr0, &mut earx, &mut earn);
             if ms[i] {
-                assert_eq!(bw[i].to_bits(), w.to_bits());
+                assert_f32_ieee_eq(bw[i], w);
                 fold_scalar_minmax_f32(w, &mut ebwx, &mut ebwn);
                 fold_scalar_minmax_f32(nr0, &mut ebrx, &mut ebrn);
             }
@@ -312,6 +322,13 @@ fn f32_avx2_taylor3_matches_scalar_bit_for_bit() {
             taylor3_eval_masked_col::<true>(
                 &a0, &a1, &a2, ms, inv3, &mut evm, &mut evmx, &mut evmn, &mut erxm, &mut ernm,
             );
+        }
+        for i in 0..len {
+            let w = eval_work3_f32_scalar(a0[i], a1[i], a2[i], inv3);
+            assert_f32_ieee_eq(evu[i], w);
+            if ms[i] {
+                assert_f32_ieee_eq(evm[i], w);
+            }
         }
         assert_eq!(
             (evux.to_bits(), evun.to_bits()),

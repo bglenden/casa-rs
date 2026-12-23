@@ -160,6 +160,17 @@ fn spread_segment_ramped_false<const CONJ: bool>(
 }
 
 #[target_feature(enable = "avx2,fma")]
+#[inline]
+unsafe fn accum_ramped_single(ptr: *mut Complex64, s_re: __m256d, s_im_alt: __m256d, w: __m256d) {
+    // SAFETY: caller guarantees at least two readable/writable `Complex64` items at `ptr`.
+    unsafe {
+        let mut c = _mm256_fmadd_pd(s_re, w, load_c64x2(ptr));
+        c = _mm256_fmadd_pd(s_im_alt, _mm256_permute_pd::<0b0101>(w), c);
+        store_c64x2(ptr, c);
+    }
+}
+
+#[target_feature(enable = "avx2,fma")]
 fn spread_segment_ramped_true<const CONJ: bool>(
     cells: &mut [Complex64],
     taps: &[Complex32],
@@ -182,12 +193,8 @@ fn spread_segment_ramped_true<const CONJ: bool>(
             let t1 = orient_spread::<CONJ>(load_taps2(t_ptr.add(i + 2)), mask);
             let w0 = cmul_fma(t0, load_c64x2(f_ptr.add(i)));
             let w1 = cmul_fma(t1, load_c64x2(f_ptr.add(i + 2)));
-            let mut c0 = _mm256_fmadd_pd(s_re, w0, load_c64x2(c_ptr.add(i)));
-            let mut c1 = _mm256_fmadd_pd(s_re, w1, load_c64x2(c_ptr.add(i + 2)));
-            c0 = _mm256_fmadd_pd(s_im_alt, _mm256_permute_pd::<0b0101>(w0), c0);
-            c1 = _mm256_fmadd_pd(s_im_alt, _mm256_permute_pd::<0b0101>(w1), c1);
-            store_c64x2(c_ptr.add(i), c0);
-            store_c64x2(c_ptr.add(i + 2), c1);
+            accum_ramped_single(c_ptr.add(i), s_re, s_im_alt, w0);
+            accum_ramped_single(c_ptr.add(i + 2), s_re, s_im_alt, w1);
         }
         i += 4;
     }
@@ -196,9 +203,7 @@ fn spread_segment_ramped_true<const CONJ: bool>(
         unsafe {
             let t0 = orient_spread::<CONJ>(load_taps2(t_ptr.add(i)), mask);
             let w0 = cmul_fma(t0, load_c64x2(f_ptr.add(i)));
-            let mut c0 = _mm256_fmadd_pd(s_re, w0, load_c64x2(c_ptr.add(i)));
-            c0 = _mm256_fmadd_pd(s_im_alt, _mm256_permute_pd::<0b0101>(w0), c0);
-            store_c64x2(c_ptr.add(i), c0);
+            accum_ramped_single(c_ptr.add(i), s_re, s_im_alt, w0);
         }
         i += 2;
     }
@@ -960,6 +965,101 @@ pub(super) fn spread_dense_data_psf_f64<const RAMPED: bool, const CONJ: bool>(
 }
 
 #[target_feature(enable = "avx2,fma")]
+#[inline]
+#[allow(clippy::too_many_arguments)]
+unsafe fn spread_group_fixed<const N: usize, const RAMPED: bool>(
+    ptrs: &[*mut Complex64; N],
+    i: usize,
+    re: __m256d,
+    im: __m256d,
+    im_alt: __m256d,
+    w0: __m256d,
+    scales: &[__m256d; N],
+) {
+    // SAFETY: caller guarantees `ptrs[t].add(i)` has at least 2 readable/writable `Complex64` items.
+    unsafe {
+        if N == 1 {
+            if RAMPED {
+                accum_ramped_single(ptrs[0].add(i), re, im_alt, w0);
+            } else {
+                let a = cmul_nofma_splat(re, im, w0);
+                store_c64x2(ptrs[0].add(i), _mm256_add_pd(load_c64x2(ptrs[0].add(i)), a));
+            }
+        } else if RAMPED {
+            let a = cmul_fma_splat(re, im, w0);
+            store_c64x2(ptrs[0].add(i), _mm256_add_pd(load_c64x2(ptrs[0].add(i)), a));
+            for t in 1..N {
+                store_c64x2(
+                    ptrs[t].add(i),
+                    _mm256_fmadd_pd(a, scales[t], load_c64x2(ptrs[t].add(i))),
+                );
+            }
+        } else {
+            let a = cmul_nofma_splat(re, im, w0);
+            store_c64x2(ptrs[0].add(i), _mm256_add_pd(load_c64x2(ptrs[0].add(i)), a));
+            for t in 1..N {
+                store_c64x2(
+                    ptrs[t].add(i),
+                    _mm256_add_pd(load_c64x2(ptrs[t].add(i)), _mm256_mul_pd(a, scales[t])),
+                );
+            }
+        }
+    }
+}
+
+#[target_feature(enable = "avx2,fma")]
+#[inline]
+#[allow(clippy::too_many_arguments)]
+unsafe fn spread_group_dynamic<const RAMPED: bool>(
+    grids: &mut [&mut [Complex64]],
+    powers: &[f64],
+    col: usize,
+    re: __m256d,
+    im: __m256d,
+    im_alt: __m256d,
+    w0: __m256d,
+) {
+    // SAFETY: caller guarantees `col + 2 <= grid.len()` for every slice in `grids`.
+    unsafe {
+        if grids.len() == 1 && powers[0] == 1.0 {
+            let ptr = grids[0][col..col + 2].as_mut_ptr();
+            if RAMPED {
+                accum_ramped_single(ptr, re, im_alt, w0);
+            } else {
+                let a = cmul_nofma_splat(re, im, w0);
+                store_c64x2(ptr, _mm256_add_pd(load_c64x2(ptr), a));
+            }
+        } else if RAMPED {
+            let a = cmul_fma_splat(re, im, w0);
+            for (t, (grid, &pow)) in grids.iter_mut().zip(powers).enumerate() {
+                let ptr = grid[col..col + 2].as_mut_ptr();
+                if t == 0 && pow == 1.0 {
+                    store_c64x2(ptr, _mm256_add_pd(load_c64x2(ptr), a));
+                } else {
+                    store_c64x2(
+                        ptr,
+                        _mm256_fmadd_pd(a, _mm256_set1_pd(pow), load_c64x2(ptr)),
+                    );
+                }
+            }
+        } else {
+            let a = cmul_nofma_splat(re, im, w0);
+            for (t, (grid, &pow)) in grids.iter_mut().zip(powers).enumerate() {
+                let ptr = grid[col..col + 2].as_mut_ptr();
+                if t == 0 && pow == 1.0 {
+                    store_c64x2(ptr, _mm256_add_pd(load_c64x2(ptr), a));
+                } else {
+                    store_c64x2(
+                        ptr,
+                        _mm256_add_pd(load_c64x2(ptr), _mm256_mul_pd(a, _mm256_set1_pd(pow))),
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[target_feature(enable = "avx2,fma")]
 #[allow(clippy::too_many_arguments)]
 fn spread_dense_dp_fixed<const ND: usize, const NP: usize, const RAMPED: bool, const CONJ: bool>(
     data_grids: &mut [&mut [Complex64]],
@@ -1005,7 +1105,9 @@ fn spread_dense_dp_fixed<const ND: usize, const NP: usize, const RAMPED: bool, c
             let seg_len = seg_taps.len();
             let (t_ptr, f_ptr) = (seg_taps.as_ptr(), ramp.factors.as_ptr());
             let (d_re, d_im) = (_mm256_set1_pd(d_start.re), _mm256_set1_pd(d_start.im));
+            let d_im_alt = _mm256_set_pd(d_start.im, -d_start.im, d_start.im, -d_start.im);
             let (p_re, p_im) = (_mm256_set1_pd(p_start.re), _mm256_set1_pd(p_start.im));
+            let p_im_alt = _mm256_set_pd(p_start.im, -p_start.im, p_start.im, -p_start.im);
             let mut i = 0;
             while i + 2 <= seg_len {
                 // SAFETY: `offset + i + 2 <= sx` and every row slice has length `sx`.
@@ -1016,32 +1118,12 @@ fn spread_dense_dp_fixed<const ND: usize, const NP: usize, const RAMPED: bool, c
                     } else {
                         t0
                     };
-                    let a_d = cmul_fma_splat(d_re, d_im, w0);
-                    store_c64x2(
-                        d_ptrs[0].add(i),
-                        _mm256_add_pd(load_c64x2(d_ptrs[0].add(i)), a_d),
+                    spread_group_fixed::<ND, RAMPED>(
+                        &d_ptrs, i, d_re, d_im, d_im_alt, w0, &d_scales,
                     );
-                    for t in 1..ND {
-                        store_c64x2(
-                            d_ptrs[t].add(i),
-                            _mm256_fmadd_pd(a_d, d_scales[t], load_c64x2(d_ptrs[t].add(i))),
-                        );
-                    }
-                    let a_p = if RAMPED {
-                        cmul_fma_splat(p_re, p_im, w0)
-                    } else {
-                        _mm256_mul_pd(p_re, w0)
-                    };
-                    store_c64x2(
-                        p_ptrs[0].add(i),
-                        _mm256_add_pd(load_c64x2(p_ptrs[0].add(i)), a_p),
+                    spread_group_fixed::<NP, RAMPED>(
+                        &p_ptrs, i, p_re, p_im, p_im_alt, w0, &p_scales,
                     );
-                    for t in 1..NP {
-                        store_c64x2(
-                            p_ptrs[t].add(i),
-                            _mm256_fmadd_pd(a_p, p_scales[t], load_c64x2(p_ptrs[t].add(i))),
-                        );
-                    }
                 }
                 i += 2;
             }
@@ -1115,7 +1197,9 @@ fn spread_dense_dp_dynamic<const RAMPED: bool, const CONJ: bool>(
             let seg_len = seg_taps.len();
             let (t_ptr, f_ptr) = (seg_taps.as_ptr(), ramp.factors.as_ptr());
             let (d_re, d_im) = (_mm256_set1_pd(d_start.re), _mm256_set1_pd(d_start.im));
+            let d_im_alt = _mm256_set_pd(d_start.im, -d_start.im, d_start.im, -d_start.im);
             let (p_re, p_im) = (_mm256_set1_pd(p_start.re), _mm256_set1_pd(p_start.im));
+            let p_im_alt = _mm256_set_pd(p_start.im, -p_start.im, p_start.im, -p_start.im);
             let mut i = 0;
             while i + 2 <= seg_len {
                 let col = base + offset + i;
@@ -1127,26 +1211,18 @@ fn spread_dense_dp_dynamic<const RAMPED: bool, const CONJ: bool>(
                     } else {
                         t0
                     };
-                    let a_d = cmul_fma_splat(d_re, d_im, w0);
-                    for (grid, &pow) in data_grids.iter_mut().zip(data_powers) {
-                        let ptr = grid[col..col + 2].as_mut_ptr();
-                        store_c64x2(
-                            ptr,
-                            _mm256_fmadd_pd(a_d, _mm256_set1_pd(pow), load_c64x2(ptr)),
-                        );
-                    }
-                    let a_p = if RAMPED {
-                        cmul_fma_splat(p_re, p_im, w0)
-                    } else {
-                        _mm256_mul_pd(p_re, w0)
-                    };
-                    for (grid, &pow) in psf_grids.iter_mut().zip(psf_powers) {
-                        let ptr = grid[col..col + 2].as_mut_ptr();
-                        store_c64x2(
-                            ptr,
-                            _mm256_fmadd_pd(a_p, _mm256_set1_pd(pow), load_c64x2(ptr)),
-                        );
-                    }
+                    spread_group_dynamic::<RAMPED>(
+                        data_grids,
+                        data_powers,
+                        col,
+                        d_re,
+                        d_im,
+                        d_im_alt,
+                        w0,
+                    );
+                    spread_group_dynamic::<RAMPED>(
+                        psf_grids, psf_powers, col, p_re, p_im, p_im_alt, w0,
+                    );
                 }
                 i += 2;
             }
@@ -1158,11 +1234,11 @@ fn spread_dense_dp_dynamic<const RAMPED: bool, const CONJ: bool>(
                 };
                 let (d0, p0) = (d_start * w, p_start * w);
                 let col = base + offset + i;
-                for (grid, &pow) in data_grids.iter_mut().zip(data_powers) {
-                    grid[col] += d0 * pow;
+                for (t, (grid, &pow)) in data_grids.iter_mut().zip(data_powers).enumerate() {
+                    grid[col] += if t == 0 && pow == 1.0 { d0 } else { d0 * pow };
                 }
-                for (grid, &pow) in psf_grids.iter_mut().zip(psf_powers) {
-                    grid[col] += p0 * pow;
+                for (t, (grid, &pow)) in psf_grids.iter_mut().zip(psf_powers).enumerate() {
+                    grid[col] += if t == 0 && pow == 1.0 { p0 } else { p0 * pow };
                 }
             }
             offset += seg_len;

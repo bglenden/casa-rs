@@ -531,16 +531,15 @@ mod tests {
                 sub2_f64(&mut g2, &k0, s0, &k1, s1);
                 sub3_f64(&mut g3, &k0, s0, &k1, s1, &k2, s2);
             }
+            let assert_f64_eq = |actual: f64, expected: f64| {
+                if !(actual.is_nan() && expected.is_nan()) {
+                    assert_eq!(actual.to_bits(), expected.to_bits());
+                }
+            };
             for i in 0..len {
-                assert_eq!(g1[i].to_bits(), (base[i] - s0 * k0[i]).to_bits());
-                assert_eq!(
-                    g2[i].to_bits(),
-                    (base[i] - s0 * k0[i] - s1 * k1[i]).to_bits()
-                );
-                assert_eq!(
-                    g3[i].to_bits(),
-                    (base[i] - s0 * k0[i] - s1 * k1[i] - s2 * k2[i]).to_bits()
-                );
+                assert_f64_eq(g1[i], base[i] - s0 * k0[i]);
+                assert_f64_eq(g2[i], base[i] - s0 * k0[i] - s1 * k1[i]);
+                assert_f64_eq(g3[i], base[i] - s0 * k0[i] - s1 * k1[i] - s2 * k2[i]);
             }
 
             let (mut u1, mut u2, mut u3) = (base.clone(), base.clone(), base.clone());
@@ -570,12 +569,12 @@ mod tests {
                 let v1 = base[i] - s0 * k0[i];
                 let v2 = v1 - s1 * k1[i];
                 let v3 = v2 - s2 * k2[i];
-                assert_eq!(u1[i].to_bits(), v1.to_bits());
-                assert_eq!(u2[i].to_bits(), v2.to_bits());
-                assert_eq!(u3[i].to_bits(), v3.to_bits());
-                assert_eq!(m1[i].to_bits(), v1.to_bits());
-                assert_eq!(m2[i].to_bits(), v2.to_bits());
-                assert_eq!(m3[i].to_bits(), v3.to_bits());
+                assert_f64_eq(u1[i], v1);
+                assert_f64_eq(u2[i], v2);
+                assert_f64_eq(u3[i], v3);
+                assert_f64_eq(m1[i], v1);
+                assert_f64_eq(m2[i], v2);
+                assert_f64_eq(m3[i], v3);
                 fold_scalar_minmax(v1, &mut eux1, &mut eun1);
                 fold_scalar_minmax(v2, &mut eux2, &mut eun2);
                 fold_scalar_minmax(v3, &mut eux3, &mut eun3);
