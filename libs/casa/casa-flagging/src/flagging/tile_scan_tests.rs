@@ -53,19 +53,32 @@ fn channel_map(spw: Option<&str>) -> Option<BTreeMap<i32, ChannelSelection>> {
 }
 
 pub(super) fn build_fixture_ms(root: &Path, name: &str, reverse_disk_order: bool) -> PathBuf {
+    build_fixture_ms_with_pol(root, name, reverse_disk_order, [5, 6, 7, 8])
+}
+
+fn build_fixture_ms_with_pol(
+    root: &Path,
+    name: &str,
+    reverse_disk_order: bool,
+    corr_types: [i32; N_CORR],
+) -> PathBuf {
     let ms_path = root.join(name);
     let mut ms = MeasurementSet::create(
         &ms_path,
         MeasurementSetBuilder::new().with_main_column(OptionalMainColumn::Data),
     )
     .expect("create fixture MS");
-    populate_fixture_subtables(&mut ms);
+    populate_fixture_subtables_with_pol(&mut ms, corr_types);
     populate_fixture_rows(&mut ms, reverse_disk_order);
     ms.save().expect("save MS");
     ms_path
 }
 
 fn populate_fixture_subtables(ms: &mut MeasurementSet) {
+    populate_fixture_subtables_with_pol(ms, [5, 6, 7, 8]);
+}
+
+fn populate_fixture_subtables_with_pol(ms: &mut MeasurementSet, corr_types: [i32; N_CORR]) {
     // 3 antennas (baselines (0,1), (0,2), (1,2)).
     for ant in 0..3 {
         let row = subtable_row(
@@ -142,7 +155,7 @@ fn populate_fixture_subtables(ms: &mut MeasurementSet) {
         .add_row(field_row)
         .unwrap();
 
-    // 1 polarization: RR, RL, LR, LL (codes 5, 6, 7, 8).
+    // 1 polarization setup with 4 correlations (e.g., RR/RL/LR/LL or XX/XY/YX/YY).
     let pol_row = subtable_row(
         schema::polarization::REQUIRED_COLUMNS,
         &[
@@ -150,7 +163,7 @@ fn populate_fixture_subtables(ms: &mut MeasurementSet) {
             (
                 "CORR_TYPE",
                 Value::Array(ArrayValue::Int32(
-                    ArrayD::from_shape_vec(vec![N_CORR], vec![5, 6, 7, 8]).unwrap(),
+                    ArrayD::from_shape_vec(vec![N_CORR], corr_types.to_vec()).unwrap(),
                 )),
             ),
             (
@@ -1344,6 +1357,141 @@ fn residual_rflag_and_tfcrop_tile_scan_zero_flag_diffs() {
                 default_opts,
                 true,
                 None,
+            );
+        }
+    }
+}
+
+#[test]
+fn tfcrop_tile_scan_preserves_unselected_linear_correlations() {
+    let tmp = TempDir::new().unwrap();
+    // Linear polarization layout matching VLA 3C129 P-band: XX, XY, YX, YY (9, 10, 11, 12).
+    let linear_base =
+        build_fixture_ms_with_pol(tmp.path(), "linear_3c129.ms", false, [9, 10, 11, 12]);
+    let (orig_flags, _) = read_all_flags(&linear_base);
+
+    // Reference vs tile-scan parity for both 3C129 correlation passes with and without extendflags.
+    for extendflags in [false, true] {
+        compare_tfcrop(
+            &linear_base,
+            &format!("linear_xy_yx_ext_{extendflags}"),
+            Some("ABS_XY,ABS_YX"),
+            None,
+            5,
+            extendflags,
+            true,
+            None,
+        );
+        compare_tfcrop(
+            &linear_base,
+            &format!("linear_xx_yy_ext_{extendflags}"),
+            Some("ABS_XX,ABS_YY"),
+            None,
+            2,
+            extendflags,
+            true,
+            None,
+        );
+    }
+
+    // Chained two-pass 3C129 sequence: Pass 1 (ABS_XY,ABS_YX) must leave XX/YY untouched;
+    // Pass 2 (ABS_XX,ABS_YY) must leave XY/YX untouched; tile-scan must match streaming bit-for-bit.
+    let fast_path = tmp.path().join("chained_fast.ms");
+    let ref_path = tmp.path().join("chained_ref.ms");
+    copy_dir_recursive(&linear_base, &fast_path);
+    copy_dir_recursive(&linear_base, &ref_path);
+
+    let run_pass = |path: &Path, corr: &str, timecutoff: f64, max_pieces: usize, use_tile: bool| {
+        let mut ms = MeasurementSet::open(path).unwrap();
+        let rows: Vec<usize> = (0..ms.main_table().row_count()).collect();
+        let options = TfcropOptions {
+            max_pieces,
+            ..TfcropOptions::default()
+        };
+        let request = FlagDataRequest {
+            casa_row_selection: true,
+            mode: FlagDataMode::Tfcrop,
+            data_column: FlagDataColumn::Data,
+            correlation: Some(corr.to_string()),
+            extendflags: true,
+            combinescans: true,
+            timecutoff,
+            freqcutoff: 3.0,
+            tfcrop: Some(options),
+            ..FlagDataRequest::default()
+        };
+        let corrs = TfcropCorrelations::read(&ms, Some(corr), FlagDataColumn::Data).unwrap();
+        let mut cols = ClipColumns::bind(ms.main_table(), FlagDataColumn::Data, false, None)
+            .unwrap()
+            .unwrap();
+        let changes = stream_tfcrop_batches_impl(
+            &mut ms,
+            &rows,
+            None,
+            &request,
+            Some(&mut cols),
+            Some(&corrs),
+            Some(options),
+            None,
+            None,
+            use_tile,
+            false,
+        )
+        .unwrap();
+        ms.save().unwrap();
+        changes
+    };
+
+    let c1_fast = run_pass(&fast_path, "ABS_XY,ABS_YX", 4.0, 5, true);
+    let c1_ref = run_pass(&ref_path, "ABS_XY,ABS_YX", 4.0, 5, false);
+    assert_eq!(c1_fast.changed_samples, c1_ref.changed_samples);
+    assert!(
+        c1_fast.changed_samples > 0,
+        "Pass 1 must flag cross-hand spikes/extensions"
+    );
+    let (p1_fast, p1_rfast) = read_all_flags(&fast_path);
+    let (p1_ref, p1_rref) = read_all_flags(&ref_path);
+    assert_eq!(p1_fast, p1_ref);
+    assert_eq!(p1_rfast, p1_rref);
+    for (row_idx, (before, after)) in orig_flags.iter().zip(&p1_fast).enumerate() {
+        let n_chan = before.shape()[1];
+        for k in 0..n_chan {
+            assert_eq!(
+                before[[0, k]],
+                after[[0, k]],
+                "Pass 1 mutated unselected XX at row {row_idx} ch {k}"
+            );
+            assert_eq!(
+                before[[3, k]],
+                after[[3, k]],
+                "Pass 1 mutated unselected YY at row {row_idx} ch {k}"
+            );
+        }
+    }
+
+    let c2_fast = run_pass(&fast_path, "ABS_XX,ABS_YY", 3.0, 2, true);
+    let c2_ref = run_pass(&ref_path, "ABS_XX,ABS_YY", 3.0, 2, false);
+    assert_eq!(c2_fast.changed_samples, c2_ref.changed_samples);
+    assert!(
+        c2_fast.changed_samples > 0,
+        "Pass 2 must flag parallel-hand spikes/extensions"
+    );
+    let (p2_fast, p2_rfast) = read_all_flags(&fast_path);
+    let (p2_ref, p2_rref) = read_all_flags(&ref_path);
+    assert_eq!(p2_fast, p2_ref);
+    assert_eq!(p2_rfast, p2_rref);
+    for (row_idx, (before, after)) in p1_fast.iter().zip(&p2_fast).enumerate() {
+        let n_chan = before.shape()[1];
+        for k in 0..n_chan {
+            assert_eq!(
+                before[[1, k]],
+                after[[1, k]],
+                "Pass 2 mutated unselected XY at row {row_idx} ch {k}"
+            );
+            assert_eq!(
+                before[[2, k]],
+                after[[2, k]],
+                "Pass 2 mutated unselected YX at row {row_idx} ch {k}"
             );
         }
     }

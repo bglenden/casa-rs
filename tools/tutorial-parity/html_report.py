@@ -689,10 +689,14 @@ def _render_overview(
     for r, (status, diffs) in zip(results, classified, strict=True):
         comp = r.get("comparison") or {}
         pngs = comp.get("pngs") or {}
+        optional_pngs = comp.get("optional_pngs") or {}
         png_ok = sum(
             1 for v in pngs.values() if (v.get("passed", True) if isinstance(v, dict) else bool(v))
         )
         plot_summary = f"{png_ok}/{len(pngs)}" if pngs else "-"
+        if optional_pngs:
+            opt_suffix = f"+{len(optional_pngs)} opt"
+            plot_summary = f"{plot_summary} ({opt_suffix})" if pngs else opt_suffix
         note_text = "; ".join(dict.fromkeys(d["reason"] for d in diffs[:2])) or "All products within NRMS limit"
         rows.append(
             f"<tr>"
@@ -1077,6 +1081,59 @@ def _render_plots(
     return f'<h4 class="sub-heading">Side-by-Side Plots</h4><div class="plots-grid">{"".join(cards)}</div>'
 
 
+def _render_optional_plots(
+    r: dict[str, Any],
+    report_dir: Path,
+    embed_images: bool,
+) -> str:
+    comp = r.get("comparison") or {}
+    optional_pngs = comp.get("optional_pngs") or {}
+    if not optional_pngs:
+        return ""
+    run_dir = Path(r["run_dir"]) if r.get("run_dir") else report_dir
+    cards: list[str] = []
+    for plot_name, info in optional_pngs.items():
+        if not isinstance(info, dict):
+            continue
+        sbs = info.get("side_by_side")
+        deferred = info.get("deferred")
+        passed = bool(info.get("passed", False))
+        c_size = "x".join(str(x) for x in info["casa_size"]) if info.get("casa_size") else "?"
+        n_size = "x".join(str(x) for x in info["native_size"]) if info.get("native_size") else "deferred"
+        meta_txt = f"CASA {c_size} | casa-rs {n_size}"
+        if deferred:
+            meta_txt += f" | {deferred}"
+            badge = '<span class="badge badge-neutral">OPTIONAL (DEFERRED)</span>'
+        elif passed:
+            badge = _status_badge("PASS")
+        else:
+            badge = _status_badge("FAIL")
+
+        media_html = '<p class="kpi-sub">Optional plot reported separately from paired figures.</p>'
+        link_html = ""
+        if sbs:
+            plot_path = Path(sbs) if Path(sbs).is_absolute() else (run_dir / sbs)
+            src = _resolve_plot_src(plot_path, report_dir, embed_images)
+            rel_href = os.path.relpath(plot_path.resolve(), report_dir.resolve()).replace(os.sep, "/")
+            alt = f"Optional CASA vs casa-rs plot comparison for {r['id']} {plot_name}"
+            media_html = (
+                f'<button type="button" class="plot-trigger" data-src="{_esc(src)}" '
+                f'data-alt="{_esc(alt)}" data-title="{_esc(r["id"])}: {_esc(plot_name)}">'
+                f'<img loading="lazy" src="{_esc(src)}" alt="{_esc(alt)}"></button>'
+            )
+            link_html = f' <a href="{_esc(rel_href)}">Open full PNG</a>'
+
+        cards.append(
+            f'<figure class="plot-card">{media_html}'
+            f"<figcaption><strong><code>{_esc(plot_name)}</code></strong> {badge}"
+            f'<div class="plot-meta"><span>{_esc(meta_txt)}</span>{link_html}</div>'
+            f"</figcaption></figure>"
+        )
+    if not cards:
+        return ""
+    return f'<h4 class="sub-heading">Optional Plots</h4><div class="plots-grid">{"".join(cards)}</div>'
+
+
 def _render_tutorial_section(
     r: dict[str, Any],
     status: str,
@@ -1142,6 +1199,7 @@ def _render_tutorial_section(
       {_render_images_table(tid, comp, known_products, notes)}
       {_render_fits_and_summaries(tid, comp)}
       {_render_plots(r, report_dir, embed_images)}
+      {_render_optional_plots(r, report_dir, embed_images)}
       {meta_html}
     </article>
     """

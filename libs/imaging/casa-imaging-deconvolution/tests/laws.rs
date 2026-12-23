@@ -916,3 +916,131 @@ fn concurrent_scale_and_term_convolutions_agree_with_serial_clean() {
         );
     });
 }
+
+/// #171: `Taylor::finalize` refreshes the full plane by circular FFT after
+/// every `takeOneStep` (updating far-field sidelobes outside `beam_patch` and
+/// reporting `max(|residual[0] * mask|)`), and carries each step's exact
+/// residual into the next without CASA's multi-step `vecInitialModel_p`
+/// double-subtraction defect.
+#[test]
+fn taylor_finalize_refreshes_far_field_sidelobes_across_steps() {
+    let shape = PlaneShape::new(128, 128);
+    let centre = shape.centre();
+    let far_offset = 50_usize; // > beam_patch(0.0, 128) / 2 = 40
+    let make_psf = |scale: f64, far_lobe: f64| {
+        let mut plane = vec![0.0; shape.len()];
+        for x in 0..shape.nx {
+            for y in 0..shape.ny {
+                let dx = x as f64 - centre[0] as f64;
+                let dy = y as f64 - centre[1] as f64;
+                plane[shape.index(x, y)] = scale * (-(dx * dx + dy * dy) / 4.0).exp();
+            }
+        }
+        plane[shape.index(centre[0] + far_offset, centre[1])] += far_lobe;
+        plane
+    };
+    let psfs = vec![
+        make_psf(1.0, 0.35),
+        make_psf(0.15, 0.05),
+        make_psf(0.08, 0.02),
+    ];
+    let summary = PsfSummary::new(&psfs[0], shape).unwrap();
+    let support = Support::full(shape);
+
+    // Single-step far-field sidelobe check: dirty residual has no pre-existing
+    // power at `[centre[0] + far_offset, centre[1]]`, so only a full-plane FFT
+    // refresh creates the `-0.35 * delta[0] - 0.05 * delta[1]` sidelobe there.
+    let mut single_res = vec![vec![0.0; shape.len()]; 2];
+    single_res[0][shape.index(centre[0], centre[1])] = 1.0;
+    single_res[1][shape.index(centre[0], centre[1])] = -0.2;
+    let single_view = MinorCycleView {
+        shape,
+        residual: &single_res,
+        psf: &psfs,
+        summary: &summary,
+        support: &support,
+    };
+    let single_stats = PlaneStatistics::measure(&single_res[0], &support, &support, 0.0, false);
+    let solver = Taylor::new(2, vec![0.0], 0.0);
+    let one = run_plane(&solver, &single_view, &cycle(1, 0.0), &single_stats, 16).unwrap();
+    assert_eq!(one.refreshes, 1);
+    let far_idx = shape.index(centre[0] + far_offset, centre[1]);
+    let expected_far = -(0.35 * one.delta.dense(0, shape.len())[shape.index(centre[0], centre[1])]
+        + 0.05 * one.delta.dense(1, shape.len())[shape.index(centre[0], centre[1])]);
+    assert!(
+        (one.end_residual[0][far_idx] - expected_far).abs() < 1e-11,
+        "far-field sidelobe not refreshed: got {}, expected {expected_far}",
+        one.end_residual[0][far_idx]
+    );
+    assert!(
+        (one.peak - casa_imaging_deconvolution::peak_magnitude(&one.end_residual[0], &support))
+            .abs()
+            < 1e-12,
+        "finalize peak must match masked refreshed residual[0]"
+    );
+
+    // Multi-step (`iterations = 5000` => `step_iterations = 2000`) invariant:
+    // clean two distant sources with tiny gain so at least two 2,000-iter steps
+    // run in one minor cycle, and verify `end_residual` matches a single exact
+    // full-plane subtraction of the cumulative `outcome.delta` (no stale
+    // far-field sidelobes and no double-subtraction of step 1).
+    let mut multi_res = vec![vec![0.0; shape.len()]; 2];
+    let src_a = shape.index(30, 30);
+    let src_b = shape.index(90, 90);
+    let true_a = [1.0, -0.4];
+    let true_b = [0.8, 0.25];
+    for t in 0..2 {
+        for q in 0..2 {
+            let psf_q = &psfs[t + q];
+            for &(src, amp) in &[(src_a, true_a[q]), (src_b, true_b[q])] {
+                let [sx, sy] = shape.pixel(src);
+                for x in 0..shape.nx {
+                    for y in 0..shape.ny {
+                        let px = (centre[0] + x + shape.nx - sx) % shape.nx;
+                        let py = (centre[1] + y + shape.ny - sy) % shape.ny;
+                        multi_res[t][shape.index(x, y)] += amp * psf_q[shape.index(px, py)];
+                    }
+                }
+            }
+        }
+    }
+    let multi_view = MinorCycleView {
+        shape,
+        residual: &multi_res,
+        psf: &psfs,
+        summary: &summary,
+        support: &support,
+    };
+    let multi_stats = PlaneStatistics::measure(&multi_res[0], &support, &support, 0.0, false);
+    let multi_controls = CycleControls {
+        iterations: 5000,
+        threshold: 0.0,
+        threshold_reached: false,
+        gain: 0.0002,
+        nsigma: 0.0,
+    };
+    let multi = run_plane(&solver, &multi_view, &multi_controls, &multi_stats, 0).unwrap();
+    assert_eq!(multi.iterations, 6000); // three 2000-iteration steps
+    assert_eq!(multi.refreshes, 3);
+    let d0 = multi.delta.dense(0, shape.len());
+    let d1 = multi.delta.dense(1, shape.len());
+    let res_refs = multi_res.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let psf_refs = psfs.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let del_refs = [d0.as_slice(), d1.as_slice()];
+    let expected = casa_imaging_deconvolution::refresh_taylor_residuals(
+        shape, 2, centre, &res_refs, &psf_refs, &del_refs, 1,
+    )
+    .unwrap();
+    for (term, (got_plane, expected_plane)) in multi.end_residual.iter().zip(&expected).enumerate()
+    {
+        let max_err = got_plane
+            .iter()
+            .zip(expected_plane)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_err < 1e-11,
+            "multi-step term {term} residual drifted by {max_err}"
+        );
+    }
+}
