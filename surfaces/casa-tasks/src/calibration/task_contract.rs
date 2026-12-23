@@ -239,6 +239,7 @@ impl GencalTaskRequest {
     ) -> Result<casa_calibration::gencal::GencalReport, casa_calibration::gencal::GencalError> {
         let ssl_cert_file = super::cli::ssl_cert_file();
         let jyperk_url = super::cli::jyperk_url();
+        let vla_antpos_dir = super::cli::vla_antpos_dir();
         casa_calibration::gencal::gencal_with_output_mode(
             &self.prior,
             &self.polarization,
@@ -249,6 +250,7 @@ impl GencalTaskRequest {
             casa_calibration::gencal::GencalServiceOptions {
                 ssl_cert_file: ssl_cert_file.as_deref(),
                 jyperk_url: jyperk_url.as_deref(),
+                vla_antpos_dir: vla_antpos_dir.as_deref(),
             },
         )
     }

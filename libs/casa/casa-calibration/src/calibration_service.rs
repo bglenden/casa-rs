@@ -12,6 +12,9 @@ pub struct GencalServiceOptions<'a> {
     pub ssl_cert_file: Option<&'a Path>,
     /// Optional primary ALMA Jy/K database URL (for example from `JYPERKDB_URL`).
     pub jyperk_url: Option<&'a str>,
+    /// Optional local directory containing yearly VLA baseline-correction files
+    /// (`2010.htm`, `2011.htm`, ...; for example from `CASA_RS_VLA_ANTPOS_DIR`).
+    pub vla_antpos_dir: Option<&'a Path>,
 }
 
 /// Creates a client with the supplied global request timeout and optional

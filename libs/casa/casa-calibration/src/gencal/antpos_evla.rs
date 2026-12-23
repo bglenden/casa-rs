@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! The VLA baseline-correction archive and antenna move history.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use casa_core::{ArrayValue, ScalarValue, Value, quanta::time::MvTime};
 use casa_ms::{MeasurementSet, observation_io::ObservationError, schema::SubtableId};
+
+use crate::calibration_service::GencalServiceOptions;
 
 use super::{GencalError, GencalRequest, get_string};
 
@@ -36,7 +40,7 @@ pub(super) fn resolve(
     ms: &MeasurementSet,
     request: &GencalRequest,
     time_limit: i64,
-    ssl_cert_file: Option<&Path>,
+    service: GencalServiceOptions<'_>,
 ) -> Result<Option<GencalRequest>, GencalError> {
     let observation = ms
         .subtable(SubtableId::Observation)
@@ -57,6 +61,54 @@ pub(super) fn resolve(
         return Ok(None);
     }
     let mut antennas = load_antennas(ms)?;
+    let archive_pages = match service
+        .vla_antpos_dir
+        .filter(|path| !path.as_os_str().is_empty())
+    {
+        Some(dir) => load_local_archive(dir, start.year())?,
+        None => match fetch_live_archive(service.ssl_cert_file)? {
+            Some(pages) => pages,
+            None => return Ok(None),
+        },
+    };
+    // CASA's archive comparison is based on its whole-second YMD string.
+    let observed = MvTime::from_mjd_seconds(start.as_mjd_seconds().round());
+    for (correction_year, text) in archive_pages {
+        accumulate(&mut antennas, observed, time_limit, correction_year, &text)?;
+    }
+    let mut selected = Vec::new();
+    let mut offsets = Vec::new();
+    for antenna in antennas {
+        if antenna.offset != [0.0; 3] {
+            selected.push(antenna.name);
+            offsets.extend(antenna.offset);
+        }
+    }
+    if selected.is_empty() && affected_tropo_epoch(start) {
+        // CASA generates a zero-offset product to carry the correction keyword.
+        selected.push("0".into());
+        offsets.extend([0.0; 3]);
+    }
+    if selected.is_empty() {
+        return Ok(None);
+    }
+    let mut resolved = request.clone();
+    resolved.antenna = selected.join(",");
+    resolved.parameter = offsets;
+    Ok(Some(resolved))
+}
+
+fn current_utc_year() -> Result<i32, GencalError> {
+    let unix_seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(invalid)?
+        .as_secs_f64();
+    Ok(MvTime::from_mjd_seconds(unix_seconds + 40_587.0 * 86_400.0).year())
+}
+
+fn fetch_live_archive(
+    ssl_cert_file: Option<&Path>,
+) -> Result<Option<Vec<(i32, String)>>, GencalError> {
     let agent = crate::calibration_service::agent(Duration::from_secs(30), ssl_cert_file)
         .map_err(invalid)?;
     let query = |scheme, year| agent.get(format!("{scheme}://{ARCHIVE}{year}")).call();
@@ -87,21 +139,10 @@ pub(super) fn resolve(
             },
             Err(_) => return Ok(None),
         };
-    let unix_seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(invalid)?
-        .as_secs_f64();
-    let year = MvTime::from_mjd_seconds(unix_seconds + 40_587.0 * 86_400.0).year();
-    // CASA's archive comparison is based on its whole-second YMD string.
-    let observed = MvTime::from_mjd_seconds(start.as_mjd_seconds().round());
-    accumulate(
-        &mut antennas,
-        observed,
-        time_limit,
-        FIRST_EVLA_YEAR,
-        &first_text,
-    )?;
+    let year = current_utc_year()?;
     let remaining_years: Vec<i32> = ((FIRST_EVLA_YEAR + 1)..=year).collect();
+    let mut pages = Vec::with_capacity(remaining_years.len() + 1);
+    pages.push((FIRST_EVLA_YEAR, first_text));
     let fetched = fetch_archive_years(&remaining_years, |correction_year| {
         let failure = |source| GencalError::VlaArchive {
             url: format!("{scheme}://{ARCHIVE}{correction_year}"),
@@ -110,29 +151,98 @@ pub(super) fn resolve(
         let mut response = query(scheme, correction_year).map_err(failure)?;
         response.body_mut().read_to_string().map_err(failure)
     })?;
-    for (correction_year, text) in fetched {
-        accumulate(&mut antennas, observed, time_limit, correction_year, &text)?;
-    }
-    let mut selected = Vec::new();
-    let mut offsets = Vec::new();
-    for antenna in antennas {
-        if antenna.offset != [0.0; 3] {
-            selected.push(antenna.name);
-            offsets.extend(antenna.offset);
+    pages.extend(fetched);
+    Ok(Some(pages))
+}
+
+fn load_local_archive(
+    dir: &Path,
+    observation_year: i32,
+) -> Result<Vec<(i32, String)>, GencalError> {
+    let entries = fs::read_dir(dir).map_err(|source| GencalError::VlaArchiveFile {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    let mut files: BTreeMap<i32, PathBuf> = BTreeMap::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| GencalError::VlaArchiveFile {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(year) = parse_local_archive_year(&path) else {
+            continue;
+        };
+        if files.insert(year, path).is_some() {
+            return Err(invalid(format!(
+                "duplicate local baseline correction file for year {year} in {}",
+                dir.display()
+            )));
         }
     }
-    if selected.is_empty() && affected_tropo_epoch(start) {
-        // CASA generates a zero-offset product to carry the correction keyword.
-        selected.push("0".into());
-        offsets.extend([0.0; 3]);
+    let Some((&first_year, _)) = files.first_key_value() else {
+        return Err(invalid(format!(
+            "no yearly baseline correction files (e.g. {FIRST_EVLA_YEAR}.htm) found in {}",
+            dir.display()
+        )));
+    };
+    let (&last_year, _) = files.last_key_value().expect("non-empty local archive");
+    if first_year != FIRST_EVLA_YEAR {
+        return Err(invalid(format!(
+            "local baseline correction archive in {} starts at {first_year}, missing {FIRST_EVLA_YEAR}",
+            dir.display()
+        )));
     }
-    if selected.is_empty() {
-        return Ok(None);
+    for expected in FIRST_EVLA_YEAR..=last_year {
+        if !files.contains_key(&expected) {
+            return Err(invalid(format!(
+                "missing year {expected} in local baseline correction archive {}",
+                dir.display()
+            )));
+        }
     }
-    let mut resolved = request.clone();
-    resolved.antenna = selected.join(",");
-    resolved.parameter = offsets;
-    Ok(Some(resolved))
+    if last_year < observation_year {
+        return Err(invalid(format!(
+            "local baseline correction archive in {} covers {FIRST_EVLA_YEAR}..={last_year}, before observation year {observation_year}",
+            dir.display()
+        )));
+    }
+    if observation_year == last_year
+        && let Ok(now_year) = current_utc_year()
+        && last_year < now_year
+    {
+        tracing::warn!(
+            archive_dir = %dir.display(),
+            last_year,
+            current_year = now_year,
+            "local VLA baseline correction snapshot ends in the observation year; corrections posted in later years are unavailable"
+        );
+    }
+    let mut pages = Vec::with_capacity(files.len());
+    for (year, path) in files {
+        let text = fs::read_to_string(&path).map_err(|source| GencalError::VlaArchiveFile {
+            path: path.clone(),
+            source,
+        })?;
+        pages.push((year, text));
+    }
+    Ok(pages)
+}
+
+fn parse_local_archive_year(path: &Path) -> Option<i32> {
+    let ext = path.extension()?.to_str()?;
+    if !matches!(ext.to_ascii_lowercase().as_str(), "htm" | "html" | "txt") {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?;
+    if stem.len() != 4 || !stem.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let year: i32 = stem.parse().ok()?;
+    (year >= FIRST_EVLA_YEAR).then_some(year)
 }
 
 pub(super) fn observation_start(ms: &MeasurementSet) -> Result<MvTime, GencalError> {
@@ -393,5 +503,75 @@ mod tests {
         })
         .unwrap_err();
         assert!(err.to_string().contains("boom 2013"), "got {err}");
+    }
+
+    #[test]
+    fn load_local_archive_reads_contiguous_year_files_and_ignores_non_year_entries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("2009.htm"), "ignored pre-evla").unwrap();
+        fs::write(dir.path().join("2010.htm"), "y2010").unwrap();
+        fs::write(dir.path().join("2011.HTML"), "y2011").unwrap();
+        fs::write(dir.path().join("2012.txt"), "y2012").unwrap();
+        fs::write(dir.path().join("SHA256SUMS"), "checksums").unwrap();
+        fs::create_dir(dir.path().join("2013.htm")).unwrap();
+
+        let pages = load_local_archive(dir.path(), 2011).expect("load local archive");
+        assert_eq!(
+            pages,
+            vec![
+                (2010, "y2010".to_string()),
+                (2011, "y2011".to_string()),
+                (2012, "y2012".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn load_local_archive_rejects_missing_gapped_duplicate_and_stale_dirs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("does-not-exist");
+        assert!(matches!(
+            load_local_archive(&missing, 2010),
+            Err(GencalError::VlaArchiveFile { .. })
+        ));
+
+        let empty = dir.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        let err = load_local_archive(&empty, 2010).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("no yearly baseline correction files"),
+            "{err}"
+        );
+
+        let late_start = dir.path().join("late");
+        fs::create_dir(&late_start).unwrap();
+        fs::write(late_start.join("2011.htm"), "").unwrap();
+        let err = load_local_archive(&late_start, 2011).unwrap_err();
+        assert!(err.to_string().contains("missing 2010"), "{err}");
+
+        let gapped = dir.path().join("gapped");
+        fs::create_dir(&gapped).unwrap();
+        fs::write(gapped.join("2010.htm"), "").unwrap();
+        fs::write(gapped.join("2012.htm"), "").unwrap();
+        let err = load_local_archive(&gapped, 2012).unwrap_err();
+        assert!(err.to_string().contains("missing year 2011"), "{err}");
+
+        let duplicate = dir.path().join("duplicate");
+        fs::create_dir(&duplicate).unwrap();
+        fs::write(duplicate.join("2010.htm"), "").unwrap();
+        fs::write(duplicate.join("2010.html"), "").unwrap();
+        let err = load_local_archive(&duplicate, 2010).unwrap_err();
+        assert!(err.to_string().contains("duplicate"), "{err}");
+
+        let stale = dir.path().join("stale");
+        fs::create_dir(&stale).unwrap();
+        fs::write(stale.join("2010.htm"), "").unwrap();
+        fs::write(stale.join("2011.htm"), "").unwrap();
+        let err = load_local_archive(&stale, 2012).unwrap_err();
+        assert!(
+            err.to_string().contains("before observation year 2012"),
+            "{err}"
+        );
     }
 }

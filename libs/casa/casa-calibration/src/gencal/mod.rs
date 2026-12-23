@@ -293,6 +293,14 @@ pub enum GencalError {
         /// HTTP or transport error.
         source: Box<ureq::Error>,
     },
+    /// A configured local VLA baseline-correction archive path could not be read.
+    #[error("read VLA baseline correction archive {path}: {source}")]
+    VlaArchiveFile {
+        /// Archive directory or yearly file path.
+        path: PathBuf,
+        /// File-system error.
+        source: std::io::Error,
+    },
     /// A needed value in a CASA table had an unsupported type or shape.
     #[error("{0}")]
     UnsupportedTableValue(String),
@@ -446,7 +454,7 @@ fn generate_prior(
             Some(antpos_file::resolve(&ms, request, polarization, path)?)
         }
         (GencalType::Antpos, None, Some(limit)) if request.antenna.is_empty() => {
-            let positions = antpos_evla::resolve(&ms, request, limit, service.ssl_cert_file)?;
+            let positions = antpos_evla::resolve(&ms, request, limit, service)?;
             if positions.is_none() {
                 tracing::warn!("No offsets found. No caltable created.");
                 return Ok(GencalReport {

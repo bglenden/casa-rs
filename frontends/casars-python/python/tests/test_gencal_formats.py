@@ -315,3 +315,54 @@ def test_unreadable_msv2_manual_antenna_offsets_preserve_diagnostic(tmp_path):
         f"failed to open measurement set {ms}: storage error: table control file is missing"
     )
     assert not caltable.exists()
+
+
+def test_automatic_evla_antpos_reads_local_archive_from_env(tmp_path, monkeypatch):
+    ms_v2 = "ms_trial_lines.ms"
+    extract_store(ms_v2, tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    # 2010-07-17T12:00:00 UTC in MJD seconds.
+    obs_start = 55394.5 * 86400.0
+    obs = tools.table()
+    assert obs.open(f"{ms_v2}/OBSERVATION", nomodify=False)
+    assert obs.putcell("TELESCOPE_NAME", 0, "EVLA")
+    assert obs.putcell("TIME_RANGE", 0, np.array([obs_start, obs_start + 3600.0]))
+    assert obs.close()
+
+    ant = tools.table()
+    assert ant.open(f"{ms_v2}/ANTENNA", nomodify=False)
+    for row, (name, station) in enumerate([("ea01", "W09"), ("ea02", "E02"), ("ea03", "N04")]):
+        assert ant.putcell("NAME", row, name)
+        assert ant.putcell("STATION", row, station)
+    assert ant.close()
+
+    blines = tmp_path / "vla-blines"
+    blines.mkdir()
+    (blines / "2010.htm").write_text(
+        "<PRE>\n"
+        "; 2010 BASELINE CORRECTIONS IN METERS\n"
+        "        JUL17     JUL18  21:44     1   W09  0.0015  -0.0025  0.0035\n"
+        "        JUL17     JUL18  21:44     2   E02 -0.0008   0.0000  0.0000\n"
+        "</PRE>\n",
+        encoding="utf-8",
+    )
+    (blines / "SHA256SUMS").write_text("ignored\n", encoding="utf-8")
+
+    monkeypatch.setenv("CASA_RS_VLA_ANTPOS_DIR", str(blines))
+    assert tasks.gencal(vis=ms_v2, caltable="antpos.cal", caltype="antpos") is None
+
+    cal = tools.table()
+    assert cal.open("antpos.cal")
+    try:
+        values = cal.getcol("FPARAM")[:, 0, :]
+        np.testing.assert_allclose(values[:, 0], [0.0015, -0.0025, 0.0035], atol=1e-6)
+        np.testing.assert_allclose(values[:, 1], [-0.0008, 0.0, 0.0], atol=1e-6)
+        np.testing.assert_array_equal(values[:, 2], [0.0, 0.0, 0.0])
+    finally:
+        assert cal.close()
+
+    monkeypatch.setenv("CASA_RS_VLA_ANTPOS_DIR", str(tmp_path / "missing-blines"))
+    with pytest.raises(tasks.TaskExecutionError, match="read VLA baseline correction archive"):
+        tasks.gencal(vis=ms_v2, caltable="missing.cal", caltype="antpos")
+    assert not Path("missing.cal").exists()
