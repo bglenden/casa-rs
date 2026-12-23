@@ -64,22 +64,16 @@ impl CompositeStorage {
         )
     }
 
-    pub(crate) fn load_packed_bool_bits_2d_from_plain(
-        &self,
-        path: &Path,
-        metadata: &RetainedTableReadMetadata,
+    fn resolve_tiled_shape_column<'a>(
+        table: &'a TableDatContents,
         column: &str,
         rows: &[usize],
-    ) -> Result<Option<crate::table::PackedBoolBits2D>, StorageError> {
-        let table = &metadata.table_dat;
-        let Some(entry) = table
+    ) -> Option<(u32, Vec<&'a table_control::ColumnDescContents>, usize)> {
+        let entry = table
             .column_set
             .columns
             .iter()
-            .find(|entry| entry.original_name == column)
-        else {
-            return Ok(None);
-        };
+            .find(|entry| entry.original_name == column)?;
         if rows.is_empty()
             || !table
                 .column_set
@@ -92,7 +86,7 @@ impl CompositeStorage {
                 .iter()
                 .any(|dm| is_virtual_engine(&dm.type_name))
         {
-            return Ok(None);
+            return None;
         }
         let bound: Vec<_> = table
             .column_set
@@ -102,16 +96,65 @@ impl CompositeStorage {
             .filter(|(_, candidate)| candidate.dm_seq_nr == entry.dm_seq_nr)
             .map(|(index, _)| &table.table_desc.columns[index])
             .collect();
-        let Some(bound_index) = bound.iter().position(|desc| desc.col_name == column) else {
+        let bound_index = bound.iter().position(|desc| desc.col_name == column)?;
+        Some((entry.dm_seq_nr, bound, bound_index))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn load_packed_bool_bits_2d_from_plain(
+        &self,
+        path: &Path,
+        metadata: &RetainedTableReadMetadata,
+        column: &str,
+        rows: &[usize],
+        channel_range: Option<(usize, usize)>,
+        session: &mut TileReadSession,
+    ) -> Result<Option<crate::table::PackedBoolBits2D>, StorageError> {
+        let table = &metadata.table_dat;
+        let Some((dm_seq_nr, bound, bound_index)) =
+            Self::resolve_tiled_shape_column(table, column, rows)
+        else {
             return Ok(None);
         };
-        metadata.tiled.load_packed_bool_bits_2d(
+        metadata.tiled.load_packed_bool_bits_2d_with_session(
             path,
-            entry.dm_seq_nr,
+            dm_seq_nr,
             &bound,
             &table.table_desc,
             bound_index,
             rows,
+            channel_range,
+            session,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fill_packed_bool_bits_2d_from_plain(
+        &self,
+        path: &Path,
+        metadata: &RetainedTableReadMetadata,
+        column: &str,
+        rows: &[usize],
+        channel_range: Option<(usize, usize)>,
+        destination: &mut [u8],
+        session: &mut TileReadSession,
+    ) -> Result<Option<crate::table::SelectedArray2DShape>, StorageError> {
+        let table = &metadata.table_dat;
+        let Some((dm_seq_nr, bound, bound_index)) =
+            Self::resolve_tiled_shape_column(table, column, rows)
+        else {
+            return Ok(None);
+        };
+        metadata.tiled.fill_packed_bool_bits_2d_with_session(
+            path,
+            dm_seq_nr,
+            &bound,
+            &table.table_desc,
+            bound_index,
+            rows,
+            channel_range,
+            destination,
+            session,
         )
     }
 

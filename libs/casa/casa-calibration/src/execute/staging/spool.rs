@@ -93,6 +93,7 @@ struct SpoolChunkMeta {
     row_count: usize,
     unchanged_mask: u64,
     spilled: bool,
+    all_unchanged: bool,
 }
 
 fn batch_unchanged_mask(columns: &[MeasurementSetMutationColumnBatch]) -> (u64, bool) {
@@ -148,6 +149,7 @@ impl StagedRows {
                 row_count,
                 unchanged_mask,
                 spilled: false,
+                all_unchanged,
             });
             if !all_unchanged {
                 self.first = Some(batch);
@@ -159,6 +161,7 @@ impl StagedRows {
                 row_count,
                 unchanged_mask,
                 spilled: false,
+                all_unchanged: true,
             });
             return Ok(());
         }
@@ -186,6 +189,7 @@ impl StagedRows {
             row_count,
             unchanged_mask,
             spilled: true,
+            all_unchanged: false,
         });
         Ok(())
     }
@@ -314,27 +318,78 @@ impl ReplayRows {
         !self.columns.is_empty() && (self.first.is_some() || self.reader.is_some())
     }
 
-    /// Read the next maximal run of changed chunks that share the same
-    /// `unchanged_mask` and fit within `max_rows`, skipping any completely
-    /// unchanged chunks in O(1) without allocating or reading disk.
+    /// Collect the exact row slices of every chunk emitted when
+    /// `next_coalesced_batch` skips all-unchanged chunks.
+    pub(in crate::execute) fn changed_selected_rows(&self, all_rows: &[usize]) -> Vec<usize> {
+        let total_changed: usize = self
+            .chunks
+            .iter()
+            .filter(|meta| !meta.all_unchanged)
+            .map(|meta| meta.row_count)
+            .sum();
+        let mut selected = Vec::with_capacity(total_changed);
+        let mut offset = 0usize;
+        for meta in &self.chunks {
+            let end = offset + meta.row_count;
+            if !meta.all_unchanged {
+                selected.extend_from_slice(&all_rows[offset..end]);
+            }
+            offset = end;
+        }
+        selected
+    }
+
+    /// Read the next maximal run of chunks that share the same `unchanged_mask`
+    /// and fit within `max_rows`. When `skip_unchanged` is true, completely
+    /// unchanged chunks are skipped in O(1) without allocating or reading disk;
+    /// otherwise they are coalesced into synthetic `Unchanged` batches covering
+    /// `all_rows` 1:1.
     pub(in crate::execute) fn next_coalesced_batch(
         &mut self,
         all_rows: &[usize],
         row_offset: &mut usize,
         max_rows: usize,
+        skip_unchanged: bool,
     ) -> io::Result<Option<MeasurementSetMutationBatch>> {
-        while let Some(&meta) = self.chunks.get(self.next_chunk) {
-            let is_first_retained = self.next_chunk == 0 && self.first.is_some();
-            if !meta.spilled && !is_first_retained {
-                *row_offset += meta.row_count;
-                self.next_chunk += 1;
-                continue;
+        if skip_unchanged {
+            while let Some(&meta) = self.chunks.get(self.next_chunk) {
+                if meta.all_unchanged {
+                    *row_offset += meta.row_count;
+                    self.next_chunk += 1;
+                    continue;
+                }
+                break;
             }
-            break;
         }
         let Some(&first_meta) = self.chunks.get(self.next_chunk) else {
             return Ok(None);
         };
+        if first_meta.all_unchanged {
+            let start = *row_offset;
+            let mut total_rows = first_meta.row_count;
+            *row_offset += first_meta.row_count;
+            self.next_chunk += 1;
+            while let Some(&meta) = self.chunks.get(self.next_chunk) {
+                if !meta.all_unchanged || total_rows + meta.row_count > max_rows {
+                    break;
+                }
+                total_rows += meta.row_count;
+                *row_offset += meta.row_count;
+                self.next_chunk += 1;
+            }
+            let columns = self
+                .columns
+                .iter()
+                .map(|name| MeasurementSetMutationColumnBatch {
+                    name: name.clone(),
+                    values: MeasurementSetMutationColumnValues::Unchanged,
+                })
+                .collect();
+            return Ok(Some(MeasurementSetMutationBatch {
+                row_indices: all_rows[start..start + total_rows].to_vec(),
+                columns,
+            }));
+        }
         let base_mask = first_meta.unchanged_mask;
         let first_rows = &all_rows[*row_offset..*row_offset + first_meta.row_count];
         let mut batch = if self.next_chunk == 0

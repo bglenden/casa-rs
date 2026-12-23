@@ -201,10 +201,11 @@ fn eval_vis_packed_y(
 ) -> Option<f64> {
     let axis = ctx.plot.y_axis();
     if !ctx.avg_channel {
-        let idx = r_base + bin.start * n_corr + corr;
-        if f_slice[idx] {
+        let local_idx = bin.start * n_corr + corr;
+        if f_slice[local_idx] {
             return None;
         }
+        let idx = r_base + local_idx;
         let v = d_slice[idx];
         let obs64 = Complex64::new(f64::from(v.re), f64::from(v.im));
         let mod64 = m_slice.map(|m| {
@@ -267,7 +268,6 @@ fn emit_vis_packed(
     }
     let d_slice = vis.data.as_slice_memory_order().expect("checked layout");
     let m_slice = vis.model.as_ref().and_then(|m| m.as_slice_memory_order());
-    let f_slice = vis.flags.as_slice_memory_order().expect("checked layout");
     let w_spec = vis
         .weight_spectrum
         .as_ref()
@@ -283,9 +283,11 @@ fn emit_vis_packed(
             || ctx.model_weight_kind != WeightKind::Unit
             || ctx.primary_weight_kind != WeightKind::Unit);
     let (mut rows_out, mut points_out) = (0usize, 0usize);
+    let mut row_flag_buf = Vec::new();
 
     for (r_idx, &slot) in slots.iter().enumerate() {
         let r_base = r_idx * row_stride;
+        let f_row = vis.flags.unpack_row_into(r_idx, &mut row_flag_buf);
         let uvw = block_uvw.map(|u| u[r_idx]);
         if need_w {
             row_w.load(vis, r_idx)?;
@@ -296,7 +298,7 @@ fn emit_vis_packed(
             let mut corr_hit = false;
             for (bi, bin) in shape.bins.iter().enumerate() {
                 let Some(y_value) = eval_vis_packed_y(
-                    ctx, bin, n_chan, n_corr, r_base, corr, d_slice, m_slice, f_slice, w_spec,
+                    ctx, bin, n_chan, n_corr, r_base, corr, d_slice, m_slice, f_row, w_spec,
                     s_spec, row_w,
                 ) else {
                     continue;
@@ -349,7 +351,6 @@ fn emit_vis_packed_parallel(
     };
     let d_slice = vis.data.as_slice_memory_order().expect("checked layout");
     let m_slice = vis.model.as_ref().and_then(|m| m.as_slice_memory_order());
-    let f_slice = vis.flags.as_slice_memory_order().expect("checked layout");
     let w_spec = vis
         .weight_spectrum
         .as_ref()
@@ -380,9 +381,11 @@ fn emit_vis_packed_parallel(
             let mut cache = SeriesCache::default();
             let (mut r_out, mut p_out) = (0usize, 0usize);
             let mut local_w = RowWeightBufs::default();
+            let mut row_flag_buf = Vec::new();
             for (offset, &slot) in sub_slots.iter().enumerate() {
                 let r_idx = start_r + offset;
                 let r_base = r_idx * row_stride;
+                let f_row = vis.flags.unpack_row_into(r_idx, &mut row_flag_buf);
                 let uvw = block_uvw.map(|u| u[r_idx]);
                 let row_x = RowUvw::from_axis(x_axis, uvw);
                 if need_w {
@@ -392,7 +395,7 @@ fn emit_vis_packed_parallel(
                 for (ki, &corr) in shape.correlations.iter().enumerate() {
                     for (bi, bin) in shape.bins.iter().enumerate() {
                         let Some(y_value) = eval_vis_packed_y(
-                            ctx, bin, n_chan, n_corr, r_base, corr, d_slice, m_slice, f_slice,
+                            ctx, bin, n_chan, n_corr, r_base, corr, d_slice, m_slice, f_row,
                             w_spec, s_spec, &local_w,
                         ) else {
                             continue;
@@ -624,13 +627,9 @@ fn emit_non_vis_packed(
     cache: &mut SeriesCache,
     target: &mut EmitTarget<'_, '_>,
 ) -> Result<(usize, usize), String> {
-    let f_slice = meta_block
-        .flags
-        .as_ref()
-        .and_then(|f| f.as_slice_memory_order());
+    let flags = meta_block.flags.as_ref();
     let uv_weight = ctx.plot.x_axis.is_uv_weight_pair(ctx.plot.y_axis());
     let (n_corr, n_chan) = (shape.ncorr, shape.nchan);
-    let row_stride = n_corr * n_chan;
     let (mut rows_out, mut points_out) = (0usize, 0usize);
 
     if let RawMode::UvPlane { per_channel } = ctx.mode
@@ -644,7 +643,7 @@ fn emit_non_vis_packed(
             ctx.windows,
             shape,
             slots,
-            f_slice.expect("checked layout"),
+            flags.expect("checked layout"),
             block_uvw,
             per_channel,
             |ax, sh, bi, sl, uvw| ctx.coord(ax, sh, bi, sl, uvw, None),
@@ -653,7 +652,6 @@ fn emit_non_vis_packed(
     }
 
     for (r_idx, &slot) in slots.iter().enumerate() {
-        let r_base = r_idx * row_stride;
         let uvw = block_uvw.map(|u| u[r_idx]);
         let mut contributed = false;
         match ctx.mode {
@@ -671,8 +669,9 @@ fn emit_non_vis_packed(
                         if uv_weight
                             && bin.channels().all(|ch| {
                                 ch < n_chan
-                                    && f_slice.expect("uv_weight loads flags")
-                                        [r_base + ch * n_corr + corr]
+                                    && flags
+                                        .expect("uv_weight loads flags")
+                                        .is_flagged(r_idx, corr, ch)
                             })
                         {
                             continue;
@@ -706,12 +705,12 @@ fn emit_non_vis_packed(
                 }
             }
             RawMode::UvPlane { per_channel } => {
-                let f_slice = f_slice.expect("checked layout");
+                let flags = flags.expect("checked layout");
                 let n_bins = if per_channel { shape.bins.len() } else { 1 };
                 for bi in 0..n_bins {
                     if !uv_any_clear(
-                        f_slice,
-                        r_base,
+                        flags,
+                        r_idx,
                         n_corr,
                         n_chan,
                         &shape.correlations,
@@ -744,7 +743,7 @@ fn emit_non_vis_packed(
                 }
             }
             RawMode::MetadataBuffer { per_channel } => {
-                let f_slice = f_slice.expect("checked layout");
+                let flags = flags.expect("checked layout");
                 if ctx.meta.buffer_starts[slot] {
                     buf_emitted.clear();
                     buf_emitted.resize(if per_channel { shape.bins.len() } else { 1 }, false);
@@ -755,8 +754,8 @@ fn emit_non_vis_packed(
                         continue;
                     }
                     if !uv_any_clear(
-                        f_slice,
-                        r_base,
+                        flags,
+                        r_idx,
                         n_corr,
                         n_chan,
                         &shape.correlations,
@@ -968,13 +967,21 @@ fn read_raw_chunk(
     weight_col: Option<&'static str>,
     block_rows: &mut Vec<usize>,
     uvw_buf: &mut Vec<f64>,
+    flag_session: &mut casa_tables::TileReadSession,
 ) -> Result<RawChunkRead, String> {
     block_rows.clear();
     block_rows.extend(chunk.iter().map(|&slot| ctx.input.row_order[slot]));
-    let read_data = || {
+    let mut read_data = || {
         if ctx.mode == RawMode::Visibility {
-            BlockVis::read(ctx.ms, ctx.block_cols, block_rows, shape.ncorr, shape.nchan)
-                .map(RawBlockData::Vis)
+            BlockVis::read(
+                ctx.ms,
+                ctx.block_cols,
+                block_rows,
+                shape.ncorr,
+                shape.nchan,
+                flag_session,
+            )
+            .map(RawBlockData::Vis)
         } else {
             MetaBlock::read(
                 ctx.ms,
@@ -983,6 +990,7 @@ fn read_raw_chunk(
                 shape.nchan,
                 need_flags,
                 weight_col,
+                flag_session,
             )
             .map(RawBlockData::Meta)
         }
@@ -1021,7 +1029,7 @@ fn stream_run(
     buf_elev: &mut Option<f64>,
     block_rows: &mut Vec<usize>,
     uvw_buf: &mut Vec<f64>,
-    uvw_out: &mut Vec<[f64; 3]>,
+    flag_session: &mut casa_tables::TileReadSession,
     cache: &mut SeriesCache,
     target: &mut EmitTarget<'_, '_>,
 ) -> Result<(usize, usize), String> {
@@ -1034,7 +1042,6 @@ fn stream_run(
         } else {
             "WEIGHT"
         });
-    let _ = uvw_out;
     let (mut rows_out, mut points_out) = (0usize, 0usize);
     let mut emit_chunk = |chunk: &[usize],
                           uvw_vec: Option<Vec<[f64; 3]>>,
@@ -1082,7 +1089,15 @@ fn stream_run(
     if run_slots.len() <= STREAM_BLOCK_ROWS {
         for chunk in run_slots.chunks(STREAM_BLOCK_ROWS) {
             let (uvw_vec, data) = read_raw_chunk(
-                ctx, shape, chunk, need_uvw, need_flags, weight_col, block_rows, uvw_buf,
+                ctx,
+                shape,
+                chunk,
+                need_uvw,
+                need_flags,
+                weight_col,
+                block_rows,
+                uvw_buf,
+                flag_session,
             )?;
             let (r, p) = emit_chunk(chunk, uvw_vec, data)?;
             rows_out += r;
@@ -1106,6 +1121,7 @@ fn stream_run(
                     weight_col,
                     &mut reader_rows,
                     &mut reader_uvw,
+                    flag_session,
                 ) {
                     Ok((uvw_vec, data)) => {
                         if tx.send(Ok((chunk, uvw_vec, data))).is_err() {
@@ -1330,7 +1346,8 @@ fn execute_panels(
         let mut row_w = RowWeightBufs::default();
         let (mut w_buf, mut buf_emitted, mut buf_elev) = (Vec::new(), Vec::new(), None);
         let mut block_rows = Vec::with_capacity(STREAM_BLOCK_ROWS);
-        let (mut uvw_buf, mut uvw_out) = (Vec::new(), Vec::new());
+        let mut uvw_buf = Vec::new();
+        let mut flag_session = casa_tables::TileReadSession::new();
         let mut cache = SeriesCache::default();
         for (&panel_key, runs) in &plan.panels {
             let mut sink = SeriesSink::new_with_conjugate(&mut writer, multi, conjugate);
@@ -1347,7 +1364,7 @@ fn execute_panels(
                     &mut buf_elev,
                     &mut block_rows,
                     &mut uvw_buf,
-                    &mut uvw_out,
+                    &mut flag_session,
                     &mut cache,
                     &mut target,
                 )?;
@@ -1393,7 +1410,8 @@ fn execute_demuxed_panels(
     let mut row_w = RowWeightBufs::default();
     let (mut w_buf, mut buf_emitted, mut buf_elev) = (Vec::new(), Vec::new(), None);
     let mut block_rows = Vec::with_capacity(STREAM_BLOCK_ROWS);
-    let (mut uvw_buf, mut uvw_out) = (Vec::new(), Vec::new());
+    let mut uvw_buf = Vec::new();
+    let mut flag_session = casa_tables::TileReadSession::new();
     let mut cache = SeriesCache::default();
     let mut store: PagedPanelSeriesStore<PanelKey> = PagedPanelSeriesStore::new();
     let mut row_counts: BTreeMap<PanelKey, usize> = BTreeMap::new();
@@ -1415,7 +1433,7 @@ fn execute_demuxed_panels(
                 &mut buf_elev,
                 &mut block_rows,
                 &mut uvw_buf,
-                &mut uvw_out,
+                &mut flag_session,
                 &mut cache,
                 &mut target,
             )?;

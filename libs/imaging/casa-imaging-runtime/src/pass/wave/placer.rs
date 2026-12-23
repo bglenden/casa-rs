@@ -380,10 +380,13 @@ impl Placer<'_, '_, '_> {
             let npol = self.shape.npol;
             let mut unflagged_ch = 0usize;
             for ch in 0..channels {
-                let flagged = native.flags[ch * npol..(ch + 1) * npol]
-                    .iter()
-                    .filter(|&&flag| flag)
-                    .count();
+                let flagged = if npol <= 32 {
+                    native.flags.channel_flag_bits(npol, ch).count_ones() as usize
+                } else {
+                    (0..npol)
+                        .filter(|&p| native.flags.get(ch * npol + p))
+                        .count()
+                };
                 if flagged > 0 && flagged < npol {
                     *has_partial_flags = true;
                     *partial_flag_overflow = true;
@@ -432,19 +435,22 @@ impl DirectMissContext<'_, '_> {
         let basis = self.target.operator.basis();
         let npol = self.npol;
         for skip_ch in range {
-            let mut flagged = 0usize;
-            let mut mask = 0u8;
-            for (pol, &flag) in self.native.flags[skip_ch * npol..(skip_ch + 1) * npol]
-                .iter()
-                .enumerate()
-            {
-                if flag {
-                    flagged += 1;
-                    if pol < 8 {
-                        mask |= 1u8 << pol;
+            let (flagged, mask) = if npol <= 32 {
+                let bits = self.native.flags.channel_flag_bits(npol, skip_ch);
+                (bits.count_ones() as usize, bits as u8)
+            } else {
+                let mut f = 0usize;
+                let mut m = 0u8;
+                for pol in 0..npol {
+                    if self.native.flags.get(skip_ch * npol + pol) {
+                        f += 1;
+                        if pol < 8 {
+                            m |= 1u8 << pol;
+                        }
                     }
                 }
-            }
+                (f, m)
+            };
             if flagged == npol {
                 continue;
             }

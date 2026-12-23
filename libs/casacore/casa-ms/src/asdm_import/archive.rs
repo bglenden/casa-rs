@@ -12,7 +12,7 @@ use casa_observation::ObservationError;
 
 use super::bdf::{BdfBatch, BdfError, BdfIntegration, BdfPlan};
 use super::flags::{Mask, OnlineFlags};
-use super::metadata::{ArchiveMetadata, MainEntry};
+use super::metadata::{ArchiveMetadata, CorrelationMode, MainEntry, ProcessorKind};
 use super::{Result, invalid, storage, unsupported};
 
 const NS_S: f64 = 1e-9;
@@ -23,10 +23,11 @@ pub(super) struct Plan {
     rows: usize,
     remaining_bytes: usize,
     peak_payload_bytes: usize,
+    read_flags: bool,
 }
 
 impl Plan {
-    pub(super) fn new(metadata: &ArchiveMetadata, budget: usize) -> Result<Self> {
+    pub(super) fn new(metadata: &ArchiveMetadata, budget: usize, read_flags: bool) -> Result<Self> {
         let mut files = Vec::new();
         let mut histogram = BTreeMap::new();
         let mut rows = 0_usize;
@@ -35,24 +36,48 @@ impl Plan {
             .checked_sub(retained)
             .ok_or_else(|| over_budget("ASDM metadata", retained, budget))?;
         let mut peak = 0;
+        // CASA skips the first integration of a packed RADIOMETER subscan when
+        // its timestamp duplicates the last integration of the previous subscan
+        // for the same ConfigDescription (sdm_cmpt.cc:3113, BdFlagger.inc:1494).
+        let mut last_radiometer_time_ns = BTreeMap::<usize, i64>::new();
         for entry in &metadata.main {
-            let file = BdfPlan::open(&entry.bdf, remaining).map_err(bdf_error)?;
+            let mut file = BdfPlan::open(&entry.bdf, remaining, read_flags).map_err(bdf_error)?;
             bind_entry(metadata, entry, &file)?;
+            if entry.processor_kind == ProcessorKind::Radiometer
+                && file.header.packed_times.is_some()
+                && let Some(first) = file.integrations.first()
+            {
+                let first_ns = first.time_ns;
+                let last_ns = file.integrations.last().unwrap().time_ns;
+                let skip_first = last_radiometer_time_ns.get(&entry.config_id) == Some(&first_ns);
+                last_radiometer_time_ns.insert(entry.config_id, last_ns);
+                if skip_first {
+                    file.integrations.remove(0);
+                }
+            }
             remaining = remaining
                 .checked_sub(file.index_bytes())
                 .ok_or_else(|| over_budget("ASDM binary index", file.index_bytes(), remaining))?;
             peak = peak.max(file.payload_high_water_bytes());
             let count = file.header.antennas;
-            let acquisitions = count
-                .checked_mul(count.checked_add(1).ok_or_else(overflow)?)
-                .and_then(|value| (value / 2).checked_mul(file.integrations.len()))
+            let baselines = match entry.correlation_mode {
+                CorrelationMode::CrossAndAuto => count
+                    .checked_mul(count.checked_add(1).ok_or_else(overflow)?)
+                    .map(|value| value / 2)
+                    .ok_or_else(overflow)?,
+                CorrelationMode::AutoOnly => count,
+            };
+            let acquisitions = baselines
+                .checked_mul(file.integrations.len())
                 .ok_or_else(overflow)?;
-            for window in &file.header.windows {
-                let by_shape = histogram
-                    .entry((window.cross_products.len(), window.channels))
-                    .or_insert(0_usize);
-                *by_shape = by_shape.checked_add(acquisitions).ok_or_else(overflow)?;
-                rows = rows.checked_add(acquisitions).ok_or_else(overflow)?;
+            if acquisitions > 0 {
+                for window in &file.header.windows {
+                    let by_shape = histogram
+                        .entry((window.products.len(), window.channels))
+                        .or_insert(0_usize);
+                    *by_shape = by_shape.checked_add(acquisitions).ok_or_else(overflow)?;
+                    rows = rows.checked_add(acquisitions).ok_or_else(overflow)?;
+                }
             }
             files.push(file);
         }
@@ -70,6 +95,7 @@ impl Plan {
             rows,
             remaining_bytes: remaining,
             peak_payload_bytes: peak,
+            read_flags,
         })
     }
 
@@ -89,16 +115,65 @@ impl Plan {
         self.remaining_bytes
     }
 
+    /// Compute `(row_index, Mask)` pairs for rows touched by `online_flags`,
+    /// in the exact physical row order emitted by [`Self::replay`].
+    pub(super) fn online_flag_rows(
+        &self,
+        metadata: &ArchiveMetadata,
+        online_flags: &OnlineFlags,
+    ) -> Vec<(usize, Mask)> {
+        let mut masks = vec![Mask::default(); metadata.antennas.len()];
+        let mut updates = Vec::new();
+        let mut row_index = 0usize;
+        for (entry, file) in metadata.main.iter().zip(&self.files) {
+            for extent in &file.integrations {
+                let (time_s, _) = integration_time(extent);
+                for &description in &entry.descriptions {
+                    let binding = metadata.descriptions[description];
+                    let window_line = &metadata.windows[binding.window];
+                    let products = &metadata.polarizations[binding.polarization].products;
+                    online_flags.masks(time_s, &window_line.name, products, &mut masks);
+                    for (first, &ant1) in entry.antennas.iter().enumerate() {
+                        let second_range = match entry.correlation_mode {
+                            CorrelationMode::AutoOnly => first..=first,
+                            CorrelationMode::CrossAndAuto => first..=(entry.antennas.len() - 1),
+                        };
+                        for second in second_range {
+                            let ant2 = entry.antennas[second];
+                            let mask = masks[ant1].joined(masks[ant2]);
+                            if mask.products != 0 || mask.row {
+                                updates.push((row_index, mask));
+                            }
+                            row_index += 1;
+                        }
+                    }
+                }
+            }
+        }
+        updates
+    }
+
     pub(super) fn replay(
         &self,
         metadata: &ArchiveMetadata,
         online_flags: Option<&OnlineFlags>,
         mut write: impl FnMut(Integration<'_, '_>) -> Result<()>,
     ) -> Result<()> {
-        let measures = crate::open_measures_runtime().map_err(storage)?;
+        let needs_uvw = metadata
+            .main
+            .iter()
+            .any(|entry| entry.correlation_mode == CorrelationMode::CrossAndAuto);
+        let measures = if needs_uvw {
+            Some(crate::open_measures_runtime().map_err(storage)?)
+        } else {
+            None
+        };
         let mut masks = vec![Mask::default(); metadata.antennas.len()];
         let mut antenna_uvw = Vec::new();
         for (entry, file) in metadata.main.iter().zip(&self.files) {
+            if file.integrations.is_empty() {
+                continue;
+            }
             let mut reader = file.replay().map_err(bdf_error)?;
             let phase = metadata.fields[entry.field].phase_dir;
             let [x, y, z] = metadata.antennas[entry.antennas[0]].station_position;
@@ -106,14 +181,24 @@ impl Plan {
             let origin = reference.as_itrf();
             for (index, extent) in file.integrations.iter().enumerate() {
                 let (time_s, interval_s) = integration_time(extent);
-                let epoch = MEpoch::from_mjd_seconds(time_s, EpochRef::UTC);
-                let frame =
-                    UvwFrame::new(phase, epoch, &reference, measures.clone()).map_err(storage)?;
                 antenna_uvw.clear();
-                antenna_uvw.extend(entry.antennas.iter().map(|&antenna| {
-                    let station = metadata.antennas[antenna].station_position;
-                    frame.baseline_uvw(std::array::from_fn(|axis| origin[axis] - station[axis]))
-                }));
+                if entry.correlation_mode == CorrelationMode::CrossAndAuto {
+                    let epoch = MEpoch::from_mjd_seconds(time_s, EpochRef::UTC);
+                    let frame = UvwFrame::new(
+                        phase,
+                        epoch,
+                        &reference,
+                        measures
+                            .as_ref()
+                            .expect("measures opened for cross")
+                            .clone(),
+                    )
+                    .map_err(storage)?;
+                    antenna_uvw.extend(entry.antennas.iter().map(|&antenna| {
+                        let station = metadata.antennas[antenna].station_position;
+                        frame.baseline_uvw(std::array::from_fn(|axis| origin[axis] - station[axis]))
+                    }));
+                }
                 let data = reader.read(index).map_err(bdf_error)?;
                 for (window, &description) in entry.descriptions.iter().enumerate() {
                     let binding = metadata.descriptions[description];
@@ -134,6 +219,7 @@ impl Plan {
                         weight_bandwidth: window_line.effective_bw[0],
                         masks: &masks,
                         antenna_uvw: &antenna_uvw,
+                        read_flags: self.read_flags,
                     })?;
                 }
             }
@@ -143,11 +229,15 @@ impl Plan {
 }
 
 fn bind_entry(metadata: &ArchiveMetadata, entry: &MainEntry, file: &BdfPlan) -> Result<()> {
+    let integrations_ok = entry.processor_kind == ProcessorKind::Radiometer
+        || file.integrations.len() == entry.num_integrations;
     if file.header.uid != entry.uid
         || file.header.scan != entry.scan
         || file.header.subscan != entry.subscan
         || file.header.antennas != entry.antennas.len()
-        || file.integrations.len() != entry.num_integrations
+        || file.header.processor_kind != entry.processor_kind
+        || file.header.correlation_mode != entry.correlation_mode
+        || !integrations_ok
         || file.header.windows.len() != entry.descriptions.len()
     {
         return Err(invalid(format!(
@@ -169,8 +259,14 @@ fn bind_entry(metadata: &ArchiveMetadata, entry: &MainEntry, file: &BdfPlan) -> 
         let binding = metadata.descriptions[description];
         let window = &metadata.windows[binding.window];
         let products = &metadata.polarizations[binding.polarization].products;
+        let products_match = if entry.processor_kind == ProcessorKind::Radiometer {
+            physical.products.len() == products.len()
+                && (physical.products == *products || physical.products.as_slice() == ["I"])
+        } else {
+            physical.products == *products
+        };
         if physical.channels != window.frequencies.len()
-            || physical.cross_products != *products
+            || !products_match
             || physical.baseband != window.baseband
             || window
                 .effective_bw
@@ -181,7 +277,7 @@ fn bind_entry(metadata: &ArchiveMetadata, entry: &MainEntry, file: &BdfPlan) -> 
                 "ASDM BDF baseband {} ({} channels, products {:?}) disagrees with data description {} window {} ({} channels, products {:?})",
                 physical.baseband,
                 physical.channels,
-                physical.cross_products,
+                physical.products,
                 description,
                 window.name,
                 window.frequencies.len(),
@@ -204,6 +300,7 @@ pub(super) struct Integration<'a, 'b> {
     weight_bandwidth: f64,
     masks: &'a [Mask],
     antenna_uvw: &'a [[f64; 3]],
+    read_flags: bool,
 }
 
 pub(super) struct Acquisition<'a> {
@@ -229,15 +326,45 @@ impl Integration<'_, '_> {
         };
         let auto = weight_and_sigma(auto_weight);
         let cross = weight_and_sigma(2. * auto_weight);
+        let all_products = if self.products >= 8 {
+            u8::MAX
+        } else {
+            (1_u8 << self.products) - 1
+        };
         for (first, &ant1) in self.entry.antennas.iter().enumerate() {
-            for (second, &ant2) in self.entry.antennas.iter().enumerate().skip(first) {
+            let second_end = match self.entry.correlation_mode {
+                CorrelationMode::AutoOnly => first + 1,
+                CorrelationMode::CrossAndAuto => self.entry.antennas.len(),
+            };
+            for (second, &ant2) in self.entry.antennas[first..second_end]
+                .iter()
+                .enumerate()
+                .map(|(offset, ant)| (first + offset, ant))
+            {
                 self.data
                     .cell_into(self.window, first, second, cell)
                     .map_err(bdf_error)?;
-                let (weight, sigma) = if first == second { auto } else { cross };
-                let uvw = std::array::from_fn(|axis| {
-                    self.antenna_uvw[second][axis] - self.antenna_uvw[first][axis]
-                });
+                let (weight, sigma, uvw) = if first == second {
+                    (auto.0, auto.1, [0.0; 3])
+                } else {
+                    let uvw = std::array::from_fn(|axis| {
+                        self.antenna_uvw[second][axis] - self.antenna_uvw[first][axis]
+                    });
+                    (cross.0, cross.1, uvw)
+                };
+                let mut mask = self.masks[ant1].joined(self.masks[ant2]);
+                if self.read_flags {
+                    let bdf_products = self
+                        .data
+                        .bdf_flag_mask(self.window, first, second)
+                        .map_err(bdf_error)?;
+                    if bdf_products != 0 {
+                        mask = mask.joined(Mask {
+                            products: bdf_products,
+                            row: self.products > 0 && (bdf_products & all_products) == all_products,
+                        });
+                    }
+                }
                 write(Acquisition {
                     antennas: [ant1, ant2],
                     feeds: [self.entry.feeds[first], self.entry.feeds[second]],
@@ -245,7 +372,7 @@ impl Integration<'_, '_> {
                     uvw,
                     weight,
                     sigma,
-                    mask: self.masks[ant1].joined(self.masks[ant2]),
+                    mask,
                 })?;
             }
         }

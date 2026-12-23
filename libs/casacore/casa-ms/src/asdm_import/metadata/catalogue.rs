@@ -248,6 +248,7 @@ fn polarization(r: &Row, out: &mut ArchiveMetadata) -> Result<usize> {
     {
         ["RR", "RL", "LL"] => vec!["RR".into(), "RL".into(), "LR".into(), "LL".into()],
         ["XX", "XY", "YY"] => vec!["XX".into(), "XY".into(), "YX".into(), "YY".into()],
+        ["XX"] | ["YY"] | ["RR"] | ["LL"] => raw,
         _ if count == 2 || count == 4 => raw,
         _ => return Err(unsupported("polarization sequence")),
     };

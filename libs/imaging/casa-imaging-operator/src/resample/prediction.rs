@@ -303,10 +303,7 @@ fn monotonic(frequencies_hz: &[f64]) -> bool {
 
 /// Bit `p` set for each flagged correlation `p` of `channel`.
 fn flag_bits(row: &NativeRow<'_>, npol: usize, channel: usize) -> u32 {
-    row.flags[channel * npol..(channel + 1) * npol]
-        .iter()
-        .enumerate()
-        .fold(0, |bits, (pol, flag)| bits | (u32::from(*flag) << pol))
+    row.flags.channel_flag_bits(npol, channel)
 }
 
 impl SpectralResampler {
@@ -874,7 +871,7 @@ impl SpectralResampler {
         let native = row.frequencies_hz;
         let sources = &sources[placed.start..placed.end];
         // A row without a flag packs no flag bits.
-        let flagged = row.flags.contains(&true);
+        let flagged = row.flags.any_flagged();
         let mut term = |channel: usize, points: &[(u32, f64)]| {
             let mut term = NativeTerm {
                 cell: first_cell + channel as u32,
@@ -1126,7 +1123,18 @@ impl SpectralResampler {
                 continue;
             }
             let start = channel * npol;
-            let flags = &row.flags[start..start + npol];
+            let mut ch_flags_stack = [false; 4];
+            let mut ch_flags_heap = Vec::new();
+            let flags: &[bool] = if npol <= 4 {
+                row.flags
+                    .copy_channel_into(npol, channel, &mut ch_flags_stack[..npol]);
+                &ch_flags_stack[..npol]
+            } else {
+                ch_flags_heap.resize(npol, false);
+                row.flags
+                    .copy_channel_into(npol, channel, &mut ch_flags_heap);
+                &ch_flags_heap
+            };
             if let Some(bits) = coverage.as_deref_mut() {
                 for (covered, &flag) in bits[start..start + npol].iter_mut().zip(flags) {
                     *covered = !flag;
@@ -1165,8 +1173,8 @@ mod tests {
                 pointing_offset_rad: [0.0; 2],
                 frequencies_hz: &frequencies,
                 values: &[Complex32::default(); 3],
-                weights: &[1.0; 3],
-                flags: &[false; 3],
+                weights: crate::RowWeights::Full(&[1.0; 3]),
+                flags: crate::RowFlags::Bool(&[false; 3]),
                 row_flag: false,
                 context: RowContext {
                     antennas: [0, 1],

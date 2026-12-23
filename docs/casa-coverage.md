@@ -60,7 +60,7 @@ Use [tasks](#tasks) to check a call or [tools](#tools) to find a method. The [co
 | `immoments` | Available | Entry point verified. Parameter review pending. |
 | `impbcor` | Available | Entry point verified. Parameter review pending. |
 | `importasap` | Not implemented | Legacy ASAP/ATNF Scantable single-dish format importer superseded by modern SDM/MSv2/MSv4 workflows. |
-| `importasdm` | Partial | Entry point verified. Parameter review pending. Default only on `createmms`, `separationaxis`, `numsubms`, `corr_mode`, `srt`, `time_sampling`, `ocorr_mode`, `compression`, `lazy`, `asis`, `wvr_corrected_data`, `ignore_time`, `savecmds`, `outfile`, `overwrite`, `bdfflags`, `with_pointing_correction`, `polyephem_tabtimestep`. Eager import of selected fixed-field scans. |
+| `importasdm` | Partial | Entry point verified. Parameter review pending. Default only on `createmms`, `separationaxis`, `numsubms`, `corr_mode`, `srt`, `time_sampling`, `ocorr_mode`, `compression`, `lazy`, `wvr_corrected_data`, `ignore_time`, `savecmds`, `outfile`, `overwrite`, `with_pointing_correction`, `polyephem_tabtimestep`. Eager import of selected fixed-field scans. |
 | `importatca` | Not implemented | Telescope-specific importer for legacy ATCA RPFITS raw data. |
 | `importfits` | Available | Entry point verified. Parameter review pending. |
 | `importfitsidi` | Available | Entry point verified. Parameter review pending. |
@@ -131,7 +131,7 @@ Use [tasks](#tasks) to check a call or [tools](#tools) to find a method. The [co
 | `statwt` | Implemented | [Parameter review](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#statwt) |
 | `tclean` | Partial | [Parameter review](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#tclean) Default only on `interactive`. Conditional limits on `computepastep`, `rotatepastep`. |
 | `testconcat` | Not implemented | Metadata-only Multi-MS concatenation helper for CASA's partitioned MS workflow. Use `concat` instead. |
-| `tsdimaging` | Partial | Entry point verified. Parameter review pending. Default only on `scan`, `timerange`, `outframe`, `mode`, `veltype`, `specmode`, `interpolation`, `pointingcolumn`, `convertfirst`, `projection`, `stokes`, `clipminmax`. |
+| `tsdimaging` | Partial | Entry point verified. Parameter review pending. Default only on `scan`, `timerange`, `specmode`, `interpolation`, `pointingcolumn`, `convertfirst`, `projection`, `clipminmax`. |
 | `uvcontsub` | Available | Entry point verified. Parameter review pending. |
 | `uvcontsub_old` | Not implemented | Deprecated CASA predecessor superseded by `uvcontsub` (implemented in casa-rs). |
 | `uvmodelfit` | Implemented | [Parameter review](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#uvmodelfit) |

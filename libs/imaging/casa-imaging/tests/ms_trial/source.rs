@@ -201,6 +201,7 @@ impl<'o> BatchSource<'o> {
         let data = values.then(|| batch.group.values.expect("values"));
         let routed = &self.routed;
         let cells = channels * routed.len();
+        let mut row_flags = Vec::new();
         for sample in 0..batch.samples() {
             let coordinate = batch.sample(sample);
             let header = NativeRowHeader {
@@ -236,7 +237,7 @@ impl<'o> BatchSource<'o> {
                 pointing_offset_rad: [0.0; 2],
             }];
             block
-                .push_row_with(
+                .push_row_with_scratch(
                     header,
                     &projection,
                     batch
@@ -244,6 +245,7 @@ impl<'o> BatchSource<'o> {
                         .hz()
                         .as_slice()
                         .expect("contiguous frequencies"),
+                    &mut row_flags,
                     |row_values, row_weights, row_flags_out| {
                         for channel in 0..channels {
                             for (k, &correlation) in routed.iter().enumerate() {

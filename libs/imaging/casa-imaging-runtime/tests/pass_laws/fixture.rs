@@ -9,9 +9,9 @@ use casa_imaging_operator::{
     Basis, CellHold, CfKey, ConvolutionFunctionSet, CpuBackend, GridGeometry, GridPadding,
     GridPrecision, ImageCorrection, ImageExtent, KernelNormalisation, MeasurementOperator, ModeSet,
     ModelImages, ModelPlane, ModelPrescale, MuellerRouting, NativeRow, NormalImages, PaddingFactor,
-    PlaneRange, PolarizationRouting, PredictionScratch, PreparedModelGrids, RowContext,
-    RowSpectrum, SpectralAxis, SpectralKernel, SpectralResampler, Spheroidal, TapLayout,
-    WeightingGeneration,
+    PlaneRange, PolarizationRouting, PredictionScratch, PreparedModelGrids, RowContext, RowFlags,
+    RowSpectrum, RowWeights, SpectralAxis, SpectralKernel, SpectralResampler, Spheroidal,
+    TapLayout, WeightingGeneration,
 };
 use casa_imaging_runtime::pass::{
     BackendChoice, BlockShape, BoundedSource, CHUNK_PLACEMENTS, Cancel, DomainProjection,
@@ -185,8 +185,8 @@ impl Rows {
             pointing_offset_rad: row.projections[domain].pointing_offset_rad,
             frequencies_hz: &self.frequencies,
             values: &row.values,
-            weights: &row.weights,
-            flags: &row.flags,
+            weights: RowWeights::Full(&row.weights),
+            flags: RowFlags::Bool(&row.flags),
             row_flag: false,
             context: ctx,
         }

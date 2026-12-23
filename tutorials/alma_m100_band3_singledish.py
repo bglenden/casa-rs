@@ -39,9 +39,8 @@ if ENGINE == "casa":
         from casatasks import imstat  # type: ignore[import-not-found]
     from casatools import msmetadata  # type: ignore[import-not-found]
 elif ENGINE == "native":
-    from casars.tasks import applycal, flagdata, gencal, immoments, importasdm, imstat, listobs, plotbandpass, plotms, sdbaseline, sdcal, split, tsdimaging  # type: ignore[import-not-found]
+    from casars.tasks import applycal, flagdata, gencal, imcontsub, immoments, importasdm, imstat, listobs, plotbandpass, plotms, sdbaseline, sdcal, split, tsdimaging  # type: ignore[import-not-found]
     from casars.tools import msmetadata  # type: ignore[import-not-found]
-    imcontsub = None
 else:
     raise ValueError(f"Unsupported CASA_RS_TUTORIAL_ENGINE={ENGINE!r}")
 

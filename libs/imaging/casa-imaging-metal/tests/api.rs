@@ -16,3 +16,4 @@ mod m9_parity;
 mod metal_versus_cpu;
 mod r12_iquv_half_plane;
 mod r2_measurement;
+mod wplanes_quadrant;

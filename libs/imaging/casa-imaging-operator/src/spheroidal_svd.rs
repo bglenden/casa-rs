@@ -5,6 +5,29 @@
 //! Consumed by `casa-imaging-metal`'s symmetric `M = 22` Spheroidal SVD
 //! accumulator (`EY21_MODES` plus `(4, 2)`) and pre-convolved forward model
 //! gather (`FC_SVD22` / `FC_SVD22_MODEL`).
+//!
+//! # Basis selection (`#2840` Gate-0)
+//!
+//! Unweighted rank-5 symmetric `M = 22` (`uM22`) is intentionally retained over
+//! two evaluated alternatives:
+//!
+//! - **2-sample/SIMD `M = 16` (`4×4`, `-27.3%` RAM):** breaches T1's `1e-4`
+//!   parity contract across both unweighted (`uM16`: `2.8e-4..3.0e-4` image,
+//!   `6.2e-4..1.1e-3` `MODEL_DATA`) and `1/grdsf`-weighted (`wM16`:
+//!   `1.1e-4..1.7e-4` image, `2.1e-3..5.0e-3` `MODEL_DATA`) bases, and
+//!   regresses `960²` half-plane `MC1` `spread_data_psf` by `-5.7%..-8.5%` on
+//!   M4 GPU due to two-cell-per-warp DRAM write divergence (despite `+34%..+37%`
+//!   faster `MC2`/`MC9`).
+//! - **`1/grdsf`-weighted Gram `wSVD-sym M = 22` (`C · L` on `[-1/1.2, +1/1.2]`):**
+//!   halves full-field 2D `nRMS` (`1.87e-4 → 9.29e-5`) and cuts corner `max/pk`
+//!   `3.1×` (`2.88e-3 → 9.17e-4`), but the `647×` edge-to-center `1/grdsf²`
+//!   weight regresses inner-80% `nRMS` `1.9×` (`3.10e-5 → 5.84e-5`) and lifts
+//!   single-visibility `MODEL_DATA` error to `1.62e-4..2.20e-4` across centered
+//!   and off-axis sources (failing T1's `1e-4` `MODEL_DATA` gate).
+//! - **Unweighted `M = 22` (`uM22`):** passes `<= 1e-4` on all image products
+//!   (`<= 3.8e-5`) and every `MODEL_DATA` sample (`<= 8.6e-5`) across centered
+//!   (`[24, 16]`), `35% R` (`[72, 42]`), and `70% R` / `35% FoV` (`[144, 84]`)
+//!   sources.
 
 use crate::spheroidal::{SPHEROIDAL_OVERSAMPLING, SPHEROIDAL_SUPPORT, build_rows};
 

@@ -3,7 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::xml::{Row, keyed, lookup, table};
-use super::{ArchiveMetadata, FlagCommand, Joins, MainEntry, Result, invalid, row, unsupported};
+use super::{
+    ArchiveMetadata, CorrelationMode, FlagCommand, Joins, MainEntry, ProcessorKind, Result,
+    invalid, row, unsupported,
+};
 use crate::subtable_rows::{b, f, f64_array, i, s, string_array};
 
 fn processors(root: &Path, out: &mut ArchiveMetadata, j: &mut Joins) -> Result<()> {
@@ -142,15 +145,40 @@ fn joined(ids: Vec<usize>, map: &BTreeMap<usize, usize>, kind: &str) -> Result<V
         .collect()
 }
 
-fn main_entry(root: &Path, r: &Row, config: &Row, j: &Joins, state: usize) -> Result<MainEntry> {
-    if config.get("processorType")? != "CORRELATOR"
-        || config.get("correlationMode")? != "CROSS_AND_AUTO"
-        || config.vec::<String>("atmPhaseCorrection")? != ["AP_UNCORRECTED"]
-        || config.num::<usize>("numFeed")? != 1
+fn main_entry(
+    root: &Path,
+    r: &Row,
+    config_id: usize,
+    config: &Row,
+    j: &Joins,
+    state: usize,
+) -> Result<MainEntry> {
+    let processor_kind = match config.get("processorType")? {
+        "CORRELATOR" => ProcessorKind::Correlator,
+        "RADIOMETER" => ProcessorKind::Radiometer,
+        other => return Err(unsupported(format!("processor type {other}"))),
+    };
+    let correlation_mode = match (processor_kind, config.get("correlationMode")?) {
+        (ProcessorKind::Correlator, "CROSS_AND_AUTO") => CorrelationMode::CrossAndAuto,
+        (ProcessorKind::Correlator | ProcessorKind::Radiometer, "AUTO_ONLY") => {
+            CorrelationMode::AutoOnly
+        }
+        (_, mode) => {
+            return Err(unsupported(format!(
+                "correlation mode {mode} for processor {:?}",
+                processor_kind
+            )));
+        }
+    };
+    if processor_kind == ProcessorKind::Correlator
+        && config.vec::<String>("atmPhaseCorrection")? != ["AP_UNCORRECTED"]
     {
         return Err(unsupported(
-            "mixed cross/auto uncorrected correlator with one feed required",
+            "correlator configuration requires AP_UNCORRECTED atmospheric phase correction",
         ));
+    }
+    if config.num::<usize>("numFeed")? != 1 {
+        return Err(unsupported("configuration with more than one feed"));
     }
     if !matches!(r.get("timeSampling")?, "INTEGRATION" | "SUBINTEGRATION") {
         return Err(unsupported("unknown time sampling"));
@@ -162,10 +190,15 @@ fn main_entry(root: &Path, r: &Row, config: &Row, j: &Joins, state: usize) -> Re
         &j.descriptions,
         "DataDescription",
     )?;
+    let min_antennas = if correlation_mode == CorrelationMode::CrossAndAuto {
+        2
+    } else {
+        1
+    };
     if antennas.len() != config.num::<usize>("numAntenna")?
         || antennas.len() != r.num::<usize>("numAntenna")?
         || descriptions.len() != config.num::<usize>("numDataDescription")?
-        || antennas.len() < 2
+        || antennas.len() < min_antennas
         || descriptions.is_empty()
     {
         return Err(invalid("configuration cardinalities disagree with Main"));
@@ -197,6 +230,9 @@ fn main_entry(root: &Path, r: &Row, config: &Row, j: &Joins, state: usize) -> Re
             r.id("execBlockId", "ExecBlock")?,
         )?
         .clone(),
+        config_id,
+        processor_kind,
+        correlation_mode,
         scan: r.num("scanNumber")?,
         subscan: r.num("subscanNumber")?,
         field: *lookup(&j.fields, "Field", r.id("fieldId", "Field")?)?,
@@ -282,11 +318,11 @@ pub(super) fn selected_main(
             .map(|intent| format!("{intent}#{sub_intent}"))
             .collect::<Vec<_>>()
             .join(",");
-        let config = lookup(
-            &configs,
-            "ConfigDescription",
-            r.id("configDescriptionId", "ConfigDescription")?,
-        )?;
+        if r.num::<usize>("numIntegration")? == 0 || r.optional::<u64>("dataSize")? == Some(0) {
+            continue;
+        }
+        let config_id = r.id("configDescriptionId", "ConfigDescription")?;
+        let config = lookup(&configs, "ConfigDescription", config_id)?;
         let raw_states = r.tags("stateId", "State")?;
         if raw_states.len() != r.num::<usize>("numAntenna")?
             || raw_states.iter().any(|s| !states.contains_key(s))
@@ -294,7 +330,8 @@ pub(super) fn selected_main(
             return Err(invalid("invalid Main state association"));
         }
         let state = state_id(sub, &mode, &states, &mut state_ids, out)?;
-        out.main.push(main_entry(root, &r, config, j, state)?);
+        out.main
+            .push(main_entry(root, &r, config_id, config, j, state)?);
     }
     if out.main.is_empty() {
         return Err(invalid("no matching Main rows"));

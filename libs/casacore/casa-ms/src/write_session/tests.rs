@@ -1119,3 +1119,108 @@ fn persistent_handles_parallel_column_patch_and_unchanged_flag_roundtrip() {
     expected_wt.extend_from_slice(&batch1_wt);
     assert_eq!(got_wt, expected_wt);
 }
+
+#[test]
+fn with_selected_rows_narrows_plan_fields_and_roundtrips_sparse_flag_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (ms_path, _orig) = create_four_row_2x4_ms(dir.path(), "narrow_plan.ms");
+    let mut ms = MeasurementSet::open(&ms_path).expect("open");
+
+    let full_plan = MeasurementSetWritePlan::selected_row_mutation(
+        vec![0, 1, 2, 3],
+        vec![
+            MeasurementSetWriteColumnPlan {
+                name: "CORRECTED_DATA".to_string(),
+                bytes_per_row: 64,
+                mode: MeasurementSetColumnWriteMode::Create,
+                storage_manager: MeasurementSetColumnStorage::TiledShape,
+                tile_shape: None,
+                create_source_column: Some("DATA".to_string()),
+            },
+            MeasurementSetWriteColumnPlan {
+                name: "FLAG".to_string(),
+                bytes_per_row: 8,
+                mode: MeasurementSetColumnWriteMode::Replace,
+                storage_manager: MeasurementSetColumnStorage::Persisted,
+                tile_shape: None,
+                create_source_column: None,
+            },
+        ],
+        MeasurementSetWriteResources {
+            available_bytes: 16 * 1024 * 1024,
+            maximum_live_batches: 2,
+            tiled_column_buffer_bytes: 4096,
+        },
+    )
+    .expect("plan")
+    .with_skip_create_source_copy(true);
+
+    // Empty row selection returns None.
+    assert!(full_plan.with_selected_rows(Vec::new()).is_none());
+
+    // Preserving full row count keeps skip_create_source_copy.
+    let same_len = full_plan
+        .with_selected_rows(vec![0, 1, 2, 3])
+        .expect("same-length plan");
+    assert!(same_len.skip_create_source_copy());
+    assert_eq!(same_len.row_count(), 4);
+    assert_eq!(same_len.batch_rows(), full_plan.batch_rows());
+    assert_eq!(same_len.batch_bytes(), full_plan.batch_bytes());
+
+    // Narrowing to a subset clears skip_create_source_copy and shrinks row/batch bounds.
+    let flag_only = full_plan
+        .without_column("CORRECTED_DATA")
+        .expect("flag-only plan");
+    let narrowed = flag_only
+        .with_selected_rows(vec![2, 3])
+        .expect("narrowed flag-only plan");
+    assert!(!narrowed.skip_create_source_copy());
+    assert_eq!(narrowed.row_count(), 2);
+    assert_eq!(narrowed.selected_rows(), &[2, 3]);
+    assert_eq!(narrowed.columns().len(), 1);
+    assert_eq!(narrowed.columns()[0].name, "FLAG");
+    assert_eq!(narrowed.batch_rows(), 2);
+    assert_eq!(narrowed.batch_bytes(), 16);
+    assert_eq!(
+        narrowed.maximum_resident_bytes(),
+        16 * (narrowed.queue_capacity + 1) + narrowed.tiled_column_buffer_bytes()
+    );
+
+    // Executing the narrowed plan mutates only rows [2, 3] and leaves [0, 1] untouched.
+    MeasurementSetWriteSession::mutate_selected_rows(
+        &mut ms,
+        narrowed,
+        None,
+        |e| e,
+        |session, ms| {
+            session.write_mutation_batch(
+                ms,
+                MeasurementSetMutationBatch {
+                    row_indices: vec![2, 3],
+                    columns: vec![MeasurementSetMutationColumnBatch {
+                        name: "FLAG".to_string(),
+                        values: MeasurementSetMutationColumnValues::BoolPackedGrid {
+                            cell_shape: [2, 4],
+                            row_bytes: 1,
+                            bytes: Arc::new(vec![0b0101_1010u8, 0b1100_0011u8]),
+                        },
+                    }],
+                },
+            )
+        },
+    )
+    .expect("narrowed FLAG write");
+
+    let reopened = MeasurementSet::open(&ms_path).expect("reopen");
+    let packed = reopened
+        .main_table()
+        .column_accessor("FLAG")
+        .unwrap()
+        .read_packed_bool_bits_uncached(&[0, 1, 2, 3])
+        .unwrap()
+        .unwrap();
+    assert_eq!(packed.row(0), &[0u8]);
+    assert_eq!(packed.row(1), &[0u8]);
+    assert_eq!(packed.row(2), &[0b0101_1010u8]);
+    assert_eq!(packed.row(3), &[0b1100_0011u8]);
+}

@@ -2,15 +2,17 @@
 //! Resolve automatic spatial geometry (`cell`, `phasecenter`, `imsize`) and moving-source modes.
 
 use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 use casa_coordinates::{DirectionCoordinate, Projection, ProjectionType};
+use casa_core::measures::MeasuresProvider;
 use casa_core::measures::direction::{DirectionRef, MDirection};
 use casa_core::measures::frame::MeasFrame;
 use casa_core::quanta::{Quantity, Unit};
 use casa_imaging_runtime::{Demand, admit};
 use casa_observation::{
     AccessRequest, AntennaId, BatchBuffers, Catalogue, CorrelationRequest, FieldId, FieldSelection,
-    Grouping, Observation, PartitionId, ReadEvent, Roles, TimeSelection, WeightRequest,
+    Grouping, Observation, PartitionId, ReadEvent, Roles, ScanId, TimeSelection, WeightRequest,
 };
 use serde_json::Value;
 
@@ -27,49 +29,60 @@ pub(super) struct GeometrySpec<'a> {
     pub(super) frequency_hz: f64,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_direction_and_size(
     observation: &dyn Observation,
     partitions: &[PartitionId],
     selected_fields: &[FieldId],
     selected_antennas: &[AntennaId],
+    selected_scans: &[ScanId],
     spec: GeometrySpec<'_>,
     context: &RunContext,
 ) -> Result<(DirectionCoordinate, [usize; 2], Option<MovingSource>), TotalPowerError> {
-    let GeometrySpec {
-        size_arg,
-        cell_arg,
-        phasecenter,
-        frequency_hz,
-    } = spec;
     let catalogue = observation.catalogue();
-    let cell = resolve_cell(
-        catalogue,
-        partitions[0],
-        selected_antennas,
-        cell_arg,
-        frequency_hz,
-    )?;
-    let parsed_phase = parse_phasecenter(catalogue, phasecenter)?;
-
-    let need_extent = size_arg.is_empty()
-        || size_arg.iter().any(|v| v.as_i64().is_some_and(|n| n <= 0))
-        || matches!(
-            parsed_phase,
-            PhaseSpec::Auto { .. } | PhaseSpec::Moving { .. }
-        );
+    let dish_m = first_selected_dish_diameter_m(catalogue, partitions[0], selected_antennas)?;
+    let cell = resolve_cell_from_dish(dish_m, spec.cell_arg, spec.frequency_hz)?;
+    let parsed_phase = parse_phasecenter(catalogue, spec.phasecenter)?;
+    let need_extent = needs_pointing_extent(spec.size_arg, parsed_phase);
 
     let (center, extent, base_frame, moving_source) = if need_extent {
         let base_frame = parsed_phase.frame();
         let moving = parsed_phase.moving();
-        let stats = pointing_extent(
+        let _admit = admit(
+            &context.host,
+            &context.policy,
+            &Demand {
+                phase: "total-power automatic geometry",
+                memory: (4 * GEOMETRY_BATCH_BYTES) as u64,
+            },
+        )
+        .map_err(failure)?;
+        let _measures_admit = admit(
+            &context.host,
+            &context.policy,
+            &Demand {
+                phase: "total-power geometry measures",
+                memory: casa_ms::MEASURES_RUNTIME_BYTES as u64,
+            },
+        )
+        .map_err(failure)?;
+        let measures = casa_ms::open_measures_runtime().map_err(failure)?;
+        let mut bounds = SkyBounds::default();
+        let mut first_moving_center = None;
+        accumulate_pointing_extent(
             observation,
             partitions,
             selected_fields,
             selected_antennas,
+            selected_scans,
             base_frame,
             moving,
+            &measures,
+            &mut bounds,
+            &mut first_moving_center,
             context,
         )?;
+        let stats = bounds.finish(first_moving_center)?;
         let center = match parsed_phase {
             PhaseSpec::Fixed { center, .. } => center,
             PhaseSpec::Auto { .. } | PhaseSpec::Moving { .. } => task_center(stats.center)?,
@@ -82,6 +95,93 @@ pub(super) fn resolve_direction_and_size(
         (center, None, frame, None)
     };
 
+    build_direction_and_size(
+        base_frame,
+        center,
+        cell,
+        spec.size_arg,
+        extent,
+        moving_source,
+    )
+}
+
+/// Resolve spatial geometry across multiple observations opened sequentially.
+pub(super) fn resolve_direction_and_size_multi<F>(
+    first_catalogue: &Catalogue,
+    first_dish_m: Option<f64>,
+    spec: GeometrySpec<'_>,
+    measures: &Arc<dyn MeasuresProvider>,
+    context: &RunContext,
+    visit_observations: F,
+) -> Result<(DirectionCoordinate, [usize; 2], Option<MovingSource>), TotalPowerError>
+where
+    F: FnOnce(
+        &mut SkyBounds,
+        &mut Option<[f64; 2]>,
+        DirectionRef,
+        Option<MovingSource>,
+    ) -> Result<(), TotalPowerError>,
+{
+    let cell = resolve_cell_from_dish(first_dish_m, spec.cell_arg, spec.frequency_hz)?;
+    let parsed_phase = parse_phasecenter(first_catalogue, spec.phasecenter)?;
+    let need_extent = needs_pointing_extent(spec.size_arg, parsed_phase);
+    let _ = measures;
+
+    let (center, extent, base_frame, moving_source) = if need_extent {
+        let base_frame = parsed_phase.frame();
+        let moving = parsed_phase.moving();
+        let _admit = admit(
+            &context.host,
+            &context.policy,
+            &Demand {
+                phase: "total-power automatic geometry",
+                memory: (4 * GEOMETRY_BATCH_BYTES) as u64,
+            },
+        )
+        .map_err(failure)?;
+        let mut bounds = SkyBounds::default();
+        let mut first_moving_center = None;
+        visit_observations(&mut bounds, &mut first_moving_center, base_frame, moving)?;
+        let stats = bounds.finish(first_moving_center)?;
+        let center = match parsed_phase {
+            PhaseSpec::Fixed { center, .. } => center,
+            PhaseSpec::Auto { .. } | PhaseSpec::Moving { .. } => task_center(stats.center)?,
+        };
+        (center, Some(stats.extent), base_frame, moving)
+    } else {
+        let PhaseSpec::Fixed { frame, center } = parsed_phase else {
+            unreachable!("explicit fixed phasecenter handled when extent not required");
+        };
+        (center, None, frame, None)
+    };
+
+    build_direction_and_size(
+        base_frame,
+        center,
+        cell,
+        spec.size_arg,
+        extent,
+        moving_source,
+    )
+}
+
+fn needs_pointing_extent(size_arg: &[Value], parsed_phase: PhaseSpec) -> bool {
+    size_arg.is_empty()
+        || size_arg.iter().any(|v| v.as_i64().is_some_and(|n| n <= 0))
+        || matches!(
+            parsed_phase,
+            PhaseSpec::Auto { .. } | PhaseSpec::Moving { .. }
+        )
+}
+
+fn build_direction_and_size(
+    base_frame: DirectionRef,
+    center: [f64; 2],
+    cell: [f64; 2],
+    size_arg: &[Value],
+    extent: Option<[f64; 2]>,
+    moving_source: Option<MovingSource>,
+) -> Result<(DirectionCoordinate, [usize; 2], Option<MovingSource>), TotalPowerError> {
     let size = resolve_imsize(size_arg, extent, cell)?;
     let direction = DirectionCoordinate::new(
         base_frame,
@@ -91,6 +191,35 @@ pub(super) fn resolve_direction_and_size(
         [(size[0] / 2) as f64, (size[1] / 2) as f64],
     );
     Ok((direction, size, moving_source))
+}
+
+/// First selected autocorrelation antenna's dish diameter in metres.
+pub(super) fn first_selected_dish_diameter_m(
+    catalogue: &Catalogue,
+    first_partition: PartitionId,
+    selected_antennas: &[AntennaId],
+) -> Result<Option<f64>, TotalPowerError> {
+    let entry = catalogue.partition(first_partition);
+    let ant_id = if let Some(&id) = selected_antennas.first() {
+        Some(id)
+    } else {
+        entry
+            .baselines
+            .iter()
+            .find(|b| b.is_auto())
+            .map(|b| b.antenna1)
+    };
+    let Some(ant_id) = ant_id else {
+        return Ok(None);
+    };
+    let dish_m = catalogue
+        .antennas
+        .get(ant_id.0 as usize)
+        .ok_or_else(|| failure("invalid antenna index"))?
+        .dish_diameter
+        .get_value_in(&Unit::new("m").map_err(failure)?)
+        .map_err(failure)?;
+    Ok(Some(dish_m))
 }
 
 /// `task_tsdimaging._get_pointing_extent` passes the formatted direction
@@ -209,32 +338,14 @@ fn is_ephemeris_body_name(upper: &str) -> bool {
     )
 }
 
-fn resolve_cell(
-    catalogue: &Catalogue,
-    first_partition: PartitionId,
-    selected_antennas: &[AntennaId],
+fn resolve_cell_from_dish(
+    dish_m: Option<f64>,
     cell_arg: &[Value],
     frequency_hz: f64,
 ) -> Result<[f64; 2], TotalPowerError> {
     if cell_arg.is_empty() || cell_arg.iter().all(|v| v == "") {
-        let entry = catalogue.partition(first_partition);
-        let ant_id = if let Some(&id) = selected_antennas.first() {
-            id
-        } else {
-            entry
-                .baselines
-                .iter()
-                .find(|b| b.is_auto())
-                .map(|b| b.antenna1)
-                .ok_or_else(|| failure("no antenna found to compute automatic cell size"))?
-        };
-        let dish_m = catalogue
-            .antennas
-            .get(ant_id.0 as usize)
-            .ok_or_else(|| failure("invalid antenna index"))?
-            .dish_diameter
-            .get_value_in(&Unit::new("m").map_err(failure)?)
-            .map_err(failure)?;
+        let dish_m =
+            dish_m.ok_or_else(|| failure("no antenna found to compute automatic cell size"))?;
         if !dish_m.is_finite() || dish_m <= 0.0 || !frequency_hz.is_finite() || frequency_hz <= 0.0
         {
             return Err(failure(
@@ -291,41 +402,26 @@ struct PointingExtent {
     extent: [f64; 2],
 }
 
-fn pointing_extent(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn accumulate_pointing_extent(
     observation: &dyn Observation,
     partitions: &[PartitionId],
     selected_fields: &[FieldId],
     selected_antennas: &[AntennaId],
+    selected_scans: &[ScanId],
     out_frame: DirectionRef,
     moving_source: Option<MovingSource>,
+    measures: &Arc<dyn MeasuresProvider>,
+    bounds: &mut SkyBounds,
+    first_moving_center: &mut Option<[f64; 2]>,
     context: &RunContext,
-) -> Result<PointingExtent, TotalPowerError> {
-    let _admit = admit(
-        &context.host,
-        &context.policy,
-        &Demand {
-            phase: "total-power automatic geometry",
-            memory: (4 * GEOMETRY_BATCH_BYTES) as u64,
-        },
-    )
-    .map_err(failure)?;
-    let _measures_admit = admit(
-        &context.host,
-        &context.policy,
-        &Demand {
-            phase: "total-power geometry measures",
-            memory: casa_ms::MEASURES_RUNTIME_BYTES as u64,
-        },
-    )
-    .map_err(failure)?;
-    let measures = casa_ms::open_measures_runtime().map_err(failure)?;
+) -> Result<(), TotalPowerError> {
     let fields_sel = if selected_fields.is_empty() {
         FieldSelection::All
     } else {
         FieldSelection::Only(selected_fields.to_vec())
     };
-    let mut bounds = SkyBounds::default();
-    let mut first_moving_center: Option<[f64; 2]> = None;
+    let filter_scans = !selected_scans.is_empty();
 
     for &partition in partitions {
         let entry = observation.catalogue().partition(partition);
@@ -344,7 +440,7 @@ fn pointing_extent(
                 time_centroid: false,
                 interval: true,
                 exposure: false,
-                scan: false,
+                scan: filter_scans,
             },
             weights: WeightRequest::Stored,
             channels: 0..1,
@@ -360,15 +456,25 @@ fn pointing_extent(
             let ReadEvent::Batch(batch) = event else {
                 continue;
             };
+            let per_time = batch.samples_per_time();
+            let mut row_idx = 0usize;
             pointing::visit_directions(
                 observation,
                 &batch,
                 out_frame,
-                &measures,
+                measures,
                 selected_antennas,
                 selected_fields,
                 context,
                 |entry| {
+                    let row = row_idx;
+                    row_idx += 1;
+                    if filter_scans
+                        && let Some(scans) = batch.scan
+                        && !selected_scans.contains(&scans[row / per_time])
+                    {
+                        return Ok(());
+                    }
                     let Some(sample) = entry else { return Ok(()) };
                     let mut lon = sample.direction_rad[0];
                     let mut lat = sample.direction_rad[1];
@@ -394,15 +500,7 @@ fn pointing_extent(
             )?;
         }
     }
-    let [min_lon, max_lon] = bounds.longitude_range()?;
-    let [min_lat, max_lat] = bounds.latitude;
-    let center =
-        first_moving_center.unwrap_or([0.5 * (min_lon + max_lon), 0.5 * (min_lat + max_lat)]);
-    let decl_corr = center[1].cos().abs().max(1.0e-8);
-    Ok(PointingExtent {
-        center,
-        extent: [(max_lon - min_lon) * decl_corr, max_lat - min_lat],
-    })
+    Ok(())
 }
 
 pub(super) fn moving_direction(
@@ -453,7 +551,7 @@ pub(super) fn moving_direction(
 /// Keep both possible unwraps while computing the sample variance. This
 /// avoids retaining two vectors of sky coordinates across traversal batches.
 #[derive(Default)]
-struct SkyBounds {
+pub(super) struct SkyBounds {
     count: usize,
     mean: f64,
     m2: f64,
@@ -502,6 +600,21 @@ impl SkyBounds {
         }
         Ok(self.longitude[0])
     }
+
+    fn finish(
+        &self,
+        first_moving_center: Option<[f64; 2]>,
+    ) -> Result<PointingExtent, TotalPowerError> {
+        let [min_lon, max_lon] = self.longitude_range()?;
+        let [min_lat, max_lat] = self.latitude;
+        let center =
+            first_moving_center.unwrap_or([0.5 * (min_lon + max_lon), 0.5 * (min_lat + max_lat)]);
+        let decl_corr = center[1].cos().abs().max(1.0e-8);
+        Ok(PointingExtent {
+            center,
+            extent: [(max_lon - min_lon) * decl_corr, max_lat - min_lat],
+        })
+    }
 }
 
 fn quantity(text: &str, unit: &str) -> Result<f64, TotalPowerError> {
@@ -542,5 +655,20 @@ mod tests {
             assert!((lo - start).abs() < 1e-12 && (hi - lo - 0.1).abs() < 1e-12);
             assert_eq!(b.latitude, [0., 99_999. * 1e-6]);
         }
+    }
+
+    #[test]
+    fn parses_guide27_sexagesimal_phasecenter() {
+        let cat = Catalogue::default();
+        let PhaseSpec::Fixed { frame, center } =
+            parse_phasecenter(&cat, "J2000 12h22m54.9 +15d49m15").unwrap()
+        else {
+            panic!("expected fixed J2000 phasecenter");
+        };
+        assert_eq!(frame, DirectionRef::J2000);
+        let expected_ra = (12.0_f64 + 22.0 / 60.0 + 54.9 / 3600.0) * 15.0_f64.to_radians();
+        let expected_dec = (15.0_f64 + 49.0 / 60.0 + 15.0 / 3600.0).to_radians();
+        assert!((center[0] - expected_ra).abs() < 1e-12);
+        assert!((center[1] - expected_dec).abs() < 1e-12);
     }
 }

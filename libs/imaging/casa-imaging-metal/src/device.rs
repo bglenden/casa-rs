@@ -126,6 +126,10 @@ pub(crate) struct PsoKey {
     /// True when `residual_svd22` / `predict_and_grid_residual_svd22` read the
     /// pre-convolved `M = 22` forward model (`[[function_constant(13)]]`).
     pub svd22_model: bool,
+    /// True when every dense CF table in `DeviceKernels` is packed into
+    /// de-interleaved `16 × (hx + 1) × (hy + 1)` quarter-planes
+    /// (`[[function_constant(14)]]`).
+    pub quadrant_cf: bool,
 }
 
 impl PsoKey {
@@ -146,6 +150,7 @@ impl PsoKey {
         svd22: bool,
         svd22_has_hi: bool,
         svd22_model: bool,
+        quadrant_cf: bool,
     ) -> Self {
         let fc_gpols = match gpols {
             1 => 1,
@@ -196,6 +201,9 @@ impl PsoKey {
             svd22: is_svd22,
             svd22_has_hi: is_svd22 && svd22_has_hi,
             svd22_model: is_svd22_model,
+            quadrant_cf: quadrant_cf
+                && !is_svd22
+                && !matches!(kind, KernelKind::SpreadSingleDataPsf),
         }
     }
 }
@@ -369,8 +377,9 @@ impl Device {
         let svd22 = key.svd22;
         let svd22_has_hi = key.svd22_has_hi;
         let svd22_model = key.svd22_model;
+        let quadrant_cf = key.quadrant_cf;
         // SAFETY: each pointer refers to a stack value of the exact Metal type
-        // matching `[[function_constant(0..=13)]]` in `kernels/common.metal`;
+        // matching `[[function_constant(0..=14)]]` in `kernels/common.metal`;
         // Metal copies the value during the call.
         unsafe {
             constants.setConstantValue_type_atIndex(
@@ -442,6 +451,11 @@ impl Device {
                 NonNull::from(&svd22_model).cast(),
                 MTLDataType::Bool,
                 13,
+            );
+            constants.setConstantValue_type_atIndex(
+                NonNull::from(&quadrant_cf).cast(),
+                MTLDataType::Bool,
+                14,
             );
         }
         let name = key.kind.function_name();

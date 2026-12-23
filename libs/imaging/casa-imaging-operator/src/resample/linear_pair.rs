@@ -2,11 +2,15 @@
 //! Fast per-row planner for fused two-plane linear-cube residual placement
 //! ([`SpectralResampler::place_each_linear_pair`]).
 
-use num_complex::Complex32;
+use num_complex::{Complex32, Complex64};
 
 use super::direct::UniformBounds;
 use super::fine_grid::IntegralWidths;
-use super::weights::{ZERO_WEIGHT_BITS, cube_source_channel, sample_weight};
+use super::linear_kernel::{
+    FineCursor, PhaseTracker, ch_flagged, ch_flagged_dyn, interp_and_scale, nat_wt, nat_wt_dyn,
+    promote_cube_slots,
+};
+use super::weights::{cube_source_channel, sample_weight};
 use super::{
     NativeRow, Order, PlaceStats, RowPlacing, Sampling, Source as SampleSource, SpectralAxis,
     SpectralResampler, WeightSlots, is_autocorrelation, locate_sample,
@@ -21,8 +25,6 @@ use crate::sample::{CfKey, Placement};
 use crate::weighting::{SPEED_OF_LIGHT_M_PER_S, WeightingGeneration};
 
 const PLANE_CACHE_SLOTS: usize = 4;
-const PHASE_RESYNC_STEPS: u32 = 64;
-const PHASE_RECURRENCE_LIMIT_RAD: f64 = 1.0e4;
 
 type LinearLeg = Option<(u32, f64, Complex32, CfKey, bool)>;
 
@@ -95,184 +97,6 @@ impl CachedPlane {
 struct ResolvedLegs {
     raw: NativeLegs,
     planes: [CachedPlane; 2],
-}
-
-struct PhaseTracker {
-    resync: u32,
-    step: (f64, f64),
-    cur: (f64, f64),
-    prev: usize,
-    steps: u32,
-}
-
-impl PhaseTracker {
-    #[inline]
-    fn new(shift_m: f64, f0: f64, inc: f64, n: usize) -> Self {
-        let k = std::f64::consts::TAU * shift_m / SPEED_OF_LIGHT_M_PER_S;
-        let mp = (k * (f0.abs() + n as f64 * inc.abs())).abs();
-        let rec = shift_m != 0.0 && mp.is_finite() && mp < PHASE_RECURRENCE_LIMIT_RAD;
-        let (step, resync) = if shift_m == 0.0 {
-            ((1.0, 0.0), 0)
-        } else if rec {
-            let (s, c) = (k * inc).sin_cos();
-            ((c, s), PHASE_RESYNC_STEPS)
-        } else {
-            ((1.0, 0.0), 1)
-        };
-        Self {
-            resync,
-            step,
-            cur: (1.0, 0.0),
-            prev: usize::MAX,
-            steps: resync,
-        }
-    }
-
-    #[inline]
-    fn phasor(&mut self, next: usize, rad: f64) -> (f64, f64) {
-        if self.resync == 0 {
-            return (1.0, 0.0);
-        }
-        let cs = if self.prev.wrapping_add(1) == next && self.steps < self.resync {
-            self.steps += 1;
-            let ((cr, ci), (sr, si)) = (self.cur, self.step);
-            (cr * sr - ci * si, ci * sr + cr * si)
-        } else {
-            self.steps = 1;
-            let (s, c) = rad.sin_cos();
-            (c, s)
-        };
-        (self.cur, self.prev) = (cs, next);
-        cs
-    }
-}
-
-pub(super) struct FineCursor {
-    pub(super) start: f64,
-    pub(super) inc: f64,
-    per_out: usize,
-    pub(super) count: usize,
-    pub(super) asc: bool,
-    same: bool,
-    pub(super) next: usize,
-    in_p: usize,
-    pub(super) plane: u32,
-}
-
-impl FineCursor {
-    pub(super) fn compile(ax: &SpectralAxis, pair: [f64; 2], f0: f64) -> Option<(Self, usize)> {
-        let ni = pair[1] - pair[0];
-        if ni == 0.0 || !ni.is_finite() {
-            return None;
-        }
-        let w = ax.increment_hz.abs() / ni.abs();
-        let (start, inc, per_out) = if w <= 1.0 {
-            let i = ax.increment_hz.abs().copysign(ni);
-            (
-                if i.signum() == ax.increment_hz.signum() {
-                    ax.first_hz
-                } else {
-                    ax.last_hz()
-                },
-                i,
-                1,
-            )
-        } else {
-            let po = ax.fine_samples_per_plane(w, ni, pair);
-            let (fa, e0, e1) = (
-                ax.increment_hz.abs() / po as f64,
-                ax.first_hz - ax.increment_hz / 2.0,
-                ax.last_hz() + ax.increment_hz / 2.0,
-            );
-            let i = fa.copysign(ni);
-            (
-                if i > 0.0 {
-                    e0.min(e1) + fa / 2.0
-                } else {
-                    e0.max(e1) - fa / 2.0
-                },
-                i,
-                po,
-            )
-        };
-        let (asc, same) = (
-            inc.is_sign_positive(),
-            inc.signum() == ax.increment_hz.signum(),
-        );
-        let mut cur = Self {
-            start,
-            inc,
-            per_out,
-            count: per_out * ax.channels as usize,
-            asc,
-            same,
-            next: 0,
-            in_p: 0,
-            plane: if same { 0 } else { ax.channels - 1 },
-        };
-        if (asc && f0 > start) || (!asc && f0 < start) {
-            cur.seek(f0, false, ax.channels);
-        }
-        Some((
-            cur,
-            if w <= 1.0 && w.is_finite() {
-                ax.fine_samples_per_plane(w, ni, pair)
-            } else {
-                per_out
-            },
-        ))
-    }
-
-    #[inline]
-    fn freq(&self) -> f64 {
-        self.start + self.next as f64 * self.inc
-    }
-
-    pub(super) fn seek(&mut self, tgt: f64, strict: bool, nc: u32) {
-        let est = ((tgt - self.start) / self.inc).floor();
-        let mut n = if est > self.next as f64 + 1.0 {
-            (est as usize).saturating_sub(1).min(self.count)
-        } else {
-            self.next
-        };
-        while n < self.count {
-            let f = self.start + n as f64 * self.inc;
-            let past = if self.asc {
-                if strict { f > tgt } else { f >= tgt }
-            } else if strict {
-                f < tgt
-            } else {
-                f <= tgt
-            };
-            if past {
-                break;
-            }
-            n += 1;
-        }
-        if n != self.next {
-            (self.next, self.in_p) = (n, n % self.per_out);
-            let o = (n / self.per_out) as u32;
-            self.plane = if self.same {
-                o
-            } else {
-                nc.saturating_sub(1).saturating_sub(o)
-            };
-        }
-    }
-
-    #[inline]
-    pub(super) fn advance(&mut self) {
-        self.next += 1;
-        self.in_p += 1;
-        if self.in_p == self.per_out {
-            self.in_p = 0;
-            self.plane = if self.same {
-                self.plane.wrapping_add(1)
-            } else {
-                self.plane.wrapping_sub(1)
-            };
-        }
-    }
 }
 
 struct RowPlanner<'a> {
@@ -651,23 +475,6 @@ fn fast_planes(ax: &SpectralAxis, nat: &[f64], nw: f64) -> Option<std::ops::Rang
     )
 }
 
-#[inline]
-pub(super) fn ch_flagged(fl: &[bool], npol: usize, ch: usize) -> bool {
-    let b = ch * npol;
-    match npol {
-        1 => fl[b],
-        2 => fl[b] | fl[b + 1],
-        4 => (fl[b] | fl[b + 1]) | (fl[b + 2] | fl[b + 3]),
-        _ => fl[b..b + npol].iter().any(|&f| f),
-    }
-}
-
-#[inline]
-pub(super) fn nat_wt(ws: &[f32], npol: usize, ch: usize) -> f32 {
-    let w = (ws[ch * npol] + ws[ch * npol + npol - 1]) / 2.0;
-    if !w.is_finite() || w <= 0.0 { 0.0 } else { w }
-}
-
 struct EmitState<'a> {
     cur: FineCursor,
     placing: RowPlacing,
@@ -719,12 +526,12 @@ fn emit_gen<const WITH_LOC: bool>(
         cached
     } else if st.nat_fast {
         if el {
-            nat_wt(pl.row.weights, npol, left)
+            nat_wt_dyn(pl.row.weights, npol, left)
         } else if er {
-            nat_wt(pl.row.weights, npol, left + 1)
+            nat_wt_dyn(pl.row.weights, npol, left + 1)
         } else {
-            let l = nat_wt(pl.row.weights, npol, left);
-            l + (nat_wt(pl.row.weights, npol, left + 1) - l) * rf as f32
+            let l = nat_wt_dyn(pl.row.weights, npol, left);
+            l + (nat_wt_dyn(pl.row.weights, npol, left + 1) - l) * rf as f32
         }
     } else {
         let w = sample_weight(st.weighting, pl.row, npol, src, &p, st.d_axis, st.wt_ctx);
@@ -802,89 +609,16 @@ fn emit_gen<const WITH_LOC: bool>(
     true
 }
 
-/// Bit-exact non-FMA NEON interpolation and weight/phasor scaling for `npol=4`
-/// (`8` `f32` values = 2 `float32x4_t` registers).
-#[inline]
-pub(super) fn interp_and_scale_iquv<const HAS_PHASE: bool>(
-    rv_all: &[Complex32],
-    b: usize,
-    (el, er, rf, wt): (bool, bool, f64, f32),
-    sc: Complex32,
-    out: &mut [Complex32; 4],
-) {
-    #[cfg(target_arch = "aarch64")]
-    {
-        use std::arch::aarch64::{
-            vaddq_f32, vdupq_n_f32, vld1q_f32, vmulq_f32, vst1q_f32, vsubq_f32, vuzp1q_f32,
-            vuzp2q_f32, vzip1q_f32, vzip2q_f32,
-        };
-        let sp = rv_all.as_ptr().cast::<f32>();
-        let dp = out.as_mut_ptr().cast::<f32>();
-        // SAFETY: NEON is mandatory on AArch64; `Complex32` is `#[repr(C)]` two `f32`s
-        // and callers guarantee `b + 8 <= rv_all.len()`.
-        unsafe {
-            let (v0, v1) = if el {
-                let lp = sp.add(b * 2);
-                (vld1q_f32(lp), vld1q_f32(lp.add(4)))
-            } else if er {
-                let rp = sp.add((b + 4) * 2);
-                (vld1q_f32(rp), vld1q_f32(rp.add(4)))
-            } else {
-                let lp = sp.add(b * 2);
-                let rp = lp.add(8);
-                let lf_v = vdupq_n_f32((1.0 - rf) as f32);
-                let rf_v = vdupq_n_f32(rf as f32);
-                (
-                    vaddq_f32(
-                        vmulq_f32(vld1q_f32(lp), lf_v),
-                        vmulq_f32(vld1q_f32(rp), rf_v),
-                    ),
-                    vaddq_f32(
-                        vmulq_f32(vld1q_f32(lp.add(4)), lf_v),
-                        vmulq_f32(vld1q_f32(rp.add(4)), rf_v),
-                    ),
-                )
-            };
-            if HAS_PHASE {
-                let re = vuzp1q_f32(v0, v1);
-                let im = vuzp2q_f32(v0, v1);
-                let sr = vdupq_n_f32(sc.re);
-                let si = vdupq_n_f32(sc.im);
-                let ore = vsubq_f32(vmulq_f32(re, sr), vmulq_f32(im, si));
-                let oim = vaddq_f32(vmulq_f32(re, si), vmulq_f32(im, sr));
-                vst1q_f32(dp, vzip1q_f32(ore, oim));
-                vst1q_f32(dp.add(4), vzip2q_f32(ore, oim));
-            } else {
-                let wv = vdupq_n_f32(wt);
-                vst1q_f32(dp, vmulq_f32(v0, wv));
-                vst1q_f32(dp.add(4), vmulq_f32(v1, wv));
-            }
-        }
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        let (lf, rff) = ((1.0 - rf) as f32, rf as f32);
-        for p in 0..4 {
-            let v = if el {
-                rv_all[b + p]
-            } else if er {
-                rv_all[b + 4 + p]
-            } else {
-                rv_all[b + p] * lf + rv_all[b + 4 + p] * rff
-            };
-            out[p] = if HAS_PHASE {
-                v * sc
-            } else {
-                Complex32::new(v.re * wt, v.im * wt)
-            };
-        }
-    }
-}
-
-/// Register-resident fast loop for ascending uniform-CF whole-edge `npol=4`
-/// rows with `StoredCube` or `Natural { taper: None }` weights, using
-/// zero-spill register `locate` and bit-exact non-FMA NEON interp/scaling.
-fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool, const WITH_LOC: bool>(
+/// Register-resident fast loop for ascending uniform-CF whole-edge
+/// `NPOL ∈ {1, 2, 4}` rows with `StoredCube`, promoted cube-density
+/// `DirectCache`, or `Natural { taper: None }` weights, using zero-spill
+/// register `locate` and bit-exact non-FMA NEON/scalar interp/scaling.
+fn place_linear_fast<
+    const NPOL: usize,
+    const USE_STORED: bool,
+    const HAS_PHASE: bool,
+    const WITH_LOC: bool,
+>(
     stored: &[f32],
     key: CfKey,
     st: &mut EmitState<'_>,
@@ -908,13 +642,14 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool, const WITH_LOC
         st.cur.count,
         pl.ax.channels,
     );
-    let mut lf_ch = ch_flagged(fl, 4, 0);
+    let mut vals = [Complex32::default(); NPOL];
+    let mut lf_ch = ch_flagged::<NPOL>(fl, 0);
     st.ll = None;
     for left in 0..nat.len() - 1 {
         if st.cur.next >= count {
             break;
         }
-        let (rf_ch, lhz, rhz) = (ch_flagged(fl, 4, left + 1), nat[left], nat[left + 1]);
+        let (rf_ch, lhz, rhz) = (ch_flagged::<NPOL>(fl, left + 1), nat[left], nat[left + 1]);
         if lf_ch && rf_ch {
             st.cur.seek(rhz, true, nc);
             (lf_ch, st.ll) = (true, None);
@@ -924,13 +659,16 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool, const WITH_LOC
             rhz - lhz,
             !lf_ch && !rf_ch && pl.in_int(lhz) && pl.in_int(rhz) && pl.int_p.hit,
             pl.int_p,
-            left * 4,
+            left * NPOL,
         );
         let (wl, wr) = if int_ok {
             if USE_STORED {
                 (stored[left], stored[left + 1])
             } else {
-                (nat_wt(rw_all, 4, left), nat_wt(rw_all, 4, left + 1))
+                (
+                    nat_wt::<NPOL>(rw_all, left),
+                    nat_wt::<NPOL>(rw_all, left + 1),
+                )
             }
         } else {
             (0.0, 0.0)
@@ -982,7 +720,7 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool, const WITH_LOC
                     wl + (wr - wl) * rf as f32
                 };
                 if wt > 0.0 {
-                    let (phase, a, sc) = if HAS_PHASE {
+                    let (phase, a, phasor) = if HAS_PHASE {
                         let s = f / SPEED_OF_LIGHT_M_PER_S;
                         let phase = pfac * s;
                         let ((cr, ci), wf) = (st.ph.phasor(st.cur.next, phase), f64::from(wt));
@@ -994,18 +732,18 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool, const WITH_LOC
                                 (ci * ip.conj.0 + cr * ip.conj.1) as f32,
                             )
                         };
-                        (phase, a, Complex32::new((wf * cr) as f32, (wf * ci) as f32))
+                        (phase, a, Complex64::new(wf * cr, wf * ci))
                     } else {
-                        (0.0, Complex32::new(1.0, 0.0), Complex32::new(wt, 0.0))
+                        (0.0, Complex32::new(1.0, 0.0), Complex64::default())
                     };
-                    interp_and_scale_iquv::<HAS_PHASE>(
+                    interp_and_scale::<NPOL, HAS_PHASE, true>(
                         rv_all,
                         b,
                         (el, er, rf, wt),
-                        sc,
-                        &mut st.vals,
+                        phasor,
+                        &mut vals,
                     );
-                    st.wts = [wt; 4];
+                    let wts = [wt; NPOL];
                     let fs = if ip.hz == f { 1.0 } else { ip.hz / f };
                     st.iquv_fast_count += 1;
                     sample(
@@ -1021,8 +759,8 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool, const WITH_LOC
                             gradient: grad,
                         },
                         loc,
-                        &st.vals,
-                        &st.wts,
+                        &vals,
+                        &wts,
                         [Some((ip.plane, fs, a, ip.cf, ip.w_pos)), None],
                     );
                 } else if USE_STORED && st.cube_slots.is_some() && wt.is_nan() {
@@ -1030,7 +768,7 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool, const WITH_LOC
                     if !emit_gen::<WITH_LOC>(
                         st,
                         pl,
-                        4,
+                        NPOL,
                         (left, lhz, rhz, f, rf),
                         (lf_ch, rf_ch),
                         &mut sample,
@@ -1041,7 +779,7 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool, const WITH_LOC
             } else if !emit_gen::<WITH_LOC>(
                 st,
                 pl,
-                4,
+                NPOL,
                 (left, lhz, rhz, f, rf),
                 (lf_ch, rf_ch),
                 &mut sample,
@@ -1055,53 +793,23 @@ fn place_iquv_fast<const USE_STORED: bool, const HAS_PHASE: bool, const WITH_LOC
     true
 }
 
-/// Promote a filled cube-density `DirectCache` into `cache_buf` so
-/// `place_iquv_fast` runs on cube passes even when isolated or edge channels
-/// were never visited on pass 1 (`bits == 0` while unflagged). Uncached
-/// unflagged slots are marked `f32::NAN` and `cube_slots` stays `Some(slot)`
-/// so only those individual samples drop to `emit_gen`.
-#[inline]
-fn promote_cube_slots<'a>(
-    stored: Option<&'a [f32]>,
-    has_density_axis: bool,
-    slots: Option<WeightSlots<'a>>,
-    flags: &[bool],
-    npol: usize,
-    nat_len: usize,
-    cache_buf: &'a mut [f32; 512],
-) -> (Option<&'a [f32]>, Option<WeightSlots<'a>>) {
-    match (stored, has_density_axis, slots) {
-        (Some(s), _, _) => (Some(s), None),
-        (
-            None,
-            true,
-            Some(
-                slot @ WeightSlots::DirectCache {
-                    slots: dc,
-                    filled: true,
-                },
-            ),
-        ) if nat_len <= cache_buf.len() => {
-            let mut has_missing = false;
-            for (ch, cell) in dc.iter().enumerate() {
-                let bits = cell.load(std::sync::atomic::Ordering::Relaxed);
-                if bits == 0 {
-                    if ch_flagged(flags, npol, ch) {
-                        cache_buf[ch] = 0.0;
-                    } else {
-                        cache_buf[ch] = f32::NAN;
-                        has_missing = true;
-                    }
-                } else if bits == ZERO_WEIGHT_BITS {
-                    cache_buf[ch] = 0.0;
-                } else {
-                    cache_buf[ch] = f32::from_bits(bits);
-                }
-            }
-            (Some(&cache_buf[..nat_len]), has_missing.then_some(slot))
+fn dispatch_linear_fast<const NPOL: usize, const WITH_LOC: bool>(
+    stored: Option<&[f32]>,
+    has_p: bool,
+    key: CfKey,
+    st: &mut EmitState<'_>,
+    pl: &mut RowPlanner<'_>,
+    sample: impl FnMut(Placement, Option<CellLocation>, &[Complex32], &[f32], [LinearLeg; 2]),
+) -> bool {
+    match (stored, has_p) {
+        (Some(s), false) => {
+            place_linear_fast::<NPOL, true, false, WITH_LOC>(s, key, st, pl, sample)
         }
-        (None, true, Some(slot @ WeightSlots::DirectCache { .. })) => (None, Some(slot)),
-        _ => (None, None),
+        (Some(s), true) => place_linear_fast::<NPOL, true, true, WITH_LOC>(s, key, st, pl, sample),
+        (None, false) => {
+            place_linear_fast::<NPOL, false, false, WITH_LOC>(&[], key, st, pl, sample)
+        }
+        (None, true) => place_linear_fast::<NPOL, false, true, WITH_LOC>(&[], key, st, pl, sample),
     }
 }
 
@@ -1113,13 +821,13 @@ fn run_gen_loop<const WITH_LOC: bool>(
     mut sample: impl FnMut(Placement, Option<CellLocation>, &[Complex32], &[f32], [LinearLeg; 2]),
 ) -> bool {
     let nat = pl.row.frequencies_hz;
-    let mut lf_ch = ch_flagged(pl.row.flags, npol, 0);
+    let mut lf_ch = ch_flagged_dyn(pl.row.flags, npol, 0);
     for left in 0..nat.len() - 1 {
         if st.cur.next >= st.cur.count {
             break;
         }
         let (rf_ch, lhz, rhz) = (
-            ch_flagged(pl.row.flags, npol, left + 1),
+            ch_flagged_dyn(pl.row.flags, npol, left + 1),
             nat[left],
             nat[left + 1],
         );
@@ -1170,7 +878,7 @@ fn record_fallback_reason(
         stats.fallback_non_uniform += 1;
     } else if pl.edge != GridEdge::Whole || pl.weighs_off {
         stats.fallback_edge += 1;
-    } else if npol != 4 {
+    } else if !matches!(npol, 1 | 2 | 4) {
         stats.fallback_npol += 1;
     } else if !asc {
         stats.fallback_desc += 1;
@@ -1442,23 +1150,21 @@ impl SpectralResampler {
         if let Some(k) = pl.uniform
             && pl.edge == GridEdge::Whole
             && !pl.weighs_off
-            && npol == 4
+            && matches!(npol, 1 | 2 | 4)
             && st.cur.asc
             && (stored.is_some() || nat_fast)
         {
-            let ok = match (stored, has_p) {
-                (Some(s), false) => {
-                    place_iquv_fast::<true, false, WITH_LOC>(s, k, &mut st, &mut pl, sample)
+            let ok = match npol {
+                1 => {
+                    dispatch_linear_fast::<1, WITH_LOC>(stored, has_p, k, &mut st, &mut pl, sample)
                 }
-                (Some(s), true) => {
-                    place_iquv_fast::<true, true, WITH_LOC>(s, k, &mut st, &mut pl, sample)
+                2 => {
+                    dispatch_linear_fast::<2, WITH_LOC>(stored, has_p, k, &mut st, &mut pl, sample)
                 }
-                (None, false) => {
-                    place_iquv_fast::<false, false, WITH_LOC>(&[], k, &mut st, &mut pl, sample)
+                4 => {
+                    dispatch_linear_fast::<4, WITH_LOC>(stored, has_p, k, &mut st, &mut pl, sample)
                 }
-                (None, true) => {
-                    place_iquv_fast::<false, true, WITH_LOC>(&[], k, &mut st, &mut pl, sample)
-                }
+                _ => unreachable!(),
             };
             if let Some(stats) = stats {
                 stats.iquv_fast_rows += 1;

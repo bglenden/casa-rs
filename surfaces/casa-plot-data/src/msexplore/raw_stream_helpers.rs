@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use casa_core::{ArrayValue, Complex32, Complex64};
+use casa_core::{Complex32, Complex64};
 use casa_ms::MeasurementSet;
 use casa_ms::derived::engine::MsCalEngine;
 use casa_ms::subtables::MsAntenna;
@@ -12,7 +12,6 @@ use casa_ms::subtables::field::MsField;
 use casa_ms::subtables::spectral_window::MsSpectralWindow;
 use casa_mstransform::WeightKind;
 use casa_tables::Table;
-use ndarray::ArrayD;
 
 use super::plotms_iteration;
 use super::plotms_ordinates::channel_visibility_mean;
@@ -546,7 +545,7 @@ fn build_shape(
 }
 
 pub(super) struct MetaBlock {
-    pub(super) flags: Option<ArrayD<bool>>,
+    pub(super) flags: Option<super::time_spectra_columns::PackedFlags>,
     pub(super) weight_or_sigma: Option<Packed1D>,
 }
 
@@ -558,24 +557,21 @@ impl MetaBlock {
         n_chan: usize,
         need_flags: bool,
         weight_col: Option<&'static str>,
+        flag_session: &mut casa_tables::TileReadSession,
     ) -> Result<Option<Self>, String> {
         let table = ms.main_table();
         let flags = if need_flags {
             let expected_shape = [n_corr, n_chan, rows.len()];
             let expected_strides = [1isize, n_corr as isize, (n_corr * n_chan) as isize];
-            let flag_arr = table
-                .column_accessor("FLAG")
-                .and_then(|c| c.packed_2d_cells_uncached(rows))
-                .map_err(|e| e.to_string())?;
-            match flag_arr {
-                Some(ArrayValue::Bool(f))
-                    if f.shape() == expected_shape
-                        && f.strides() == expected_strides
-                        && f.as_slice_memory_order().is_some() =>
-                {
-                    Some(f)
-                }
-                _ => return Ok(None),
+            match super::time_spectra_columns::PackedFlags::read_with_session(
+                table,
+                rows,
+                expected_shape,
+                expected_strides,
+                flag_session,
+            )? {
+                Some(f) => Some(f),
+                None => return Ok(None),
             }
         } else {
             None
@@ -692,10 +688,11 @@ pub(super) fn avg_derived_packed(
         if chan >= n_chan {
             continue;
         }
-        let idx = r_base + chan * n_corr + corr;
-        if f_slice[idx] {
+        let local_idx = chan * n_corr + corr;
+        if f_slice[local_idx] {
             continue;
         }
+        let idx = r_base + local_idx;
         let w_obs = row_w.sample_weight(data_weight_kind, w_spec, s_spec, idx, corr);
         let w_mod = row_w.sample_weight(model_weight_kind, w_spec, s_spec, idx, corr);
         let w_prim = row_w.sample_weight(primary_weight_kind, w_spec, s_spec, idx, corr);
@@ -755,10 +752,11 @@ pub(super) fn avg_single_packed(
         if chan >= n_chan {
             continue;
         }
-        let idx = r_base + chan * n_corr + corr;
-        if f_slice[idx] {
+        let local_idx = chan * n_corr + corr;
+        if f_slice[local_idx] {
             continue;
         }
+        let idx = r_base + local_idx;
         let v = d_slice[idx];
         let w32 = row_w.sample_weight(data_weight_kind, w_spec, s_spec, idx, corr);
         let v64 = Complex64::new(f64::from(v.re), f64::from(v.im));
@@ -789,8 +787,8 @@ pub(super) fn avg_single_packed(
 
 #[inline]
 pub(super) fn uv_any_clear(
-    f_slice: &[bool],
-    r_base: usize,
+    flags: &super::time_spectra_columns::PackedFlags,
+    r_idx: usize,
     n_corr: usize,
     n_chan: usize,
     correlations: &[usize],
@@ -799,26 +797,22 @@ pub(super) fn uv_any_clear(
     let all_corrs =
         correlations.len() == n_corr && correlations.iter().enumerate().all(|(i, &c)| i == c);
     match (bin, all_corrs) {
-        (None, true) => {
-            let row = &f_slice[r_base..r_base + n_chan * n_corr];
-            row.iter().any(|&f| !f)
-        }
+        (None, true) => flags.any_clear_in_row(r_idx),
         (Some(bin), true) if bin.stride == 1 => {
             let end = bin.end.min(n_chan);
             let start = bin.start.min(end);
-            f_slice[r_base + start * n_corr..r_base + end * n_corr]
-                .iter()
-                .any(|&f| !f)
+            flags.any_clear_in_chan_range(r_idx, start..end)
         }
         (Some(bin), _) => bin.channels().any(|ch| {
             ch < n_chan
                 && correlations
                     .iter()
-                    .any(|&c| !f_slice[r_base + ch * n_corr + c])
+                    .any(|&c| !flags.is_flagged(r_idx, c, ch))
         }),
         (None, false) => (0..n_chan).any(|ch| {
-            let ch_base = r_base + ch * n_corr;
-            correlations.iter().any(|&c| !f_slice[ch_base + c])
+            correlations
+                .iter()
+                .any(|&c| !flags.is_flagged(r_idx, c, ch))
         }),
     }
 }
@@ -887,7 +881,7 @@ pub(super) fn emit_uv_plane_parallel_impl(
     windows: &MsSpectralWindow<'_>,
     shape: &Shape,
     slots: &[usize],
-    f_slice: &[bool],
+    flags: &super::time_spectra_columns::PackedFlags,
     block_uvw: Option<&[[f64; 3]]>,
     per_channel: bool,
     coord_fn: impl Fn(MsAxis, &Shape, usize, usize, Option<[f64; 3]>) -> (f64, f64) + Sync,
@@ -895,7 +889,6 @@ pub(super) fn emit_uv_plane_parallel_impl(
 ) -> Result<(usize, usize), String> {
     use rayon::prelude::*;
     let (n_corr, n_chan) = (shape.ncorr, shape.nchan);
-    let row_stride = n_corr * n_chan;
     let n_bins = if per_channel { shape.bins.len() } else { 1 };
     let multi = plot.color_by != MsColorAxis::None;
     let (x_axis, y_axis) = (plot.x_axis, plot.y_axis());
@@ -913,15 +906,14 @@ pub(super) fn emit_uv_plane_parallel_impl(
                 let (mut r_out, mut p_out) = (0usize, 0usize);
                 for (offset, &slot) in sub_slots.iter().enumerate() {
                     let r_idx = start_r + offset;
-                    let r_base = r_idx * row_stride;
                     let uvw = block_uvw.map(|u| u[r_idx]);
                     let rx = RowUvw::from_axis(x_axis, uvw);
                     let ry = RowUvw::from_axis(y_axis, uvw);
                     let mut contributed = false;
                     for bi in 0..n_bins {
                         if !uv_any_clear(
-                            f_slice,
-                            r_base,
+                            flags,
+                            r_idx,
                             n_corr,
                             n_chan,
                             &shape.correlations,
@@ -967,15 +959,14 @@ pub(super) fn emit_uv_plane_parallel_impl(
             let (mut r_out, mut p_out) = (0usize, 0usize);
             for (offset, &slot) in sub_slots.iter().enumerate() {
                 let r_idx = start_r + offset;
-                let r_base = r_idx * row_stride;
                 let uvw = block_uvw.map(|u| u[r_idx]);
                 let rx = RowUvw::from_axis(x_axis, uvw);
                 let ry = RowUvw::from_axis(y_axis, uvw);
                 let mut contributed = false;
                 for bi in 0..n_bins {
                     if !uv_any_clear(
-                        f_slice,
-                        r_base,
+                        flags,
+                        r_idx,
                         n_corr,
                         n_chan,
                         &shape.correlations,

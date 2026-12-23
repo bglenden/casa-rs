@@ -19,6 +19,7 @@
 //! block prediction through [`BlockPredictor`].
 
 mod block;
+mod compact;
 mod cube_weights;
 mod partition;
 mod prediction;
@@ -41,8 +42,11 @@ pub fn model_uses_half_plane(operator: &MeasurementOperator, backend: BackendCho
     partition::domain_uses_half_plane(operator, ModeSet::DATA, backend)
 }
 
-pub use block::{BlockShape, DomainProjection, NativeBlock, NativeRowHeader, RowAddress};
+pub use block::{
+    BlockShape, CompactBlockLayout, DomainProjection, NativeBlock, NativeRowHeader, RowAddress,
+};
 pub use casa_imaging_metal::{MetalNoiseRow, MetalNoiseTerm};
+pub use compact::{CompactBlockPayload, CompactWeights, WeightPlan, pack_bits};
 pub use cube_weights::{
     CubeDensityRule, CubeWeightBacking, CubeWeightStore, per_field_cube_weight_pass_bytes,
     run_per_field_cube_weight_pass,
@@ -223,6 +227,13 @@ pub trait BoundedSource: Send {
     /// pass allocates its per-block storage for it and admits that storage
     /// first ([`WaveDemand::bytes`], [`density_pass_bytes`]).
     fn maximum_block(&self) -> BlockShape;
+
+    /// Compact allocation layout of the largest block any traversal fills
+    /// (tighter distinct-spectra, `WEIGHT`, and prediction-flag bounds).
+    /// Defaults to the conservative worst case for [`Self::maximum_block`].
+    fn maximum_block_layout(&self) -> CompactBlockLayout {
+        CompactBlockLayout::from_shape(self.maximum_block())
+    }
 }
 
 /// One image domain of a pass: its operator, the resampler that places rows
@@ -547,7 +558,15 @@ pub fn run_major_cycle_with_metal_cache(
 /// source's block, so the source's admission holds them.
 #[must_use]
 pub const fn source_block_bytes(block: BlockShape) -> u64 {
-    stream::bytes(block) + wave::prediction_bytes(block)
+    source_block_bytes_for_layout(CompactBlockLayout::from_shape(block))
+}
+
+/// Compact variant of [`source_block_bytes`] when the source knows tighter
+/// bounds on distinct frequency spectra, channel-constant weights, and
+/// separate prediction flags ([`CompactBlockLayout`]).
+#[must_use]
+pub const fn source_block_bytes_for_layout(layout: CompactBlockLayout) -> u64 {
+    stream::bytes_for_layout(layout) + wave::prediction_bytes(layout.shape)
 }
 
 /// Row chunks per worker of a density pass.

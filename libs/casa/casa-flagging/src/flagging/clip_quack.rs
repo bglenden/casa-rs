@@ -338,10 +338,12 @@ fn eval_clip_packed_chunk(
             let mut flagged = 0usize;
             let mut changed = 0usize;
             let mut updates = Vec::new();
+            let mut row_flag_buf = Vec::new();
             for (offset, &ms_row) in sub_rows.iter().enumerate() {
-                let (d_row, f_row) = block.row_slices(base_slot + offset);
+                let row_slot = base_slot + offset;
+                let (d_row, f_row) = block.row_data_and_flags_into(row_slot, &mut row_flag_buf);
                 total += row_len;
-                flagged += tile_scan::count_true_bools(f_row);
+                flagged += block.count_row_flags(row_slot);
                 let mut row_changed = 0usize;
                 let mut bits: Option<Vec<u64>> = None;
                 for (idx, (&v, &orig)) in d_row.iter().zip(f_row).enumerate() {
@@ -416,8 +418,14 @@ fn try_clip_packed_complex32(
     if test_hooks::clip_batch_rows(usize::MAX) != usize::MAX {
         return Ok(None);
     }
-    let Some(probe) =
-        tile_scan::PackedBlockBuffers::read(ms.main_table(), cols, &[selected_rows[0]], path)?
+    let mut flag_session = casa_tables::TileReadSession::new();
+    let Some(probe) = tile_scan::PackedBlockBuffers::read(
+        ms.main_table(),
+        cols,
+        &[selected_rows[0]],
+        path,
+        &mut flag_session,
+    )?
     else {
         return Ok(None);
     };
@@ -439,7 +447,9 @@ fn try_clip_packed_complex32(
         let mut good = true;
         for chunk in selected_rows.chunks(block_rows) {
             request.check_cancelled()?;
-            let Some(buf) = tile_scan::PackedBlockBuffers::read(table, cols, chunk, path)? else {
+            let Some(buf) =
+                tile_scan::PackedBlockBuffers::read(table, cols, chunk, path, &mut flag_session)?
+            else {
                 good = false;
                 break;
             };
@@ -460,8 +470,14 @@ fn try_clip_packed_complex32(
                         let _ = tx.send(Err(err));
                         return;
                     }
-                    let item = tile_scan::PackedBlockBuffers::read(table, cols, chunk, path)
-                        .map(|opt| opt.map(|buf| (chunk, buf)));
+                    let item = tile_scan::PackedBlockBuffers::read(
+                        table,
+                        cols,
+                        chunk,
+                        path,
+                        &mut flag_session,
+                    )
+                    .map(|opt| opt.map(|buf| (chunk, buf)));
                     let stop = !matches!(&item, Ok(Some(_)));
                     if tx.send(item).is_err() || stop {
                         return;

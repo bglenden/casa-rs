@@ -17,7 +17,7 @@ use casa_observation::{
 
 use super::archive::{Integration, Plan, over_budget};
 use super::flags::OnlineFlags;
-use super::metadata::{ArchiveMetadata, MainEntry};
+use super::metadata::{ArchiveMetadata, CorrelationMode, MainEntry};
 use super::{ImportOptions, Result, invalid, msv2, storage, unsupported};
 use crate::observation_io::creation::{
     Loss, Msv2CreationPartition, catalogue_for_creation, losses::msv4_subtable_losses,
@@ -256,7 +256,11 @@ fn grids(
                 };
                 if plan.last_file != Some(file_index) {
                     for (index, &first) in entry.antennas.iter().enumerate() {
-                        for &second in &entry.antennas[index..] {
+                        let seconds = match entry.correlation_mode {
+                            CorrelationMode::AutoOnly => &entry.antennas[index..=index],
+                            CorrelationMode::CrossAndAuto => &entry.antennas[index..],
+                        };
+                        for &second in seconds {
                             let baseline = baseline([first, second]);
                             if !plan.baselines.contains(&baseline) {
                                 budget.charge(BASELINE_BYTES)?;
@@ -494,7 +498,7 @@ mod tests {
             OutputFormat::Msv4,
         );
         let metadata = metadata::read_metadata(&archive_path, &[(1, 1)], &options).unwrap();
-        let mut archive = Plan::new(&metadata, options.memory_bytes).unwrap();
+        let mut archive = Plan::new(&metadata, options.memory_bytes, false).unwrap();
         let scans = ScanIds::from([((metadata.main[0].observation, 1), ScanId(0))]);
 
         let mut full_budget = GridBudget::new(archive.writer_budget());

@@ -24,6 +24,7 @@ mod aggregation_probe;
 mod cache;
 mod keys;
 mod pack;
+mod pack_compact;
 mod pointing;
 mod requests;
 mod selection;
@@ -32,13 +33,15 @@ mod window;
 mod write;
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use casa_imaging_model::{
     BatchGeometry, CompiledProblem, FrequencyBands, GeometryPlan, GeometryTraversal, SpectralKernel,
 };
 use casa_imaging_operator::PlaneRange;
 use casa_imaging_runtime::pass::{
-    BlockShape, BoundedSource, NativeBlock, SampleContent, SourceError, WorkerTeam,
+    BlockShape, BoundedSource, CompactBlockLayout, CompactBlockPayload, NativeBlock, SampleContent,
+    SourceError, WorkerTeam,
 };
 use casa_imaging_runtime::{
     Demand, HostResources, OwnerBytes, Reservation, ResourcePolicy, admit_owned, row_layout,
@@ -360,7 +363,7 @@ pub(crate) struct ObservationSource<'a> {
     surveys: Option<Vec<Vec<PartitionSurvey>>>,
     /// Each store's pointing answers.
     pointing: Vec<PointingCache>,
-    maximum: BlockShape,
+    maximum_layout: CompactBlockLayout,
     state: State<'a>,
     buffers: BatchBuffers,
     geometry: BatchGeometry,
@@ -418,10 +421,7 @@ impl<'a> ObservationSource<'a> {
                 .iter()
                 .map(|_| PointingCache::default())
                 .collect(),
-            maximum: BlockShape {
-                rows: route.batching.rows(),
-                ..layout
-            },
+            maximum_layout: route.batching.block_layout(),
             state: State::Idle,
             buffers: BatchBuffers::default(),
             geometry: BatchGeometry::default(),
@@ -789,9 +789,9 @@ impl<'a> ObservationSource<'a> {
         executor: Option<&dyn ReadExecutor>,
     ) -> Result<bool, SourceError> {
         if let CacheMode::Hit { entry, next } = &mut stream.cache_mode {
-            if let Some(block) = self.cache.get_block(*entry, *next) {
+            if let Some(payload) = self.cache.get_block(*entry, *next) {
                 let started = std::time::Instant::now();
-                block.replay_into(out);
+                out.attach_shared(Arc::clone(payload));
                 self.cache.note_replay(started.elapsed());
                 *next += 1;
                 return Ok(true);
@@ -917,64 +917,120 @@ impl<'a> ObservationSource<'a> {
             };
             let input_layout = &*layout;
             let layout = compact.as_ref().unwrap_or(input_layout);
-            self.packer.pack(
-                PackInput {
-                    batch: &batch,
-                    store: key.store,
-                    partition,
-                    partition_ordinal: ordinal,
-                    layout,
-                    input_layout,
-                    selection_bands: bands,
-                    selection_rule: rule,
-                },
-                &self.geometry,
-                &self.keep,
-                (
-                    stream.content == SampleContent::Visibilities,
-                    stream.writing,
-                    stream.prediction,
-                ),
-                &mut self.field_rows,
-                &mut self.scratch,
+            let pack_input = PackInput {
+                batch: &batch,
+                store: key.store,
+                partition,
+                partition_ordinal: ordinal,
+                layout,
+                input_layout,
+                selection_bands: bands,
+                selection_rule: rule,
+            };
+            pack_and_record_batch(
+                (&self.packer, self.route, &self.geometry, &self.keep),
+                (&mut self.field_rows, &mut self.scratch, &mut self.cache),
+                pack_input,
+                (stream.content, stream.writing, stream.prediction),
+                stream.next.saturating_sub(1),
+                &mut stream.cache_mode,
                 out,
             )?;
-            let batch_end_time_s = batch.time.offsets_s().last().copied();
-            if stream.writing
-                && let Some(write_back) = route.write_back()
-            {
-                // The block's rows are the kept samples, in order.
-                let mut samples = Vec::with_capacity(batch.samples());
-                samples.extend(
-                    (0..batch.samples())
-                        .filter(|sample| self.keep[*sample])
-                        .map(|sample| u32::try_from(sample).expect("a batch's samples fit u32")),
-                );
-                write_back.deliver(Delivered::Block(Provenance {
-                    address: batch.address(),
-                    samples,
-                    in_band: std::mem::take(&mut self.scratch.in_band_by_time),
-                    spectral_window: self
-                        .packer
-                        .keys
-                        .window(key.store, partition.spectral_window),
-                }));
-            }
-            self.cache.ms_blocks_packed += 1;
-            if matches!(stream.cache_mode, CacheMode::Record) {
-                if self.cache.record_block(out) {
-                    self.cache.set_recording_resume(
-                        stream.next.saturating_sub(1),
-                        batch_end_time_s,
-                        &self.field_rows,
-                    );
-                } else {
-                    stream.cache_mode = CacheMode::Bypass;
-                }
-            }
             return Ok(true);
         }
     }
+}
+
+/// Pack one kept batch into `out` (or directly into a zero-copy
+/// `Arc<CompactBlockPayload>` when pass-1 recording fits the cache budget),
+/// emit write-back provenance when writing, and update cache recording.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "splits disjoint ObservationSource fields while batch borrows self.buffers"
+)]
+fn pack_and_record_batch(
+    (packer, route, geometry, keep): (&Packer<'_>, &BatchRoute, &BatchGeometry, &[bool]),
+    (field_rows, scratch, cache): (&mut [u64], &mut PackScratch, &mut BlockCache),
+    pack_input: PackInput<'_, '_>,
+    (content, writing, prediction): (SampleContent, bool, bool),
+    window_index: usize,
+    cache_mode: &mut CacheMode,
+    out: &mut NativeBlock,
+) -> Result<(), SourceError> {
+    let batch = pack_input.batch;
+    let store = pack_input.store;
+    let partition = pack_input.partition;
+    let layout = pack_input.layout;
+    let values = content == SampleContent::Visibilities;
+    let batch_end_time_s = batch.time.offsets_s().last().copied();
+    let kept_rows = keep.iter().filter(|&&k| k).count();
+    let per_pol_weights = batch
+        .group
+        .weights
+        .is_some_and(|w| batch.channel_count() > 1 && w.strides()[1] == 0)
+        || layout.channel_count() == 1;
+    let max_payload_bytes = CompactBlockPayload::upper_bound_total_bytes(
+        kept_rows,
+        packer.charts,
+        layout.channel_count(),
+        layout.correlation_count(),
+        batch.times().min(kept_rows),
+        per_pol_weights,
+        false,
+    );
+    if matches!(*cache_mode, CacheMode::Record)
+        && values
+        && !writing
+        && !prediction
+        && cache.can_fit_direct(max_payload_bytes)
+    {
+        out.release_owned();
+        let payload = Arc::new(
+            packer.pack_compact(pack_input, geometry, keep, kept_rows, field_rows, scratch)?,
+        );
+        cache.ms_blocks_packed += 1;
+        if cache.push_recorded_arc(Arc::clone(&payload)) {
+            cache.set_recording_resume(window_index, batch_end_time_s, field_rows);
+        } else {
+            *cache_mode = CacheMode::Bypass;
+        }
+        out.attach_shared(payload);
+        return Ok(());
+    }
+    packer.pack(
+        pack_input,
+        geometry,
+        keep,
+        (values, writing, prediction),
+        field_rows,
+        scratch,
+        out,
+    )?;
+    if writing && let Some(write_back) = route.write_back() {
+        // The block's rows are the kept samples, in order.
+        let mut samples = Vec::with_capacity(batch.samples());
+        samples.extend(
+            (0..batch.samples())
+                .filter(|sample| keep[*sample])
+                .map(|sample| u32::try_from(sample).expect("a batch's samples fit u32")),
+        );
+        write_back.deliver(Delivered::Block(Provenance {
+            address: batch.address(),
+            samples,
+            in_band: std::mem::take(&mut scratch.in_band_by_time),
+            spectral_window: packer.keys.window(store, partition.spectral_window),
+        }));
+    }
+    cache.ms_blocks_packed += 1;
+    if matches!(*cache_mode, CacheMode::Record) {
+        if let Some(payload) = cache.record_block(out) {
+            cache.set_recording_resume(window_index, batch_end_time_s, field_rows);
+            out.attach_shared(payload);
+        } else {
+            *cache_mode = CacheMode::Bypass;
+        }
+    }
+    Ok(())
 }
 
 impl Drop for ObservationSource<'_> {
@@ -1016,7 +1072,17 @@ impl BoundedSource for ObservationSource<'_> {
             field_filter: None,
         };
         if values && !writing && !prediction && !mutates_read {
-            if let Some(entry) = self.cache.find(key) {
+            let full_key = CacheKey {
+                planes: PlaneRange::new(0, self.planes),
+                restrict: false,
+                field_filter: None,
+            };
+            let hit = self.cache.find(key).or_else(|| {
+                (key != full_key)
+                    .then(|| self.cache.find_complete(full_key))
+                    .flatten()
+            });
+            if let Some(entry) = hit {
                 self.cache.hits += 1;
                 self.state = State::Streaming(Box::new(Stream {
                     content,
@@ -1148,7 +1214,17 @@ impl BoundedSource for ObservationSource<'_> {
             field_filter: Some(field_id.0),
         };
         if content == SampleContent::Visibilities && !mutates_read {
-            if let Some(entry) = self.cache.find(key) {
+            let full_key = CacheKey {
+                planes: PlaneRange::new(0, self.planes),
+                restrict: false,
+                field_filter: Some(field_id.0),
+            };
+            let hit = self.cache.find(key).or_else(|| {
+                (key != full_key)
+                    .then(|| self.cache.find_complete(full_key))
+                    .flatten()
+            });
+            if let Some(entry) = hit {
                 self.cache.hits += 1;
                 self.state = State::Streaming(Box::new(Stream {
                     content,
@@ -1238,7 +1314,11 @@ impl BoundedSource for ObservationSource<'_> {
     }
 
     fn maximum_block(&self) -> BlockShape {
-        self.maximum
+        self.maximum_layout.shape
+    }
+
+    fn maximum_block_layout(&self) -> CompactBlockLayout {
+        self.maximum_layout
     }
 
     fn partition_count(&self) -> usize {
@@ -1289,190 +1369,5 @@ impl ReadExecutor for TeamReadExecutor<'_> {
 }
 
 #[cfg(test)]
-mod partial_cache_tests {
-    use serde_json::json;
-
-    use super::*;
-    use crate::ResourcePolicy;
-    use crate::counting_heap::{
-        HOST, context, request as base_request,
-        synthetic_observation::{CELL_ARCSEC, observation},
-    };
-    use crate::imaging::VisibilityWriteTarget;
-    use casa_imaging_runtime::pass::NativeBlock;
-
-    #[test]
-    fn partial_prefix_replays_cached_head_streams_tail_and_clears_on_prediction() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let ms = observation(root.path(), 16);
-        let req = base_request(json!({
-            "vis": ms,
-            "imagename": root.path().join("partial"),
-            "imsize": 256,
-            "cell": format!("{CELL_ARCSEC}arcsec"),
-            "weighting": "natural",
-            "niter": 10,
-            "savemodel": "modelcolumn",
-        }));
-        let ctx = crate::RunContext {
-            host: HOST,
-            ..context(ResourcePolicy::Explicit {
-                workers: 2,
-                memory: 4 << 30,
-            })
-        };
-        let resolved = std::cell::Cell::new(None);
-        let (problem, input, native, _resident) =
-            crate::compile_run(&req, &ctx, &resolved).expect("compile");
-        let admitted = crate::native::batch_route(
-            &problem,
-            input.observation,
-            (
-                input.write_model_column,
-                input.write_corrected_data,
-                input.predicts_final_model,
-            ),
-            &native.runtime,
-        )
-        .expect("route");
-        let count = match problem.reconstruction().basis() {
-            casa_imaging_model::ReconstructionBasis::ChannelLocal { channels } => channels as u32,
-            _ => 1,
-        };
-        let all = PlaneRange::new(0, count);
-
-        // First probe how many blocks and bytes the full traversal takes.
-        let (total_blocks, full_cached_bytes, first_block_bytes) = {
-            let mut probe = ObservationSource::new(
-                &problem,
-                &admitted.value,
-                count,
-                crate::imaging::plane_bounds(&problem),
-                false,
-            );
-            let mut spare = casa_imaging_runtime::free_memory(
-                &native.runtime.host,
-                &native.runtime.resource_policy,
-            );
-            probe
-                .admit_cache(
-                    &native.runtime.host,
-                    &native.runtime.resource_policy,
-                    spare / 2,
-                    &mut spare,
-                )
-                .expect("probe cache");
-            let mut block = NativeBlock::with_capacity(probe.maximum_block());
-            let mut blocks = 0usize;
-            let mut first = 0usize;
-            probe
-                .begin(all, false, SampleContent::Visibilities)
-                .expect("probe begin");
-            while probe.fill(&mut block).expect("probe fill") {
-                if blocks == 0 {
-                    first = cache::CompactBlock::estimate_bytes(&block);
-                }
-                blocks += 1;
-            }
-            let stats = probe.cache_stats();
-            (blocks, stats.cached_bytes, first)
-        };
-        assert!(
-            total_blocks >= 2,
-            "expected multiple blocks: {total_blocks}"
-        );
-
-        // Configure a tight partial budget that holds a non-empty prefix (< full).
-        let resume_bytes = admitted
-            .value
-            .stores
-            .iter()
-            .map(|s| s.observation().catalogue().fields.len())
-            .max()
-            .unwrap_or(0)
-            * size_of::<u64>();
-        let prefix_budget = (full_cached_bytes / 2).max(first_block_bytes + 4096 + resume_bytes);
-        assert!(prefix_budget < full_cached_bytes);
-
-        let mut source = ObservationSource::new(
-            &problem,
-            &admitted.value,
-            count,
-            crate::imaging::plane_bounds(&problem),
-            false,
-        );
-        source.set_cache_for_test(prefix_budget, true, resume_bytes);
-        let mut block = NativeBlock::with_capacity(source.maximum_block());
-        let snapshot_block = |blk: &NativeBlock, dst: &mut Vec<_>| {
-            for row in 0..blk.len() {
-                let h = blk.header(row);
-                let r = blk.row(0, row);
-                dst.push((
-                    h.field_row,
-                    h.context.time_s.to_bits(),
-                    r.uvw_m.map(f64::to_bits),
-                    r.frequencies_hz
-                        .iter()
-                        .copied()
-                        .map(f64::to_bits)
-                        .collect::<Vec<_>>(),
-                    r.values
-                        .iter()
-                        .map(|v| (v.re.to_bits(), v.im.to_bits()))
-                        .collect::<Vec<_>>(),
-                    r.weights
-                        .iter()
-                        .copied()
-                        .map(f32::to_bits)
-                        .collect::<Vec<_>>(),
-                    r.flags.to_vec(),
-                ));
-            }
-        };
-
-        // Pass 1: populates prefix, streams tail, commits partial entry with spills=0.
-        let mut pass1 = Vec::new();
-        source
-            .begin(all, false, SampleContent::Visibilities)
-            .expect("pass 1 begin");
-        while source.fill(&mut block).expect("pass 1 fill") {
-            snapshot_block(&block, &mut pass1);
-        }
-        let after_pass1 = source.cache_stats();
-        assert_eq!(after_pass1.spills, 0);
-        assert_eq!(after_pass1.entries, 1);
-        assert!(after_pass1.cached_blocks > 0);
-        assert!(after_pass1.cached_blocks < total_blocks);
-        assert!(after_pass1.cached_bytes <= prefix_budget);
-        assert_eq!(after_pass1.ms_blocks_packed, total_blocks);
-
-        // Pass 2: hits cached prefix, streams ONLY the uncached tail, bit-identical!
-        let mut pass2 = Vec::new();
-        source
-            .begin(all, false, SampleContent::Visibilities)
-            .expect("pass 2 begin");
-        while source.fill(&mut block).expect("pass 2 fill") {
-            snapshot_block(&block, &mut pass2);
-        }
-        let after_pass2 = source.cache_stats();
-        assert_eq!(after_pass2.hits, 1);
-        assert_eq!(after_pass2.spills, 0);
-        assert_eq!(
-            after_pass2.ms_blocks_packed,
-            total_blocks + (total_blocks - after_pass1.cached_blocks)
-        );
-        assert_eq!(pass2, pass1);
-
-        // Entering a Prediction write pass clears the cache immediately.
-        let target = VisibilityWriteTarget(&admitted.value);
-        let _writer = target
-            .begin(problem.visibility_transform())
-            .expect("begin write_back");
-        source
-            .begin(all, false, SampleContent::Prediction)
-            .expect("prediction begin");
-        let after_pred = source.cache_stats();
-        assert_eq!(after_pred.cached_blocks, 0);
-        assert_eq!(after_pred.cached_bytes, 0);
-    }
-}
+#[path = "partial_cache_tests.rs"]
+mod partial_cache_tests;

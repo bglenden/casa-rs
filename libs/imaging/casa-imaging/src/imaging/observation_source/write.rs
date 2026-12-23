@@ -478,9 +478,8 @@ impl<'a> BatchWriter<'a> {
                 }
                 let first_cell = k * block.correlations();
                 let write_prediction = model
-                    && model_flags.is_none_or(|flags| {
-                        !flags[first_cell..first_cell + block.correlations()].contains(&true)
-                    });
+                    && model_flags
+                        .is_none_or(|flags| !flags.channel_any_flagged(block.correlations(), k));
                 // CASA starts its model buffer at zero and writes the
                 // suppressed channels too, replacing any previous model.
                 for (j, product) in product_of.iter().enumerate() {
