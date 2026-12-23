@@ -3,10 +3,10 @@
 # Runs the tests of the imaging performance and evidence tools under
 # suites/perf/imager, of the simulation oracle and benchmark tools under
 # tools/simulation, of the ATM oracle checker under tools/atmosphere, and of
-# the tutorial-parity runner under scripts/tutorial_parity, whose adapters
-# drive the task binaries' command lines, with pytest, which collects both the unittest and the
-# pytest style files and imports perf_harness as a package. A tool whose
-# casa-rs inputs go away should fail here, not linger. Needs pytest and
+# the CASA Guide tutorial-parity harness under tools/tutorial-parity with
+# pytest, which collects both the unittest and the pytest style files and
+# imports perf_harness as a package. A tool whose casa-rs inputs go away
+# should fail here, not linger. Needs pytest and
 # numpy, scipy and matplotlib; astropy is optional (one FITS check skips
 # without it). CI's perf_tools job installs them and enforces the run; a
 # Claude Code cloud session (CLAUDE_CODE_REMOTE=true) installs them here on
@@ -45,4 +45,4 @@ fi
 
 PYTHONDONTWRITEBYTECODE=1 MPLBACKEND=Agg \
   "$python_bin" -m pytest -q -p no:cacheprovider suites/perf/imager tools/simulation tools/atmosphere \
-  tools/tutorial-parity scripts/tutorial_parity "$@"
+  tools/tutorial-parity "$@"

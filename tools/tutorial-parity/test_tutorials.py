@@ -20,7 +20,20 @@ TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
 
-from compare_helpers import compare_listobs_summary, compare_overlay_points, is_casa_image_dir, task_errors  # noqa: E402
+from compare_helpers import (  # noqa: E402
+    compare_coordinates,
+    compare_fits_headers,
+    compare_imhead_summary,
+    compare_imstat_summary,
+    compare_listobs_summary,
+    compare_metadata,
+    compare_overlay_points,
+    compare_utc_seconds,
+    is_casa_image_dir,
+    product_report,
+    read_fits_primary_header,
+    task_errors,
+)
 from compare_tranche5 import OPTIONAL_3C129_PLOTS, _split_optional_plots  # noqa: E402
 from fetch_casaguide import wikitext_to_jupytext  # noqa: E402
 from html_report import classify_result, collect_results_from_work_root, write_html_report  # noqa: E402
@@ -974,6 +987,210 @@ def test_m100_singledish_comparator_partitions_raw_ms_and_checks_weight(
         "M100_TP_CO_cube.spw3.image.integ",
     ]
     assert len(result["caltables"]) == 19
+
+
+def test_migrated_ppdisk_coordinate_and_utc_helpers() -> None:
+    import numpy as np
+
+    expected = {
+        "reference": [2.1, -0.4, 1.0, 672e9],
+        "increment": [-1e-8, 1e-8, 1.0, 32e9],
+        "reference_pixel": [96.0, 96.0, 0.0, 0.0],
+        "frames": {"direction": ["J2000"], "spectral": ["LSRK"]},
+        "projection": {"type": "SIN", "parameters": [0.0, 0.0]},
+    }
+    compare_coordinates(expected, expected)
+    bad = {**expected, "reference": [2.2, -0.4, 1.0, 672e9]}
+    with pytest.raises(AssertionError):
+        compare_coordinates(bad, expected)
+
+    compare_metadata({"major": {"unit": "arcsec", "value": 0.5}}, {"major": {"unit": "arcsec", "value": 0.5001}})
+    with pytest.raises(AssertionError):
+        compare_metadata({"major": {"unit": "deg", "value": 0.5}}, {"major": {"unit": "arcsec", "value": 0.5}})
+
+    times = np.array([4895221214.486427, 4895221224.486427], dtype=np.float64)
+    utc = {"MEASINFO": {"type": "epoch", "Ref": "UTC"}, "QuantumUnits": ["s"]}
+    assert compare_utc_seconds(np.nextafter(times, -np.inf), times, utc, utc) == np.spacing(times[0])
+    with pytest.raises(AssertionError):
+        compare_utc_seconds(times - 35.0, times, utc, utc)
+
+
+def test_migrated_first_look_imhead_imstat_and_fits_header_helpers(tmp_path: Path) -> None:
+    import struct
+
+    casa_head = {
+        "shape": [250, 250, 1, 1],
+        "unit": "Jy/beam",
+        "defaultmask": "mask0",
+        "masks": ["mask0"],
+        "restoringbeam": {
+            "major": {"unit": "arcsec", "value": 0.609236},
+            "minor": {"unit": "arcsec", "value": 0.452453},
+            "positionangle": {"unit": "deg", "value": -51.5786},
+        },
+        "axisnames": ["Right Ascension", "Declination", "Stokes", "Frequency"],
+        "axisunits": ["rad", "rad", "", "Hz"],
+        "refpix": [125.0, 125.0, 0.0, 0.0],
+        "refval": [2.8879, -0.6057, 1.0, 3.72637e11],
+        "incr": [-4.848e-7, 4.848e-7, 1.0, 2.34445e8],
+    }
+    assert compare_imhead_summary(casa_head, dict(casa_head))["passed"]
+    shifted_beam = {
+        **casa_head,
+        "restoringbeam": {**casa_head["restoringbeam"], "major": {"unit": "arcsec", "value": 0.61}},
+    }
+    assert not compare_imhead_summary(casa_head, shifted_beam)["passed"]
+    shifted_freq = {**casa_head, "refval": [2.8879, -0.6057, 1.0, 3.72637e11 + 5.0]}
+    assert compare_imhead_summary(casa_head, shifted_freq)["passed"]
+    shifted_freq_too_far = {**casa_head, "refval": [2.8879, -0.6057, 1.0, 3.72637e11 + 50.0]}
+    assert not compare_imhead_summary(casa_head, shifted_freq_too_far)["passed"]
+
+    stat = {"npts": [62500.0], "max": [0.619], "rms": [0.017], "flux": [2.0], "maxpos": [125, 126, 0, 0], "minpos": [1, 2, 0, 0]}
+    assert compare_imstat_summary(stat, dict(stat))["passed"]
+    assert not compare_imstat_summary(stat, {**stat, "maxpos": [124, 126, 0, 0]})["passed"]
+
+    def write_fits(path: Path, *, bunit: str) -> None:
+        cards = [
+            "SIMPLE  =                    T",
+            "BITPIX  =                  -32",
+            "NAXIS   =                    2",
+            "NAXIS1  =                    2",
+            "NAXIS2  =                    2",
+            f"BUNIT   = '{bunit}'",
+            "CTYPE1  = 'RA---SIN'",
+            "CTYPE2  = 'DEC--SIN'",
+            "END",
+        ]
+        header = "".join(card.ljust(80) for card in cards).encode("ascii")
+        header += b" " * ((-len(header)) % 2880)
+        payload = struct.pack(">4f", 1.0, 2.0, 3.0, 4.0)
+        payload += b"\0" * ((-len(payload)) % 2880)
+        path.write_bytes(header + payload)
+
+    casa_fits, native_fits, wrong_fits = tmp_path / "c.fits", tmp_path / "n.fits", tmp_path / "bad.fits"
+    write_fits(casa_fits, bunit="Jy/beam")
+    write_fits(native_fits, bunit="Jy/beam")
+    write_fits(wrong_fits, bunit="K")
+    assert read_fits_primary_header(casa_fits)["CTYPE1"] == "RA---SIN"
+    assert compare_fits_headers(casa_fits, native_fits)["passed"]
+    assert not compare_fits_headers(casa_fits, wrong_fits)["passed"]
+
+
+def test_casa_reference_root_reuses_oracle_read_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import run_tutorial_parity as runner
+
+    entry = {"id": "demo_guide", "phase": "1.0", "script": "unused", "datasets": []}
+    ref_root = tmp_path / "verified-oracles"
+    ref_casa = ref_root / "demo_guide" / "casa"
+    ref_casa.mkdir(parents=True)
+    marker = ref_casa / "sentinel.txt"
+    marker.write_text("do-not-overwrite", encoding="utf-8")
+    (ref_root / "demo_guide" / "casa.log").write_text(
+        "$ casa script.py (engine=casa, rc=0, elapsed=42.500s)\n", encoding="utf-8",
+    )
+
+    work_root = tmp_path / "fresh-work"
+    data_root = tmp_path / "data"
+    engines_invoked: list[str] = []
+    compare_invocations: list[list[str]] = []
+
+    def fake_engine(script, engine, interpreter, work_dir, data_dir, log_path, **kwargs):
+        engines_invoked.append(engine)
+        log_path.write_text(f"$ native script.py (engine={engine}, rc=0, elapsed=10.250s)\n", encoding="utf-8")
+        return 0, 10.25
+
+    def fake_compare(cmd, **kwargs):
+        compare_invocations.append(list(cmd))
+        out_idx = cmd.index("--out") + 1
+        Path(cmd[out_idx]).write_text(json.dumps({"passed": True, "images": {}}), encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, "{}", "")
+
+    monkeypatch.setattr(runner, "_run_engine", fake_engine)
+    monkeypatch.setattr(subprocess, "run", fake_compare)
+
+    # Overlapping work_root and casa_reference_root must fail closed.
+    with pytest.raises(ValueError, match="separate"):
+        runner.run_tutorial(
+            entry,
+            data_root=data_root,
+            work_root=ref_root,
+            casa_python=Path("casa"),
+            native_python=Path("native"),
+            measures_path=tmp_path,
+            allow_download=False,
+            timeout=60,
+            casa_reference_root=ref_root,
+        )
+
+    result = runner.run_tutorial(
+        entry,
+        data_root=data_root,
+        work_root=work_root,
+        casa_python=Path("casa"),
+        native_python=Path("native"),
+        measures_path=tmp_path,
+        allow_download=False,
+        timeout=60,
+        casa_reference_root=ref_root,
+    )
+    assert engines_invoked == ["native"]
+    assert result["passed"]
+    assert result["casa_seconds"] == 42.5
+    assert result["native_seconds"] == 10.25
+    assert marker.read_text(encoding="utf-8") == "do-not-overwrite"
+    assert not (work_root / "demo_guide" / "casa").exists()
+    assert len(compare_invocations) == 1
+    casa_dir_idx = compare_invocations[0].index("--casa-dir") + 1
+    assert Path(compare_invocations[0][casa_dir_idx]) == ref_casa.resolve()
+
+    # Missing oracle directory must fail closed.
+    missing = runner.run_tutorial(
+        {**entry, "id": "missing_guide"},
+        data_root=data_root,
+        work_root=work_root,
+        casa_python=Path("casa"),
+        native_python=Path("native"),
+        measures_path=tmp_path,
+        allow_download=False,
+        timeout=60,
+        casa_reference_root=ref_root,
+    )
+    assert not missing["passed"]
+    assert "Missing verified CASA reference directory" in missing["comparison"]["error"]
+
+
+def test_vla_3c391_control_script_validates_hash_and_uses_shared_helpers(tmp_path: Path) -> None:
+    from compare_products import _load_module
+
+    vla = _load_module("vla_3c391_tutorial", REPO_ROOT / "tools" / "casa-compat" / "vla_3c391_tutorial.py")
+    bad_script = tmp_path / "wrong.py"
+    bad_script.write_text("print('not the pinned 3c391 script')\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="pinned download"):
+        vla.replay("native", bad_script)
+
+    rep = product_report(lambda: {"passed": True, "nrms": float("nan")})
+    assert not rep["passed"] and rep["error"] == "NRMS is nonfinite"
+    err_rep = product_report(lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert err_rep == {"passed": False, "error": "boom"}
+
+
+def test_validate_tutorial_file_rejects_local_file_urls(tmp_path: Path) -> None:
+    import run_tutorial_parity as runner
+
+    sample = tmp_path / "sample.py"
+    sample.write_text(
+        "# ---\n# jupyter:\n#   jupytext:\n#     formats: py:percent\n"
+        "#     text_representation:\n#       format_name: percent\n# ---\n"
+        "# SPDX-License-Identifier: LGPL-3.0-or-later\n"
+        "# %% [markdown]\n"
+        "# Source https://casaguides.nrao.edu/index.php?oldid=999\n"
+        "# Bad link: [doc](file:///Users/example/doc.md)\n"
+        + "# " + " ".join(["word"] * 110) + "\n"
+        "# %% [markdown]\n# Section 2\n# %%\nx = 1\n",
+        encoding="utf-8",
+    )
+    errors = runner.validate_tutorial_file(sample, {"guide_oldid": 999}, require_jupytext=False)
+    assert any("file://" in err for err in errors)
 
 
 if __name__ == "__main__":

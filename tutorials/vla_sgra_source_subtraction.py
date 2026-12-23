@@ -17,7 +17,7 @@
 # %% [markdown]
 # # VLA Source Subtraction Topical Guide-CASA6.7.2
 #
-# > **Source attribution:** Explanatory prose and scientific workflow adapted from the NRAO CASA Guide [VLA Source Subtraction Topical Guide-CASA6.7.2](https://casaguides.nrao.edu/index.php?title=VLA_Source_Subtraction_Topical_Guide-CASA6.7.2&oldid=42447) (revision `oldid=42447`), Copyright (c) Associated Universities, Inc. / NRAO, and cross-checked against [docs/tutorial-parity/vla-source-subtraction.md](file:///Users/brianglendenning/SoftwareProjects/casa-rs/docs/tutorial-parity/vla-source-subtraction.md). Run directly with `python` (defaults to `casars`; set `CASA_RS_TUTORIAL_ENGINE=casa` to run under CASA 6.7.6.14) or convert to a notebook via `jupytext --to ipynb`.
+# > **Source attribution:** Explanatory prose and scientific workflow adapted from the NRAO CASA Guide [VLA Source Subtraction Topical Guide-CASA6.7.2](https://casaguides.nrao.edu/index.php?title=VLA_Source_Subtraction_Topical_Guide-CASA6.7.2&oldid=42447) (revision `oldid=42447`), Copyright (c) Associated Universities, Inc. / NRAO, and cross-checked against [docs/tutorial-parity/vla-source-subtraction.md](../docs/tutorial-parity/vla-source-subtraction.md). Run directly with `python` (defaults to `casars`; set `CASA_RS_TUTORIAL_ENGINE=casa` to run under CASA 6.7.6.14) or convert to a notebook via `jupytext --to ipynb`.
 
 # %%
 import glob

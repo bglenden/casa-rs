@@ -22,7 +22,7 @@ ROOT_DOCS = {
     "TESTING.md",
 }
 PERF_PATHS = (
-    "scripts/tutorial_parity/", "tools/atmosphere/", "suites/perf/imager/",
+    "tools/atmosphere/", "suites/perf/imager/",
     "tools/simulation/", "tools/tutorial-parity/", "tutorials/",
 )
 CRATE_AREAS = {"src", "resources", "tests", "examples", "benches"}

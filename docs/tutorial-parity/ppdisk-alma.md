@@ -1,7 +1,7 @@
 # ALMA protoplanetary disk tutorial
 
 Truth class: current descriptive
-Last reality check: 2026-11-15
+Last reality check: 2026-12-23
 Verification: just docs-check
 
 This page records the CASA comparison for the single-interferometer disk
@@ -85,27 +85,36 @@ of their versions; the current paired run is the scientific comparison.
 
 ## Reproduce
 
-Use separate output directories and the same FITS model and antenna
-configuration. Pass the original FITS file as `--model`. The runner calls
-each engine's `importfits` before handing the resulting CASA image to
-`simanalyze`.
-Set `NATIVEPY` to a Python interpreter with the release wheel and plot
-extras, and `CASAPY` to the CASA 6.7.6.14 interpreter. Set up
-[measures data](../install.md#measures-data-and-antenna-configurations) for
-the native run.
+Run the canonical Jupytext script
+[`tutorials/sim_alma_ppdisk.py`](../../tutorials/sim_alma_ppdisk.py) through the
+shared parity harness
+[`tools/tutorial-parity/run_tutorial_parity.py`](../../tools/tutorial-parity/run_tutorial_parity.py)
+(see [TESTING.md](../../TESTING.md#casa-guide-tutorial-parity) for full options,
+including `--casa-reference-root` to reuse a preserved CASA oracle without
+overwriting it). The registry stages the repository FITS model and
+`alma.out20.cfg` antenna list automatically, and each engine runs `importfits`
+before passing the CASA image to `simanalyze`. Set `NATIVE_PYTHON` to a Python
+interpreter with the release wheel and `plot` extra, `CASA_RS_CASA_PYTHON` to
+CASA 6.7.6.14, and configure
+[measures data](../install.md#measures-data-and-antenna-configurations).
 
 ```sh
-python tools/simulation/ppdisk_tutorial.py --engine download --out target/ppdisk-inputs
-"$CASAPY" tools/simulation/ppdisk_tutorial.py --engine casa \
-  --out target/ppdisk/casa --model target/ppdisk-inputs/ppdisk672_GHz_50pc.fits \
-  --config /path/to/alma/simmos/alma.out20.cfg --repeats 3
-"$NATIVEPY" tools/simulation/ppdisk_tutorial.py --engine native \
-  --out target/ppdisk/native --model target/ppdisk-inputs/ppdisk672_GHz_50pc.fits \
-  --config /path/to/alma/simmos/alma.out20.cfg --repeats 3
-"$CASAPY" tools/simulation/compare_ppdisk_tutorial.py \
-  --casa target/ppdisk/casa --native target/ppdisk/native \
-  --guides target/ppdisk-inputs/guide-figures --out target/ppdisk/review
+mkdir -p target
+work="$(mktemp -d "$PWD/target/ppdisk.XXXXXXXX")"
+python3 tools/tutorial-parity/run_tutorial_parity.py \
+  --run sim_alma_ppdisk \
+  --native-python "$NATIVE_PYTHON" \
+  --casa-python "$CASA_RS_CASA_PYTHON" \
+  --measures-path "$CASA_RS_MEASURESPATH" \
+  --data-root "${CASA_RS_TUTORIAL_DATA_ROOT:-$PWD/target/tutorial-data}" \
+  --work-root "$work"
 ```
+
+The runner compares all 15 image products (using the full-precision fidelity
+control from CASA's convolved model and difference image), WCS coordinates,
+UTC timestamps, exact flags/weights/sigma, and all four paired PNG figures,
+writing `summary.json`, `summary.md`, `report.html`, and
+`$work/sim_alma_ppdisk/comparison.json`.
 
 The default end-to-end regression uses the same small eight-antenna inputs
 as the existing graphics oracle and compares 13 products from an actual
@@ -116,11 +125,12 @@ cargo test -p casa-parity --test api legacy_simulation_fits
 cargo test -p casa-parity --test api simanalyze_task_casa::
 ```
 
-With the `test` and `plot` extras, check native rendering and retained plot
-data on a synthetic sky model.
+With the `test` and `plot` extras, check native rendering, retained plot
+payloads, and WCS/UTC negative controls directly against
+`tutorials/sim_alma_ppdisk.py` on a synthetic sky model.
 
 ```sh
-"$NATIVEPY" -m pytest frontends/casars-python/python/tests/test_ppdisk_tutorial.py
+"$NATIVE_PYTHON" -m pytest frontends/casars-python/python/tests/test_ppdisk_tutorial.py
 ```
 
 ## Timing

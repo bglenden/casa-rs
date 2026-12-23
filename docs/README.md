@@ -45,7 +45,7 @@ built from `main`.
 - `adr/`: accepted architecture decisions
 - [MeasurementSet boundary](measurement-set/contracts.md): storage
   independence, bounded ownership and scientific update rules
-- [Tutorial parity](tutorial-parity/README.md): the First Look runner
+- [Tutorial parity](tutorial-parity/README.md): CASA Guide parity runner and per-guide reports
 - [Pure Rust FITS evaluation](fits-library-evaluation.md)
 
 At the repository root,

@@ -54,6 +54,9 @@ def validate_tutorial_file(path: Path, entry: dict[str, Any], *, require_jupytex
     if oldid is not None and f"oldid={oldid}" not in text[:3000]:
         errors.append(f"{path.name}: missing pinned oldid={oldid} in top attribution")
 
+    if "file://" in text:
+        errors.append(f"{path.name}: contains machine-local 'file://' link; use relative repo or web URLs")
+
     try:
         ast.parse(text, filename=str(path))
     except SyntaxError as exc:
@@ -283,6 +286,11 @@ def _run_engine(
     return completed.returncode, elapsed
 
 
+def _parse_log_rc(log_text: str) -> int:
+    match = re.search(r"rc=(-?\d+),\s*elapsed=([0-9.]+)s", log_text)
+    return int(match.group(1)) if match else 0
+
+
 def run_tutorial(
     entry: dict[str, Any],
     *,
@@ -293,6 +301,7 @@ def run_tutorial(
     measures_path: Path,
     allow_download: bool,
     timeout: int,
+    casa_reference_root: Path | None = None,
 ) -> dict[str, Any]:
     tid = entry["id"]
     script = REPO_ROOT / entry["script"]
@@ -301,13 +310,35 @@ def run_tutorial(
     if (data_dir.resolve().is_relative_to(run_dir.resolve())
             or run_dir.resolve().is_relative_to(data_dir.resolve())):
         raise ValueError("Choose separate tutorial data and work roots")
+    ref_casa_dir: Path | None = None
+    ref_casa_log: Path | None = None
+    if casa_reference_root is not None:
+        resolved_ref = casa_reference_root.expanduser().resolve()
+        resolved_work = work_root.expanduser().resolve()
+        if resolved_ref.is_relative_to(resolved_work) or resolved_work.is_relative_to(resolved_ref):
+            raise ValueError(
+                "Choose a --work-root separate from --casa-reference-root so verified CASA references are never overwritten"
+            )
+        ref_casa_dir = resolved_ref / tid / "casa"
+        ref_casa_log = resolved_ref / tid / "casa.log"
     # A failed rerun must never reuse an earlier engine log or successful comparison.
     for filename in ("casa.log", "native.log", "comparison.json", "compare.log"):
         (run_dir / filename).unlink(missing_ok=True)
     try:
+        if ref_casa_dir is not None and not ref_casa_dir.is_dir():
+            raise FileNotFoundError(f"Missing verified CASA reference directory: {ref_casa_dir}")
         stage_datasets(entry, data_dir, allow_download=allow_download)
         _execute_pair(
-            entry, script, data_dir, run_dir, casa_python, native_python, measures_path, timeout,
+            entry,
+            script,
+            data_dir,
+            run_dir,
+            casa_python,
+            native_python,
+            measures_path,
+            timeout,
+            casa_reference_dir=ref_casa_dir,
+            casa_reference_log=ref_casa_log,
         )
     except (OSError, RuntimeError, tarfile.TarError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -319,29 +350,49 @@ def run_tutorial(
 def _execute_pair(
     entry: dict[str, Any], script: Path, data_dir: Path, run_dir: Path,
     casa_python: Path, native_python: Path, measures_path: Path, timeout: int,
+    *,
+    casa_reference_dir: Path | None = None,
+    casa_reference_log: Path | None = None,
 ) -> None:
-    casa_dir = run_dir / "casa"
     native_dir = run_dir / "native"
-    for d in (casa_dir, native_dir):
-        if d.exists():
-            shutil.rmtree(d)
-    _copy_inputs(data_dir, casa_dir, entry)
+    if casa_reference_dir is None:
+        casa_dir = run_dir / "casa"
+        for d in (casa_dir, native_dir):
+            if d.exists():
+                shutil.rmtree(d)
+        _copy_inputs(data_dir, casa_dir, entry)
+    else:
+        casa_dir = casa_reference_dir
+        if native_dir.exists():
+            shutil.rmtree(native_dir)
     _copy_inputs(data_dir, native_dir, entry)
 
     siteconfig = run_dir / "casasiteconfig.py"
     _write_casa_siteconfig(siteconfig, measures_path)
 
-    casa_rc, _ = _run_engine(
-        script,
-        "casa",
-        casa_python,
-        casa_dir,
-        data_dir,
-        run_dir / "casa.log",
-        measures_path=measures_path,
-        siteconfig_path=siteconfig,
-        timeout=timeout,
-    )
+    if casa_reference_dir is None:
+        casa_rc, _ = _run_engine(
+            script,
+            "casa",
+            casa_python,
+            casa_dir,
+            data_dir,
+            run_dir / "casa.log",
+            measures_path=measures_path,
+            siteconfig_path=siteconfig,
+            timeout=timeout,
+        )
+    else:
+        if casa_reference_log is not None and casa_reference_log.is_file():
+            log_text = casa_reference_log.read_text(encoding="utf-8", errors="replace")
+            (run_dir / "casa.log").write_text(log_text, encoding="utf-8")
+            casa_rc = _parse_log_rc(log_text)
+        else:
+            (run_dir / "casa.log").write_text(
+                f"# Reused verified CASA reference {casa_reference_dir} (engine=casa, rc=0, elapsed=0.000s)\n",
+                encoding="utf-8",
+            )
+            casa_rc = 0
     native_rc, _ = _run_engine(
         script,
         "native",
@@ -466,6 +517,11 @@ def main() -> int:
         default=Path(os.environ.get("CASA_RS_TUTORIAL_DATA_ROOT") or (REPO_ROOT / "target" / "tutorial-data")),
     )
     parser.add_argument("--work-root", type=Path, default=REPO_ROOT / "target" / "tutorial-parity-runs")
+    parser.add_argument(
+        "--casa-reference-root",
+        type=Path,
+        help="Reuse verified read-only CASA outputs (<root>/<id>/casa) without running CASA or mutating the archive",
+    )
     parser.add_argument("--report", type=Path, help="Directory for summary.json and summary.md")
     parser.add_argument(
         "--casa-python",
@@ -536,6 +592,11 @@ def main() -> int:
             measures_path=args.measures_path.expanduser().absolute(),
             allow_download=args.download,
             timeout=args.timeout,
+            casa_reference_root=(
+                args.casa_reference_root.expanduser().absolute()
+                if args.casa_reference_root is not None
+                else None
+            ),
         )
         results.append(res)
         # Keep completed results through interruptions without regenerating

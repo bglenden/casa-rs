@@ -1,7 +1,7 @@
 # Release process
 
 Truth class: normative
-Last reality check: 2026-12-20
+Last reality check: 2026-12-23
 Verification: just docs-check
 
 ## Define the release scope and milestone
@@ -204,10 +204,16 @@ workflows when qualifying a final release or patch.
   documented waivers or exclusions) in the release PR or milestone before
   tagging an RC or final release.
 - **Run CASA Guide tutorial parity and preserve golden CASA oracle caches.**
-  Verify implemented tutorials listed in
-  [`tools/tutorial-parity/registry.json`](https://github.com/bglenden/casa-rs/blob/main/tools/tutorial-parity/registry.json)
-  via [`tools/tutorial-parity/run_tutorial_parity.py`](https://github.com/bglenden/casa-rs/blob/main/tools/tutorial-parity/run_tutorial_parity.py)
-  and record the resulting summary in the release PR or milestone. Compare
+  Follow the [CASA Guide tutorial parity workflow](https://github.com/bglenden/casa-rs/blob/main/TESTING.md#casa-guide-tutorial-parity)
+  using the single shared entry point
+  [`tools/tutorial-parity/run_tutorial_parity.py`](https://github.com/bglenden/casa-rs/blob/main/tools/tutorial-parity/run_tutorial_parity.py)
+  against [`tools/tutorial-parity/registry.json`](https://github.com/bglenden/casa-rs/blob/main/tools/tutorial-parity/registry.json)
+  and the [tutorial script index](https://github.com/bglenden/casa-rs/blob/main/tutorials/README.md)
+  (see also [per-guide parity reports](tutorial-parity/README.md)). Start with
+  the offline source and Jupytext check (`--check --require-jupytext`), set
+  `CASA_RS_VLA_ANTPOS_DIR` for offline VLA antenna-position lookup where
+  applicable, and record the resulting `summary.json`, `summary.md`, and
+  `report.html` in the release PR or milestone. Compare
   each failing product to its registry note, the guide report and the
   [CASA bug log](<CASA (C++) bugs.md>). Carry forward a documented decision
   only for the same inputs, symptom and magnitude. A previously fixed issue,
@@ -223,14 +229,15 @@ workflows when qualifying a final release or patch.
     capture timestamp.
   - Never delete preserved `<tutorial-id>/casa/` directories during routine
     build or runtime artifact cleanup unless the pinned CASA version, input
-    data, or tutorial task sequence changes; reuse them so subsequent RC
-    checks need only a native run and `compare_products.py` against the
-    validated reference. Use a fresh work directory. The paired runner
-    replaces files in its work directory, so never point it at the archive.
+    data, or tutorial task sequence changes; reuse them via
+    `--casa-reference-root <oracle-root>` with a fresh `--work-root` (or direct
+    `compare_products.py`) so subsequent RC checks run only `casa-rs` against
+    the validated read-only reference without overwriting the archive.
   - Before disconnecting from home/NAS storage (e.g., before travel), ensure
-    required `casatestdata` (`CASA_RS_TESTDATA_ROOT`), tutorial datasets, and
-    golden CASA oracle caches are mirrored onto the portable external SSD so
-    offline RC qualification does not require multi-tens-of-GB transfers.
+    required `casatestdata` (`CASA_RS_TESTDATA_ROOT`), tutorial datasets,
+    offline VLA baseline tables (`CASA_RS_VLA_ANTPOS_DIR`), and golden CASA
+    oracle caches are mirrored onto the portable external SSD so offline RC
+    qualification does not require multi-tens-of-GB transfers.
 - **Check macOS first launch.** On a fresh Mac with default Gatekeeper
   settings, install a rehearsal wheel with pip, import the native Python
   extension, and run a task. Record any warnings or blocks. After publication,
