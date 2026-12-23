@@ -12,8 +12,8 @@ use casa_imaging_operator::{
     AiryDish, AwCatalog, Awp2Sampling, Basis, CacheBound, CacheCharge, ConvolutionFunctionSet,
     DensityCellRule, DensityGridShape, GridGeometry, GridPadding, GridPrecision, ImageExtent,
     MeasurementOperator, MosaicBufferBand, MosaicPb, MosaicRules, MosaicWindow, PaddingFactor,
-    PolarizationRouting, PrimaryBeam, SpectralAxis, SpectralResampler, Spheroidal, WPlaneCount,
-    WPlanes,
+    PolarizationRouting, PrimaryBeam, SpectralAxis, SpectralResampler, Spheroidal, WAdmitRule,
+    WPlaneCount, WPlanes, should_use_wstack,
 };
 use casa_imaging_runtime::pass::{BackendChoice, RowSamples};
 use casa_imaging_runtime::{
@@ -25,6 +25,17 @@ use super::ImagingError;
 use super::observation_source::StoreKeys;
 use crate::{AwCatalogDeployment, Awp2Deployment, BackendRequest};
 
+/// Widefield W-stacking (`wgridder`) contract attached to a single-domain
+/// `wproject` [`DomainOperator`] when [`should_use_wstack`] selects W-stacking
+/// over single-FFT [`WPlanes`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WStackDomainSpec {
+    /// CASA `WProjectFT` `|w|` admission rule (`owp`).
+    pub(crate) admit_rule: WAdmitRule,
+    /// Selected-observation `max(|w|)` estimate in wavelengths from compilation.
+    pub(crate) contract_max_w_lambda: f64,
+}
+
 /// The operator of one image domain and the resampler that places rows on
 /// its planes.
 pub(crate) struct DomainOperator {
@@ -33,6 +44,9 @@ pub(crate) struct DomainOperator {
     /// Whether the kernel set grids a sensitivity (weight) image
     /// (`ConvolutionFunctionSet::weight_taps`): mosaic and AW.
     pub(crate) weight_image: bool,
+    /// Present when this domain executes via improved W-stacking (`wgridder`)
+    /// rather than single-FFT [`WPlanes`].
+    pub(crate) wstack: Option<WStackDomainSpec>,
     /// The charge of the kernel set, held while the operator lives.
     kernels: Kernels,
 }
@@ -426,15 +440,49 @@ pub(crate) fn domain_operator(
     {
         resampler = resampler.with_density_wavelength_scale(scale);
     }
-    let (cf, kernels) = kernel_set(
-        problem,
-        kind,
-        w_contract,
-        (&geometry, &polarization),
-        deployment,
-        keys,
-        admission,
-    )?;
+    let single_domain = problem.geometry().domains().len() == 1
+        && problem.geometry().domains()[0].facets().len() == 1;
+    let (cf, kernels, wstack) = if kind == KernelSetKind::WPlanes
+        && let Some(contract) = w_contract
+        && should_use_wstack(
+            &geometry,
+            basis,
+            &polarization,
+            contract.planes().map(std::num::NonZeroUsize::get),
+            contract.maximum_abs_w_lambda(),
+            single_domain,
+        ) {
+        let count = w_plane_count(contract)?;
+        let admit_rule = WAdmitRule::from_w_plane_count(&geometry, count);
+        let spec = WStackDomainSpec {
+            admit_rule,
+            contract_max_w_lambda: contract.maximum_abs_w_lambda(),
+        };
+        tracing::info!(
+            grid_nx = geometry.grid_shape()[0],
+            grid_ny = geometry.grid_shape()[1],
+            contract_max_w_lambda = format_args!("{:.1}", contract.maximum_abs_w_lambda()),
+            wprojplanes = admit_rule.planes,
+            "widefield wproject dispatching to improved W-stacking (wgridder)"
+        );
+        let charge = admission.admit("convolution functions", Spheroidal::bytes(&geometry))?;
+        (
+            Box::new(Spheroidal::new(&geometry, &polarization)) as Box<dyn ConvolutionFunctionSet>,
+            Kernels::Admitted { _charge: charge },
+            Some(spec),
+        )
+    } else {
+        let (cf, kernels) = kernel_set(
+            problem,
+            kind,
+            w_contract,
+            (&geometry, &polarization),
+            deployment,
+            keys,
+            admission,
+        )?;
+        (cf, kernels, None)
+    };
     Ok(DomainOperator {
         operator: MeasurementOperator::new(
             geometry,
@@ -448,6 +496,7 @@ pub(crate) fn domain_operator(
             kind,
             KernelSetKind::Mosaic | KernelSetKind::Aw | KernelSetKind::Awp2
         ),
+        wstack,
         kernels,
     })
 }
@@ -486,6 +535,7 @@ pub(crate) fn standard_density_operator(
         operator: MeasurementOperator::new(geometry, basis, polarization, cf, GridPrecision::F64),
         resampler,
         weight_image: false,
+        wstack: None,
         kernels,
     })
 }
@@ -513,6 +563,20 @@ impl KernelAdmission<'_> {
                 ..Default::default()
             },
         )?)
+    }
+}
+
+fn w_plane_count(contract: WProjectionContract) -> Result<WPlaneCount, ImagingError> {
+    match (contract.planes(), contract.statistics()) {
+        (Some(planes), _) => Ok(WPlaneCount::Fixed(planes.get() as u32)),
+        (None, Some(statistics)) => Ok(WPlaneCount::Auto {
+            min_w: statistics.minimum_abs_w_lambda(),
+            max_w: contract.maximum_abs_w_lambda(),
+            rms_w: statistics.rms_w_lambda(),
+        }),
+        (None, None) => Err(ImagingError::Unsupported {
+            reason: "an automatic W-plane count needs the selection's w statistics",
+        }),
     }
 }
 
@@ -598,19 +662,7 @@ fn kernel_set(
         }
         KernelSetKind::WPlanes => {
             let contract = w_contract.expect("the kind names a W contract");
-            let count = match (contract.planes(), contract.statistics()) {
-                (Some(planes), _) => WPlaneCount::Fixed(planes.get() as u32),
-                (None, Some(statistics)) => WPlaneCount::Auto {
-                    min_w: statistics.minimum_abs_w_lambda(),
-                    max_w: contract.maximum_abs_w_lambda(),
-                    rms_w: statistics.rms_w_lambda(),
-                },
-                (None, None) => {
-                    return Err(ImagingError::Unsupported {
-                        reason: "an automatic W-plane count needs the selection's w statistics",
-                    });
-                }
-            };
+            let count = w_plane_count(contract)?;
             let (set, kernels) = w_kernel_set(geometry, polarization, count, admission)?;
             (Box::new(set), kernels)
         }

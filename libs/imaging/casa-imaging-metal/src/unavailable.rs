@@ -5,8 +5,9 @@ use std::convert::Infallible;
 
 use casa_imaging_operator::{
     AccumulatorLayout, CellLocation, ConvolutionFunctionSet, DeviceCapabilities, DeviceFailure,
-    DeviceNativeCells, GridAccumulator, GridBackend, OperatorError, Placement, PreparedModelGrids,
-    SampleBlock, Work,
+    DeviceNativeCells, DeviceWStacker, GridAccumulator, GridBackend, ModeSet, ModelImages,
+    ModelPrescale, NormalImages, OperatorError, Placement, PreparedModelGrids, SampleBlock,
+    WStackPlan, WStackSampleStore, Work,
 };
 pub use casa_imaging_operator::{DeviceTuning as MetalTuning, DirectFillWork, ParallelFor};
 use num_complex::Complex32;
@@ -459,6 +460,75 @@ impl GridBackend for MetalBackend {
         _cf: &dyn ConvolutionFunctionSet,
         _work: Work<'_>,
     ) -> Result<(), OperatorError> {
+        match self.never {}
+    }
+}
+
+/// Widefield Metal W-stacking executor stub on hosts without Metal.
+pub struct MetalWStacker {
+    never: Infallible,
+}
+
+impl MetalWStacker {
+    /// Always [`DeviceFailure::Unavailable`] on this host.
+    ///
+    /// # Errors
+    ///
+    /// Always returns [`OperatorError::Device`] with [`DeviceFailure::Unavailable`].
+    pub fn new(
+        _plan: WStackPlan,
+        _fft_threads: usize,
+        _stage_timing: bool,
+    ) -> Result<Self, OperatorError> {
+        Err(OperatorError::Device(DeviceFailure::Unavailable))
+    }
+
+    /// Unreachable: no Metal device exists on this host.
+    #[must_use]
+    pub fn uses_gpu_fft(&self) -> bool {
+        match self.never {}
+    }
+
+    /// Unreachable: no Metal device exists on this host.
+    ///
+    /// # Errors
+    ///
+    /// None; unreachable.
+    pub fn force_cpu_fft_fallback(&mut self) -> Result<(), OperatorError> {
+        match self.never {}
+    }
+}
+
+impl DeviceWStacker for MetalWStacker {
+    fn grid_data_psf(
+        &mut self,
+        _store: &WStackSampleStore,
+        _modes: ModeSet,
+    ) -> Result<NormalImages, OperatorError> {
+        match self.never {}
+    }
+
+    fn predict_shifted(
+        &mut self,
+        _store: &WStackSampleStore,
+        _model: &ModelImages,
+        _prescale: ModelPrescale<'_>,
+    ) -> Result<Vec<Complex32>, OperatorError> {
+        match self.never {}
+    }
+
+    fn predict_and_grid_residual(
+        &mut self,
+        _store: &WStackSampleStore,
+        _model: &ModelImages,
+        _prescale: ModelPrescale<'_>,
+        _modes: ModeSet,
+        _return_predictions: bool,
+    ) -> Result<(NormalImages, Option<Vec<Complex32>>), OperatorError> {
+        match self.never {}
+    }
+
+    fn device_bytes(&self) -> u64 {
         match self.never {}
     }
 }

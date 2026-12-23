@@ -18,3 +18,4 @@ mod r12_bin_tile;
 mod r12_iquv_half_plane;
 mod r2_measurement;
 mod wplanes_quadrant;
+mod wstack_metal;

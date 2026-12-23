@@ -175,6 +175,7 @@ mod t55_c_array_turnaround;
 mod t55_mfs_pilot;
 
 mod workers;
+mod wstack;
 
 #[test]
 fn unsupported_primary_beam_frequency_rejects_in_preparation() {

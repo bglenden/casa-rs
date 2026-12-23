@@ -19,13 +19,15 @@ pub use casa_numerics::cell_noise::{
 };
 use num_complex::Complex32;
 
-use crate::accumulator::{AccumulatorLayout, GridAccumulator, Mode};
+use crate::accumulator::{AccumulatorLayout, GridAccumulator, Mode, ModeSet};
 use crate::backend::{GridBackend, PreparedModelGrids, Work};
 use crate::convolution::ConvolutionFunctionSet;
 use crate::error::{DeviceFailure, OperatorError};
 use crate::geometry::CellLocation;
 use crate::native::{DeviceNativeCells, NO_CELL};
+use crate::operator::{ModelImages, ModelPrescale, NormalImages};
 use crate::sample::{CfKey, Placement, SampleBlock};
+use crate::wstack::{WStackPlan, WStackSampleStore};
 
 /// The `tracing` target emitted by GPU backends and source streams when stage
 /// timing is enabled.
@@ -542,6 +544,63 @@ pub trait DeviceAccounting: Send + Sync {
             (cells * size_of::<Complex32>()) as u64
         }
     }
+
+    /// Peak device + staging working-set bytes a [`DeviceWStacker`] for `plan`
+    /// and `modes` holds while streaming one `w`-layer at a time (`0` when the
+    /// driver does not accelerate W-stacking).
+    fn wstack_layer_bytes(&self, _plan: &WStackPlan, _modes: ModeSet) -> u64 {
+        0
+    }
+}
+
+/// Backend-agnostic widefield W-stacking (`wgridder`) device executor.
+///
+/// Justified by imaging code rule 7 in `docs/architecture.md`: separates
+/// `casa-imaging-runtime` from concrete GPU crates (`casa-imaging-metal` and
+/// future CUDA/Vulkan backends) while allowing streaming 1-layer GPU 2D FFT
+/// and threadgroup-tiled ES gridding/degridding.
+pub trait DeviceWStacker: Send {
+    /// Grid `Data` and/or `Psf` from `store` into [`NormalImages`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError`] on invalid input or device/FFT failure.
+    fn grid_data_psf(
+        &mut self,
+        store: &WStackSampleStore,
+        modes: ModeSet,
+    ) -> Result<NormalImages, OperatorError>;
+
+    /// Predict model visibilities in the shifted `n - n_mid` folded frame into
+    /// a vector indexed by `[orig_index * gpols + gpol]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError`] on model shape mismatch or device/FFT failure.
+    fn predict_shifted(
+        &mut self,
+        store: &WStackSampleStore,
+        model: &ModelImages,
+        prescale: ModelPrescale<'_>,
+    ) -> Result<Vec<Complex32>, OperatorError>;
+
+    /// Predict model visibilities and grid residual visibilities, optionally
+    /// returning the shifted folded predictions for `savemodel='modelcolumn'`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError`] on model shape mismatch or device/FFT failure.
+    fn predict_and_grid_residual(
+        &mut self,
+        store: &WStackSampleStore,
+        model: &ModelImages,
+        prescale: ModelPrescale<'_>,
+        modes: ModeSet,
+        return_predictions: bool,
+    ) -> Result<(NormalImages, Option<Vec<Complex32>>), OperatorError>;
+
+    /// Total device + staging bytes currently held by this executor.
+    fn device_bytes(&self) -> u64;
 }
 
 /// Shared uploaded convolution-function store on a device, cloneable across
@@ -894,6 +953,22 @@ pub trait DeviceDriver: DeviceAccounting + Send + Sync {
     ///
     /// Returns [`OperatorError::Device`] on device failure.
     fn create_native_cells(&self, len: usize) -> Result<DeviceNativeCells, OperatorError>;
+
+    /// Create a device-accelerated widefield W-stacking executor for `plan`,
+    /// or `Ok(None)` when this driver does not accelerate W-stacking (caller
+    /// falls back to [`crate::CpuWStacker`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::Device`] on device initialization failure.
+    fn create_wstacker(
+        &self,
+        _plan: &WStackPlan,
+        _fft_threads: usize,
+        _stage_timing: bool,
+    ) -> Result<Option<Box<dyn DeviceWStacker>>, OperatorError> {
+        Ok(None)
+    }
 }
 
 /// Zero-sized placeholder [`DeviceDriver`] for CPU-only execution paths that

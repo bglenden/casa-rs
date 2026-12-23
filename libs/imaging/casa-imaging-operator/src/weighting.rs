@@ -305,6 +305,7 @@ pub struct DensityGrid {
     shape: DensityGridShape,
     cells: Vec<f64>,
     sum_weights: Vec<f64>,
+    observed_max_abs_w_lambda: Option<f64>,
 }
 
 impl DensityGrid {
@@ -315,6 +316,7 @@ impl DensityGrid {
             cells: vec![0.0; shape.cells()],
             sum_weights: vec![0.0; shape.total_planes()],
             shape,
+            observed_max_abs_w_lambda: None,
         }
     }
 
@@ -323,6 +325,7 @@ impl DensityGrid {
     pub fn clear(&mut self) {
         self.cells.fill(0.0);
         self.sum_weights.fill(0.0);
+        self.observed_max_abs_w_lambda = None;
     }
 
     /// Add one block of density samples.
@@ -344,6 +347,11 @@ impl DensityGrid {
             let Some(plane) = self.shape.plane_of(placement.plane) else {
                 continue;
             };
+            let w_abs = placement.w.abs();
+            if w_abs.is_finite() {
+                self.observed_max_abs_w_lambda =
+                    Some(self.observed_max_abs_w_lambda.unwrap_or(0.0).max(w_abs));
+            }
             let weight = f64::from(*weight);
             let primary = self.shape.build_box(plane, placement.u, placement.v);
             let conjugate = self.shape.build_box(plane, -placement.u, -placement.v);
@@ -386,6 +394,14 @@ impl DensityGrid {
     #[must_use]
     pub fn sum_weights(&self) -> &[f64] {
         &self.sum_weights
+    }
+
+    /// Maximum `|w|` in wavelengths observed across accumulated unflagged
+    /// samples, or `None` if no visibility blocks were accumulated (e.g. from
+    /// a saved density plane).
+    #[must_use]
+    pub const fn observed_max_abs_w_lambda(&self) -> Option<f64> {
+        self.observed_max_abs_w_lambda
     }
 
     /// Density at the lookup cell of `uv` on `plane`; `None` outside the
@@ -742,6 +758,16 @@ impl WeightingGeneration {
             bandwidth: None,
             taper,
         })
+    }
+
+    /// Maximum `|w|` in wavelengths observed while building this weighting
+    /// generation's density grid, or `None` when no density traversal occurred.
+    #[must_use]
+    pub const fn observed_max_abs_w_lambda(&self) -> Option<f64> {
+        match self {
+            Self::Density { grid, .. } => grid.observed_max_abs_w_lambda(),
+            Self::Natural { .. } | Self::Radial { .. } | Self::StoredCube => None,
+        }
     }
 
     /// Take back the underlying [`DensityGrid`] so its allocation can be

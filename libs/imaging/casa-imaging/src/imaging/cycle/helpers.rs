@@ -103,6 +103,13 @@ pub(super) fn plan_kept_weights(
             reason: "multiple image domains",
         };
     }
+    if domains[0].wstack.is_some() {
+        return KeptWeightPlan::Skip {
+            bytes: None,
+            limit,
+            reason: "W-stacking retains its own weighted sample store",
+        };
+    }
     let cube_density = problem.weighting().scheme().uses_density()
         && problem.weighting().casa_cube_density_padding().is_some();
     if !domains[0].resampler.is_direct() && !cube_density {
@@ -279,6 +286,70 @@ pub(super) fn resolve_kept_weights(
 /// legacy `demand_free / 2` cap that starved tail blocks.
 pub(super) const fn cache_headroom_bytes(usable_spare: u64) -> u64 {
     (usable_spare / 4) * 3 + (usable_spare % 4) * 3 / 4
+}
+
+/// Keep `cache` across the next major cycle only when its admitted charge fits
+/// inside a quarter of `headroom`, fits inside `pass`, and leaves enough bytes
+/// across `retained_memory + pass.memory()` to cover `resident` (#497).
+pub(super) fn retain_metal_cache(
+    cache: casa_imaging_runtime::pass::DevicePassCache<crate::DefaultDeviceDriver>,
+    keep: bool,
+    pass: &mut Reservation,
+    retained_memory: u64,
+    resident: u64,
+    headroom: u64,
+) -> Option<(
+    casa_imaging_runtime::pass::DevicePassCache<crate::DefaultDeviceDriver>,
+    Reservation,
+)> {
+    let charge = split_metal_cache_charge(
+        keep,
+        !cache.is_empty(),
+        cache.admitted_bytes(),
+        pass,
+        retained_memory,
+        resident,
+        headroom,
+    );
+    match charge {
+        Some(metal_charge) => Some((cache, metal_charge)),
+        None => {
+            drop(cache);
+            None
+        }
+    }
+}
+
+/// Split `needed` bytes from `pass` for a reusable `MetalPassCache` only when
+/// it fits inside a quarter of `headroom`, fits inside `pass`, and leaves
+/// enough bytes across `retained_memory + pass.memory()` to cover `resident`
+/// (#497).
+pub(super) fn split_metal_cache_charge(
+    keep: bool,
+    non_empty: bool,
+    needed: u64,
+    pass: &mut Reservation,
+    retained_memory: u64,
+    resident: u64,
+    headroom: u64,
+) -> Option<Reservation> {
+    let total_held = retained_memory + pass.memory();
+    if keep
+        && non_empty
+        && needed > 0
+        && needed <= headroom / 4
+        && pass.memory() >= needed
+        && total_held.saturating_sub(resident) >= needed
+    {
+        let mut metal_charge = pass.split(needed);
+        metal_charge.reassign(OwnerBytes {
+            workers: needed,
+            ..Default::default()
+        });
+        Some(metal_charge)
+    } else {
+        None
+    }
 }
 
 /// Every image domain's operator, resampler and partition: planes split
@@ -794,5 +865,78 @@ mod tests {
             "mc={}",
             outcome.major_cycle_count
         );
+    }
+
+    #[test]
+    fn retain_metal_cache_guard_never_drops_below_resident() {
+        let host = crate::detect_host().expect("host");
+        let policy = ResourcePolicy::Balanced;
+        let admit_bytes = |bytes: u64| {
+            OwnerBytes {
+                scratch: bytes,
+                ..Default::default()
+            }
+            .admit(&host, &policy, "retain test")
+            .expect("admit")
+        };
+
+        let mut retained = admit_bytes(100);
+        let mut pass = admit_bytes(400);
+        let resident = 350;
+        let needed = 200;
+        let headroom = 10_000;
+        let kept = split_metal_cache_charge(
+            true,
+            true,
+            needed,
+            &mut pass,
+            retained.memory(),
+            resident,
+            headroom,
+        );
+        assert!(
+            kept.is_none(),
+            "must drop cache instead of dipping below resident"
+        );
+        retained.join(pass);
+        assert!(retained.memory() >= resident);
+        drop(retained);
+
+        let mut retained = admit_bytes(100);
+        let mut pass = admit_bytes(400);
+        let resident = 300;
+        let needed = 200;
+        let kept = split_metal_cache_charge(
+            true,
+            true,
+            needed,
+            &mut pass,
+            retained.memory(),
+            resident,
+            headroom,
+        )
+        .expect("cache should be retained when spare covers needed");
+        assert_eq!(kept.memory(), needed);
+        retained.join(pass);
+        assert_eq!(retained.memory(), resident);
+        drop((kept, retained));
+
+        let mut retained = admit_bytes(50);
+        let mut pass = admit_bytes(200);
+        let resident = 400;
+        let needed = 100;
+        let kept = split_metal_cache_charge(
+            true,
+            true,
+            needed,
+            &mut pass,
+            retained.memory(),
+            resident,
+            headroom,
+        );
+        assert!(kept.is_none());
+        retained.join(pass);
+        assert_eq!(retained.memory(), 250);
+        drop(retained);
     }
 }

@@ -490,7 +490,8 @@ impl SetupDemand<'_> {
         // The first pass cuts its strips from the row work measured before
         // it; no cut holds more than the widest strips (#736).
         let domains = self.worst_case_pass_domains(streaming);
-        let (measuring, measured) = if needs_row_work(&domains) {
+        let wstack_active = self.domains.len() == 1 && self.domains[0].wstack.is_some();
+        let (measuring, measured) = if !wstack_active && needs_row_work(&domains) {
             let rows = domains
                 .iter()
                 .filter(|domain| domain.partition.splits_rows())

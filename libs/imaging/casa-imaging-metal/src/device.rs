@@ -523,6 +523,16 @@ impl Device {
 
 /// Compile a compute pipeline state from an `MTLFunction` and query its
 /// threadgroup geometry.
+pub(crate) fn build_pipeline_for_device(
+    device: &ProtocolObject<dyn MTLDevice>,
+    name: &str,
+    function: &ProtocolObject<dyn objc2_metal::MTLFunction>,
+) -> Pipeline {
+    build_pipeline(device, name, function)
+}
+
+/// Compile a compute pipeline state from an `MTLFunction` and query its
+/// threadgroup geometry.
 fn build_pipeline(
     device: &ProtocolObject<dyn MTLDevice>,
     name: &str,
