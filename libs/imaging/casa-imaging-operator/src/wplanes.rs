@@ -356,7 +356,7 @@ impl WPlanes {
             planes: cells,
             w_scale,
             screen_size: conv_size,
-            mueller: MuellerRouting::scalar(polarization.pol_map(), polarization.grid_pols()),
+            mueller: MuellerRouting::scalar_for(polarization),
             correction: build_correction(geometry.grid_shape(), sampling),
         })
     }
@@ -1008,6 +1008,23 @@ impl ConvolutionFunctionSet for WPlanes {
     fn hermitian_symmetry(&self) -> crate::convolution::HermitianSymmetry {
         crate::convolution::HermitianSymmetry::Even
     }
+
+    fn is_quadrant_symmetric_os4(&self) -> bool {
+        self.planes.len() > 1
+            && self.planes.first().is_some_and(|cell| {
+                cell.oversampling() == W_OVERSAMPLING && cell.mueller_planes() == 1
+            })
+    }
+
+    fn quadrant_os4_tap_bytes(&self) -> Option<u64> {
+        if !self.is_quadrant_symmetric_os4() {
+            return None;
+        }
+        self.planes
+            .iter()
+            .map(|cell| cell.layout().quadrant_os4_tap_bytes())
+            .sum()
+    }
 }
 
 fn fft_threads_for_screens(conv_size: usize, workers: usize, lanes: usize) -> usize {
@@ -1309,5 +1326,42 @@ mod tests {
             }
         }
         support
+    }
+
+    #[test]
+    fn quadrant_symmetric_os4_metadata_and_counting_law() {
+        use crate::geometry::PaddingFactor;
+        use casa_core::Correlation;
+        use casa_imaging_model::PolarizationCoordinate;
+
+        let geometry = GridGeometry::new(
+            crate::geometry::ImageExtent {
+                shape: [64, 64],
+                increment_rad: [-1.0e-3, 1.0e-3],
+                reference_pixel: [32, 32],
+            },
+            GridPadding::CasaComposite(PaddingFactor::TCLEAN),
+        )
+        .expect("geometry");
+        let pol = PolarizationRouting::compile(
+            &[Correlation::XX, Correlation::YY],
+            &[PolarizationCoordinate::StokesI],
+        )
+        .expect("pol");
+
+        let single = WPlanes::new(&geometry, &pol, WPlaneCount::Fixed(1)).expect("1 plane");
+        assert!(!single.is_quadrant_symmetric_os4());
+        assert_eq!(single.quadrant_os4_tap_bytes(), None);
+
+        let multi = WPlanes::new(&geometry, &pol, WPlaneCount::Fixed(8)).expect("8 planes");
+        assert!(multi.is_quadrant_symmetric_os4());
+        let expected: u64 = (0..multi.planes())
+            .map(|p| {
+                let h = u64::from(multi.half_support(p));
+                16 * (h + 1) * (h + 1) * size_of::<Complex32>() as u64
+            })
+            .sum();
+        assert_eq!(multi.quadrant_os4_tap_bytes(), Some(expected));
+        assert!(expected < multi.tap_footprint().tap_bytes);
     }
 }

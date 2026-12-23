@@ -528,6 +528,9 @@ pub enum MeasurementSetMutationColumnValues {
         cell_len: usize,
         values: Arc<Vec<f32>>,
     },
+    /// No-op marker for a `Replace` column whose values are unchanged across
+    /// every row in this batch (skips disk I/O completely).
+    Unchanged,
 }
 
 impl MeasurementSetMutationColumnValues {
@@ -663,6 +666,7 @@ impl MeasurementSetMutationColumnValues {
                     })
                     .collect()
             }
+            Self::Unchanged => Vec::new(),
         }
     }
 
@@ -777,6 +781,7 @@ impl MeasurementSetMutationColumnValues {
                     )));
                 }
             }
+            Self::Unchanged => {}
         }
         Ok(())
     }
@@ -1059,6 +1064,8 @@ enum MeasurementSetWriteSessionState<'lock> {
         /// Fresh sparse-initialized columns deferred from `table.dat` until
         /// every planned row completes, and rolled back on error or drop.
         staged_sparse_columns: Vec<casa_tables::StagedTiledColumnClone>,
+        /// Persistent open `.tsm` handles and run buffers per patched column.
+        column_file_caches: HashMap<String, casa_tables::TiledPatchFileCache>,
     },
     Finalized,
 }
@@ -1210,6 +1217,7 @@ fn mutation_values_bytes(
             .and_then(|row_bytes| row_bytes.checked_mul(row_values.len()))
             .ok_or(MeasurementSetWriteError::ByteOverflow),
         MeasurementSetMutationColumnValues::BoolPackedGrid { bytes, .. } => Ok(bytes.len()),
+        MeasurementSetMutationColumnValues::Unchanged => Ok(0),
     }
 }
 

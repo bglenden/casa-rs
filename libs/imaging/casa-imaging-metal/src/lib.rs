@@ -246,14 +246,21 @@ const KERNEL_BASE_BYTES: u64 = 1024;
 /// `cf`'s kernel cells:
 /// the taps of every cell the set can lend, in a device arena reserved
 /// whole from the set's footprint at the first upload, so it never grows
-/// past them; a device table record per cell; and the host's norm tables
-/// and table map ([`ConvolutionFunctionSet::tap_footprint`]). A store that
-/// meets only some cells holds less; [`DeviceKernels::bytes_held`] says how
-/// much.
+/// past them (for quadrant-symmetric oversampling-4 sets such as multi-plane
+/// `WPlanes`, compressed bit-exact to `16 × (hx + 1) × (hy + 1) × 8` bytes
+/// per cell via [`ConvolutionFunctionSet::quadrant_os4_tap_bytes`]); a device
+/// table record per cell; and the host's norm tables and table map
+/// ([`ConvolutionFunctionSet::tap_footprint`]). A store that meets only some
+/// cells holds less; [`DeviceKernels::bytes_held`] says how much.
 #[must_use]
 pub fn kernel_bytes(cf: &dyn ConvolutionFunctionSet) -> u64 {
     let footprint = cf.tap_footprint();
-    footprint.tap_bytes
+    let tap_bytes = if cf.is_quadrant_symmetric_os4() {
+        cf.quadrant_os4_tap_bytes().unwrap_or(footprint.tap_bytes)
+    } else {
+        footprint.tap_bytes
+    };
+    tap_bytes
         + footprint.norm_bytes
         + footprint.cells as u64 * (TABLE_RECORD_BYTES + HOST_TABLE_BYTES)
         + KERNEL_BASE_BYTES

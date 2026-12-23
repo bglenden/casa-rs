@@ -69,6 +69,61 @@ impl DataFile {
             Self::Packed(file) => file.read_exact_at(bytes, offset),
         }
     }
+
+    pub(super) fn read_exact_at_or_seek(
+        &mut self,
+        bytes: &mut [u8],
+        offset: u64,
+    ) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            self.read_exact_at(bytes, offset)
+        }
+        #[cfg(windows)]
+        {
+            match self {
+                Self::Separate(file) => {
+                    use std::os::windows::fs::FileExt;
+
+                    let mut buf = bytes;
+                    let mut pos = offset;
+                    while !buf.is_empty() {
+                        match file.seek_read(buf, pos) {
+                            Ok(0) => {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::UnexpectedEof,
+                                    "failed to fill whole buffer",
+                                ));
+                            }
+                            Ok(read) => {
+                                pos = pos.checked_add(read as u64).ok_or_else(|| {
+                                    io::Error::new(
+                                        io::ErrorKind::InvalidInput,
+                                        "file read offset overflowed",
+                                    )
+                                })?;
+                                buf = &mut buf[read..];
+                            }
+                            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                            Err(err) => return Err(err),
+                        }
+                    }
+                    Ok(())
+                }
+                Self::Packed(file) => file.read_exact_at(bytes, offset),
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            match self {
+                Self::Separate(file) => {
+                    file.seek(SeekFrom::Start(offset))?;
+                    file.read_exact(bytes)
+                }
+                Self::Packed(file) => file.read_exact_at(bytes, offset),
+            }
+        }
+    }
 }
 
 /// File identity for a retained data-manager layout.

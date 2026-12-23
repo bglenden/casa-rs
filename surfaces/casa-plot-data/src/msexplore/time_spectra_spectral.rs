@@ -39,8 +39,7 @@ const DEFAULT_BATCH_SLOTS: usize = 1_048_576;
 
 pub(super) fn batch_slot_budget(use_time_channel: bool, use_direct_single: bool) -> usize {
     if !use_time_channel && use_direct_single {
-        // TimeSumSoa32 uses 12.125 B/cell (97/8 B/cell).
-        ((DIRECT_SINGLE_ACC_BYTES / 97) * 8).max(1)
+        TimeSumSoa32::cell_budget_for_bytes(DIRECT_SINGLE_ACC_BYTES)
     } else {
         DEFAULT_BATCH_SLOTS
     }

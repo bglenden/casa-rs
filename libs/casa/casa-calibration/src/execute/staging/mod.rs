@@ -11,6 +11,7 @@ use spool::ReplayRows;
 pub(super) use spool::StagedRows;
 #[cfg(not(test))]
 use spool::StagedRows;
+pub(super) use spool::pack_bool_grid_rows;
 mod partition;
 mod plan_memory;
 pub use partition::{ApplyPartitionScratch, PreparedApplyPartition, prepare_apply_partition};
@@ -119,9 +120,9 @@ pub(super) struct ApplyStaging<'a> {
 }
 
 struct StagedMutation {
-    plan: MeasurementSetWritePlan,
-    batch_rows: usize,
+    plan: Option<MeasurementSetWritePlan>,
     rows: ReplayRows,
+    staged_corrected: Option<casa_tables::StagedTiledComplex32Column>,
 }
 
 pub(super) enum ApplyMutation<'a, 'c> {
@@ -248,11 +249,35 @@ impl ApplyMutation<'_, '_> {
                 if let Some(scratch) = scratch {
                     scratch.reserve(&plan, batch_rows)?;
                 }
+                let mut staged_corrected = if scratch.is_none()
+                    && plan.skip_create_source_copy()
+                    && plan.selected_rows().len() == ms.row_count()
+                    && plan.columns().iter().any(|col| {
+                        col.name == VisibilityDataColumn::CorrectedData.name()
+                            && col.mode == MeasurementSetColumnWriteMode::Create
+                            && col.create_source_column.as_deref()
+                                == Some(VisibilityDataColumn::Data.name())
+                    }) {
+                    ms.main_table()
+                        .prepare_staged_tiled_complex32_column(
+                            VisibilityDataColumn::Data.name(),
+                            VisibilityDataColumn::CorrectedData.name(),
+                            "TiledCORRECTED_DATA",
+                            plan.tiled_column_buffer_bytes(),
+                        )
+                        .map_err(|source| ApplyExecutionError::CreateCorrectedData {
+                            path: display_ms_path(ms),
+                            source,
+                        })?
+                } else {
+                    None
+                };
                 let mut rows =
                     StagedRows::new(scratch.as_deref().map(|s| s.spill_dir().to_path_buf()));
                 let output = calculate(
                     &mut BatchOutput::Staged {
                         rows: &mut rows,
+                        staged_corrected: staged_corrected.as_mut(),
                         batch_rows,
                         cancellation: stage.cancellation,
                         _mutation: stage.mutations.len(),
@@ -263,10 +288,15 @@ impl ApplyMutation<'_, '_> {
                 let rows = rows
                     .finish()
                     .map_err(ApplyExecutionError::StageSelectedRows)?;
+                let spool_plan = if staged_corrected.is_some() {
+                    plan.without_column(VisibilityDataColumn::CorrectedData.name())
+                } else {
+                    Some(plan)
+                };
                 stage.mutations.push(StagedMutation {
-                    plan,
-                    batch_rows,
+                    plan: spool_plan,
                     rows,
+                    staged_corrected,
                 });
                 Ok(output)
             }
@@ -283,6 +313,7 @@ pub(super) enum BatchOutput<'a, 'lock> {
     },
     Staged {
         rows: &'a mut StagedRows,
+        staged_corrected: Option<&'a mut casa_tables::StagedTiledComplex32Column>,
         batch_rows: usize,
         cancellation: &'a Cancellation,
         _mutation: usize,
@@ -294,6 +325,30 @@ pub(super) struct DirectSplit<'a, 'lock> {
     pub(super) writer: &'a mut MeasurementSetWriteSession<'lock>,
     pub(super) read_table: Option<&'a Table>,
     pub(super) write_error: &'a dyn Fn(MeasurementSetWriteError) -> ApplyExecutionError,
+}
+
+pub(super) struct StagedSplit<'a> {
+    rows: &'a mut StagedRows,
+    staged_corrected: Option<&'a mut casa_tables::StagedTiledComplex32Column>,
+    _mutation: usize,
+    admitted: Option<&'a MeasurementSetWritePlan>,
+}
+
+impl StagedSplit<'_> {
+    pub(super) fn write_staged(
+        &mut self,
+        batch: MeasurementSetMutationBatch,
+        batch_index: usize,
+    ) -> Result<(), ApplyExecutionError> {
+        write_staged_payload(
+            self.rows,
+            self.staged_corrected.as_deref_mut(),
+            self.admitted,
+            self._mutation,
+            batch,
+            batch_index,
+        )
+    }
 }
 
 impl<'lock> BatchOutput<'_, 'lock> {
@@ -321,6 +376,24 @@ impl<'lock> BatchOutput<'_, 'lock> {
                 write_error: *write_error,
             }),
             Self::Staged { .. } => None,
+        }
+    }
+
+    pub(super) fn split_staged(&mut self) -> Option<StagedSplit<'_>> {
+        match self {
+            Self::Staged {
+                rows,
+                staged_corrected,
+                _mutation,
+                admitted,
+                ..
+            } => Some(StagedSplit {
+                rows,
+                staged_corrected: staged_corrected.as_deref_mut(),
+                _mutation: *_mutation,
+                admitted: *admitted,
+            }),
+            Self::Direct { .. } => None,
         }
     }
 
@@ -376,32 +449,154 @@ impl<'lock> BatchOutput<'_, 'lock> {
     pub(super) fn write_staged(
         &mut self,
         batch: MeasurementSetMutationBatch,
-        _batch_index: usize,
+        batch_index: usize,
     ) -> Result<(), ApplyExecutionError> {
         match self {
             Self::Staged {
                 rows,
+                staged_corrected,
                 _mutation,
                 admitted,
                 ..
-            } => {
-                if let Some(plan) = admitted {
-                    partition::check_payload(plan, &batch)?;
-                }
-                rows.push(batch)
-                    .map_err(ApplyExecutionError::StageSelectedRows)?;
-                #[cfg(feature = "solve-test-hooks")]
-                crate::solve_test_hooks::observe(
-                    crate::solve_test_hooks::Checkpoint::ApplyBatchFinished(
-                        *_mutation,
-                        _batch_index,
-                    ),
-                );
-                Ok(())
-            }
+            } => write_staged_payload(
+                rows,
+                staged_corrected.as_deref_mut(),
+                *admitted,
+                *_mutation,
+                batch,
+                batch_index,
+            ),
             Self::Direct { .. } => unreachable!("write_staged called on direct output"),
         }
     }
+}
+
+fn write_staged_payload(
+    rows: &mut StagedRows,
+    staged_corrected: Option<&mut casa_tables::StagedTiledComplex32Column>,
+    admitted: Option<&MeasurementSetWritePlan>,
+    _mutation: usize,
+    mut batch: MeasurementSetMutationBatch,
+    _batch_index: usize,
+) -> Result<(), ApplyExecutionError> {
+    if let Some(plan) = admitted {
+        partition::check_payload(plan, &batch)?;
+    }
+    if let Some(staged) = staged_corrected {
+        let corr_name = VisibilityDataColumn::CorrectedData.name();
+        if let Some(pos) = batch.columns.iter().position(|col| col.name == corr_name) {
+            let corr_col = batch.columns.remove(pos);
+            write_staged_corrected_column(staged, &batch.row_indices, corr_col.values)?;
+        }
+    }
+    if !batch.columns.is_empty() {
+        rows.push(batch)
+            .map_err(ApplyExecutionError::StageSelectedRows)?;
+    }
+    #[cfg(feature = "solve-test-hooks")]
+    crate::solve_test_hooks::observe(crate::solve_test_hooks::Checkpoint::ApplyBatchFinished(
+        _mutation,
+        _batch_index,
+    ));
+    Ok(())
+}
+
+fn write_staged_corrected_column(
+    staged: &mut casa_tables::StagedTiledComplex32Column,
+    row_indices: &[usize],
+    values: MeasurementSetMutationColumnValues,
+) -> Result<(), ApplyExecutionError> {
+    let stage_err =
+        |msg: String| ApplyExecutionError::StageSelectedRows(std::io::Error::other(msg));
+    let wrote = match values {
+        MeasurementSetMutationColumnValues::Complex32Grid { cell_shape, values } => staged
+            .write_rows(row_indices, cell_shape, &values)
+            .map_err(|err| stage_err(err.to_string()))?,
+        MeasurementSetMutationColumnValues::Complex32Constant {
+            cell_shape,
+            value,
+            row_count,
+        } => {
+            if row_count != row_indices.len() {
+                return Err(stage_err(
+                    "staged CORRECTED_DATA constant row count mismatch".to_string(),
+                ));
+            }
+            staged
+                .write_constant(row_indices, cell_shape, value)
+                .map_err(|err| stage_err(err.to_string()))?
+        }
+        MeasurementSetMutationColumnValues::Arrays(arrays) => {
+            if arrays.len() != row_indices.len() {
+                return Err(stage_err(
+                    "staged CORRECTED_DATA array row count mismatch".to_string(),
+                ));
+            }
+            let mut idx = 0usize;
+            while idx < arrays.len() {
+                let ArrayValue::Complex32(first) = &arrays[idx] else {
+                    return Err(stage_err(
+                        "staged CORRECTED_DATA requires Complex32".to_string(),
+                    ));
+                };
+                let &[n_corr, n_chan] = first.shape() else {
+                    return Err(stage_err(
+                        "staged CORRECTED_DATA requires 2-D array cells".to_string(),
+                    ));
+                };
+                let shape = [n_corr, n_chan];
+                let start = idx;
+                while idx < arrays.len() {
+                    let ArrayValue::Complex32(cell) = &arrays[idx] else {
+                        break;
+                    };
+                    if cell.shape() != shape {
+                        break;
+                    }
+                    idx += 1;
+                }
+                let group_len = idx - start;
+                let mut packed = Vec::with_capacity(group_len * n_corr * n_chan);
+                for cell in &arrays[start..idx] {
+                    let ArrayValue::Complex32(arr) = cell else {
+                        unreachable!("validated Complex32 group");
+                    };
+                    if let Some(slice) = arr.as_slice_memory_order()
+                        && fortran_2d_shape(arr) == Some(shape)
+                    {
+                        packed.extend_from_slice(slice);
+                    } else {
+                        let rev = arr.view().reversed_axes();
+                        if let Some(slice) = rev.as_slice() {
+                            packed.extend_from_slice(slice);
+                        } else {
+                            packed.extend(rev.iter().copied());
+                        }
+                    }
+                }
+                let ok = staged
+                    .write_rows(&row_indices[start..idx], shape, &packed)
+                    .map_err(|err| stage_err(err.to_string()))?;
+                if !ok {
+                    return Err(stage_err(
+                        "staged CORRECTED_DATA row layout did not match DATA".to_string(),
+                    ));
+                }
+            }
+            true
+        }
+        _ => {
+            return Err(stage_err(
+                "unsupported payload variant for staged CORRECTED_DATA".to_string(),
+            ));
+        }
+    };
+    if !wrote {
+        return Err(stage_err(
+            "staged CORRECTED_DATA row layout did not match DATA".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Cap per-write replay batch size during publish so `TileRunWriter` still
@@ -416,17 +611,47 @@ impl StagedMutation {
     ) -> Result<(), ApplyExecutionError> {
         let Self {
             plan,
-            batch_rows,
             mut rows,
+            staged_corrected,
         } = self;
+        if let Some(staged) = staged_corrected {
+            ms.main_table_mut()
+                .publish_staged_tiled_complex32_column(staged, Some(lock))
+                .map_err(|source| ApplyExecutionError::CreateCorrectedData {
+                    path: display_ms_path(ms),
+                    source,
+                })?;
+        }
+        let Some(plan) = plan else {
+            return Ok(());
+        };
+        let needs_column_create = plan
+            .columns()
+            .iter()
+            .any(|column| column.mode == MeasurementSetColumnWriteMode::Create);
+        if !rows.has_any_changed_columns() && !needs_column_create {
+            return Ok(());
+        }
+        let all_rows = plan.selected_rows().to_vec();
+        let skip_unchanged = !needs_column_create;
+        let plan = if skip_unchanged {
+            let changed_rows = rows.changed_selected_rows(&all_rows);
+            let Some(narrowed) = plan.with_selected_rows(changed_rows) else {
+                return Ok(());
+            };
+            narrowed
+        } else {
+            plan
+        };
         let bytes_per_row = plan
             .columns()
             .iter()
             .map(|c| c.bytes_per_row)
             .sum::<usize>()
             .max(1);
-        let max_publish_rows = ((MAX_PUBLISH_BATCH_BYTES / 2) / bytes_per_row).max(batch_rows);
-        let all_rows = plan.selected_rows().to_vec();
+        let max_publish_rows = ((MAX_PUBLISH_BATCH_BYTES / 2) / bytes_per_row)
+            .max(1)
+            .min(plan.batch_rows().max(1));
         let path = lock.path().to_path_buf();
         let write_error = |source| mutation_error(&path, source);
         MeasurementSetWriteSession::mutate_selected_rows(
@@ -436,44 +661,31 @@ impl StagedMutation {
             write_error,
             |writer, ms| {
                 let mut offset = 0usize;
-                let next_count = |start: usize| -> usize {
-                    let remaining = all_rows.len().saturating_sub(start);
-                    if remaining == 0 {
-                        return 0;
-                    }
-                    let limit = remaining.min(max_publish_rows);
-                    let complete_batches = limit / batch_rows;
-                    if complete_batches == 0 {
-                        limit
-                    } else {
-                        complete_batches * batch_rows
-                    }
-                };
-                let first_count = next_count(offset);
-                if first_count == 0 {
+                let Some(mut current) = rows
+                    .next_coalesced_batch(&all_rows, &mut offset, max_publish_rows, skip_unchanged)
+                    .map_err(ApplyExecutionError::StageSelectedRows)?
+                else {
                     return Ok(());
-                }
-                let mut current = rows
-                    .read(&all_rows[offset..offset + first_count], batch_rows)
-                    .map_err(ApplyExecutionError::StageSelectedRows)?;
-                offset += first_count;
+                };
                 loop {
-                    let next_len = next_count(offset);
-                    if next_len == 0 {
-                        return writer
-                            .write_mutation_batch(ms, current)
-                            .map_err(write_error);
-                    }
-                    let next_slice = &all_rows[offset..offset + next_len];
                     let (write_res, read_res) = std::thread::scope(|scope| {
-                        let reader = scope.spawn(|| rows.read(next_slice, batch_rows));
+                        let reader = scope.spawn(|| {
+                            rows.next_coalesced_batch(
+                                &all_rows,
+                                &mut offset,
+                                max_publish_rows,
+                                skip_unchanged,
+                            )
+                        });
                         let write_res = writer.write_mutation_batch(ms, current);
                         let read_res = reader.join().expect("publish reader thread panicked");
                         (write_res, read_res)
                     });
                     write_res.map_err(write_error)?;
-                    current = read_res.map_err(ApplyExecutionError::StageSelectedRows)?;
-                    offset += next_len;
+                    match read_res.map_err(ApplyExecutionError::StageSelectedRows)? {
+                        Some(next) => current = next,
+                        None => return Ok(()),
+                    }
                 }
             },
         )
@@ -627,5 +839,173 @@ mod tests {
                 .to_string()
                 .contains("MAIN was replaced during applycal")
         );
+    }
+
+    #[test]
+    fn staged_tier2_corrected_data_commits_and_rolls_back_cleanly_on_cancel_and_snapshot_mismatch()
+    {
+        use casa_core::PrimitiveType;
+        use casa_ms::schema::main_table::VisibilityDataColumn;
+        use casa_tables::{ColumnBinding, DataManagerKind, TableSchema};
+
+        let make_tiled_table = |path: &Path| {
+            let schema = TableSchema::new(vec![ColumnSchema::array_variable(
+                "DATA",
+                PrimitiveType::Complex32,
+                Some(2),
+            )])
+            .unwrap();
+            let mut table = Table::with_schema(schema);
+            for r in 0..4usize {
+                let vals: Vec<Complex32> = (0..8)
+                    .map(|k| Complex32::new((r * 10 + k) as f32, -(k as f32)))
+                    .collect();
+                let arr = ArrayD::from_shape_vec(IxDyn(&[2, 4]).f(), vals).unwrap();
+                table
+                    .add_row(casa_core::RecordValue::new(vec![
+                        casa_core::RecordField::new(
+                            "DATA",
+                            Value::Array(ArrayValue::Complex32(arr)),
+                        ),
+                    ]))
+                    .unwrap();
+            }
+            let bindings = HashMap::from([(
+                "DATA".to_string(),
+                ColumnBinding {
+                    data_manager: DataManagerKind::TiledShapeStMan,
+                    tile_shape: Some(vec![2, 4, 2]),
+                },
+            )]);
+            table
+                .save_with_bindings(
+                    TableOptions::new(path).with_data_manager(DataManagerKind::StandardStMan),
+                    &bindings,
+                )
+                .unwrap();
+        };
+
+        let list_entries = |dir: &Path| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .filter_map(|e| {
+                    let name = e.ok()?.file_name().to_string_lossy().into_owned();
+                    (name != "table.lock").then_some(name)
+                })
+                .collect();
+            names.sort();
+            names
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("MAIN");
+        make_tiled_table(&path);
+        let before = list_entries(&path);
+
+        // 1. Mid-run drop (cancel/error) leaves zero staged directories or table.f* files.
+        {
+            let table = Table::open(TableOptions::new(&path)).unwrap();
+            let mut staged = table
+                .prepare_staged_tiled_complex32_column(
+                    "DATA",
+                    "CORRECTED_DATA",
+                    "TiledCORRECTED_DATA",
+                    0,
+                )
+                .unwrap()
+                .expect("eligible tiled DATA");
+            assert!(
+                staged
+                    .write_rows(&[0, 1], [2, 4], &[Complex32::new(77.0, 1.0); 16])
+                    .unwrap()
+            );
+            drop(staged);
+        }
+        assert_eq!(list_entries(&path), before);
+
+        // 2. Concurrent snapshot mismatch before publish drops staged dir with zero leftovers.
+        {
+            let snapshot = MainSnapshot::capture(&path).unwrap();
+            let table = Table::open(TableOptions::new(&path)).unwrap();
+            let mut staged = table
+                .prepare_staged_tiled_complex32_column(
+                    "DATA",
+                    "CORRECTED_DATA",
+                    "TiledCORRECTED_DATA",
+                    0,
+                )
+                .unwrap()
+                .expect("eligible tiled DATA");
+            assert!(
+                staged
+                    .write_rows(&[0, 1, 2, 3], [2, 4], &[Complex32::new(88.0, 2.0); 32])
+                    .unwrap()
+            );
+            let mut other = TableWriteLock::acquire(&path, 1).unwrap();
+            other.record_write();
+            other.release().unwrap();
+            assert!(snapshot.accept(&path, &Cancellation::new()).is_err());
+            drop(staged);
+        }
+        assert_eq!(list_entries(&path), before);
+        assert!(
+            !Table::open(TableOptions::new(&path))
+                .unwrap()
+                .schema()
+                .unwrap()
+                .contains_column(VisibilityDataColumn::CorrectedData.name())
+        );
+
+        // 3. Happy path publish commits exact values and removes the staging directory.
+        let expected: Vec<Complex32> = (0..32)
+            .map(|k| Complex32::new(100.0 + k as f32, -(k as f32) * 0.5))
+            .collect();
+        {
+            let snapshot = MainSnapshot::capture(&path).unwrap();
+            let mut table = Table::open(TableOptions::new(&path)).unwrap();
+            let mut staged = table
+                .prepare_staged_tiled_complex32_column(
+                    "DATA",
+                    "CORRECTED_DATA",
+                    "TiledCORRECTED_DATA",
+                    0,
+                )
+                .unwrap()
+                .expect("eligible tiled DATA");
+            assert!(staged.write_rows(&[0, 1], [2, 4], &expected[..16]).unwrap());
+            assert!(staged.write_rows(&[2, 3], [2, 4], &expected[16..]).unwrap());
+            let mut lock = snapshot.accept(&path, &Cancellation::new()).unwrap();
+            table
+                .add_column(
+                    ColumnSchema::array_variable(
+                        "CORRECTED_DATA",
+                        PrimitiveType::Complex32,
+                        Some(2),
+                    ),
+                    None,
+                )
+                .unwrap();
+            table
+                .publish_staged_tiled_complex32_column(staged, Some(&mut lock))
+                .unwrap();
+            lock.release().unwrap();
+        }
+        for name in list_entries(&path) {
+            assert!(
+                !name.starts_with(".casa-rs-staged-tsm"),
+                "leftover staged dir {name}"
+            );
+        }
+        let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        let ArrayValue::Complex32(got) = reopened
+            .column_accessor("CORRECTED_DATA")
+            .unwrap()
+            .packed_2d_cells_uncached(&[0, 1, 2, 3])
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected Complex32");
+        };
+        assert_eq!(got.as_slice_memory_order().unwrap(), expected.as_slice());
     }
 }

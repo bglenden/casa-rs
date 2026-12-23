@@ -948,3 +948,279 @@ fn skip_create_source_copy_rolls_back_on_error_and_unfinished_drop() {
         full_vals.as_slice()
     );
 }
+
+#[test]
+fn persistent_handles_parallel_column_patch_and_unchanged_flag_roundtrip() {
+    use casa_core::ArrayValue;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (ms_path, _orig) = create_four_row_2x4_ms(dir.path(), "parallel_patch.ms");
+    let mut ms = MeasurementSet::open(&ms_path).expect("open");
+    add_corrected_data_schema(&mut ms);
+
+    let plan = MeasurementSetWritePlan::selected_row_mutation(
+        vec![0, 1, 2, 3],
+        vec![
+            MeasurementSetWriteColumnPlan {
+                name: "CORRECTED_DATA".to_string(),
+                bytes_per_row: 64,
+                mode: MeasurementSetColumnWriteMode::Create,
+                storage_manager: MeasurementSetColumnStorage::TiledShape,
+                tile_shape: None,
+                create_source_column: Some("DATA".to_string()),
+            },
+            MeasurementSetWriteColumnPlan {
+                name: "FLAG".to_string(),
+                bytes_per_row: 8,
+                mode: MeasurementSetColumnWriteMode::Replace,
+                storage_manager: MeasurementSetColumnStorage::Persisted,
+                tile_shape: None,
+                create_source_column: None,
+            },
+            MeasurementSetWriteColumnPlan {
+                name: "WEIGHT".to_string(),
+                bytes_per_row: 8,
+                mode: MeasurementSetColumnWriteMode::Replace,
+                storage_manager: MeasurementSetColumnStorage::Persisted,
+                tile_shape: None,
+                create_source_column: None,
+            },
+        ],
+        MeasurementSetWriteResources {
+            available_bytes: 16 * 1024 * 1024,
+            maximum_live_batches: 2,
+            tiled_column_buffer_bytes: 4096,
+        },
+    )
+    .expect("plan")
+    .with_skip_create_source_copy(true);
+
+    let batch0_corr: Vec<Complex32> = (0..16)
+        .map(|i| Complex32::new(10.0 + i as f32, 1.0))
+        .collect();
+    let batch1_corr: Vec<Complex32> = (0..16)
+        .map(|i| Complex32::new(50.0 + i as f32, -2.0))
+        .collect();
+    let batch0_wt = vec![2.0_f32, 3.0, 4.0, 5.0];
+    let batch1_wt = vec![6.0_f32, 7.0, 8.0, 9.0];
+    // Batch 0 leaves FLAG Unchanged; Batch 1 sets specific packed bits on rows 2 and 3.
+    let batch1_flag_bits = vec![0b1010_0101u8, 0b0011_1100u8];
+
+    MeasurementSetWriteSession::mutate_selected_rows(
+        &mut ms,
+        plan,
+        None,
+        |e| e,
+        |session, ms| {
+            session.write_mutation_batch(
+                ms,
+                MeasurementSetMutationBatch {
+                    row_indices: vec![0, 1],
+                    columns: vec![
+                        MeasurementSetMutationColumnBatch {
+                            name: "CORRECTED_DATA".to_string(),
+                            values: MeasurementSetMutationColumnValues::Complex32Grid {
+                                cell_shape: [2, 4],
+                                values: Arc::new(batch0_corr.clone()),
+                            },
+                        },
+                        MeasurementSetMutationColumnBatch {
+                            name: "FLAG".to_string(),
+                            values: MeasurementSetMutationColumnValues::Unchanged,
+                        },
+                        MeasurementSetMutationColumnBatch {
+                            name: "WEIGHT".to_string(),
+                            values: MeasurementSetMutationColumnValues::Float32Vec1D {
+                                cell_len: 2,
+                                values: Arc::new(batch0_wt.clone()),
+                            },
+                        },
+                    ],
+                },
+            )?;
+            session.write_mutation_batch(
+                ms,
+                MeasurementSetMutationBatch {
+                    row_indices: vec![2, 3],
+                    columns: vec![
+                        MeasurementSetMutationColumnBatch {
+                            name: "CORRECTED_DATA".to_string(),
+                            values: MeasurementSetMutationColumnValues::Complex32Grid {
+                                cell_shape: [2, 4],
+                                values: Arc::new(batch1_corr.clone()),
+                            },
+                        },
+                        MeasurementSetMutationColumnBatch {
+                            name: "FLAG".to_string(),
+                            values: MeasurementSetMutationColumnValues::BoolPackedGrid {
+                                cell_shape: [2, 4],
+                                row_bytes: 1,
+                                bytes: Arc::new(batch1_flag_bits.clone()),
+                            },
+                        },
+                        MeasurementSetMutationColumnBatch {
+                            name: "WEIGHT".to_string(),
+                            values: MeasurementSetMutationColumnValues::Float32Vec1D {
+                                cell_len: 2,
+                                values: Arc::new(batch1_wt.clone()),
+                            },
+                        },
+                    ],
+                },
+            )
+        },
+    )
+    .expect("parallel multi-batch mutate");
+
+    let reopened = MeasurementSet::open(&ms_path).expect("reopen");
+    let ArrayValue::Complex32(corr) = reopened
+        .main_table()
+        .column_accessor("CORRECTED_DATA")
+        .unwrap()
+        .packed_2d_cells_uncached(&[0, 1, 2, 3])
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected Complex32");
+    };
+    let mut expected_corr = batch0_corr;
+    expected_corr.extend_from_slice(&batch1_corr);
+    assert_eq!(
+        corr.as_slice_memory_order().unwrap(),
+        expected_corr.as_slice()
+    );
+
+    let packed_flags = reopened
+        .main_table()
+        .column_accessor("FLAG")
+        .unwrap()
+        .read_packed_bool_bits_uncached(&[0, 1, 2, 3])
+        .unwrap()
+        .unwrap();
+    assert_eq!(packed_flags.row(0), &[0u8]);
+    assert_eq!(packed_flags.row(1), &[0u8]);
+    assert_eq!(packed_flags.row(2), &[0b1010_0101u8]);
+    assert_eq!(packed_flags.row(3), &[0b0011_1100u8]);
+
+    let weights = reopened
+        .main_table()
+        .column_accessor("WEIGHT")
+        .unwrap()
+        .array_cells_owned_uncached(&[0, 1, 2, 3])
+        .unwrap();
+    let got_wt: Vec<f32> = weights
+        .into_iter()
+        .flat_map(|c| match c.unwrap() {
+            ArrayValue::Float32(a) => a.iter().copied().collect::<Vec<_>>(),
+            _ => panic!("expected Float32"),
+        })
+        .collect();
+    let mut expected_wt = batch0_wt;
+    expected_wt.extend_from_slice(&batch1_wt);
+    assert_eq!(got_wt, expected_wt);
+}
+
+#[test]
+fn with_selected_rows_narrows_plan_fields_and_roundtrips_sparse_flag_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (ms_path, _orig) = create_four_row_2x4_ms(dir.path(), "narrow_plan.ms");
+    let mut ms = MeasurementSet::open(&ms_path).expect("open");
+
+    let full_plan = MeasurementSetWritePlan::selected_row_mutation(
+        vec![0, 1, 2, 3],
+        vec![
+            MeasurementSetWriteColumnPlan {
+                name: "CORRECTED_DATA".to_string(),
+                bytes_per_row: 64,
+                mode: MeasurementSetColumnWriteMode::Create,
+                storage_manager: MeasurementSetColumnStorage::TiledShape,
+                tile_shape: None,
+                create_source_column: Some("DATA".to_string()),
+            },
+            MeasurementSetWriteColumnPlan {
+                name: "FLAG".to_string(),
+                bytes_per_row: 8,
+                mode: MeasurementSetColumnWriteMode::Replace,
+                storage_manager: MeasurementSetColumnStorage::Persisted,
+                tile_shape: None,
+                create_source_column: None,
+            },
+        ],
+        MeasurementSetWriteResources {
+            available_bytes: 16 * 1024 * 1024,
+            maximum_live_batches: 2,
+            tiled_column_buffer_bytes: 4096,
+        },
+    )
+    .expect("plan")
+    .with_skip_create_source_copy(true);
+
+    // Empty row selection returns None.
+    assert!(full_plan.with_selected_rows(Vec::new()).is_none());
+
+    // Preserving full row count keeps skip_create_source_copy.
+    let same_len = full_plan
+        .with_selected_rows(vec![0, 1, 2, 3])
+        .expect("same-length plan");
+    assert!(same_len.skip_create_source_copy());
+    assert_eq!(same_len.row_count(), 4);
+    assert_eq!(same_len.batch_rows(), full_plan.batch_rows());
+    assert_eq!(same_len.batch_bytes(), full_plan.batch_bytes());
+
+    // Narrowing to a subset clears skip_create_source_copy and shrinks row/batch bounds.
+    let flag_only = full_plan
+        .without_column("CORRECTED_DATA")
+        .expect("flag-only plan");
+    let narrowed = flag_only
+        .with_selected_rows(vec![2, 3])
+        .expect("narrowed flag-only plan");
+    assert!(!narrowed.skip_create_source_copy());
+    assert_eq!(narrowed.row_count(), 2);
+    assert_eq!(narrowed.selected_rows(), &[2, 3]);
+    assert_eq!(narrowed.columns().len(), 1);
+    assert_eq!(narrowed.columns()[0].name, "FLAG");
+    assert_eq!(narrowed.batch_rows(), 2);
+    assert_eq!(narrowed.batch_bytes(), 16);
+    assert_eq!(
+        narrowed.maximum_resident_bytes(),
+        16 * (narrowed.queue_capacity + 1) + narrowed.tiled_column_buffer_bytes()
+    );
+
+    // Executing the narrowed plan mutates only rows [2, 3] and leaves [0, 1] untouched.
+    MeasurementSetWriteSession::mutate_selected_rows(
+        &mut ms,
+        narrowed,
+        None,
+        |e| e,
+        |session, ms| {
+            session.write_mutation_batch(
+                ms,
+                MeasurementSetMutationBatch {
+                    row_indices: vec![2, 3],
+                    columns: vec![MeasurementSetMutationColumnBatch {
+                        name: "FLAG".to_string(),
+                        values: MeasurementSetMutationColumnValues::BoolPackedGrid {
+                            cell_shape: [2, 4],
+                            row_bytes: 1,
+                            bytes: Arc::new(vec![0b0101_1010u8, 0b1100_0011u8]),
+                        },
+                    }],
+                },
+            )
+        },
+    )
+    .expect("narrowed FLAG write");
+
+    let reopened = MeasurementSet::open(&ms_path).expect("reopen");
+    let packed = reopened
+        .main_table()
+        .column_accessor("FLAG")
+        .unwrap()
+        .read_packed_bool_bits_uncached(&[0, 1, 2, 3])
+        .unwrap()
+        .unwrap();
+    assert_eq!(packed.row(0), &[0u8]);
+    assert_eq!(packed.row(1), &[0u8]);
+    assert_eq!(packed.row(2), &[0b0101_1010u8]);
+    assert_eq!(packed.row(3), &[0b1100_0011u8]);
+}

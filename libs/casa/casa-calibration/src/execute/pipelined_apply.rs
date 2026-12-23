@@ -17,6 +17,7 @@ pub(super) struct ApplyReadState {
     row_indices: Vec<usize>,
     data_buf: Vec<Complex32>,
     flag_buf: Vec<bool>,
+    packed_flag_buf: Vec<u8>,
     ws_buf: Vec<f32>,
     weight_buf: Vec<f32>,
 }
@@ -30,6 +31,7 @@ impl ApplyReadState {
             row_indices: Vec::new(),
             data_buf: Vec::new(),
             flag_buf: Vec::new(),
+            packed_flag_buf: Vec::new(),
             ws_buf: Vec::new(),
             weight_buf: Vec::new(),
         }
@@ -51,11 +53,13 @@ pub(super) struct PackedRunParams<'a> {
     pub(super) has_weight_spectrum: bool,
     pub(super) has_sigma_spectrum: bool,
     pub(super) ms_path: &'a str,
+    pub(super) inline_unavailable: Option<&'a availability::InlineUnavailable>,
 }
 
 struct ReclaimHandles {
     data: Option<Arc<Vec<Complex32>>>,
     flags: Option<Arc<Vec<bool>>>,
+    packed_flags: Option<Arc<Vec<u8>>>,
     weights: Option<Arc<Vec<f32>>>,
     ws: Option<Arc<Vec<f32>>>,
 }
@@ -65,6 +69,7 @@ impl ReclaimHandles {
         let mut handles = Self {
             data: None,
             flags: None,
+            packed_flags: None,
             weights: None,
             ws: None,
         };
@@ -78,6 +83,9 @@ impl ReclaimHandles {
                 }
                 ("FLAG", MeasurementSetMutationColumnValues::BoolGrid { values, .. }) => {
                     handles.flags = Some(Arc::clone(values));
+                }
+                ("FLAG", MeasurementSetMutationColumnValues::BoolPackedGrid { bytes, .. }) => {
+                    handles.packed_flags = Some(Arc::clone(bytes));
                 }
                 ("WEIGHT", MeasurementSetMutationColumnValues::Float32Vec1D { values, .. }) => {
                     handles.weights = Some(Arc::clone(values));
@@ -104,6 +112,11 @@ impl ReclaimHandles {
             && let Ok(vec) = Arc::try_unwrap(arc)
         {
             state.flag_buf = vec;
+        }
+        if let Some(arc) = self.packed_flags
+            && let Ok(vec) = Arc::try_unwrap(arc)
+        {
+            state.packed_flag_buf = vec;
         }
         if let Some(arc) = self.weights
             && let Ok(vec) = Arc::try_unwrap(arc)
@@ -513,7 +526,87 @@ fn read_packed_batch_from_table(
     if !(data_ok && flag_ok && ws_ok && sigma_ok?) {
         return Ok(None);
     }
+    if params.any_calwt
+        && let Some(unavail) = params.inline_unavailable
+        && unavail.batch_has_any(planned_rows)
+        && !preserve_unavailable_weights(
+            table,
+            planned_rows,
+            unavail,
+            [n_corr, n_chan],
+            params.has_weight_spectrum,
+            &mut state.weight_buf,
+            &mut state.ws_buf,
+            params.ms_path,
+        )?
+    {
+        return Ok(None);
+    }
     Ok(Some([n_corr, n_chan]))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn preserve_unavailable_weights(
+    table: &Table,
+    planned_rows: &[ApplyRowPlan],
+    unavail: &availability::InlineUnavailable,
+    [n_corr, n_chan]: [usize; 2],
+    has_weight_spectrum: bool,
+    weight_buf: &mut [f32],
+    ws_buf: &mut [f32],
+    ms_path: &str,
+) -> Result<bool, ApplyExecutionError> {
+    let mut slots = Vec::new();
+    let mut rows = Vec::new();
+    for (slot, row) in planned_rows.iter().enumerate() {
+        if unavail.contains(row.row_index) {
+            slots.push(slot);
+            rows.push(row.row_index);
+        }
+    }
+    if rows.is_empty() {
+        return Ok(true);
+    }
+    let read_err = |source: TableError| ApplyExecutionError::MutateMeasurementSet {
+        path: ms_path.to_string(),
+        source: MsError::from(source),
+    };
+    let wt_cells = table
+        .column_accessor("WEIGHT")
+        .and_then(|c| c.array_cells_owned_uncached(&rows))
+        .map_err(read_err)?;
+    for (&slot, cell) in slots.iter().zip(wt_cells) {
+        let Some(ArrayValue::Float32(arr)) = cell else {
+            return Ok(false);
+        };
+        if arr.shape() != [n_corr] {
+            return Ok(false);
+        }
+        let Some(slice) = arr.as_slice_memory_order() else {
+            return Ok(false);
+        };
+        weight_buf[slot * n_corr..(slot + 1) * n_corr].copy_from_slice(slice);
+    }
+    if has_weight_spectrum {
+        let cell_len = n_corr * n_chan;
+        let ws_cells = table
+            .column_accessor("WEIGHT_SPECTRUM")
+            .and_then(|c| c.array_cells_owned_uncached(&rows))
+            .map_err(read_err)?;
+        for (&slot, cell) in slots.iter().zip(ws_cells) {
+            let Some(ArrayValue::Float32(arr)) = cell else {
+                return Ok(false);
+            };
+            if fortran_2d_shape(&arr) != Some([n_corr, n_chan]) {
+                return Ok(false);
+            }
+            let Some(slice) = arr.as_slice_memory_order() else {
+                return Ok(false);
+            };
+            ws_buf[slot * cell_len..(slot + 1) * cell_len].copy_from_slice(slice);
+        }
+    }
+    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -526,10 +619,11 @@ pub(super) fn run_packed_slices(
     mut weight_vec: Option<&mut [f32]>,
     mut ws_vec: Option<&mut [f32]>,
     single_cache: Option<&mut RowGeometryCache>,
-) -> Result<(usize, usize), ApplyExecutionError> {
+) -> Result<(usize, usize, usize), ApplyExecutionError> {
     let cell_len = n_corr * n_chan;
     let has_ws = params.any_calwt && params.has_weight_spectrum;
     let has_sigma_ws = params.has_sigma_spectrum;
+    let inline_unavail = params.inline_unavailable;
     let run_chunk = |rows: &[ApplyRowPlan],
                      data: &mut [Complex32],
                      mut flags: Option<&mut [bool]>,
@@ -538,8 +632,12 @@ pub(super) fn run_packed_slices(
                      cache: &mut RowGeometryCache,
                      scratch: &mut RowScratch,
                      chunk: &mut ChunkContext|
-     -> Result<(usize, usize), ApplyExecutionError> {
-        if has_sigma_ws && let Some(ws_all) = ws.as_deref_mut() {
+     -> Result<(usize, usize, usize), ApplyExecutionError> {
+        let chunk_has_unavail = inline_unavail.is_some_and(|u| u.batch_has_any(rows));
+        if has_sigma_ws
+            && !chunk_has_unavail
+            && let Some(ws_all) = ws.as_deref_mut()
+        {
             for sigma in ws_all.iter_mut() {
                 *sigma = if *sigma > 0.0 {
                     1.0 / (*sigma * *sigma)
@@ -548,8 +646,41 @@ pub(super) fn run_packed_slices(
                 };
             }
         }
-        let (mut flagged_rows, mut flagged_samples) = (0usize, 0usize);
+        let (mut updated_rows, mut flagged_rows, mut flagged_samples) = (0usize, 0usize, 0usize);
         for (i, row) in rows.iter().enumerate() {
+            let (d_off, w_off) = (i * cell_len, i * n_corr);
+            if chunk_has_unavail
+                && let Some(unavail) = inline_unavail
+                && unavail.contains(row.row_index)
+            {
+                if unavail.strict {
+                    updated_rows += 1;
+                    if let Some(row_flags) = flags
+                        .as_deref_mut()
+                        .map(|s| &mut s[d_off..d_off + cell_len])
+                    {
+                        let changed = row_flags.iter().filter(|&&f| !f).count();
+                        if changed > 0 {
+                            row_flags.fill(true);
+                            flagged_samples += changed;
+                            flagged_rows += 1;
+                        }
+                    }
+                }
+                continue;
+            }
+            if has_sigma_ws
+                && chunk_has_unavail
+                && let Some(row_ws) = ws.as_deref_mut().map(|s| &mut s[d_off..d_off + cell_len])
+            {
+                for sigma in row_ws.iter_mut() {
+                    *sigma = if *sigma > 0.0 {
+                        1.0 / (*sigma * *sigma)
+                    } else {
+                        0.0
+                    };
+                }
+            }
             let corr_types = params.corr_map.get(&row.data_desc_id).ok_or_else(|| {
                 ApplyExecutionError::UnsupportedCorrelationLayout {
                     data_desc_id: row.data_desc_id,
@@ -565,7 +696,6 @@ pub(super) fn run_packed_slices(
                         .collect(),
                 });
             }
-            let (d_off, w_off) = (i * cell_len, i * n_corr);
             let (nf, full) = apply_packed_row_in_place(
                 row,
                 corr_types,
@@ -586,10 +716,11 @@ pub(super) fn run_packed_slices(
                 scratch,
                 chunk,
             )?;
+            updated_rows += 1;
             flagged_samples += nf;
             flagged_rows += usize::from(full);
         }
-        Ok((flagged_rows, flagged_samples))
+        Ok((updated_rows, flagged_rows, flagged_samples))
     };
     if planned_rows.len() < 64 {
         let mut scratch = RowScratch::default();
@@ -646,7 +777,7 @@ pub(super) fn run_packed_slices(
         })
         .collect();
     let pool = params.pool;
-    let totals: Result<Vec<(usize, usize)>, ApplyExecutionError> = tasks
+    let totals: Result<Vec<(usize, usize, usize)>, ApplyExecutionError> = tasks
         .into_par_iter()
         .map_init(
             || {
@@ -663,11 +794,14 @@ pub(super) fn run_packed_slices(
         .collect();
     Ok(totals?
         .into_iter()
-        .fold((0, 0), |(ra, sa), (rb, sb)| (ra + rb, sa + sb)))
+        .fold((0, 0, 0), |(ua, ra, sa), (ub, rb, sb)| {
+            (ua + ub, ra + rb, sa + sb)
+        }))
 }
 
 struct ComputedBatch {
     batch: MeasurementSetMutationBatch,
+    updated_rows: usize,
     flagged_rows: usize,
     flagged_samples: usize,
     compute_ns: u64,
@@ -681,7 +815,7 @@ fn compute_and_pack_state(
 ) -> Result<ComputedBatch, ApplyExecutionError> {
     let [n_corr, n_chan] = shape;
     let compute_started = Instant::now();
-    let (flagged_rows, flagged_samples) = run_packed_slices(
+    let (updated_rows, flagged_rows, flagged_samples) = run_packed_slices(
         params,
         planned_rows,
         shape,
@@ -703,12 +837,23 @@ fn compute_and_pack_state(
         });
     }
     if params.writes_flags {
+        let values = if flagged_samples == 0 {
+            MeasurementSetMutationColumnValues::Unchanged
+        } else {
+            let row_bytes = staging::pack_bool_grid_rows(
+                [n_corr, n_chan],
+                &state.flag_buf,
+                &mut state.packed_flag_buf,
+            );
+            MeasurementSetMutationColumnValues::BoolPackedGrid {
+                cell_shape: [n_corr, n_chan],
+                row_bytes,
+                bytes: Arc::new(std::mem::take(&mut state.packed_flag_buf)),
+            }
+        };
         columns.push(MeasurementSetMutationColumnBatch {
             name: "FLAG".to_string(),
-            values: MeasurementSetMutationColumnValues::BoolGrid {
-                cell_shape: [n_corr, n_chan],
-                values: Arc::new(std::mem::take(&mut state.flag_buf)),
-            },
+            values,
         });
     }
     if params.any_calwt {
@@ -735,6 +880,7 @@ fn compute_and_pack_state(
     };
     Ok(ComputedBatch {
         batch,
+        updated_rows,
         flagged_rows,
         flagged_samples,
         compute_ns,
@@ -832,7 +978,7 @@ fn execute_sequential(
             let computed = compute_and_pack_state(params, planned_rows, shape, &mut states[0])?;
             let handles = ReclaimHandles::from_batch(&computed.batch);
             trace.compute_ns += computed.compute_ns;
-            trace.updated_rows += planned_rows.len();
+            trace.updated_rows += computed.updated_rows;
             trace.flagged_rows += computed.flagged_rows;
             trace.flagged_samples += computed.flagged_samples;
             write_pending(
@@ -897,63 +1043,57 @@ fn run_overlapped_step(
 ) -> Result<OverlappedStepResult, ApplyExecutionError> {
     let mut computed = None;
     let mut prefetched = None;
-    let mut prefetch_ns = 0u64;
     let mut write_ns = 0u64;
     let mut write_err: Option<ApplyExecutionError> = None;
-    let mut read_err: Option<ApplyExecutionError> = None;
     let mut reclaimed: Option<(usize, ReclaimHandles)> = None;
     if overlap_read {
-        // Staged mode never mutates `ms`, so we overlap `compute(i)` on Rayon
-        // with `write(i-1)` to the spool and `read(i+1)` from `ms`.
+        // Staged mode never mutates `ms` and uses a 3-slot ring, so `read(i+1)`
+        // and `write(i-1)` run concurrently on OS threads while Rayon runs
+        // `compute(i)` with zero I/O or thread-pool contention.
         let ms_ref: &MeasurementSet = &*ms;
-        rayon::in_place_scope(|scope| {
-            scope.spawn(|_| {
-                computed = Some(compute_and_pack_state(
-                    params,
-                    planned_rows,
-                    shape,
-                    cur_state,
-                ));
+        let mut staged = output.split_staged().expect("staged output");
+        let (read_res, read_ns, w_res, w_ns) = std::thread::scope(|scope| {
+            let reader = next_rows.map(|nr| {
+                scope.spawn(|| {
+                    let started = Instant::now();
+                    let res = read_packed_batch_from_table(
+                        ms_ref.main_table(),
+                        params,
+                        nr,
+                        next_state,
+                        cached_shape,
+                        true,
+                    );
+                    (res, started.elapsed().as_nanos() as u64)
+                })
             });
-            if let Some(prev_batch) = prev {
-                let started = Instant::now();
-                match write_prev_batch(prev_batch, |b, i| output.write_staged(b, i)) {
-                    Ok(rec) => reclaimed = rec,
-                    Err(err) => write_err = Some(err),
-                }
-                write_ns = started.elapsed().as_nanos() as u64;
-            }
-            if write_err.is_none()
-                && let Some(next_rows) = next_rows
-            {
-                if let Some((slot, handles)) = reclaimed.take()
-                    && slot == next_slot
-                {
-                    handles.restore_into(next_state);
-                }
-                let started = Instant::now();
-                match read_packed_batch_from_table(
-                    ms_ref.main_table(),
-                    params,
-                    next_rows,
-                    next_state,
-                    cached_shape,
-                    false,
-                ) {
-                    Ok(s) => prefetched = s,
-                    Err(err) => read_err = Some(err),
-                }
-                prefetch_ns = started.elapsed().as_nanos() as u64;
-            }
+            let writer = prev.map(|prev_batch| {
+                scope.spawn(move || {
+                    let started = Instant::now();
+                    let res = write_prev_batch(prev_batch, |b, i| staged.write_staged(b, i));
+                    (res, started.elapsed().as_nanos() as u64)
+                })
+            });
+            computed = Some(compute_and_pack_state(
+                params,
+                planned_rows,
+                shape,
+                cur_state,
+            ));
+            let (r_res, r_ns) = match reader {
+                Some(handle) => handle.join().expect("applycal staged prefetch panicked"),
+                None => (Ok(None), 0),
+            };
+            let (w_res, w_ns) = match writer {
+                Some(handle) => handle.join().expect("applycal staged writer panicked"),
+                None => (Ok(None), 0),
+            };
+            (r_res, r_ns, w_res, w_ns)
         });
-        trace.write_ns += write_ns;
-        trace.read_ns += prefetch_ns;
-        if let Some(err) = write_err {
-            return Err(err);
-        }
-        if let Some(err) = read_err {
-            return Err(err);
-        }
+        trace.write_ns += w_ns;
+        trace.read_ns += read_ns;
+        reclaimed = w_res?;
+        prefetched = read_res?;
     } else if overlap_direct_read && let Some(next_rows) = next_rows {
         // Direct mode holds a separate lock-authorized read handle and has
         // verified disjoint `FLAG` row tiles (or does not write `FLAG`). Run
@@ -1080,7 +1220,9 @@ pub(super) fn execute_pipelined(
     } else {
         None
     };
-    let use_ring3 = overlap_direct && output.direct_read_table().is_some() && chunks.len() > 1;
+    let use_ring3_direct =
+        overlap_direct && output.direct_read_table().is_some() && chunks.len() > 1;
+    let use_ring3 = (overlap_read && chunks.len() > 1) || use_ring3_direct;
     let ring_len = if use_ring3 { 3 } else { 2 };
 
     let mut trace = PipelineTrace::default();
@@ -1102,7 +1244,7 @@ pub(super) fn execute_pipelined(
         let next_slot = (idx + 1) % ring_len;
         let next_rows = chunks.get(idx + 1).copied();
         if let Some(shape) = next_shape.take() {
-            let overlap_direct_now = use_ring3
+            let overlap_direct_now = use_ring3_direct
                 && next_rows.is_some_and(|nr| {
                     let prev_rows = idx.checked_sub(1).map(|p| chunks[p]);
                     let prev_packed = matches!(pending, Some(PendingBatch::Packed { .. }));
@@ -1137,7 +1279,7 @@ pub(super) fn execute_pipelined(
             }
             let handles = ReclaimHandles::from_batch(&computed.batch);
             trace.compute_ns += computed.compute_ns;
-            trace.updated_rows += planned_rows.len();
+            trace.updated_rows += computed.updated_rows;
             trace.flagged_rows += computed.flagged_rows;
             trace.flagged_samples += computed.flagged_samples;
             pending = Some(PendingBatch::Packed {
@@ -1262,6 +1404,7 @@ mod tests {
             has_weight_spectrum: false,
             has_sigma_spectrum: false,
             ms_path: "test.ms",
+            inline_unavailable: None,
         };
         assert_eq!(plan_uniform_shape(params), Some([4, 64]));
 

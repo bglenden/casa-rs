@@ -895,10 +895,13 @@ impl RowCalibration<'_, '_> {
             self.flush()?;
             polarization::apply_position_angle(
                 row,
+                cal_spw_id,
                 [&ant1, &ant2],
+                Some([&ant1, &ant2]),
                 &sampling_context,
                 &mut self.output,
                 self.forward_model,
+                self.geometry_cache.as_deref_mut(),
             )?;
             return Ok(());
         }

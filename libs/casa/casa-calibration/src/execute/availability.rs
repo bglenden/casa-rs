@@ -4,6 +4,67 @@
 use super::*;
 use staging::ApplyMutation;
 
+/// Sorted unavailable row indices handled inline during a single-pass applycal
+/// when `CORRECTED_DATA` is newly created from `DATA` across the entire MS.
+pub(super) struct InlineUnavailable {
+    sorted_rows: Vec<usize>,
+    pub(super) strict: bool,
+    pub(super) has_any_available: bool,
+}
+
+impl InlineUnavailable {
+    pub(super) fn new(rows: &[ApplyRowPlan], strict: bool, total_selected: usize) -> Self {
+        let mut sorted_rows: Vec<usize> = rows.iter().map(|row| row.row_index).collect();
+        sorted_rows.sort_unstable();
+        let has_any_available = sorted_rows.len() < total_selected;
+        Self {
+            sorted_rows,
+            strict,
+            has_any_available,
+        }
+    }
+
+    #[inline]
+    pub(super) fn contains(&self, row_index: usize) -> bool {
+        self.sorted_rows.binary_search(&row_index).is_ok()
+    }
+
+    /// Fast batch check: returns `false` in O(log U) whenever an ascending
+    /// batch's `[min, max]` row-index range contains no unavailable rows.
+    pub(super) fn batch_has_any(&self, planned_rows: &[ApplyRowPlan]) -> bool {
+        let (Some(first), Some(last)) = (planned_rows.first(), planned_rows.last()) else {
+            return false;
+        };
+        if self.sorted_rows.is_empty() {
+            return false;
+        }
+        let ascending = planned_rows
+            .windows(2)
+            .all(|pair| pair[0].row_index <= pair[1].row_index);
+        if ascending {
+            let start = self.sorted_rows.partition_point(|&r| r < first.row_index);
+            if start >= self.sorted_rows.len() || self.sorted_rows[start] > last.row_index {
+                return false;
+            }
+            let mut cursor = start;
+            for row in planned_rows {
+                while cursor < self.sorted_rows.len() && self.sorted_rows[cursor] < row.row_index {
+                    cursor += 1;
+                }
+                if cursor >= self.sorted_rows.len() {
+                    return false;
+                }
+                if self.sorted_rows[cursor] == row.row_index {
+                    return true;
+                }
+            }
+            false
+        } else {
+            planned_rows.iter().any(|row| self.contains(row.row_index))
+        }
+    }
+}
+
 pub(super) fn available(row: &ApplyRowPlan, plan: &ApplyPlan) -> bool {
     plan.calibration_tables
         .iter()
@@ -50,7 +111,32 @@ pub(super) fn execute(
         .cloned()
         .collect::<Vec<_>>();
     if unavailable.is_empty() {
-        return execute_apply_available(ms, plan, input, tracer, &mut mutation, tool, None);
+        return execute_apply_available(ms, plan, input, tracer, &mut mutation, tool, None, None);
+    }
+    // When newly creating `CORRECTED_DATA` across the entire MS from `DATA`
+    // (full channels, non-tool, disk-backed), stream unavailable rows as
+    // `DATA` passthrough (+ inline strict flagging, preserving existing
+    // `WEIGHT`/`WEIGHT_SPECTRUM`) in a single pass so `full_overwrite` stays
+    // true and avoids a full on-disk `DATA -> CORRECTED_DATA` pre-clone.
+    let single_pass_passthrough = tool.is_none()
+        && !input.use_row_cache
+        && !crate::model_columns::has_column(ms, VisibilityDataColumn::CorrectedData)
+        && plan.apply_mode.writes_corrected_data()
+        && input.observed_column == VisibilityDataColumn::Data.name()
+        && plan.selected_rows.len() == ms.row_count()
+        && plan.channel_selections.is_empty();
+    if single_pass_passthrough {
+        let inline = InlineUnavailable::new(&unavailable, strict, plan.selected_rows.len());
+        return execute_apply_available(
+            ms,
+            plan,
+            input,
+            tracer,
+            &mut mutation,
+            None,
+            None,
+            Some(&inline),
+        );
     }
     let mut usable = plan.clone();
     usable.selected_rows.retain(|row| available(row, &plan));
@@ -59,7 +145,7 @@ pub(super) fn execute(
     // An empty mutation still initializes a newly requested CORRECTED_DATA
     // from DATA, as CASA's open(addcorr=True) does before checking availability.
     let (mut report, mut trace) =
-        execute_apply_available(ms, usable, input, None, &mut mutation, tool, None)?;
+        execute_apply_available(ms, usable, input, None, &mut mutation, tool, None, None)?;
     let flag_start = Instant::now();
     if strict {
         let (samples, rows) = flag_unavailable(ms, &plan, &unavailable, &mut mutation)?;
@@ -137,6 +223,7 @@ pub(super) fn execute_strict_tool(
                 &mut ApplyMutation::Direct(Some(lock)),
                 Some(&mut *tool),
                 Some(&chain),
+                None,
             )?;
         }
     }
@@ -183,6 +270,201 @@ pub(super) fn buffer_ordered_rows(
     Ok(ordered)
 }
 
+/// Apply inline passthrough/strict-flag semantics to one unavailable row on the
+/// unpacked `calculate()` fallback path.
+pub(super) fn passthrough_unavailable_row(
+    data: ArrayValue,
+    original_flags: Option<ArrayValue>,
+    preserved_weight: Option<ArrayValue>,
+    preserved_weight_spectrum: Option<ArrayValue>,
+    strict: bool,
+) -> Result<(ExecutionRowResult, Option<ArrayValue>), ApplyExecutionError> {
+    let (updated_flags, unchanged_flags, newly_flagged_samples, row_became_fully_flagged) =
+        if strict {
+            match original_flags {
+                Some(ArrayValue::Bool(mut flags)) => {
+                    let mut changed = 0usize;
+                    for flag in &mut flags {
+                        if !*flag {
+                            changed += 1;
+                            *flag = true;
+                        }
+                    }
+                    let full = changed > 0 && flags.iter().all(|&f| f);
+                    (Some(ArrayValue::Bool(flags)), None, changed, full)
+                }
+                Some(other) => {
+                    return Err(ApplyExecutionError::UnsupportedParameterShape {
+                        path: "<measurement-set FLAG>".into(),
+                        shape: other.shape().to_vec(),
+                    });
+                }
+                None => (None, None, 0, false),
+            }
+        } else {
+            (None, original_flags, 0, false)
+        };
+    Ok((
+        ExecutionRowResult {
+            corrected_data: data,
+            updated_flags,
+            updated_weight: preserved_weight,
+            updated_weight_spectrum: preserved_weight_spectrum,
+            newly_flagged_samples,
+            row_became_fully_flagged,
+        },
+        unchanged_flags,
+    ))
+}
+
+fn max_flag_elements(
+    ms: &MeasurementSet,
+    rows: &[ApplyRowPlan],
+    cancellation: Option<&Cancellation>,
+    table_error: impl Fn(TableError) -> ApplyExecutionError,
+) -> Result<usize, ApplyExecutionError> {
+    if let Some(hist) = ms
+        .main_table()
+        .tiled_2d_shape_histogram("FLAG")
+        .map_err(&table_error)?
+    {
+        return Ok(hist
+            .iter()
+            .map(|([corr, chan], _)| corr.saturating_mul(*chan))
+            .max()
+            .unwrap_or(0));
+    }
+    let column = ms
+        .main_table()
+        .column_accessor("FLAG")
+        .map_err(&table_error)?;
+    let mut maximum = 0usize;
+    for chunk in rows.chunks(8192) {
+        staging::check(cancellation)?;
+        let indices: Vec<usize> = chunk.iter().map(|row| row.row_index).collect();
+        let shapes = column
+            .array_shapes_uncached(&indices)
+            .map_err(&table_error)?;
+        for shape in shapes {
+            let shape = shape.ok_or_else(|| ApplyExecutionError::UnsupportedParameterShape {
+                path: "<measurement-set FLAG>".into(),
+                shape: vec![],
+            })?;
+            if shape.len() != 2 {
+                return Err(ApplyExecutionError::UnsupportedParameterShape {
+                    path: "<measurement-set FLAG>".into(),
+                    shape,
+                });
+            }
+            maximum = maximum.max(shape[0].saturating_mul(shape[1]));
+        }
+    }
+    Ok(maximum)
+}
+
+#[inline]
+fn count_set_bits(row_slice: &[u8], cell_elems: usize) -> usize {
+    let full = cell_elems / 8;
+    let rem = cell_elems % 8;
+    let mut ones = 0usize;
+    let (chunks, tail) = row_slice[..full].as_chunks::<8>();
+    for chunk in chunks {
+        ones += u64::from_ne_bytes(*chunk).count_ones() as usize;
+    }
+    for &byte in tail {
+        ones += byte.count_ones() as usize;
+    }
+    if rem != 0 {
+        let mask = (1u8 << rem) - 1;
+        ones += (row_slice[full] & mask).count_ones() as usize;
+    }
+    ones
+}
+
+fn flag_unavailable_packed_batch(
+    packed: casa_tables::PackedBoolBits2D,
+    plan: &ApplyPlan,
+    batch: &[ApplyRowPlan],
+) -> Result<(MeasurementSetMutationColumnValues, usize, usize), ApplyExecutionError> {
+    let [n_corr, n_chan, n_rows] = packed.shape();
+    let cell_elems = n_corr.saturating_mul(n_chan);
+    let row_bytes = packed.row_bytes();
+    let has_chan_sel = batch
+        .iter()
+        .any(|row| plan.channel_selections.contains_key(&row.data_spw_id));
+    if !has_chan_sel {
+        let mut samples = 0usize;
+        let mut fully_flagged = 0usize;
+        for slot in 0..n_rows {
+            let row_changed = cell_elems - count_set_bits(packed.row(slot), cell_elems);
+            samples += row_changed;
+            fully_flagged += usize::from(row_changed > 0);
+        }
+        let values = if samples == 0 {
+            MeasurementSetMutationColumnValues::Unchanged
+        } else {
+            MeasurementSetMutationColumnValues::BoolConstant {
+                cell_shape: [n_corr, n_chan],
+                value: true,
+                row_count: n_rows,
+            }
+        };
+        return Ok((values, samples, fully_flagged));
+    }
+
+    let mut bytes = packed.into_bytes();
+    let mut samples = 0usize;
+    let mut fully_flagged = 0usize;
+    for (slot, row) in batch.iter().enumerate() {
+        let row_slice = &mut bytes[slot * row_bytes..(slot + 1) * row_bytes];
+        let mut changed = 0usize;
+        if let Some(selection) = plan.channel_selections.get(&row.data_spw_id) {
+            for &channel in &selection.indices {
+                if channel >= n_chan {
+                    return Err(ApplyExecutionError::UnsupportedParameterShape {
+                        path: "<measurement-set FLAG>".into(),
+                        shape: vec![n_corr, n_chan],
+                    });
+                }
+                let base = channel * n_corr;
+                for corr in 0..n_corr {
+                    let bit = base + corr;
+                    let byte = &mut row_slice[bit / 8];
+                    let mask = 1u8 << (bit % 8);
+                    if (*byte & mask) == 0 {
+                        *byte |= mask;
+                        changed += 1;
+                    }
+                }
+            }
+        } else {
+            changed = cell_elems - count_set_bits(row_slice, cell_elems);
+            if changed > 0 {
+                let full = cell_elems / 8;
+                row_slice[..full].fill(0xFF);
+                let rem = cell_elems % 8;
+                if rem != 0 {
+                    row_slice[full] |= (1u8 << rem) - 1;
+                }
+            }
+        }
+        samples += changed;
+        if changed > 0 && count_set_bits(row_slice, cell_elems) == cell_elems {
+            fully_flagged += 1;
+        }
+    }
+    let values = if samples == 0 {
+        MeasurementSetMutationColumnValues::Unchanged
+    } else {
+        MeasurementSetMutationColumnValues::BoolPackedGrid {
+            cell_shape: [n_corr, n_chan],
+            row_bytes,
+            bytes: Arc::new(bytes),
+        }
+    };
+    Ok((values, samples, fully_flagged))
+}
+
 fn flag_unavailable(
     ms: &mut MeasurementSet,
     plan: &ApplyPlan,
@@ -199,28 +481,7 @@ fn flag_unavailable(
             path: path.clone(),
             source: MsError::InvalidInput(source.to_string()),
         };
-    let mut maximum = 0;
-    for (index, row) in rows.iter().enumerate() {
-        if index % staging::CANCELLABLE_BATCH_ROWS == 0 {
-            staging::check(mutation.cancellation())?;
-        }
-        let shape = ms
-            .main_table()
-            .cell_accessor(row.row_index, "FLAG")
-            .and_then(|cell| cell.array_shape())
-            .map_err(table_error)?;
-        let shape = shape.ok_or_else(|| ApplyExecutionError::UnsupportedParameterShape {
-            path: "<measurement-set FLAG>".into(),
-            shape: vec![],
-        })?;
-        if shape.len() != 2 {
-            return Err(ApplyExecutionError::UnsupportedParameterShape {
-                path: "<measurement-set FLAG>".into(),
-                shape,
-            });
-        }
-        maximum = maximum.max(shape.iter().product::<usize>());
-    }
+    let maximum = max_flag_elements(ms, rows, mutation.cancellation(), table_error)?;
     let write_plan = MeasurementSetWritePlan::selected_row_mutation(
         rows.iter().map(|row| row.row_index).collect(),
         vec![MeasurementSetWriteColumnPlan {
@@ -240,6 +501,30 @@ fn flag_unavailable(
         for (batch_index, batch) in rows.chunks(writer.batch_rows()).enumerate() {
             writer.begin(batch_index)?;
             let indices = batch.iter().map(|row| row.row_index).collect::<Vec<_>>();
+            if uncached
+                && let Some(packed) = ms
+                    .main_table()
+                    .column_accessor("FLAG")
+                    .and_then(|column| column.read_packed_bool_bits_uncached(&indices))
+                    .map_err(table_error)?
+            {
+                let (values, batch_samples, batch_full) =
+                    flag_unavailable_packed_batch(packed, plan, batch)?;
+                samples += batch_samples;
+                fully_flagged += batch_full;
+                writer.write(
+                    ms,
+                    MeasurementSetMutationBatch {
+                        row_indices: indices,
+                        columns: vec![MeasurementSetMutationColumnBatch {
+                            name: "FLAG".into(),
+                            values,
+                        }],
+                    },
+                    batch_index,
+                )?;
+                continue;
+            }
             let values = ms
                 .main_table()
                 .column_accessor("FLAG")
@@ -252,6 +537,7 @@ fn flag_unavailable(
                 })
                 .map_err(table_error)?;
             let mut output = Vec::with_capacity(batch.len());
+            let mut batch_changed = 0usize;
             for (row, value) in batch.iter().zip(values) {
                 let value = required_prefetched_array(value, row.row_index, "FLAG", &path)?;
                 let ArrayValue::Bool(mut flags) = value else {
@@ -284,17 +570,23 @@ fn flag_unavailable(
                         *flag = true;
                     }
                 }
+                batch_changed += changed;
                 samples += changed;
                 fully_flagged += usize::from(changed > 0 && flags.iter().all(|flag| *flag));
                 output.push(ArrayValue::Bool(flags));
             }
+            let col_values = if batch_changed == 0 {
+                MeasurementSetMutationColumnValues::Unchanged
+            } else {
+                MeasurementSetMutationColumnValues::Arrays(output)
+            };
             writer.write(
                 ms,
                 MeasurementSetMutationBatch {
                     row_indices: indices,
                     columns: vec![MeasurementSetMutationColumnBatch {
                         name: "FLAG".into(),
-                        values: MeasurementSetMutationColumnValues::Arrays(output),
+                        values: col_values,
                     }],
                 },
                 batch_index,

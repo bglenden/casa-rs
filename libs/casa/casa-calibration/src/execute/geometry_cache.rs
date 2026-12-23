@@ -4,11 +4,11 @@ use super::*;
 
 pub(super) enum IonosphereAntennaSpectrum {
     Linear {
-        delay_cs: Vec<(f64, f64)>,
+        delay_cs: Vec<(f32, f32)>,
         rot_sc: Vec<(f32, f32)>,
     },
     Circular {
-        receptor_cs: Vec<[(f64, f64); 2]>,
+        receptor_cs: Vec<[(f32, f32); 2]>,
     },
 }
 
@@ -16,15 +16,36 @@ impl IonosphereAntennaSpectrum {
     fn byte_len(&self) -> usize {
         match self {
             Self::Linear { delay_cs, rot_sc } => {
-                delay_cs.len() * std::mem::size_of::<(f64, f64)>()
+                delay_cs.len() * std::mem::size_of::<(f32, f32)>()
                     + rot_sc.len() * std::mem::size_of::<(f32, f32)>()
             }
             Self::Circular { receptor_cs } => {
-                receptor_cs.len() * std::mem::size_of::<[(f64, f64); 2]>()
+                receptor_cs.len() * std::mem::size_of::<[(f32, f32); 2]>()
             }
         }
     }
 }
+
+pub(super) struct PositionAngleAntennaSpectrum {
+    pub(super) sc: Vec<(f32, f32)>,
+    pub(super) flagged: Vec<bool>,
+    pub(super) all_valid: bool,
+}
+
+impl PositionAngleAntennaSpectrum {
+    fn byte_len(&self) -> usize {
+        self.sc.len() * std::mem::size_of::<(f32, f32)>() + self.flagged.len()
+    }
+}
+
+pub(super) struct CachedPositionAngleSpectrum {
+    source: Arc<CalibrationGrid>,
+    spectrum: Arc<PositionAngleAntennaSpectrum>,
+}
+
+/// `(grid_ptr, data_spw_id, cal_spw_id, nchan, mode_bits, data_freq_lo_bits, data_freq_hi_bits)`
+/// where `mode_bits` packs `forward` (bit 0) and `linear_freq` (bit 1).
+pub(super) type PositionAngleSpectrumKey = (usize, i32, i32, usize, u8, u64, u64);
 
 /// `(table_ptr, data_spw_id, field_id, antenna, time_bits, mode_bits, tec_bits, height_bits)`
 /// where `mode_bits` packs `forward` (bit 0) and `circular` (bit 1).
@@ -54,6 +75,8 @@ pub(crate) struct RowGeometryCache {
     pub(super) parallactic_angles: HashMap<(u64, i32, i32, i32, i32), f64>,
     pub(super) ionosphere_fields: HashMap<(u64, i32, i32, u64), f64>,
     pub(super) ionosphere_spectra: HashMap<IonosphereSpectrumKey, Arc<IonosphereAntennaSpectrum>>,
+    pub(super) position_angle_spectra:
+        HashMap<PositionAngleSpectrumKey, CachedPositionAngleSpectrum>,
 }
 
 // Bounded per-worker caches: cover a full active timestamp across antennas and
@@ -390,6 +413,34 @@ impl RowGeometryCache {
         }
         self.ionosphere_spectra.insert(key, Arc::clone(&spec));
         Ok(spec)
+    }
+
+    pub(super) fn position_angle_spectrum<E>(
+        &mut self,
+        key: PositionAngleSpectrumKey,
+        source: &Arc<CalibrationGrid>,
+        compute: impl FnOnce() -> Result<PositionAngleAntennaSpectrum, E>,
+    ) -> Result<Arc<PositionAngleAntennaSpectrum>, E> {
+        if let Some(entry) = self.position_angle_spectra.get(&key)
+            && Arc::ptr_eq(&entry.source, source)
+        {
+            return Ok(Arc::clone(&entry.spectrum));
+        }
+        let spectrum = Arc::new(compute()?);
+        let entry_bytes = spectrum.byte_len().max(1);
+        let cap = (BOUNDED_IONOSPHERE_SPECTRUM_MAX_BYTES / entry_bytes)
+            .clamp(256, BOUNDED_IONOSPHERE_SPECTRUM_CAP);
+        if self.position_angle_spectra.len() >= cap {
+            self.position_angle_spectra.clear();
+        }
+        self.position_angle_spectra.insert(
+            key,
+            CachedPositionAngleSpectrum {
+                source: Arc::clone(source),
+                spectrum: Arc::clone(&spectrum),
+            },
+        );
+        Ok(spectrum)
     }
 }
 

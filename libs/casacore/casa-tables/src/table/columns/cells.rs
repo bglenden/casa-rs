@@ -155,6 +155,91 @@ impl<'a> TableColumn<'a> {
             .read_packed_bool_bits_uncached(&self.column, row_indices)
     }
 
+    /// Read a uniform two-dimensional `Bool` column selection directly in
+    /// casacore's LSB-first packed bit layout, reusing `session`'s open file
+    /// handles and scratch buffer across repeated calls.
+    ///
+    /// Supports both separate `.tsm` files and casacore `MultiFile` containers.
+    /// Returns `Ok(None)` when the storage layout cannot be read packed.
+    ///
+    /// # Errors
+    /// A selected row is out of bounds or the storage read fails.
+    pub fn read_packed_bool_bits_uncached_with_session(
+        &self,
+        row_indices: &[usize],
+        session: &mut crate::TileReadSession,
+    ) -> Result<Option<PackedBoolBits2D>, TableError> {
+        for &row in row_indices {
+            self.table.require_row_index_without_loading_rows(row)?;
+        }
+        self.table
+            .inner
+            .read_packed_bool_bits_uncached_with_session(&self.column, row_indices, session)
+    }
+
+    /// Read a byte-aligned channel slice (`channel_start..channel_start + channel_count`)
+    /// of a uniform two-dimensional `Bool` column directly in casacore's LSB-first
+    /// packed bit layout, reusing `session`'s open file handles and scratch buffer.
+    ///
+    /// Returns `Ok(None)` when `(axis0 * channel_start) % 8 != 0`,
+    /// `(axis0 * channel_count) % 8 != 0`, `channel_count == 0`, the slice exceeds
+    /// the stored channel count, or the storage layout cannot be read packed.
+    ///
+    /// # Errors
+    /// A selected row is out of bounds or the storage read fails.
+    pub fn read_packed_bool_bits_channel_range_uncached_with_session(
+        &self,
+        row_indices: &[usize],
+        channel_start: usize,
+        channel_count: usize,
+        session: &mut crate::TileReadSession,
+    ) -> Result<Option<PackedBoolBits2D>, TableError> {
+        for &row in row_indices {
+            self.table.require_row_index_without_loading_rows(row)?;
+        }
+        self.table
+            .inner
+            .read_packed_bool_bits_channel_range_uncached_with_session(
+                &self.column,
+                row_indices,
+                channel_start,
+                channel_count,
+                session,
+            )
+    }
+
+    /// Fill a caller-owned byte buffer with a byte-aligned channel slice of a
+    /// uniform two-dimensional `Bool` column directly in casacore's LSB-first
+    /// packed bit layout, reusing `session`'s open file handles and scratch buffer.
+    ///
+    /// Returns `Ok(None)` when `destination.len()` does not match the packed byte
+    /// size or when the storage layout cannot be read packed.
+    ///
+    /// # Errors
+    /// A selected row is out of bounds or the storage read fails.
+    pub fn fill_packed_bool_bits_channel_range_uncached_with_session(
+        &self,
+        row_indices: &[usize],
+        channel_start: usize,
+        channel_count: usize,
+        destination: &mut [u8],
+        session: &mut crate::TileReadSession,
+    ) -> Result<Option<SelectedArray2DShape>, TableError> {
+        for &row in row_indices {
+            self.table.require_row_index_without_loading_rows(row)?;
+        }
+        self.table
+            .inner
+            .fill_packed_bool_bits_channel_range_uncached_with_session(
+                &self.column,
+                row_indices,
+                channel_start,
+                channel_count,
+                destination,
+                session,
+            )
+    }
+
     /// Read as in [`Self::packed_2d_cells_uncached`], but decode Complex32
     /// storage directly into a Complex64 result. Other supported element
     /// types retain their normal representation.

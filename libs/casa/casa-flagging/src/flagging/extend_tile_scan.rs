@@ -377,6 +377,9 @@ pub(super) fn try_apply_extend_tile_scan_impl(
                         }
                         let row_stride = st.n_corr * st.n_chan;
                         for &(row_slot, ev) in slice {
+                            if !block.any_flagged_in_row(row_slot) {
+                                continue;
+                            }
                             let base = ev.time_slot * row_stride;
                             for k in 0..st.n_chan {
                                 for c in 0..st.n_corr {

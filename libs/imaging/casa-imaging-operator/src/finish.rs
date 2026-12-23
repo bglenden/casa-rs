@@ -11,7 +11,7 @@ use crate::convolution::ImageCorrection;
 use crate::error::OperatorError;
 use crate::fft::PlaneFft;
 use crate::geometry::GridGeometry;
-use crate::half_plane::{RealPlaneFft, crop_real_into_slice, write_shifted_real};
+use crate::half_plane::{PairComponent, RealPlaneFft, crop_real_into_slice, write_shifted_real};
 use crate::operator::{
     MeasurementOperator, ModelImages, ModelPlane, ModelPlanePrescale, ModelPrescale, NormalImages,
     NormalPlane, plane_prescale,
@@ -58,12 +58,23 @@ struct FullModelTask<'a, 'm, T> {
     grid: &'a mut [Complex<T>],
 }
 
+enum HalfModelTarget<'a, T> {
+    Single {
+        gpol: usize,
+        half_grid: &'a mut [Complex<T>],
+    },
+    Pair {
+        gpol: usize,
+        half_grid_g: &'a mut [Complex<T>],
+        half_grid_p: &'a mut [Complex<T>],
+    },
+}
+
 struct HalfModelTask<'a, 'm, T> {
     plane: &'m ModelPlane,
     prescale: ModelPlanePrescale<'a>,
-    gpol: usize,
     term: usize,
-    half_grid: &'a mut [Complex<T>],
+    target: HalfModelTarget<'a, T>,
 }
 
 enum HalfPlaneScratch {
@@ -348,6 +359,7 @@ impl MeasurementOperator {
         let [width, height] = self.geometry().image().shape;
         let correct = job.mode != Mode::Weight || self.cf().corrects_weight_image();
         let magnitude = job.mode == Mode::Weight && self.cf().weight_image_magnitude();
+        let partner = self.polarization().conj_partner().unwrap_or([0, 1, 2, 3]);
         match scratch {
             HalfPlaneScratch::Direct => {
                 fft.fold_and_inverse(acc.block::<T>(job.plane_local, 0, job.term), halo_x, work)?;
@@ -361,19 +373,55 @@ impl MeasurementOperator {
                 for buf in pol_accum.iter_mut() {
                     buf.fill(0.0);
                 }
-                for gpol in 0..gpols {
-                    fft.fold_and_inverse(
-                        acc.block::<T>(job.plane_local, gpol, job.term),
-                        halo_x,
-                        work,
-                    )?;
-                    self.accumulate_gpol_half_plane(
-                        work,
-                        gpol,
-                        (pols, job.mode),
-                        correct,
-                        pol_accum,
-                    );
+                for (gpol, &partner_u8) in partner.iter().enumerate().take(gpols) {
+                    let p = usize::from(partner_u8);
+                    if p == gpol {
+                        let active = self.active_single_coeffs(pols, gpol, job.mode);
+                        if active.is_empty() {
+                            continue;
+                        }
+                        fft.fold_and_inverse(
+                            acc.block::<T>(job.plane_local, gpol, job.term),
+                            halo_x,
+                            work,
+                        )?;
+                        self.accumulate_active_half_plane(work, &active, correct, pol_accum);
+                    } else if gpol < p {
+                        let plus_active = self.active_pair_coeffs(pols, gpol, job.mode, false);
+                        let minus_active = self.active_pair_coeffs(pols, gpol, job.mode, true);
+                        let block_g = acc.block::<T>(job.plane_local, gpol, job.term);
+                        let block_p = acc.block::<T>(job.plane_local, p, job.term);
+                        if !plus_active.is_empty() {
+                            fft.fold_pair_and_inverse(
+                                block_g,
+                                block_p,
+                                halo_x,
+                                PairComponent::Plus,
+                                work,
+                            )?;
+                            self.accumulate_active_half_plane(
+                                work,
+                                &plus_active,
+                                correct,
+                                pol_accum,
+                            );
+                        }
+                        if !minus_active.is_empty() {
+                            fft.fold_pair_and_inverse(
+                                block_g,
+                                block_p,
+                                halo_x,
+                                PairComponent::Minus,
+                                work,
+                            )?;
+                            self.accumulate_active_half_plane(
+                                work,
+                                &minus_active,
+                                correct,
+                                pol_accum,
+                            );
+                        }
+                    }
                 }
                 Ok(pol_accum
                     .iter()
@@ -381,19 +429,53 @@ impl MeasurementOperator {
                     .collect())
             }
             HalfPlaneScratch::ByGridPol(gpol_images) => {
-                for (gpol, image) in gpol_images.iter_mut().enumerate() {
-                    fft.fold_and_inverse(
-                        acc.block::<T>(job.plane_local, gpol, job.term),
-                        halo_x,
-                        work,
-                    )?;
-                    crop_real_into_slice(
-                        self.geometry(),
-                        self.cf().image_correction(),
-                        work,
-                        correct,
-                        image,
-                    );
+                for (gpol, &partner_u8) in partner.iter().enumerate().take(gpols) {
+                    let p = usize::from(partner_u8);
+                    if p == gpol {
+                        fft.fold_and_inverse(
+                            acc.block::<T>(job.plane_local, gpol, job.term),
+                            halo_x,
+                            work,
+                        )?;
+                        crop_real_into_slice(
+                            self.geometry(),
+                            self.cf().image_correction(),
+                            work,
+                            correct,
+                            &mut gpol_images[gpol],
+                        );
+                    } else if gpol < p {
+                        let block_g = acc.block::<T>(job.plane_local, gpol, job.term);
+                        let block_p = acc.block::<T>(job.plane_local, p, job.term);
+                        fft.fold_pair_and_inverse(
+                            block_g,
+                            block_p,
+                            halo_x,
+                            PairComponent::Plus,
+                            work,
+                        )?;
+                        crop_real_into_slice(
+                            self.geometry(),
+                            self.cf().image_correction(),
+                            work,
+                            correct,
+                            &mut gpol_images[gpol],
+                        );
+                        fft.fold_pair_and_inverse(
+                            block_g,
+                            block_p,
+                            halo_x,
+                            PairComponent::Minus,
+                            work,
+                        )?;
+                        crop_real_into_slice(
+                            self.geometry(),
+                            self.cf().image_correction(),
+                            work,
+                            correct,
+                            &mut gpol_images[p],
+                        );
+                    }
                 }
                 Ok((0..pols)
                     .map(|pol| self.requested_real_image(pol, gpol_images, job.mode))
@@ -452,14 +534,7 @@ impl MeasurementOperator {
         outputs
     }
 
-    fn accumulate_gpol_half_plane<T: GridScalar>(
-        &self,
-        spectrum: &[Complex<T>],
-        gpol: usize,
-        (pols, mode): (usize, Mode),
-        correct: bool,
-        pol_accum: &mut [Vec<f64>],
-    ) {
+    fn active_single_coeffs(&self, pols: usize, gpol: usize, mode: Mode) -> Vec<(usize, f64)> {
         let mut active = Vec::with_capacity(pols);
         for pol in 0..pols {
             let coeff = self.pol_real_coeff(pol, gpol, mode);
@@ -467,6 +542,41 @@ impl MeasurementOperator {
                 active.push((pol, coeff));
             }
         }
+        active
+    }
+
+    fn active_pair_coeffs(
+        &self,
+        pols: usize,
+        gpol: usize,
+        mode: Mode,
+        minus: bool,
+    ) -> Vec<(usize, f64)> {
+        let mut active = Vec::with_capacity(pols);
+        for pol in 0..pols {
+            let coeff = match mode {
+                Mode::Data => self.polarization().to_requested(pol, gpol),
+                Mode::Psf | Mode::Weight => self.polarization().to_requested_psf(pol, gpol),
+            };
+            let weight = if minus {
+                -2.0 * coeff.im
+            } else {
+                2.0 * coeff.re
+            };
+            if weight != 0.0 {
+                active.push((pol, weight));
+            }
+        }
+        active
+    }
+
+    fn accumulate_active_half_plane<T: GridScalar>(
+        &self,
+        spectrum: &[Complex<T>],
+        active: &[(usize, f64)],
+        correct: bool,
+        pol_accum: &mut [Vec<f64>],
+    ) {
         if active.is_empty() {
             return;
         }
@@ -489,7 +599,7 @@ impl MeasurementOperator {
                 let raw = if (l & 1) == 0 { cell.re } else { cell.im }.into_f64();
                 let factor = if correct { correction.at(gx, gy) } else { 1.0 };
                 let cropped = raw * factor;
-                for &(pol, coeff) in &active {
+                for &(pol, coeff) in active {
                     pol_accum[pol][dst_row_offset + x] += coeff * cropped;
                 }
             }
@@ -625,6 +735,7 @@ impl MeasurementOperator {
         for (index, plane) in model.planes.iter().enumerate() {
             let factor = plane_prescale(prescale, index, grid_pols);
             self.validate_plane_inputs(plane, factor)?;
+            self.validate_half_plane_prescale(factor)?;
         }
         let mut grids = self.empty_model_grids_half_plane(crate::accumulator::PlaneRange::new(
             model.first_plane,
@@ -668,6 +779,7 @@ impl MeasurementOperator {
         runner: &impl TaskRunner,
     ) -> Result<(), OperatorError> {
         let grid_pols = self.polarization().grid_pols();
+        let partner = self.polarization().conj_partner().unwrap_or([0, 1, 2, 3]);
         let shape = self.geometry().grid_shape();
         let measured = self.measured_fft();
         let per_plane = grid_pols * terms * block_cells;
@@ -676,34 +788,55 @@ impl MeasurementOperator {
         for (index, plane_cells) in cells.chunks_exact_mut(per_plane).enumerate() {
             let plane = &model.planes[index];
             let factor = plane_prescale(prescale, index, grid_pols);
-            for (block_index, half_grid) in plane_cells.chunks_exact_mut(block_cells).enumerate() {
-                tasks.push(HalfModelTask {
-                    plane,
-                    prescale: factor,
-                    gpol: block_index / terms,
-                    term: block_index % terms,
-                    half_grid,
-                });
+            let mut blocks: Vec<Option<&mut [Complex<T>]>> = plane_cells
+                .chunks_exact_mut(block_cells)
+                .map(Some)
+                .collect();
+            for term in 0..terms {
+                for gpol in 0..grid_pols {
+                    let p = usize::from(partner[gpol]);
+                    if p == gpol {
+                        let half_grid = blocks[gpol * terms + term]
+                            .take()
+                            .expect("single half-plane model block");
+                        tasks.push(HalfModelTask {
+                            plane,
+                            prescale: factor,
+                            term,
+                            target: HalfModelTarget::Single { gpol, half_grid },
+                        });
+                    } else if gpol < p {
+                        let half_grid_g = blocks[gpol * terms + term]
+                            .take()
+                            .expect("pair g half-plane model block");
+                        let half_grid_p = blocks[p * terms + term]
+                            .take()
+                            .expect("pair p half-plane model block");
+                        tasks.push(HalfModelTask {
+                            plane,
+                            prescale: factor,
+                            term,
+                            target: HalfModelTarget::Pair {
+                                gpol,
+                                half_grid_g,
+                                half_grid_p,
+                            },
+                        });
+                    }
+                }
             }
         }
         let lane_count = runner.parallelism().min(tasks.len()).max(1);
         let fft_threads = fft_threads_for_blocks(shape, runner.parallelism(), lane_count);
         if runner.parallelism() <= 1 || tasks.len() <= 1 {
-            let mut fft = RealPlaneFft::<T>::with_threads(shape, measured, fft_threads)?;
-            let mut work = vec![Complex::<T>::default(); fft.spectrum_len()];
-            for task in tasks {
-                self.fill_half_model_block(
-                    &mut fft,
-                    &mut work,
-                    task.plane,
-                    task.prescale,
-                    correction,
-                    (task.gpol, task.term),
-                    task.half_grid,
-                    halo_x,
-                )?;
-            }
-            return Ok(());
+            return self.run_half_model_lane(
+                shape,
+                measured,
+                fft_threads,
+                correction,
+                halo_x,
+                &mut tasks,
+            );
         }
         let chunk_size = tasks.len().div_ceil(lane_count);
         let mut iter = tasks.into_iter();
@@ -712,22 +845,64 @@ impl MeasurementOperator {
             .filter(|batch: &Vec<_>| !batch.is_empty())
             .collect();
         runner.run_mut(&mut lanes, |_, batch| {
-            let mut fft = RealPlaneFft::<T>::with_threads(shape, measured, fft_threads)?;
-            let mut work = vec![Complex::<T>::default(); fft.spectrum_len()];
-            for task in batch.iter_mut() {
-                self.fill_half_model_block(
-                    &mut fft,
-                    &mut work,
-                    task.plane,
-                    task.prescale,
-                    correction,
-                    (task.gpol, task.term),
-                    task.half_grid,
-                    halo_x,
-                )?;
-            }
-            Ok(())
+            self.run_half_model_lane(shape, measured, fft_threads, correction, halo_x, batch)
         })
+    }
+
+    fn run_half_model_lane<T: GridScalar>(
+        &self,
+        shape: [usize; 2],
+        measured: bool,
+        fft_threads: usize,
+        correction: &ImageCorrection,
+        halo_x: usize,
+        batch: &mut [HalfModelTask<'_, '_, T>],
+    ) -> Result<(), OperatorError> {
+        let mut fft = RealPlaneFft::<T>::with_threads(shape, measured, fft_threads)?;
+        let mut work = vec![Complex::<T>::default(); fft.spectrum_len()];
+        let has_pair = batch
+            .iter()
+            .any(|task| matches!(task.target, HalfModelTarget::Pair { .. }));
+        let mut work_im = if has_pair {
+            vec![Complex::<T>::default(); fft.spectrum_len()]
+        } else {
+            Vec::new()
+        };
+        for task in batch.iter_mut() {
+            match &mut task.target {
+                HalfModelTarget::Single { gpol, half_grid } => {
+                    self.fill_half_model_block(
+                        &mut fft,
+                        &mut work,
+                        task.plane,
+                        task.prescale,
+                        correction,
+                        (*gpol, task.term),
+                        half_grid,
+                        halo_x,
+                    )?;
+                }
+                HalfModelTarget::Pair {
+                    gpol,
+                    half_grid_g,
+                    half_grid_p,
+                } => {
+                    self.fill_half_model_pair(
+                        &mut fft,
+                        &mut work,
+                        &mut work_im,
+                        task.plane,
+                        task.prescale,
+                        correction,
+                        (*gpol, task.term),
+                        half_grid_g,
+                        half_grid_p,
+                        halo_x,
+                    )?;
+                }
+            }
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -814,6 +989,64 @@ impl MeasurementOperator {
             }
         }
         fft.forward_into_half_plane(work, half_grid, halo_x)?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fill_half_model_pair<T: GridScalar>(
+        &self,
+        fft: &mut RealPlaneFft<T>,
+        work_re: &mut [Complex<T>],
+        work_im: &mut [Complex<T>],
+        plane: &ModelPlane,
+        prescale: ModelPlanePrescale<'_>,
+        correction: &ImageCorrection,
+        (gpol, term): (usize, usize),
+        half_grid_g: &mut [Complex<T>],
+        half_grid_p: &mut [Complex<T>],
+        halo_x: usize,
+    ) -> Result<(), OperatorError> {
+        let shape = self.geometry().grid_shape();
+        let [ix, iy] = self.geometry().image_origin();
+        let image_shape = self.geometry().image().shape;
+        let requested = self.polarization().requested().len();
+        let factor = match prescale {
+            ModelPlanePrescale::Shared(factor) => factor,
+            ModelPlanePrescale::ByGridPol(factors) => Some(&factors[gpol]),
+        };
+        work_re.fill(Complex::default());
+        work_im.fill(Complex::default());
+        for y in 0..image_shape[1] {
+            for x in 0..image_shape[0] {
+                let mut value_re = 0.0_f64;
+                let mut value_im = 0.0_f64;
+                for pol in 0..requested {
+                    let coefficient = self.polarization().from_requested(gpol, pol);
+                    if coefficient != Complex64::default() {
+                        let sample = f64::from(plane.images[term * requested + pol][(y, x)]);
+                        value_re += coefficient.re * sample;
+                        value_im += coefficient.im * sample;
+                    }
+                }
+                let scale = factor.map_or(1.0, |f| f64::from(f[(y, x)]))
+                    * correction.model_at(ix + x, iy + y);
+                write_shifted_real(
+                    shape,
+                    work_re,
+                    ix + x,
+                    iy + y,
+                    T::from_f64(value_re * scale),
+                );
+                write_shifted_real(
+                    shape,
+                    work_im,
+                    ix + x,
+                    iy + y,
+                    T::from_f64(value_im * scale),
+                );
+            }
+        }
+        fft.forward_pair_into_half_plane(work_re, work_im, half_grid_g, half_grid_p, halo_x)?;
         Ok(())
     }
 }

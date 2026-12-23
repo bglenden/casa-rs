@@ -105,10 +105,137 @@ pub(super) fn is_streamable_column(
     }
 }
 
+/// Backing storage for packed `[corr, chan, row]` flags in PlotMS streaming:
+/// 1-bit packed (`PackedBoolBits2D`, 8× less RAM) or `ArrayD<bool>` fallback.
+pub(super) enum PackedFlags {
+    Bits(casa_tables::PackedBoolBits2D),
+    Bool(ArrayD<bool>),
+}
+
+/// Borrowed flag view for one row (`n_corr * n_chan` samples in `[corr, chan]`
+/// Fortran order).
+#[derive(Clone, Copy)]
+pub(super) enum RowFlags<'a> {
+    Bits(&'a [u8]),
+    Bool(&'a [bool]),
+}
+
+impl PackedFlags {
+    pub(super) fn read_with_session(
+        table: &casa_tables::Table,
+        rows: &[usize],
+        expected_shape: [usize; 3],
+        expected_strides: [isize; 3],
+        session: &mut casa_tables::TileReadSession,
+    ) -> Result<Option<Self>, String> {
+        let col = table.column_accessor("FLAG").map_err(|e| e.to_string())?;
+        if let Some(bits) = col
+            .read_packed_bool_bits_uncached_with_session(rows, session)
+            .map_err(|e| e.to_string())?
+            && bits.shape() == expected_shape
+        {
+            return Ok(Some(Self::Bits(bits)));
+        }
+        match col
+            .packed_2d_cells_uncached(rows)
+            .map_err(|e| e.to_string())?
+        {
+            Some(ArrayValue::Bool(flags))
+                if flags.shape() == expected_shape
+                    && flags.strides() == expected_strides
+                    && flags.as_slice_memory_order().is_some() =>
+            {
+                Ok(Some(Self::Bool(flags)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    #[inline]
+    pub(super) fn is_flagged(&self, r_idx: usize, corr: usize, chan: usize) -> bool {
+        match self {
+            Self::Bits(bits) => bits.is_flagged(r_idx, corr, chan),
+            Self::Bool(arr) => {
+                let s = arr.shape();
+                arr.as_slice_memory_order().expect("checked layout")
+                    [(r_idx * s[1] + chan) * s[0] + corr]
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn row_flags(&self, r_idx: usize) -> RowFlags<'_> {
+        match self {
+            Self::Bits(bits) => RowFlags::Bits(bits.row(r_idx)),
+            Self::Bool(arr) => {
+                let s = arr.shape();
+                let stride = s[0] * s[1];
+                let slice = arr.as_slice_memory_order().expect("checked layout");
+                RowFlags::Bool(&slice[r_idx * stride..(r_idx + 1) * stride])
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn unpack_row_into<'a>(
+        &'a self,
+        r_idx: usize,
+        scratch: &'a mut Vec<bool>,
+    ) -> &'a [bool] {
+        match self {
+            Self::Bits(bits) => {
+                let len = bits.axis0_count() * bits.channel_count();
+                scratch.resize(len, false);
+                bits.unpack_row_into(r_idx, &mut scratch[..len]);
+                &scratch[..len]
+            }
+            Self::Bool(arr) => {
+                let s = arr.shape();
+                let stride = s[0] * s[1];
+                let slice = arr.as_slice_memory_order().expect("checked layout");
+                &slice[r_idx * stride..(r_idx + 1) * stride]
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn any_clear_in_row(&self, r_idx: usize) -> bool {
+        match self {
+            Self::Bits(bits) => bits.any_clear_in_row(r_idx),
+            Self::Bool(arr) => {
+                let s = arr.shape();
+                let stride = s[0] * s[1];
+                let slice = arr.as_slice_memory_order().expect("checked layout");
+                slice[r_idx * stride..(r_idx + 1) * stride]
+                    .iter()
+                    .any(|&f| !f)
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn any_clear_in_chan_range(&self, r_idx: usize, range: Range<usize>) -> bool {
+        match self {
+            Self::Bits(bits) => bits.any_clear_in_chan_range(r_idx, range),
+            Self::Bool(arr) => {
+                let s = arr.shape();
+                let (n_corr, n_chan) = (s[0], s[1]);
+                let end = range.end.min(n_chan);
+                let start = range.start.min(end);
+                let base = r_idx * n_corr * n_chan;
+                let slice = arr.as_slice_memory_order().expect("checked layout");
+                slice[base + start * n_corr..base + end * n_corr]
+                    .iter()
+                    .any(|&f| !f)
+            }
+        }
+    }
+}
+
 pub(super) struct PackedVis {
     pub(super) data: ArrayD<Complex32>,
     pub(super) model: Option<ArrayD<Complex32>>,
-    pub(super) flags: ArrayD<bool>,
+    pub(super) flags: PackedFlags,
     pub(super) weight_spectrum: Option<ArrayD<f32>>,
     pub(super) sigma_spectrum: Option<ArrayD<f32>>,
     pub(super) weights: Packed1D,
@@ -232,6 +359,7 @@ impl BlockVis {
         rows: &[usize],
         n_corr: usize,
         n_chan: usize,
+        flag_session: &mut casa_tables::TileReadSession,
     ) -> Result<Self, String> {
         let table = ms.main_table();
         let expected_shape = [n_corr, n_chan, rows.len()];
@@ -244,7 +372,15 @@ impl BlockVis {
         };
         let (data_res, flag_res, model_res, wspec_res, sspec_res) = if rows.len() >= 128 {
             std::thread::scope(|s| {
-                let h_flag = s.spawn(|| read_col("FLAG"));
+                let h_flag = s.spawn(|| {
+                    PackedFlags::read_with_session(
+                        table,
+                        rows,
+                        expected_shape,
+                        expected_strides,
+                        flag_session,
+                    )
+                });
                 let h_model = cols.model.map(|col| s.spawn(move || read_col(col)));
                 let h_wspec = cols
                     .has_weight_spectrum
@@ -264,26 +400,27 @@ impl BlockVis {
         } else {
             (
                 read_col(cols.data),
-                read_col("FLAG"),
+                PackedFlags::read_with_session(
+                    table,
+                    rows,
+                    expected_shape,
+                    expected_strides,
+                    flag_session,
+                ),
                 cols.model.map(read_col),
                 cols.has_weight_spectrum
                     .then(|| read_col("WEIGHT_SPECTRUM")),
                 cols.has_sigma_spectrum.then(|| read_col("SIGMA_SPECTRUM")),
             )
         };
-        let (Some(ArrayValue::Complex32(data)), Some(ArrayValue::Bool(flags))) =
-            (data_res?, flag_res?)
-        else {
+        let (Some(ArrayValue::Complex32(data)), Some(flags)) = (data_res?, flag_res?) else {
             return Ok(Self::Fallback {
                 rows: rows.to_vec(),
             });
         };
         let valid_layout = data.shape() == expected_shape
-            && flags.shape() == expected_shape
             && data.strides() == expected_strides
-            && flags.strides() == expected_strides
-            && data.as_slice_memory_order().is_some()
-            && flags.as_slice_memory_order().is_some();
+            && data.as_slice_memory_order().is_some();
         if !valid_layout {
             return Ok(Self::Fallback {
                 rows: rows.to_vec(),

@@ -23,7 +23,7 @@ static inline void build_spread_state(Sample s, thread const float2 *values,
         }
         if (any) {
             st.carried[used] = conj_val ? cconj(sum) : sum;
-            st.gpol[used] = routes.gpol[r];
+            st.gpol[used] = mapped_gpol(p, routes.gpol[r], conj_val);
             st.mueller[used] = routes.mueller[r];
             used += 1;
         }
@@ -296,7 +296,7 @@ static inline void spread_single_values(Sample s, Table t, thread const float2 *
         }
         if (any) {
             carried[used] = conj_val ? cconj(sum) : sum;
-            gpols_arr[used] = routes.gpol[r];
+            gpols_arr[used] = mapped_gpol(p, routes.gpol[r], conj_val);
             muellers[used] = routes.mueller[r];
             used += 1;
         }
@@ -687,7 +687,7 @@ kernel void spread_single_data_psf(device const Sample *samples [[buffer(0)]],
         if (any) {
             carried_data[used] = conj_val ? cconj(data_sum) : data_sum;
             carried_psf[used] = psf_sum;
-            gpols_arr[used] = routes.gpol[r];
+            gpols_arr[used] = mapped_gpol(p, routes.gpol[r], conj_val);
             used += 1;
         }
     }
@@ -849,7 +849,7 @@ kernel void spread_single_dense_data_psf(device const Sample *samples [[buffer(0
         if (any) {
             carried_data[used] = conj_val ? cconj(data_sum) : data_sum;
             carried_psf[used] = psf_sum;
-            gpols_arr[used] = routes.gpol[r];
+            gpols_arr[used] = mapped_gpol(p, routes.gpol[r], conj_val);
             muellers[used] = routes.mueller[r];
             used += 1;
         }
@@ -1121,7 +1121,7 @@ kernel void spread_simd_data_psf(device const Sample *samples [[buffer(0)]],
             if (any) {
                 st->carried_data[used] = conj_val ? cconj(data_sum) : data_sum;
                 st->carried_psf[used] = psf_sum;
-                st->gpol[used] = routes.gpol[r];
+                st->gpol[used] = mapped_gpol(p, routes.gpol[r], conj_val);
                 st->mueller[used] = routes.mueller[r];
                 used += 1;
             }

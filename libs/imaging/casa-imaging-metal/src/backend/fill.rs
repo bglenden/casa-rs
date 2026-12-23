@@ -1020,6 +1020,10 @@ fn fill_chunk(
     let mut tracker = match (scan, lut) {
         (Some(sc), Some(lut)) => {
             let p = sc.params;
+            let adjoint_hp = targets
+                .adjoint
+                .as_ref()
+                .is_some_and(|(l, _)| l.is_half_plane());
             Some(BoundsTracker::new(
                 BoundsSpec {
                     kernel,
@@ -1033,6 +1037,11 @@ fn fill_chunk(
                     model_terms: p.model_terms as usize,
                     weighted: p.weighted != 0,
                     adjoint: &p.adjoint,
+                    conj_gpol: if adjoint_hp {
+                        p.conj_gpol
+                    } else {
+                        [0, 1, 2, 3]
+                    },
                     model_info: sc.model_info,
                     lut,
                 },

@@ -782,6 +782,7 @@ mod tests {
             terms: 1,
             tile_shape: [512, 512],
             is_full_grid: true,
+            is_half_plane: false,
         };
         let mut meta = super::super::fixed::FixedMeta::new(dims);
         // 4x4 grid of 128x128 tiles: mark only tile (0, 0) and tile (3, 3).

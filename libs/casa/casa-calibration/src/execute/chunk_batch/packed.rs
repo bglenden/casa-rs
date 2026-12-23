@@ -8,12 +8,14 @@ pub(in crate::execute) enum PackedStep {
     MissingAntenna,
     ParallacticAngle,
     JonesMatrix {
+        table_index: usize,
         matrix: polarization::JonesMatrix,
         ant1: Arc<CalibrationGrid>,
         ant2: Arc<CalibrationGrid>,
         interp: ApplyInterpolationMode,
     },
     PositionAngle {
+        table_index: usize,
         ant1: Arc<CalibrationGrid>,
         ant2: Arc<CalibrationGrid>,
         interp: ApplyInterpolationMode,
@@ -28,16 +30,12 @@ pub(in crate::execute) enum PackedStep {
 fn complex_slice_eligible(
     g1: &CalibrationGrid,
     g2: &CalibrationGrid,
-    interp: ApplyInterpolationMode,
     require_fortran: bool,
 ) -> bool {
     let (CalibrationGrid::Complex(a), CalibrationGrid::Complex(b)) = (g1, g2) else {
         return false;
     };
-    let scalar = a.channel_count <= 1 && b.channel_count <= 1;
-    (interp == ApplyInterpolationMode::Nearest || scalar)
-        && (!require_fortran
-            || (a.as_fortran_slices().is_some() && b.as_fortran_slices().is_some()))
+    !require_fortran || (a.as_fortran_slices().is_some() && b.as_fortran_slices().is_some())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -147,20 +145,22 @@ pub(super) fn prepare_packed_steps<const FORWARD: bool>(
                 tp.interp
             };
             if let Some(matrix) = meta.pol_matrix {
-                if !complex_slice_eligible(&a1.0, &a2.0, interp, true) {
+                if !complex_slice_eligible(&a1.0, &a2.0, true) {
                     return Ok(false);
                 }
                 scratch.packed_steps.push(PackedStep::JonesMatrix {
+                    table_index: ti,
                     matrix,
                     ant1: a1.0,
                     ant2: a2.0,
                     interp,
                 });
             } else if meta.position_angle {
-                if !complex_slice_eligible(&a1.0, &a2.0, interp, false) {
+                if !complex_slice_eligible(&a1.0, &a2.0, false) {
                     return Ok(false);
                 }
                 scratch.packed_steps.push(PackedStep::PositionAngle {
+                    table_index: ti,
                     ant1: a1.0,
                     ant2: a2.0,
                     interp,
@@ -258,16 +258,23 @@ pub(super) fn execute_packed_steps<const FORWARD: bool>(
                 )?;
             }
             PackedStep::JonesMatrix {
+                table_index,
                 matrix,
                 ant1,
                 ant2,
                 interp,
             } => {
+                let lt = &chain.tables[*table_index];
+                let tp = &plan.calibration_tables[*table_index];
+                let (_, cal_spw_idx, _, _) = chunk.tables[*table_index].header.expect("header");
+                let cal_spw = &tp.calibration_spectral_windows[cal_spw_idx];
                 let handled = matrix.apply_slice(
                     row.data_desc_id,
                     [ant1.as_ref(), ant2.as_ref()],
                     data_channels,
+                    &cal_spw.channel_frequencies_hz,
                     *interp,
+                    &lt.path,
                     corr_types,
                     data_slice,
                     flag_slice.as_deref_mut(),
@@ -276,17 +283,33 @@ pub(super) fn execute_packed_steps<const FORWARD: bool>(
                 )?;
                 debug_assert!(handled, "validated JonesMatrix slice eligibility");
             }
-            PackedStep::PositionAngle { ant1, ant2, interp } => {
+            PackedStep::PositionAngle {
+                table_index,
+                ant1,
+                ant2,
+                interp,
+            } => {
+                let lt = &chain.tables[*table_index];
+                let tp = &plan.calibration_tables[*table_index];
+                let (cal_spw_id, cal_spw_idx, _, _) =
+                    chunk.tables[*table_index].header.expect("header");
+                let cal_spw = &tp.calibration_spectral_windows[cal_spw_idx];
                 let handled = polarization::apply_position_angle_slice(
                     row.data_desc_id,
+                    row.data_spw_id,
+                    cal_spw_id,
                     [ant1.as_ref(), ant2.as_ref()],
+                    Some([ant1, ant2]),
                     data_channels,
+                    &cal_spw.channel_frequencies_hz,
                     *interp,
+                    &lt.path,
                     corr_types,
                     data_slice,
                     flag_slice.as_deref_mut(),
                     &mut newly_flagged,
                     FORWARD,
+                    Some(cache),
                 )?;
                 debug_assert!(handled, "validated PositionAngle slice eligibility");
             }

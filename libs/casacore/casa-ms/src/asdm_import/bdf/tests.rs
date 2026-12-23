@@ -86,7 +86,7 @@ fn file(bytes: &[u8]) -> NamedTempFile {
 #[test]
 fn physical_cells_match_analytic_two_window_layout_and_conjugate_only_packed_hand() {
     let input = file(&synthetic(3));
-    let plan = BdfPlan::open(input.path(), 8192).unwrap();
+    let plan = BdfPlan::open(input.path(), 8192, false).unwrap();
     assert_eq!(plan.header.uid, "uid://synthetic");
     assert_eq!(plan.header.antennas, 4);
     assert_eq!((plan.header.scan, plan.header.subscan), (1, 1));
@@ -134,15 +134,15 @@ fn physical_cells_match_analytic_two_window_layout_and_conjugate_only_packed_han
 fn integration_budget_is_independent_of_scan_length_but_index_grows() {
     let short = file(&synthetic(1));
     let long = file(&synthetic(40));
-    let p = BdfPlan::open(short.path(), 8192).unwrap();
-    let q = BdfPlan::open(long.path(), 8192).unwrap();
+    let p = BdfPlan::open(short.path(), 8192, false).unwrap();
+    let q = BdfPlan::open(long.path(), 8192, false).unwrap();
     let exact_one = p.index_bytes() + p.payload_high_water_bytes();
-    assert!(BdfPlan::open(short.path(), exact_one).is_ok());
+    assert!(BdfPlan::open(short.path(), exact_one, false).is_ok());
     assert!(
-        matches!(BdfPlan::open(short.path(), exact_one-1), Err(BdfError::Budget {required,..}) if required == exact_one)
+        matches!(BdfPlan::open(short.path(), exact_one-1, false), Err(BdfError::Budget {required,..}) if required == exact_one)
     );
     assert!(matches!(
-        BdfPlan::open(long.path(), exact_one),
+        BdfPlan::open(long.path(), exact_one, false),
         Err(BdfError::Budget { .. })
     ));
     assert!(q.index_bytes() > p.index_bytes());
@@ -167,12 +167,12 @@ fn replace(bytes: &mut Vec<u8>, old: &str, new: &str) {
 fn repeated_subset_is_rejected_without_reordering_valid_payloads() {
     let duplicate = file(&synthetic_subsets([1, 3, 1]));
     assert!(matches!(
-        BdfPlan::open(duplicate.path(), 8192),
+        BdfPlan::open(duplicate.path(), 8192, false),
         Err(BdfError::Malformed(reason)) if reason.contains("duplicate BDF integration")
     ));
 
     let distinct = file(&synthetic_subsets([3, 1, 2]));
-    let plan = BdfPlan::open(distinct.path(), 8192).unwrap();
+    let plan = BdfPlan::open(distinct.path(), 8192, false).unwrap();
     let order = plan
         .integrations
         .iter()
@@ -193,25 +193,25 @@ fn malformed_headers_extents_late_truncation_and_changed_replay_are_refused() {
         replace(&mut buf, from, to);
         let f = file(&buf);
         assert!(matches!(
-            BdfPlan::open(f.path(), 4096),
+            BdfPlan::open(f.path(), 4096, false),
             Err(BdfError::Malformed(_))
         ));
     }
     let mut buf = synthetic(3);
     replace(&mut buf, "BAL BAB SPW BIN SPP STO", "BAL SPP BAB STO");
     assert!(matches!(
-        BdfPlan::open(file(&buf).path(), 4096),
+        BdfPlan::open(file(&buf).path(), 4096, false),
         Err(BdfError::Unsupported(_))
     ));
     let f = file(&synthetic(2));
-    let p = BdfPlan::open(f.path(), 4096).unwrap();
+    let p = BdfPlan::open(f.path(), 4096, false).unwrap();
     let mut reader = p.replay().unwrap();
     f.as_file()
         .set_len(f.as_file().metadata().unwrap().len() - 80)
         .unwrap();
     assert!(matches!(p.replay(), Err(BdfError::Replay(_))));
     assert!(matches!(reader.read(1), Err(BdfError::Replay(_))));
-    assert!(BdfPlan::open(f.path(), 4096).is_err());
+    assert!(BdfPlan::open(f.path(), 4096, false).is_err());
 }
 
 #[test]
@@ -219,8 +219,8 @@ fn malformed_headers_extents_late_truncation_and_changed_replay_are_refused() {
 fn raw_alma_evla_cells_match_independent_struct_unpack_and_casa_physical_keys() {
     let dir = PathBuf::from(std::env::var_os("CASARS_IMPORTASDM_FIXTURES").unwrap());
     let alma = dir.join("uid___A002_X72bc38_X000/ASDMBinary");
-    let full = BdfPlan::open(&alma.join("uid___A002_X72bc38_X49a"), 4 << 20).unwrap();
-    let single = BdfPlan::open(&alma.join("uid___A002_X72bc38_X499"), 4 << 20).unwrap();
+    let full = BdfPlan::open(&alma.join("uid___A002_X72bc38_X49a"), 4 << 20, false).unwrap();
+    let single = BdfPlan::open(&alma.join("uid___A002_X72bc38_X499"), 4 << 20, false).unwrap();
     assert_eq!(
         (
             single.header.windows[0].channels,
@@ -246,7 +246,7 @@ fn raw_alma_evla_cells_match_independent_struct_unpack_and_casa_physical_keys() 
         ]
     );
     let evla = dir.join("X_osro_013.55979.93803716435/ASDMBinary/uid____evla_bdf_1329949850188");
-    let p = BdfPlan::open(&evla, 4 << 20).unwrap();
+    let p = BdfPlan::open(&evla, 4 << 20, false).unwrap();
     assert_eq!((p.integrations.len(), p.header.antennas), (20, 24));
     assert_eq!(p.header.windows[1].baseband, "BD_8BIT");
     let mut reader = p.replay().unwrap();
@@ -272,4 +272,88 @@ fn raw_alma_evla_cells_match_independent_struct_unpack_and_casa_physical_keys() 
             Complex32::new(6.631684, 0.)
         ]
     );
+}
+
+#[test]
+fn auto_only_packed_radiometer_and_bdf_flags_decode_exact_casa_predicate() {
+    // 1. Verify CASA BdFlagger.inc uncorrected predicate:
+    // bit 1 (WVR_APC = 2) ignored, 3 (WVR_APC | INTEGRATION_FULLY_BLANKED) ignored,
+    // all other bits (0x1, 0x4, 0x10, 0x80, 0x8000_0000) flagged.
+    assert!(!eval_bdf_flag(0));
+    assert!(eval_bdf_flag(1));
+    assert!(!eval_bdf_flag(2));
+    assert!(!eval_bdf_flag(3));
+    assert!(eval_bdf_flag(4));
+    assert!(eval_bdf_flag(0x84));
+    assert!(eval_bdf_flag(0x8000_0000));
+
+    // 2. Synthetic packed ALMA WVR RADIOMETER BDF (2 times, 2 antennas, 4 channels,
+    // capitalized Multipart/Related, binary/octet-stream, dummy actualDurations, // in href).
+    let mut s = Vec::new();
+    append(
+        &mut s,
+        "MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"outer\"; type=\"text/xml\"\n\n\
+         --outer\nContent-Type: text/xml; charset=\"UTF-8\"\nContent-Location: 1/1/1/desc.xml\n\n\
+         <sdmDataHeader byteOrder=\"Little_Endian\" projectPath=\"1/1/1/\">\
+         <dataOID href=\"uid://wvr\"/><numTime>2</numTime><numAntenna>2</numAntenna>\
+         <correlationMode>AUTO_ONLY</correlationMode><processorType>RADIOMETER</processorType>\
+         <dataStruct type=\"true\"><baseband name=\"NOBB\">\
+         <spectralWindow sw=\"1\" swbb=\"NOBB\" sdPolProducts=\"I\" numSpectralPoint=\"4\" numBin=\"1\"/>\
+         </baseband><flags size=\"4\" axes=\"TIM ANT\"/>\
+         <autoData size=\"16\" axes=\"TIM ANT SPP\" normalized=\"true\"/>\
+         </dataStruct></sdmDataHeader>\n\
+         --outer\nContent-Type: Multipart/Related; boundary=\"inner\"; type=\"text/xml\"\n\
+         --inner\nContent-Type: text/xml\nContent-Location: 1/1/1/desc.xml\n\n\
+         <sdmDataSubsetHeader type=\"BinaryAutoData\" projectPath=\"1/1/1/\">\
+         <schedulePeriodTime><time>1000</time><interval>200</interval></schedulePeriodTime>\
+         <dataStruct ref=\"true\"/>\
+         <flags href=\"1/1/1//flags.bin\"/>\
+         <actualDurations href=\"1/1/1//actualDurations.bin\"/>\
+         <autoData href=\"1/1/1//autoData.bin\"/></sdmDataSubsetHeader>\n\
+         --inner\nContent-Type: binary/octet-stream\nContent-Location: 1/1/1/flags.bin\n\n",
+    );
+    // t=0: ant0=1 (flagged), ant1=3 (ignored); t=1: ant0=2 (ignored), ant1=4 (flagged)
+    for w in [1u32, 3, 2, 4] {
+        s.extend_from_slice(&w.to_le_bytes());
+    }
+    append(
+        &mut s,
+        "\n--inner\nContent-Type: binary/octet-stream\nContent-Location: 1/1/1/autoData.bin\n\n",
+    );
+    for idx in 0..16 {
+        s.extend_from_slice(&(100.0 + idx as f32).to_le_bytes());
+    }
+    append(&mut s, "\n--inner--\n--outer--\n");
+    let f = file(&s);
+    let plan = BdfPlan::open(f.path(), 8192, true).unwrap();
+    assert_eq!(plan.integrations.len(), 2);
+    assert_eq!(
+        (
+            plan.integrations[0].time_ns,
+            plan.integrations[0].interval_ns
+        ),
+        (950, 100)
+    );
+    assert_eq!(
+        (
+            plan.integrations[1].time_ns,
+            plan.integrations[1].interval_ns
+        ),
+        (1050, 100)
+    );
+    let mut reader = plan.replay().unwrap();
+    let b0 = reader.read(0).unwrap();
+    assert_eq!(b0.bdf_flag_mask(0, 0, 0).unwrap(), 1);
+    assert_eq!(b0.bdf_flag_mask(0, 1, 1).unwrap(), 0);
+    let mut cell = Vec::new();
+    b0.cell_into(0, 1, 1, &mut cell).unwrap();
+    assert_eq!(
+        cell,
+        [104.0, 105.0, 106.0, 107.0]
+            .map(|v| Complex32::new(v, 0.0))
+            .to_vec()
+    );
+    let b1 = reader.read(1).unwrap();
+    assert_eq!(b1.bdf_flag_mask(0, 0, 0).unwrap(), 0);
+    assert_eq!(b1.bdf_flag_mask(0, 1, 1).unwrap(), 1);
 }

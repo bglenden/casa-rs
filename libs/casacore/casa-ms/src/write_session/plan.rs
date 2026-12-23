@@ -550,6 +550,52 @@ impl MeasurementSetWritePlan {
         self.skip_create_source_copy = skip;
         self
     }
+
+    /// Whether newly created columns skip pre-cloning `create_source_column`.
+    #[doc(hidden)]
+    pub const fn skip_create_source_copy(&self) -> bool {
+        self.skip_create_source_copy
+    }
+
+    /// Return a copy of this selected-row mutation plan with `column` removed,
+    /// or `None` if no planned columns remain.
+    #[doc(hidden)]
+    pub fn without_column(&self, column: &str) -> Option<Self> {
+        let mut next = self.clone();
+        next.columns.retain(|col| col.name != column);
+        if next.columns.is_empty() {
+            return None;
+        }
+        next.bytes_per_row = next
+            .columns
+            .iter()
+            .fold(0usize, |acc, col| acc.saturating_add(col.bytes_per_row))
+            .max(1);
+        next.batch_bytes = next.batch_rows.saturating_mul(next.bytes_per_row);
+        Some(next)
+    }
+
+    /// Return a copy of this selected-row mutation plan narrowed to
+    /// `selected_rows`, or `None` if `selected_rows` or planned columns are
+    /// empty.
+    #[doc(hidden)]
+    pub fn with_selected_rows(&self, selected_rows: Vec<usize>) -> Option<Self> {
+        if selected_rows.is_empty() || self.columns.is_empty() {
+            return None;
+        }
+        let mut next = self.clone();
+        let row_count = selected_rows.len();
+        next.skip_create_source_copy &= row_count == self.row_count;
+        next.row_count = row_count;
+        next.selected_rows = selected_rows;
+        next.batch_rows = next.batch_rows.min(row_count);
+        next.batch_bytes = next.batch_rows.saturating_mul(next.bytes_per_row);
+        next.maximum_resident_bytes = next
+            .batch_bytes
+            .saturating_mul(next.queue_capacity.saturating_add(1))
+            .saturating_add(next.tiled_column_buffer_bytes);
+        Some(next)
+    }
 }
 
 fn streamed_shape_element_bytes(value_type: StreamedTiledShapeValueType) -> usize {

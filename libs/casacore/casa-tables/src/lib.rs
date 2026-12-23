@@ -297,7 +297,7 @@ pub use storage::{
     set_table_cache_budget_bytes, streamed_scalar_columns_resident_bytes, table_cache_budget_bytes,
 };
 #[doc(hidden)]
-pub use storage::{TiledComplex32Fill, TiledComplex32WindowPatch};
+pub use storage::{TiledComplex32Fill, TiledComplex32WindowPatch, TiledPatchFileCache};
 
 /// Encode and install streamed tiled columns.
 pub mod streamed_tiled {
@@ -311,8 +311,6 @@ pub mod streamed_tiled {
         install_streamed_tiled_shape_primitive_column, install_undefined_tiled_shape_column,
     };
 }
-#[doc(hidden)]
-pub use table::StagedTiledColumnClone;
 pub use table::{
     ArrayProbeError, ColumnAddition, ColumnBinding, ColumnCellIter, ColumnCellRef, ColumnChunkIter,
     ColumnOverride, ColumnOverrides, CompressedComplexArray, DataManagerKind, EncodedArrayAppend,
@@ -328,6 +326,11 @@ pub use table::{
     Table, TableCell, TableCellMut, TableColumn, TableColumnMut, TableError, TableKind,
     TableOptions, TablePartNames, TablePatch, TableRow, TableRowMut, TableWritePlan,
     table_cache_name,
+};
+#[doc(hidden)]
+pub use table::{
+    StagedTiledColumnClone, StagedTiledComplex32Column, TiledColumnPatchSpec,
+    TiledColumnPatchValues,
 };
 pub use table_path::{add_directory, lexical_absolute, strip_directory};
 

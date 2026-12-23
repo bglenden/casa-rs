@@ -674,7 +674,7 @@ impl MetalBackend {
             uv_clip_low: [0; 2],
             uv_clip_high: [0; 2],
             tap_cache_stride: 0,
-            _pad_tile: 0,
+            conj_gpol: mueller.conj_partner(),
         }
     }
 

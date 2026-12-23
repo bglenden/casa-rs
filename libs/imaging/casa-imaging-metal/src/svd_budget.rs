@@ -25,6 +25,8 @@ pub(crate) const SVD22_HI_HASH_BYTES: u64 =
 pub(crate) const SVD22_TABLES_BYTES: u64 = 2448;
 /// Automatic activation cap on the hot `lo` accumulator buffer (`6.0 GiB`).
 pub(crate) const SVD22_LO_BYTES_CAP: u64 = 6 * 1024 * 1024 * 1024;
+/// Automatic activation cap on `Dense { terms: 1 }` cube `lo` buffers (`2.0 GiB`).
+pub(crate) const SVD22_GRID_BYTES_CAP: u64 = 2 * 1024 * 1024 * 1024;
 /// Automatic activation cap on `lo + sparse hi_hash` SVD buffers (`6.5 GiB`).
 pub(crate) const SVD22_TOTAL_BYTES_CAP: u64 = (13 * 1024 * 1024 * 1024) / 2;
 /// Maximum device bytes allocated for one pre-convolved `M = 22` `float2` model (`2.0 GiB`).
@@ -32,7 +34,7 @@ pub(crate) const SVD22_MODEL_BYTES_CAP: u64 = 2 * 1024 * 1024 * 1024;
 /// Metal `dispatchThreadgroups` grid Z limit.
 pub(crate) const SVD22_MODEL_MAX_GRID_Z: usize = 65_535;
 
-fn svd22_ncomp_for_layout(layout: &AccumulatorLayout, min_cells: usize) -> Option<u32> {
+fn svd22_ncomp_for_layout(layout: &AccumulatorLayout) -> Option<u32> {
     if layout.term_range(Mode::Weight).is_some() {
         return None;
     }
@@ -41,13 +43,9 @@ fn svd22_ncomp_for_layout(layout: &AccumulatorLayout, min_cells: usize) -> Optio
     if data_terms == 2 && psf_terms == 3 && layout.terms() == 5 {
         Some(28)
     } else if psf_terms == 0 && data_terms > 0 && layout.terms() == data_terms {
-        if min_cells > 0 && data_terms == 1 {
-            None
-        } else {
-            u32::try_from(data_terms)
-                .ok()
-                .and_then(|t| t.checked_mul(8))
-        }
+        u32::try_from(data_terms)
+            .ok()
+            .and_then(|t| t.checked_mul(8))
     } else {
         None
     }
@@ -67,6 +65,10 @@ pub fn svd22_extra_bytes(
     tuning: MetalTuning,
 ) -> u64 {
     let taps = usize::from(SPHEROIDAL_SUPPORT);
+    let equiv_cells = layout
+        .tile()
+        .cells()
+        .saturating_mul(if layout.is_half_plane() { 2 } else { 1 });
     if !tuning.enable_svd_spheroidal
         || !cf.is_canonical_spheroidal()
         || cf.grid_edge() != GridEdge::Whole
@@ -74,16 +76,20 @@ pub fn svd22_extra_bytes(
         || cf.hermitian_symmetry() != HermitianSymmetry::Even
         || !layout.is_full_grid()
         || layout.pols() != 4
+        || layout.planes().is_empty()
         || layout.tile().shape[0] < taps
         || layout.tile().shape[1] < taps
-        || layout.tile().cells() < tuning.svd_min_cells
-        || (tuning.svd_min_cells > 0 && layout.planes().len() != 1)
+        || equiv_cells < tuning.svd_min_cells
     {
         return 0;
     }
-    let Some(ncomp) = svd22_ncomp_for_layout(layout, tuning.svd_min_cells) else {
+    let Some(ncomp) = svd22_ncomp_for_layout(layout) else {
         return 0;
     };
+    let dense_single_term = ncomp == 8;
+    if tuning.svd_min_cells > 0 && !dense_single_term && layout.planes().len() != 1 {
+        return 0;
+    }
     let planes = layout.planes().len() as u64;
     let cells = layout.tile().cells() as u64;
     let Some(elems) = planes
@@ -96,11 +102,13 @@ pub fn svd22_extra_bytes(
     let Some(lo_bytes) = elems.checked_mul(size_of::<i32>() as u64) else {
         return 0;
     };
+    let lo_cap = if dense_single_term {
+        SVD22_GRID_BYTES_CAP
+    } else {
+        SVD22_LO_BYTES_CAP
+    };
     let total_bytes = lo_bytes.saturating_add(SVD22_HI_HASH_BYTES);
-    if lo_bytes > SVD22_LO_BYTES_CAP
-        || total_bytes > SVD22_TOTAL_BYTES_CAP
-        || elems >= u32::MAX as u64
-    {
+    if lo_bytes > lo_cap || total_bytes > SVD22_TOTAL_BYTES_CAP || elems >= u32::MAX as u64 {
         return 0;
     }
     total_bytes.saturating_add(SVD22_TABLES_BYTES)

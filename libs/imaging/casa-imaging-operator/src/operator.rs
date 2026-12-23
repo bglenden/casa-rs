@@ -314,14 +314,22 @@ impl MeasurementOperator {
     }
 
     /// Whether `modes` may accumulate or predict on Hermitian half-plane
-    /// grids with real FFTs (excludes cross-hand planes, legacy rotated
+    /// grids with real FFTs (excludes non-conjugate cross-hand requests,
+    /// polarized/squint Mueller tables with cross-hand pairs, legacy rotated
     /// pointings, AW weight-magnitude passes and grids too small for the
     /// half-plane halo).
     #[must_use]
     pub fn supports_half_plane(&self, modes: ModeSet) -> bool {
         if self.cf.hermitian_symmetry() == HermitianSymmetry::None
-            || !self.polarization.is_hermitian_real()
             || (modes.weight && self.cf.weight_image_magnitude())
+        {
+            return false;
+        }
+        let Some(partner) = self.polarization.conj_partner() else {
+            return false;
+        };
+        if self.polarization.has_cross_hand_conjugation()
+            && (!self.cf.mueller().is_scalar() || self.cf.mueller().conj_partner() != partner)
         {
             return false;
         }
@@ -676,6 +684,25 @@ impl MeasurementOperator {
         Ok(())
     }
 
+    pub(crate) fn validate_half_plane_prescale(
+        &self,
+        prescale: ModelPlanePrescale<'_>,
+    ) -> Result<(), OperatorError> {
+        if let ModelPlanePrescale::ByGridPol(factors) = prescale
+            && let Some(partner) = self.polarization.conj_partner()
+        {
+            for gpol in 0..self.polarization.grid_pols() {
+                let p = usize::from(partner[gpol]);
+                if gpol < p && factors[gpol] != factors[p] {
+                    return Err(OperatorError::ModelShape {
+                        reason: "half-plane cross-hand model prescales must match across conjugate partners",
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn fill_model_plane_corrected(
         &self,
         plane: &ModelPlane,
@@ -710,6 +737,7 @@ impl MeasurementOperator {
                         reason: "the model grids were made for another operator",
                     });
                 }
+                self.validate_half_plane_prescale(prescale)?;
                 match (grids.cells, self.precision) {
                     (PlaneCells::F32(cells), GridPrecision::F32) => {
                         let mut fft = RealPlaneFft::<f32>::new(
@@ -717,8 +745,21 @@ impl MeasurementOperator {
                             self.measured_fft(),
                         )?;
                         let mut work = vec![Complex::default(); fft.spectrum_len()];
+                        let mut work_im = if self.polarization.has_cross_hand_conjugation() {
+                            vec![Complex::default(); fft.spectrum_len()]
+                        } else {
+                            Vec::new()
+                        };
                         self.fill_plane_cells_half_plane_with(
-                            &mut fft, &mut work, layout, plane, prescale, cells, correction, halo_x,
+                            &mut fft,
+                            &mut work,
+                            &mut work_im,
+                            layout,
+                            plane,
+                            prescale,
+                            cells,
+                            correction,
+                            halo_x,
                         )
                     }
                     (PlaneCells::F64(cells), GridPrecision::F64) => {
@@ -727,8 +768,21 @@ impl MeasurementOperator {
                             self.measured_fft(),
                         )?;
                         let mut work = vec![Complex::default(); fft.spectrum_len()];
+                        let mut work_im = if self.polarization.has_cross_hand_conjugation() {
+                            vec![Complex::default(); fft.spectrum_len()]
+                        } else {
+                            Vec::new()
+                        };
                         self.fill_plane_cells_half_plane_with(
-                            &mut fft, &mut work, layout, plane, prescale, cells, correction, halo_x,
+                            &mut fft,
+                            &mut work,
+                            &mut work_im,
+                            layout,
+                            plane,
+                            prescale,
+                            cells,
+                            correction,
+                            halo_x,
                         )
                     }
                     _ => Err(OperatorError::ModelShape {
@@ -744,6 +798,7 @@ impl MeasurementOperator {
         &self,
         fft: &mut RealPlaneFft<T>,
         work: &mut [Complex<T>],
+        work_im: &mut [Complex<T>],
         layout: &AccumulatorLayout,
         plane: &ModelPlane,
         prescale: ModelPlanePrescale<'_>,
@@ -751,20 +806,43 @@ impl MeasurementOperator {
         correction: &ImageCorrection,
         halo_x: usize,
     ) -> Result<(), OperatorError> {
+        let partner = self.polarization.conj_partner().unwrap_or([0, 1, 2, 3]);
+        let block_cells = layout.block_cells();
         for term in 0..layout.terms() {
-            for gpol in 0..layout.pols() {
-                let offset = layout.block_offset(0, gpol, term);
-                let half_grid = &mut cells[offset..offset + layout.block_cells()];
-                self.fill_half_model_block(
-                    fft,
-                    work,
-                    plane,
-                    prescale,
-                    correction,
-                    (gpol, term),
-                    half_grid,
-                    halo_x,
-                )?;
+            for (gpol, &partner_u8) in partner.iter().enumerate().take(layout.pols()) {
+                let p = usize::from(partner_u8);
+                if p == gpol {
+                    let offset = layout.block_offset(0, gpol, term);
+                    let half_grid = &mut cells[offset..offset + block_cells];
+                    self.fill_half_model_block(
+                        fft,
+                        work,
+                        plane,
+                        prescale,
+                        correction,
+                        (gpol, term),
+                        half_grid,
+                        halo_x,
+                    )?;
+                } else if gpol < p {
+                    let off_g = layout.block_offset(0, gpol, term);
+                    let off_p = layout.block_offset(0, p, term);
+                    let (head, tail) = cells.split_at_mut(off_p);
+                    let half_g = &mut head[off_g..off_g + block_cells];
+                    let half_p = &mut tail[..block_cells];
+                    self.fill_half_model_pair(
+                        fft,
+                        work,
+                        work_im,
+                        plane,
+                        prescale,
+                        correction,
+                        (gpol, term),
+                        half_g,
+                        half_p,
+                        halo_x,
+                    )?;
+                }
             }
         }
         Ok(())
@@ -863,6 +941,13 @@ impl MeasurementOperator {
 
     /// Polarization basis conversion of cropped real half-plane transforms into
     /// requested plane `pol`.
+    ///
+    /// For self-conjugate grid polarizations (`partner[g] == g`), `gpol_images[g]`
+    /// holds `Re(IFFT(G_g))` and is weighted by `coeff.re`. For conjugate pairs
+    /// `(g, p)` (`g < p`), `gpol_images[g]` holds the `Plus` transform
+    /// `Re(IFFT(0.5*(G_g + G_p)))` weighted by `2 * coeff.re`, and `gpol_images[p]`
+    /// holds the `Minus` transform `Re(IFFT(-0.5i*(G_g - G_p)))` weighted by
+    /// `-2 * coeff.im`.
     pub(crate) fn requested_real_image(
         &self,
         pol: usize,
@@ -871,18 +956,30 @@ impl MeasurementOperator {
     ) -> Array2<f32> {
         let [width, height] = self.geometry.image().shape;
         let mut image = Array2::<f32>::zeros((height, width));
-        let coefficients = gpol_images
-            .iter()
-            .enumerate()
-            .map(|(gpol, grid_image)| {
-                let coefficient = match mode {
-                    Mode::Data => self.polarization.to_requested(pol, gpol),
-                    Mode::Psf | Mode::Weight => self.polarization.to_requested_psf(pol, gpol),
+        let partner = self.polarization.conj_partner().unwrap_or([0, 1, 2, 3]);
+        let mut coefficients = Vec::with_capacity(gpol_images.len());
+        for (gpol, grid_image) in gpol_images.iter().enumerate() {
+            let p = usize::from(partner[gpol]);
+            let coeff = match mode {
+                Mode::Data => self.polarization.to_requested(pol, gpol),
+                Mode::Psf | Mode::Weight => self.polarization.to_requested_psf(pol, gpol),
+            };
+            let weight = if p == gpol {
+                coeff.re
+            } else if gpol < p {
+                2.0 * coeff.re
+            } else {
+                // `gpol_images[p]` holds the `Minus` image of pair `(partner, gpol)`.
+                let base = match mode {
+                    Mode::Data => self.polarization.to_requested(pol, p),
+                    Mode::Psf | Mode::Weight => self.polarization.to_requested_psf(pol, p),
                 };
-                (coefficient.re, grid_image)
-            })
-            .filter(|(coefficient, _)| *coefficient != 0.0)
-            .collect::<Vec<_>>();
+                -2.0 * base.im
+            };
+            if weight != 0.0 {
+                coefficients.push((weight, grid_image));
+            }
+        }
         let magnitude = mode == Mode::Weight && self.cf.weight_image_magnitude();
         debug_assert!(
             !magnitude,

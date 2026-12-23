@@ -458,6 +458,7 @@ fn spread_residual_shared_sample(
         *b = reflect_cell_box(*b, shape);
     }
     let grid_table = cf.mueller().table(grid_w_pos, false);
+    let conj_partner = cf.mueller().conj_partner();
     let grid_plane = acc_layout.planes().local(placement.plane);
     if clip.is_none()
         && try_spread_separable_7_4pol_f64(
@@ -467,6 +468,7 @@ fn spread_residual_shared_sample(
             rule,
             grid_plane,
             grid_table,
+            conj_partner,
             taps,
             loc,
             loc_use,
@@ -509,6 +511,7 @@ fn spread_residual_shared_sample(
                 }
             }
         }
+        let dst_gpol = mapped_gpol(conj_partner, gpol, reflect);
         for &(mueller, base) in &planes[..used] {
             let base_use = if reflect { base.conj() } else { base };
             match &mut rev_buf {
@@ -518,7 +521,7 @@ fn spread_residual_shared_sample(
                         && grid_powers.first().copied() == Some(1.0)
                         && matches!(grid_terms.len(), 2 | 3)
                     {
-                        let off = acc_layout.block_offset(grid_plane, gpol, grid_terms.start);
+                        let off = acc_layout.block_offset(grid_plane, dst_gpol, grid_terms.start);
                         let bc = acc_layout.block_cells();
                         spread_rev_buf(
                             &mut acc_cells[off..off + grid_terms.len() * bc],
@@ -535,7 +538,7 @@ fn spread_residual_shared_sample(
                         continue;
                     }
                     for (pow, term) in grid_powers.iter().zip(grid_terms.clone()) {
-                        let off = acc_layout.block_offset(grid_plane, gpol, term);
+                        let off = acc_layout.block_offset(grid_plane, dst_gpol, term);
                         let g = &mut acc_cells[off..off + acc_layout.block_cells()];
                         match clip.as_mut() {
                             None => kernel::spread_dense_taps_prepared::<f64, false>(
@@ -572,7 +575,7 @@ fn spread_residual_shared_sample(
                         acc_cells,
                         correction,
                         grid_plane,
-                        gpol,
+                        dst_gpol,
                         grid_terms,
                         grid_powers,
                         loc,
@@ -619,6 +622,7 @@ fn gather_all_pols(
         norms.fill(Complex64::default());
     }
     for (gpol, row) in table.iter().enumerate() {
+        let src_gpol = mapped_gpol(grid.conj_partner, gpol, reflect);
         gathered.clear();
         for (vpol, mueller_plane) in row.iter().enumerate() {
             let Some(mueller) = *mueller_plane else {
@@ -638,8 +642,10 @@ fn gather_all_pols(
                             Complex64::default()
                         };
                         let sum = if grid.terms.len() == 2 && powers.len() == 2 {
-                            let o0 = grid.layout.block_offset(plane, gpol, grid.terms.start);
-                            let o1 = grid.layout.block_offset(plane, gpol, grid.terms.start + 1);
+                            let o0 = grid.layout.block_offset(plane, src_gpol, grid.terms.start);
+                            let o1 =
+                                grid.layout
+                                    .block_offset(plane, src_gpol, grid.terms.start + 1);
                             kernel::gather_dense_taps_pair_prepared::<f64>(
                                 &grid.cells[o0..o0 + bc],
                                 &grid.cells[o1..o1 + bc],
@@ -655,7 +661,7 @@ fn gather_all_pols(
                             powers.iter().zip(grid.terms.clone()).fold(
                                 Complex64::default(),
                                 |acc, (p, t)| {
-                                    let o = grid.layout.block_offset(plane, gpol, t);
+                                    let o = grid.layout.block_offset(plane, src_gpol, t);
                                     acc + kernel::gather_dense_taps_prepared::<f64>(
                                         &grid.cells[o..o + bc],
                                         grid.layout.tile(),
@@ -675,7 +681,7 @@ fn gather_all_pols(
                             layout: grid.layout,
                             cells: grid.cells,
                             plane,
-                            gpol,
+                            gpol: src_gpol,
                             terms: &grid.terms,
                             powers,
                             location,
@@ -771,10 +777,11 @@ fn try_gather_7_4pol_f64(
     };
     let Some(sums) = gathered else { return false };
     for (gpol, row) in table.iter().enumerate() {
+        let src_gpol = mapped_gpol(grid.conj_partner, gpol, reflect);
         let sum = if reflect {
-            sums[gpol].conj()
+            sums[src_gpol].conj()
         } else {
-            sums[gpol]
+            sums[src_gpol]
         };
         for (vpol, m) in row.iter().enumerate() {
             if m.is_some() {

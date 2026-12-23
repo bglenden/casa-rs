@@ -445,4 +445,176 @@ impl PackedBoolBits2D {
         }
         ones
     }
+
+    /// Return whether sample `(axis0, chan)` in `row_slot` is flagged (`true`).
+    #[inline]
+    pub fn is_flagged(&self, row_slot: usize, axis0: usize, chan: usize) -> bool {
+        debug_assert!(axis0 < self.shape[0] && chan < self.shape[1]);
+        let bit = chan * self.shape[0] + axis0;
+        let row = self.row(row_slot);
+        ((row[bit >> 3] >> (bit & 7)) & 1) != 0
+    }
+
+    /// Return `true` if any bit in `row_slot` is clear (`false`), using
+    /// `u64` word scans (`!= !0u64`) with tail masking.
+    #[inline]
+    pub fn any_clear_in_row(&self, row_slot: usize) -> bool {
+        let total_bits = self.shape[0] * self.shape[1];
+        any_clear_in_bit_range(self.row(row_slot), 0..total_bits)
+    }
+
+    /// Return `true` if any bit across all `axis0` products in `chan_range` of
+    /// `row_slot` is clear (`false`), using `u64` word scans with head/tail masks.
+    #[inline]
+    pub fn any_clear_in_chan_range(
+        &self,
+        row_slot: usize,
+        chan_range: std::ops::Range<usize>,
+    ) -> bool {
+        let end = chan_range.end.min(self.shape[1]);
+        let start = chan_range.start.min(end);
+        let axis0 = self.shape[0];
+        any_clear_in_bit_range(self.row(row_slot), start * axis0..end * axis0)
+    }
+
+    /// Return `true` if any `axis0` product at channel `chan` in `row_slot` is
+    /// flagged (`true`).
+    #[inline]
+    pub fn channel_any_flagged(&self, row_slot: usize, chan: usize) -> bool {
+        debug_assert!(chan < self.shape[1]);
+        let row = self.row(row_slot);
+        let axis0 = self.shape[0];
+        match axis0 {
+            4 => {
+                let byte = row[chan >> 1];
+                let mask = if (chan & 1) == 0 { 0x0F } else { 0xF0 };
+                (byte & mask) != 0
+            }
+            2 => {
+                let byte = row[chan >> 2];
+                let shift = (chan & 3) * 2;
+                ((byte >> shift) & 0x03) != 0
+            }
+            1 => ((row[chan >> 3] >> (chan & 7)) & 1) != 0,
+            _ => {
+                let start = chan * axis0;
+                (start..start + axis0).any(|bit| ((row[bit >> 3] >> (bit & 7)) & 1) != 0)
+            }
+        }
+    }
+
+    /// Unpack one selected row slot into `dst` (`[axis0, channel]` in Fortran
+    /// order) using a 256-entry LUT with `0x00`/`0xFF` word fast skips.
+    ///
+    /// # Panics
+    /// Panics if `dst.len() != self.axis0_count() * self.channel_count()`.
+    #[inline]
+    pub fn unpack_row_into(&self, row_slot: usize, dst: &mut [bool]) {
+        let n_elems = self.shape[0] * self.shape[1];
+        assert_eq!(dst.len(), n_elems);
+        let row = self.row(row_slot);
+        let full_bytes = n_elems >> 3;
+        Self::unpack_bytes_into(&row[..full_bytes], &mut dst[..full_bytes * 8]);
+        let rem_bits = n_elems & 7;
+        if rem_bits != 0 {
+            let tail = row[full_bytes];
+            let base = full_bytes * 8;
+            for bit in 0..rem_bits {
+                dst[base + bit] = ((tail >> bit) & 1) != 0;
+            }
+        }
+    }
+
+    /// Unpack whole LSB-first packed boolean bytes into `dst` using a
+    /// 256-entry `[[bool; 8]; 256]` LUT with `0x00`/`0xFF` word fast skips.
+    ///
+    /// # Panics
+    /// Panics if `dst.len() != src.len() * 8`.
+    #[inline]
+    pub fn unpack_bytes_into(src: &[u8], dst: &mut [bool]) {
+        assert_eq!(dst.len(), src.len() * 8);
+        let (word_chunks, tail_bytes) = src.as_chunks::<8>();
+        let mut out_off = 0usize;
+        for word_bytes in word_chunks {
+            let word = u64::from_ne_bytes(*word_bytes);
+            if word == 0 {
+                dst[out_off..out_off + 64].fill(false);
+            } else if word == !0u64 {
+                dst[out_off..out_off + 64].fill(true);
+            } else {
+                let (out_chunks, _) = dst[out_off..out_off + 64].as_chunks_mut::<8>();
+                for (&byte, out) in word_bytes.iter().zip(out_chunks) {
+                    *out = UNPACK_BYTE_LUT[byte as usize];
+                }
+            }
+            out_off += 64;
+        }
+        let (tail_out, _) = dst[out_off..].as_chunks_mut::<8>();
+        for (&byte, out) in tail_bytes.iter().zip(tail_out) {
+            if byte == 0x00 {
+                *out = [false; 8];
+            } else if byte == 0xFF {
+                *out = [true; 8];
+            } else {
+                *out = UNPACK_BYTE_LUT[byte as usize];
+            }
+        }
+    }
+}
+
+const UNPACK_BYTE_LUT: [[bool; 8]; 256] = {
+    let mut lut = [[false; 8]; 256];
+    let mut byte = 0usize;
+    while byte < 256 {
+        let mut bit = 0usize;
+        while bit < 8 {
+            lut[byte][bit] = ((byte >> bit) & 1) != 0;
+            bit += 1;
+        }
+        byte += 1;
+    }
+    lut
+};
+
+#[inline]
+fn any_clear_in_bit_range(row: &[u8], bits: std::ops::Range<usize>) -> bool {
+    if bits.start >= bits.end {
+        return false;
+    }
+    let start_byte = bits.start >> 3;
+    let start_bit = bits.start & 7;
+    let end_byte = bits.end >> 3;
+    let end_bit = bits.end & 7;
+    if start_byte == end_byte {
+        let width = bits.end - bits.start;
+        let mask = ((1u8 << width) - 1) << start_bit;
+        return (row[start_byte] & mask) != mask;
+    }
+    let full_start = if start_bit != 0 {
+        let head_mask = !((1u8 << start_bit) - 1);
+        if (row[start_byte] & head_mask) != head_mask {
+            return true;
+        }
+        start_byte + 1
+    } else {
+        start_byte
+    };
+    let (chunks, rem) = row[full_start..end_byte].as_chunks::<8>();
+    for chunk in chunks {
+        if u64::from_ne_bytes(*chunk) != !0u64 {
+            return true;
+        }
+    }
+    for &byte in rem {
+        if byte != 0xFF {
+            return true;
+        }
+    }
+    if end_bit != 0 {
+        let tail_mask = (1u8 << end_bit) - 1;
+        if (row[end_byte] & tail_mask) != tail_mask {
+            return true;
+        }
+    }
+    false
 }

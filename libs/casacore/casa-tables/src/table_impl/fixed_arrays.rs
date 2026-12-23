@@ -35,6 +35,39 @@ impl TableImpl {
         column: &str,
         rows: &[usize],
     ) -> Result<Option<PackedBoolBits2D>, TableError> {
+        let mut session = crate::TileReadSession::new();
+        self.read_packed_bool_bits_uncached_with_session(column, rows, &mut session)
+    }
+
+    pub(crate) fn read_packed_bool_bits_uncached_with_session(
+        &self,
+        column: &str,
+        rows: &[usize],
+        session: &mut crate::TileReadSession,
+    ) -> Result<Option<PackedBoolBits2D>, TableError> {
+        self.read_packed_bool_bits_impl(column, rows, None, session)
+    }
+
+    pub(crate) fn read_packed_bool_bits_channel_range_uncached_with_session(
+        &self,
+        column: &str,
+        rows: &[usize],
+        channel_start: usize,
+        channel_count: usize,
+        session: &mut crate::TileReadSession,
+    ) -> Result<Option<PackedBoolBits2D>, TableError> {
+        self.read_packed_bool_bits_impl(column, rows, Some((channel_start, channel_count)), session)
+    }
+
+    pub(crate) fn fill_packed_bool_bits_channel_range_uncached_with_session(
+        &self,
+        column: &str,
+        rows: &[usize],
+        channel_start: usize,
+        channel_count: usize,
+        destination: &mut [u8],
+        session: &mut crate::TileReadSession,
+    ) -> Result<Option<SelectedArray2DShape>, TableError> {
         if self.loaded_rows.get().is_some()
             || self.rows_reshaped()
             || self.pending_array_cells.by_column.contains_key(column)
@@ -48,7 +81,46 @@ impl TableImpl {
             return Ok(None);
         };
         CompositeStorage
-            .load_packed_bool_bits_2d_from_plain(&source.path, metadata, column, rows)
+            .fill_packed_bool_bits_2d_from_plain(
+                &source.path,
+                metadata,
+                column,
+                rows,
+                Some((channel_start, channel_count)),
+                destination,
+                session,
+            )
+            .map_err(TableError::from)
+    }
+
+    fn read_packed_bool_bits_impl(
+        &self,
+        column: &str,
+        rows: &[usize],
+        channel_range: Option<(usize, usize)>,
+        session: &mut crate::TileReadSession,
+    ) -> Result<Option<PackedBoolBits2D>, TableError> {
+        if self.loaded_rows.get().is_some()
+            || self.rows_reshaped()
+            || self.pending_array_cells.by_column.contains_key(column)
+        {
+            return Ok(None);
+        }
+        let Some(source) = &self.lazy_rows else {
+            return Ok(None);
+        };
+        let Some(metadata) = source.read_metadata.get() else {
+            return Ok(None);
+        };
+        CompositeStorage
+            .load_packed_bool_bits_2d_from_plain(
+                &source.path,
+                metadata,
+                column,
+                rows,
+                channel_range,
+                session,
+            )
             .map_err(TableError::from)
     }
 

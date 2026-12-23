@@ -335,6 +335,71 @@ impl PolarizationRouting {
                 .chain(&self.from_requested)
                 .all(|coefficient| coefficient.im == 0.0)
     }
+
+    /// Involution mapping each grid polarization `g` to its conjugate partner
+    /// `p` under Hermitian half-plane reflection `u -> -u` (`M_p(l, m) =
+    /// conj(M_g(l, m))`), or `None` when the routing is not closed under sky
+    /// conjugation (e.g., a single cross-hand correlation `[RL]` or separate
+    /// uncoupled cross-hand correlation images `[RL, LR]`).
+    ///
+    /// Returns `[0, 1, 2, 3]` for real-only routings, `[0, 2, 1, 3]` for
+    /// 4-plane full-Stokes `IQUV`, and `[1, 0, 2, 3]` for 2-plane cross-hand
+    /// Stokes pairs (`QU`, `UV`, `Q`, `U`, `V`). Unused lanes `>= grid_pols()`
+    /// hold their own index.
+    #[must_use]
+    pub fn conj_partner(&self) -> Option<[u8; 4]> {
+        if self.grid.len() > 4 {
+            return None;
+        }
+        let mut partner = [0_u8, 1, 2, 3];
+        for (g, &plane) in self.grid.iter().enumerate() {
+            let expected = conjugate_grid_plane(plane);
+            let p = self.grid.iter().position(|&other| other == expected)?;
+            partner[g] = p as u8;
+        }
+        for g in 0..self.grid.len() {
+            let p = usize::from(partner[g]);
+            if usize::from(partner[p]) != g {
+                return None;
+            }
+            for s in 0..self.requested.len() {
+                if self.from_requested(p, s) != self.from_requested(g, s).conj()
+                    || self.to_requested(s, p) != self.to_requested(s, g).conj()
+                    || self.to_requested_psf(s, p) != self.to_requested_psf(s, g).conj()
+                {
+                    return None;
+                }
+            }
+        }
+        Some(partner)
+    }
+
+    /// Whether the polarization routing supports Hermitian half-plane gridding
+    /// (either real-only self-conjugate planes or conjugate cross-hand pairs).
+    #[must_use]
+    pub fn has_hermitian_conjugation(&self) -> bool {
+        self.conj_partner().is_some()
+    }
+
+    /// Whether Hermitian half-plane gridding couples at least one distinct
+    /// conjugate cross-hand pair (`conj_partner[g] != g`).
+    #[must_use]
+    pub fn has_cross_hand_conjugation(&self) -> bool {
+        self.conj_partner()
+            .is_some_and(|partner| (0..self.grid.len()).any(|g| usize::from(partner[g]) != g))
+    }
+}
+
+const fn conjugate_grid_plane(plane: GridPolarization) -> GridPolarization {
+    use Correlation::{LR, RL, XY, YX};
+    match plane {
+        GridPolarization::StokesI => GridPolarization::StokesI,
+        GridPolarization::Correlation(RL) => GridPolarization::Correlation(LR),
+        GridPolarization::Correlation(LR) => GridPolarization::Correlation(RL),
+        GridPolarization::Correlation(XY) => GridPolarization::Correlation(YX),
+        GridPolarization::Correlation(YX) => GridPolarization::Correlation(XY),
+        GridPolarization::Correlation(other) => GridPolarization::Correlation(other),
+    }
 }
 
 /// `StokesImageUtil::ToStokesSumWt` for requested Stokes plane `index` of
@@ -635,6 +700,71 @@ mod tests {
                 !routing.is_hermitian_real(),
                 "expected non-hermitian for {corrs:?} -> {req:?}"
             );
+        }
+    }
+
+    #[test]
+    fn conj_partner_identifies_real_paired_and_unsupported_cross_hand_routings() {
+        use PolarizationCoordinate::{CircularLr, LinearYx};
+        // Real-only routings: identity involution, no cross-hand swap.
+        for (corrs, req) in [
+            (vec![XX, YY], vec![StokesI]),
+            (vec![RR, LL], vec![StokesI, StokesV]),
+            (vec![XX, YY], vec![LinearXx, LinearYy]),
+        ] {
+            let routing = PolarizationRouting::compile(&corrs, &req).expect("routing");
+            assert_eq!(routing.conj_partner(), Some([0, 1, 2, 3]));
+            assert!(routing.has_hermitian_conjugation());
+            assert!(!routing.has_cross_hand_conjugation());
+        }
+
+        // Full-Stokes IQUV and 3-Stokes / cross-hand pairs: conjugate swap involution.
+        let paired_cases = [
+            (
+                vec![RR, RL, LR, LL],
+                vec![StokesI, StokesQ, StokesU, StokesV],
+                [0, 2, 1, 3],
+            ),
+            (
+                vec![XX, XY, YX, YY],
+                vec![StokesI, StokesQ, StokesU, StokesV],
+                [0, 2, 1, 3],
+            ),
+            (vec![RR, RL, LR, LL], vec![StokesQ, StokesU], [1, 0, 2, 3]),
+            (vec![RR, RL, LR, LL], vec![StokesQ], [1, 0, 2, 3]),
+            (vec![RR, RL, LR, LL], vec![StokesU], [1, 0, 2, 3]),
+            (vec![XX, XY, YX, YY], vec![StokesU, StokesV], [1, 0, 2, 3]),
+            (vec![XX, XY, YX, YY], vec![StokesU], [1, 0, 2, 3]),
+            (vec![XX, XY, YX, YY], vec![StokesV], [1, 0, 2, 3]),
+            (vec![RR, RL, LR, LL], vec![StokesI, StokesQ], [0, 2, 1, 3]),
+        ];
+        for (corrs, req, expected) in paired_cases {
+            let routing = PolarizationRouting::compile(&corrs, &req).expect("routing");
+            assert_eq!(
+                routing.conj_partner(),
+                Some(expected),
+                "unexpected conj_partner for {corrs:?} -> {req:?}"
+            );
+            assert!(routing.has_hermitian_conjugation());
+            assert!(routing.has_cross_hand_conjugation());
+        }
+
+        // Single cross-hand or uncoupled correlation-space cross-hands must return None.
+        let unsupported = [
+            (vec![RR, RL, LR, LL], vec![CircularRl]),
+            (vec![XX, XY, YX, YY], vec![LinearXy]),
+            (vec![RR, RL, LR, LL], vec![CircularRl, CircularLr]),
+            (vec![XX, XY, YX, YY], vec![LinearXy, LinearYx]),
+        ];
+        for (corrs, req) in unsupported {
+            let routing = PolarizationRouting::compile(&corrs, &req).expect("routing");
+            assert_eq!(
+                routing.conj_partner(),
+                None,
+                "expected None conj_partner for {corrs:?} -> {req:?}"
+            );
+            assert!(!routing.has_hermitian_conjugation());
+            assert!(!routing.has_cross_hand_conjugation());
         }
     }
 }

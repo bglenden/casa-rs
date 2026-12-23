@@ -66,9 +66,10 @@ static inline void gather_simd(Sample s, Table t, device const float2 *inverse_n
     constant RouteTable &routes = p.forward[w_positive];
     ulong grid_cells = ulong(p.model_shape.x) * ulong(p.model_shape.y);
     uint gpols = eff_gpols(p);
+    bool conj_pred = FC_HALF_PLANE && ((s.flags & CONJUGATE_PREDICTED) != 0u);
     ulong bases[MAX_ROUTES];
     for (uint r = 0; r < routes.count; ++r) {
-        bases[r] = ulong((s.model_plane * gpols + uint(routes.gpol[r])) * p.model_terms) * grid_cells;
+        bases[r] = ulong((s.model_plane * gpols + uint(mapped_gpol(p, routes.gpol[r], conj_pred))) * p.model_terms) * grid_cells;
     }
     bool conjugate = (s.flags & CONJUGATE_FORWARD) != 0u;
     bool reverse_taps = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_FORWARD) != 0u);
@@ -92,7 +93,6 @@ static inline void gather_simd(Sample s, Table t, device const float2 *inverse_n
             }
         }
     }
-    bool conj_pred = FC_HALF_PLANE && ((s.flags & CONJUGATE_PREDICTED) != 0u);
     for (uint vpol = 0; vpol < p.npol; ++vpol) {
         float2 sum = simd_sum(sums[vpol]);
         if (conj_pred) {
@@ -121,11 +121,11 @@ static inline void gather_single(Sample s, Table t, device const float2 *inverse
     ulong grid_cells = ulong(p.model_shape.x) * ulong(p.model_shape.y);
     uint gpols = eff_gpols(p);
     uint nterms = eff_term_count(p);
+    bool conj_pred = FC_HALF_PLANE && ((s.flags & CONJUGATE_PREDICTED) != 0u);
     ulong bases[MAX_ROUTES];
     for (uint r = 0; r < routes.count; ++r) {
-        bases[r] = ulong((s.model_plane * gpols + uint(routes.gpol[r])) * p.model_terms) * grid_cells;
+        bases[r] = ulong((s.model_plane * gpols + uint(mapped_gpol(p, routes.gpol[r], conj_pred))) * p.model_terms) * grid_cells;
     }
-    bool conj_pred = FC_HALF_PLANE && ((s.flags & CONJUGATE_PREDICTED) != 0u);
     if (t.dense == 0u && sx <= 16u) {
         float rx[16];
         ulong ox_base = ulong(t.offset) + ulong(s.fine.x) * ulong(sx);
@@ -366,9 +366,10 @@ static inline void gather_simd_cache(Sample s_fwd, Sample s_adj, Table t,
                                     : (ulong(p.model_shape.x) * ulong(p.model_shape.y));
     uint gpols = eff_gpols(p);
     uint nterms = eff_term_count(p);
+    bool conj_pred = FC_HALF_PLANE && ((s_fwd.flags & CONJUGATE_PREDICTED) != 0u);
     ulong bases[MAX_ROUTES];
     for (uint r = 0; r < routes.count; ++r) {
-        bases[r] = ulong((s_fwd.model_plane * gpols + uint(routes.gpol[r])) * p.model_terms) * grid_cells;
+        bases[r] = ulong((s_fwd.model_plane * gpols + uint(mapped_gpol(p, routes.gpol[r], conj_pred))) * p.model_terms) * grid_cells;
     }
     bool conj_fwd = (s_fwd.flags & CONJUGATE_FORWARD) != 0u;
     bool conj_adj = (s_adj.flags & CONJUGATE_ADJOINT) != 0u;
@@ -420,7 +421,6 @@ static inline void gather_simd_cache(Sample s_fwd, Sample s_adj, Table t,
             }
         }
     }
-    bool conj_pred = FC_HALF_PLANE && ((s_fwd.flags & CONJUGATE_PREDICTED) != 0u);
     for (uint vpol = 0; vpol < p.npol; ++vpol) {
         float2 sum = simd_sum(sums[vpol]);
         if (conj_pred) {
@@ -761,7 +761,7 @@ static inline void gather_model_simd(Sample s, Table t, int2 model_origin, uint 
     uint gpols = eff_gpols(p);
     ulong bases[MAX_ROUTES];
     for (uint r = 0; r < routes.count; ++r) {
-        bases[r] = ulong((s.model_plane * gpols + uint(routes.gpol[r])) * p.model_terms) * grid_cells;
+        bases[r] = ulong((s.model_plane * gpols + uint(mapped_gpol(p, routes.gpol[r], conj_pred))) * p.model_terms) * grid_cells;
     }
     uint taps = sx * sy;
     if (sx != 0u && sy != 0u) {
@@ -806,7 +806,7 @@ static inline void gather_model_single(Sample s, Table t, int2 model_origin, uin
     uint gpols = eff_gpols(p);
     ulong bases[MAX_ROUTES];
     for (uint r = 0; r < routes.count; ++r) {
-        bases[r] = ulong((s.model_plane * gpols + uint(routes.gpol[r])) * p.model_terms) * grid_cells;
+        bases[r] = ulong((s.model_plane * gpols + uint(mapped_gpol(p, routes.gpol[r], conj_pred))) * p.model_terms) * grid_cells;
     }
     if (t.dense == 0u && sx <= 16u) {
         float rx[16];

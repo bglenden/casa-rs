@@ -1,22 +1,27 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Select compatible native spectral axes and admit the grid before forming it.
+//! Select compatible spectral axes and admit the grid before forming it.
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use super::spectral::{ResolvedSpectralAxis, StokesSelection, WindowAxis};
 use super::{
     MovingSource, TotalPowerError, TotalPowerRequest, coordinates::rest_frequency, failure,
 };
 use crate::RunContext;
-use casa_coordinates::{
-    Coordinate, CoordinateSystem, SpectralCoordinate, StokesCoordinate, StokesType,
-};
+use casa_coordinates::{Coordinate, CoordinateSystem, DirectionCoordinate, StokesCoordinate};
+use casa_core::measures::MeasuresProvider;
+use casa_core::measures::epoch::MEpoch;
 use casa_imaging_runtime::{Demand, Reservation, admit};
 use casa_imaging_singledish::{FlagMerge, GridFunction, GridShape, KernelTable, TotalPowerGrid};
 use casa_numerics::PrimaryBeam;
-use casa_observation::{Catalogue, FieldId, Observation, PartitionId, WindowId};
+use casa_observation::{Catalogue, FieldId, Observation, PartitionId, ScanId, WindowId};
 
 pub(super) fn selected_partitions(
     catalogue: &Catalogue,
     intent: &str,
     windows: &[WindowId],
     fields: &[FieldId],
+    scans: &[ScanId],
 ) -> Result<Vec<PartitionId>, TotalPowerError> {
     let mut partitions = if intent.is_empty() {
         catalogue.partition_ids()
@@ -27,6 +32,9 @@ pub(super) fn selected_partitions(
         let entry = catalogue.partition(*id);
         (windows.is_empty() || windows.contains(&entry.window))
             && (fields.is_empty() || entry.fields.iter().any(|field| fields.contains(field)))
+            && (scans.is_empty()
+                || entry.scans.is_empty()
+                || entry.scans.iter().any(|scan| scans.contains(scan)))
     });
     if partitions.is_empty() {
         return Err(failure(
@@ -36,16 +44,174 @@ pub(super) fn selected_partitions(
     Ok(partitions)
 }
 
+pub(super) fn validate_partitions(
+    catalogue: &Catalogue,
+    partitions: &[PartitionId],
+    selected_fields: &[FieldId],
+    moving_source: Option<MovingSource>,
+    stokes: &StokesSelection,
+) -> Result<(), TotalPowerError> {
+    for &id in partitions {
+        let current = catalogue.partition(id);
+        if moving_source == Some(MovingSource::TrackField)
+            && current
+                .fields
+                .iter()
+                .filter(|field| selected_fields.is_empty() || selected_fields.contains(field))
+                .any(|field| catalogue.fields[field.0 as usize].ephemeris.is_none())
+        {
+            return Err(failure(
+                "TRACKFIELD requires every selected field to carry an ephemeris",
+            ));
+        }
+        stokes.correlation_map(&current.correlations)?;
+    }
+    Ok(())
+}
+
+pub(super) fn collect_window_axes(
+    catalogue: &Catalogue,
+    partitions: &[PartitionId],
+    window_channels: &BTreeMap<WindowId, Vec<usize>>,
+) -> (Vec<WindowAxis>, bool) {
+    let first = catalogue.partition(partitions[0]);
+    let mut all_identical = true;
+    let mut seen_windows: Vec<WindowId> = Vec::new();
+    let mut axes: Vec<WindowAxis> = Vec::new();
+    for &id in partitions {
+        let entry = catalogue.partition(id);
+        if entry.frequency_frame != first.frequency_frame
+            || entry.frequencies_hz != first.frequencies_hz
+        {
+            all_identical = false;
+        }
+        if seen_windows.contains(&entry.window) {
+            continue;
+        }
+        seen_windows.push(entry.window);
+        if let Some(selected) = window_channels.get(&entry.window)
+            && !selected.is_empty()
+        {
+            let freqs = selected
+                .iter()
+                .filter_map(|&c| entry.frequencies_hz.get(c).copied())
+                .collect();
+            let widths = selected
+                .iter()
+                .filter_map(|&c| entry.channel_widths_hz.get(c).copied())
+                .collect();
+            axes.push(WindowAxis {
+                frequencies_hz: freqs,
+                widths_hz: widths,
+            });
+        } else {
+            axes.push(WindowAxis {
+                frequencies_hz: entry.frequencies_hz.clone(),
+                widths_hz: entry.channel_widths_hz.clone(),
+            });
+        }
+    }
+    (axes, all_identical)
+}
+
+pub(super) fn validate_grid_shape(
+    shape: GridShape,
+    direction: &DirectionCoordinate,
+) -> Result<(), TotalPowerError> {
+    if shape.nx == 0
+        || shape.ny == 0
+        || shape.planes == 0
+        || shape.channels == 0
+        || shape.nx.checked_mul(shape.ny).is_none_or(|n| {
+            n > u32::MAX as usize
+                || n.checked_mul(shape.planes)
+                    .and_then(|np| np.checked_mul(shape.channels))
+                    .is_none()
+        })
+    {
+        return Err(failure("image dimensions are zero or too large"));
+    }
+    if direction
+        .increment()
+        .iter()
+        .any(|v| !v.is_finite() || *v == 0.)
+    {
+        return Err(failure("image cells must be finite and nonzero"));
+    }
+    Ok(())
+}
+
+pub(super) fn allocate_grid(
+    shape: GridShape,
+    direction: &DirectionCoordinate,
+    kernel: GridFunction,
+    flag_merge: FlagMerge,
+    telescope: &str,
+    ref_frequency_hz: f64,
+    context: &RunContext,
+) -> Result<(TotalPowerGrid, Reservation), TotalPowerError> {
+    let primary = if kernel == GridFunction::PrimaryBeam {
+        Some(
+            PrimaryBeam::for_telescope(telescope, ref_frequency_hz)
+                .ok_or_else(|| failure("unsupported telescope primary beam"))?,
+        )
+    } else {
+        None
+    };
+    let pixels = primary.as_ref().map_or(0, |beam| {
+        beam.pattern()
+            .support_pixels(direction.increment()[0], ref_frequency_hz)
+    });
+    if kernel.support().unwrap_or(pixels) > (i32::MAX as usize / 300) {
+        return Err(failure("kernel support exceeds CASA's index range"));
+    }
+    let mut forming = admit(
+        &context.host,
+        &context.policy,
+        &Demand {
+            phase: "total-power kernel",
+            memory: kernel.forming_bytes(pixels),
+        },
+    )
+    .map_err(failure)?;
+    let table = if let Some(primary) = primary {
+        KernelTable::primary_beam(
+            &primary.pattern(),
+            direction.increment()[0],
+            ref_frequency_hz,
+        )
+    } else {
+        KernelTable::new(kernel).map_err(failure)?
+    };
+    forming.retain(table.bytes());
+    let grid_memory = admit(
+        &context.host,
+        &context.policy,
+        &Demand {
+            phase: "total-power grid",
+            memory: TotalPowerGrid::bytes(shape, &table, shape.channels),
+        },
+    )
+    .map_err(failure)?;
+    let grid = TotalPowerGrid::new(shape, table, flag_merge, grid_memory).map_err(failure)?;
+    // The grid's reservation includes its kernel; no allocation escapes admission.
+    forming.retain(0);
+    Ok((grid, forming))
+}
+
 pub(super) struct Plan {
     pub partitions: Vec<PartitionId>,
     pub shape: GridShape,
     pub coordinates: CoordinateSystem,
+    pub axis: ResolvedSpectralAxis,
 }
 
 impl Plan {
     pub fn new(
         observation: &dyn Observation,
         request: &TotalPowerRequest,
+        anchor_epoch: Option<&MEpoch>,
+        measures: &Arc<dyn MeasuresProvider>,
     ) -> Result<Self, TotalPowerError> {
         let catalogue = observation.catalogue();
         let partitions = selected_partitions(
@@ -53,105 +219,70 @@ impl Plan {
             &request.intent,
             &request.windows,
             &request.fields,
+            &request.scans,
         )?;
-        let first = *partitions
-            .first()
-            .ok_or_else(|| failure("No match found for the requested intent"))?;
+        validate_partitions(
+            catalogue,
+            &partitions,
+            &request.fields,
+            request.moving_source,
+            &request.stokes,
+        )?;
+        let first = partitions[0];
         let entry = catalogue.partition(first);
-        if request.channels.is_empty() || request.channels.end > entry.frequencies_hz.len() {
-            return Err(failure(
-                "channel selection is outside the input spectral window",
-            ));
-        }
-        let frequencies = &entry.frequencies_hz[request.channels.clone()];
-        let step = entry.channel_widths_hz[request.channels.start];
-        if frequencies
-            .windows(2)
-            .any(|v| ((v[1] - v[0]) - step).abs() > step.abs() * 1e-8)
-        {
-            return Err(failure(
-                "nonuniform spectral channels require regridding; see #938",
-            ));
-        }
-        for &id in &partitions {
-            let current = catalogue.partition(id);
-            if request.moving_source == Some(MovingSource::TrackField)
-                && current
-                    .fields
-                    .iter()
-                    .filter(|field| request.fields.is_empty() || request.fields.contains(field))
-                    .any(|field| catalogue.fields[field.0 as usize].ephemeris.is_none())
-            {
-                return Err(failure(
-                    "TRACKFIELD requires every selected field to carry an ephemeris",
-                ));
-            }
-            if current.frequency_frame != entry.frequency_frame
-                || current.frequencies_hz != entry.frequencies_hz
-            {
-                return Err(failure(
-                    "spectral regridding between different windows is not implemented; see #938",
-                ));
-            }
-            if !(1..=2).contains(&current.correlations.len())
-                || current.correlations.iter().any(|c| {
-                    !matches!(
-                        c,
-                        casa_core::Correlation::XX
-                            | casa_core::Correlation::YY
-                            | casa_core::Correlation::RR
-                            | casa_core::Correlation::LL
-                            | casa_core::Correlation::I
-                    )
-                })
-            {
-                return Err(failure(
-                    "single-dish Stokes I imaging requires one or two parallel hands",
-                ));
-            }
-        }
+        let rest_hz = rest_frequency(
+            catalogue,
+            first,
+            request.rest_frequency_hz,
+            !request.windows.is_empty(),
+        )?;
+        let axis = if let Some(spec) = &request.spectral {
+            let (windows, all_identical) =
+                collect_window_axes(catalogue, &partitions, &request.window_channels);
+            let anchor_field = entry
+                .fields
+                .iter()
+                .copied()
+                .find(|f| request.fields.is_empty() || request.fields.contains(f))
+                .or_else(|| entry.fields.first().copied())
+                .unwrap_or(FieldId(0));
+            ResolvedSpectralAxis::build(
+                spec,
+                catalogue,
+                &windows,
+                entry.frequency_frame,
+                anchor_epoch,
+                anchor_field,
+                &request.direction,
+                rest_hz,
+                all_identical,
+                !request.window_channels.is_empty(),
+                measures,
+            )?
+        } else {
+            ResolvedSpectralAxis::from_native_channels(
+                catalogue,
+                &partitions,
+                request.channels.clone(),
+                rest_hz,
+            )?
+        };
         let shape = GridShape {
             nx: request.size[0],
             ny: request.size[1],
-            planes: 1,
-            channels: frequencies.len(),
+            planes: request.stokes.planes.len(),
+            channels: axis.nchan(),
         };
-        if shape.nx == 0
-            || shape.ny == 0
-            || shape
-                .nx
-                .checked_mul(shape.ny)
-                .is_none_or(|n| n > u32::MAX as usize || n.checked_mul(shape.channels).is_none())
-        {
-            return Err(failure("image dimensions are zero or too large"));
-        }
-        if request
-            .direction
-            .increment()
-            .iter()
-            .any(|v| !v.is_finite() || *v == 0.)
-        {
-            return Err(failure("image cells must be finite and nonzero"));
-        }
+        validate_grid_shape(shape, &request.direction)?;
         let mut coordinates = CoordinateSystem::new();
         coordinates.add_coordinate(request.direction.clone());
-        coordinates.add_coordinate(StokesCoordinate::new(vec![StokesType::I]));
-        coordinates.add_coordinate(SpectralCoordinate::new(
-            entry.frequency_frame,
-            frequencies[0],
-            step,
-            0.,
-            rest_frequency(
-                catalogue,
-                first,
-                request.rest_frequency_hz,
-                !request.windows.is_empty(),
-            )?,
-        ));
+        coordinates.add_coordinate(StokesCoordinate::new(request.stokes.planes.clone()));
+        coordinates.add_coordinate(axis.coordinate.clone());
         Ok(Self {
             partitions,
             shape,
             coordinates,
+            axis,
         })
     }
 
@@ -163,57 +294,15 @@ impl Plan {
     ) -> Result<(TotalPowerGrid, Reservation), TotalPowerError> {
         let catalogue = observation.catalogue();
         let entry = catalogue.partition(self.partitions[0]);
-        let frequency = entry.frequencies_hz[request.channels.start];
-        let primary = if request.kernel == GridFunction::PrimaryBeam {
-            Some(
-                PrimaryBeam::for_telescope(
-                    &catalogue.observation(entry.observation).telescope,
-                    frequency,
-                )
-                .ok_or_else(|| failure("unsupported telescope primary beam"))?,
-            )
-        } else {
-            None
-        };
-        let pixels = primary.as_ref().map_or(0, |beam| {
-            beam.pattern()
-                .support_pixels(request.direction.increment()[0], frequency)
-        });
-        if request.kernel.support().unwrap_or(pixels) > (i32::MAX as usize / 300) {
-            return Err(failure("kernel support exceeds CASA's index range"));
-        }
-        let mut forming = admit(
-            &context.host,
-            &context.policy,
-            &Demand {
-                phase: "total-power kernel",
-                memory: request.kernel.forming_bytes(pixels),
-            },
+        let telescope = &catalogue.observation(entry.observation).telescope;
+        allocate_grid(
+            self.shape,
+            &request.direction,
+            request.kernel,
+            request.stokes.flag_merge,
+            telescope,
+            self.axis.reference_frequency_hz(),
+            context,
         )
-        .map_err(failure)?;
-        let table = if let Some(primary) = primary {
-            KernelTable::primary_beam(
-                &primary.pattern(),
-                request.direction.increment()[0],
-                frequency,
-            )
-        } else {
-            KernelTable::new(request.kernel).map_err(failure)?
-        };
-        forming.retain(table.bytes());
-        let grid_memory = admit(
-            &context.host,
-            &context.policy,
-            &Demand {
-                phase: "total-power grid",
-                memory: TotalPowerGrid::bytes(self.shape, &table, self.shape.channels),
-            },
-        )
-        .map_err(failure)?;
-        let grid = TotalPowerGrid::new(self.shape, table, FlagMerge::AnyCorrelation, grid_memory)
-            .map_err(failure)?;
-        // The grid's reservation includes its kernel; no allocation escapes admission.
-        forming.retain(0);
-        Ok((grid, forming))
     }
 }

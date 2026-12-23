@@ -10,7 +10,9 @@
 
 use casa_imaging_model::{CompiledProblem, ReconstructionBasis};
 use casa_imaging_operator::PlaneRange;
-use casa_imaging_runtime::pass::{BoundedSource, NativeBlock, SampleContent, source_block_bytes};
+use casa_imaging_runtime::pass::{
+    BoundedSource, NativeBlock, SampleContent, source_block_bytes_for_layout,
+};
 use num_complex::Complex32;
 
 use crate::imaging::{self, ObservationSource, VisibilityWriteTarget};
@@ -79,7 +81,7 @@ pub fn drive_batch_source(
     let (blocks, block) = read(source(), planes, planes_per_wave)?;
     // The passes' share of the charge: what they hold for blocks of the
     // source's largest.
-    let passes = source_block_bytes(source().maximum_block());
+    let passes = source_block_bytes_for_layout(source().maximum_block_layout());
     Ok(SourceDrive {
         charged: admitted.reservation.memory().saturating_sub(passes),
         block,
@@ -127,7 +129,7 @@ pub fn drive_batch_source_with_team(
     read_with_team(source(), planes, planes_per_wave, Some(&team))?;
     mark();
     let (blocks, block) = read_with_team(source(), planes, planes_per_wave, Some(&team))?;
-    let passes = source_block_bytes(source().maximum_block());
+    let passes = source_block_bytes_for_layout(source().maximum_block_layout());
     Ok((
         SourceDrive {
             charged: admitted.reservation.memory().saturating_sub(passes),
@@ -186,8 +188,9 @@ pub fn drive_batch_write(
     let target = VisibilityWriteTarget(&admitted.value);
     let write = target.retained_bytes().map_err(failed)?;
     let mut source = source();
-    let maximum = source.maximum_block();
-    let mut block = NativeBlock::with_capacity(maximum);
+    let layout = source.maximum_block_layout();
+    let maximum = layout.shape;
+    let mut block = NativeBlock::with_layout(layout);
     let predictions =
         vec![Complex32::default(); maximum.rows * maximum.channels() * maximum.correlations];
     mark();
@@ -210,7 +213,7 @@ pub fn drive_batch_write(
         blocks += 1;
     }
     writer.complete().map_err(failed)?;
-    let passes = source_block_bytes(maximum);
+    let passes = source_block_bytes_for_layout(layout);
     Ok(SourceDrive {
         charged: admitted.reservation.memory().saturating_sub(passes) + write,
         block: block.capacity_bytes(),
@@ -295,8 +298,9 @@ pub fn prediction_layouts(
         imaging::plane_bounds(&problem),
         false,
     );
-    let maximum = source.maximum_block();
-    let mut block = NativeBlock::with_capacity(maximum);
+    let layout = source.maximum_block_layout();
+    let maximum = layout.shape;
+    let mut block = NativeBlock::with_layout(layout);
     let predictions =
         vec![Complex32::default(); maximum.rows * maximum.channels() * maximum.correlations];
     let mut writer = VisibilityWriteTarget(&admitted.value)
@@ -352,7 +356,7 @@ pub fn gridding_layouts(
         imaging::plane_bounds(&problem),
         false,
     );
-    let mut block = NativeBlock::with_capacity(source.maximum_block());
+    let mut block = NativeBlock::with_layout(source.maximum_block_layout());
     source
         .begin(
             PlaneRange::new(0, count),
@@ -442,7 +446,7 @@ pub fn drive_batch_source_cycles(
             &mut spare,
         )
         .map_err(|error| ApplicationDispatchError::Native(error.to_string().into()))?;
-    let mut block = NativeBlock::with_capacity(source.maximum_block());
+    let mut block = NativeBlock::with_layout(source.maximum_block_layout());
     let capacity = block.capacity_bytes();
     let all = PlaneRange::new(0, count);
     let mut blocks = 0;
@@ -459,7 +463,7 @@ pub fn drive_batch_source_cycles(
         }
     }
     let stats = source.cache_stats();
-    let passes = source_block_bytes(source.maximum_block());
+    let passes = source_block_bytes_for_layout(source.maximum_block_layout());
     Ok(SourceCycleDrive {
         charged: admitted
             .reservation
@@ -495,7 +499,7 @@ fn read_with_team(
     planes_per_wave: u32,
     team: Option<&casa_imaging_runtime::pass::WorkerTeam>,
 ) -> Result<(usize, u64), ApplicationDispatchError> {
-    let mut block = NativeBlock::with_capacity(source.maximum_block());
+    let mut block = NativeBlock::with_layout(source.maximum_block_layout());
     let capacity = block.capacity_bytes();
     let mut blocks = 0;
     let mut traverse = |range: PlaneRange, restrict: bool, content: SampleContent| {
@@ -678,7 +682,7 @@ mod cache_cycle_tests {
             )
             .expect("admit_cache");
         assert_eq!(source.cache_stats().budget_bytes, 0);
-        let mut block = NativeBlock::with_capacity(source.maximum_block());
+        let mut block = NativeBlock::with_layout(source.maximum_block_layout());
         let all = PlaneRange::new(0, count);
         let mut blocks = 0;
         for _ in 0..2 {
@@ -770,7 +774,7 @@ mod cache_cycle_tests {
                         r.uvw_m,
                         r.frequencies_hz.to_vec(),
                         r.values.to_vec(),
-                        r.weights.to_vec(),
+                        r.weights.to_vec(block.channels(), block.correlations()),
                         r.flags.to_vec(),
                     ));
                 }
@@ -810,8 +814,11 @@ mod cache_cycle_tests {
                     assert_eq!(&r.uvw_m, uvw);
                     assert_eq!(r.frequencies_hz, freqs.as_slice());
                     assert_eq!(r.values, vals.as_slice());
-                    assert_eq!(r.weights, wgts.as_slice());
-                    assert_eq!(r.flags, flags.as_slice());
+                    assert_eq!(
+                        r.weights.to_vec(block.channels(), block.correlations()),
+                        *wgts
+                    );
+                    assert_eq!(r.flags.to_vec(), *flags);
                     row_cursor += 1;
                 }
             }
@@ -845,7 +852,7 @@ mod cache_cycle_tests {
                 &mut spare,
             )
             .expect("admit_cache");
-        let mut block = NativeBlock::with_capacity(source.maximum_block());
+        let mut block = NativeBlock::with_layout(source.maximum_block_layout());
         source
             .begin(all, false, SampleContent::Visibilities)
             .expect("model read begin");

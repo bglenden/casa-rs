@@ -17,8 +17,15 @@ use std::time::SystemTime;
 
 use casa_core::Complex32;
 pub(crate) use casa_tables::asdm_bdf::BdfEncoding;
-use casa_tables::asdm_bdf::{decode_cell_into, physical_cross_baseline};
+use casa_tables::asdm_bdf::{ByteOrder, decode_cell_into, physical_cross_baseline};
 pub(crate) use header::BdfHeader;
+
+/// CASA `BdFlagger.inc:279,1318-1326` bitmask for uncorrected (`AP_UNCORRECTED`)
+/// data: all 32 `bdflags.abbrev.txt` bits minus bit 1 (`WVR_APC`).
+const BDF_UNCORRECTED_MASK: u32 = 0xFFFF_FFFD;
+/// Combined `WVR_APC | INTEGRATION_FULLY_BLANKED` bit value ignored for
+/// uncorrected data per `BdFlagger.inc:1325`.
+const BDF_UNCORRECTED_IGNORE: u32 = 3;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum BdfError {
@@ -66,7 +73,8 @@ pub(crate) struct BdfIntegration {
     /// Raw retained payload, excluding the reusable output cell.
     pub(crate) payload_bytes: usize,
     auto: Extent,
-    cross: Extent,
+    cross: Option<Extent>,
+    flags: Option<Extent>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -94,6 +102,7 @@ impl FileStamp {
 pub(crate) struct BdfPlan {
     path: PathBuf,
     stamp: FileStamp,
+    read_flags: bool,
     pub(crate) header: BdfHeader,
     pub(crate) integrations: Vec<BdfIntegration>,
 }
@@ -101,15 +110,16 @@ pub(crate) struct BdfPlan {
 impl BdfPlan {
     /// Validate XML identity, physical strides, all MIME extents and the last
     /// integration before opening a destination. No attachment is allocated.
-    pub(crate) fn open(path: &Path, budget: usize) -> Result<Self> {
+    pub(crate) fn open(path: &Path, budget: usize, read_flags: bool) -> Result<Self> {
         let file = File::open(path)?;
         let stamp = FileStamp::new(file.metadata()?)?;
         let path = path.to_owned();
         let base = add(size_of::<Self>(), path.capacity())?;
-        let (header, integrations) = mime::index(file, stamp.bytes, base, budget)?;
+        let (header, integrations) = mime::index(file, stamp.bytes, base, budget, read_flags)?;
         Ok(Self {
             path,
             stamp,
+            read_flags,
             header,
             integrations,
         })
@@ -165,14 +175,27 @@ impl BdfReader<'_> {
         self.bytes.clear();
         self.bytes.reserve_exact(i.payload_bytes);
         self.bytes.resize(i.payload_bytes, 0);
-        let (cross, auto) = self.bytes.split_at_mut(i.cross.bytes);
-        for (dst, extent) in [(cross, i.cross), (auto, i.auto)] {
+        let cross_len = i.cross.map_or(0, |e| e.bytes);
+        let auto_len = i.auto.bytes;
+        let (cross_buf, rest) = self.bytes.split_at_mut(cross_len);
+        let (auto_buf, flags_buf) = rest.split_at_mut(auto_len);
+        if let Some(extent) = i.cross {
             self.file.seek(SeekFrom::Start(extent.start))?;
-            self.file.read_exact(dst)?;
+            self.file.read_exact(cross_buf)?;
+        }
+        self.file.seek(SeekFrom::Start(i.auto.start))?;
+        self.file.read_exact(auto_buf)?;
+        if self.plan.read_flags
+            && let Some(extent) = i.flags
+        {
+            self.file.seek(SeekFrom::Start(extent.start))?;
+            self.file.read_exact(flags_buf)?;
         }
         Ok(BdfBatch {
             header: &self.plan.header,
             integration: i,
+            cross_len,
+            auto_len,
             bytes: &self.bytes,
         })
     }
@@ -181,6 +204,8 @@ impl BdfReader<'_> {
 pub(crate) struct BdfBatch<'a> {
     header: &'a BdfHeader,
     integration: &'a BdfIntegration,
+    cross_len: usize,
+    auto_len: usize,
     bytes: &'a [u8],
 }
 
@@ -202,7 +227,8 @@ impl BdfBatch<'_> {
         if antenna1 > antenna2 || antenna2 >= self.header.antennas {
             return Err(invalid("baseline indices out of range/order"));
         }
-        let (cross, auto) = self.bytes.split_at(self.integration.cross.bytes);
+        let cross = &self.bytes[..self.cross_len];
+        let auto = &self.bytes[self.cross_len..self.cross_len + self.auto_len];
         let (encoding, stride, offset, index, data, products) = if antenna1 == antenna2 {
             (
                 BdfEncoding::Auto,
@@ -213,6 +239,9 @@ impl BdfBatch<'_> {
                 w.auto_products.len(),
             )
         } else {
+            if self.integration.cross.is_none() {
+                return Err(invalid("cross baseline requested for AUTO_ONLY BDF"));
+            }
             let index = usize::try_from(physical_cross_baseline(antenna1 as u32, antenna2 as u32))
                 .map_err(invalid)?;
             (
@@ -221,7 +250,7 @@ impl BdfBatch<'_> {
                 w.cross_offset,
                 index,
                 cross,
-                w.cross_products.len(),
+                w.products.len(),
             )
         };
         // Header validation bounded every window/stride by its complete attachment.
@@ -240,5 +269,75 @@ impl BdfBatch<'_> {
             output,
         )
         .ok_or_else(|| invalid("invalid visibility cell"))
+    }
+
+    /// Per-product BDF flag bitmask for `(window, antenna1, antenna2)` matching
+    /// CASA's `BdFlagger.inc:279,456-590,1318-1326`. Returns `0` when the
+    /// integration carries no loaded `flags.bin` attachment.
+    pub(crate) fn bdf_flag_mask(
+        &self,
+        window: usize,
+        antenna1: usize,
+        antenna2: usize,
+    ) -> Result<u8> {
+        let flags = &self.bytes[self.cross_len + self.auto_len..];
+        if flags.is_empty() {
+            return Ok(0);
+        }
+        let w = self
+            .header
+            .windows
+            .get(window)
+            .ok_or_else(|| invalid("window index out of range"))?;
+        if antenna1 > antenna2 || antenna2 >= self.header.antennas {
+            return Err(invalid("baseline indices out of range/order"));
+        }
+        let (word_start, word_count, expand_3pol_auto) = if antenna1 == antenna2 {
+            let start = self.header.flags_auto_base
+                + antenna1 * self.header.flags_auto_stride
+                + w.flag_auto_offset;
+            (
+                start,
+                w.auto_products.len(),
+                w.auto_products.len() == 3 && w.products.len() == 4,
+            )
+        } else {
+            let bl = usize::try_from(physical_cross_baseline(antenna1 as u32, antenna2 as u32))
+                .map_err(invalid)?;
+            let start = bl * self.header.flags_cross_stride + w.flag_cross_offset;
+            (start, w.products.len(), false)
+        };
+        let byte_start = word_start * 4;
+        let slice = flags
+            .get(byte_start..byte_start + word_count * 4)
+            .ok_or_else(|| invalid("BDF flag entry exceeds flags attachment"))?;
+        let mut mask = 0_u8;
+        if expand_3pol_auto {
+            // 3-pol auto [XX, XY, YY] maps to 4-pol [XX, XY, YX, YY], repeating
+            // the conjugate cross-hand (pol 1) for YX.
+            let f0 = eval_bdf_flag(read_u32(&slice[0..4], self.header.order));
+            let f1 = eval_bdf_flag(read_u32(&slice[4..8], self.header.order));
+            let f2 = eval_bdf_flag(read_u32(&slice[8..12], self.header.order));
+            mask |= u8::from(f0) | (u8::from(f1) << 1) | (u8::from(f1) << 2) | (u8::from(f2) << 3);
+        } else {
+            for (product, chunk) in slice.as_chunks::<4>().0.iter().enumerate() {
+                if eval_bdf_flag(read_u32(chunk, self.header.order)) {
+                    mask |= 1_u8 << product;
+                }
+            }
+        }
+        Ok(mask)
+    }
+}
+
+fn eval_bdf_flag(word: u32) -> bool {
+    word != BDF_UNCORRECTED_IGNORE && (word & BDF_UNCORRECTED_MASK) != 0
+}
+
+fn read_u32(bytes: &[u8], order: ByteOrder) -> u32 {
+    let raw: [u8; 4] = bytes.try_into().expect("u32 chunk has 4 bytes");
+    match order {
+        ByteOrder::BigEndian => u32::from_be_bytes(raw),
+        ByteOrder::LittleEndian => u32::from_le_bytes(raw),
     }
 }

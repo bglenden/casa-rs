@@ -310,7 +310,7 @@ impl MosaicPb {
             support,
             imaging_support,
             grid: geometry.grid_shape(),
-            mueller: MuellerRouting::scalar(polarization.pol_map(), polarization.grid_pols()),
+            mueller: MuellerRouting::scalar_for(polarization),
         })
     }
 }

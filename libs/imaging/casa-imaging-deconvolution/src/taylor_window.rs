@@ -2,10 +2,11 @@
 //! Fused tiled Hessian subtraction, per-pixel work evaluation, and extrema
 //! maintenance for [`crate::Taylor`].
 
-use crate::plane::PlaneShape;
-use crate::taylor_extrema::{
-    TAYLOR_BAND_TILES, TAYLOR_TILE_SIDE, TileAccumulatorF32, TileSummaryF32, refresh_col_best_range,
+use crate::extrema::{
+    ExtremaStripMut, TAYLOR_BAND_TILES, TAYLOR_TILE_SIDE, TaylorExtremaF32, TileAccumulator,
+    TileSummary, flush_band, scan_col_minmax_masked,
 };
+use crate::plane::PlaneShape;
 
 /// Compute Taylor coefficient `t1` from one scale's RHS planes in `f32`
 /// (matching CASA's `MultiTermMatrixCleaner` after inverting the Hessian in `f64`).
@@ -465,8 +466,8 @@ fn sub_solve_3_col_f32<const TRACK_R0: bool>(
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn merge_tile_col_f32<const TRACK_R0: bool>(
-    w_acc: &mut TileAccumulatorF32,
-    r0_acc: &mut TileAccumulatorF32,
+    w_acc: &mut TileAccumulator<f32>,
+    r0_acc: &mut TileAccumulator<f32>,
     x: usize,
     tile_y0: usize,
     tile_work: &[f32],
@@ -493,25 +494,13 @@ fn merge_tile_col_f32<const TRACK_R0: bool>(
     }
 }
 
-#[inline]
-fn flush_band_f32(
-    accs: &[TileAccumulatorF32],
-    row_tiles: &mut [TileSummaryF32],
-    shape: PlaneShape,
-    band_ty0: usize,
-) {
-    for (k, acc) in accs.iter().enumerate() {
-        row_tiles[band_ty0 + k] = acc.finish(shape);
-    }
-}
-
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn try_tile32_sub_solve2_f32<const TRACK_R0: bool>(
     consts: &crate::neon_taylor::Taylor2Consts,
-    w_acc: &mut TileAccumulatorF32,
-    r0_acc: &mut TileAccumulatorF32,
+    w_acc: &mut TileAccumulator<f32>,
+    r0_acc: &mut TileAccumulator<f32>,
     x: usize,
     tile_y0: usize,
     r0: &mut [f32],
@@ -580,17 +569,17 @@ pub(crate) fn sub_solve_strip2_f32<const TRACK_R0: bool>(
     s0: f32,
     s1: f32,
     inv: [f32; 4],
-    w_tiles: &mut [TileSummaryF32],
-    w_col_best: &mut [TileSummaryF32],
-    mut r0_out: Option<(&mut [TileSummaryF32], &mut [TileSummaryF32])>,
+    w_tiles: &mut [TileSummary<f32>],
+    w_col_best: &mut [TileSummary<f32>],
+    mut r0_out: Option<ExtremaStripMut<'_, f32>>,
     tiles_y: usize,
 ) {
     let ny = shape.ny;
     let strip_x0 = strip_tx0 * TAYLOR_TILE_SIDE;
     let ty0 = low[1] / TAYLOR_TILE_SIDE;
     let ty1 = high[1] / TAYLOR_TILE_SIDE;
-    let mut w_accs = [TileAccumulatorF32::EMPTY; TAYLOR_BAND_TILES];
-    let mut r0_accs = [TileAccumulatorF32::EMPTY; TAYLOR_BAND_TILES];
+    let mut w_accs = [TileAccumulator::EMPTY; TAYLOR_BAND_TILES];
+    let mut r0_accs = [TileAccumulator::EMPTY; TAYLOR_BAND_TILES];
     let mut tile_work = [0.0_f32; TAYLOR_TILE_SIDE];
     #[cfg(target_arch = "aarch64")]
     let consts = crate::neon_taylor::Taylor2Consts::new(s0, s1, inv);
@@ -605,9 +594,9 @@ pub(crate) fn sub_solve_strip2_f32<const TRACK_R0: bool>(
             let band_len = (ty1 - band_ty0 + 1).min(TAYLOR_BAND_TILES);
             let wb = &mut w_accs[..band_len];
             let rb = &mut r0_accs[..band_len];
-            wb.fill(TileAccumulatorF32::EMPTY);
+            wb.fill(TileAccumulator::EMPTY);
             if TRACK_R0 {
-                rb.fill(TileAccumulatorF32::EMPTY);
+                rb.fill(TileAccumulator::EMPTY);
             }
             for x in tx_x0..tx_x1 {
                 let base = (x - strip_x0) * ny;
@@ -723,14 +712,14 @@ pub(crate) fn sub_solve_strip2_f32<const TRACK_R0: bool>(
                 }
             }
             let row_tiles = &mut w_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
-            flush_band_f32(wb, row_tiles, shape, band_ty0);
+            flush_band(wb, row_tiles, shape, band_ty0);
             if TRACK_R0 && let Some((ref mut r0_tiles, _)) = r0_out {
                 let r0_row = &mut r0_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
-                flush_band_f32(rb, r0_row, shape, band_ty0);
+                flush_band(rb, r0_row, shape, band_ty0);
             }
             band_ty0 += band_len;
         }
-        w_col_best[tx_local] = refresh_col_best_range(
+        w_col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
             shape,
             w_col_best[tx_local],
             &w_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],
@@ -738,7 +727,7 @@ pub(crate) fn sub_solve_strip2_f32<const TRACK_R0: bool>(
             ty1,
         );
         if TRACK_R0 && let Some((ref r0_tiles, ref mut r0_col_best)) = r0_out {
-            r0_col_best[tx_local] = refresh_col_best_range(
+            r0_col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
                 shape,
                 r0_col_best[tx_local],
                 &r0_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],
@@ -767,17 +756,17 @@ pub(crate) fn sub_solve_strip3_f32<const TRACK_R0: bool>(
     k: [&[f32]; 6],
     s: [f32; 3],
     inv: [f32; 9],
-    w_tiles: &mut [TileSummaryF32],
-    w_col_best: &mut [TileSummaryF32],
-    mut r0_out: Option<(&mut [TileSummaryF32], &mut [TileSummaryF32])>,
+    w_tiles: &mut [TileSummary<f32>],
+    w_col_best: &mut [TileSummary<f32>],
+    mut r0_out: Option<ExtremaStripMut<'_, f32>>,
     tiles_y: usize,
 ) {
     let ny = shape.ny;
     let strip_x0 = strip_tx0 * TAYLOR_TILE_SIDE;
     let ty0 = low[1] / TAYLOR_TILE_SIDE;
     let ty1 = high[1] / TAYLOR_TILE_SIDE;
-    let mut w_accs = [TileAccumulatorF32::EMPTY; TAYLOR_BAND_TILES];
-    let mut r0_accs = [TileAccumulatorF32::EMPTY; TAYLOR_BAND_TILES];
+    let mut w_accs = [TileAccumulator::EMPTY; TAYLOR_BAND_TILES];
+    let mut r0_accs = [TileAccumulator::EMPTY; TAYLOR_BAND_TILES];
     let mut tile_work = [0.0_f32; TAYLOR_TILE_SIDE];
     for tx in strip_tx0..=strip_tx1 {
         let tx_local = tx - strip_tx0;
@@ -790,9 +779,9 @@ pub(crate) fn sub_solve_strip3_f32<const TRACK_R0: bool>(
             let band_len = (ty1 - band_ty0 + 1).min(TAYLOR_BAND_TILES);
             let wb = &mut w_accs[..band_len];
             let rb = &mut r0_accs[..band_len];
-            wb.fill(TileAccumulatorF32::EMPTY);
+            wb.fill(TileAccumulator::EMPTY);
             if TRACK_R0 {
-                rb.fill(TileAccumulatorF32::EMPTY);
+                rb.fill(TileAccumulator::EMPTY);
             }
             for x in tx_x0..tx_x1 {
                 let base = (x - strip_x0) * ny;
@@ -897,14 +886,14 @@ pub(crate) fn sub_solve_strip3_f32<const TRACK_R0: bool>(
                 }
             }
             let row_tiles = &mut w_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
-            flush_band_f32(wb, row_tiles, shape, band_ty0);
+            flush_band(wb, row_tiles, shape, band_ty0);
             if TRACK_R0 && let Some((ref mut r0_tiles, _)) = r0_out {
                 let r0_row = &mut r0_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
-                flush_band_f32(rb, r0_row, shape, band_ty0);
+                flush_band(rb, r0_row, shape, band_ty0);
             }
             band_ty0 += band_len;
         }
-        w_col_best[tx_local] = refresh_col_best_range(
+        w_col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
             shape,
             w_col_best[tx_local],
             &w_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],
@@ -912,7 +901,7 @@ pub(crate) fn sub_solve_strip3_f32<const TRACK_R0: bool>(
             ty1,
         );
         if TRACK_R0 && let Some((ref r0_tiles, ref mut r0_col_best)) = r0_out {
-            r0_col_best[tx_local] = refresh_col_best_range(
+            r0_col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
                 shape,
                 r0_col_best[tx_local],
                 &r0_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],
@@ -940,17 +929,17 @@ pub(crate) fn sub_solve_strip_generic_f32(
     hessian_rows: &[Vec<&[f32]>],
     scaled_coeffs: &[f32],
     inv_f: &[f32],
-    w_tiles: &mut [TileSummaryF32],
-    w_col_best: &mut [TileSummaryF32],
-    mut r0_out: Option<(&mut [TileSummaryF32], &mut [TileSummaryF32])>,
+    w_tiles: &mut [TileSummary<f32>],
+    w_col_best: &mut [TileSummary<f32>],
+    mut r0_out: Option<ExtremaStripMut<'_, f32>>,
     tiles_y: usize,
 ) {
     let ny = shape.ny;
     let strip_x0 = strip_tx0 * TAYLOR_TILE_SIDE;
     let ty0 = low[1] / TAYLOR_TILE_SIDE;
     let ty1 = high[1] / TAYLOR_TILE_SIDE;
-    let mut w_accs = [TileAccumulatorF32::EMPTY; TAYLOR_BAND_TILES];
-    let mut r0_accs = [TileAccumulatorF32::EMPTY; TAYLOR_BAND_TILES];
+    let mut w_accs = [TileAccumulator::EMPTY; TAYLOR_BAND_TILES];
+    let mut r0_accs = [TileAccumulator::EMPTY; TAYLOR_BAND_TILES];
     let mut tile_work = [0.0_f32; TAYLOR_TILE_SIDE];
     let track_r0 = r0_out.is_some();
     for tx in strip_tx0..=strip_tx1 {
@@ -964,9 +953,9 @@ pub(crate) fn sub_solve_strip_generic_f32(
             let band_len = (ty1 - band_ty0 + 1).min(TAYLOR_BAND_TILES);
             let wb = &mut w_accs[..band_len];
             let rb = &mut r0_accs[..band_len];
-            wb.fill(TileAccumulatorF32::EMPTY);
+            wb.fill(TileAccumulator::EMPTY);
             if track_r0 {
-                rb.fill(TileAccumulatorF32::EMPTY);
+                rb.fill(TileAccumulator::EMPTY);
             }
             for x in tx_x0..tx_x1 {
                 let base = (x - strip_x0) * ny;
@@ -1052,14 +1041,14 @@ pub(crate) fn sub_solve_strip_generic_f32(
                 }
             }
             let row_tiles = &mut w_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
-            flush_band_f32(wb, row_tiles, shape, band_ty0);
+            flush_band(wb, row_tiles, shape, band_ty0);
             if let Some((ref mut r0_tiles, _)) = r0_out {
                 let r0_row = &mut r0_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
-                flush_band_f32(rb, r0_row, shape, band_ty0);
+                flush_band(rb, r0_row, shape, band_ty0);
             }
             band_ty0 += band_len;
         }
-        w_col_best[tx_local] = refresh_col_best_range(
+        w_col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
             shape,
             w_col_best[tx_local],
             &w_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],
@@ -1067,7 +1056,7 @@ pub(crate) fn sub_solve_strip_generic_f32(
             ty1,
         );
         if let Some((ref r0_tiles, ref mut r0_col_best)) = r0_out {
-            r0_col_best[tx_local] = refresh_col_best_range(
+            r0_col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
                 shape,
                 r0_col_best[tx_local],
                 &r0_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],
@@ -1089,15 +1078,15 @@ pub(crate) fn eval_scale_strip_f32<const TRACK_R0: bool>(
     scale_rhs: &[Vec<f32>],
     sup_slice: Option<&[bool]>,
     inv_f: &[f32],
-    w_tiles: &mut [TileSummaryF32],
-    w_col_best: &mut [TileSummaryF32],
-    mut r0_out: Option<(&mut [TileSummaryF32], &mut [TileSummaryF32])>,
+    w_tiles: &mut [TileSummary<f32>],
+    w_col_best: &mut [TileSummary<f32>],
+    mut r0_out: Option<ExtremaStripMut<'_, f32>>,
     tiles_y: usize,
 ) {
     let ny = shape.ny;
     let ty1 = shape.ny.div_ceil(TAYLOR_TILE_SIDE) - 1;
-    let mut w_accs = [TileAccumulatorF32::EMPTY; TAYLOR_BAND_TILES];
-    let mut r0_accs = [TileAccumulatorF32::EMPTY; TAYLOR_BAND_TILES];
+    let mut w_accs = [TileAccumulator::EMPTY; TAYLOR_BAND_TILES];
+    let mut r0_accs = [TileAccumulator::EMPTY; TAYLOR_BAND_TILES];
     let mut tile_work = [0.0_f32; TAYLOR_TILE_SIDE];
     let mut ro_refs: Vec<&[f32]> = if terms >= 4 {
         Vec::with_capacity(terms)
@@ -1117,9 +1106,9 @@ pub(crate) fn eval_scale_strip_f32<const TRACK_R0: bool>(
             let band_len = (ty1 - band_ty0 + 1).min(TAYLOR_BAND_TILES);
             let wb = &mut w_accs[..band_len];
             let rb = &mut r0_accs[..band_len];
-            wb.fill(TileAccumulatorF32::EMPTY);
+            wb.fill(TileAccumulator::EMPTY);
             if TRACK_R0 {
-                rb.fill(TileAccumulatorF32::EMPTY);
+                rb.fill(TileAccumulator::EMPTY);
             }
             for x in tx_x0..tx_x1 {
                 let base = x * ny;
@@ -1256,14 +1245,14 @@ pub(crate) fn eval_scale_strip_f32<const TRACK_R0: bool>(
                 }
             }
             let row_tiles = &mut w_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
-            flush_band_f32(wb, row_tiles, shape, band_ty0);
+            flush_band(wb, row_tiles, shape, band_ty0);
             if TRACK_R0 && let Some((ref mut r0_tiles, _)) = r0_out {
                 let r0_row = &mut r0_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
-                flush_band_f32(rb, r0_row, shape, band_ty0);
+                flush_band(rb, r0_row, shape, band_ty0);
             }
             band_ty0 += band_len;
         }
-        w_col_best[tx_local] = refresh_col_best_range(
+        w_col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
             shape,
             w_col_best[tx_local],
             &w_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],
@@ -1271,7 +1260,7 @@ pub(crate) fn eval_scale_strip_f32<const TRACK_R0: bool>(
             ty1,
         );
         if TRACK_R0 && let Some((ref r0_tiles, ref mut r0_col_best)) = r0_out {
-            r0_col_best[tx_local] = refresh_col_best_range(
+            r0_col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
                 shape,
                 r0_col_best[tx_local],
                 &r0_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],
@@ -1290,13 +1279,13 @@ pub(crate) fn eval_rhs0_strip_f32(
     strip_tx1: usize,
     r0: &[f32],
     sup_slice: Option<&[bool]>,
-    tiles: &mut [TileSummaryF32],
-    col_best: &mut [TileSummaryF32],
+    tiles: &mut [TileSummary<f32>],
+    col_best: &mut [TileSummary<f32>],
     tiles_y: usize,
 ) {
     let ny = shape.ny;
     let ty1 = shape.ny.div_ceil(TAYLOR_TILE_SIDE) - 1;
-    let mut accs = [TileAccumulatorF32::EMPTY; TAYLOR_BAND_TILES];
+    let mut accs = [TileAccumulator::EMPTY; TAYLOR_BAND_TILES];
     for tx in strip_tx0..=strip_tx1 {
         let tx_local = tx - strip_tx0;
         let tx_x0 = tx * TAYLOR_TILE_SIDE;
@@ -1305,7 +1294,7 @@ pub(crate) fn eval_rhs0_strip_f32(
         while band_ty0 <= ty1 {
             let band_len = (ty1 - band_ty0 + 1).min(TAYLOR_BAND_TILES);
             let band = &mut accs[..band_len];
-            band.fill(TileAccumulatorF32::EMPTY);
+            band.fill(TileAccumulator::EMPTY);
             for x in tx_x0..tx_x1 {
                 let base = x * ny;
                 for (k, acc) in band.iter_mut().enumerate() {
@@ -1320,26 +1309,17 @@ pub(crate) fn eval_rhs0_strip_f32(
                         }
                         Some(sup) => {
                             let row_sup = &sup[base + tile_y0..base + tile_y1];
-                            for (&v, &s) in row.iter().zip(row_sup) {
-                                let mc = if s { v } else { f32::NEG_INFINITY };
-                                let nc = if s { v } else { f32::INFINITY };
-                                if mc > mx {
-                                    mx = mc;
-                                }
-                                if nc < mn {
-                                    mn = nc;
-                                }
-                            }
+                            scan_col_minmax_masked(row, row_sup, &mut mx, &mut mn);
                             acc.merge_col_masked(x, tile_y0, row, row_sup, mx, mn);
                         }
                     }
                 }
             }
             let row_tiles = &mut tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
-            flush_band_f32(band, row_tiles, shape, band_ty0);
+            flush_band(band, row_tiles, shape, band_ty0);
             band_ty0 += band_len;
         }
-        col_best[tx_local] = refresh_col_best_range(
+        col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
             shape,
             col_best[tx_local],
             &tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],

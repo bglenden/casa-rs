@@ -497,7 +497,17 @@ where
                                 } else {
                                     operator.accumulator(range, tile, pass.modes)
                                 })),
-                                backend: OwnerBackend::Cpu(CpuBackend::new()),
+                                backend: OwnerBackend::Cpu(
+                                    if native_residuals && pass.model.is_some() {
+                                        CpuBackend::for_prediction(
+                                            operator.polarization().correlations().len(),
+                                            operator.basis().data_terms(),
+                                            shape.placements,
+                                        )
+                                    } else {
+                                        CpuBackend::new()
+                                    },
+                                ),
                                 images: None,
                                 busy: std::time::Duration::ZERO,
                                 weights,
@@ -554,7 +564,7 @@ where
             metal_cache,
             pass.metal_stage_timing,
             prediction_shape,
-            false,
+            native_residuals && pass.model.is_some(),
             if native_residuals {
                 block.rows * shape.cells
             } else {

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::catalogue::fixed_direction;
 use super::xml::{Interval, Row, lookup, table};
-use super::{ArchiveMetadata, Joins, Result, invalid, row, unsupported};
+use super::{ArchiveMetadata, Joins, ProcessorKind, Result, invalid, row, unsupported};
 use crate::subtable_rows::{b, complex_array, f, f32_array, f64_array, i, s, string_array};
 use casa_core::{ScalarValue, Value};
 use num_complex::Complex32;
@@ -105,6 +105,9 @@ fn feeds(root: &Path, ranges: &[(i64, i64)], j: &Joins, out: &mut ArchiveMetadat
         )?;
     }
     for main in &out.main {
+        if main.processor_kind == ProcessorKind::Radiometer {
+            continue;
+        }
         for (&ant, &feed) in main.antennas.iter().zip(&main.feeds) {
             for &dd in &main.descriptions {
                 if !available.contains(&(ant, feed, out.descriptions[dd].window)) {
@@ -272,11 +275,60 @@ fn weather(
     }
     Ok(())
 }
-pub(super) fn require_no_selected_syscal(rows: Vec<Row>, ranges: &[(i64, i64)]) -> Result<()> {
-    for row in rows {
-        if row.interval()?.selected(ranges) {
-            return Err(unsupported("selected scans include SysCal rows, see #644"));
+pub(super) fn syscals(
+    rows: Vec<Row>,
+    ranges: &[(i64, i64)],
+    j: &Joins,
+    out: &mut ArchiveMetadata,
+) -> Result<()> {
+    for r in rows {
+        let time = r.interval()?;
+        if !time.selected(ranges) {
+            continue;
         }
+        let antenna = *lookup(&j.antennas, "Antenna", r.id("antennaId", "Antenna")?)?;
+        let sw = *lookup(
+            &j.windows,
+            "SpectralWindow",
+            r.id("spectralWindowId", "SpectralWindow")?,
+        )?;
+        let num_receptor = r.num::<usize>("numReceptor")?;
+        let num_chan = r.num::<usize>("numChan")?;
+        let mut values = vec![
+            ("ANTENNA_ID", i(antenna as i32)),
+            ("FEED_ID", i(r.num("feedId")?)),
+            ("SPECTRAL_WINDOW_ID", i(sw as i32)),
+            ("TIME", f(time.time())),
+            ("INTERVAL", f(time.seconds())),
+        ];
+        // ASDM SysCal arrays serialize in [numReceptor, numChan] C-order;
+        // casacore Matrix(numReceptor, numChan) indexes (receptor, chan) directly.
+        for (raw_spec, ms_spec, raw_flag, ms_flag) in [
+            ("tcalSpectrum", "TCAL_SPECTRUM", "tcalFlag", "TCAL_FLAG"),
+            ("trxSpectrum", "TRX_SPECTRUM", "trxFlag", "TRX_FLAG"),
+            ("tskySpectrum", "TSKY_SPECTRUM", "tskyFlag", "TSKY_FLAG"),
+            ("tsysSpectrum", "TSYS_SPECTRUM", "tsysFlag", "TSYS_FLAG"),
+            ("tantSpectrum", "TANT_SPECTRUM", "tantFlag", "TANT_FLAG"),
+            (
+                "tantTsysSpectrum",
+                "TANT_TSYS_SPECTRUM",
+                "tantTsysFlag",
+                "TANT_TSYS_FLAG",
+            ),
+        ] {
+            if r.opt(raw_spec).is_some() {
+                let samples = num_receptor
+                    .checked_mul(num_chan)
+                    .ok_or_else(|| invalid("SYSCAL spectrum shape overflow"))?;
+                out.admit(samples.saturating_mul(2 * size_of::<f32>()))?;
+                let spectrum = r.arr::<f32>(raw_spec, &[num_receptor, num_chan])?;
+                values.push((ms_spec, f32_array(&spectrum, vec![num_receptor, num_chan])));
+                if let Some(flag) = r.optional::<bool>(raw_flag)? {
+                    values.push((ms_flag, b(flag)));
+                }
+            }
+        }
+        out.push("SYSCAL", row(values))?;
     }
     Ok(())
 }

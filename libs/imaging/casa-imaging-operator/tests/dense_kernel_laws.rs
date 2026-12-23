@@ -79,6 +79,7 @@ impl ComplexDense {
             mueller: MuellerRouting {
                 adjoint: [table.clone(), table.clone()],
                 forward: [table.clone(), table],
+                conj_partner: MuellerRouting::IDENTITY_CONJ_PARTNER,
             },
             correction: ImageCorrection::new(correction.x().to_vec(), correction.y().to_vec()),
         }

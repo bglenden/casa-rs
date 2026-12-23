@@ -497,7 +497,7 @@ impl BlockPrediction {
     /// record and its predictors' (on CPU per chunk, on Metal one per domain),
     /// a CPU predictor's per-sample buffers ([`CpuBackend::prediction_sample_bytes`]),
     /// and a slice's hand-off of the chunks to the team, with each chunk's result.
-    fn record_bytes<'d>(
+    pub(super) fn record_bytes<'d>(
         domains: impl Iterator<Item = (&'d MeasurementOperator, &'d SpectralResampler)>,
         backend: BackendChoice,
         chunks: usize,

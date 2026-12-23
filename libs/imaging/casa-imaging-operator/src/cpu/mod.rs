@@ -64,7 +64,17 @@ struct PredictionGrid<'a, T: GridScalar> {
     cells: &'a [Complex<T>],
     terms: std::ops::Range<usize>,
     routes: [&'a [Vec<Option<u8>>]; 2],
+    conj_partner: [u8; 4],
     divide: bool,
+}
+
+#[inline]
+fn mapped_gpol(conj_partner: [u8; 4], gpol: usize, reflect: bool) -> usize {
+    if reflect {
+        usize::from(conj_partner[gpol])
+    } else {
+        gpol
+    }
 }
 
 impl CpuBackend {
@@ -389,6 +399,7 @@ impl CpuBackend {
                 cf.mueller().table(false, true),
                 cf.mueller().table(true, true),
             ],
+            conj_partner: cf.mueller().conj_partner(),
             divide,
         }
     }
@@ -411,6 +422,7 @@ impl CpuBackend {
             cells,
             terms,
             routes,
+            conj_partner,
             divide,
         } = model;
         let Self {
@@ -484,6 +496,7 @@ impl CpuBackend {
             norms.fill(Complex64::default());
         }
         for (gpol, row) in table.iter().enumerate() {
+            let src_gpol = mapped_gpol(*conj_partner, gpol, reflect);
             gathered.clear();
             for (vpol, mueller_plane) in row.iter().enumerate() {
                 let Some(mueller) = *mueller_plane else {
@@ -498,7 +511,7 @@ impl CpuBackend {
                                 layout,
                                 cells,
                                 plane,
-                                gpol,
+                                gpol: src_gpol,
                                 terms,
                                 powers,
                                 location,
@@ -897,6 +910,7 @@ fn spread_sample<T: dense::DenseGridScalar, const COMPENSATED: bool>(
     } else {
         0
     };
+    let conj_partner = cf.mueller().conj_partner();
     if !COMPENSATED
         && clip.is_none()
         && let Some(cells_f64) = T::as_f64_slice_mut(cells)
@@ -907,6 +921,7 @@ fn spread_sample<T: dense::DenseGridScalar, const COMPENSATED: bool>(
             rule,
             plane,
             table,
+            conj_partner,
             taps,
             location,
             loc_use,
@@ -961,6 +976,7 @@ fn spread_sample<T: dense::DenseGridScalar, const COMPENSATED: bool>(
                 sumwt[layout.block_index(plane, gpol, term)] += f64::from(weight) * power * norm;
             }
         }
+        let dst_gpol = mapped_gpol(conj_partner, gpol, reflect);
         for &(mueller, base) in &planes[..used] {
             let base_use = if reflect { base.conj() } else { base };
             spread_mueller_terms::<T, COMPENSATED>(
@@ -968,7 +984,7 @@ fn spread_sample<T: dense::DenseGridScalar, const COMPENSATED: bool>(
                 cells,
                 correction,
                 plane,
-                gpol,
+                dst_gpol,
                 terms,
                 powers,
                 location,

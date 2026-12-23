@@ -4,7 +4,9 @@
 
 use std::sync::mpsc;
 
-use super::{BlockShape, BoundedSource, Cancel, NativeBlock, PassError, SourceError, WorkerTeam};
+use super::{
+    BoundedSource, Cancel, CompactBlockLayout, NativeBlock, PassError, SourceError, WorkerTeam,
+};
 
 /// Blocks resident at once: one being consumed and one being filled.
 pub const SLOTS: usize = 2;
@@ -17,10 +19,13 @@ pub const SLOTS: usize = 2;
 /// 367 ms, against 497 ms on the MAIN-row route the cutover removed.
 pub const OVERLAPPED_BLOCKS: usize = 8;
 
-/// Bytes the stream's blocks hold for a source whose largest block is
-/// `block`.
-pub(super) const fn bytes(block: BlockShape) -> u64 {
-    SLOTS as u64 * block.bytes()
+/// Bytes the stream's blocks and bounded handoff channels hold for a source
+/// whose largest compact block layout is `layout`.
+pub(super) const fn bytes_for_layout(layout: CompactBlockLayout) -> u64 {
+    SLOTS as u64
+        * (layout.bytes()
+            + size_of::<NativeBlock>() as u64
+            + size_of::<Result<NativeBlock, SourceError>>() as u64)
 }
 
 /// Traverse `source` to exhaustion, handing each filled block to `consume`
@@ -67,7 +72,8 @@ pub(super) fn stream_blocks_owned(
     mut consume: impl FnMut(NativeBlock, &mut dyn FnMut(NativeBlock)) -> Result<(), PassError>,
 ) -> Result<u64, PassError> {
     assert!(slots > 0, "source stream requires at least one slot");
-    let shape = source.maximum_block();
+    let layout = source.maximum_block_layout();
+    let shape = layout.shape;
     let started = std::time::Instant::now();
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     std::thread::scope(|scope| {
@@ -75,7 +81,7 @@ pub(super) fn stream_blocks_owned(
         let (free_sender, free) = mpsc::sync_channel::<NativeBlock>(slots);
         for _ in 0..slots {
             free_sender
-                .send(NativeBlock::with_capacity(shape))
+                .send(NativeBlock::with_layout(layout))
                 .expect("free queue holds every slot");
         }
         let producer = std::thread::Builder::new()
@@ -133,7 +139,7 @@ pub(super) fn stream_blocks_owned(
                 block.len() <= shape.rows
                     && block.channels() <= shape.channels()
                     && block.correlations() <= shape.correlations
-                    && block.capacity_bytes() <= shape.bytes(),
+                    && block.capacity_bytes() <= layout.bytes(),
                 "a source fills blocks within its maximum block"
             );
             let consumed = std::time::Instant::now();
@@ -178,7 +184,7 @@ mod tests {
     use tracing::{Event, Id, Metadata, Subscriber};
 
     use super::*;
-    use crate::pass::{PlaneRange, SampleContent};
+    use crate::pass::{BlockShape, PlaneRange, SampleContent};
 
     type RecordedEvent = (String, Option<String>);
 

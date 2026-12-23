@@ -672,11 +672,43 @@ fn hx_pos(halo_x: usize) -> usize {
     halo_x
 }
 
+fn assert_half_plane_pol_support(
+    geom: &GridGeometry,
+    cases: &[(&[Correlation], &[PolarizationCoordinate])],
+    expected: bool,
+) {
+    for &(corrs, req) in cases {
+        let op = common::operator_on(
+            geom.clone(),
+            GridPrecision::F64,
+            Basis::Constant,
+            corrs,
+            req,
+        );
+        assert_eq!(
+            op.supports_half_plane(ModeSet::DATA),
+            expected,
+            "DATA half-plane support mismatch for {corrs:?} -> {req:?}"
+        );
+        assert_eq!(
+            op.supports_half_plane(ModeSet::DATA_PSF),
+            expected,
+            "DATA_PSF half-plane support mismatch for {corrs:?} -> {req:?}"
+        );
+        assert_eq!(
+            op.empty_model_grids_half_plane(PlaneRange::single(0))
+                .is_ok(),
+            expected
+        );
+    }
+}
+
 #[test]
 fn half_plane_exclusions() {
     let geom = geometry();
-    // 1. Cross-hand polarizations and full Stokes are excluded.
-    let excluded: [(&[Correlation], &[PolarizationCoordinate]); 6] = [
+    // 1. Conjugate-paired cross-hand and full-Stokes routings ARE admitted on
+    //    scalar CFs (#2837); unpaired or uncoupled cross-hand routings stay excluded.
+    let admitted: [(&[Correlation], &[PolarizationCoordinate]); 6] = [
         (
             &[Correlation::XY, Correlation::YX],
             &[PolarizationCoordinate::StokesU],
@@ -722,27 +754,27 @@ fn half_plane_exclusions() {
             ],
         ),
     ];
-    for (corrs, req) in excluded {
-        let op = common::operator_on(
-            geom.clone(),
-            GridPrecision::F64,
-            Basis::Constant,
-            corrs,
-            req,
-        );
-        assert!(
-            !op.supports_half_plane(ModeSet::DATA),
-            "expected half-plane exclusion for {corrs:?} -> {req:?}"
-        );
-        assert!(
-            !op.supports_half_plane(ModeSet::DATA_PSF),
-            "expected half-plane exclusion for {corrs:?} -> {req:?}"
-        );
-        assert!(
-            op.empty_model_grids_half_plane(PlaneRange::single(0))
-                .is_err()
-        );
-    }
+    assert_half_plane_pol_support(&geom, &admitted, true);
+
+    let excluded: [(&[Correlation], &[PolarizationCoordinate]); 4] = [
+        (&[Correlation::RL], &[PolarizationCoordinate::CircularRl]),
+        (&[Correlation::XY], &[PolarizationCoordinate::LinearXy]),
+        (
+            &[Correlation::RL, Correlation::LR],
+            &[
+                PolarizationCoordinate::CircularRl,
+                PolarizationCoordinate::CircularLr,
+            ],
+        ),
+        (
+            &[Correlation::XY, Correlation::YX],
+            &[
+                PolarizationCoordinate::LinearXy,
+                PolarizationCoordinate::LinearYx,
+            ],
+        ),
+    ];
+    assert_half_plane_pol_support(&geom, &excluded, false);
     let rr_ll_iv = common::operator_on(
         geom.clone(),
         GridPrecision::F64,

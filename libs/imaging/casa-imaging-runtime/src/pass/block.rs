@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Owned native rows of one bounded source block.
+//! Owned and zero-copy shared native rows of one bounded source block.
 
-use casa_imaging_operator::{NativeRow, RowContext, RowSpectrum};
+use std::sync::Arc;
+
+use casa_imaging_operator::{NativeRow, RowContext, RowFlags, RowSpectrum, RowWeights};
 use num_complex::Complex32;
+
+use super::compact::{
+    CompactBlockPayload, clear_bits_range, copy_bits_range, pack_bits, set_bits_range,
+};
 
 /// Where a row lives in its MeasurementSet, for the model-column writer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +78,78 @@ pub struct BlockShape {
     pub domains: usize,
 }
 
+/// Compact allocation layout for a [`NativeBlock`] whose source knows tighter
+/// bounds on distinct frequency spectra per block, channel-constant `WEIGHT`
+/// storage, and whether separate prediction flags are ever populated.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CompactBlockLayout {
+    /// Block row, channel, correlation, and domain counts.
+    pub shape: BlockShape,
+    /// Maximum distinct frequency spectra stored in one block (`<= shape.rows`).
+    pub max_spectra: usize,
+    /// Whether every row's weights are constant across channels (`WEIGHT` column).
+    pub channel_constant_weights: bool,
+    /// Whether a writing pass may populate separate prediction flags.
+    pub separate_prediction_flags: bool,
+}
+
+impl CompactBlockLayout {
+    /// Conservative layout for any source whose only known bound is `shape`:
+    /// up to `shape.rows` distinct spectra, full per-channel weights, and
+    /// separate prediction flags (still 1-bit packed).
+    #[must_use]
+    pub const fn from_shape(shape: BlockShape) -> Self {
+        Self {
+            shape,
+            max_spectra: shape.rows,
+            channel_constant_weights: false,
+            separate_prediction_flags: true,
+        }
+    }
+
+    /// Exact heap bytes a compact [`NativeBlock`] pre-allocated for this layout
+    /// holds ([`NativeBlock::with_layout`]).
+    ///
+    /// ADR-0016 counting law:
+    /// - 1-bit packed flags (`total_cells.div_ceil(64) * 8 B`, doubled only
+    ///   when `separate_prediction_flags` is true)
+    /// - Deduplicated frequency spectra (`max_spectra.min(rows) * channels * 8 B`
+    ///   plus `rows * 4 B` per-row offsets)
+    /// - Channel-constant `WEIGHT` storage (`rows * correlations * 4 B`) when
+    ///   `channel_constant_weights`, else full `total_cells * 4 B`
+    /// - On cache hit (`NativeBlock::attach_shared`), `Arc` sharing adds zero
+    ///   extra bytes (the payload is owned and charged by the cache).
+    #[must_use]
+    pub const fn bytes(self) -> u64 {
+        let rows = self.shape.rows;
+        let channels = self.shape.channels();
+        let corr = self.shape.correlations;
+        let cells = channels * corr;
+        let total_cells = rows * cells;
+        let flag_words = total_cells.div_ceil(64);
+        let flag_planes = if self.separate_prediction_flags { 2 } else { 1 };
+        let weight_elems = if self.channel_constant_weights {
+            rows * corr
+        } else {
+            total_cells
+        };
+        let spectra = if self.max_spectra < rows {
+            self.max_spectra
+        } else {
+            rows
+        };
+        let per_row = size_of::<NativeRowHeader>()
+            + 2 * size_of::<u32>() // order + row_freq_offset
+            + self.shape.domains * size_of::<DomainProjection>();
+        (rows * per_row
+            + (channels + corr) * size_of::<u32>()
+            + spectra * channels * size_of::<f64>()
+            + total_cells * size_of::<Complex32>()
+            + weight_elems * size_of::<f32>()
+            + flag_planes * flag_words * size_of::<u64>()) as u64
+    }
+}
+
 impl BlockShape {
     /// Selected channels per row.
     #[must_use]
@@ -83,20 +161,13 @@ impl BlockShape {
     /// ([`NativeBlock::with_capacity`]).
     #[must_use]
     pub const fn bytes(self) -> u64 {
-        let channels = self.channels();
-        let cells = channels * self.correlations;
-        let per_row = size_of::<NativeRowHeader>()
-            + size_of::<u32>()
-            + self.domains * size_of::<DomainProjection>()
-            + channels * size_of::<f64>()
-            + cells * (size_of::<Complex32>() + size_of::<f32>() + 2 * size_of::<bool>());
-        (self.rows * per_row + (channels + self.correlations) * size_of::<u32>()) as u64
+        CompactBlockLayout::from_shape(self).bytes()
     }
 
     /// Bytes a [`NativeBlock`] of this shape holds when its rows share one
     /// spectrum and their samples ([`NativeBlock::shared_with_capacity`]):
     /// each row's header, order entry and projections, and one row's
-    /// frequencies, values, weights and flags.
+    /// frequencies, values, weights and 1-bit flags.
     #[must_use]
     pub const fn shared_bytes(self) -> u64 {
         let channels = self.channels();
@@ -105,31 +176,47 @@ impl BlockShape {
             + size_of::<u32>()
             + self.domains * size_of::<DomainProjection>();
         let samples = channels * size_of::<f64>()
-            + cells * (size_of::<Complex32>() + size_of::<f32>() + size_of::<bool>());
+            + cells * (size_of::<Complex32>() + size_of::<f32>())
+            + cells.div_ceil(64) * size_of::<u64>();
         (self.rows * per_row + samples + (channels + self.correlations) * size_of::<u32>()) as u64
     }
 }
 
-/// One block of native rows sharing a channel and correlation layout,
-/// projected on every image domain of the pass.
-///
-/// Arrays are `[row][channel][correlation]`, correlation fastest, over the
-/// selected channels and correlations in the operator's routing order;
-/// projections are `[row][domain]`. Frequencies are per row and channel
-/// because Doppler tracking moves them. Capacity survives
-/// [`NativeBlock::reset`], so a source allocates once.
-///
-/// Rows that all have one spectrum and, in every sample, a zero value, a
-/// unit weight and no flag, as a simulator's rows to predict do, can share
-/// them ([`NativeBlock::reset_shared`]): the block keeps them once, and a
-/// row adds only its header and projections.
-///
-/// The rows also have a locality order ([`Self::order_rows_by_baseline`]):
-/// a baseline's successive integrations fall on nearly the same uv cells,
-/// so a pass that reads them together reuses the grid cells it just read
-/// and wrote.
+#[derive(Clone, Debug)]
+enum MutableWeights {
+    /// Per-row per-correlation weights (`len == rows * correlations`).
+    PerPol(Vec<f32>),
+    /// Full `[row][channel][correlation]` weights.
+    Full(Vec<f32>),
+}
+
+impl Default for MutableWeights {
+    fn default() -> Self {
+        Self::Full(Vec::new())
+    }
+}
+
+impl MutableWeights {
+    fn capacity_bytes(&self) -> usize {
+        match self {
+            Self::PerPol(w) | Self::Full(w) => w.capacity() * size_of::<f32>(),
+        }
+    }
+
+    fn clear(&mut self) {
+        match self {
+            Self::PerPol(w) | Self::Full(w) => w.clear(),
+        }
+    }
+
+    fn is_per_pol(&self) -> bool {
+        matches!(self, Self::PerPol(_))
+    }
+}
+
+/// Owned, reusable compact native-block storage.
 #[derive(Clone, Debug, Default)]
-pub struct NativeBlock {
+struct MutableBlock {
     partition: u32,
     domains: usize,
     rows: Vec<NativeRowHeader>,
@@ -138,38 +225,32 @@ pub struct NativeBlock {
     projections: Vec<DomainProjection>,
     channel_indices: Vec<u32>,
     correlation_indices: Vec<u32>,
-    frequencies_hz: Vec<f64>,
+    /// Deduplicated consecutive frequency spectra (`runs × channels`).
+    freq_spectra: Vec<f64>,
+    /// Starting offset into `freq_spectra` for each row (empty when `shared`).
+    row_freq_offset: Vec<u32>,
     values: Vec<Complex32>,
-    weights: Vec<f32>,
-    flags: Vec<bool>,
-    /// Original flags, with the parent selection, for an untuned model write.
-    prediction_flags: Vec<bool>,
+    weights: MutableWeights,
+    /// LSB-first 1-bit packed flags (`total_cells.div_ceil(64)` words).
+    flags_bits: Vec<u64>,
+    /// Optional separate LSB-first 1-bit packed prediction flags.
+    prediction_flags_bits: Vec<u64>,
     /// Whether every row reads the first row's frequencies, values, weights
-    /// and flags ([`Self::reset_shared`]).
+    /// and flags ([`NativeBlock::reset_shared`]).
     shared: bool,
 }
 
-impl NativeBlock {
-    /// An empty block with room for every block of `shape`, so filling it
-    /// never grows it beyond [`BlockShape::bytes`].
-    #[must_use]
-    pub fn with_capacity(shape: BlockShape) -> Self {
-        Self::sized(shape, shape.rows)
-    }
-
-    /// An empty block with room for every block of `shape` whose rows share
-    /// their spectrum and samples ([`Self::reset_shared`]), so filling it
-    /// never grows it beyond [`BlockShape::shared_bytes`].
-    #[must_use]
-    pub fn shared_with_capacity(shape: BlockShape) -> Self {
-        Self::sized(shape, 1)
-    }
-
-    /// An empty block with room for `shape`'s rows and the spectra and
-    /// samples of `sample_rows` of them.
-    fn sized(shape: BlockShape, sample_rows: usize) -> Self {
+impl MutableBlock {
+    fn with_layout(layout: CompactBlockLayout) -> Self {
+        let shape = layout.shape;
         let channels = shape.channels();
-        let cells = sample_rows * channels * shape.correlations;
+        let cells = shape.rows * channels * shape.correlations;
+        let spectra = layout.max_spectra.min(shape.rows);
+        let weights = if layout.channel_constant_weights {
+            MutableWeights::PerPol(Vec::with_capacity(shape.rows * shape.correlations))
+        } else {
+            MutableWeights::Full(Vec::with_capacity(cells))
+        };
         Self {
             partition: 0,
             domains: shape.domains,
@@ -178,37 +259,67 @@ impl NativeBlock {
             projections: Vec::with_capacity(shape.rows * shape.domains),
             channel_indices: Vec::with_capacity(channels),
             correlation_indices: Vec::with_capacity(shape.correlations),
-            frequencies_hz: Vec::with_capacity(sample_rows * channels),
+            freq_spectra: Vec::with_capacity(spectra * channels),
+            row_freq_offset: Vec::with_capacity(shape.rows),
             values: Vec::with_capacity(cells),
-            weights: Vec::with_capacity(cells),
-            flags: Vec::with_capacity(cells),
-            prediction_flags: Vec::new(),
+            weights,
+            flags_bits: Vec::with_capacity(cells.div_ceil(64)),
+            prediction_flags_bits: Vec::new(),
             shared: false,
         }
     }
 
-    /// Bytes the block holds now, from its capacities: at most
-    /// [`BlockShape::bytes`] for a block [`Self::with_capacity`] made and
-    /// filled within its shape.
-    #[must_use]
-    pub fn capacity_bytes(&self) -> u64 {
+    fn shared_with_capacity(shape: BlockShape) -> Self {
+        let channels = shape.channels();
+        let cells = channels * shape.correlations;
+        Self {
+            partition: 0,
+            domains: shape.domains,
+            rows: Vec::with_capacity(shape.rows),
+            order: Vec::with_capacity(shape.rows),
+            projections: Vec::with_capacity(shape.rows * shape.domains),
+            channel_indices: Vec::with_capacity(channels),
+            correlation_indices: Vec::with_capacity(shape.correlations),
+            freq_spectra: Vec::with_capacity(channels),
+            row_freq_offset: Vec::new(),
+            values: Vec::with_capacity(cells),
+            weights: MutableWeights::Full(Vec::with_capacity(cells)),
+            flags_bits: Vec::with_capacity(cells.div_ceil(64)),
+            prediction_flags_bits: Vec::new(),
+            shared: true,
+        }
+    }
+
+    fn capacity_bytes(&self) -> u64 {
         (self.rows.capacity() * size_of::<NativeRowHeader>()
             + self.projections.capacity() * size_of::<DomainProjection>()
             + (self.order.capacity()
                 + self.channel_indices.capacity()
-                + self.correlation_indices.capacity())
+                + self.correlation_indices.capacity()
+                + self.row_freq_offset.capacity())
                 * size_of::<u32>()
-            + self.frequencies_hz.capacity() * size_of::<f64>()
+            + self.freq_spectra.capacity() * size_of::<f64>()
             + self.values.capacity() * size_of::<Complex32>()
-            + self.weights.capacity() * size_of::<f32>()
-            + (self.flags.capacity() + self.prediction_flags.capacity()) * size_of::<bool>())
-            as u64
+            + self.weights.capacity_bytes()
+            + (self.flags_bits.capacity() + self.prediction_flags_bits.capacity())
+                * size_of::<u64>()) as u64
     }
 
-    /// Empty the block and set the layout of the rows that follow: the
-    /// number of image domains each row is projected on, and the native
-    /// channel and correlation indices every row selects.
-    pub fn reset(&mut self, domains: usize, channel_indices: &[u32], correlation_indices: &[u32]) {
+    fn channels(&self) -> usize {
+        self.channel_indices.len()
+    }
+
+    fn correlations(&self) -> usize {
+        self.correlation_indices.len()
+    }
+
+    fn reset(
+        &mut self,
+        domains: usize,
+        channel_indices: &[u32],
+        correlation_indices: &[u32],
+        per_pol_weights: bool,
+    ) {
         assert!(
             domains > 0 && !channel_indices.is_empty() && !correlation_indices.is_empty(),
             "a native block projects on one domain and selects one channel and correlation"
@@ -219,11 +330,22 @@ impl NativeBlock {
         self.rows.clear();
         self.order.clear();
         self.projections.clear();
-        self.frequencies_hz.clear();
+        self.freq_spectra.clear();
+        self.row_freq_offset.clear();
         self.values.clear();
         self.weights.clear();
-        self.flags.clear();
-        self.prediction_flags.clear();
+        if self.weights.is_per_pol() != per_pol_weights {
+            let buf = match std::mem::take(&mut self.weights) {
+                MutableWeights::PerPol(w) | MutableWeights::Full(w) => w,
+            };
+            self.weights = if per_pol_weights {
+                MutableWeights::PerPol(buf)
+            } else {
+                MutableWeights::Full(buf)
+            };
+        }
+        self.flags_bits.clear();
+        self.prediction_flags_bits.clear();
         self.channel_indices.clear();
         self.channel_indices.extend_from_slice(channel_indices);
         self.correlation_indices.clear();
@@ -231,9 +353,221 @@ impl NativeBlock {
             .extend_from_slice(correlation_indices);
     }
 
+    fn push_dedup_spectrum(&mut self, frequencies_hz: &[f64]) {
+        let channels = self.channels();
+        let reuse = self.row_freq_offset.last().copied().filter(|&off| {
+            let start = off as usize;
+            &self.freq_spectra[start..start + channels] == frequencies_hz
+        });
+        let offset = match reuse {
+            Some(off) => off,
+            None => {
+                let off = u32::try_from(self.freq_spectra.len())
+                    .expect("deduplicated frequency spectra fit u32 offsets");
+                self.freq_spectra.extend_from_slice(frequencies_hz);
+                off
+            }
+        };
+        self.row_freq_offset.push(offset);
+    }
+
+    fn row(&self, domain: usize, index: usize) -> NativeRow<'_> {
+        assert!(
+            domain < self.domains,
+            "the block projects on {} domains",
+            self.domains
+        );
+        let header = &self.rows[index];
+        let projection = &self.projections[index * self.domains + domain];
+        let channels = self.channels();
+        let correlations = self.correlations();
+        let cells = channels * correlations;
+        let samples = if self.shared { 0 } else { index };
+        let freq_off = if self.shared {
+            0
+        } else {
+            self.row_freq_offset[index] as usize
+        };
+        let weights = match &self.weights {
+            MutableWeights::PerPol(w) => {
+                RowWeights::PerPol(&w[samples * correlations..(samples + 1) * correlations])
+            }
+            MutableWeights::Full(w) => RowWeights::Full(&w[samples * cells..(samples + 1) * cells]),
+        };
+        NativeRow {
+            selection_centres_hz: header.selection_centres_hz,
+            uvw_m: projection.uvw_m,
+            phase_shift_m: projection.phase_shift_m,
+            pointing_offset_rad: projection.pointing_offset_rad,
+            frequencies_hz: &self.freq_spectra[freq_off..freq_off + channels],
+            values: &self.values[samples * cells..(samples + 1) * cells],
+            weights,
+            flags: RowFlags::Packed {
+                words: &self.flags_bits,
+                bit_offset: samples * cells,
+                len: cells,
+            },
+            row_flag: header.row_flag || projection.row_flag,
+            context: header.context,
+        }
+    }
+
+    fn prediction_row(&self, domain: usize, index: usize) -> NativeRow<'_> {
+        let mut row = self.row(domain, index);
+        if !self.prediction_flags_bits.is_empty() {
+            let cells = self.channels() * self.correlations();
+            row.flags = RowFlags::Packed {
+                words: &self.prediction_flags_bits,
+                bit_offset: index * cells,
+                len: cells,
+            };
+        }
+        row
+    }
+}
+
+#[allow(
+    clippy::large_enum_variant,
+    reason = "NativeBlock is allocated twice per stream; keeping Owned inline avoids an extra heap Box"
+)]
+#[derive(Clone, Debug)]
+enum BlockStorage {
+    Owned(MutableBlock),
+    Shared {
+        payload: Arc<CompactBlockPayload>,
+        ordered: bool,
+    },
+}
+
+impl Default for BlockStorage {
+    fn default() -> Self {
+        Self::Owned(MutableBlock::default())
+    }
+}
+
+/// One block of native rows sharing a channel and correlation layout,
+/// projected on every image domain of the pass.
+///
+/// Storage is either [`BlockStorage::Owned`] (reusable compact mutable vectors
+/// with deduplicated frequency spectra, 1-bit packed flags, and optional
+/// per-polarization weights) or [`BlockStorage::Shared`] (an O(1) zero-copy
+/// `Arc<CompactBlockPayload>` reference from the single-run visibility cache).
+#[derive(Clone, Debug, Default)]
+pub struct NativeBlock {
+    storage: BlockStorage,
+    /// Pre-allocated layout remembered across `Shared -> Owned` transitions so
+    /// switching back to mutable packing never triggers geometric `Vec` growth.
+    layout: Option<CompactBlockLayout>,
+}
+
+impl NativeBlock {
+    /// An empty block with room for every block of `shape`, so filling it
+    /// never grows it beyond [`BlockShape::bytes`].
+    #[must_use]
+    pub fn with_capacity(shape: BlockShape) -> Self {
+        Self::with_layout(CompactBlockLayout::from_shape(shape))
+    }
+
+    /// An empty block with room for every block matching `layout`, so filling
+    /// it never grows it beyond [`CompactBlockLayout::bytes`].
+    #[must_use]
+    pub fn with_layout(layout: CompactBlockLayout) -> Self {
+        Self {
+            storage: BlockStorage::Owned(MutableBlock::with_layout(layout)),
+            layout: Some(layout),
+        }
+    }
+
+    /// An empty block with room for every block of `shape` whose rows share
+    /// their spectrum and samples ([`Self::reset_shared`]), so filling it
+    /// never grows it beyond [`BlockShape::shared_bytes`].
+    #[must_use]
+    pub fn shared_with_capacity(shape: BlockShape) -> Self {
+        Self {
+            storage: BlockStorage::Owned(MutableBlock::shared_with_capacity(shape)),
+            layout: None,
+        }
+    }
+
+    /// Attach an immutable [`CompactBlockPayload`] in O(1) without copying
+    /// visibilities, flags, weights, or frequencies, releasing any owned
+    /// mutable buffers. Locality ordering starts in arrival order until
+    /// [`Self::order_rows_by_baseline`] is called.
+    pub fn attach_shared(&mut self, payload: Arc<CompactBlockPayload>) {
+        self.storage = BlockStorage::Shared {
+            payload,
+            ordered: false,
+        };
+    }
+
+    /// Drop any owned mutable buffers while remembering this block's layout so
+    /// a source building an immutable [`CompactBlockPayload`] directly never
+    /// holds owned and compact allocations simultaneously.
+    pub fn release_owned(&mut self) {
+        self.storage = BlockStorage::Owned(MutableBlock::default());
+    }
+
+    /// Whether this block currently borrows a shared [`CompactBlockPayload`].
+    #[must_use]
+    pub const fn is_shared_payload(&self) -> bool {
+        matches!(self.storage, BlockStorage::Shared { .. })
+    }
+
+    /// Return a mutable reference to owned storage, re-allocating from the
+    /// remembered [`CompactBlockLayout`] if transitioning out of `Shared`.
+    fn owned_mut(&mut self) -> &mut MutableBlock {
+        if matches!(self.storage, BlockStorage::Shared { .. }) {
+            let block = self
+                .layout
+                .map_or_else(MutableBlock::default, MutableBlock::with_layout);
+            self.storage = BlockStorage::Owned(block);
+        }
+        match &mut self.storage {
+            BlockStorage::Owned(block) => block,
+            BlockStorage::Shared { .. } => unreachable!("switched to owned above"),
+        }
+    }
+
+    /// Bytes the block's owned buffers hold now, from their capacities: at most
+    /// [`CompactBlockLayout::bytes`] (or [`BlockShape::bytes`]) for owned
+    /// blocks, and `0` when sharing an immutable [`CompactBlockPayload`] whose
+    /// bytes are owned and charged by its cache.
+    #[must_use]
+    pub fn capacity_bytes(&self) -> u64 {
+        match &self.storage {
+            BlockStorage::Owned(block) => block.capacity_bytes(),
+            BlockStorage::Shared { .. } => 0,
+        }
+    }
+
+    /// Empty the block and set the layout of the rows that follow: the
+    /// number of image domains each row is projected on, and the native
+    /// channel and correlation indices every row selects.
+    pub fn reset(&mut self, domains: usize, channel_indices: &[u32], correlation_indices: &[u32]) {
+        self.reset_compact(domains, channel_indices, correlation_indices, false);
+    }
+
+    /// Like [`Self::reset`], choosing whether weights are stored per
+    /// correlation (`per_pol_weights == true`, e.g. `WEIGHT` column) or per
+    /// `(channel, correlation)` cell (`false`, `WEIGHT_SPECTRUM`).
+    pub fn reset_compact(
+        &mut self,
+        domains: usize,
+        channel_indices: &[u32],
+        correlation_indices: &[u32],
+        per_pol_weights: bool,
+    ) {
+        self.owned_mut().reset(
+            domains,
+            channel_indices,
+            correlation_indices,
+            per_pol_weights,
+        );
+    }
+
     /// Identify which selected partition filled this block (#1085).
     pub fn set_partition(&mut self, partition: u32) {
-        self.partition = partition;
+        self.owned_mut().partition = partition;
     }
 
     /// [`Self::reset`] for rows that all have `frequencies_hz` and, in
@@ -248,29 +582,37 @@ impl NativeBlock {
         correlation_indices: &[u32],
         frequencies_hz: &[f64],
     ) {
-        self.reset(domains, channel_indices, correlation_indices);
+        let owned = self.owned_mut();
+        owned.reset(domains, channel_indices, correlation_indices, false);
         assert_eq!(
             frequencies_hz.len(),
             channel_indices.len(),
             "frequencies per row"
         );
         let cells = channel_indices.len() * correlation_indices.len();
-        self.frequencies_hz.extend_from_slice(frequencies_hz);
-        self.values.resize(cells, Complex32::default());
-        self.weights.resize(cells, 1.0);
-        self.flags.resize(cells, false);
-        self.shared = true;
+        owned.freq_spectra.extend_from_slice(frequencies_hz);
+        owned.values.resize(cells, Complex32::default());
+        if let MutableWeights::Full(weights) = &mut owned.weights {
+            weights.resize(cells, 1.0);
+        }
+        owned.flags_bits.resize(cells.div_ceil(64), 0);
+        owned.shared = true;
     }
 
     /// Append one row of the shared spectrum and samples
     /// ([`Self::reset_shared`]): its header and its projection on every
     /// domain.
     pub fn push_shared_row(&mut self, header: NativeRowHeader, projections: &[DomainProjection]) {
-        assert!(self.shared, "shared rows follow reset_shared");
-        assert_eq!(projections.len(), self.domains, "one projection per domain");
-        self.rows.push(header);
-        self.order.clear();
-        self.projections.extend_from_slice(projections);
+        let owned = self.owned_mut();
+        assert!(owned.shared, "shared rows follow reset_shared");
+        assert_eq!(
+            projections.len(),
+            owned.domains,
+            "one projection per domain"
+        );
+        owned.rows.push(header);
+        owned.order.clear();
+        owned.projections.extend_from_slice(projections);
     }
 
     /// Append one row: its projection on every domain, `frequencies_hz` per
@@ -284,309 +626,309 @@ impl NativeBlock {
         weights: &[f32],
         flags: &[bool],
     ) {
-        let cells = self.channels() * self.correlations();
+        let owned = self.owned_mut();
+        assert!(
+            !owned.shared,
+            "a block of shared rows takes push_shared_row"
+        );
+        let channels = owned.channels();
+        let correlations = owned.correlations();
+        let cells = channels * correlations;
+        assert_eq!(
+            projections.len(),
+            owned.domains,
+            "one projection per domain"
+        );
+        assert_eq!(frequencies_hz.len(), channels, "frequencies per row");
         assert!(
             values.len() == cells && weights.len() == cells && flags.len() == cells,
             "values, weights and flags per row must be channels × correlations"
         );
-        self.push_row_with(header, projections, frequencies_hz, |v, w, f| {
-            v.copy_from_slice(values);
-            w.copy_from_slice(weights);
-            f.copy_from_slice(flags);
-            Ok::<_, std::convert::Infallible>(())
-        })
-        .unwrap_or_else(|never| match never {});
+        let bit_start = owned.rows.len() * cells;
+        let need_words = (bit_start + cells).div_ceil(64);
+        if owned.flags_bits.len() < need_words {
+            owned.flags_bits.resize(need_words, 0);
+        }
+        pack_bits(flags, &mut owned.flags_bits, bit_start);
+        owned.values.extend_from_slice(values);
+        match &mut owned.weights {
+            MutableWeights::Full(w) => w.extend_from_slice(weights),
+            MutableWeights::PerPol(w) => {
+                w.extend_from_slice(&weights[..correlations]);
+            }
+        }
+        owned.rows.push(header);
+        owned.order.clear();
+        owned.projections.extend_from_slice(projections);
+        owned.push_dedup_spectrum(frequencies_hz);
     }
 
-    /// [`Self::push_row`], with `fill` writing the row's values, weights and
-    /// flags in place: it receives them zeroed, `channels × correlations`
-    /// each, so a source copies each sample once. When `fill` fails the
-    /// block is left as it was and the error returned.
-    pub fn push_row_with<E>(
+    /// Append one row with `fill` writing the row's values, weights, and flags
+    /// in place using caller-provided `flag_scratch` (resized to `cells` and
+    /// zeroed, then packed into 1-bit flags).
+    ///
+    /// When the block was reset with `per_pol_weights == true`, `weights_out`
+    /// has length `correlations`; otherwise `channels × correlations`.
+    /// When `fill` fails the block is left unchanged and the error returned.
+    pub fn push_row_with_scratch<E>(
         &mut self,
         header: NativeRowHeader,
         projections: &[DomainProjection],
         frequencies_hz: &[f64],
+        flag_scratch: &mut Vec<bool>,
         fill: impl FnOnce(&mut [Complex32], &mut [f32], &mut [bool]) -> Result<(), E>,
     ) -> Result<(), E> {
-        assert!(!self.shared, "a block of shared rows takes push_shared_row");
-        let cells = self.channels() * self.correlations();
-        assert_eq!(projections.len(), self.domains, "one projection per domain");
-        assert_eq!(frequencies_hz.len(), self.channels(), "frequencies per row");
-        let start = self.values.len();
-        self.values.resize(start + cells, Complex32::default());
-        self.weights.resize(start + cells, 0.0);
-        self.flags.resize(start + cells, false);
-        if let Err(error) = fill(
-            &mut self.values[start..],
-            &mut self.weights[start..],
-            &mut self.flags[start..],
-        ) {
-            self.values.truncate(start);
-            self.weights.truncate(start);
-            self.flags.truncate(start);
-            return Err(error);
-        }
-        self.rows.push(header);
-        self.order.clear();
-        self.projections.extend_from_slice(projections);
-        self.frequencies_hz.extend_from_slice(frequencies_hz);
-        Ok(())
-    }
-
-    /// Append a contiguous batch of rows from flat slices and
-    /// run-length-encoded frequency spectra, clearing any locality order.
-    ///
-    /// Copies `rows`, `projections`, `samples.0` (values), and `samples.1`
-    /// (weights) directly without pre-zeroing them, expands each spectrum of
-    /// `frequencies.0` (`channels` elements per run) by its count in
-    /// `frequencies.1`, and passes a zeroed flag slice of length
-    /// `rows.len() * channels * correlations` to `fill_flags`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the block uses shared rows, if frequency run lengths overflow
-    /// `usize`, or if any slice length disagrees with `rows.len()`, `domains`,
-    /// `channels`, and `correlations`.
-    pub fn extend_rows_bulk(
-        &mut self,
-        rows: &[NativeRowHeader],
-        projections: &[DomainProjection],
-        frequencies: (&[f64], &[u32]),
-        samples: (&[Complex32], &[f32]),
-        fill_flags: impl FnOnce(&mut [bool]),
-    ) {
-        let (values, weights) = samples;
-        self.extend_rows_bulk_with(
-            rows,
-            projections,
-            frequencies,
-            values,
-            |weights_out| weights_out.extend_from_slice(weights),
-            fill_flags,
+        let owned = self.owned_mut();
+        assert!(
+            !owned.shared,
+            "a block of shared rows takes push_shared_row"
         );
-    }
-
-    /// [`Self::extend_rows_bulk`] with a caller-supplied weight appender that
-    /// writes `rows.len() * channels * correlations` weights directly into the
-    /// reserved weight buffer without pre-zeroing it.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the block uses shared rows, if frequency run lengths overflow
-    /// `usize`, if `fill_weights` does not append exactly
-    /// `rows.len() * channels * correlations` elements, or if any slice length
-    /// disagrees with `rows.len()`, `domains`, `channels`, and `correlations`.
-    pub fn extend_rows_bulk_with(
-        &mut self,
-        rows: &[NativeRowHeader],
-        projections: &[DomainProjection],
-        frequencies: (&[f64], &[u32]),
-        values: &[Complex32],
-        fill_weights: impl FnOnce(&mut Vec<f32>),
-        fill_flags: impl FnOnce(&mut [bool]),
-    ) {
-        assert!(!self.shared, "a block of shared rows takes push_shared_row");
-        let channels = self.channels();
-        let cells = channels * self.correlations();
-        let row_count = rows.len();
-        let total_cells = row_count * cells;
-        let (freq_spectra, freq_run_lens) = frequencies;
+        let channels = owned.channels();
+        let correlations = owned.correlations();
+        let cells = channels * correlations;
         assert_eq!(
             projections.len(),
-            row_count * self.domains,
-            "one projection per row and domain"
+            owned.domains,
+            "one projection per domain"
         );
-        assert_eq!(
-            freq_spectra.len(),
-            freq_run_lens.len() * channels,
-            "one spectrum of channels per frequency run"
-        );
-        let run_rows = freq_run_lens
-            .iter()
-            .try_fold(0usize, |acc, &run| acc.checked_add(run as usize))
-            .expect("frequency run lengths overflow usize");
-        assert_eq!(run_rows, row_count, "frequency runs must cover every row");
-        assert_eq!(values.len(), total_cells, "values must match rows × cells");
-        let weight_start = self.weights.len();
-        self.weights.reserve(total_cells);
-        fill_weights(&mut self.weights);
-        assert_eq!(
-            self.weights.len(),
-            weight_start + total_cells,
-            "weights must match rows × cells"
-        );
-        let flag_start = self.flags.len();
-        self.flags.resize(flag_start + total_cells, false);
-        fill_flags(&mut self.flags[flag_start..]);
-        self.rows.extend_from_slice(rows);
-        self.order.clear();
-        self.projections.extend_from_slice(projections);
-        self.expand_frequency_runs(row_count, channels, freq_spectra, freq_run_lens);
-        self.values.extend_from_slice(values);
-    }
-
-    fn expand_frequency_runs(
-        &mut self,
-        row_count: usize,
-        channels: usize,
-        spectra: &[f64],
-        run_lens: &[u32],
-    ) {
-        self.frequencies_hz.reserve(row_count * channels);
-        for (spec_idx, &run_len) in run_lens.iter().enumerate() {
-            let count = run_len as usize;
-            if count == 0 {
-                continue;
+        assert_eq!(frequencies_hz.len(), channels, "frequencies per row");
+        let v_start = owned.values.len();
+        owned.values.resize(v_start + cells, Complex32::default());
+        let (w_start, w_slice) = match &mut owned.weights {
+            MutableWeights::PerPol(w) => {
+                let s = w.len();
+                w.resize(s + correlations, 0.0);
+                (s, &mut w[s..])
             }
-            let run_start = self.frequencies_hz.len();
-            let spectrum = &spectra[spec_idx * channels..(spec_idx + 1) * channels];
-            self.frequencies_hz.extend_from_slice(spectrum);
-            let mut copied = 1usize;
-            while copied < count {
-                let take = copied.min(count - copied);
-                let src_end = run_start + take * channels;
-                self.frequencies_hz.extend_from_within(run_start..src_end);
-                copied += take;
+            MutableWeights::Full(w) => {
+                let s = w.len();
+                w.resize(s + cells, 0.0);
+                (s, &mut w[s..])
             }
+        };
+        flag_scratch.clear();
+        flag_scratch.resize(cells, false);
+        if let Err(error) = fill(&mut owned.values[v_start..], w_slice, flag_scratch) {
+            owned.values.truncate(v_start);
+            match &mut owned.weights {
+                MutableWeights::PerPol(w) | MutableWeights::Full(w) => w.truncate(w_start),
+            }
+            return Err(error);
         }
+        let bit_start = owned.rows.len() * cells;
+        let need_words = (bit_start + cells).div_ceil(64);
+        if owned.flags_bits.len() < need_words {
+            owned.flags_bits.resize(need_words, 0);
+        }
+        pack_bits(flag_scratch, &mut owned.flags_bits, bit_start);
+        owned.rows.push(header);
+        owned.order.clear();
+        owned.projections.extend_from_slice(projections);
+        owned.push_dedup_spectrum(frequencies_hz);
+        Ok(())
     }
 
     /// Give the most recently appended row separate per-channel grid and
     /// prediction selections. Each mask is true for a selected channel.
     pub fn separate_last_row_selection(&mut self, grid: &[bool], prediction: &[bool]) {
-        let channels = self.channels();
-        let products = self.correlations();
-        assert!(!self.shared && grid.len() == channels && prediction.len() == channels);
+        let owned = self.owned_mut();
+        let channels = owned.channels();
+        let products = owned.correlations();
+        assert!(!owned.shared && grid.len() == channels && prediction.len() == channels);
         let cells = channels * products;
-        let start = self.flags.len() - cells;
-        assert_eq!(self.prediction_flags.len(), start);
-        if self.prediction_flags.capacity() == 0 {
-            self.prediction_flags.reserve_exact(self.flags.capacity());
+        let row_idx = owned.rows.len() - 1;
+        let bit_start = row_idx * cells;
+        let need_words = (bit_start + cells).div_ceil(64);
+        if owned.prediction_flags_bits.capacity() == 0 {
+            owned
+                .prediction_flags_bits
+                .reserve_exact(owned.flags_bits.capacity());
         }
-        self.prediction_flags
-            .extend_from_slice(&self.flags[start..]);
+        if owned.prediction_flags_bits.len() < need_words {
+            owned.prediction_flags_bits.resize(need_words, 0);
+        } else {
+            clear_bits_range(&mut owned.prediction_flags_bits, bit_start, cells);
+        }
+        copy_bits_range(
+            &owned.flags_bits,
+            &mut owned.prediction_flags_bits,
+            bit_start,
+            cells,
+        );
         for channel in 0..channels {
+            let ch_bit = bit_start + channel * products;
             if !grid[channel] {
-                self.flags[start + channel * products..start + (channel + 1) * products].fill(true);
+                set_bits_range(&mut owned.flags_bits, ch_bit, products);
             }
             if !prediction[channel] {
-                self.prediction_flags[start + channel * products..start + (channel + 1) * products]
-                    .fill(true);
+                set_bits_range(&mut owned.prediction_flags_bits, ch_bit, products);
             }
+        }
+    }
+
+    /// Whether separate per-channel prediction flags are stored in this block.
+    #[must_use]
+    pub fn has_separate_prediction_flags(&self) -> bool {
+        match &self.storage {
+            BlockStorage::Owned(block) => !block.prediction_flags_bits.is_empty(),
+            BlockStorage::Shared { payload, .. } => payload.has_separate_prediction_flags(),
+        }
+    }
+
+    /// Domain projection of `(domain, index)`.
+    #[must_use]
+    pub(crate) fn projection(&self, domain: usize, index: usize) -> DomainProjection {
+        match &self.storage {
+            BlockStorage::Owned(block) => block.projections[index * block.domains + domain],
+            BlockStorage::Shared { payload, .. } => payload.projection(domain, index),
         }
     }
 
     /// The row as the final model predictor reads it.
     #[must_use]
     pub fn prediction_row(&self, domain: usize, index: usize) -> NativeRow<'_> {
-        let mut row = self.row(domain, index);
-        if !self.prediction_flags.is_empty() {
-            let cells = self.channels() * self.correlations();
-            row.flags = &self.prediction_flags[index * cells..(index + 1) * cells];
+        match &self.storage {
+            BlockStorage::Owned(block) => block.prediction_row(domain, index),
+            BlockStorage::Shared { payload, .. } => payload.prediction_row(domain, index),
         }
-        row
     }
 
     /// Order the rows for locality: by antenna pair, a baseline's rows in
     /// arrival order (time order for a MeasurementSet). Appending a row
     /// returns the block to arrival order.
+    ///
+    /// On a shared [`CompactBlockPayload`], baseline locality order was
+    /// precomputed when the block was frozen, so this activates it in O(1).
     pub fn order_rows_by_baseline(&mut self) {
-        let rows = &self.rows;
-        self.order.clear();
-        self.order.extend(0..rows.len() as u32);
-        self.order
-            .sort_unstable_by_key(|&index| (rows[index as usize].context.antennas, index));
+        match &mut self.storage {
+            BlockStorage::Owned(block) => {
+                let rows = &block.rows;
+                block.order.clear();
+                block.order.extend(0..rows.len() as u32);
+                block
+                    .order
+                    .sort_unstable_by_key(|&index| (rows[index as usize].context.antennas, index));
+            }
+            BlockStorage::Shared { ordered, .. } => {
+                *ordered = true;
+            }
+        }
     }
 
     /// The index of the row at `position` of the locality order: the row
     /// itself in arrival order.
+    #[inline]
     #[must_use]
     pub fn ordered_row(&self, position: usize) -> usize {
-        self.order
-            .get(position)
-            .map_or(position, |&index| index as usize)
+        match &self.storage {
+            BlockStorage::Owned(block) => block
+                .order
+                .get(position)
+                .map_or(position, |&index| index as usize),
+            BlockStorage::Shared { payload, ordered } => {
+                if *ordered {
+                    payload.ordered_row(position)
+                } else {
+                    position
+                }
+            }
+        }
     }
 
     /// Number of rows.
+    #[inline]
     #[must_use]
     pub fn len(&self) -> usize {
-        self.rows.len()
+        match &self.storage {
+            BlockStorage::Owned(block) => block.rows.len(),
+            BlockStorage::Shared { payload, .. } => payload.len(),
+        }
     }
 
     /// Whether the block holds no rows.
+    #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.len() == 0
     }
 
     /// Image domains each row is projected on.
+    #[inline]
     #[must_use]
     pub fn domains(&self) -> usize {
-        self.domains
+        match &self.storage {
+            BlockStorage::Owned(block) => block.domains,
+            BlockStorage::Shared { payload, .. } => payload.domains(),
+        }
     }
 
     /// Selected channels per row.
+    #[inline]
     #[must_use]
     pub fn channels(&self) -> usize {
-        self.channel_indices.len()
+        match &self.storage {
+            BlockStorage::Owned(block) => block.channels(),
+            BlockStorage::Shared { payload, .. } => payload.channels(),
+        }
     }
 
     /// Selected correlations per row.
+    #[inline]
     #[must_use]
     pub fn correlations(&self) -> usize {
-        self.correlation_indices.len()
+        match &self.storage {
+            BlockStorage::Owned(block) => block.correlations(),
+            BlockStorage::Shared { payload, .. } => payload.correlations(),
+        }
     }
 
     /// Native channel index of each selected channel.
+    #[inline]
     #[must_use]
     pub fn channel_indices(&self) -> &[u32] {
-        &self.channel_indices
+        match &self.storage {
+            BlockStorage::Owned(block) => &block.channel_indices,
+            BlockStorage::Shared { payload, .. } => payload.channel_indices(),
+        }
     }
 
     /// Correlation index of each selected correlation.
+    #[inline]
     #[must_use]
     pub fn correlation_indices(&self) -> &[u32] {
-        &self.correlation_indices
+        match &self.storage {
+            BlockStorage::Owned(block) => &block.correlation_indices,
+            BlockStorage::Shared { payload, .. } => payload.correlation_indices(),
+        }
     }
 
     /// Header of row `index`.
+    #[inline]
     #[must_use]
     pub fn header(&self, index: usize) -> &NativeRowHeader {
-        &self.rows[index]
+        match &self.storage {
+            BlockStorage::Owned(block) => &block.rows[index],
+            BlockStorage::Shared { payload, .. } => payload.header(index),
+        }
     }
 
     /// Selected partition ordinal of this block ([`Self::set_partition`]).
+    #[inline]
     #[must_use]
-    pub const fn partition(&self) -> u32 {
-        self.partition
+    pub fn partition(&self) -> u32 {
+        match &self.storage {
+            BlockStorage::Owned(block) => block.partition,
+            BlockStorage::Shared { payload, .. } => payload.partition(),
+        }
     }
 
     /// Row `index` as the operator of image domain `domain` reads it.
+    #[inline]
     #[must_use]
     pub fn row(&self, domain: usize, index: usize) -> NativeRow<'_> {
-        assert!(
-            domain < self.domains,
-            "the block projects on {} domains",
-            self.domains
-        );
-        let header = &self.rows[index];
-        let projection = &self.projections[index * self.domains + domain];
-        let channels = self.channels();
-        let cells = channels * self.correlations();
-        // Shared rows all read the one row of samples the block keeps.
-        let samples = if self.shared { 0 } else { index };
-        NativeRow {
-            selection_centres_hz: header.selection_centres_hz,
-            uvw_m: projection.uvw_m,
-            phase_shift_m: projection.phase_shift_m,
-            pointing_offset_rad: projection.pointing_offset_rad,
-            frequencies_hz: &self.frequencies_hz[samples * channels..(samples + 1) * channels],
-            values: &self.values[samples * cells..(samples + 1) * cells],
-            weights: &self.weights[samples * cells..(samples + 1) * cells],
-            flags: &self.flags[samples * cells..(samples + 1) * cells],
-            row_flag: header.row_flag || projection.row_flag,
-            context: header.context,
+        match &self.storage {
+            BlockStorage::Owned(block) => block.row(domain, index),
+            BlockStorage::Shared { payload, .. } => payload.row(domain, index),
         }
     }
 }
@@ -666,12 +1008,27 @@ mod tests {
             .map(|position| block.ordered_row(position))
             .collect::<Vec<_>>();
         assert_eq!(ordered, [0, 3, 6, 1, 4, 7, 2, 5, 8]);
+        // Shared compact payload preserves the exact same ordering behavior.
+        let payload = Arc::new(CompactBlockPayload::from_block(&block));
+        let mut shared = NativeBlock::default();
+        shared.attach_shared(payload);
+        assert_eq!(
+            shared.ordered_row(4),
+            4,
+            "attach_shared starts in arrival order"
+        );
+        shared.order_rows_by_baseline();
+        let shared_ordered = (0..9)
+            .map(|position| shared.ordered_row(position))
+            .collect::<Vec<_>>();
+        assert_eq!(shared_ordered, ordered);
+
         push(&mut block, 9);
         assert_eq!(block.ordered_row(1), 1, "appending restores arrival order");
     }
 
     /// A writing block grids and predicts the same rows under separate
-    /// channel selections, and both flag buffers fit its admitted shape.
+    /// channel selections, and both 1-bit flag buffers fit its admitted shape.
     #[test]
     fn prediction_and_gridding_selections_are_separate_and_charged() {
         let shape = BlockShape {
@@ -704,11 +1061,11 @@ mod tests {
                 );
             }
             assert_eq!(
-                block.row(0, 0).flags,
+                block.row(0, 0).flags.to_vec(),
                 &[false, true, true, true, false, false, true, true]
             );
             assert_eq!(
-                block.prediction_row(0, 0).flags,
+                block.prediction_row(0, 0).flags.to_vec(),
                 &[true, true, false, false, false, false, true, true]
             );
             assert!(
@@ -826,7 +1183,10 @@ mod tests {
                 assert_eq!(a.phase_shift_m, b.phase_shift_m);
                 assert_eq!(a.frequencies_hz, b.frequencies_hz);
                 assert_eq!(a.values, b.values);
-                assert_eq!(a.weights, b.weights);
+                assert_eq!(
+                    a.weights.to_vec(channels, correlations),
+                    b.weights.to_vec(channels, correlations)
+                );
                 assert_eq!(a.flags, b.flags);
                 assert_eq!(a.context.antennas, b.context.antennas);
                 assert_eq!(a.row_flag, b.row_flag);
@@ -839,5 +1199,41 @@ mod tests {
             shape.shared_bytes()
         );
         assert!(shape.shared_bytes() < shape.bytes());
+    }
+
+    #[test]
+    fn compact_layout_reduces_vla_4pol_64ch_and_512ch_block_ram_by_over_45_percent() {
+        for channels in [64usize, 512] {
+            let shape = BlockShape {
+                rows: 1000,
+                spectrum: RowSpectrum::evenly_spaced(channels),
+                correlations: 4,
+                domains: 1,
+            };
+            let compact = CompactBlockLayout {
+                shape,
+                max_spectra: 3,
+                channel_constant_weights: true,
+                separate_prediction_flags: false,
+            };
+            let legacy_bytes = {
+                let cells = channels * 4;
+                let per_row = size_of::<NativeRowHeader>()
+                    + size_of::<u32>()
+                    + size_of::<DomainProjection>()
+                    + channels * size_of::<f64>()
+                    + cells * (size_of::<Complex32>() + size_of::<f32>() + 2 * size_of::<bool>());
+                (shape.rows * per_row + (channels + 4) * size_of::<u32>()) as u64
+            };
+            assert!(
+                compact.bytes() * 100 <= legacy_bytes * 55,
+                "ch={channels}: compact={} legacy={} (ratio={:.3})",
+                compact.bytes(),
+                legacy_bytes,
+                compact.bytes() as f64 / legacy_bytes as f64
+            );
+            let block = NativeBlock::with_layout(compact);
+            assert_eq!(block.capacity_bytes(), compact.bytes());
+        }
     }
 }

@@ -71,7 +71,13 @@ impl TfcropGroupData {
         }
     }
 
-    fn ingest_row(&mut self, t: usize, row_slot: usize, block: &PackedBlock<'_>) {
+    fn ingest_row(
+        &mut self,
+        t: usize,
+        row_slot: usize,
+        block: &PackedBlock<'_>,
+        row_flag_buf: &mut Vec<bool>,
+    ) {
         let n_corr = self.meta.n_corr;
         let n_chan = self.meta.n_chan;
         let n_sel_chan = self.meta.selected_chans.as_ref().map_or(n_chan, Vec::len);
@@ -88,7 +94,7 @@ impl TfcropGroupData {
                 .all(|(i, &p)| matches!(p, ClipProjection::Stored(c) if c == i))
         {
             self.total_samples += n_corr * n_chan;
-            let (d_row, f_row) = block.row_slices(row_slot);
+            let (d_row, f_row) = block.row_data_and_flags_into(row_slot, row_flag_buf);
             let metric = self.meta.metric;
             for k in 0..n_chan {
                 let row_off = k * n_corr;
@@ -506,6 +512,7 @@ fn build_passes(
     let path = display_ms_path(ms);
     let ddid_to_spw = data_description_spw_map(ms)?;
     let mut ddid_shape = HashMap::<i32, (usize, usize)>::new();
+    let mut flag_session = casa_tables::TileReadSession::new();
     let mut metas = Vec::new();
     for baseline in timed.chunk_by(|l, r| l.baseline_key() == r.baseline_key()) {
         let first = &baseline[0];
@@ -520,8 +527,13 @@ fn build_passes(
         let (n_corr, n_chan) = match ddid_shape.get(&ddid) {
             Some(&s) => s,
             None => {
-                let Some(buf) =
-                    PackedBlockBuffers::read(ms.main_table(), cols, &[first.row], &path)?
+                let Some(buf) = PackedBlockBuffers::read(
+                    ms.main_table(),
+                    cols,
+                    &[first.row],
+                    &path,
+                    &mut flag_session,
+                )?
                 else {
                     return Ok(None);
                 };
@@ -734,8 +746,9 @@ pub(super) fn try_tfcrop_tile_scan_impl(
                     tasks.push((g, b));
                 }
                 tasks.into_par_iter().for_each(|(group, rows)| {
+                    let mut row_flag_buf = Vec::new();
                     for &(time_slot, row_slot) in rows.iter() {
-                        group.ingest_row(time_slot, row_slot, &block);
+                        group.ingest_row(time_slot, row_slot, &block, &mut row_flag_buf);
                     }
                     rows.clear();
                 });

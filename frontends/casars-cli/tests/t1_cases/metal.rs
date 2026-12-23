@@ -754,12 +754,7 @@ fn metal_full_stokes_mtmfs_model_column_matches_the_cpu() {
     assert_model_data_agree(&metal_obs, &cpu_obs, "IQUV MT-MFS");
 }
 
-/// `>= 480^2` (`imsize = 480`, padded `576^2`) standard Spheroidal full-Stokes
-/// MT-MFS multi-major-cycle parity with `savemodel = "modelcolumn"`, exercising
-/// default-ON `svd22` (`MC1` `Ilv28`, `MC2+` `Dense{2}` + `FC_SVD22_MODEL`, and
-/// `MC9` `predict_and_grid_residual_svd22`) against CPU `f64`.
-#[test]
-fn metal_full_stokes_mtmfs_svd22_model_column_matches_the_cpu() {
+fn assert_svd22_mtmfs_model_column_matches_cpu(label: &str, component: Component) {
     use super::fixture::{CELL_ARCSEC, Geometry, Setup};
     use casa_simulation::synthetic::{PolarizationBasis, PolarizationSetup};
 
@@ -781,7 +776,7 @@ fn metal_full_stokes_mtmfs_svd22_model_column_matches_the_cpu() {
                 correlation_count: 4,
                 source_stokes_fractional_quv: [0.2, 0.3, 0.4],
             },
-            &[("point", POINT)],
+            &[("point", component)],
         )
     };
     let metal_obs = make_obs();
@@ -798,31 +793,105 @@ fn metal_full_stokes_mtmfs_svd22_model_column_matches_the_cpu() {
         "niter": 45,
         "threshold": "0.01Jy",
     });
-    let metal = metal_obs.try_image("metal-iquv-mtmfs-svd22-save", on_metal(controls.clone()));
+    let metal = metal_obs.try_image(&format!("metal-{label}"), on_metal(controls.clone()));
     if no_device(&metal) {
         return;
     }
     let (metal_run, metal) = metal.expect("Metal IQUV MT-MFS svd22 MODEL_DATA");
     let cpu_obs = make_obs();
-    let (cpu_run, cpu) = cpu_obs.image("cpu-iquv-mtmfs-svd22-save", controls);
-    assert_eq!(metal_run.planes, [1, 1, 4]);
-    assert_eq!(cpu_run.planes, metal_run.planes);
-    assert!(metal_run.actual_minor_iterations > 0);
+    let (cpu_run, cpu) = cpu_obs.image(&format!("cpu-{label}"), controls);
+    assert_eq!(metal_run.planes, [1, 1, 4], "{label}");
+    assert_eq!(cpu_run.planes, metal_run.planes, "{label}");
+    assert!(metal_run.actual_minor_iterations > 0, "{label}");
     assert!(
         metal_run.major_cycles >= 2,
-        "expected >= 2 major cycles to exercise MC1 svd22 + MC2 FC_SVD22_MODEL, got {}",
+        "{label}: expected >= 2 major cycles to exercise MC1 svd22 + MC2 FC_SVD22_MODEL, got {}",
         metal_run.major_cycles
     );
-    assert_eq!(cpu_run.major_cycles, metal_run.major_cycles);
-    assert_eq!(cpu_run.visibility_products, metal_run.visibility_products);
+    assert_eq!(cpu_run.major_cycles, metal_run.major_cycles, "{label}");
+    assert_eq!(
+        cpu_run.visibility_products, metal_run.visibility_products,
+        "{label}"
+    );
     assert!(
         cpu_run
             .visibility_products
             .expect("predicted visibilities")
             .sample_count
-            > 0
+            > 0,
+        "{label}"
     );
-    assert_products_agree(&metal, &cpu, "IQUV MT-MFS svd22 MODEL_DATA");
+    assert_products_agree(&metal, &cpu, &format!("IQUV MT-MFS {label} MODEL_DATA"));
     assert_masks_agree(&metal, &cpu);
-    assert_model_data_agree(&metal_obs, &cpu_obs, "IQUV MT-MFS svd22");
+    assert_model_data_agree(&metal_obs, &cpu_obs, &format!("IQUV MT-MFS {label}"));
+}
+
+/// `>= 480^2` (`imsize = 480`, padded `576^2`) standard Spheroidal full-Stokes
+/// MT-MFS multi-major-cycle parity with `savemodel = "modelcolumn"`, exercising
+/// default-ON `svd22` (`MC1` `Ilv28`, `MC2+` `Dense{2}` + `FC_SVD22_MODEL`, and
+/// `MC9` `predict_and_grid_residual_svd22`) against CPU `f64`.
+#[test]
+fn metal_full_stokes_mtmfs_svd22_model_column_matches_the_cpu() {
+    assert_svd22_mtmfs_model_column_matches_cpu("iquv-mtmfs-svd22-save", POINT);
+}
+
+/// #2840: off-axis (`35% R` at `[72, 42]` and `70% R` / `35% FoV` at
+/// `[144, 84]` on `480^2`, padded `576^2`) standard Spheroidal `svd22` +
+/// `FC_SVD22_MODEL` full-Stokes MT-MFS parity against CPU `f64` (`<= 1e-4` on
+/// all products, masks, and every predicted `MODEL_DATA` visibility).
+#[test]
+fn metal_full_stokes_mtmfs_svd22_off_axis_model_column_matches_the_cpu() {
+    for (label, offset_px) in [
+        ("iquv-mtmfs-svd22-offaxis-35r", [72, 42]),
+        ("iquv-mtmfs-svd22-offaxis-70r", [144, 84]),
+    ] {
+        assert_svd22_mtmfs_model_column_matches_cpu(label, Component { offset_px, ..POINT });
+    }
+}
+
+/// #2837: full-Stokes `IQUV` linear-interpolation cube on Metal (4 output
+/// channels across 12 native channels, `width = "3"`) exercises Hermitian
+/// half-plane gridding and fused 2-plane `LinearCubeResidual` against CPU `f64`.
+#[test]
+fn metal_full_stokes_linear_interpolation_cube_matches_the_cpu() {
+    use super::fixture::Setup;
+    use casa_simulation::synthetic::{PolarizationBasis, PolarizationSetup};
+
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let observation = Observation::synthesise_polarized(
+        Setup::vla_q_band(12),
+        PolarizationSetup {
+            basis: PolarizationBasis::Linear,
+            correlation_count: 4,
+            source_stokes_fractional_quv: [0.25, -0.3, 0.35],
+        },
+        &[("point", POINT)],
+    );
+    let controls = json!({
+        "stokes": "IQUV",
+        "specmode": "cube",
+        "channel_count": 4,
+        "width": "3",
+        "interpolation": "linear",
+        "weighting": "briggs",
+        "robust": 0.5,
+        "deconvolver": "hogbom",
+        "cycleniter": 15,
+        "niter": 45,
+        "threshold": "0.01Jy",
+    });
+    let metal = observation.try_image("metal-iquv-lincube", on_metal(controls.clone()));
+    if no_device(&metal) {
+        return;
+    }
+    let (metal_run, metal) = metal.expect("Metal IQUV linear cube");
+    let (cpu_run, cpu) = observation.image("cpu-iquv-lincube", controls);
+    assert_eq!(metal_run.planes, [1, 4, 4]);
+    assert_eq!(cpu_run.planes, metal_run.planes);
+    assert!(metal_run.major_cycles >= 2);
+    assert_eq!(cpu_run.major_cycles, metal_run.major_cycles);
+    assert_products_agree(&metal, &cpu, "IQUV linear cube");
+    assert_masks_agree(&metal, &cpu);
 }

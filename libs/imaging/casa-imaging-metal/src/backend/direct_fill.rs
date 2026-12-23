@@ -314,6 +314,11 @@ impl<'a> DirectRingFiller<'a> {
             term_range: self.term_range.clone(),
             psf_terms: self.psf_terms.clone(),
             adjoint: &self.params.adjoint,
+            conj_gpol: if self.adjoint_hp {
+                self.params.conj_gpol
+            } else {
+                [0, 1, 2, 3]
+            },
             adjoint_routes: &self.adjoint_routes,
             model_info: self.model_info,
             table: self.table,
@@ -362,6 +367,7 @@ impl<'a> DirectRingFiller<'a> {
                 model_terms: spec.model_terms,
                 weighted: spec.weighted,
                 adjoint: spec.adjoint,
+                conj_gpol: spec.conj_gpol,
                 model_info: spec.model_info,
                 lut: spec.lut,
             };
@@ -525,6 +531,7 @@ struct SliceParams<'a> {
     term_range: Range<usize>,
     psf_terms: Option<Range<usize>>,
     adjoint: &'a [RouteTable; 2],
+    conj_gpol: [u8; 4],
     adjoint_routes: &'a [crate::records::Routes; 2],
     model_info: Option<(f32, bool)>,
     table: DirectTableInfo,
@@ -1082,7 +1089,7 @@ impl MetalBackend {
             uv_clip_low: [0; 2],
             uv_clip_high: [0; 2],
             tap_cache_stride: 0,
-            _pad_tile: 0,
+            conj_gpol: mueller.conj_partner(),
         };
         let adjoint_hp = adj_layout.is_half_plane();
         let model_hp = model_layout.is_some_and(AccumulatorLayout::is_half_plane);

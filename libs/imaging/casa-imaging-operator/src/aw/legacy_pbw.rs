@@ -147,6 +147,7 @@ impl LegacyPbWConvolution {
         let mueller = MuellerRouting {
             adjoint: [direct.clone(), direct.clone()],
             forward: [direct.clone(), direct],
+            conj_partner: MuellerRouting::IDENTITY_CONJ_PARTNER,
         };
         let [nx, ny] = geometry.grid_shape();
         let correction = ImageCorrection::new(vec![1.; nx], vec![1.; ny]);

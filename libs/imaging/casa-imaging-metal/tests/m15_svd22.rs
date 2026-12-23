@@ -177,6 +177,7 @@ fn direct_m22_reference(
             weights_m[m] = wy * wx;
         }
         let routes = op.cf().mueller().table(pl.w > 0.0, false);
+        let conj_partner = op.cf().mueller().conj_partner();
         let vals = block.values_of(i);
         let wts = block.weights_of(i);
         for (gpol, row) in routes.iter().enumerate() {
@@ -194,9 +195,12 @@ fn direct_m22_reference(
             if !any {
                 continue;
             }
-            if reflect {
+            let dst_gpol = if reflect {
                 dsum = dsum.conj();
-            }
+                usize::from(conj_partner[gpol])
+            } else {
+                gpol
+            };
             let d_terms = if psf { 2 } else { terms };
             for dy in 0..sup {
                 let y = (ay - 3 + dy as isize) as usize;
@@ -209,14 +213,14 @@ fn direct_m22_reference(
                     let cell = y * nx + x;
                     let mut pw = 1.0_f64;
                     for t in 0..d_terms {
-                        let b = ((pl.plane as usize) * gpols + gpol) * terms + t;
+                        let b = ((pl.plane as usize) * gpols + dst_gpol) * terms + t;
                         out[b * tile_cells + cell] += dsum * (tap * pw);
                         pw *= f64::from(pl.spectral);
                     }
                     if psf {
                         let mut ppw = 1.0_f64;
                         for t in 2..5 {
-                            let b = ((pl.plane as usize) * gpols + gpol) * terms + t;
+                            let b = ((pl.plane as usize) * gpols + dst_gpol) * terms + t;
                             out[b * tile_cells + cell] += Complex64::new(psum * (tap * ppw), 0.0);
                             ppw *= f64::from(pl.spectral);
                         }
@@ -827,6 +831,52 @@ fn m15_svd22_residual_and_off_grid_parity() {
     );
 }
 
+fn assert_dense_1_cap_gates(hi_hash_bytes: u64) {
+    let op_576_c = make_sph_op(576, Basis::Constant, GridPrecision::F32);
+    let b_576_c = make_samples(576, 64, 1, 11, 1.0);
+    let layout_576_c = op_576_c.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA);
+    let mut m_576_c = MetalBackend::new(op_576_c.cf(), false).unwrap();
+    let mut acc_576_c = MetalBackend::accumulator(layout_576_c).unwrap();
+    let base_576_c = casa_imaging_metal::device_bytes();
+    m_576_c
+        .apply_parts(
+            &[b_576_c.block()],
+            op_576_c.cf(),
+            Work::Grid {
+                mode: Mode::Data,
+                acc: &mut acc_576_c,
+            },
+        )
+        .unwrap();
+    m_576_c.complete().unwrap();
+    let lo_576_c = 576_u64 * 576 * 8 * 22 * 4;
+    let delta_576_c = casa_imaging_metal::device_bytes().saturating_sub(base_576_c);
+    assert!(
+        delta_576_c >= lo_576_c + hi_hash_bytes && delta_576_c < 2 * lo_576_c,
+        "576x576 Dense{{terms:1}} delta={delta_576_c} expected in [{}..{})",
+        lo_576_c + hi_hash_bytes,
+        2 * lo_576_c
+    );
+    drop(acc_576_c);
+    drop(m_576_c);
+
+    let op_960_8 = make_sph_op(960, Basis::ChannelLocal { planes: 8 }, GridPrecision::F32);
+    let layout_960_8 =
+        op_960_8.accumulator_layout_half_plane(PlaneRange::new(0, 8), None, ModeSet::DATA);
+    assert_eq!(
+        casa_imaging_metal::svd22_extra_bytes(op_960_8.cf(), &layout_960_8, MetalTuning::default()),
+        0,
+        "8ch x 960^2 half-plane svd_lo (~2.44 GiB) exceeds 2 GiB cap and must decline svd22"
+    );
+    let layout_960_4 =
+        op_960_8.accumulator_layout_half_plane(PlaneRange::new(0, 4), None, ModeSet::DATA);
+    assert!(
+        casa_imaging_metal::svd22_extra_bytes(op_960_8.cf(), &layout_960_4, MetalTuning::default())
+            > (1_u64 << 30),
+        "4ch x 960^2 half-plane wave (~1.22 GiB <= 2 GiB) must admit svd22"
+    );
+}
+
 #[test]
 fn m15_svd22_min_cells_gate_and_sparse_hi_forced_carries() {
     if !casa_imaging_metal::available() {
@@ -860,32 +910,9 @@ fn m15_svd22_min_cells_gate_and_sparse_hi_forced_carries() {
     drop(acc_300);
     drop(m_300);
 
-    // 2. Default MetalTuning skips Dense{terms:1} (single-plane and 8ch 3c75 #60),
-    //    and activates lo-only + sparse hi_hash on 576x576 Taylor2 Data+PSF (Ilv28).
-    let op_576_c = make_sph_op(576, Basis::Constant, GridPrecision::F32);
-    let b_576_c = make_samples(576, 64, 1, 11, 1.0);
-    let layout_576_c = op_576_c.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA);
-    let mut m_576_c = MetalBackend::new(op_576_c.cf(), false).unwrap();
-    let mut acc_576_c = MetalBackend::accumulator(layout_576_c).unwrap();
-    let base_576_c = casa_imaging_metal::device_bytes();
-    m_576_c
-        .apply_parts(
-            &[b_576_c.block()],
-            op_576_c.cf(),
-            Work::Grid {
-                mode: Mode::Data,
-                acc: &mut acc_576_c,
-            },
-        )
-        .unwrap();
-    m_576_c.complete().unwrap();
-    let delta_576_c = casa_imaging_metal::device_bytes().saturating_sub(base_576_c);
-    assert!(
-        delta_576_c < hi_hash_bytes,
-        "576x576 Dense{{terms:1}} unexpectedly activated svd22 ({delta_576_c} B)"
-    );
-    drop(acc_576_c);
-    drop(m_576_c);
+    // 2. Default MetalTuning admits Dense{terms:1} bounded by the 2 GiB
+    //    `svd_lo` cap (#2837) and activates Ilv28 on 576x576 Taylor2 Data+PSF.
+    assert_dense_1_cap_gates(hi_hash_bytes);
 
     let op_576 = make_sph_op(
         576,
@@ -1100,8 +1127,14 @@ fn direct_m22_predict_reference(
                 * sigma[c];
         }
         let routes = op.cf().mueller().table(pl.w > 0.0, true);
+        let conj_partner = op.cf().mueller().conj_partner();
         let mut sums = [Complex64::default(); 4];
         for (gpol, row) in routes.iter().enumerate() {
+            let src_gpol = if reflect {
+                usize::from(conj_partner[gpol])
+            } else {
+                gpol
+            };
             let mut g_sum = Complex64::default();
             for dy in 0..sup {
                 let y = (mcy - 3 + dy as isize) as usize;
@@ -1117,7 +1150,7 @@ fn direct_m22_predict_reference(
                     for (m, &(r, c)) in modes.iter().enumerate() {
                         tap += w_m[m] * f64::from(basis[r][dy]) * f64::from(basis[c][dx]);
                     }
-                    let base = (pl.plane as usize * 4 + gpol) * mlayout.terms() * model_cells
+                    let base = (pl.plane as usize * 4 + src_gpol) * mlayout.terms() * model_cells
                         + y * mnx
                         + x;
                     let c0 = mdata[base];

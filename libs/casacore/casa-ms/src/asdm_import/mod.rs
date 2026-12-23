@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Eager import of selected fixed-field correlator observations from raw ASDM.
+//! Eager import of selected fixed-field correlator and radiometer observations from raw ASDM.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use casa_observation::ObservationError;
 
 use crate::observation_io::creation::Loss;
+use crate::write_session::MeasurementSetArrayShapePlan;
 
 mod archive;
+mod asis;
 mod bdf;
 mod flags;
 mod metadata;
@@ -57,7 +59,12 @@ pub struct ImportOptions {
     pub process_caldevice: bool,
     /// Read system-power metadata in the selected time range.
     pub process_syspower: bool,
-    /// Request a snapshot of flags before applying online commands.
+    /// Space-separated ASDM table names (supporting `*` wildcards) to copy
+    /// verbatim as `ASDM_<UPPER>` subtables (MSv2 only).
+    pub asis: String,
+    /// Transfer binary BDF `flags.bin` attachments into MAIN `FLAG` and `FLAG_ROW`.
+    pub bdfflags: bool,
+    /// Request a snapshot of flags before applying online commands (MSv2 only).
     pub flag_backup: bool,
     /// Padding in seconds on either end of an online flag interval.
     pub flag_time_buffer_s: f64,
@@ -74,9 +81,12 @@ pub struct ImportReport {
     pub losses: Vec<Loss>,
     /// Largest decoder payload allocation admitted for one integration and its cell.
     pub peak_payload_bytes: usize,
+    /// Tiled `FLAG` shape plans used when writing MSv2 MAIN (for initial flag backup).
+    #[doc(hidden)]
+    pub flag_shapes: Vec<MeasurementSetArrayShapePlan>,
 }
 
-/// Import a raw ALMA or VLA correlator archive through the staged writers.
+/// Import a raw ALMA or VLA correlator/radiometer archive through the staged writers.
 ///
 /// The admitted profile uses fixed J2000 fields, the uncorrected visibility
 /// products, and at most one bin per integration. The same raw archive reader
@@ -90,24 +100,74 @@ pub struct ImportReport {
 /// a destination already present. A failed import leaves the destination
 /// unchanged.
 pub fn import_asdm(options: &ImportOptions) -> Result<ImportReport> {
+    import_asdm_with_flag_backup(options, |_, _| Ok(()))
+}
+
+/// Import an ASDM archive, invoking `save_flag_backup` on the published MSv2
+/// after `bdfflags` are written and before `options.apply_flags` online flags
+/// are applied.
+///
+/// # Errors
+///
+/// As [`import_asdm`], plus any error reported by `save_flag_backup` (which
+/// cleans up the published MS before returning).
+#[doc(hidden)]
+pub fn import_asdm_with_flag_backup<F>(
+    options: &ImportOptions,
+    save_flag_backup: F,
+) -> Result<ImportReport>
+where
+    F: FnOnce(&Path, Vec<MeasurementSetArrayShapePlan>) -> Result<()>,
+{
     validate(options)?;
     let scan_ranges = scan_selection(&options.scans)?;
-    let metadata =
+    let mut metadata =
         metadata::read_metadata(&options.input, &scan_ranges, options).map_err(metadata_error)?;
-    let plan = archive::Plan::new(&metadata, options.memory_bytes)?;
+    let plan = archive::Plan::new(&metadata, options.memory_bytes, options.bdfflags)?;
     let flags = flags::OnlineFlags::new(&metadata, options.flag_time_buffer_s)?;
-    let report = |losses| ImportReport {
+    let report = |losses, flag_shapes| ImportReport {
         rows: plan.rows(),
         losses,
         peak_payload_bytes: plan.peak_payload_bytes(),
+        flag_shapes,
     };
     match options.format {
         OutputFormat::Msv2 => {
-            msv2::write(options, metadata, &plan, &flags)?;
-            Ok(report(Vec::new()))
+            let defer_online = options.flag_backup && options.apply_flags && !flags.is_empty();
+            let flag_shapes = msv2::write(
+                options,
+                &mut metadata,
+                &plan,
+                &flags,
+                options.apply_flags && !defer_online,
+            )?;
+            if options.flag_backup {
+                let post = (|| {
+                    save_flag_backup(&options.output, flag_shapes.clone())?;
+                    if defer_online {
+                        msv2::apply_online_flags_in_place(
+                            &options.output,
+                            &metadata,
+                            &plan,
+                            &flags,
+                        )?;
+                    }
+                    Ok(())
+                })();
+                if let Err(err) = post {
+                    let _ = std::fs::remove_dir_all(&options.output);
+                    let mut fv = options.output.as_os_str().to_os_string();
+                    fv.push(".flagversions");
+                    let _ = std::fs::remove_dir_all(PathBuf::from(fv));
+                    return Err(err);
+                }
+            }
+            Ok(report(Vec::new(), flag_shapes))
         }
         #[cfg(feature = "msv4")]
-        OutputFormat::Msv4 => msv4::write(options, metadata, &plan, &flags).map(report),
+        OutputFormat::Msv4 => {
+            msv4::write(options, metadata, &plan, &flags).map(|losses| report(losses, Vec::new()))
+        }
         #[cfg(not(feature = "msv4"))]
         OutputFormat::Msv4 => Err(unsupported("writing MSv4 requires the msv4 feature")),
     }
@@ -120,14 +180,19 @@ fn validate(options: &ImportOptions) -> Result<()> {
     if options.apply_flags && !options.process_flags {
         return Err(invalid("applyflags requires process_flags"));
     }
-    if options.flag_backup {
-        return Err(unsupported(
-            "ASDM initial flag backup; use flagbackup=False",
-        ));
-    }
     if options.format == OutputFormat::Msv4 {
         if !cfg!(feature = "msv4") {
             return Err(unsupported("writing MSv4 requires the msv4 feature"));
+        }
+        if options.flag_backup {
+            return Err(unsupported(
+                "writing ASDM initial flag backup as MSv4; use flagbackup=False",
+            ));
+        }
+        if !options.asis.trim().is_empty() {
+            return Err(unsupported(
+                "writing verbatim ASDM asis subtables as MSv4; use asis=''",
+            ));
         }
         if options.process_flags && !options.apply_flags {
             return Err(unsupported("writing unapplied ASDM flag commands as MSv4"));

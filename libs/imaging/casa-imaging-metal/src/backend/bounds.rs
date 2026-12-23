@@ -181,6 +181,7 @@ pub(crate) struct BoundsSpec<'a> {
     pub(crate) model_terms: usize,
     pub(crate) weighted: bool,
     pub(crate) adjoint: &'a [RouteTable; 2],
+    pub(crate) conj_gpol: [u8; 4],
     pub(crate) model_info: Option<(f32, bool)>,
     pub(crate) lut: &'a [(f32, f32, bool)],
 }
@@ -236,6 +237,7 @@ pub(crate) struct BoundsTracker<'a> {
     is_data_psf: bool,
     model_max: f32,
     adjoint: &'a [RouteTable; 2],
+    conj_gpol: [u8; 4],
     lut: &'a [(f32, f32, bool)],
     bounds: &'a mut BlockBounds,
     runs: [RunBounds; 2],
@@ -286,6 +288,7 @@ impl<'a> BoundsTracker<'a> {
             is_data_psf,
             model_max,
             adjoint: spec.adjoint,
+            conj_gpol: spec.conj_gpol,
             lut: spec.lut,
             bounds,
             runs: [RunBounds::EMPTY; 2],
@@ -586,57 +589,66 @@ impl<'a> BoundsTracker<'a> {
             if psf_sum == 0.0 {
                 continue;
             }
-            let pol_base = (run.plane * self.gpols + usize::from(routes.gpol[r])) * self.terms;
-            if self.weighted {
-                let base_val = psf_sum * run.max_psf_factor;
-                if !record_terms(
-                    self.bounds,
-                    pol_base + self.term_base,
-                    self.term_count,
-                    base_val,
-                    base_val,
-                    spec_arg,
-                ) {
-                    self.active = false;
-                    return;
-                }
+            let g = usize::from(routes.gpol[r]);
+            let partner = usize::from(self.conj_gpol[g]);
+            let targets = if partner != g && partner < self.gpols {
+                [Some(g), Some(partner)]
             } else {
-                let (base_val, safety_val) = if self.is_residual {
-                    // Size `block_exp` tightly to the typical residual scale so
-                    // residuals keep full ~29-bit precision; track the sound
-                    // upper bound separately to guard the 2^54 GPU limit.
-                    let data_term = data_sum * run.max_data_factor;
-                    let base = data_term.max(psf_sum * run.max_pred_est_factor);
-                    let safety =
-                        (data_term + psf_sum * run.max_pred_amp_factor) * RESIDUAL_HEADROOM;
-                    (base, safety)
-                } else {
-                    let v = data_sum * run.max_data_factor;
-                    (v, v)
-                };
-                if !record_terms(
-                    self.bounds,
-                    pol_base + self.term_base,
-                    self.term_count,
-                    base_val,
-                    safety_val,
-                    spec_arg,
-                ) {
-                    self.active = false;
-                    return;
-                }
-                if self.is_data_psf {
-                    let psf_val = psf_sum * run.max_psf_factor;
+                [Some(g), None]
+            };
+            for target_gpol in targets.into_iter().flatten() {
+                let pol_base = (run.plane * self.gpols + target_gpol) * self.terms;
+                if self.weighted {
+                    let base_val = psf_sum * run.max_psf_factor;
                     if !record_terms(
                         self.bounds,
-                        pol_base + self.psf_term_base,
-                        self.psf_term_count,
-                        psf_val,
-                        psf_val,
+                        pol_base + self.term_base,
+                        self.term_count,
+                        base_val,
+                        base_val,
                         spec_arg,
                     ) {
                         self.active = false;
                         return;
+                    }
+                } else {
+                    let (base_val, safety_val) = if self.is_residual {
+                        // Size `block_exp` tightly to the typical residual scale so
+                        // residuals keep full ~29-bit precision; track the sound
+                        // upper bound separately to guard the 2^54 GPU limit.
+                        let data_term = data_sum * run.max_data_factor;
+                        let base = data_term.max(psf_sum * run.max_pred_est_factor);
+                        let safety =
+                            (data_term + psf_sum * run.max_pred_amp_factor) * RESIDUAL_HEADROOM;
+                        (base, safety)
+                    } else {
+                        let v = data_sum * run.max_data_factor;
+                        (v, v)
+                    };
+                    if !record_terms(
+                        self.bounds,
+                        pol_base + self.term_base,
+                        self.term_count,
+                        base_val,
+                        safety_val,
+                        spec_arg,
+                    ) {
+                        self.active = false;
+                        return;
+                    }
+                    if self.is_data_psf {
+                        let psf_val = psf_sum * run.max_psf_factor;
+                        if !record_terms(
+                            self.bounds,
+                            pol_base + self.psf_term_base,
+                            self.psf_term_count,
+                            psf_val,
+                            psf_val,
+                            spec_arg,
+                        ) {
+                            self.active = false;
+                            return;
+                        }
                     }
                 }
             }
@@ -709,6 +721,7 @@ mod tests {
             model_terms: 0,
             weighted: false,
             adjoint: &routes,
+            conj_gpol: [0, 1, 2, 3],
             model_info: None,
             lut: &lut,
         };
@@ -761,6 +774,7 @@ mod tests {
             model_terms: 1,
             weighted: false,
             adjoint: &routes,
+            conj_gpol: [0, 1, 2, 3],
             model_info: Some((10.0, false)),
             lut: &lut,
         };
@@ -831,6 +845,7 @@ mod tests {
             model_terms: 0,
             weighted: false,
             adjoint: &routes,
+            conj_gpol: [0, 1, 2, 3],
             model_info: None,
             lut: &lut,
         };
@@ -856,5 +871,53 @@ mod tests {
             bounds.storage.iter_nonzero().into_iter().collect();
         assert_eq!(entries.get(&0), Some(&1.5));
         assert_eq!(entries.get(&1), Some(&2.0));
+    }
+
+    #[test]
+    fn tracker_propagates_cross_hand_bounds_to_conjugate_partner() {
+        let mut r = RouteTable {
+            count: 4,
+            ..RouteTable::default()
+        };
+        r.gpol[..4].copy_from_slice(&[0, 1, 2, 3]);
+        r.vpols[..4].copy_from_slice(&[0b0001, 0b0010, 0b0100, 0b1000]);
+        let routes = [r, r];
+        let lut = [(1.0_f32, 1.0_f32, false)];
+        let mut bounds = BlockBounds::new(4);
+        let spec = BoundsSpec {
+            kernel: Kernel::Spread,
+            npol: 4,
+            gpols: 4,
+            terms: 1,
+            term_base: 0,
+            term_count: 1,
+            psf_term_base: 0,
+            psf_term_count: 0,
+            model_terms: 0,
+            weighted: false,
+            adjoint: &routes,
+            conj_gpol: [0, 2, 1, 3],
+            model_info: None,
+            lut: &lut,
+        };
+        let mut tracker = BoundsTracker::new(spec, &mut bounds);
+        // RL (vpol 1 -> gpol 1) is huge; LR (vpol 2 -> gpol 2) is flagged.
+        let vals = [
+            Complex32::new(1.0, 0.0),
+            Complex32::new(100.0, 0.0),
+            Complex32::new(0.0, 0.0),
+            Complex32::new(2.0, 0.0),
+        ];
+        let wts = [1.0, 1.0, 0.0, 1.0];
+        tracker.record_sample(
+            0, false, 0, 0, false, [0.0; 2], 0.0, false, None, &vals, &wts,
+        );
+        tracker.finish();
+        let entries: std::collections::HashMap<_, _> =
+            bounds.storage.iter_nonzero().into_iter().collect();
+        assert_eq!(entries.get(&0), Some(&1.0));
+        assert_eq!(entries.get(&1), Some(&100.0));
+        assert_eq!(entries.get(&2), Some(&100.0));
+        assert_eq!(entries.get(&3), Some(&2.0));
     }
 }

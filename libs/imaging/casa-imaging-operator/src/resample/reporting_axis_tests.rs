@@ -92,8 +92,8 @@ fn the_first_lsrk_fine_point_must_be_in_the_native_span() {
             pointing_offset_rad: [0.0; 2],
             frequencies_hz: &frequencies,
             values: &[num_complex::Complex32::new(1.0, 0.0); 3],
-            weights: &[1.0; 3],
-            flags: &[false; 3],
+            weights: super::RowWeights::Full(&[1.0; 3]),
+            flags: super::RowFlags::Bool(&[false; 3]),
             row_flag: false,
             context: RowContext {
                 antennas: [0, 1],

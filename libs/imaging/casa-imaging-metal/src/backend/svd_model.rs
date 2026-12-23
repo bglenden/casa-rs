@@ -91,7 +91,10 @@ impl MetalBackend {
     ) -> Result<Option<Arc<SvdModelCopy>>, OperatorError> {
         if !self.kernels.is_canonical_spheroidal()
             || !model.is_full_grid
-            || !matches!(kernel, Kernel::Residual | Kernel::PredictAndGridResidual)
+            || !matches!(
+                kernel,
+                Kernel::Residual | Kernel::PredictAndGridResidual | Kernel::LinearCubeResidual
+            )
             || params.gpols != 4
             || params.model_terms == 0
             || params.model_terms != params.term_count

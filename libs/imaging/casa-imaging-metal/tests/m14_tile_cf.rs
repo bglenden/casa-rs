@@ -56,6 +56,7 @@ impl MultiDenseCf {
             mueller: MuellerRouting {
                 adjoint: [single_route.clone(), single_route.clone()],
                 forward: [single_route.clone(), single_route],
+                conj_partner: MuellerRouting::IDENTITY_CONJ_PARTNER,
             },
             correction: ImageCorrection::new(vec![1.0; side], vec![1.0; side]),
             ramped,
@@ -87,6 +88,7 @@ impl MultiDenseCf {
             mueller: MuellerRouting {
                 adjoint: [table.clone(), table.clone()],
                 forward: [table.clone(), table],
+                conj_partner: MuellerRouting::IDENTITY_CONJ_PARTNER,
             },
             correction: ImageCorrection::new(vec![1.0; side], vec![1.0; side]),
             ramped: true,

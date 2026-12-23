@@ -3,8 +3,9 @@
 //! `hclean` (casacore `scimath_f/hclean.f`).
 
 use crate::Error;
+use crate::extrema::{TileExtremaF64, tile_extrema_bytes};
 use crate::patch::subtract_shifted_extrema;
-use crate::plane::{PlaneShape, TileExtrema, tile_extrema_bytes};
+use crate::plane::PlaneShape;
 use crate::solver::{Candidate, Delta, MinorCycleView, Next, Solver, StepEnd};
 
 /// Högbom's point CLEAN on one plane.
@@ -30,7 +31,7 @@ impl Hogbom {
 /// Working state of one Högbom step.
 pub struct HogbomState {
     threshold: f64,
-    extrema: TileExtrema,
+    extrema: TileExtremaF64,
 }
 
 impl Solver for Hogbom {
@@ -63,7 +64,7 @@ impl Solver for Hogbom {
     ) -> Result<HogbomState, Error> {
         Ok(HogbomState {
             threshold,
-            extrema: TileExtrema::new(&residual[0], view.support, 1),
+            extrema: TileExtremaF64::new(&residual[0], view.support, 1),
         })
     }
 

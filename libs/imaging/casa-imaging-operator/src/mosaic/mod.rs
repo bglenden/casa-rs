@@ -435,7 +435,7 @@ impl MosaicPb {
             conjugate: Vec::new(),
             max_half_support: saved.half_support,
             conv_size: saved.side,
-            mueller: MuellerRouting::scalar(polarization.pol_map(), polarization.grid_pols()),
+            mueller: MuellerRouting::scalar_for(polarization),
             correction: ImageCorrection::mosaic_sinc(grid, saved.sampling),
         }))
     }
@@ -759,7 +759,7 @@ impl MosaicPb {
             conv_size,
             legacy_lanczos: rules == MosaicRules::Simulator,
             grid: geometry.grid_shape(),
-            mueller: MuellerRouting::scalar(polarization.pol_map(), polarization.grid_pols()),
+            mueller: MuellerRouting::scalar_for(polarization),
         })
     }
 

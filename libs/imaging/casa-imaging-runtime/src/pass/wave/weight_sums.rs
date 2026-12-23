@@ -827,6 +827,7 @@ mod tests {
                 table(|grid, vis| (vis == grid).then_some(grid)),
                 table(|grid, vis| (vis == 3 - grid).then_some(grid)),
             ],
+            conj_partner: casa_imaging_operator::MuellerRouting::IDENTITY_CONJ_PARTNER,
         }
     }
 

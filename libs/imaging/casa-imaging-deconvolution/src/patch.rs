@@ -2,11 +2,12 @@
 //! Shifted subtraction of a PSF or scale patch from a residual plane.
 
 use crate::Error;
-use crate::plane::{
-    BAND_TILES, PlaneShape, Support, TILE_SIDE, TileAccumulator, TileExtrema, TileSummary,
-    flush_band, scan_band_cols_masked, scan_band_cols_unmasked, scan_col_minmax_masked,
-    scan_col_minmax_unmasked, subtract_window_bounds,
+use crate::extrema::{
+    BAND_TILES, TILE_SIDE, TileAccumulator, TileExtremaF64, TileSummary, flush_band,
+    scan_band_cols_masked, scan_band_cols_unmasked, scan_col_minmax_masked,
+    scan_col_minmax_unmasked,
 };
+use crate::plane::{PlaneShape, Support, subtract_window_bounds};
 
 /// Minimum window area before engaging rayon workers in the active pool.
 pub(crate) const PARALLEL_AREA_THRESHOLD: usize = 16_384;
@@ -363,7 +364,7 @@ pub(crate) fn subtract_strip_extrema(
     strip_tx1: usize,
     target_chunk: &mut [f64],
     support_chunk: Option<&[bool]>,
-    tile_chunk: &mut [TileSummary],
+    tile_chunk: &mut [TileSummary<f64>],
     tiles_y: usize,
 ) {
     let ny = target_shape.ny;
@@ -385,7 +386,7 @@ pub(crate) fn subtract_strip_extrema(
             band.fill(TileAccumulator::EMPTY);
             match support_chunk {
                 None => {
-                    scan_band_cols_unmasked(
+                    scan_band_cols_unmasked::<TILE_SIDE, _>(
                         band,
                         target_chunk,
                         ny,
@@ -435,7 +436,7 @@ pub(crate) fn subtract_strip_extrema(
                             );
                         }
                     }
-                    scan_band_cols_unmasked(
+                    scan_band_cols_unmasked::<TILE_SIDE, _>(
                         band,
                         target_chunk,
                         ny,
@@ -445,7 +446,7 @@ pub(crate) fn subtract_strip_extrema(
                     );
                 }
                 Some(sup_chunk) => {
-                    scan_band_cols_masked(
+                    scan_band_cols_masked::<TILE_SIDE, _>(
                         band,
                         target_chunk,
                         sup_chunk,
@@ -501,7 +502,7 @@ pub(crate) fn subtract_strip_extrema(
                             );
                         }
                     }
-                    scan_band_cols_masked(
+                    scan_band_cols_masked::<TILE_SIDE, _>(
                         band,
                         target_chunk,
                         sup_chunk,
@@ -535,7 +536,7 @@ pub(crate) fn subtract_multi_window_extrema(
     centre: [usize; 2],
     at: [usize; 2],
     half: [usize; 2],
-    extrema: Option<(&mut TileExtrema, &Support)>,
+    extrema: Option<(&mut TileExtremaF64, &Support)>,
     lanes: usize,
 ) -> Result<Option<WindowBounds>, Error> {
     use rayon::prelude::*;
@@ -691,7 +692,7 @@ pub(crate) fn subtract_shifted_extrema(
     psf_peak: usize,
     at: usize,
     flux: f64,
-    extrema: &mut TileExtrema,
+    extrema: &mut TileExtremaF64,
     support: &Support,
 ) -> Result<(), Error> {
     subtract_multi_window_extrema(
@@ -855,9 +856,9 @@ mod tests {
                     let mut ref_target = base.clone();
                     let mut fused_serial = base.clone();
                     let mut fused_par = base;
-                    let mut ref_cache = TileExtrema::new(&ref_target, support, 1);
-                    let mut ser_cache = TileExtrema::new(&fused_serial, support, 1);
-                    let mut par_cache = TileExtrema::new(&fused_par, support, 1);
+                    let mut ref_cache = TileExtremaF64::new(&ref_target, support, 1);
+                    let mut ser_cache = TileExtremaF64::new(&fused_serial, support, 1);
+                    let mut par_cache = TileExtremaF64::new(&fused_par, support, 1);
                     for k in 0..count {
                         subtract_window(
                             &mut ref_target,
@@ -958,8 +959,8 @@ mod tests {
         let at = shape.index(131, 127);
         let mut ref_res = base.clone();
         let mut fused_res = base;
-        let mut ref_ext = TileExtrema::new(&ref_res, &support, 1);
-        let mut fused_ext = TileExtrema::new(&fused_res, &support, 1);
+        let mut ref_ext = TileExtremaF64::new(&ref_res, &support, 1);
+        let mut fused_ext = TileExtremaF64::new(&fused_res, &support, 1);
         subtract_shifted(&mut ref_res, &psf, shape, peak, at, 0.4).unwrap();
         if let Some((low, high)) =
             subtract_window_bounds(shape, shape, centre, shape.pixel(at), centre)

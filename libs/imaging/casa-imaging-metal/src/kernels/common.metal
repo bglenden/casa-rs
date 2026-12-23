@@ -23,6 +23,8 @@
 //   - FC_ILV46 (true = split ilv4 data + ilv6 PSF layout for gpols=1, 2(+3) terms).
 //   - FC_UINT_ADDR (true = 32-bit uint grid/model addressing when < 2^31 floats).
 //   - FC_TILED (true = intersect clip box with [uv_clip_low, uv_clip_high)).
+//   - FC_QUADRANT_CF (true = de-interleaved 16 x (hx+1) x (hy+1) quarter-plane
+//     dense CF layout for scalar oversampling-4 even-quadrant kernels).
 //
 // Grids occupy 24 B/cell: [published f32 | lo atomic_uint | hi atomic_int] in
 // fixed-point mode (published once from dirty 128x128 tiles via
@@ -46,6 +48,7 @@ constant bool FC_TILED [[function_constant(10)]];
 constant bool FC_SVD22 [[function_constant(11)]];
 constant bool FC_SVD22_HAS_HI [[function_constant(12)]];
 constant bool FC_SVD22_MODEL [[function_constant(13)]];
+constant bool FC_QUADRANT_CF [[function_constant(14)]];
 
 #define MAX_TERMS 16
 #define MAX_POLS 4
@@ -130,7 +133,7 @@ struct Params {
     uint2 uv_clip_low;      // inclusive [x, y] UV-tile clip corner when FC_TILED
     uint2 uv_clip_high;     // exclusive [x, y] UV-tile clip corner when FC_TILED
     uint tap_cache_stride;  // float2 slots per SIMD group in threadgroup(2)
-    uint _pad_tile;
+    uchar conj_gpol[4];     // conjugate-partner gpol under half-plane reflection (u < 0)
 };
 
 #define NO_CELL 0xffffffffu
@@ -200,6 +203,10 @@ static inline uint eff_gpols(constant Params &p) {
 
 static inline uint eff_term_count(constant Params &p) {
     return FC_NTERMS != 0u ? FC_NTERMS : p.term_count;
+}
+
+static inline uchar mapped_gpol(constant Params &p, uchar gpol, bool reflected) {
+    return (FC_HALF_PLANE && reflected) ? p.conj_gpol[gpol] : gpol;
 }
 
 static inline float2 cmul(float2 a, float2 b) {
@@ -302,6 +309,30 @@ static inline SingleRamp init_single_ramp(Sample s, Table t, bool reverse_taps) 
 static inline float2 tap_value_base(Table t, device const float *rows, device const float2 *dense,
                                     Sample s, uint mueller, uint ix, uint iy,
                                     bool conjugate, bool reverse_taps) {
+    if (FC_QUADRANT_CF) {
+        uint sx = t.support.x;
+        uint sy = t.support.y;
+        uint rx = (FC_HALF_PLANE && reverse_taps) ? (sx - 1u - ix) : ix;
+        uint ry = (FC_HALF_PLANE && reverse_taps) ? (sy - 1u - iy) : iy;
+        int hx = int(sx >> 1u);
+        int hy = int(sy >> 1u);
+        int fx = int(s.fine.x) - 2;
+        int fy = int(s.fine.y) - 2;
+        uint qx_len = uint(hx + 1);
+        ulong qstride = ulong(qx_len) * ulong(hy + 1);
+        ulong y_off_pos = ulong(t.offset) + ulong((uint(fy) & 3u) << 2u) * qstride;
+        ulong y_off_neg = ulong(t.offset) + ulong((uint(-fy) & 3u) << 2u) * qstride;
+        ulong x_off_pos = ulong(uint(fx) & 3u) * qstride;
+        ulong x_off_neg = ulong(uint(-fx) & 3u) * qstride;
+        int px = int(rx) * 4 + (fx - hx * 4);
+        int py = int(ry) * 4 + (fy - hy * 4);
+        uint qx = uint(abs(px)) >> 2u;
+        uint qy = uint(abs(py)) >> 2u;
+        ulong qbase = ((py >= 0) ? y_off_pos : y_off_neg)
+                    + ((px >= 0) ? x_off_pos : x_off_neg);
+        float2 tap = dense[qbase + ulong(qy * qx_len + qx)];
+        return conjugate ? cconj(tap) : tap;
+    }
     if (t.dense == 0u) {
         uint support = t.support.x;
         float wx = rows[t.offset + uint(s.fine.x) * support + ix];

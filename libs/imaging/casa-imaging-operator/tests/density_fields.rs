@@ -14,8 +14,8 @@ use casa_core::Correlation;
 use casa_imaging_model::PolarizationCoordinate;
 use casa_imaging_operator::{
     BandwidthTaper, DensityCellRule, DensityFieldKeys, DensityGrid, DensityGridShape,
-    GridPrecision, MeasurementOperator, NativeRow, RowContext, SampleBuffer, SpectralAxis,
-    SpectralKernel, SpectralResampler, WeightingGeneration, build_density_grid,
+    GridPrecision, MeasurementOperator, NativeRow, RowContext, RowFlags, RowWeights, SampleBuffer,
+    SpectralAxis, SpectralKernel, SpectralResampler, WeightingGeneration, build_density_grid,
 };
 use common::{Rng, operator};
 use num_complex::Complex32;
@@ -55,8 +55,8 @@ impl Row {
             pointing_offset_rad: [0.0; 2],
             frequencies_hz: &NATIVE_HZ,
             values: &self.values,
-            weights: &self.weights,
-            flags: &self.flags,
+            weights: RowWeights::Full(&self.weights),
+            flags: RowFlags::Bool(&self.flags),
             row_flag: false,
             context: RowContext {
                 native_frequency_ratio: 1.0,

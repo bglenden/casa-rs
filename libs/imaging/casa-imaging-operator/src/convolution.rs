@@ -97,6 +97,26 @@ impl TapLayout<'_> {
         rows * rows * u64::from(self.mueller_planes()) * size_of::<Complex64>() as u64
     }
 
+    /// Bytes of a scalar (`mueller_planes == 1`), oversampling-4, odd-support
+    /// dense complex cell compressed into de-interleaved `16 × (hx + 1) × (hy + 1)`
+    /// quarter-planes, or `None` when the cell does not have that shape.
+    #[must_use]
+    pub const fn quadrant_os4_tap_bytes(&self) -> Option<u64> {
+        match self {
+            Self::Dense {
+                support,
+                oversampling: 4,
+                mueller_planes: 1,
+                ..
+            } if support[0] % 2 == 1 && support[1] % 2 == 1 => {
+                let hx = (support[0] / 2) as u64;
+                let hy = (support[1] / 2) as u64;
+                Some(16 * (hx + 1) * (hy + 1) * size_of::<Complex32>() as u64)
+            }
+            _ => None,
+        }
+    }
+
     /// The kernel norm `Σ (conjugate ? conj(t) : t)` of Mueller plane
     /// `mueller` at the fine offsets of `location`, summed in `f64` without
     /// the pointing ramp: the forward normalisation every backend divides
@@ -372,9 +392,16 @@ pub struct MuellerRouting {
     pub adjoint: [Vec<Vec<Option<u8>>>; 2],
     /// Forward tables, indexed by `usize::from(w > 0)`.
     pub forward: [Vec<Vec<Option<u8>>>; 2],
+    /// Conjugate-partner grid polarization under Hermitian half-plane
+    /// reflection `u -> -u` (`[0, 1, 2, 3]` for real-only planes; e.g.
+    /// `[0, 2, 1, 3]` for `IQUV` where `RL <-> LR` or `XY <-> YX`).
+    pub conj_partner: [u8; 4],
 }
 
 impl MuellerRouting {
+    /// Identity conjugate-partner mapping for real-only or full-plane grids.
+    pub const IDENTITY_CONJ_PARTNER: [u8; 4] = [0, 1, 2, 3];
+
     /// Scalar routing: Mueller plane 0 for every pair `pol_map` joins
     /// (visibility polarization `p` feeds grid polarization `pol_map[p]`),
     /// with identical tables for both directions and signs of w.
@@ -391,7 +418,45 @@ impl MuellerRouting {
         Self {
             adjoint: [direct.clone(), direct.clone()],
             forward: [direct.clone(), direct],
+            conj_partner: Self::IDENTITY_CONJ_PARTNER,
         }
+    }
+
+    /// Scalar routing configured from `polarization`, propagating its
+    /// half-plane conjugate-partner involution when closed under conjugation.
+    #[must_use]
+    pub fn scalar_for(polarization: &crate::polarization::PolarizationRouting) -> Self {
+        Self::scalar(polarization.pol_map(), polarization.grid_pols()).with_conj_partner(
+            polarization
+                .conj_partner()
+                .unwrap_or(Self::IDENTITY_CONJ_PARTNER),
+        )
+    }
+
+    /// Set the Hermitian half-plane conjugate-partner involution.
+    #[must_use]
+    pub const fn with_conj_partner(mut self, conj_partner: [u8; 4]) -> Self {
+        self.conj_partner = conj_partner;
+        self
+    }
+
+    /// Conjugate-partner grid polarization mapping under `u -> -u`.
+    #[must_use]
+    pub const fn conj_partner(&self) -> [u8; 4] {
+        self.conj_partner
+    }
+
+    /// Whether every active route uses Mueller plane `0` and all four
+    /// `(direction, w_positive)` routing tables are identical.
+    #[must_use]
+    pub fn is_scalar(&self) -> bool {
+        let base = &self.adjoint[0];
+        self.adjoint[1] == *base
+            && self.forward[0] == *base
+            && self.forward[1] == *base
+            && base
+                .iter()
+                .all(|row| row.iter().all(|plane| matches!(plane, None | Some(0))))
     }
 
     /// Bytes a routing of at most four correlations and four grid
@@ -893,6 +958,24 @@ pub trait ConvolutionFunctionSet: Send + Sync {
     /// Spheroidal identity from tap shape alone.
     fn is_canonical_spheroidal(&self) -> bool {
         false
+    }
+
+    /// Whether every cell this set lends is a scalar (`mueller_planes == 1`),
+    /// oversampling-4 (`oversampling == 4`), odd-support dense complex kernel
+    /// whose taps are exact 4-quadrant reflections `K(±px, ±py) = Q(|px|, |py|)`
+    /// of its positive quadrant ([`crate::WPlanes`] with more than one plane).
+    ///
+    /// Device backends may pack each cell into de-interleaved
+    /// `16 × (hx + 1) × (hy + 1)` quarter-planes without scanning its taps.
+    fn is_quadrant_symmetric_os4(&self) -> bool {
+        false
+    }
+
+    /// Total device tap bytes of the compressed `16 × (hx + 1) × (hy + 1)`
+    /// quarter-plane layout across every distinct cell counted by
+    /// [`Self::tap_footprint`], when [`Self::is_quadrant_symmetric_os4`] holds.
+    fn quadrant_os4_tap_bytes(&self) -> Option<u64> {
+        None
     }
 }
 

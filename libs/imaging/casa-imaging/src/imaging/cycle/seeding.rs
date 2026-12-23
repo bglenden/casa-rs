@@ -123,36 +123,35 @@ impl Run<'_> {
         };
         let first = *first;
         let count = correlations.len();
-        let shape = self.source.maximum_block();
+        let layout = self.source.maximum_block_layout();
         let _charge = casa_imaging_runtime::OwnerBytes {
-            scratch: shape.bytes(),
+            scratch: layout.bytes(),
             ..Default::default()
         }
         .admit(&self.host, &self.policy, "Taylor flag diagnosis")
         .ok()?;
-        let mut block = NativeBlock::with_capacity(shape);
+        let mut block = NativeBlock::with_layout(layout);
         self.source
             .begin(PlaneRange::new(0, 1), false, SampleContent::FlagsAndWeights)
             .ok()?;
         let mut other_has_weight = false;
         while !self.cancel.is_cancelled() && self.source.fill(&mut block).ok()? {
+            let channels = block.channels();
             for index in 0..block.len() {
                 let row = block.row(0, index);
                 if row.row_flag || row.context.antennas[0] == row.context.antennas[1] {
                     continue;
                 }
-                for (flags, weights) in row
-                    .flags
-                    .chunks_exact(count)
-                    .zip(row.weights.chunks_exact(count))
-                {
-                    if !flags[0] {
+                for ch in 0..channels {
+                    let base = ch * count;
+                    if !row.flags.get(base) {
                         return None;
                     }
-                    other_has_weight |= flags[1..]
-                        .iter()
-                        .zip(&weights[1..])
-                        .any(|(&flag, &weight)| !flag && weight.is_finite() && weight > 0.0);
+                    other_has_weight |= (1..count).any(|pol| {
+                        let flag = row.flags.get(base + pol);
+                        let weight = row.weights.get(count, ch, pol);
+                        !flag && weight.is_finite() && weight > 0.0
+                    });
                 }
             }
         }

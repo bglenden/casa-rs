@@ -40,7 +40,18 @@ struct FullStokesRows {
 
 impl FullStokesRows {
     fn new(geometry: &GridGeometry, rows: usize, channels: usize) -> Self {
-        let frequencies: Vec<f64> = (0..channels).map(|c| 1.0e9 + c as f64 * 1.0e7).collect();
+        Self::with_spacing(geometry, rows, channels, 1.0e7)
+    }
+
+    fn with_spacing(
+        geometry: &GridGeometry,
+        rows: usize,
+        channels: usize,
+        spacing_hz: f64,
+    ) -> Self {
+        let frequencies: Vec<f64> = (0..channels)
+            .map(|c| 1.0e9 + c as f64 * spacing_hz)
+            .collect();
         let channels_u32: Vec<u32> = (0..channels as u32).collect();
         let [nx, ny] = geometry.grid_shape();
         let inc = 1.0e-4_f64;
@@ -184,21 +195,54 @@ fn iquv_taylor2_operator() -> MeasurementOperator {
 }
 
 fn prepare_model(op: &MeasurementOperator) -> PreparedModelGrids {
-    let images = (0..8)
-        .map(|k| {
-            let mut img = Array2::<f32>::zeros((SIDE, SIDE));
-            img[[SIDE / 2 + k, SIDE / 2 - k]] = 0.5 + 0.1 * k as f32;
-            img
-        })
-        .collect();
-    op.prepare_model(
-        &ModelImages {
-            first_plane: 0,
-            planes: vec![ModelPlane { images }],
-        },
-        ModelPrescale::Unit,
-    )
+    let planes = op.basis().planes() as usize;
+    let terms = op.basis().data_terms();
+    let pols = op.polarization().requested().len();
+    let model = ModelImages {
+        first_plane: 0,
+        planes: (0..planes)
+            .map(|p| ModelPlane {
+                images: (0..terms * pols)
+                    .map(|k| {
+                        let mut img = Array2::<f32>::zeros((SIDE, SIDE));
+                        img[[SIDE / 2 + k + p, SIDE / 2 - k]] = 0.5 + 0.1 * k as f32;
+                        img
+                    })
+                    .collect(),
+            })
+            .collect(),
+    };
+    if op.supports_half_plane(ModeSet::DATA) {
+        op.prepare_model_half_plane(&model, ModelPrescale::Unit)
+    } else {
+        op.prepare_model(&model, ModelPrescale::Unit)
+    }
     .expect("prepare model")
+}
+
+fn prepare_model_window(op: &MeasurementOperator, range: PlaneRange) -> PreparedModelGrids {
+    let terms = op.basis().data_terms();
+    let pols = op.polarization().requested().len();
+    let model = ModelImages {
+        first_plane: range.start,
+        planes: (range.start..range.end)
+            .map(|p| ModelPlane {
+                images: (0..terms * pols)
+                    .map(|k| {
+                        let mut img = Array2::<f32>::zeros((SIDE, SIDE));
+                        img[[SIDE / 2 + k + p as usize, SIDE / 2 - k]] = 0.5 + 0.1 * k as f32;
+                        img
+                    })
+                    .collect(),
+            })
+            .collect(),
+    };
+    if op.supports_half_plane(ModeSet::DATA) {
+        op.prepare_model_half_plane(&model, ModelPrescale::Unit)
+    } else {
+        op.prepare_model(&model, ModelPrescale::Unit)
+    }
+    .expect("prepare model window")
 }
 
 fn measure_pass(
@@ -253,10 +297,16 @@ fn standard_spheroidal_480sq_metal_svd22_stays_within_admission() {
     let weighting = WeightingGeneration::Natural { taper: None };
     let tuning = MetalTuning::default();
 
-    // 1. MC1 (`ModeSet::DATA_PSF`, no model): `svd22` (`Ilv28`) activates and fits admission.
-    let dp_layout = operator.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA_PSF);
+    // 1. MC1 (`ModeSet::DATA_PSF`, no model): `svd22` (`Ilv28`) activates on
+    //    half-plane (`[244, 481]`, equiv 234,728 >= 230,400) and fits admission.
+    assert!(operator.supports_half_plane(ModeSet::DATA_PSF));
+    let dp_layout =
+        operator.accumulator_layout_half_plane(PlaneRange::single(0), None, ModeSet::DATA_PSF);
     let expected_dp_svd = casa_imaging_metal::svd22_extra_bytes(operator.cf(), &dp_layout, tuning);
-    assert!(expected_dp_svd > 500 << 20, "480^2 Ilv28 svd22 > 500 MiB");
+    assert!(
+        expected_dp_svd > 250 << 20,
+        "480^2 HP Ilv28 svd22 > 250 MiB, got {expected_dp_svd}"
+    );
     let dp_demand = WaveDemand {
         domains: &domains,
         modes: ModeSet::DATA_PSF,
@@ -273,7 +323,10 @@ fn standard_spheroidal_480sq_metal_svd22_stays_within_admission() {
     let dp_with = dp_demand.bytes_with_svd(1, MetalSvdAdmission::GridAndModel);
     let dp_without = dp_demand.bytes_with_svd(1, MetalSvdAdmission::None);
     assert_eq!(dp_demand.bytes(1), dp_with);
-    assert_eq!(dp_with - dp_without, expected_dp_svd);
+    // On half-plane 480^2, `dp_without` may be bounded by Finishing rather than
+    // Gridding, so `dp_with - dp_without <= expected_dp_svd` while Gridding
+    // grows by `expected_dp_svd`.
+    assert!(dp_with > dp_without && dp_with - dp_without <= expected_dp_svd);
     assert_eq!(
         dp_demand.plan_metal_svd(1, dp_with),
         MetalSvdAdmission::GridAndModel
@@ -311,7 +364,8 @@ fn standard_spheroidal_480sq_metal_svd22_stays_within_admission() {
     );
 
     // 2. MC2 (`ModeSet::DATA`, with model): verify GridAndModel, GridOnly, and None.
-    let data_layout = operator.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA);
+    let data_layout =
+        operator.accumulator_layout_half_plane(PlaneRange::single(0), None, ModeSet::DATA);
     let expected_data_svd =
         casa_imaging_metal::svd22_extra_bytes(operator.cf(), &data_layout, tuning);
     let expected_model_svd = casa_imaging_metal::svd22_model_extra_bytes(
@@ -320,8 +374,8 @@ fn standard_spheroidal_480sq_metal_svd22_stays_within_admission() {
         &data_layout,
         tuning,
     );
-    assert!(expected_data_svd > 300 << 20);
-    assert!(expected_model_svd > 300 << 20);
+    assert!(expected_data_svd > 150 << 20);
+    assert!(expected_model_svd > 150 << 20);
 
     let res_demand = WaveDemand {
         domains: &domains,
@@ -397,4 +451,129 @@ fn standard_spheroidal_480sq_metal_svd22_stays_within_admission() {
             "{tier:?}: peak heap+device {peak_combined} (device={peak_dev}) > admitted {admitted}"
         );
     }
+}
+
+/// #2837: `480^2` 8ch circular `IQUV` linear-cube Metal passes run `2x4ch`
+/// half-plane waves with `svd22` + `FC_SVD22_MODEL` active on
+/// `LinearCubeResidual`, keeping peak `heap + device <= admitted`.
+#[test]
+fn standard_spheroidal_480sq_linear_cube_2x4ch_svd22_stays_within_admission() {
+    use casa_imaging_operator::{SpectralAxis, SpectralKernel};
+
+    if !alone(
+        "metal_svd22::standard_spheroidal_480sq_linear_cube_2x4ch_svd22_stays_within_admission",
+    ) {
+        return;
+    }
+    if !casa_imaging_metal::available() {
+        eprintln!("skipped: no Metal device");
+        return;
+    }
+    let geometry = GridGeometry::new(
+        ImageExtent {
+            shape: [SIDE, SIDE],
+            increment_rad: [-1.0e-4, 1.0e-4],
+            reference_pixel: [SIDE / 2, SIDE / 2],
+        },
+        GridPadding::None,
+    )
+    .expect("geometry");
+    let routing = PolarizationRouting::compile(
+        &[
+            Correlation::RR,
+            Correlation::RL,
+            Correlation::LR,
+            Correlation::LL,
+        ],
+        &[
+            PolarizationCoordinate::StokesI,
+            PolarizationCoordinate::StokesQ,
+            PolarizationCoordinate::StokesU,
+            PolarizationCoordinate::StokesV,
+        ],
+    )
+    .expect("routing");
+    let cf = Spheroidal::new(&geometry, &routing);
+    let operator = MeasurementOperator::new(
+        geometry,
+        Basis::ChannelLocal { planes: 8 },
+        routing,
+        Box::new(cf),
+        GridPrecision::F32,
+    );
+    let axis = SpectralAxis::new(1.0e9, 1.0e7, 8).expect("axis");
+    let resampler = SpectralResampler::channel_local(axis, SpectralKernel::Linear);
+    let native_spacing_hz = 2.5e6;
+    assert!(resampler.supports_fused_linear_residual(native_spacing_hz));
+    let domains = [PassDomain {
+        operator: &operator,
+        resampler: &resampler,
+        partition: Partition::Planes { owners: 1 },
+    }];
+    let mut rows = FullStokesRows::with_spacing(operator.geometry(), 128, 32, native_spacing_hz);
+    let block = rows.maximum_block();
+    let team = WorkerTeam::new(2).expect("team");
+    let weighting = WeightingGeneration::Natural { taper: None };
+    let tuning = MetalTuning::default();
+
+    // `model_halo = 2`, so each wave of `2x4ch` (`0..4`, `4..8`) holds 6 model planes.
+    let wave_layout =
+        operator.accumulator_layout_half_plane(PlaneRange::new(0, 4), None, ModeSet::DATA);
+    let model_layout =
+        operator.accumulator_layout_half_plane(PlaneRange::new(0, 6), None, ModeSet::DATA);
+    let expected_grid_svd =
+        casa_imaging_metal::svd22_extra_bytes(operator.cf(), &wave_layout, tuning);
+    let expected_model_svd = casa_imaging_metal::svd22_model_extra_bytes(
+        operator.cf(),
+        &wave_layout,
+        &model_layout,
+        tuning,
+    );
+    assert!(
+        expected_grid_svd > 300 << 20 && expected_model_svd > 450 << 20,
+        "expected active 4ch svd22 ({expected_grid_svd}) + 6ch svd_model ({expected_model_svd})"
+    );
+
+    let demand = WaveDemand {
+        domains: &domains,
+        modes: ModeSet::DATA,
+        with_model: true,
+        native_spacing_hz,
+        workers: 2,
+        backend: BackendChoice::Metal,
+        block,
+        chunk_placements: CHUNK_PLACEMENTS,
+        chunk_sets: 1,
+        writes_predictions: false,
+        stitched_bytes_per_channel: 0,
+    };
+    let wave_bytes = demand.bytes_with_svd(4, MetalSvdAdmission::GridAndModel);
+    let admitted = wave_bytes + source_block_bytes(block);
+    let prepare = |_: usize, range: PlaneRange| Ok(prepare_model_window(&operator, range));
+    let pass = MajorCyclePass {
+        domains: &domains,
+        weighting: &weighting,
+        modes: ModeSet::DATA,
+        refill_scalar_sum_weight: false,
+        model: Some(&prepare),
+        residency: Residency::Waves { planes_per_wave: 4 },
+        native_spacing_hz,
+        backend: BackendChoice::Metal,
+        metal_stage_timing: false,
+        metal_svd: MetalSvdAdmission::GridAndModel,
+        weights: None,
+        cube_weights: None,
+        chunk_placements: CHUNK_PLACEMENTS,
+        chunk_sets: 1,
+    };
+    let (peak_dev, peak_combined) = measure_pass(&pass, &mut rows, &team);
+    assert!(
+        peak_dev >= expected_grid_svd + expected_model_svd,
+        "LinearCubeResidual 2x4ch peak device {peak_dev} < expected svd22+svd_model {}",
+        expected_grid_svd + expected_model_svd
+    );
+    assert!(
+        peak_combined <= admitted,
+        "LinearCubeResidual 2x4ch peak heap+device {peak_combined} (device={peak_dev}) > admitted {admitted}"
+    );
 }

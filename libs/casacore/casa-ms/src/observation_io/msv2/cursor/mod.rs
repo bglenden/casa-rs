@@ -3,6 +3,7 @@
 //! the rows read by cell, the cells no row fills padded.
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use casa_observation::{
@@ -19,6 +20,12 @@ use num_complex::Complex32;
 use super::index::{Grid, NO_ROW};
 use super::{Msv2Observation, invalid, table_error};
 use crate::observation_io::grouping::GroupIndex;
+
+mod packed_flags;
+#[cfg(test)]
+mod tests;
+
+use packed_flags::finalize_packed_flags;
 
 /// Minimum present rows per parallel slab when splitting a 2-D tiled column
 /// across `decode_lanes` (rounded up to tile rows when available).
@@ -42,6 +49,7 @@ struct Scratch {
     values: Vec<Complex32>,
     real_values: Vec<f32>,
     flags: Vec<bool>,
+    packed_flags: Vec<u8>,
     weights: Vec<f32>,
 }
 
@@ -62,6 +70,9 @@ pub struct Msv2Cursor<'o> {
     /// Persistent tiled read sessions, bounded to the concurrency seen
     /// (`1` when sequential; up to `lanes` when `fill_with` runs in parallel).
     sessions: Vec<TileReadSession>,
+    /// Whether `FLAG` may use the 1-bit packed channel-range reader; cleared
+    /// once if the table layout declines packed reads.
+    packed_flags_ok: bool,
 }
 
 impl<'o> Msv2Cursor<'o> {
@@ -94,6 +105,7 @@ impl<'o> Msv2Cursor<'o> {
             counters: IoCounters::default(),
             scratch: Scratch::default(),
             sessions: Vec::new(),
+            packed_flags_ok: true,
         })
     }
 
@@ -157,6 +169,7 @@ impl<'o> Msv2Cursor<'o> {
             resolved,
             estimate,
             sessions,
+            packed_flags_ok,
             ..
         } = self;
         let cells = grid.cells(times.clone());
@@ -201,6 +214,7 @@ impl<'o> Msv2Cursor<'o> {
                 arrays,
                 counters,
                 sessions,
+                packed_flags_ok,
                 executor.expect("checked lanes > 1"),
             )?;
         } else {
@@ -209,7 +223,13 @@ impl<'o> Msv2Cursor<'o> {
             if sessions.is_empty() {
                 sessions.push(TileReadSession::new());
             }
-            payload.fill_sequential(scratch, arrays, counters, &mut sessions[0])?;
+            payload.fill_sequential(
+                scratch,
+                arrays,
+                counters,
+                &mut sessions[0],
+                packed_flags_ok,
+            )?;
         }
         for (wanted, source, target) in [
             (
@@ -345,6 +365,7 @@ struct RoleBuffers<'a> {
     row_flags: &'a [bool],
     values: &'a [Complex32],
     flags: &'a [bool],
+    packed_flags: Option<(&'a [u8], usize)>,
     weights: &'a mut [f32],
 }
 
@@ -363,6 +384,13 @@ enum ReadJob<'a> {
         column: &'a str,
         rows: &'a [usize],
         dst: &'a mut [bool],
+    },
+    FlagsPackedSlab {
+        column: &'a str,
+        rows: &'a [usize],
+        dst: &'a mut [u8],
+        stored: usize,
+        fallback: &'a AtomicBool,
     },
     Weights2DSlab {
         column: &'a str,
@@ -418,6 +446,16 @@ impl Payload<'_> {
                 && present_rows >= 2 * self.tile_rows.max(MIN_SLAB_ROWS))
     }
 
+    fn packed_flags_row_bytes(&self) -> Option<usize> {
+        let start_bits = self.stored.checked_mul(self.channels.start)?;
+        let row_bits = self.stored.checked_mul(self.channels.len())?;
+        if row_bits > 0 && start_bits.is_multiple_of(8) && row_bits.is_multiple_of(8) {
+            Some(row_bits / 8)
+        } else {
+            None
+        }
+    }
+
     /// Read the payload roles sequentially, reusing `session`.
     fn fill_sequential(
         &self,
@@ -425,6 +463,7 @@ impl Payload<'_> {
         arrays: &mut BatchArrays,
         counters: &mut IoCounters,
         session: &mut TileReadSession,
+        packed_flags_ok: &mut bool,
     ) -> Result<(), ObservationError> {
         let Scratch {
             rows,
@@ -433,6 +472,7 @@ impl Payload<'_> {
             values,
             real_values,
             flags,
+            packed_flags,
             weights,
             ..
         } = scratch;
@@ -500,23 +540,52 @@ impl Payload<'_> {
                 )?;
             }
         }
+        let mut used_packed_flags: Option<usize> = None;
         if roles.flags {
             counters.read_calls += 1;
-            if keep.is_some() {
-                flags.clear();
-                cube(
-                    &self.group.flags,
-                    SelectedArray2DCellsMut::RowChannelBool(flags),
-                    real_values,
-                    session,
-                )?;
-            } else {
-                cube(
-                    &self.group.flags,
-                    SelectedArray2DCellsMut::RowChannelBool(&mut arrays.flags),
-                    real_values,
-                    session,
-                )?;
+            if *packed_flags_ok && let Some(row_bytes) = self.packed_flags_row_bytes() {
+                if rows.is_empty() {
+                    packed_flags.clear();
+                    used_packed_flags = Some(row_bytes);
+                } else {
+                    packed_flags.resize(rows.len().saturating_mul(row_bytes), 0);
+                    let filled = main
+                        .column_accessor(&self.group.flags)
+                        .map_err(table_error)?
+                        .fill_packed_bool_bits_channel_range_uncached_with_session(
+                            rows,
+                            self.channels.start,
+                            channels,
+                            packed_flags,
+                            session,
+                        )
+                        .map_err(table_error)?;
+                    if filled
+                        .is_some_and(|s| s.axis0_count == stored && s.channel_count == channels)
+                    {
+                        used_packed_flags = Some(row_bytes);
+                    } else {
+                        *packed_flags_ok = false;
+                    }
+                }
+            }
+            if used_packed_flags.is_none() {
+                if keep.is_some() {
+                    flags.clear();
+                    cube(
+                        &self.group.flags,
+                        SelectedArray2DCellsMut::RowChannelBool(flags),
+                        real_values,
+                        session,
+                    )?;
+                } else {
+                    cube(
+                        &self.group.flags,
+                        SelectedArray2DCellsMut::RowChannelBool(&mut arrays.flags),
+                        real_values,
+                        session,
+                    )?;
+                }
             }
         }
         if let Some(source) = self.weights.filter(|_| roles.weights) {
@@ -556,6 +625,7 @@ impl Payload<'_> {
                 row_flags,
                 values,
                 flags,
+                packed_flags: used_packed_flags.map(|rb| (packed_flags.as_slice(), rb)),
                 weights,
             },
             arrays,
@@ -574,6 +644,7 @@ impl Payload<'_> {
         arrays: &mut BatchArrays,
         counters: &mut IoCounters,
         sessions: &mut Vec<TileReadSession>,
+        packed_flags_ok: &mut bool,
         executor: &dyn ReadExecutor,
     ) -> Result<(), ObservationError> {
         let lanes = executor.concurrency().max(1);
@@ -588,18 +659,16 @@ impl Payload<'_> {
         let present_rows = scratch.rows.len();
         let padded = present_rows < self.samples;
         let roles = self.roles;
+        let packed_row_bytes = (*packed_flags_ok)
+            .then(|| self.packed_flags_row_bytes())
+            .flatten();
+        let packed_fallback = AtomicBool::new(false);
 
         let values_target = if keep.is_some() {
             scratch.values.clear();
             &mut scratch.values
         } else {
             &mut arrays.values
-        };
-        let flags_target = if keep.is_some() {
-            scratch.flags.clear();
-            &mut scratch.flags
-        } else {
-            &mut arrays.flags
         };
         let weights_target = if keep.is_some() {
             scratch.weights.clear();
@@ -632,8 +701,7 @@ impl Payload<'_> {
                 );
                 let mut rest: &mut [Complex32] = values_target.as_mut_slice();
                 for range in ranges {
-                    let count = range.len() * row_elems;
-                    let (head, tail) = rest.split_at_mut(count);
+                    let (head, tail) = rest.split_at_mut(range.len() * row_elems);
                     rest = tail;
                     jobs.push(ReadJob::ValuesSlab {
                         column: &self.group.visibilities,
@@ -655,8 +723,7 @@ impl Payload<'_> {
                 weights_target.resize(present_rows.saturating_mul(row_elems), 0.0);
                 let mut rest: &mut [f32] = weights_target.as_mut_slice();
                 for range in ranges {
-                    let count = range.len() * row_elems;
-                    let (head, tail) = rest.split_at_mut(count);
+                    let (head, tail) = rest.split_at_mut(range.len() * row_elems);
                     rest = tail;
                     jobs.push(ReadJob::Weights2DSlab {
                         column: &source.variable,
@@ -674,19 +741,18 @@ impl Payload<'_> {
         }
         if roles.flags {
             counters.read_calls += 1;
-            let ranges = slab_ranges(present_rows, self.tile_rows, row_elems, lanes);
-            flags_target.resize(present_rows.saturating_mul(row_elems), false);
-            let mut rest: &mut [bool] = flags_target.as_mut_slice();
-            for range in ranges {
-                let count = range.len() * row_elems;
-                let (head, tail) = rest.split_at_mut(count);
-                rest = tail;
-                jobs.push(ReadJob::FlagsSlab {
-                    column: &self.group.flags,
-                    rows: &rows[range],
-                    dst: head,
-                });
-            }
+            self.enqueue_flag_jobs(
+                rows,
+                lanes,
+                row_elems,
+                packed_row_bytes,
+                &packed_fallback,
+                keep.is_some(),
+                &mut scratch.packed_flags,
+                &mut scratch.flags,
+                &mut arrays.flags,
+                &mut jobs,
+            );
         }
         if roles.uvw {
             counters.read_calls += 1;
@@ -736,12 +802,26 @@ impl Payload<'_> {
         );
         result?;
 
+        let mut used_packed_flags = roles.flags.then_some(packed_row_bytes).flatten();
+        if used_packed_flags.is_some() && packed_fallback.load(Ordering::Relaxed) {
+            *packed_flags_ok = false;
+            used_packed_flags = None;
+            let flags_target = if keep.is_some() {
+                scratch.flags.clear();
+                &mut scratch.flags
+            } else {
+                &mut arrays.flags
+            };
+            self.read_flags_bool_fallback(&scratch.rows, flags_target, &mut sessions[0])?;
+        }
+
         self.finalize_roles(
             RoleBuffers {
                 present: &scratch.present,
                 row_flags: &scratch.row_flags,
                 values: &scratch.values,
                 flags: &scratch.flags,
+                packed_flags: used_packed_flags.map(|rb| (scratch.packed_flags.as_slice(), rb)),
                 weights: &mut scratch.weights,
             },
             arrays,
@@ -749,6 +829,79 @@ impl Payload<'_> {
             (keep, delivered, stored, padded),
         );
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue_flag_jobs<'a>(
+        &'a self,
+        rows: &'a [usize],
+        lanes: usize,
+        row_elems: usize,
+        packed_row_bytes: Option<usize>,
+        packed_fallback: &'a AtomicBool,
+        has_keep: bool,
+        packed_flags: &'a mut Vec<u8>,
+        scratch_flags: &'a mut Vec<bool>,
+        array_flags: &'a mut Vec<bool>,
+        jobs: &mut Vec<ReadJob<'a>>,
+    ) {
+        let present_rows = rows.len();
+        if let Some(row_bytes) = packed_row_bytes {
+            let ranges = slab_ranges(present_rows, self.tile_rows, row_bytes, lanes);
+            packed_flags.resize(present_rows.saturating_mul(row_bytes), 0);
+            let mut rest: &mut [u8] = packed_flags.as_mut_slice();
+            for range in ranges {
+                let (head, tail) = rest.split_at_mut(range.len() * row_bytes);
+                rest = tail;
+                jobs.push(ReadJob::FlagsPackedSlab {
+                    column: &self.group.flags,
+                    rows: &rows[range],
+                    dst: head,
+                    stored: self.stored,
+                    fallback: packed_fallback,
+                });
+            }
+            return;
+        }
+        let flags_target = if has_keep {
+            scratch_flags.clear();
+            scratch_flags
+        } else {
+            array_flags
+        };
+        let ranges = slab_ranges(present_rows, self.tile_rows, row_elems, lanes);
+        flags_target.resize(present_rows.saturating_mul(row_elems), false);
+        let mut rest: &mut [bool] = flags_target.as_mut_slice();
+        for range in ranges {
+            let (head, tail) = rest.split_at_mut(range.len() * row_elems);
+            rest = tail;
+            jobs.push(ReadJob::FlagsSlab {
+                column: &self.group.flags,
+                rows: &rows[range],
+                dst: head,
+            });
+        }
+    }
+
+    fn read_flags_bool_fallback(
+        &self,
+        rows: &[usize],
+        target: &mut Vec<bool>,
+        session: &mut TileReadSession,
+    ) -> Result<(), ObservationError> {
+        self.main
+            .column_accessor(&self.group.flags)
+            .map_err(table_error)?
+            .fill_array_cells_2d_channel_range_typed_uncached_with_session(
+                rows,
+                self.channels.start,
+                self.channels.len(),
+                SelectedArray2DCellsMut::RowChannelBool(target),
+                session,
+            )
+            .map_err(table_error)?
+            .ok_or_else(|| invalid(format!("undefined {} cells", self.group.flags)))
+            .map(|_| ())
     }
 
     fn finalize_roles(
@@ -763,6 +916,7 @@ impl Payload<'_> {
             row_flags,
             values,
             flags,
+            packed_flags,
             weights,
         } = bufs;
         let channels = self.channels.len();
@@ -785,35 +939,53 @@ impl Payload<'_> {
             }
         }
         if self.roles.flags {
-            if let Some(keep) = keep {
-                if self.resolved.flags_from_all {
-                    gather_any(
-                        flags,
-                        present,
-                        [samples, channels, stored],
-                        delivered,
-                        &mut arrays.flags,
-                    );
-                } else {
-                    gather(
-                        flags,
-                        present,
-                        [samples, channels, stored],
-                        keep,
-                        true,
-                        &mut arrays.flags,
-                    );
+            if let Some((packed, row_bytes)) = packed_flags {
+                finalize_packed_flags(
+                    packed,
+                    row_bytes,
+                    present,
+                    row_flags,
+                    [samples, channels, stored],
+                    keep,
+                    self.resolved.flags_from_all,
+                    delivered,
+                    padded,
+                    &mut arrays.flags,
+                );
+                if keep.is_some() || padded {
+                    counters.copied_elements += arrays.flags.len();
                 }
-                counters.copied_elements += arrays.flags.len();
-            } else if padded {
-                spread(&mut arrays.flags, present, samples, channels * stored, true);
-                counters.copied_elements += arrays.flags.len();
-            }
-            // FLAG_ROW: the row's every value is flagged.
-            let cell = channels * delivered;
-            for (i, &sample) in present.iter().enumerate() {
-                if row_flags[i] {
-                    arrays.flags[sample * cell..(sample + 1) * cell].fill(true);
+            } else {
+                if let Some(keep) = keep {
+                    if self.resolved.flags_from_all {
+                        gather_any(
+                            flags,
+                            present,
+                            [samples, channels, stored],
+                            delivered,
+                            &mut arrays.flags,
+                        );
+                    } else {
+                        gather(
+                            flags,
+                            present,
+                            [samples, channels, stored],
+                            keep,
+                            true,
+                            &mut arrays.flags,
+                        );
+                    }
+                    counters.copied_elements += arrays.flags.len();
+                } else if padded {
+                    spread(&mut arrays.flags, present, samples, channels * stored, true);
+                    counters.copied_elements += arrays.flags.len();
+                }
+                // FLAG_ROW: the row's every value is flagged.
+                let cell = channels * delivered;
+                for (i, &sample) in present.iter().enumerate() {
+                    if row_flags[i] {
+                        arrays.flags[sample * cell..(sample + 1) * cell].fill(true);
+                    }
                 }
             }
         }
@@ -947,6 +1119,32 @@ fn run_job(
             .map_err(table_error)?
             .ok_or_else(|| invalid(format!("undefined {column} cells")))
             .map(|_| ()),
+        ReadJob::FlagsPackedSlab {
+            column,
+            rows,
+            dst,
+            stored,
+            fallback,
+        } => {
+            if fallback.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let filled = main
+                .column_accessor(column)
+                .map_err(table_error)?
+                .fill_packed_bool_bits_channel_range_uncached_with_session(
+                    rows,
+                    channel_start,
+                    channels,
+                    dst,
+                    session,
+                )
+                .map_err(table_error)?;
+            if !filled.is_some_and(|s| s.axis0_count == stored && s.channel_count == channels) {
+                fallback.store(true, Ordering::Relaxed);
+            }
+            Ok(())
+        }
         ReadJob::Weights2DSlab { column, rows, dst } => main
             .column_accessor(column)
             .map_err(table_error)?
@@ -1125,355 +1323,5 @@ impl VisibilityCursor for Msv2Cursor<'_> {
 
     fn counters(&self) -> IoCounters {
         self.counters
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::HashMap;
-    use std::sync::Mutex;
-
-    use casa_core::{ArrayValue, PrimitiveType, ScalarValue, Value};
-    use casa_observation::{
-        AccessRequest, BatchBuffers, CorrelationRequest, Deliver, FieldSelection, FlagsFrom,
-        Grouping, ObservationError, ReadEvent, ReadExecutor, Roles, TimeSelection, WeightRequest,
-    };
-    use casa_tables::{ColumnBinding, ColumnSchema, DataManagerKind, Table, TableOptions};
-    use ndarray::{ArrayD, IxDyn};
-    use num_complex::Complex32;
-
-    use super::{Msv2Observation, place, spread};
-
-    struct ScopedExecutor(usize);
-
-    impl ReadExecutor for ScopedExecutor {
-        fn concurrency(&self) -> usize {
-            self.0
-        }
-
-        fn run_indexed(
-            &self,
-            count: usize,
-            operation: &(dyn Fn(usize) -> Result<(), ObservationError> + Sync),
-        ) -> Result<(), ObservationError> {
-            let errors: Vec<Mutex<Option<ObservationError>>> =
-                (0..count).map(|_| Mutex::new(None)).collect();
-            let next = std::sync::atomic::AtomicUsize::new(0);
-            let workers = self.0.min(count).max(1);
-            std::thread::scope(|scope| {
-                for _ in 0..workers {
-                    scope.spawn(|| {
-                        loop {
-                            let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            if idx >= count {
-                                break;
-                            }
-                            if let Err(err) = operation(idx) {
-                                *errors[idx].lock().expect("error lock") = Some(err);
-                            }
-                        }
-                    });
-                }
-            });
-            for slot in errors {
-                if let Some(err) = slot.into_inner().expect("error lock") {
-                    return Err(err);
-                }
-            }
-            Ok(())
-        }
-    }
-
-    fn build_multitile_ms(root: &std::path::Path) -> std::path::PathBuf {
-        let archive = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/ms_trial/ms_trial.ms.tgz");
-        tar::Archive::new(flate2::read::GzDecoder::new(
-            std::fs::File::open(archive).expect("archive"),
-        ))
-        .unpack(root)
-        .expect("unpack");
-        let path = root.join("ms_trial.ms");
-        let mut main = Table::open(TableOptions::new(&path)).expect("open MAIN");
-        let template = main.rows().expect("rows")[0].clone();
-        let data_shape = match template.get("DATA").expect("DATA") {
-            Value::Array(ArrayValue::Complex32(arr)) => arr.shape().to_vec(),
-            other => panic!("unexpected DATA cell: {other:?}"),
-        };
-        let (corr, chan) = (data_shape[0], data_shape[1]);
-        let has_ws = main
-            .schema()
-            .is_some_and(|s| s.contains_column("WEIGHT_SPECTRUM"));
-        if !has_ws {
-            main.add_column(
-                ColumnSchema::array_variable("WEIGHT_SPECTRUM", PrimitiveType::Float32, Some(2)),
-                None,
-            )
-            .expect("add WEIGHT_SPECTRUM");
-        }
-        let scalar_i32 = |name: &str| match template.get(name) {
-            Some(Value::Scalar(ScalarValue::Int32(v))) => *v,
-            _ => -i32::from(name == "STATE_ID"),
-        };
-        let (ddid, obs_id, state_id, field_id) = (
-            scalar_i32("DATA_DESC_ID"),
-            scalar_i32("OBSERVATION_ID"),
-            scalar_i32("STATE_ID"),
-            scalar_i32("FIELD_ID"),
-        );
-        let n_ant = Table::open(TableOptions::new(path.join("ANTENNA")))
-            .expect("ANTENNA")
-            .row_count()
-            .min(8);
-        let pairs: Vec<(i32, i32)> = (0..n_ant)
-            .flat_map(|a1| ((a1 + 1)..n_ant).map(move |a2| (a1 as i32, a2 as i32)))
-            .collect();
-        let base_time = match template.get("TIME") {
-            Some(Value::Scalar(ScalarValue::Float64(t))) => *t,
-            _ => 4.8e9,
-        };
-        let existing: Vec<usize> = (0..main.row_count()).collect();
-        main.remove_rows(&existing).expect("clear");
-        let mut seq = 0usize;
-        for t_idx in 0..60usize {
-            let t = base_time + t_idx as f64 * 2.0;
-            for &(a1, a2) in &pairs {
-                if (t_idx + a1 as usize + a2 as usize).is_multiple_of(19) {
-                    continue;
-                }
-                let mut row = template.clone();
-                let mut set_s = |k: &str, v: ScalarValue| row.upsert(k, Value::Scalar(v));
-                set_s("TIME", ScalarValue::Float64(t));
-                set_s("TIME_CENTROID", ScalarValue::Float64(t + 0.125));
-                set_s("INTERVAL", ScalarValue::Float64(2.0));
-                set_s("EXPOSURE", ScalarValue::Float64(1.9));
-                set_s("ANTENNA1", ScalarValue::Int32(a1));
-                set_s("ANTENNA2", ScalarValue::Int32(a2));
-                set_s("FEED1", ScalarValue::Int32(0));
-                set_s("FEED2", ScalarValue::Int32(0));
-                set_s("DATA_DESC_ID", ScalarValue::Int32(ddid));
-                set_s("OBSERVATION_ID", ScalarValue::Int32(obs_id));
-                set_s("STATE_ID", ScalarValue::Int32(state_id));
-                set_s("FIELD_ID", ScalarValue::Int32(field_id));
-                set_s("FLAG_ROW", ScalarValue::Bool(seq.is_multiple_of(17)));
-                let uvw = vec![seq as f64 * 1.5, -(t_idx as f64), a2 as f64 * 3.0];
-                row.upsert(
-                    "UVW",
-                    Value::Array(ArrayValue::Float64(
-                        ArrayD::from_shape_vec(IxDyn(&[3]), uvw).unwrap(),
-                    )),
-                );
-                let vis = (0..corr * chan)
-                    .map(|i| Complex32::new((seq * 7 + i) as f32 * 0.25, -(i as f32)))
-                    .collect();
-                row.upsert(
-                    "DATA",
-                    Value::Array(ArrayValue::Complex32(
-                        ArrayD::from_shape_vec(IxDyn(&[corr, chan]), vis).unwrap(),
-                    )),
-                );
-                let flags = (0..corr * chan)
-                    .map(|i| (seq + i * 3).is_multiple_of(11))
-                    .collect();
-                row.upsert(
-                    "FLAG",
-                    Value::Array(ArrayValue::Bool(
-                        ArrayD::from_shape_vec(IxDyn(&[corr, chan]), flags).unwrap(),
-                    )),
-                );
-                let ws = (0..corr * chan)
-                    .map(|i| 0.5 + ((seq + i) % 13) as f32)
-                    .collect();
-                let ws_val = Value::Array(ArrayValue::Float32(
-                    ArrayD::from_shape_vec(IxDyn(&[corr, chan]), ws).unwrap(),
-                ));
-                row.upsert("WEIGHT_SPECTRUM", ws_val);
-                main.add_row(row).expect("add row");
-                seq += 1;
-            }
-        }
-        let tile = vec![corr, chan, 256];
-        let bind = |t: Vec<usize>| ColumnBinding {
-            data_manager: DataManagerKind::TiledShapeStMan,
-            tile_shape: Some(t),
-        };
-        let bindings = HashMap::from([
-            ("DATA".to_string(), bind(tile.clone())),
-            ("FLAG".to_string(), bind(tile.clone())),
-            ("WEIGHT_SPECTRUM".to_string(), bind(tile)),
-        ]);
-        main.prepare_write()
-            .save_with_bindings(
-                TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan),
-                &bindings,
-            )
-            .expect("save multitile");
-        path
-    }
-
-    type BatchSnapshot = (
-        Vec<u64>,
-        Vec<u64>,
-        Vec<u64>,
-        Vec<u64>,
-        Vec<(u32, u32)>,
-        Vec<bool>,
-        Vec<u32>,
-        Vec<u64>,
-    );
-
-    fn drain(
-        obs: &Msv2Observation,
-        request: &AccessRequest,
-        executor: Option<&dyn ReadExecutor>,
-    ) -> (Vec<BatchSnapshot>, casa_observation::IoCounters) {
-        let mut traversal = obs.bind_read(request).expect("bind");
-        let mut buffers = BatchBuffers::default();
-        let mut batches = Vec::new();
-        while let Some(event) = traversal.next_with(&mut buffers, executor).expect("next") {
-            if let ReadEvent::Batch(batch) = event {
-                let vis = batch
-                    .group
-                    .values
-                    .expect("values")
-                    .iter()
-                    .map(|v| (v.re.to_bits(), v.im.to_bits()))
-                    .collect();
-                let flg = batch.group.flags.expect("flags").iter().copied().collect();
-                let wgt = batch
-                    .group
-                    .weights
-                    .expect("weights")
-                    .iter()
-                    .copied()
-                    .map(f32::to_bits)
-                    .collect();
-                let uvw = batch
-                    .group
-                    .uvw
-                    .expect("uvw")
-                    .metres()
-                    .iter()
-                    .copied()
-                    .map(f64::to_bits)
-                    .collect();
-                let centroid = batch
-                    .timing
-                    .centroid
-                    .expect("centroid")
-                    .offsets_s()
-                    .iter()
-                    .copied()
-                    .map(f64::to_bits)
-                    .collect();
-                let interval = (0..batch.samples())
-                    .map(|s| batch.interval_s(s).expect("interval").to_bits())
-                    .collect();
-                let exposure = (0..batch.samples())
-                    .map(|s| batch.exposure_s(s).expect("exposure").to_bits())
-                    .collect();
-                batches.push((
-                    batch
-                        .time
-                        .offsets_s()
-                        .iter()
-                        .copied()
-                        .map(f64::to_bits)
-                        .collect(),
-                    centroid,
-                    interval,
-                    exposure,
-                    vis,
-                    flg,
-                    wgt,
-                    uvw,
-                ));
-            }
-        }
-        (batches, traversal.counters())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn parallel_fill_with_is_bit_identical_to_sequential() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let path = build_multitile_ms(root.path());
-        let obs = Msv2Observation::open(&path).expect("open");
-        let entry = &obs.catalogue().partitions[0];
-        let roles = Roles {
-            values: true,
-            flags: true,
-            weights: true,
-            uvw: true,
-            time_centroid: true,
-            interval: true,
-            exposure: true,
-            scan: true,
-        };
-        let exec = ScopedExecutor(4);
-        let first_corr = entry.correlations[0];
-        for (correlations, weights) in [
-            (
-                CorrelationRequest {
-                    deliver: Deliver::All,
-                    flags_from: FlagsFrom::Delivered,
-                },
-                WeightRequest::Stored,
-            ),
-            (
-                CorrelationRequest {
-                    deliver: Deliver::These(vec![first_corr]),
-                    flags_from: FlagsFrom::All,
-                },
-                WeightRequest::InverseSigmaSquared {
-                    fallback: casa_observation::SigmaFallback::Refuse,
-                },
-            ),
-        ] {
-            let request = AccessRequest {
-                partitions: vec![casa_observation::PartitionId(0)],
-                data_group: "base".to_string(),
-                roles,
-                weights,
-                channels: 0..entry.frequencies_hz.len(),
-                times: TimeSelection::All,
-                fields: FieldSelection::All,
-                correlations,
-                grouping: Grouping::None,
-                // Force multiple batches with persistent TileReadSession reuse.
-                batch_bytes: 256 << 10,
-            };
-            let (seq_batches, seq_counters) = drain(&obs, &request, None);
-            let (par_batches, par_counters) = drain(&obs, &request, Some(&exec));
-            assert!(seq_batches.len() >= 2, "expected multiple batches");
-            assert_eq!(par_batches, seq_batches);
-            assert_eq!(par_counters.batches, seq_counters.batches);
-            assert_eq!(par_counters.decode_units, seq_counters.decode_units);
-            assert_eq!(par_counters.read_calls, seq_counters.read_calls);
-            assert_eq!(par_counters.delivered_bytes, seq_counters.delivered_bytes);
-        }
-    }
-
-    /// Spreading in place gives what placing from a copy gives, wherever
-    /// the padding falls.
-    #[test]
-    fn spreading_in_place_is_placing() {
-        let samples = 9;
-        let cases: [&[usize]; 7] = [
-            &[0, 1, 2, 3, 4, 5, 6, 7, 8],
-            &[1, 2, 3, 4, 5, 6, 7, 8],
-            &[0, 1, 2, 3, 4, 5, 6, 7],
-            &[0, 1, 3, 4, 7, 8],
-            &[2, 6],
-            &[4],
-            &[],
-        ];
-        for present in cases {
-            let source: Vec<i32> = (0..present.len() as i32 * 2).collect();
-            let mut placed = Vec::new();
-            place(&source, present, samples, 2, -1, &mut placed);
-            let mut spread_in_place = source.clone();
-            spread(&mut spread_in_place, present, samples, 2, -1);
-            assert_eq!(spread_in_place, placed, "{present:?}");
-        }
     }
 }
