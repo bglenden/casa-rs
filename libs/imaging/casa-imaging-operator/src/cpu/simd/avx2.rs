@@ -772,3 +772,407 @@ fn gather_pair_segment_ramped_true<const CONJ: bool>(
     }
     total
 }
+
+#[target_feature(enable = "avx2,fma")]
+#[inline]
+fn cmul_fma_splat(a_re: __m256d, a_im: __m256d, b: __m256d) -> __m256d {
+    let b_swap = _mm256_permute_pd::<0b0101>(b);
+    _mm256_fmaddsub_pd(a_re, b, _mm256_mul_pd(a_im, b_swap))
+}
+
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spread_triple_f64<const RAMPED: bool, const CONJ: bool>(
+    grid0: &mut [Complex64],
+    grid1: &mut [Complex64],
+    grid2: &mut [Complex64],
+    block: &DenseBlock<'_>,
+    ramp: PreparedRamp<'_>,
+    value0: Complex64,
+    scales: [f64; 2],
+) {
+    let ([x0, y0], [sx, sy]) = (block.origin, block.support);
+    let mut row_phasor = ramp.row_start;
+    for iy in 0..sy {
+        let base = (y0 + iy) * block.nx + x0;
+        let row0 = &mut grid0[base..base + sx];
+        let row1 = &mut grid1[base..base + sx];
+        let row2 = &mut grid2[base..base + sx];
+        let taps = &block.taps[iy * sx..iy * sx + sx];
+        if !RAMPED {
+            spread_triple_segment_ramped_false::<CONJ>(row0, row1, row2, taps, value0, scales);
+            continue;
+        }
+        let mut start = value0 * row_phasor;
+        for (((c0, c1), c2), seg_taps) in row0
+            .chunks_mut(RAMP_SEGMENT)
+            .zip(row1.chunks_mut(RAMP_SEGMENT))
+            .zip(row2.chunks_mut(RAMP_SEGMENT))
+            .zip(taps.chunks(RAMP_SEGMENT))
+        {
+            spread_triple_segment_ramped_true::<CONJ>(
+                c0,
+                c1,
+                c2,
+                seg_taps,
+                &ramp.factors[..c0.len()],
+                start,
+                scales,
+            );
+            start *= ramp.segment;
+        }
+        row_phasor *= ramp.step_y;
+    }
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn spread_triple_segment_ramped_false<const CONJ: bool>(
+    row0: &mut [Complex64],
+    row1: &mut [Complex64],
+    row2: &mut [Complex64],
+    taps: &[Complex32],
+    value0: Complex64,
+    [scale1, scale2]: [f64; 2],
+) {
+    let len = row0.len();
+    assert!(row1.len() == len && row2.len() == len && taps.len() == len);
+    let mask = conj_mask();
+    let v_re = _mm256_set1_pd(value0.re);
+    let v_im = _mm256_set1_pd(value0.im);
+    let s1_v = _mm256_set1_pd(scale1);
+    let s2_v = _mm256_set1_pd(scale2);
+    let (g0, g1, g2) = (row0.as_mut_ptr(), row1.as_mut_ptr(), row2.as_mut_ptr());
+    let t_ptr = taps.as_ptr();
+    let mut i = 0;
+    while i + 2 <= len {
+        // SAFETY: `i + 2 <= len`, and all four slices have `len` elements.
+        unsafe {
+            let t0 = orient_spread::<CONJ>(load_taps2(t_ptr.add(i)), mask);
+            let a0 = cmul_nofma_splat(v_re, v_im, t0);
+            store_c64x2(g0.add(i), _mm256_add_pd(load_c64x2(g0.add(i)), a0));
+            store_c64x2(
+                g1.add(i),
+                _mm256_add_pd(load_c64x2(g1.add(i)), _mm256_mul_pd(a0, s1_v)),
+            );
+            store_c64x2(
+                g2.add(i),
+                _mm256_add_pd(load_c64x2(g2.add(i)), _mm256_mul_pd(a0, s2_v)),
+            );
+        }
+        i += 2;
+    }
+    if i < len {
+        let added0 = value0 * oriented_const::<CONJ>(taps[i]);
+        row0[i] += added0;
+        row1[i] += added0 * scale1;
+        row2[i] += added0 * scale2;
+    }
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn spread_triple_segment_ramped_true<const CONJ: bool>(
+    row0: &mut [Complex64],
+    row1: &mut [Complex64],
+    row2: &mut [Complex64],
+    taps: &[Complex32],
+    factors: &[Complex64],
+    start: Complex64,
+    [scale1, scale2]: [f64; 2],
+) {
+    let len = row0.len();
+    assert!(row1.len() == len && row2.len() == len && taps.len() == len && factors.len() == len);
+    let mask = conj_mask();
+    let s_re = _mm256_set1_pd(start.re);
+    let s_im = _mm256_set1_pd(start.im);
+    let s1_v = _mm256_set1_pd(scale1);
+    let s2_v = _mm256_set1_pd(scale2);
+    let (g0, g1, g2) = (row0.as_mut_ptr(), row1.as_mut_ptr(), row2.as_mut_ptr());
+    let (t_ptr, f_ptr) = (taps.as_ptr(), factors.as_ptr());
+    let mut i = 0;
+    while i + 2 <= len {
+        // SAFETY: `i + 2 <= len`, and all five slices have `len` elements.
+        unsafe {
+            let t0 = orient_spread::<CONJ>(load_taps2(t_ptr.add(i)), mask);
+            let w0 = cmul_fma(t0, load_c64x2(f_ptr.add(i)));
+            let a0 = cmul_fma_splat(s_re, s_im, w0);
+            store_c64x2(g0.add(i), _mm256_add_pd(load_c64x2(g0.add(i)), a0));
+            store_c64x2(g1.add(i), _mm256_fmadd_pd(a0, s1_v, load_c64x2(g1.add(i))));
+            store_c64x2(g2.add(i), _mm256_fmadd_pd(a0, s2_v, load_c64x2(g2.add(i))));
+        }
+        i += 2;
+    }
+    if i < len {
+        let added0 = start * (oriented_const::<CONJ>(taps[i]) * factors[i]);
+        row0[i] += added0;
+        row1[i] += added0 * scale1;
+        row2[i] += added0 * scale2;
+    }
+}
+
+/// Spread Data and PSF Taylor-term grids in one pass over a dense CF tile,
+/// loading each pair of `Complex32` taps once via `_mm_loadu_ps` + `_mm256_cvtps_pd`.
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spread_dense_data_psf_f64<const RAMPED: bool, const CONJ: bool>(
+    data_grids: &mut [&mut [Complex64]],
+    psf_grids: &mut [&mut [Complex64]],
+    block: &DenseBlock<'_>,
+    ramp: PreparedRamp<'_>,
+    data_value: Complex64,
+    psf_value_re: f64,
+    data_powers: &[f64],
+    psf_powers: &[f64],
+) {
+    debug_assert_eq!(data_grids.len(), data_powers.len());
+    debug_assert_eq!(psf_grids.len(), psf_powers.len());
+    match (data_grids.len(), psf_grids.len()) {
+        (1, 1) => spread_dense_dp_fixed::<1, 1, RAMPED, CONJ>(
+            data_grids,
+            psf_grids,
+            block,
+            ramp,
+            data_value,
+            psf_value_re,
+            data_powers,
+            psf_powers,
+        ),
+        (2, 3) => spread_dense_dp_fixed::<2, 3, RAMPED, CONJ>(
+            data_grids,
+            psf_grids,
+            block,
+            ramp,
+            data_value,
+            psf_value_re,
+            data_powers,
+            psf_powers,
+        ),
+        _ => spread_dense_dp_dynamic::<RAMPED, CONJ>(
+            data_grids,
+            psf_grids,
+            block,
+            ramp,
+            data_value,
+            psf_value_re,
+            data_powers,
+            psf_powers,
+        ),
+    }
+}
+
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+fn spread_dense_dp_fixed<const ND: usize, const NP: usize, const RAMPED: bool, const CONJ: bool>(
+    data_grids: &mut [&mut [Complex64]],
+    psf_grids: &mut [&mut [Complex64]],
+    block: &DenseBlock<'_>,
+    ramp: PreparedRamp<'_>,
+    data_value: Complex64,
+    psf_value_re: f64,
+    data_powers: &[f64],
+    psf_powers: &[f64],
+) {
+    let ([x0, y0], [sx, sy]) = (block.origin, block.support);
+    let mask = conj_mask();
+    let mut d_scales = [_mm256_setzero_pd(); ND];
+    for t in 0..ND {
+        d_scales[t] = _mm256_set1_pd(data_powers[t]);
+    }
+    let mut p_scales = [_mm256_setzero_pd(); NP];
+    for t in 0..NP {
+        p_scales[t] = _mm256_set1_pd(psf_powers[t]);
+    }
+    let mut row_phasor = ramp.row_start;
+    let psf_base = Complex64::new(psf_value_re, 0.0);
+    for iy in 0..sy {
+        let base = (y0 + iy) * block.nx + x0;
+        let taps = &block.taps[iy * sx..iy * sx + sx];
+        let mut d_ptrs: [*mut Complex64; ND] =
+            std::array::from_fn(|t| data_grids[t][base..base + sx].as_mut_ptr());
+        let mut p_ptrs: [*mut Complex64; NP] =
+            std::array::from_fn(|t| psf_grids[t][base..base + sx].as_mut_ptr());
+        let mut d_start = if RAMPED {
+            data_value * row_phasor
+        } else {
+            data_value
+        };
+        let mut p_start = if RAMPED {
+            psf_base * row_phasor
+        } else {
+            psf_base
+        };
+        let mut offset = 0usize;
+        for seg_taps in taps.chunks(RAMP_SEGMENT) {
+            let seg_len = seg_taps.len();
+            let (t_ptr, f_ptr) = (seg_taps.as_ptr(), ramp.factors.as_ptr());
+            let (d_re, d_im) = (_mm256_set1_pd(d_start.re), _mm256_set1_pd(d_start.im));
+            let (p_re, p_im) = (_mm256_set1_pd(p_start.re), _mm256_set1_pd(p_start.im));
+            let mut i = 0;
+            while i + 2 <= seg_len {
+                // SAFETY: `offset + i + 2 <= sx` and every row slice has length `sx`.
+                unsafe {
+                    let t0 = orient_spread::<CONJ>(load_taps2(t_ptr.add(i)), mask);
+                    let w0 = if RAMPED {
+                        cmul_fma(t0, load_c64x2(f_ptr.add(i)))
+                    } else {
+                        t0
+                    };
+                    let a_d = cmul_fma_splat(d_re, d_im, w0);
+                    store_c64x2(
+                        d_ptrs[0].add(i),
+                        _mm256_add_pd(load_c64x2(d_ptrs[0].add(i)), a_d),
+                    );
+                    for t in 1..ND {
+                        store_c64x2(
+                            d_ptrs[t].add(i),
+                            _mm256_fmadd_pd(a_d, d_scales[t], load_c64x2(d_ptrs[t].add(i))),
+                        );
+                    }
+                    let a_p = if RAMPED {
+                        cmul_fma_splat(p_re, p_im, w0)
+                    } else {
+                        _mm256_mul_pd(p_re, w0)
+                    };
+                    store_c64x2(
+                        p_ptrs[0].add(i),
+                        _mm256_add_pd(load_c64x2(p_ptrs[0].add(i)), a_p),
+                    );
+                    for t in 1..NP {
+                        store_c64x2(
+                            p_ptrs[t].add(i),
+                            _mm256_fmadd_pd(a_p, p_scales[t], load_c64x2(p_ptrs[t].add(i))),
+                        );
+                    }
+                }
+                i += 2;
+            }
+            if i < seg_len {
+                let w = if RAMPED {
+                    oriented_const::<CONJ>(seg_taps[i]) * ramp.factors[i]
+                } else {
+                    oriented_const::<CONJ>(seg_taps[i])
+                };
+                let (d0, p0) = (d_start * w, p_start * w);
+                data_grids[0][base + offset + i] += d0;
+                for t in 1..ND {
+                    data_grids[t][base + offset + i] += d0 * data_powers[t];
+                }
+                psf_grids[0][base + offset + i] += p0;
+                for t in 1..NP {
+                    psf_grids[t][base + offset + i] += p0 * psf_powers[t];
+                }
+            }
+            offset += seg_len;
+            for ptr in &mut d_ptrs {
+                // SAFETY: advances within the validated `sx`-element row.
+                *ptr = unsafe { ptr.add(seg_len) };
+            }
+            for ptr in &mut p_ptrs {
+                // SAFETY: advances within the validated `sx`-element row.
+                *ptr = unsafe { ptr.add(seg_len) };
+            }
+            if RAMPED {
+                d_start *= ramp.segment;
+                p_start *= ramp.segment;
+            }
+        }
+        if RAMPED {
+            row_phasor *= ramp.step_y;
+        }
+    }
+}
+
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+fn spread_dense_dp_dynamic<const RAMPED: bool, const CONJ: bool>(
+    data_grids: &mut [&mut [Complex64]],
+    psf_grids: &mut [&mut [Complex64]],
+    block: &DenseBlock<'_>,
+    ramp: PreparedRamp<'_>,
+    data_value: Complex64,
+    psf_value_re: f64,
+    data_powers: &[f64],
+    psf_powers: &[f64],
+) {
+    let ([x0, y0], [sx, sy]) = (block.origin, block.support);
+    let mask = conj_mask();
+    let psf_base = Complex64::new(psf_value_re, 0.0);
+    let mut row_phasor = ramp.row_start;
+    for iy in 0..sy {
+        let base = (y0 + iy) * block.nx + x0;
+        let taps = &block.taps[iy * sx..iy * sx + sx];
+        let mut d_start = if RAMPED {
+            data_value * row_phasor
+        } else {
+            data_value
+        };
+        let mut p_start = if RAMPED {
+            psf_base * row_phasor
+        } else {
+            psf_base
+        };
+        let mut offset = 0usize;
+        for seg_taps in taps.chunks(RAMP_SEGMENT) {
+            let seg_len = seg_taps.len();
+            let (t_ptr, f_ptr) = (seg_taps.as_ptr(), ramp.factors.as_ptr());
+            let (d_re, d_im) = (_mm256_set1_pd(d_start.re), _mm256_set1_pd(d_start.im));
+            let (p_re, p_im) = (_mm256_set1_pd(p_start.re), _mm256_set1_pd(p_start.im));
+            let mut i = 0;
+            while i + 2 <= seg_len {
+                let col = base + offset + i;
+                // SAFETY: `i + 2 <= seg_len` and `col + 2 <= grid.len()` validated by slice indexing.
+                unsafe {
+                    let t0 = orient_spread::<CONJ>(load_taps2(t_ptr.add(i)), mask);
+                    let w0 = if RAMPED {
+                        cmul_fma(t0, load_c64x2(f_ptr.add(i)))
+                    } else {
+                        t0
+                    };
+                    let a_d = cmul_fma_splat(d_re, d_im, w0);
+                    for (grid, &pow) in data_grids.iter_mut().zip(data_powers) {
+                        let ptr = grid[col..col + 2].as_mut_ptr();
+                        store_c64x2(
+                            ptr,
+                            _mm256_fmadd_pd(a_d, _mm256_set1_pd(pow), load_c64x2(ptr)),
+                        );
+                    }
+                    let a_p = if RAMPED {
+                        cmul_fma_splat(p_re, p_im, w0)
+                    } else {
+                        _mm256_mul_pd(p_re, w0)
+                    };
+                    for (grid, &pow) in psf_grids.iter_mut().zip(psf_powers) {
+                        let ptr = grid[col..col + 2].as_mut_ptr();
+                        store_c64x2(
+                            ptr,
+                            _mm256_fmadd_pd(a_p, _mm256_set1_pd(pow), load_c64x2(ptr)),
+                        );
+                    }
+                }
+                i += 2;
+            }
+            if i < seg_len {
+                let w = if RAMPED {
+                    oriented_const::<CONJ>(seg_taps[i]) * ramp.factors[i]
+                } else {
+                    oriented_const::<CONJ>(seg_taps[i])
+                };
+                let (d0, p0) = (d_start * w, p_start * w);
+                let col = base + offset + i;
+                for (grid, &pow) in data_grids.iter_mut().zip(data_powers) {
+                    grid[col] += d0 * pow;
+                }
+                for (grid, &pow) in psf_grids.iter_mut().zip(psf_powers) {
+                    grid[col] += p0 * pow;
+                }
+            }
+            offset += seg_len;
+            if RAMPED {
+                d_start *= ramp.segment;
+                p_start *= ramp.segment;
+            }
+        }
+        if RAMPED {
+            row_phasor *= ramp.step_y;
+        }
+    }
+}

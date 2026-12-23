@@ -51,18 +51,46 @@ fn eval_work_generic_f32_ro(terms: usize, inv: &[f32], cols: &[&[f32]], offset: 
     work
 }
 
+#[inline(always)]
+fn fold_minmax_f32(v: f32, mx: &mut f32, mn: &mut f32) {
+    if v > *mx {
+        *mx = v;
+    }
+    if v < *mn {
+        *mn = v;
+    }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+#[inline(always)]
+fn eval_work2_f32(r0: f32, r1: f32, inv: [f32; 4]) -> f32 {
+    let c0 = (0.0_f32 + inv[0] * r0) + inv[1] * r1;
+    let c1 = (0.0_f32 + inv[2] * r0) + inv[3] * r1;
+    (0.0_f32 + c0 * r0) + c1 * r1
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+#[inline(always)]
+fn eval_work3_f32(r0: f32, r1: f32, r2: f32, inv: [f32; 9]) -> f32 {
+    let c0 = ((0.0_f32 + inv[0] * r0) + inv[1] * r1) + inv[2] * r2;
+    let c1 = ((0.0_f32 + inv[3] * r0) + inv[4] * r1) + inv[5] * r2;
+    let c2 = ((0.0_f32 + inv[6] * r0) + inv[7] * r1) + inv[8] * r2;
+    ((0.0_f32 + c0 * r0) + c1 * r1) + c2 * r2
+}
+
 #[inline]
 fn scan_col_minmax_unmasked_f32(row: &[f32], mx: &mut f32, mn: &mut f32) {
     #[cfg(target_arch = "aarch64")]
     crate::neon_taylor::scan_col_minmax_unmasked_f32(row, mx, mn);
+    #[cfg(target_arch = "x86_64")]
+    if crate::avx2_taylor::has_avx2_fma() {
+        // SAFETY: AVX2+FMA verified immediately above.
+        unsafe { crate::avx2_taylor::scan_col_minmax_unmasked_f32(row, mx, mn) };
+        return;
+    }
     #[cfg(not(target_arch = "aarch64"))]
     for &value in row {
-        if value > *mx {
-            *mx = value;
-        }
-        if value < *mn {
-            *mn = value;
-        }
+        fold_minmax_f32(value, mx, mn);
     }
 }
 
@@ -74,6 +102,12 @@ fn sub_only_segment_f32(dst: &mut [f32], sources: &[(&[f32], f32)], src_offset: 
             let k0 = &k0[src_offset..src_offset + len];
             #[cfg(target_arch = "aarch64")]
             crate::neon_taylor::sub1_f32(dst, k0, s0);
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2_taylor::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe { crate::avx2_taylor::sub1_f32(dst, k0, s0) };
+                return;
+            }
             #[cfg(not(target_arch = "aarch64"))]
             for (d, &a) in dst.iter_mut().zip(k0) {
                 *d -= s0 * a;
@@ -84,6 +118,12 @@ fn sub_only_segment_f32(dst: &mut [f32], sources: &[(&[f32], f32)], src_offset: 
             let k1 = &k1[src_offset..src_offset + len];
             #[cfg(target_arch = "aarch64")]
             crate::neon_taylor::sub2_f32(dst, k0, s0, k1, s1);
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2_taylor::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe { crate::avx2_taylor::sub2_f32(dst, k0, s0, k1, s1) };
+                return;
+            }
             #[cfg(not(target_arch = "aarch64"))]
             for ((d, &a), &b) in dst.iter_mut().zip(k0).zip(k1) {
                 *d = *d - s0 * a - s1 * b;
@@ -95,6 +135,12 @@ fn sub_only_segment_f32(dst: &mut [f32], sources: &[(&[f32], f32)], src_offset: 
             let k2 = &k2[src_offset..src_offset + len];
             #[cfg(target_arch = "aarch64")]
             crate::neon_taylor::sub3_f32(dst, k0, s0, k1, s1, k2, s2);
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2_taylor::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe { crate::avx2_taylor::sub3_f32(dst, k0, s0, k1, s1, k2, s2) };
+                return;
+            }
             #[cfg(not(target_arch = "aarch64"))]
             for (((d, &a), &b), &c) in dst.iter_mut().zip(k0).zip(k1).zip(k2) {
                 *d = *d - s0 * a - s1 * b - s2 * c;
@@ -153,26 +199,24 @@ fn eval_2_col_f32<const TRACK_R0: bool>(
             crate::neon_taylor::taylor2_eval_unmasked_col::<TRACK_R0>(
                 r0, r1, inv, work_out, w_mx, w_mn, r0_mx, r0_mn,
             );
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2_taylor::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe {
+                    crate::avx2_taylor::taylor2_eval_unmasked_col::<TRACK_R0>(
+                        r0, r1, inv, work_out, w_mx, w_mn, r0_mx, r0_mn,
+                    );
+                }
+                return;
+            }
             #[cfg(not(target_arch = "aarch64"))]
             for i in 0..work_out.len() {
                 if TRACK_R0 {
-                    if r0[i] > *r0_mx {
-                        *r0_mx = r0[i];
-                    }
-                    if r0[i] < *r0_mn {
-                        *r0_mn = r0[i];
-                    }
+                    fold_minmax_f32(r0[i], r0_mx, r0_mn);
                 }
-                let c0 = (0.0_f32 + inv[0] * r0[i]) + inv[1] * r1[i];
-                let c1 = (0.0_f32 + inv[2] * r0[i]) + inv[3] * r1[i];
-                let w = (0.0_f32 + c0 * r0[i]) + c1 * r1[i];
+                let w = eval_work2_f32(r0[i], r1[i], inv);
                 work_out[i] = w;
-                if w > *w_mx {
-                    *w_mx = w;
-                }
-                if w < *w_mn {
-                    *w_mn = w;
-                }
+                fold_minmax_f32(w, w_mx, w_mn);
             }
         }
         Some(s) => {
@@ -180,29 +224,27 @@ fn eval_2_col_f32<const TRACK_R0: bool>(
             crate::neon_taylor::taylor2_eval_masked_col::<TRACK_R0>(
                 r0, r1, s, inv, work_out, w_mx, w_mn, r0_mx, r0_mn,
             );
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2_taylor::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe {
+                    crate::avx2_taylor::taylor2_eval_masked_col::<TRACK_R0>(
+                        r0, r1, s, inv, work_out, w_mx, w_mn, r0_mx, r0_mn,
+                    );
+                }
+                return;
+            }
             #[cfg(not(target_arch = "aarch64"))]
             for i in 0..work_out.len() {
                 if !s[i] {
                     continue;
                 }
                 if TRACK_R0 {
-                    if r0[i] > *r0_mx {
-                        *r0_mx = r0[i];
-                    }
-                    if r0[i] < *r0_mn {
-                        *r0_mn = r0[i];
-                    }
+                    fold_minmax_f32(r0[i], r0_mx, r0_mn);
                 }
-                let c0 = (0.0_f32 + inv[0] * r0[i]) + inv[1] * r1[i];
-                let c1 = (0.0_f32 + inv[2] * r0[i]) + inv[3] * r1[i];
-                let w = (0.0_f32 + c0 * r0[i]) + c1 * r1[i];
+                let w = eval_work2_f32(r0[i], r1[i], inv);
                 work_out[i] = w;
-                if w > *w_mx {
-                    *w_mx = w;
-                }
-                if w < *w_mn {
-                    *w_mn = w;
-                }
+                fold_minmax_f32(w, w_mx, w_mn);
             }
         }
     }
@@ -232,6 +274,16 @@ fn sub_solve_2_col_f32<const TRACK_R0: bool>(
             crate::neon_taylor::taylor2_sub_solve_unmasked_col::<TRACK_R0>(
                 r0, r1, k00, k01, k11, s0, s1, inv, work_out, w_mx, w_mn, r0_mx, r0_mn,
             );
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2_taylor::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe {
+                    crate::avx2_taylor::taylor2_sub_solve_unmasked_col::<TRACK_R0>(
+                        r0, r1, k00, k01, k11, s0, s1, inv, work_out, w_mx, w_mn, r0_mx, r0_mn,
+                    );
+                }
+                return;
+            }
             #[cfg(not(target_arch = "aarch64"))]
             for i in 0..work_out.len() {
                 let nr0 = r0[i] - s0 * k00[i] - s1 * k01[i];
@@ -239,23 +291,11 @@ fn sub_solve_2_col_f32<const TRACK_R0: bool>(
                 r0[i] = nr0;
                 r1[i] = nr1;
                 if TRACK_R0 {
-                    if nr0 > *r0_mx {
-                        *r0_mx = nr0;
-                    }
-                    if nr0 < *r0_mn {
-                        *r0_mn = nr0;
-                    }
+                    fold_minmax_f32(nr0, r0_mx, r0_mn);
                 }
-                let c0 = (0.0_f32 + inv[0] * nr0) + inv[1] * nr1;
-                let c1 = (0.0_f32 + inv[2] * nr0) + inv[3] * nr1;
-                let w = (0.0_f32 + c0 * nr0) + c1 * nr1;
+                let w = eval_work2_f32(nr0, nr1, inv);
                 work_out[i] = w;
-                if w > *w_mx {
-                    *w_mx = w;
-                }
-                if w < *w_mn {
-                    *w_mn = w;
-                }
+                fold_minmax_f32(w, w_mx, w_mn);
             }
         }
         Some(s) => {
@@ -263,6 +303,16 @@ fn sub_solve_2_col_f32<const TRACK_R0: bool>(
             crate::neon_taylor::taylor2_sub_solve_masked_col::<TRACK_R0>(
                 r0, r1, s, k00, k01, k11, s0, s1, inv, work_out, w_mx, w_mn, r0_mx, r0_mn,
             );
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2_taylor::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe {
+                    crate::avx2_taylor::taylor2_sub_solve_masked_col::<TRACK_R0>(
+                        r0, r1, s, k00, k01, k11, s0, s1, inv, work_out, w_mx, w_mn, r0_mx, r0_mn,
+                    );
+                }
+                return;
+            }
             #[cfg(not(target_arch = "aarch64"))]
             for i in 0..work_out.len() {
                 let nr0 = r0[i] - s0 * k00[i] - s1 * k01[i];
@@ -273,23 +323,11 @@ fn sub_solve_2_col_f32<const TRACK_R0: bool>(
                     continue;
                 }
                 if TRACK_R0 {
-                    if nr0 > *r0_mx {
-                        *r0_mx = nr0;
-                    }
-                    if nr0 < *r0_mn {
-                        *r0_mn = nr0;
-                    }
+                    fold_minmax_f32(nr0, r0_mx, r0_mn);
                 }
-                let c0 = (0.0_f32 + inv[0] * nr0) + inv[1] * nr1;
-                let c1 = (0.0_f32 + inv[2] * nr0) + inv[3] * nr1;
-                let w = (0.0_f32 + c0 * nr0) + c1 * nr1;
+                let w = eval_work2_f32(nr0, nr1, inv);
                 work_out[i] = w;
-                if w > *w_mx {
-                    *w_mx = w;
-                }
-                if w < *w_mn {
-                    *w_mn = w;
-                }
+                fold_minmax_f32(w, w_mx, w_mn);
             }
         }
     }
@@ -315,27 +353,24 @@ fn eval_3_col_f32<const TRACK_R0: bool>(
             crate::neon_taylor::taylor3_eval_unmasked_col::<TRACK_R0>(
                 r0, r1, r2, inv, work_out, w_mx, w_mn, r0_mx, r0_mn,
             );
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2_taylor::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe {
+                    crate::avx2_taylor::taylor3_eval_unmasked_col::<TRACK_R0>(
+                        r0, r1, r2, inv, work_out, w_mx, w_mn, r0_mx, r0_mn,
+                    );
+                }
+                return;
+            }
             #[cfg(not(target_arch = "aarch64"))]
             for i in 0..work_out.len() {
                 if TRACK_R0 {
-                    if r0[i] > *r0_mx {
-                        *r0_mx = r0[i];
-                    }
-                    if r0[i] < *r0_mn {
-                        *r0_mn = r0[i];
-                    }
+                    fold_minmax_f32(r0[i], r0_mx, r0_mn);
                 }
-                let c0 = ((0.0_f32 + inv[0] * r0[i]) + inv[1] * r1[i]) + inv[2] * r2[i];
-                let c1 = ((0.0_f32 + inv[3] * r0[i]) + inv[4] * r1[i]) + inv[5] * r2[i];
-                let c2 = ((0.0_f32 + inv[6] * r0[i]) + inv[7] * r1[i]) + inv[8] * r2[i];
-                let w = ((0.0_f32 + c0 * r0[i]) + c1 * r1[i]) + c2 * r2[i];
+                let w = eval_work3_f32(r0[i], r1[i], r2[i], inv);
                 work_out[i] = w;
-                if w > *w_mx {
-                    *w_mx = w;
-                }
-                if w < *w_mn {
-                    *w_mn = w;
-                }
+                fold_minmax_f32(w, w_mx, w_mn);
             }
         }
         Some(s) => {
@@ -343,30 +378,27 @@ fn eval_3_col_f32<const TRACK_R0: bool>(
             crate::neon_taylor::taylor3_eval_masked_col::<TRACK_R0>(
                 r0, r1, r2, s, inv, work_out, w_mx, w_mn, r0_mx, r0_mn,
             );
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2_taylor::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe {
+                    crate::avx2_taylor::taylor3_eval_masked_col::<TRACK_R0>(
+                        r0, r1, r2, s, inv, work_out, w_mx, w_mn, r0_mx, r0_mn,
+                    );
+                }
+                return;
+            }
             #[cfg(not(target_arch = "aarch64"))]
             for i in 0..work_out.len() {
                 if !s[i] {
                     continue;
                 }
                 if TRACK_R0 {
-                    if r0[i] > *r0_mx {
-                        *r0_mx = r0[i];
-                    }
-                    if r0[i] < *r0_mn {
-                        *r0_mn = r0[i];
-                    }
+                    fold_minmax_f32(r0[i], r0_mx, r0_mn);
                 }
-                let c0 = ((0.0_f32 + inv[0] * r0[i]) + inv[1] * r1[i]) + inv[2] * r2[i];
-                let c1 = ((0.0_f32 + inv[3] * r0[i]) + inv[4] * r1[i]) + inv[5] * r2[i];
-                let c2 = ((0.0_f32 + inv[6] * r0[i]) + inv[7] * r1[i]) + inv[8] * r2[i];
-                let w = ((0.0_f32 + c0 * r0[i]) + c1 * r1[i]) + c2 * r2[i];
+                let w = eval_work3_f32(r0[i], r1[i], r2[i], inv);
                 work_out[i] = w;
-                if w > *w_mx {
-                    *w_mx = w;
-                }
-                if w < *w_mn {
-                    *w_mn = w;
-                }
+                fold_minmax_f32(w, w_mx, w_mn);
             }
         }
     }
@@ -394,6 +426,16 @@ fn sub_solve_3_col_f32<const TRACK_R0: bool>(
             crate::neon_taylor::taylor3_sub_solve_unmasked_col::<TRACK_R0>(
                 r0, r1, r2, k, s, inv, work_out, w_mx, w_mn, r0_mx, r0_mn,
             );
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2_taylor::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe {
+                    crate::avx2_taylor::taylor3_sub_solve_unmasked_col::<TRACK_R0>(
+                        r0, r1, r2, k, s, inv, work_out, w_mx, w_mn, r0_mx, r0_mn,
+                    );
+                }
+                return;
+            }
             #[cfg(not(target_arch = "aarch64"))]
             for i in 0..work_out.len() {
                 let nr0 = r0[i] - s[0] * k[0][i] - s[1] * k[1][i] - s[2] * k[2][i];
@@ -403,24 +445,11 @@ fn sub_solve_3_col_f32<const TRACK_R0: bool>(
                 r1[i] = nr1;
                 r2[i] = nr2;
                 if TRACK_R0 {
-                    if nr0 > *r0_mx {
-                        *r0_mx = nr0;
-                    }
-                    if nr0 < *r0_mn {
-                        *r0_mn = nr0;
-                    }
+                    fold_minmax_f32(nr0, r0_mx, r0_mn);
                 }
-                let c0 = ((0.0_f32 + inv[0] * nr0) + inv[1] * nr1) + inv[2] * nr2;
-                let c1 = ((0.0_f32 + inv[3] * nr0) + inv[4] * nr1) + inv[5] * nr2;
-                let c2 = ((0.0_f32 + inv[6] * nr0) + inv[7] * nr1) + inv[8] * nr2;
-                let w = ((0.0_f32 + c0 * nr0) + c1 * nr1) + c2 * nr2;
+                let w = eval_work3_f32(nr0, nr1, nr2, inv);
                 work_out[i] = w;
-                if w > *w_mx {
-                    *w_mx = w;
-                }
-                if w < *w_mn {
-                    *w_mn = w;
-                }
+                fold_minmax_f32(w, w_mx, w_mn);
             }
         }
         Some(ms) => {
@@ -428,6 +457,16 @@ fn sub_solve_3_col_f32<const TRACK_R0: bool>(
             crate::neon_taylor::taylor3_sub_solve_masked_col::<TRACK_R0>(
                 r0, r1, r2, ms, k, s, inv, work_out, w_mx, w_mn, r0_mx, r0_mn,
             );
+            #[cfg(target_arch = "x86_64")]
+            if crate::avx2_taylor::has_avx2_fma() {
+                // SAFETY: AVX2+FMA verified immediately above.
+                unsafe {
+                    crate::avx2_taylor::taylor3_sub_solve_masked_col::<TRACK_R0>(
+                        r0, r1, r2, ms, k, s, inv, work_out, w_mx, w_mn, r0_mx, r0_mn,
+                    );
+                }
+                return;
+            }
             #[cfg(not(target_arch = "aarch64"))]
             for i in 0..work_out.len() {
                 let nr0 = r0[i] - s[0] * k[0][i] - s[1] * k[1][i] - s[2] * k[2][i];
@@ -440,24 +479,11 @@ fn sub_solve_3_col_f32<const TRACK_R0: bool>(
                     continue;
                 }
                 if TRACK_R0 {
-                    if nr0 > *r0_mx {
-                        *r0_mx = nr0;
-                    }
-                    if nr0 < *r0_mn {
-                        *r0_mn = nr0;
-                    }
+                    fold_minmax_f32(nr0, r0_mx, r0_mn);
                 }
-                let c0 = ((0.0_f32 + inv[0] * nr0) + inv[1] * nr1) + inv[2] * nr2;
-                let c1 = ((0.0_f32 + inv[3] * nr0) + inv[4] * nr1) + inv[5] * nr2;
-                let c2 = ((0.0_f32 + inv[6] * nr0) + inv[7] * nr1) + inv[8] * nr2;
-                let w = ((0.0_f32 + c0 * nr0) + c1 * nr1) + c2 * nr2;
+                let w = eval_work3_f32(nr0, nr1, nr2, inv);
                 work_out[i] = w;
-                if w > *w_mx {
-                    *w_mx = w;
-                }
-                if w < *w_mn {
-                    *w_mn = w;
-                }
+                fold_minmax_f32(w, w_mx, w_mn);
             }
         }
     }
@@ -549,6 +575,98 @@ fn try_tile32_sub_solve2_f32<const TRACK_R0: bool>(
     true
 }
 
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn try_tile32_eval2_f32<const TRACK_R0: bool>(
+    c: &crate::neon_taylor::Taylor2Consts,
+    w_acc: &mut TileAccumulator<f32>,
+    r0_acc: &mut TileAccumulator<f32>,
+    x: usize,
+    tile_y0: usize,
+    r0: &[f32],
+    r1: &[f32],
+    sup_tile: Option<&[bool]>,
+    tw: &mut [f32],
+) -> bool {
+    let r0a: &[f32; 32] = r0.try_into().unwrap();
+    let r1a: &[f32; 32] = r1.try_into().unwrap();
+    if let Some(sup) = sup_tile {
+        match crate::neon_taylor::mask32_class(sup.try_into().unwrap()) {
+            crate::neon_taylor::Mask32::AllOff => return true,
+            crate::neon_taylor::Mask32::AllOn => {}
+            crate::neon_taylor::Mask32::Mixed => return false,
+        }
+    }
+    let (mut w_mx, mut w_mn) = (f32::NEG_INFINITY, f32::INFINITY);
+    let (mut r0_mx, mut r0_mn) = (f32::NEG_INFINITY, f32::INFINITY);
+    crate::neon_taylor::taylor2_eval_tile32_unmasked::<TRACK_R0>(
+        c,
+        r0a,
+        r1a,
+        tw.try_into().unwrap(),
+        &mut w_mx,
+        &mut w_mn,
+        &mut r0_mx,
+        &mut r0_mn,
+    );
+    w_acc.merge_col_unmasked(x, tile_y0, tw, w_mx, w_mn);
+    if TRACK_R0 {
+        r0_acc.merge_col_unmasked(x, tile_y0, r0a, r0_mx, r0_mn);
+    }
+    true
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn flush_taylor_band<const TRACK_R0: bool>(
+    shape: PlaneShape,
+    tx_local: usize,
+    tiles_y: usize,
+    band_ty0: usize,
+    wb: &[TileAccumulator<f32>],
+    rb: &[TileAccumulator<f32>],
+    w_tiles: &mut [TileSummary<f32>],
+    r0_out: &mut Option<ExtremaStripMut<'_, f32>>,
+) {
+    let row_tiles = &mut w_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
+    flush_band(wb, row_tiles, shape, band_ty0);
+    if TRACK_R0 && let Some((r0_tiles, _)) = r0_out.as_mut() {
+        let r0_row = &mut r0_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
+        flush_band(rb, r0_row, shape, band_ty0);
+    }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn refresh_taylor_col_best<const TRACK_R0: bool>(
+    shape: PlaneShape,
+    tx_local: usize,
+    tiles_y: usize,
+    ty0: usize,
+    ty1: usize,
+    w_tiles: &[TileSummary<f32>],
+    w_col_best: &mut [TileSummary<f32>],
+    r0_out: &mut Option<ExtremaStripMut<'_, f32>>,
+) {
+    w_col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
+        shape,
+        w_col_best[tx_local],
+        &w_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],
+        ty0,
+        ty1,
+    );
+    if TRACK_R0 && let Some((r0_tiles, r0_col_best)) = r0_out.as_mut() {
+        r0_col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
+            shape,
+            r0_col_best[tx_local],
+            &r0_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],
+            ty0,
+            ty1,
+        );
+    }
+}
+
 /// Fused subtract + evaluate + extrema update for a 2-term `f32` tile strip.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sub_solve_strip2_f32<const TRACK_R0: bool>(
@@ -583,6 +701,8 @@ pub(crate) fn sub_solve_strip2_f32<const TRACK_R0: bool>(
     let mut tile_work = [0.0_f32; TAYLOR_TILE_SIDE];
     #[cfg(target_arch = "aarch64")]
     let consts = crate::neon_taylor::Taylor2Consts::new(s0, s1, inv);
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = crate::avx2_taylor::has_avx2_fma();
     for tx in strip_tx0..=strip_tx1 {
         let tx_local = tx - strip_tx0;
         let tx_x0 = tx * TAYLOR_TILE_SIDE;
@@ -631,6 +751,36 @@ pub(crate) fn sub_solve_strip2_f32<const TRACK_R0: bool>(
                             &k11[src_off..src_off + 32],
                             tw,
                         ) {
+                            continue;
+                        }
+                    }
+                    #[cfg(target_arch = "x86_64")]
+                    if use_avx2
+                        && active_x
+                        && tile_len == 32
+                        && tile_y0 >= low[1]
+                        && tile_y1 <= high[1] + 1
+                    {
+                        let src_off = src_row + (tile_y0 - low[1]);
+                        // SAFETY: `use_avx2` verified AVX2+FMA at the top of this strip.
+                        if unsafe {
+                            crate::avx2_taylor::try_tile32_sub_solve2_f32::<TRACK_R0>(
+                                s0,
+                                s1,
+                                inv,
+                                &mut wb[k],
+                                &mut rb[k],
+                                x,
+                                tile_y0,
+                                &mut r0_chunk[base + tile_y0..base + tile_y1],
+                                &mut r1_chunk[base + tile_y0..base + tile_y1],
+                                sup_tile,
+                                &k00[src_off..src_off + 32],
+                                &k01[src_off..src_off + 32],
+                                &k11[src_off..src_off + 32],
+                                tw,
+                            )
+                        } {
                             continue;
                         }
                     }
@@ -711,30 +861,28 @@ pub(crate) fn sub_solve_strip2_f32<const TRACK_R0: bool>(
                     );
                 }
             }
-            let row_tiles = &mut w_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
-            flush_band(wb, row_tiles, shape, band_ty0);
-            if TRACK_R0 && let Some((ref mut r0_tiles, _)) = r0_out {
-                let r0_row = &mut r0_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
-                flush_band(rb, r0_row, shape, band_ty0);
-            }
+            flush_taylor_band::<TRACK_R0>(
+                shape,
+                tx_local,
+                tiles_y,
+                band_ty0,
+                wb,
+                rb,
+                w_tiles,
+                &mut r0_out,
+            );
             band_ty0 += band_len;
         }
-        w_col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
+        refresh_taylor_col_best::<TRACK_R0>(
             shape,
-            w_col_best[tx_local],
-            &w_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],
+            tx_local,
+            tiles_y,
             ty0,
             ty1,
+            w_tiles,
+            w_col_best,
+            &mut r0_out,
         );
-        if TRACK_R0 && let Some((ref r0_tiles, ref mut r0_col_best)) = r0_out {
-            r0_col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
-                shape,
-                r0_col_best[tx_local],
-                &r0_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],
-                ty0,
-                ty1,
-            );
-        }
     }
 }
 
@@ -885,30 +1033,28 @@ pub(crate) fn sub_solve_strip3_f32<const TRACK_R0: bool>(
                     );
                 }
             }
-            let row_tiles = &mut w_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
-            flush_band(wb, row_tiles, shape, band_ty0);
-            if TRACK_R0 && let Some((ref mut r0_tiles, _)) = r0_out {
-                let r0_row = &mut r0_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
-                flush_band(rb, r0_row, shape, band_ty0);
-            }
+            flush_taylor_band::<TRACK_R0>(
+                shape,
+                tx_local,
+                tiles_y,
+                band_ty0,
+                wb,
+                rb,
+                w_tiles,
+                &mut r0_out,
+            );
             band_ty0 += band_len;
         }
-        w_col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
+        refresh_taylor_col_best::<TRACK_R0>(
             shape,
-            w_col_best[tx_local],
-            &w_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],
+            tx_local,
+            tiles_y,
             ty0,
             ty1,
+            w_tiles,
+            w_col_best,
+            &mut r0_out,
         );
-        if TRACK_R0 && let Some((ref r0_tiles, ref mut r0_col_best)) = r0_out {
-            r0_col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
-                shape,
-                r0_col_best[tx_local],
-                &r0_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],
-                ty0,
-                ty1,
-            );
-        }
     }
 }
 
@@ -991,22 +1137,11 @@ pub(crate) fn sub_solve_strip_generic_f32(
                         if sup_tile.is_none_or(|ms| ms[dy]) {
                             let p_idx = base + y;
                             if track_r0 {
-                                let r0_v = rhs_chunks[0][p_idx];
-                                if r0_v > r0_mx {
-                                    r0_mx = r0_v;
-                                }
-                                if r0_v < r0_mn {
-                                    r0_mn = r0_v;
-                                }
+                                fold_minmax_f32(rhs_chunks[0][p_idx], &mut r0_mx, &mut r0_mn);
                             }
                             let w = eval_work_generic_f32(terms, inv_f, rhs_chunks, p_idx);
                             tw[dy] = w;
-                            if w > w_mx {
-                                w_mx = w;
-                            }
-                            if w < w_mn {
-                                w_mn = w;
-                            }
+                            fold_minmax_f32(w, &mut w_mx, &mut w_mn);
                         }
                     }
                     if track_r0 {
@@ -1040,30 +1175,28 @@ pub(crate) fn sub_solve_strip_generic_f32(
                     }
                 }
             }
-            let row_tiles = &mut w_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
-            flush_band(wb, row_tiles, shape, band_ty0);
-            if let Some((ref mut r0_tiles, _)) = r0_out {
-                let r0_row = &mut r0_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
-                flush_band(rb, r0_row, shape, band_ty0);
-            }
+            flush_taylor_band::<true>(
+                shape,
+                tx_local,
+                tiles_y,
+                band_ty0,
+                wb,
+                rb,
+                w_tiles,
+                &mut r0_out,
+            );
             band_ty0 += band_len;
         }
-        w_col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
+        refresh_taylor_col_best::<true>(
             shape,
-            w_col_best[tx_local],
-            &w_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],
+            tx_local,
+            tiles_y,
             ty0,
             ty1,
+            w_tiles,
+            w_col_best,
+            &mut r0_out,
         );
-        if let Some((ref r0_tiles, ref mut r0_col_best)) = r0_out {
-            r0_col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
-                shape,
-                r0_col_best[tx_local],
-                &r0_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],
-                ty0,
-                ty1,
-            );
-        }
     }
 }
 
@@ -1097,6 +1230,9 @@ pub(crate) fn eval_scale_strip_f32<const TRACK_R0: bool>(
     let consts2 = (terms == 2).then(|| {
         crate::neon_taylor::Taylor2Consts::new(0.0, 0.0, [inv_f[0], inv_f[1], inv_f[2], inv_f[3]])
     });
+    #[cfg(target_arch = "x86_64")]
+    let inv2_avx2 = (terms == 2 && crate::avx2_taylor::has_avx2_fma())
+        .then(|| [inv_f[0], inv_f[1], inv_f[2], inv_f[3]]);
     for tx in strip_tx0..=strip_tx1 {
         let tx_local = tx - strip_tx0;
         let tx_x0 = tx * TAYLOR_TILE_SIDE;
@@ -1122,57 +1258,39 @@ pub(crate) fn eval_scale_strip_f32<const TRACK_R0: bool>(
                     #[cfg(target_arch = "aarch64")]
                     if let Some(ref c) = consts2
                         && tw.len() == 32
+                        && try_tile32_eval2_f32::<TRACK_R0>(
+                            c,
+                            &mut wb[k_idx],
+                            &mut rb[k_idx],
+                            x,
+                            tile_y0,
+                            &scale_rhs[0][base + tile_y0..base + tile_y1],
+                            &scale_rhs[1][base + tile_y0..base + tile_y1],
+                            sup_tile,
+                            tw,
+                        )
                     {
-                        let r0a: &[f32; 32] = scale_rhs[0][base + tile_y0..base + tile_y1]
-                            .try_into()
-                            .unwrap();
-                        let r1a: &[f32; 32] = scale_rhs[1][base + tile_y0..base + tile_y1]
-                            .try_into()
-                            .unwrap();
-                        match sup_tile {
-                            None => {
-                                crate::neon_taylor::taylor2_eval_tile32_unmasked::<TRACK_R0>(
-                                    c,
-                                    r0a,
-                                    r1a,
-                                    (&mut *tw).try_into().unwrap(),
-                                    &mut w_mx,
-                                    &mut w_mn,
-                                    &mut r0_mx,
-                                    &mut r0_mn,
-                                );
-                                wb[k_idx].merge_col_unmasked(x, tile_y0, tw, w_mx, w_mn);
-                                if TRACK_R0 {
-                                    rb[k_idx].merge_col_unmasked(x, tile_y0, r0a, r0_mx, r0_mn);
-                                }
-                                continue;
-                            }
-                            Some(sup) => {
-                                let supa: &[bool; 32] = sup.try_into().unwrap();
-                                match crate::neon_taylor::mask32_class(supa) {
-                                    crate::neon_taylor::Mask32::AllOff => continue,
-                                    crate::neon_taylor::Mask32::AllOn => {
-                                        crate::neon_taylor::taylor2_eval_tile32_unmasked::<TRACK_R0>(
-                                            c,
-                                            r0a,
-                                            r1a,
-                                            (&mut *tw).try_into().unwrap(),
-                                            &mut w_mx,
-                                            &mut w_mn,
-                                            &mut r0_mx,
-                                            &mut r0_mn,
-                                        );
-                                        wb[k_idx].merge_col_unmasked(x, tile_y0, tw, w_mx, w_mn);
-                                        if TRACK_R0 {
-                                            rb[k_idx]
-                                                .merge_col_unmasked(x, tile_y0, r0a, r0_mx, r0_mn);
-                                        }
-                                        continue;
-                                    }
-                                    crate::neon_taylor::Mask32::Mixed => {}
-                                }
-                            }
+                        continue;
+                    }
+                    #[cfg(target_arch = "x86_64")]
+                    if let Some(inv2) = inv2_avx2
+                        && tw.len() == 32
+                        // SAFETY: `inv2_avx2` verified AVX2+FMA at the top of this strip.
+                        && unsafe {
+                            crate::avx2_taylor::try_tile32_eval2_f32::<TRACK_R0>(
+                                inv2,
+                                &mut wb[k_idx],
+                                &mut rb[k_idx],
+                                x,
+                                tile_y0,
+                                &scale_rhs[0][base + tile_y0..base + tile_y1],
+                                &scale_rhs[1][base + tile_y0..base + tile_y1],
+                                sup_tile,
+                                tw,
+                            )
                         }
+                    {
+                        continue;
                     }
                     match terms {
                         2 => eval_2_col_f32::<TRACK_R0>(
@@ -1209,22 +1327,11 @@ pub(crate) fn eval_scale_strip_f32<const TRACK_R0: bool>(
                             for dy in 0..tw.len() {
                                 if sup_tile.is_none_or(|ms| ms[dy]) {
                                     if TRACK_R0 {
-                                        let rv = ro_refs[0][dy];
-                                        if rv > r0_mx {
-                                            r0_mx = rv;
-                                        }
-                                        if rv < r0_mn {
-                                            r0_mn = rv;
-                                        }
+                                        fold_minmax_f32(ro_refs[0][dy], &mut r0_mx, &mut r0_mn);
                                     }
                                     let w = eval_work_generic_f32_ro(terms, inv_f, &ro_refs, dy);
                                     tw[dy] = w;
-                                    if w > w_mx {
-                                        w_mx = w;
-                                    }
-                                    if w < w_mn {
-                                        w_mn = w;
-                                    }
+                                    fold_minmax_f32(w, &mut w_mx, &mut w_mn);
                                 }
                             }
                         }
@@ -1244,30 +1351,28 @@ pub(crate) fn eval_scale_strip_f32<const TRACK_R0: bool>(
                     );
                 }
             }
-            let row_tiles = &mut w_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
-            flush_band(wb, row_tiles, shape, band_ty0);
-            if TRACK_R0 && let Some((ref mut r0_tiles, _)) = r0_out {
-                let r0_row = &mut r0_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y];
-                flush_band(rb, r0_row, shape, band_ty0);
-            }
+            flush_taylor_band::<TRACK_R0>(
+                shape,
+                tx_local,
+                tiles_y,
+                band_ty0,
+                wb,
+                rb,
+                w_tiles,
+                &mut r0_out,
+            );
             band_ty0 += band_len;
         }
-        w_col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
+        refresh_taylor_col_best::<TRACK_R0>(
             shape,
-            w_col_best[tx_local],
-            &w_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],
+            tx_local,
+            tiles_y,
             0,
             ty1,
+            w_tiles,
+            w_col_best,
+            &mut r0_out,
         );
-        if TRACK_R0 && let Some((ref r0_tiles, ref mut r0_col_best)) = r0_out {
-            r0_col_best[tx_local] = TaylorExtremaF32::refresh_col_best_range(
-                shape,
-                r0_col_best[tx_local],
-                &r0_tiles[tx_local * tiles_y..(tx_local + 1) * tiles_y],
-                0,
-                ty1,
-            );
-        }
     }
 }
 

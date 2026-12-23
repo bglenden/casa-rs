@@ -126,6 +126,16 @@ pub(super) fn try_spread_triple_f64<const RAMPED: bool, const CONJ: bool>(
     if block.support[0] < 4 {
         return false;
     }
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: AVX2 and FMA support was verified immediately above.
+        unsafe {
+            avx2::spread_triple_f64::<RAMPED, CONJ>(
+                grid0, grid1, grid2, block, ramp, value0, scales,
+            );
+        };
+        return true;
+    }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         // SAFETY: this branch compiles only under target_feature = "neon".
@@ -140,7 +150,7 @@ pub(super) fn try_spread_triple_f64<const RAMPED: bool, const CONJ: bool>(
     false
 }
 
-/// Try to spread one uncompensated 7×7 separable `f64` placement via NEON.
+/// Try to spread one uncompensated 7×7 separable `f64` placement via SIMD.
 pub(super) fn try_spread_separable_7_f64(
     grid: &mut [Complex64],
     nx: usize,
@@ -150,6 +160,18 @@ pub(super) fn try_spread_separable_7_f64(
     ry: &[f32],
     value: Complex64,
 ) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: AVX2 and FMA support was verified immediately above.
+        unsafe {
+            if value.im == 0.0 {
+                avx2_separable::spread_7_real_f64(grid, nx, x0, y0, rx, ry, value.re);
+            } else {
+                avx2_separable::spread_7_f64(grid, nx, x0, y0, rx, ry, value);
+            }
+        }
+        return true;
+    }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         // SAFETY: this branch compiles only under target_feature = "neon".
@@ -166,7 +188,7 @@ pub(super) fn try_spread_separable_7_f64(
     false
 }
 
-/// Try to spread two uncompensated 7×7 separable `f64` Taylor planes via NEON.
+/// Try to spread two uncompensated 7×7 separable `f64` Taylor planes via SIMD.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_spread_separable_7_pair_f64(
     grid0: &mut [Complex64],
@@ -179,6 +201,14 @@ pub(super) fn try_spread_separable_7_pair_f64(
     value0: Complex64,
     scale1: f64,
 ) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: AVX2 and FMA support was verified immediately above.
+        unsafe {
+            avx2_separable::spread_7_pair_f64(grid0, grid1, nx, x0, y0, rx, ry, value0, scale1);
+        }
+        return true;
+    }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         // SAFETY: this branch compiles only under target_feature = "neon".
@@ -191,7 +221,7 @@ pub(super) fn try_spread_separable_7_pair_f64(
     false
 }
 
-/// Try to spread three purely real 7×7 separable `f64` Taylor planes via NEON.
+/// Try to spread three purely real 7×7 separable `f64` Taylor planes via SIMD.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_spread_separable_7_triple_real_f64(
     grid0: &mut [Complex64],
@@ -206,6 +236,16 @@ pub(super) fn try_spread_separable_7_triple_real_f64(
     scale1: f64,
     scale2: f64,
 ) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: AVX2 and FMA support was verified immediately above.
+        unsafe {
+            avx2_separable::spread_7_triple_real_f64(
+                grid0, grid1, grid2, nx, x0, y0, rx, ry, value0_re, scale1, scale2,
+            );
+        }
+        return true;
+    }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         // SAFETY: this branch compiles only under target_feature = "neon".
@@ -220,7 +260,7 @@ pub(super) fn try_spread_separable_7_triple_real_f64(
     false
 }
 
-/// Try to gather one 7×7 separable `f64` placement via NEON.
+/// Try to gather one 7×7 separable `f64` placement via SIMD.
 pub(super) fn try_gather_separable_7_f64(
     grid: &[Complex64],
     nx: usize,
@@ -229,6 +269,11 @@ pub(super) fn try_gather_separable_7_f64(
     rx: &[f32],
     ry: &[f32],
 ) -> Option<Complex64> {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: AVX2 and FMA support was verified immediately above.
+        return Some(unsafe { avx2_separable::gather_7_f64(grid, nx, x0, y0, rx, ry) });
+    }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         // SAFETY: this branch compiles only under target_feature = "neon".
@@ -239,7 +284,7 @@ pub(super) fn try_gather_separable_7_f64(
 }
 
 /// Try to spread Data and PSF Taylor-term `f64` planes in one pass over a
-/// dense CF tile via NEON.
+/// dense CF tile via SIMD.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_spread_dense_data_psf_f64<const RAMPED: bool, const CONJ: bool>(
     data_grids: &mut [&mut [Complex64]],
@@ -253,6 +298,23 @@ pub(super) fn try_spread_dense_data_psf_f64<const RAMPED: bool, const CONJ: bool
 ) -> bool {
     if block.support[0] < 4 {
         return false;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: AVX2 and FMA support was verified immediately above.
+        unsafe {
+            avx2::spread_dense_data_psf_f64::<RAMPED, CONJ>(
+                data_grids,
+                psf_grids,
+                block,
+                ramp,
+                data_value,
+                psf_value_re,
+                data_powers,
+                psf_powers,
+            );
+        };
+        return true;
     }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
@@ -290,6 +352,26 @@ pub(super) fn try_spread_separable_7_data_psf_2_3_f64(
     data_scale1: f64,
     psf_scales: [f64; 2],
 ) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: AVX2 and FMA support was verified immediately above.
+        unsafe {
+            avx2_separable::spread_7_data_psf_2_3_f64(
+                data,
+                psf,
+                nx,
+                x0,
+                y0,
+                rx,
+                ry,
+                data_val,
+                psf_val_re,
+                data_scale1,
+                psf_scales,
+            );
+        }
+        return true;
+    }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         // SAFETY: this branch compiles only under target_feature = "neon".
@@ -329,6 +411,26 @@ pub(super) fn try_spread_separable_7_4pol_data_psf_2_3_f64(
     data_scale1: f64,
     psf_scales: [f64; 2],
 ) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: AVX2 and FMA support was verified immediately above.
+        unsafe {
+            avx2_separable::spread_7_4pol_data_psf_2_3_f64(
+                data,
+                psf,
+                nx,
+                x0,
+                y0,
+                rx,
+                ry,
+                data_vals,
+                psf_vals_re,
+                data_scale1,
+                psf_scales,
+            );
+        }
+        return true;
+    }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         // SAFETY: this branch compiles only under target_feature = "neon".
@@ -353,7 +455,7 @@ pub(super) fn try_spread_separable_7_4pol_data_psf_2_3_f64(
     false
 }
 
-/// Try to spread 4-pol `IQUV` `7×7` separable `f64` two-term planes via NEON.
+/// Try to spread 4-pol `IQUV` `7×7` separable `f64` two-term planes via SIMD.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_spread_separable_7_4pol_pair_f64(
     grids: [[&mut [Complex64]; 2]; 4],
@@ -365,6 +467,14 @@ pub(super) fn try_spread_separable_7_4pol_pair_f64(
     vals: [Complex64; 4],
     scale1: f64,
 ) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: AVX2 and FMA support was verified immediately above.
+        unsafe {
+            avx2_separable::spread_7_4pol_pair_f64(grids, nx, x0, y0, rx, ry, vals, scale1);
+        }
+        return true;
+    }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         // SAFETY: this branch compiles only under target_feature = "neon".
@@ -377,7 +487,7 @@ pub(super) fn try_spread_separable_7_4pol_pair_f64(
     false
 }
 
-/// Try to spread 4-pol `IQUV` `7×7` separable `f64` single-term planes via NEON.
+/// Try to spread 4-pol `IQUV` `7×7` separable `f64` single-term planes via SIMD.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_spread_separable_7_4pol_single_f64(
     grids: [&mut [Complex64]; 4],
@@ -388,6 +498,14 @@ pub(super) fn try_spread_separable_7_4pol_single_f64(
     ry: &[f32],
     vals: [Complex64; 4],
 ) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: AVX2 and FMA support was verified immediately above.
+        unsafe {
+            avx2_separable::spread_7_4pol_single_f64(grids, nx, x0, y0, rx, ry, vals);
+        }
+        return true;
+    }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         // SAFETY: this branch compiles only under target_feature = "neon".
@@ -400,7 +518,7 @@ pub(super) fn try_spread_separable_7_4pol_single_f64(
     false
 }
 
-/// Try to spread 4-pol `IQUV` `7×7` separable `f64` three real planes via NEON.
+/// Try to spread 4-pol `IQUV` `7×7` separable `f64` three real planes via SIMD.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_spread_separable_7_4pol_triple_real_f64(
     grids: [[&mut [Complex64]; 3]; 4],
@@ -412,6 +530,16 @@ pub(super) fn try_spread_separable_7_4pol_triple_real_f64(
     vals_re: [f64; 4],
     scales: [f64; 2],
 ) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: AVX2 and FMA support was verified immediately above.
+        unsafe {
+            avx2_separable::spread_7_4pol_triple_real_f64(
+                grids, nx, x0, y0, rx, ry, vals_re, scales,
+            );
+        }
+        return true;
+    }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         // SAFETY: this branch compiles only under target_feature = "neon".
@@ -426,7 +554,7 @@ pub(super) fn try_spread_separable_7_4pol_triple_real_f64(
     false
 }
 
-/// Try to gather 4-pol `IQUV` `7×7` separable `f64` two-term planes via NEON.
+/// Try to gather 4-pol `IQUV` `7×7` separable `f64` two-term planes via SIMD.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_gather_separable_7_4pol_pair_f64(
     grids: [[&[Complex64]; 2]; 4],
@@ -437,6 +565,13 @@ pub(super) fn try_gather_separable_7_4pol_pair_f64(
     ry: &[f32],
     powers: [f64; 2],
 ) -> Option<[Complex64; 4]> {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: AVX2 and FMA support was verified immediately above.
+        return Some(unsafe {
+            avx2_separable::gather_7_4pol_pair_f64(grids, nx, x0, y0, rx, ry, powers)
+        });
+    }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         // SAFETY: this branch compiles only under target_feature = "neon".
@@ -448,7 +583,7 @@ pub(super) fn try_gather_separable_7_4pol_pair_f64(
     None
 }
 
-/// Try to gather 4-pol `IQUV` `7×7` separable `f64` single-term planes via NEON.
+/// Try to gather 4-pol `IQUV` `7×7` separable `f64` single-term planes via SIMD.
 pub(super) fn try_gather_separable_7_4pol_single_f64(
     grids: [&[Complex64]; 4],
     nx: usize,
@@ -457,6 +592,13 @@ pub(super) fn try_gather_separable_7_4pol_single_f64(
     rx: &[f32],
     ry: &[f32],
 ) -> Option<[Complex64; 4]> {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: AVX2 and FMA support was verified immediately above.
+        return Some(unsafe {
+            avx2_separable::gather_7_4pol_single_f64(grids, nx, x0, y0, rx, ry)
+        });
+    }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         // SAFETY: this branch compiles only under target_feature = "neon".
@@ -468,7 +610,7 @@ pub(super) fn try_gather_separable_7_4pol_single_f64(
     None
 }
 
-/// Try to gather two 7×7 separable `f64` Taylor planes in one pass via NEON.
+/// Try to gather two 7×7 separable `f64` Taylor planes in one pass via SIMD.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_gather_separable_7_pair_f64(
     grid0: &[Complex64],
@@ -480,6 +622,13 @@ pub(super) fn try_gather_separable_7_pair_f64(
     ry: &[f32],
     powers: [f64; 2],
 ) -> Option<Complex64> {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: AVX2 and FMA support was verified immediately above.
+        return Some(unsafe {
+            avx2_separable::gather_7_pair_f64(grid0, grid1, nx, x0, y0, rx, ry, powers)
+        });
+    }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         // SAFETY: this branch compiles only under target_feature = "neon".
@@ -493,6 +642,8 @@ pub(super) fn try_gather_separable_7_pair_f64(
 
 #[cfg(target_arch = "x86_64")]
 mod avx2;
+#[cfg(target_arch = "x86_64")]
+mod avx2_separable;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
@@ -642,7 +793,7 @@ mod tests {
                         &mut simd0, &mut simd1, &block, prep, value0, scale1,
                     ),
                 };
-                assert_eq!(pair_ok, sx >= 4);
+                assert_eq!(pair_ok, has_simd && sx >= 4);
                 if pair_ok {
                     for ((a, b), (c, d)) in ref0.iter().zip(&simd0).zip(ref1.iter().zip(&simd1)) {
                         if !ramped {
@@ -680,8 +831,8 @@ mod tests {
                     (true, false) => try_gather_f64::<true, false>(&grid0, &block, prep),
                     (true, true) => try_gather_f64::<true, true>(&grid0, &block, prep),
                 };
-                if sx >= 4 {
-                    let got = simd_gather.expect("simd gather");
+                assert_eq!(simd_gather.is_some(), has_simd && sx >= 4);
+                if let Some(got) = simd_gather {
                     let tol = 1e-12 * (sx * sy) as f64;
                     assert!(
                         (ref_gather - got).norm() <= tol,
@@ -705,8 +856,8 @@ mod tests {
                         try_gather_pair_f64::<true, true>(&grid0, &grid1, &block, prep, powers)
                     }
                 };
-                if sx >= 4 {
-                    let got = simd_gp.expect("simd pair gather");
+                assert_eq!(simd_gp.is_some(), has_simd && sx >= 4);
+                if let Some(got) = simd_gp {
                     let tol = 1e-12 * (sx * sy) as f64;
                     assert!(
                         (ref_gp - got).norm() <= tol,
@@ -714,6 +865,547 @@ mod tests {
                         (ref_gp - got).norm()
                     );
                 }
+            }
+        }
+    }
+
+    fn host_has_simd_for_tests() -> bool {
+        #[cfg(target_arch = "x86_64")]
+        {
+            return std::arch::is_x86_feature_detected!("avx2")
+                && std::arch::is_x86_feature_detected!("fma");
+        }
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        {
+            return true;
+        }
+        #[allow(unreachable_code)]
+        false
+    }
+
+    fn max_rel_diff(a: &[Complex64], b: &[Complex64]) -> f64 {
+        a.iter().zip(b).fold(0.0_f64, |acc, (x, y)| {
+            acc.max((x - y).norm() / y.norm().max(1.0))
+        })
+    }
+
+    #[test]
+    fn dense_triple_and_data_psf_simd_match_scalar() {
+        use super::super::dense::{RampCache, spread_dense_scalar};
+
+        let has_simd = host_has_simd_for_tests();
+        let mut cache = RampCache::default();
+        let oversampling = 4_u16;
+        let tiles = (usize::from(oversampling) + 1).pow(2);
+        for sx in [5usize, 7, 13] {
+            let sy = 5usize;
+            let nx = sx + 4;
+            let cells = nx * (sy + 4);
+            let taps_data: Vec<Complex32> = (0..tiles * sx * sy)
+                .map(|i| Complex32::new(noise(5 * i) as f32, noise(5 * i + 1) as f32))
+                .collect();
+            let dense_cell = DenseCell::new(
+                taps_data.clone().into_boxed_slice(),
+                [sx as u16, sy as u16],
+                oversampling,
+                1,
+            );
+            let layout = dense_cell.layout();
+            let loc = CellLocation {
+                x: (sx / 2 + 1) as i64,
+                y: (sy / 2 + 2) as i64,
+                ox: 0,
+                oy: 0,
+            };
+            let base: Vec<Complex64> = (0..cells)
+                .map(|i| Complex64::new(noise(9 * i), noise(9 * i + 1)))
+                .collect();
+            let dv = Complex64::new(0.85, -0.4);
+            let pv = 0.65_f64;
+            let p_pow = [1.0, -0.22, 0.0484];
+            for (gradient, conjugate) in [
+                ([0.0_f32, 0.0], false),
+                ([0.0_f32, 0.0], true),
+                ([0.27_f32, -0.19], false),
+                ([0.27_f32, -0.19], true),
+            ] {
+                let ramp = cache.prepare(gradient, loc, &layout, 0);
+                let ramped = ramp.is_some();
+                let prep = ramp.unwrap_or(PreparedRamp::NONE);
+                let block = DenseBlock {
+                    nx,
+                    origin: [1, 2],
+                    support: [sx, sy],
+                    taps: &taps_data[..sx * sy],
+                    conjugate,
+                };
+                // Dense triple
+                let (mut g0, mut g1, mut g2) = (base.clone(), base.clone(), base.clone());
+                let (mut r0, mut r1, mut r2) = (base.clone(), base.clone(), base.clone());
+                spread_dense_scalar::<f64, false>(&mut r0, &mut [], &block, ramp, dv);
+                spread_dense_scalar::<f64, false>(&mut r1, &mut [], &block, ramp, dv * p_pow[1]);
+                spread_dense_scalar::<f64, false>(&mut r2, &mut [], &block, ramp, dv * p_pow[2]);
+                let ok = match (ramped, conjugate) {
+                    (false, false) => try_spread_triple_f64::<false, false>(
+                        &mut g0,
+                        &mut g1,
+                        &mut g2,
+                        &block,
+                        prep,
+                        dv,
+                        [p_pow[1], p_pow[2]],
+                    ),
+                    (false, true) => try_spread_triple_f64::<false, true>(
+                        &mut g0,
+                        &mut g1,
+                        &mut g2,
+                        &block,
+                        prep,
+                        dv,
+                        [p_pow[1], p_pow[2]],
+                    ),
+                    (true, false) => try_spread_triple_f64::<true, false>(
+                        &mut g0,
+                        &mut g1,
+                        &mut g2,
+                        &block,
+                        prep,
+                        dv,
+                        [p_pow[1], p_pow[2]],
+                    ),
+                    (true, true) => try_spread_triple_f64::<true, true>(
+                        &mut g0,
+                        &mut g1,
+                        &mut g2,
+                        &block,
+                        prep,
+                        dv,
+                        [p_pow[1], p_pow[2]],
+                    ),
+                };
+                assert_eq!(ok, has_simd);
+                if ok {
+                    let tol = if ramped { 1e-12 } else { 1e-14 };
+                    assert!(max_rel_diff(&g0, &r0) <= tol);
+                    assert!(max_rel_diff(&g1, &r1) <= tol);
+                    assert!(max_rel_diff(&g2, &r2) <= tol);
+                }
+
+                // Dense fused Data+PSF across (1,1), (2,3), and (3,2) dynamic cases.
+                for (nd, np) in [(1usize, 1usize), (2, 3), (3, 2)] {
+                    let dp_slice: Vec<f64> = (0..nd).map(|t| (-0.22_f64).powi(t as i32)).collect();
+                    let pp_slice: Vec<f64> = (0..np).map(|t| (-0.22_f64).powi(t as i32)).collect();
+                    let mut dg: Vec<Vec<Complex64>> = (0..nd).map(|_| base.clone()).collect();
+                    let mut pg: Vec<Vec<Complex64>> = (0..np).map(|_| base.clone()).collect();
+                    let mut dr: Vec<Vec<Complex64>> = (0..nd).map(|_| base.clone()).collect();
+                    let mut pr: Vec<Vec<Complex64>> = (0..np).map(|_| base.clone()).collect();
+                    for t in 0..nd {
+                        spread_dense_scalar::<f64, false>(
+                            &mut dr[t],
+                            &mut [],
+                            &block,
+                            ramp,
+                            dv * dp_slice[t],
+                        );
+                    }
+                    for t in 0..np {
+                        spread_dense_scalar::<f64, false>(
+                            &mut pr[t],
+                            &mut [],
+                            &block,
+                            ramp,
+                            Complex64::new(pv * pp_slice[t], 0.0),
+                        );
+                    }
+                    let mut d_refs: Vec<&mut [Complex64]> =
+                        dg.iter_mut().map(Vec::as_mut_slice).collect();
+                    let mut p_refs: Vec<&mut [Complex64]> =
+                        pg.iter_mut().map(Vec::as_mut_slice).collect();
+                    let dp_ok = match (ramped, conjugate) {
+                        (false, false) => try_spread_dense_data_psf_f64::<false, false>(
+                            &mut d_refs,
+                            &mut p_refs,
+                            &block,
+                            prep,
+                            dv,
+                            pv,
+                            &dp_slice,
+                            &pp_slice,
+                        ),
+                        (false, true) => try_spread_dense_data_psf_f64::<false, true>(
+                            &mut d_refs,
+                            &mut p_refs,
+                            &block,
+                            prep,
+                            dv,
+                            pv,
+                            &dp_slice,
+                            &pp_slice,
+                        ),
+                        (true, false) => try_spread_dense_data_psf_f64::<true, false>(
+                            &mut d_refs,
+                            &mut p_refs,
+                            &block,
+                            prep,
+                            dv,
+                            pv,
+                            &dp_slice,
+                            &pp_slice,
+                        ),
+                        (true, true) => try_spread_dense_data_psf_f64::<true, true>(
+                            &mut d_refs,
+                            &mut p_refs,
+                            &block,
+                            prep,
+                            dv,
+                            pv,
+                            &dp_slice,
+                            &pp_slice,
+                        ),
+                    };
+                    assert_eq!(dp_ok, has_simd);
+                    if dp_ok {
+                        let tol = if ramped { 1e-12 } else { 1e-14 };
+                        for t in 0..nd {
+                            assert!(max_rel_diff(&dg[t], &dr[t]) <= tol);
+                        }
+                        for t in 0..np {
+                            assert!(max_rel_diff(&pg[t], &pr[t]) <= tol);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn separable_7_fixture() -> (usize, usize, usize, Vec<f32>, Vec<f32>, Vec<Complex64>) {
+        let nx = 13usize;
+        let rx: Vec<f32> = (0..7).map(|i| noise(10 + i) as f32).collect();
+        let ry: Vec<f32> = (0..7).map(|i| noise(30 + i) as f32).collect();
+        let base: Vec<Complex64> = (0..nx * nx)
+            .map(|i| Complex64::new(noise(2 * i), noise(2 * i + 1)))
+            .collect();
+        (nx, 2, 4, rx, ry, base)
+    }
+
+    fn scalar_sep7_spread(
+        g: &mut [Complex64],
+        nx: usize,
+        x0: usize,
+        y0: usize,
+        rx: &[f32],
+        ry: &[f32],
+        v: Complex64,
+    ) {
+        for (iy, &wy) in ry.iter().enumerate() {
+            let s = v * f64::from(wy);
+            for (ix, &wx) in rx.iter().enumerate() {
+                g[(y0 + iy) * nx + x0 + ix] += s * f64::from(wx);
+            }
+        }
+    }
+
+    fn scalar_sep7_gather(
+        g: &[Complex64],
+        nx: usize,
+        x0: usize,
+        y0: usize,
+        rx: &[f32],
+        ry: &[f32],
+    ) -> Complex64 {
+        let mut sum = Complex64::default();
+        for (iy, &wy) in ry.iter().enumerate() {
+            let mut r = Complex64::default();
+            for (ix, &wx) in rx.iter().enumerate() {
+                r += g[(y0 + iy) * nx + x0 + ix] * f64::from(wx);
+            }
+            sum += r * f64::from(wy);
+        }
+        sum
+    }
+
+    #[test]
+    fn separable_7_1pol_simd_matches_scalar() {
+        let has_simd = host_has_simd_for_tests();
+        let (nx, x0, y0, rx, ry, base) = separable_7_fixture();
+        let val = Complex64::new(0.75, -0.35);
+        let val_real = Complex64::new(-0.5, 0.0);
+        let psf_re = 0.8_f64;
+        let (s1, s2) = (-0.25_f64, 0.0625_f64);
+
+        for v in [val, val_real] {
+            let (mut g, mut r) = (base.clone(), base.clone());
+            scalar_sep7_spread(&mut r, nx, x0, y0, &rx, &ry, v);
+            let ok = try_spread_separable_7_f64(&mut g, nx, x0, y0, &rx, &ry, v);
+            assert_eq!(ok, has_simd);
+            if ok {
+                assert!(max_rel_diff(&g, &r) <= 1e-14);
+            }
+        }
+        let (mut p0, mut p1) = (base.clone(), base.clone());
+        let (mut r0, mut r1) = (base.clone(), base.clone());
+        scalar_sep7_spread(&mut r0, nx, x0, y0, &rx, &ry, val);
+        scalar_sep7_spread(&mut r1, nx, x0, y0, &rx, &ry, val * s1);
+        assert_eq!(
+            try_spread_separable_7_pair_f64(&mut p0, &mut p1, nx, x0, y0, &rx, &ry, val, s1),
+            has_simd
+        );
+        if has_simd {
+            assert!(max_rel_diff(&p0, &r0) <= 1e-14);
+            assert!(max_rel_diff(&p1, &r1) <= 1e-14);
+        }
+        let (mut t0, mut t1, mut t2) = (base.clone(), base.clone(), base.clone());
+        let (mut e0, mut e1, mut e2) = (base.clone(), base.clone(), base.clone());
+        scalar_sep7_spread(&mut e0, nx, x0, y0, &rx, &ry, Complex64::new(psf_re, 0.0));
+        scalar_sep7_spread(
+            &mut e1,
+            nx,
+            x0,
+            y0,
+            &rx,
+            &ry,
+            Complex64::new(psf_re * s1, 0.0),
+        );
+        scalar_sep7_spread(
+            &mut e2,
+            nx,
+            x0,
+            y0,
+            &rx,
+            &ry,
+            Complex64::new(psf_re * s2, 0.0),
+        );
+        assert_eq!(
+            try_spread_separable_7_triple_real_f64(
+                &mut t0, &mut t1, &mut t2, nx, x0, y0, &rx, &ry, psf_re, s1, s2,
+            ),
+            has_simd
+        );
+        if has_simd {
+            assert!(max_rel_diff(&t0, &e0) <= 1e-14);
+            assert!(max_rel_diff(&t1, &e1) <= 1e-14);
+            assert!(max_rel_diff(&t2, &e2) <= 1e-14);
+        }
+        let (mut fd0, mut fd1) = (base.clone(), base.clone());
+        let (mut fp0, mut fp1, mut fp2) = (base.clone(), base.clone(), base.clone());
+        assert_eq!(
+            try_spread_separable_7_data_psf_2_3_f64(
+                [&mut fd0, &mut fd1],
+                [&mut fp0, &mut fp1, &mut fp2],
+                nx,
+                x0,
+                y0,
+                &rx,
+                &ry,
+                val,
+                psf_re,
+                s1,
+                [s1, s2],
+            ),
+            has_simd
+        );
+        if has_simd {
+            assert!(max_rel_diff(&fd0, &r0) <= 1e-14);
+            assert!(max_rel_diff(&fd1, &r1) <= 1e-14);
+            assert!(max_rel_diff(&fp0, &e0) <= 1e-14);
+            assert!(max_rel_diff(&fp1, &e1) <= 1e-14);
+            assert!(max_rel_diff(&fp2, &e2) <= 1e-14);
+        }
+        let g1 = try_gather_separable_7_f64(&base, nx, x0, y0, &rx, &ry);
+        assert_eq!(g1.is_some(), has_simd);
+        if let Some(got) = g1 {
+            let exp = scalar_sep7_gather(&base, nx, x0, y0, &rx, &ry);
+            assert!((got - exp).norm() <= 1e-14 * exp.norm().max(1.0));
+        }
+        let gp = try_gather_separable_7_pair_f64(&p0, &p1, nx, x0, y0, &rx, &ry, [1.0, s1]);
+        assert_eq!(gp.is_some(), has_simd);
+        if let Some(got) = gp {
+            let exp = scalar_sep7_gather(&p0, nx, x0, y0, &rx, &ry)
+                + scalar_sep7_gather(&p1, nx, x0, y0, &rx, &ry) * s1;
+            assert!((got - exp).norm() <= 1e-14 * exp.norm().max(1.0));
+        }
+    }
+
+    #[test]
+    fn separable_7_4pol_simd_matches_scalar() {
+        let has_simd = host_has_simd_for_tests();
+        let (nx, x0, y0, rx, ry, base) = separable_7_fixture();
+        let vals = [
+            Complex64::new(0.75, -0.35),
+            Complex64::new(-0.5, 0.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(-0.25, 0.9),
+        ];
+        let psf_vals = [0.8_f64, 0.0, -0.4, 0.25];
+        let (s1, s2) = (-0.25_f64, 0.0625_f64);
+
+        let mut s4: [Vec<Complex64>; 4] = std::array::from_fn(|_| base.clone());
+        let s4_ref: [Vec<Complex64>; 4] = std::array::from_fn(|p| {
+            let mut g = base.clone();
+            scalar_sep7_spread(&mut g, nx, x0, y0, &rx, &ry, vals[p]);
+            g
+        });
+        let [s4_0, s4_1, s4_2, s4_3] = &mut s4;
+        assert_eq!(
+            try_spread_separable_7_4pol_single_f64(
+                [s4_0, s4_1, s4_2, s4_3],
+                nx,
+                x0,
+                y0,
+                &rx,
+                &ry,
+                vals,
+            ),
+            has_simd
+        );
+        if has_simd {
+            for p in 0..4 {
+                assert!(max_rel_diff(&s4[p], &s4_ref[p]) <= 1e-14);
+            }
+        }
+
+        let mut p4: [[Vec<Complex64>; 2]; 4] =
+            std::array::from_fn(|_| [base.clone(), base.clone()]);
+        let [p4_0, p4_1, p4_2, p4_3] = &mut p4;
+        let ([p4_00, p4_01], [p4_10, p4_11], [p4_20, p4_21], [p4_30, p4_31]) =
+            (p4_0, p4_1, p4_2, p4_3);
+        assert_eq!(
+            try_spread_separable_7_4pol_pair_f64(
+                [
+                    [p4_00, p4_01],
+                    [p4_10, p4_11],
+                    [p4_20, p4_21],
+                    [p4_30, p4_31],
+                ],
+                nx,
+                x0,
+                y0,
+                &rx,
+                &ry,
+                vals,
+                s1,
+            ),
+            has_simd
+        );
+        let mut t4: [[Vec<Complex64>; 3]; 4] =
+            std::array::from_fn(|_| [base.clone(), base.clone(), base.clone()]);
+        let [t4_0, t4_1, t4_2, t4_3] = &mut t4;
+        let (
+            [t4_00, t4_01, t4_02],
+            [t4_10, t4_11, t4_12],
+            [t4_20, t4_21, t4_22],
+            [t4_30, t4_31, t4_32],
+        ) = (t4_0, t4_1, t4_2, t4_3);
+        assert_eq!(
+            try_spread_separable_7_4pol_triple_real_f64(
+                [
+                    [t4_00, t4_01, t4_02],
+                    [t4_10, t4_11, t4_12],
+                    [t4_20, t4_21, t4_22],
+                    [t4_30, t4_31, t4_32],
+                ],
+                nx,
+                x0,
+                y0,
+                &rx,
+                &ry,
+                psf_vals,
+                [s1, s2],
+            ),
+            has_simd
+        );
+        let mut dp_d: [[Vec<Complex64>; 2]; 4] =
+            std::array::from_fn(|_| [base.clone(), base.clone()]);
+        let mut dp_p: [[Vec<Complex64>; 3]; 4] =
+            std::array::from_fn(|_| [base.clone(), base.clone(), base.clone()]);
+        let [dp_d0, dp_d1, dp_d2, dp_d3] = &mut dp_d;
+        let [dp_p0, dp_p1, dp_p2, dp_p3] = &mut dp_p;
+        let ([dd00, dd01], [dd10, dd11], [dd20, dd21], [dd30, dd31]) = (dp_d0, dp_d1, dp_d2, dp_d3);
+        let ([pp00, pp01, pp02], [pp10, pp11, pp12], [pp20, pp21, pp22], [pp30, pp31, pp32]) =
+            (dp_p0, dp_p1, dp_p2, dp_p3);
+        assert_eq!(
+            try_spread_separable_7_4pol_data_psf_2_3_f64(
+                [[dd00, dd01], [dd10, dd11], [dd20, dd21], [dd30, dd31]],
+                [
+                    [pp00, pp01, pp02],
+                    [pp10, pp11, pp12],
+                    [pp20, pp21, pp22],
+                    [pp30, pp31, pp32],
+                ],
+                nx,
+                x0,
+                y0,
+                &rx,
+                &ry,
+                vals,
+                psf_vals,
+                s1,
+                [s1, s2],
+            ),
+            has_simd
+        );
+        if has_simd {
+            for p in 0..4 {
+                let mut ref_d0 = base.clone();
+                let mut ref_d1 = base.clone();
+                scalar_sep7_spread(&mut ref_d0, nx, x0, y0, &rx, &ry, vals[p]);
+                scalar_sep7_spread(&mut ref_d1, nx, x0, y0, &rx, &ry, vals[p] * s1);
+                assert!(max_rel_diff(&p4[p][0], &ref_d0) <= 1e-14);
+                assert!(max_rel_diff(&p4[p][1], &ref_d1) <= 1e-14);
+                assert!(max_rel_diff(&dp_d[p][0], &ref_d0) <= 1e-14);
+                assert!(max_rel_diff(&dp_d[p][1], &ref_d1) <= 1e-14);
+                for (t, scale) in [(0usize, 1.0_f64), (1, s1), (2, s2)] {
+                    let mut ref_p = base.clone();
+                    scalar_sep7_spread(
+                        &mut ref_p,
+                        nx,
+                        x0,
+                        y0,
+                        &rx,
+                        &ry,
+                        Complex64::new(psf_vals[p] * scale, 0.0),
+                    );
+                    assert!(max_rel_diff(&t4[p][t], &ref_p) <= 1e-14);
+                    assert!(max_rel_diff(&dp_p[p][t], &ref_p) <= 1e-14);
+                }
+            }
+        }
+
+        let g4s = try_gather_separable_7_4pol_single_f64(
+            [&s4_ref[0], &s4_ref[1], &s4_ref[2], &s4_ref[3]],
+            nx,
+            x0,
+            y0,
+            &rx,
+            &ry,
+        );
+        assert_eq!(g4s.is_some(), has_simd);
+        if let Some(got) = g4s {
+            for p in 0..4 {
+                let exp = scalar_sep7_gather(&s4_ref[p], nx, x0, y0, &rx, &ry);
+                assert!((got[p] - exp).norm() <= 1e-14 * exp.norm().max(1.0));
+            }
+        }
+        let g4p = try_gather_separable_7_4pol_pair_f64(
+            [
+                [&p4[0][0], &p4[0][1]],
+                [&p4[1][0], &p4[1][1]],
+                [&p4[2][0], &p4[2][1]],
+                [&p4[3][0], &p4[3][1]],
+            ],
+            nx,
+            x0,
+            y0,
+            &rx,
+            &ry,
+            [1.0, s1],
+        );
+        assert_eq!(g4p.is_some(), has_simd);
+        if let Some(got) = g4p {
+            for p in 0..4 {
+                let exp = scalar_sep7_gather(&p4[p][0], nx, x0, y0, &rx, &ry)
+                    + scalar_sep7_gather(&p4[p][1], nx, x0, y0, &rx, &ry) * s1;
+                assert!((got[p] - exp).norm() <= 1e-14 * exp.norm().max(1.0));
             }
         }
     }
