@@ -6,9 +6,9 @@
 use casa_imaging_operator::{
     AccumulatorLayout, CellLocation, ConvolutionFunctionSet, DeviceAccounting, DeviceCapabilities,
     DeviceDriver, DeviceGridBackend, DeviceKernelStore, DeviceNativeCells, DeviceNoiseRow,
-    DeviceNoiseTerm, DeviceTuning, DirectFillSlice, DirectFillWork, DirectRingLease,
-    GridAccumulator, LinearCubePair, OperatorError, ParallelFor, Placement, PreparedModelGrids,
-    SampleBlock, Work,
+    DeviceNoiseTerm, DeviceTuning, DeviceWStacker, DirectFillSlice, DirectFillWork,
+    DirectRingLease, GridAccumulator, LinearCubePair, ModeSet, OperatorError, ParallelFor,
+    Placement, PreparedModelGrids, SampleBlock, WStackPlan, Work,
 };
 use num_complex::Complex32;
 
@@ -101,6 +101,10 @@ impl DeviceAccounting for MetalDriver {
             + (workers.max(1) + 1) * per_state
             + BASE_SLACK_BYTES) as u64
     }
+
+    fn wstack_layer_bytes(&self, plan: &WStackPlan, modes: ModeSet) -> u64 {
+        crate::wstack_layer_bytes(plan, modes)
+    }
 }
 
 impl DeviceDriver for MetalDriver {
@@ -139,6 +143,19 @@ impl DeviceDriver for MetalDriver {
 
     fn create_native_cells(&self, len: usize) -> Result<DeviceNativeCells, OperatorError> {
         MetalBackend::native_cells(len)
+    }
+
+    fn create_wstacker(
+        &self,
+        plan: &WStackPlan,
+        fft_threads: usize,
+        stage_timing: bool,
+    ) -> Result<Option<Box<dyn DeviceWStacker>>, OperatorError> {
+        if !crate::available() {
+            return Ok(None);
+        }
+        let wstacker = crate::MetalWStacker::new(plan.clone(), fft_threads, stage_timing)?;
+        Ok(Some(Box::new(wstacker)))
     }
 }
 

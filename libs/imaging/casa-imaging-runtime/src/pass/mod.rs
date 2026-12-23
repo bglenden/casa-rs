@@ -28,6 +28,7 @@ mod stream;
 mod team;
 mod wave;
 mod weights;
+mod wstack;
 
 pub use casa_core::cancellation::Cancellation as Cancel;
 use casa_imaging_operator::{
@@ -65,6 +66,11 @@ pub use row_work::{
 pub use team::{WORKER_STACK_BYTES, WorkerTeam, WorkerTeams};
 pub use wave::DevicePassCache;
 pub use weights::WeightCache;
+pub use wstack::{
+    WStackPass, WStackResidency, WStackStoreState, plan_wstack_residency, run_wstack_major_cycle,
+    run_wstack_predict_to_sink, scan_wstack_max_abs_w, wstack_ingest_scratch_bytes,
+    wstack_layer_working_bytes, wstack_pass_owners, wstack_store_estimated_bytes,
+};
 
 use stream::stream_blocks;
 pub use stream::{OVERLAPPED_BLOCKS, SLOTS as STREAM_SLOTS};

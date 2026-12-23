@@ -159,6 +159,42 @@ kept in git at the location above as a record, not a binding document.
     and memory caps, direct-fill thresholds, and multi-domain GPU routing
     working-set budgets) are derived from explicit capability/cost formulas
     parameterized by `DeviceCapabilities`. (Amended 2026-12-22, #2840.)
+15. **Widefield improved W-stacking (`wgridder`).**
+    Single-domain continuum (`Constant` or `Taylor`) `gridder='wproject'`
+    problems with Hermitian-closed polarization routing, padded grid side
+    `>= 1024`, `wprojplanes != 1`, and Fresnel turn product
+    `w_max · (1 − n_min) > 2.0` dispatch to improved W-stacking
+    (`casa_imaging_operator::wstack`: exponential-of-semicircle 1D kernels,
+    3D Hermitian folding `w < 0 -> (-u, -v, -w)`, shifted midpoint
+    `n_mid = 0.5 · (n_min + 1)`, exact `w`-dependent PSF, and exact CASA
+    `WProjectFT::owp` `|w|` admission), keeping `ConvolutionFunctionSet` at
+    its exact four implementations and leaving small-`w`, small-grid, cube,
+    multi-domain, AW, and mosaic runs on the existing convolution path. GPU
+    acceleration sits behind `DeviceWStacker` / `DeviceDriver::create_wstacker`
+    / `DeviceAccounting::wstack_layer_bytes` in `casa-imaging-operator` so
+    `casa-imaging-runtime` retains zero imports of `casa-imaging-metal`;
+    `casa-imaging-metal` implements a fused 4-step Stockham 2D `f32` FFT for
+    smooth `2^a·3^b·5^c` grids (with transparent CPU-FFTW fallback for other
+    radices) and zero-atomic cell-owned `8×8 → 16×16` ES gridding/degridding.
+
+    *Counting law (`OwnerBytes`).* Every W-stacking pass streams one `w`-layer
+    at a time and frees its temporary `DeviceWStacker` buffers before minor
+    cycles:
+    - **1-layer working set (`grids`)**: on Metal,
+      `wstack_layer_bytes(plan, modes) = batch_terms·grid_cells·8 + grid_cells·8 + (sky_accum + model_gpu) + out_images + 128 MiB stage cap + 24 MiB tile work + corr LUTs`
+      (`~1.55 GB` residual / `~2.38 GB` initial `Data+PSF` at `4860²` padded
+      `5832²`, `nterms = 2`, Stokes `I`); on CPU,
+      `WStackPlan::cpu_layer_bytes(modes, precision)`.
+    - **Single-copy sample store (`visibilities`)**:
+      `WStackSampleStore::estimated_bytes(N, n_buckets, gpols) = N·(32 + 12·(gpols − 1)) + min(N, n_buckets·65536)·12 + headers`
+      (replacing `WPlanes`, `KeptWeights`, and `BlockCache`, and transferred to
+      its exact `resident_bytes()` reservation across major cycles, evicted
+      automatically if a minor cycle needs headroom or on the final pass).
+      When `store_bytes + predicted_bytes + layer_bytes + ingest_scratch`
+      exceeds available memory (`ResourcePolicy` / `free_memory`),
+      `plan_wstack_residency` falls back cleanly to bounded
+      `StreamingChunks` of `M >= 65_536` samples, summing linear `NormalImages`
+      across chunks within budget. (Amended 2026-12-23, #2838.)
 
 ### Metal ring-slot `bin_tile` scratch counting law (#2837 Wave 2)
 

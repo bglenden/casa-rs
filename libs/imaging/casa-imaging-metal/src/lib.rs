@@ -41,6 +41,9 @@ mod records;
 mod svd_budget;
 #[cfg(not(all(target_os = "macos", not(coverage))))]
 mod unavailable;
+#[cfg(all(target_os = "macos", not(coverage)))]
+mod wstack;
+mod wstack_budget;
 
 use casa_imaging_operator::{AccumulatorLayout, ConvolutionFunctionSet, DeviceCapabilities};
 pub use casa_imaging_operator::{DEVICE_STAGE_TIMING as METAL_STAGE_TIMING, LinearCubePair};
@@ -48,6 +51,10 @@ pub use casa_imaging_operator::{DEVICE_STAGE_TIMING as METAL_STAGE_TIMING, Linea
 pub use driver::MetalDriver;
 pub use svd_budget::{
     svd22_extra_bytes, svd22_extra_bytes_for, svd22_model_extra_bytes, svd22_model_extra_bytes_for,
+};
+pub use wstack_budget::{
+    WSTACK_MAX_TERMS_PER_PASS, WSTACK_STAGE_BUDGET_BYTES, WSTACK_TILE_WORK_BUDGET_BYTES,
+    wstack_layer_bytes, wstack_terms_per_batch,
 };
 
 #[cfg(all(target_os = "macos", not(coverage)))]
@@ -60,8 +67,10 @@ pub use casa_numerics::cell_noise::{MetalNoiseRow, MetalNoiseTerm};
 #[cfg(not(all(target_os = "macos", not(coverage))))]
 pub use unavailable::{
     CommandToken, DeviceKernels, DirectFillScratch, DirectFillWork, DirectRingFiller, DirectSlice,
-    MetalBackend, MetalTuning, ParallelFor, uv_tile_order_max_bytes,
+    MetalBackend, MetalTuning, MetalWStacker, ParallelFor, uv_tile_order_max_bytes,
 };
+#[cfg(all(target_os = "macos", not(coverage)))]
+pub use wstack::MetalWStacker;
 
 /// Ring slots of one backend: the host prepares one while the device runs
 /// the others. Twice the sub-blocks of one apply ([`SPLIT`]), so that an

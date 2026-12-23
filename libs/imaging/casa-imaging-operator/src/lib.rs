@@ -64,6 +64,7 @@ mod spheroidal;
 mod spheroidal_svd;
 mod weighting;
 mod wplanes;
+mod wstack;
 
 pub use accumulator::{
     AccumulatorLayout, DeferredWork, DeviceCells, GridAccumulator, GridDomain, GridPrecision,
@@ -90,10 +91,10 @@ pub use convolution::{
 pub use cpu::CpuBackend;
 pub use device::{
     DEVICE_STAGE_TIMING, DeviceAccounting, DeviceCapabilities, DeviceDriver, DeviceGridBackend,
-    DeviceKernelStore, DeviceNoiseRow, DeviceNoiseTerm, DeviceTuning, DirectFillSlice,
-    DirectFillWork, DirectRingLease, LinearCubePair, NoDeviceBackend, NoDeviceCommandToken,
-    NoDeviceDirectLease, NoDeviceDirectScratch, NoDeviceDirectSlice, NoDeviceDriver,
-    NoDeviceKernels, ParallelFor, SvdMemoryCaps,
+    DeviceKernelStore, DeviceNoiseRow, DeviceNoiseTerm, DeviceTuning, DeviceWStacker,
+    DirectFillSlice, DirectFillWork, DirectRingLease, LinearCubePair, NoDeviceBackend,
+    NoDeviceCommandToken, NoDeviceDirectLease, NoDeviceDirectScratch, NoDeviceDirectSlice,
+    NoDeviceDriver, NoDeviceKernels, ParallelFor, SvdMemoryCaps,
 };
 pub use edge::{CellBox, Reach, clipped_kernel_sum};
 pub use error::{DeviceFailure, OperatorError};
@@ -124,6 +125,14 @@ pub use weighting::{
     RobustFactors, Taper, WeightingGeneration, build_density_grid,
 };
 pub use wplanes::{MAX_W_PLANES, WPlaneCount, WPlanes};
+pub use wstack::{
+    CpuWStacker, EsKernel, MAX_SAMPLES_PER_TILE_WORK, MAX_W_UV, MAX_W_W, ORIG_INDEX_MASK, TileSpan,
+    UV_FRAC_SCALE, W_FLIPPED_BIT, WAdmitRule, WSTACK_MIN_FRESNEL_TURNS, WSTACK_MIN_GRID_SIDE,
+    WSTACK_TILE_SIDE, WStackBucket, WStackConfig, WStackCpuFft, WStackExtraPol, WStackPlan,
+    WStackSample, WStackSampleStore, WStackStoreBuilder, accumulate_normal_images,
+    expand_model_to_grid_pols_f32, finalize_normal_images, finalize_normal_images_f32,
+    image_min_n_minus_1, should_use_wstack,
+};
 
 /// The C heap FFTW keeps for the plans the process caches
 /// ([`casa_fft::PLAN_CACHE_BYTES`]), which every transform of the operator

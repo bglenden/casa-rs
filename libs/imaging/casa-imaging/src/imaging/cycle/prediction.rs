@@ -45,6 +45,9 @@ pub(super) fn write_corrected(run: &mut Run<'_>) -> Result<u64, ImagingError> {
 /// can change the observation. The same reservation covers the corrected
 /// traversal, whose source and writer are a subset of this demand.
 pub(super) fn admit_model(run: &Run<'_>) -> Result<Admitted<PassPlan>, ImagingError> {
+    if run.wstack.is_some() {
+        return super::wstack::admit_predict(run);
+    }
     let team = run.teams.streaming();
     let layout = run.source.maximum_block_layout();
     let shape = layout.shape;
@@ -82,6 +85,15 @@ pub(super) fn write_model(
     let writer = target
         .begin_prediction(run.problem.visibility_transform())
         .map_err(|error| ImagingError::Pass(PassError::VisibilityWrite(error)))?;
+    if run.wstack.is_some() {
+        return super::wstack::write_prediction_stream(
+            run,
+            model,
+            writer,
+            SampleContent::Prediction,
+            false,
+        );
+    }
     write_prediction_stream(run, model, writer, SampleContent::Prediction)
 }
 
@@ -105,6 +117,9 @@ pub(super) fn write_tuned(
     } else {
         SampleContent::Prediction
     };
+    if run.wstack.is_some() {
+        return super::wstack::write_prediction_stream(run, model, writer, content, true);
+    }
     write_prediction_stream(run, model, writer, content)
 }
 
