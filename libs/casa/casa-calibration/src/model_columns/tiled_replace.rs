@@ -234,6 +234,7 @@ pub(super) fn try_patch_replace_holding(
                     {
                         return Ok(false);
                     }
+                    lock.record_write();
                 }
                 if write_model {
                     let constant = match model_constant {
@@ -272,6 +273,7 @@ pub(super) fn try_patch_replace_holding(
                     if !patched {
                         return Ok(false);
                     }
+                    lock.record_write();
                 }
                 pos = end;
             }

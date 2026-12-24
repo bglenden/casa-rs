@@ -631,3 +631,157 @@ pub(super) fn required_scalar_column_values_from_optional_scalars(
         ))),
     }
 }
+
+pub(super) fn fill_required_scalar_destination_from_optional_scalars(
+    destination: &mut RequiredScalarColumnDestination<'_>,
+    values: &[Option<ScalarValue>],
+) -> Result<(), TableError> {
+    let column = destination.column().to_string();
+    match destination.values_mut() {
+        RequiredScalarColumnValuesMut::Bool(out) => {
+            out.clear();
+            out.reserve(values.len());
+            for (row, value) in values.iter().enumerate() {
+                match value {
+                    Some(ScalarValue::Bool(v)) => out.push(*v),
+                    _ => {
+                        return Err(TableError::Storage(format!(
+                            "required scalar column {column} row {row} is not Bool"
+                        )));
+                    }
+                }
+            }
+        }
+        RequiredScalarColumnValuesMut::Int32(out) => {
+            out.clear();
+            out.reserve(values.len());
+            for (row, value) in values.iter().enumerate() {
+                match value {
+                    Some(ScalarValue::Int32(v)) => out.push(*v),
+                    _ => {
+                        return Err(TableError::Storage(format!(
+                            "required scalar column {column} row {row} is not Int32"
+                        )));
+                    }
+                }
+            }
+        }
+        RequiredScalarColumnValuesMut::Float32(out) => {
+            out.clear();
+            out.reserve(values.len());
+            for (row, value) in values.iter().enumerate() {
+                match value {
+                    Some(ScalarValue::Float32(v)) => out.push(*v),
+                    _ => {
+                        return Err(TableError::Storage(format!(
+                            "required scalar column {column} row {row} is not Float32"
+                        )));
+                    }
+                }
+            }
+        }
+        RequiredScalarColumnValuesMut::Float64(out) => {
+            out.clear();
+            out.reserve(values.len());
+            for (row, value) in values.iter().enumerate() {
+                match value {
+                    Some(ScalarValue::Float64(v)) => out.push(*v),
+                    _ => {
+                        return Err(TableError::Storage(format!(
+                            "required scalar column {column} row {row} is not Float64"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod required_scalar_into_tests {
+    use super::*;
+    use crate::{ColumnSchema, TableOptions, TableSchema};
+    use casa_core::{PrimitiveType, RecordField, RecordValue};
+
+    #[test]
+    fn required_scalar_columns_for_rows_into_handles_loaded_and_edited_tables() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("loaded_scalar.tab");
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("ANTENNA1", PrimitiveType::Int32),
+            ColumnSchema::scalar("TIME", PrimitiveType::Float64),
+            ColumnSchema::scalar("FLAG_ROW", PrimitiveType::Bool),
+        ])
+        .expect("schema");
+        let mut table = Table::with_schema(schema);
+        for row in 0..4 {
+            table
+                .add_row(RecordValue::new(vec![
+                    RecordField::new("ANTENNA1", Value::Scalar(ScalarValue::Int32(row))),
+                    RecordField::new(
+                        "TIME",
+                        Value::Scalar(ScalarValue::Float64(10.0 + f64::from(row))),
+                    ),
+                    RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(row % 2 == 1))),
+                ]))
+                .expect("add row");
+        }
+        // In-memory table (lazy_rows is None)
+        let mut ant = Vec::new();
+        let mut times = Vec::new();
+        let mut flags = Vec::new();
+        table
+            .required_scalar_columns_for_rows_into(
+                &[1, 3],
+                &mut [
+                    RequiredScalarColumnDestination::new(
+                        "ANTENNA1",
+                        RequiredScalarColumnValuesMut::Int32(&mut ant),
+                    ),
+                    RequiredScalarColumnDestination::new(
+                        "TIME",
+                        RequiredScalarColumnValuesMut::Float64(&mut times),
+                    ),
+                    RequiredScalarColumnDestination::new(
+                        "FLAG_ROW",
+                        RequiredScalarColumnValuesMut::Bool(&mut flags),
+                    ),
+                ],
+            )
+            .expect("in-memory reusable fill");
+        assert_eq!(ant, vec![1, 3]);
+        assert_eq!(times, vec![11.0, 13.0]);
+        assert_eq!(flags, vec![true, true]);
+
+        // Persisted disk table after rows() populates loaded_rows (as TaQL selection does)
+        table.save(TableOptions::new(&path)).expect("save");
+        let mut reopened = Table::open(TableOptions::new(&path)).expect("open");
+        let _ = reopened.rows().expect("load rows");
+        reopened
+            .set_cell(2, "ANTENNA1", Value::Scalar(ScalarValue::Int32(42)))
+            .expect("edit cell");
+        reopened
+            .required_scalar_columns_for_rows_into(
+                &[0, 2],
+                &mut [
+                    RequiredScalarColumnDestination::new(
+                        "ANTENNA1",
+                        RequiredScalarColumnValuesMut::Int32(&mut ant),
+                    ),
+                    RequiredScalarColumnDestination::new(
+                        "TIME",
+                        RequiredScalarColumnValuesMut::Float64(&mut times),
+                    ),
+                    RequiredScalarColumnDestination::new(
+                        "FLAG_ROW",
+                        RequiredScalarColumnValuesMut::Bool(&mut flags),
+                    ),
+                ],
+            )
+            .expect("loaded-rows reusable fill");
+        assert_eq!(ant, vec![0, 42]);
+        assert_eq!(times, vec![10.0, 12.0]);
+        assert_eq!(flags, vec![false, false]);
+    }
+}

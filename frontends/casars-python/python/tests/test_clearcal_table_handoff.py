@@ -314,3 +314,20 @@ def test_clearcal_preserves_a_user_lock(native_dataset, tmp_path):
         assert table.colnames() == columns
     finally:
         assert table.done()
+
+
+def test_clearcal_partial_tiled_patch_updates_open_table_handle(native_dataset):
+    tasks.clearcal(str(native_dataset))
+    table = tools.table()
+    assert table.open(str(native_dataset), nomodify=False)
+    try:
+        original = table.getcol("CORRECTED_DATA")
+        sentinel = original + (1.0 + 2.0j)
+        assert table.putcol("CORRECTED_DATA", sentinel)
+        np.testing.assert_array_equal(table.getcol("CORRECTED_DATA"), sentinel)
+        assert tasks.clearcal(str(native_dataset), field="0") is None
+        updated = table.getcol("CORRECTED_DATA")
+        fields = table.getcol("FIELD_ID")
+        np.testing.assert_array_equal(updated[:, :, fields == 0], original[:, :, fields == 0])
+    finally:
+        assert table.done()
