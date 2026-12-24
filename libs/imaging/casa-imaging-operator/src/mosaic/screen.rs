@@ -19,13 +19,15 @@ use crate::fft::PlaneFft;
 const SUPPORT_CUT_LEVEL: f32 = 2.5e-2;
 /// `HetArrayConvFunc::interpLanczos`: the Lanczos window order.
 pub(super) const LANCZOS_A: i64 = 3;
-/// Sky-beam amplitude floor (relative to peak) over which trimmed imaging
-/// convolution-function support enforces [`IMAGING_BEAM_NRMS_TOLERANCE`].
-const IMAGING_PB_MIN: f64 = 0.2;
-/// Maximum allowed relative error (both pointing-centre DC gain and NRMS over
-/// the primary beam down to [`IMAGING_PB_MIN`]) when trimming an imaging
-/// kernel's support below the weight plane's support.
-const IMAGING_BEAM_NRMS_TOLERANCE: f64 = 1.0e-3;
+/// Maximum allowed full-sky primary-beam error (both exact Parseval L2 NRMS
+/// and worst-case pointwise L1 tap spillover relative to the pointing-centre
+/// DC gain) when trimming an imaging kernel's support below the weight plane's
+/// support.
+///
+/// Kept at `1e-6` so trimmed imaging CFs preserve `<= 1e-6` PSF and dirty
+/// parity against CASA and avoid CLEAN/self-calibration divergence on ALMA
+/// mosaics (e.g., IRAS 16293 Band 9 `imsize=720`, Antennae South `imsize=750`).
+const IMAGING_BEAM_NRMS_TOLERANCE: f64 = 1.0e-6;
 
 /// The quarter-cropped imaging and weight lattices of one pair at one
 /// frequency, `side × side`, x fastest, origin at `side/2`.
@@ -306,81 +308,94 @@ pub(super) fn max_imaging_half_support(crop: usize, window_support: usize) -> us
     }
 }
 
-/// Find the smallest symmetric half-support `h <= max_h` for a grid-sampled
-/// imaging kernel (`plane`, side `side`, centre `side / 2`) whose inverse FFT
-/// agrees with the `max_h` reference beam to within
-/// [`IMAGING_BEAM_NRMS_TOLERANCE`] both at the pointing centre (relative sum)
-/// and in NRMS across all pixels at or above [`IMAGING_PB_MIN`] of the peak.
+/// Find the smallest symmetric half-support `h <= max_h` from per-ring L2 and
+/// L1 tap norms (`ring_l2[r]`, `ring_l1[r]` for Chebyshev radius `r` in
+/// `0..=max_h`) whose full-sky primary beam agrees with the `max_h` reference
+/// to within [`IMAGING_BEAM_NRMS_TOLERANCE`]:
 ///
-/// Walks downward from `max_h` and stops at the first candidate exceeding the
-/// tolerance so oscillatory Gibbs ringing cannot cause premature truncation.
-/// `ref_buf` and `work_buf` must each have length `side * side`.
-pub(super) fn trim_imaging_support(
-    plane: &[Complex32],
-    side: usize,
-    max_h: usize,
-    fft: &mut PlaneFft<f64>,
-    ref_buf: &mut [Complex64],
-    work_buf: &mut [Complex64],
-) -> Result<usize, OperatorError> {
-    if max_h <= 1 || side < 2 * max_h + 1 {
-        return Ok(max_h);
+/// - Exact full-sky NRMS via Parseval's theorem:
+///   `sqrt(sum_{r > h} ring_l2[r] / sum_{r <= max_h} ring_l2[r]) <= tol`.
+/// - Worst-case full-sky pointwise beam error (and pointing-centre DC gain)
+///   via the triangle inequality without opposite-sign ring cancellation:
+///   `sum_{r > h} ring_l1[r] / ref_sum <= tol`.
+/// - When `lanczos_halo` is `true` (pre-resampling `HetArrayConvFunc` lattice),
+///   includes the Lanczos-3 half-cell spillover from the three kept boundary
+///   rings (`h`, `h - 1`, `h - 2`) into ring `h + 1`.
+pub(super) fn trim_ring_support(
+    ring_l2: &[f64],
+    ring_l1: &[f64],
+    ref_sum: f64,
+    lanczos_halo: bool,
+) -> usize {
+    let max_h = ring_l2.len().saturating_sub(1);
+    if max_h <= 1 || !ref_sum.is_finite() || ref_sum <= 0.0 {
+        return max_h;
     }
-    let centre = side / 2;
-    fill_square(ref_buf, plane, side, centre, max_h);
-    let ref_sum = block_sum_re(plane, side, max_h);
-    if !ref_sum.is_finite() || ref_sum <= 0.0 {
-        return Ok(max_h);
-    }
-    fft.transform(ref_buf, true)?;
-    let peak = ref_buf
-        .iter()
-        .map(|value| value.norm())
-        .fold(0.0_f64, f64::max);
-    let threshold = IMAGING_PB_MIN * peak;
-    if !threshold.is_finite() || threshold <= 0.0 {
-        return Ok(max_h);
+    let total_l2: f64 = ring_l2.iter().sum();
+    if !total_l2.is_finite() || total_l2 <= 0.0 {
+        return max_h;
     }
     let tol2 = IMAGING_BEAM_NRMS_TOLERANCE * IMAGING_BEAM_NRMS_TOLERANCE;
+    let (mut outer_l2, mut outer_l1) = (0.0_f64, 0.0_f64);
     let mut kept = max_h;
     for candidate in (1..max_h).rev() {
-        let sum = block_sum_re(plane, side, candidate);
-        if (sum - ref_sum).abs() > IMAGING_BEAM_NRMS_TOLERANCE * ref_sum {
+        let dropped = candidate + 1;
+        outer_l2 += ring_l2[dropped];
+        outer_l1 += ring_l1[dropped];
+        if outer_l2 > tol2 * total_l2 {
             break;
         }
-        fill_square(work_buf, plane, side, centre, candidate);
-        fft.transform(work_buf, true)?;
-        let (mut err2, mut ref2) = (0.0_f64, 0.0_f64);
-        for (reference, trial) in ref_buf.iter().zip(work_buf.iter()) {
-            if reference.norm() >= threshold {
-                err2 += (reference - trial).norm_sqr();
-                ref2 += reference.norm_sqr();
+        let mut bound_l1 = outer_l1;
+        if lanczos_halo {
+            // Lanczos-3 at half-cell fine offset ±0.5 leaks energy from rings
+            // `candidate`, `candidate - 1`, `candidate - 2` into `candidate + 1`
+            // with peak weights |L3(0.5)| ≈ 0.608, |L3(1.5)| ≈ 0.135, |L3(2.5)| ≈ 0.024.
+            const L3_HALO: [f64; 3] = [0.65, 0.15, 0.03];
+            for (d, &w) in L3_HALO.iter().enumerate() {
+                if let Some(r) = candidate.checked_sub(d) {
+                    bound_l1 += w * ring_l1[r];
+                }
             }
         }
-        if ref2 == 0.0 || err2 > tol2 * ref2 {
+        if bound_l1 > IMAGING_BEAM_NRMS_TOLERANCE * ref_sum {
             break;
         }
         kept = candidate;
     }
-    Ok(kept)
+    kept
 }
 
-/// Copy `plane` within `[-half, +half]²` of `centre` into `dst`, zeroing elsewhere.
-fn fill_square(
-    dst: &mut [Complex64],
+/// Find the smallest symmetric half-support `h <= max_h` for a grid-sampled
+/// imaging kernel (`plane`, side `side`, centre `side / 2`) satisfying
+/// [`trim_ring_support`].
+pub(super) fn trim_imaging_support(
     plane: &[Complex32],
     side: usize,
-    centre: usize,
-    half: usize,
-) {
-    dst.fill(Complex64::default());
-    for y in centre - half..=centre + half {
+    max_h: usize,
+    lanczos_halo: bool,
+) -> usize {
+    if max_h <= 1 || side < 2 * max_h + 1 {
+        return max_h;
+    }
+    let centre = side / 2;
+    let mut ring_l2 = vec![0.0_f64; max_h + 1];
+    let mut ring_l1 = vec![0.0_f64; max_h + 1];
+    let mut ref_sum = 0.0_f64;
+    for y in centre - max_h..=centre + max_h {
+        let dy = y.abs_diff(centre);
         let row = y * side;
-        for x in centre - half..=centre + half {
+        for x in centre - max_h..=centre + max_h {
+            let r = dy.max(x.abs_diff(centre));
             let value = plane[row + x];
-            dst[row + x] = Complex64::new(f64::from(value.re), f64::from(value.im));
+            let re = f64::from(value.re);
+            let im = f64::from(value.im);
+            let n2 = re * re + im * im;
+            ring_l2[r] += n2;
+            ring_l1[r] += n2.sqrt();
+            ref_sum += re;
         }
     }
+    trim_ring_support(&ring_l2, &ring_l1, ref_sum, lanczos_halo)
 }
 
 /// `supportAndNormalizeLatt`'s normalisation over `support`,
@@ -758,7 +773,28 @@ mod tests {
         let g_64 = make_geom(64, 2.0e-5_f64.to_degrees() * 3600.0);
         let g_evla64 = make_geom(64, 20.0);
         let g_alma_big = make_geom(512, 1.0);
+        let g_iras = make_geom(720, 0.028);
+        let g_ant_n = make_geom(500, 0.13);
+        let g_ant_s = make_geom(750, 0.13);
         vec![
+            (
+                "iras16293_720_0.028as_687.5GHz_12m",
+                g_iras.clone(),
+                687.5e9,
+                vec![AiryDish::casa_alma(12.0, &g_iras).into()],
+            ),
+            (
+                "antennae_north_500_0.13as_343.91GHz_12m",
+                g_ant_n.clone(),
+                343.91e9,
+                vec![AiryDish::casa_alma(12.0, &g_ant_n).into()],
+            ),
+            (
+                "antennae_south_750_0.13as_343.91GHz_12m",
+                g_ant_s.clone(),
+                343.91e9,
+                vec![AiryDish::casa_alma(12.0, &g_ant_s).into()],
+            ),
             (
                 "sunspot_512_0.4as_248GHz_12m",
                 g_sunspot.clone(),
@@ -981,14 +1017,24 @@ mod tests {
             }
             (e2 / r2).sqrt()
         };
+        let nrms_all = |a: &[f32], b: &[f32]| {
+            let (mut e2, mut r2) = (0.0_f64, 0.0_f64);
+            for (&av, &bv) in a.iter().zip(b) {
+                e2 += (f64::from(av) - f64::from(bv)).powi(2);
+                r2 += f64::from(bv).powi(2);
+            }
+            (e2 / r2).sqrt()
+        };
         let dirty_pb = nrms_pb(&dirty_t, &dirty_f);
         let psf_pb = nrms_pb(&psf_t, &psf_f);
+        let dirty_all = nrms_all(&dirty_t, &dirty_f);
+        let psf_all = nrms_all(&psf_t, &psf_f);
         assert_eq!(sw_t, sw_f, "{name}: sumwt identical");
         assert_eq!(wt_t, wt_f, "{name}: weight image bitwise identical");
-        assert!(pred_nrms <= 1.0e-3, "{name}: predict nrms={pred_nrms}");
+        assert!(pred_nrms <= 1.0e-6, "{name}: predict nrms={pred_nrms}");
         assert!(
-            dirty_pb <= 1.0e-3 && psf_pb <= 1.0e-3,
-            "{name}: dirty_pb={dirty_pb:.3e} psf_pb={psf_pb:.3e} pred={pred_nrms:.3e}"
+            dirty_pb <= 1.0e-6 && psf_pb <= 1.0e-6 && dirty_all <= 1.0e-6 && psf_all <= 1.0e-6,
+            "{name}: dirty_pb={dirty_pb:.3e} psf_pb={psf_pb:.3e} dirty_all={dirty_all:.3e} psf_all={psf_all:.3e} pred={pred_nrms:.3e}"
         );
     }
 
@@ -1020,6 +1066,7 @@ mod tests {
             let lattice = screens_trimmed.lattice;
             let win_sup = screens_trimmed.window_support[0];
             let crop = screens_trimmed.crop(win_sup);
+            let max_h = max_imaging_half_support(crop, win_sup);
             let pair_info: Vec<usize> = screens_trimmed
                 .screened
                 .iter()
@@ -1035,6 +1082,27 @@ mod tests {
                     None,
                 )
                 .expect("full finish_pair");
+                // Every tap outside `[-max_h, +max_h]²` across all 121 fine
+                // offsets is identically zero from Lanczos-3 edge zeroing.
+                let full_side = 2 * win_sup + 1;
+                let border = win_sup - max_h;
+                for tile in cells.imaging.data().chunks_exact(full_side * full_side) {
+                    for y in 0..full_side {
+                        for x in 0..full_side {
+                            if x < border
+                                || x >= full_side - border
+                                || y < border
+                                || y >= full_side - border
+                            {
+                                assert_eq!(
+                                    tile[y * full_side + x],
+                                    Complex32::default(),
+                                    "{name}: non-zero tap outside max_h={max_h} at ({x},{y})"
+                                );
+                            }
+                        }
+                    }
+                }
                 full_imaging.push(cells.imaging);
                 full_weight.push(cells.weight);
             }
@@ -1065,6 +1133,11 @@ mod tests {
                     [win_sup as u16; 2]
                 );
                 assert!(isup <= win_sup);
+                // Lanczos zero-border trimming always drops the outer zero ring
+                // (`win_sup - 1`) without sacrificing accuracy on CASA Airy/EVLA beams.
+                if win_sup > max_h {
+                    assert!(isup <= max_h, "{name}: isup={isup} > max_h={max_h}");
+                }
             }
             assert_operator_matches_full_box(
                 name,
@@ -1075,5 +1148,36 @@ mod tests {
                 (pairs, win_sup),
             );
         }
+    }
+
+    #[test]
+    fn trim_imaging_support_trims_negligible_tails_and_preserves_ringing_taps() {
+        let side = 32;
+        let centre = side / 2;
+        let max_h = 10;
+        let make_gaussian = |sigma: f64| {
+            (0..side * side)
+                .map(|idx| {
+                    let dx = (idx % side) as f64 - centre as f64;
+                    let dy = (idx / side) as f64 - centre as f64;
+                    Complex32::new(
+                        (-(dx * dx + dy * dy) / (2.0 * sigma * sigma)).exp() as f32,
+                        0.0,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        // Rapidly decaying Gaussian: outer rings < 1e-6 are trimmed cleanly.
+        let narrow = make_gaussian(1.0);
+        let h_narrow = trim_imaging_support(&narrow, side, max_h, true);
+        assert!(h_narrow < max_h, "narrow gaussian should trim: {h_narrow}");
+        let h_no_halo = trim_imaging_support(&narrow, side, max_h, false);
+        assert!(
+            h_no_halo <= h_narrow,
+            "Lanczos halo bound must be at least as conservative: {h_no_halo} vs {h_narrow}"
+        );
+        // Wide Gaussian whose ring 10 carries > 1e-4 energy must not trim.
+        let wide = make_gaussian(2.5);
+        assert_eq!(trim_imaging_support(&wide, side, max_h, true), max_h);
     }
 }

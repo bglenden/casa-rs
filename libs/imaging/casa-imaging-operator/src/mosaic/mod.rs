@@ -10,10 +10,9 @@
 //! weight plane, normalised over the weight support, cropped again and
 //! Lanczos resampled to ten fine offsets per cell. Weight cells keep the
 //! widest pair's weight support (`max(convSupportPlanes_p)`), while imaging
-//! and conjugate cells trim their outer near-zero taps to the smallest
-//! symmetric support whose primary beam stays within 0.001 relative error at
-//! the pointing centre and in NRMS down to 20% of the beam peak. The pointing
-//! enters only through the per-row phase gradient
+//! cells drop the identically-zero Lanczos-3 border ring and trim any outer
+//! rings whose full-sky beam NRMS and Lanczos-3 L1 spillover stay within
+//! `1e-6`. The pointing enters only through the per-row phase gradient
 //! ([`ConvolutionFunctionSet::pointing_ramp`]).
 //!
 //! A dish class's voltage pattern is a [`PrimaryBeam`]: the annular Airy
@@ -494,11 +493,12 @@ impl MosaicPb {
                 + layout.cells.len() * (size_of::<ScreenedPair>() + size_of::<usize>()));
         let products = 2 * conv * (conv * size_of::<Complex32>() + size_of::<f32>());
         let tables = dishes.len() * (BeamPattern::BYTES as usize + size_of::<(BeamPattern, f64)>());
+        let trim_scratch = (lattice + 1) * 2 * size_of::<f64>();
         Ok(
-            (tables + conv * conv * size_of::<Complex64>() + products + lattices) as u64
+            (tables + conv * conv * size_of::<Complex64>() + products + lattices + trim_scratch)
+                as u64
                 + frequency_cell_bytes(&layout.cells)
                 + casa_fft::planning_bytes::<f64>(conv * conv)
-                + casa_fft::planning_bytes::<f64>(lattice * lattice)
                 + MuellerRouting::MAXIMUM_BYTES,
         )
     }
@@ -715,11 +715,9 @@ impl MosaicPb {
             }
         }
         // Trim each pair's imaging half-support against its highest-frequency
-        // lattice, reusing `screen` (`16 * lattice² >= 2 * lattice²`) with no
-        // extra image buffer allocation.
-        let mut inv_fft = PlaneFft::<f64>::new([lattice, lattice], true)?;
-        let (ref_buf, rest) = screen.split_at_mut(lattice * lattice);
-        let work_buf = &mut rest[..lattice * lattice];
+        // lattice, dropping only the identically-zero Lanczos-3 border ring
+        // (`max_h`) and any outer rings strictly within `1e-6` Parseval L2 and
+        // Lanczos-3 L1 spillover.
         for pair in &mut screened {
             let win_support = window_support[pair.window_index];
             let crop = (2 * (win_support + 2)).min(lattice);
@@ -731,14 +729,7 @@ impl MosaicPb {
                 .max_by(|a, b| a.1.total_cmp(b.1))
                 .expect("a window has a cell")
                 .0;
-            let mut imaging_support = trim_imaging_support(
-                &widest.imaging,
-                lattice,
-                max_h,
-                &mut inv_fft,
-                ref_buf,
-                work_buf,
-            )?;
+            let mut imaging_support = trim_imaging_support(&widest.imaging, lattice, max_h, true);
             let largest = window_max_ratio[pair.window_index];
             if largest.is_finite() {
                 let conjugate = (imaging_support as f64 * largest.sqrt() / 2.0) as usize * 2;

@@ -5,7 +5,7 @@ use super::{
     MosaicPb, MosaicRules, MosaicWindow,
     cells::FrequencyCells,
     frequency_cell_bytes,
-    screen::{PairLattices, trim_imaging_support},
+    screen::{PairLattices, trim_ring_support},
 };
 use crate::convolution::{DenseCell, ImageCorrection, MuellerRouting};
 use crate::dense::{OversampledPlane, dense_cell, dense_cell_bytes};
@@ -14,7 +14,7 @@ use crate::fft::PlaneFft;
 use crate::geometry::{CellLocation, next_larger_even_composite};
 use crate::{GridGeometry, PolarizationRouting};
 use casa_numerics::PrimaryBeam;
-use num_complex::{Complex32, Complex64};
+use num_complex::Complex32;
 
 struct Layout {
     side: usize,
@@ -115,20 +115,13 @@ impl MosaicPb {
     ) -> Result<u64, OperatorError> {
         let layout = Layout::new(geometry, windows, rules)?;
         let pixels = layout.side * layout.side;
-        // Upper bound on the `trim_imaging_support` scratch FFT when trimming
-        // the imaging cell below the weight support (`crop / sampling` grid).
-        let max_trim_side = (2 * (layout.crop / usize::from(layout.sampling)) + 2)
-            .next_power_of_two()
-            .max(64);
-        let trim_pixels = max_trim_side * max_trim_side;
+        let max_ring_len = layout.crop / usize::from(layout.sampling) + 1;
         Ok((pixels * size_of::<Complex32>()
             + (layout.cells + 2) * 2 * layout.crop * layout.crop * size_of::<Complex32>()
             + layout.windows.len() * (size_of::<Vec<PairLattices>>() + 2 * size_of::<usize>())
             + layout.cells * size_of::<PairLattices>()
-            + trim_pixels * (size_of::<Complex32>() + 2 * size_of::<Complex64>()))
-            as u64
+            + 2 * max_ring_len * size_of::<f64>()) as u64
             + casa_fft::planning_bytes::<f32>(pixels)
-            + casa_fft::planning_bytes::<f64>(trim_pixels)
             + casa_numerics::BeamPattern::BYTES
             + frequency_cell_bytes(&layout.windows)
             + MuellerRouting::MAXIMUM_BYTES)
@@ -301,7 +294,7 @@ impl MosaicPb {
                 layout.crop,
                 layout.sampling,
                 weight_half,
-            )?);
+            ));
             planes.push(lattices);
         }
         Ok(SimpleMosaicScreens {
@@ -430,14 +423,15 @@ fn scale_frequency(values: &[Complex32], side: usize, ratio: f64) -> Vec<Complex
     result
 }
 
-/// Trim a `SimplePBConvFunc` window's imaging half-support on its grid-stride
-/// centre taps using the same primary-beam criterion as `HetArrayConvFunc`.
+/// Trim a `SimplePBConvFunc` window's imaging half-support across every
+/// fine-offset tile of its oversampled plane using the same `1e-6` full-sky
+/// Parseval L2 and L1 criterion as `HetArrayConvFunc`.
 fn simple_imaging_support(
     plane: &[Complex32],
     crop_side: usize,
     sampling: u16,
     weight_half: usize,
-) -> Result<usize, OperatorError> {
+) -> usize {
     let step = usize::from(sampling);
     let fine_margin = usize::from(CellLocation::fine_centre(sampling));
     let max_h = crop_side
@@ -446,32 +440,44 @@ fn simple_imaging_support(
         .map_or(0, |mid| mid.saturating_sub(fine_margin) / step)
         .min(weight_half);
     if max_h <= 1 {
-        return Ok(weight_half);
+        return weight_half;
     }
-    let fft_side = (4 * max_h + 2).next_power_of_two().max(64);
-    let src_centre = crop_side / 2;
-    let dst_centre = fft_side / 2;
-    let mut grid = vec![Complex32::default(); fft_side * fft_side];
-    for ky in -(max_h as isize)..=max_h as isize {
-        let sy = (src_centre as isize + ky * step as isize) as usize;
-        let dy = (dst_centre as isize + ky) as usize;
-        for kx in -(max_h as isize)..=max_h as isize {
-            let sx = (src_centre as isize + kx * step as isize) as usize;
-            let dx = (dst_centre as isize + kx) as usize;
-            grid[dy * fft_side + dx] = plane[sy * crop_side + sx];
+    let centre = (crop_side / 2) as isize;
+    let rows = CellLocation::fine_rows(sampling);
+    let half_off = i64::from(CellLocation::fine_centre(sampling));
+    let mut ring_l2 = vec![0.0_f64; max_h + 1];
+    let mut ring_l1 = vec![0.0_f64; max_h + 1];
+    let mut kept = 1_usize;
+    for oy in 0..rows {
+        let off_y = (oy as i64 - half_off) as isize;
+        for ox in 0..rows {
+            let off_x = (ox as i64 - half_off) as isize;
+            ring_l2.fill(0.0);
+            ring_l1.fill(0.0);
+            let mut ref_sum = 0.0_f64;
+            for ky in -(max_h as isize)..=max_h as isize {
+                let sy = (centre + ky * step as isize + off_y) as usize;
+                let ay = ky.unsigned_abs();
+                let row = sy * crop_side;
+                for kx in -(max_h as isize)..=max_h as isize {
+                    let sx = (centre + kx * step as isize + off_x) as usize;
+                    let r = ay.max(kx.unsigned_abs());
+                    let value = plane[row + sx];
+                    let re = f64::from(value.re);
+                    let im = f64::from(value.im);
+                    let n2 = re * re + im * im;
+                    ring_l2[r] += n2;
+                    ring_l1[r] += n2.sqrt();
+                    ref_sum += re;
+                }
+            }
+            kept = kept.max(trim_ring_support(&ring_l2, &ring_l1, ref_sum, false));
+            if kept == max_h {
+                return max_h;
+            }
         }
     }
-    let mut fft = PlaneFft::<f64>::new([fft_side, fft_side], true)?;
-    let mut ref_buf = vec![Complex64::default(); fft_side * fft_side];
-    let mut work_buf = vec![Complex64::default(); fft_side * fft_side];
-    trim_imaging_support(
-        &grid,
-        fft_side,
-        max_h,
-        &mut fft,
-        &mut ref_buf,
-        &mut work_buf,
-    )
+    kept
 }
 
 fn find_support(
@@ -519,20 +525,23 @@ mod tests {
         let weight_half = 8_usize;
         let crop_side = 2 * (weight_half + 2) * step;
         let centre = crop_side / 2;
-        let mut plane = vec![Complex32::default(); crop_side * crop_side];
-        let sigma = 2.0_f64;
-        for y in 0..crop_side {
-            let dy = (y as f64 - centre as f64) / step as f64;
-            for x in 0..crop_side {
-                let dx = (x as f64 - centre as f64) / step as f64;
-                plane[y * crop_side + x] = Complex32::new(
-                    (-(dx * dx + dy * dy) / (2.0 * sigma * sigma)).exp() as f32,
-                    0.0,
-                );
+        let make_plane = |sigma: f64| {
+            let mut plane = vec![Complex32::default(); crop_side * crop_side];
+            for y in 0..crop_side {
+                let dy = (y as f64 - centre as f64) / step as f64;
+                for x in 0..crop_side {
+                    let dx = (x as f64 - centre as f64) / step as f64;
+                    plane[y * crop_side + x] = Complex32::new(
+                        (-(dx * dx + dy * dy) / (2.0 * sigma * sigma)).exp() as f32,
+                        0.0,
+                    );
+                }
             }
-        }
-        let trimmed =
-            simple_imaging_support(&plane, crop_side, sampling, weight_half).expect("trimmed");
-        assert!(trimmed >= 1 && trimmed < weight_half);
+            plane
+        };
+        let narrow = simple_imaging_support(&make_plane(1.0), crop_side, sampling, weight_half);
+        assert!(narrow >= 1 && narrow < weight_half, "narrow={narrow}");
+        let wide = simple_imaging_support(&make_plane(2.0), crop_side, sampling, weight_half);
+        assert_eq!(wide, weight_half, "outer ring > 1e-6 must not trim");
     }
 }
