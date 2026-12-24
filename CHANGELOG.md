@@ -2,6 +2,57 @@
 
 All notable high-level changes to `casa-rs` are summarized in this file.
 
+## Unreleased changes for 1.2
+
+Milestone 1.2 focuses on end-to-end performance, memory discipline, single-dish
+total-power unblocking, and scientific parity across all 27 executable CASA
+Guides.
+
+- **Tutorial suite performance & qualification (27/27 guides, 0 deferred, 0 fail).**
+  Across all 27 executable CASA Guides on Apple M4, total runtime dropped to
+  **3,584.41 s (59m 44s)** compared with **79,519.55 s (22.09 h)** for CASA
+  6.7.6-14 (**22.18× aggregate**, **16.19× median**), and **11.29× aggregate**
+  (**6.94× median**) faster than `casa-rs` 1.1 RC1 across the 26 paired guides,
+  with **0 swaps** and **282/282** verified non-blank native PNG plots. On a
+  constrained 24 GB Apple M2 Mac mini, the two heaviest VLA guides (`3C129` and
+  `3C75`) completed swap-free at **17.18×** and **13.46×** faster than CASA.
+  See the [1.2 comparison overview](docs/tutorial-parity/1.2.md) and
+  [full 27-guide comparison report](docs/tutorial-parity/artifacts/1.2/comparison.md).
+- **ALMA total-power single-dish unblocked (`alma_m100_band3_singledish`).**
+  Guide #27 moved from `Deferred` in 1.1 to full 9-Execution-Block parity
+  (#2841, #2861). Native `importasdm` now handles `asis`, `bdfflags`, and
+  `flagbackup` for total-power MSv2 imports and matches CASA's
+  `(time_ns / 86_400e9) * 86_400.0` integration timestamp rounding, reducing all
+  four final cube NRMS errors by more than 100× to `1.03e-5..2.00e-5` (`0` mask
+  diffs, `10/10` MSs, `19/19` caltables, `7/7` PNGs; **5.88×** faster than M4
+  CASA in the full sweep, **7.20×** quiet). See
+  [alma-m100-singledish.md](docs/tutorial-parity/alma-m100-singledish.md).
+- **Widefield W-stacking (`wgridder`) & Metal imaging.** Added an improved
+  W-stacking widefield engine with fused single-traversal streaming `savemodel`
+  (#2838, #2864, #2866), zero-atomic `bin_tile` full-Stokes Metal Spheroidal-7
+  kernels (#2837, #2863), deterministic `svd_hi` publishing (#2862), half-plane
+  full-Stokes IQUV FFTs, an explicit GPU backend lease seam (#2840, #2857), and
+  an exact `1e-6` Parseval/L1 mosaic convolution-function support bound (#2865).
+  `vla_3c129_pband_continuum` now runs in **749.65 s** on M4 (**40.43×** vs
+  CASA, **19.80×** vs 1.1 RC1) and **1,764.36 s** on 24 GB M2 (`0` spills),
+  while `vla_3c75_polarization` runs in **844.57 s** on M4 (**24.90×** vs CASA,
+  **9.49×** vs 1.1 RC1) and **1,562.73 s** on 24 GB M2.
+- **CPU, x86_64 SIMD, calibration, flagging, PlotMS, and MS I/O.** Added
+  `x86_64` AVX2+FMA gridding and degridding kernels (#2839, #2856), parallelized
+  flagging (`tfcrop`, `rflag`, `clip`, `manual`), calibration (`gaincal`,
+  `bandpass`, `applycal`, `sdcal`, `sdbaseline`), and PlotMS aggregation, and
+  eliminated redundant table reads and copies across `split`, `concat`,
+  `mstransform`, `uvcontsub`, and `statwt`.
+- **Scientific parity & offline operation.** Per-step MT-MFS residual refresh
+  (#2858) and the `4.0`-turn Fresnel W-stacking crossover (#2866) improved
+  `vla_g55_imaging` from `93/121` to `100/121` passing images against the
+  preserved CASA 6.7.6-14 oracle, while PSF/sumwt fixes improved
+  `vla_irc10216_spectral_line` from `15/45` to `25/45`. Added
+  `CASA_RS_VLA_ANTPOS_DIR` for fully offline VLA `gencal(caltype="antpos")`
+  execution (#2855, [install guide](docs/install.md#offline-vla-antenna-position-baseline-archive))
+  and consolidated the CASA Guide replay harness with `--casa-reference-root`
+  support (#2845, #2860).
+
 ## [1.1.0] — since [1.0.0](https://github.com/bglenden/casa-rs/releases/tag/v1.0.0)
 
 - The Python package adds 42 CASA tasks, 13 top-level tool classes and
