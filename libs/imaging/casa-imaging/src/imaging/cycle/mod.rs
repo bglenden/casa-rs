@@ -882,15 +882,25 @@ impl<'a> Run<'a> {
                     .is_some_and(ExistingProducts::residual_in_image_units)
         });
         let seeding = saved_seed.map_or(0, |_| self.seeding_bytes());
+        let besides = self.write_bytes(last) + seeding;
+        let writes = self.writes(last);
         let Admitted {
             value: plan,
             reservation: mut pass,
-        } = self.admit_pass(
-            ModeSet::DATA,
-            true,
-            self.write_bytes(last) + seeding,
-            self.writes(last),
-        )?;
+        } = match self.admit_pass(ModeSet::DATA, true, besides, writes) {
+            Ok(admitted) => admitted,
+            Err(ImagingError::Admission(_))
+                if self.metal_cache.is_some()
+                    || self
+                        .wstack
+                        .as_ref()
+                        .is_some_and(|ws| ws.state.store.is_some()) =>
+            {
+                self.drop_metal_cache();
+                self.admit_pass(ModeSet::DATA, true, besides, writes)?
+            }
+            Err(error) => return Err(error),
+        };
         if let Some(response) = saved_seed {
             let _seeding = pass.split(seeding);
             let start = self

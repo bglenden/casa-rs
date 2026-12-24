@@ -163,13 +163,21 @@ kept in git at the location above as a record, not a binding document.
     Single-domain continuum (`Constant` or `Taylor`) `gridder='wproject'`
     problems with Hermitian-closed polarization routing, padded grid side
     `>= 1024`, `wprojplanes != 1`, and Fresnel turn product
-    `w_max · (1 − n_min) > 2.0` dispatch to improved W-stacking
+    `w_max · (1 − n_min) > 4.0` dispatch to improved W-stacking
     (`casa_imaging_operator::wstack`: exponential-of-semicircle 1D kernels,
     3D Hermitian folding `w < 0 -> (-u, -v, -w)`, shifted midpoint
     `n_mid = 0.5 · (n_min + 1)`, exact `w`-dependent PSF, and exact CASA
     `WProjectFT::owp` `|w|` admission), keeping `ConvolutionFunctionSet` at
-    its exact four implementations and leaving small-`w`, small-grid, cube,
-    multi-domain, AW, and mosaic runs on the existing convolution path. GPU
+    its exact four implementations and leaving moderate-`w` (`<= 4.0` Fresnel
+    turns), small-grid, cube, multi-domain, AW, and mosaic runs on the existing
+    convolution path. Against exact `f64` 3D DFT, `WStack` achieves `~2e-4`
+    accuracy across the full image square (about `8×–245×` tighter than CASA
+    `WProjectFT`'s `convSampling = 4` / `1e-3`-truncated kernels at large
+    off-axis radii); keeping `w_max · (1 − n_min) <= 4.0` (`WPlanes`
+    half-support `<= ~25` cells, e.g. VLA G55 at `3.13` turns) on `WPlanes`
+    preserves CASA `WProjectFT` parity within `~3%` wall time while genuine
+    widefield runs (e.g. 3C129 at `20.8` turns) receive multi-x `WStack`
+    speedups and exact 3D DFT accuracy. GPU
     acceleration sits behind `DeviceWStacker` / `DeviceDriver::create_wstacker`
     / `DeviceAccounting::wstack_layer_bytes` in `casa-imaging-operator` so
     `casa-imaging-runtime` retains zero imports of `casa-imaging-metal`;
@@ -191,10 +199,18 @@ kept in git at the location above as a record, not a binding document.
       its exact `resident_bytes()` reservation across major cycles, evicted
       automatically if a minor cycle needs headroom or on the final pass).
       When `store_bytes + predicted_bytes + layer_bytes + ingest_scratch`
-      exceeds available memory (`ResourcePolicy` / `free_memory`),
-      `plan_wstack_residency` falls back cleanly to bounded
-      `StreamingChunks` of `M >= 65_536` samples, summing linear `NormalImages`
-      across chunks within budget. (Amended 2026-12-23, #2838.)
+      exceeds available memory (`ResourcePolicy` / `free_memory`, including
+      after optional cache eviction in minor cycles or `Run::refresh`),
+      `plan_wstack_residency` binary-searches the largest bounded
+      `StreamingChunks` size `M` whose exact `wstack_pass_owners` total fits
+      within budget, summing linear `NormalImages` across chunks. Uncached
+      final passes that write `savemodel='modelcolumn'` execute residual
+      gridding and block writeback inside a single `source.begin` traversal
+      (with `M >= min(max_samples, max(65_536, block_samples))`), charging
+      the chunk's bounded buffered blocks (`ceil(M / block_samples)`
+      `NativeBlock`s) and single-block output scratch via
+      `wstack_write_chunk_block_bytes` under `OwnerBytes::visibilities`.
+      (Amended 2026-12-23, #2838.)
 
 ### Metal ring-slot `bin_tile` scratch counting law (#2837 Wave 2)
 

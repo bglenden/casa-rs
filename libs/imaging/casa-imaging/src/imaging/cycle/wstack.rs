@@ -175,7 +175,7 @@ pub(super) fn admit_pass(
     modes: ModeSet,
     with_model: bool,
     besides: u64,
-    _writes: bool,
+    writes: bool,
 ) -> Result<Admitted<PassPlan>, ImagingError> {
     let ws = run.wstack.as_ref().expect("wstack active");
     let (image_reader, stitched_bytes_per_channel) = run.pass_image_bytes(modes);
@@ -184,8 +184,9 @@ pub(super) fn admit_pass(
     let precision = run.domains[0].operator.precision();
     let accounting = (run.backend == BackendChoice::Metal)
         .then_some(crate::default_device_driver() as &dyn DeviceAccounting);
-    let block = run.source.maximum_block();
+    let block_layout = run.source.maximum_block_layout();
     let store_reserved = ws.state.store.is_some() && ws.store_reservation.memory() > 0;
+    let writes_inline_blocks = !store_reserved && writes && with_model;
     let free = free_memory(&run.host, &run.policy).saturating_sub(besides);
 
     let residency = if store_reserved {
@@ -204,10 +205,11 @@ pub(super) fn admit_pass(
             free,
             modes,
             with_model,
+            writes_inline_blocks,
             precision,
             run.backend,
             accounting,
-            block,
+            block_layout,
             workers,
         )
     };
@@ -217,10 +219,11 @@ pub(super) fn admit_pass(
         store_reserved,
         modes,
         with_model,
+        writes_inline_blocks,
         precision,
         run.backend,
         accounting,
-        block,
+        block_layout,
         workers,
     );
     owners.scratch = owners.scratch.saturating_add(besides);
@@ -376,6 +379,7 @@ pub(super) fn write_prediction_stream(
     mut writer: VisibilityWriter<'_>,
     content: SampleContent,
     reuse_resident: bool,
+    planned_residency: Option<WStackResidency>,
 ) -> Result<u64, ImagingError> {
     let team = run.teams.streaming();
     let Chart { domain, window } = run.charts[0];
@@ -387,9 +391,9 @@ pub(super) fn write_prediction_stream(
     } else {
         None
     };
-    let chunk_samples = match ws.last_residency {
+    let chunk_samples = match planned_residency.unwrap_or(ws.last_residency) {
         WStackResidency::StreamingChunks { chunk_samples, .. } => chunk_samples,
-        WStackResidency::Resident { max_samples, .. } => max_samples.max(65_536),
+        WStackResidency::Resident { max_samples, .. } => max_samples.max(1),
     };
     let mut write_cb = |blk: &_, preds: &[_]| writer.write(blk, preds);
     let mut sink = VisibilitySink {

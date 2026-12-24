@@ -462,6 +462,41 @@ mod tests {
             !should_use_wstack(&small, Basis::Constant, &pol_i, Some(128), 6000.0, true),
             "small grids stay on WPlanes"
         );
+        // VLA G55 geometry: 1280^2 (padded 1536^2), cell=8", w_max=5080 lam ->
+        // w_max * delta_n ~ 3.13 <= 4.0 stays on WPlanes for exact CASA
+        // WProjectFT (convSampling=4 / 1e-3 truncation) parity.
+        let g55_cell_rad = (8.0 / 3600.0_f64).to_radians();
+        let g55 = GridGeometry::new(
+            ImageExtent {
+                shape: [1280, 1280],
+                increment_rad: [-g55_cell_rad, g55_cell_rad],
+                reference_pixel: [640, 640],
+            },
+            GridPadding::CasaComposite(PaddingFactor::TCLEAN),
+        )
+        .expect("g55 geometry");
+        assert!(
+            !should_use_wstack(&g55, Basis::Constant, &pol_i, None, 5080.0, true),
+            "G55 w_max*delta_n=3.13 (wprojplanes=-1) stays on WPlanes"
+        );
+        assert!(
+            !should_use_wstack(
+                &g55,
+                Basis::Taylor {
+                    terms: 2,
+                    reference_hz: 1.579e9,
+                },
+                &pol_i,
+                Some(132),
+                5080.0,
+                true,
+            ),
+            "G55 MTMFS w_max*delta_n=3.13 stays on WPlanes"
+        );
+        assert!(
+            should_use_wstack(&g55, Basis::Constant, &pol_i, None, 7000.0, true),
+            "same 1280^2 grid above 4.0 Fresnel turns (~4.31) dispatches to W-stacking"
+        );
         let wide = test_geometry(4860, 6.75);
         assert!(
             should_use_wstack(

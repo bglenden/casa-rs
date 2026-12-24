@@ -31,8 +31,10 @@ const DEFAULT_W_W: u32 = 6;
 pub const WSTACK_MIN_GRID_SIDE: usize = 1024;
 /// Minimum widefield Fresnel turn product `w_max · Δn` before `wproject`
 /// auto-dispatches to W-stacking (corresponds to `WPlanes` max half-support
-/// `> ~12` cells, where `WPlanes` exceeds `25×25` taps/sample).
-pub const WSTACK_MIN_FRESNEL_TURNS: f64 = 2.0;
+/// `> ~25` cells; below `4.0` turns, single-FFT `WPlanes` runs within a few
+/// percent of W-stacking wall time while matching CASA `WProjectFT`'s
+/// `convSampling = 4` / `1e-3`-truncated kernel behavior).
+pub const WSTACK_MIN_FRESNEL_TURNS: f64 = 4.0;
 
 /// Configuration for building a [`WStackPlan`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -535,8 +537,10 @@ pub fn image_min_n_minus_1(geometry: &GridGeometry) -> f64 {
 ///
 /// Selects W-stacking only for genuine widefield single-domain `Constant` /
 /// `Taylor` runs with Hermitian-closed polarization routing where `WPlanes`'
-/// Fresnel support exceeds `~12` cells (`grid_side >= 1024 && w_max · Δn > 2.0`),
-/// leaving small-`w` and small-grid `T0`/`T1` tests on exact `WPlanes`.
+/// Fresnel support exceeds `~25` cells (`grid_side >= 1024 && w_max · Δn > 4.0`),
+/// leaving moderate-`w` runs (matching CASA `WProjectFT`'s `convSampling = 4`
+/// / `1e-3`-truncated kernels at near-parity wall time) and small-grid `T0`/`T1`
+/// tests on exact `WPlanes`.
 #[must_use]
 pub fn should_use_wstack(
     geometry: &GridGeometry,
