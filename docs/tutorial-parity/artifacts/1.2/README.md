@@ -33,7 +33,7 @@ Verification: just docs-check
 - **27/27 executable CASA Guides passed** (`rc=0`, `0` task gaps, `0` PlotMS errors, `0` swaps, `282/282` non-blank native PNGs): **9 `Pass`, 9 `CASA bug`, 9 `Accepted diff`, 0 `Deferred`, 0 `Fail`**.
 - **All 27 paired guides aggregate runtime:** CASA 6.7.6-14 **`79,519.55 s`** (`22.09 h`) vs `casa-rs` 1.2 **`3,584.41 s`** (`59m 44s`) — **`22.18×` aggregate speedup**, **`16.19×` median per-guide speedup**.
 - **26 guides paired with 1.1 RC1:** `casa-rs` 1.1 RC1 `38,286.38 s` (`10.64 h`) → `casa-rs` 1.2 **`3,392.53 s`** (`56m 33s`) — **`11.29×` aggregate speedup vs 1.1 RC1** (**`6.94×` median**), **`23.11×` aggregate vs CASA** (**`16.35×` median**).
-- **7 Phase-1.1 guides (same-host Apple M4 CASA oracles):** CASA M4 `4,826.71 s` vs `casa-rs` 1.2 M4 **`548.38 s`** — **`8.80×` aggregate speedup** (**`6.52×` median**), **`288/399` images passing** (`+9` net vs 1.1 RC1).
+- **7 Phase-1.1 guides (same-host Apple M4 CASA oracles):** CASA M4 `4,826.71 s` vs `casa-rs` 1.2 M4 **`550.38 s`** — **`8.77×` aggregate speedup** (**`6.52×` median**), **`288/399` images passing** (`+9` net vs 1.1 RC1).
 - **Peak memory:** `14.70 GB` RSS / `19.50 GB` memory footprint (`vla_3c129_pband_continuum`), `0` swaps across all 27 runs.
 
 ## Reproduction Commands

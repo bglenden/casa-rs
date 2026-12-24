@@ -28,7 +28,7 @@ All 27 guides were executed **serially, one guide at a time** in standard headle
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **All 27/27 paired guides** | **79,519.55 s** (`22.09 h`) | – (`#8` deferred) | **3,584.41 s** (`59m 44s`) | **22.18×** | **16.19×** | – | – |
 | **26 guides paired with 1.1 RC1** | **78,390.62 s** (`21.78 h`) | **38,286.38 s** (`10.64 h`) | **3,392.53 s** (`56m 33s`) | **23.11×** | **16.35×** | **11.29×** | **6.94×** |
-| **7 Phase-1.1 guides (same-host M4 CASA oracles)** | **4,826.71 s** (`1.34 h`) | 2,596.48 s | **548.38 s** (`9m 08s`) | **8.77×** | **6.52×** | **4.73×** | **5.10×** |
+| **7 Phase-1.1 guides (same-host M4 CASA oracles)** | **4,826.71 s** (`1.34 h`) | 2,596.48 s | **550.38 s** (`9m 10s`) | **8.77×** | **6.52×** | **4.72×** | **5.10×** |
 
 - **Peak memory & stability across all 27 runs:** peak RSS **`14.70 GB`** (`vla_3c129_pband_continuum`), peak memory footprint **`19.50 GB`**, total swaps **`0`**, total instructions retired **`86.71T`**, verified non-blank native PNGs **`282/282`** (`0` bad).
 - **Parity gains in 1.2 (live CASA 6.7.6-14 oracle checks):** `alma_m100_band3_singledish` unblocked (`10/10` MSs, `19/19` caltables, `4/4` images `1.03e-5..2.00e-5` NRMS, `7/7` PNGs), `vla_g55_imaging` improved **`93/121 → 100/121` images** (`+7` via `#2858` + `#2866`), `vla_irc10216_spectral_line` improved **`15/45 → 25/45` images** (`+10` PSF/sumwt fixes), and `#2865` restored `alma_antennae_band7_imaging` (`32/61`, `2/10` FITS) and `alma_iras16293_band9_imaging` (`3/3` caltables, continuum NRMS `9.67e-8..1.04e-6`).
