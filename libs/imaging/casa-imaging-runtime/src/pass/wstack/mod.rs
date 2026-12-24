@@ -4,237 +4,40 @@
 //!
 //! Zero direct dependency on `casa-imaging-metal` (ADR-0016 Amendment 14):
 //! GPU execution routes exclusively through [`DeviceDriver::create_wstacker`]
-//! and [`DeviceAccounting::wstack_layer_bytes`].
+//! and [`casa_imaging_operator::DeviceAccounting::wstack_layer_bytes`].
 
 use std::f64::consts::TAU;
 use std::time::Instant;
 
 use casa_imaging_operator::{
-    CfKey, CpuWStacker, DeviceAccounting, DeviceDriver, DeviceWStacker, GridPrecision,
-    MeasurementOperator, ModeSet, ModelImages, ModelPrescale, NativeRow, NormalImages,
-    OperatorError, Placement, PlaneRange, SampleBuffer, SpectralResampler, WStackPlan,
-    WStackSampleStore, WStackStoreBuilder, WeightingGeneration, accumulate_normal_images,
+    CfKey, CpuWStacker, DeviceDriver, DeviceWStacker, GridPrecision, MeasurementOperator, ModeSet,
+    ModelImages, ModelPrescale, NativeRow, NormalImages, OperatorError, Placement, PlaneRange,
+    SampleBuffer, SpectralResampler, WStackPlan, WStackSampleStore, WStackStoreBuilder,
+    WeightingGeneration, accumulate_normal_images,
 };
 use num_complex::{Complex32, Complex64};
 
-use crate::OwnerBytes;
+mod plan;
 
+#[cfg(test)]
+use plan::MIN_STREAMING_CHUNK_SAMPLES;
+use plan::{INGEST_CHUNKS_PER_WORKER, max_pending_blocks};
+pub use plan::{
+    WStackResidency, WStackStoreState, plan_wstack_residency, wstack_ingest_scratch_bytes,
+    wstack_layer_working_bytes, wstack_pass_owners, wstack_store_estimated_bytes,
+    wstack_write_chunk_block_bytes,
+};
+
+#[cfg(test)]
+use super::BlockShape;
 use super::stream::stream_blocks;
 use super::{
-    BackendChoice, BlockShape, BoundedSource, CHUNK_PLACEMENTS, Cancel, NativeBlock, PassError,
-    PassSummary, SampleContent, VisibilitySink, WorkerTeam, chunk_ranges, chunk_rows, slices,
+    BackendChoice, BoundedSource, CHUNK_PLACEMENTS, Cancel, NativeBlock, PassError, PassSummary,
+    SampleContent, VisibilitySink, WorkerTeam, chunk_ranges, chunk_rows, slices,
 };
 
 /// CASA `C::c` (metres per second).
 const SPEED_OF_LIGHT_M_PER_S: f64 = 299_792_458.0;
-
-/// Minimum chunk size in samples for bounded streaming fallback mode.
-const MIN_STREAMING_CHUNK_SAMPLES: usize = 65_536;
-
-/// Row chunks per worker while placing native blocks into [`WStackStoreBuilder`].
-const INGEST_CHUNKS_PER_WORKER: usize = 4;
-
-/// How a W-stacking pass holds its `(i0_w, uv_tile)` visibility sample store.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WStackResidency {
-    /// Keep the full sorted [`WStackSampleStore`] resident across major cycles
-    /// (zero MeasurementSet I/O and zero row placement on major cycles `2..=N`).
-    Resident {
-        /// Upper-bound sample count used to size `store_bytes`.
-        max_samples: usize,
-        /// Admitted upper-bound bytes for the resident sample store.
-        store_bytes: u64,
-    },
-    /// Bounded streaming fallback when the full store exceeds available memory:
-    /// ingest and process at most `chunk_samples` samples at a time, linearly
-    /// summing [`NormalImages`] across chunks.
-    StreamingChunks {
-        /// Maximum admitted samples per streaming chunk.
-        chunk_samples: usize,
-        /// Admitted bytes for one chunk store.
-        chunk_bytes: u64,
-    },
-}
-
-/// Persistent resident state carried across major cycles of one widefield
-/// W-stacking run.
-pub struct WStackStoreState {
-    /// Sorted visibility store (`None` until populated on the first pass or
-    /// when running in [`WStackResidency::StreamingChunks`] mode).
-    pub store: Option<WStackSampleStore>,
-    /// Whether `store` includes zero-weight entries for partially-flagged /
-    /// zero-weight channels so `savemodel` maps 1-to-1 via sequential cursor.
-    pub includes_prediction_only: bool,
-    /// Total samples ingested on the initial traversal (reported on reuse).
-    pub samples: u64,
-    /// Total source blocks consumed on the initial traversal.
-    pub blocks: u64,
-}
-
-impl WStackStoreState {
-    /// Create an empty state prior to the initial major-cycle pass.
-    #[must_use]
-    pub const fn empty(includes_prediction_only: bool) -> Self {
-        Self {
-            store: None,
-            includes_prediction_only,
-            samples: 0,
-            blocks: 0,
-        }
-    }
-
-    /// Exact heap bytes currently retained by the resident store (`0` if empty).
-    #[must_use]
-    pub fn resident_bytes(&self) -> u64 {
-        self.store
-            .as_ref()
-            .map_or(0, WStackSampleStore::resident_bytes)
-    }
-}
-
-/// Peak streaming 1-layer working-set bytes for `plan` and `modes` on `backend`.
-#[must_use]
-pub fn wstack_layer_working_bytes(
-    plan: &WStackPlan,
-    modes: ModeSet,
-    precision: GridPrecision,
-    backend: BackendChoice,
-    accounting: Option<&dyn DeviceAccounting>,
-) -> u64 {
-    if backend == BackendChoice::Metal
-        && let Some(device) = accounting.filter(|d| d.is_available())
-    {
-        return device.wstack_layer_bytes(plan, modes);
-    }
-    plan.cpu_layer_bytes(modes, precision)
-}
-
-/// Conservative placement-chunk scratch bytes held while ingesting blocks into
-/// [`WStackStoreBuilder`].
-#[must_use]
-pub fn wstack_ingest_scratch_bytes(block: BlockShape, workers: usize) -> u64 {
-    let chunks = workers.max(1) * INGEST_CHUNKS_PER_WORKER;
-    let row = block.channels().max(1);
-    let placements = chunk_rows(row, block.rows, chunks, CHUNK_PLACEMENTS) * row;
-    (chunks as u64) * SampleBuffer::bytes(block.correlations.max(1), placements)
-}
-
-/// Upper-bound resident bytes for a [`WStackSampleStore`] holding up to
-/// `samples` samples under `plan`.
-#[must_use]
-pub fn wstack_store_estimated_bytes(plan: &WStackPlan, samples: usize) -> u64 {
-    WStackSampleStore::estimated_bytes(samples, plan.n_buckets(), plan.polarization().grid_pols())
-        .saturating_add(plan.resident_bytes())
-}
-
-/// Choose [`WStackResidency::Resident`] if the full sample store plus 1-layer
-/// working set and predictions fit inside `available_bytes`, or
-/// [`WStackResidency::StreamingChunks`] bounded to fit `available_bytes`.
-#[must_use]
-#[allow(clippy::too_many_arguments)]
-pub fn plan_wstack_residency(
-    plan: &WStackPlan,
-    max_samples: usize,
-    available_bytes: u64,
-    modes: ModeSet,
-    with_model: bool,
-    precision: GridPrecision,
-    backend: BackendChoice,
-    accounting: Option<&dyn DeviceAccounting>,
-    block: BlockShape,
-    workers: usize,
-) -> WStackResidency {
-    let layer = wstack_layer_working_bytes(plan, modes, precision, backend, accounting);
-    let ingest = wstack_ingest_scratch_bytes(block, workers);
-    let store_bytes = wstack_store_estimated_bytes(plan, max_samples);
-    let pred_bytes = if with_model {
-        plan.predicted_bytes(max_samples)
-    } else {
-        0
-    };
-    let full_need = layer
-        .saturating_add(ingest)
-        .saturating_add(store_bytes)
-        .saturating_add(pred_bytes);
-    if max_samples == 0 || full_need <= available_bytes {
-        return WStackResidency::Resident {
-            max_samples,
-            store_bytes,
-        };
-    }
-
-    // Bounded chunk fallback: divide remaining headroom by per-sample bytes
-    // (store + optional prediction vector), leaving 1-layer + ingest scratch.
-    let fixed = layer
-        .saturating_add(ingest)
-        .saturating_add(plan.resident_bytes());
-    let headroom = available_bytes.saturating_sub(fixed);
-    let gpols = plan.polarization().grid_pols();
-    let per_sample = WStackSampleStore::bytes_per_sample(gpols)
-        + if with_model { (gpols * 8) as u64 } else { 0 };
-    // Reserve ~12% margin for TileSpan index overhead.
-    let raw_cap = ((headroom.saturating_mul(7) / 8) / per_sample.max(1)) as usize;
-    let chunk_samples = raw_cap.clamp(
-        MIN_STREAMING_CHUNK_SAMPLES,
-        max_samples.max(MIN_STREAMING_CHUNK_SAMPLES),
-    );
-    let chunk_bytes = wstack_store_estimated_bytes(plan, chunk_samples);
-    WStackResidency::StreamingChunks {
-        chunk_samples,
-        chunk_bytes,
-    }
-}
-
-/// Exact [`OwnerBytes`] demand of one W-stacking pass for `residency`.
-#[must_use]
-#[allow(clippy::too_many_arguments)]
-pub fn wstack_pass_owners(
-    plan: &WStackPlan,
-    residency: WStackResidency,
-    store_already_reserved: bool,
-    modes: ModeSet,
-    with_model: bool,
-    precision: GridPrecision,
-    backend: BackendChoice,
-    accounting: Option<&dyn DeviceAccounting>,
-    block: BlockShape,
-    workers: usize,
-) -> OwnerBytes {
-    let layer = wstack_layer_working_bytes(plan, modes, precision, backend, accounting);
-    let ingest = if store_already_reserved {
-        0
-    } else {
-        wstack_ingest_scratch_bytes(block, workers)
-    };
-    let (store_extra, active_samples) = match residency {
-        WStackResidency::Resident {
-            max_samples,
-            store_bytes,
-        } => (
-            if store_already_reserved {
-                0
-            } else {
-                store_bytes
-            },
-            max_samples,
-        ),
-        WStackResidency::StreamingChunks {
-            chunk_samples,
-            chunk_bytes,
-        } => (chunk_bytes, chunk_samples),
-    };
-    let pred = if with_model {
-        plan.predicted_bytes(active_samples)
-    } else {
-        0
-    };
-    OwnerBytes {
-        grids: layer,
-        visibilities: store_extra.saturating_add(pred),
-        scratch: ingest,
-        ..OwnerBytes::default()
-    }
-}
 
 /// Fast `FlagsAndWeights`-only traversal scanning exact image-frame `max(|w|)`
 /// in wavelengths when [`WeightingGeneration::observed_max_abs_w_lambda`] is
@@ -414,6 +217,23 @@ pub fn run_wstack_major_cycle<D: DeviceDriver>(
     let needs_preds = sink_predictions && pass.model.is_some();
 
     match pass.residency {
+        // When no resident store is cached yet AND a visibility writer is armed
+        // (e.g. `niter=0, savemodel='modelcolumn'` or a store evicted before the
+        // final pass), NEVER open two `source.begin(...)` traversals on the
+        // armed source: execute the fused single-traversal chunk path instead.
+        WStackResidency::Resident { max_samples, .. }
+            if state.store.is_none() && visibilities.is_some() =>
+        {
+            run_wstack_streaming_chunks(
+                pass,
+                max_samples,
+                source,
+                team,
+                cancel,
+                driver,
+                visibilities,
+            )
+        }
         WStackResidency::Resident { .. } => {
             if state.store.is_none() {
                 let t_ingest = Instant::now();
@@ -578,7 +398,8 @@ pub fn run_wstack_predict_to_sink<D: DeviceDriver>(
     let npol = operator.polarization().correlations().len();
     let max_block = source.maximum_block();
     let layout = source.maximum_block_layout();
-    let chunk_cap = chunk_samples.max(MIN_STREAMING_CHUNK_SAMPLES);
+    let chunk_cap = chunk_samples.max(1);
+    let pending_cap = max_pending_blocks(layout, chunk_cap);
     source
         .begin(
             PlaneRange::new(0, operator.basis().planes()),
@@ -588,7 +409,7 @@ pub fn run_wstack_predict_to_sink<D: DeviceDriver>(
         .map_err(PassError::Source)?;
 
     let mut builder = WStackSampleStore::builder(plan.clone());
-    let mut pending_blocks: Vec<NativeBlock> = Vec::new();
+    let mut pending_blocks: Vec<NativeBlock> = Vec::with_capacity(pending_cap);
     let mut row_buf = SampleBuffer::with_capacity(npol, max_block.channels().max(1));
     let mut values =
         vec![Complex32::default(); max_block.rows * max_block.channels() * max_block.correlations];
@@ -602,9 +423,15 @@ pub fn run_wstack_predict_to_sink<D: DeviceDriver>(
         if pending.is_empty() {
             return Ok(());
         }
-        let finished =
-            std::mem::replace(builder, WStackSampleStore::builder(plan.clone())).finish(team)?;
-        let preds = exec.predict_shifted(&finished, model, ModelPrescale::Unit, team)?;
+        let (preds, expected_samples) = if builder.is_empty() {
+            (Vec::new(), 0)
+        } else {
+            let finished = std::mem::replace(builder, WStackSampleStore::builder(plan.clone()))
+                .finish(team)?;
+            let total = finished.total_samples();
+            let preds = exec.predict_shifted(&finished, model, ModelPrescale::Unit, team)?;
+            (preds, total)
+        };
         let mut cursor = 0_usize;
         for blk in pending.drain(..) {
             let cells = blk.len() * blk.channels() * blk.correlations();
@@ -619,13 +446,22 @@ pub fn run_wstack_predict_to_sink<D: DeviceDriver>(
             );
             (sink.write)(&blk, &values[..cells]).map_err(PassError::VisibilityWrite)?;
         }
-        debug_assert_eq!(cursor, finished.total_samples());
+        debug_assert_eq!(cursor, expected_samples);
         Ok(())
     };
 
     loop {
         if cancel.is_cancelled() {
             return Err(PassError::Cancelled);
+        }
+        if pending_blocks.len() >= pending_cap {
+            flush_chunk(
+                &mut builder,
+                &mut pending_blocks,
+                &mut exec,
+                &mut values,
+                sink,
+            )?;
         }
         let mut block = NativeBlock::with_layout(layout);
         if !source
@@ -742,11 +578,17 @@ fn run_wstack_streaming_chunks<D: DeviceDriver>(
     team: &WorkerTeam,
     cancel: &Cancel,
     driver: Option<&D>,
-    visibilities: Option<&mut VisibilitySink<'_>>,
+    mut visibilities: Option<&mut VisibilitySink<'_>>,
 ) -> Result<(NormalImages, PassSummary), PassError> {
     let sink_predictions = visibilities.as_ref().is_some_and(|s| s.predictions);
-    let needs_preds = sink_predictions && pass.model.is_some();
-    let chunk_cap = chunk_samples.max(MIN_STREAMING_CHUNK_SAMPLES);
+    let chunk_cap = chunk_samples.max(1);
+    if sink_predictions && let (Some(model), Some(sink)) = (pass.model, visibilities.as_deref_mut())
+    {
+        return run_wstack_streaming_write_predictions(
+            pass, model, chunk_cap, source, team, cancel, driver, sink,
+        );
+    }
+
     let npol = pass.operator.polarization().correlations().len();
     let maximum = source.maximum_block();
     let count = team.workers() * INGEST_CHUNKS_PER_WORKER;
@@ -777,6 +619,11 @@ fn run_wstack_streaming_chunks<D: DeviceDriver>(
     let mut builder = WStackSampleStore::builder(pass.plan.clone());
     let mut total_images: Option<NormalImages> = None;
     let mut total_samples = 0_u64;
+    let zeros = if sink_predictions {
+        vec![Complex32::default(); maximum.rows * maximum.channels() * maximum.correlations]
+    } else {
+        Vec::new()
+    };
 
     let flush_store = |builder: &mut WStackStoreBuilder,
                        exec: &mut WStackExecutor,
@@ -841,6 +688,15 @@ fn run_wstack_streaming_chunks<D: DeviceDriver>(
                 builder.push_block_with_options(&b, false, None)?;
             }
         }
+        if let Some(sink) = visibilities.as_deref_mut() {
+            let preds = if sink.predictions {
+                let cells = block.len() * block.channels() * block.correlations();
+                &zeros[..cells]
+            } else {
+                &[]
+            };
+            (sink.write)(block, preds).map_err(PassError::VisibilityWrite)?;
+        }
         Ok(())
     })?;
     flush_store(&mut builder, &mut exec, &mut total_images)?;
@@ -853,32 +709,206 @@ fn run_wstack_streaming_chunks<D: DeviceDriver>(
             exec.grid_data_psf(&empty, pass.modes, team)?
         }
     };
-    drop(exec);
 
-    if let Some(sink) = visibilities {
-        if needs_preds {
-            let model = pass.model.expect("needs_preds implies model");
-            run_wstack_predict_to_sink(
+    Ok((
+        images,
+        PassSummary {
+            samples: total_samples,
+            blocks,
+            row_work: Vec::new(),
+        },
+    ))
+}
+
+/// Fused single-traversal streaming residual gridding + `savemodel` prediction
+/// writeback: reads `source` ONCE, buffers at most `pending_cap` `NativeBlock`s
+/// per chunk (`<= chunk_cap` samples), runs `predict_and_grid_residual` once
+/// per chunk, unshifts predictions, and writes every block to `sink` in order.
+#[allow(clippy::too_many_arguments)]
+fn run_wstack_streaming_write_predictions<D: DeviceDriver>(
+    pass: &WStackPass<'_>,
+    model: &ModelImages,
+    chunk_cap: usize,
+    source: &mut dyn BoundedSource,
+    team: &WorkerTeam,
+    cancel: &Cancel,
+    driver: Option<&D>,
+    sink: &mut VisibilitySink<'_>,
+) -> Result<(NormalImages, PassSummary), PassError> {
+    let npol = pass.operator.polarization().correlations().len();
+    let layout = source.maximum_block_layout();
+    let max_block = layout.shape;
+    let pending_cap = max_pending_blocks(layout, chunk_cap);
+    tracing::info!(
+        chunk_cap,
+        pending_cap,
+        layers = pass.plan.n_w(),
+        "wstack fused streaming savemodel pass"
+    );
+    let count = team.workers() * INGEST_CHUNKS_PER_WORKER;
+    let row = max_block.channels().max(1);
+    let rows_per_chunk = chunk_rows(row, max_block.rows, count, CHUNK_PLACEMENTS);
+    let placements = rows_per_chunk * row;
+    let mut chunks = (0..count)
+        .map(|_| (0..0, SampleBuffer::with_capacity(npol, placements)))
+        .collect::<Vec<_>>();
+
+    let mut exec = WStackExecutor::new(
+        pass.plan,
+        pass.precision,
+        pass.backend,
+        driver,
+        team.workers(),
+        pass.metal_stage_timing,
+    )?;
+
+    source
+        .begin(
+            PlaneRange::new(0, pass.operator.basis().planes()),
+            false,
+            SampleContent::Visibilities,
+        )
+        .map_err(PassError::Source)?;
+
+    let mut builder = WStackSampleStore::builder(pass.plan.clone());
+    let mut pending_blocks: Vec<NativeBlock> = Vec::with_capacity(pending_cap);
+    let mut values =
+        vec![Complex32::default(); max_block.rows * max_block.channels() * max_block.correlations];
+    let mut total_images: Option<NormalImages> = None;
+    let mut total_samples = 0_u64;
+    let mut blocks = 0_u64;
+
+    let flush_chunk = |builder: &mut WStackStoreBuilder,
+                       pending: &mut Vec<NativeBlock>,
+                       exec: &mut WStackExecutor,
+                       total_images: &mut Option<NormalImages>,
+                       values: &mut [Complex32],
+                       sink: &mut VisibilitySink<'_>|
+     -> Result<(), PassError> {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let (preds, expected_samples) = if builder.is_empty() {
+            (Vec::new(), 0)
+        } else {
+            let store = std::mem::replace(builder, WStackSampleStore::builder(pass.plan.clone()))
+                .finish(team)?;
+            let total = store.total_samples();
+            let (chunk_img, preds_opt) = exec.predict_and_grid_residual(
+                &store,
+                model,
+                ModelPrescale::Unit,
+                pass.modes,
+                true,
+                team,
+            )?;
+            match total_images {
+                Some(acc) => accumulate_normal_images(acc, &chunk_img),
+                None => *total_images = Some(chunk_img),
+            }
+            (preds_opt.expect("return_predictions requested"), total)
+        };
+        let mut cursor = 0_usize;
+        for blk in pending.drain(..) {
+            let cells = blk.len() * blk.channels() * blk.correlations();
+            unshift_block_predictions(
                 pass.plan,
                 pass.operator,
                 pass.resampler,
-                model,
-                pass.precision,
-                pass.backend,
-                pass.metal_stage_timing,
-                None,
-                chunk_cap,
-                pass.write_content,
-                source,
-                team,
-                cancel,
-                driver,
+                &blk,
+                &preds,
+                &mut cursor,
+                &mut values[..cells],
+            );
+            (sink.write)(&blk, &values[..cells]).map_err(PassError::VisibilityWrite)?;
+        }
+        debug_assert_eq!(
+            cursor, expected_samples,
+            "wstack fused streaming prediction cursor mismatch"
+        );
+        Ok(())
+    };
+
+    loop {
+        if cancel.is_cancelled() {
+            return Err(PassError::Cancelled);
+        }
+        if pending_blocks.len() >= pending_cap {
+            flush_chunk(
+                &mut builder,
+                &mut pending_blocks,
+                &mut exec,
+                &mut total_images,
+                &mut values,
                 sink,
             )?;
-        } else {
-            write_empty_predictions(source, pass.operator, pass.write_content, cancel, sink)?;
         }
+        let mut block = NativeBlock::with_layout(layout);
+        if !source
+            .fill_with(&mut block, Some(team))
+            .map_err(PassError::Source)?
+        {
+            break;
+        }
+        blocks += 1;
+        let block_est = block.len() * block.channels();
+        if !pending_blocks.is_empty() && builder.len() + block_est > chunk_cap {
+            flush_chunk(
+                &mut builder,
+                &mut pending_blocks,
+                &mut exec,
+                &mut total_images,
+                &mut values,
+                sink,
+            )?;
+        }
+        for slice in slices(block.len(), count, rows_per_chunk) {
+            let mut used = 0;
+            for ((range, _), rows) in chunks.iter_mut().zip(chunk_ranges(slice, count)) {
+                *range = rows;
+                used += 1;
+            }
+            team.for_each_mut(&mut chunks[..used], |_, (range, buffer)| {
+                buffer.clear();
+                let mut row_items = Vec::new();
+                for row_idx in range.clone() {
+                    place_row_for_wstack(
+                        pass.operator,
+                        pass.resampler,
+                        pass.weighting,
+                        pass.plan,
+                        &block.row(0, row_idx),
+                        true,
+                        buffer,
+                        &mut row_items,
+                    )?;
+                }
+                Ok::<_, PassError>(())
+            })?;
+            for (_, buffer) in &chunks[..used] {
+                let b = buffer.block();
+                total_samples += count_weighted_samples(&b);
+                builder.push_block_with_options(&b, true, None)?;
+            }
+        }
+        pending_blocks.push(block);
     }
+    flush_chunk(
+        &mut builder,
+        &mut pending_blocks,
+        &mut exec,
+        &mut total_images,
+        &mut values,
+        sink,
+    )?;
+
+    let images = match total_images {
+        Some(img) => img,
+        None => {
+            let empty = WStackSampleStore::builder(pass.plan.clone()).finish(team)?;
+            exec.grid_data_psf(&empty, pass.modes, team)?
+        }
+    };
 
     Ok((
         images,
@@ -1137,6 +1167,12 @@ fn write_empty_predictions(
     cancel: &Cancel,
     sink: &mut VisibilitySink<'_>,
 ) -> Result<(), PassError> {
+    let maximum = source.maximum_block();
+    let zeros = if sink.predictions {
+        vec![Complex32::default(); maximum.rows * maximum.channels() * maximum.correlations]
+    } else {
+        Vec::new()
+    };
     source
         .begin(
             PlaneRange::new(0, operator.basis().planes()),
@@ -1145,7 +1181,13 @@ fn write_empty_predictions(
         )
         .map_err(PassError::Source)?;
     stream_blocks(source, cancel, false, None, |block| {
-        (sink.write)(block, &[]).map_err(PassError::VisibilityWrite)
+        let preds = if sink.predictions {
+            let cells = block.len() * block.channels() * block.correlations();
+            &zeros[..cells]
+        } else {
+            &[]
+        };
+        (sink.write)(block, preds).map_err(PassError::VisibilityWrite)
     })?;
     Ok(())
 }

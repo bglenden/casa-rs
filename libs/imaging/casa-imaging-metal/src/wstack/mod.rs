@@ -230,12 +230,18 @@ impl MetalWStacker {
     }
 
     fn ensure_layer_grid_terms(&mut self, needed: usize) -> Result<(), OperatorError> {
+        let grid_cells = self.plan.geometry().cells();
         if needed > self.layer_grid_terms {
-            let grid_cells = self.plan.geometry().cells();
             self.layer_grids = self
                 .device
                 .buffer(needed * grid_cells * size_of::<Complex32>())?;
             self.layer_grid_terms = needed;
+        }
+        if self.gpu_fft_enabled {
+            let needed_tmp = grid_cells * size_of::<Complex32>();
+            if self.fft_tmp.bytes < needed_tmp {
+                self.fft_tmp = self.device.buffer(needed_tmp)?;
+            }
         }
         Ok(())
     }

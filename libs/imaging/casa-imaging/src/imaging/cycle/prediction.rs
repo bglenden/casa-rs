@@ -79,7 +79,7 @@ pub(super) fn admit_model(run: &Run<'_>) -> Result<Admitted<PassPlan>, ImagingEr
 pub(super) fn write_model(
     run: &mut Run<'_>,
     model: &ModelGeneration,
-    _plan: Admitted<PassPlan>,
+    plan: Admitted<PassPlan>,
 ) -> Result<u64, ImagingError> {
     let target = run.visibility_write.expect("a split write has a target");
     let writer = target
@@ -92,6 +92,7 @@ pub(super) fn write_model(
             writer,
             SampleContent::Prediction,
             false,
+            plan.value.wstack_residency,
         );
     }
     write_prediction_stream(run, model, writer, SampleContent::Prediction)
@@ -103,7 +104,7 @@ pub(super) fn write_model(
 pub(super) fn write_tuned(
     run: &mut Run<'_>,
     model: &ModelGeneration,
-    _plan: Admitted<PassPlan>,
+    plan: Admitted<PassPlan>,
 ) -> Result<u64, ImagingError> {
     let target = run.visibility_write.expect("a tuned write has a target");
     if !target.writes_model() && target.writes_corrected() {
@@ -118,7 +119,14 @@ pub(super) fn write_tuned(
         SampleContent::Prediction
     };
     if run.wstack.is_some() {
-        return super::wstack::write_prediction_stream(run, model, writer, content, true);
+        return super::wstack::write_prediction_stream(
+            run,
+            model,
+            writer,
+            content,
+            true,
+            plan.value.wstack_residency,
+        );
     }
     write_prediction_stream(run, model, writer, content)
 }

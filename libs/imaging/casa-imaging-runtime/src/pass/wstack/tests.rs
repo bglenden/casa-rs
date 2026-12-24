@@ -2,6 +2,11 @@
 //! Unit tests for W-stacking residency planning, bounded streaming-chunk
 //! fallback, and `savemodel='modelcolumn'` visibility writeback.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
 use casa_core::Correlation;
 use casa_imaging_model::PolarizationCoordinate;
 use casa_imaging_operator::{
@@ -12,7 +17,7 @@ use casa_imaging_operator::{
 use ndarray::Array2;
 
 use super::*;
-use crate::pass::{DomainProjection, NativeRowHeader, RowAddress, SourceError};
+use crate::pass::{CompactBlockLayout, DomainProjection, NativeRowHeader, RowAddress, SourceError};
 
 fn lcg(state: &mut u64) -> f64 {
     *state = state
@@ -30,10 +35,22 @@ struct SyntheticWSource {
     npol: usize,
     block_rows: usize,
     cursor: usize,
+    /// Mirrors `observation_source/write.rs:217`: when armed, `begin()` fails
+    /// if any earlier delivered block was not yet written to the sink.
+    armed_writer: bool,
+    undrained_blocks: Arc<AtomicUsize>,
+    max_in_flight: Arc<AtomicUsize>,
+    begin_count: Arc<AtomicUsize>,
 }
 
 impl BoundedSource for SyntheticWSource {
     fn begin(&mut self, _: PlaneRange, _: bool, _: SampleContent) -> Result<(), SourceError> {
+        if self.armed_writer && self.undrained_blocks.load(Ordering::SeqCst) > 0 {
+            return Err(
+                "a writing traversal began before the last one's blocks were written".into(),
+            );
+        }
+        self.begin_count.fetch_add(1, Ordering::SeqCst);
         self.cursor = 0;
         Ok(())
     }
@@ -41,6 +58,10 @@ impl BoundedSource for SyntheticWSource {
     fn fill(&mut self, block: &mut NativeBlock) -> Result<bool, SourceError> {
         if self.cursor >= self.rows.len() {
             return Ok(false);
+        }
+        if self.armed_writer {
+            let cur = self.undrained_blocks.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_in_flight.fetch_max(cur, Ordering::SeqCst);
         }
         let end = (self.cursor + self.block_rows).min(self.rows.len());
         let pol_indices: Vec<u32> = (0..self.npol as u32).collect();
@@ -121,6 +142,7 @@ fn residency_planner_switches_to_bounded_streaming_chunks_under_tight_budget() {
         correlations: 2,
         domains: 1,
     };
+    let block_layout = CompactBlockLayout::from_shape(block);
     let n_samples = 76_220_000_usize;
 
     let ample = plan_wstack_residency(
@@ -129,10 +151,11 @@ fn residency_planner_switches_to_bounded_streaming_chunks_under_tight_budget() {
         16_u64 << 30,
         ModeSet::DATA_PSF,
         false,
+        false,
         GridPrecision::F32,
         BackendChoice::Cpu,
         None,
-        block,
+        block_layout,
         4,
     );
     assert!(matches!(ample, WStackResidency::Resident { .. }));
@@ -143,10 +166,11 @@ fn residency_planner_switches_to_bounded_streaming_chunks_under_tight_budget() {
         2_500_000_000,
         ModeSet::DATA,
         true,
+        false,
         GridPrecision::F32,
         BackendChoice::Cpu,
         None,
-        block,
+        block_layout,
         4,
     );
     match tight {
@@ -162,6 +186,102 @@ fn residency_planner_switches_to_bounded_streaming_chunks_under_tight_budget() {
             panic!("expected StreamingChunks under tight budget")
         }
     }
+
+    // Uncached final pass writing predicted model visibilities must return
+    // `StreamingChunks` whose `OwnerBytes` accounts for `pending_blocks` + output buffer.
+    let write_budget = 3_000_000_000_u64;
+    let tight_write = plan_wstack_residency(
+        &plan,
+        n_samples,
+        write_budget,
+        ModeSet::DATA,
+        true,
+        true,
+        GridPrecision::F32,
+        BackendChoice::Cpu,
+        None,
+        block_layout,
+        4,
+    );
+    let WStackResidency::StreamingChunks { chunk_samples, .. } = tight_write else {
+        panic!("expected StreamingChunks for uncached savemodel pass");
+    };
+    let block_samples = block.rows * block.channels();
+    assert!(chunk_samples >= MIN_STREAMING_CHUNK_SAMPLES.max(block_samples));
+    let owners_with_write_check = wstack_pass_owners(
+        &plan,
+        tight_write,
+        false,
+        ModeSet::DATA,
+        true,
+        true,
+        GridPrecision::F32,
+        BackendChoice::Cpu,
+        None,
+        block_layout,
+        4,
+    );
+    assert!(
+        owners_with_write_check.total() <= write_budget,
+        "planned StreamingChunks must never exceed available write_budget ({} > {})",
+        owners_with_write_check.total(),
+        write_budget
+    );
+    let owners_tight_read = wstack_pass_owners(
+        &plan,
+        tight,
+        false,
+        ModeSet::DATA,
+        true,
+        false,
+        GridPrecision::F32,
+        BackendChoice::Cpu,
+        None,
+        block_layout,
+        4,
+    );
+    assert!(
+        owners_tight_read.total() <= 2_500_000_000,
+        "planned read StreamingChunks must never exceed budget ({} > 2_500_000_000)",
+        owners_tight_read.total()
+    );
+    let owners_without_write = wstack_pass_owners(
+        &plan,
+        tight_write,
+        false,
+        ModeSet::DATA,
+        true,
+        false,
+        GridPrecision::F32,
+        BackendChoice::Cpu,
+        None,
+        block_layout,
+        4,
+    );
+    let owners_with_write = wstack_pass_owners(
+        &plan,
+        tight_write,
+        false,
+        ModeSet::DATA,
+        true,
+        true,
+        GridPrecision::F32,
+        BackendChoice::Cpu,
+        None,
+        block_layout,
+        4,
+    );
+    let expected_extra = wstack_write_chunk_block_bytes(block_layout, chunk_samples);
+    assert_eq!(
+        owners_with_write.visibilities - owners_without_write.visibilities,
+        expected_extra
+    );
+    assert!(
+        owners_with_write.total() <= write_budget,
+        "write pass owners {} must stay within budget {}",
+        owners_with_write.total(),
+        write_budget
+    );
 }
 
 fn make_iquv_wstack_fixture(
@@ -224,6 +344,69 @@ fn make_iquv_wstack_fixture(
         ));
     }
     (rows, dft_ms)
+}
+
+fn assert_dft_nrms(written: &[Vec<Complex32>], dft_ms: &[Vec<Complex64>], label: &str) {
+    let mut err_sq = 0.0_f64;
+    let mut ref_sq = 0.0_f64;
+    for (got_row, dft_row) in written.iter().zip(dft_ms) {
+        for (&g, &d) in got_row.iter().zip(dft_row) {
+            let g64 = Complex64::new(f64::from(g.re), f64::from(g.im));
+            err_sq += (g64 - d).norm_sqr();
+            ref_sq += d.norm_sqr();
+        }
+    }
+    let model_nrms = (err_sq / ref_sq).sqrt();
+    assert!(
+        model_nrms < 2.5e-4,
+        "{label} savemodel IQUV + phase_shift + partial_flags NRMS={model_nrms:.3e}"
+    );
+}
+
+fn run_armed_savemodel_case(
+    pass: &WStackPass<'_>,
+    source: &mut SyntheticWSource,
+    team: &WorkerTeam,
+    cancel: &Cancel,
+    includes_prediction_only: bool,
+) -> (NormalImages, PassSummary, Vec<Vec<Complex32>>, usize) {
+    source.armed_writer = true;
+    source.undrained_blocks.store(0, Ordering::SeqCst);
+    source.max_in_flight.store(0, Ordering::SeqCst);
+    source.begin_count.store(0, Ordering::SeqCst);
+    let mut written = Vec::new();
+    let undrained_cb = Arc::clone(&source.undrained_blocks);
+    let mut write_cb = |blk: &NativeBlock, preds: &[Complex32]| {
+        assert!(undrained_cb.fetch_sub(1, Ordering::SeqCst) > 0);
+        let row_stride = blk.channels() * blk.correlations();
+        for r in 0..blk.len() {
+            written.push(preds[r * row_stride..(r + 1) * row_stride].to_vec());
+        }
+        Ok(())
+    };
+    let mut sink = VisibilitySink {
+        predictions: true,
+        write: &mut write_cb,
+    };
+    let mut state = WStackStoreState::empty(includes_prediction_only);
+    let (img, summary) = run_wstack_major_cycle::<NoDeviceDriver>(
+        pass,
+        &mut state,
+        source,
+        team,
+        cancel,
+        None,
+        Some(&mut sink),
+    )
+    .expect("armed savemodel pass must succeed in a single traversal");
+    assert_eq!(source.begin_count.load(Ordering::SeqCst), 1);
+    assert_eq!(source.undrained_blocks.load(Ordering::SeqCst), 0);
+    (
+        img,
+        summary,
+        written,
+        source.max_in_flight.load(Ordering::SeqCst),
+    )
 }
 
 #[test]
@@ -289,6 +472,10 @@ fn resident_streaming_and_savemodel_match_exact_dft_with_phase_shift_and_partial
         npol: 4,
         block_rows: 20,
         cursor: 0,
+        armed_writer: false,
+        undrained_blocks: Arc::new(AtomicUsize::new(0)),
+        max_in_flight: Arc::new(AtomicUsize::new(0)),
+        begin_count: Arc::new(AtomicUsize::new(0)),
     };
     let team = WorkerTeam::new(2).expect("team");
     let cancel = Cancel::new();
@@ -297,20 +484,6 @@ fn resident_streaming_and_savemodel_match_exact_dft_with_phase_shift_and_partial
     assert!(w_max > 1000.0);
 
     let plan = WStackPlan::new(geom, basis, pol, w_max, None, WStackConfig::default());
-
-    let mut written_resident = Vec::new();
-    let mut write_cb = |blk: &NativeBlock, preds: &[Complex32]| {
-        let row_stride = blk.channels() * blk.correlations();
-        for r in 0..blk.len() {
-            written_resident.push(preds[r * row_stride..(r + 1) * row_stride].to_vec());
-        }
-        Ok(())
-    };
-    let mut sink = VisibilitySink {
-        predictions: true,
-        write: &mut write_cb,
-    };
-    let mut state = WStackStoreState::empty(true);
     let pass_res = WStackPass {
         plan: &plan,
         operator: &operator,
@@ -327,47 +500,15 @@ fn resident_streaming_and_savemodel_match_exact_dft_with_phase_shift_and_partial
         metal_stage_timing: false,
         write_content: SampleContent::Prediction,
     };
-    let (img_res, summary_res) = run_wstack_major_cycle::<NoDeviceDriver>(
-        &pass_res,
-        &mut state,
-        &mut source,
-        &team,
-        &cancel,
-        None,
-        Some(&mut sink),
-    )
-    .expect("resident pass");
+
+    // 1. Uncached `Resident` + armed `VisibilitySink` (with model): single traversal.
+    let (img_res, summary_res, written_resident, _) =
+        run_armed_savemodel_case(&pass_res, &mut source, &team, &cancel, true);
     assert_eq!(written_resident.len(), n_rows);
     assert!(summary_res.samples > 0);
+    assert_dft_nrms(&written_resident, &dft_ms, "uncached-resident");
 
-    let mut err_sq = 0.0_f64;
-    let mut ref_sq = 0.0_f64;
-    for (got_row, dft_row) in written_resident.iter().zip(&dft_ms) {
-        for (&g, &d) in got_row.iter().zip(dft_row) {
-            let g64 = Complex64::new(f64::from(g.re), f64::from(g.im));
-            err_sq += (g64 - d).norm_sqr();
-            ref_sq += d.norm_sqr();
-        }
-    }
-    let model_nrms = (err_sq / ref_sq).sqrt();
-    assert!(
-        model_nrms < 2.5e-4,
-        "savemodel IQUV + phase_shift + partial_flags NRMS={model_nrms:.3e}"
-    );
-
-    let mut written_stream = Vec::new();
-    let mut write_cb2 = |blk: &NativeBlock, preds: &[Complex32]| {
-        let row_stride = blk.channels() * blk.correlations();
-        for r in 0..blk.len() {
-            written_stream.push(preds[r * row_stride..(r + 1) * row_stride].to_vec());
-        }
-        Ok(())
-    };
-    let mut sink2 = VisibilitySink {
-        predictions: true,
-        write: &mut write_cb2,
-    };
-    let mut state2 = WStackStoreState::empty(false);
+    // 2. Multi-chunk `StreamingChunks` + armed `VisibilitySink`: flushes 1 block at a time (4 chunks).
     let pass_stream = WStackPass {
         residency: WStackResidency::StreamingChunks {
             chunk_samples: 64,
@@ -375,27 +516,43 @@ fn resident_streaming_and_savemodel_match_exact_dft_with_phase_shift_and_partial
         },
         ..pass_res
     };
-    let (img_stream, _) = run_wstack_major_cycle::<NoDeviceDriver>(
-        &pass_stream,
-        &mut state2,
-        &mut source,
-        &team,
-        &cancel,
-        None,
-        Some(&mut sink2),
-    )
-    .expect("streaming pass");
+    let (img_stream, _, written_stream, max_in_flight) =
+        run_armed_savemodel_case(&pass_stream, &mut source, &team, &cancel, false);
+    assert_eq!(
+        max_in_flight, 1,
+        "chunk_samples=64 with 80-sample blocks must flush 1 block at a time (4 chunks)"
+    );
     assert_eq!(written_stream.len(), n_rows);
+    assert_dft_nrms(&written_stream, &dft_ms, "streaming-chunks");
+
+    // 3. Uncached `Resident` + armed `VisibilitySink` with `model = None` (`niter = 0`).
+    let pass_niter0 = WStackPass {
+        model: None,
+        ..pass_res
+    };
+    let (img_niter0, _, written_niter0, _) =
+        run_armed_savemodel_case(&pass_niter0, &mut source, &team, &cancel, true);
+    assert_eq!(written_niter0.len(), n_rows);
+    assert!(
+        written_niter0
+            .iter()
+            .flatten()
+            .all(|c| *c == Complex32::default()),
+        "niter=0 savemodel must write zero predictions"
+    );
 
     for p in 0..4 {
         let a = img_res.psf(0, 0, p).as_slice().unwrap();
         let b = img_stream.psf(0, 0, p).as_slice().unwrap();
-        let mut e = 0.0_f64;
-        let mut r = 0.0_f64;
-        for (&x, &y) in a.iter().zip(b) {
-            e += (f64::from(x) - f64::from(y)).powi(2);
-            r += f64::from(y).powi(2);
+        let c = img_niter0.psf(0, 0, p).as_slice().unwrap();
+        for (other, label) in [(b, "streaming"), (c, "niter0")] {
+            let mut e = 0.0_f64;
+            let mut r = 0.0_f64;
+            for (&x, &y) in a.iter().zip(other) {
+                e += (f64::from(x) - f64::from(y)).powi(2);
+                r += f64::from(y).powi(2);
+            }
+            assert!((e / r).sqrt() < 1.0e-5, "pol={p} {label} PSF mismatch");
         }
-        assert!((e / r).sqrt() < 1.0e-5, "pol={p} streaming PSF mismatch");
     }
 }

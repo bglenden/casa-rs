@@ -568,6 +568,46 @@ fn metal_wstacker_non_235_radix_uses_cpu_fft_fallback_cleanly() {
 }
 
 #[test]
+fn metal_wstacker_multi_chunk_return_predictions_reallocates_fft_scratch() {
+    if !available() {
+        return;
+    }
+    let (plan, store, model) = make_mtmfs_case(
+        64,
+        GridPadding::CasaComposite(PaddingFactor::TCLEAN),
+        6.75,
+        400,
+    );
+    let mut metal = MetalWStacker::new(plan, 2, false).expect("metal");
+    assert!(metal.uses_gpu_fft());
+
+    // First chunk releases `layer_grids` + `fft_tmp` before host copy of `pred_buf`.
+    let (res1, pred1) = metal
+        .predict_and_grid_residual(&store, &model, ModelPrescale::Unit, ModeSet::DATA, true)
+        .expect("chunk 1 predict_and_grid_residual");
+    // Second chunk must cleanly re-allocate both `layer_grids` and `fft_tmp`.
+    let (res2, pred2) = metal
+        .predict_and_grid_residual(&store, &model, ModelPrescale::Unit, ModeSet::DATA, true)
+        .expect("chunk 2 predict_and_grid_residual");
+
+    let pred_err = nrms_c32(pred1.as_deref().unwrap(), pred2.as_deref().unwrap());
+    assert!(
+        pred_err < 1.0e-6,
+        "repeated GPU prediction mismatch: {pred_err:.3e}"
+    );
+    for t in 0..2 {
+        let r_err = nrms_f32(
+            res1.data(0, t, 0).as_slice().unwrap(),
+            res2.data(0, t, 0).as_slice().unwrap(),
+        );
+        assert!(
+            r_err < 1.0e-5,
+            "repeated GPU residual t={t} mismatch: {r_err:.3e}"
+        );
+    }
+}
+
+#[test]
 #[ignore = "M4 5832^2 GPU 4-step Stockham FFT + TG-tile microbenchmark"]
 fn bench_metal_wstacker_5832_3c129_shape() {
     if !available() {
