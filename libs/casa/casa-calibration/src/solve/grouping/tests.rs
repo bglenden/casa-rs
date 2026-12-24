@@ -622,3 +622,27 @@ fn channelized_centroid_keeps_first_time_for_zero_median_baselines() {
         assert_eq!(group.solution_time, (2.0 * 10.0 + 3.0 * 18.5) / 5.0);
     }
 }
+
+#[test]
+fn point_model_fortran_preserves_rotated_point_visibilities() {
+    let correlations = [5, 6, 7, 8];
+    let stokes = [1.0, 0.0, 0.0, 0.0];
+    let rotated = [
+        Complex32::new(0.8, 0.6),
+        Complex32::new(0.0, 0.0),
+        Complex32::new(0.0, 0.0),
+        Complex32::new(0.8, -0.6),
+    ];
+    let model =
+        super::parallel::point_model_fortran(&[4, 3], &correlations, stokes, Some(&rotated));
+    assert_eq!(model.shape(), &[4, 3]);
+    assert_eq!(model.strides(), &[1, 4]);
+    for chan in 0..3 {
+        for (corr, &expected) in rotated.iter().enumerate() {
+            assert_eq!(model[[corr, chan]], expected);
+        }
+    }
+    let unrotated = super::parallel::point_model_fortran(&[4, 3], &correlations, stokes, None);
+    assert_eq!(unrotated[[0, 0]], Complex32::new(1.0, 0.0));
+    assert_eq!(unrotated[[3, 2]], Complex32::new(1.0, 0.0));
+}

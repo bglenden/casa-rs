@@ -297,46 +297,36 @@ impl TableImpl {
         Ok(Some(values_by_column))
     }
 
-    pub(crate) fn required_scalar_columns_for_rows_into(
+    pub(crate) fn try_required_scalar_columns_for_rows_into(
         &self,
         row_indices: &[usize],
         destinations: &mut [RequiredScalarColumnDestination<'_>],
-    ) -> Result<(), TableError> {
-        if self.loaded_rows.get().is_some() || self.lazy_rows.is_none() {
-            return Err(TableError::Storage(
-                "required scalar reusable fills require a lazy disk-backed table".to_string(),
-            ));
-        }
-        if destinations.iter().any(|destination| {
-            self.pending_scalar_cells
-                .by_column
-                .contains_key(destination.column())
-        }) {
-            return Err(TableError::Storage(
-                "required scalar reusable fills do not support pending scalar-cell overrides"
-                    .to_string(),
-            ));
-        }
-        // A prepared write can update an initialized scalar cache in place.
-        // For edited handles let the caller use the cache-aware cell reader.
-        if self.generation() != 0
-            && destinations
-                .iter()
-                .any(|destination| self.has_loaded_scalar_column(destination.column()))
+    ) -> Result<bool, TableError> {
+        if self.loaded_rows.get().is_some()
+            || self.lazy_rows.is_none()
+            || destinations.iter().any(|destination| {
+                self.pending_scalar_cells
+                    .by_column
+                    .contains_key(destination.column())
+            })
+            || (self.generation() != 0
+                && destinations
+                    .iter()
+                    .any(|destination| self.has_loaded_scalar_column(destination.column())))
         {
-            return Err(TableError::Storage(
-                "required scalar reusable fills do not support cached columns on edited tables"
-                    .to_string(),
-            ));
+            return Ok(false);
         }
         let source = self
             .lazy_rows
             .as_ref()
             .expect("lazy source checked before reusable selected scalar load");
+        let Some(metadata) = source.try_read_plain_metadata()? else {
+            return Ok(false);
+        };
         CompositeStorage
             .fill_named_required_scalar_column_rows_from_plain(
                 &source.path,
-                source.plain_table_dat()?,
+                &metadata.table_dat,
                 row_indices,
                 destinations,
             )
@@ -345,7 +335,8 @@ impl TableImpl {
                     "failed to fill required selected scalar columns from table {}: {err}",
                     source.path.display()
                 ))
-            })
+            })?;
+        Ok(true)
     }
 
     pub(crate) fn array_cell(

@@ -146,15 +146,21 @@ fn prior_error(source: crate::apply::ApplyExecutionError) -> GainSolveError {
     }
 }
 
-fn point_model_fortran(
+pub(super) fn point_model_fortran(
     shape: &[usize],
     correlations: &[i32],
     stokes: [f32; 4],
+    rotated: Option<&[Complex32]>,
 ) -> ArrayD<Complex32> {
     let ncorr = shape[0];
     let nchan = shape[1];
     let mut out = Vec::with_capacity(ncorr * nchan);
-    if ncorr <= 4 {
+    if let Some(pts) = rotated {
+        debug_assert_eq!(pts.len(), ncorr);
+        for _ in 0..nchan {
+            out.extend_from_slice(pts);
+        }
+    } else if ncorr <= 4 {
         let mut pts = [Complex32::default(); 4];
         for c in 0..ncorr {
             pts[c] = samples::point_visibility(stokes, correlations[c], correlations[0]);
@@ -681,7 +687,7 @@ pub(super) fn prepare_streaming_row<'a>(
         }
     };
 
-    let rotated = rotation
+    let mut rotated = rotation
         .map(|state| {
             if predicted.is_none() {
                 predicted = clone_model_col()?;
@@ -699,10 +705,16 @@ pub(super) fn prepare_streaming_row<'a>(
         .flatten();
 
     if let Some(forward) = preapplied_rows.and_then(|rows| rows.model.as_ref()) {
+        let rotated_point = rotated.take();
         let model = match predicted.take() {
             Some(m) => m,
             None => clone_model_col()?.unwrap_or_else(|| {
-                point_model_fortran(&data_shape, &layout.correlations, options.point_stokes)
+                point_model_fortran(
+                    &data_shape,
+                    &layout.correlations,
+                    options.point_stokes,
+                    rotated_point.as_deref(),
+                )
             }),
         };
         let current_flags_cow;

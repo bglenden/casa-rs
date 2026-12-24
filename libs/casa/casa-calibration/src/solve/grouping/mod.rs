@@ -24,7 +24,7 @@ use casa_ms::ChannelSelection;
 use casa_ms::MeasurementSet;
 use casa_ms::selection::MsSelection;
 use casa_ms::{MsError, ResolvedMsSelectionRow};
-use ndarray::{ArrayD, ArrayView2, ShapeBuilder};
+use ndarray::{ArrayD, ArrayView2};
 
 use super::{
     GainSolveCombine, GainSolveError, GainSolveInterval, GainSolveMode, GainSolveModelSource,
@@ -133,7 +133,7 @@ pub(crate) fn build_solve_groups_with_control(
     let forward_model = preapplied_rows.and_then(|rows| rows.model.as_ref());
     let mut layouts = SolveRowLayouts::new(
         ms,
-        options.rotate_model && forward_model.is_none(),
+        options.rotate_model && !preapplied_rows.is_some_and(PreappliedRows::handles_parang),
         &models,
         channel_bin_widths,
     )?;
@@ -816,7 +816,7 @@ impl SolveAccumulator {
             layouts
                 .models
                 .predict(ms, row, &layout.correlations, raw_flags, uvw_cow.as_deref())?;
-        let rotated = layouts
+        let mut rotated = layouts
             .rotation
             .as_ref()
             .map(|state| {
@@ -836,17 +836,17 @@ impl SolveAccumulator {
             .flatten();
         let mut samples = inputs.samples();
         let model_flags = if let Some(forward) = layouts.forward_model {
+            let rotated_point = rotated.take();
             let model = predicted
                 .take()
                 .or_else(|| inputs.model.cloned())
                 .unwrap_or_else(|| {
-                    ArrayD::from_shape_fn(inputs.data.raw_dim().f(), |index| {
-                        samples::point_visibility(
-                            options.point_stokes,
-                            layout.correlations[index[0]],
-                            layout.correlations[0],
-                        )
-                    })
+                    parallel::point_model_fortran(
+                        inputs.data.shape(),
+                        &layout.correlations,
+                        options.point_stokes,
+                        rotated_point.as_deref(),
+                    )
                 });
             let (model, flags) = forward
                 .corrupt(row.row_index, &layout.correlations, model, &inputs.flags)
