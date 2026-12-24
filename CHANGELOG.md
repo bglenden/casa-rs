@@ -9,14 +9,18 @@ total-power unblocking, and scientific parity across all 27 executable CASA
 Guides.
 
 - **Tutorial suite performance & qualification (27/27 guides, 0 deferred, 0 fail).**
-  Across all 27 executable CASA Guides on Apple M4, total runtime dropped to
-  **3,584.41 s (59m 44s)** compared with **79,519.55 s (22.09 h)** for CASA
-  6.7.6-14 (**22.18× aggregate**, **16.19× median**), and **11.29× aggregate**
-  (**6.94× median**) faster than `casa-rs` 1.1 RC1 across the 26 paired guides,
-  with **0 swaps** and **282/282** verified non-blank native PNG plots. On a
-  constrained 24 GB Apple M2 Mac mini, the two heaviest VLA guides (`3C129` and
-  `3C75`) completed swap-free at **17.18×** and **13.46×** faster than CASA.
-  See the [1.2 comparison overview](docs/tutorial-parity/1.2.md) and
+  On the same 24 GB Apple M2 Mac mini across all 26 paired CASA Guides, total
+  runtime dropped from **78,390.62 s (21.78 h)** for CASA 6.7.6-14 and
+  **38,286.38 s (10.64 h)** for `casa-rs` 1.1 to **6,916.06 s (1h 55m 16s)** —
+  **5.54× aggregate** (**3.33× median**) faster than `casa-rs` 1.1 and
+  **11.33× aggregate** (**9.05× median**) faster than CASA 6.7.6-14, with
+  **0** process swaps and **282/282** verified non-blank native PNG plots
+  (**7,369.02 s** across all 27 guides including M100 single-dish). On Apple
+  M4 (32 GB), all 27 guides finished in **3,584.41 s (59m 44s)** with **0**
+  swaps, and the 8 guides with same-host M4 CASA oracles ran **8.02×
+  aggregate** (**6.49× median**) faster than CASA (`5,955.65 s → 742.26 s`;
+  full 27-guide M4 CASA baseline tracked in #2871). See the
+  [1.2 comparison overview](docs/tutorial-parity/1.2.md) and
   [full 27-guide comparison report](docs/tutorial-parity/artifacts/1.2/comparison.md).
 - **ALMA total-power single-dish unblocked (`alma_m100_band3_singledish`).**
   Guide #27 moved from `Deferred` in 1.1 to full 9-Execution-Block parity
@@ -33,10 +37,10 @@ Guides.
   kernels (#2837, #2863), deterministic `svd_hi` publishing (#2862), half-plane
   full-Stokes IQUV FFTs, an explicit GPU backend lease seam (#2840, #2857), and
   an exact `1e-6` Parseval/L1 mosaic convolution-function support bound (#2865).
-  `vla_3c129_pband_continuum` now runs in **749.65 s** on M4 (**40.43×** vs
-  CASA, **19.80×** vs 1.1 RC1) and **1,764.36 s** on 24 GB M2 (`0` spills),
-  while `vla_3c75_polarization` runs in **844.57 s** on M4 (**24.90×** vs CASA,
-  **9.49×** vs 1.1 RC1) and **1,562.73 s** on 24 GB M2.
+  On the 24 GB M2 Mac mini, `vla_3c129_pband_continuum` now runs in
+  **1,764.36 s** (**8.41×** vs 1.1, **17.18×** vs CASA, `0` spills; **749.65 s**
+  on M4), while `vla_3c75_polarization` runs in **1,562.73 s** (**5.13×** vs
+  1.1, **13.46×** vs CASA; **844.57 s** on M4).
 - **CPU, x86_64 SIMD, calibration, flagging, PlotMS, and MS I/O.** Added
   `x86_64` AVX2+FMA gridding and degridding kernels (#2839, #2856), parallelized
   flagging (`tfcrop`, `rflag`, `clip`, `manual`), calibration (`gaincal`,

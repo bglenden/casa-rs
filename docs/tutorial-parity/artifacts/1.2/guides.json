@@ -1,6 +1,6 @@
 {
   "milestone": "1.2",
-  "generated_utc": "2026-12-24T03:14:47Z",
+  "generated_utc": "2026-12-24T22:15:00Z",
   "candidate_commit": "356dd88cd5",
   "unaffected_batch_commit": "db6548dd21",
   "registry_sha256": "442583ac9bd3dcab17eddd633e4f4db1bdc33a1a4e60f0b382c7d3ac01a3c4de",
@@ -19,26 +19,45 @@
       "Deferred": 0,
       "Fail": 0
     },
-    "all_27_paired": {
-      "casa_seconds": 79519.55,
-      "native_1_2_seconds": 3584.41,
-      "aggregate_speedup_vs_casa": 22.18,
-      "median_speedup_vs_casa": 16.19,
-      "min_speedup_vs_casa": 4.89,
-      "max_speedup_vs_casa": 111.33
-    },
-    "paired_26_vs_1_1_rc1": {
+    "same_host_m2_26_paired": {
+      "host": "Apple M2 Mac mini (24 GB RAM)",
       "casa_seconds": 78390.62,
-      "rc1_seconds": 38286.38,
-      "native_1_2_seconds": 3392.53,
-      "aggregate_speedup_vs_casa": 23.11,
-      "median_speedup_vs_casa": 16.35,
-      "aggregate_speedup_vs_rc1": 11.29,
-      "median_speedup_vs_rc1": 6.94,
-      "min_speedup_vs_rc1": 2.38,
-      "max_speedup_vs_rc1": 57.1
+      "casa_rs_1_1_seconds": 38286.38,
+      "native_1_2_m2_seconds": 6916.06,
+      "aggregate_speedup_vs_1_1": 5.54,
+      "median_speedup_vs_1_1": 3.33,
+      "min_speedup_vs_1_1": 1.11,
+      "max_speedup_vs_1_1": 20.82,
+      "aggregate_speedup_vs_casa": 11.33,
+      "median_speedup_vs_casa": 9.05,
+      "min_speedup_vs_casa": 2.16,
+      "max_speedup_vs_casa": 62.97
+    },
+    "all_27_m2": {
+      "native_1_2_m2_seconds": 7369.02,
+      "peak_rss_gb": 18.33,
+      "process_swaps": 0,
+      "native_pngs_verified": 282,
+      "native_pngs_bad": 0
+    },
+    "all_27_m4": {
+      "native_1_2_m4_seconds": 3584.41,
+      "peak_rss_gb": 14.7,
+      "peak_footprint_gb": 19.5,
+      "total_swaps": 0,
+      "total_instructions_t": 86.71,
+      "native_pngs_verified": 282,
+      "native_pngs_bad": 0
+    },
+    "same_host_m4_8_guides": {
+      "host": "Apple M4 (32 GB RAM)",
+      "casa_m4_seconds": 5955.64,
+      "native_1_2_m4_seconds": 742.26,
+      "aggregate_speedup_vs_casa_m4": 8.02,
+      "median_speedup_vs_casa_m4": 6.49
     },
     "phase_1_1_same_host_m4_7_guides": {
+      "host": "Apple M4 (32 GB RAM)",
       "casa_m4_seconds": 4826.71,
       "native_1_2_m4_seconds": 550.38,
       "aggregate_speedup_vs_casa_m4": 8.77,
@@ -63,11 +82,7 @@
       ],
       "native_pngs_verified": 282,
       "native_pngs_bad": 0
-    },
-    "peak_rss_gb": 14.7,
-    "peak_footprint_gb": 19.5,
-    "total_swaps": 0,
-    "total_instructions_t": 86.71
+    }
   },
   "m2_24gb_final_validation": {
     "host": "Apple M2 Mac mini (24 GB RAM)",
@@ -124,9 +139,9 @@
       "rc1_seconds": 0.322,
       "native_seconds": 0.13,
       "script_wall_seconds": 0.0663,
-      "speedup_vs_casa": 68.5077,
+      "speedup_vs_casa": 30.71,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 2.4769,
+      "speedup_vs_rc1": 1.11,
       "native_exit": 0,
       "user_seconds": 0.09,
       "sys_seconds": 0.03,
@@ -186,7 +201,14 @@
       },
       "live_comparison_summary": null,
       "special_details": null,
-      "key_result": "All images, FITS exports, headers, and statistics agree (`0.0` diff vs prior verified native)."
+      "key_result": "All images, FITS exports, headers, and statistics agree (`0.0` diff vs prior verified native).",
+      "m2_native_seconds": 0.29,
+      "m2_peak_rss_gb": 0.07,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 0,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 1.11,
+      "m2_speedup_vs_casa": 30.71
     },
     {
       "index": 2,
@@ -207,9 +229,9 @@
       "rc1_seconds": 25.199,
       "native_seconds": 3.73,
       "script_wall_seconds": 3.6293,
-      "speedup_vs_casa": 13.5094,
+      "speedup_vs_casa": 9.16,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 6.7558,
+      "speedup_vs_rc1": 4.58,
       "native_exit": 0,
       "user_seconds": 5.23,
       "sys_seconds": 0.62,
@@ -272,7 +294,14 @@
       },
       "live_comparison_summary": null,
       "special_details": null,
-      "key_result": "Continuum split, 19 images, and both plots pass (`0.0` diff vs prior)."
+      "key_result": "Continuum split, 19 images, and both plots pass (`0.0` diff vs prior).",
+      "m2_native_seconds": 5.5,
+      "m2_peak_rss_gb": 0.56,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 2,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 4.58,
+      "m2_speedup_vs_casa": 9.16
     },
     {
       "index": 3,
@@ -293,9 +322,9 @@
       "rc1_seconds": 771.406,
       "native_seconds": 13.51,
       "script_wall_seconds": 13.3932,
-      "speedup_vs_casa": 36.341,
+      "speedup_vs_casa": 13.25,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 57.0989,
+      "speedup_vs_rc1": 20.82,
       "native_exit": 0,
       "user_seconds": 20.96,
       "sys_seconds": 3.32,
@@ -361,7 +390,14 @@
       },
       "live_comparison_summary": null,
       "special_details": null,
-      "key_result": "All 4 MSs, 4 caltables, 30 images, and 4 plots pass; **57.1\u00d7 faster than 1.1 RC1** (`0.0` diff)."
+      "key_result": "All 4 MSs, 4 caltables, 30 images, and 4 plots pass; **20.8\u00d7 faster than 1.1** (`0.0` diff).",
+      "m2_native_seconds": 37.06,
+      "m2_peak_rss_gb": 1.3,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 4,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 20.82,
+      "m2_speedup_vs_casa": 13.25
     },
     {
       "index": 4,
@@ -382,9 +418,9 @@
       "rc1_seconds": 22.94,
       "native_seconds": 4.74,
       "script_wall_seconds": 4.6731,
-      "speedup_vs_casa": 111.3283,
+      "speedup_vs_casa": 62.97,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 4.8397,
+      "speedup_vs_rc1": 2.74,
       "native_exit": 0,
       "user_seconds": 6.03,
       "sys_seconds": 1.28,
@@ -441,7 +477,14 @@
       },
       "live_comparison_summary": null,
       "special_details": null,
-      "key_result": "All 62 image checks pass including restart; **111.3\u00d7 faster than CASA** (`0.0` diff)."
+      "key_result": "All 62 image checks pass including restart; **63.0\u00d7 faster than CASA** (`0.0` diff).",
+      "m2_native_seconds": 8.38,
+      "m2_peak_rss_gb": 0.33,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 0,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 2.74,
+      "m2_speedup_vs_casa": 62.97
     },
     {
       "index": 5,
@@ -462,9 +505,9 @@
       "rc1_seconds": 390.761,
       "native_seconds": 163.98,
       "script_wall_seconds": 163.8292,
-      "speedup_vs_casa": 11.6298,
+      "speedup_vs_casa": 9.58,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 2.383,
+      "speedup_vs_rc1": 1.96,
       "native_exit": 0,
       "user_seconds": 132.38,
       "sys_seconds": 10.32,
@@ -530,7 +573,14 @@
       },
       "live_comparison_summary": null,
       "special_details": null,
-      "key_result": "Accepted beam-width and 100k-iter Clark CLEAN sensitivity (`#2777`); `#2865` restored exact mosaic CF support."
+      "key_result": "Accepted beam-width and 100k-iter Clark CLEAN sensitivity (`#2777`); `#2865` restored exact mosaic CF support.",
+      "m2_native_seconds": 199.02,
+      "m2_peak_rss_gb": 3.71,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 1,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 1.96,
+      "m2_speedup_vs_casa": 9.58
     },
     {
       "index": 6,
@@ -551,9 +601,9 @@
       "rc1_seconds": 2613.565,
       "native_seconds": 119.76,
       "script_wall_seconds": 119.5267,
-      "speedup_vs_casa": 46.9314,
+      "speedup_vs_casa": 10.65,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 21.8234,
+      "speedup_vs_rc1": 4.95,
       "native_exit": 0,
       "user_seconds": 64.63,
       "sys_seconds": 52.44,
@@ -613,7 +663,14 @@
       },
       "live_comparison_summary": null,
       "special_details": null,
-      "key_result": "All 7 keyed MSs, 491,674 overlay points, and 25 plots pass; **46.9\u00d7 faster than CASA** (`0.0` diff)."
+      "key_result": "All 7 keyed MSs, 491,674 overlay points, and 25 plots pass; **10.6\u00d7 faster than CASA** (`0.0` diff).",
+      "m2_native_seconds": 527.83,
+      "m2_peak_rss_gb": 8.91,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 25,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 4.95,
+      "m2_speedup_vs_casa": 10.65
     },
     {
       "index": 7,
@@ -634,9 +691,9 @@
       "rc1_seconds": 1320.382,
       "native_seconds": 57.44,
       "script_wall_seconds": 57.3527,
-      "speedup_vs_casa": 18.1958,
+      "speedup_vs_casa": 8.54,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 22.9872,
+      "speedup_vs_rc1": 10.79,
       "native_exit": 0,
       "user_seconds": 75.41,
       "sys_seconds": 11.77,
@@ -699,7 +756,14 @@
       },
       "live_comparison_summary": null,
       "special_details": null,
-      "key_result": "Both MSs pass; CASA mixes TOPO/LSRK Briggs cube frames (`#712`/`#818`); `#2865` restored exact mosaic support."
+      "key_result": "Both MSs pass; CASA mixes TOPO/LSRK Briggs cube frames (`#712`/`#818`); `#2865` restored exact mosaic support.",
+      "m2_native_seconds": 122.41,
+      "m2_peak_rss_gb": 4.32,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 0,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 10.79,
+      "m2_speedup_vs_casa": 8.54
     },
     {
       "index": 8,
@@ -720,8 +784,8 @@
       "rc1_seconds": null,
       "native_seconds": 191.88,
       "script_wall_seconds": 191.6246,
-      "speedup_vs_casa": 5.8835,
-      "speedup_vs_m4_casa_oracle": 5.8835,
+      "speedup_vs_casa": 5.88,
+      "speedup_vs_m4_casa_oracle": 5.88,
       "speedup_vs_rc1": null,
       "native_exit": 0,
       "user_seconds": 441.04,
@@ -979,7 +1043,14 @@
         }
       },
       "special_details": null,
-      "key_result": "**Unblocked in 1.2 (`#2841`/`#2861`)**: full 9-EB pass on 10/10 MSs, 19/19 caltables, 4/4 images (`1.03e-5..2.00e-5` NRMS), 7/7 PNGs; `imstat.flux` `1.10e-3` from `#938` `TheoreticalBeam`."
+      "key_result": "**Unblocked in 1.2 (`#2841`/`#2861`)**: full 9-EB pass on 10/10 MSs, 19/19 caltables, 4/4 images (`1.03e-5..2.00e-5` NRMS), 7/7 PNGs; `imstat.flux` `1.10e-3` from `#938` `TheoreticalBeam`.",
+      "m2_native_seconds": 452.96,
+      "m2_peak_rss_gb": 5.98,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 7,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": null,
+      "m2_speedup_vs_casa": null
     },
     {
       "index": 9,
@@ -1000,9 +1071,9 @@
       "rc1_seconds": 18.918,
       "native_seconds": 2.67,
       "script_wall_seconds": 2.5712,
-      "speedup_vs_casa": 9.0925,
-      "speedup_vs_m4_casa_oracle": 6.5206,
-      "speedup_vs_rc1": 7.0854,
+      "speedup_vs_casa": 2.52,
+      "speedup_vs_m4_casa_oracle": 6.52,
+      "speedup_vs_rc1": 1.96,
       "native_exit": 0,
       "user_seconds": 2.45,
       "sys_seconds": 0.5,
@@ -1086,7 +1157,14 @@
         "failed_products": {}
       },
       "special_details": null,
-      "key_result": "**Live CASA oracle PASS**: 1/1 MS, 13/13 images, 2/2 plots, 34.38M flags match identically."
+      "key_result": "**Live CASA oracle PASS**: 1/1 MS, 13/13 images, 2/2 plots, 34.38M flags match identically.",
+      "m2_native_seconds": 9.64,
+      "m2_peak_rss_gb": 0.71,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 2,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 1.96,
+      "m2_speedup_vs_casa": 2.52
     },
     {
       "index": 10,
@@ -1107,9 +1185,9 @@
       "rc1_seconds": 467.403,
       "native_seconds": 91.57,
       "script_wall_seconds": 91.4096,
-      "speedup_vs_casa": 7.302,
-      "speedup_vs_m4_casa_oracle": 5.443,
-      "speedup_vs_rc1": 5.1043,
+      "speedup_vs_casa": 4.53,
+      "speedup_vs_m4_casa_oracle": 5.44,
+      "speedup_vs_rc1": 3.16,
       "native_exit": 0,
       "user_seconds": 240.13,
       "sys_seconds": 15.71,
@@ -1431,7 +1509,14 @@
         }
       },
       "special_details": null,
-      "key_result": "**Live CASA oracle**: `#2865` restored 32/61 images & 2/10 FITS (`South.Cont` `.psf 1.78e-7`, `.image 1.42e-6`), 10/10 plots; CASA `#162`/`CTTimeInterp1` affect cubes."
+      "key_result": "**Live CASA oracle**: `#2865` restored 32/61 images & 2/10 FITS (`South.Cont` `.psf 1.78e-7`, `.image 1.42e-6`), 10/10 plots; CASA `#162`/`CTTimeInterp1` affect cubes.",
+      "m2_native_seconds": 147.71,
+      "m2_peak_rss_gb": 4.74,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 10,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 3.16,
+      "m2_speedup_vs_casa": 4.53
     },
     {
       "index": 11,
@@ -1452,9 +1537,9 @@
       "rc1_seconds": 162.717,
       "native_seconds": 42.26,
       "script_wall_seconds": 42.0534,
-      "speedup_vs_casa": 4.8885,
-      "speedup_vs_m4_casa_oracle": 3.2095,
-      "speedup_vs_rc1": 3.8504,
+      "speedup_vs_casa": 2.16,
+      "speedup_vs_m4_casa_oracle": 3.21,
+      "speedup_vs_rc1": 1.71,
       "native_exit": 0,
       "user_seconds": 42.73,
       "sys_seconds": 9.47,
@@ -1758,7 +1843,14 @@
         }
       },
       "special_details": null,
-      "key_result": "**Live CASA oracle**: `#2865` restored 3/3 caltables & `cont` NRMS `9.67e-8..1.04e-6` (`cont_p2` 8/8 `mm=0`); 1 `\u00b13 ULP` boundary pixel `(595,73)` on `pblimit=0.2` in `cont`/`cont_p1`; CASA `CTTimeInterp1`/`#162` affect `apcal`/cube."
+      "key_result": "**Live CASA oracle**: `#2865` restored 3/3 caltables & `cont` NRMS `9.67e-8..1.04e-6` (`cont_p2` 8/8 `mm=0`); 1 `\u00b13 ULP` boundary pixel `(595,73)` on `pblimit=0.2` in `cont`/`cont_p1`; CASA `CTTimeInterp1`/`#162` affect `apcal`/cube.",
+      "m2_native_seconds": 95.43,
+      "m2_peak_rss_gb": 7.83,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 8,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 1.71,
+      "m2_speedup_vs_casa": 2.16
     },
     {
       "index": 12,
@@ -1779,9 +1871,9 @@
       "rc1_seconds": 695.409,
       "native_seconds": 102.39,
       "script_wall_seconds": 102.2821,
-      "speedup_vs_casa": 19.9844,
-      "speedup_vs_m4_casa_oracle": 14.8089,
-      "speedup_vs_rc1": 6.7918,
+      "speedup_vs_casa": 14.66,
+      "speedup_vs_m4_casa_oracle": 14.81,
+      "speedup_vs_rc1": 4.98,
       "native_exit": 0,
       "user_seconds": 202.57,
       "sys_seconds": 13.5,
@@ -1890,7 +1982,14 @@
         }
       },
       "special_details": null,
-      "key_result": "**Live CASA oracle**: 1/1 MS (4.37M flags), 3/3 caltables, 44/46 images (`final.image 9.38e-6`), 5/5 plots, 2/2 FITS; known `#164` M4 Clark Stokes tie-break on `p1`/`final.residual`."
+      "key_result": "**Live CASA oracle**: 1/1 MS (4.37M flags), 3/3 caltables, 44/46 images (`final.image 9.38e-6`), 5/5 plots, 2/2 FITS; known `#164` M4 Clark Stokes tie-break on `p1`/`final.residual`.",
+      "m2_native_seconds": 139.53,
+      "m2_peak_rss_gb": 3.8,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 5,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 4.98,
+      "m2_speedup_vs_casa": 14.66
     },
     {
       "index": 13,
@@ -1911,9 +2010,9 @@
       "rc1_seconds": 816.005,
       "native_seconds": 63.21,
       "script_wall_seconds": 63.1041,
-      "speedup_vs_casa": 16.5095,
+      "speedup_vs_casa": 8.34,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 12.9094,
+      "speedup_vs_rc1": 6.52,
       "native_exit": 0,
       "user_seconds": 127.32,
       "sys_seconds": 9.48,
@@ -1973,7 +2072,14 @@
       },
       "live_comparison_summary": null,
       "special_details": null,
-      "key_result": "Both MSs pass; multiscale CLEAN near-tie on initial image, self-cal passes; `#2865` preserves exact mosaic support."
+      "key_result": "Both MSs pass; multiscale CLEAN near-tie on initial image, self-cal passes; `#2865` preserves exact mosaic support.",
+      "m2_native_seconds": 125.06,
+      "m2_peak_rss_gb": 3.96,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 0,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 6.52,
+      "m2_speedup_vs_casa": 8.34
     },
     {
       "index": 14,
@@ -1994,9 +2100,9 @@
       "rc1_seconds": 669.561,
       "native_seconds": 170.97,
       "script_wall_seconds": 170.7236,
-      "speedup_vs_casa": 11.0113,
+      "speedup_vs_casa": 9.32,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 3.9162,
+      "speedup_vs_rc1": 3.32,
       "native_exit": 0,
       "user_seconds": 352.48,
       "sys_seconds": 38.92,
@@ -2062,7 +2168,14 @@
       },
       "live_comparison_summary": null,
       "special_details": null,
-      "key_result": "2/2 MSs, 8/8 caltables, 34/38 images, 24/24 plots (`8.50e-8` max rel vs prior)."
+      "key_result": "2/2 MSs, 8/8 caltables, 34/38 images, 24/24 plots (`8.50e-8` max rel vs prior).",
+      "m2_native_seconds": 201.96,
+      "m2_peak_rss_gb": 14.21,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 24,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 3.32,
+      "m2_speedup_vs_casa": 9.32
     },
     {
       "index": 15,
@@ -2083,9 +2196,9 @@
       "rc1_seconds": 8017.54,
       "native_seconds": 844.57,
       "script_wall_seconds": 844.3863,
-      "speedup_vs_casa": 24.8998,
+      "speedup_vs_casa": 13.46,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 9.493,
+      "speedup_vs_rc1": 5.13,
       "native_exit": 0,
       "user_seconds": 2244.89,
       "sys_seconds": 193.88,
@@ -2319,7 +2432,14 @@
           }
         }
       },
-      "key_result": "7/7 caltables, 31/31 plots; `#2863` `bin_tile` dispatched 6\u00d7 (`#39 114.5s`, `#54 121.2s`, `#60 232.3s`), `#2862` deterministic `svd_hi`, `0.0` `summary.json` diff; CASA per-channel Briggs bug."
+      "key_result": "7/7 caltables, 31/31 plots; `#2863` `bin_tile` dispatched 6\u00d7 (`#39 114.5s`, `#54 121.2s`, `#60 232.3s`), `#2862` deterministic `svd_hi`, `0.0` `summary.json` diff; CASA per-channel Briggs bug.",
+      "m2_native_seconds": 1562.73,
+      "m2_peak_rss_gb": 12.66,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 31,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 5.13,
+      "m2_speedup_vs_casa": 13.46
     },
     {
       "index": 16,
@@ -2340,9 +2460,9 @@
       "rc1_seconds": 416.151,
       "native_seconds": 56.21,
       "script_wall_seconds": 56.0582,
-      "speedup_vs_casa": 9.937,
+      "speedup_vs_casa": 8.92,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 7.4035,
+      "speedup_vs_rc1": 6.65,
       "native_exit": 0,
       "user_seconds": 128.23,
       "sys_seconds": 9.11,
@@ -2405,7 +2525,14 @@
       },
       "live_comparison_summary": null,
       "special_details": null,
-      "key_result": "5/5 MSs, 13/13 plots pass; CASA compact-array Briggs single-precision accumulation accounts for image diffs."
+      "key_result": "5/5 MSs, 13/13 plots pass; CASA compact-array Briggs single-precision accumulation accounts for image diffs.",
+      "m2_native_seconds": 62.6,
+      "m2_peak_rss_gb": 6.24,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 13,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 6.65,
+      "m2_speedup_vs_casa": 8.92
     },
     {
       "index": 17,
@@ -2426,9 +2553,9 @@
       "rc1_seconds": 770.463,
       "native_seconds": 39.56,
       "script_wall_seconds": 39.3766,
-      "speedup_vs_casa": 20.0919,
+      "speedup_vs_casa": 8.35,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 19.4758,
+      "speedup_vs_rc1": 8.09,
       "native_exit": 0,
       "user_seconds": 114.0,
       "sys_seconds": 13.31,
@@ -2491,7 +2618,14 @@
       },
       "live_comparison_summary": null,
       "special_details": null,
-      "key_result": "2/2 caltables, 10/10 plots, exact row flags (`0.0` diff vs prior); **20.1\u00d7 faster than CASA**."
+      "key_result": "2/2 caltables, 10/10 plots, exact row flags (`0.0` diff vs prior); **8.3\u00d7 faster than CASA**.",
+      "m2_native_seconds": 95.24,
+      "m2_peak_rss_gb": 9.64,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 10,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 8.09,
+      "m2_speedup_vs_casa": 8.35
     },
     {
       "index": 18,
@@ -2512,9 +2646,9 @@
       "rc1_seconds": 623.695,
       "native_seconds": 38.63,
       "script_wall_seconds": 38.4828,
-      "speedup_vs_casa": 16.1855,
+      "speedup_vs_casa": 8.94,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 16.1454,
+      "speedup_vs_rc1": 8.92,
       "native_exit": 0,
       "user_seconds": 143.75,
       "sys_seconds": 10.72,
@@ -2577,7 +2711,14 @@
       },
       "live_comparison_summary": null,
       "special_details": null,
-      "key_result": "1/1 MS, 9/9 caltables, 22/22 plots pass (`5.37e-6` max rel vs prior); **16.2\u00d7 faster than CASA**."
+      "key_result": "1/1 MS, 9/9 caltables, 22/22 plots pass (`5.37e-6` max rel vs prior); **8.9\u00d7 faster than CASA**.",
+      "m2_native_seconds": 69.9,
+      "m2_peak_rss_gb": 7.7,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 22,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 8.92,
+      "m2_speedup_vs_casa": 8.94
     },
     {
       "index": 19,
@@ -2598,9 +2739,9 @@
       "rc1_seconds": 14843.996,
       "native_seconds": 749.65,
       "script_wall_seconds": 749.228,
-      "speedup_vs_casa": 40.4263,
+      "speedup_vs_casa": 17.18,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 19.8012,
+      "speedup_vs_rc1": 8.41,
       "native_exit": 0,
       "user_seconds": 1126.42,
       "sys_seconds": 209.1,
@@ -2809,7 +2950,14 @@
           }
         }
       },
-      "key_result": "22/22 native PNGs (`+1` deferred `plotants`), `2.55e-16` `summary.json` diff; `#2864`/`#2866` W-stacking (`#44 217.3s`, `#48 204.8s`, fused streaming savemodel, `sw=0`); **40.4\u00d7 faster than CASA**; CASA TFCrop bug."
+      "key_result": "22/22 native PNGs (`+1` deferred `plotants`), `2.55e-16` `summary.json` diff; `#2864`/`#2866` W-stacking (`#44 217.3s`, `#48 204.8s` M4; `1,764.4s` M2, `sw=0`, `spills=0`); **17.2\u00d7 faster than CASA** on M2; CASA TFCrop bug.",
+      "m2_native_seconds": 1764.36,
+      "m2_peak_rss_gb": 18.33,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 22,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 8.41,
+      "m2_speedup_vs_casa": 17.18
     },
     {
       "index": 20,
@@ -2830,9 +2978,9 @@
       "rc1_seconds": 4051.32,
       "native_seconds": 457.2,
       "script_wall_seconds": 456.9003,
-      "speedup_vs_casa": 11.3985,
+      "speedup_vs_casa": 4.3,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 8.8612,
+      "speedup_vs_rc1": 3.34,
       "native_exit": 0,
       "user_seconds": 1035.86,
       "sys_seconds": 121.19,
@@ -2898,7 +3046,14 @@
       },
       "live_comparison_summary": null,
       "special_details": null,
-      "key_result": "Full 466-channel line cube & 14/14 plots (`0.0` diff vs prior); **11.4\u00d7 faster than CASA**; CASA `CTTimeInterp1`/TFCrop diffs."
+      "key_result": "Full 466-channel line cube & 14/14 plots (`0.0` diff vs prior); **4.3\u00d7 faster than CASA** on M2; CASA `CTTimeInterp1`/TFCrop diffs.",
+      "m2_native_seconds": 1211.97,
+      "m2_peak_rss_gb": 12.05,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 14,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 3.34,
+      "m2_speedup_vs_casa": 4.3
     },
     {
       "index": 21,
@@ -2919,9 +3074,9 @@
       "rc1_seconds": 158.405,
       "native_seconds": 29.71,
       "script_wall_seconds": 29.5734,
-      "speedup_vs_casa": 18.6202,
-      "speedup_vs_m4_casa_oracle": 15.1766,
-      "speedup_vs_rc1": 5.3317,
+      "speedup_vs_casa": 7.73,
+      "speedup_vs_m4_casa_oracle": 15.18,
+      "speedup_vs_rc1": 2.21,
       "native_exit": 0,
       "user_seconds": 58.53,
       "sys_seconds": 7.26,
@@ -3166,7 +3321,14 @@
         }
       },
       "special_details": null,
-      "key_result": "**Live CASA oracle improved (`15/45 \u2192 25/45` images)**: all 10 `.psf`/`.sumwt` now PASS (`<= 6.02e-4`), 8/10 caltables, 22/22 plots."
+      "key_result": "**Live CASA oracle improved (`15/45 \u2192 25/45` images)**: all 10 `.psf`/`.sumwt` now PASS (`<= 6.02e-4`), 8/10 caltables, 22/22 plots.",
+      "m2_native_seconds": 71.59,
+      "m2_peak_rss_gb": 3.27,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 22,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 2.21,
+      "m2_speedup_vs_casa": 7.73
     },
     {
       "index": 22,
@@ -3187,9 +3349,9 @@
       "rc1_seconds": 880.638,
       "native_seconds": 231.56,
       "script_wall_seconds": 231.4296,
-      "speedup_vs_casa": 9.6809,
-      "speedup_vs_m4_casa_oracle": 8.134,
-      "speedup_vs_rc1": 3.8031,
+      "speedup_vs_casa": 8.38,
+      "speedup_vs_m4_casa_oracle": 8.13,
+      "speedup_vs_rc1": 3.29,
       "native_exit": 0,
       "user_seconds": 543.84,
       "sys_seconds": 27.62,
@@ -3387,7 +3549,14 @@
         }
       },
       "special_details": null,
-      "key_result": "**Live CASA oracle improved (`93/121 \u2192 100/121` images)**: `#2858` + `#2866` fixed all 7 `ms.MTMFS.wProj.{image,model,residual}` terms (`5.27e-5..5.15e-4`); CASA `widebandpbcor` bug remains."
+      "key_result": "**Live CASA oracle improved (`93/121 \u2192 100/121` images)**: `#2858` + `#2866` fixed all 7 `ms.MTMFS.wProj.{image,model,residual}` terms (`5.27e-5..5.15e-4`); CASA `widebandpbcor` bug remains.",
+      "m2_native_seconds": 267.39,
+      "m2_peak_rss_gb": 3.81,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 0,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 3.29,
+      "m2_speedup_vs_casa": 8.38
     },
     {
       "index": 23,
@@ -3408,9 +3577,9 @@
       "rc1_seconds": 212.384,
       "native_seconds": 50.22,
       "script_wall_seconds": 50.0702,
-      "speedup_vs_casa": 9.0461,
-      "speedup_vs_m4_casa_oracle": 6.4629,
-      "speedup_vs_rc1": 4.2291,
+      "speedup_vs_casa": 4.75,
+      "speedup_vs_m4_casa_oracle": 6.46,
+      "speedup_vs_rc1": 2.22,
       "native_exit": 0,
       "user_seconds": 95.39,
       "sys_seconds": 7.75,
@@ -3547,7 +3716,14 @@
         }
       },
       "special_details": null,
-      "key_result": "**Live CASA oracle**: 6/6 MSs (315.9M samples, 0 flag diffs), 53/63 images, 3/3 plots; known `#178` H\u00f6gbom tie-breaks."
+      "key_result": "**Live CASA oracle**: 6/6 MSs (315.9M samples, 0 flag diffs), 53/63 images, 3/3 plots; known `#178` H\u00f6gbom tie-breaks.",
+      "m2_native_seconds": 95.64,
+      "m2_peak_rss_gb": 6.92,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 3,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 2.22,
+      "m2_speedup_vs_casa": 4.75
     },
     {
       "index": 24,
@@ -3568,9 +3744,9 @@
       "rc1_seconds": 10.658,
       "native_seconds": 1.24,
       "script_wall_seconds": 1.1415,
-      "speedup_vs_casa": 11.9976,
+      "speedup_vs_casa": 3.53,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 8.5952,
+      "speedup_vs_rc1": 2.53,
       "native_exit": 0,
       "user_seconds": 1.06,
       "sys_seconds": 0.2,
@@ -3626,7 +3802,14 @@
       },
       "live_comparison_summary": null,
       "special_details": null,
-      "key_result": "1 MS* (`2.31e-7`), 11/15 images (restored `8.82e-5`), 4/4 plots (`0.0` diff vs prior)."
+      "key_result": "1 MS* (`2.31e-7`), 11/15 images (restored `8.82e-5`), 4/4 plots (`0.0` diff vs prior).",
+      "m2_native_seconds": 4.22,
+      "m2_peak_rss_gb": 0.27,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 4,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 2.53,
+      "m2_speedup_vs_casa": 3.53
     },
     {
       "index": 25,
@@ -3647,9 +3830,9 @@
       "rc1_seconds": 248.218,
       "native_seconds": 30.45,
       "script_wall_seconds": 30.2992,
-      "speedup_vs_casa": 20.1051,
+      "speedup_vs_casa": 10.97,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 8.1517,
+      "speedup_vs_rc1": 4.45,
       "native_exit": 0,
       "user_seconds": 40.69,
       "sys_seconds": 5.63,
@@ -3712,7 +3895,14 @@
       },
       "live_comparison_summary": null,
       "special_details": null,
-      "key_result": "All 14/14 MSs, 134/134 images, and 29/29 plots pass (`0.0` diff vs prior); **20.1\u00d7 faster than CASA**."
+      "key_result": "All 14/14 MSs, 134/134 images, and 29/29 plots pass (`0.0` diff vs prior); **11.0\u00d7 faster than CASA**.",
+      "m2_native_seconds": 55.83,
+      "m2_peak_rss_gb": 3.48,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 29,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 4.45,
+      "m2_speedup_vs_casa": 10.97
     },
     {
       "index": 26,
@@ -3733,9 +3923,9 @@
       "rc1_seconds": 40.081,
       "native_seconds": 14.71,
       "script_wall_seconds": 14.5978,
-      "speedup_vs_casa": 14.6798,
+      "speedup_vs_casa": 11.02,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 2.7247,
+      "speedup_vs_rc1": 2.04,
       "native_exit": 0,
       "user_seconds": 5.82,
       "sys_seconds": 7.48,
@@ -3782,7 +3972,14 @@
       },
       "live_comparison_summary": null,
       "special_details": null,
-      "key_result": "All 5/5 MSs, 55/55 images, and 14/14 plots pass (`0.0` diff vs prior)."
+      "key_result": "All 5/5 MSs, 55/55 images, and 14/14 plots pass (`0.0` diff vs prior).",
+      "m2_native_seconds": 19.6,
+      "m2_peak_rss_gb": 1.68,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 14,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 2.04,
+      "m2_speedup_vs_casa": 11.02
     },
     {
       "index": 27,
@@ -3803,9 +4000,9 @@
       "rc1_seconds": 38.243,
       "native_seconds": 12.46,
       "script_wall_seconds": 12.3502,
-      "speedup_vs_casa": 20.1121,
+      "speedup_vs_casa": 16.52,
       "speedup_vs_m4_casa_oracle": null,
-      "speedup_vs_rc1": 3.0693,
+      "speedup_vs_rc1": 2.52,
       "native_exit": 0,
       "user_seconds": 5.39,
       "sys_seconds": 5.75,
@@ -3868,7 +4065,36 @@
       },
       "live_comparison_summary": null,
       "special_details": null,
-      "key_result": "6/6 MSs, 34/38 images, 8/8 paired plots (10 native PNGs); CASA crashes at `feather`, independent control `1.81e-7` (`0.0` diff)."
+      "key_result": "6/6 MSs, 34/38 images, 8/8 paired plots (10 native PNGs); CASA crashes at `feather`, independent control `1.81e-7` (`0.0` diff).",
+      "m2_native_seconds": 15.17,
+      "m2_peak_rss_gb": 1.42,
+      "m2_process_swaps": 0,
+      "m2_pngs_verified": 10,
+      "m2_pngs_bad": 0,
+      "m2_speedup_vs_1_1": 2.52,
+      "m2_speedup_vs_casa": 16.52
     }
-  ]
+  ],
+  "m2_27guide_sweep": {
+    "host": "Apple M2 Mac mini (24 GB RAM)",
+    "repo_commit": "6becb7cca68174c1db6f428fba1a2e5d8a304131",
+    "wheel": "/tmp/casars-rc1-dist-v2/casa_rs_python-1.2.0rc1-cp312-cp312-macosx_11_0_arm64.whl",
+    "wheel_sha256": "790c70a9ceb1cbd18c3dd8eadaaffdd6bc4e1f5f1e391cd8c57e08ed16d85cc2",
+    "python_version": "3.12.12",
+    "casars_version": "1.2.0rc1",
+    "binding_version": "1.2.0-rc1",
+    "fftw_simd_n1fv_count": 80,
+    "reused_runs": {
+      "vla_3c75_polarization": {
+        "reused_from": "m2_11_final_vla_3c75_polarization",
+        "commit": "db6548dd21",
+        "note": "Reused verified idle 24 GB M2 final 1.2 run (m2_11_final, sw=0, zero imaging/cal changes in PR #2870)."
+      },
+      "vla_3c129_pband_continuum": {
+        "reused_from": "m2_12b_final_vla_3c129_pband_continuum",
+        "commit": "356dd88cd5",
+        "note": "Reused verified idle 24 GB M2 final 1.2 run (m2_12b_final, sw=0, spills=0, zero imaging/cal changes in PR #2870)."
+      }
+    }
+  }
 }

@@ -195,50 +195,58 @@ for the full inventory.
 
 ## Performance
 
-End-to-end wall times below come from running all **27/27 executable CASA
-Guides** serially against CASA 6.7.6-14 (including MS/caltable/image writes
-and all 282 native PNG plots, with zero swap across every run). Full
-methodology, hardware notes, product checks, and per-guide breakdowns are
-in the [1.2 tutorial comparison report](docs/tutorial-parity/artifacts/1.2/comparison.md).
+End-to-end wall times below come from running the executable **CASA Guides**
+serially (including MS/caltable/image writes and all 282 native PNG plots,
+with zero process swaps across every run). To avoid mixing hardware, every
+speedup ratio below compares runs measured on the **same machine**; full
+methodology, product checks, and per-guide breakdowns are in the
+[1.2 tutorial comparison report](docs/tutorial-parity/artifacts/1.2/comparison.md).
 
-- **All 27/27 CASA Guides (Apple M4, 32 GB RAM):** CASA 6.7.6-14
-  **79,519.55 s (22.09 h)** vs `casa-rs` 1.2 **3,584.41 s (59m 44s)** —
-  **22.18× aggregate speedup**, **16.19× median per-guide speedup**
-  (range **4.89×–111.33×**).
-- **Progress from `casa-rs` 1.1 RC1 (26 paired guides):** **38,286.38 s
-  (10.64 h) → 3,392.53 s (56m 33s)** — **11.29× aggregate** (**6.94×
-  median**) faster than 1.1 RC1, with peak RSS **14.70 GB** and **0 swaps**.
-- **Same-host Apple M4 subset (7 Phase-1.1 guides vs preserved M4 CASA
-  oracles):** **4,826.71 s → 550.38 s** — **8.77× aggregate** (**6.52×
-  median**).
-- **24 GB Apple M2 Mac mini validation (heaviest VLA guides):**
-  `vla_3c129_pband_continuum` finished in **1,764.36 s** (**17.18×** vs
-  CASA, 0 swaps, 0 spills) and `vla_3c75_polarization` in **1,562.73 s**
-  (**13.46×** vs CASA, 0 swaps).
+- **Same-host Apple M2 Mac mini (24 GB RAM) — all 26 paired CASA Guides:**
+  CASA 6.7.6-14 **78,390.62 s (21.78 h)** → `casa-rs` 1.1 **38,286.38 s
+  (10.64 h)** → `casa-rs` 1.2 **6,916.06 s (1h 55m 16s)** —
+  **5.54× aggregate** (**3.33× median**, range **1.11×–20.82×**) faster than
+  `casa-rs` 1.1, and **11.33× aggregate** (**9.05× median**, range
+  **2.16×–62.97×**) faster than CASA 6.7.6-14. Including the newly unblocked
+  27th guide (`alma_m100_band3_singledish`, `452.96 s` on M2), all 27 guides
+  finished in **7,369.02 s (2h 02m 49s)** with peak RSS **18.33 GB**, **0**
+  process swaps, and **282/282** verified non-blank native PNGs.
+- **Same-host Apple M4 (32 GB RAM) — 8 guides with M4 CASA 6.7.6-14 oracles
+  (7 Phase-1.1 guides + newly unblocked `alma_m100_band3_singledish`):**
+  CASA 6.7.6-14 **5,955.65 s (1.65 h)** → `casa-rs` 1.2 **742.26 s (12m 22s)**
+  — **8.02× aggregate** (**6.49× median**) faster than CASA
+  (`alma_m100_band3_singledish`: `1,128.93 s` → `191.88 s`, **5.88×** in the
+  full sweep / **7.20×** quiet). Across all **27/27 guides** on Apple M4,
+  `casa-rs` 1.2 finished in **3,584.41 s (59m 44s)** with peak RSS **14.70 GB**
+  and **0** swaps (generating matching M4 CASA baselines for the remaining 19
+  Phase-1.0 guides is tracked in
+  [#2871](https://github.com/bglenden/casa-rs/issues/2871)).
 
-Representative guides from the 27-guide suite (`casa-rs` 1.2 on Apple M4):
+Representative guides measured on the **same Apple M2 Mac mini (24 GB)**
+(`casa-rs` 1.1 timings come from the code-identical 1.1 RC1 build):
 
-| CASA Guide | Workload | CASA 6.7.6-14 | `casa-rs` 1.1 RC1 | `casa-rs` 1.2 | vs CASA | vs 1.1 RC1 |
+| CASA Guide | Workload | CASA 6.7.6-14 | `casa-rs` 1.1 | `casa-rs` 1.2 | vs 1.1 | vs CASA |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| [`vla_3c129_pband_continuum`](docs/tutorial-parity/artifacts/1.2/comparison.md#vla_3c129_pband_continuum) | VLA P-band widefield W-stacking (`5832²`) | 30,305.57 s | 14,844.00 s | **749.65 s** | **40.43×** | **19.80×** |
-| [`vla_3c75_polarization`](docs/tutorial-parity/artifacts/1.2/comparison.md#vla_3c75_polarization) | VLA full-Stokes polarization & cubes | 21,029.61 s | 8,017.54 s | **844.57 s** | **24.90×** | **9.49×** |
-| [`alma_m100_data_weights`](docs/tutorial-parity/artifacts/1.2/comparison.md#alma_m100_data_weights) | ALMA multi-MS weights, `concat` & `plotms` | 5,620.51 s | 2,613.57 s | **119.76 s** | **46.93×** | **21.82×** |
-| [`vla_mg0414_pband_line`](docs/tutorial-parity/artifacts/1.2/comparison.md#vla_mg0414_pband_line) | VLA P-band 466-channel spectral cube | 5,211.41 s | 4,051.32 s | **457.20 s** | **11.40×** | **8.86×** |
-| [`vla_g55_imaging`](docs/tutorial-parity/artifacts/1.2/comparison.md#vla_g55_imaging) | VLA wideband multi-term mosaic (same-host M4 CASA: `1,883.50 s`) | 2,241.72 s | 880.64 s | **231.56 s** | **9.68×** | **3.80×** |
-| [`alma_3c286_band6_polarization`](docs/tutorial-parity/artifacts/1.2/comparison.md#alma_3c286_band6_polarization) | ALMA Band 6 full-Stokes polarization (same-host M4 CASA: `1,516.29 s`) | 2,046.20 s | 695.41 s | **102.39 s** | **19.98×** | **6.79×** |
-| [`alma_m100_band3_singledish`](docs/tutorial-parity/artifacts/1.2/comparison.md#alma_m100_band3_singledish) | ALMA 9-EB total-power single-dish reduction (same-host M4 CASA) | 1,128.93 s | Deferred | **191.88 s** | **5.88×** | – |
-| [`sim_vla_ppdisk`](docs/tutorial-parity/artifacts/1.2/comparison.md#sim_vla_ppdisk) | VLA multi-configuration disk simulation | 612.20 s | 248.22 s | **30.45 s** | **20.11×** | **8.15×** |
-| [`alma_automasking_twhya`](docs/tutorial-parity/artifacts/1.2/comparison.md#alma_automasking_twhya) | ALMA TW Hya automask CLEAN & restart | 527.70 s | 22.94 s | **4.74 s** | **111.33×** | **4.84×** |
-| [`alma_first_look_selfcal`](docs/tutorial-parity/artifacts/1.2/comparison.md#alma_first_look_selfcal) | ALMA continuum self-calibration & imaging | 490.97 s | 771.41 s | **13.51 s** | **36.34×** | **57.10×** |
+| [`vla_3c129_pband_continuum`](docs/tutorial-parity/artifacts/1.2/comparison.md#vla_3c129_pband_continuum) | VLA P-band widefield W-stacking (`5832²`) | 30,305.57 s | 14,844.00 s | **1,764.36 s** | **8.41×** | **17.18×** |
+| [`vla_3c75_polarization`](docs/tutorial-parity/artifacts/1.2/comparison.md#vla_3c75_polarization) | VLA full-Stokes polarization & cubes | 21,029.61 s | 8,017.54 s | **1,562.73 s** | **5.13×** | **13.46×** |
+| [`alma_m100_data_weights`](docs/tutorial-parity/artifacts/1.2/comparison.md#alma_m100_data_weights) | ALMA multi-MS weights, `concat` & `plotms` | 5,620.51 s | 2,613.57 s | **527.83 s** | **4.95×** | **10.65×** |
+| [`vla_mg0414_pband_line`](docs/tutorial-parity/artifacts/1.2/comparison.md#vla_mg0414_pband_line) | VLA P-band 466-channel spectral cube | 5,211.41 s | 4,051.32 s | **1,211.97 s** | **3.34×** | **4.30×** |
+| [`vla_g55_imaging`](docs/tutorial-parity/artifacts/1.2/comparison.md#vla_g55_imaging) | VLA wideband multi-term mosaic | 2,241.72 s | 880.64 s | **267.39 s** | **3.29×** | **8.38×** |
+| [`alma_3c286_band6_polarization`](docs/tutorial-parity/artifacts/1.2/comparison.md#alma_3c286_band6_polarization) | ALMA Band 6 full-Stokes polarization | 2,046.20 s | 695.41 s | **139.53 s** | **4.98×** | **14.66×** |
+| [`vla_self_calibration`](docs/tutorial-parity/artifacts/1.2/comparison.md#vla_self_calibration) | VLA continuum calibration & self-cal | 1,882.59 s | 669.56 s | **201.96 s** | **3.32×** | **9.32×** |
+| [`sim_vla_ppdisk`](docs/tutorial-parity/artifacts/1.2/comparison.md#sim_vla_ppdisk) | VLA multi-configuration disk simulation | 612.20 s | 248.22 s | **55.83 s** | **4.45×** | **10.97×** |
+| [`alma_automasking_twhya`](docs/tutorial-parity/artifacts/1.2/comparison.md#alma_automasking_twhya) | ALMA TW Hya automask CLEAN & restart | 527.70 s | 22.94 s | **8.38 s** | **2.74×** | **62.97×** |
+| [`alma_first_look_selfcal`](docs/tutorial-parity/artifacts/1.2/comparison.md#alma_first_look_selfcal) | ALMA continuum self-calibration & imaging | 490.97 s | 771.41 s | **37.06 s** | **20.82×** | **13.25×** |
+| **All 26 paired guides (M2 total)** | Full ALMA + VLA + Simulation suite | **78,390.62 s** | **38,286.38 s** | **6,916.06 s** | **5.54×** (`3.33×` med) | **11.33×** (`9.05×` med) |
 
-For continuity with the 1.1 release record, the 26 archived CASA 6.7.6-14
-timings above were measured primarily on an Apple M2 Mac mini while `casa-rs`
-1.2 ran on Apple M4; see the same-host M4 table and 24 GB M2 Mac mini
-comparisons in the [1.2 comparison report](docs/tutorial-parity/artifacts/1.2/comparison.md)
-for hardware-controlled figures. There are so many parameter regimes that no
-single benchmark suite covers everything (and I still basically only have
-access to Macs, other than CI VMs for Linux x86_64). Still, I consider any
-workload slower than CASA to be a bug, so please open an issue if you hit one.
+`casa-rs` 1.1.0 was a version-only promotion of 1.1 RC1 with identical code and
+dependencies, so the `casa-rs 1.1` column uses the archived 1.1 RC1 Mac mini
+timings (15 carried-forward 1.0 RC3 rows reflect earlier runs on the same Mac
+mini; the 12 newly timed 1.1 rows and all 27 `casa-rs` 1.2 rows ran serially
+on an idle M2). There are so many parameter regimes that no single benchmark
+suite covers everything (and I still basically only have access to Macs, other
+than CI VMs for Linux x86_64). Still, I consider any workload slower than CASA
+to be a bug, so please open an issue if you hit one.
 
 ## Rust libraries and contributing
 
