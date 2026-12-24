@@ -2,7 +2,7 @@
 
 All notable high-level changes to `casa-rs` are summarized in this file.
 
-## Unreleased changes for 1.2
+## [1.2.0-rc1] — since [1.1.0](https://github.com/bglenden/casa-rs/releases/tag/v1.1.0)
 
 Milestone 1.2 focuses on end-to-end performance, memory discipline, single-dish
 total-power unblocking, and scientific parity across all 27 executable CASA
