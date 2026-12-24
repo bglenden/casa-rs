@@ -21920,11 +21920,12 @@ skymodels ahead of <code>*.tp.skymodel</code> when imaging interferometric MS in
 (including <code>*.concat.ms</code>), keeping deterministic array skymodel pairing and
 preserving the TP <code>.regrid{.conv}</code> analysis products.</p>
 <h2 id="briggs-density-grid-single-precision-summation-drift-on-oversampled-arrays-2778">Briggs density grid single-precision summation drift on oversampled arrays (#2778)<a class="headerlink" href="#briggs-density-grid-single-precision-summation-drift-on-oversampled-arrays-2778" title="Permanent link">&para;</a></h2>
-<p>In upstream CASA <code>casatools/src/code/msvis/MSVis/VisImagingWeight.cc</code> (<code>lines
-364, 447</code>), <code>VisImagingWeight</code> allocates and accumulates the Briggs UV weight
-density grid <code>a_gwt_p</code> in single-precision <code>Matrix&lt;Float&gt;</code> (<code>f32</code>). On strongly
-oversampled compact interferometric arrays — such as the W49A 0.05″ replay
-(<code>imsize=1280</code>, <code>weighting='briggs'</code>, <code>robust=0</code>; see
+<p>In upstream CASA <code>casatools/src/code/msvis/MSVis/VisImagingWeight.h</code> (<code>line
+165</code>) and <code>VisImagingWeight.cc</code> (<code>lines 334, 417, 427, 455</code>),
+<code>VisImagingWeight</code> allocates and accumulates the Briggs UV weight density grid
+<code>a_gwt_p</code> in single-precision <code>Matrix&lt;Float&gt;</code> (<code>f32</code>). On strongly oversampled
+compact interferometric arrays — such as the W49A 0.05″ replay (<code>imsize=1280</code>,
+<code>weighting='briggs'</code>, <code>robust=0</code>; see
 <a href="../tutorial-parity/w49a/#precision-of-the-briggs-density">W49A precision analysis</a>),
 where D-configuration oversamples the synthesized beam by ~150× and millions of
 visibilities fall into the central few UV cells — sequential <code>f32</code> accumulation
@@ -21933,6 +21934,27 @@ loses low-order bits and drifts monotonically as compactness increases (<code>A<
 difference between single- and double-precision accumulation, matching the
 measured CASA vs <code>casa-rs</code> <code>sumwt</code> errors of <code>2.18e-5</code>, <code>3.48e-4</code>, <code>1.85e-3</code>,
 and <code>6.60e-3</code>).</p>
+<p>The same mechanism dominates the VLA D-configuration S-band 3C75 polarization
+replay (<code>imsize=480</code>, <code>cell='3.4arcsec'</code>, <code>weighting='briggs'</code>, <code>robust=0.5</code>,
+<code>stokes='IQUV'</code>, <code>deconvolver='mtmfs'</code>, <code>nterms=2</code>, <code>4,512,456</code> rows; see
+<a href="../tutorial-parity/vla-3c75-polarization/">3C75 polarization calibration</a>):</p>
+<ul>
+<li>On scan 8, spectral window 0 (<code>62,829</code> rows), sequential <code>f32</code> accumulation
+  reproduces CASA's dumped <code>480×480</code> <code>.gridwt</code> density grid bit-for-bit
+  (<code>0 / 230,400</code> differing cells, NRMS <code>0.0</code>), while exact <code>f64</code> accumulation
+  differs from CASA's <code>f32</code> grid by <code>9.28e-6</code> NRMS (<code>3.01e-5</code> max relative),
+  accounting for the <code>-9.44e-7</code> <code>sumwt.tt0</code> and <code>3.24e-6</code> <code>psf.tt0</code> differences.
+  Under <code>weighting='natural'</code> on the same selection, CPU <code>f64</code> matches CASA to
+  <code>0.0</code> in <code>sumwt.tt0/1/2</code> and <code>1.22e-7</code> in <code>psf.tt0</code>.</li>
+<li>Across all nine 3C75 scans (<code>4,512,456</code> rows), the peak inner UV density cell
+  reaches <code>471,651,776.0</code> (where the IEEE-754 <code>f32</code> ULP is <code>32.0</code>), causing
+  CASA's <code>a_gwt_p</code> to drift from exact <code>f64</code> by <code>6.34e-5</code> NRMS (<code>52,236.06</code>
+  max absolute, <code>1.95e-4</code> max relative). That shifts Briggs <code>f2</code> by <code>-5.01e-6</code>,
+  <code>sumwt.tt0</code> by <code>2.02e-6</code>, and <code>psf.tt0</code> by <code>1.81e-5</code> even on CPU <code>f64</code>, which
+  perturbs multi-scale MT-MFS minor-cycle tie-breaks on the <code>18</code>-pixel Taylor
+  Hessian (<code>3C75_initial.model.tt0</code> NRMS <code>9.34e-3</code>, while restored <code>image.tt0</code>
+  agrees to <code>2.00e-4</code>).</li>
+</ul>
 <p><code>casa-rs</code> (<code>casa-imaging-operator::weighting::DensityGrid</code>) accumulates the
 Briggs density grid in double precision (<code>f64</code>) so density sums and derived
 Briggs weights are exact and deterministic across parallel chunk orderings

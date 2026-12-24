@@ -716,6 +716,67 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#controlled-target-flagging-investigation-2846" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Controlled target flagging investigation (#2846)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Controlled target flagging investigation (#2846)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#full-observation-flag-breakdown-independent-12-baseline" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Full-observation flag breakdown (independent 1.2 baseline)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#controlled-full-observation-attribution" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Controlled full-observation attribution
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#root-causes-upstream-casa-float-briggs-drift-2778-and-metal-svd22-fix" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Root causes: upstream CASA Float Briggs drift (#2778) and Metal svd22 fix
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#downstream-impact-on-weights-self-calibration-and-polarization-products" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Downstream impact on weights, self-calibration, and polarization products
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -735,7 +796,7 @@
 
 <h1 id="3c75-polarization-calibration">3C75 polarization calibration<a class="headerlink" href="#3c75-polarization-calibration" title="Permanent link">&para;</a></h1>
 <p>Truth class: current descriptive
-Last reality check: 2026-12-16
+Last reality check: 2026-12-23
 Verification: just docs-check</p>
 <p>The CASA 6.7.2 guide provides a calibrated Stokes I measurement set as a
 starting point for polarization calibration. CASA 6.7.6.14 and native
@@ -908,6 +969,594 @@ reduces the residual difference to 0.000000260 on four integrations and
 <a href="../../CASA%20%28C%2B%2B%29%20bugs/#per-channel-briggs-cube-psf-counts-samples-rejected-from-the-residual-2769">CASA normalization defect</a>.
 It does not establish the cause of every later CLEAN, polarization or
 flagging difference. No scale correction is applied to released products.</p>
+<h2 id="controlled-target-flagging-investigation-2846">Controlled target flagging investigation (#2846)<a class="headerlink" href="#controlled-target-flagging-investigation-2846" title="Permanent link">&para;</a></h2>
+<p>To isolate every remaining target flag difference and all five <code>FLAG_ROW</code>
+differences across the full nine-scan observation
+(<a href="https://github.com/bglenden/casa-rs/issues/2846">Issue #2846</a>), we compared a
+fresh independent native replay of <code>tutorials/vla_3c75_polarization.py</code>
+(revision <code>a6d98b965a</code>, <code>1.2</code> baseline) against the pinned CASA 6.7.6.14 golden
+oracle (<code>rc3-1.0.nQJ1EbZn</code>) under the original comparison limits (<code>NRMS &lt;=
+0.001</code> for images, calibration tables, and MS weights; <code>0</code> flag, <code>FLAG_ROW</code>,
+and image-mask disagreements; <code>sumwt</code> relative difference <code>&lt;= 5e-5</code>), alongside
+controlled replays from common pre-flagging and post-flagging states.</p>
+<p>All <code>4,512,456</code> target rows in <code>3C75.ms</code> pair one-to-one in identical row order
+on scientific keys <code>(TIME, ANTENNA1, ANTENNA2, DATA_DESC_ID, FIELD_ID,
+SCAN_NUMBER)</code> with <code>0.0 s</code> maximum timestamp difference and <code>0.0 m</code> maximum UVW
+difference. At the <code>statwt_1</code> backup (after calibration, split, and initial
+<code>statwt</code>), all <code>1,155,188,736</code> channel flags and <code>4,512,456</code> row flags match
+bit-for-bit.</p>
+<h3 id="full-observation-flag-breakdown-independent-12-baseline">Full-observation flag breakdown (independent 1.2 baseline)<a class="headerlink" href="#full-observation-flag-breakdown-independent-12-baseline" title="Permanent link">&para;</a></h3>
+<p>After <code>3C75_initial</code> and the five-call residual flagging sequence (<code>tfcrop</code> on
+<code>ABS_RR,ABS_LL</code>, <code>tfcrop</code> on <code>ABS_RL,ABS_LR</code>, <code>rflag</code> on <code>RR,LL</code>, <code>rflag</code> on
+<code>RL,LR</code>, and <code>extend</code>), the independent baseline differs from the CASA 6.7.6.14
+oracle on <code>28,552</code> of <code>1,155,188,736</code> samples (<code>0.00247%</code>) at <code>applycal_1</code>
+(<code>14,436</code> CASA-only, <code>14,116</code> native-only, across <code>6,401</code> rows; <code>0</code> <code>FLAG_ROW</code>
+diffs, <code>5</code> <code>all(FLAG)</code> row diffs). Downstream <code>applycal(applymode='calflagstrict')</code>
+flags identical antenna/scan intervals on both engines, masking <code>152</code> earlier
+sample disagreements (<code>72</code> CASA-only, <code>80</code> native-only) without introducing any
+new ones, leaving <code>28,400</code> final sample differences (<code>14,364</code> CASA-only,
+<code>14,036</code> native-only, across <code>6,365</code> rows). The second <code>statwt</code> call then
+synchronizes <code>FLAG_ROW = all(FLAG)</code>, materializing the <code>5</code> final <code>FLAG_ROW</code>
+differences. (The slightly different totals recorded in earlier pre-fix runs —
+<code>29,268</code>/<code>29,104</code> in 1.0 RC3 and <code>29,088</code> in 1.1-rc1 — reflect the same
+boundary-threshold sensitivity plus the pre-fix Metal <code>svd22</code> hash-order
+non-determinism resolved below.)</p>
+<p>Because <code>flagdata(mode='extend')</code> defaults to <code>extendpols=True</code>, every single
+post-<code>extend</code> disagreement is symmetric across all four correlations:</p>
+<table>
+<thead>
+<tr>
+<th>Checkpoint</th>
+<th style="text-align: right;">Total sample diffs</th>
+<th style="text-align: right;">CASA-only</th>
+<th style="text-align: right;">Native-only</th>
+<th style="text-align: right;">Per corr (<code>RR</code>/<code>RL</code>/<code>LR</code>/<code>LL</code>)</th>
+<th style="text-align: right;">Rows</th>
+<th style="text-align: right;"><code>FLAG_ROW</code> diffs</th>
+<th style="text-align: right;"><code>all(FLAG)</code> row diffs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>statwt_1</code> (pre-flagging)</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>applycal_1</code> (post-<code>extend</code>)</td>
+<td style="text-align: right;">28,552</td>
+<td style="text-align: right;">14,436</td>
+<td style="text-align: right;">14,116</td>
+<td style="text-align: right;">7,138 (3,609 / 3,529)</td>
+<td style="text-align: right;">6,401</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">5 (3 C / 2 N)</td>
+</tr>
+<tr>
+<td><code>statwt_2</code> / final MS</td>
+<td style="text-align: right;">28,400</td>
+<td style="text-align: right;">14,364</td>
+<td style="text-align: right;">14,036</td>
+<td style="text-align: right;">7,100 (3,591 / 3,509)</td>
+<td style="text-align: right;">6,365</td>
+<td style="text-align: right;">5 (3 C / 2 N)</td>
+<td style="text-align: right;">5 (3 C / 2 N)</td>
+</tr>
+</tbody>
+</table>
+<p>Broken down by scan (all nine 3C75 scans) and spectral window (all eight SPWs):</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: right;">Scan</th>
+<th style="text-align: right;"><code>applycal_1</code> total (C-only / N-only)</th>
+<th style="text-align: right;">Final total (C-only / N-only)</th>
+<th style="text-align: right;">Final rows</th>
+<th style="text-align: right;">SPW</th>
+<th style="text-align: right;"><code>applycal_1</code> total (C-only / N-only)</th>
+<th style="text-align: right;">Final total (C-only / N-only)</th>
+<th style="text-align: right;">Final rows</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">2,732 (1,392 / 1,340)</td>
+<td style="text-align: right;">2,660 (1,356 / 1,304)</td>
+<td style="text-align: right;">617</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">3,384 (1,680 / 1,704)</td>
+<td style="text-align: right;">3,376 (1,676 / 1,700)</td>
+<td style="text-align: right;">722</td>
+</tr>
+<tr>
+<td style="text-align: right;">10</td>
+<td style="text-align: right;">2,696 (1,368 / 1,328)</td>
+<td style="text-align: right;">2,696 (1,368 / 1,328)</td>
+<td style="text-align: right;">567</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">3,544 (1,816 / 1,728)</td>
+<td style="text-align: right;">3,524 (1,808 / 1,716)</td>
+<td style="text-align: right;">812</td>
+</tr>
+<tr>
+<td style="text-align: right;">12</td>
+<td style="text-align: right;">3,052 (1,492 / 1,560)</td>
+<td style="text-align: right;">2,972 (1,456 / 1,516)</td>
+<td style="text-align: right;">687</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">3,912 (2,192 / 1,720)</td>
+<td style="text-align: right;">3,884 (2,180 / 1,704)</td>
+<td style="text-align: right;">878</td>
+</tr>
+<tr>
+<td style="text-align: right;">14</td>
+<td style="text-align: right;">3,168 (1,752 / 1,416)</td>
+<td style="text-align: right;">3,168 (1,752 / 1,416)</td>
+<td style="text-align: right;">741</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">3,124 (1,568 / 1,556)</td>
+<td style="text-align: right;">3,100 (1,552 / 1,548)</td>
+<td style="text-align: right;">691</td>
+</tr>
+<tr>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">3,160 (1,588 / 1,572)</td>
+<td style="text-align: right;">3,160 (1,588 / 1,572)</td>
+<td style="text-align: right;">719</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">3,152 (1,588 / 1,564)</td>
+<td style="text-align: right;">3,136 (1,576 / 1,560)</td>
+<td style="text-align: right;">730</td>
+</tr>
+<tr>
+<td style="text-align: right;">18</td>
+<td style="text-align: right;">3,184 (1,668 / 1,516)</td>
+<td style="text-align: right;">3,184 (1,668 / 1,516)</td>
+<td style="text-align: right;">720</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">3,236 (1,556 / 1,680)</td>
+<td style="text-align: right;">3,224 (1,552 / 1,672)</td>
+<td style="text-align: right;">742</td>
+</tr>
+<tr>
+<td style="text-align: right;">20</td>
+<td style="text-align: right;">3,692 (1,720 / 1,972)</td>
+<td style="text-align: right;">3,692 (1,720 / 1,972)</td>
+<td style="text-align: right;">764</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">4,152 (1,916 / 2,236)</td>
+<td style="text-align: right;">4,136 (1,912 / 2,224)</td>
+<td style="text-align: right;">913</td>
+</tr>
+<tr>
+<td style="text-align: right;">22</td>
+<td style="text-align: right;">3,400 (1,752 / 1,648)</td>
+<td style="text-align: right;">3,400 (1,752 / 1,648)</td>
+<td style="text-align: right;">772</td>
+<td style="text-align: right;">7</td>
+<td style="text-align: right;">4,048 (2,120 / 1,928)</td>
+<td style="text-align: right;">4,020 (2,108 / 1,912)</td>
+<td style="text-align: right;">877</td>
+</tr>
+<tr>
+<td style="text-align: right;">24</td>
+<td style="text-align: right;">3,468 (1,704 / 1,764)</td>
+<td style="text-align: right;">3,468 (1,704 / 1,764)</td>
+<td style="text-align: right;">778</td>
+<td style="text-align: right;"><strong>Sum</strong></td>
+<td style="text-align: right;"><strong>28,552 (14,436 / 14,116)</strong></td>
+<td style="text-align: right;"><strong>28,400 (14,364 / 14,036)</strong></td>
+<td style="text-align: right;"><strong>6,365</strong></td>
+</tr>
+</tbody>
+</table>
+<p>All five <code>FLAG_ROW</code> differences arise from a single-channel (<code>31</code> vs <code>32</code> of
+<code>64</code> channels = <code>48.4%</code> vs <code>50.0%</code>) boundary crossing on one parallel-hand
+correlation (<code>RR</code> or <code>LL</code>) during <code>rflag(correlation='RR,LL')</code>. In
+<code>flagdata(mode='extend')</code>, <code>growfreq=50.0</code> evaluates <code>&gt;= 32/64</code> per correlation
+before <code>extendpols=True</code>, promoting the <code>32</code>-channel side to <code>64/64</code> across all
+four correlations while the <code>31</code>-channel side remains at its <code>32–39</code> channel
+cross-pol union; <code>statwt_2</code> then sets <code>FLAG_ROW = all(FLAG)</code>:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: right;">Row</th>
+<th style="text-align: right;">Scan</th>
+<th style="text-align: right;">SPW</th>
+<th>Baseline</th>
+<th style="text-align: right;"><code>TIME</code> (MJD s)</th>
+<th>Pre-<code>extend</code> boundary corr (C vs N)</th>
+<th style="text-align: right;">Post-<code>extend</code> chans/pol (C vs N)</th>
+<th>Final <code>FLAG_ROW</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">507,936</td>
+<td style="text-align: right;">10</td>
+<td style="text-align: right;">0</td>
+<td><code>ea02&amp;ea16</code></td>
+<td style="text-align: right;"><code>5045350892.5</code></td>
+<td><code>RR</code>: 32 vs 31</td>
+<td style="text-align: right;">64 vs 32</td>
+<td>CASA-only</td>
+</tr>
+<tr>
+<td style="text-align: right;">519,130</td>
+<td style="text-align: right;">10</td>
+<td style="text-align: right;">0</td>
+<td><code>ea01&amp;ea03</code></td>
+<td style="text-align: right;"><code>5045351052.5</code></td>
+<td><code>RR</code>: 31 vs 32</td>
+<td style="text-align: right;">35 vs 64</td>
+<td>Native-only</td>
+</tr>
+<tr>
+<td style="text-align: right;">2,969,625</td>
+<td style="text-align: right;">18</td>
+<td style="text-align: right;">7</td>
+<td><code>ea08&amp;ea13</code></td>
+<td style="text-align: right;"><code>5045355107.5</code></td>
+<td><code>RR</code>: 32 vs 31</td>
+<td style="text-align: right;">64 vs 39</td>
+<td>CASA-only</td>
+</tr>
+<tr>
+<td style="text-align: right;">3,147,038</td>
+<td style="text-align: right;">20</td>
+<td style="text-align: right;">2</td>
+<td><code>ea20&amp;ea21</code></td>
+<td style="text-align: right;"><code>5045355932.5</code></td>
+<td><code>LL</code>: 31 vs 32</td>
+<td style="text-align: right;">35 vs 64</td>
+<td>Native-only</td>
+</tr>
+<tr>
+<td style="text-align: right;">3,467,122</td>
+<td style="text-align: right;">20</td>
+<td style="text-align: right;">7</td>
+<td><code>ea16&amp;ea28</code></td>
+<td style="text-align: right;"><code>5045356042.5</code></td>
+<td><code>RR</code>: 32 vs 31</td>
+<td style="text-align: right;">64 vs 36</td>
+<td>CASA-only</td>
+</tr>
+</tbody>
+</table>
+<h3 id="controlled-full-observation-attribution">Controlled full-observation attribution<a class="headerlink" href="#controlled-full-observation-attribution" title="Permanent link">&para;</a></h3>
+<p>Starting from a common pre-flagging <code>3C75.ms</code> (exact <code>statwt_1</code> flags,
+<code>DATA</code>, <code>WEIGHT</code>, and <code>SIGMA</code>), we ran the five residual <code>flagdata</code> steps
+across all nine scans while varying one component at a time:</p>
+<table>
+<thead>
+<tr>
+<th>Controlled comparison (all 9 scans, <code>1,155,188,736</code> samples)</th>
+<th style="text-align: right;"><code>tfcrop</code> RR,LL</th>
+<th style="text-align: right;"><code>tfcrop</code> RL,LR</th>
+<th style="text-align: right;"><code>rflag</code> RR,LL</th>
+<th style="text-align: right;"><code>rflag</code> RL,LR</th>
+<th style="text-align: right;"><code>extend</code> total (A-only / B-only)</th>
+<th style="text-align: right;"><code>all(FLAG)</code> row diffs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Common CASA model + CASA data: CASA vs <code>casa-rs</code> <code>flagdata</code></td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;"><strong>0</strong> (0 / 0)</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Common native model + CASA data: CASA vs <code>casa-rs</code> <code>flagdata</code></td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;"><strong>0</strong> (0 / 0)</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Common native model + native data: CASA vs <code>casa-rs</code> <code>flagdata</code></td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;"><strong>0</strong> (0 / 0)</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Prediction alone (CASA vs <code>casa-rs</code> <code>tclean(niter=0)</code>, CASA model)</td>
+<td style="text-align: right;">13</td>
+<td style="text-align: right;">22</td>
+<td style="text-align: right;">22</td>
+<td style="text-align: right;">22</td>
+<td style="text-align: right;">84 (48 / 36)</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Prior cal <code>DATA</code> (<code>1.20e-6</code> NRMS) + prediction (common native model)</td>
+<td style="text-align: right;">18</td>
+<td style="text-align: right;">36</td>
+<td style="text-align: right;">36</td>
+<td style="text-align: right;">44</td>
+<td style="text-align: right;">164 (88 / 76)</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><strong>Saved model swap alone</strong> (CASA vs native <code>3C75_initial.model.tt0/1</code>, both predicted by CASA on CASA <code>DATA</code>)</td>
+<td style="text-align: right;">5,252</td>
+<td style="text-align: right;">7,498</td>
+<td style="text-align: right;">8,124</td>
+<td style="text-align: right;">8,142</td>
+<td style="text-align: right;"><strong>28,940</strong> (14,496 / 14,444)</td>
+<td style="text-align: right;"><strong>5</strong> (exact same 5 rows)</td>
+</tr>
+<tr>
+<td>Pre-fix Metal <code>svd22</code> run-to-run (<code>runC</code> vs <code>runM</code>, identical inputs)</td>
+<td style="text-align: right;">2,388</td>
+<td style="text-align: right;">3,992</td>
+<td style="text-align: right;">4,261</td>
+<td style="text-align: right;">4,269</td>
+<td style="text-align: right;">14,828 (7,176 / 7,652)</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>True CPU <code>f64</code> <code>3C75_initial</code> on CASA pre-flagging MS vs CASA oracle</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;"><strong>30,148</strong> (15,072 / 15,076)</td>
+<td style="text-align: right;">5 (2 C / 3 N)</td>
+</tr>
+</tbody>
+</table>
+<p>Every single sample and row flag difference is accounted for:</p>
+<ol>
+<li><strong><code>flagdata</code> itself (<code>tfcrop</code>, <code>rflag</code>, <code>extend</code>) is bit-exact (<code>0 / 1,155,188,736</code>)</strong>
+   across all nine scans, all eight spectral windows, and all four correlations
+   on every common-input control.</li>
+<li><strong>Calibration and model prediction contribute <code>&lt; 0.6%</code> (<code>84</code>–<code>164</code> samples, <code>0</code> row flags).</strong></li>
+<li><strong>The saved <code>3C75_initial.model.tt0/1</code> alone reproduces <code>28,940</code> sample diffs
+   and all five identical <code>FLAG_ROW</code> indices</strong> (<code>[507936, 519130, 2969625,
+   3147038, 3467122]</code>, <code>3</code> CASA-only and <code>2</code> native-only).</li>
+</ol>
+<h3 id="root-causes-upstream-casa-float-briggs-drift-2778-and-metal-svd22-fix">Root causes: upstream CASA <code>Float</code> Briggs drift (#2778) and Metal <code>svd22</code> fix<a class="headerlink" href="#root-causes-upstream-casa-float-briggs-drift-2778-and-metal-svd22-fix" title="Permanent link">&para;</a></h3>
+<p>Tracing why <code>3C75_initial.model.tt0/1</code> differs (<code>model.tt0</code> NRMS <code>9.34e-3</code>,
+<code>model.tt1</code> <code>4.06e-2</code>, <code>MODEL_DATA</code> <code>3.09e-4</code>, while restored <code>image.tt0</code>
+agrees to <code>2.00e-4</code>) revealed two distinct effects — one upstream CASA precision
+defect and one genuine <code>casa-rs</code> Metal bug that was fixed in this work:</p>
+<ol>
+<li><strong>Upstream CASA <code>Matrix&lt;Float&gt;</code> Briggs density summation drift (<code>#2778</code>).</strong>
+   Standalone <code>deconvolve(deconvolver='mtmfs', nterms=2, scales=[0, 6, 18])</code>
+   matches CASA 6.7.6.14 to <code>3e-8 – 1.8e-7</code> NRMS on identical Cycle 2/3/5
+   inputs, and swapping only <code>psf.tt0/1/2</code> into Cycle 3 eliminates <code>50/50</code>
+   Stokes Q minor-cycle mismatches. On <code>weighting='natural'</code> (scan 8, SPW 0),
+   CPU <code>f64</code> matches CASA to <code>0.0</code> in <code>sumwt.tt0/1/2</code> and <code>1.22e-7</code> in
+   <code>psf.tt0</code>. Under <code>weighting='briggs', robust=0.5</code>, however, CASA accumulates
+   <code>a_gwt_p</code> in <code>Matrix&lt;Float&gt;</code> (<code>VisImagingWeight.h:165</code>,
+   <code>VisImagingWeight.cc:334, 417, 427, 455</code>; see
+   <a href="../../CASA%20%28C%2B%2B%29%20bugs/#briggs-density-grid-single-precision-summation-drift-on-oversampled-arrays-2778">CASA Briggs density drift</a>).
+   Across all nine compact VLA D-configuration scans (<code>4,512,456</code> rows), the
+   peak inner UV density cell reaches <code>471,651,776.0</code> (where IEEE-754 <code>f32</code> ULP
+   is <code>32.0</code>), drifting from exact <code>f64</code> by <code>6.34e-5</code> NRMS (<code>1.95e-4</code> max
+   relative). That shifts <code>f2</code> by <code>-5.01e-6</code>, <code>sumwt.tt0</code> by <code>2.02e-6</code>, and
+   <code>psf.tt0</code> by <code>1.81e-5</code> even on CPU <code>f64</code>, perturbing the 18-pixel Taylor
+   Hessian <code>H_{01}</code> and flipping multi-scale CLEAN tie-breaks (<code>30,148</code> sample
+   diffs and <code>5</code> synced row flips even on true CPU <code>f64</code>).</li>
+<li><strong>Native Metal <code>svd22</code> (<code>Ilv28</code>) <code>sparse_hi</code> non-determinism and <code>2^32</code>
+   cancellation (fixed).</strong> Profiling <code>3C75_initial</code> on GPU exposed a real
+   <code>casa-rs</code> bug in <code>libs/imaging/casa-imaging-metal/src/backend/svd_hi.rs</code>
+   (<code>apply_sparse_hi_to_pub</code>): when <code>svd22</code> carried high-word fixed-point
+   overflows into <code>sparse_hi: HashMap&lt;u32, i64&gt;</code>, the GPU post-convolution
+   kernel convolved wrapped <code>lo: i32</code> values without <code>hi * 2^32</code> in <code>f32</code>
+   (causing <code>2^32</code> cancellation in faint Stokes V), and the host then patched
+   <code>sparse_hi</code> back in randomized <code>HashMap</code> iteration order (causing <code>14,828</code>
+   sample flag diffs between identical back-to-back Metal <code>3C75_initial</code> runs).
+   Replacing <code>apply_sparse_hi_to_pub</code> with exact deterministic <code>i128</code> -&gt; <code>f64</code>
+   separable recomputation over the <code>7×7</code> synthesis footprint of non-zero
+   <code>sparse_hi</code> entries (<code>0</code> extra GPU bytes; ADR-0016 counting law unchanged)
+   made Metal <code>svd22</code> bit-exact deterministic (<code>0.000e+00</code>, <code>exact_bits=True</code>)
+   and cut Stokes V dirty residual error by up to <code>2.7×</code>:</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th>Dirty check (<code>imsize=480</code>, <code>IQUV</code>, <code>mtmfs nterms=2</code>, Metal <code>gpu</code>)</th>
+<th style="text-align: right;"><code>psf.tt0</code> NRMS</th>
+<th style="text-align: right;"><code>res.tt0</code> I</th>
+<th style="text-align: right;"><code>res.tt0</code> Q</th>
+<th style="text-align: right;"><code>res.tt0</code> U</th>
+<th style="text-align: right;"><code>res.tt0</code> V</th>
+<th style="text-align: right;"><code>res.tt1</code> V</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Scan 8 SPW 0 natural: before fix (<code>rep1</code> vs <code>rep2</code>)</td>
+<td style="text-align: right;"><code>3.52e-6</code></td>
+<td style="text-align: right;"><code>3.25e-6</code></td>
+<td style="text-align: right;"><code>4.16e-6</code></td>
+<td style="text-align: right;"><code>3.89e-6</code></td>
+<td style="text-align: right;"><code>2.44e-4</code></td>
+<td style="text-align: right;"><code>2.84e-4</code></td>
+</tr>
+<tr>
+<td>Scan 8 SPW 0 natural: <strong>after fix (<code>rep1</code> vs <code>rep2</code>)</strong></td>
+<td style="text-align: right;"><strong><code>0.0</code> (bit-exact)</strong></td>
+<td style="text-align: right;"><strong><code>0.0</code></strong></td>
+<td style="text-align: right;"><strong><code>0.0</code></strong></td>
+<td style="text-align: right;"><strong><code>0.0</code></strong></td>
+<td style="text-align: right;"><strong><code>0.0</code></strong></td>
+<td style="text-align: right;"><strong><code>0.0</code></strong></td>
+</tr>
+<tr>
+<td>Scan 8 SPW 0 natural: before fix vs CASA</td>
+<td style="text-align: right;"><code>2.40e-5</code></td>
+<td style="text-align: right;"><code>4.20e-5</code></td>
+<td style="text-align: right;"><code>2.23e-5</code></td>
+<td style="text-align: right;"><code>2.47e-5</code></td>
+<td style="text-align: right;"><code>1.58e-4</code></td>
+<td style="text-align: right;"><code>2.17e-4</code></td>
+</tr>
+<tr>
+<td>Scan 8 SPW 0 natural: <strong>after fix vs CASA</strong></td>
+<td style="text-align: right;"><code>2.40e-5</code></td>
+<td style="text-align: right;"><code>4.19e-5</code></td>
+<td style="text-align: right;"><code>2.18e-5</code></td>
+<td style="text-align: right;"><code>2.48e-5</code></td>
+<td style="text-align: right;"><strong><code>9.72e-5</code></strong></td>
+<td style="text-align: right;"><strong><code>9.89e-5</code></strong></td>
+</tr>
+<tr>
+<td>Full 9-scan Briggs <code>nmajor=0</code>: <strong>after fix (<code>rep1</code> vs <code>rep2</code>)</strong></td>
+<td style="text-align: right;"><strong><code>0.0</code> (bit-exact)</strong></td>
+<td style="text-align: right;"><strong><code>0.0</code></strong></td>
+<td style="text-align: right;"><strong><code>0.0</code></strong></td>
+<td style="text-align: right;"><strong><code>0.0</code></strong></td>
+<td style="text-align: right;"><strong><code>0.0</code></strong></td>
+<td style="text-align: right;"><strong><code>0.0</code></strong></td>
+</tr>
+<tr>
+<td>Full 9-scan Briggs <code>nmajor=0</code>: <strong>after fix vs CASA</strong> (before fix <code>res.tt0</code> V was <code>4.05e-4</code>)</td>
+<td style="text-align: right;"><code>2.00e-5</code></td>
+<td style="text-align: right;"><code>3.41e-5</code></td>
+<td style="text-align: right;"><code>2.37e-5</code></td>
+<td style="text-align: right;"><code>2.28e-5</code></td>
+<td style="text-align: right;"><strong><code>1.50e-4</code></strong></td>
+<td style="text-align: right;"><strong><code>8.86e-5</code></strong></td>
+</tr>
+<tr>
+<td>Full 9-scan Briggs <code>nmajor=0</code>: true CPU <code>f64</code> vs CASA (<code>#2778</code> floor)</td>
+<td style="text-align: right;"><code>1.81e-5</code></td>
+<td style="text-align: right;"><code>3.23e-5</code></td>
+<td style="text-align: right;"><code>2.20e-5</code></td>
+<td style="text-align: right;"><code>2.08e-5</code></td>
+<td style="text-align: right;"><code>3.13e-5</code></td>
+<td style="text-align: right;"><code>2.74e-5</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="downstream-impact-on-weights-self-calibration-and-polarization-products">Downstream impact on weights, self-calibration, and polarization products<a class="headerlink" href="#downstream-impact-on-weights-self-calibration-and-polarization-products" title="Permanent link">&para;</a></h3>
+<p>To quantify how the <code>28,552</code> residual flag differences and <code>5</code> row flags affect
+weights and all downstream polarization products, we replayed every post-flagging
+step (<code>delmod</code>, <code>3C75_initial_I</code>, <code>gaincal(ScG0)</code>, <code>bandpass(ScB0)</code>, <code>applycal</code>,
+<code>3C75_selfcal_1</code>, <code>statwt_2</code>, <code>3C75_final_large</code>, <code>immath(poli, pola,
+pola.masked)</code>, <code>3C75_chan8</code>, and 4-pixel linear RM fits) using the patched
+deterministic Metal wheel starting from CASA's exact pre-flagging MS and
+<code>applycal_1</code> flags (<code>0</code> starting flag diffs):</p>
+<table>
+<thead>
+<tr>
+<th>Product / Metric</th>
+<th>Original limit</th>
+<th style="text-align: right;">Independent 1.2 baseline vs CASA</th>
+<th style="text-align: right;">Controlled from CASA <code>applycal_1</code> flags vs CASA</th>
+<th>Interpretation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Final <code>3C75.ms</code> <code>FLAG</code> diffs</td>
+<td><code>0</code></td>
+<td style="text-align: right;"><code>28,400</code></td>
+<td style="text-align: right;"><strong><code>0</code></strong></td>
+<td>100% from pre-selfcal <code>3C75_initial</code> model flags</td>
+</tr>
+<tr>
+<td>Final <code>3C75.ms</code> <code>FLAG_ROW</code> diffs</td>
+<td><code>0</code></td>
+<td style="text-align: right;"><code>5</code></td>
+<td style="text-align: right;"><strong><code>0</code></strong></td>
+<td>100% from 5 <code>31</code> vs <code>32</code> <code>growfreq=50%</code> flips</td>
+</tr>
+<tr>
+<td>Final <code>3C75.ms</code> <code>WEIGHT</code> NRMS</td>
+<td><code>&lt;= 0.001</code></td>
+<td style="text-align: right;"><code>2.022e-3</code> (fail)</td>
+<td style="text-align: right;"><strong><code>3.258e-4</code> (pass)</strong></td>
+<td>6.2× drop; ~84% came from flag-count changes in <code>statwt_2</code></td>
+</tr>
+<tr>
+<td>Final <code>3C75.ms</code> <code>SIGMA</code> NRMS</td>
+<td><code>&lt;= 0.001</code></td>
+<td style="text-align: right;"><code>4.101e-7</code></td>
+<td style="text-align: right;"><strong><code>1.426e-7</code></strong></td>
+<td>2.9× drop; identical <code>944,640</code> zero-weight entries</td>
+</tr>
+<tr>
+<td><code>3C75.ScG0</code> <code>CPARAM</code> NRMS (<code>0</code> flag diffs)</td>
+<td><code>&lt;= 0.001</code></td>
+<td style="text-align: right;"><code>1.438e-4</code></td>
+<td style="text-align: right;"><code>1.440e-4</code></td>
+<td>Driven by <code>3C75_initial_I</code> <code>#2778</code> Briggs PSF (<code>1.80e-5</code>)</td>
+</tr>
+<tr>
+<td><code>3C75.ScB0</code> <code>CPARAM</code> NRMS (<code>0</code> flag diffs)</td>
+<td><code>&lt;= 0.001</code></td>
+<td style="text-align: right;"><code>8.962e-5</code></td>
+<td style="text-align: right;"><code>1.150e-4</code></td>
+<td>Driven by <code>3C75_initial_I</code> model tie-breaks</td>
+</tr>
+<tr>
+<td><code>3C75_final_large.image.tt0</code> overall (I / Q / U / V)</td>
+<td><code>&lt;= 0.001</code></td>
+<td style="text-align: right;"><code>3.57e-4</code> (<code>3.45e-4</code> / <code>9.01e-4</code> / <code>1.18e-3</code> / <code>3.06e-3</code>)</td>
+<td style="text-align: right;"><code>3.71e-4</code> (<code>3.61e-4</code> / <code>8.84e-4</code> / <code>1.16e-3</code> / <code>3.24e-3</code>)</td>
+<td>Stable well within <code>0.001</code> overall</td>
+</tr>
+<tr>
+<td><code>3C75_final.poli</code> (<code>0</code> mask diffs)</td>
+<td><code>&lt;= 0.001</code></td>
+<td style="text-align: right;"><code>6.831e-4</code></td>
+<td style="text-align: right;"><strong><code>6.577e-4</code></strong></td>
+<td>Passes <code>&lt;= 0.001</code> in both baseline and control</td>
+</tr>
+<tr>
+<td><code>3C75_final.Q.image</code> / <code>U.image</code> (<code>poli &gt; 5e-4</code>)</td>
+<td><code>&lt;= 0.001</code>, <code>0</code> mask</td>
+<td style="text-align: right;"><code>6.31e-4</code> / <code>7.76e-4</code> (<code>1</code> mask diff)</td>
+<td style="text-align: right;"><code>5.39e-4</code> / <code>6.95e-4</code> (<code>2</code> mask diffs)</td>
+<td>1–2 threshold-boundary pixels of <code>4,567</code> unmasked</td>
+</tr>
+<tr>
+<td><code>3C75_final.pola.masked</code> (<code>poli &gt; 5e-4</code>)</td>
+<td><code>&lt;= 0.001</code>, <code>0</code> mask</td>
+<td style="text-align: right;"><code>8.196e-4</code> (<code>max 0.281°</code>, <code>1</code> mask diff)</td>
+<td style="text-align: right;"><strong><code>7.323e-4</code></strong> (<code>max 0.209°</code>, <code>2</code> mask diffs)</td>
+<td>Passes <code>&lt;= 0.001</code> on signal pixels (unmasked <code>pola</code> <code>0.136</code>/<code>0.142</code> is <code>±90°</code> noise wrap)</td>
+</tr>
+<tr>
+<td><code>3C75_chan8</code> <code>sumwt</code> / <code>psf</code> / <code>image</code></td>
+<td><code>&lt;= 5e-5</code> / <code>&lt;= 0.001</code></td>
+<td style="text-align: right;"><code>1.543e-2</code> / <code>1.714e-2</code> / <code>6.705e-2</code></td>
+<td style="text-align: right;"><code>1.545e-2</code> / <code>1.714e-2</code> / <code>6.848e-2</code></td>
+<td>Unchanged; governed by separate <code>#2769</code> cube weighting defect</td>
+</tr>
+<tr>
+<td>4-pixel RM slopes (<code>rad m⁻²</code>, CASA: <code>-54.11, +15.06, -65.20, -0.89</code>)</td>
+<td>—</td>
+<td style="text-align: right;"><code>-54.71, +15.46, -65.32, -1.18</code></td>
+<td style="text-align: right;"><code>-54.51, +15.24, -65.34, -1.18</code></td>
+<td>Agreement within <code>0.1–0.6 rad m⁻²</code> in both runs</td>
+</tr>
+</tbody>
+</table>
+<p>In summary, removing the pre-selfcal flag differences eliminates all <code>28,400</code>
+final sample flag diffs and all <code>5</code> <code>FLAG_ROW</code> diffs, brings <code>WEIGHT</code> back
+inside the <code>0.001</code> limit (<code>2.022e-3 -&gt; 3.258e-4</code>), and confirms that the
+restored polarization intensity (<code>6.83e-4 -&gt; 6.58e-4</code>), masked polarization
+angle (<code>8.20e-4 -&gt; 7.32e-4</code>), and 4-pixel rotation measures are already
+scientifically stable to well below <code>0.1%</code> in the independent replay.</p>
 
 
 

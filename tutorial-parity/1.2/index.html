@@ -1,0 +1,947 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Rust and Python APIs for CASA-compatible data and tasks">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Comparing the 1.2 guides with CASA - casa-rs</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#comparing-the-12-guides-with-casa" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="casa-rs" class="md-header__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            casa-rs
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Comparing the 1.2 guides with CASA
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="casa-rs" class="md-nav__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    casa-rs
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task Parameters
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Task Parameters
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Generated Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/casa-compatibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../rust-api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Python
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/measurement-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MeasurementSet Formats
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casars-calibrate-user-guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibration Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#summary-of-milestone-12-qualification-356dd88cd5" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Summary of Milestone 1.2 Qualification (356dd88cd5)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#key-engineering-parity-changes-in-12" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Key Engineering &amp; Parity Changes in 1.2
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Key Engineering &amp; Parity Changes in 1.2">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#single-dish-unblocking-alma_m100_band3_singledish" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Single-dish unblocking (alma_m100_band3_singledish)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#widefield-w-stacking-vla_3c129_pband_continuum-vla_g55_imaging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Widefield W-stacking (vla_3c129_pband_continuum &amp; vla_g55_imaging)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#metal-bin_tile-kernels-deterministic-svd_hi-vla_3c75_polarization" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Metal bin_tile kernels &amp; deterministic svd_hi (vla_3c75_polarization)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#exact-parseval-mosaic-cf-support-bound-2865" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Exact Parseval mosaic CF support bound (#2865)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#running-the-12-suite" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running the 1.2 Suite
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="comparing-the-12-guides-with-casa">Comparing the 1.2 guides with CASA<a class="headerlink" href="#comparing-the-12-guides-with-casa" title="Permanent link">&para;</a></h1>
+<p>Truth class: current descriptive
+Last reality check: 2026-12-23
+Verification: just docs-check</p>
+<p>Milestone 1.2 executes <strong>all 27/27 implemented CASA Guides</strong> end-to-end with
+<strong>zero <code>Fail</code> and zero <code>Deferred</code> guides</strong>, unblocking Guide #27
+(<code>alma_m100_band3_singledish</code>, previously deferred in <a href="../1.1-rc1/">1.1 RC1</a>)
+and delivering an <strong>11.29× aggregate speedup over 1.1 RC1</strong> (<strong>22.18× aggregate
+/ 16.19× median speedup over CASA 6.7.6-14</strong> across all 27 guides on Apple M4).</p>
+<p>See the full release evidence package:</p>
+<ul>
+<li><a href="../artifacts/1.2/comparison/">1.2 Tutorial Performance &amp; Parity Comparison</a></li>
+<li><a href="../artifacts/1.2/">1.2 Qualification Record &amp; Reproduction Commands</a></li>
+<li><a href="../artifacts/1.2/guides.json">1.2 Machine-Readable Measurements (<code>guides.json</code>)</a></li>
+<li><a href="../1.1-rc1/">1.1 RC1 Qualification Notes</a> (baseline comparison methodology and preserved oracle contract)</li>
+</ul>
+<p>The 30-entry <code>tools/tutorial-parity/registry.json</code> remains unchanged in scope:
+27 implemented executable scripts in <code>tutorials/</code> (20 Phase-1.0 + 7 Phase-1.1),
+one pending guide (<code>vla_leda44055_hi21cm_line</code>, <a href="https://github.com/bglenden/casa-rs/issues/173">#173</a>,
+~85 GB interactive NRAO archive download), and two <code>reference_only</code> entries
+(<code>alma_renormalization</code>, <a href="https://github.com/bglenden/casa-rs/issues/166">#166</a>,
+and <code>sim_corruptions_tool</code>).</p>
+<h2 id="summary-of-milestone-12-qualification-356dd88cd5">Summary of Milestone 1.2 Qualification (<code>356dd88cd5</code>)<a class="headerlink" href="#summary-of-milestone-12-qualification-356dd88cd5" title="Permanent link">&para;</a></h2>
+<p>All 27 tutorials were executed serially (one guide at a time) on macOS 27.2.1
+arm64 (<code>Apple M4</code>, 10 cores <code>4P+6E</code>, 32 GB RAM) using the release NEON SIMD
+FFTW wheel (<code>n1fv_ = 80</code>, Python 3.13.5), standard headless release mode
+(<code>CASA_RS_TUTORIAL_PLOTS</code> unset, matching <code>tools/tutorial-parity/run_tutorial_parity.py</code>),
+and offline VLA antenna-position baseline tables (<code>CASA_RS_VLA_ANTPOS_DIR</code>,
+<a href="../../install/#offline-vla-antenna-position-baseline-archive">install guide</a>).</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Executable guides completed (<code>rc=0</code>, <code>0</code> gaps, <code>0</code> PlotMS errors)</td>
+<td><strong>27 / 27</strong> (<code>9 Pass</code>, <code>9 CASA bug</code>, <code>9 Accepted diff</code>, <code>0 Deferred</code>, <code>0 Fail</code>)</td>
+</tr>
+<tr>
+<td>All 27 paired guides total wall time</td>
+<td>CASA <code>79,519.55 s</code> (<code>22.09 h</code>) vs <code>casa-rs</code> 1.2 <strong><code>3,584.41 s</code></strong> (<code>59m 44s</code>) — <strong><code>22.18×</code> aggregate</strong>, <strong><code>16.19×</code> median</strong></td>
+</tr>
+<tr>
+<td>26 guides paired with 1.1 RC1</td>
+<td>1.1 RC1 <code>38,286.38 s</code> (<code>10.64 h</code>) → 1.2 <strong><code>3,392.53 s</code></strong> (<code>56m 33s</code>) — <strong><code>11.29×</code> aggregate vs 1.1 RC1</strong> (<code>6.94×</code> median), <strong><code>23.11×</code> vs CASA</strong> (<code>16.35×</code> median)</td>
+</tr>
+<tr>
+<td>7 Phase-1.1 guides (same-host M4 CASA oracles)</td>
+<td>CASA M4 <code>4,826.71 s</code> vs 1.2 M4 <strong><code>550.38 s</code></strong> — <strong><code>8.77×</code> aggregate</strong> (<code>6.52×</code> median), <code>288/399</code> images passing (<code>+9</code> net vs 1.1 RC1)</td>
+</tr>
+<tr>
+<td>Peak memory &amp; stability across all 27 runs</td>
+<td>Peak RSS <strong><code>14.70 GB</code></strong>, peak footprint <strong><code>19.50 GB</code></strong>, <strong><code>0</code> swaps</strong>, <strong><code>282/282</code></strong> non-blank native PNGs</td>
+</tr>
+<tr>
+<td>24 GB Apple M2 Mac mini heavy-VLA validation</td>
+<td><code>3C75</code> <code>1,562.73 s</code> (<code>1.29×</code> vs <code>m2_07</code>, <code>RSS 12.66 GB</code>, <code>sw=0</code>); <code>3C129</code> <code>1,764.36 s</code> (<code>1.38×</code> vs <code>m2_09</code>, <code>RSS 18.33 GB</code>, <code>sw=0</code>, <code>spills=0</code>)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="key-engineering-parity-changes-in-12">Key Engineering &amp; Parity Changes in 1.2<a class="headerlink" href="#key-engineering-parity-changes-in-12" title="Permanent link">&para;</a></h2>
+<h3 id="single-dish-unblocking-alma_m100_band3_singledish">Single-dish unblocking (<code>alma_m100_band3_singledish</code>)<a class="headerlink" href="#single-dish-unblocking-alma_m100_band3_singledish" title="Permanent link">&para;</a></h3>
+<p>Guide #27 (<code>tutorials/alma_m100_band3_singledish.py</code>,
+<a href="../alma-m100-singledish/">alma-m100-singledish.md</a>,
+<a href="https://github.com/bglenden/casa-rs/issues/2841">#2841</a>,
+<a href="https://github.com/bglenden/casa-rs/pull/2861">#2861</a>) moved from <code>Deferred</code>
+in 1.1 RC1 to full 9-Execution-Block parity:</p>
+<ul>
+<li>Matching CASA's <code>(time_ns / 86_400e9) * 86_400.0</code> <code>importasdm</code> integration
+  timestamp conversion eliminated <code>4,768</code> half-interval pointing knot flips and
+  dropped all 4 final images to <strong><code>1.03e-5..2.00e-5</code> NRMS</strong> (<code>0</code> mask diffs).</li>
+<li>Live pixel verification on <code>356dd88cd5</code> against the compact CASA 6.7.6-14
+  oracle reproduces <code>post_fix_detailed_summary.json</code> to <code>0.0</code> delta across all
+  4 images and all 18 <code>imstat</code> metrics (<code>10/10</code> checked MSs, <code>19/19</code> caltables,
+  <code>7/7</code> PNGs). Only <code>imstat.flux</code> exceeds <code>rtol = 1e-3</code> (<code>1.10e-3</code>) due to the
+  documented <code>TheoreticalBeam</code> SF-kernel beam width
+  (<a href="../../CASA%20%28C%2B%2B%29%20bugs/#tsdimagings-theoretical-beam-models-the-kernels-not-the-gridders">CASA behavior notes</a>).</li>
+</ul>
+<h3 id="widefield-w-stacking-vla_3c129_pband_continuum-vla_g55_imaging">Widefield W-stacking (<code>vla_3c129_pband_continuum</code> &amp; <code>vla_g55_imaging</code>)<a class="headerlink" href="#widefield-w-stacking-vla_3c129_pband_continuum-vla_g55_imaging" title="Permanent link">&para;</a></h3>
+<p>PRs <code>#2864</code> and <code>#2866</code> introduced the improved W-stacking (<code>wgridder</code>)
+widefield engine (<a href="../../adr/0016-imaging-foundation/">ADR-0016</a> Amendment 15)
+with fused single-traversal <code>StreamingChunks + savemodel</code>:</p>
+<ul>
+<li><strong><code>vla_3c129_pband_continuum</code></strong> (<code>5832²</code>, <code>wprojplanes=128</code>, <code>34</code> W-layers,
+  <code>29</code> buckets) completed in <strong><code>749.65 s</code></strong> on M4 (<strong><code>40.43×</code></strong> vs CASA
+  <code>30,305.57 s</code>, <strong><code>19.80×</code></strong> vs 1.1 RC1 <code>14,844.00 s</code>; <code>#44 217.32 s</code>,
+  <code>#48 204.80 s</code>, <code>sw=0</code>) and <strong><code>1,764.36 s</code></strong> on 24 GB M2 (<code>sw=0</code>, <code>spills=0</code>),
+  agreeing with M4 <code>278_r12w2</code> (<code>3C129_clean_sc0.image.tt0</code> peak <code>1.530947</code> vs
+  <code>1.531118</code>). See <a href="../vla-3c129-pband/">vla-3c129-pband.md</a>.</li>
+<li>Raising the W-stacking auto-dispatch crossover to
+  <code>WSTACK_MIN_FRESNEL_TURNS = 4.0</code> (<code>#2866</code>) kept moderate widefield grids
+  (<code>vla_g55_imaging</code> at <code>3.13</code> turns) on CASA-compatible <code>WPlanes</code> while
+  preserving multi-x W-stacking speedups on deep widefield runs (<code>3C129</code> at
+  <code>20.8</code> turns). Combined with <code>#2858</code> (per-step MT-MFS residual refresh),
+  <strong><code>vla_g55_imaging</code> improved from <code>93/121</code> to <code>100/121</code> passing images</strong>
+  against the preserved CASA 6.7.6-14 oracle (<code>ms.MTMFS.wProj.{image,model,residual}</code>
+  all <code>5.27e-5..5.15e-4</code> NRMS).</li>
+</ul>
+<h3 id="metal-bin_tile-kernels-deterministic-svd_hi-vla_3c75_polarization">Metal <code>bin_tile</code> kernels &amp; deterministic <code>svd_hi</code> (<code>vla_3c75_polarization</code>)<a class="headerlink" href="#metal-bin_tile-kernels-deterministic-svd_hi-vla_3c75_polarization" title="Permanent link">&para;</a></h3>
+<p>PRs <code>#2862</code> and <code>#2863</code> eliminated <code>svd_hi</code> publish non-determinism and added
+zero-atomic <code>bin_tile</code> Spheroidal-7 Metal kernels:</p>
+<ul>
+<li><strong><code>vla_3c75_polarization</code></strong> dispatched <code>bin_tile=true</code> <code>6</code> times across
+  <code>#39</code> (<code>114.53 s</code>), <code>#54</code> (<code>121.24 s</code>), and <code>#60</code> (<code>232.34 s</code>), finishing in
+  <strong><code>844.57 s</code></strong> on M4 (<strong><code>24.90×</code></strong> vs CASA <code>21,029.61 s</code>, <strong><code>9.49×</code></strong> vs 1.1
+  RC1 <code>8,017.54 s</code>; <code>sw=0</code>, <code>0.0</code> <code>summary.json</code> diff) and <strong><code>1,562.73 s</code></strong> on
+  24 GB M2 (<code>1.29×</code> vs <code>m2_07</code>, <code>#60</code> <code>2.31×</code>, <code>sw=0</code>). See
+  <a href="../vla-3c75-polarization/">vla-3c75-polarization.md</a>.</li>
+</ul>
+<h3 id="exact-parseval-mosaic-cf-support-bound-2865">Exact Parseval mosaic CF support bound (<code>#2865</code>)<a class="headerlink" href="#exact-parseval-mosaic-cf-support-bound-2865" title="Permanent link">&para;</a></h3>
+<p>Live pixel-level oracle checking during the 1.2 release sweep caught an M14
+lossy mosaic CF support trim (<code>1e-3</code> over <code>PB &gt;= 0.2</code>) that had degraded
+<code>alma_iras16293_band9_imaging</code> and <code>alma_antennae_band7_imaging</code>. PR <code>#2865</code>
+replaced it with an exact <code>1e-6</code> Parseval/L1 spillover bound while retaining
+zero-loss Lanczos-3 border trimming:</p>
+<ul>
+<li><strong><code>alma_antennae_band7_imaging</code></strong> restored <code>32/61</code> images and <code>2/10</code> FITS
+  (<code>Antennae_South.Cont.Clean</code> <code>.psf 1.78e-7</code>, <code>.image</code>/FITS <code>1.42e-6</code>).</li>
+<li><strong><code>alma_iras16293_band9_imaging</code></strong> restored <code>3/3</code> caltables and continuum
+  NRMS <code>9.67e-8..1.04e-6</code> (<code>cont_p2</code> <code>8/8</code> <code>mm=0</code>; one pre-existing M13 <code>±3 ULP</code>
+  <code>pblimit=0.2</code> boundary pixel <code>(595,73)</code> out of <code>518,400</code> in <code>cont</code>/<code>cont_p1</code>).</li>
+<li><strong><code>vla_irc10216_spectral_line</code></strong> improved from <code>15/45</code> to <strong><code>25/45</code></strong> passing
+  images (all 10 <code>.psf</code>/<code>.sumwt</code> products now pass strictly at <code>3.22e-5..6.02e-4</code>).</li>
+</ul>
+<h2 id="running-the-12-suite">Running the 1.2 Suite<a class="headerlink" href="#running-the-12-suite" title="Permanent link">&para;</a></h2>
+<p>The runtime contract, preserved golden CASA oracle cache policy, and single- or
+full-suite commands are documented in <a href="../">Tutorial Parity Index</a> and
+the <a href="../artifacts/1.2/">1.2 Qualification Record</a>. Keep
+<code>CASA_RS_TUTORIAL_PLOTS</code> unset for headless release parity runs (matching
+<code>tools/tutorial-parity/run_tutorial_parity.py</code>).</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": [], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

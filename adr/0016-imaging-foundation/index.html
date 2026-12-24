@@ -816,7 +816,70 @@ kept in git at the location above as a record, not a binding document.</p>
     and memory caps, direct-fill thresholds, and multi-domain GPU routing
     working-set budgets) are derived from explicit capability/cost formulas
     parameterized by <code>DeviceCapabilities</code>. (Amended 2026-12-22, #2840.)</li>
+<li>
+<p><strong>Widefield improved W-stacking (<code>wgridder</code>).</strong>
+    Single-domain continuum (<code>Constant</code> or <code>Taylor</code>) <code>gridder='wproject'</code>
+    problems with Hermitian-closed polarization routing, padded grid side
+    <code>&gt;= 1024</code>, <code>wprojplanes != 1</code>, and Fresnel turn product
+    <code>w_max · (1 − n_min) &gt; 4.0</code> dispatch to improved W-stacking
+    (<code>casa_imaging_operator::wstack</code>: exponential-of-semicircle 1D kernels,
+    3D Hermitian folding <code>w &lt; 0 -&gt; (-u, -v, -w)</code>, shifted midpoint
+    <code>n_mid = 0.5 · (n_min + 1)</code>, exact <code>w</code>-dependent PSF, and exact CASA
+    <code>WProjectFT::owp</code> <code>|w|</code> admission), keeping <code>ConvolutionFunctionSet</code> at
+    its exact four implementations and leaving moderate-<code>w</code> (<code>&lt;= 4.0</code> Fresnel
+    turns), small-grid, cube, multi-domain, AW, and mosaic runs on the existing
+    convolution path. Against exact <code>f64</code> 3D DFT, <code>WStack</code> achieves <code>~2e-4</code>
+    accuracy across the full image square (about <code>8×–245×</code> tighter than CASA
+    <code>WProjectFT</code>'s <code>convSampling = 4</code> / <code>1e-3</code>-truncated kernels at large
+    off-axis radii); keeping <code>w_max · (1 − n_min) &lt;= 4.0</code> (<code>WPlanes</code>
+    half-support <code>&lt;= ~25</code> cells, e.g. VLA G55 at <code>3.13</code> turns) on <code>WPlanes</code>
+    preserves CASA <code>WProjectFT</code> parity within <code>~3%</code> wall time while genuine
+    widefield runs (e.g. 3C129 at <code>20.8</code> turns) receive multi-x <code>WStack</code>
+    speedups and exact 3D DFT accuracy. GPU
+    acceleration sits behind <code>DeviceWStacker</code> / <code>DeviceDriver::create_wstacker</code>
+    / <code>DeviceAccounting::wstack_layer_bytes</code> in <code>casa-imaging-operator</code> so
+    <code>casa-imaging-runtime</code> retains zero imports of <code>casa-imaging-metal</code>;
+    <code>casa-imaging-metal</code> implements a fused 4-step Stockham 2D <code>f32</code> FFT for
+    smooth <code>2^a·3^b·5^c</code> grids (with transparent CPU-FFTW fallback for other
+    radices) and zero-atomic cell-owned <code>8×8 → 16×16</code> ES gridding/degridding.</p>
+<p><em>Counting law (<code>OwnerBytes</code>).</em> Every W-stacking pass streams one <code>w</code>-layer
+at a time and frees its temporary <code>DeviceWStacker</code> buffers before minor
+cycles:
+- <strong>1-layer working set (<code>grids</code>)</strong>: on Metal,
+  <code>wstack_layer_bytes(plan, modes) = batch_terms·grid_cells·8 + grid_cells·8 + (sky_accum + model_gpu) + out_images + 128 MiB stage cap + 24 MiB tile work + corr LUTs</code>
+  (<code>~1.55 GB</code> residual / <code>~2.38 GB</code> initial <code>Data+PSF</code> at <code>4860²</code> padded
+  <code>5832²</code>, <code>nterms = 2</code>, Stokes <code>I</code>); on CPU,
+  <code>WStackPlan::cpu_layer_bytes(modes, precision)</code>.
+- <strong>Single-copy sample store (<code>visibilities</code>)</strong>:
+  <code>WStackSampleStore::estimated_bytes(N, n_buckets, gpols) = N·(32 + 12·(gpols − 1)) + min(N, n_buckets·65536)·12 + headers</code>
+  (replacing <code>WPlanes</code>, <code>KeptWeights</code>, and <code>BlockCache</code>, and transferred to
+  its exact <code>resident_bytes()</code> reservation across major cycles, evicted
+  automatically if a minor cycle needs headroom or on the final pass).
+  When <code>store_bytes + predicted_bytes + layer_bytes + ingest_scratch</code>
+  exceeds available memory (<code>ResourcePolicy</code> / <code>free_memory</code>, including
+  after optional cache eviction in minor cycles or <code>Run::refresh</code>),
+  <code>plan_wstack_residency</code> binary-searches the largest bounded
+  <code>StreamingChunks</code> size <code>M</code> whose exact <code>wstack_pass_owners</code> total fits
+  within budget, summing linear <code>NormalImages</code> across chunks. Uncached
+  final passes that write <code>savemodel='modelcolumn'</code> execute residual
+  gridding and block writeback inside a single <code>source.begin</code> traversal
+  (with <code>M &gt;= min(max_samples, max(65_536, block_samples))</code>), charging
+  the chunk's bounded buffered blocks (<code>ceil(M / block_samples)</code>
+  <code>NativeBlock</code>s) and single-block output scratch via
+  <code>wstack_write_chunk_block_bytes</code> under <code>OwnerBytes::visibilities</code>.
+  (Amended 2026-12-23, #2838.)</p>
+</li>
 </ol>
+<h3 id="metal-ring-slot-bin_tile-scratch-counting-law-2837-wave-2">Metal ring-slot <code>bin_tile</code> scratch counting law (#2837 Wave 2)<a class="headerlink" href="#metal-ring-slot-bin_tile-scratch-counting-law-2837-wave-2" title="Permanent link">&para;</a></h3>
+<p>For <code>2×2</code>-anchor-binned <code>8×8</code> cell-owned <code>Spheroidal7</code> Metal kernels
+(<code>bin_tile.metal</code> / <code>bin_tile.rs</code>), each ring slot lazily allocates bounded
+scratch buffers on activation (<code>MAX_BIN_CHUNKS_PER_SLOT = 4096</code> × <code>24 B</code>
+chunk descriptors, <code>MAX_UNIQUE_LEGS_PER_SLOT = 8192</code> × <code>24 B</code> deduplicated
+forward legs, <code>MAX_SUB = 65,536</code> × <code>4 B</code> per-sample packed leg indices, and
+<code>8192 × npol × 8 B</code> pre-gathered leg sums). The exact compile-time upper bound
+across <code>RING = 4</code> slots (<code>4 × (557,056 + 65,536 × npol)</code> bytes; <code>3.20 MiB</code>
+at <code>npol = 4</code>) is charged directly in <code>casa_imaging_metal::ring_bytes(npol)</code>
+under <code>OwnerBytes</code>, adding <code>0 B</code> of extra grid or model memory.</p>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
 <p>Positive:
 - One place for each scientific choice; W, AW and mosaic reach every backend

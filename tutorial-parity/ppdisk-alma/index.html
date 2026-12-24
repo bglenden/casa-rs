@@ -735,7 +735,7 @@
 
 <h1 id="alma-protoplanetary-disk-tutorial">ALMA protoplanetary disk tutorial<a class="headerlink" href="#alma-protoplanetary-disk-tutorial" title="Permanent link">&para;</a></h1>
 <p>Truth class: current descriptive
-Last reality check: 2026-11-15
+Last reality check: 2026-12-23
 Verification: just docs-check</p>
 <p>This page records the CASA comparison for the single-interferometer disk
 tutorial. See <a href="../../casars-simanalyze-user-guide/">simulation imaging and analysis</a>
@@ -862,26 +862,32 @@ of their versions; the current paired run is the scientific comparison.</p>
 </table>
 <p><img alt="Native minus current CASA numerical differences" src="numerical-differences.png" /></p>
 <h2 id="reproduce">Reproduce<a class="headerlink" href="#reproduce" title="Permanent link">&para;</a></h2>
-<p>Use separate output directories and the same FITS model and antenna
-configuration. Pass the original FITS file as <code>--model</code>. The runner calls
-each engine's <code>importfits</code> before handing the resulting CASA image to
-<code>simanalyze</code>.
-Set <code>NATIVEPY</code> to a Python interpreter with the release wheel and plot
-extras, and <code>CASAPY</code> to the CASA 6.7.6.14 interpreter. Set up
-<a href="../../install/#measures-data-and-antenna-configurations">measures data</a> for
-the native run.</p>
-<div class="codehilite"><pre><span></span><code>python<span class="w"> </span>tools/simulation/ppdisk_tutorial.py<span class="w"> </span>--engine<span class="w"> </span>download<span class="w"> </span>--out<span class="w"> </span>target/ppdisk-inputs
-<span class="s2">"</span><span class="nv">$CASAPY</span><span class="s2">"</span><span class="w"> </span>tools/simulation/ppdisk_tutorial.py<span class="w"> </span>--engine<span class="w"> </span>casa<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--out<span class="w"> </span>target/ppdisk/casa<span class="w"> </span>--model<span class="w"> </span>target/ppdisk-inputs/ppdisk672_GHz_50pc.fits<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--config<span class="w"> </span>/path/to/alma/simmos/alma.out20.cfg<span class="w"> </span>--repeats<span class="w"> </span><span class="m">3</span>
-<span class="s2">"</span><span class="nv">$NATIVEPY</span><span class="s2">"</span><span class="w"> </span>tools/simulation/ppdisk_tutorial.py<span class="w"> </span>--engine<span class="w"> </span>native<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--out<span class="w"> </span>target/ppdisk/native<span class="w"> </span>--model<span class="w"> </span>target/ppdisk-inputs/ppdisk672_GHz_50pc.fits<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--config<span class="w"> </span>/path/to/alma/simmos/alma.out20.cfg<span class="w"> </span>--repeats<span class="w"> </span><span class="m">3</span>
-<span class="s2">"</span><span class="nv">$CASAPY</span><span class="s2">"</span><span class="w"> </span>tools/simulation/compare_ppdisk_tutorial.py<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--casa<span class="w"> </span>target/ppdisk/casa<span class="w"> </span>--native<span class="w"> </span>target/ppdisk/native<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--guides<span class="w"> </span>target/ppdisk-inputs/guide-figures<span class="w"> </span>--out<span class="w"> </span>target/ppdisk/review
+<p>Run the canonical Jupytext script <code>tutorials/sim_alma_ppdisk.py</code> through the
+shared parity harness <code>tools/tutorial-parity/run_tutorial_parity.py</code> (see
+<code>TESTING.md</code>, section <em>CASA Guide tutorial parity</em>, for full options, including
+<code>--casa-reference-root</code> to reuse a preserved CASA oracle without overwriting
+it). The registry stages the repository FITS model and
+<code>alma.out20.cfg</code> antenna list automatically, and each engine runs <code>importfits</code>
+before passing the CASA image to <code>simanalyze</code>. Set <code>NATIVE_PYTHON</code> to a Python
+interpreter with the release wheel and <code>plot</code> extra, <code>CASA_RS_CASA_PYTHON</code> to
+CASA 6.7.6.14, and configure
+<a href="../../install/#measures-data-and-antenna-configurations">measures data</a>.</p>
+<div class="codehilite"><pre><span></span><code>mkdir<span class="w"> </span>-p<span class="w"> </span>target
+<span class="nv">work</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>mktemp<span class="w"> </span>-d<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/target/ppdisk.XXXXXXXX"</span><span class="k">)</span><span class="s2">"</span>
+python3<span class="w"> </span>tools/tutorial-parity/run_tutorial_parity.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--run<span class="w"> </span>sim_alma_ppdisk<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--native-python<span class="w"> </span><span class="s2">"</span><span class="nv">$NATIVE_PYTHON</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--casa-python<span class="w"> </span><span class="s2">"</span><span class="nv">$CASA_RS_CASA_PYTHON</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--measures-path<span class="w"> </span><span class="s2">"</span><span class="nv">$CASA_RS_MEASURESPATH</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--data-root<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">CASA_RS_TUTORIAL_DATA_ROOT</span><span class="k">:-</span><span class="nv">$PWD</span><span class="p">/target/tutorial-data</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--work-root<span class="w"> </span><span class="s2">"</span><span class="nv">$work</span><span class="s2">"</span>
 </code></pre></div>
 
+<p>The runner compares all 15 image products (using the full-precision fidelity
+control from CASA's convolved model and difference image), WCS coordinates,
+UTC timestamps, exact flags/weights/sigma, and all four paired PNG figures,
+writing <code>summary.json</code>, <code>summary.md</code>, <code>report.html</code>, and
+<code>$work/sim_alma_ppdisk/comparison.json</code>.</p>
 <p>The default end-to-end regression uses the same small eight-antenna inputs
 as the existing graphics oracle and compares 13 products from an actual
 CASA run, including the documented full-precision fidelity control.</p>
@@ -889,9 +895,10 @@ CASA run, including the documented full-precision fidelity control.</p>
 cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-p<span class="w"> </span>casa-parity<span class="w"> </span>--test<span class="w"> </span>api<span class="w"> </span>simanalyze_task_casa::
 </code></pre></div>
 
-<p>With the <code>test</code> and <code>plot</code> extras, check native rendering and retained plot
-data on a synthetic sky model.</p>
-<div class="codehilite"><pre><span></span><code><span class="s2">"</span><span class="nv">$NATIVEPY</span><span class="s2">"</span><span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>frontends/casars-python/python/tests/test_ppdisk_tutorial.py
+<p>With the <code>test</code> and <code>plot</code> extras, check native rendering, retained plot
+payloads, and WCS/UTC negative controls directly against
+<code>tutorials/sim_alma_ppdisk.py</code> on a synthetic sky model.</p>
+<div class="codehilite"><pre><span></span><code><span class="s2">"</span><span class="nv">$NATIVE_PYTHON</span><span class="s2">"</span><span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>frontends/casars-python/python/tests/test_ppdisk_tutorial.py
 </code></pre></div>
 
 <h2 id="timing">Timing<a class="headerlink" href="#timing" title="Permanent link">&para;</a></h2>

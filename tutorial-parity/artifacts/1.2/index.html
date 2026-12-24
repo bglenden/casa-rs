@@ -1,0 +1,943 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Rust and Python APIs for CASA-compatible data and tasks">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Milestone 1.2 Tutorial Qualification Record - casa-rs</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.57a0d79d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#milestone-12-tutorial-qualification-record" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../../.." title="casa-rs" class="md-header__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            casa-rs
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Milestone 1.2 Tutorial Qualification Record
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../../.." title="casa-rs" class="md-nav__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    casa-rs
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task Parameters
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Task Parameters
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Generated Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/casa-compatibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../rust-api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Python
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../python/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../python/data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../python/measurement-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MeasurementSet Formats
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../python/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../casars-calibrate-user-guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibration Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#candidate-build-identity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Candidate &amp; Build Identity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#milestone-12-changes-verified-in-this-sweep" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Milestone 1.2 Changes Verified in This Sweep
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#qualification-summary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Qualification Summary
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reproduction-commands" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reproduction Commands
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Reproduction Commands">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#1-verify-environment-simd-fftw-linkage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Verify environment &amp; SIMD FFTW linkage
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#2-run-a-paired-comparison-against-preserved-read-only-casa-676-14-oracles" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Run a paired comparison against preserved read-only CASA 6.7.6-14 oracles
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#3-run-all-27-implemented-tutorials-serially" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Run all 27 implemented tutorials serially
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#recorded-follow-ups" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Recorded Follow-Ups
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="milestone-12-tutorial-qualification-record">Milestone 1.2 Tutorial Qualification Record<a class="headerlink" href="#milestone-12-tutorial-qualification-record" title="Permanent link">&para;</a></h1>
+<p>Truth class: current descriptive
+Last reality check: 2026-12-23
+Verification: just docs-check</p>
+<p><a href="comparison/">Comparison Report</a> · <a href="guides.json">Measurements JSON</a> · <a href="../../1.2/">1.2 Parity Overview</a> · <a href="../../">Tutorial Parity Index</a></p>
+<h2 id="candidate-build-identity">Candidate &amp; Build Identity<a class="headerlink" href="#candidate-build-identity" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Release candidate commit</td>
+<td><code>356dd88cd5</code> (PR <code>#2866</code>, including all Milestone 1.2 PRs <code>#2848</code>–<code>#2866</code>)</td>
+</tr>
+<tr>
+<td>Unaffected Batch 1–2 standard-gridder guides commit</td>
+<td><code>db6548dd21</code> (12 guides with zero code changes between <code>db6548dd21</code> and <code>356dd88cd5</code>; recorded per guide in <a href="guides.json">guides.json</a>)</td>
+</tr>
+<tr>
+<td>Registry SHA-256 (<code>tools/tutorial-parity/registry.json</code>)</td>
+<td><code>442583ac9bd3…</code> (full digest recorded in <a href="guides.json">guides.json</a>)</td>
+</tr>
+<tr>
+<td>Primary sweep host</td>
+<td>macOS 27.2.1 arm64 (<code>Apple M4</code>, 10 cores <code>4P+6E</code>, 32 GB unified memory)</td>
+</tr>
+<tr>
+<td>Secondary constrained-RAM validation host</td>
+<td>macOS arm64 (<code>Apple M2 Mac mini</code>, 24 GB unified memory — <code>3C75</code> <code>m2_11</code> and <code>3C129</code> <code>m2_12b</code>)</td>
+</tr>
+<tr>
+<td>Native Python &amp; FFTW SIMD build</td>
+<td>Python <code>3.13.5</code>, release <code>casars-python</code> wheel linked against NEON SIMD FFTW (<code>nm _core.cpython-313-darwin.so \| grep -c n1fv_ == 80</code>)</td>
+</tr>
+<tr>
+<td>Reference oracle</td>
+<td>CASA <code>6.7.6-14</code> (<code>/Applications/CASA.app/Contents/MacOS/python3</code>)</td>
+</tr>
+<tr>
+<td>Execution mode</td>
+<td>100% serial (one guide at a time), APFS-cloned inputs, standard headless release mode (<code>CASA_RS_TUTORIAL_PLOTS</code> unset, matching <code>tools/tutorial-parity/run_tutorial_parity.py</code>)</td>
+</tr>
+<tr>
+<td>Offline VLA antenna positions</td>
+<td><code>CASA_RS_VLA_ANTPOS_DIR</code> pointing to local NRAO <code>vla-blines</code> baseline archive (<code>#2855</code>, <a href="../../../install/#offline-vla-antenna-position-baseline-archive">install guide</a>)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="milestone-12-changes-verified-in-this-sweep">Milestone 1.2 Changes Verified in This Sweep<a class="headerlink" href="#milestone-12-changes-verified-in-this-sweep" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Guide #27 unblocked (<code>#2841</code>, <code>#2861</code>):</strong> Full 9-EB <code>alma_m100_band3_singledish</code> execution (<code>importasdm</code> timestamp precision fix matching CASA's <code>(time_ns / 86_400e9) * 86_400.0</code>, <code>sdcal</code>/<code>sdbaseline</code>/<code>tsdimaging</code> optimizations), reducing cube NRMS from <code>2.15e-3</code> to <code>1.03e-5..2.00e-5</code> (<code>0</code> mask diffs, <code>10/10</code> MSs, <code>19/19</code> caltables, <code>7/7</code> PNGs; <a href="../../alma-m100-singledish/">alma-m100-singledish.md</a>).</li>
+<li><strong>Zero-atomic Metal <code>bin_tile</code> kernels (<code>#2837</code>, <code>#2863</code>) &amp; deterministic <code>svd_hi</code> (<code>#2862</code>):</strong> Active across <code>vla_3c75_polarization</code> (<code>6</code> <code>bin_tile=true</code> dispatches on <code>#39</code>, <code>#54</code>, <code>#60</code>; <code>844.57 s</code> on M4 and <code>1,562.73 s</code> on 24 GB M2, <code>sw=0</code>, <code>0.0</code> <code>summary.json</code> diff).</li>
+<li><strong>Improved W-stacking (<code>wgridder</code>) widefield engine (<code>#2838</code>, <code>#2864</code>, <code>#2866</code>):</strong> Active on <code>vla_3c129_pband_continuum</code> (<code>#44 217.32 s</code>, <code>#48 204.80 s</code>, <code>749.65 s</code> total on M4 = <code>40.43×</code> vs CASA; <code>1,764.36 s</code> on 24 GB M2 with fused single-traversal <code>StreamingChunks + savemodel</code>, <code>sw=0</code>, <code>spills=0</code>). <code>WSTACK_MIN_FRESNEL_TURNS = 4.0</code> (<code>#2866</code>) preserves <code>WPlanes</code> parity on moderate widefield grids (<code>vla_g55_imaging</code> improved to <code>100/121</code> passing images!).</li>
+<li><strong>Exact Parseval mosaic CF support bound (<code>#2865</code>):</strong> Caught during this release sweep on preserved Phase-1.1 CASA oracles (<code>alma_iras16293_band9_imaging</code> and <code>alma_antennae_band7_imaging</code>), replacing M14's lossy <code>1e-3</code> mosaic CF trim with an exact <code>1e-6</code> Parseval/L1 spillover bound while keeping zero-loss Lanczos-3 border trimming.</li>
+<li><strong>MT-MFS residual refresh (<code>#2858</code>) &amp; offline VLA antpos (<code>#2855</code>) &amp; consolidated replay harness (<code>#2860</code>):</strong> Improved <code>vla_g55_imaging</code> (<code>93/121 → 100/121</code>) and <code>vla_irc10216_spectral_line</code> (<code>15/45 → 25/45</code>), enabled fully offline VLA runs, and unified replay tooling.</li>
+</ul>
+<h2 id="qualification-summary">Qualification Summary<a class="headerlink" href="#qualification-summary" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>27/27 executable CASA Guides passed</strong> (<code>rc=0</code>, <code>0</code> task gaps, <code>0</code> PlotMS errors, <code>0</code> swaps, <code>282/282</code> non-blank native PNGs): <strong>9 <code>Pass</code>, 9 <code>CASA bug</code>, 9 <code>Accepted diff</code>, 0 <code>Deferred</code>, 0 <code>Fail</code></strong>.</li>
+<li><strong>All 27 paired guides aggregate runtime:</strong> CASA 6.7.6-14 <strong><code>79,519.55 s</code></strong> (<code>22.09 h</code>) vs <code>casa-rs</code> 1.2 <strong><code>3,584.41 s</code></strong> (<code>59m 44s</code>) — <strong><code>22.18×</code> aggregate speedup</strong>, <strong><code>16.19×</code> median per-guide speedup</strong>.</li>
+<li><strong>26 guides paired with 1.1 RC1:</strong> <code>casa-rs</code> 1.1 RC1 <code>38,286.38 s</code> (<code>10.64 h</code>) → <code>casa-rs</code> 1.2 <strong><code>3,392.53 s</code></strong> (<code>56m 33s</code>) — <strong><code>11.29×</code> aggregate speedup vs 1.1 RC1</strong> (<strong><code>6.94×</code> median</strong>), <strong><code>23.11×</code> aggregate vs CASA</strong> (<strong><code>16.35×</code> median</strong>).</li>
+<li><strong>7 Phase-1.1 guides (same-host Apple M4 CASA oracles):</strong> CASA M4 <code>4,826.71 s</code> vs <code>casa-rs</code> 1.2 M4 <strong><code>550.38 s</code></strong> — <strong><code>8.77×</code> aggregate speedup</strong> (<strong><code>6.52×</code> median</strong>), <strong><code>288/399</code> images passing</strong> (<code>+9</code> net vs 1.1 RC1).</li>
+<li><strong>Peak memory:</strong> <code>14.70 GB</code> RSS / <code>19.50 GB</code> memory footprint (<code>vla_3c129_pband_continuum</code>), <code>0</code> swaps across all 27 runs.</li>
+</ul>
+<h2 id="reproduction-commands">Reproduction Commands<a class="headerlink" href="#reproduction-commands" title="Permanent link">&para;</a></h2>
+<h3 id="1-verify-environment-simd-fftw-linkage">1. Verify environment &amp; SIMD FFTW linkage<a class="headerlink" href="#1-verify-environment-simd-fftw-linkage" title="Permanent link">&para;</a></h3>
+<div class="codehilite"><pre><span></span><code><span class="nb">ulimit</span><span class="w"> </span>-Sn<span class="w"> </span><span class="m">8192</span>
+<span class="nv">NATIVE_PYTHON</span><span class="o">=</span><span class="s2">"/path/to/casars-venv/bin/python"</span>
+<span class="nv">CASA_PYTHON</span><span class="o">=</span><span class="s2">"/Applications/CASA.app/Contents/MacOS/python3"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">CASA_RS_MEASURESPATH</span><span class="o">=</span><span class="s2">"</span><span class="nv">$HOME</span><span class="s2">/.casa/data"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">CASA_RS_VLA_ANTPOS_DIR</span><span class="o">=</span><span class="s2">"/path/to/vla-blines"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">MPLBACKEND</span><span class="o">=</span>Agg
+<span class="nb">export</span><span class="w"> </span><span class="nv">QT_QPA_PLATFORM</span><span class="o">=</span>offscreen
+<span class="nb">unset</span><span class="w"> </span>CASA_RS_TUTORIAL_PLOTS
+
+<span class="c1"># Verify NEON SIMD FFTW symbols (expected: 80 on Apple Silicon)</span>
+<span class="nv">SO</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span><span class="s2">"</span><span class="nv">$NATIVE_PYTHON</span><span class="s2">"</span><span class="w"> </span>-c<span class="w"> </span><span class="s2">"import casars, os; print(os.path.join(os.path.dirname(casars.__file__), '_core.cpython-313-darwin.so'))"</span><span class="k">)</span><span class="s2">"</span>
+nm<span class="w"> </span><span class="s2">"</span><span class="nv">$SO</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-c<span class="w"> </span><span class="s1">'n1fv_'</span>
+
+<span class="c1"># Validate registry and all 27 Jupytext tutorial scripts</span>
+<span class="s2">"</span><span class="nv">$NATIVE_PYTHON</span><span class="s2">"</span><span class="w"> </span>tools/tutorial-parity/run_tutorial_parity.py<span class="w"> </span>--check
+</code></pre></div>
+
+<h3 id="2-run-a-paired-comparison-against-preserved-read-only-casa-676-14-oracles">2. Run a paired comparison against preserved read-only CASA 6.7.6-14 oracles<a class="headerlink" href="#2-run-a-paired-comparison-against-preserved-read-only-casa-676-14-oracles" title="Permanent link">&para;</a></h3>
+<div class="codehilite"><pre><span></span><code>mkdir<span class="w"> </span>-p<span class="w"> </span>target
+<span class="nv">work</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>mktemp<span class="w"> </span>-d<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/target/r12-parity.XXXXXXXX"</span><span class="k">)</span><span class="s2">"</span>
+<span class="s2">"</span><span class="nv">$NATIVE_PYTHON</span><span class="s2">"</span><span class="w"> </span>tools/tutorial-parity/run_tutorial_parity.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--run<span class="w"> </span>alma_first_look_line_imaging<span class="w"> </span>alma_antennae_band7_imaging<span class="w"> </span><span class="se">\</span>
+<span class="w">        </span>alma_iras16293_band9_imaging<span class="w"> </span>alma_3c286_band6_polarization<span class="w"> </span><span class="se">\</span>
+<span class="w">        </span>vla_g55_imaging<span class="w"> </span>vla_irc10216_spectral_line<span class="w"> </span>vla_sgra_source_subtraction<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--native-python<span class="w"> </span><span class="s2">"</span><span class="nv">$NATIVE_PYTHON</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--casa-python<span class="w"> </span><span class="s2">"</span><span class="nv">$CASA_PYTHON</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--measures-path<span class="w"> </span><span class="s2">"</span><span class="nv">$CASA_RS_MEASURESPATH</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--data-root<span class="w"> </span><span class="s2">"</span><span class="nv">$CASA_RS_TUTORIAL_DATA_ROOT</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--casa-reference-root<span class="w"> </span><span class="s2">"/path/to/verified-casa-oracles/runs"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--work-root<span class="w"> </span><span class="s2">"</span><span class="nv">$work</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--timeout<span class="w"> </span><span class="m">36000</span>
+</code></pre></div>
+
+<h3 id="3-run-all-27-implemented-tutorials-serially">3. Run all 27 implemented tutorials serially<a class="headerlink" href="#3-run-all-27-implemented-tutorials-serially" title="Permanent link">&para;</a></h3>
+<div class="codehilite"><pre><span></span><code><span class="s2">"</span><span class="nv">$NATIVE_PYTHON</span><span class="s2">"</span><span class="w"> </span>tools/tutorial-parity/run_tutorial_parity.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--all-implemented<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--native-python<span class="w"> </span><span class="s2">"</span><span class="nv">$NATIVE_PYTHON</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--casa-python<span class="w"> </span><span class="s2">"</span><span class="nv">$CASA_PYTHON</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--measures-path<span class="w"> </span><span class="s2">"</span><span class="nv">$CASA_RS_MEASURESPATH</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--data-root<span class="w"> </span><span class="s2">"</span><span class="nv">$CASA_RS_TUTORIAL_DATA_ROOT</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--work-root<span class="w"> </span><span class="s2">"</span><span class="nv">$work</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--timeout<span class="w"> </span><span class="m">36000</span>
+</code></pre></div>
+
+<h2 id="recorded-follow-ups">Recorded Follow-Ups<a class="headerlink" href="#recorded-follow-ups" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Interactive-only mode (<code>CASA_RS_TUTORIAL_PLOTS=1</code>) on <code>tutorials/vla_3c391_continuum_mosaic.py</code> (line 742) invokes <code>plotms(vis='3c391_ctm_mosaic_10s_spw0.K0', xaxis='antenna1', yaxis='delay', coloraxis='baseline', ...)</code>, which native <code>plotms</code> currently refuses with <code>unknown calibration plot axis "baseline"</code>. Standard release execution (<code>CASA_RS_TUTORIAL_PLOTS</code> unset, matching <code>run_tutorial_parity.py</code>) is unaffected; tracked for Milestone 1.3 follow-up.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": [], "search": "../../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

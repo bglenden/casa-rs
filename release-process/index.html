@@ -851,7 +851,7 @@
 
 <h1 id="release-process">Release process<a class="headerlink" href="#release-process" title="Permanent link">&para;</a></h1>
 <p>Truth class: normative
-Last reality check: 2026-12-20
+Last reality check: 2026-12-23
 Verification: just docs-check</p>
 <h2 id="define-the-release-scope-and-milestone">Define the release scope and milestone<a class="headerlink" href="#define-the-release-scope-and-milestone" title="Permanent link">&para;</a></h2>
 <p>Before feature freeze, record the public Python and CLI interfaces, MSv2 and
@@ -1043,10 +1043,16 @@ workflows when qualifying a final release or patch.</p>
   documented waivers or exclusions) in the release PR or milestone before
   tagging an RC or final release.</li>
 <li><strong>Run CASA Guide tutorial parity and preserve golden CASA oracle caches.</strong>
-  Verify implemented tutorials listed in
-  <a href="https://github.com/bglenden/casa-rs/blob/main/tools/tutorial-parity/registry.json"><code>tools/tutorial-parity/registry.json</code></a>
-  via <a href="https://github.com/bglenden/casa-rs/blob/main/tools/tutorial-parity/run_tutorial_parity.py"><code>tools/tutorial-parity/run_tutorial_parity.py</code></a>
-  and record the resulting summary in the release PR or milestone. Compare
+  Follow the <a href="https://github.com/bglenden/casa-rs/blob/main/TESTING.md#casa-guide-tutorial-parity">CASA Guide tutorial parity workflow</a>
+  using the single shared entry point
+  <a href="https://github.com/bglenden/casa-rs/blob/main/tools/tutorial-parity/run_tutorial_parity.py"><code>tools/tutorial-parity/run_tutorial_parity.py</code></a>
+  against <a href="https://github.com/bglenden/casa-rs/blob/main/tools/tutorial-parity/registry.json"><code>tools/tutorial-parity/registry.json</code></a>
+  and the <a href="https://github.com/bglenden/casa-rs/blob/main/tutorials/README.md">tutorial script index</a>
+  (see also <a href="../tutorial-parity/">per-guide parity reports</a>). Start with
+  the offline source and Jupytext check (<code>--check --require-jupytext</code>), set
+  <code>CASA_RS_VLA_ANTPOS_DIR</code> for offline VLA antenna-position lookup where
+  applicable, and record the resulting <code>summary.json</code>, <code>summary.md</code>, and
+  <code>report.html</code> in the release PR or milestone. Compare
   each failing product to its registry note, the guide report and the
   <a href="../CASA%20%28C%2B%2B%29%20bugs/">CASA bug log</a>. Carry forward a documented decision
   only for the same inputs, symptom and magnitude. A previously fixed issue,
@@ -1062,14 +1068,15 @@ workflows when qualifying a final release or patch.</p>
     capture timestamp.</li>
 <li>Never delete preserved <code>&lt;tutorial-id&gt;/casa/</code> directories during routine
     build or runtime artifact cleanup unless the pinned CASA version, input
-    data, or tutorial task sequence changes; reuse them so subsequent RC
-    checks need only a native run and <code>compare_products.py</code> against the
-    validated reference. Use a fresh work directory. The paired runner
-    replaces files in its work directory, so never point it at the archive.</li>
+    data, or tutorial task sequence changes; reuse them via
+    <code>--casa-reference-root &lt;oracle-root&gt;</code> with a fresh <code>--work-root</code> (or direct
+    <code>compare_products.py</code>) so subsequent RC checks run only <code>casa-rs</code> against
+    the validated read-only reference without overwriting the archive.</li>
 <li>Before disconnecting from home/NAS storage (e.g., before travel), ensure
-    required <code>casatestdata</code> (<code>CASA_RS_TESTDATA_ROOT</code>), tutorial datasets, and
-    golden CASA oracle caches are mirrored onto the portable external SSD so
-    offline RC qualification does not require multi-tens-of-GB transfers.</li>
+    required <code>casatestdata</code> (<code>CASA_RS_TESTDATA_ROOT</code>), tutorial datasets,
+    offline VLA baseline tables (<code>CASA_RS_VLA_ANTPOS_DIR</code>), and golden CASA
+    oracle caches are mirrored onto the portable external SSD so offline RC
+    qualification does not require multi-tens-of-GB transfers.</li>
 <li><strong>Check macOS first launch.</strong> On a fresh Mac with default Gatekeeper
   settings, install a rehearsal wheel with pip, import the native Python
   extension, and run a task. Record any warnings or blocks. After publication,

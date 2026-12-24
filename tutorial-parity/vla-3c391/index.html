@@ -664,6 +664,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Reproduce">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#canonical-paired-tutorial-replay" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Canonical paired tutorial replay
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#distinct-control-exact-published-casa-654-script" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Distinct control: exact published CASA 6.5.4 script
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -735,7 +763,7 @@
 
 <h1 id="vla-3c391-continuum-guide-replay">VLA 3C391 continuum guide replay<a class="headerlink" href="#vla-3c391-continuum-guide-replay" title="Permanent link">&para;</a></h1>
 <p>Truth class: current descriptive
-Last reality check: 2026-12-05
+Last reality check: 2026-12-23
 Verification: just docs-check</p>
 <p>The <a href="https://casaguides.nrao.edu/index.php?title=VLA_Continuum_Tutorial_3C391-CASA6.7.2&amp;oldid=42338">CASA Guide, revision 42338</a>
 links the public 3C391 MeasurementSet and a noninteractive script with
@@ -749,14 +777,37 @@ cleanup. The published script starts from an existing uncalibrated
 MeasurementSet, so input unpacking is a shell step. Antenna-position
 corrections use each engine's normal <code>gencal</code> lookup.</p>
 <h2 id="reproduce">Reproduce<a class="headerlink" href="#reproduce" title="Permanent link">&para;</a></h2>
-<p>Set <code>CASAPY</code> to the CASA 6.7.6.14 Python and <code>NATIVEPY</code> to the
-Python with the casa-rs package installed. Configure
-<a href="../../install/#measures-data-and-antenna-configurations">measures data</a>
-for the native task. Store the public archives and scratch runs on a volume
-with room for the 3 GB download, two unpacked copies, and the products.
-Use fresh directories for each replay because flagging and calibration
-mutate the input copy.</p>
-<p>From the repository root:</p>
+<p>Set <code>CASAPY</code> (<code>CASA_RS_CASA_PYTHON</code>) to the CASA 6.7.6.14 Python and <code>NATIVEPY</code>
+to the Python with the casa-rs package installed. Configure
+<a href="../../install/#measures-data-and-antenna-configurations">measures data</a> for the
+native task, and set <code>CASA_RS_VLA_ANTPOS_DIR</code> for offline VLA antenna-position
+lookup (<a href="../../install/#offline-vla-antenna-position-baseline-archive">install guide</a>).
+Store the public archives and scratch runs on a volume with room for the 3 GB
+download, two unpacked copies, and the products. Use fresh directories for each
+replay because flagging and calibration mutate the input copy.</p>
+<h3 id="canonical-paired-tutorial-replay">Canonical paired tutorial replay<a class="headerlink" href="#canonical-paired-tutorial-replay" title="Permanent link">&para;</a></h3>
+<p>For release parity checks, run the Jupytext guide
+<code>tutorials/vla_3c391_continuum_mosaic.py</code> through the shared harness (see
+<code>TESTING.md</code>, section <em>CASA Guide tutorial parity</em>, for <code>--casa-reference-root</code>
+and report options):</p>
+<div class="codehilite"><pre><span></span><code>mkdir<span class="w"> </span>-p<span class="w"> </span>target
+<span class="nv">work</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>mktemp<span class="w"> </span>-d<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/target/3c391-parity.XXXXXXXX"</span><span class="k">)</span><span class="s2">"</span>
+python3<span class="w"> </span>tools/tutorial-parity/run_tutorial_parity.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--run<span class="w"> </span>vla_3c391_continuum_mosaic<span class="w"> </span>--download<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--native-python<span class="w"> </span><span class="s2">"</span><span class="nv">$NATIVEPY</span><span class="s2">"</span><span class="w"> </span>--casa-python<span class="w"> </span><span class="s2">"</span><span class="nv">$CASAPY</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--measures-path<span class="w"> </span><span class="s2">"</span><span class="nv">$CASA_RS_MEASURESPATH</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--data-root<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">CASA_RS_TUTORIAL_DATA_ROOT</span><span class="k">:-</span><span class="nv">$PWD</span><span class="p">/target/tutorial-data</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--work-root<span class="w"> </span><span class="s2">"</span><span class="nv">$work</span><span class="s2">"</span><span class="w"> </span>--timeout<span class="w"> </span><span class="m">36000</span>
+</code></pre></div>
+
+<h3 id="distinct-control-exact-published-casa-654-script">Distinct control: exact published CASA 6.5.4 script<a class="headerlink" href="#distinct-control-exact-published-casa-654-script" title="Permanent link">&para;</a></h3>
+<p>To replay NRAO's exact unmodified noninteractive script
+<code>VLAContinuumTutorial3C391-CASA6.5.4.py</code> (SHA-256
+<code>8f7768c295c7fc2be28ae144f127099d851ffabb1b196f39ff12bb1ab68c9ca9</code>) independently
+of the Jupytext guide adaptation, use the dedicated control driver
+<code>tools/casa-compat/vla_3c391_tutorial.py</code> (its <code>compare</code> subcommand delegates
+to the shared comparators in <code>tools/tutorial-parity/compare_helpers.py</code>).
+From the repository root:</p>
 <div class="codehilite"><pre><span></span><code><span class="nb">set</span><span class="w"> </span>-eu
 <span class="nv">repo</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">"</span>
 mkdir<span class="w"> </span>-p<span class="w"> </span><span class="s2">"</span><span class="nv">$repo</span><span class="s2">/target"</span>

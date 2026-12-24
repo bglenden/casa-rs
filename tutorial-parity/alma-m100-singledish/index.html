@@ -1,0 +1,1408 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Rust and Python APIs for CASA-compatible data and tasks">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>ALMA M100 Band 3 single-dish reduction - casa-rs</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#alma-m100-band-3-single-dish-reduction" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="casa-rs" class="md-header__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            casa-rs
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              ALMA M100 Band 3 single-dish reduction
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="casa-rs" class="md-nav__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    casa-rs
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task Parameters
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Task Parameters
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Generated Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/casa-compatibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../rust-api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Python
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/measurement-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MeasurementSet Formats
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casars-calibrate-user-guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibration Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#scope-thresholds-and-runtime" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scope, thresholds, and runtime
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Scope, thresholds, and runtime">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#summary-verdict" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Summary verdict
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#1-ulp-importasdm-timestamp-root-cause-and-fix" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1-ULP importasdm timestamp root cause and fix
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#measurementset-parity-27-mss-across-9-ebs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        MeasurementSet parity (27 MSs across 9 EBs)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="MeasurementSet parity (27 MSs across 9 EBs)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#listobs-and-raw-imported-sdcal-mss-uid___ms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        listobs and raw imported + sdcal MSs (uid___*.ms)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#split-nlc-mss-mscalsplit-and-baselined-jyk-mss-msbl" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Split + NLC MSs (.ms.cal.split) and baselined + Jy/K MSs (.ms.bl)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#calibration-tables-19-tables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Calibration tables (19 tables)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#single-dish-cube-baseline-subtraction-and-moment-0" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Single-dish cube, baseline subtraction, and moment 0
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Single-dish cube, baseline subtraction, and moment 0">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#imstat-summary-and-documented-imstatflux-disposition" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        imstat summary and documented imstat.flux disposition
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#plots-77-paired-pngs-pass" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Plots (7/7 paired PNGs pass)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#verified-casa-676-14-compact-oracle-archive" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Verified CASA 6.7.6-14 compact oracle archive
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="alma-m100-band-3-single-dish-reduction">ALMA M100 Band 3 single-dish reduction<a class="headerlink" href="#alma-m100-band-3-single-dish-reduction" title="Permanent link">&para;</a></h1>
+<p>Truth class: current descriptive
+Last reality check: 2026-12-23
+Verification: just docs-check</p>
+<p><a href="https://casaguides.nrao.edu/index.php?title=M100_Band3_SingleDish_6.6.6&amp;oldid=42088">Guide revision 42088</a> ·
+<code>tutorials/alma_m100_band3_singledish.py</code> ·
+<a href="https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Single_Dish_6.6.6/">Data archive</a> ·
+<a href="https://github.com/bglenden/casa-rs/issues/2841">Issue #2841</a></p>
+<h2 id="scope-thresholds-and-runtime">Scope, thresholds, and runtime<a class="headerlink" href="#scope-thresholds-and-runtime" title="Permanent link">&para;</a></h2>
+<p>This report records the full 9-Execution-Block (9-EB) paired comparison between
+CASA 6.7.6-14 and <code>casa-rs</code> (commit <code>a6d98b965a</code> plus the <code>importasdm</code>
+timestamp-precision fix in <code>libs/casacore/casa-ms/src/asdm_import/archive.rs</code>)
+on <code>tutorials/alma_m100_band3_singledish.py</code>
+using the public uncalibrated ALMA Total Power archive:</p>
+<table>
+<thead>
+<tr>
+<th>Public archive</th>
+<th style="text-align: right;">Size (bytes)</th>
+<th>SHA-256</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>M100_Band3_TP_UncalibratedData.tgz</code></td>
+<td style="text-align: right;"><code>5,801,353,526</code></td>
+<td><code>65155c3eee58014cde5ceb4432bc3785a7d5bdc294f1291f0c8820a40a6e32b2</code></td>
+</tr>
+</tbody>
+</table>
+<p>Both engines execute all 94 task calls across all 9 science ASDMs
+(<code>importasdm</code>, <code>listobs</code>, <code>gencal</code>, <code>plotbandpass</code>, <code>flagdata</code>, <code>sdcal</code>,
+<code>plotms</code>, <code>split</code>, <code>applycal</code>, <code>sdbaseline</code>, <code>tsdimaging</code>, <code>imcontsub</code>,
+<code>immoments</code>, <code>imstat</code>, and <code>msmetadata</code>) with exit code <code>0</code>, zero <code>task_gaps</code>,
+zero <code>plotms_errors</code>, and zero <code>deferred</code> steps. Optional third-party
+<code>analysisUtils</code> calls (<code>aU.getTPSampling</code>) and the optional amplitude-calibrator
+Jy/K derivation (<code>CASA_RS_TUTORIAL_RUN_AMPCAL=1</code>) are omitted identically on
+both engines, which both use the guide's published daily Jy/K table and
+<code>maxsize = 253.0</code> arcsec (<code>cell = 5.64</code> arcsec, <code>imsize = 90</code>).</p>
+<p>Original repository acceptance thresholds are retained unchanged throughout:
+normalized RMS (NRMS) <code>&lt;= 0.001</code> on numerical arrays, <code>0</code> flag, row-flag, and
+image-mask disagreements, exact brightness units and coordinate axes, and
+<code>rtol = 1e-3</code> on <code>imstat</code> summaries.</p>
+<table>
+<thead>
+<tr>
+<th>Engine</th>
+<th style="text-align: right;">Wall time (s)</th>
+<th style="text-align: right;">Speedup vs. CASA</th>
+<th>Conditions</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CASA 6.7.6-14</td>
+<td style="text-align: right;"><code>1,128.93</code></td>
+<td style="text-align: right;"><code>1.00×</code></td>
+<td>M4 (9 EBs, 94 calls)</td>
+</tr>
+<tr>
+<td><code>casa-rs</code> (<code>archive.rs</code> fix)</td>
+<td style="text-align: right;"><code>255.89</code></td>
+<td style="text-align: right;"><code>4.41×</code></td>
+<td>M4 under concurrent swarm load</td>
+</tr>
+<tr>
+<td><code>casa-rs</code> (quiet baseline, <code>273_r12w3</code>)</td>
+<td style="text-align: right;"><code>156.76</code></td>
+<td style="text-align: right;"><strong><code>7.20×</code></strong></td>
+<td>Quiet M4 (<code>352.31 s</code> total CPU)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="summary-verdict">Summary verdict<a class="headerlink" href="#summary-verdict" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>All 27 MeasurementSets</strong> (<code>9</code> raw <code>.ms</code>, <code>9</code> <code>.ms.cal.split</code>, <code>9</code> <code>.ms.bl</code>),
+  all <code>1,227,552</code> <code>POINTING</code> rows, <strong>all 19 calibration tables</strong> (<code>1</code> <code>.ms.tsys</code>,
+  <code>9</code> <code>.ms.nlc</code>, <code>9</code> <code>.ms.jy</code>), <strong><code>listobs</code></strong>, <strong>all 4 final images</strong>
+  (<code>tsdimaging</code> <code>.image</code> and <code>.weight</code>, <code>imcontsub</code> <code>.bl</code>, <code>immoments</code> <code>.integ</code>),
+  and <strong>all 7 PNG figures</strong> (<code>3</code> <code>plotbandpass</code> + <code>4</code> <code>plotms</code>) <strong>pass strictly</strong>
+  (<code>&lt;= 2.00e-5</code> image NRMS, <code>&lt;= 3.97e-6</code> calibrated visibility NRMS, <code>0.0</code>
+  caltable NRMS, <code>0</code> flag and mask disagreements).</li>
+<li><strong><code>imstat</code></strong> <code>npts</code>, <code>max</code>, <code>min</code>, <code>rms</code>, and <code>sum</code> pass strictly
+  (<code>4.81e-7</code>–<code>2.40e-5</code> relative difference). Only <strong><code>imstat.flux</code></strong> exceeds
+  <code>rtol = 1e-3</code> at <strong><code>1.099e-3</code>–<code>1.100e-3</code></strong>, caused entirely by the documented
+  intentional <code>TheoreticalBeam</code> SF-kernel beam width (<code>56.7297"</code> vs. CASA's
+  <code>56.6986"</code>, <code>0.055%</code> width -&gt; <code>0.110%</code> beam area; see
+  <a href="../../CASA%20%28C%2B%2B%29%20bugs/#tsdimagings-theoretical-beam-models-the-kernels-not-the-gridders">CASA behavior notes</a>).</li>
+</ul>
+<h2 id="1-ulp-importasdm-timestamp-root-cause-and-fix">1-ULP <code>importasdm</code> timestamp root cause and fix<a class="headerlink" href="#1-ulp-importasdm-timestamp-root-cause-and-fix" title="Permanent link">&para;</a></h2>
+<p>The initial paired run on <code>a6d98b965a</code> achieved strict parity on all 27 MSs
+(<code>&lt;= 3.97e-6</code> NRMS, <code>0</code> flag diffs), all 19 caltables (<code>0.0</code> NRMS), and all 7
+PNGs, yet all 4 single-dish image products initially exceeded <code>0.001</code> NRMS
+despite <code>0</code> mask disagreements (<code>2.154e-3</code> <code>.image</code>, <code>2.582e-3</code> <code>.weight</code>,
+<code>2.076e-3</code> <code>.bl</code>, <code>1.349e-3</code> <code>.integ</code>), with a <code>+0.0100</code>-pixel (<code>+0.056"</code>)
+RA-only centroid shift in <code>.weight</code> and <code>.image</code>.</p>
+<p>Isolation established the exact mechanism:</p>
+<ol>
+<li>Isolated native <code>imcontsub</code> (<code>0.0</code> NRMS), <code>immoments</code> (<code>6.04e-10</code> NRMS), and
+   9-EB <code>tsdimaging</code> on CASA's 9 <code>.ms.bl</code> inputs (<code>1.96e-5</code> <code>.image</code>,
+   <code>1.08e-5</code> <code>.weight</code>) all passed 50–100× below threshold, proving the
+   imaging, baseline-subtraction, and moment tasks were not the source.</li>
+<li>All <code>1,227,552</code> <code>POINTING</code> rows across the 9 EBs matched CASA bit-for-bit
+   (<code>time_max = 0.0 s</code>, <code>direction_max = 0.000000"</code>). However, in ALMA M100 TP
+   data <code>MAIN.INTERVAL = 1.008 s = 21 × 0.048 s</code> (<code>POINTING.INTERVAL</code>), so
+   every science integration midpoint <code>MAIN.TIME</code> lands mathematically
+   dead-center on the half-interval boundary between adjacent <code>48 ms</code> pointing
+   knots (<code>pt[k] + 0.024 s = pt[k+1] - 0.024 s</code>). Because
+   <code>MAIN.INTERVAL &gt; POINTING.INTERVAL</code>, both CASA's <code>SDGrid::getXYPos</code>
+   (<code>MSPointingColumns::pointingIndex</code>) and <code>casa-rs</code> (<code>pointing.rs</code>) perform
+   step-function interval lookup (<code>|pt[i] - t| &lt;= 0.024 + eps</code>) rather than
+   spline interpolation.</li>
+<li><code>casa-rs</code> <code>importasdm</code> (<code>libs/casacore/casa-ms/src/asdm_import/archive.rs</code>)
+   previously converted <code>MAIN.TIME</code> as <code>time_ns as f64 * 1e-9</code>. Because <code>1e-9</code>
+   rounds up by <code>+6.23e-17</code> relative in IEEE-754 binary64, <code>MAIN.TIME</code> was
+   biased <code>+1 ULP</code> (<code>+9.537e-7 s</code>) above CASA's
+   <code>ArrayTime(time_ns).getMJD() * 86400.0</code> (<code>sdm_cmpt.cc:5665</code>) on
+   <code>16,395 / 50,900</code> SPW 3 M100 rows (<code>3</code> rows <code>-1 ULP</code>), flipping
+   <code>4,768 / 50,900</code> rows (<code>9.37%</code>) across the <code>0.024 s</code> tie from <code>pt[k]</code> to
+   <code>pt[k+1]</code> (<code>+48 ms</code> / <code>+0.56"</code> along the RA raster scan). Similarly,
+   <code>interval_ns as f64 * 1e-9</code> introduced <code>2.22e-16 s</code> drift on <code>INTERVAL</code> and
+   <code>EXPOSURE</code>.</li>
+<li>Updating <code>integration_time</code> in <code>archive.rs</code> to match CASA's exact
+   <code>(time_ns as f64 / 86_400_000_000_000.0) * 86_400.0</code> and
+   <code>interval_ns as f64 / 1_000_000_000.0</code> formulas reduced <code>MAIN.TIME</code>,
+   <code>INTERVAL</code>, and <code>EXPOSURE</code> differences to <code>0.0 s</code> across all 9 EBs,
+   eliminated all <code>4,768</code> pointing knot flips, and dropped every cube product
+   by <strong>&gt;100×</strong> to <code>1.03e-5</code>–<code>2.00e-5</code> NRMS end-to-end.</li>
+</ol>
+<h2 id="measurementset-parity-27-mss-across-9-ebs">MeasurementSet parity (27 MSs across 9 EBs)<a class="headerlink" href="#measurementset-parity-27-mss-across-9-ebs" title="Permanent link">&para;</a></h2>
+<h3 id="listobs-and-raw-imported-sdcal-mss-uid___ms"><code>listobs</code> and raw imported + <code>sdcal</code> MSs (<code>uid___*.ms</code>)<a class="headerlink" href="#listobs-and-raw-imported-sdcal-mss-uid___ms" title="Permanent link">&para;</a></h3>
+<p><code>listobs</code> on <code>uid___A002_X85c183_X36f.ms</code> matches identically on fields (<code>2</code>:
+<code>J1215+1654</code>, <code>M100</code>), scans (<code>15</code>), per-scan row counts (<code>76,161</code> total),
+spectral window sets, and field/state IDs. (Per-scan <code>listobs</code> summary
+<code>IntegrationTime</code> reflects the known CASA <code>listobs</code> averaging convention; raw
+<code>MAIN.INTERVAL</code> and <code>MAIN.EXPOSURE</code> columns agree to <code>0.0 s</code>.)</p>
+<p>Each raw MS contains 25 variable-shape spectral windows (4-channel WVR,
+124-channel pointing, 128-channel Tsys, 4080-channel science, and 1-channel
+channel-average windows), so comparison partitions by <code>DATA_DESC_ID</code> and keys
+by <code>(TIME, FIELD_ID, ANTENNA1, ANTENNA2)</code>. Across all 9 raw <code>.ms</code> datasets
+(<code>627,670</code> rows total, <code>1,227,552</code> <code>POINTING</code> rows):</p>
+<ul>
+<li><code>0</code> sample flag disagreements and <code>0</code> row-flag disagreements.</li>
+<li><code>DATA NRMS</code>: <code>6.04e-23</code>–<code>8.90e-23</code>.</li>
+<li><code>CORRECTED_DATA NRMS</code> (after <code>sdcal(calmode='ps,tsys,apply')</code>):
+  <code>3.16e-16</code>–<code>5.22e-16</code>.</li>
+<li><code>WEIGHT NRMS</code>: <code>7.34e-13</code>–<code>1.16e-12</code>; <code>SIGMA NRMS</code>: <code>8.14e-8</code>.</li>
+<li>On <code>uid___A002_X85c183_X36f.ms</code> (<code>202,446,660</code> samples, <code>188,866,101</code>
+  unflagged): <code>time_max_abs_s = 0.0</code>, <code>uvw_max_m = 5.95e-8</code>.</li>
+</ul>
+<h3 id="split-nlc-mss-mscalsplit-and-baselined-jyk-mss-msbl">Split + NLC MSs (<code>.ms.cal.split</code>) and baselined + Jy/K MSs (<code>.ms.bl</code>)<a class="headerlink" href="#split-nlc-mss-mscalsplit-and-baselined-jyk-mss-msbl" title="Permanent link">&para;</a></h3>
+<p>All 9 <code>.ms.cal.split</code> datasets (<code>split</code> + <code>gencal(.nlc)</code> + <code>applycal</code>) agree
+with <code>0</code> flag and <code>0</code> row-flag diffs (<code>DATA</code> <code>9.00e-8</code>–<code>9.59e-8</code>,
+<code>CORRECTED_DATA</code> <code>1.20e-7</code>–<code>1.24e-7</code>, <code>WEIGHT</code> <code>2.81e-5</code>–<code>2.95e-5</code>, <code>SIGMA</code>
+<code>1.53e-5</code>–<code>1.56e-5</code>).</p>
+<p>After <code>sdbaseline(blfunc='poly', order=1)</code>, PM02 flagging on <code>X2ab</code>/<code>X577</code>, and
+daily Jy/K scaling (<code>gencal(.jy)</code> + <code>applycal</code>), all 9 final <code>.ms.bl</code> inputs to
+<code>tsdimaging</code> pass strictly in <code>compare_products.py</code>:</p>
+<table>
+<thead>
+<tr>
+<th>MeasurementSet (<code>.ms.bl</code>)</th>
+<th style="text-align: right;">Rows</th>
+<th style="text-align: right;">Unflagged samples</th>
+<th style="text-align: right;">Flag / row-flag diffs</th>
+<th style="text-align: right;"><code>TIME</code> / <code>INTERVAL</code> max diff (s)</th>
+<th style="text-align: right;"><code>DATA</code> NRMS</th>
+<th style="text-align: right;"><code>CORRECTED_DATA</code> NRMS</th>
+<th style="text-align: right;"><code>WEIGHT</code> NRMS</th>
+<th style="text-align: right;"><code>SIGMA</code> NRMS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>uid___A002_X85c183_X36f.ms.bl</code></td>
+<td style="text-align: right;">24,456</td>
+<td style="text-align: right;">186,347,520</td>
+<td style="text-align: right;">0 / 0</td>
+<td style="text-align: right;"><code>0.0</code> / <code>0.0</code></td>
+<td style="text-align: right;"><code>3.957e-6</code></td>
+<td style="text-align: right;"><code>3.966e-6</code></td>
+<td style="text-align: right;"><code>3.064e-5</code></td>
+<td style="text-align: right;"><code>1.556e-5</code></td>
+</tr>
+<tr>
+<td><code>uid___A002_X85c183_X60b.ms.bl</code></td>
+<td style="text-align: right;">24,456</td>
+<td style="text-align: right;">186,332,160</td>
+<td style="text-align: right;">0 / 0</td>
+<td style="text-align: right;"><code>0.0</code> / <code>0.0</code></td>
+<td style="text-align: right;"><code>3.964e-6</code></td>
+<td style="text-align: right;"><code>3.970e-6</code></td>
+<td style="text-align: right;"><code>3.036e-5</code></td>
+<td style="text-align: right;"><code>1.540e-5</code></td>
+</tr>
+<tr>
+<td><code>uid___A002_X8602fa_X2ab.ms.bl</code></td>
+<td style="text-align: right;">24,456</td>
+<td style="text-align: right;">123,601,920</td>
+<td style="text-align: right;">0 / 0</td>
+<td style="text-align: right;"><code>0.0</code> / <code>0.0</code></td>
+<td style="text-align: right;"><code>3.655e-6</code></td>
+<td style="text-align: right;"><code>3.652e-6</code></td>
+<td style="text-align: right;"><code>3.031e-5</code></td>
+<td style="text-align: right;"><code>1.541e-5</code></td>
+</tr>
+<tr>
+<td><code>uid___A002_X8602fa_X577.ms.bl</code></td>
+<td style="text-align: right;">24,456</td>
+<td style="text-align: right;">123,148,800</td>
+<td style="text-align: right;">0 / 0</td>
+<td style="text-align: right;"><code>0.0</code> / <code>0.0</code></td>
+<td style="text-align: right;"><code>3.296e-6</code></td>
+<td style="text-align: right;"><code>3.294e-6</code></td>
+<td style="text-align: right;"><code>3.068e-5</code></td>
+<td style="text-align: right;"><code>1.557e-5</code></td>
+</tr>
+<tr>
+<td><code>uid___A002_X864236_X2d4.ms.bl</code></td>
+<td style="text-align: right;">16,304</td>
+<td style="text-align: right;">124,035,840</td>
+<td style="text-align: right;">0 / 0</td>
+<td style="text-align: right;"><code>0.0</code> / <code>0.0</code></td>
+<td style="text-align: right;"><code>3.653e-6</code></td>
+<td style="text-align: right;"><code>3.643e-6</code></td>
+<td style="text-align: right;"><code>3.052e-5</code></td>
+<td style="text-align: right;"><code>1.548e-5</code></td>
+</tr>
+<tr>
+<td><code>uid___A002_X864236_X693.ms.bl</code></td>
+<td style="text-align: right;">16,304</td>
+<td style="text-align: right;">123,659,520</td>
+<td style="text-align: right;">0 / 0</td>
+<td style="text-align: right;"><code>0.0</code> / <code>0.0</code></td>
+<td style="text-align: right;"><code>3.673e-6</code></td>
+<td style="text-align: right;"><code>3.666e-6</code></td>
+<td style="text-align: right;"><code>3.021e-5</code></td>
+<td style="text-align: right;"><code>1.539e-5</code></td>
+</tr>
+<tr>
+<td><code>uid___A002_X86fcfa_X664.ms.bl</code></td>
+<td style="text-align: right;">24,456</td>
+<td style="text-align: right;">178,632,960</td>
+<td style="text-align: right;">0 / 0</td>
+<td style="text-align: right;"><code>0.0</code> / <code>0.0</code></td>
+<td style="text-align: right;"><code>3.356e-6</code></td>
+<td style="text-align: right;"><code>3.351e-6</code></td>
+<td style="text-align: right;"><code>3.038e-5</code></td>
+<td style="text-align: right;"><code>1.542e-5</code></td>
+</tr>
+<tr>
+<td><code>uid___A002_X86fcfa_X96c.ms.bl</code></td>
+<td style="text-align: right;">24,456</td>
+<td style="text-align: right;">178,529,280</td>
+<td style="text-align: right;">0 / 0</td>
+<td style="text-align: right;"><code>0.0</code> / <code>0.0</code></td>
+<td style="text-align: right;"><code>3.474e-6</code></td>
+<td style="text-align: right;"><code>3.474e-6</code></td>
+<td style="text-align: right;"><code>3.004e-5</code></td>
+<td style="text-align: right;"><code>1.527e-5</code></td>
+</tr>
+<tr>
+<td><code>uid___A002_X86fcfa_Xd9.ms.bl</code></td>
+<td style="text-align: right;">24,456</td>
+<td style="text-align: right;">178,882,560</td>
+<td style="text-align: right;">0 / 0</td>
+<td style="text-align: right;"><code>0.0</code> / <code>0.0</code></td>
+<td style="text-align: right;"><code>3.634e-6</code></td>
+<td style="text-align: right;"><code>3.630e-6</code></td>
+<td style="text-align: right;"><code>3.047e-5</code></td>
+<td style="text-align: right;"><code>1.548e-5</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="calibration-tables-19-tables">Calibration tables (19 tables)<a class="headerlink" href="#calibration-tables-19-tables" title="Permanent link">&para;</a></h2>
+<p>Every calibration table matches CASA 6.7.6-14 bit-for-bit (<code>0</code> flag
+disagreements, <code>0.0</code> <code>CPARAM</code>/<code>FPARAM</code> NRMS, <code>0.0</code> <code>SNR</code> NRMS):</p>
+<table>
+<thead>
+<tr>
+<th>Calibration table group</th>
+<th style="text-align: right;">Count</th>
+<th style="text-align: right;">Rows per table</th>
+<th style="text-align: right;">Unflagged samples per table</th>
+<th style="text-align: right;">Flag diffs</th>
+<th style="text-align: right;">Parameter NRMS</th>
+<th style="text-align: right;"><code>SNR</code> NRMS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>uid___A002_X85c183_X36f.ms.tsys</code> (<code>gencal</code> <code>tsys</code>)</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">60</td>
+<td style="text-align: right;">15,360</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;"><code>0.0</code></td>
+<td style="text-align: right;"><code>0.0</code></td>
+</tr>
+<tr>
+<td><code>uid___*.ms.nlc</code> (<code>gencal</code> <code>amp</code>, 3-ant / 2-ant EBs)</td>
+<td style="text-align: right;">9</td>
+<td style="text-align: right;">12 / 8</td>
+<td style="text-align: right;">24 / 16</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;"><code>0.0</code></td>
+<td style="text-align: right;"><code>0.0</code></td>
+</tr>
+<tr>
+<td><code>uid___*.ms.jy</code> (<code>gencal</code> <code>amp</code>, 3-ant / 2-ant EBs)</td>
+<td style="text-align: right;">9</td>
+<td style="text-align: right;">12 / 8</td>
+<td style="text-align: right;">24 / 16</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;"><code>0.0</code></td>
+<td style="text-align: right;"><code>0.0</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="single-dish-cube-baseline-subtraction-and-moment-0">Single-dish cube, baseline subtraction, and moment 0<a class="headerlink" href="#single-dish-cube-baseline-subtraction-and-moment-0" title="Permanent link">&para;</a></h2>
+<p>All 4 image products produced by <code>tsdimaging</code>, <code>imcontsub</code>, and <code>immoments</code>
+pass strictly with <code>0</code> mask disagreements, identical shapes and brightness
+units, and identical direction/spectral WCS reference values, pixels,
+increments, projections, and rest frequency (<code>115.271204 GHz</code>):</p>
+<table>
+<thead>
+<tr>
+<th>Product</th>
+<th>Shape</th>
+<th style="text-align: right;">Valid pixels</th>
+<th style="text-align: right;">Mask diffs</th>
+<th style="text-align: right;">Pre-fix NRMS (<code>* 1e-9</code>)</th>
+<th style="text-align: right;">Post-fix NRMS</th>
+<th style="text-align: right;"><code>max_abs</code></th>
+<th style="text-align: right;"><code>max_rel</code> (to peak)</th>
+<th>Per-channel NRMS range</th>
+<th>Unit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>M100_TP_CO_cube.spw3.image.image</code></td>
+<td><code>[90, 90, 1, 70]</code></td>
+<td style="text-align: right;">136,080</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;"><code>2.154e-3</code></td>
+<td style="text-align: right;"><strong><code>1.998e-5</code></strong></td>
+<td style="text-align: right;"><code>8.032e-4</code></td>
+<td style="text-align: right;"><code>9.585e-5</code></td>
+<td><code>9.95e-6</code>–<code>1.96e-4</code></td>
+<td><code>Jy/beam</code></td>
+</tr>
+<tr>
+<td><code>M100_TP_CO_cube.spw3.image.weight</code></td>
+<td><code>[90, 90, 1, 70]</code></td>
+<td style="text-align: right;">567,000</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;"><code>2.582e-3</code></td>
+<td style="text-align: right;"><strong><code>1.864e-5</code></strong></td>
+<td style="text-align: right;"><code>2.354e-3</code></td>
+<td style="text-align: right;"><code>5.340e-5</code></td>
+<td><code>1.86e-5</code></td>
+<td><code>""</code></td>
+</tr>
+<tr>
+<td><code>M100_TP_CO_cube.spw3.image.bl</code></td>
+<td><code>[90, 90, 1, 70]</code></td>
+<td style="text-align: right;">136,080</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;"><code>2.076e-3</code></td>
+<td style="text-align: right;"><strong><code>1.945e-5</code></strong></td>
+<td style="text-align: right;"><code>8.986e-4</code></td>
+<td style="text-align: right;"><code>1.038e-4</code></td>
+<td><code>1.06e-5</code>–<code>2.48e-4</code></td>
+<td><code>Jy/beam</code></td>
+</tr>
+<tr>
+<td><code>M100_TP_CO_cube.spw3.image.integ</code></td>
+<td><code>[90, 90, 1, 1]</code></td>
+<td style="text-align: right;">1,944</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;"><code>1.349e-3</code></td>
+<td style="text-align: right;"><strong><code>1.035e-5</code></strong></td>
+<td style="text-align: right;"><code>2.972e-2</code></td>
+<td style="text-align: right;"><code>2.801e-5</code></td>
+<td>—</td>
+<td><code>Jy/beam.km/s</code></td>
+</tr>
+</tbody>
+</table>
+<p>Isolated controls running native <code>imcontsub</code> and <code>immoments</code> directly on CASA's
+cubes confirm <code>0.0</code> NRMS on <code>.bl</code> and <code>6.04e-10</code> NRMS on <code>.integ</code> (<code>0</code> mask
+diffs).</p>
+<p>Two minor metadata differences are documented and do not affect pixel values or
+WCS geometry:</p>
+<ul>
+<li><strong>Restoring beam (<code>TheoreticalBeam</code> SF kernel):</strong> <code>casa-rs</code> computes
+  <code>56.729745" × 56.729745"</code> (<code>PA = 0.0°</code>) directly from the gridder's own SF
+  <code>KernelTable</code>, whereas CASA's <code>sdbeamutil.TheoreticalBeam</code> approximates the
+  SF kernel with SciPy's <code>pro_ang1(0, 0, 5.356π/2)</code> and reports
+  <code>56.698573" × 56.698573"</code> (<code>PA = 0.000127°</code>, <code>5.50e-4</code> narrower). This
+  behavior is documented in
+  <a href="../../CASA%20%28C%2B%2B%29%20bugs/#tsdimagings-theoretical-beam-models-the-kernels-not-the-gridders">CASA behavior notes</a>
+  (<code>#938</code>).</li>
+<li><strong>Observation epoch header (<code>obsdate</code>):</strong> On multi-EB <code>tsdimaging</code>, CASA
+  records the final EB's epoch (<code>MJD 56855.9805725</code> UTC, 2014-07-17) in the
+  image coordinate <code>obsinfo</code>, whereas <code>casa-rs</code> records the earliest EB's epoch
+  (<code>MJD 56839.9166347</code> UTC, 2014-07-01). Spectral LSRK channel frequencies and
+  pixel values agree to <code>&lt;= 2.00e-5</code> NRMS.</li>
+</ul>
+<h3 id="imstat-summary-and-documented-imstatflux-disposition"><code>imstat</code> summary and documented <code>imstat.flux</code> disposition<a class="headerlink" href="#imstat-summary-and-documented-imstatflux-disposition" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Image</th>
+<th>Metric</th>
+<th style="text-align: right;">CASA 6.7.6-14</th>
+<th style="text-align: right;"><code>casa-rs</code></th>
+<th style="text-align: right;">Relative diff</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>M100_TP_CO_cube.spw3.image.image</code></td>
+<td><code>npts</code> / <code>max</code> / <code>min</code> / <code>rms</code> / <code>sum</code></td>
+<td style="text-align: right;"><code>136,080</code> / <code>8.379900</code> / <code>-0.878113</code> / <code>1.287986</code> / <code>63,738.54</code></td>
+<td style="text-align: right;"><code>136,080</code> / <code>8.379887</code> / <code>-0.878116</code> / <code>1.287985</code> / <code>63,738.43</code></td>
+<td style="text-align: right;"><code>0.0</code>–<code>3.19e-6</code></td>
+<td>PASS</td>
+</tr>
+<tr>
+<td><code>M100_TP_CO_cube.spw3.image.image</code></td>
+<td><code>flux</code> (Jy)</td>
+<td style="text-align: right;"><code>2,784.6642</code></td>
+<td style="text-align: right;"><code>2,781.5999</code></td>
+<td style="text-align: right;"><code>1.100e-3</code></td>
+<td>Known disposition (<code>#938</code>)</td>
+</tr>
+<tr>
+<td><code>M100_TP_CO_cube.spw3.image.bl</code></td>
+<td><code>npts</code> / <code>max</code> / <code>min</code> / <code>rms</code> / <code>sum</code></td>
+<td style="text-align: right;"><code>136,080</code> / <code>8.655355</code> / <code>-0.776497</code> / <code>1.358052</code> / <code>81,079.61</code></td>
+<td style="text-align: right;"><code>136,080</code> / <code>8.655333</code> / <code>-0.776495</code> / <code>1.358051</code> / <code>81,079.57</code></td>
+<td style="text-align: right;"><code>4.81e-7</code>–<code>2.64e-6</code></td>
+<td>PASS</td>
+</tr>
+<tr>
+<td><code>M100_TP_CO_cube.spw3.image.bl</code></td>
+<td><code>flux</code> (Jy)</td>
+<td style="text-align: right;"><code>3,542.2758</code></td>
+<td style="text-align: right;"><code>3,538.3824</code></td>
+<td style="text-align: right;"><code>1.099e-3</code></td>
+<td>Known disposition (<code>#938</code>)</td>
+</tr>
+<tr>
+<td><code>M100_TP_CO_cube.spw3.image.integ</code></td>
+<td><code>npts</code> / <code>max</code> / <code>min</code> / <code>rms</code> / <code>sum</code></td>
+<td style="text-align: right;"><code>1,944</code> / <code>1,061.3472</code> / <code>-10.945032</code> / <code>286.63135</code> / <code>405,398.05</code></td>
+<td style="text-align: right;"><code>1,944</code> / <code>1,061.3408</code> / <code>-10.944769</code> / <code>286.63090</code> / <code>405,397.86</code></td>
+<td style="text-align: right;"><code>4.82e-7</code>–<code>2.40e-5</code></td>
+<td>PASS</td>
+</tr>
+<tr>
+<td><code>M100_TP_CO_cube.spw3.image.integ</code></td>
+<td><code>flux</code> (Jy·km/s)</td>
+<td style="text-align: right;"><code>3,542.2758</code></td>
+<td style="text-align: right;"><code>3,538.3824</code></td>
+<td style="text-align: right;"><code>1.099e-3</code></td>
+<td>Known disposition (<code>#938</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>Because <code>flux = sum / (beam_area / pixel_area)</code> and <code>sum</code> agrees to
+<code>4.8e-7</code>–<code>1.8e-6</code>, the <code>1.099e-3</code>–<code>1.100e-3</code> <code>imstat.flux</code> difference equals
+<code>(56.729745 / 56.698573)^2 - 1 = 1.100e-3</code> to four significant digits. The
+comparator keeps its original <code>rtol = 1e-3</code> threshold and records these three
+<code>imstat.flux</code> entries under <code>known_disposition_products</code> in <code>registry.json</code>.</p>
+<h2 id="plots-77-paired-pngs-pass">Plots (7/7 paired PNGs pass)<a class="headerlink" href="#plots-77-paired-pngs-pass" title="Permanent link">&para;</a></h2>
+<p>All 7 PNG figures emitted by CASA 6.7.6-14 and <code>casa-rs</code> pass validation with
+matching pixel dimensions and non-blank content, and were visually inspected
+side-by-side:</p>
+<table>
+<thead>
+<tr>
+<th>Plot</th>
+<th>Task</th>
+<th>Size (px)</th>
+<th>Visual verification</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>uid___A002_X85c183_X36f.ms.tsys.plots.overlayTime/*.DA61.spw09.png</code></td>
+<td><code>plotbandpass</code></td>
+<td><code>864 × 648</code></td>
+<td>All 4 SPWs (<code>9,11,13,15</code>), <code>XX</code>/<code>YY</code> Tsys curves, 5 time overlays, PWV <code>1.67 mm</code> ATM transmission curve, and FDM bars match CASA</td>
+</tr>
+<tr>
+<td><code>uid___A002_X85c183_X36f.ms.tsys.plots.overlayTime/*.PM03.spw09.png</code></td>
+<td><code>plotbandpass</code></td>
+<td><code>864 × 648</code></td>
+<td>Same</td>
+</tr>
+<tr>
+<td><code>uid___A002_X85c183_X36f.ms.tsys.plots.overlayTime/*.PM04.spw09.png</code></td>
+<td><code>plotbandpass</code></td>
+<td><code>864 × 648</code></td>
+<td>Same</td>
+</tr>
+<tr>
+<td><code>vis.png</code> &amp; <code>vis_Scan6,7,9,10,12,13,15.png</code></td>
+<td><code>plotms</code></td>
+<td><code>751 × 567</code></td>
+<td>All 7 M100 scan panels (<code>6,7,9,10,12,13,15</code>) in SPW 23 match amplitude envelopes and CO J=1-0 line peak</td>
+</tr>
+<tr>
+<td><code>vis_bl.png</code> &amp; <code>vis_bl_Scan6,7,9,10,12,13,15.png</code></td>
+<td><code>plotms</code></td>
+<td><code>751 × 567</code></td>
+<td>Post-<code>sdbaseline</code> scan panels in SPW 3 match flattened baseline envelopes and CO J=1-0 line peak</td>
+</tr>
+</tbody>
+</table>
+<p>Minor follow-up polish noted during visual inspection: native <code>plotbandpass</code>
+and multi-panel <code>plotms</code> subplot titles use a slightly larger font than CASA,
+causing adjacent subplot titles to overlap slightly without affecting the data
+panels.</p>
+<h2 id="verified-casa-676-14-compact-oracle-archive">Verified CASA 6.7.6-14 compact oracle archive<a class="headerlink" href="#verified-casa-676-14-compact-oracle-archive" title="Permanent link">&para;</a></h2>
+<p>The full CASA working directory occupies <code>78 GB</code> across 27 raw and intermediate
+MeasurementSets (all verified live against <code>casa-rs</code> above). A compact
+<code>2.10 MiB</code> (<code>2,200,509</code> bytes, <code>573</code> files) verified CASA 6.7.6-14 oracle
+archive (<code>casa_compact.tar.gz</code>, SHA-256
+<code>d3a17bbbb34cd3e1b603bae122e86c62288c20d7f942691f754261f7914a62da</code>) containing
+all 4 final images, all 19 calibration tables, all 7 PNG figures, <code>listobs</code>,
+<code>summary.json</code>, <code>casa.log</code>, the pinned tutorial script, and
+<code>oracle_manifest.json</code> is archived at
+<code>/Volumes/home/casa-rs/tutorial-data/oracles/r12/alma_m100_band3_singledish/</code>.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": [], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

@@ -678,21 +678,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#alma-iras-16293-band-9" class="md-nav__link">
+  <a href="#per-guide-parity-reports-and-controls" class="md-nav__link">
     <span class="md-ellipsis">
       
-        ALMA IRAS 16293 Band 9
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#vla-irc10216" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        VLA IRC+10216
+        Per-guide parity reports and controls
       
     </span>
   </a>
@@ -704,50 +693,6 @@
     <span class="md-ellipsis">
       
         VLA adaptive-scale examples
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alma-band-6-sunspot" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        ALMA Band 6 Sunspot
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#vla-sgr-a-source-subtraction" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        VLA Sgr A source subtraction
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#vla-3c75-polarization" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        VLA 3C75 polarization
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#vla-3c129-p-band-continuum" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        VLA 3C129 P-band continuum
       
     </span>
   </a>
@@ -784,60 +729,96 @@
 
 <h1 id="casa-tutorial-parity">CASA Tutorial Parity<a class="headerlink" href="#casa-tutorial-parity" title="Permanent link">&para;</a></h1>
 <p>Truth class: current descriptive
-Last reality check: 2026-12-14
+Last reality check: 2026-12-23
 Verification: just docs-check</p>
-<p>The CASA Guide "First Look" tutorials are checked section by section by the
-declarative runner in <code>scripts/tutorial_parity</code>. Its twelve version-1 section
-manifests (<code>scripts/tutorial_parity/sections/</code>) cover First Look at Image
-Analysis (<code>imhead</code>, <code>imstat</code>, <code>immoments</code>, <code>exportfits</code>) and First Look at
-Imaging (from <code>listobs</code> and the uv-coverage plots through cleaning and
-primary-beam correction). Each section runs on three surfaces, CASA, the
-command line and Python, and compares their products.</p>
-<p>The <a href="m100-data-weights/">M100 replay</a> compares reweighting and visibility
-weight plots on the public full-resolution 12 m and 7 m archives.</p>
+<p>All executable CASA Guide tutorials live as Jupytext Python scripts in
+<code>tutorials/</code> (indexed in <code>tutorials/README.md</code>) and are validated and compared
+against CASA 6.7.6.14 through the single shared harness
+<code>tools/tutorial-parity/run_tutorial_parity.py</code> (backed by
+<code>tools/tutorial-parity/registry.json</code> and
+<code>tools/tutorial-parity/compare_products.py</code>).</p>
+<p>See <code>TESTING.md</code> (section <em>CASA Guide tutorial parity</em>) for the full
+release-check workflow and thresholds, <a href="../release-process/#rc-acceptance-checks">Release process</a>
+for RC qualification and golden CASA oracle retention,
+<a href="1.2/">1.2 guide qualification</a> (<a href="artifacts/1.2/comparison/">full 27-guide comparison</a>)
+for the Milestone 1.2 performance and parity release record, and
+<a href="1.1-rc1/">1.1 RC1 guide notes</a> for the Phase 1.0/1.1 baseline overview.</p>
 <h2 id="runtime-contract">Runtime contract<a class="headerlink" href="#runtime-contract" title="Permanent link">&para;</a></h2>
 <ul>
-<li><code>CASA_RS_TUTORIAL_DATA_ROOT</code> is the only tutorial-data root; it holds the
-  pack paths the manifests declare.</li>
-<li><code>CASA_RS_CASA_PYTHON</code> selects the optional CASA oracle interpreter.</li>
-<li>Native Python is found by <code>scripts/resolve-python.sh</code> and counts only when
-  it can import the installed <code>casars._core</code> extension.</li>
-<li>Task and parameter names are allowlisted by the schema. Workers accept only
-  JSON requests produced from validated manifests, never Python or shell
-  fragments.</li>
-<li>A missing CASA, native Python, network or dataset is recorded as typed
-  <code>unavailable</code> evidence, never as a success or a fallback to another surface.</li>
-<li>Plot sections compare text point manifests; casa-rs does not render PNG
-  plots.</li>
+<li><code>CASA_RS_TUTORIAL_DATA_ROOT</code> (or <code>--data-root</code>) caches staged public archives
+  by tutorial ID, kept separate from disposable <code>--work-root</code> run directories.</li>
+<li><code>CASA_RS_CASA_PYTHON</code> (or <code>--casa-python</code>) selects the CASA 6.7.6.14
+  reference interpreter with <code>casatools</code>, <code>casatasks</code>, and <code>casaplotms</code>.</li>
+<li><code>CASA_RS_MEASURESPATH</code> (or <code>--measures-path</code>) selects the measures runtime
+  data; set <code>CASA_RS_VLA_ANTPOS_DIR</code> for offline VLA <code>gencal(caltype="antpos")</code>
+  lookups (<a href="../install/#offline-vla-antenna-position-baseline-archive">install guide</a>).</li>
+<li>Every paired run writes machine-readable <code>summary.json</code>, <code>summary.md</code>, and
+  interactive <code>report.html</code>, plus per-guide <code>casa.log</code>, <code>native.log</code>,
+  <code>compare.log</code>, <code>comparison.json</code>, and side-by-side PNG composites.</li>
+<li>Preserved golden CASA outputs (<code>&lt;oracle-root&gt;/&lt;id&gt;/casa/</code>) are reused
+  read-only via <code>--casa-reference-root</code> with a fresh <code>--work-root</code>, never
+  overwritten in place.</li>
 </ul>
-<p>The <a href="vla-bandpass-slope/">G192 bandpass sequence</a> covers both calibration passes,
-the fitted spectrum and <a href="artifacts/g192-guide-review.pdf">all 17 guide figures</a>.
-The <a href="alma-3c286/">3C286 replay</a> covers self-calibration, the Q residual investigation and derived polarization.</p>
-<p>The <a href="vla-self-calibration/">VLA self-calibration replay</a> records the
-visibility split, gain solutions and MT-MFS images from both calibration chains.</p>
 <h2 id="commands">Commands<a class="headerlink" href="#commands" title="Permanent link">&para;</a></h2>
-<p>Validate the manifests and list the sections, without external resources:</p>
-<div class="codehilite"><pre><span></span><code>python3<span class="w"> </span>scripts/tutorial_parity/runner.py<span class="w"> </span>validate<span class="w"> </span>--all
-python3<span class="w"> </span>scripts/tutorial_parity/runner.py<span class="w"> </span>run<span class="w"> </span>--dry-run<span class="w"> </span>--all
+<p>Validate the registry and Jupytext tutorial scripts offline:</p>
+<div class="codehilite"><pre><span></span><code>python3<span class="w"> </span>tools/tutorial-parity/run_tutorial_parity.py<span class="w"> </span>--list
+python3<span class="w"> </span>tools/tutorial-parity/run_tutorial_parity.py<span class="w"> </span>--check<span class="w"> </span>--require-jupytext
 </code></pre></div>
 
-<p>Run one section (omit <code>--surface</code> for all three):</p>
-<div class="codehilite"><pre><span></span><code>python3<span class="w"> </span>scripts/tutorial_parity/runner.py<span class="w"> </span>run<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--section<span class="w"> </span>alma-first-look-image-analysis:01-imhead-continuum-header<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--surface<span class="w"> </span>casa<span class="w"> </span>--surface<span class="w"> </span>cli<span class="w"> </span>--surface<span class="w"> </span>python
+<p>Run a single paired comparison (add <code>--download</code> for external archives, or use
+<code>--casa-reference-root /path/to/verified-casa-oracles</code> to reuse a preserved
+CASA reference without overwriting it):</p>
+<div class="codehilite"><pre><span></span><code>mkdir<span class="w"> </span>-p<span class="w"> </span>target
+<span class="nv">work</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>mktemp<span class="w"> </span>-d<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/target/tutorial-parity.XXXXXXXX"</span><span class="k">)</span><span class="s2">"</span>
+python3<span class="w"> </span>tools/tutorial-parity/run_tutorial_parity.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--run<span class="w"> </span>sim_alma_ppdisk<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--native-python<span class="w"> </span><span class="s2">"</span><span class="nv">$NATIVE_PYTHON</span><span class="s2">"</span><span class="w"> </span>--casa-python<span class="w"> </span><span class="s2">"</span><span class="nv">$CASA_RS_CASA_PYTHON</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--measures-path<span class="w"> </span><span class="s2">"</span><span class="nv">$CASA_RS_MEASURESPATH</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--data-root<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">CASA_RS_TUTORIAL_DATA_ROOT</span><span class="k">:-</span><span class="nv">$PWD</span><span class="p">/target/tutorial-data</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--work-root<span class="w"> </span><span class="s2">"</span><span class="nv">$work</span><span class="s2">"</span><span class="w"> </span>--timeout<span class="w"> </span><span class="m">36000</span>
 </code></pre></div>
 
-<p>Evidence, review records and the section's Markdown and HTML documentation are
-written atomically under the pack paths the manifest declares. The runner's
-tests run with <code>scripts/test-perf-tools.sh</code>.</p>
-<p>The <a href="vla-3c391/">VLA 3C391 continuum replay</a> compares the published
-headless calibration and imaging script on real data.</p>
-<h2 id="alma-iras-16293-band-9">ALMA IRAS 16293 Band 9<a class="headerlink" href="#alma-iras-16293-band-9" title="Permanent link">&para;</a></h2>
-<p>The <a href="iras16293-band9/">Band 9 replay</a> records the visibility preparation and
-matched H13CN moment products from NRAO’s frozen cube.</p>
-<h2 id="vla-irc10216">VLA IRC+10216<a class="headerlink" href="#vla-irc10216" title="Permanent link">&para;</a></h2>
-<p>The <a href="irc10216-calibration-transform/">IRC+10216 replay</a> records
-paired prior calibration, transform and continuum residual evidence.</p>
+<p>Rebuild the reports offline from retained run outputs:</p>
+<div class="codehilite"><pre><span></span><code>python3<span class="w"> </span>tools/tutorial-parity/run_tutorial_parity.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--report-only<span class="w"> </span>--work-root<span class="w"> </span><span class="s2">"</span><span class="nv">$work</span><span class="s2">"</span><span class="w"> </span>--embed-images
+</code></pre></div>
+
+<p>The harness unit tests run with <code>scripts/test-perf-tools.sh</code>.</p>
+<h2 id="per-guide-parity-reports-and-controls">Per-guide parity reports and controls<a class="headerlink" href="#per-guide-parity-reports-and-controls" title="Permanent link">&para;</a></h2>
+<ul>
+<li><a href="ppdisk-alma/">ALMA protoplanetary disk simulation</a>: paired <code>simobserve</code> /
+  <code>simanalyze</code> products, UTC alignment, full-precision fidelity, and artist checks.</li>
+<li><a href="twhya-product-validity/">TW Hya product validity</a>: First Look product and
+  flag-gridding controls.</li>
+<li><a href="m100-data-weights/">M100 data weights</a>: reweighting and visibility weight
+  plots on the public full-resolution 12 m and 7 m archives.</li>
+<li><a href="alma-m100-singledish/">ALMA M100 Band 3 single dish</a>: full 9-EB
+  uncalibrated Total Power ASDM import, <code>sdcal</code>, <code>sdbaseline</code>, <code>tsdimaging</code>,
+  and cube/moment parity.</li>
+<li><a href="vla-bandpass-slope/">G192 bandpass sequence</a>: both calibration passes,
+  the fitted spectrum, and <a href="artifacts/g192-guide-review.pdf">all 17 guide figures</a>.</li>
+<li><a href="alma-3c286/">ALMA 3C286 polarization</a>: self-calibration, Q/U residual
+  investigation, and derived polarization.</li>
+<li><a href="vla-self-calibration/">VLA self-calibration</a>: visibility split, gain
+  solutions, SNR checks, and MT-MFS images.</li>
+<li><a href="vla-3c391/">VLA 3C391 continuum mosaic</a>: canonical guide replay and the
+  distinct control replaying the exact published CASA 6.5.4 script.</li>
+<li><a href="alma-iras16293/">ALMA IRAS 16293 Band 9</a> and <a href="iras16293-band9/">Band 9 frozen moments</a>:
+  visibility preparation, self-calibration, and H13CN cube/moment controls.</li>
+<li><a href="irc10216-calibration-transform/">VLA IRC+10216 spectral line</a>: paired prior
+  calibration, transform, and isolated downstream checks.</li>
+<li><a href="sunspot-band6/">ALMA Band 6 Sunspot</a> and
+  <a href="sunspot-band6-images/">image-domain comparison</a>: paired dirty mosaics,
+  solar-coordinate shifts, feathering, and Kelvin export with all seven guide figures.</li>
+<li><a href="w49a/">VLA W49A data combination</a> and <a href="w49a-plotms/">W49A PlotMS controls</a>:
+  multi-configuration combination, compact-array weighting, and plot checks.</li>
+<li><a href="vla-source-subtraction/">VLA Sgr A source subtraction</a>: visibility
+  prediction separated from image comparisons across A, B, and C configurations.</li>
+<li><a href="vla-3c75-polarization/">VLA 3C75 polarization</a>: polarization calibration,
+  residual-flagging controls, and per-channel Briggs cube normalization.</li>
+<li><a href="vla-3c129-pband/">VLA 3C129 P-band continuum</a>: full-MS TFCrop selection,
+  calibration, MT-MFS controls, and 22 paired plots (+1 optional antenna map).</li>
+</ul>
 <h2 id="vla-adaptive-scale-examples">VLA adaptive-scale examples<a class="headerlink" href="#vla-adaptive-scale-examples" title="Permanent link">&para;</a></h2>
 <p>The G55 standard-gridder and W-projection <code>deconvolver='asp'</code> commands are
 experimental CASA references. Native <code>tclean</code> rejects them before imaging with
@@ -846,21 +827,6 @@ to the tutorial's <code>fusedthreshold</code> and <code>largestscale</code> comb
 the requests that save model visibilities.
 <a href="https://casaguides.nrao.edu/index.php?oldid=36701">VLA guide, revision 36701</a> ·
 <a href="https://casadocs.readthedocs.io/en/v6.7.6/notebooks/introduction.html#tclean">CASA 6.7.6 release notes</a></p>
-<h2 id="alma-band-6-sunspot">ALMA Band 6 Sunspot<a class="headerlink" href="#alma-band-6-sunspot" title="Permanent link">&para;</a></h2>
-<p>The <a href="sunspot-band6-images/">image-domain comparison</a> records paired FITS imports,
-solar-coordinate shifts, disk rescaling, regridding, crops, feathering and
-Kelvin export with all seven guide figures.</p>
-<p>The <a href="sunspot-band6/">Sunspot comparison</a> records paired dirty mosaics and the
-image-domain feathering through Kelvin FITS export on the public data.</p>
-<h2 id="vla-sgr-a-source-subtraction">VLA Sgr A source subtraction<a class="headerlink" href="#vla-sgr-a-source-subtraction" title="Permanent link">&para;</a></h2>
-<p>The <a href="vla-source-subtraction/">Sgr A replay</a> separates visibility prediction
-from image comparisons for the three array configurations.</p>
-<h2 id="vla-3c75-polarization">VLA 3C75 polarization<a class="headerlink" href="#vla-3c75-polarization" title="Permanent link">&para;</a></h2>
-<p>The <a href="vla-3c75-polarization/">3C75 replay</a> compares the calibration tables
-and calibrated target visibilities from the published starting dataset.</p>
-<h2 id="vla-3c129-p-band-continuum">VLA 3C129 P-band continuum<a class="headerlink" href="#vla-3c129-p-band-continuum" title="Permanent link">&para;</a></h2>
-<p>The <a href="vla-3c129-pband/">3C129 comparison</a> separates correlation flagging,
-gain and delay solves, visibility weights and wide-field imaging.</p>
 <h2 id="source-pages">Source pages<a class="headerlink" href="#source-pages" title="Permanent link">&para;</a></h2>
 <ul>
 <li>CASA Guides: <a href="https://casaguides.nrao.edu/index.php/Main_Page">https://casaguides.nrao.edu/index.php/Main_Page</a></li>

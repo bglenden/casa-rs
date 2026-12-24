@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `libs/casacore/casa-tables/src/table/columns/rows.rs`."><title>rows.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="casa_tables" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../src-files.js"></script><script defer src="../../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">casa_tables/table/columns/</div>rows.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="comment">// SPDX-License-Identifier: LGPL-3.0-or-later
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `libs/casacore/casa-tables/src/table/columns/rows.rs`."><title>rows.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-020b02a2.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="casa_tables" data-themes="" data-resource-suffix="" data-rustdoc-version="1.101.0 (4fe83d837 2026-12-22)" data-channel="1.101.0" data-search-js="search-835b9732.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../src-files.js"></script><script defer src="../../../../static.files/main-b2682d9c.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">casa_tables/table/columns/</div>rows.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="comment">// SPDX-License-Identifier: LGPL-3.0-or-later
 <a href=#2 id=2 data-nosnippet>2</a>
 <a href=#3 id=3 data-nosnippet>3</a></span><span class="kw">use super</span>::<span class="kw-2">*</span>;
 <a href=#4 id=4 data-nosnippet>4</a>
@@ -631,4 +631,158 @@
 <a href=#631 id=631 data-nosnippet>631</a>        ))),
 <a href=#632 id=632 data-nosnippet>632</a>    }
 <a href=#633 id=633 data-nosnippet>633</a>}
+<a href=#634 id=634 data-nosnippet>634</a>
+<a href=#635 id=635 data-nosnippet>635</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>fill_required_scalar_destination_from_optional_scalars(
+<a href=#636 id=636 data-nosnippet>636</a>    destination: <span class="kw-2">&amp;mut </span>RequiredScalarColumnDestination&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#637 id=637 data-nosnippet>637</a>    values: <span class="kw-2">&amp;</span>[<span class="prelude-ty">Option</span>&lt;ScalarValue&gt;],
+<a href=#638 id=638 data-nosnippet>638</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), TableError&gt; {
+<a href=#639 id=639 data-nosnippet>639</a>    <span class="kw">let </span>column = destination.column().to_string();
+<a href=#640 id=640 data-nosnippet>640</a>    <span class="kw">match </span>destination.values_mut() {
+<a href=#641 id=641 data-nosnippet>641</a>        RequiredScalarColumnValuesMut::Bool(out) =&gt; {
+<a href=#642 id=642 data-nosnippet>642</a>            out.clear();
+<a href=#643 id=643 data-nosnippet>643</a>            out.reserve(values.len());
+<a href=#644 id=644 data-nosnippet>644</a>            <span class="kw">for </span>(row, value) <span class="kw">in </span>values.iter().enumerate() {
+<a href=#645 id=645 data-nosnippet>645</a>                <span class="kw">match </span>value {
+<a href=#646 id=646 data-nosnippet>646</a>                    <span class="prelude-val">Some</span>(ScalarValue::Bool(v)) =&gt; out.push(<span class="kw-2">*</span>v),
+<a href=#647 id=647 data-nosnippet>647</a>                    <span class="kw">_ </span>=&gt; {
+<a href=#648 id=648 data-nosnippet>648</a>                        <span class="kw">return </span><span class="prelude-val">Err</span>(TableError::Storage(<span class="macro">format!</span>(
+<a href=#649 id=649 data-nosnippet>649</a>                            <span class="string">"required scalar column {column} row {row} is not Bool"
+<a href=#650 id=650 data-nosnippet>650</a>                        </span>)));
+<a href=#651 id=651 data-nosnippet>651</a>                    }
+<a href=#652 id=652 data-nosnippet>652</a>                }
+<a href=#653 id=653 data-nosnippet>653</a>            }
+<a href=#654 id=654 data-nosnippet>654</a>        }
+<a href=#655 id=655 data-nosnippet>655</a>        RequiredScalarColumnValuesMut::Int32(out) =&gt; {
+<a href=#656 id=656 data-nosnippet>656</a>            out.clear();
+<a href=#657 id=657 data-nosnippet>657</a>            out.reserve(values.len());
+<a href=#658 id=658 data-nosnippet>658</a>            <span class="kw">for </span>(row, value) <span class="kw">in </span>values.iter().enumerate() {
+<a href=#659 id=659 data-nosnippet>659</a>                <span class="kw">match </span>value {
+<a href=#660 id=660 data-nosnippet>660</a>                    <span class="prelude-val">Some</span>(ScalarValue::Int32(v)) =&gt; out.push(<span class="kw-2">*</span>v),
+<a href=#661 id=661 data-nosnippet>661</a>                    <span class="kw">_ </span>=&gt; {
+<a href=#662 id=662 data-nosnippet>662</a>                        <span class="kw">return </span><span class="prelude-val">Err</span>(TableError::Storage(<span class="macro">format!</span>(
+<a href=#663 id=663 data-nosnippet>663</a>                            <span class="string">"required scalar column {column} row {row} is not Int32"
+<a href=#664 id=664 data-nosnippet>664</a>                        </span>)));
+<a href=#665 id=665 data-nosnippet>665</a>                    }
+<a href=#666 id=666 data-nosnippet>666</a>                }
+<a href=#667 id=667 data-nosnippet>667</a>            }
+<a href=#668 id=668 data-nosnippet>668</a>        }
+<a href=#669 id=669 data-nosnippet>669</a>        RequiredScalarColumnValuesMut::Float32(out) =&gt; {
+<a href=#670 id=670 data-nosnippet>670</a>            out.clear();
+<a href=#671 id=671 data-nosnippet>671</a>            out.reserve(values.len());
+<a href=#672 id=672 data-nosnippet>672</a>            <span class="kw">for </span>(row, value) <span class="kw">in </span>values.iter().enumerate() {
+<a href=#673 id=673 data-nosnippet>673</a>                <span class="kw">match </span>value {
+<a href=#674 id=674 data-nosnippet>674</a>                    <span class="prelude-val">Some</span>(ScalarValue::Float32(v)) =&gt; out.push(<span class="kw-2">*</span>v),
+<a href=#675 id=675 data-nosnippet>675</a>                    <span class="kw">_ </span>=&gt; {
+<a href=#676 id=676 data-nosnippet>676</a>                        <span class="kw">return </span><span class="prelude-val">Err</span>(TableError::Storage(<span class="macro">format!</span>(
+<a href=#677 id=677 data-nosnippet>677</a>                            <span class="string">"required scalar column {column} row {row} is not Float32"
+<a href=#678 id=678 data-nosnippet>678</a>                        </span>)));
+<a href=#679 id=679 data-nosnippet>679</a>                    }
+<a href=#680 id=680 data-nosnippet>680</a>                }
+<a href=#681 id=681 data-nosnippet>681</a>            }
+<a href=#682 id=682 data-nosnippet>682</a>        }
+<a href=#683 id=683 data-nosnippet>683</a>        RequiredScalarColumnValuesMut::Float64(out) =&gt; {
+<a href=#684 id=684 data-nosnippet>684</a>            out.clear();
+<a href=#685 id=685 data-nosnippet>685</a>            out.reserve(values.len());
+<a href=#686 id=686 data-nosnippet>686</a>            <span class="kw">for </span>(row, value) <span class="kw">in </span>values.iter().enumerate() {
+<a href=#687 id=687 data-nosnippet>687</a>                <span class="kw">match </span>value {
+<a href=#688 id=688 data-nosnippet>688</a>                    <span class="prelude-val">Some</span>(ScalarValue::Float64(v)) =&gt; out.push(<span class="kw-2">*</span>v),
+<a href=#689 id=689 data-nosnippet>689</a>                    <span class="kw">_ </span>=&gt; {
+<a href=#690 id=690 data-nosnippet>690</a>                        <span class="kw">return </span><span class="prelude-val">Err</span>(TableError::Storage(<span class="macro">format!</span>(
+<a href=#691 id=691 data-nosnippet>691</a>                            <span class="string">"required scalar column {column} row {row} is not Float64"
+<a href=#692 id=692 data-nosnippet>692</a>                        </span>)));
+<a href=#693 id=693 data-nosnippet>693</a>                    }
+<a href=#694 id=694 data-nosnippet>694</a>                }
+<a href=#695 id=695 data-nosnippet>695</a>            }
+<a href=#696 id=696 data-nosnippet>696</a>        }
+<a href=#697 id=697 data-nosnippet>697</a>    }
+<a href=#698 id=698 data-nosnippet>698</a>    <span class="prelude-val">Ok</span>(())
+<a href=#699 id=699 data-nosnippet>699</a>}
+<a href=#700 id=700 data-nosnippet>700</a>
+<a href=#701 id=701 data-nosnippet>701</a><span class="attr">#[cfg(test)]
+<a href=#702 id=702 data-nosnippet>702</a></span><span class="kw">mod </span>required_scalar_into_tests {
+<a href=#703 id=703 data-nosnippet>703</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#704 id=704 data-nosnippet>704</a>    <span class="kw">use crate</span>::{ColumnSchema, TableOptions, TableSchema};
+<a href=#705 id=705 data-nosnippet>705</a>    <span class="kw">use </span>casa_core::{PrimitiveType, RecordField, RecordValue};
+<a href=#706 id=706 data-nosnippet>706</a>
+<a href=#707 id=707 data-nosnippet>707</a>    <span class="attr">#[test]
+<a href=#708 id=708 data-nosnippet>708</a>    </span><span class="kw">fn </span>required_scalar_columns_for_rows_into_handles_loaded_and_edited_tables() {
+<a href=#709 id=709 data-nosnippet>709</a>        <span class="kw">let </span>dir = tempfile::tempdir().expect(<span class="string">"tempdir"</span>);
+<a href=#710 id=710 data-nosnippet>710</a>        <span class="kw">let </span>path = dir.path().join(<span class="string">"loaded_scalar.tab"</span>);
+<a href=#711 id=711 data-nosnippet>711</a>        <span class="kw">let </span>schema = TableSchema::new(<span class="macro">vec!</span>[
+<a href=#712 id=712 data-nosnippet>712</a>            ColumnSchema::scalar(<span class="string">"ANTENNA1"</span>, PrimitiveType::Int32),
+<a href=#713 id=713 data-nosnippet>713</a>            ColumnSchema::scalar(<span class="string">"TIME"</span>, PrimitiveType::Float64),
+<a href=#714 id=714 data-nosnippet>714</a>            ColumnSchema::scalar(<span class="string">"FLAG_ROW"</span>, PrimitiveType::Bool),
+<a href=#715 id=715 data-nosnippet>715</a>        ])
+<a href=#716 id=716 data-nosnippet>716</a>        .expect(<span class="string">"schema"</span>);
+<a href=#717 id=717 data-nosnippet>717</a>        <span class="kw">let </span><span class="kw-2">mut </span>table = Table::with_schema(schema);
+<a href=#718 id=718 data-nosnippet>718</a>        <span class="kw">for </span>row <span class="kw">in </span><span class="number">0</span>..<span class="number">4 </span>{
+<a href=#719 id=719 data-nosnippet>719</a>            table
+<a href=#720 id=720 data-nosnippet>720</a>                .add_row(RecordValue::new(<span class="macro">vec!</span>[
+<a href=#721 id=721 data-nosnippet>721</a>                    RecordField::new(<span class="string">"ANTENNA1"</span>, Value::Scalar(ScalarValue::Int32(row))),
+<a href=#722 id=722 data-nosnippet>722</a>                    RecordField::new(
+<a href=#723 id=723 data-nosnippet>723</a>                        <span class="string">"TIME"</span>,
+<a href=#724 id=724 data-nosnippet>724</a>                        Value::Scalar(ScalarValue::Float64(<span class="number">10.0 </span>+ f64::from(row))),
+<a href=#725 id=725 data-nosnippet>725</a>                    ),
+<a href=#726 id=726 data-nosnippet>726</a>                    RecordField::new(<span class="string">"FLAG_ROW"</span>, Value::Scalar(ScalarValue::Bool(row % <span class="number">2 </span>== <span class="number">1</span>))),
+<a href=#727 id=727 data-nosnippet>727</a>                ]))
+<a href=#728 id=728 data-nosnippet>728</a>                .expect(<span class="string">"add row"</span>);
+<a href=#729 id=729 data-nosnippet>729</a>        }
+<a href=#730 id=730 data-nosnippet>730</a>        <span class="comment">// In-memory table (lazy_rows is None)
+<a href=#731 id=731 data-nosnippet>731</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>ant = Vec::new();
+<a href=#732 id=732 data-nosnippet>732</a>        <span class="kw">let </span><span class="kw-2">mut </span>times = Vec::new();
+<a href=#733 id=733 data-nosnippet>733</a>        <span class="kw">let </span><span class="kw-2">mut </span>flags = Vec::new();
+<a href=#734 id=734 data-nosnippet>734</a>        table
+<a href=#735 id=735 data-nosnippet>735</a>            .required_scalar_columns_for_rows_into(
+<a href=#736 id=736 data-nosnippet>736</a>                <span class="kw-2">&amp;</span>[<span class="number">1</span>, <span class="number">3</span>],
+<a href=#737 id=737 data-nosnippet>737</a>                <span class="kw-2">&amp;mut </span>[
+<a href=#738 id=738 data-nosnippet>738</a>                    RequiredScalarColumnDestination::new(
+<a href=#739 id=739 data-nosnippet>739</a>                        <span class="string">"ANTENNA1"</span>,
+<a href=#740 id=740 data-nosnippet>740</a>                        RequiredScalarColumnValuesMut::Int32(<span class="kw-2">&amp;mut </span>ant),
+<a href=#741 id=741 data-nosnippet>741</a>                    ),
+<a href=#742 id=742 data-nosnippet>742</a>                    RequiredScalarColumnDestination::new(
+<a href=#743 id=743 data-nosnippet>743</a>                        <span class="string">"TIME"</span>,
+<a href=#744 id=744 data-nosnippet>744</a>                        RequiredScalarColumnValuesMut::Float64(<span class="kw-2">&amp;mut </span>times),
+<a href=#745 id=745 data-nosnippet>745</a>                    ),
+<a href=#746 id=746 data-nosnippet>746</a>                    RequiredScalarColumnDestination::new(
+<a href=#747 id=747 data-nosnippet>747</a>                        <span class="string">"FLAG_ROW"</span>,
+<a href=#748 id=748 data-nosnippet>748</a>                        RequiredScalarColumnValuesMut::Bool(<span class="kw-2">&amp;mut </span>flags),
+<a href=#749 id=749 data-nosnippet>749</a>                    ),
+<a href=#750 id=750 data-nosnippet>750</a>                ],
+<a href=#751 id=751 data-nosnippet>751</a>            )
+<a href=#752 id=752 data-nosnippet>752</a>            .expect(<span class="string">"in-memory reusable fill"</span>);
+<a href=#753 id=753 data-nosnippet>753</a>        <span class="macro">assert_eq!</span>(ant, <span class="macro">vec!</span>[<span class="number">1</span>, <span class="number">3</span>]);
+<a href=#754 id=754 data-nosnippet>754</a>        <span class="macro">assert_eq!</span>(times, <span class="macro">vec!</span>[<span class="number">11.0</span>, <span class="number">13.0</span>]);
+<a href=#755 id=755 data-nosnippet>755</a>        <span class="macro">assert_eq!</span>(flags, <span class="macro">vec!</span>[<span class="bool-val">true</span>, <span class="bool-val">true</span>]);
+<a href=#756 id=756 data-nosnippet>756</a>
+<a href=#757 id=757 data-nosnippet>757</a>        <span class="comment">// Persisted disk table after rows() populates loaded_rows (as TaQL selection does)
+<a href=#758 id=758 data-nosnippet>758</a>        </span>table.save(TableOptions::new(<span class="kw-2">&amp;</span>path)).expect(<span class="string">"save"</span>);
+<a href=#759 id=759 data-nosnippet>759</a>        <span class="kw">let </span><span class="kw-2">mut </span>reopened = Table::open(TableOptions::new(<span class="kw-2">&amp;</span>path)).expect(<span class="string">"open"</span>);
+<a href=#760 id=760 data-nosnippet>760</a>        <span class="kw">let _ </span>= reopened.rows().expect(<span class="string">"load rows"</span>);
+<a href=#761 id=761 data-nosnippet>761</a>        reopened
+<a href=#762 id=762 data-nosnippet>762</a>            .set_cell(<span class="number">2</span>, <span class="string">"ANTENNA1"</span>, Value::Scalar(ScalarValue::Int32(<span class="number">42</span>)))
+<a href=#763 id=763 data-nosnippet>763</a>            .expect(<span class="string">"edit cell"</span>);
+<a href=#764 id=764 data-nosnippet>764</a>        reopened
+<a href=#765 id=765 data-nosnippet>765</a>            .required_scalar_columns_for_rows_into(
+<a href=#766 id=766 data-nosnippet>766</a>                <span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">2</span>],
+<a href=#767 id=767 data-nosnippet>767</a>                <span class="kw-2">&amp;mut </span>[
+<a href=#768 id=768 data-nosnippet>768</a>                    RequiredScalarColumnDestination::new(
+<a href=#769 id=769 data-nosnippet>769</a>                        <span class="string">"ANTENNA1"</span>,
+<a href=#770 id=770 data-nosnippet>770</a>                        RequiredScalarColumnValuesMut::Int32(<span class="kw-2">&amp;mut </span>ant),
+<a href=#771 id=771 data-nosnippet>771</a>                    ),
+<a href=#772 id=772 data-nosnippet>772</a>                    RequiredScalarColumnDestination::new(
+<a href=#773 id=773 data-nosnippet>773</a>                        <span class="string">"TIME"</span>,
+<a href=#774 id=774 data-nosnippet>774</a>                        RequiredScalarColumnValuesMut::Float64(<span class="kw-2">&amp;mut </span>times),
+<a href=#775 id=775 data-nosnippet>775</a>                    ),
+<a href=#776 id=776 data-nosnippet>776</a>                    RequiredScalarColumnDestination::new(
+<a href=#777 id=777 data-nosnippet>777</a>                        <span class="string">"FLAG_ROW"</span>,
+<a href=#778 id=778 data-nosnippet>778</a>                        RequiredScalarColumnValuesMut::Bool(<span class="kw-2">&amp;mut </span>flags),
+<a href=#779 id=779 data-nosnippet>779</a>                    ),
+<a href=#780 id=780 data-nosnippet>780</a>                ],
+<a href=#781 id=781 data-nosnippet>781</a>            )
+<a href=#782 id=782 data-nosnippet>782</a>            .expect(<span class="string">"loaded-rows reusable fill"</span>);
+<a href=#783 id=783 data-nosnippet>783</a>        <span class="macro">assert_eq!</span>(ant, <span class="macro">vec!</span>[<span class="number">0</span>, <span class="number">42</span>]);
+<a href=#784 id=784 data-nosnippet>784</a>        <span class="macro">assert_eq!</span>(times, <span class="macro">vec!</span>[<span class="number">10.0</span>, <span class="number">12.0</span>]);
+<a href=#785 id=785 data-nosnippet>785</a>        <span class="macro">assert_eq!</span>(flags, <span class="macro">vec!</span>[<span class="bool-val">false</span>, <span class="bool-val">false</span>]);
+<a href=#786 id=786 data-nosnippet>786</a>    }
+<a href=#787 id=787 data-nosnippet>787</a>}
 </code></pre></div></section></main></body></html>
