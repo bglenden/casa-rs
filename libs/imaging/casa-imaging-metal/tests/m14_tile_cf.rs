@@ -980,3 +980,180 @@ fn m14_uv_tiled_and_fine_bucketed_match_untiled_and_cpu_with_zero_dup_straddlers
         GridScalar::cells(acc_u.storage()),
     );
 }
+
+fn mosaic_test_block(
+    geom: &GridGeometry,
+    imsize: usize,
+    expected_weight_half: u16,
+    key: CfKey,
+) -> SampleBuffer {
+    let mut rng = Rng::new(0x1629_3750 ^ imsize as u64);
+    let mut block = SampleBuffer::new(2);
+    let scale = 1.0 / geom.scale()[0];
+    let max_u = (imsize as f64 / 2.0 - (f64::from(expected_weight_half) + 4.0)) * 0.5;
+    for _ in 0..96 {
+        let px = rng.signed() * 4.0 * geom.image().increment_rad[0];
+        let py = rng.signed() * 4.0 * geom.image().increment_rad[1];
+        block.push(
+            Placement {
+                u: rng.signed() * max_u * scale,
+                v: rng.signed() * max_u * scale,
+                w: 0.0,
+                prediction_w_positive: false,
+                phase: rng.signed() * 0.4,
+                plane: 0,
+                spectral: 0.0,
+                cf: key,
+                gradient: geom.pointing_gradient([px, py]),
+            },
+            &[
+                Complex32::new(rng.signed() as f32, rng.signed() as f32),
+                Complex32::new(rng.signed() as f32, rng.signed() as f32),
+            ],
+            &[1.0 + rng.unit() as f32, 1.0 + rng.unit() as f32],
+        );
+    }
+    block
+}
+
+fn array2_nrms(a: &Array2<f32>, b: &Array2<f32>) -> f64 {
+    let (mut e2, mut r2) = (0.0_f64, 0.0_f64);
+    for (&av, &bv) in a.iter().zip(b.iter()) {
+        e2 += (f64::from(av) - f64::from(bv)).powi(2);
+        r2 += f64::from(bv).powi(2);
+    }
+    (e2 / r2).sqrt()
+}
+
+fn check_mosaic_geometry_metal_parity(
+    name: &str,
+    imsize: usize,
+    cell_arcsec: f64,
+    freq_hz: f64,
+    expected_weight_half: u16,
+    expected_imaging_half: u16,
+) {
+    use casa_imaging_operator::{AiryDish, MosaicPb, MosaicRules, MosaicWindow};
+    use casa_numerics::PrimaryBeam;
+
+    let cell = (cell_arcsec / 3600.0_f64).to_radians();
+    let geom = GridGeometry::new(
+        ImageExtent {
+            shape: [imsize, imsize],
+            increment_rad: [-cell, cell],
+            reference_pixel: [imsize / 2, imsize / 2],
+        },
+        GridPadding::None,
+    )
+    .expect("geometry");
+    let routing = stokes_i_routing();
+    let dishes: Vec<PrimaryBeam> = vec![AiryDish::casa_alma(12.0, &geom).into()];
+    let windows = [MosaicWindow {
+        spectral_window: 0,
+        window_frequencies_hz: vec![freq_hz],
+        channel_width_hz: 1.0e6,
+        selected_frequencies_hz: vec![freq_hz],
+        buffer_band: None,
+    }];
+    let cf = MosaicPb::new(
+        MosaicRules::Tclean,
+        &geom,
+        &routing,
+        freq_hz,
+        &dishes,
+        &windows,
+    )
+    .expect("mosaic cf");
+    let key = CfKey::new(0, 0);
+    let mut hold = CellHold::new();
+    assert_eq!(
+        cf.taps(key, &mut hold).half_support(),
+        [expected_imaging_half; 2],
+        "{name}: imaging half-support must preserve exact Lanczos support without lossy trim"
+    );
+    assert_eq!(
+        cf.weight_taps(key, &mut hold)
+            .expect("weight taps")
+            .half_support(),
+        [expected_weight_half; 2],
+        "{name}: weight half-support"
+    );
+
+    let op_cpu = MeasurementOperator::new(
+        geom.clone(),
+        Basis::Constant,
+        routing.clone(),
+        Box::new(cf.clone()),
+        GridPrecision::F64,
+    );
+    let op_metal = MeasurementOperator::new(
+        geom.clone(),
+        Basis::Constant,
+        routing,
+        Box::new(cf),
+        GridPrecision::F32,
+    );
+    let block = mosaic_test_block(&geom, imsize, expected_weight_half, key);
+    let modes = ModeSet {
+        data: true,
+        psf: true,
+        weight: true,
+    };
+    let mut cpu = CpuBackend::new();
+    let mut cpu_acc = op_cpu.accumulator(PlaneRange::single(0), None, modes);
+    for mode in [Mode::Data, Mode::Psf, Mode::Weight] {
+        cpu.apply(
+            &block.block(),
+            op_cpu.cf(),
+            Work::Grid {
+                mode,
+                acc: &mut cpu_acc,
+            },
+        )
+        .expect("cpu grid");
+    }
+    let cpu_norm = op_cpu.finish(cpu_acc).expect("cpu finish");
+
+    let mut metal = MetalBackend::new(op_metal.cf(), false).expect("metal");
+    let layout = op_metal.accumulator_layout(PlaneRange::single(0), None, modes);
+    let mut metal_acc = MetalBackend::accumulator(layout).expect("metal acc");
+    metal
+        .apply_data_and_psf_parts(&[block.block()], op_metal.cf(), &mut metal_acc, None)
+        .expect("metal data+psf");
+    metal
+        .apply(
+            &block.block(),
+            op_metal.cf(),
+            Work::Grid {
+                mode: Mode::Weight,
+                acc: &mut metal_acc,
+            },
+        )
+        .expect("metal weight");
+    metal.complete().expect("metal complete");
+    let metal_norm = op_metal.finish(metal_acc).expect("metal finish");
+
+    let data_nrms = array2_nrms(metal_norm.data(0, 0, 0), cpu_norm.data(0, 0, 0));
+    let psf_nrms = array2_nrms(metal_norm.psf(0, 0, 0), cpu_norm.psf(0, 0, 0));
+    let wt_nrms = array2_nrms(
+        metal_norm.weight(0, 0, 0).expect("metal wt"),
+        cpu_norm.weight(0, 0, 0).expect("cpu wt"),
+    );
+    assert!(
+        data_nrms <= 1.0e-5 && psf_nrms <= 1.0e-5 && wt_nrms <= 1.0e-5,
+        "{name}: metal vs cpu nrms data={data_nrms:.3e} psf={psf_nrms:.3e} wt={wt_nrms:.3e}"
+    );
+}
+
+#[test]
+fn m14_mosaic_iras720_and_antennae750_preserve_exact_support_and_metal_parity() {
+    if !casa_imaging_metal::available() {
+        return;
+    }
+    // IRAS 16293 Band 9 SPW 3 (687.5 GHz, imsize=720, cell=0.028"): M14 1e-3
+    // trim erroneously cut imaging half-support from 5 -> 4 (9.7e-4 beam error).
+    check_mosaic_geometry_metal_parity("iras16293_720_spw3", 720, 0.028, 687.5e9, 6, 5);
+    // Antennae South Band 7 (343.91 GHz, imsize=750, cell=0.13"): M14 1e-3 trim
+    // erroneously cut imaging half-support from 8 -> 6 (4.4e-4 PSF, 2.7e-3 image).
+    check_mosaic_geometry_metal_parity("antennae_south_750", 750, 0.13, 343.91e9, 9, 8);
+}
