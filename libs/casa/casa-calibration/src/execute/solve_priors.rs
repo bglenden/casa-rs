@@ -68,6 +68,20 @@ pub(crate) struct PreappliedRows {
     pub(crate) share_input_flags: bool,
 }
 
+impl PreappliedRows {
+    pub(crate) fn handles_parang(&self) -> bool {
+        self.polarized
+            || self
+                .data_prior
+                .as_ref()
+                .is_some_and(SolvePriorApply::applies_parang)
+            || self
+                .model
+                .as_ref()
+                .is_some_and(SolvePriorApply::applies_parang)
+    }
+}
+
 impl From<HashMap<usize, EvaluatedApplyRow>> for PreappliedRows {
     fn from(data: HashMap<usize, EvaluatedApplyRow>) -> Self {
         Self {
@@ -184,6 +198,10 @@ impl SolvePriorApply {
 
     pub(crate) fn table_count(&self) -> usize {
         self.chain.tables.len()
+    }
+
+    pub(crate) fn applies_parang(&self) -> bool {
+        self.plan.parang
     }
 
     #[allow(clippy::too_many_arguments)]

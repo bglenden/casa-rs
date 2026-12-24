@@ -622,11 +622,16 @@ impl Msv2PackedPatch {
         column: &str,
         patch: &casa_tables::TiledComplex32WindowPatch<'_>,
     ) -> Result<bool, TableError> {
-        self.ms
+        let applied = self
+            .ms
             .main_table_mut()
             .prepare_patch()?
             .using_write_lock(Some(&self.lock))
-            .patch_tiled_complex32_window(column, patch)
+            .patch_tiled_complex32_window(column, patch)?;
+        if applied {
+            self.lock.record_write();
+        }
+        Ok(applied)
     }
 
     /// Release MAIN's lock after the last packed mutation.

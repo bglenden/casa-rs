@@ -1179,17 +1179,16 @@ impl Table {
     }
 
     /// Fill caller-owned typed vectors for required scalar values at selected
-    /// rows while preserving storage-manager grouped I/O.
-    ///
-    /// This disk read refuses pending scalar overrides and cached columns on
-    /// edited handles. Use [`TableColumn::scalar_cells_owned_for_rows`] for
-    /// those columns to observe changes made through the open handle.
+    /// rows while preserving storage-manager grouped I/O on unmodified lazy
+    /// plain tables, and falling back to cell reads on loaded, edited, virtual,
+    /// or non-plain tables.
     pub fn required_scalar_columns_for_rows_into(
         &self,
         row_indices: &[usize],
         destinations: &mut [RequiredScalarColumnDestination<'_>],
     ) -> Result<(), TableError> {
         let mut names = HashSet::with_capacity(destinations.len());
+        let mut has_virtual = false;
         for destination in destinations.iter() {
             self.require_column(destination.column())?;
             if !names.insert(destination.column()) {
@@ -1198,6 +1197,7 @@ impl Table {
                     destination.column()
                 )));
             }
+            has_virtual |= self.is_virtual_column(destination.column());
         }
         for &row_index in row_indices {
             if row_index >= self.row_count() {
@@ -1207,8 +1207,18 @@ impl Table {
                 });
             }
         }
-        self.inner
-            .required_scalar_columns_for_rows_into(row_indices, destinations)
+        if !has_virtual
+            && self
+                .inner
+                .try_required_scalar_columns_for_rows_into(row_indices, destinations)?
+        {
+            return Ok(());
+        }
+        for destination in destinations.iter_mut() {
+            let values = self.get_scalar_cells_owned_for_rows(destination.column(), row_indices)?;
+            fill_required_scalar_destination_from_optional_scalars(destination, &values)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn get_scalar_cells_owned_for_rows(
