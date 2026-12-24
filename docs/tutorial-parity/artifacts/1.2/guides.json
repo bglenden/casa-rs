@@ -1,0 +1,3874 @@
+{
+  "milestone": "1.2",
+  "generated_utc": "2026-12-24T03:14:47Z",
+  "candidate_commit": "356dd88cd5",
+  "unaffected_batch_commit": "db6548dd21",
+  "registry_sha256": "442583ac9bd3dcab17eddd633e4f4db1bdc33a1a4e60f0b382c7d3ac01a3c4de",
+  "platform": "macOS 27.2.1 arm64 (Apple M4, 10-core 4P+6E, 32 GB RAM)",
+  "python": "3.13.5",
+  "casa": "6.7.6.14",
+  "fftw_simd_n1fv_count": 80,
+  "plots_mode": "standard_release_headless (CASA_RS_TUTORIAL_PLOTS unset, matching run_tutorial_parity.py)",
+  "baseline_1_1_rc1_commit": "8f60772129785081eec1a142be7dca28cba6457f",
+  "summary": {
+    "total_executable_guides": 27,
+    "verdict_counts": {
+      "Pass": 9,
+      "CASA bug": 9,
+      "Accepted diff": 9,
+      "Deferred": 0,
+      "Fail": 0
+    },
+    "all_27_paired": {
+      "casa_seconds": 79519.55,
+      "native_1_2_seconds": 3584.41,
+      "aggregate_speedup_vs_casa": 22.18,
+      "median_speedup_vs_casa": 16.19,
+      "min_speedup_vs_casa": 4.89,
+      "max_speedup_vs_casa": 111.33
+    },
+    "paired_26_vs_1_1_rc1": {
+      "casa_seconds": 78390.62,
+      "rc1_seconds": 38286.38,
+      "native_1_2_seconds": 3392.53,
+      "aggregate_speedup_vs_casa": 23.11,
+      "median_speedup_vs_casa": 16.35,
+      "aggregate_speedup_vs_rc1": 11.29,
+      "median_speedup_vs_rc1": 6.94,
+      "min_speedup_vs_rc1": 2.38,
+      "max_speedup_vs_rc1": 57.1
+    },
+    "phase_1_1_same_host_m4_7_guides": {
+      "casa_m4_seconds": 4826.71,
+      "native_1_2_m4_seconds": 550.38,
+      "aggregate_speedup_vs_casa_m4": 8.77,
+      "median_speedup_vs_casa_m4": 6.52
+    },
+    "product_totals": {
+      "measurement_sets": [
+        72,
+        89
+      ],
+      "caltables": [
+        75,
+        91
+      ],
+      "images": [
+        765,
+        1019
+      ],
+      "paired_plots": [
+        280,
+        281
+      ],
+      "native_pngs_verified": 282,
+      "native_pngs_bad": 0
+    },
+    "peak_rss_gb": 14.7,
+    "peak_footprint_gb": 19.5,
+    "total_swaps": 0,
+    "total_instructions_t": 86.71
+  },
+  "m2_24gb_final_validation": {
+    "host": "Apple M2 Mac mini (24 GB RAM)",
+    "vla_3c75_polarization": {
+      "run": "m2_11",
+      "commit": "db6548dd21",
+      "wall_seconds": 1562.73,
+      "baseline_m2_07_seconds": 2016.65,
+      "speedup_vs_baseline": 1.29,
+      "peak_rss_gb": 12.66,
+      "peak_footprint_gb": 12.64,
+      "swaps": 0,
+      "calls": {
+        "#39": 173.28,
+        "#48": 130.6,
+        "#52": 129.55,
+        "#54": 148.5,
+        "#60": 207.62
+      }
+    },
+    "vla_3c129_pband_continuum": {
+      "run": "m2_12b",
+      "commit": "356dd88cd5",
+      "wall_seconds": 1764.36,
+      "baseline_m2_09_seconds": 2427.9,
+      "speedup_vs_baseline": 1.38,
+      "peak_rss_gb": 18.33,
+      "peak_footprint_gb": 18.94,
+      "swaps": 0,
+      "spills": 0,
+      "calls": {
+        "#44": 309.97,
+        "#48": 248.65
+      }
+    }
+  },
+  "guides": [
+    {
+      "index": 1,
+      "id": "alma_first_look_image_analysis",
+      "phase": "1.0",
+      "domain": "alma",
+      "guide_title": "First Look at Image Analysis CASA 6.6.6",
+      "guide_url": "https://casaguides.nrao.edu/index.php/First_Look_at_Image_Analysis",
+      "guide_oldid": 41803,
+      "script": "tutorials/alma_first_look_image_analysis.py",
+      "script_sha256": "ac3eaa8a20123ef7db40f38c921dd7ad5ca4c6cf67ba782bc8946bc2668e20ed",
+      "native_build": "db6548dd21",
+      "native_build_full": "db6548dd21",
+      "verdict": "Pass",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 8.906,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 0.322,
+      "native_seconds": 0.13,
+      "script_wall_seconds": 0.0663,
+      "speedup_vs_casa": 68.5077,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 2.4769,
+      "native_exit": 0,
+      "user_seconds": 0.09,
+      "sys_seconds": 0.03,
+      "ghz": 6.226,
+      "ipc": 2.913,
+      "instructions": 1632317753,
+      "instructions_t": 0.0016,
+      "cycles": 560338488,
+      "cycles_g": 0.56,
+      "peak_rss_gb": 0.067,
+      "peak_footprint_gb": 0.044,
+      "swaps": 0,
+      "call_count": 13,
+      "top5_tasks": [
+        {
+          "call": "#3 imstat",
+          "wall_s": 0.0122
+        },
+        {
+          "call": "#7 immoments",
+          "wall_s": 0.0115
+        },
+        {
+          "call": "#8 immoments",
+          "wall_s": 0.0093
+        },
+        {
+          "call": "#4 imstat",
+          "wall_s": 0.0077
+        },
+        {
+          "call": "#1 imhead",
+          "wall_s": 0.005
+        }
+      ],
+      "task_gaps": null,
+      "plotms_errors": null,
+      "native_pngs_verified": 0,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": null,
+        "caltables": null,
+        "images": [
+          2,
+          2
+        ],
+        "fits": [
+          2,
+          2
+        ],
+        "plots": null
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "253_m16w1_alma_first_look_image_analysis",
+        "max_rel": 0.0,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": null,
+      "key_result": "All images, FITS exports, headers, and statistics agree (`0.0` diff vs prior verified native)."
+    },
+    {
+      "index": 2,
+      "id": "alma_first_look_imaging",
+      "phase": "1.0",
+      "domain": "alma",
+      "guide_title": "First Look at Imaging CASA 6.6.6",
+      "guide_url": "https://casaguides.nrao.edu/index.php/First_Look_at_Imaging",
+      "guide_oldid": 42657,
+      "script": "tutorials/alma_first_look_imaging.py",
+      "script_sha256": "91599a25196ea90bb7d3ce2d2637329f18131116f009b9d3fff86d12c3712365",
+      "native_build": "db6548dd21",
+      "native_build_full": "db6548dd21",
+      "verdict": "Pass",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 50.39,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 25.199,
+      "native_seconds": 3.73,
+      "script_wall_seconds": 3.6293,
+      "speedup_vs_casa": 13.5094,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 6.7558,
+      "native_exit": 0,
+      "user_seconds": 5.23,
+      "sys_seconds": 0.62,
+      "ghz": 4.353,
+      "ipc": 5.404,
+      "instructions": 123041488734,
+      "instructions_t": 0.123,
+      "cycles": 22767626524,
+      "cycles_g": 22.77,
+      "peak_rss_gb": 0.556,
+      "peak_footprint_gb": 0.553,
+      "swaps": 0,
+      "call_count": 13,
+      "top5_tasks": [
+        {
+          "call": "#5 tclean",
+          "wall_s": 0.6454
+        },
+        {
+          "call": "#7 tclean",
+          "wall_s": 0.6388
+        },
+        {
+          "call": "#6 tclean",
+          "wall_s": 0.6356
+        },
+        {
+          "call": "#3 plotms",
+          "wall_s": 0.4156
+        },
+        {
+          "call": "#8 tclean",
+          "wall_s": 0.3764
+        }
+      ],
+      "task_gaps": null,
+      "plotms_errors": null,
+      "native_pngs_verified": 2,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          1,
+          1
+        ],
+        "caltables": null,
+        "images": [
+          19,
+          19
+        ],
+        "fits": null,
+        "plots": [
+          2,
+          2
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "251_m16w1_alma_first_look_imaging",
+        "max_rel": 0.0,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": null,
+      "key_result": "Continuum split, 19 images, and both plots pass (`0.0` diff vs prior)."
+    },
+    {
+      "index": 3,
+      "id": "alma_first_look_selfcal",
+      "phase": "1.0",
+      "domain": "alma",
+      "guide_title": "First Look at Self Calibration CASA 6.6.6",
+      "guide_url": "https://casaguides.nrao.edu/index.php/First_Look_at_Self_Calibration",
+      "guide_oldid": 41720,
+      "script": "tutorials/alma_first_look_selfcal.py",
+      "script_sha256": "aa704de565414206baf5a6e075ac78efeed8d2e8e136391b67639a878ec03f2c",
+      "native_build": "db6548dd21",
+      "native_build_full": "db6548dd21",
+      "verdict": "Pass",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 490.967,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 771.406,
+      "native_seconds": 13.51,
+      "script_wall_seconds": 13.3932,
+      "speedup_vs_casa": 36.341,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 57.0989,
+      "native_exit": 0,
+      "user_seconds": 20.96,
+      "sys_seconds": 3.32,
+      "ghz": 4.378,
+      "ipc": 4.932,
+      "instructions": 452567272583,
+      "instructions_t": 0.4526,
+      "cycles": 91757053077,
+      "cycles_g": 91.76,
+      "peak_rss_gb": 1.308,
+      "peak_footprint_gb": 1.265,
+      "swaps": 0,
+      "call_count": 22,
+      "top5_tasks": [
+        {
+          "call": "#7 tclean",
+          "wall_s": 2.3299
+        },
+        {
+          "call": "#2 tclean",
+          "wall_s": 1.9071
+        },
+        {
+          "call": "#12 tclean",
+          "wall_s": 1.83
+        },
+        {
+          "call": "#17 tclean",
+          "wall_s": 1.7676
+        },
+        {
+          "call": "#22 tclean",
+          "wall_s": 1.1858
+        }
+      ],
+      "task_gaps": null,
+      "plotms_errors": null,
+      "native_pngs_verified": 4,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          4,
+          4
+        ],
+        "caltables": [
+          4,
+          4
+        ],
+        "images": [
+          30,
+          30
+        ],
+        "fits": null,
+        "plots": [
+          4,
+          4
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "243_m16w1_alma_first_look_selfcal",
+        "max_rel": 0.0,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": null,
+      "key_result": "All 4 MSs, 4 caltables, 30 images, and 4 plots pass; **57.1\u00d7 faster than 1.1 RC1** (`0.0` diff)."
+    },
+    {
+      "index": 4,
+      "id": "alma_automasking_twhya",
+      "phase": "1.0",
+      "domain": "alma",
+      "guide_title": "Automasking Guide CASA 6.5.4",
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=Automasking_Guide_CASA_6.5.4",
+      "guide_oldid": 37429,
+      "script": "tutorials/alma_automasking_twhya.py",
+      "script_sha256": "6aebedda933ecbda414cbb474321e8c34f00f3b3f7a0cd00e2d3c8150d80724c",
+      "native_build": "db6548dd21",
+      "native_build_full": "db6548dd21",
+      "verdict": "Pass",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 527.696,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 22.94,
+      "native_seconds": 4.74,
+      "script_wall_seconds": 4.6731,
+      "speedup_vs_casa": 111.3283,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 4.8397,
+      "native_exit": 0,
+      "user_seconds": 6.03,
+      "sys_seconds": 1.28,
+      "ghz": 4.658,
+      "ipc": 4.635,
+      "instructions": 130179446811,
+      "instructions_t": 0.1302,
+      "cycles": 28086939535,
+      "cycles_g": 28.09,
+      "peak_rss_gb": 0.337,
+      "peak_footprint_gb": 0.345,
+      "swaps": 0,
+      "call_count": 11,
+      "top5_tasks": [
+        {
+          "call": "#4 tclean",
+          "wall_s": 0.7845
+        },
+        {
+          "call": "#6 tclean",
+          "wall_s": 0.6475
+        },
+        {
+          "call": "#11 tclean",
+          "wall_s": 0.5315
+        },
+        {
+          "call": "#9 tclean",
+          "wall_s": 0.4583
+        },
+        {
+          "call": "#5 tclean",
+          "wall_s": 0.458
+        }
+      ],
+      "task_gaps": null,
+      "plotms_errors": null,
+      "native_pngs_verified": 0,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": null,
+        "caltables": null,
+        "images": [
+          62,
+          62
+        ],
+        "fits": null,
+        "plots": null
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "250_m16w1_alma_automasking_twhya",
+        "max_rel": 0.0,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": null,
+      "key_result": "All 62 image checks pass including restart; **111.3\u00d7 faster than CASA** (`0.0` diff)."
+    },
+    {
+      "index": 5,
+      "id": "alma_sunspot_band6_feathering",
+      "phase": "1.0",
+      "domain": "alma",
+      "guide_title": "Sunspot Band 6 Feathering",
+      "guide_url": "https://casaguides.nrao.edu/index.php/Sunspot_Band6_Feathering",
+      "guide_oldid": 41508,
+      "script": "tutorials/alma_sunspot_band6_feathering.py",
+      "script_sha256": "85d89c180154edb305cff867ef3b2355d8897e27a0b214ae45e7f45f44aa5847",
+      "native_build": "356dd88cd5",
+      "native_build_full": "356dd88cd57cca51cdbc9da7a6d92dcd45984ab3",
+      "verdict": "Accepted diff",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 1907.056,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 390.761,
+      "native_seconds": 163.98,
+      "script_wall_seconds": 163.8292,
+      "speedup_vs_casa": 11.6298,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 2.383,
+      "native_exit": 0,
+      "user_seconds": 132.38,
+      "sys_seconds": 10.32,
+      "ghz": 2.333,
+      "ipc": 4.162,
+      "instructions": 1285499869422,
+      "instructions_t": 1.2855,
+      "cycles": 308858547289,
+      "cycles_g": 308.86,
+      "peak_rss_gb": 3.724,
+      "peak_footprint_gb": 3.402,
+      "swaps": 0,
+      "call_count": 33,
+      "top5_tasks": [
+        {
+          "call": "#4 tclean",
+          "wall_s": 150.3611
+        },
+        {
+          "call": "#5 tsdimaging",
+          "wall_s": 12.3036
+        },
+        {
+          "call": "#1 plotms",
+          "wall_s": 0.6389
+        },
+        {
+          "call": "#21 feather",
+          "wall_s": 0.121
+        },
+        {
+          "call": "#3 flagdata",
+          "wall_s": 0.0837
+        }
+      ],
+      "task_gaps": {},
+      "plotms_errors": {},
+      "native_pngs_verified": 1,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          1,
+          1
+        ],
+        "caltables": null,
+        "images": [
+          9,
+          20
+        ],
+        "fits": [
+          0,
+          1
+        ],
+        "plots": [
+          1,
+          1
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "271_r12w2e_alma_sunspot_band6_feathering",
+        "max_rel": 0.11699953146686407,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": null,
+      "key_result": "Accepted beam-width and 100k-iter Clark CLEAN sensitivity (`#2777`); `#2865` restored exact mosaic CF support."
+    },
+    {
+      "index": 6,
+      "id": "alma_m100_data_weights",
+      "phase": "1.0",
+      "domain": "alma",
+      "guide_title": "Data Weights And Combination",
+      "guide_url": "https://casaguides.nrao.edu/index.php/DataWeightsAndCombination",
+      "guide_oldid": 42056,
+      "script": "tutorials/alma_m100_data_weights.py",
+      "script_sha256": "16a53089f148eb9306e12f8f3220a2c26021b551449857b18ef230ab1ad1a644",
+      "native_build": "356dd88cd5",
+      "native_build_full": "356dd88cd57cca51cdbc9da7a6d92dcd45984ab3",
+      "verdict": "Pass",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 5620.508,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 2613.565,
+      "native_seconds": 119.76,
+      "script_wall_seconds": 119.5267,
+      "speedup_vs_casa": 46.9314,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 21.8234,
+      "native_exit": 0,
+      "user_seconds": 64.63,
+      "sys_seconds": 52.44,
+      "ghz": 6.03,
+      "ipc": 2.266,
+      "instructions": 883278513610,
+      "instructions_t": 0.8833,
+      "cycles": 389741646607,
+      "cycles_g": 389.74,
+      "peak_rss_gb": 7.996,
+      "peak_footprint_gb": 5.382,
+      "swaps": 0,
+      "call_count": 27,
+      "top5_tasks": [
+        {
+          "call": "#19 plotms",
+          "wall_s": 24.3284
+        },
+        {
+          "call": "#25 concat",
+          "wall_s": 21.6421
+        },
+        {
+          "call": "#16 concat",
+          "wall_s": 21.1958
+        },
+        {
+          "call": "#20 plotms",
+          "wall_s": 10.3475
+        },
+        {
+          "call": "#5 concat",
+          "wall_s": 4.665
+        }
+      ],
+      "task_gaps": {},
+      "plotms_errors": {},
+      "native_pngs_verified": 25,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          7,
+          7
+        ],
+        "caltables": null,
+        "images": null,
+        "fits": null,
+        "plots": [
+          25,
+          25
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "267_r12_alma_m100_data_weights",
+        "max_rel": 0.0,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": null,
+      "key_result": "All 7 keyed MSs, 491,674 overlay points, and 25 plots pass; **46.9\u00d7 faster than CASA** (`0.0` diff)."
+    },
+    {
+      "index": 7,
+      "id": "alma_m100_band3_combine",
+      "phase": "1.0",
+      "domain": "alma",
+      "guide_title": "M100 Band 3 Combine",
+      "guide_url": "https://casaguides.nrao.edu/index.php/M100_Band3_Combine",
+      "guide_oldid": 42118,
+      "script": "tutorials/alma_m100_band3_combine.py",
+      "script_sha256": "c9b9125eed8e11a8fc20266a24412fec794219de7549a31994153c22da5d4e3e",
+      "native_build": "356dd88cd5",
+      "native_build_full": "356dd88cd57cca51cdbc9da7a6d92dcd45984ab3",
+      "verdict": "CASA bug",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 1045.165,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 1320.382,
+      "native_seconds": 57.44,
+      "script_wall_seconds": 57.3527,
+      "speedup_vs_casa": 18.1958,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 22.9872,
+      "native_exit": 0,
+      "user_seconds": 75.41,
+      "sys_seconds": 11.77,
+      "ghz": 3.113,
+      "ipc": 4.073,
+      "instructions": 956158531048,
+      "instructions_t": 0.9562,
+      "cycles": 234769135851,
+      "cycles_g": 234.77,
+      "peak_rss_gb": 4.097,
+      "peak_footprint_gb": 4.628,
+      "swaps": 0,
+      "call_count": 43,
+      "top5_tasks": [
+        {
+          "call": "#9 tclean",
+          "wall_s": 36.871
+        },
+        {
+          "call": "#5 tclean",
+          "wall_s": 11.6116
+        },
+        {
+          "call": "#3 split",
+          "wall_s": 3.3989
+        },
+        {
+          "call": "#4 split",
+          "wall_s": 1.9819
+        },
+        {
+          "call": "#28 feather",
+          "wall_s": 0.4907
+        }
+      ],
+      "task_gaps": {},
+      "plotms_errors": null,
+      "native_pngs_verified": 0,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          2,
+          2
+        ],
+        "caltables": null,
+        "images": [
+          5,
+          33
+        ],
+        "fits": [
+          0,
+          5
+        ],
+        "plots": null
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "266_r12_alma_m100_band3_combine",
+        "max_rel": 0.0017115085482323185,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": null,
+      "key_result": "Both MSs pass; CASA mixes TOPO/LSRK Briggs cube frames (`#712`/`#818`); `#2865` restored exact mosaic support."
+    },
+    {
+      "index": 8,
+      "id": "alma_m100_band3_singledish",
+      "phase": "1.0",
+      "domain": "alma",
+      "guide_title": "M100 Band 3 SingleDish",
+      "guide_url": "https://casaguides.nrao.edu/index.php/M100_Band3_SingleDish",
+      "guide_oldid": 42088,
+      "script": "tutorials/alma_m100_band3_singledish.py",
+      "script_sha256": "8c16b8882ec9b1436fc163e6aceb4d990c7d756ca14dc86a058f3aa2c541b1fd",
+      "native_build": "356dd88cd5",
+      "native_build_full": "356dd88cd57cca51cdbc9da7a6d92dcd45984ab3",
+      "verdict": "Accepted diff",
+      "verification_mode": "live_compact_casa_oracle_and_r12_paired",
+      "casa_seconds": 1128.93,
+      "m4_casa_oracle_seconds": 1128.93,
+      "rc1_seconds": null,
+      "native_seconds": 191.88,
+      "script_wall_seconds": 191.6246,
+      "speedup_vs_casa": 5.8835,
+      "speedup_vs_m4_casa_oracle": 5.8835,
+      "speedup_vs_rc1": null,
+      "native_exit": 0,
+      "user_seconds": 441.04,
+      "sys_seconds": 71.05,
+      "ghz": 2.914,
+      "ipc": 3.183,
+      "instructions": 4091215728397,
+      "instructions_t": 4.0912,
+      "cycles": 1285140910559,
+      "cycles_g": 1285.14,
+      "peak_rss_gb": 6.253,
+      "peak_footprint_gb": 6.055,
+      "swaps": 0,
+      "call_count": 94,
+      "top5_tasks": [
+        {
+          "call": "#7 plotms",
+          "wall_s": 11.6695
+        },
+        {
+          "call": "#12 plotms",
+          "wall_s": 11.0663
+        },
+        {
+          "call": "#64 sdcal",
+          "wall_s": 9.5223
+        },
+        {
+          "call": "#29 sdcal",
+          "wall_s": 7.8973
+        },
+        {
+          "call": "#6 sdcal",
+          "wall_s": 7.8038
+        }
+      ],
+      "task_gaps": {},
+      "plotms_errors": {},
+      "native_pngs_verified": 7,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          10,
+          10
+        ],
+        "caltables": [
+          19,
+          19
+        ],
+        "images": [
+          4,
+          4
+        ],
+        "fits": null,
+        "plots": [
+          7,
+          7
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "273_r12w3_alma_m100_band3_singledish",
+        "max_rel": 0.005350171852748877,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": {
+        "oracle_source": "r12_m100_sd_parity/oracle/casa_compact.tar.gz + comparison_fixed.json",
+        "oracle_casa_version": "6.7.6-14",
+        "counts": {
+          "measurement_sets": [
+            10,
+            10
+          ],
+          "caltables": [
+            19,
+            19
+          ],
+          "images": [
+            4,
+            4
+          ],
+          "pngs": [
+            7,
+            7
+          ]
+        },
+        "images_live_check": {
+          "M100_TP_CO_cube.spw3.image.image": {
+            "shape": [
+              90,
+              90,
+              1,
+              70
+            ],
+            "valid_pixels": 136080,
+            "mask_diff": 0,
+            "nrms": 1.997666158456418e-05,
+            "ref_nrms": 1.997666158456418e-05,
+            "nrms_abs_delta": 0.0
+          },
+          "M100_TP_CO_cube.spw3.image.weight": {
+            "shape": [
+              90,
+              90,
+              1,
+              70
+            ],
+            "valid_pixels": 567000,
+            "mask_diff": 0,
+            "nrms": 1.863552073657206e-05,
+            "ref_nrms": 1.863552073657206e-05,
+            "nrms_abs_delta": 0.0
+          },
+          "M100_TP_CO_cube.spw3.image.bl": {
+            "shape": [
+              90,
+              90,
+              1,
+              70
+            ],
+            "valid_pixels": 136080,
+            "mask_diff": 0,
+            "nrms": 1.9452903452996272e-05,
+            "ref_nrms": 1.9452903452996272e-05,
+            "nrms_abs_delta": 0.0
+          },
+          "M100_TP_CO_cube.spw3.image.integ": {
+            "shape": [
+              90,
+              90,
+              1,
+              1
+            ],
+            "valid_pixels": 1944,
+            "mask_diff": 0,
+            "nrms": 1.0347662021907696e-05,
+            "ref_nrms": 1.0347662021907696e-05,
+            "nrms_abs_delta": 0.0
+          }
+        },
+        "imstat_live_check": {
+          "M100_TP_CO_cube.spw3.image.image": {
+            "npts": {
+              "native_now": 136080.0,
+              "native_ref": 136080.0,
+              "rel_vs_ref_native": 0.0,
+              "rel_vs_casa": 0.0
+            },
+            "max": {
+              "native_now": 8.379886627197266,
+              "native_ref": 8.379886627197266,
+              "rel_vs_ref_native": 0.0,
+              "rel_vs_casa": 1.5932696647601298e-06
+            },
+            "min": {
+              "native_now": -0.8781158328056335,
+              "native_ref": -0.8781158328056335,
+              "rel_vs_ref_native": 0.0,
+              "rel_vs_casa": 3.190270733162226e-06
+            },
+            "rms": {
+              "native_now": 1.2879847328696195,
+              "native_ref": 1.2879847328696195,
+              "rel_vs_ref_native": 0.0,
+              "rel_vs_casa": 1.2264303783888505e-06
+            },
+            "sum": {
+              "native_now": 63738.42576688034,
+              "native_ref": 63738.42576688034,
+              "rel_vs_ref_native": 0.0,
+              "rel_vs_casa": 1.804160663088357e-06
+            },
+            "flux": {
+              "native_now": 2781.5998584007066,
+              "native_ref": 2781.5998584007066,
+              "rel_vs_ref_native": 0.0,
+              "rel_vs_casa": 0.0011004518009094689
+            }
+          },
+          "M100_TP_CO_cube.spw3.image.bl": {
+            "npts": {
+              "native_now": 136080.0,
+              "native_ref": 136080.0,
+              "rel_vs_ref_native": 0.0,
+              "rel_vs_casa": 0.0
+            },
+            "max": {
+              "native_now": 8.655332565307617,
+              "native_ref": 8.655332565307617,
+              "rel_vs_ref_native": 0.0,
+              "rel_vs_casa": 2.6443955671997106e-06
+            },
+            "min": {
+              "native_now": -0.7764954566955566,
+              "native_ref": -0.7764954566955566,
+              "rel_vs_ref_native": 0.0,
+              "rel_vs_casa": 2.302827672803805e-06
+            },
+            "rms": {
+              "native_now": 1.3580508049967657,
+              "native_ref": 1.3580508049967657,
+              "rel_vs_ref_native": 0.0,
+              "rel_vs_casa": 1.159343869858754e-06
+            },
+            "sum": {
+              "native_now": 81079.57185969687,
+              "native_ref": 81079.57185969687,
+              "rel_vs_ref_native": 0.0,
+              "rel_vs_casa": 4.810948450687671e-07
+            },
+            "flux": {
+              "native_now": 3538.382426151992,
+              "native_ref": 3538.382426151992,
+              "rel_vs_ref_native": 0.0,
+              "rel_vs_casa": 0.001099130188677251
+            }
+          },
+          "M100_TP_CO_cube.spw3.image.integ": {
+            "npts": {
+              "native_now": 1944.0,
+              "native_ref": 1944.0,
+              "rel_vs_ref_native": 0.0,
+              "rel_vs_casa": 0.0
+            },
+            "max": {
+              "native_now": 1061.3408203125,
+              "native_ref": 1061.3408203125,
+              "rel_vs_ref_native": 0.0,
+              "rel_vs_casa": 5.9807539338409e-06
+            },
+            "min": {
+              "native_now": -10.944768905639648,
+              "native_ref": -10.944768905639648,
+              "rel_vs_ref_native": 0.0,
+              "rel_vs_casa": 2.4048728998532504e-05
+            },
+            "rms": {
+              "native_now": 286.63089847546394,
+              "native_ref": 286.63089847546394,
+              "rel_vs_ref_native": 0.0,
+              "rel_vs_casa": 1.5752290163830052e-06
+            },
+            "sum": {
+              "native_now": 405397.8589587426,
+              "native_ref": 405397.8589587426,
+              "rel_vs_ref_native": 0.0,
+              "rel_vs_casa": 4.815733933013016e-07
+            },
+            "flux": {
+              "native_now": 3538.382423206781,
+              "native_ref": 3538.382423206781,
+              "rel_vs_ref_native": 0.0,
+              "rel_vs_casa": 0.001099130666699691
+            }
+          }
+        }
+      },
+      "special_details": null,
+      "key_result": "**Unblocked in 1.2 (`#2841`/`#2861`)**: full 9-EB pass on 10/10 MSs, 19/19 caltables, 4/4 images (`1.03e-5..2.00e-5` NRMS), 7/7 PNGs; `imstat.flux` `1.10e-3` from `#938` `TheoreticalBeam`."
+    },
+    {
+      "index": 9,
+      "id": "alma_first_look_line_imaging",
+      "phase": "1.1",
+      "domain": "alma",
+      "guide_title": "First Look at Line Imaging",
+      "guide_url": "https://casaguides.nrao.edu/index.php/First_Look_at_Line_Imaging",
+      "guide_oldid": 41726,
+      "script": "tutorials/alma_first_look_line_imaging.py",
+      "script_sha256": "47918310307449d51c4a914584e18bc01ee925a35585929e4e77944dd897d473",
+      "native_build": "db6548dd21",
+      "native_build_full": "db6548dd21",
+      "verdict": "Pass",
+      "verification_mode": "live_casa_oracle",
+      "casa_seconds": 24.277,
+      "m4_casa_oracle_seconds": 17.41,
+      "rc1_seconds": 18.918,
+      "native_seconds": 2.67,
+      "script_wall_seconds": 2.5712,
+      "speedup_vs_casa": 9.0925,
+      "speedup_vs_m4_casa_oracle": 6.5206,
+      "speedup_vs_rc1": 7.0854,
+      "native_exit": 0,
+      "user_seconds": 2.45,
+      "sys_seconds": 0.5,
+      "ghz": 4.725,
+      "ipc": 4.63,
+      "instructions": 53597370554,
+      "instructions_t": 0.0536,
+      "cycles": 11575663018,
+      "cycles_g": 11.58,
+      "peak_rss_gb": 0.725,
+      "peak_footprint_gb": 0.591,
+      "swaps": 0,
+      "call_count": 8,
+      "top5_tasks": [
+        {
+          "call": "#3 uvcontsub",
+          "wall_s": 0.9848
+        },
+        {
+          "call": "#7 tclean",
+          "wall_s": 0.6423
+        },
+        {
+          "call": "#2 plotms",
+          "wall_s": 0.4124
+        },
+        {
+          "call": "#6 tclean",
+          "wall_s": 0.3093
+        },
+        {
+          "call": "#5 plotms",
+          "wall_s": 0.1501
+        }
+      ],
+      "task_gaps": null,
+      "plotms_errors": null,
+      "native_pngs_verified": 2,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          1,
+          1
+        ],
+        "caltables": null,
+        "images": [
+          13,
+          13
+        ],
+        "fits": null,
+        "plots": [
+          2,
+          2
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "248_m16w1_alma_first_look_line_imaging",
+        "max_rel": 0.0,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": {
+        "oracle_root": "casa-rs-tutorials/runs/alma_first_look_line_imaging/casa",
+        "oracle_casa_version": "6.7.6-14",
+        "passed_raw": true,
+        "counts": {
+          "measurement_sets": [
+            1,
+            1
+          ],
+          "caltables": null,
+          "images": [
+            13,
+            13
+          ],
+          "fits": null,
+          "pngs": [
+            2,
+            2
+          ]
+        },
+        "failed_products": {}
+      },
+      "special_details": null,
+      "key_result": "**Live CASA oracle PASS**: 1/1 MS, 13/13 images, 2/2 plots, 34.38M flags match identically."
+    },
+    {
+      "index": 10,
+      "id": "alma_antennae_band7_imaging",
+      "phase": "1.1",
+      "domain": "alma",
+      "guide_title": "AntennaeBand7 Imaging 6.6.6",
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=AntennaeBand7_Imaging_6.6.6",
+      "guide_oldid": 41615,
+      "script": "tutorials/alma_antennae_band7_imaging.py",
+      "script_sha256": "606a81d4f388859218f2510d55b128fb41f0d6d807314609fdde82c04cce103a",
+      "native_build": "356dd88cd5",
+      "native_build_full": "356dd88cd57cca51cdbc9da7a6d92dcd45984ab3",
+      "verdict": "CASA bug",
+      "verification_mode": "live_casa_oracle",
+      "casa_seconds": 668.645,
+      "m4_casa_oracle_seconds": 498.415,
+      "rc1_seconds": 467.403,
+      "native_seconds": 91.57,
+      "script_wall_seconds": 91.4096,
+      "speedup_vs_casa": 7.302,
+      "speedup_vs_m4_casa_oracle": 5.443,
+      "speedup_vs_rc1": 5.1043,
+      "native_exit": 0,
+      "user_seconds": 240.13,
+      "sys_seconds": 15.71,
+      "ghz": 3.234,
+      "ipc": 3.167,
+      "instructions": 2459544795173,
+      "instructions_t": 2.4595,
+      "cycles": 776613918220,
+      "cycles_g": 776.61,
+      "peak_rss_gb": 5.008,
+      "peak_footprint_gb": 4.226,
+      "swaps": 0,
+      "call_count": 43,
+      "top5_tasks": [
+        {
+          "call": "#15 tclean",
+          "wall_s": 32.7927
+        },
+        {
+          "call": "#27 tclean",
+          "wall_s": 28.1273
+        },
+        {
+          "call": "#14 tclean",
+          "wall_s": 9.7983
+        },
+        {
+          "call": "#21 tclean",
+          "wall_s": 9.7467
+        },
+        {
+          "call": "#7 tclean",
+          "wall_s": 2.2686
+        }
+      ],
+      "task_gaps": null,
+      "plotms_errors": null,
+      "native_pngs_verified": 10,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          0,
+          2
+        ],
+        "caltables": [
+          0,
+          2
+        ],
+        "images": [
+          32,
+          61
+        ],
+        "fits": [
+          2,
+          10
+        ],
+        "plots": [
+          10,
+          10
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "270_r12w2e_alma_antennae_band7_imaging",
+        "max_rel": 0.06000572007129574,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": {
+        "oracle_root": "casa-rs-tutorials/runs/alma_antennae_band7_imaging/casa",
+        "oracle_casa_version": "6.7.6-14",
+        "passed_raw": false,
+        "counts": {
+          "measurement_sets": [
+            0,
+            2
+          ],
+          "caltables": [
+            0,
+            2
+          ],
+          "images": [
+            32,
+            61
+          ],
+          "fits": [
+            2,
+            10
+          ],
+          "pngs": [
+            10,
+            10
+          ]
+        },
+        "failed_products": {
+          "measurement_sets": [
+            {
+              "name": "Antennae_North.cal.ms.contsub",
+              "nrms": {
+                "DATA": 0.0,
+                "MODEL_DATA": 0.00227199856399631,
+                "CORRECTED_DATA": 0.002107664368437374,
+                "WEIGHT": 0.0,
+                "SIGMA": 0.0
+              },
+              "flag_disagreements": 11808
+            },
+            {
+              "name": "Antennae_South.cal.ms.contsub",
+              "nrms": {
+                "DATA": 5.069407618402654e-11,
+                "MODEL_DATA": 0.014650538978980825,
+                "CORRECTED_DATA": 0.025139161006429052,
+                "WEIGHT": 0.0,
+                "SIGMA": 0.0
+              },
+              "flag_disagreements": 174168
+            }
+          ],
+          "caltables": [
+            {
+              "name": "north_self_1.pcal",
+              "cparam_nrms": 0.001563895721186386,
+              "flag_disagreements": 0
+            },
+            {
+              "name": "south_self_1.pcal",
+              "cparam_nrms": 0.025148591405154918,
+              "flag_disagreements": 0
+            }
+          ],
+          "images": [
+            {
+              "name": "Antennae_North.CO3_2Line.Clean.image",
+              "nrms": 0.01354884597001372,
+              "mask_mismatch": 581
+            },
+            {
+              "name": "Antennae_North.CO3_2Line.Clean.model",
+              "nrms": 0.4539790940635541,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "Antennae_North.CO3_2Line.Clean.pb",
+              "nrms": 0.00019421690179691187,
+              "mask_mismatch": 581
+            },
+            {
+              "name": "Antennae_North.CO3_2Line.Clean.pcal1.image",
+              "nrms": 0.012678730665958565,
+              "mask_mismatch": 2546
+            },
+            {
+              "name": "Antennae_North.CO3_2Line.Clean.pcal1.image.mom.weighted_coord",
+              "nrms": 0.0007698185983187753,
+              "mask_mismatch": 97
+            },
+            {
+              "name": "Antennae_North.CO3_2Line.Clean.pcal1.image.mom.weighted_dispersion_coord",
+              "nrms": 0.08192340828991468,
+              "mask_mismatch": 97
+            },
+            {
+              "name": "Antennae_North.CO3_2Line.Clean.pcal1.image.mom0",
+              "nrms": 0.003949896725002392,
+              "mask_mismatch": 35
+            },
+            {
+              "name": "Antennae_North.CO3_2Line.Clean.pcal1.model",
+              "nrms": 0.42475918118897454,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "Antennae_North.CO3_2Line.Clean.pcal1.pb",
+              "nrms": 0.0009132323023304075,
+              "mask_mismatch": 2546
+            },
+            {
+              "name": "Antennae_North.CO3_2Line.Clean.pcal1.psf",
+              "nrms": 0.00788396700847134,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "Antennae_North.CO3_2Line.Clean.pcal1.residual",
+              "nrms": 0.032439555210886664,
+              "mask_mismatch": 2546
+            },
+            {
+              "name": "Antennae_North.CO3_2Line.Clean.pcal1.weight",
+              "nrms": 0.001474350894954341,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "Antennae_North.CO3_2Line.Clean.psf",
+              "nrms": 0.005202336932788114,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "Antennae_North.CO3_2Line.Clean.residual",
+              "nrms": 0.02940933015153524,
+              "mask_mismatch": 581
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.image",
+              "nrms": 0.6748688142104291,
+              "mask_mismatch": 1395
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.model",
+              "nrms": 0.7859481582215851,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.pb",
+              "nrms": 0.00029932286343368586,
+              "mask_mismatch": 1395
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.pcal1.image",
+              "nrms": 0.06753092993455587,
+              "mask_mismatch": 9758
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.pcal1.image.mom.weighted_coord",
+              "nrms": 0.006515646661090876,
+              "mask_mismatch": 4212
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.pcal1.image.mom.weighted_dispersion_coord",
+              "nrms": 0.2833342288331635,
+              "mask_mismatch": 4212
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.pcal1.image.mom0",
+              "nrms": 0.041551890424051684,
+              "mask_mismatch": 156
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.pcal1.model",
+              "nrms": 0.5453910474482451,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.pcal1.pb",
+              "nrms": 0.0020280653988517658,
+              "mask_mismatch": 9758
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.pcal1.psf",
+              "nrms": 0.03634331168769351,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.pcal1.residual",
+              "nrms": 0.11488001959965256,
+              "mask_mismatch": 9758
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.pcal1.sumwt",
+              "nrms": 0.004181188571004812,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.pcal1.weight",
+              "nrms": 0.0029995192099073866,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.psf",
+              "nrms": 0.00802426448103554,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.residual",
+              "nrms": 0.2823411433570266,
+              "mask_mismatch": 1395
+            }
+          ],
+          "fits": [
+            {
+              "name": "Antennae_North.CO3_2Line.Clean.pcal1.image.fits",
+              "nrms": 0.012678730665958565,
+              "mask_mismatch": 2546
+            },
+            {
+              "name": "Antennae_North.CO3_2Line.Clean.pcal1.image.mom.weighted_coord.fits",
+              "nrms": 0.0007698185983187753,
+              "mask_mismatch": 97
+            },
+            {
+              "name": "Antennae_North.CO3_2Line.Clean.pcal1.image.mom.weighted_dispersion_coord.fits",
+              "nrms": 0.08192340828991468,
+              "mask_mismatch": 97
+            },
+            {
+              "name": "Antennae_North.CO3_2Line.Clean.pcal1.image.mom0.fits",
+              "nrms": 0.003949896725002392,
+              "mask_mismatch": 35
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.pcal1.image.fits",
+              "nrms": 0.06753092993455587,
+              "mask_mismatch": 9758
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.pcal1.image.mom.weighted_coord.fits",
+              "nrms": 0.006515646661090876,
+              "mask_mismatch": 4212
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.pcal1.image.mom.weighted_dispersion_coord.fits",
+              "nrms": 0.2833342288331635,
+              "mask_mismatch": 4212
+            },
+            {
+              "name": "Antennae_South.CO3_2Line.Clean.pcal1.image.mom0.fits",
+              "nrms": 0.041551890424051684,
+              "mask_mismatch": 156
+            }
+          ]
+        }
+      },
+      "special_details": null,
+      "key_result": "**Live CASA oracle**: `#2865` restored 32/61 images & 2/10 FITS (`South.Cont` `.psf 1.78e-7`, `.image 1.42e-6`), 10/10 plots; CASA `#162`/`CTTimeInterp1` affect cubes."
+    },
+    {
+      "index": 11,
+      "id": "alma_iras16293_band9_imaging",
+      "phase": "1.1",
+      "domain": "alma",
+      "guide_title": "IRAS16293 Band9 - Imaging for CASA 6.6.6",
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=IRAS16293_Band9_-_Imaging_for_CASA_6.6.6",
+      "guide_oldid": 41617,
+      "script": "tutorials/alma_iras16293_band9_imaging.py",
+      "script_sha256": "4c6b3427481957f9b43696cc95944723cdbb806dd7f415a0f0debdd2a9baa258",
+      "native_build": "356dd88cd5",
+      "native_build_full": "356dd88cd57cca51cdbc9da7a6d92dcd45984ab3",
+      "verdict": "CASA bug",
+      "verification_mode": "live_casa_oracle",
+      "casa_seconds": 206.588,
+      "m4_casa_oracle_seconds": 135.634,
+      "rc1_seconds": 162.717,
+      "native_seconds": 42.26,
+      "script_wall_seconds": 42.0534,
+      "speedup_vs_casa": 4.8885,
+      "speedup_vs_m4_casa_oracle": 3.2095,
+      "speedup_vs_rc1": 3.8504,
+      "native_exit": 0,
+      "user_seconds": 42.73,
+      "sys_seconds": 9.47,
+      "ghz": 4.305,
+      "ipc": 4.576,
+      "instructions": 841768550265,
+      "instructions_t": 0.8418,
+      "cycles": 183965464520,
+      "cycles_g": 183.97,
+      "peak_rss_gb": 7.346,
+      "peak_footprint_gb": 7.735,
+      "swaps": 0,
+      "call_count": 43,
+      "top5_tasks": [
+        {
+          "call": "#27 uvcontsub",
+          "wall_s": 10.525
+        },
+        {
+          "call": "#30 tclean",
+          "wall_s": 6.9159
+        },
+        {
+          "call": "#6 flagdata",
+          "wall_s": 6.4908
+        },
+        {
+          "call": "#29 plotms",
+          "wall_s": 2.8918
+        },
+        {
+          "call": "#28 applycal",
+          "wall_s": 2.0005
+        }
+      ],
+      "task_gaps": null,
+      "plotms_errors": null,
+      "native_pngs_verified": 8,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          0,
+          2
+        ],
+        "caltables": [
+          3,
+          3
+        ],
+        "images": [
+          21,
+          50
+        ],
+        "fits": [
+          0,
+          7
+        ],
+        "plots": [
+          8,
+          8
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "246_m16w1_alma_iras16293_band9_imaging",
+        "max_rel": 0.022089670462447003,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": {
+        "oracle_root": "casa-rs-tutorials/runs/alma_iras16293_band9_imaging/casa",
+        "oracle_casa_version": "6.7.6-14",
+        "passed_raw": false,
+        "counts": {
+          "measurement_sets": [
+            0,
+            2
+          ],
+          "caltables": [
+            3,
+            3
+          ],
+          "images": [
+            21,
+            50
+          ],
+          "fits": [
+            0,
+            7
+          ],
+          "pngs": [
+            8,
+            8
+          ]
+        },
+        "failed_products": {
+          "measurement_sets": [
+            {
+              "name": "IRAS16293_Band9.calibrated.tavg.chavg.ms",
+              "nrms": {
+                "DATA": 0.0,
+                "MODEL_DATA": 0.002710187906241483,
+                "CORRECTED_DATA": 1.663878356626407e-05,
+                "WEIGHT": 0.0,
+                "SIGMA": 0.0
+              },
+              "flag_disagreements": 7830
+            },
+            {
+              "name": "IRAS16293_Band9.calibrated.tavg.ms.contsub",
+              "nrms": {
+                "DATA": 5.3380340445869333e-11,
+                "CORRECTED_DATA": 2.3922436145467773e-05,
+                "WEIGHT": 0.0,
+                "SIGMA": 0.0
+              },
+              "flag_disagreements": 2211840
+            }
+          ],
+          "images": [
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.image",
+              "nrms": 0.10008665910439336,
+              "mask_mismatch": 48531
+            },
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.image.pbcor",
+              "nrms": 0.10623730656352867,
+              "mask_mismatch": 48531
+            },
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor",
+              "nrms": 0.05638844362973935,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Neg.weighted_coord",
+              "nrms": 0.01826877118095631,
+              "mask_mismatch": 21
+            },
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Neg.weighted_dispersion_coord",
+              "nrms": 0.14360958801673457,
+              "mask_mismatch": 21
+            },
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Pos.weighted_coord",
+              "nrms": 0.03501471990695155,
+              "mask_mismatch": 22
+            },
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Pos.weighted_dispersion_coord",
+              "nrms": 0.10668345581137369,
+              "mask_mismatch": 22
+            },
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.mom0",
+              "nrms": 0.03201904007796689,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.model",
+              "nrms": 0.3545656316192095,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.pb",
+              "nrms": 0.004603548999073283,
+              "mask_mismatch": 48531
+            },
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.psf",
+              "nrms": 0.03739846668494384,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.residual",
+              "nrms": 0.10230998634021854,
+              "mask_mismatch": 48531
+            },
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.sumwt",
+              "nrms": 0.007598977868689413,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.weight",
+              "nrms": 0.006369504450143278,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRAS16293_Band9.calibrated.cont.image",
+              "nrms": 5.262163302465701e-07,
+              "mask_mismatch": 1
+            },
+            {
+              "name": "IRAS16293_Band9.calibrated.cont.pb",
+              "nrms": 1.2582091890925855e-07,
+              "mask_mismatch": 1
+            },
+            {
+              "name": "IRAS16293_Band9.calibrated.cont.residual",
+              "nrms": 1.044643187841573e-06,
+              "mask_mismatch": 1
+            },
+            {
+              "name": "IRAS16293_Band9.calibrated.cont_ap.image",
+              "nrms": 0.015514555645655358,
+              "mask_mismatch": 798
+            },
+            {
+              "name": "IRAS16293_Band9.calibrated.cont_ap.image.pbcor",
+              "nrms": 0.03230368899966816,
+              "mask_mismatch": 798
+            },
+            {
+              "name": "IRAS16293_Band9.calibrated.cont_ap.image.subim.pbcor",
+              "nrms": 0.006146222138167608,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRAS16293_Band9.calibrated.cont_ap.model",
+              "nrms": 0.3977030166826789,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRAS16293_Band9.calibrated.cont_ap.pb",
+              "nrms": 0.004903024570889509,
+              "mask_mismatch": 798
+            },
+            {
+              "name": "IRAS16293_Band9.calibrated.cont_ap.psf",
+              "nrms": 0.036260276077356136,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRAS16293_Band9.calibrated.cont_ap.residual",
+              "nrms": 0.06658824091224938,
+              "mask_mismatch": 798
+            },
+            {
+              "name": "IRAS16293_Band9.calibrated.cont_ap.sumwt",
+              "nrms": 0.007812561884216442,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRAS16293_Band9.calibrated.cont_ap.weight",
+              "nrms": 0.006793444974842139,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRAS16293_Band9.calibrated.cont_p1.image",
+              "nrms": 2.524182092509485e-07,
+              "mask_mismatch": 1
+            },
+            {
+              "name": "IRAS16293_Band9.calibrated.cont_p1.pb",
+              "nrms": 1.1657583127327115e-07,
+              "mask_mismatch": 1
+            },
+            {
+              "name": "IRAS16293_Band9.calibrated.cont_p1.residual",
+              "nrms": 7.299955654550902e-07,
+              "mask_mismatch": 1
+            }
+          ],
+          "fits": [
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Neg.weighted_coord.fits",
+              "nrms": 0.01826877118095631,
+              "mask_mismatch": 21
+            },
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Neg.weighted_dispersion_coord.fits",
+              "nrms": 0.14360958801673457,
+              "mask_mismatch": 21
+            },
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Pos.weighted_coord.fits",
+              "nrms": 0.03501471990695155,
+              "mask_mismatch": 22
+            },
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Pos.weighted_dispersion_coord.fits",
+              "nrms": 0.10668345581137369,
+              "mask_mismatch": 22
+            },
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.fits",
+              "nrms": 0.05638844362973935,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.mom0.fits",
+              "nrms": 0.03201904007796689,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRAS16293_Band9.calibrated.cont_ap.image.subim.pbcor.fits",
+              "nrms": 0.006146222138167608,
+              "mask_mismatch": 0
+            }
+          ]
+        }
+      },
+      "special_details": null,
+      "key_result": "**Live CASA oracle**: `#2865` restored 3/3 caltables & `cont` NRMS `9.67e-8..1.04e-6` (`cont_p2` 8/8 `mm=0`); 1 `\u00b13 ULP` boundary pixel `(595,73)` on `pblimit=0.2` in `cont`/`cont_p1`; CASA `CTTimeInterp1`/`#162` affect `apcal`/cube."
+    },
+    {
+      "index": 12,
+      "id": "alma_3c286_band6_polarization",
+      "phase": "1.1",
+      "domain": "alma",
+      "guide_title": "3C286 Band 6 Polarization Imaging",
+      "guide_url": "https://casaguides.nrao.edu/index.php/3C286_Band6Pol_Imaging",
+      "guide_oldid": 41655,
+      "script": "tutorials/alma_3c286_band6_polarization.py",
+      "script_sha256": "999004b2cd5da19acd498b3d63efa6c4aa7e7ef82fa3510bb82cba64745de5df",
+      "native_build": "db6548dd21",
+      "native_build_full": "db6548dd21",
+      "verdict": "Accepted diff",
+      "verification_mode": "live_casa_oracle",
+      "casa_seconds": 2046.203,
+      "m4_casa_oracle_seconds": 1516.288,
+      "rc1_seconds": 695.409,
+      "native_seconds": 102.39,
+      "script_wall_seconds": 102.2821,
+      "speedup_vs_casa": 19.9844,
+      "speedup_vs_m4_casa_oracle": 14.8089,
+      "speedup_vs_rc1": 6.7918,
+      "native_exit": 0,
+      "user_seconds": 202.57,
+      "sys_seconds": 13.5,
+      "ghz": 3.717,
+      "ipc": 5.036,
+      "instructions": 3791484557860,
+      "instructions_t": 3.7915,
+      "cycles": 752919556791,
+      "cycles_g": 752.92,
+      "peak_rss_gb": 4.488,
+      "peak_footprint_gb": 3.894,
+      "swaps": 0,
+      "call_count": 43,
+      "top5_tasks": [
+        {
+          "call": "#9 tclean",
+          "wall_s": 33.3953
+        },
+        {
+          "call": "#18 tclean",
+          "wall_s": 23.4843
+        },
+        {
+          "call": "#4 tclean",
+          "wall_s": 6.7199
+        },
+        {
+          "call": "#14 gaincal",
+          "wall_s": 6.5895
+        },
+        {
+          "call": "#13 tclean",
+          "wall_s": 6.223
+        }
+      ],
+      "task_gaps": null,
+      "plotms_errors": null,
+      "native_pngs_verified": 5,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          1,
+          1
+        ],
+        "caltables": [
+          3,
+          3
+        ],
+        "images": [
+          44,
+          46
+        ],
+        "fits": [
+          2,
+          2
+        ],
+        "plots": [
+          5,
+          5
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "262_r12_alma_3c286_band6_polarization",
+        "max_rel": 0.0002811811296219676,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": {
+        "oracle_root": "casa-rs-tutorials/runs/alma_3c286_band6_polarization/casa",
+        "oracle_casa_version": "6.7.6-14",
+        "passed_raw": false,
+        "counts": {
+          "measurement_sets": [
+            1,
+            1
+          ],
+          "caltables": [
+            3,
+            3
+          ],
+          "images": [
+            44,
+            46
+          ],
+          "fits": [
+            2,
+            2
+          ],
+          "pngs": [
+            5,
+            5
+          ]
+        },
+        "failed_products": {
+          "images": [
+            {
+              "name": "3c286_IQUV_final.residual",
+              "nrms": 0.0015860273039629766,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "3c286_IQUV_p1.residual",
+              "nrms": 0.0012938826093981523,
+              "mask_mismatch": 0
+            }
+          ]
+        }
+      },
+      "special_details": null,
+      "key_result": "**Live CASA oracle**: 1/1 MS (4.37M flags), 3/3 caltables, 44/46 images (`final.image 9.38e-6`), 5/5 plots, 2/2 FITS; known `#164` M4 Clark Stokes tie-break on `p1`/`final.residual`."
+    },
+    {
+      "index": 13,
+      "id": "vla_3c391_continuum_mosaic",
+      "phase": "1.0",
+      "domain": "vla",
+      "guide_title": "VLA Continuum Tutorial 3C391-CASA6.7.2",
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Continuum_Tutorial_3C391-CASA6.7.2",
+      "guide_oldid": 42338,
+      "script": "tutorials/vla_3c391_continuum_mosaic.py",
+      "script_sha256": "2e4ee1fc8ffb89ad0e8cccf079bafe1e391bd07e14ff1b5c6e845a43469c1a8e",
+      "native_build": "356dd88cd5",
+      "native_build_full": "356dd88cd57cca51cdbc9da7a6d92dcd45984ab3",
+      "verdict": "Accepted diff",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 1043.563,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 816.005,
+      "native_seconds": 63.21,
+      "script_wall_seconds": 63.1041,
+      "speedup_vs_casa": 16.5095,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 12.9094,
+      "native_exit": 0,
+      "user_seconds": 127.32,
+      "sys_seconds": 9.48,
+      "ghz": 3.106,
+      "ipc": 5.507,
+      "instructions": 2177689274296,
+      "instructions_t": 2.1777,
+      "cycles": 395405970390,
+      "cycles_g": 395.41,
+      "peak_rss_gb": 4.238,
+      "peak_footprint_gb": 3.457,
+      "swaps": 0,
+      "call_count": 28,
+      "top5_tasks": [
+        {
+          "call": "#28 tclean",
+          "wall_s": 25.724
+        },
+        {
+          "call": "#21 tclean",
+          "wall_s": 22.4643
+        },
+        {
+          "call": "#25 tclean",
+          "wall_s": 5.5779
+        },
+        {
+          "call": "#18 applycal",
+          "wall_s": 2.9064
+        },
+        {
+          "call": "#19 split",
+          "wall_s": 1.3871
+        }
+      ],
+      "task_gaps": null,
+      "plotms_errors": null,
+      "native_pngs_verified": 0,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          2,
+          2
+        ],
+        "caltables": null,
+        "images": [
+          3,
+          6
+        ],
+        "fits": null,
+        "plots": null
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "275_r12_vla_3c391_continuum_mosaic",
+        "max_rel": 0.007189116717234875,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": null,
+      "key_result": "Both MSs pass; multiscale CLEAN near-tie on initial image, self-cal passes; `#2865` preserves exact mosaic support."
+    },
+    {
+      "index": 14,
+      "id": "vla_self_calibration",
+      "phase": "1.0",
+      "domain": "vla",
+      "guide_title": "VLA Self-calibration Tutorial-CASA6.7.2",
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Self-calibration_Tutorial",
+      "guide_oldid": 42559,
+      "script": "tutorials/vla_self_calibration.py",
+      "script_sha256": "36e07519341b1ce4fa2057de3473188a3eda741b6946779ee9d59ffafd805677",
+      "native_build": "356dd88cd5",
+      "native_build_full": "356dd88cd57cca51cdbc9da7a6d92dcd45984ab3",
+      "verdict": "Accepted diff",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 1882.594,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 669.561,
+      "native_seconds": 170.97,
+      "script_wall_seconds": 170.7236,
+      "speedup_vs_casa": 11.0113,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 3.9162,
+      "native_exit": 0,
+      "user_seconds": 352.48,
+      "sys_seconds": 38.92,
+      "ghz": 2.475,
+      "ipc": 4.062,
+      "instructions": 3544065006470,
+      "instructions_t": 3.5441,
+      "cycles": 872414088654,
+      "cycles_g": 872.41,
+      "peak_rss_gb": 13.164,
+      "peak_footprint_gb": 16.208,
+      "swaps": 0,
+      "call_count": 28,
+      "top5_tasks": [
+        {
+          "call": "#5 tclean",
+          "wall_s": 43.1958
+        },
+        {
+          "call": "#4 tclean",
+          "wall_s": 41.0764
+        },
+        {
+          "call": "#27 tclean",
+          "wall_s": 26.7458
+        },
+        {
+          "call": "#11 gaincal",
+          "wall_s": 7.893
+        },
+        {
+          "call": "#7 gaincal",
+          "wall_s": 6.4929
+        }
+      ],
+      "task_gaps": {},
+      "plotms_errors": {},
+      "native_pngs_verified": 24,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          2,
+          2
+        ],
+        "caltables": [
+          8,
+          8
+        ],
+        "images": [
+          34,
+          38
+        ],
+        "fits": null,
+        "plots": [
+          24,
+          24
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "265_r12_vla_self_calibration",
+        "max_rel": 8.501126803104934e-08,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": null,
+      "key_result": "2/2 MSs, 8/8 caltables, 34/38 images, 24/24 plots (`8.50e-8` max rel vs prior)."
+    },
+    {
+      "index": 15,
+      "id": "vla_3c75_polarization",
+      "phase": "1.0",
+      "domain": "vla",
+      "guide_title": "VLA Polarization Calibration: 3C75",
+      "guide_url": "https://casaguides.nrao.edu/index.php/Polarization_Calibration_based_on_CASA_pipeline_standard_reduction:_The_radio_galaxy_3C75",
+      "guide_oldid": 42490,
+      "script": "tutorials/vla_3c75_polarization.py",
+      "script_sha256": "a9314d4e63b0fb124b8d7ccda3b5e4d52a9e09d48200183c2b48ec129c93c0f2",
+      "native_build": "356dd88cd5",
+      "native_build_full": "356dd88cd57cca51cdbc9da7a6d92dcd45984ab3",
+      "verdict": "CASA bug",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 21029.611,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 8017.54,
+      "native_seconds": 844.57,
+      "script_wall_seconds": 844.3863,
+      "speedup_vs_casa": 24.8998,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 9.493,
+      "native_exit": 0,
+      "user_seconds": 2244.89,
+      "sys_seconds": 193.88,
+      "ghz": 2.27,
+      "ipc": 4.751,
+      "instructions": 24214597059594,
+      "instructions_t": 24.2146,
+      "cycles": 5096977374847,
+      "cycles_g": 5096.98,
+      "peak_rss_gb": 12.985,
+      "peak_footprint_gb": 13.584,
+      "swaps": 0,
+      "call_count": 60,
+      "top5_tasks": [
+        {
+          "call": "#60 tclean",
+          "wall_s": 232.335
+        },
+        {
+          "call": "#54 tclean",
+          "wall_s": 121.2399
+        },
+        {
+          "call": "#39 tclean",
+          "wall_s": 114.5347
+        },
+        {
+          "call": "#48 tclean",
+          "wall_s": 107.4601
+        },
+        {
+          "call": "#52 tclean",
+          "wall_s": 103.6958
+        }
+      ],
+      "task_gaps": {},
+      "plotms_errors": {},
+      "native_pngs_verified": 31,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          1,
+          2
+        ],
+        "caltables": [
+          7,
+          7
+        ],
+        "images": [
+          34,
+          66
+        ],
+        "fits": null,
+        "plots": [
+          31,
+          31
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "272_r12w2e_vla_3c75_polarization",
+        "max_rel": 0.0,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": {
+        "tclean_calls": [
+          {
+            "call_index": 39,
+            "imagename": "3C75_initial",
+            "wall_seconds": 114.5347,
+            "cpu_total_seconds": 310.0088
+          },
+          {
+            "call_index": 48,
+            "imagename": "3C75_initial_I",
+            "wall_seconds": 107.4601,
+            "cpu_total_seconds": 298.1122
+          },
+          {
+            "call_index": 52,
+            "imagename": "3C75_selfcal_1",
+            "wall_seconds": 103.6958,
+            "cpu_total_seconds": 290.704
+          },
+          {
+            "call_index": 54,
+            "imagename": "3C75_final_large",
+            "wall_seconds": 121.2399,
+            "cpu_total_seconds": 344.5668
+          },
+          {
+            "call_index": 60,
+            "imagename": "3C75_chan8",
+            "wall_seconds": 232.335,
+            "cpu_total_seconds": 709.7711
+          }
+        ],
+        "bin_tile_true_count": 6,
+        "bin_tile_false_count": 8,
+        "svd_hi_line_count": 5,
+        "imstat": {
+          "3C75_initial.image.tt0": {
+            "npts": 732300.0,
+            "max": 0.1476527601480484,
+            "min": -0.017485903576016426,
+            "rms": 0.0034733571232346146,
+            "mean": 0.0002005762184502346,
+            "sum": 146.8819647711068
+          },
+          "3C75_initial.image.tt1": {
+            "npts": 732300.0,
+            "max": 0.03300804644823074,
+            "min": -0.14082561433315277,
+            "rms": 0.0032037695545908723,
+            "mean": -0.00020648290924875804,
+            "sum": -151.20743444286552
+          },
+          "3C75_initial.residual.tt0": {
+            "npts": 732300.0,
+            "max": 0.000747784913983196,
+            "min": -0.0006069063092581928,
+            "rms": 5.034471406367648e-05,
+            "mean": 2.8905648969065882e-08,
+            "sum": 0.021167606740046946
+          },
+          "3C75_initial.psf.tt0": {
+            "npts": 921600.0,
+            "max": 1.0,
+            "min": -0.10443620383739471,
+            "rms": 0.011210229206027694,
+            "mean": 4.078914584128719e-05,
+            "sum": 37.591276807330274
+          },
+          "3C75_initial.sumwt.tt0": {
+            "npts": 4.0,
+            "max": 38472663040.0,
+            "min": 38472663040.0,
+            "rms": 38472663040.0,
+            "mean": 38472663040.0,
+            "sum": 153890652160.0
+          },
+          "3C75_initial_I.image.tt0": {
+            "npts": 183075.0,
+            "max": 0.14671026170253754,
+            "min": -0.0009717111242935061,
+            "rms": 0.006854405680958023,
+            "mean": 0.000769165034492112,
+            "sum": 140.8148886896434,
+            "flux": 3.175507839017084
+          },
+          "3C75_selfcal_1.image.tt0": {
+            "npts": 183075.0,
+            "max": 0.1462462842464447,
+            "min": -0.0008074681391008198,
+            "rms": 0.006816486691417744,
+            "mean": 0.0007637277553115672,
+            "sum": 139.81945880366516,
+            "flux": 3.165204178522424
+          },
+          "3C75_final_large.image.tt0": {
+            "npts": 2560000.0,
+            "max": 0.14846663177013397,
+            "min": -0.01745705120265484,
+            "rms": 0.0018612505837394362,
+            "mean": 5.7322090032875236e-05,
+            "sum": 146.7445504841606
+          },
+          "3C75_final_large.image.tt1": {
+            "npts": 2560000.0,
+            "max": 0.03264407068490982,
+            "min": -0.14586544036865234,
+            "rms": 0.0017352034801712444,
+            "mean": -6.148171407821828e-05,
+            "sum": -157.3931880402388
+          },
+          "3C75_final_large.residual.tt0": {
+            "npts": 2560000.0,
+            "max": 0.0004461861099116504,
+            "min": -0.00030734232859686017,
+            "rms": 2.42624119422171e-05,
+            "mean": 1.3797326535133736e-08,
+            "sum": 0.035321155929942366
+          },
+          "3C75_final_large.psf.tt0": {
+            "npts": 2560000.0,
+            "max": 1.0,
+            "min": -0.11948894709348679,
+            "rms": 0.006920528789313413,
+            "mean": 3.6552159746482905e-06,
+            "sum": 9.357352895099623
+          },
+          "3C75_final_large.sumwt.tt0": {
+            "npts": 4.0,
+            "max": 40325795840.0,
+            "min": 40325795840.0,
+            "rms": 40325795840.0,
+            "mean": 40325795840.0,
+            "sum": 161303183360.0
+          },
+          "3C75_chan8.image": {
+            "npts": 20480000.0,
+            "max": 0.20878858864307404,
+            "min": -0.0991545021533966,
+            "rms": 0.002149396336203854,
+            "mean": 6.134045862770556e-05,
+            "sum": 1256.25259269541
+          },
+          "3C75_chan8.residual": {
+            "npts": 20480000.0,
+            "max": 0.028643792495131493,
+            "min": -0.016521664336323738,
+            "rms": 0.00031721693561608406,
+            "mean": 7.807969149050986e-09,
+            "sum": 0.1599072081725642
+          },
+          "3C75_chan8.psf": {
+            "npts": 20480000.0,
+            "max": 1.0,
+            "min": -0.1635832041501999,
+            "rms": 0.010090275153565607,
+            "mean": 6.8159530239254225e-06,
+            "sum": 139.59071792999265
+          },
+          "3C75_chan8.sumwt": {
+            "npts": 32.0,
+            "max": 6076707328.0,
+            "min": 3131755520.0,
+            "rms": 4649800980.312647,
+            "mean": 4542483296.0,
+            "sum": 145359465472.0
+          }
+        }
+      },
+      "key_result": "7/7 caltables, 31/31 plots; `#2863` `bin_tile` dispatched 6\u00d7 (`#39 114.5s`, `#54 121.2s`, `#60 232.3s`), `#2862` deterministic `svd_hi`, `0.0` `summary.json` diff; CASA per-channel Briggs bug."
+    },
+    {
+      "index": 16,
+      "id": "vla_w49a_data_combination",
+      "phase": "1.0",
+      "domain": "vla",
+      "guide_title": "VLA Data Combination - W49A",
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Data_Combination",
+      "guide_oldid": 42192,
+      "script": "tutorials/vla_w49a_data_combination.py",
+      "script_sha256": "d05c3d6a97b61aafeb54876fdaf133c365298554d9135dd860d5678fca311267",
+      "native_build": "356dd88cd5",
+      "native_build_full": "356dd88cd57cca51cdbc9da7a6d92dcd45984ab3",
+      "verdict": "CASA bug",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 558.561,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 416.151,
+      "native_seconds": 56.21,
+      "script_wall_seconds": 56.0582,
+      "speedup_vs_casa": 9.937,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 7.4035,
+      "native_exit": 0,
+      "user_seconds": 128.23,
+      "sys_seconds": 9.11,
+      "ghz": 2.662,
+      "ipc": 5.253,
+      "instructions": 1793157190794,
+      "instructions_t": 1.7932,
+      "cycles": 341344904543,
+      "cycles_g": 341.34,
+      "peak_rss_gb": 6.371,
+      "peak_footprint_gb": 5.9,
+      "swaps": 0,
+      "call_count": 34,
+      "top5_tasks": [
+        {
+          "call": "#24 tclean",
+          "wall_s": 33.0465
+        },
+        {
+          "call": "#22 concat",
+          "wall_s": 5.9297
+        },
+        {
+          "call": "#8 tclean",
+          "wall_s": 3.1981
+        },
+        {
+          "call": "#7 tclean",
+          "wall_s": 3.0179
+        },
+        {
+          "call": "#6 tclean",
+          "wall_s": 2.7785
+        }
+      ],
+      "task_gaps": {},
+      "plotms_errors": {},
+      "native_pngs_verified": 13,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          5,
+          5
+        ],
+        "caltables": null,
+        "images": [
+          20,
+          30
+        ],
+        "fits": null,
+        "plots": [
+          13,
+          13
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "264_r12_vla_w49a_data_combination",
+        "max_rel": 0.0037441813160408004,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": null,
+      "key_result": "5/5 MSs, 13/13 plots pass; CASA compact-array Briggs single-precision accumulation accounts for image diffs."
+    },
+    {
+      "index": 17,
+      "id": "vla_g55_flagging",
+      "phase": "1.0",
+      "domain": "vla",
+      "guide_title": "VLA CASA Flagging",
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_CASA_Flagging",
+      "guide_oldid": 42307,
+      "script": "tutorials/vla_g55_flagging.py",
+      "script_sha256": "8e518be99dbad7fb95aab9e931c8f684d127515fb151179f9fc723565b2e384d",
+      "native_build": "db6548dd21",
+      "native_build_full": "db6548dd21",
+      "verdict": "Accepted diff",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 794.837,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 770.463,
+      "native_seconds": 39.56,
+      "script_wall_seconds": 39.3766,
+      "speedup_vs_casa": 20.0919,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 19.4758,
+      "native_exit": 0,
+      "user_seconds": 114.0,
+      "sys_seconds": 13.31,
+      "ghz": 3.716,
+      "ipc": 4.019,
+      "instructions": 1702556530470,
+      "instructions_t": 1.7026,
+      "cycles": 423641926285,
+      "cycles_g": 423.64,
+      "peak_rss_gb": 11.832,
+      "peak_footprint_gb": 7.355,
+      "swaps": 0,
+      "call_count": 38,
+      "top5_tasks": [
+        {
+          "call": "#5 flagdata",
+          "wall_s": 5.0965
+        },
+        {
+          "call": "#35 plotms",
+          "wall_s": 3.6987
+        },
+        {
+          "call": "#37 plotms",
+          "wall_s": 3.6427
+        },
+        {
+          "call": "#9 hanningsmooth",
+          "wall_s": 3.2329
+        },
+        {
+          "call": "#14 flagdata",
+          "wall_s": 3.1494
+        }
+      ],
+      "task_gaps": {},
+      "plotms_errors": {},
+      "native_pngs_verified": 10,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          1,
+          2
+        ],
+        "caltables": [
+          2,
+          2
+        ],
+        "images": null,
+        "fits": null,
+        "plots": [
+          10,
+          10
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "269_r12_vla_g55_flagging",
+        "max_rel": 0.0,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": null,
+      "key_result": "2/2 caltables, 10/10 plots, exact row flags (`0.0` diff vs prior); **20.1\u00d7 faster than CASA**."
+    },
+    {
+      "index": 18,
+      "id": "vla_g192_bandpass_slope",
+      "phase": "1.0",
+      "domain": "vla",
+      "guide_title": "VLA CASA Bandpass Slope",
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_CASA_Bandpass_Slope",
+      "guide_oldid": 42408,
+      "script": "tutorials/vla_g192_bandpass_slope.py",
+      "script_sha256": "07449afff208c23a580146733765058688b90d3a672e434dcb852dc4fd206853",
+      "native_build": "db6548dd21",
+      "native_build_full": "db6548dd21",
+      "verdict": "Pass",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 625.244,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 623.695,
+      "native_seconds": 38.63,
+      "script_wall_seconds": 38.4828,
+      "speedup_vs_casa": 16.1855,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 16.1454,
+      "native_exit": 0,
+      "user_seconds": 143.75,
+      "sys_seconds": 10.72,
+      "ghz": 3.514,
+      "ipc": 3.595,
+      "instructions": 1815969659410,
+      "instructions_t": 1.816,
+      "cycles": 505128210004,
+      "cycles_g": 505.13,
+      "peak_rss_gb": 7.159,
+      "peak_footprint_gb": 3.689,
+      "swaps": 0,
+      "call_count": 30,
+      "top5_tasks": [
+        {
+          "call": "#2 setjy",
+          "wall_s": 8.727
+        },
+        {
+          "call": "#15 gaincal",
+          "wall_s": 4.9183
+        },
+        {
+          "call": "#16 gaincal",
+          "wall_s": 3.9317
+        },
+        {
+          "call": "#26 bandpass",
+          "wall_s": 2.9741
+        },
+        {
+          "call": "#22 setjy",
+          "wall_s": 2.5049
+        }
+      ],
+      "task_gaps": null,
+      "plotms_errors": {},
+      "native_pngs_verified": 22,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          1,
+          1
+        ],
+        "caltables": [
+          9,
+          9
+        ],
+        "images": null,
+        "fits": null,
+        "plots": [
+          22,
+          22
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "242_m16w1_vla_g192_bandpass_slope",
+        "max_rel": 5.374536114227984e-06,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": null,
+      "key_result": "1/1 MS, 9/9 caltables, 22/22 plots pass (`5.37e-6` max rel vs prior); **16.2\u00d7 faster than CASA**."
+    },
+    {
+      "index": 19,
+      "id": "vla_3c129_pband_continuum",
+      "phase": "1.0",
+      "domain": "vla",
+      "guide_title": "VLA Radio galaxy 3C 129: P-band continuum tutorial-CASA6.7.2",
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Radio_galaxy_3C_129:_P-band_continuum_tutorial",
+      "guide_oldid": 41952,
+      "script": "tutorials/vla_3c129_pband_continuum.py",
+      "script_sha256": "452e5769502ce6aa7e9d95d553677805ce253807ab8cbc356bbdb404a4e9b065",
+      "native_build": "356dd88cd5",
+      "native_build_full": "356dd88cd57cca51cdbc9da7a6d92dcd45984ab3",
+      "verdict": "CASA bug",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 30305.569,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 14843.996,
+      "native_seconds": 749.65,
+      "script_wall_seconds": 749.228,
+      "speedup_vs_casa": 40.4263,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 19.8012,
+      "native_exit": 0,
+      "user_seconds": 1126.42,
+      "sys_seconds": 209.1,
+      "ghz": 3.188,
+      "ipc": 3.198,
+      "instructions": 11485516877940,
+      "instructions_t": 11.4855,
+      "cycles": 3591080585258,
+      "cycles_g": 3591.08,
+      "peak_rss_gb": 14.695,
+      "peak_footprint_gb": 19.503,
+      "swaps": 0,
+      "call_count": 48,
+      "top5_tasks": [
+        {
+          "call": "#44 tclean",
+          "wall_s": 217.3223
+        },
+        {
+          "call": "#48 tclean",
+          "wall_s": 204.7966
+        },
+        {
+          "call": "#39 applycal",
+          "wall_s": 43.6327
+        },
+        {
+          "call": "#43 statwt",
+          "wall_s": 36.9591
+        },
+        {
+          "call": "#8 hanningsmooth",
+          "wall_s": 24.7583
+        }
+      ],
+      "task_gaps": {},
+      "plotms_errors": {},
+      "native_pngs_verified": 22,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          1,
+          3
+        ],
+        "caltables": [
+          2,
+          12
+        ],
+        "images": [
+          6,
+          32
+        ],
+        "fits": null,
+        "plots": [
+          22,
+          23
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "278_r12w2_wstack_vla_3c129_pband_continuum",
+        "max_rel": 2.549346707164167e-16,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": {
+        "tclean_calls": [
+          {
+            "call_index": 44,
+            "imagename": "3C129_initial_clean",
+            "wall_seconds": 217.3223,
+            "cpu_total_seconds": 249.1869
+          },
+          {
+            "call_index": 48,
+            "imagename": "3C129_clean_sc0",
+            "wall_seconds": 204.7966,
+            "cpu_total_seconds": 244.2339
+          }
+        ],
+        "wstack_log_lines": [
+          "INFO casa_imaging::imaging::measurement (file libs/imaging/casa-imaging/src/imaging/measurement.rs, line 461) widefield wproject dispatching to improved W-stacking (wgridder) grid_nx=5832 grid_ny=5832 contract_max_w_lambda=6043.6 wprojplanes=128",
+          "INFO casa_imaging::imaging::cycle::wstack (file libs/imaging/casa-imaging/src/imaging/cycle/wstack.rs, line 104) wstack plan finalized grid_nx=5832 grid_ny=5832 n_w=34 n_buckets=29 w_uv=8 w_w=6 w_max_lambda=6043.6 max_samples=148345344",
+          "INFO casa_imaging_runtime::pass::wstack (file libs/imaging/casa-imaging-runtime/src/pass/wstack/mod.rs, line 250) wstack resident store ingested samples=76224431 blocks=90 buckets=29 layers=34 resident_mb=2439.8 elapsed_s=7.43",
+          "INFO casa_imaging_runtime::pass::wstack (file libs/imaging/casa-imaging-runtime/src/pass/wstack/mod.rs, line 742) wstack fused streaming savemodel pass chunk_cap=46040476 pending_cap=27 layers=34",
+          "INFO casa_imaging::imaging::measurement (file libs/imaging/casa-imaging/src/imaging/measurement.rs, line 461) widefield wproject dispatching to improved W-stacking (wgridder) grid_nx=5832 grid_ny=5832 contract_max_w_lambda=6043.6 wprojplanes=128",
+          "INFO casa_imaging::imaging::cycle::wstack (file libs/imaging/casa-imaging/src/imaging/cycle/wstack.rs, line 104) wstack plan finalized grid_nx=5832 grid_ny=5832 n_w=34 n_buckets=29 w_uv=8 w_w=6 w_max_lambda=6043.6 max_samples=148345344",
+          "INFO casa_imaging_runtime::pass::wstack (file libs/imaging/casa-imaging-runtime/src/pass/wstack/mod.rs, line 250) wstack resident store ingested samples=73434580 blocks=90 buckets=29 layers=34 resident_mb=2350.5 elapsed_s=5.75",
+          "INFO casa_imaging_runtime::pass::wstack (file libs/imaging/casa-imaging-runtime/src/pass/wstack/mod.rs, line 742) wstack fused streaming savemodel pass chunk_cap=43576694 pending_cap=26 layers=34"
+        ],
+        "imstat": {
+          "3C129_initial_clean.image.tt0": {
+            "npts": 14864325.0,
+            "max": 1.554537296295166,
+            "min": -0.02773227170109749,
+            "rms": 0.0024567934205096875,
+            "mean": 3.3635240495545596e-05,
+            "sum": 499.9651461789508,
+            "flux": 43.98930410832742
+          },
+          "3C129_initial_clean.image.tt1": {
+            "npts": 14864325.0,
+            "max": 0.37029528617858887,
+            "min": -1.9587111473083496,
+            "rms": 0.01869004420982279,
+            "mean": -3.9124694867688176e-05,
+            "sum": -581.5621800391491,
+            "flux": -51.16859803360638
+          },
+          "3C129_initial_clean.psf.tt0": {
+            "npts": 23619600.0,
+            "max": 1.0,
+            "min": -0.2679394483566284,
+            "rms": 0.0008135701501821379,
+            "mean": 5.054172819043529e-10,
+            "sum": 0.011937754031668052
+          },
+          "3C129_initial_clean.model.tt0": {
+            "npts": 23619600.0,
+            "max": 0.9123081564903259,
+            "min": -0.046099450439214706,
+            "rms": 0.00034993274629955146,
+            "mean": 1.972078129406497e-06,
+            "sum": 46.5796965853297
+          },
+          "3C129_initial_clean.residual.tt0": {
+            "npts": 14864325.0,
+            "max": 0.006177406292408705,
+            "min": -0.006550835445523262,
+            "rms": 0.001097972025367787,
+            "mean": 3.7436150267765663e-08,
+            "sum": 0.5564631043289059
+          },
+          "3C129_initial_clean.alpha": {
+            "npts": 6443424.0,
+            "max": 240.2123565673828,
+            "min": -224.41473388671875,
+            "rms": 17.338095393338293,
+            "mean": 1.9872429025555476,
+            "sum": 12804648.612156076
+          },
+          "3C129_initial_clean.sumwt.tt0": {
+            "npts": 1.0,
+            "max": 918558.75,
+            "min": 918558.75,
+            "rms": 918558.75,
+            "mean": 918558.75,
+            "sum": 918558.75
+          },
+          "3C129_clean_sc0.image.tt0": {
+            "npts": 14864325.0,
+            "max": 1.5309468507766724,
+            "min": -0.028383882716298103,
+            "rms": 0.002389887903206784,
+            "mean": 3.290837634062232e-05,
+            "sum": 489.16080114932083,
+            "flux": 43.610213476863485
+          },
+          "3C129_clean_sc0.image.tt1": {
+            "npts": 14864325.0,
+            "max": 0.36912211775779724,
+            "min": -1.9198881387710571,
+            "rms": 0.018014476503275846,
+            "mean": -4.532615254023576e-05,
+            "sum": -673.7426623576399,
+            "flux": -60.06626300564483
+          },
+          "3C129_clean_sc0.psf.tt0": {
+            "npts": 23619600.0,
+            "max": 1.0,
+            "min": -0.279934823513031,
+            "rms": 0.0008228193781661948,
+            "mean": 6.579338982565961e-10,
+            "sum": 0.015540135503261499
+          },
+          "3C129_clean_sc0.model.tt0": {
+            "npts": 23619600.0,
+            "max": 0.8871099948883057,
+            "min": -0.04485253617167473,
+            "rms": 0.0003434098754963932,
+            "mean": 1.963453092697492e-06,
+            "sum": 46.37597666827768
+          },
+          "3C129_clean_sc0.residual.tt0": {
+            "npts": 14864325.0,
+            "max": 0.005141657777130604,
+            "min": -0.005379369482398033,
+            "rms": 0.0010787316582285104,
+            "mean": 3.4374180544286694e-08,
+            "sum": 0.5109489912189543
+          },
+          "3C129_clean_sc0.alpha": {
+            "npts": 7074208.0,
+            "max": 208.36062622070312,
+            "min": -186.2656707763672,
+            "rms": 18.60652726255766,
+            "mean": 1.46474055481593,
+            "sum": 10361879.350803291
+          },
+          "3C129_clean_sc0.sumwt.tt0": {
+            "npts": 1.0,
+            "max": 901248.0625,
+            "min": 901248.0625,
+            "rms": 901248.0625,
+            "mean": 901248.0625,
+            "sum": 901248.0625
+          }
+        }
+      },
+      "key_result": "22/22 native PNGs (`+1` deferred `plotants`), `2.55e-16` `summary.json` diff; `#2864`/`#2866` W-stacking (`#44 217.3s`, `#48 204.8s`, fused streaming savemodel, `sw=0`); **40.4\u00d7 faster than CASA**; CASA TFCrop bug."
+    },
+    {
+      "index": 20,
+      "id": "vla_mg0414_pband_line",
+      "phase": "1.0",
+      "domain": "vla",
+      "guide_title": "MG0414+0534 P-band Spectral Line Tutorial - CASA 6.7.2",
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=MG0414%2B0534_P-band_Spectral_Line_Tutorial",
+      "guide_oldid": 42234,
+      "script": "tutorials/vla_mg0414_pband_line.py",
+      "script_sha256": "6500c3b7c1689fd4093d55641030ba916558898f81c3afd7314fbf0503fa1835",
+      "native_build": "356dd88cd5",
+      "native_build_full": "356dd88cd57cca51cdbc9da7a6d92dcd45984ab3",
+      "verdict": "CASA bug",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 5211.409,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 4051.32,
+      "native_seconds": 457.2,
+      "script_wall_seconds": 456.9003,
+      "speedup_vs_casa": 11.3985,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 8.8612,
+      "native_exit": 0,
+      "user_seconds": 1035.86,
+      "sys_seconds": 121.19,
+      "ghz": 2.913,
+      "ipc": 4.824,
+      "instructions": 14557684264170,
+      "instructions_t": 14.5577,
+      "cycles": 3017715258553,
+      "cycles_g": 3017.72,
+      "peak_rss_gb": 12.346,
+      "peak_footprint_gb": 14.07,
+      "swaps": 0,
+      "call_count": 55,
+      "top5_tasks": [
+        {
+          "call": "#55 tclean",
+          "wall_s": 89.4005
+        },
+        {
+          "call": "#47 tclean",
+          "wall_s": 58.9669
+        },
+        {
+          "call": "#51 tclean",
+          "wall_s": 56.3173
+        },
+        {
+          "call": "#43 tclean",
+          "wall_s": 52.0945
+        },
+        {
+          "call": "#39 tclean",
+          "wall_s": 37.5074
+        }
+      ],
+      "task_gaps": {},
+      "plotms_errors": {},
+      "native_pngs_verified": 14,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          1,
+          5
+        ],
+        "caltables": [
+          10,
+          12
+        ],
+        "images": [
+          15,
+          36
+        ],
+        "fits": null,
+        "plots": [
+          14,
+          14
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "276_r12_vla_mg0414_pband_line",
+        "max_rel": 0.0,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": null,
+      "key_result": "Full 466-channel line cube & 14/14 plots (`0.0` diff vs prior); **11.4\u00d7 faster than CASA**; CASA `CTTimeInterp1`/TFCrop diffs."
+    },
+    {
+      "index": 21,
+      "id": "vla_irc10216_spectral_line",
+      "phase": "1.1",
+      "domain": "vla",
+      "guide_title": "VLA high frequency Spectral Line tutorial - IRC+10216-CASA6.7.2",
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=VLA_high_frequency_Spectral_Line_tutorial_-_IRC%2B10216-CASA6.7.2",
+      "guide_oldid": 42680,
+      "script": "tutorials/vla_irc10216_spectral_line.py",
+      "script_sha256": "120538218430ba29d20554f7ccfa2c0822e9da53ff3406df42525eac427391ca",
+      "native_build": "db6548dd21",
+      "native_build_full": "db6548dd21",
+      "verdict": "Accepted diff",
+      "verification_mode": "live_casa_oracle",
+      "casa_seconds": 553.207,
+      "m4_casa_oracle_seconds": 450.898,
+      "rc1_seconds": 158.405,
+      "native_seconds": 29.71,
+      "script_wall_seconds": 29.5734,
+      "speedup_vs_casa": 18.6202,
+      "speedup_vs_m4_casa_oracle": 15.1766,
+      "speedup_vs_rc1": 5.3317,
+      "native_exit": 0,
+      "user_seconds": 58.53,
+      "sys_seconds": 7.26,
+      "ghz": 3.849,
+      "ipc": 4.915,
+      "instructions": 1107197849540,
+      "instructions_t": 1.1072,
+      "cycles": 225266278914,
+      "cycles_g": 225.27,
+      "peak_rss_gb": 3.625,
+      "peak_footprint_gb": 2.647,
+      "swaps": 0,
+      "call_count": 59,
+      "top5_tasks": [
+        {
+          "call": "#53 tclean",
+          "wall_s": 11.1635
+        },
+        {
+          "call": "#46 cvel2",
+          "wall_s": 2.8947
+        },
+        {
+          "call": "#52 tclean",
+          "wall_s": 1.0806
+        },
+        {
+          "call": "#54 tclean",
+          "wall_s": 1.0039
+        },
+        {
+          "call": "#37 applycal",
+          "wall_s": 0.9384
+        }
+      ],
+      "task_gaps": null,
+      "plotms_errors": null,
+      "native_pngs_verified": 22,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          0,
+          4
+        ],
+        "caltables": [
+          8,
+          10
+        ],
+        "images": [
+          25,
+          45
+        ],
+        "fits": null,
+        "plots": [
+          22,
+          22
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "274_r12_vla_irc10216_spectral_line",
+        "max_rel": 0.03139252336053629,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": {
+        "oracle_root": "casa-rs-tutorials/runs/vla_irc10216_spectral_line/casa",
+        "oracle_casa_version": "6.7.6-14",
+        "passed_raw": false,
+        "counts": {
+          "measurement_sets": [
+            0,
+            4
+          ],
+          "caltables": [
+            8,
+            10
+          ],
+          "images": [
+            25,
+            45
+          ],
+          "fits": null,
+          "pngs": [
+            22,
+            22
+          ]
+        },
+        "failed_products": {
+          "measurement_sets": [
+            {
+              "name": "TDRW0001_10s.ms.prior",
+              "nrms": {
+                "DATA": 1.3183322881880755e-07,
+                "MODEL_DATA": 8.238011822783716e-08,
+                "CORRECTED_DATA": 0.0023448890852020413,
+                "WEIGHT": 1.5605306218765881e-07,
+                "SIGMA": 8.839905600185637e-08
+              },
+              "flag_disagreements": 1088256
+            },
+            {
+              "name": "irc10216.ms",
+              "nrms": {
+                "DATA": 0.003245381911264183,
+                "WEIGHT": 1.5707094410391943e-07,
+                "SIGMA": 8.889622099191171e-08
+              },
+              "flag_disagreements": 0
+            },
+            {
+              "name": "irc10216.ms.contsub",
+              "nrms": {
+                "DATA": 0.003246226653022547,
+                "WEIGHT": 0.0057867136002465866,
+                "SIGMA": 0.0029539224005270303
+              },
+              "flag_disagreements": 0
+            },
+            {
+              "name": "irc10216.ms.contsub.cvel",
+              "nrms": {
+                "DATA": 0.0013891059295421677,
+                "WEIGHT": 0.0018215500345036524,
+                "SIGMA": 0.0009547873968929684
+              },
+              "flag_disagreements": 0
+            }
+          ],
+          "caltables": [
+            {
+              "name": "cal.bp",
+              "cparam_nrms": 0.0012420336939444557,
+              "flag_disagreements": 0
+            },
+            {
+              "name": "cal.gn",
+              "cparam_nrms": 0.0016037449775003834,
+              "flag_disagreements": 0
+            }
+          ],
+          "images": [
+            {
+              "name": "IRC+10216_HC3N_autom.image",
+              "nrms": 0.007043843371549459,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRC+10216_HC3N_autom.mask",
+              "nrms": 0.08522864845907041,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRC+10216_HC3N_autom.model",
+              "nrms": 0.12249870623914465,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRC+10216_HC3N_autom.residual",
+              "nrms": 0.02223086751205672,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRC+10216_HC3N_cont.image",
+              "nrms": 0.0030425668699333784,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRC+10216_HC3N_cont.residual",
+              "nrms": 0.0037332178488393305,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRC+10216_HC3N_full.image",
+              "nrms": 0.04291639318388145,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRC+10216_HC3N_full.integrated",
+              "nrms": 0.012254701183448492,
+              "mask_mismatch": 662
+            },
+            {
+              "name": "IRC+10216_HC3N_full.mask",
+              "nrms": 0.19556679575859973,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRC+10216_HC3N_full.maximum",
+              "nrms": 0.01420201308202474,
+              "mask_mismatch": 662
+            },
+            {
+              "name": "IRC+10216_HC3N_full.model",
+              "nrms": 0.19164024147431696,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRC+10216_HC3N_full.residual",
+              "nrms": 0.09850774441675232,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRC+10216_HC3N_full.weighted_coord",
+              "nrms": 0.0249540436108226,
+              "mask_mismatch": 662
+            },
+            {
+              "name": "IRC+10216_HC3N_full.weighted_dispersion_coord",
+              "nrms": 0.08317546384268183,
+              "mask_mismatch": 662
+            },
+            {
+              "name": "IRC+10216_HC3N_interactive.image",
+              "nrms": 0.016864377407687373,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRC+10216_HC3N_interactive.model",
+              "nrms": 0.08024690905864934,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRC+10216_HC3N_interactive.residual",
+              "nrms": 0.058917892095305166,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRC+10216_HC3N_noise.image",
+              "nrms": 0.0015294530155877703,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRC+10216_HC3N_noise.residual",
+              "nrms": 0.0015294530155877703,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "IRC+10216_pv.image",
+              "nrms": 0.02738206030221174,
+              "mask_mismatch": 0
+            }
+          ]
+        }
+      },
+      "special_details": null,
+      "key_result": "**Live CASA oracle improved (`15/45 \u2192 25/45` images)**: all 10 `.psf`/`.sumwt` now PASS (`<= 6.02e-4`), 8/10 caltables, 22/22 plots."
+    },
+    {
+      "index": 22,
+      "id": "vla_g55_imaging",
+      "phase": "1.1",
+      "domain": "vla",
+      "guide_title": "VLA CASA Imaging-CASA6.5.4",
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=VLA_CASA_Imaging-CASA6.5.4",
+      "guide_oldid": 36701,
+      "script": "tutorials/vla_g55_imaging.py",
+      "script_sha256": "ce98b28dcf7e7920c688b3133b4158d70b202621757996d86325e59ce42fe58d",
+      "native_build": "356dd88cd5",
+      "native_build_full": "356dd88cd57cca51cdbc9da7a6d92dcd45984ab3",
+      "verdict": "CASA bug",
+      "verification_mode": "live_casa_oracle",
+      "casa_seconds": 2241.716,
+      "m4_casa_oracle_seconds": 1883.5,
+      "rc1_seconds": 880.638,
+      "native_seconds": 231.56,
+      "script_wall_seconds": 231.4296,
+      "speedup_vs_casa": 9.6809,
+      "speedup_vs_m4_casa_oracle": 8.134,
+      "speedup_vs_rc1": 3.8031,
+      "native_exit": 0,
+      "user_seconds": 543.84,
+      "sys_seconds": 27.62,
+      "ghz": 2.408,
+      "ipc": 4.834,
+      "instructions": 6329835803650,
+      "instructions_t": 6.3298,
+      "cycles": 1309547873086,
+      "cycles_g": 1309.55,
+      "peak_rss_gb": 3.832,
+      "peak_footprint_gb": 3.842,
+      "swaps": 0,
+      "call_count": 22,
+      "top5_tasks": [
+        {
+          "call": "#13 tclean",
+          "wall_s": 55.9628
+        },
+        {
+          "call": "#10 tclean",
+          "wall_s": 27.957
+        },
+        {
+          "call": "#12 tclean",
+          "wall_s": 27.6614
+        },
+        {
+          "call": "#4 tclean",
+          "wall_s": 17.7492
+        },
+        {
+          "call": "#9 tclean",
+          "wall_s": 17.547
+        }
+      ],
+      "task_gaps": null,
+      "plotms_errors": null,
+      "native_pngs_verified": 0,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          0,
+          1
+        ],
+        "caltables": null,
+        "images": [
+          100,
+          121
+        ],
+        "fits": null,
+        "plots": null
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "260_r12_vla_g55_imaging",
+        "max_rel": 8.476882923766313e-07,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": {
+        "oracle_root": "casa-rs-tutorials/runs/vla_g55_imaging/casa",
+        "oracle_casa_version": "6.7.6-14",
+        "passed_raw": false,
+        "counts": {
+          "measurement_sets": [
+            0,
+            1
+          ],
+          "caltables": null,
+          "images": [
+            100,
+            121
+          ],
+          "fits": null,
+          "pngs": null
+        },
+        "failed_products": {
+          "measurement_sets": [
+            {
+              "name": "SNR_G55_10s.calib.ms",
+              "nrms": {
+                "DATA": 0.0,
+                "MODEL_DATA": 0.012160885511189903,
+                "WEIGHT": 0.0,
+                "SIGMA": 0.0
+              },
+              "flag_disagreements": 0
+            }
+          ],
+          "images": [
+            {
+              "name": "Outlier1.image",
+              "nrms": 0.004042335912538628,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "Outlier1.residual",
+              "nrms": 0.006518395498348456,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "Outlier2.image",
+              "nrms": 0.002957992541089285,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "Outlier2.residual",
+              "nrms": 0.005215978386668399,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "SNR.MS.MFS-Main.image",
+              "nrms": 0.005003711699442348,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "SNR.MS.MFS-Main.model",
+              "nrms": 0.007728614933357473,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "SNR.MS.MFS-Main.residual",
+              "nrms": 0.017260697325325088,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "SNR_G55_10s.Reg.Clean.niter10K.image",
+              "nrms": 0.004775974257992655,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "SNR_G55_10s.Reg.Clean.niter10K.model",
+              "nrms": 0.15175968132445844,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "SNR_G55_10s.Reg.Clean.niter10K.residual",
+              "nrms": 0.015618116122779703,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "SNR_G55_10s.Reg.Clean.nmajor4.image",
+              "nrms": 0.004775974257992655,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "SNR_G55_10s.Reg.Clean.nmajor4.model",
+              "nrms": 0.15175968132445844,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "SNR_G55_10s.Reg.Clean.nmajor4.residual",
+              "nrms": 0.015618116122779703,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "SNR_G55_10s.ms.MTMFS.alpha",
+              "nrms": 2.44372805518434e-05,
+              "mask_mismatch": 4
+            },
+            {
+              "name": "SNR_G55_10s.ms.MTMFS.alpha.error",
+              "nrms": 3.142243176021375e-05,
+              "mask_mismatch": 4
+            },
+            {
+              "name": "SNR_G55_10s.ms.MTMFS.wProj.alpha",
+              "nrms": 0.00015907654497569017,
+              "mask_mismatch": 14
+            },
+            {
+              "name": "SNR_G55_10s.ms.MTMFS.wProj.alpha.error",
+              "nrms": 0.0002418266991307637,
+              "mask_mismatch": 14
+            },
+            {
+              "name": "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.alpha",
+              "nrms": 0.016022492215956075,
+              "mask_mismatch": 233
+            },
+            {
+              "name": "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.alpha.error",
+              "nrms": 0.011199359399009986,
+              "mask_mismatch": 233
+            },
+            {
+              "name": "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.tt0",
+              "nrms": 0.03380814776124593,
+              "mask_mismatch": 1724
+            },
+            {
+              "name": "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.tt1",
+              "nrms": 0.036295659743781766,
+              "mask_mismatch": 1724
+            }
+          ]
+        }
+      },
+      "special_details": null,
+      "key_result": "**Live CASA oracle improved (`93/121 \u2192 100/121` images)**: `#2858` + `#2866` fixed all 7 `ms.MTMFS.wProj.{image,model,residual}` terms (`5.27e-5..5.15e-4`); CASA `widebandpbcor` bug remains."
+    },
+    {
+      "index": 23,
+      "id": "vla_sgra_source_subtraction",
+      "phase": "1.1",
+      "domain": "vla",
+      "guide_title": "VLA Source Subtraction Topical Guide",
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Source_Subtraction_Topical_Guide",
+      "guide_oldid": 42447,
+      "script": "tutorials/vla_sgra_source_subtraction.py",
+      "script_sha256": "c219d2dc8e5c40611415f0fd1d635533d512e3490902f4f5c9d787ad3d660824",
+      "native_build": "db6548dd21",
+      "native_build_full": "db6548dd21",
+      "verdict": "Accepted diff",
+      "verification_mode": "live_casa_oracle",
+      "casa_seconds": 454.293,
+      "m4_casa_oracle_seconds": 324.567,
+      "rc1_seconds": 212.384,
+      "native_seconds": 50.22,
+      "script_wall_seconds": 50.0702,
+      "speedup_vs_casa": 9.0461,
+      "speedup_vs_m4_casa_oracle": 6.4629,
+      "speedup_vs_rc1": 4.2291,
+      "native_exit": 0,
+      "user_seconds": 95.39,
+      "sys_seconds": 7.75,
+      "ghz": 3.872,
+      "ipc": 4.688,
+      "instructions": 1731331290760,
+      "instructions_t": 1.7313,
+      "cycles": 369332893095,
+      "cycles_g": 369.33,
+      "peak_rss_gb": 7.027,
+      "peak_footprint_gb": 1.828,
+      "swaps": 0,
+      "call_count": 31,
+      "top5_tasks": [
+        {
+          "call": "#28 tclean",
+          "wall_s": 4.7243
+        },
+        {
+          "call": "#31 tclean",
+          "wall_s": 4.3173
+        },
+        {
+          "call": "#9 tclean",
+          "wall_s": 3.7661
+        },
+        {
+          "call": "#7 tclean",
+          "wall_s": 3.7158
+        },
+        {
+          "call": "#25 tclean",
+          "wall_s": 3.5472
+        }
+      ],
+      "task_gaps": null,
+      "plotms_errors": null,
+      "native_pngs_verified": 3,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          6,
+          6
+        ],
+        "caltables": null,
+        "images": [
+          53,
+          63
+        ],
+        "fits": null,
+        "plots": [
+          3,
+          3
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "244_m16w1_vla_sgra_source_subtraction",
+        "max_rel": 6.185141813024989e-09,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": {
+        "oracle_root": "casa-rs-tutorials/runs/vla_sgra_source_subtraction/casa",
+        "oracle_casa_version": "6.7.6-14",
+        "passed_raw": false,
+        "counts": {
+          "measurement_sets": [
+            6,
+            6
+          ],
+          "caltables": null,
+          "images": [
+            53,
+            63
+          ],
+          "fits": null,
+          "pngs": [
+            3,
+            3
+          ]
+        },
+        "failed_products": {
+          "images": [
+            {
+              "name": "GC-addPNT-B.image",
+              "nrms": 0.005368469580341325,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "GC-addPNT-B.model",
+              "nrms": 0.09241742482501702,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "GC-addPNT-B.residual",
+              "nrms": 0.032582509041453045,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "GC-addPNT-C.image",
+              "nrms": 0.012066818784786708,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "GC-addPNT-C.model",
+              "nrms": 0.9651786021842936,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "GC-addPNT-C.residual",
+              "nrms": 0.09256229457974827,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "SgrA-Conly-noPNT.model",
+              "nrms": 0.08377034851270239,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "SgrA-Conly.image",
+              "nrms": 0.006337201182353787,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "SgrA-Conly.model",
+              "nrms": 0.42904630344835326,
+              "mask_mismatch": 0
+            },
+            {
+              "name": "SgrA-Conly.residual",
+              "nrms": 0.029176132897199128,
+              "mask_mismatch": 0
+            }
+          ]
+        }
+      },
+      "special_details": null,
+      "key_result": "**Live CASA oracle**: 6/6 MSs (315.9M samples, 0 flag diffs), 53/63 images, 3/3 plots; known `#178` H\u00f6gbom tie-breaks."
+    },
+    {
+      "index": 24,
+      "id": "sim_alma_ppdisk",
+      "phase": "1.0",
+      "domain": "simulation",
+      "guide_title": "Protoplanetary Disk Simulation CASA 6.6.6",
+      "guide_url": "https://casaguides.nrao.edu/index.php/Protoplanetary_Disk_Simulation_CASA_6.6.6",
+      "guide_oldid": 41893,
+      "script": "tutorials/sim_alma_ppdisk.py",
+      "script_sha256": "a57ff87f1575dd989ac2577384c7fec42c57e7ee9a2d8fdade8e94928988c083",
+      "native_build": "db6548dd21",
+      "native_build_full": "db6548dd21",
+      "verdict": "Accepted diff",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 14.877,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 10.658,
+      "native_seconds": 1.24,
+      "script_wall_seconds": 1.1415,
+      "speedup_vs_casa": 11.9976,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 8.5952,
+      "native_exit": 0,
+      "user_seconds": 1.06,
+      "sys_seconds": 0.2,
+      "ghz": 4.723,
+      "ipc": 3.785,
+      "instructions": 18951073744,
+      "instructions_t": 0.019,
+      "cycles": 5006839817,
+      "cycles_g": 5.01,
+      "peak_rss_gb": 0.258,
+      "peak_footprint_gb": 0.254,
+      "swaps": 0,
+      "call_count": 4,
+      "top5_tasks": [
+        {
+          "call": "#4 simanalyze",
+          "wall_s": 0.5824
+        },
+        {
+          "call": "#2 simobserve",
+          "wall_s": 0.5459
+        },
+        {
+          "call": "#3 importfits",
+          "wall_s": 0.0057
+        },
+        {
+          "call": "#1 imhead",
+          "wall_s": 0.0021
+        }
+      ],
+      "task_gaps": null,
+      "plotms_errors": null,
+      "native_pngs_verified": 4,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": null,
+        "caltables": null,
+        "images": [
+          11,
+          15
+        ],
+        "fits": null,
+        "plots": [
+          4,
+          4
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "252_m16w1_sim_alma_ppdisk",
+        "max_rel": 0.0,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": null,
+      "key_result": "1 MS* (`2.31e-7`), 11/15 images (restored `8.82e-5`), 4/4 plots (`0.0` diff vs prior)."
+    },
+    {
+      "index": 25,
+      "id": "sim_vla_ppdisk",
+      "phase": "1.0",
+      "domain": "simulation",
+      "guide_title": "Protoplanetary Disk Simulation - VLA-CASA6.7.2",
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=Protoplanetary_Disk_Simulation_-_VLA-CASA6.7.2",
+      "guide_oldid": 41904,
+      "script": "tutorials/sim_vla_ppdisk.py",
+      "script_sha256": "4161883dcf32d14a67df1ecde2e53536c5aefefcef0229507e4f1a4218eebd08",
+      "native_build": "db6548dd21",
+      "native_build_full": "db6548dd21",
+      "verdict": "Pass",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 612.201,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 248.218,
+      "native_seconds": 30.45,
+      "script_wall_seconds": 30.2992,
+      "speedup_vs_casa": 20.1051,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 8.1517,
+      "native_exit": 0,
+      "user_seconds": 40.69,
+      "sys_seconds": 5.63,
+      "ghz": 4.289,
+      "ipc": 4.367,
+      "instructions": 762197291901,
+      "instructions_t": 0.7622,
+      "cycles": 174521264799,
+      "cycles_g": 174.52,
+      "peak_rss_gb": 3.418,
+      "peak_footprint_gb": 2.001,
+      "swaps": 0,
+      "call_count": 213,
+      "top5_tasks": [
+        {
+          "call": "#205 plotms",
+          "wall_s": 4.2679
+        },
+        {
+          "call": "#211 simanalyze",
+          "wall_s": 4.0975
+        },
+        {
+          "call": "#206 tclean",
+          "wall_s": 3.5743
+        },
+        {
+          "call": "#207 simobserve",
+          "wall_s": 2.76
+        },
+        {
+          "call": "#204 simobserve",
+          "wall_s": 2.024
+        }
+      ],
+      "task_gaps": null,
+      "plotms_errors": null,
+      "native_pngs_verified": 29,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          14,
+          14
+        ],
+        "caltables": null,
+        "images": [
+          134,
+          134
+        ],
+        "fits": null,
+        "plots": [
+          29,
+          29
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "240_m16w1_sim_vla_ppdisk",
+        "max_rel": 0.0,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": null,
+      "key_result": "All 14/14 MSs, 134/134 images, and 29/29 plots pass (`0.0` diff vs prior); **20.1\u00d7 faster than CASA**."
+    },
+    {
+      "index": 26,
+      "id": "sim_alma_simalma",
+      "phase": "1.0",
+      "domain": "simulation",
+      "guide_title": "Simalma CASA 6.6.6",
+      "guide_url": "https://casaguides.nrao.edu/index.php/Simalma",
+      "guide_oldid": 41638,
+      "script": "tutorials/sim_alma_simalma.py",
+      "script_sha256": "1682cf5f19bb99e782ae48ba0611dd483dee5f9383ca8b601ed974376e32c229",
+      "native_build": "356dd88cd5",
+      "native_build_full": "356dd88cd57cca51cdbc9da7a6d92dcd45984ab3",
+      "verdict": "Pass",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 215.94,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 40.081,
+      "native_seconds": 14.71,
+      "script_wall_seconds": 14.5978,
+      "speedup_vs_casa": 14.6798,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 2.7247,
+      "native_exit": 0,
+      "user_seconds": 5.82,
+      "sys_seconds": 7.48,
+      "ghz": 9.061,
+      "ipc": 3.997,
+      "instructions": 210766774304,
+      "instructions_t": 0.2108,
+      "cycles": 52732924036,
+      "cycles_g": 52.73,
+      "peak_rss_gb": 1.692,
+      "peak_footprint_gb": 1.701,
+      "swaps": 0,
+      "call_count": 1,
+      "top5_tasks": [
+        {
+          "call": "#1 simalma",
+          "wall_s": 14.597
+        }
+      ],
+      "task_gaps": null,
+      "plotms_errors": null,
+      "native_pngs_verified": 14,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          5,
+          5
+        ],
+        "caltables": null,
+        "images": [
+          55,
+          55
+        ],
+        "fits": null,
+        "plots": [
+          14,
+          14
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "247_m16w1_sim_alma_simalma",
+        "max_rel": 0.0,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": null,
+      "key_result": "All 5/5 MSs, 55/55 images, and 14/14 plots pass (`0.0` diff vs prior)."
+    },
+    {
+      "index": 27,
+      "id": "sim_aca",
+      "phase": "1.0",
+      "domain": "simulation",
+      "guide_title": "ACA Simulation CASA 6.5.4",
+      "guide_url": "https://casaguides.nrao.edu/index.php/ACA_Simulation",
+      "guide_oldid": 36834,
+      "script": "tutorials/sim_aca.py",
+      "script_sha256": "184a70677e2367702f034f9dca549e5dce3e390126cb860d8b6407f7cc7c8582",
+      "native_build": "356dd88cd5",
+      "native_build_full": "356dd88cd57cca51cdbc9da7a6d92dcd45984ab3",
+      "verdict": "CASA bug",
+      "verification_mode": "native_m4_summary_vs_verified_prior_and_archived_casa",
+      "casa_seconds": 250.597,
+      "m4_casa_oracle_seconds": null,
+      "rc1_seconds": 38.243,
+      "native_seconds": 12.46,
+      "script_wall_seconds": 12.3502,
+      "speedup_vs_casa": 20.1121,
+      "speedup_vs_m4_casa_oracle": null,
+      "speedup_vs_rc1": 3.0693,
+      "native_exit": 0,
+      "user_seconds": 5.39,
+      "sys_seconds": 5.75,
+      "ghz": 8.207,
+      "ipc": 4.146,
+      "instructions": 183404321773,
+      "instructions_t": 0.1834,
+      "cycles": 44235717455,
+      "cycles_g": 44.24,
+      "peak_rss_gb": 1.432,
+      "peak_footprint_gb": 1.441,
+      "swaps": 0,
+      "call_count": 5,
+      "top5_tasks": [
+        {
+          "call": "#5 simanalyze",
+          "wall_s": 6.029
+        },
+        {
+          "call": "#1 simobserve",
+          "wall_s": 4.1544
+        },
+        {
+          "call": "#4 simanalyze",
+          "wall_s": 1.0025
+        },
+        {
+          "call": "#3 simobserve",
+          "wall_s": 0.8499
+        },
+        {
+          "call": "#2 simobserve",
+          "wall_s": 0.3095
+        }
+      ],
+      "task_gaps": null,
+      "plotms_errors": null,
+      "native_pngs_verified": 10,
+      "native_pngs_bad": 0,
+      "product_counts": {
+        "measurement_sets": [
+          6,
+          6
+        ],
+        "caltables": null,
+        "images": [
+          34,
+          38
+        ],
+        "fits": null,
+        "plots": [
+          8,
+          8
+        ]
+      },
+      "prior_native_summary_check": {
+        "prior_ref": "249_m16w1_sim_aca",
+        "max_rel": 0.0,
+        "struct_diffs": 0
+      },
+      "live_comparison_summary": null,
+      "special_details": null,
+      "key_result": "6/6 MSs, 34/38 images, 8/8 paired plots (10 native PNGs); CASA crashes at `feather`, independent control `1.81e-7` (`0.0` diff)."
+    }
+  ]
+}

@@ -13,8 +13,10 @@ against CASA 6.7.6.14 through the single shared harness
 
 See `TESTING.md` (section *CASA Guide tutorial parity*) for the full
 release-check workflow and thresholds, [Release process](../release-process.md#rc-acceptance-checks)
-for RC qualification and golden CASA oracle retention, and
-[1.1 RC1 guide notes](1.1-rc1.md) for the Phase 1.0/1.1 qualification overview.
+for RC qualification and golden CASA oracle retention,
+[1.2 guide qualification](1.2.md) ([full 27-guide comparison](artifacts/1.2/comparison.md))
+for the Milestone 1.2 performance and parity release record, and
+[1.1 RC1 guide notes](1.1-rc1.md) for the Phase 1.0/1.1 baseline overview.
 
 ## Runtime contract
 
@@ -73,6 +75,9 @@ The harness unit tests run with `scripts/test-perf-tools.sh`.
   flag-gridding controls.
 - [M100 data weights](m100-data-weights.md): reweighting and visibility weight
   plots on the public full-resolution 12 m and 7 m archives.
+- [ALMA M100 Band 3 single dish](alma-m100-singledish.md): full 9-EB
+  uncalibrated Total Power ASDM import, `sdcal`, `sdbaseline`, `tsdimaging`,
+  and cube/moment parity.
 - [G192 bandpass sequence](vla-bandpass-slope.md): both calibration passes,
   the fitted spectrum, and [all 17 guide figures](artifacts/g192-guide-review.pdf).
 - [ALMA 3C286 polarization](alma-3c286.md): self-calibration, Q/U residual
