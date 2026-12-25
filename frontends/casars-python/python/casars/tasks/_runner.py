@@ -766,6 +766,10 @@ def _call_plotms(values, arguments):
     elif arguments["showimage"]:
         values["showimage"] = False
     if not paths and all(isinstance(arguments[name], str) for name in ("vis", "caltable")):
+        if arguments["clearplots"]:
+            from ._plotms_session import reset_plotms_session
+
+            reset_plotms_session()
         return None
     callib = arguments["callib"]
     entries = [callib] if isinstance(callib, str) else callib
@@ -776,12 +780,50 @@ def _call_plotms(values, arguments):
     for name in ("field", "spw"):
         if name in values and isinstance(values[name], (int, float)):
             values[name] = str(values[name])
+    from ._plotms_session import execute_plotms_call
+
     try:
-        return run("plotms", **values).value
+        return execute_plotms_call(
+            values,
+            arguments,
+            run_single=run,
+            resolve_surface=_resolve_plotms_surface,
+            native_module=_native,
+            render_plots=_render_task_plots,
+            require_plotting=_require_plotting,
+            task_parameter_error=TaskParameterError,
+            task_execution_error=TaskExecutionError,
+            task_result_error=TaskResultError,
+            make_completion=_make_failed_completion,
+        )
     except (TaskExecutionError, TaskParameterError) as error:
         if error.completion.message == "Remove duplicate y-axes.":
             raise RuntimeError(error.completion.message) from error
         raise
+
+
+def _resolve_plotms_surface(task: str, *, workspace: Path, **values: Any) -> SurfaceParameters:
+    resolved = TaskParameters.defaults(task, workspace=workspace)
+    if values:
+        resolved.set_many(values)
+    return resolved
+
+
+def _make_failed_completion(
+    task: str, reply: Any, resolved: SurfaceParameters, workspace: Path,
+) -> TaskCompletion:
+    del resolved
+    return TaskCompletion(
+        task=task,
+        workspace=workspace,
+        logs=reply.logs,
+        status=reply.status,
+        message=reply.message,
+        parameter=reply.parameter,
+        value=reply.value(),
+        result=None,
+        _details={},
+    )
 
 
 def _call_plotbandpass(values, arguments):
@@ -2434,7 +2476,7 @@ def _execute_task(
     return completion
 
 
-def _render_task_plots(plots, payload: Path, workspace: Path, plotms=None) -> None:
+def _render_task_plots(plots, payload: Path, workspace: Path, plotms=None, *, slot_options=None) -> None:
     """Draw validated native artists, then release the temporary array file."""
 
     if not plots:
@@ -2462,7 +2504,10 @@ def _render_task_plots(plots, payload: Path, workspace: Path, plotms=None) -> No
                     if output is not None:
                         encoding = (plotms.get("expformat") or output.suffix.lstrip(".") or "png").lower()
                         dpi = _size_plotms_figure(figure, plotms, plot["document"], encoding)
-                    configure(figure, panel_axes, plot["document"], plotms)
+                    if slot_options is None:
+                        configure(figure, panel_axes, plot["document"], plotms)
+                    else:
+                        configure(figure, panel_axes, plot["document"], plotms, slot_options=slot_options)
                 if output is not None:
                     if plotms is None:
                         _save_figure(figure, output)

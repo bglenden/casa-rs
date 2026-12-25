@@ -445,6 +445,7 @@ fn shared_plot_panel(panel: &MsPlotDataPanel, include_provenance: bool) -> PlotD
         id: panel.id.clone(),
         title: panel.title.clone(),
         title_font_size: None,
+        grid_cell: None,
         axes: panel
             .axes
             .iter()

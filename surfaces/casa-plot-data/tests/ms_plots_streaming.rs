@@ -357,13 +357,17 @@ fn assert_streamed_freq_case(
     plot.y_axes = vec![case.y_axis];
     plot.color_by = case.color_by;
     plot.averaging.avgtime = case.avgtime;
+    plot.averaging.avgchannel = case.avgchannel;
     plot.averaging.avgscan = case.avgscan;
     plot.averaging.avgfield = case.avgfield;
     plot.iteration.iteraxis = case.iteraxis;
     let spec = MsExploreSpec {
         ms_path: path.to_path_buf(),
         summary_format: MeasurementSetSummaryOutputFormat::Text,
-        selection: Default::default(),
+        selection: casa_ms::MsSelection {
+            spw: case.spw.map(str::to_string),
+            ..Default::default()
+        },
         header_items: vec![],
         page_title: None,
         exprange: MsPageExportRange::All,
@@ -399,9 +403,10 @@ fn assert_streamed_freq_case(
     let (i_panels, s_panels) = (extract(&inline, name), extract(&figure.layout, name));
     assert_eq!(s_panels.len(), i_panels.len(), "{name}: panel count");
     let bytes = std::fs::read(&dest).unwrap();
+    let quant_scale = if case.x_scale > 1.0 { 1e-3 } else { 1e6 };
     let cmp = |a: &(f64, f64), b: &(f64, f64)| {
-        let qa = (a.0 * 1e-3).round();
-        let qb = (b.0 * 1e-3).round();
+        let qa = (a.0 * quant_scale).round();
+        let qb = (b.0 * quant_scale).round();
         qa.total_cmp(&qb).then(a.1.total_cmp(&b.1))
     };
     let rel = |g: f64, e: f64| (g - e).abs() / e.abs().max(1.0);
@@ -1021,4 +1026,424 @@ fn raw_stream_parallel_single_series_and_iteraxis_spw_match_inline() {
         MsAxis::VWave,
         MsColorAxis::None,
     );
+}
+
+fn build_three_window_multi_obs_fixture(
+    temp_dir: &std::path::Path,
+    src_path: &std::path::Path,
+) -> (std::path::PathBuf, Vec<i32>) {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use casa_core::{ScalarValue, Value};
+    use casa_plot_data::msexplore::selected_i32_values;
+    use casa_tables::{Table, TableOptions};
+
+    let dst_path = temp_dir.join("three_window_multi_obs.ms");
+    let mut stack = vec![(src_path.to_path_buf(), dst_path.clone())];
+    while let Some((from, to)) = stack.pop() {
+        std::fs::create_dir_all(&to).unwrap();
+        for entry in std::fs::read_dir(&from).unwrap() {
+            let entry = entry.unwrap();
+            let src = entry.path();
+            let dst = to.join(entry.file_name());
+            if src.is_dir() {
+                stack.push((src, dst));
+            } else {
+                std::fs::copy(&src, &dst).unwrap();
+            }
+        }
+    }
+
+    let ms_orig = MeasurementSet::open(&dst_path).unwrap();
+    let dd = ms_orig.data_description().unwrap();
+    let spw_table = ms_orig.spectral_window().unwrap();
+    let main_ro = ms_orig.main_table();
+    let all_rows: Vec<usize> = (0..main_ro.row_count()).collect();
+    let ddid_col = selected_i32_values(main_ro, "DATA_DESC_ID", &all_rows).unwrap();
+    let fld_col = selected_i32_values(main_ro, "FIELD_ID", &all_rows).unwrap();
+    let a1_col = selected_i32_values(main_ro, "ANTENNA1", &all_rows).unwrap();
+    let a2_col = selected_i32_values(main_ro, "ANTENNA2", &all_rows).unwrap();
+    let mut by_key: BTreeMap<(i32, i32, i32, i32), Vec<usize>> = BTreeMap::new();
+    let mut eligible_spws = BTreeSet::new();
+    for row in 0..main_ro.row_count() {
+        let spw = dd.spectral_window_id(ddid_col[row] as usize).unwrap();
+        if spw_table.num_chan(spw as usize).unwrap() >= 5 {
+            by_key
+                .entry((spw, fld_col[row], a1_col[row], a2_col[row]))
+                .or_default()
+                .push(row);
+        }
+    }
+    for (&(spw, _, _, _), rows) in &by_key {
+        if rows.len() >= 2 {
+            eligible_spws.insert(spw);
+        }
+    }
+    let chosen_spws: Vec<i32> = eligible_spws.into_iter().take(3).collect();
+    assert_eq!(chosen_spws.len(), 3, "fixture must provide 3 SPWs");
+    drop(ms_orig);
+
+    let mut table = Table::open(TableOptions::new(&dst_path)).unwrap();
+    let thirty_days_s = 30.0 * 86_400.0;
+    let mut shifted_rows = 0usize;
+    for (&(spw, _, _, _), rows) in &by_key {
+        if !chosen_spws.contains(&spw) || rows.len() < 2 {
+            continue;
+        }
+        let split = rows.len() / 2;
+        for &row in &rows[..split] {
+            table
+                .cell_accessor_mut(row, "OBSERVATION_ID")
+                .unwrap()
+                .set(Value::Scalar(ScalarValue::Int32(0)))
+                .unwrap();
+        }
+        for &row in &rows[split..] {
+            table
+                .cell_accessor_mut(row, "OBSERVATION_ID")
+                .unwrap()
+                .set(Value::Scalar(ScalarValue::Int32(1)))
+                .unwrap();
+            let scan = match table
+                .cell_accessor(row, "SCAN_NUMBER")
+                .unwrap()
+                .scalar()
+                .unwrap()
+            {
+                ScalarValue::Int32(v) => *v,
+                other => panic!("unexpected SCAN_NUMBER {other:?}"),
+            };
+            table
+                .cell_accessor_mut(row, "SCAN_NUMBER")
+                .unwrap()
+                .set(Value::Scalar(ScalarValue::Int32(scan + 100)))
+                .unwrap();
+            for col in ["TIME", "TIME_CENTROID"] {
+                let t = match table.cell_accessor(row, col).unwrap().scalar().unwrap() {
+                    ScalarValue::Float64(v) => *v,
+                    other => panic!("unexpected {col} {other:?}"),
+                };
+                table
+                    .cell_accessor_mut(row, col)
+                    .unwrap()
+                    .set(Value::Scalar(ScalarValue::Float64(t + thirty_days_s)))
+                    .unwrap();
+            }
+            shifted_rows += 1;
+        }
+    }
+    assert!(shifted_rows > 0);
+    table.save(TableOptions::new(&dst_path)).unwrap();
+    drop(table);
+
+    // Mark the spectral windows TOPO (casacore MFrequency::TOPO = 5) so the
+    // 30-day gap between observations produces a genuine TOPO->LSRK Doppler shift.
+    let spw_path = dst_path.join("SPECTRAL_WINDOW");
+    let mut spw_tbl = Table::open(TableOptions::new(&spw_path)).unwrap();
+    for row in 0..spw_tbl.row_count() {
+        spw_tbl
+            .cell_accessor_mut(row, "MEAS_FREQ_REF")
+            .unwrap()
+            .set(Value::Scalar(ScalarValue::Int32(5)))
+            .unwrap();
+    }
+    spw_tbl.save(TableOptions::new(&spw_path)).unwrap();
+    (dst_path, chosen_spws)
+}
+
+#[derive(Debug)]
+struct RecordedTextPoint {
+    x: f64,
+    y: f64,
+    channel: usize,
+    scan: i32,
+    field: i32,
+    ant1: i32,
+    ant2: i32,
+    time_s: f64,
+    frequency_ghz: f64,
+    window: i32,
+    pol: String,
+    observation: i32,
+}
+
+#[derive(Default)]
+struct RecordingTextSink {
+    panels: usize,
+    points: Vec<RecordedTextPoint>,
+}
+
+impl casa_plot_data::msexplore::PlotMsTextSink for RecordingTextSink {
+    fn begin_panel(
+        &mut self,
+        panel_index: usize,
+        x_axis: casa_plot_data::msexplore::MsAxis,
+        y_axis: casa_plot_data::msexplore::MsAxis,
+    ) -> Result<(), String> {
+        assert_eq!(panel_index, self.panels);
+        assert_eq!(x_axis, casa_plot_data::msexplore::MsAxis::Velocity);
+        assert_eq!(y_axis, casa_plot_data::msexplore::MsAxis::Amplitude);
+        self.panels += 1;
+        Ok(())
+    }
+
+    fn write_point(
+        &mut self,
+        p: casa_plot_data::msexplore::PlotMsTextPoint<'_>,
+    ) -> Result<(), String> {
+        self.points.push(RecordedTextPoint {
+            x: p.x,
+            y: p.y,
+            channel: p.channel,
+            scan: p.scan,
+            field: p.field,
+            ant1: p.ant1,
+            ant2: p.ant2,
+            time_s: p.time_s,
+            frequency_ghz: p.frequency_ghz,
+            window: p.window,
+            pol: p.pol.to_string(),
+            observation: p.observation,
+        });
+        Ok(())
+    }
+}
+
+fn assert_streamed_velocity_text_matches_inline(
+    ms: &MeasurementSet,
+    spec: &casa_plot_data::msexplore::MsExploreSpec,
+    chosen_spws: &[i32],
+) {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use casa_plot_data::msexplore::*;
+
+    let columns = PlotMsColumnSelection {
+        x: None,
+        secondary_y: None,
+        additional_y: &[],
+        weights: [None; 3],
+        raw_symbols: None,
+        pointing: None,
+        phasecenter: None,
+        extended_derived: false,
+        implicit_derived_model: false,
+    };
+    let mut verbose_sink = RecordingTextSink::default();
+    let streamed = try_stream_uncalibrated_plotms_text(
+        ms,
+        spec,
+        &columns,
+        false,
+        None,
+        true,
+        1,
+        &mut verbose_sink,
+    )
+    .unwrap();
+    assert!(streamed.is_some(), "expected streamed text path");
+    assert_eq!(verbose_sink.panels, 1);
+
+    let mut compact_sink = RecordingTextSink::default();
+    assert!(
+        try_stream_uncalibrated_plotms_text(
+            ms,
+            spec,
+            &columns,
+            false,
+            None,
+            false,
+            1,
+            &mut compact_sink,
+        )
+        .unwrap()
+        .is_some()
+    );
+    assert_eq!(compact_sink.points.len(), verbose_sink.points.len());
+    for (v, c) in verbose_sink.points.iter().zip(&compact_sink.points) {
+        assert!((v.x - c.x).abs() <= 1e-12);
+        assert!((v.y - c.y).abs() <= 1e-12);
+    }
+
+    let (inline, _) =
+        build_uncalibrated_plotms_payload(ms, spec, columns, false, None, false).unwrap();
+    let MsPlotPayload::Scatter(scatter) = inline else {
+        panic!("expected Scatter payload");
+    };
+    let main_tbl = ms.main_table();
+    let all_rows: Vec<usize> = (0..main_tbl.row_count()).collect();
+    let obs_all = selected_i32_values(main_tbl, "OBSERVATION_ID", &all_rows).unwrap();
+    let a1_all = selected_i32_values(main_tbl, "ANTENNA1", &all_rows).unwrap();
+    let a2_all = selected_i32_values(main_tbl, "ANTENNA2", &all_rows).unwrap();
+    let mut inline_pts = Vec::new();
+    let has_freqframe = spec.plots[0].transforms.freqframe.is_some();
+    for s in &scatter.series {
+        let scan_field = match s.plotms_averaged_ids.as_ref() {
+            Some(MsScatterPlotMsAverageIds::ScanAndField(ids)) => Some(ids.as_ref()),
+            _ => None,
+        };
+        for i in 0..s.points.len() {
+            let prov = &s.provenance[i];
+            let meta = s.plotms_metadata[i];
+            let sf = scan_field.and_then(|ids| meta.averaging_group.map(|g| ids[g]));
+            inline_pts.push((
+                prov.plotms_order(meta.averaging_group),
+                s.points[i].0,
+                s.points[i].1,
+                meta.channel,
+                sf,
+                a1_all[prov.row],
+                a2_all[prov.row],
+                meta.average_time.unwrap(),
+                s.plotms_reporting_frequencies_hz.get(i).map(|&hz| hz / 1e9),
+                obs_all[prov.row],
+            ));
+        }
+    }
+    inline_pts.sort_by_key(|p| p.0);
+    assert_eq!(verbose_sink.points.len(), inline_pts.len());
+
+    type VelKey = (i32, i32, i32, i32, usize, String);
+    let mut obs_by_spw: BTreeMap<i32, BTreeSet<i32>> = BTreeMap::new();
+    let mut vel_by_key: BTreeMap<VelKey, BTreeMap<i32, f64>> = BTreeMap::new();
+    for (got, exp) in verbose_sink.points.iter().zip(&inline_pts) {
+        let rel_x = (got.x - exp.1).abs() / exp.1.abs().max(1.0);
+        let rel_y = (got.y - exp.2).abs() / exp.2.abs().max(1.0);
+        assert!(rel_x <= 1e-10, "velocity diff: {} vs {}", got.x, exp.1);
+        assert!(rel_y <= 1e-10, "amp diff: {} vs {}", got.y, exp.2);
+        assert_eq!(got.channel, exp.3);
+        if let Some((exp_scan, exp_field)) = exp.4 {
+            assert_eq!((got.scan, got.field), (exp_scan, exp_field));
+        }
+        assert_eq!((got.ant1, got.ant2), (exp.5, exp.6));
+        assert!((got.time_s - exp.7).abs() <= 1e-6);
+        if let Some(exp_freq_ghz) = exp.8 {
+            assert!((got.frequency_ghz - exp_freq_ghz).abs() <= 1e-9);
+        }
+        assert_eq!(got.observation, exp.9);
+        obs_by_spw
+            .entry(got.window)
+            .or_default()
+            .insert(got.observation);
+        vel_by_key
+            .entry((
+                got.window,
+                got.field,
+                got.ant1,
+                got.ant2,
+                got.channel,
+                got.pol.clone(),
+            ))
+            .or_default()
+            .insert(got.observation, got.x);
+    }
+
+    assert_eq!(obs_by_spw.len(), 3, "expected all 3 SPWs in output");
+    for &spw in chosen_spws {
+        assert_eq!(
+            obs_by_spw[&spw],
+            BTreeSet::from([0, 1]),
+            "SPW {spw} must preserve both observations under avgscan=True"
+        );
+    }
+    if has_freqframe {
+        let shifted_pairs = vel_by_key
+            .values()
+            .filter(|m| {
+                m.get(&0)
+                    .zip(m.get(&1))
+                    .is_some_and(|(v0, v1)| (v1 - v0).abs() > 1.0)
+            })
+            .count();
+        assert!(
+            shifted_pairs > 0,
+            "expected distinct LSRK Doppler velocities across observations 30 days apart"
+        );
+    }
+}
+
+#[test]
+fn three_window_multi_obs_velocity_lsrk_figure_and_text_stream_match_inline() {
+    use casa_ms::{MeasurementSetSummaryOutputFormat, MsSelection};
+    use casa_plot_data::msexplore::*;
+
+    let (temp, src_path) = unpack_fixture_ms("mssel_test_small_multifield_spw.ms.tgz");
+    let (dst_path, chosen_spws) = build_three_window_multi_obs_fixture(temp.path(), &src_path);
+    let ms = MeasurementSet::open(&dst_path).unwrap();
+    let spw_expr = chosen_spws
+        .iter()
+        .map(i32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+
+    assert_streamed_plotms_case(
+        &ms,
+        &dst_path,
+        temp.path(),
+        StreamedPlotCase {
+            name: "m100_3spw_multi_obs_vel_lsrk",
+            x_axis: MsAxis::Velocity,
+            y_axis: MsAxis::Amplitude,
+            avgtime: Some(1e8),
+            avgchannel: Some(5),
+            avgscan: true,
+            color_by: MsColorAxis::SpectralWindow,
+            spw: Some(&spw_expr),
+            freqframe: Some("LSRK"),
+            restfreq: Some("115.271201800GHz"),
+            tol: 1e-10,
+            check_stream_bounds: true,
+            ..Default::default()
+        },
+    );
+    // Untransformed velocity averages static channel velocities via inline's NumericAxisStats
+    // (sum / N), which can drift by 1 ULP on spw-3 and break raw total_cmp(x) ties; check the
+    // streamed figure with quantized x tie-breaking and verify exact plotms_order point-for-point
+    // parity in streamed text below.
+    assert_streamed_freq_case(
+        &ms,
+        &dst_path,
+        temp.path(),
+        StreamedPlotCase {
+            name: "m100_3spw_multi_obs_vel_notrans",
+            x_axis: MsAxis::Velocity,
+            y_axis: MsAxis::Amplitude,
+            avgtime: Some(1e8),
+            avgchannel: Some(5),
+            avgscan: true,
+            color_by: MsColorAxis::SpectralWindow,
+            spw: Some(&spw_expr),
+            tol: 1e-10,
+            check_stream_bounds: true,
+            ..Default::default()
+        },
+    );
+
+    for (freqframe, restfreq) in [(Some("LSRK"), Some("115.271201800GHz")), (None, None)] {
+        let mut plot = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsChannel);
+        plot.data_column = MsDataColumn::Data;
+        plot.x_axis = MsAxis::Velocity;
+        plot.y_axes = vec![MsAxis::Amplitude];
+        plot.color_by = MsColorAxis::SpectralWindow;
+        plot.averaging.avgtime = Some(1e8);
+        plot.averaging.avgchannel = Some(5);
+        plot.averaging.avgscan = true;
+        plot.transforms.freqframe = freqframe.map(str::to_string);
+        plot.transforms.restfreq = restfreq.map(str::to_string);
+        plot.transforms.veldef = "RADIO".into();
+        let spec = MsExploreSpec {
+            ms_path: dst_path.clone(),
+            summary_format: MeasurementSetSummaryOutputFormat::Text,
+            selection: MsSelection {
+                spw: Some(spw_expr.clone()),
+                ..Default::default()
+            },
+            header_items: Vec::new(),
+            page_title: None,
+            exprange: MsPageExportRange::All,
+            max_plot_points: usize::MAX,
+            plots: vec![plot],
+        };
+        assert_streamed_velocity_text_matches_inline(&ms, &spec, &chosen_spws);
+    }
 }

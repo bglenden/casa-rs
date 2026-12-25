@@ -160,6 +160,7 @@ pub(super) fn run(
             .map_err(TaskFailure::validation)?;
     }
     let iteration = IterationAxis::from_task(task)?;
+    let color = figure::resolve_color_axis(task, &table.subtype)?;
     let series = ys
         .into_iter()
         .map(|y| {
@@ -231,9 +232,12 @@ pub(super) fn run(
         Some(payload) => figure::prepare(
             task,
             payload,
-            figure_path,
-            show,
-            overwrite,
+            figure::FigureOptions {
+                destination: figure_path,
+                show,
+                overwrite,
+                color,
+            },
             &panels,
             |source| header::lines(&header_items, &table, path, source),
         )?,
@@ -431,38 +435,4 @@ fn write_export(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Axis, default_axes, samples::axis_supports_subtype};
-
-    #[test]
-    fn delay_axis_supports_all_k_delay_subtypes_and_fringe() {
-        for subtype in [
-            "K Jones",
-            "Kcross Jones",
-            "KMBD Jones",
-            "K WVR",
-            "Fringe Jones",
-        ] {
-            assert!(
-                axis_supports_subtype(Axis::Delay, subtype, true),
-                "{subtype} should support delay with FPARAM"
-            );
-        }
-        assert!(!axis_supports_subtype(Axis::Delay, "KAntPos Jones", true));
-        assert!(!axis_supports_subtype(Axis::Delay, "G Jones", true));
-        assert!(!axis_supports_subtype(Axis::Delay, "Kcross Jones", false));
-        assert!(axis_supports_subtype(
-            Axis::AntennaPosition,
-            "KAntPos Jones",
-            true
-        ));
-        assert_eq!(
-            default_axes("Kcross Jones"),
-            [Axis::Antenna1, Axis::Amplitude]
-        );
-        assert_eq!(
-            default_axes("KMBD Jones"),
-            [Axis::Antenna1, Axis::Amplitude]
-        );
-    }
-}
+mod tests;

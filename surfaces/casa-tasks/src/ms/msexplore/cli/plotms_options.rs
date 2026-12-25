@@ -10,7 +10,7 @@ use casa_core::measures::direction::MDirection;
 use super::super::{
     calibration, plotms_columns, plotms_figure::VisibilityAxisColumns, plotms_phasecenter,
 };
-use super::{CliOptions, count, number};
+use super::CliOptions;
 
 pub(super) fn usize_number(text: &str) -> Result<usize, String> {
     let trimmed = text.trim();
@@ -32,8 +32,8 @@ pub(super) fn usize_number(text: &str) -> Result<usize, String> {
 use casa_ms::{MeasurementSet, MeasurementSetSummaryOutputFormat, MsSelection};
 use casa_plot_data::msexplore::plotms_pointing::PointingAxes;
 use casa_plot_data::msexplore::{
-    MsAxis, MsColorAxis, MsDataColumn, MsExportFormat, MsIterationAxis, MsLegendPosition,
-    RawSymbolVisibility, plotms_row_axes,
+    MsAxis, MsColorAxis, MsDataColumn, MsExportFormat, MsFlagAction, MsIterationAxis,
+    MsLegendPosition, RawSymbolVisibility, plotms_row_axes,
 };
 
 pub(super) fn open_for_plot(
@@ -991,8 +991,157 @@ pub(super) fn options_from_plotms(
     Ok((options, visibility_document))
 }
 
+impl CliOptions {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn column_selection<'a>(
+        &'a self,
+        raw_symbols: Option<RawSymbolVisibility>,
+        pointing: Option<&'a PointingAxes>,
+        phasecenter: Option<MDirection>,
+        extended_derived: bool,
+        implicit_derived_model: bool,
+    ) -> casa_plot_data::msexplore::PlotMsColumnSelection<'a> {
+        casa_plot_data::msexplore::PlotMsColumnSelection {
+            x: self.x_data_column,
+            secondary_y: self.secondary_y_data_column,
+            additional_y: &self.additional_ordinates,
+            weights: self.weight_axis_columns,
+            raw_symbols,
+            pointing,
+            phasecenter,
+            extended_derived,
+            implicit_derived_model,
+        }
+    }
+}
+
 pub(super) fn legend_position(text: &str) -> Result<MsLegendPosition, String> {
     serde_json::from_value(serde_json::Value::String(text.to_string())).map_err(|_| {
         "unsupported value for --legendposition; expected one of: upperRight, upperLeft, lowerRight, lowerLeft, exteriorRight, exteriorLeft, exteriorTop, exteriorBottom".to_string()
     })
+}
+
+pub(super) fn validate_plotms_session_controls(
+    task: &TaskInvocation<'_>,
+) -> Result<(), TaskFailure> {
+    let plotindex = task.integer("plotindex")?;
+    if plotindex < 0 {
+        return Err(TaskFailure::validation("a negative plotindex is not valid.").at("plotindex"));
+    }
+    if plotindex > 0 && task.flag("clearplots")? {
+        return Err(TaskFailure::validation(
+            "a nonzero plotindex is not valid when clearing plots.",
+        )
+        .at("plotindex"));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_no_output_selection(
+    ms: &MeasurementSet,
+    options: &CliOptions,
+    pointing: bool,
+) -> Result<(), TaskFailure> {
+    let spec =
+        super::build_explore_spec(options, pointing, true).map_err(TaskFailure::validation)?;
+    let summary_options = spec.selection.to_summary_options();
+    casa_plot_data::msexplore::resolve_selected_rows_with_msselect(
+        ms,
+        &spec.selection,
+        &summary_options,
+    )
+    .map_err(TaskFailure::validation)?;
+    Ok(())
+}
+
+pub(super) fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
+    text.trim()
+        .parse()
+        .map_err(|_| format!("invalid numeric value {text:?}"))
+}
+
+/// `name`, a count, which cannot be negative.
+pub(super) fn count(task: &TaskInvocation<'_>, name: &str) -> Result<usize, TaskFailure> {
+    let value = task.integer(name)?;
+    usize::try_from(value).map_err(|_| {
+        TaskFailure::validation(format!("{name} cannot be negative, found {value}")).at(name)
+    })
+}
+
+pub(super) fn flag_action(text: &str) -> Result<MsFlagAction, String> {
+    match text.to_ascii_lowercase().as_str() {
+        "flag" => Ok(MsFlagAction::Flag),
+        "unflag" => Ok(MsFlagAction::Unflag),
+        other => Err(format!(
+            "unsupported value for --flag-action {other:?}; expected flag or unflag"
+        )),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_visibility_outputs(
+    task: &TaskInvocation<'_>,
+    ms: &MeasurementSet,
+    options: &CliOptions,
+    spec: &casa_plot_data::msexplore::MsExploreSpec,
+    payload: &casa_plot_data::msexplore::MsPlotPayload,
+    clock_reference: Option<i64>,
+    spectra: &[Vec<casa_plot_data::PlotLayerData>],
+    atmosphere: Option<crate::ms::msexplore::calibration::atmosphere::Options>,
+    array_payload: Option<&std::path::Path>,
+    figure_file: Option<&std::path::Path>,
+    text_file: Option<&std::path::Path>,
+    show: bool,
+    axis_columns: Option<[MsDataColumn; 3]>,
+    is_calibrated: bool,
+    pointing: Option<&PointingAxes>,
+    static_grid: Option<casa_plot_data::PlotLayout>,
+    library: &[String],
+) -> Result<Vec<casa_plot_data::PlotFigure>, TaskFailure> {
+    let plot = &spec.plots[0];
+    let overlays = match atmosphere {
+        Some(atm) => {
+            super::super::plotms_atmosphere::build(ms, &options.selection, payload, atm, plot)?
+        }
+        None => Vec::new(),
+    };
+    let mut plots = Vec::new();
+    if show || figure_file.is_some() {
+        let arrays = array_payload.ok_or_else(|| {
+            TaskFailure::validation("use casars.tasks.plotms for rendered figures")
+        })?;
+        plots = super::super::plotms_figure::prepare(
+            task,
+            payload,
+            arrays,
+            figure_file,
+            show,
+            &overlays,
+            super::super::plotms_figure::AxisPresentation {
+                spectra,
+                columns: options.figure_axis_columns(axis_columns, is_calibrated, pointing),
+                spec: plot,
+                clock_reference,
+                frequency_frame: super::super::plotms_figure::reporting_frame(ms, plot, payload),
+            },
+        )?;
+        if let Some(layout) = static_grid {
+            plots[0].document.layout = Some(layout);
+        }
+    }
+    if let Some(path) = text_file {
+        super::super::plotms_text::write_export(
+            task,
+            super::super::plotms_text::MetadataSource::Native(ms),
+            payload,
+            path,
+            library,
+            &overlays,
+            super::super::plotms_text::ExportAxes {
+                ordinates: &spec.plots[0].y_axes,
+                channel_major: !is_calibrated || options.secondary_y_data_column.is_some(),
+            },
+        )?;
+    }
+    Ok(plots)
 }

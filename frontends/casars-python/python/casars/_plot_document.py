@@ -53,7 +53,16 @@ def _render_document(document, payload, figure, use_native_limits, axes, preserv
     if axes is None:
         row, column = first_panel or (0, 0)
         start = row * columns + column + 1
-        axes = [figure.add_subplot(rows, columns, start + index) for index in range(len(panels))]
+        axes = [
+            figure.add_subplot(
+                rows,
+                columns,
+                cell[0] * columns + cell[1] + 1
+                if (cell := panel.get("grid_cell")) is not None
+                else start + index,
+            )
+            for index, panel in enumerate(panels)
+        ]
     for panel, axis in zip(panels, axes, strict=True):
         ordinates = panel.get("axes", ())[1:]
         targets, ordinate_axes = {}, []

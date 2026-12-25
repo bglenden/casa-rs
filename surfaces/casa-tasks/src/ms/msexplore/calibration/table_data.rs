@@ -255,6 +255,7 @@ impl CalibrationTable {
                 s.antenna1.get(row).copied().flatten().unwrap_or(-1),
                 s.antenna2.get(row).copied().flatten().unwrap_or(-1),
             ],
+            baseline: 0,
             feed1: s.feed1.get(row).copied().flatten().unwrap_or(-1),
             observation: s.observation.get(row).copied().flatten().unwrap_or(-1),
         })

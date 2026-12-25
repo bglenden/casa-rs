@@ -13990,3 +13990,29 @@ Cycles 5–6 and `3C129_clean_sc0` Cycles 4–6).
 refresh `residual[t] -= sum_q (PSF_{t+q} ⊛ step_delta_q)` after each step and
 evaluates `max(|residual[0] * mask|)`, carrying each step's exact residual into
 the next without double-subtracting earlier steps.
+
+## PlotMS failed multi-plot addition poisons the active session
+
+- Status: CASA 6.7.6.14 (`casaplotms` 2.9.1) leaves a broken plot slot in the
+  daemon after a failed `clearplots=False` call, causing subsequent valid
+  `plotindex=1, clearplots=False` calls to fail until `clearplots=True`;
+  `casa-rs` stages and validates updates transactionally so prior slots stay
+  intact (#2768).
+- Affected code: `casaplotms/private/task_plotms.py` and the `casaplotms` C++
+  gRPC server (`PlotMSApp::save`).
+
+In CASA 6.7.6.14 (`casaplotms` 2.9.1), after a valid `plotindex=0, clearplots=True`
+call (`pm.getNumPlots() == 1`), issuing a second call with an invalid MS selection
+such as `spw="999", clearplots=False, plotindex=1` mutates the server-side plot
+table before `pm.update()` / `pm.save()` validates the selection. The call raises
+`grpc._channel._InactiveRpcError: INVALID_ARGUMENT: plot parameters failed`, yet
+leaves `pm.getNumPlots() == 2` with an invalid slot 1. A subsequent valid call
+with `spw="0:1", clearplots=False, plotindex=1` then also fails with
+`INVALID_ARGUMENT: plot parameters failed` instead of succeeding over the intact
+`plotindex=0` layer.
+
+`casa-rs` validates and builds the incoming slot and composes the overlay before
+committing the update to `PlotOverlaySession` / `PlotMsSession`. Any validation,
+selection, axis-compatibility, or output-writability failure leaves prior slots
+unmodified so subsequent `clearplots=False` calls recover cleanly without
+requiring a full `clearplots=True` reset.

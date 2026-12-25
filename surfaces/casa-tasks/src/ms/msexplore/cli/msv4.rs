@@ -292,6 +292,11 @@ pub(super) fn run_msv4_visibility_plot(
                 },
             )?;
         }
+    } else {
+        let _spec = build_explore_spec(&options, false, true).map_err(TaskFailure::validation)?;
+        let _obs = open(&options.ms_path, &OpenOptions::default()).map_err(|error| {
+            TaskFailure::execution(format!("open MSv4 {}: {error}", options.ms_path.display()))
+        })?;
     }
     let _ = MSV4_PROFILE;
     TaskSuccess::new(

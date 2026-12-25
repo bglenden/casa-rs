@@ -59,6 +59,12 @@ pub(crate) struct NativeTaskResult {
     logs: String,
 }
 
+impl NativeTaskResult {
+    pub(crate) fn reply(&self) -> &TaskReply {
+        &self.reply
+    }
+}
+
 #[pymethods]
 impl NativeTaskResult {
     #[getter]

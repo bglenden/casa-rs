@@ -1039,7 +1039,7 @@ fn scan_spanning_spectra_use_observation_scoped_time_groups() {
     let mut spec = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsUvDistance);
     spec.averaging.avgtime = Some(1e8);
     spec.averaging.avgscan = true;
-    for axis in [MsAxis::Channel, MsAxis::Frequency] {
+    for axis in [MsAxis::Channel, MsAxis::Frequency, MsAxis::Velocity] {
         spec.x_axis = axis;
         for column in [MsDataColumn::Data, MsDataColumn::Corrected] {
             spec.data_column = column;
@@ -1048,4 +1048,13 @@ fn scan_spanning_spectra_use_observation_scoped_time_groups() {
             ));
         }
     }
+    spec.transforms.freqframe = Some("LSRK".into());
+    spec.data_column = MsDataColumn::Data;
+    for axis in [MsAxis::Frequency, MsAxis::Velocity] {
+        spec.x_axis = axis;
+        assert!(plotms_columns::uses_spectral_reporting_time_grid(&spec));
+    }
+    // Cross-field frame conversion remains outside the single-field reporting grid.
+    spec.averaging.avgfield = true;
+    assert!(!plotms_columns::uses_spectral_reporting_time_grid(&spec));
 }

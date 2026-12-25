@@ -112,25 +112,35 @@ pub(super) fn uses_direct_vector_time_projection(
     // Use the shared time plan for spectral plots as well as time series.
     let time_or_spectrum = spec.x_axis == MsAxis::Time
         || ((spec.averaging.avgscan || spec.averaging.avgfield)
-            && matches!(spec.x_axis, MsAxis::Channel | MsAxis::Frequency));
+            && matches!(
+                spec.x_axis,
+                MsAxis::Channel | MsAxis::Frequency | MsAxis::Velocity
+            ));
     // Iteration partitions the output panels. It must not collapse observations
     // or arrays when the time interval spans multiple scans.
     let spectral_panels = spec.iteration.iteraxis == Some(super::MsIterationAxis::SpectralWindow)
         && spec.x_axis == MsAxis::Channel
         && spec.secondary_y_axis().is_none()
         && spec.transforms.freqframe.is_none();
-    let stored_visibility =
-        (spec.x_axis.is_visibility_math() || time_or_spectrum || spectral_panels)
-            && spec.y_axis().is_visibility_math()
-            && matches!(
-                spec.data_column,
-                MsDataColumn::Data | MsDataColumn::Corrected
-            )
-            && (time_or_spectrum
-                || x_column.is_none_or(|column| {
-                    matches!(column, MsDataColumn::Data | MsDataColumn::Corrected)
-                }))
-            && (supports_ordinary_time_axes(spec) || spectral_panels);
+    let velocity_spectrum = spec.x_axis == MsAxis::Velocity
+        && spec.iteration.iteraxis.is_none()
+        && spec.secondary_y_axis().is_none()
+        && spec.transforms.freqframe.is_none();
+    let stored_visibility = (spec.x_axis.is_visibility_math()
+        || time_or_spectrum
+        || spectral_panels
+        || velocity_spectrum)
+        && spec.y_axis().is_visibility_math()
+        && matches!(
+            spec.data_column,
+            MsDataColumn::Data | MsDataColumn::Corrected
+        )
+        && (time_or_spectrum
+            || velocity_spectrum
+            || x_column.is_none_or(|column| {
+                matches!(column, MsDataColumn::Data | MsDataColumn::Corrected)
+            }))
+        && (supports_ordinary_time_axes(spec) || spectral_panels || velocity_spectrum);
     let shared_or_channel = supports_reduced_visibility_axes(spec)
         && (spec.secondary_y_axis().is_some()
             || spec.averaging.avgchannel.is_some_and(|width| width > 1));
@@ -194,7 +204,7 @@ pub(super) fn uses_spectral_reporting_time_grid(spec: &MsPlotSpec) -> bool {
     let y = spec.y_axis();
     spec.transforms.freqframe.is_some()
         && spec.y_axes.len() == 1
-        && uses_ordinary_time_averaging(spec)
+        && uses_time_averaging(spec, !spec.averaging.avgfield)
         && !spec.averaging.scalar
         && ((is_spectral(spec.x_axis) && y.is_visibility_math())
             || (spec.x_axis.is_visibility_math() && is_spectral(y)))

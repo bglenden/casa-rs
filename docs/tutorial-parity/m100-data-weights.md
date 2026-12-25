@@ -300,10 +300,39 @@ visually. On this baseline CASA's velocity TXT export stalled after the
 header, including with `verbose=False`. Its channel export with the same
 averaging completed. Comparing those amplitudes in order with the
 native velocity TXT gives 1,472 points and normalized RMS 3.13e-7.
-This checks amplitudes only. The full velocity export was stopped
-after native memory exceeded 12 GB. A full replay needs bounded
-aggregation by integration, baseline, channel bin and correlation and a
-check of the LSRK coordinates across all three windows.
+
+For the full three-window replay on `M100_combine_CO.ms` (`spw=""`,
+`avgchannel="5"`, `avgtime="1e8"`, `avgscan=True`, `coloraxis="spw"`,
+`transform=True`, `freqframe="LSRK"`, `restfreq="115.271201800GHz"`),
+scan-spanning transformed spectral averages now use observation- and
+array-scoped time groups (`AveragingTvi2` followed by `ChannelAverageTVI`)
+with compact `TimeSumSoa32` (`12.125 B/cell`) accumulators, wave-budgeted
+batch execution (`clamp(host_ram / 16, 64 MiB, 256 MiB)`), constant
+active-buffer time tracking, and bounded streamed text export:
+
+- **Full 3-window PNG** (`750 × 566`): `20.09 s`, `1.50 GiB` peak RSS
+  (`1.13 GiB` memory footprint, including Matplotlib rendering all 19.15M
+  points), compared with `55.56 s` for CASA 6.7.6.14 (`751 × 567`).
+- **Full 3-window verbose TXT** (`1.69 GB` on disk): `15.71 s`, `824 MiB`
+  peak RSS (`805 MiB` footprint), replacing the previous >12 GiB memory
+  failure. Compact TXT (`verbose=False`, `323 MB`): `11.17 s`, `822 MiB`
+  peak RSS (`0` coordinate mismatches against verbose TXT).
+- **Point-by-point CASA 6.7.6.14 parity across all 19,152,468 points**:
+  because `casaplotms 2.9.1` stalls on `transform=True` TXT exports, CASA
+  exported untransformed frequency TXT per window/observation and
+  `casatools.measures` converted each buffer's TOPO channel frequencies to
+  LSRK at CASA's exported buffer epoch. Every point matched in exact
+  PlotMS order with `0` key mismatches, `0` scan mismatches, and
+  `0.000 s` timestamp difference:
+
+| Window | Observations | Matched points | LSRK velocity range (km/s) | LSRK freq max diff | LSRK velocity NRMS (max diff) | Amplitude NRMS (max diff) |
+| --- | --- | ---: | --- | --- | --- | --- |
+| SPW 0 (12 m) | `0, 1, 2` | 14,184,192 | `[-767.68, 3912.38]` | `0.875 Hz` | `1.102e-6` (`0.00500 km/s`) | `2.893e-7` (`1.000e-5 Jy`) |
+| SPW 1 (7 m) | `3, 4, 7, 8` | 3,699,780 | `[-914.79, 3966.26]` | `0.875 Hz` | `1.089e-6` (`0.00500 km/s`) | `3.743e-7` (`1.000e-5 Jy`) |
+| SPW 2 (7 m) | `5, 6` | 1,268,496 | `[-857.94, 3999.60]` | `0.875 Hz` | `1.080e-6` (`0.00500 km/s`) | `3.795e-7` (`1.000e-5 Jy`) |
+
+All remaining differences are at the text-export formatting floor
+(9-decimal GHz frequency and 6-significant-digit velocity/amplitude).
 
 | Guide example | CASA 6.7.6.14 | casa-rs |
 | --- | --- | --- |

@@ -662,7 +662,7 @@ fn scatter_wave_chunk(
                         let mut row_w = RowWeightBufs::default();
                         let mut frame_cache = FrameConversionCache::new(ctx.spectral.target_ref);
                         let mut spec_acc = GroupSpectralAcc::None;
-                        let (mut uvws, mut buf_tracker) = (None, None);
+                        let (mut uvws, mut buf_tracker, mut no_gt) = (None, None, None);
                         accumulate_packed_block(
                             ctx,
                             sh,
@@ -675,6 +675,7 @@ fn scatter_wave_chunk(
                             &mut frame_cache,
                             &mut spec_acc,
                             &mut buf_tracker,
+                            &mut no_gt,
                         )?;
                         Ok(())
                     })?;
@@ -683,7 +684,7 @@ fn scatter_wave_chunk(
                 let mut fb_w = Vec::new();
                 let mut frame_cache = FrameConversionCache::new(ctx.spectral.target_ref);
                 let mut spec_acc = GroupSpectralAcc::None;
-                let (mut uvws, mut buf_tracker) = (None, None);
+                let (mut uvws, mut buf_tracker, mut no_gt) = (None, None, None);
                 for &si in owners {
                     let base = slices[si].dd_base[&ds];
                     let count = slice_group_count(&slices[si], ds);
@@ -711,6 +712,7 @@ fn scatter_wave_chunk(
                         &mut frame_cache,
                         &mut spec_acc,
                         &mut buf_tracker,
+                        &mut no_gt,
                     )?;
                 }
             }

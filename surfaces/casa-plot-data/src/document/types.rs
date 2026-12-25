@@ -176,6 +176,9 @@ pub struct PlotDocumentPanel {
     /// Override the page's font size for this panel's title only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_font_size: Option<String>,
+    /// Optional zero-based `[row, column]` cell placement within `PlotLayout`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid_cell: Option<[u32; 2]>,
     /// Axes the panel's layers reference.
     pub axes: Vec<PlotDocumentAxis>,
     /// Drawable layers.

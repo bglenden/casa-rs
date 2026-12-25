@@ -284,34 +284,52 @@ pub fn build_uncalibrated_plotms_payload(
     Ok((data.layout, data.clock_reference))
 }
 
-/// Prepare a PlotMS figure. Supplying an array destination allows large time-averaged
-/// spectra to go directly to the renderer without materializing per-point metadata.
-/// Omit the destination for text exports, overlays and other consumers of inline points.
-pub fn build_uncalibrated_plotms_figure(
+struct PreparedUncalibratedPlotMs {
+    header_row: Option<usize>,
+    row_order: Vec<usize>,
+    starts_visibility_buffer: Vec<bool>,
+    time_bins: Option<PlotTimeGroups>,
+    channels: BTreeMap<i32, Vec<ChannelRange>>,
+    models: Option<HashMap<usize, ArrayValue>>,
+    reference: Option<i64>,
+}
+
+impl PreparedUncalibratedPlotMs {
+    fn as_input<'a>(
+        &'a self,
+        columns: &PlotMsColumnSelection<'a>,
+        prefer_float_data: bool,
+    ) -> PlotMsInput<'a> {
+        PlotMsInput {
+            row_order: &self.row_order,
+            header_row: self.header_row,
+            starts_visibility_buffer: &self.starts_visibility_buffer,
+            time_bins: self.time_bins.as_ref(),
+            extended_derived: columns.extended_derived,
+            channels: &self.channels,
+            rows: None,
+            models: self.models.as_ref(),
+            x_data_column: columns.x,
+            secondary_y_data_column: columns.secondary_y,
+            additional_ordinates: columns.additional_y,
+            weight_axis_columns: columns.weights,
+            prefer_float_data,
+            raw_symbols: columns.raw_symbols,
+            pointing: columns.pointing,
+            phasecenter: columns.phasecenter.clone(),
+        }
+    }
+}
+
+fn prepare_uncalibrated_plotms(
     ms: &MeasurementSet,
     spec: &MsExploreSpec,
-    columns: PlotMsColumnSelection<'_>,
+    mut selected: casa_ms::selection::ResolvedMsSelection,
+    columns: &PlotMsColumnSelection<'_>,
     prefer_float_data: bool,
     load_models: Option<PlotMsModelLoader>,
     clock_labels: bool,
-    arrays: Option<&Path>,
-) -> Result<PlotMsFigureData, String> {
-    let selected =
-        casa_ms::selection::resolve_casa_selection_with_system_budget(ms, &spec.selection)
-            .map_err(|error| error.to_string())?;
-    if let Some(arrays) = arrays
-        && let Some(data) = time_spectra_direct::try_stream_direct_spw_channel(
-            ms,
-            spec,
-            &selected.selected_rows,
-            &columns,
-            prefer_float_data,
-            arrays,
-        )?
-    {
-        return Ok(data);
-    }
-    let mut selected = selected;
+) -> Result<PreparedUncalibratedPlotMs, String> {
     let header_row = selected.selected_rows.first().map(|row| row.row_index);
     let plot = spec.plots.first();
     let extended_derived = columns.extended_derived;
@@ -324,7 +342,7 @@ pub fn build_uncalibrated_plotms_figure(
     let time_antenna = antenna_average
         && plot.is_some_and(|plot| plot.averaging.avgtime.is_some() && !plot.averaging.scalar);
     let needs_model_references = plot.is_some_and(|plot| {
-        plotms_model::needs_model_references(ms, &selected.selected_rows, plot, &columns)
+        plotms_model::needs_model_references(ms, &selected.selected_rows, plot, columns)
     });
     let vector_span_models = needs_model_references
         && !spw_average
@@ -459,34 +477,116 @@ pub fn build_uncalibrated_plotms_figure(
         ms,
         &selected.selected_rows,
         plot,
-        &columns,
+        columns,
         model_references,
         load_models,
     )?;
-    let input = PlotMsInput {
-        row_order: &row_order,
-        header_row,
-        starts_visibility_buffer: &starts_visibility_buffer,
-        time_bins: time_bins.as_ref(),
-        extended_derived,
-        channels: &channels,
-        rows: None,
-        models: models.as_ref(),
-        x_data_column: columns.x,
-        secondary_y_data_column: columns.secondary_y,
-        additional_ordinates: columns.additional_y,
-        weight_axis_columns: columns.weights,
-        prefer_float_data,
-        raw_symbols: columns.raw_symbols,
-        pointing: columns.pointing,
-        phasecenter: columns.phasecenter,
-    };
     let times = selected
         .selected_rows
         .iter()
         .map(|row| row.time_mjd_seconds);
     let reference = clock_labels.then(|| reference_midnight(times)).flatten();
-    build_plotms_figure(ms, spec, &input, arrays, reference)
+    Ok(PreparedUncalibratedPlotMs {
+        header_row,
+        row_order,
+        starts_visibility_buffer,
+        time_bins,
+        channels,
+        models,
+        reference,
+    })
+}
+
+/// Prepare a PlotMS figure. Supplying an array destination allows large time-averaged
+/// spectra to go directly to the renderer without materializing per-point metadata.
+/// Omit the destination for text exports, overlays and other consumers of inline points.
+pub fn build_uncalibrated_plotms_figure(
+    ms: &MeasurementSet,
+    spec: &MsExploreSpec,
+    columns: PlotMsColumnSelection<'_>,
+    prefer_float_data: bool,
+    load_models: Option<PlotMsModelLoader>,
+    clock_labels: bool,
+    arrays: Option<&Path>,
+) -> Result<PlotMsFigureData, String> {
+    let selected =
+        casa_ms::selection::resolve_casa_selection_with_system_budget(ms, &spec.selection)
+            .map_err(|error| error.to_string())?;
+    if let Some(arrays) = arrays
+        && let Some(data) = time_spectra_direct::try_stream_direct_spw_channel(
+            ms,
+            spec,
+            &selected.selected_rows,
+            &columns,
+            prefer_float_data,
+            arrays,
+        )?
+    {
+        return Ok(data);
+    }
+    let prepared = prepare_uncalibrated_plotms(
+        ms,
+        spec,
+        selected,
+        &columns,
+        prefer_float_data,
+        load_models,
+        clock_labels,
+    )?;
+    let input = prepared.as_input(&columns, prefer_float_data);
+    build_plotms_figure(ms, spec, &input, arrays, prepared.reference)
+}
+
+/// Stream an uncalibrated time-averaged PlotMS text export with memory bounded
+/// by active reduction waves rather than total output points.
+///
+/// Returns `Ok(Some(()))` when the request was streamed to `sink`, or `Ok(None)`
+/// when the caller should fall back to [`build_uncalibrated_plotms_figure`].
+#[allow(clippy::too_many_arguments)]
+pub fn try_stream_uncalibrated_plotms_text(
+    ms: &MeasurementSet,
+    spec: &MsExploreSpec,
+    columns: &PlotMsColumnSelection<'_>,
+    prefer_float_data: bool,
+    load_models: Option<PlotMsModelLoader>,
+    verbose: bool,
+    panel_limit: usize,
+    sink: &mut impl time_spectra_text::PlotMsTextSink,
+) -> Result<Option<()>, String> {
+    let [plot] = spec.plots.as_slice() else {
+        return Ok(None);
+    };
+    // Cheap pre-check so non-streamable text exports avoid repeating MS selection.
+    if spec.max_plot_points != usize::MAX
+        || plot.averaging.avgtime.is_none()
+        || plot.averaging.avgbaseline
+        || plot.averaging.avgantenna
+        || plot.averaging.avgspw
+        || plot.averaging.scalar
+        || plot.y_axes.len() != 1
+        || columns.x.is_some()
+        || columns.secondary_y.is_some()
+        || !columns.additional_y.is_empty()
+        || columns.phasecenter.is_some()
+        || columns.pointing.is_some()
+        || prefer_float_data
+    {
+        return Ok(None);
+    }
+    let selected =
+        casa_ms::selection::resolve_casa_selection_with_system_budget(ms, &spec.selection)
+            .map_err(|error| error.to_string())?;
+    let prepared = prepare_uncalibrated_plotms(
+        ms,
+        spec,
+        selected,
+        columns,
+        prefer_float_data,
+        load_models,
+        false,
+    )?;
+    let input = prepared.as_input(columns, prefer_float_data);
+    time_spectra_text::stream_text(ms, spec, &input, verbose, panel_limit, sink)
 }
 
 type PlotMsRowOrder = (Vec<usize>, Vec<bool>, Vec<usize>);

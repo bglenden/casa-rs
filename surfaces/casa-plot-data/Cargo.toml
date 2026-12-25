@@ -99,6 +99,11 @@ path = "tests/ms_plots_streaming.rs"
 required-features = ["ms"]
 
 [[test]]
+name = "plotms_overlay"
+path = "tests/plotms_overlay.rs"
+required-features = ["ms"]
+
+[[test]]
 name = "ms_observation_plots"
 path = "tests/ms_observation_plots.rs"
 required-features = ["ms"]

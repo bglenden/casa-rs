@@ -430,6 +430,7 @@ pub(super) fn try_stream_direct_unbounded_bucketed(
                     &mut flag_session,
                 )? {
                     BlockVis::Packed(vis) => {
+                        let mut no_gt = None;
                         accumulate_packed_block(
                             ctx,
                             sh,
@@ -442,9 +443,11 @@ pub(super) fn try_stream_direct_unbounded_bucketed(
                             &mut frame_cache,
                             &mut spec_acc,
                             &mut buf_tracker,
+                            &mut no_gt,
                         )?;
                     }
                     BlockVis::Fallback { rows: fb_rows } => {
+                        let mut no_gt = None;
                         accumulate_fallback_block(
                             ctx,
                             sh,
@@ -457,6 +460,7 @@ pub(super) fn try_stream_direct_unbounded_bucketed(
                             &mut frame_cache,
                             &mut spec_acc,
                             &mut buf_tracker,
+                            &mut no_gt,
                         )?;
                     }
                 }
@@ -1318,6 +1322,7 @@ mod tests {
                 correlations: vec![0, 1],
                 corr_labels: vec!["XX".into(), "YY".into()],
                 is_identity_layout: true,
+                is_identity_channels: true,
             },
         );
         // Each scope has shape.len() == 2; with elem_bytes = 64MiB / 5, each scope takes
@@ -1381,6 +1386,7 @@ mod tests {
                         correlations: vec![0, 1],
                         corr_labels: vec!["XX".into(), "YY".into()],
                         is_identity_layout: true,
+                        is_identity_channels: true,
                     },
                 )
             })

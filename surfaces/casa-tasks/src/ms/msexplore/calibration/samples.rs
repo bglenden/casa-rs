@@ -6,7 +6,7 @@ use num_complex::Complex64;
 use casa_plot_data::MsAverageSpec;
 
 use super::averaging;
-use super::axis::{Axis, SampleCoordinates};
+use super::axis::{Axis, SampleCoordinates, baseline_index};
 use super::iteration::IterationAxis;
 use super::selection::Selection;
 use super::table_data::{CalibrationTable, Solution};
@@ -45,23 +45,32 @@ pub(super) fn points(
     averaging::sort(&mut rows, request.averaging);
     let mut result = Vec::new();
     let axes = [x_component, y_component];
+    let antenna_count = table.antennas.len();
     if averaging::active(request.averaging) {
         for interval in averaging::intervals(&rows, request.averaging) {
             let interval = &rows[interval];
             let metadata = averaging::coordinates(interval);
             let frequencies =
                 averaging::channel_frequencies(table, interval, selection, request.averaging)?;
-            for (antennas, group) in averaging::row_groups(
+            let groups = averaging::row_groups(
                 interval,
                 request.averaging,
                 table.subtype.contains("Mueller"),
-            ) {
+            );
+            let all_ant2_missing = groups.keys().all(|&[_, a2]| a2 == -1);
+            for (antennas, group) in groups {
                 let input = group
                     .iter()
                     .map(|row| table.solution(*row))
                     .collect::<Result<Vec<_>, _>>()?;
                 let coordinates = SampleCoordinates {
                     antennas,
+                    baseline: baseline_index(
+                        antennas,
+                        antenna_count,
+                        request.averaging.avgbaseline,
+                        all_ant2_missing,
+                    ),
                     ..metadata
                 };
                 append_points(
@@ -88,19 +97,11 @@ pub(super) fn points(
                 .iter()
                 .map(|row| table.solution(*row))
                 .collect::<Result<Vec<_>, _>>()?;
-            append_points(
-                table,
-                (&input, &[]),
-                chunk[0],
-                selection,
-                request,
-                axes,
-                &mut result,
-            )?;
-        }
-    } else {
-        for coordinates in rows {
-            let input = [table.solution(coordinates)?];
+            let all_ant2_missing = chunk.iter().all(|row| row.antennas[1] == -1);
+            let coordinates = SampleCoordinates {
+                baseline: baseline_index(chunk[0].antennas, antenna_count, false, all_ant2_missing),
+                ..chunk[0]
+            };
             append_points(
                 table,
                 (&input, &[]),
@@ -110,6 +111,37 @@ pub(super) fn points(
                 axes,
                 &mut result,
             )?;
+        }
+    } else {
+        for chunk in rows.chunk_by(|first, second| {
+            first.observation == second.observation
+                && first.window == second.window
+                && first.field == second.field
+                && first.scan == second.scan
+                && first.time.to_bits() == second.time.to_bits()
+        }) {
+            let all_ant2_missing = chunk.iter().all(|row| row.antennas[1] == -1);
+            for &coordinates in chunk {
+                let coordinates = SampleCoordinates {
+                    baseline: baseline_index(
+                        coordinates.antennas,
+                        antenna_count,
+                        false,
+                        all_ant2_missing,
+                    ),
+                    ..coordinates
+                };
+                let input = [table.solution(coordinates)?];
+                append_points(
+                    table,
+                    (&input, &[]),
+                    coordinates,
+                    selection,
+                    request,
+                    axes,
+                    &mut result,
+                )?;
+            }
         }
     }
     Ok(result)

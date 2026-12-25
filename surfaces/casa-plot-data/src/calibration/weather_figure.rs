@@ -322,6 +322,7 @@ fn panel(
         id: id.into(),
         title: String::new(),
         title_font_size: None,
+        grid_cell: None,
         axes: vec![axis("x", x_label, xlim), axis("y", y_label, ylim)],
         layers,
         annotations: Vec::new(),

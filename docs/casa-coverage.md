@@ -96,7 +96,7 @@ Use [tasks](#tasks) to check a call or [tools](#tools) to find a method. The [co
 | `phaseshift` | Available | Entry point verified. Parameter review pending. |
 | `plotants` | Available | Entry point verified. Parameter review pending. |
 | `plotbandpass` | Implemented | [Parameter review](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#plotbandpass) |
-| `plotms` | Partial | [Parameter review](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#plotms) Default only on `plotindex`, `extendflag`, `extcorr`, `extchannel`, `clearplots`. |
+| `plotms` | Partial | [Parameter review](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#plotms) Default only on `extendflag`, `extcorr`, `extchannel`. |
 | `plotprofilemap` | Not implemented | Specialized multi-panel image profile map plotter outside headless core data-reduction workflows. |
 | `plotweather` | Implemented | [Parameter review](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#plotweather) |
 | `polcal` | Available | Entry point verified. Parameter review pending. |
