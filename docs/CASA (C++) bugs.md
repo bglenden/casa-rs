@@ -13190,9 +13190,41 @@ not indicate a failure in deconvolution.
 The record form `defineimage` calls the boolean overload directly
 via `fromRecord`. With either selection API, a one-plane standard MFS
 grid and natural weights, CASA writes a PSF with peak 200928.15625
-and a weight sum of 200928. casa-rs uses `selectdata` and `defineimage`
-for this profile (PSF peak 200928.140625, weight sum 200928). It raises
-`NotImplementedError` with #2751 for `setdata` and `setimage`.
+and a weight sum of 200928. On macOS ARM64 (CASA 6.7.6.14 `CASA.app`),
+the same `setimage` call traps with `SIGTRAP` (`rc = -5`) at the
+missing return. `casa-rs` routes both `setdata`/`selectdata` and
+`setimage`/`defineimage` through the shared validation and
+coordinate-compilation pipeline, succeeding on valid inputs and raising
+`RuntimeError` safely on invalid inputs without leaving partial products
+(#2751, #2791).
+
+## `synthesisimager.tuneselectdata`, `estimatememory`, and `setdata(freqbeg)` defects (#2791)
+
+With CASA 6.7.6.14 (`CASA.app` ARM64 Python 3.12):
+
+- Calling `synthesisimager().tuneselectdata()` before `selectdata`/`setdata`
+  terminates with `SIGSEGV` (`rc = -11`): the constructor creates a
+  `SynthesisImagerVi2` whose `vi_p` is null, bypassing `if (!itsImager)` in
+  `synthesisimager_cmpt.cc` and immediately dereferencing
+  `vi_p->originChunks()` in `SynthesisImagerVi2::tuneSelectData`.
+- Calling `si = synthesisimager(); si.done(); si.estimatememory()` terminates
+  with `SIGSEGV` (`rc = -11`): `done()` nulls `itsLog` and `itsImager`, and
+  `estimatememory()` dereferences `*itsLog` before checking `if (!itsImager)`.
+- Calling `si.setdata(..., freqbeg="1412.8MHz", freqend="1413.2MHz", freqframe="LSRK")`
+  followed by `defineimage` leaves `channelSelections_p` empty because
+  `SynthesisImagerVi2::selectData` skips `andChanSelection` whenever
+  `selpars.freqbeg` is non-empty; `buildCoordinateSystem` then emits a corrupt
+  spectral coordinate (`crval = 4.99999999999995e13`, `cdelt = -1.00000000000001e14`).
+- `si.estimatememory()` ignores `usedoubleprec` before gridding (charging
+  8 bytes/pixel for both FT and IFT), ignores weighting density grids
+  completely, adds a fixed `2000` KiB placeholder per `SIImageStore`, and
+  clamps uninitialized `facets` / `chanchunks` sub-mapper shapes to `1`
+  kilopixel (`4 * 2022 = 8088` KiB for both 2x2 facets and 4 channel chunks).
+
+`casa-rs` raises `RuntimeError` cleanly on invalid call order, resolves
+`freqbeg`/`freqend`/`freqframe` channel intersections during selection, and
+computes `estimatememory()` in KiB directly from the compiled native imaging
+plan (#2791).
 
 ## Releasing a synthesisimager store handle aborts CASA (#2751, #2753)
 
@@ -14106,3 +14138,76 @@ partition `.gridwt` directories exist and the full store is absent,
 leaving stray empty `full.psf` and `part0.sumwt` directories on disk alongside
 `full.gridwt`. `casa-rs` validates and gathers/scatters `.gridwt` directly
 without requiring or creating unrelated `.psf`/`.sumwt` products.
+
+## `synthesisimager.makeimage` silently falls back to `observed` on invalid `type` (#2792)
+
+- Status: CASA 6.7.6.14 bug; `casa-rs` rejects unknown `type` values with a `RuntimeError`
+- Affected code:
+  - `casatools/src/code/synthesis/ImagerObjects/SynthesisImagerVi2.cc`
+    (`SynthesisImagerVi2::makeImage`, lines 2085–2145)
+
+With CASA 6.7.6.14 on `unittest/vishead/ngc5921.ms` (`field="0"`, `spw="0:3~6"`,
+`imsize=[32, 32]`, `cell=["10arcsec", "10arcsec"]`, `stokes="I"`, `specmode="mfs"` or
+`"cube"`), calling `si.makeimage(type="bogus_type", image=out)` or
+`si.makeimage(type="pb", image=out)` returns `True` and writes an image bit-identical to
+`type="observed"` (continuum natural `norm=8.0573e-01`, `max=9.1532e-02`; 4-channel
+Briggs cube `norm=2.5964e+00`, `max=1.6400e-01`) with no error or warning.
+
+In `SynthesisImagerVi2::makeImage`, `seType` is initialized to
+`refim::FTMachine::OBSERVED` and checked against an `if / else if` chain for
+`"observed"`, `"model"`, `"corrected"`, `"psf"`, `"residual"`, `"singledish-observed"`,
+`"singledish"`, `"coverage"`, `"holography"`, and `"holography-observed"` with no final
+`else` branch. Any misspelled or unsupported `type` silently falls through to `OBSERVED`.
+`casa-rs` validates `type` strictly against CASA's documented choices and raises
+`RuntimeError` on unknown values (and `NotImplementedError` referencing `#2792` for
+unsupported `"holography"` / `"holography-observed"`).
+
+## `synthesisimager.makeimage` fails with `UserLocking` error and aborts on multi-channel single-dish cubes (#2792)
+
+- Status: CASA 6.7.6.14 bug; `casa-rs` forms both single-channel and multi-channel single-dish images cleanly
+- Affected code:
+  - `casatools/src/code/synthesis/ImagerObjects/CubeMakeImageAlgorithm.cc`
+    (`CubeMakeImageAlgorithm::task`, lines 118–145)
+  - `casatools/src/code/synthesis/TransformMachines2/SDGrid.cc`
+    (`SDGrid::getImage`, lines 1620–1670)
+
+With CASA 6.7.6.14 on `map.ms` (`state="OBSERVE_TARGET#ON_SOURCE"`,
+`gridder="singledish"`, `convfunc="BOX"`, `imsize=[40, 40]`, `cell=["3arcsec", "3arcsec"]`,
+`phasecenter="J2000 18h00m00s -23d00m00s"`, `specmode="cube"`, `nchan=3`, `start=0`,
+`width=1`), calling `si.makeimage(type="singledish", image=out)` throws:
+
+```text
+RuntimeError: ColumnSet::doLock: table .../sd.compleximage should be locked when using UserLocking
+```
+
+Calling `si.makeimage` a second time on the same tool then aborts the process with
+`**** inconsistency in SerialTransport::getFromQueue` (exit 245 / SIGSEGV). For
+`nchan=1`, `SynthesisImagerVi2::makeImage` bypasses `CubeMakeImageAlgorithm`, calls
+`SDGrid::makeImage` directly, and succeeds for `singledish`, `singledish-observed`,
+`coverage`, `psf`, `observed`, and `corrected`.
+
+When `nchan > 1`, `CubeMakeImageAlgorithm::task` opens the scratch complex image with
+`TableLock::UserNoReadLocking` without acquiring a write lock. Unlike `GridFT::getImage`
+(which acquires `LatticeLocker lock1(*image, FileLocker::Write)`), `SDGrid::getImage`
+copies directly into `*image` without locking, throwing out of `task()` before queue
+handshake completion and leaving `SerialTransport` corrupted. `casa-rs` grids single-dish
+cubes natively without `UserLocking` scratch tables, so both single-channel and
+multi-channel single-dish `makeimage` calls succeed and agree with CASA's `nchan=1`
+`makeimage` and `makesdimage`/`makesdpsf` outputs.
+
+## `synthesisimager` CF-cache reload crash, empty-list and unvalidated blank stubs (#2793)
+
+- Status: CASA 6.7.6.14 bugs; `casa-rs` avoids the crash, treats `cflist=[]` as a no-op, and strictly rejects incomplete/blank/corrupt caches on `reloadcfcache()`
+- Affected code:
+  - `casatools/src/code/synthesis/ImagerObjects/SynthesisImagerVi2.cc` (`dryGridding`, lines 3130–3220; `fillCFCache`, lines 3223–3265; `reloadCFCache`, lines 3268–3310)
+  - `casatools/src/code/synthesis/TransformMachines2/AWProjectFT.cc` (`findConvFunction`, lines 1009–1140)
+  - `casatools/src/code/synthesis/TransformMachines2/CFCache.cc` (`initCache2`, `fillCFListFromDisk`)
+
+Three distinct CASA 6.7.6.14 defects appear in low-level `synthesisimager` AW CF-cache workflows (verified on `refim_point.ms`, `imsize=[64, 64]`, `cell='10arcsec'`, `gridder='awproject'`, `wprojplanes=1..2`):
+
+1. **SIGSEGV / SIGBUS when imaging on the same `synthesisimager` after `drygridding()` → `fillcfcache()` → `reloadcfcache()`:**
+   `dryGridding()` runs `findConvFunction()`, which latches `paChangeDetector` to the first parallactic angle and binds blank `[2, 2, 1, 1]` `CFCell` stubs (whose pixel storage was released by `initCache(isDryRun=true)`). Calling `reloadCFCache()` on the same imager reloads `cfCache_p` with `setLazyFill(True)` without resetting `paChangeDetector` or invalidating `vb2CFBMap_p`; the subsequent `makepsf()` short-circuits `findConvFunction()` and crashes inside the resampler with `SIGSEGV` (`rc=-11`) or `SIGBUS` (`rc=-10`) for both `aterm=True, psterm=False` and `aterm=False, psterm=True`. Loading the same filled cache into a fresh `synthesisimager` (or calling `reloadcfcache()` on an imager that did not run `drygridding()`) succeeds (`rc=0`). `casa-rs` holds no stale resampler pointers across calls, so both the same imager and a fresh imager reload and image identically.
+2. **`fillcfcache([], "awproject", cfcpath, ...)` fails instead of acting as a no-op:**
+   Although `SynthesisImagerVi2::fillCFCache` guards `if (cfList.nelements() > 0)`, CASA's SWIG `stringvec` wrapper turns an empty Python list `[]` into `[""]`, causing `CFCache::fillCFListFromDisk` to raise `RuntimeError: Table <cfcpath>/ does not exist`. `casa-rs` treats an empty list `[]` as a clean no-op while still rejecting an explicit empty filename `[""]` (`RuntimeError`).
+3. **`reloadcfcache()` silently accepts unfilled `[2, 2, 1, 1]` blank dry-grid stubs:**
+   Calling `reloadcfcache()` on an unfilled dry-grid cache returns `False` without checking that `Xsupport`/`Ysupport` fit the cell image shape or that cell pixels are valid. `casa-rs` strictly validates every paired `CFS_`/`WTCFS_` header, support-within-shape bound, optional `uvgrid.im` geometry, PA coverage, and pixel finiteness in `reloadcfcache()`, rejecting incomplete, blank, corrupt, or incompatible caches before imaging.

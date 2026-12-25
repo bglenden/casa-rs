@@ -262,7 +262,7 @@ pub fn continuum(sel: Record, count: i32) -> Result<Record, String> {
     Ok(records(result))
 }
 
-fn intersect(
+pub(crate) fn intersect(
     selection: &[casa_ms::selection::spw_expr::ChannelRange],
     ranges: &[[i64; 3]],
 ) -> String {

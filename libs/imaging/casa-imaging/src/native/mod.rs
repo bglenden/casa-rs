@@ -482,6 +482,78 @@ fn saved_psf_controls(
     Ok(publication)
 }
 
+/// Estimate peak RAM and component bytes from a prepared native run without
+/// allocating grids, running passes, or writing products to disk.
+pub(crate) fn estimate_memory(
+    problem: &CompiledProblem,
+    run: NativeRun,
+    resident_bytes: u64,
+) -> Result<crate::synthesis_imager::MemoryEstimate, NativeError> {
+    let NativeRun {
+        single_dish,
+        mvc_taylor: _,
+        psf_view: _,
+        runtime,
+        publication,
+        aw_catalog,
+        awp2,
+        route,
+        source,
+        products,
+        masks,
+        start_model,
+        outlier_models,
+        outlier_psfs: _,
+        existing,
+        forms,
+        image_response,
+        virtual_model: _,
+    } = run;
+    let teams = OnceCell::new();
+    let visibility_write = route
+        .write_back()
+        .map(|_| imaging::VisibilityWriteTarget(&route));
+    let source_bytes = source.memory();
+    let estimate = imaging::estimate_memory(
+        imaging::ImagingInputs {
+            single_dish,
+            problem,
+            mvc: None,
+            psf_cutoff: publication.controls.psf_cutoff(),
+            psf_beams: None,
+            outlier_psf_beams: Vec::new(),
+            mask_beams: None,
+            source: &route,
+            separate_psf: None,
+            masks,
+            start_model,
+            outlier_models,
+            outlier_products: Vec::new(),
+            existing,
+            forms,
+            image_response,
+            primary_beam: None,
+            visibility_write,
+            products: (products, source_bytes),
+            host: runtime.host,
+            policy: runtime.resource_policy,
+            teams: &teams,
+            cancel: runtime.cancel.clone(),
+            density: runtime.density.as_deref(),
+            spill_directory: &runtime.spill_directory,
+            aw_catalog,
+            awp2,
+            backend: runtime.backend,
+            grid_precision: runtime.grid_precision,
+            ft_padding: runtime.ft_padding,
+            diagnostics: runtime.diagnostics,
+        },
+        resident_bytes,
+        source_bytes,
+    )?;
+    Ok(estimate)
+}
+
 /// Run the major-cycle passes, the minor cycles between them and any
 /// visibility write, then publish the products. `summary` collects the
 /// phases and totals as they end; a completed run's outcome takes it once

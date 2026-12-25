@@ -65,7 +65,7 @@ pub fn default_parameters() -> Map<String, Value> {
 
 /// Raw per-MS selection strings matching CASA `task_tsdimaging.py::SelectionHandler`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct MsSelectorStrings {
+pub(crate) struct MsSelectorStrings {
     pub field: String,
     pub spw: String,
     pub antenna: String,
@@ -76,7 +76,7 @@ pub(super) struct MsSelectorStrings {
 
 /// Resolved per-MS selection identifiers against one observation's [`Catalogue`].
 #[derive(Debug, Clone, Default)]
-pub(super) struct MsSelection {
+pub(crate) struct MsSelection {
     pub intent: String,
     pub windows: Vec<WindowId>,
     pub window_channels: BTreeMap<WindowId, Vec<usize>>,
@@ -455,7 +455,7 @@ fn normalize_selector_none<'a>(name: &str, value: &'a str) -> &'a str {
 }
 
 /// Resolve one MS's string selectors against its [`Catalogue`].
-pub(super) fn resolve_ms_selection(
+pub(crate) fn resolve_ms_selection(
     catalogue: &Catalogue,
     selectors: &MsSelectorStrings,
 ) -> Result<MsSelection, TotalPowerError> {

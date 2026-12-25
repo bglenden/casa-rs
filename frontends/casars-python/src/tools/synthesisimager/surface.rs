@@ -31,12 +31,12 @@ const METHODS: &[Method] = &[
             "drygridding",
             &[param("cflist", K::Texts, D::Texts(&[""]))],
             R::Bool,
-            S::NotYetImplemented,
+            S::Partial,
         )
     },
     Method {
         mutating: true,
-        ..method("estimatememory", &[], R::Int, S::NotYetImplemented)
+        ..method("estimatememory", &[], R::Int, S::Partial)
     },
     Method {
         mutating: true,
@@ -60,7 +60,7 @@ const METHODS: &[Method] = &[
                 param("conjbeams", K::Bool, D::Bool(false)),
             ],
             R::Bool,
-            S::NotYetImplemented,
+            S::Partial,
         )
     },
     Method {
@@ -116,7 +116,7 @@ const METHODS: &[Method] = &[
                 param("model", K::Int, D::Int(0)),
             ],
             R::Bool,
-            S::NotYetImplemented,
+            S::Partial,
         )
     },
     Method {
@@ -129,11 +129,11 @@ const METHODS: &[Method] = &[
     },
     Method {
         mutating: true,
-        ..method("makesdimage", &[], R::Bool, S::NotYetImplemented)
+        ..method("makesdimage", &[], R::Bool, S::Partial)
     },
     Method {
         mutating: true,
-        ..method("makesdpsf", &[], R::Bool, S::NotYetImplemented)
+        ..method("makesdpsf", &[], R::Bool, S::Partial)
     },
     Method {
         mutating: true,
@@ -154,7 +154,7 @@ const METHODS: &[Method] = &[
     },
     Method {
         mutating: true,
-        ..method("reloadcfcache", &[], R::Bool, S::NotYetImplemented)
+        ..method("reloadcfcache", &[], R::Bool, S::Partial)
     },
     Method {
         mutating: true,
@@ -188,7 +188,7 @@ const METHODS: &[Method] = &[
                 param("incrmodel", K::Bool, D::Bool(false)),
             ],
             R::Bool,
-            S::NotYetImplemented,
+            S::Partial,
         )
     },
     Method {
@@ -236,7 +236,7 @@ const METHODS: &[Method] = &[
                 param("rotatepastep", K::Float, D::Float(5.0)),
             ],
             R::Bool,
-            S::NotYetImplemented,
+            S::Partial,
         )
     },
     Method {
@@ -269,7 +269,7 @@ const METHODS: &[Method] = &[
     },
     Method {
         mutating: true,
-        ..method("tuneselectdata", &[], R::Record, S::NotYetImplemented)
+        ..method("tuneselectdata", &[], R::Record, S::Partial)
     },
     Method {
         mutating: true,

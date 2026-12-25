@@ -13,11 +13,11 @@ use casa_imaging_model::{EvlaAwCellRequest, NativeAwRequestInput};
 
 use num_complex::Complex32;
 
-use super::cell_image::{CellMisc, write_cell};
+use super::cell_image::{CellMisc, vla_band_name, write_cell};
 use super::native_cache::{self, cell_suffix, write_manifest};
 use super::{
     AwCatalog, AwCatalogError, CELL_IMAGE_RECORD_BYTES, EvlaApertureModel, EvlaAwWorkspace,
-    IMAGING_PREFIX, MUELLER_ELEMENTS, WEIGHT_PREFIX, cache_error, conjugate_frequency, nearest,
+    IMAGING_PREFIX, WEIGHT_PREFIX, cache_error, conjugate_frequency, nearest,
 };
 
 #[derive(Clone, Copy)]
@@ -405,9 +405,13 @@ fn generate_unit(
         } else {
             StokesType::RR
         }) as u32
+    } else if mueller == 0 {
+        StokesType::LL as u32
     } else {
-        MUELLER_ELEMENTS - 1 - mueller as u32
+        StokesType::RR as u32
     };
+    let telescope = if legacy_vla_feed { "VLA" } else { "EVLA" };
+    let band_name = vla_band_name(telescope, frequency);
     for iw in unit.w_planes.clone() {
         // No other worker writes this unit's cells, so what is present now
         // is what was present when the units were made.
@@ -449,7 +453,9 @@ fn generate_unit(
             diameter_m: input.antenna_diameter_m,
             sky_increment_rad: grid.sky_increment_rad[1].abs(),
             working_size: grid.size,
-            telescope: if legacy_vla_feed { "VLA" } else { "EVLA" },
+            telescope,
+            band_name,
+            rotationally_symmetric: !input.terms.aperture,
             legacy_coordinates,
         };
         let suffix = cell_suffix(unit.pa + pa_index_offset, unit.frequency, iw, unit.mueller);

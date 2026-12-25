@@ -45,6 +45,7 @@ type ProjectedRow = ([f64; 2], Option<[f64; 2]>, Pointing);
 fn prepare_pointing(
     observation: &dyn Observation,
     batch: &VisibilityBatch<'_>,
+    direction: PointingDirection,
     context: &RunContext,
 ) -> Result<PreparedPointing, TotalPowerError> {
     let times = batch.time.offsets_s();
@@ -61,7 +62,7 @@ fn prepare_pointing(
     let pointing = observation
         .pointing(&PointingRequest {
             partition: batch.partition,
-            direction: PointingDirection::Beam,
+            direction,
             antennas,
             times: (first_t - 10.0)..=(last_t + 10.0),
             budget_bytes: 8 << 20,
@@ -185,7 +186,7 @@ pub(super) fn visit_directions(
     mut visit: impl FnMut(Option<SampleDirection>) -> Result<(), TotalPowerError>,
 ) -> Result<(), TotalPowerError> {
     let (pointing, interpolators, max_intervals, _spline_memory) =
-        prepare_pointing(observation, batch, context)?;
+        prepare_pointing(observation, batch, PointingDirection::Beam, context)?;
     for row in 0..batch.samples() {
         if row % 1024 == 0 && context.cancel.is_cancelled() {
             return Err(failure("cancelled while projecting pointings"));
@@ -212,6 +213,7 @@ pub(super) fn pixels(
     observation: &dyn Observation,
     batch: &VisibilityBatch<'_>,
     coordinate: &DirectionCoordinate,
+    direction_col: PointingDirection,
     measures: &Arc<dyn MeasuresProvider>,
     selected_antennas: &[AntennaId],
     selected_fields: &[FieldId],
@@ -233,7 +235,7 @@ pub(super) fn pixels(
     )
     .map_err(failure)?;
     let (pointing, interpolators, max_intervals, _spline_memory) =
-        prepare_pointing(observation, batch, context)?;
+        prepare_pointing(observation, batch, direction_col, context)?;
     let project_one = |row: usize| -> Result<Option<ProjectedRow>, TotalPowerError> {
         let Some(sample) = project_sample_direction(
             row,

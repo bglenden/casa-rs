@@ -319,3 +319,53 @@ fn single_channel_row_band_parallel_matches_single_worker_bit_for_bit() {
         }
     }
 }
+
+#[test]
+fn finish_raw_and_min_weight_match_sdgrid_normalization_contract() {
+    let mut spectra = Spectra::new(vec![Some([10.0, 10.0])], 1);
+    spectra.values.fill(3.0);
+    spectra.weights.fill(2.0);
+    let shape = shape(1);
+    let team = WorkerTeam::new(1).expect("team");
+
+    let mut raw_grid = TotalPowerGrid::new(
+        shape,
+        kernel(),
+        FlagMerge::AnyCorrelation,
+        Reservation::none(),
+    )
+    .expect("raw grid");
+    raw_grid.grid(&spectra.block(), &team).expect("grid");
+    let raw = raw_grid.finish_raw().value;
+
+    let mut norm_grid = TotalPowerGrid::new(
+        shape,
+        kernel(),
+        FlagMerge::AnyCorrelation,
+        Reservation::none(),
+    )
+    .expect("norm grid");
+    norm_grid.grid(&spectra.block(), &team).expect("grid");
+    let max_w = raw.weight.iter().copied().fold(0.0_f32, f32::max);
+    assert!(max_w > 0.0);
+    let threshold = max_w * 0.5;
+    let norm = norm_grid.finish_with_min_weight(threshold).value;
+
+    assert_eq!(raw.weight, norm.weight);
+    let mut above = 0usize;
+    let mut below_positive = 0usize;
+    for ((&r, &w), &n) in raw.image.iter().zip(&raw.weight).zip(&norm.image) {
+        if w > threshold {
+            above += 1;
+            assert!((r - 3.0 * w).abs() < 1.0e-5);
+            assert!((n - 3.0).abs() < 1.0e-5);
+        } else {
+            if w > 0.0 {
+                below_positive += 1;
+                assert!((r - 3.0 * w).abs() < 1.0e-5);
+            }
+            assert_eq!(n, 0.0);
+        }
+    }
+    assert!(above > 0 && below_positive > 0);
+}

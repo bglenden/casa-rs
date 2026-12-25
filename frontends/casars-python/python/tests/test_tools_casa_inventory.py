@@ -116,7 +116,7 @@ IMPLEMENTED["synthesisnormalizer"] = set(casa_signatures("synthesisnormalizer")[
 IMPLEMENTED["synthesisdeconvolver"] = {"done"}
 IMPLEMENTED["synthesisimager"] = {"done", "hpg_enabled"}
 PARTIAL = {
-    "synthesisimager": {"selectdata", "defineimage", "getcsys", "updatenchan", "getimstore", "unlockimages", "getImageName", "apparentsens", "getweightdensity", "setweightdensity", "setweighting", "normalizerinfo", "predictmodel", "makepsf", "makepb", "executemajorcycle"},
+    "synthesisimager": {"selectdata", "setdata", "defineimage", "setimage", "tuneselectdata", "estimatememory", "drygridding", "fillcfcache", "reloadcfcache", "getcsys", "updatenchan", "getimstore", "unlockimages", "getImageName", "apparentsens", "getweightdensity", "setweightdensity", "setweighting", "normalizerinfo", "predictmodel", "makepsf", "makepb", "executemajorcycle", "makeimage", "makesdimage", "makesdpsf"},
     "synthesisdeconvolver": set(casa_signatures("synthesisdeconvolver")["methods"]) - {"done","interactivegui"},
     "iterbotsink": {"pauseforinteraction"},
     "synthesisutils": {"fitPsfBeam", "advisechansel", "checkselectionparams", "checkgridparams", "checkimageparams", "updateimpars",

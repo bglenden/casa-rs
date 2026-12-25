@@ -139,7 +139,11 @@ fn required_support(record: &RecordValue, name: &str, path: &Path) -> Result<u16
         .ok_or_else(|| cache_error(path, format!("{name} must be positive")))
 }
 
-fn required_f64(record: &RecordValue, name: &str, path: &Path) -> Result<f64, AwCatalogError> {
+pub(super) fn required_f64(
+    record: &RecordValue,
+    name: &str,
+    path: &Path,
+) -> Result<f64, AwCatalogError> {
     match record.get(name) {
         Some(Value::Scalar(ScalarValue::Float64(value))) => Ok(*value),
         Some(Value::Scalar(ScalarValue::Float32(value))) => Ok(f64::from(*value)),
@@ -151,7 +155,11 @@ fn required_f64(record: &RecordValue, name: &str, path: &Path) -> Result<f64, Aw
     }
 }
 
-fn required_i32(record: &RecordValue, name: &str, path: &Path) -> Result<i32, AwCatalogError> {
+pub(super) fn required_i32(
+    record: &RecordValue,
+    name: &str,
+    path: &Path,
+) -> Result<i32, AwCatalogError> {
     match record.get(name) {
         Some(Value::Scalar(ScalarValue::Int32(value))) => Ok(*value),
         Some(Value::Scalar(ScalarValue::Int64(value))) => i32::try_from(*value)
@@ -185,6 +193,16 @@ fn read_plane(header: &CellHeader) -> Result<Vec<Complex32>, AwCatalogError> {
         }
     }
     Ok(plane)
+}
+
+/// Read one cell image's pixels and verify that every sample is finite, then
+/// immediately drop the pixel buffer.
+pub(super) fn read_plane_checked(header: &CellHeader) -> Result<(), AwCatalogError> {
+    let plane = read_plane(header)?;
+    if plane.iter().any(|value| !value.is_finite()) {
+        return Err(cache_error(&header.path, "cell pixels must be finite"));
+    }
+    Ok(())
 }
 
 /// Load one group's persisted imaging and weight cells and tile them at
@@ -296,6 +314,27 @@ pub(super) fn dense_cell_padded(
     )
 }
 
+/// Nominal CASA VLA/EVLA band name (`EVLAAperture::getVLABandName`).
+pub(super) fn vla_band_name(telescope: &str, frequency_hz: f64) -> &'static str {
+    if telescope == "VLA" {
+        if (0.9e9..=2.0e9).contains(&frequency_hz) {
+            "VLA_L"
+        } else if (4.5e9..=5.0e9).contains(&frequency_hz) {
+            "VLA_C"
+        } else {
+            ""
+        }
+    } else if (0.9e9..=2.0e9).contains(&frequency_hz) {
+        "EVLA_L"
+    } else if (2.0e9..=4.0e9).contains(&frequency_hz) {
+        "EVLA_S"
+    } else if (4.0e9..=8.0e9).contains(&frequency_hz) {
+        "EVLA_C"
+    } else {
+        ""
+    }
+}
+
 /// The misc info `CFCell::makePersistent` writes.
 pub(super) struct CellMisc<'a> {
     pub(super) sampling: f64,
@@ -306,7 +345,9 @@ pub(super) struct CellMisc<'a> {
     pub(super) conjugate_frequency: f64,
     pub(super) conjugate_mueller: u32,
     pub(super) diameter_m: f64,
-    pub(super) telescope: &'static str,
+    pub(super) telescope: &'a str,
+    pub(super) band_name: &'a str,
+    pub(super) rotationally_symmetric: bool,
     pub(super) legacy_coordinates: Option<(&'a str, &'a SpectralCoordinate)>,
     /// The working sky increment and size the cell was generated on:
     /// private keys (`CasaRsSkyIncrement`, `CasaRsWorkingSize`) the loader
@@ -316,17 +357,11 @@ pub(super) struct CellMisc<'a> {
     pub(super) working_size: usize,
 }
 
-/// Write one generated plane as a CASA cell image (`CFCell::makePersistent`
-/// with `SynthesisUtils::makeFTCoordSys`'s UU/VV coordinate) at `path`.
-/// The image is built under [`STAGING_PREFIX`] beside it and renamed to
-/// `path` only once saved, so `path` names either nothing or a complete
-/// image, whenever the write stops (#739 review).
-pub(super) fn write_cell(
+/// Build an image directory at a private staging sibling and publish it to
+/// `path` atomically, removing the staging directory on any failure.
+pub(super) fn write_staged_dir(
     path: &Path,
-    plane: &NativeAwPlane<'_>,
-    frequency_hz: f64,
-    grid: casa_imaging_model::NativeAwGrid,
-    misc: &CellMisc<'_>,
+    build: impl FnOnce(&Path, &str) -> Result<(), String>,
 ) -> Result<(), AwCatalogError> {
     let write_error = |detail: String| AwCatalogError::Write {
         path: path.to_path_buf(),
@@ -342,16 +377,29 @@ pub(super) fn write_cell(
         std::fs::remove_dir_all(&staging)
             .map_err(|error| write_error(format!("cannot clear a staged image: {error}")))?;
     }
-    build_cell(&staging, &name, plane, frequency_hz, grid, misc).map_err(write_error)?;
+    if let Err(detail) = build(&staging, &name) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(write_error(detail));
+    }
     // A cell being replaced moves aside in one rename, so its name never
     // names a half-removed image either.
     let replaced = path.with_file_name(format!("{STAGING_PREFIX}replaced-{name}"));
+    if replaced.exists() {
+        let _ = std::fs::remove_dir_all(&replaced);
+    }
     if path.exists() {
         std::fs::rename(path, &replaced)
             .map_err(|error| write_error(format!("cannot replace: {error}")))?;
     }
-    std::fs::rename(&staging, path)
-        .map_err(|error| write_error(format!("cannot publish the staged image: {error}")))?;
+    if let Err(error) = std::fs::rename(&staging, path) {
+        if replaced.exists() {
+            let _ = std::fs::rename(&replaced, path);
+        }
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(write_error(format!(
+            "cannot publish the staged image: {error}"
+        )));
+    }
     if replaced.exists() {
         std::fs::remove_dir_all(&replaced)
             .map_err(|error| write_error(format!("cannot remove the replaced image: {error}")))?;
@@ -359,25 +407,58 @@ pub(super) fn write_cell(
     Ok(())
 }
 
-/// Build the cell image of [`write_cell`] at `path`, its misc info naming it
-/// `name`.
+/// Write one generated plane as a CASA cell image (`CFCell::makePersistent`
+/// with `SynthesisUtils::makeFTCoordSys`'s UU/VV coordinate) at `path`.
+/// The image is built under [`STAGING_PREFIX`] beside it and renamed to
+/// `path` only once saved, so `path` names either nothing or a complete
+/// image, whenever the write stops (#739 review).
+pub(super) fn write_cell(
+    path: &Path,
+    plane: &NativeAwPlane<'_>,
+    frequency_hz: f64,
+    grid: casa_imaging_model::NativeAwGrid,
+    misc: &CellMisc<'_>,
+) -> Result<(), AwCatalogError> {
+    write_staged_dir(path, |staging, name| {
+        build_cell(staging, name, Some(plane), frequency_hz, grid, misc)
+    })
+}
+
+/// Write one dry-grid blank `[2, 2, 1, 1]` CASA CF stub (`CFCell::makePersistent`
+/// with empty pixel storage and `Xsupport = Ysupport = grid.size`) at `path`.
+pub(super) fn write_blank_cell(
+    path: &Path,
+    frequency_hz: f64,
+    grid: casa_imaging_model::NativeAwGrid,
+    misc: &CellMisc<'_>,
+) -> Result<(), AwCatalogError> {
+    write_staged_dir(path, |staging, name| {
+        build_cell(staging, name, None, frequency_hz, grid, misc)
+    })
+}
+
+/// Build the cell image of [`write_cell`] or [`write_blank_cell`] at `path`,
+/// its misc info naming it `name`.
 fn build_cell(
     path: &Path,
     name: &str,
-    plane: &NativeAwPlane<'_>,
+    plane: Option<&NativeAwPlane<'_>>,
     frequency_hz: f64,
     grid: casa_imaging_model::NativeAwGrid,
     misc: &CellMisc<'_>,
 ) -> Result<(), String> {
     let write_error = |detail: String| detail;
-    let side = plane.size;
-    // The uv increment of one oversampled pixel over the working field.
-    let increment =
-        1.0 / (grid.size as f64 * grid.sky_increment_rad[1].abs()) / grid.oversampling as f64;
+    let (side, support, ref_pixel) = match plane {
+        Some(plane) => (plane.size, plane.support, (plane.size / 2) as f64),
+        None => (2, grid.size, (grid.size / 2) as f64),
+    };
+    // `SynthesisUtils::makeFTCoordSys`: the uv pixel step is
+    // `1 / (working_size * working_sky_increment) = 1 / (oversampling * sky_nx * sky_cell)`.
     let uv_increment = if misc.legacy_coordinates.is_some() {
         grid.sky_increment_rad
             .map(|cell| 1.0 / (side as f64 * cell))
     } else {
+        let increment = 1.0 / (grid.size as f64 * grid.sky_increment_rad[1].abs());
         [-increment, increment]
     };
     let mut coordinates = CoordinateSystem::new();
@@ -388,7 +469,7 @@ fn build_cell(
             vec!["lambda".to_string(), "lambda".to_string()],
         )
         .with_reference_value(vec![0.0, 0.0])
-        .with_reference_pixel(vec![(side / 2) as f64, (side / 2) as f64])
+        .with_reference_pixel(vec![ref_pixel, ref_pixel])
         .with_increment(uv_increment.to_vec()),
     );
     let first_hand = misc.legacy_coordinates.map_or(misc.mueller == 0, |_| {
@@ -420,20 +501,26 @@ fn build_cell(
     let mut image = PagedImage::<Complex32>::create(vec![side, side, 1, 1], coordinates, path)
         .map_err(|error| write_error(format!("cannot create: {error}")))?;
     let mut pixels = ndarray::ArrayD::<Complex32>::zeros(ndarray::IxDyn(&[side, side, 1, 1]));
-    for y in 0..side {
-        for x in 0..side {
-            pixels[[x, y, 0, 0]] = plane.values[y * side + x];
+    if let Some(plane) = plane {
+        for y in 0..side {
+            for x in 0..side {
+                pixels[[x, y, 0, 0]] = plane.values[y * side + x];
+            }
         }
     }
     image
         .put_slice(&pixels, &[0, 0, 0, 0])
         .map_err(|error| write_error(format!("cannot write pixels: {error}")))?;
     let field = |name: &str, value: ScalarValue| RecordField::new(name, Value::Scalar(value));
+    let band = misc
+        .legacy_coordinates
+        .map_or(misc.band_name, |(band, _)| band);
     image
         .set_misc_info(RecordValue::new(vec![
-            field("Xsupport", ScalarValue::Int32(plane.support as i32)),
-            field("Ysupport", ScalarValue::Int32(plane.support as i32)),
-            field("Sampling", ScalarValue::Float64(misc.sampling)),
+            field("Xsupport", ScalarValue::Int32(support as i32)),
+            field("Ysupport", ScalarValue::Int32(support as i32)),
+            // CASA `CFBuffer::setParams` reads `Sampling` and `Diameter` as `Float`.
+            field("Sampling", ScalarValue::Float32(misc.sampling as f32)),
             field("ParallacticAngle", ScalarValue::Float64(misc.pa_deg)),
             field("MuellerElement", ScalarValue::Int32(misc.mueller as i32)),
             field("WValue", ScalarValue::Float64(misc.w_value)),
@@ -445,12 +532,9 @@ fn build_cell(
                 ScalarValue::Int32(misc.conjugate_mueller as i32),
             ),
             field("TelescopeName", ScalarValue::String(misc.telescope.into())),
-            field(
-                "BandName",
-                ScalarValue::String(misc.legacy_coordinates.map_or("", |(band, _)| band).into()),
-            ),
-            field("Diameter", ScalarValue::Float64(misc.diameter_m)),
-            field("OpCode", ScalarValue::Bool(false)),
+            field("BandName", ScalarValue::String(band.into())),
+            field("Diameter", ScalarValue::Float32(misc.diameter_m as f32)),
+            field("OpCode", ScalarValue::Bool(misc.rotationally_symmetric)),
             field(
                 "CasaRsSkyIncrement",
                 ScalarValue::Float64(misc.sky_increment_rad),

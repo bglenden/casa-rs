@@ -60,7 +60,9 @@ use helpers::{
     resolve_kept_weights, retain_metal_cache, write_pass, writes_initially,
 };
 pub(crate) use separate_psf::{SeparatePsf, form as form_separate_psf};
+mod estimate;
 mod seeding;
+pub(crate) use estimate::estimate_memory;
 type BeamGrid = Option<std::sync::Arc<[casa_imaging_deconvolution::RestoringBeam]>>;
 use crate::restart::ExistingProducts;
 use crate::{AwCatalogDeployment, Awp2Deployment, NativeMinorCycleOutcome, PlaneRows};

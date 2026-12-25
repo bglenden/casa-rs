@@ -443,6 +443,9 @@ pub enum PrepareError {
     /// The MeasurementSet has neither `CORRECTED_DATA` nor `DATA`.
     #[error("MS has neither CORRECTED_DATA nor DATA")]
     NoVisibilityColumn,
+    /// A strict standalone image request named a visibility column absent from the MS.
+    #[error("requested visibility column {0} does not exist")]
+    MissingVisibilityColumn(&'static str),
     /// The ANTENNA table is empty; a primary beam needs dish diameters.
     #[error("a primary-beam response requires ANTENNA dish metadata")]
     NoAntennaDishes,

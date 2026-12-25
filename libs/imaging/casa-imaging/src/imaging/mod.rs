@@ -15,7 +15,9 @@ mod visibility_write;
 
 #[cfg(test)]
 pub(crate) use cycle::plane_bounds;
-pub(crate) use cycle::{Forms, ImagingInputs, MvcCycleSpec, SeparatePsf, form_separate_psf, run};
+pub(crate) use cycle::{
+    Forms, ImagingInputs, MvcCycleSpec, SeparatePsf, estimate_memory, form_separate_psf, run,
+};
 pub(crate) use images::prepare_model;
 pub(crate) use measurement::{
     KernelAdmission, domain_operator, faceted_standard_kernel_set, image_extent, metal_kernel_set,

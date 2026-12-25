@@ -1,6 +1,7 @@
 """Paired raw major-cycle products, before synthesisnormalizer."""
 
 import shutil
+import tarfile
 from pathlib import Path
 
 import numpy as np
@@ -131,6 +132,9 @@ def test_call_order():
         si.setweightdensity,
         si.makepsf,
         si.defineimage,
+        si.setimage,
+        si.tuneselectdata,
+        si.estimatememory,
         si.getimstore,
         si.unlockimages,
     ):
@@ -509,3 +513,457 @@ def test_partition_density_exchange(tmp_path, ms_fixture, mode):
         reference.append((pixels, f2))
     np.testing.assert_array_equal(reference[0][0], reference[1][0])
     assert reference[0][1] == pytest.approx(reference[1][1], rel=1e-5)
+
+
+SD_ARCHIVE = (
+    Path(__file__).resolve().parents[4]
+    / "libs/imaging/casa-imaging/tests/data/tsdimaging_task_inputs.tar.gz"
+)
+
+
+def _unpack_sd_ms(dest: Path) -> str:
+    with tarfile.open(SD_ARCHIVE, "r:gz") as archive:
+        archive.extractall(dest, filter="data")
+    return str(dest / "map.ms")
+
+
+def _add_scaled_columns(vis: str, corrected_scale: float = 2.0, model_scale: float = 0.5) -> None:
+    tb = tools.table()
+    tb.open(vis, nomodify=False)
+    try:
+        data = tb.getcol("DATA")
+        for col, scale in [("CORRECTED_DATA", corrected_scale), ("MODEL_DATA", model_scale)]:
+            if col not in tb.colnames():
+                desc = tb.getcoldesc("DATA")
+                desc["dataManagerGroup"] = f"test_{col}"
+                desc["dataManagerType"] = "StandardStMan"
+                tb.addcols({col: desc})
+            tb.putcol(col, data * scale)
+    finally:
+        tb.close()
+
+
+def _inspect_image(api, path: str) -> dict:
+    ia = api.image()
+    ia.open(path)
+    try:
+        arr = ia.getchunk()
+        mask = ia.getchunk(getmask=True)
+        return {
+            "arr": arr,
+            "mask": mask,
+            "unit": ia.brightnessunit(),
+            "beam": ia.restoringbeam(),
+            "miscinfo": ia.miscinfo(),
+            "csys": ia.coordsys().torecord(),
+        }
+    finally:
+        ia.done()
+
+
+def _assert_science_match(actual: dict, expected: dict, label: str, nrms_limit: float = 0.001):
+    a, b = actual["arr"], expected["arr"]
+    assert a.shape == b.shape, f"{label}: shape {a.shape} != {b.shape}"
+    np.testing.assert_array_equal(np.isfinite(a), np.isfinite(b), err_msg=f"{label}: finiteness")
+    assert np.isfinite(a).all(), f"{label}: non-finite values"
+    np.testing.assert_array_equal(actual["mask"], expected["mask"], err_msg=f"{label}: mask")
+    assert actual["unit"] == expected["unit"], f"{label}: unit {actual['unit']!r} != {expected['unit']!r}"
+    assert bool(actual["beam"]) == bool(expected["beam"]), f"{label}: beam presence"
+    denom = float(np.linalg.norm(b))
+    diff = float(np.linalg.norm(a - b))
+    nrms = diff / denom if denom > 0 else diff
+    assert nrms <= nrms_limit, f"{label}: nRMS {nrms:.6e} > {nrms_limit}"
+
+
+def test_singledish_standalone_and_errors(tmp_path):
+    """Offline standalone verification of makesdimage, makesdpsf, makeimage, flags, and collisions."""
+    vis = _unpack_sd_ms(tmp_path)
+    _add_scaled_columns(vis, corrected_scale=2.0, model_scale=0.5)
+
+    # Call order before selectdata / defineimage.
+    fresh = tools.synthesisimager()
+    for call in (
+        lambda: fresh.makeimage(type="observed", image=str(tmp_path / "nope")),
+        fresh.makesdimage,
+        fresh.makesdpsf,
+    ):
+        with pytest.raises(RuntimeError):
+            call()
+
+    root = tmp_path / "sd"
+    root.mkdir()
+    prefix = str(root / "cube")
+    si = tools.synthesisimager()
+    try:
+        assert (
+            si.selectdata(
+                {
+                    "msname": vis,
+                    "state": "OBSERVE_TARGET#ON_SOURCE",
+                    "datacolumn": "data",
+                    "readonly": True,
+                }
+            )
+            is False
+        )
+        assert (
+            si.defineimage(
+                {
+                    "imagename": prefix,
+                    "imsize": [40, 40],
+                    "cell": ["3arcsec", "3arcsec"],
+                    "phasecenter": "J2000 18h00m00s -23d00m00s",
+                    "stokes": "I",
+                    "specmode": "cube",
+                    "nchan": 3,
+                    "start": 0,
+                    "width": 1,
+                },
+                {
+                    "gridder": "singledish",
+                    "imagename": prefix,
+                    "convfunc": "SF",
+                    "pointingcolumntouse": "direction",
+                    "convertfirst": "never",
+                },
+            )
+            is False
+        )
+        assert si.updatenchan() == 3
+        assert si.makesdimage() is False
+        assert si.makesdpsf() is False
+        assert si.unlockimages() is True
+
+        img = _inspect_image(tools, prefix + ".image")
+        psf = _inspect_image(tools, prefix + ".psf")
+        wgt = _inspect_image(tools, prefix + ".weight")
+        sumwt = _inspect_image(tools, prefix + ".sumwt")
+        assert img["arr"].shape == (40, 40, 1, 3)
+        assert sumwt["arr"].shape == (1, 1, 1, 3)
+        assert img["unit"] == ""
+        assert psf["unit"] == ""
+        assert not img["beam"]
+        assert not psf["beam"]
+        assert sumwt["miscinfo"].get("useweightimage") is True
+        np.testing.assert_array_equal(sumwt["arr"], np.ones((1, 1, 1, 3), dtype=np.float32))
+        np.testing.assert_array_equal(psf["arr"], wgt["arr"])
+
+        # makeimage types: singledish (=2x), singledish-observed (=1x), model (=0.5x), residual (=1.5x), coverage, psf.
+        outs = {}
+        for kind in (
+            "singledish",
+            "singledish-observed",
+            "observed",
+            "corrected",
+            "model",
+            "residual",
+            "coverage",
+            "psf",
+        ):
+            out_path = str(root / f"mi_{kind}")
+            assert si.makeimage(type=kind, image=out_path) is True
+            outs[kind] = _inspect_image(tools, out_path)["arr"]
+
+        norm_obs = np.divide(
+            img["arr"],
+            wgt["arr"],
+            out=np.zeros_like(img["arr"]),
+            where=wgt["arr"] > 0,
+        )
+        np.testing.assert_allclose(outs["singledish-observed"], norm_obs, rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(outs["observed"], norm_obs, rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(outs["singledish"], 2.0 * norm_obs, rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(outs["corrected"], 2.0 * norm_obs, rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(outs["model"], 0.5 * norm_obs, rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(outs["residual"], 1.5 * norm_obs, rtol=1e-6, atol=1e-6)
+        np.testing.assert_array_equal(outs["coverage"], wgt["arr"])
+        np.testing.assert_array_equal(outs["psf"], np.where(wgt["arr"] > 0, 1.0, 0.0))
+
+        # Re-writing an existing compatible target succeeds cleanly.
+        assert si.makeimage(type="observed", image=str(root / "mi_observed")) is True
+
+        # Cross-mode and invalid request errors.
+        with pytest.raises(RuntimeError):
+            si.makepsf()
+        with pytest.raises(RuntimeError):
+            si.makeimage(type="bogus_type", image=str(root / "bad"))
+        with pytest.raises(RuntimeError):
+            si.makeimage(type="observed", image="")
+        with pytest.raises(RuntimeError):
+            si.makeimage(type="observed", image=str(root / "bad"), model=1)
+        with pytest.raises(NotImplementedError, match="2792"):
+            si.makeimage(
+                type="observed",
+                image=str(root / "bad"),
+                compleximage=str(root / "cimg"),
+            )
+        with pytest.raises(NotImplementedError, match="2792"):
+            si.makeimage(type="holography", image=str(root / "bad"))
+
+        # Regular-file collision preserves the file and leaves no staging directories.
+        blocker = root / "blocker"
+        blocker.write_text("preserve", encoding="utf-8")
+        with pytest.raises(RuntimeError):
+            si.makeimage(type="observed", image=str(blocker))
+        assert blocker.read_text(encoding="utf-8") == "preserve"
+        assert not [p for p in root.iterdir() if p.name.startswith(".")]
+    finally:
+        si.done()
+
+    # After done(), calls fail cleanly.
+    with pytest.raises(RuntimeError):
+        si.makesdimage()
+
+    # Missing MODEL_DATA/CORRECTED_DATA: strict model/residual fail with zero leftovers;
+    # singledish falls back to DATA (matching CASA SDGrid::makeImage).
+    vis_data_only = str(shutil.copytree(vis, tmp_path / "map_data_only.ms"))
+    tb = tools.table()
+    tb.open(vis_data_only, nomodify=False)
+    try:
+        drop_cols = [c for c in ("CORRECTED_DATA", "MODEL_DATA") if c in tb.colnames()]
+        if drop_cols:
+            tb.removecols(drop_cols)
+    finally:
+        tb.close()
+    miss_root = tmp_path / "sd_missing"
+    miss_root.mkdir()
+    si_miss = tools.synthesisimager()
+    try:
+        si_miss.selectdata(
+            {
+                "msname": vis_data_only,
+                "state": "OBSERVE_TARGET#ON_SOURCE",
+                "datacolumn": "data",
+                "readonly": True,
+            }
+        )
+        si_miss.defineimage(
+            {
+                "imagename": str(miss_root / "sd"),
+                "imsize": [40, 40],
+                "cell": ["3arcsec", "3arcsec"],
+                "phasecenter": "J2000 18h00m00s -23d00m00s",
+                "stokes": "I",
+                "specmode": "cube",
+                "nchan": 1,
+                "start": 0,
+                "width": 1,
+            },
+            {"gridder": "singledish", "imagename": str(miss_root / "sd"), "convfunc": "SF"},
+        )
+        for strict_kind in ("model", "residual"):
+            out_bad = miss_root / f"out_{strict_kind}"
+            with pytest.raises(RuntimeError):
+                si_miss.makeimage(type=strict_kind, image=str(out_bad))
+            assert not out_bad.exists()
+        assert not [p for p in miss_root.iterdir() if p.name.startswith(".")]
+        assert si_miss.makeimage(type="singledish", image=str(miss_root / "out_sd")) is True
+    finally:
+        si_miss.done()
+
+
+@pytest.mark.parametrize(
+    "gridder,extra,specmode,nchan,weighting",
+    [
+        ("standard", {}, "mfs", 1, "natural"),
+        ("standard", {}, "mfs", 1, "briggs"),
+        ("standard", {}, "cube", 4, "natural"),
+        ("standard", {}, "cube", 4, "briggs"),
+        ("wproject", {"wprojplanes": 4}, "mfs", 1, "natural"),
+        ("mosaic", {}, "mfs", 1, "natural"),
+    ],
+)
+def test_makeimage_interferometer_parity(
+    tmp_path, ms_fixture, gridder, extra, specmode, nchan, weighting
+):
+    """Paired interferometer makeimage parity against CASA 6.7.6.14 across types and gridders."""
+    casa = pytest.importorskip("casatools")
+    vis = str(shutil.copytree(ms_fixture, tmp_path / "ngc5921.ms"))
+    _add_scaled_columns(vis, corrected_scale=2.0, model_scale=0.5)
+
+    # Flag every 7th row (both FLAG and FLAG_ROW) to verify flag handling matches CASA.
+    tb = tools.table()
+    tb.open(vis, nomodify=False)
+    try:
+        flag = tb.getcol("FLAG")
+        flag[:, :, ::7] = True
+        tb.putcol("FLAG", flag)
+        flag_row = tb.getcol("FLAG_ROW")
+        flag_row[::7] = True
+        tb.putcol("FLAG_ROW", flag_row)
+    finally:
+        tb.close()
+
+    imtypes = (
+        ("observed", "corrected", "model", "residual", "psf")
+        if gridder == "standard"
+        else ("observed", "psf")
+    )
+    results = {}
+    for label, api in (("casa", casa), ("native", tools)):
+        root = tmp_path / label
+        root.mkdir()
+        prefix = str(root / "base")
+        si = api.synthesisimager()
+        try:
+            si.selectdata(
+                {
+                    "msname": vis,
+                    "field": "0",
+                    "spw": "0:3~6",
+                    "datacolumn": "data",
+                    "readonly": True,
+                }
+            )
+            si.defineimage(
+                {
+                    "imagename": prefix,
+                    "imsize": [32, 32],
+                    "cell": ["10arcsec", "10arcsec"],
+                    "phasecenter": "",
+                    "stokes": "I",
+                    "specmode": specmode,
+                    "nchan": nchan,
+                },
+                {"gridder": gridder, "imagename": prefix, **extra},
+            )
+            si.setweighting(type=weighting)
+            results[label] = {}
+            for kind in imtypes:
+                out = str(root / f"out_{kind}")
+                assert si.makeimage(type=kind, image=out) is True
+                # Verify CASA can reopen both its own and native products.
+                results[label][kind] = _inspect_image(casa, out)
+        finally:
+            si.done()
+
+    for kind in imtypes:
+        _assert_science_match(
+            results["native"][kind],
+            results["casa"][kind],
+            f"{gridder}/{specmode}/{weighting}/{kind}",
+        )
+
+
+@pytest.mark.parametrize("convfunc", ["BOX", "SF", "GAUSS", "GJINC", "PB"])
+def test_singledish_parity_against_casa(tmp_path, convfunc):
+    """Paired single-dish makesdimage, makesdpsf, and 1-channel makeimage parity vs CASA 6.7.6.14."""
+    casa = pytest.importorskip("casatools")
+    vis = _unpack_sd_ms(tmp_path)
+
+    # Flag every 11th row (both FLAG and FLAG_ROW) so flag exclusion is verified end-to-end.
+    tb = tools.table()
+    tb.open(vis, nomodify=False)
+    try:
+        flag = tb.getcol("FLAG")
+        flag[:, :, ::11] = True
+        tb.putcol("FLAG", flag)
+        flag_row = tb.getcol("FLAG_ROW")
+        flag_row[::11] = True
+        tb.putcol("FLAG_ROW", flag_row)
+    finally:
+        tb.close()
+
+    cube_out = {}
+    for label, api in (("casa", casa), ("native", tools)):
+        root = tmp_path / f"cube_{label}"
+        root.mkdir()
+        prefix = str(root / "sd")
+        si = api.synthesisimager()
+        try:
+            si.selectdata(
+                {
+                    "msname": vis,
+                    "state": "OBSERVE_TARGET#ON_SOURCE",
+                    "datacolumn": "data",
+                    "readonly": True,
+                }
+            )
+            si.defineimage(
+                {
+                    "imagename": prefix,
+                    "imsize": [40, 40],
+                    "cell": ["3arcsec", "3arcsec"],
+                    "phasecenter": "J2000 18h00m00s -23d00m00s",
+                    "stokes": "I",
+                    "specmode": "cube",
+                    "nchan": 3,
+                    "start": 0,
+                    "width": 1,
+                },
+                {
+                    "gridder": "singledish",
+                    "imagename": prefix,
+                    "convfunc": convfunc,
+                    "pointingcolumntouse": "direction",
+                    "convertfirst": "never",
+                },
+            )
+            assert si.makesdimage() is False
+            assert si.makesdpsf() is False
+            si.unlockimages()
+            cube_out[label] = {
+                suffix: _inspect_image(casa, f"{prefix}.{suffix}")
+                for suffix in ("image", "psf", "weight", "sumwt")
+            }
+        finally:
+            si.done()
+
+    for suffix in ("image", "psf", "weight", "sumwt"):
+        _assert_science_match(
+            cube_out["native"][suffix],
+            cube_out["casa"][suffix],
+            f"sd/{convfunc}/{suffix}",
+        )
+    assert cube_out["native"]["sumwt"]["miscinfo"].get("useweightimage") is True
+
+    # 1-channel makeimage comparison (avoids CASA 6.7.6.14's CubeMakeImageAlgorithm UserLocking bug).
+    if convfunc == "SF":
+        mi_out = {}
+        for label, api in (("casa", casa), ("native", tools)):
+            root = tmp_path / f"mi_{label}"
+            root.mkdir()
+            prefix = str(root / "sd1")
+            si = api.synthesisimager()
+            try:
+                si.selectdata(
+                    {
+                        "msname": vis,
+                        "state": "OBSERVE_TARGET#ON_SOURCE",
+                        "datacolumn": "data",
+                        "readonly": True,
+                    }
+                )
+                si.defineimage(
+                    {
+                        "imagename": prefix,
+                        "imsize": [40, 40],
+                        "cell": ["3arcsec", "3arcsec"],
+                        "phasecenter": "J2000 18h00m00s -23d00m00s",
+                        "stokes": "I",
+                        "specmode": "cube",
+                        "nchan": 1,
+                        "start": 0,
+                        "width": 1,
+                    },
+                    {
+                        "gridder": "singledish",
+                        "imagename": prefix,
+                        "convfunc": "SF",
+                        "pointingcolumntouse": "direction",
+                        "convertfirst": "never",
+                    },
+                )
+                mi_out[label] = {}
+                for kind in ("singledish", "singledish-observed", "coverage", "psf", "observed"):
+                    out = str(root / f"mi_{kind}")
+                    assert si.makeimage(type=kind, image=out) is True
+                    mi_out[label][kind] = _inspect_image(casa, out)
+            finally:
+                si.done()
+        for kind in ("singledish", "singledish-observed", "coverage", "psf", "observed"):
+            _assert_science_match(
+                mi_out["native"][kind],
+                mi_out["casa"][kind],
+                f"sd-1ch/makeimage/{kind}",
+            )

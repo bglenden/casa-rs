@@ -32,10 +32,12 @@ SCOPE = {
     "msuvbinner": "Import from `casars.tools.msuvbinner`. Selection excludes baseline, scan and UV range.",
     "iterbotsink": "Headless iteration control. Pause is limited to the idle state.",
     "synthesisimager": (
-        "Single field, standard Stokes I grid, natural, uniform or Briggs weighting. "
-        "Use `selectdata` and `defineimage` records. Continuum density exchange uses one untapered grid. "
-        f"See [setup and estimates]({ISSUES}/2791), [standalone imaging]({ISSUES}/2792) "
-        f"and [convolution functions]({ISSUES}/2793)."
+        "Single field, standard, W-projection, mosaic, single-dish and AW-projection "
+        "(`awproject`, `I`/`RR`/`LL`/`V`) gridders (`selectdata`/`setdata`, "
+        "`defineimage`/`setimage`, `tuneselectdata`, `estimatememory`); natural, uniform or "
+        "Briggs weighting; standalone `makeimage`, `makesdimage` and `makesdpsf`; "
+        "CASA-compatible CF caches via `drygridding`, `fillcfcache` and `reloadcfcache`. "
+        "Continuum density exchange uses one untapered grid. No MPI or HPG."
     ),
     "synthesisnormalizer": (
         "Single-term, multi-term (`mtmfs`), faceted, cube, and multi-map/tapered/Briggs density normalization on matching grids. "

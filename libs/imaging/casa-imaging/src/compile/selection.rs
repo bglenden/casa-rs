@@ -654,12 +654,35 @@ pub(super) fn visibility_column(
     })
 }
 
+/// Resolve the visibility column, requiring an exact match when `strict` is set.
+pub(super) fn resolve_visibility_column(
+    holds: impl Fn(OwnerVisibilityColumn) -> bool,
+    requested: Option<DataColumn>,
+    strict: Option<OwnerVisibilityColumn>,
+) -> Result<OwnerVisibilityColumn, PrepareError> {
+    if let Some(column) = strict {
+        if holds(column) {
+            return Ok(column);
+        }
+        let name = match column {
+            OwnerVisibilityColumn::Data => "DATA",
+            OwnerVisibilityColumn::CorrectedData => "CORRECTED_DATA",
+            OwnerVisibilityColumn::ModelData => "MODEL_DATA",
+            OwnerVisibilityColumn::FloatData => "FLOAT_DATA",
+        };
+        return Err(PrepareError::MissingVisibilityColumn(name));
+    }
+    visibility_column(holds, requested)
+}
+
 /// The data group holding `visibility` in both stores: `base` for the data
-/// (MSv2 `DATA`, MSv4 `VISIBILITY`), `corrected` for the corrected data.
+/// (MSv2 `DATA`, MSv4 `VISIBILITY`), `corrected` for the corrected data,
+/// `model` for the model data.
 pub(super) fn data_group(visibility: OwnerVisibilityColumn) -> &'static str {
     match visibility {
         OwnerVisibilityColumn::Data => "base",
         OwnerVisibilityColumn::CorrectedData => "corrected",
+        OwnerVisibilityColumn::ModelData => "model",
         OwnerVisibilityColumn::FloatData => "float",
     }
 }
@@ -679,6 +702,7 @@ pub(super) fn holds(
             let column = match visibility {
                 OwnerVisibilityColumn::Data => VisibilityDataColumn::Data,
                 OwnerVisibilityColumn::CorrectedData => VisibilityDataColumn::CorrectedData,
+                OwnerVisibilityColumn::ModelData => VisibilityDataColumn::ModelData,
                 OwnerVisibilityColumn::FloatData => return false,
             };
             observation.measurement_set().data_column(column).is_ok()

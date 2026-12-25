@@ -110,13 +110,25 @@ See [#2755](https://github.com/bglenden/casa-rs/issues/2755).
 ### Modular imaging
 
 `synthesisimager` currently accepts a single selected MS field with a
-standard Stokes I grid, natural, uniform or Briggs weighting, and an
-explicit output channel count. Set `phasecenter=""` to use the selected
-field. For continuum imaging, normalize the raw PSF and residual with
-`synthesisnormalizer`. Cubes require `normalizerinfo` and are normalized
-during the major pass. Each operation runs the shared imaging application
-in a private temporary directory and publishes only the requested products.
-This recomputes the gridding pass for separate PSF, PB and residual calls.
+standard Stokes I grid or an AW-projection (`awproject`, `awprojectft`, `awp`;
+Stokes `I`, `RR`, `LL` or `V`) grid, natural, uniform or Briggs weighting, and
+an explicit output channel count. Set `phasecenter=""` to use the selected
+field. For continuum imaging, normalize the raw PSF, weight (for AW) and
+residual with `synthesisnormalizer`. Cubes require `normalizerinfo` and are
+normalized during the major pass. Each operation runs the shared imaging
+application in a private temporary directory and publishes only the requested
+products. This recomputes the gridding pass for separate PSF, PB and residual
+calls.
+
+For AW-projection grids, `drygridding()` writes CASA-compatible `uvgrid.im`
+and blank `[2, 2, 1, 1]` `CFS_*`/`WTCFS_*` stubs into `cfcache`; `fillcfcache()`
+fills only the requested entries atomically while preserving unrelated entries;
+and `reloadcfcache()` validates every paired cell, coordinate geometry, PA
+coverage and pixel finiteness before retaining only an O(1) summary
+(zero pixel buffers or file locks between calls). For standard grids,
+`drygridding()`, `fillcfcache(..., ftmname='standard', ...)` and
+`reloadcfcache()` are no-ops. HPG (`awphpg`) and MPI are unsupported.
+See [#2793](https://github.com/bglenden/casa-rs/issues/2793).
 
 For continuum imaging, `apparentsens()` makes the PSF and returns the
 effective and relative sensitivity. Uniform and Briggs weighting can
@@ -144,10 +156,24 @@ For continuum or cube prediction, select a writable copy with
 `readonly=False, usescratch=True` and provide a matching, unmasked
 `.model`. Both `predictmodel()` and a final major cycle can update the
 selected `MODEL_DATA` cells. Cubes share a single density plane across
-channels. Per-channel density, virtual models, cube sensitivity and
-additional gridders are outside the supported profile. On this local
-backend `hpg_enabled()` returns false. The method inventory lists
-`inithpg`, `initmpi` and `releasempi` as unsupported. See [#2751](https://github.com/bglenden/casa-rs/issues/2751).
+channels. Per-channel density, virtual models and cube sensitivity are
+outside the supported profile.
+
+For standalone image formation without modular CLEAN side products,
+`makeimage(type=..., image=...)` supports `observed`, `corrected`,
+`model`, `residual` and `psf` across `standard`, `wproject` and `mosaic`
+Stokes I grids (continuum and spectral cubes). Single-dish grids
+(`gridder="singledish"` / `"sd"` with `BOX`, `SF`, `GAUSS`, `GJINC` or
+`PB` kernels) support `makesdimage()` (unnormalized `.image`, `.weight`
+and `.sumwt`), `makesdpsf()` (`.psf`, `.weight` and `.sumwt`) and
+`makeimage()` (`singledish`, `singledish-observed`, `coverage`, `psf`,
+`observed`, `corrected`, `model` and `residual`). Persisted `compleximage`
+output, `holography`, `clipminmax=True` and pointing columns other than
+`DIRECTION`/`TARGET` are refused explicitly ([#2792](https://github.com/bglenden/casa-rs/issues/2792)).
+On this local backend `hpg_enabled()` returns false. The method inventory
+lists `inithpg`, `initmpi` and `releasempi` as unsupported. See
+[#2751](https://github.com/bglenden/casa-rs/issues/2751) and
+[#2792](https://github.com/bglenden/casa-rs/issues/2792).
 
 [Run a modular CLEAN cycle](examples/synthesis_cycle.py) with the
 `unittest/vishead/ngc5921.ms` CASA test fixture. The example creates a

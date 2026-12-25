@@ -1,14 +1,22 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! CASA synthesisimager over the compiled Rust imaging application.
+mod parse;
 pub(crate) mod surface;
 use super::{synthesisimstore::PySynthesisImStore, table::casa_record};
 use crate::convert::{Variant, value::CasaValue};
-use casa_imaging::synthesis_imager::{Imager, Product};
+use casa_imaging::synthesis_imager::{Imager, ImagerError, Product, SetDataInput, SetImageInput};
 use pyo3::{
     exceptions::{PyNotImplementedError, PyRuntimeError},
     prelude::*,
     types::{PyDict, PyTuple},
 };
+
+fn map_imager_err(error: ImagerError) -> PyErr {
+    match error {
+        ImagerError::Runtime(msg) => PyRuntimeError::new_err(msg),
+        ImagerError::Unsupported(msg) => PyNotImplementedError::new_err(msg),
+    }
+}
 
 #[pyclass(name = "synthesisimager", module = "casars.tools")]
 pub(crate) struct PySynthesisImager(Imager);
@@ -155,38 +163,53 @@ impl PySynthesisImager {
             .map_err(PyRuntimeError::new_err)?;
         CasaValue::parameter_record(&result).into_python(py)
     }
-    #[pyo3(name="drygridding", signature=(*args,**kwargs),text_signature="($self, cflist=[''])")]
-    fn drygridding(
-        &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.drygridding is not supported (#2751)",
-        ))
+    #[pyo3(signature=(cflist=None),text_signature="($self, cflist=[''])")]
+    fn drygridding(&mut self, py: Python<'_>, cflist: Option<&Bound<'_, PyAny>>) -> PyResult<bool> {
+        let list = string_list(cflist)?;
+        py.detach(|| self.0.dry_gridding(&list))
+            .map_err(PyRuntimeError::new_err)?;
+        Ok(false)
     }
-    #[pyo3(name="estimatememory", signature=(*args,**kwargs),text_signature="($self)")]
-    fn estimatememory(
-        &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.estimatememory is not supported (#2751)",
-        ))
+    fn estimatememory(&self, py: Python<'_>) -> PyResult<i64> {
+        let estimate = py
+            .detach(|| self.0.estimate_memory())
+            .map_err(PyRuntimeError::new_err)?;
+        Ok(estimate.kib())
     }
-    #[pyo3(name="fillcfcache", signature=(*args,**kwargs),text_signature="($self, cflist=[''], ftmname='', cfcpath='', pstermon=False, atermon=True, conjbeams=False)")]
+    #[pyo3(
+        signature=(cflist=None, ftmname="", cfcpath="", pstermon=false, atermon=true, conjbeams=false),
+        text_signature="($self, cflist=[''], ftmname='', cfcpath='', pstermon=False, atermon=True, conjbeams=False)"
+    )]
+    #[allow(clippy::too_many_arguments)]
     fn fillcfcache(
         &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.fillcfcache is not supported (#2751)",
-        ))
+        py: Python<'_>,
+        cflist: Option<&Bound<'_, PyAny>>,
+        ftmname: &str,
+        cfcpath: &str,
+        pstermon: bool,
+        atermon: bool,
+        conjbeams: bool,
+    ) -> PyResult<bool> {
+        let list = string_list(cflist)?;
+        let surface = if atermon {
+            casa_measures::discover_vla_surface_file()
+        } else {
+            None
+        };
+        py.detach(|| {
+            Imager::fill_cf_cache(
+                &list,
+                ftmname,
+                cfcpath,
+                pstermon,
+                atermon,
+                conjbeams,
+                surface.as_deref(),
+            )
+        })
+        .map_err(PyRuntimeError::new_err)?;
+        Ok(false)
     }
     fn getweightdensity(&self, py: Python<'_>) -> PyResult<String> {
         py.detach(|| self.0.get_density())
@@ -214,38 +237,23 @@ impl PySynthesisImager {
             "synthesisimager.initmpi is not supported (#2751)",
         ))
     }
-    #[pyo3(name="makeimage", signature=(*args,**kwargs),text_signature="($self, type='observed', image='', compleximage='', model=0)")]
+    #[pyo3(signature=(r#type="observed", image="", compleximage="", model=0), text_signature="($self, type='observed', image='', compleximage='', model=0)")]
     fn makeimage(
         &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.makeimage is not supported (#2751)",
-        ))
+        py: Python<'_>,
+        r#type: &str,
+        image: &str,
+        compleximage: &str,
+        model: i32,
+    ) -> PyResult<bool> {
+        py.detach(|| self.0.make_image(r#type, image, compleximage, model))
+            .map_err(map_imager_err)
     }
-    #[pyo3(name="makesdimage", signature=(*args,**kwargs),text_signature="($self)")]
-    fn makesdimage(
-        &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.makesdimage is not supported (#2751)",
-        ))
+    fn makesdimage(&self, py: Python<'_>) -> PyResult<bool> {
+        py.detach(|| self.0.make_sd_image()).map_err(map_imager_err)
     }
-    #[pyo3(name="makesdpsf", signature=(*args,**kwargs),text_signature="($self)")]
-    fn makesdpsf(
-        &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.makesdpsf is not supported (#2751)",
-        ))
+    fn makesdpsf(&self, py: Python<'_>) -> PyResult<bool> {
+        py.detach(|| self.0.make_sd_psf()).map_err(map_imager_err)
     }
     #[pyo3(signature=(normpars=None),text_signature="($self, normpars={})")]
     fn normalizerinfo(
@@ -274,38 +282,152 @@ impl PySynthesisImager {
             "synthesisimager.releasempi is not supported (#2751)",
         ))
     }
-    #[pyo3(name="reloadcfcache", signature=(*args,**kwargs),text_signature="($self)")]
-    fn reloadcfcache(
-        &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.reloadcfcache is not supported (#2751)",
-        ))
+    #[pyo3(signature=(),text_signature="($self)")]
+    fn reloadcfcache(&mut self, py: Python<'_>) -> PyResult<bool> {
+        py.detach(|| self.0.reload_cf_cache())
+            .map_err(PyRuntimeError::new_err)?;
+        Ok(false)
     }
-    #[pyo3(name="setdata", signature=(*args,**kwargs),text_signature="($self, msname='', spw='', freqbeg='', freqend='', freqframe='LSRK', field='', antenna='', timestr='', scan='', obs='', state='', uvdist='', taql='', usescratch=False, readonly=False, incrmodel=False)")]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(
+        signature=(msname="",spw="",freqbeg="",freqend="",freqframe="LSRK",field="",antenna="",timestr="",scan="",obs="",state="",uvdist="",taql="",usescratch=false,readonly=false,incrmodel=false),
+        text_signature="($self, msname='', spw='', freqbeg='', freqend='', freqframe='LSRK', field='', antenna='', timestr='', scan='', obs='', state='', uvdist='', taql='', usescratch=False, readonly=False, incrmodel=False)"
+    )]
     fn setdata(
-        &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.setdata is not supported (#2751)",
-        ))
+        &mut self,
+        py: Python<'_>,
+        msname: &str,
+        spw: &str,
+        freqbeg: &str,
+        freqend: &str,
+        freqframe: &str,
+        field: &str,
+        antenna: &str,
+        timestr: &str,
+        scan: &str,
+        obs: &str,
+        state: &str,
+        uvdist: &str,
+        taql: &str,
+        usescratch: bool,
+        readonly: bool,
+        incrmodel: bool,
+    ) -> PyResult<bool> {
+        let input = SetDataInput {
+            msname: msname.to_string(),
+            spw: spw.to_string(),
+            freqbeg: freqbeg.to_string(),
+            freqend: freqend.to_string(),
+            freqframe: freqframe.to_string(),
+            field: field.to_string(),
+            antenna: antenna.to_string(),
+            timestr: timestr.to_string(),
+            scan: scan.to_string(),
+            obs: obs.to_string(),
+            state: state.to_string(),
+            uvdist: uvdist.to_string(),
+            taql: taql.to_string(),
+            usescratch,
+            readonly,
+            incrmodel,
+        };
+        py.detach(|| self.0.set_data(input))
+            .map_err(PyRuntimeError::new_err)?;
+        Ok(true)
     }
-    #[pyo3(name="setimage", signature=(*args,**kwargs),text_signature="($self, imagename='', nx=128, ny=-1, cellx=[], celly=[], stokes='I', phasecenter=[], nchan=-1, freqstart=[], freqstep=[], restfreq=[], facets=1, ftmachine='gridft', ntaylorterms=1, reffreq=[], projection='SIN', distance=[], freqframe='LSRK', tracksource=False, trackdir=[], overwrite=True, padding=1.0, useautocorr=False, usedoubleprec=True, wprojplanes=1, convfunc='SF', startmodel='', aterm=True, psterm=True, mterm=False, wbawp=True, cfcache='', usepointing=False, pointingoffsetsigdev=[], dopbcorr=True, conjbeams=False, computepastep=360.0, rotatepastep=5.0)")]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(
+        signature=(imagename="",nx=128,ny=-1,cellx=None,celly=None,stokes="I",phasecenter=None,nchan=-1,freqstart=None,freqstep=None,restfreq=None,facets=1,ftmachine="gridft",ntaylorterms=1,reffreq=None,projection="SIN",distance=None,freqframe="LSRK",tracksource=false,trackdir=None,overwrite=true,padding=1.0,useautocorr=false,usedoubleprec=true,wprojplanes=1,convfunc="SF",startmodel="",aterm=true,psterm=true,mterm=false,wbawp=true,cfcache="",usepointing=false,pointingoffsetsigdev=None,dopbcorr=true,conjbeams=false,computepastep=360.0,rotatepastep=5.0),
+        text_signature="($self, imagename='', nx=128, ny=-1, cellx=[], celly=[], stokes='I', phasecenter=[], nchan=-1, freqstart=[], freqstep=[], restfreq=[], facets=1, ftmachine='gridft', ntaylorterms=1, reffreq=[], projection='SIN', distance=[], freqframe='LSRK', tracksource=False, trackdir=[], overwrite=True, padding=1.0, useautocorr=False, usedoubleprec=True, wprojplanes=1, convfunc='SF', startmodel='', aterm=True, psterm=True, mterm=False, wbawp=True, cfcache='', usepointing=False, pointingoffsetsigdev=[], dopbcorr=True, conjbeams=False, computepastep=360.0, rotatepastep=5.0)"
+    )]
     fn setimage(
-        &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.setimage is not supported (#2751)",
-        ))
+        &mut self,
+        py: Python<'_>,
+        imagename: &str,
+        nx: i32,
+        ny: i32,
+        cellx: Option<Variant>,
+        celly: Option<Variant>,
+        stokes: &str,
+        phasecenter: Option<Variant>,
+        nchan: i32,
+        freqstart: Option<Variant>,
+        freqstep: Option<Variant>,
+        restfreq: Option<Variant>,
+        facets: i32,
+        ftmachine: &str,
+        ntaylorterms: i32,
+        reffreq: Option<Variant>,
+        projection: &str,
+        distance: Option<Variant>,
+        freqframe: &str,
+        tracksource: bool,
+        trackdir: Option<Variant>,
+        overwrite: bool,
+        padding: f32,
+        useautocorr: bool,
+        usedoubleprec: bool,
+        wprojplanes: i32,
+        convfunc: &str,
+        startmodel: &str,
+        aterm: bool,
+        psterm: bool,
+        mterm: bool,
+        wbawp: bool,
+        cfcache: &str,
+        usepointing: bool,
+        pointingoffsetsigdev: Option<Variant>,
+        dopbcorr: bool,
+        conjbeams: bool,
+        computepastep: f32,
+        rotatepastep: f32,
+    ) -> PyResult<bool> {
+        let input = SetImageInput {
+            imagename: imagename.to_string(),
+            nx,
+            ny,
+            cellx: parse::parse_cell(cellx.as_ref(), true)?,
+            celly: parse::parse_cell(celly.as_ref(), false)?,
+            stokes: stokes.to_string(),
+            phasecenter: parse::parse_phasecenter(py, phasecenter.as_ref())?,
+            nchan,
+            freqstart: parse::parse_spectral_axis(freqstart.as_ref(), "freqstart")?,
+            freqstep: parse::parse_spectral_axis(freqstep.as_ref(), "freqstep")?,
+            restfreq: parse::parse_restfreq(restfreq.as_ref())?,
+            facets,
+            ftmachine: ftmachine.to_string(),
+            ntaylorterms,
+            reffreq: parse::parse_optional_quantity(reffreq.as_ref(), "Hz", "reffreq")?,
+            projection: projection.to_string(),
+            distance: parse::parse_optional_quantity(distance.as_ref(), "m", "distance")?,
+            freqframe: freqframe.to_string(),
+            tracksource,
+            trackdir: parse::parse_trackdir(py, trackdir.as_ref())?,
+            overwrite,
+            padding,
+            useautocorr,
+            usedoubleprec,
+            wprojplanes,
+            convfunc: convfunc.to_string(),
+            startmodel: startmodel.to_string(),
+            aterm,
+            psterm,
+            mterm,
+            wbawp,
+            cfcache: cfcache.to_string(),
+            usepointing,
+            pointingoffsetsigdev: parse::parse_floats(
+                pointingoffsetsigdev.as_ref(),
+                "pointingoffsetsigdev",
+            )?,
+            dopbcorr,
+            conjbeams,
+            computepastep,
+            rotatepastep,
+        };
+        py.detach(|| self.0.set_image(input))
+            .map_err(PyRuntimeError::new_err)?;
+        Ok(true)
     }
     #[pyo3(signature=(r#type=""))]
     fn setweightdensity(&mut self, py: Python<'_>, r#type: &str) -> PyResult<bool> {
@@ -313,15 +435,25 @@ impl PySynthesisImager {
             .map_err(PyRuntimeError::new_err)?;
         Ok(false)
     }
-    #[pyo3(name="tuneselectdata", signature=(*args,**kwargs),text_signature="($self)")]
-    fn tuneselectdata(
-        &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.tuneselectdata is not supported (#2751)",
-        ))
+    fn tuneselectdata(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let record = py
+            .detach(|| self.0.tune_select_data())
+            .map_err(PyRuntimeError::new_err)?;
+        CasaValue::parameter_record(&record).into_python(py)
     }
+}
+
+fn string_list(value: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<String>> {
+    let Some(value) = value else {
+        return Ok(vec![String::new()]);
+    };
+    if let Ok(single) = value.extract::<String>() {
+        return Ok(vec![single]);
+    }
+    let iter = value.try_iter()?;
+    let mut out = Vec::new();
+    for item in iter {
+        out.push(item?.extract::<String>()?);
+    }
+    Ok(out)
 }

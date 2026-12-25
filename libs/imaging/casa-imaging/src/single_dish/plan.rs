@@ -16,7 +16,7 @@ use casa_imaging_singledish::{FlagMerge, GridFunction, GridShape, KernelTable, T
 use casa_numerics::PrimaryBeam;
 use casa_observation::{Catalogue, FieldId, Observation, PartitionId, ScanId, WindowId};
 
-pub(super) fn selected_partitions(
+pub(crate) fn selected_partitions(
     catalogue: &Catalogue,
     intent: &str,
     windows: &[WindowId],
