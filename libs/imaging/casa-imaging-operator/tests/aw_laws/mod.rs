@@ -8,6 +8,7 @@
 
 #[allow(unused_imports)]
 use crate::common;
+mod fft_threading;
 mod pointing_origin;
 
 use casa_core::Correlation;

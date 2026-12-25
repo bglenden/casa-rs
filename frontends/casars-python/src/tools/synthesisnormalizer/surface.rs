@@ -7,11 +7,11 @@ use crate::tools::surface::{
 const METHODS: &[Method] = &[
     Method {
         mutating: true,
-        ..method("dividemodelbyweight", &[], R::Bool, S::Partial)
+        ..method("dividemodelbyweight", &[], R::Bool, S::Implemented)
     },
     Method {
         mutating: true,
-        ..method("dividepsfbyweight", &[], R::Bool, S::Partial)
+        ..method("dividepsfbyweight", &[], R::Bool, S::Implemented)
     },
     Method {
         mutating: true,
@@ -19,12 +19,12 @@ const METHODS: &[Method] = &[
             "divideresidualbyweight",
             &[param("singledish", K::Bool, D::Bool(false))],
             R::Bool,
-            S::Partial,
+            S::Implemented,
         )
     },
     Method {
         mutating: true,
-        ..method("divideweightbysumwt", &[], R::Bool, S::Partial)
+        ..method("divideweightbysumwt", &[], R::Bool, S::Implemented)
     },
     Method {
         mutating: true,
@@ -32,15 +32,15 @@ const METHODS: &[Method] = &[
     },
     Method {
         mutating: true,
-        ..method("gatherpsfweight", &[], R::Bool, S::Partial)
+        ..method("gatherpsfweight", &[], R::Bool, S::Implemented)
     },
     Method {
         mutating: true,
-        ..method("gatherresidual", &[], R::Bool, S::Partial)
+        ..method("gatherresidual", &[], R::Bool, S::Implemented)
     },
     Method {
         mutating: true,
-        ..method("gatherweightdensity", &[], R::Bool, S::Partial)
+        ..method("gatherweightdensity", &[], R::Bool, S::Implemented)
     },
     Method {
         mutating: true,
@@ -48,23 +48,23 @@ const METHODS: &[Method] = &[
     },
     Method {
         mutating: true,
-        ..method("makepsfbeamset", &[], R::Bool, S::Partial)
+        ..method("makepsfbeamset", &[], R::Bool, S::Implemented)
     },
     Method {
         mutating: true,
-        ..method("multiplymodelbyweight", &[], R::Bool, S::Partial)
+        ..method("multiplymodelbyweight", &[], R::Bool, S::Implemented)
     },
     Method {
         mutating: true,
-        ..method("normalizeprimarybeam", &[], R::Bool, S::Partial)
+        ..method("normalizeprimarybeam", &[], R::Bool, S::Implemented)
     },
     Method {
         mutating: true,
-        ..method("scattermodel", &[], R::Bool, S::Partial)
+        ..method("scattermodel", &[], R::Bool, S::Implemented)
     },
     Method {
         mutating: true,
-        ..method("scatterweightdensity", &[], R::Text, S::Partial)
+        ..method("scatterweightdensity", &[], R::Text, S::Implemented)
     },
     Method {
         mutating: true,
@@ -81,7 +81,7 @@ const METHODS: &[Method] = &[
             "setupnormalizer",
             &[param("normpars", K::Record, D::EmptyRecord)],
             R::Bool,
-            S::Partial,
+            S::Implemented,
         )
     },
     Method {

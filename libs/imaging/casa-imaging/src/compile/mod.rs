@@ -1156,12 +1156,16 @@ impl AwPlan {
         self,
         admission: (&crate::HostResources, &crate::ResourcePolicy),
     ) -> Result<AwCatalogDeployment, PrepareError> {
-        let (lock, generation_workers) = match &self.native {
+        let (lock, generation_workers, generation_fft_threads) = match &self.native {
             Some((policy, input)) => {
-                let (lock, workers) = self.bring_native(*policy, input, admission)?;
-                (Some(Arc::new(lock)), workers)
+                let (lock, threading) = self.bring_native(*policy, input, admission)?;
+                let (workers, fft_threads) = match threading {
+                    Some((workers, fft_threads)) => (Some(workers), Some(fft_threads)),
+                    None => (None, None),
+                };
+                (Some(Arc::new(lock)), workers, fft_threads)
             }
-            None => (None, None),
+            None => (None, None, None),
         };
         Ok(AwCatalogDeployment {
             root: self.root,
@@ -1170,18 +1174,19 @@ impl AwPlan {
             automatic: self.automatic,
             _lock: lock,
             generation_workers,
+            generation_fft_threads,
         })
     }
 
     /// Bring the native cache to `policy` for `input` and return the shared
     /// lock the run keeps while it reads it ([`Self::deploy`]), and the
-    /// workers that generated cells, if any did.
+    /// `(workers, fft_threads)` that generated cells, if any did.
     fn bring_native(
         &self,
         policy: NativeAwCachePolicy,
         input: &NativeAwRequestInput,
         (host, resources): (&crate::HostResources, &crate::ResourcePolicy),
-    ) -> Result<(NativeCacheLock, Option<usize>), PrepareError> {
+    ) -> Result<(NativeCacheLock, Option<(usize, usize)>), PrepareError> {
         let root = &self.root;
         let shared = NativeCacheLock::shared(root)?;
         let state = AwCatalog::native_cache_state(root, input)?;
@@ -1199,30 +1204,39 @@ impl AwPlan {
         };
         drop(shared);
         let exclusive = NativeCacheLock::exclusive(root)?;
-        // The most workers, up to the policy's and one per cell to generate,
-        // whose workspaces fit what the policy leaves free (#708); one when
-        // none does, which admission then refuses. Generation gives each of
-        // them a unit (#747 review).
+        // Fit the most workers up to the policy's core count and remaining
+        // cells (#708); assign leftover cores to intra-cell FFT threads
+        // (`workers * fft_threads <= available_workers`) while fitting free
+        // memory for the owned threaded FFTW plans. Generation gives each
+        // worker a unit (#747 review).
         let cells = if fill {
             state.expected - state.present
         } else {
             state.expected
         };
         let free = casa_imaging_runtime::free_memory(host, resources);
-        let workers = (1..=resources.workers(host).min(cells))
+        let available_workers = resources.workers(host);
+        let workers = (1..=available_workers.min(cells))
             .rev()
             .find(|&workers| AwCatalog::generation_bytes(input, workers) <= free)
             .unwrap_or(1);
+        let max_fft_threads = (available_workers / workers).max(1);
+        let fft_threads = (1..=max_fft_threads)
+            .rev()
+            .find(|&fft_threads| {
+                AwCatalog::generation_bytes_with_fft_threads(input, workers, fft_threads) <= free
+            })
+            .unwrap_or(1);
         let generating = casa_imaging_runtime::OwnerBytes {
-            cf_cells: AwCatalog::generation_bytes(input, workers),
+            cf_cells: AwCatalog::generation_bytes_with_fft_threads(input, workers, fft_threads),
             ..Default::default()
         }
         .admit(host, resources, "native AW generation")?;
         tracing::info!(
-            "generating {cells} native AW cells into {} on {workers} workers",
+            "generating {cells} native AW cells into {} on {workers} workers ({fft_threads} FFT threads each)",
             root.display()
         );
-        AwCatalog::generate_native(root, input, fill, workers)?;
+        AwCatalog::generate_native_with_fft_threads(root, input, fill, workers, fft_threads)?;
         drop(generating);
         drop(exclusive);
         let shared = NativeCacheLock::shared(root)?;
@@ -1231,7 +1245,7 @@ impl AwPlan {
             // Another run replaced the cache between our write and our read.
             return Err(PrepareError::AwCacheNotReusable { state });
         }
-        Ok((shared, Some(workers)))
+        Ok((shared, Some((workers, fft_threads))))
     }
 }
 

@@ -293,6 +293,156 @@ fn native_generation_fits_its_policy() {
     assert_eq!(workers(&four), None, "a complete cache");
 }
 
+/// #708: when workspace memory or remaining cell count caps `generation_workers`
+/// below `resources.workers(host)`, `bring_native` assigns leftover cores as
+/// `fft_threads = (available_workers / generation_workers).max(1)` without
+/// oversubscription (`generation_workers * fft_threads <= available_workers`)
+/// while respecting free memory for the owned threaded FFTW plans. When all
+/// cores are used by workers, `fft_threads` stays 1.
+#[test]
+fn native_generation_assigns_leftover_cores_to_fft_threads() {
+    in_own_process(native_generation_leftover_cores);
+}
+
+fn native_generation_leftover_cores() {
+    let root = tempfile::tempdir().expect("cache directory");
+    let host = HostResources {
+        threads: 8,
+        performance_cores: 8,
+        ..HOST
+    };
+    let mut input = subset();
+    // 512² working grid: one workspace (~19.6 MiB) dominates the 3–5 MiB owned
+    // FFTW plan pair, separating memory-capped worker counts cleanly.
+    let working = CELL_RAD * OVERSAMPLING as f64 * SIZE as f64 / 512.0;
+    input.grid.size = 512;
+    input.grid.sky_increment_rad = [-working, working];
+    input.w_values = vec![0.0, 10.0];
+    input.maximum_cells = 4;
+
+    let deploy_threading = |policy: &ResourcePolicy, cache_policy: NativeAwCachePolicy| {
+        let deployed = plan_for(root.path(), cache_policy, input.clone())
+            .deploy((&host, policy))
+            .expect("deployed");
+        (deployed.generation_workers, deployed.generation_fft_threads)
+    };
+
+    // Memory-capped to 1 worker under 4 cores -> 1 worker × 4 FFT threads.
+    let one_worker_budget = ResourcePolicy::Explicit {
+        workers: 4,
+        memory: AwCatalog::generation_bytes(&input, 2) - 1,
+    };
+    assert!(
+        AwCatalog::generation_bytes_with_fft_threads(&input, 1, 4)
+            <= one_worker_budget.memory(&host)
+    );
+    assert_eq!(
+        deploy_threading(&one_worker_budget, NativeAwCachePolicy::GenerateMissing),
+        (Some(1), Some(4)),
+        "memory-capped to 1 worker assigns leftover cores to 4 FFT threads"
+    );
+
+    // Memory-capped to 2 workers under 4 cores -> 2 workers × 2 FFT threads.
+    let two_worker_budget = ResourcePolicy::Explicit {
+        workers: 4,
+        memory: AwCatalog::generation_bytes(&input, 3) - 1,
+    };
+    assert!(
+        AwCatalog::generation_bytes_with_fft_threads(&input, 2, 2)
+            <= two_worker_budget.memory(&host)
+    );
+    assert_eq!(
+        deploy_threading(&two_worker_budget, NativeAwCachePolicy::Regenerate),
+        (Some(2), Some(2)),
+        "memory-capped to 2 workers assigns leftover cores to 2 FFT threads"
+    );
+
+    // Tight headroom between (1, 2) and (1, 4) fits 2 FFT threads without failing admission.
+    let tight_two_fft = ResourcePolicy::Explicit {
+        workers: 4,
+        memory: AwCatalog::generation_bytes_with_fft_threads(&input, 1, 2),
+    };
+    assert!(
+        AwCatalog::generation_bytes_with_fft_threads(&input, 1, 4) > tight_two_fft.memory(&host)
+    );
+    assert_eq!(
+        deploy_threading(&tight_two_fft, NativeAwCachePolicy::Regenerate),
+        (Some(1), Some(2)),
+        "tight headroom chooses largest admitted fft_threads"
+    );
+
+    // Exact 1-worker 1-thread budget stays at fft_threads == 1 without failing admission.
+    let exact_one_thread = ResourcePolicy::Explicit {
+        workers: 4,
+        memory: AwCatalog::generation_bytes(&input, 1),
+    };
+    assert_eq!(
+        deploy_threading(&exact_one_thread, NativeAwCachePolicy::Regenerate),
+        (Some(1), Some(1)),
+        "exact single-thread budget keeps fft_threads == 1"
+    );
+
+    // Uncapped: 4 cells on 4 cores -> 4 workers × 1 FFT thread.
+    let four_cores_ample = ResourcePolicy::Explicit {
+        workers: 4,
+        memory: 1 << 40,
+    };
+    assert_eq!(
+        deploy_threading(&four_cores_ample, NativeAwCachePolicy::Regenerate),
+        (Some(4), Some(1)),
+        "uncapped workers keep fft_threads == 1"
+    );
+
+    // Small-cell partial fills with ample memory:
+    // 1 missing cell on 4 cores -> 1 worker × 4 FFT threads.
+    for prefix in ["CFS_", "WTCFS_"] {
+        std::fs::remove_dir_all(root.path().join(format!("{prefix}0_0_CF_0_1_1.im")))
+            .expect("remove one cell");
+    }
+    assert_eq!(
+        deploy_threading(&four_cores_ample, NativeAwCachePolicy::GenerateMissing),
+        (Some(1), Some(4)),
+        "1-cell partial fill uses all 4 cores via FFT threads"
+    );
+
+    // 2 missing cells on 4 cores -> 2 workers × 2 FFT threads.
+    for suffix in ["0_0_CF_0_0_0.im", "0_0_CF_0_1_0.im"] {
+        for prefix in ["CFS_", "WTCFS_"] {
+            std::fs::remove_dir_all(root.path().join(format!("{prefix}{suffix}")))
+                .expect("remove cell");
+        }
+    }
+    assert_eq!(
+        deploy_threading(&four_cores_ample, NativeAwCachePolicy::GenerateMissing),
+        (Some(2), Some(2)),
+        "2-cell partial fill uses 2 workers × 2 FFT threads"
+    );
+
+    // 3 missing cells on 8 cores -> 3 workers × 2 FFT threads (3 * 2 <= 8, no oversubscription).
+    for suffix in ["0_0_CF_0_0_0.im", "0_0_CF_0_0_1.im", "0_0_CF_0_1_0.im"] {
+        for prefix in ["CFS_", "WTCFS_"] {
+            std::fs::remove_dir_all(root.path().join(format!("{prefix}{suffix}")))
+                .expect("remove cell");
+        }
+    }
+    let eight_cores_ample = ResourcePolicy::Explicit {
+        workers: 8,
+        memory: 1 << 40,
+    };
+    assert_eq!(
+        deploy_threading(&eight_cores_ample, NativeAwCachePolicy::GenerateMissing),
+        (Some(3), Some(2)),
+        "3-cell partial fill on 8 cores uses 3 workers × 2 FFT threads without oversubscription"
+    );
+
+    // Complete cache generates nothing.
+    assert_eq!(
+        deploy_threading(&eight_cores_ample, NativeAwCachePolicy::GenerateMissing),
+        (None, None),
+        "complete cache spawns no generation"
+    );
+}
+
 /// #738: native generation is admitted before it starts. Under a policy
 /// that cannot hold [`AwCatalog::generation_bytes`] it is refused, typed,
 /// and writes no cell.

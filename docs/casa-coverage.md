@@ -182,7 +182,7 @@ Select a class to see every public method grouped by status. Counts exclude Pyth
 | [synthesisimager](#synthesisimager) | 31 | 2 | 16 | 13 | 0 | 0 |
 | [synthesisimstore](#synthesisimstore) | 1 | 1 | 0 | 0 | 0 | 0 |
 | [synthesismaskhandler](#synthesismaskhandler) | 2 | 2 | 0 | 0 | 0 | 0 |
-| [synthesisnormalizer](#synthesisnormalizer) | 17 | 4 | 13 | 0 | 0 | 0 |
+| [synthesisnormalizer](#synthesisnormalizer) | 17 | 17 | 0 | 0 | 0 | 0 |
 | [synthesisutils](#synthesisutils) | 16 | 2 | 14 | 0 | 0 | 0 |
 | [table](#table) | 83 | 83 | 0 | 0 | 0 | 0 |
 | [tablerow](#tablerow) | 4 | 4 | 0 | 0 | 0 | 0 |
@@ -519,13 +519,12 @@ Single field, standard Stokes I grid, natural, uniform or Briggs weighting. Use 
 
 ### synthesisnormalizer
 
-Single-term continuum and one untapered density map. See [facets, multiple Taylor terms and density maps](https://github.com/bglenden/casa-rs/issues/2794).
+Single-term, multi-term (`mtmfs`), faceted, cube, and multi-map/tapered/Briggs density normalization on matching grids. No MPI or automatic model regridding.
 
 | Status | Methods |
 | --- | --- |
-| Implemented | `done`, `getimstore`, `setimstore`, `unlockimages` |
-| Partial | `dividemodelbyweight`, `dividepsfbyweight`, `divideresidualbyweight`, `divideweightbysumwt`, `gatherpsfweight`, `gatherresidual`, `gatherweightdensity`, `makepsfbeamset`, `multiplymodelbyweight`, `normalizeprimarybeam` |
-| Partial | `scattermodel`, `scatterweightdensity`, `setupnormalizer` |
+| Implemented | `dividemodelbyweight`, `dividepsfbyweight`, `divideresidualbyweight`, `divideweightbysumwt`, `done`, `gatherpsfweight`, `gatherresidual`, `gatherweightdensity`, `getimstore`, `makepsfbeamset` |
+| Implemented | `multiplymodelbyweight`, `normalizeprimarybeam`, `scattermodel`, `scatterweightdensity`, `setimstore`, `setupnormalizer`, `unlockimages` |
 
 ### synthesisutils
 

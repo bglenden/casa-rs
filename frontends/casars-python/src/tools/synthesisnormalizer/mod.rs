@@ -5,13 +5,9 @@ pub(crate) mod surface;
 use super::synthesisimstore::PySynthesisImStore;
 use casa_imaging::{
     ProductNormalization,
-    normalizer::{Gather, Operation, Parameters, Store},
+    normalizer::{Gather, Operation, Parameters, Store, StoreKind},
 };
-use pyo3::{
-    exceptions::{PyNotImplementedError, PyRuntimeError},
-    prelude::*,
-    types::PyDict,
-};
+use pyo3::{exceptions::PyRuntimeError, prelude::*, types::PyDict};
 use std::sync::Arc;
 
 #[pyclass(name = "synthesisnormalizer", module = "casars.tools")]
@@ -87,11 +83,23 @@ impl PySynthesisNormalizer {
         {
             return Err(PyRuntimeError::new_err("Expected distinct partition names"));
         }
-        if read!("facets", 1i32) != 1 || read!("deconvolver", String::new()) == "mtmfs" {
-            return Err(PyNotImplementedError::new_err(
-                "Facets and multi-term normalization require #2756",
-            ));
+        let facets_raw = read!("facets", 1i32);
+        if facets_raw < 1 {
+            return Err(PyRuntimeError::new_err("Expected positive facets"));
         }
+        let nterms_raw = read!("nterms", 1i32);
+        if nterms_raw < 1 {
+            return Err(PyRuntimeError::new_err("Expected positive nterms"));
+        }
+        let deconvolver = read!("deconvolver", String::new());
+        let kind = if deconvolver == "mtmfs" {
+            StoreKind::MultiTerm {
+                terms: nterms_raw as usize,
+            }
+        } else {
+            StoreKind::Single
+        };
+        let single_dish = read!("makesingledishnormalizer", false);
         let mode = match read!("normtype", "flatnoise".to_owned()).as_str() {
             "flatnoise" => ProductNormalization::FlatNoise,
             "flatsky" => ProductNormalization::FlatSky,
@@ -106,6 +114,9 @@ impl PySynthesisNormalizer {
         self.store = Some(Arc::new(Store {
             prefix: prefix.into(),
             parts: parts.into_iter().map(Into::into).collect(),
+            kind,
+            facets: facets_raw as usize,
+            single_dish,
         }));
         self.params = Parameters {
             limit,

@@ -192,6 +192,10 @@ pub(crate) struct AwCatalogDeployment {
     /// `None` when it generated none (#708).
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) generation_workers: Option<usize>,
+    /// The intra-cell FFT threads each generation worker used; `None` when
+    /// this run generated no cells (#708).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) generation_fft_threads: Option<usize>,
 }
 
 /// The observing frequencies and bounded physical data of an AWPLPG run.

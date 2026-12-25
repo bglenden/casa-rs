@@ -78,7 +78,8 @@ pub struct EvlaAwWorkspace {
 
 impl EvlaAwWorkspace {
     /// Allocate the working grid of `request`'s size for `model`'s cells;
-    /// the same allocation serves every cell of that size.
+    /// the same allocation serves every cell of that size, using a
+    /// single-threaded FFTW plan from the process cache.
     ///
     /// # Errors
     ///
@@ -86,6 +87,23 @@ impl EvlaAwWorkspace {
     pub fn new(
         model: EvlaApertureModel,
         request: EvlaAwCellRequest,
+    ) -> Result<Self, NativeAwGenerationError> {
+        Self::with_fft_threads(model, request, 1)
+    }
+
+    /// Allocate the working grid of `request`'s size for `model`'s cells,
+    /// planning each two-dimensional FFT on `fft_threads.max(1)` native FFTW
+    /// threads (#708). Single-threaded plans share the process cache;
+    /// `fft_threads > 1` owns its plan pair until dropped (charged via
+    /// [`Self::bytes_with_fft_threads`]).
+    ///
+    /// # Errors
+    ///
+    /// The request is invalid or the FFT cannot be planned.
+    pub fn with_fft_threads(
+        model: EvlaApertureModel,
+        request: EvlaAwCellRequest,
+        fft_threads: usize,
     ) -> Result<Self, NativeAwGenerationError> {
         request
             .validate()
@@ -97,7 +115,7 @@ impl EvlaAwWorkspace {
             legacy_vla_feed: false,
             inclusive_crop: false,
             size: request.size,
-            fft: PlaneFft::<f32>::new([request.size; 2], false)
+            fft: PlaneFft::<f32>::with_threads([request.size; 2], false, fft_threads.max(1))
                 .map_err(|_| NativeAwGenerationError::WorkspaceMismatch)?,
             jones: vec![Complex32::default(); 4 * n],
             aperture: vec![Complex32::default(); n],
@@ -122,10 +140,17 @@ impl EvlaAwWorkspace {
         self
     }
 
-    /// Bytes of the working planes and tables.
+    /// Number of native FFTW threads configured for this workspace's transforms.
+    #[must_use]
+    pub fn fft_threads(&self) -> usize {
+        self.fft.threads()
+    }
+
+    /// Bytes of the working planes, tables, and any owned FFTW plan pair
+    /// outside the process cache.
     #[must_use]
     pub fn resident_bytes(&self) -> usize {
-        Self::bytes(self.size)
+        Self::bytes_with_fft_threads(self.size, self.fft.threads())
     }
 
     /// Bytes of the working planes and tables of a workspace of `size`
@@ -138,6 +163,16 @@ impl EvlaAwWorkspace {
         7 * size * size * size_of::<Complex32>()
             + size * size * size_of::<u16>()
             + quadrant * (size_of::<f64>() + size_of::<Complex32>())
+    }
+
+    /// Bytes of a workspace of `size` with `fft_threads` native FFTW threads
+    /// ([`Self::with_fft_threads`]): [`Self::bytes`] plus the owned FFTW plan
+    /// pair when `fft_threads > 1` or the grid exceeds the process cache
+    /// ([`casa_fft::uncached_plan_bytes`]).
+    #[must_use]
+    pub const fn bytes_with_fft_threads(size: usize, fft_threads: usize) -> usize {
+        let fft_threads = if fft_threads > 1 { fft_threads } else { 1 };
+        Self::bytes(size) + casa_fft::uncached_plan_bytes([size; 2], fft_threads)
     }
 
     /// Borrow the last successfully realized pair, with no pixel copies.
@@ -905,6 +940,83 @@ mod tests {
                     -std::f32::consts::TAU * (x as f32 - 8.0) / size as f32,
                 );
                 assert!((values[x + size * y] - expected).norm() <= 4.0 * f32::EPSILON);
+            }
+        }
+    }
+
+    #[test]
+    fn a_threaded_fft_workspace_matches_single_threaded_within_rounding() {
+        let model = EvlaApertureModel::new(surface());
+        let nrms = |lhs: &[Complex32], rhs: &[Complex32]| -> f64 {
+            assert_eq!(lhs.len(), rhs.len());
+            let (mut diff, mut norm) = (0.0_f64, 0.0_f64);
+            for (a, b) in lhs.iter().zip(rhs) {
+                let dr = f64::from(a.re) - f64::from(b.re);
+                let di = f64::from(a.im) - f64::from(b.im);
+                diff += dr * dr + di * di;
+                norm += f64::from(b.re) * f64::from(b.re) + f64::from(b.im) * f64::from(b.im);
+            }
+            (diff / norm).sqrt()
+        };
+        for (prolate_spheroidal, w_wavelengths) in [(false, 0.0), (true, 100.0)] {
+            let request = EvlaAwCellRequest {
+                size: 256,
+                sky_increment_rad: [-0.001, 0.001],
+                frequency_hz: 3e9,
+                conjugate_frequency_hz: 3.1e9,
+                w_wavelengths,
+                parallactic_angle_rad: 0.31,
+                mueller: 0,
+                oversampling: 4,
+                prolate_spheroidal,
+                aperture: true,
+            };
+            let mut single = EvlaAwWorkspace::new(model.clone(), request).expect("single");
+            assert_eq!(single.fft_threads(), 1);
+            assert_eq!(
+                single.resident_bytes(),
+                EvlaAwWorkspace::bytes(request.size)
+            );
+            let expected = single.generate(request).expect("single pair");
+            let expected_imaging = (
+                expected.imaging.size,
+                expected.imaging.support,
+                expected.imaging.values.to_vec(),
+            );
+            let expected_weight = (
+                expected.weight.size,
+                expected.weight.support,
+                expected.weight.values.to_vec(),
+            );
+            for threads in [2, 4] {
+                let mut threaded =
+                    EvlaAwWorkspace::with_fft_threads(model.clone(), request, threads)
+                        .expect("threaded");
+                assert_eq!(threaded.fft_threads(), threads);
+                assert_eq!(
+                    threaded.resident_bytes(),
+                    EvlaAwWorkspace::bytes_with_fft_threads(request.size, threads)
+                );
+                assert!(threaded.resident_bytes() > EvlaAwWorkspace::bytes(request.size));
+                let pair = threaded.generate(request).expect("threaded pair");
+                assert_eq!(
+                    (pair.imaging.size, pair.imaging.support),
+                    (expected_imaging.0, expected_imaging.1)
+                );
+                assert_eq!(
+                    (pair.weight.size, pair.weight.support),
+                    (expected_weight.0, expected_weight.1)
+                );
+                let img_nrms = nrms(pair.imaging.values, &expected_imaging.2);
+                let wt_nrms = nrms(pair.weight.values, &expected_weight.2);
+                assert!(
+                    img_nrms <= 1e-6,
+                    "threads={threads} ps={prolate_spheroidal} w={w_wavelengths} imaging NRMS {img_nrms}"
+                );
+                assert!(
+                    wt_nrms <= 1e-6,
+                    "threads={threads} ps={prolate_spheroidal} w={w_wavelengths} weight NRMS {wt_nrms}"
+                );
             }
         }
     }

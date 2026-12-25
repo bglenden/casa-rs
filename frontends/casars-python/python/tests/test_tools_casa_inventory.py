@@ -112,13 +112,12 @@ IMPLEMENTED["calibrater"] = {
 }
 IMPLEMENTED["iterbotsink"].remove("pauseforinteraction")
 IMPLEMENTED["synthesisutils"] = {"getOptimumSize", "done"}
-IMPLEMENTED["synthesisnormalizer"] = {"done", "getimstore", "setimstore", "unlockimages"}
+IMPLEMENTED["synthesisnormalizer"] = set(casa_signatures("synthesisnormalizer")["methods"])
 IMPLEMENTED["synthesisdeconvolver"] = {"done"}
 IMPLEMENTED["synthesisimager"] = {"done", "hpg_enabled"}
 PARTIAL = {
     "synthesisimager": {"selectdata", "defineimage", "getcsys", "updatenchan", "getimstore", "unlockimages", "getImageName", "apparentsens", "getweightdensity", "setweightdensity", "setweighting", "normalizerinfo", "predictmodel", "makepsf", "makepb", "executemajorcycle"},
     "synthesisdeconvolver": set(casa_signatures("synthesisdeconvolver")["methods"]) - {"done","interactivegui"},
-    "synthesisnormalizer": set(casa_signatures("synthesisnormalizer")["methods"]) - IMPLEMENTED["synthesisnormalizer"],
     "iterbotsink": {"pauseforinteraction"},
     "synthesisutils": {"fitPsfBeam", "advisechansel", "checkselectionparams", "checkgridparams", "checkimageparams", "updateimpars",
                        "contdatapartition", "cubedatapartition", "cubedataimagepartition", "cubeimagepartition",
