@@ -13,6 +13,7 @@
 mod aw_plan_tests;
 mod awp2;
 mod continuation;
+mod deploy;
 pub(crate) mod direction;
 pub(crate) mod domains;
 mod envelope;
@@ -77,9 +78,9 @@ use casa_observation::Catalogue;
 
 use crate::native::OpenedObservation;
 use crate::{
-    ApplicationNative, ApplicationPublication, ApplicationRuntime, AwCatalogDeployment, AwCfSource,
-    AwProjection, BackendChoice, Deconvolver, Gridder, ImagingRequest, MeasurementSetSelection,
-    NativeAwCachePolicy, RunContext, SaveModel, SpecMode, Weighting,
+    ApplicationPublication, AwCatalogDeployment, AwCfSource, AwProjection, Deconvolver, Gridder,
+    ImagingRequest, MeasurementSetSelection, NativeAwCachePolicy, RunContext, SaveModel, SpecMode,
+    Weighting,
 };
 use direction::Centre;
 pub use error::{OutlierProblem, PrepareError};
@@ -1081,60 +1082,6 @@ pub(crate) fn override_automatic_cell_cache_floor(bytes: usize) -> AutomaticCell
     AutomaticCellCacheFloorGuard(previous)
 }
 
-impl Deployment {
-    pub(crate) fn main_coordinates(&self) -> &casa_coordinates::CoordinateSystem {
-        self.publication.writer.main_coordinates()
-    }
-    /// Create every domain's output directory, settle the spill directory
-    /// beside the main image, bring a native AW cache to the request's
-    /// policy and grid on `backend`, the device the request resolved to on
-    /// the compiled problem ([`crate::availability::resolve_backend`]).
-    pub(crate) fn deploy(self, backend: BackendChoice) -> Result<ApplicationNative, PrepareError> {
-        for directory in &self.output_directories {
-            std::fs::create_dir_all(directory).map_err(|source| PrepareError::OutputDirectory {
-                path: directory.clone(),
-                source,
-            })?;
-        }
-        let PendingRuntime {
-            host,
-            resource_policy,
-            grid_precision,
-            ft_padding,
-            cancel,
-            spill_directory,
-            diagnostics,
-        } = self.runtime;
-        let spill_directory =
-            spill_directory
-                .canonicalize()
-                .map_err(|source| PrepareError::OutputDirectory {
-                    path: spill_directory.clone(),
-                    source,
-                })?;
-        Ok(ApplicationNative {
-            runtime: ApplicationRuntime {
-                density: None,
-                host,
-                resource_policy,
-                backend,
-                grid_precision,
-                ft_padding,
-                cancel,
-                spill_directory,
-                diagnostics,
-            },
-            publication: self.publication,
-            awp2: self.awp2,
-            mosaic_voltage_pattern: self.mosaic_voltage_pattern,
-            aw_catalog: self
-                .aw
-                .map(|aw| aw.deploy((&host, &resource_policy)))
-                .transpose()?,
-        })
-    }
-}
-
 impl AwPlan {
     /// Under every policy the directory is compared with the request: its
     /// request manifest, the cells the request names, and any it does not
@@ -1295,7 +1242,7 @@ fn deployment(
             host: context.host,
             resource_policy: context.policy,
             grid_precision: request.gridprecision,
-            ft_padding: request.ft_padding,
+            ft_padding: request.ft_padding.or(request.synthesis_padding),
             cancel: context.cancel.clone(),
             spill_directory: parent(&request.imagename),
             diagnostics: request.diagnostics,

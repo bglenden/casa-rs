@@ -325,6 +325,10 @@ pub struct ImagingRequest {
     /// Ordinary tclean uses 1.2; this is outside the CASA parameter surface.
     #[serde(skip)]
     pub ft_padding: Option<casa_imaging_operator::PaddingFactor>,
+    /// Modular synthesisimager padding factor (`setimage` defaults to 1.0,
+    /// `defineimage` defaults to 1.2). Internal to the modular imager path.
+    #[serde(skip)]
+    pub(crate) synthesis_padding: Option<casa_imaging_operator::PaddingFactor>,
     /// The optional diagnostic output: `stage_timing`,
     /// `metal_stage_timing` and `science_trace`.
     #[serde(flatten)]

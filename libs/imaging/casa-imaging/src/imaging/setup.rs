@@ -451,6 +451,17 @@ impl SetupDemand<'_> {
         cores: CoreAllocation,
         product_records: fn(&RefreshDemand) -> u64,
     ) -> Result<(u64, u64), ImagingError> {
+        let breakdown = self.breakdown(cores, product_records)?;
+        Ok((breakdown.passes, breakdown.products))
+    }
+
+    /// Component breakdown of [`SetupDemand`] on `cores`, shared by worker
+    /// admission and `synthesisimager.estimatememory`.
+    pub(super) fn breakdown(
+        &self,
+        cores: CoreAllocation,
+        product_records: fn(&RefreshDemand) -> u64,
+    ) -> Result<StageBreakdown, ImagingError> {
         let streaming = cores.streaming_workers;
         let kernels = self
             .domains
@@ -592,12 +603,34 @@ impl SetupDemand<'_> {
         let kept = self.refresh.as_ref().map_or(0, |demand| {
             demand.masks.saturating_add(product_records(demand))
         });
-        let products = (cube + normal + self.model_bytes)
+        let products_total = (cube + normal + self.model_bytes)
             .saturating_add(kept)
-            .saturating_add(self.products)
-            .saturating_sub(self.source);
-        Ok(((kernels + cube).saturating_add(stages.largest()), products))
+            .saturating_add(self.products);
+        let products = products_total.saturating_sub(self.source);
+        Ok(StageBreakdown {
+            kernels,
+            cube,
+            weighing,
+            weights,
+            first_pass: stages.first_pass,
+            passes: (kernels + cube).saturating_add(stages.largest()),
+            products,
+            products_total,
+        })
     }
+}
+
+/// Component breakdown of a planned setup on one worker allocation.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct StageBreakdown {
+    pub(super) kernels: u64,
+    pub(super) cube: u64,
+    pub(super) weighing: u64,
+    pub(super) weights: u64,
+    pub(super) first_pass: u64,
+    pub(super) passes: u64,
+    pub(super) products: u64,
+    pub(super) products_total: u64,
 }
 
 /// The charges of a run's sequential stages beside its kernels and cube

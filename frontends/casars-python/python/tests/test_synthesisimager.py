@@ -131,6 +131,9 @@ def test_call_order():
         si.setweightdensity,
         si.makepsf,
         si.defineimage,
+        si.setimage,
+        si.tuneselectdata,
+        si.estimatememory,
         si.getimstore,
         si.unlockimages,
     ):

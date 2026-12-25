@@ -529,7 +529,7 @@ fn prepare_and_run(
         || {
             let (problem, input, mut deployed, resident) = match expected {
                 Some(directory) => {
-                    compile_run_with_input(request, context, &resolved, Some(directory))
+                    compile_run_with_input(request, context, &resolved, Some(directory), false)
                 }
                 None => compile_run(request, context, &resolved),
             }?;
@@ -569,7 +569,21 @@ fn compile_run(
     context: &RunContext,
     resolved_backend: &std::cell::Cell<Option<BackendChoice>>,
 ) -> Result<CompiledRun, ApplicationDispatchError> {
-    compile_run_with_input(request, context, resolved_backend, None)
+    compile_run_with_input(request, context, resolved_backend, None, false)
+}
+
+/// Estimate native memory demand from the compiled imaging plan without
+/// creating output directories or running visibility passes.
+pub(crate) fn estimate_memory(
+    request: &ImagingRequest,
+    context: &RunContext,
+) -> Result<synthesis_imager::MemoryEstimate, ApplicationDispatchError> {
+    let resolved = std::cell::Cell::new(None);
+    let (problem, input, mut deployed, resident) =
+        compile_run_with_input(request, context, &resolved, None, true)?;
+    deployed.runtime.density = request.saved_density.clone();
+    let run = native::prepare(&problem, input, deployed)?;
+    Ok(native::estimate_memory(&problem, run, resident.memory())?)
 }
 
 fn compile_run_with_input(
@@ -577,6 +591,7 @@ fn compile_run_with_input(
     context: &RunContext,
     resolved_backend: &std::cell::Cell<Option<BackendChoice>>,
     expected: Option<&std::fs::File>,
+    readonly_plan: bool,
 ) -> Result<CompiledRun, ApplicationDispatchError> {
     request
         .validate()
@@ -632,10 +647,12 @@ fn compile_run_with_input(
     resolved_backend.set(Some(backend));
     availability::check(&problem, backend, request.gridprecision, &context.host)
         .map_err(ApplicationDispatchError::Unavailable)?;
-    let native = prepared
-        .deployment
-        .deploy(backend)
-        .map_err(ApplicationDispatchError::Preparation)?;
+    let native = if readonly_plan {
+        prepared.deployment.deploy_readonly(backend)
+    } else {
+        prepared.deployment.deploy(backend)
+    }
+    .map_err(ApplicationDispatchError::Preparation)?;
     let input = NativeInput {
         single_dish: request.single_dish.clone(),
         mvc_taylor: prepared.mvc_taylor,

@@ -454,6 +454,7 @@ impl ApparentSensRequest {
             backend: BackendRequest::Cpu,
             gridprecision: None,
             ft_padding: None,
+            synthesis_padding: None,
             diagnostics: casa_imaging_runtime::Diagnostics {
                 stage_timing: false,
                 metal_stage_timing: false,

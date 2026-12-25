@@ -13190,9 +13190,41 @@ not indicate a failure in deconvolution.
 The record form `defineimage` calls the boolean overload directly
 via `fromRecord`. With either selection API, a one-plane standard MFS
 grid and natural weights, CASA writes a PSF with peak 200928.15625
-and a weight sum of 200928. casa-rs uses `selectdata` and `defineimage`
-for this profile (PSF peak 200928.140625, weight sum 200928). It raises
-`NotImplementedError` with #2751 for `setdata` and `setimage`.
+and a weight sum of 200928. On macOS ARM64 (CASA 6.7.6.14 `CASA.app`),
+the same `setimage` call traps with `SIGTRAP` (`rc = -5`) at the
+missing return. `casa-rs` routes both `setdata`/`selectdata` and
+`setimage`/`defineimage` through the shared validation and
+coordinate-compilation pipeline, succeeding on valid inputs and raising
+`RuntimeError` safely on invalid inputs without leaving partial products
+(#2751, #2791).
+
+## `synthesisimager.tuneselectdata`, `estimatememory`, and `setdata(freqbeg)` defects (#2791)
+
+With CASA 6.7.6.14 (`CASA.app` ARM64 Python 3.12):
+
+- Calling `synthesisimager().tuneselectdata()` before `selectdata`/`setdata`
+  terminates with `SIGSEGV` (`rc = -11`): the constructor creates a
+  `SynthesisImagerVi2` whose `vi_p` is null, bypassing `if (!itsImager)` in
+  `synthesisimager_cmpt.cc` and immediately dereferencing
+  `vi_p->originChunks()` in `SynthesisImagerVi2::tuneSelectData`.
+- Calling `si = synthesisimager(); si.done(); si.estimatememory()` terminates
+  with `SIGSEGV` (`rc = -11`): `done()` nulls `itsLog` and `itsImager`, and
+  `estimatememory()` dereferences `*itsLog` before checking `if (!itsImager)`.
+- Calling `si.setdata(..., freqbeg="1412.8MHz", freqend="1413.2MHz", freqframe="LSRK")`
+  followed by `defineimage` leaves `channelSelections_p` empty because
+  `SynthesisImagerVi2::selectData` skips `andChanSelection` whenever
+  `selpars.freqbeg` is non-empty; `buildCoordinateSystem` then emits a corrupt
+  spectral coordinate (`crval = 4.99999999999995e13`, `cdelt = -1.00000000000001e14`).
+- `si.estimatememory()` ignores `usedoubleprec` before gridding (charging
+  8 bytes/pixel for both FT and IFT), ignores weighting density grids
+  completely, adds a fixed `2000` KiB placeholder per `SIImageStore`, and
+  clamps uninitialized `facets` / `chanchunks` sub-mapper shapes to `1`
+  kilopixel (`4 * 2022 = 8088` KiB for both 2x2 facets and 4 channel chunks).
+
+`casa-rs` raises `RuntimeError` cleanly on invalid call order, resolves
+`freqbeg`/`freqend`/`freqframe` channel intersections during selection, and
+computes `estimatememory()` in KiB directly from the compiled native imaging
+plan (#2791).
 
 ## Releasing a synthesisimager store handle aborts CASA (#2751, #2753)
 
