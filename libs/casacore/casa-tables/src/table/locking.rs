@@ -47,6 +47,23 @@ impl Table {
         Self::open_with_lock_standard(options, lock_opts, Some(attempts), None)
     }
 
+    /// Opens an existing table from disk with automatic locking while honoring
+    /// this task's delegated write reservations.
+    ///
+    /// Acquires a normal read lock without clearing any active
+    /// [`DelegatedTableWrite`](crate::lock::DelegatedTableWrite) reservation.
+    ///
+    /// # Errors
+    /// Returns an error if the table cannot be opened or its lock cannot be
+    /// acquired under `reservations`.
+    #[cfg(unix)]
+    pub fn open_with_reservations(
+        options: TableOptions,
+        reservations: &[crate::lock::DelegatedTableWrite],
+    ) -> Result<Self, TableError> {
+        Self::open_automatic(options, Some(reservations))
+    }
+
     #[cfg(unix)]
     pub(crate) fn open_automatic(
         options: TableOptions,

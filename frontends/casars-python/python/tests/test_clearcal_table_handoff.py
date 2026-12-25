@@ -17,6 +17,18 @@ from test_tools_ms import pinned_casa
 from test_tools_msmetadata import measures, native_dataset
 
 
+def _wait_for_peer_line(peer, expected):
+    """Read peer stdout until `expected` arrives, skipping startup banners."""
+    seen = []
+    for line in peer.stdout:
+        if line.strip() == expected:
+            return
+        seen.append(line)
+    raise AssertionError(
+        f"peer exited ({peer.poll()}) before emitting {expected!r}; stdout={''.join(seen)!r}"
+    )
+
+
 @pytest.mark.skipif(os.name != "posix", reason="requires a POSIX table lock and SIGINT")
 def test_clearcal_interrupts_a_wait_for_an_external_write_lock(native_dataset, monkeypatch):
     before = (native_dataset / "table.dat").read_bytes()
@@ -49,7 +61,7 @@ assert tool.done()
 
     with subprocess.Popen([sys.executable, "-c", locked_table, str(native_dataset)],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as peer:
-        assert peer.stdout.readline().strip() == "held"
+        _wait_for_peer_line(peer, "held")
         try:
             with monkeypatch.context() as patch:
                 patch.setenv("CASA_RS_LOG_STDERR_PRIORITY", "WARN")
@@ -124,7 +136,7 @@ assert tool.done()
 """
     with subprocess.Popen([sys.executable, "-c", lock, str(unrelated)],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as peer:
-        assert peer.stdout.readline().strip() == "held"
+        _wait_for_peer_line(peer, "held")
         with ThreadPoolExecutor(max_workers=2) as threads:
             reading = threads.submit(row.get, 0)
             try:

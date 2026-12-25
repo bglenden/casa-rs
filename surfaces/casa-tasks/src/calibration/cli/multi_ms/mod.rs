@@ -23,7 +23,7 @@ pub(super) fn execute(
     if let Some(cancellation) = task.cancellation() {
         return cancellable::execute(task, request, cancellation);
     }
-    let Some(parts) = partition_paths(path)? else {
+    let Some(parts) = partition_paths(task, path)? else {
         return Ok(None);
     };
     let backup = save_backup(request, &parts)?;
@@ -116,7 +116,10 @@ fn read_partitions(path: &Path) -> Result<Vec<PathBuf>, TaskFailure> {
         .ok_or_else(|| TaskFailure::execution("Multi-MS has no concatenation"))
 }
 
-pub(super) fn partition_paths(path: &Path) -> Result<Option<Vec<PathBuf>>, TaskFailure> {
+pub(super) fn partition_paths(
+    task: &TaskInvocation<'_>,
+    path: &Path,
+) -> Result<Option<Vec<PathBuf>>, TaskFailure> {
     if !is_multi_ms(path) {
         return Ok(None);
     }
@@ -124,7 +127,7 @@ pub(super) fn partition_paths(path: &Path) -> Result<Option<Vec<PathBuf>>, TaskF
     // CASA opens the aggregate before dispatch, so a broken reference
     // fails before any partition receives changes.
     for part in &parts {
-        MeasurementSet::open(part).map_err(|error| {
+        open_partition(task, part).map_err(|error| {
             TaskFailure::execution(format!(
                 "open Multi-MS partition {}: {error}",
                 part.display()
@@ -132,6 +135,21 @@ pub(super) fn partition_paths(path: &Path) -> Result<Option<Vec<PathBuf>>, TaskF
         })?;
     }
     Ok(Some(parts))
+}
+
+fn open_partition(
+    task: &TaskInvocation<'_>,
+    part: &Path,
+) -> Result<MeasurementSet, casa_ms::MsError> {
+    #[cfg(unix)]
+    if let Some(reservations) = task
+        .native_options()
+        .and_then(|options| options.table_writes.as_deref())
+    {
+        return MeasurementSet::open_with_reservations(part, reservations);
+    }
+    let _ = task;
+    MeasurementSet::open(part)
 }
 
 fn run_partition(task: &TaskInvocation<'_>, path: &Path) -> Result<ApplyExecutionReport, String> {
@@ -148,4 +166,72 @@ fn partition_request(task: &TaskInvocation<'_>) -> Result<ExecuteApplyTaskReques
         unreachable!("Multi-MS applycal uses an apply request");
     };
     Ok(request)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    use crate::{NativeTaskOptions, OpenSessionRequest, ParameterRuntime};
+    use casa_contracts::builtin_surface_bundle;
+    use casa_ms::MeasurementSetBuilder;
+    use casa_tables::{DelegatedTableWrite, TableOptions, TableWriteLock};
+
+    #[test]
+    fn partition_paths_honors_and_preserves_task_table_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let part0 = dir.path().join("part0.ms");
+        let part1 = dir.path().join("part1.ms");
+        MeasurementSet::create(&part0, MeasurementSetBuilder::new()).unwrap();
+        MeasurementSet::create(&part1, MeasurementSetBuilder::new()).unwrap();
+
+        let mms = dir.path().join("multi.mms");
+        let members = vec![
+            Table::open(TableOptions::new(&part0)).unwrap(),
+            Table::open(TableOptions::new(&part1)).unwrap(),
+        ];
+        let info = TableInfo {
+            table_type: "MeasurementSet".into(),
+            sub_type: "CONCATENATED".into(),
+            readme: Vec::new(),
+        };
+        Table::concat(members)
+            .unwrap()
+            .save_with_info(TableOptions::new(&mms), &info)
+            .unwrap();
+
+        let reservations: std::sync::Arc<[DelegatedTableWrite]> = std::sync::Arc::from([
+            DelegatedTableWrite::acquire(&mms).unwrap(),
+            DelegatedTableWrite::acquire(&part0).unwrap(),
+            DelegatedTableWrite::acquire(&part0.join("HISTORY")).unwrap(),
+            DelegatedTableWrite::acquire(&part1).unwrap(),
+            DelegatedTableWrite::acquire(&part1.join("HISTORY")).unwrap(),
+        ]);
+
+        let bundle = builtin_surface_bundle("clearcal").unwrap();
+        let session = ParameterRuntime::default()
+            .open_session(OpenSessionRequest::defaults(bundle, dir.path()))
+            .unwrap();
+
+        // Without task reservations, partition validation is blocked.
+        let unreserved = TaskInvocation::new(&session, dir.path());
+        assert!(partition_paths(&unreserved, &mms).is_err());
+
+        // With task reservations, partition validation succeeds and leaves
+        // every reservation intact for subsequent reserved writes.
+        let args = BTreeMap::new();
+        let options = NativeTaskOptions {
+            table_writes: Some(std::sync::Arc::clone(&reservations)),
+            ..NativeTaskOptions::default()
+        };
+        let reserved = TaskInvocation::in_process(&session, dir.path(), &args, &options);
+        let parts = partition_paths(&reserved, &mms).unwrap().unwrap();
+        assert_eq!(parts.len(), 2);
+
+        for part in &parts {
+            let guard = TableWriteLock::acquire_reserved_to_reread(part, 1, &reservations).unwrap();
+            guard.release().unwrap();
+        }
+    }
 }

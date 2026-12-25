@@ -53,7 +53,7 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         }
         return TaskSuccess::new(CasaValue::None, &());
     }
-    if let Some(parts) = partition_paths(&path)? {
+    if let Some(parts) = partition_paths(task, &path)? {
         for part in parts {
             run_one(&part, &mode, spectrum)?;
         }

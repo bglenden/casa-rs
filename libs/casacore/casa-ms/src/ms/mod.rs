@@ -139,6 +139,25 @@ impl MeasurementSet {
         })
     }
 
+    /// Open an existing MS from disk while honoring this task's delegated write
+    /// reservations for MAIN and its linked subtables.
+    ///
+    /// Acquires normal automatic read locks without clearing any active
+    /// reservations.
+    ///
+    /// # Errors
+    /// MAIN or a linked subtable cannot be opened under `reservations`.
+    #[cfg(unix)]
+    pub fn open_with_reservations(
+        path: impl AsRef<Path>,
+        reservations: &[casa_tables::DelegatedTableWrite],
+    ) -> MsResult<Self> {
+        let path = path.as_ref().to_path_buf();
+        Self::open_tables(path, None, |table_path| {
+            Table::open_with_reservations(TableOptions::new(table_path), reservations)
+        })
+    }
+
     /// Open MAIN with an explicit set of resolved subtable paths. This is
     /// used by read-only views whose subtables are themselves concatenations.
     /// The supplied paths describe all the subtables held by the view.

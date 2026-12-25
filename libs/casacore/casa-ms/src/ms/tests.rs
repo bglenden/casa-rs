@@ -81,6 +81,41 @@ fn open_under_write_lock_honors_main_and_subtable_reservations() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn open_with_reservations_honors_and_preserves_reservations() {
+    use casa_tables::{DelegatedTableWrite, LockType};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("reserved.ms");
+    MeasurementSet::create(&path, MeasurementSetBuilder::new()).unwrap();
+    let reservations = std::sync::Arc::from([
+        DelegatedTableWrite::acquire(&path).unwrap(),
+        DelegatedTableWrite::acquire(&path.join("HISTORY")).unwrap(),
+    ]);
+
+    assert!(MeasurementSet::open(&path).is_err());
+    let ms = MeasurementSet::open_with_reservations(&path, &reservations).unwrap();
+    assert_eq!(ms.row_count(), 0);
+    assert!(ms.main_table().has_lock(LockType::Read));
+    assert!(
+        ms.subtable(SubtableId::History)
+            .unwrap()
+            .has_lock(LockType::Read)
+    );
+    drop(ms);
+
+    // Dropping the temporary read handle leaves the reservations intact for
+    // subsequent reserved writes while still blocking unreserved opens.
+    assert!(MeasurementSet::open(&path).is_err());
+    let guard = TableWriteLock::acquire_reserved_to_reread(&path, 1, &reservations).unwrap();
+    guard.release().unwrap();
+    drop(reservations);
+
+    let ms = MeasurementSet::open(&path).unwrap();
+    assert!(ms.main_table().has_lock(LockType::Read));
+}
+
 #[test]
 fn validate_detects_missing_column_metadata() {
     let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
