@@ -137,7 +137,7 @@ fn record<'a>(parent: &'a RecordValue, name: &str) -> &'a RecordValue {
 }
 
 #[test]
-fn raw_asdm_tags_are_local_and_provenance_survives_relocation() {
+fn raw_asdm_tags_remap_and_provenance_survives_relocation() {
     let root = tempfile::tempdir().unwrap();
     let inputs = root.path().join("inputs");
     let first = edited(&inputs, "one", 60..120, |ms| raw_antenna(ms, "DV01"));
@@ -151,29 +151,66 @@ fn raw_asdm_tags_are_local_and_provenance_survives_relocation() {
     std::fs::rename(out, &moved).unwrap();
     let ms = MeasurementSet::open(&moved).unwrap();
     let main = ms.main_table().keywords();
+    assert!(main.get("CASA_RS_INPUT_2_ASDM_ANTENNA").is_none());
     let provenance = record(main, "CASA_RS_ASDM_PROVENANCE");
-    for (key, output, name) in [
-        ("INPUT_1", "ASDM_ANTENNA", "DV01"),
-        ("INPUT_2", "CASA_RS_INPUT_2_ASDM_ANTENNA", "DV07"),
-    ] {
-        let entry = record(provenance, key);
+    assert_eq!(provenance.get("VERSION"), Some(&int(2)));
+    assert_eq!(provenance.get("MODE"), Some(&text("merged")));
+    assert_eq!(
+        provenance.get("ROW_MAP_TABLE"),
+        Some(&text("CASA_RS_ASDM_PROVENANCE_ROWS"))
+    );
+    let prov_inputs = record(provenance, "INPUTS");
+    for key in ["INPUT_1", "INPUT_2"] {
+        let entry = record(prov_inputs, key);
         assert_eq!(entry.get("MS"), Some(&text("ms_trial.ms")));
         assert_eq!(
             record(entry, "TABLES").get("ASDM_ANTENNA"),
-            Some(&text(output))
+            Some(&text("ASDM_ANTENNA"))
         );
         assert_eq!(
             record(entry, "OBSERVATIONS").get("OBSERVATION_0"),
             Some(&int(0))
         );
-        let link = main.get(output).unwrap().as_table_ref().unwrap();
-        assert_eq!(link, format!("././{output}"));
-        let table =
-            Table::open(TableOptions::new(casa_tables::add_directory(link, &moved))).unwrap();
-        let row = table.row_accessor().row(0).unwrap();
-        assert_eq!(row.get("antennaId"), Some(&text("Antenna_0")));
-        assert_eq!(row.get("name"), Some(&text(name)));
     }
+    let link = main.get("ASDM_ANTENNA").unwrap().as_table_ref().unwrap();
+    assert_eq!(link, "././ASDM_ANTENNA");
+    let table = Table::open(TableOptions::new(casa_tables::add_directory(link, &moved))).unwrap();
+    assert_eq!(table.row_count(), 2);
+    assert_eq!(
+        table.row_accessor().row(0).unwrap().get("antennaId"),
+        Some(&text("Antenna_0"))
+    );
+    assert_eq!(
+        table.row_accessor().row(0).unwrap().get("name"),
+        Some(&text("DV01"))
+    );
+    assert_eq!(
+        table.row_accessor().row(1).unwrap().get("antennaId"),
+        Some(&text("Antenna_1"))
+    );
+    assert_eq!(
+        table.row_accessor().row(1).unwrap().get("name"),
+        Some(&text("DV07"))
+    );
+    let rows_link = main
+        .get("CASA_RS_ASDM_PROVENANCE_ROWS")
+        .unwrap()
+        .as_table_ref()
+        .unwrap();
+    assert_eq!(rows_link, "././CASA_RS_ASDM_PROVENANCE_ROWS");
+    let prov_rows = Table::open(TableOptions::new(casa_tables::add_directory(
+        rows_link, &moved,
+    )))
+    .unwrap();
+    assert_eq!(prov_rows.row_count(), 2);
+    assert_eq!(
+        prov_rows.row_accessor().row(0).unwrap().get("OUTPUT_ID"),
+        Some(&text("Antenna_0"))
+    );
+    assert_eq!(
+        prov_rows.row_accessor().row(1).unwrap().get("OUTPUT_ID"),
+        Some(&text("Antenna_1"))
+    );
 }
 
 #[test]
@@ -186,13 +223,10 @@ fn raw_asdm_foreign_link_cannot_publish_a_partial_ms() {
             .upsert("ASDM_ANTENNA", Value::table_ref("././FIELD"));
     });
     let out = root.path().join("out.ms");
-    let plan = plan_of(&[&first, &second], Destination::New(out.clone())).unwrap();
-    assert!(
-        plan.write()
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("non-local ASDM")
-    );
+    let error = match plan_of(&[&first, &second], Destination::New(out.clone())) {
+        Ok(plan) => plan.write().unwrap_err().to_string(),
+        Err(err) => err.to_string(),
+    };
+    assert!(error.contains("non-local ASDM"), "{error}");
     assert!(!out.exists());
 }

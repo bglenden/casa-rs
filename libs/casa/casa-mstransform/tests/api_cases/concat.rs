@@ -148,21 +148,81 @@ fn power(path: &Path, antenna: i32) {
         ]))
         .unwrap();
     let mut main = Table::open(TableOptions::new(path)).unwrap();
-    for name in ["SYSPOWER", "ASDM_SAMPLE"] {
-        table.save(TableOptions::new(path.join(name))).unwrap();
-        main.keywords_mut()
-            .upsert(name, Value::table_ref(format!("././{name}")));
-    }
+    table
+        .save(TableOptions::new(path.join("SYSPOWER")))
+        .unwrap();
+    main.keywords_mut()
+        .upsert("SYSPOWER", Value::table_ref("././SYSPOWER"));
+    main.save_keywords_atomically(path).unwrap();
+}
+
+fn attach_physical_asdm(path: &Path, station_name: &str, ant_name: &str) {
+    let mut station = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::scalar("stationId", PrimitiveType::String),
+            ColumnSchema::scalar("name", PrimitiveType::String),
+        ])
+        .unwrap(),
+    );
+    station
+        .add_row(RecordValue::new(vec![
+            RecordField::new(
+                "stationId",
+                Value::Scalar(ScalarValue::String("Station_0".into())),
+            ),
+            RecordField::new(
+                "name",
+                Value::Scalar(ScalarValue::String(station_name.into())),
+            ),
+        ]))
+        .unwrap();
+    let mut antenna = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::scalar("antennaId", PrimitiveType::String),
+            ColumnSchema::scalar("stationId", PrimitiveType::String),
+            ColumnSchema::scalar("name", PrimitiveType::String),
+        ])
+        .unwrap(),
+    );
+    antenna
+        .add_row(RecordValue::new(vec![
+            RecordField::new(
+                "antennaId",
+                Value::Scalar(ScalarValue::String("Antenna_0".into())),
+            ),
+            RecordField::new(
+                "stationId",
+                Value::Scalar(ScalarValue::String("Station_0".into())),
+            ),
+            RecordField::new("name", Value::Scalar(ScalarValue::String(ant_name.into()))),
+        ]))
+        .unwrap();
+    let mut main = Table::open(TableOptions::new(path)).unwrap();
+    station
+        .save(TableOptions::new(path.join("ASDM_STATION")))
+        .unwrap();
+    antenna
+        .save(TableOptions::new(path.join("ASDM_ANTENNA")))
+        .unwrap();
+    main.keywords_mut()
+        .upsert("ASDM_STATION", Value::table_ref("././ASDM_STATION"));
+    main.keywords_mut()
+        .upsert("ASDM_ANTENNA", Value::table_ref("././ASDM_ANTENNA"));
     main.save_keywords_atomically(path).unwrap();
 }
 
 #[test]
-fn preserves_antenna_mapping_and_input_local_asdm_tables() {
+fn preserves_antenna_mapping_and_merges_asdm_tables_relationally() {
     let (_root, mut request) = fixtures();
     remove_scratch(&request.vis[0]);
     request.copypointing = false;
-    for path in &request.vis {
+    for (idx, path) in request.vis.iter().enumerate() {
         power(path, 0);
+        attach_physical_asdm(
+            path,
+            if idx == 0 { "PAD_7M" } else { "PAD_12M" },
+            if idx == 0 { "CM01" } else { "DV01" },
+        );
     }
     let result = concat(&request).unwrap();
     let ms = MeasurementSet::open(&result.concatvis).unwrap();
@@ -176,19 +236,184 @@ fn preserves_antenna_mapping_and_input_local_asdm_tables() {
             ms.antenna().unwrap().name(mapped).unwrap(),
             source.antenna().unwrap().name(0).unwrap()
         );
-        let raw = if i == 0 {
-            "ASDM_SAMPLE"
-        } else {
-            "CASA_RS_INPUT_2_ASDM_SAMPLE"
-        };
-        let table = Table::open(TableOptions::new(result.concatvis.join(raw))).unwrap();
-        assert_eq!(get_i32(&table, 0, "ANTENNA_ID").unwrap(), 0);
     }
+    assert!(
+        !result
+            .concatvis
+            .join("CASA_RS_INPUT_2_ASDM_ANTENNA")
+            .exists()
+    );
+    let stations = Table::open(TableOptions::new(result.concatvis.join("ASDM_STATION"))).unwrap();
+    let antennas = Table::open(TableOptions::new(result.concatvis.join("ASDM_ANTENNA"))).unwrap();
+    assert_eq!(stations.row_count(), 2);
+    assert_eq!(antennas.row_count(), 2);
+    assert_eq!(
+        antennas.row_accessor().row(0).unwrap().get("stationId"),
+        Some(&Value::Scalar(ScalarValue::String("Station_0".into())))
+    );
+    assert_eq!(
+        antennas.row_accessor().row(1).unwrap().get("stationId"),
+        Some(&Value::Scalar(ScalarValue::String("Station_1".into())))
+    );
     let Some(Value::Record(provenance)) = ms.main_table().keywords().get("CASA_RS_ASDM_PROVENANCE")
     else {
-        panic!()
+        panic!("missing CASA_RS_ASDM_PROVENANCE")
     };
-    assert_eq!(provenance.fields().len(), 2);
+    assert_eq!(
+        provenance.get("VERSION"),
+        Some(&Value::Scalar(ScalarValue::Int32(2)))
+    );
+    let Some(Value::Record(inputs_rec)) = provenance.get("INPUTS") else {
+        panic!("missing INPUTS")
+    };
+    assert_eq!(inputs_rec.fields().len(), 2);
+    let prov_rows = Table::open(TableOptions::new(
+        result.concatvis.join("CASA_RS_ASDM_PROVENANCE_ROWS"),
+    ))
+    .unwrap();
+    assert_eq!(prov_rows.row_count(), 4);
+}
+
+#[test]
+fn physical_concat_migrates_legacy_separated_asdm_and_cleans_stale_dirs() {
+    let (_root, mut request) = fixtures();
+    remove_scratch(&request.vis[0]);
+    request.copypointing = false;
+    // Build a legacy 1.1 separated ASDM layout on vis[0], and a fresh ASDM on vis[1].
+    let first = &request.vis[0];
+    attach_physical_asdm(first, "PAD_A", "ANT_A");
+    {
+        let mut st2 = Table::with_schema(
+            TableSchema::new(vec![
+                ColumnSchema::scalar("stationId", PrimitiveType::String),
+                ColumnSchema::scalar("name", PrimitiveType::String),
+            ])
+            .unwrap(),
+        );
+        st2.add_row(RecordValue::new(vec![
+            RecordField::new(
+                "stationId",
+                Value::Scalar(ScalarValue::String("Station_0".into())),
+            ),
+            RecordField::new("name", Value::Scalar(ScalarValue::String("PAD_B".into()))),
+        ]))
+        .unwrap();
+        let mut ant2 = Table::with_schema(
+            TableSchema::new(vec![
+                ColumnSchema::scalar("antennaId", PrimitiveType::String),
+                ColumnSchema::scalar("stationId", PrimitiveType::String),
+                ColumnSchema::scalar("name", PrimitiveType::String),
+            ])
+            .unwrap(),
+        );
+        ant2.add_row(RecordValue::new(vec![
+            RecordField::new(
+                "antennaId",
+                Value::Scalar(ScalarValue::String("Antenna_0".into())),
+            ),
+            RecordField::new(
+                "stationId",
+                Value::Scalar(ScalarValue::String("Station_0".into())),
+            ),
+            RecordField::new("name", Value::Scalar(ScalarValue::String("ANT_B".into()))),
+        ]))
+        .unwrap();
+        st2.save(TableOptions::new(
+            first.join("CASA_RS_INPUT_2_ASDM_STATION"),
+        ))
+        .unwrap();
+        ant2.save(TableOptions::new(
+            first.join("CASA_RS_INPUT_2_ASDM_ANTENNA"),
+        ))
+        .unwrap();
+        let mut main = Table::open(TableOptions::new(first)).unwrap();
+        main.keywords_mut().upsert(
+            "CASA_RS_INPUT_2_ASDM_STATION",
+            Value::table_ref("././CASA_RS_INPUT_2_ASDM_STATION"),
+        );
+        main.keywords_mut().upsert(
+            "CASA_RS_INPUT_2_ASDM_ANTENNA",
+            Value::table_ref("././CASA_RS_INPUT_2_ASDM_ANTENNA"),
+        );
+        let mut prov = RecordValue::default();
+        for (key, ms_name, st_kw, ant_kw) in [
+            ("INPUT_1", "legacy1.ms", "ASDM_STATION", "ASDM_ANTENNA"),
+            (
+                "INPUT_2",
+                "legacy2.ms",
+                "CASA_RS_INPUT_2_ASDM_STATION",
+                "CASA_RS_INPUT_2_ASDM_ANTENNA",
+            ),
+        ] {
+            let mut obs = RecordValue::default();
+            obs.upsert("OBSERVATION_0", Value::Scalar(ScalarValue::Int32(0)));
+            let mut tables = RecordValue::default();
+            tables.upsert(
+                "ASDM_STATION",
+                Value::Scalar(ScalarValue::String(st_kw.into())),
+            );
+            tables.upsert(
+                "ASDM_ANTENNA",
+                Value::Scalar(ScalarValue::String(ant_kw.into())),
+            );
+            let mut entry = RecordValue::default();
+            entry.upsert("MS", Value::Scalar(ScalarValue::String(ms_name.into())));
+            entry.upsert("OBSERVATIONS", Value::Record(obs));
+            entry.upsert("TABLES", Value::Record(tables));
+            prov.upsert(key, Value::Record(entry));
+        }
+        main.keywords_mut()
+            .upsert("CASA_RS_ASDM_PROVENANCE", Value::Record(prov));
+        main.save_keywords_atomically(first).unwrap();
+    }
+    attach_physical_asdm(&request.vis[1], "PAD_B", "ANT_C");
+
+    let result = concat(&request).unwrap();
+    assert!(
+        !result
+            .concatvis
+            .join("CASA_RS_INPUT_2_ASDM_STATION")
+            .exists()
+    );
+    assert!(
+        !result
+            .concatvis
+            .join("CASA_RS_INPUT_2_ASDM_ANTENNA")
+            .exists()
+    );
+    let stations = Table::open(TableOptions::new(result.concatvis.join("ASDM_STATION"))).unwrap();
+    let antennas = Table::open(TableOptions::new(result.concatvis.join("ASDM_ANTENNA"))).unwrap();
+    assert_eq!(stations.row_count(), 2); // PAD_A and shared PAD_B
+    assert_eq!(antennas.row_count(), 3); // ANT_A, ANT_B, ANT_C
+    let prov_rows = Table::open(TableOptions::new(
+        result.concatvis.join("CASA_RS_ASDM_PROVENANCE_ROWS"),
+    ))
+    .unwrap();
+    assert_eq!(prov_rows.row_count(), 6);
+}
+
+#[test]
+fn physical_concat_rejects_unknown_asdm_table_without_publication() {
+    let (_root, request) = fixtures();
+    remove_scratch(&request.vis[0]);
+    let mut bad = Table::with_schema(
+        TableSchema::new(vec![ColumnSchema::scalar("fooId", PrimitiveType::String)]).unwrap(),
+    );
+    bad.add_row(RecordValue::new(vec![RecordField::new(
+        "fooId",
+        Value::Scalar(ScalarValue::String("Foo_0".into())),
+    )]))
+    .unwrap();
+    bad.save(TableOptions::new(request.vis[0].join("ASDM_SAMPLE")))
+        .unwrap();
+    let mut main = Table::open(TableOptions::new(&request.vis[0])).unwrap();
+    main.keywords_mut()
+        .upsert("ASDM_SAMPLE", Value::table_ref("././ASDM_SAMPLE"));
+    main.save_keywords_atomically(&request.vis[0]).unwrap();
+
+    let err = concat(&request).unwrap_err().to_string();
+    assert!(err.contains("unsupported ASDM table ASDM_SAMPLE"), "{err}");
+    assert!(!request.concatvis.exists());
 }
 
 #[test]

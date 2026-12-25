@@ -13341,12 +13341,20 @@ reference, with antenna and spectral-window IDs translated to output rows.
 The output retains the original negative wildcard ID for weather records.
 An ID with no valid mapping must prevent publication.
 
-Raw ASDM tables require separate handling. Each W49A input contains
-16 ASDM_RECEIVER rows. CASA retains only B's 16. The MSv2 writer keeps
-all four tables intact because equal ASDM tags can identify different
-entities in separate observations. The [W49A replay](tutorial-parity/w49a.md#raw-asdm-tables)
-describes how to locate each copy. A unified tag and reference mapping
-is tracked in [#2765](https://github.com/bglenden/casa-rs/issues/2765).
+Raw ASDM tables require relational merging. Each W49A input contains
+16 `ASDM_RECEIVER` rows (and an empty `ASDM_CALATMOSPHERE` table). CASA
+`concat` (`MSConcat`) copies only the first input's `ASDM_*` subtables and
+discards donor `ASDM_*` rows (retaining only B's 16 `ASDM_RECEIVER` rows).
+`casa-rs` merges all supported `ASDM_*` subtables into a single consistent
+set of conventional `ASDM_*` tables, remapping colliding local tags and
+integer IDs across scalar and array references, deduplicating genuinely
+shared entities, and recording row-level provenance in
+`CASA_RS_ASDM_PROVENANCE` (version 2) and `CASA_RS_ASDM_PROVENANCE_ROWS`
+([#2765](https://github.com/bglenden/casa-rs/issues/2765),
+[Relational ASDM metadata merging](measurement-set/asdm-merge.md)). On
+W49A, all 64 `ASDM_RECEIVER` rows survive with distinct remapped
+`receiverId` (`0..3`) and unbacked `spectralWindowId`
+(`SpectralWindow_0..63`) values.
 
 ### Donor loss in the upstream concat fixtures (#2782)
 
@@ -13364,9 +13372,10 @@ combines `X1127a.smaller.ms` and `Xd21.smaller.ms` with different processors.
 The [independent comparison](https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/test_concat_outputs.py)
 uses the inputs as the row-count reference for these tables. Both readers
 agree on all 6,895,680 visibility samples and their flags across the two
-outputs. The native output for case 18 also keeps all 24 raw ASDM tables
-in three separate namespaces. Neither case requires discarding donor
-metadata to reproduce CASA's visibility data.
+outputs. On case 18, CASA keeps only the first input's 8 raw ASDM tables,
+whereas `casa-rs` merges all three inputs' ASDM tables into a single
+consistent conventional set with v2 row-level provenance (#2765). Neither
+case requires discarding donor metadata to reproduce CASA's visibility data.
 
 ## R1.1 numerical differences accepted for two imaging fixtures
 

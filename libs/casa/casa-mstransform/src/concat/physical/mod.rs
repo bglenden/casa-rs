@@ -173,6 +173,21 @@ fn ancillary(
     let mut lock = TableWriteLock::acquire_to_reread(destination, 1).map_err(storage)?;
     let mut main = Table::open(TableOptions::new(destination)).map_err(storage)?;
     write_msv2_ancillary(main.keywords_mut(), tables.path(), mappings, pointing)?;
+    // Remove stale legacy separated ASDM directories (and any managed ASDM
+    // directories no longer referenced by MAIN) copied from the first input.
+    for entry in destination.read_dir().map_err(storage)? {
+        let entry = entry.map_err(storage)?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if (casa_ms::observation_io::creation::is_asdm_managed_table(name_str)
+            || name_str.starts_with("CASA_RS_INPUT_"))
+            && main.keywords().get(name_str).is_none()
+        {
+            std::fs::rename(entry.path(), old.path().join(&name)).map_err(storage)?;
+        }
+    }
     for entry in tables.path().read_dir().map_err(storage)? {
         let entry = entry.map_err(storage)?;
         let target = destination.join(entry.file_name());

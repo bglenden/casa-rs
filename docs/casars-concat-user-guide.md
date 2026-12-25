@@ -56,10 +56,13 @@ grids are rejected. This option requires physical MSv2 input and output.
 
 The writer remaps antenna and spectral-window identifiers and streams
 POINTING, FLAG_CMD, SYSPOWER and CALDEVICE rows in blocks. Set
-`copypointing=False` to leave POINTING empty. Raw ASDM tags remain local to
-each observation. [ASDM provenance](tutorial-parity/w49a.md#raw-asdm-tables)
-records the input and output table names and observation IDs. Further
-appends to an already separated ASDM namespace are unsupported (#2765).
+`copypointing=False` to leave POINTING empty. Raw `ASDM_*` subtables are
+merged relationally into a single consistent set of conventional `ASDM_*`
+tables with colliding tags and cross-table references remapped, genuinely
+shared entities deduplicated, and row-level provenance recorded in
+`CASA_RS_ASDM_PROVENANCE` and `CASA_RS_ASDM_PROVENANCE_ROWS`. Legacy 1.1
+outputs with separated `CASA_RS_INPUT_*_ASDM_*` namespaces migrate cleanly
+on re-concatenation. See [Relational ASDM metadata merging](measurement-set/asdm-merge.md).
 
 ## Simulations and format conversion
 

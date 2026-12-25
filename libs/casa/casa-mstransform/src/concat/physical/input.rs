@@ -157,7 +157,7 @@ impl<'a> Source<'a> {
 }
 
 fn supported(name: &str) -> bool {
-    casa_ms::observation_io::creation::is_raw_asdm_table(name)
+    casa_ms::observation_io::creation::is_asdm_managed_table(name)
         || matches!(
             name,
             "ANTENNA"

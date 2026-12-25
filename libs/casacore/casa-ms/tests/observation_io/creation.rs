@@ -52,6 +52,12 @@ mod reversal;
 #[path = "creation_ancillary.rs"]
 mod ancillary;
 
+#[path = "creation_asdm.rs"]
+mod asdm;
+
+#[path = "creation_asdm_migration.rs"]
+mod asdm_migration;
+
 #[path = "creation_pointing.rs"]
 mod pointing;
 
