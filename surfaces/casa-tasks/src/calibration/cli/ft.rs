@@ -53,7 +53,7 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         return TaskSuccess::new(CasaValue::None, &());
     }
     let mut ms = OpenedMs::open(&path).map_err(execution)?;
-    let mut parts = super::multi_ms::partition_paths(&path)?
+    let mut parts = super::multi_ms::partition_paths(task, &path)?
         .unwrap_or_default()
         .iter()
         .map(|path| {

@@ -83,7 +83,7 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         let value = run_msv4(task, &path, scratch)?;
         return TaskSuccess::new(value, &());
     }
-    let value = if let Some(paths) = super::multi_ms::partition_paths(&path)? {
+    let value = if let Some(paths) = super::multi_ms::partition_paths(task, &path)? {
         run_multi(task, &path, &paths, scratch)?
     } else {
         let opened = OpenedMs::open(&path).map_err(execution)?;
