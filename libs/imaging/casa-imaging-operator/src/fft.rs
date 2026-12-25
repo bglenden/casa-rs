@@ -7,12 +7,14 @@ use num_complex::Complex;
 
 use crate::error::OperatorError;
 
-/// A reusable single-threaded plan for one grid shape whose origin is the
-/// centre cell `(nx/2, ny/2)` in both domains.
+/// A reusable plan for one grid shape whose origin is the centre cell
+/// `(nx/2, ny/2)` in both domains.
 ///
-/// Per-plane transforms run on the worker team, never inside FFTW's own
-/// thread pool, so FFTW's threads never nest inside the team's. Both
-/// directions are unnormalised.
+/// Single-threaded plans ([`Self::new`]) share the process cache;
+/// multi-threaded plans ([`Self::with_threads`] with `threads > 1`) own
+/// their plan pair until dropped so callers can use leftover cores without
+/// nesting FFTW threads inside a full worker team. Both directions are
+/// unnormalised.
 pub(crate) struct PlaneFft<T: FftScalar> {
     fft: Fft2<T>,
     shape: [usize; 2],
@@ -44,6 +46,11 @@ impl<T: FftScalar> PlaneFft<T> {
             },
             shape,
         })
+    }
+
+    /// Number of native FFTW threads configured for this plan.
+    pub(crate) fn threads(&self) -> usize {
+        self.fft.threads()
     }
 
     /// Transform `plane` in place; `inverse` selects FFTW `BACKWARD`

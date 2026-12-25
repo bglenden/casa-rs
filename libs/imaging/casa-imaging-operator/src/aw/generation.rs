@@ -11,11 +11,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use casa_coordinates::{SpectralCoordinate, StokesType};
 use casa_imaging_model::{EvlaAwCellRequest, NativeAwRequestInput};
 
+use num_complex::Complex32;
+
 use super::cell_image::{CellMisc, write_cell};
-use super::native_cache::cell_suffix;
+use super::native_cache::{self, cell_suffix, write_manifest};
 use super::{
-    AwCatalog, AwCatalogError, EvlaApertureModel, EvlaAwWorkspace, IMAGING_PREFIX,
-    MUELLER_ELEMENTS, WEIGHT_PREFIX, cache_error, conjugate_frequency, nearest,
+    AwCatalog, AwCatalogError, CELL_IMAGE_RECORD_BYTES, EvlaApertureModel, EvlaAwWorkspace,
+    IMAGING_PREFIX, MUELLER_ELEMENTS, WEIGHT_PREFIX, cache_error, conjugate_frequency, nearest,
 };
 
 #[derive(Clone, Copy)]
@@ -24,9 +26,137 @@ pub(super) struct GenerationOptions<'a> {
     pub legacy_coordinates: Option<(&'a str, &'a SpectralCoordinate)>,
     pub legacy_vla_feed: bool,
     pub pa_index_offset: usize,
+    pub fft_threads: usize,
 }
 
 impl AwCatalog {
+    /// Heap and C-heap bytes [`Self::generate_native`] holds at most for
+    /// `input` on `workers` single-FFT-thread workers
+    /// ([`Self::generation_bytes_with_fft_threads`] with `fft_threads = 1`).
+    #[must_use]
+    pub const fn generation_bytes(input: &NativeAwRequestInput, workers: usize) -> u64 {
+        Self::generation_bytes_with_fft_threads(input, workers, 1)
+    }
+
+    /// Heap and C-heap bytes [`Self::generate_native_with_fft_threads`] holds
+    /// at most for `input` on `workers` workers with `fft_threads` native FFTW
+    /// threads per worker (#738, #708):
+    /// - per worker: the working grid and, when `fft_threads > 1` or the axis
+    ///   exceeds the process cache, its owned FFTW plan pair
+    ///   ([`EvlaAwWorkspace::bytes_with_fft_threads`]), plus the cell image
+    ///   being written (a crop of the working grid at most as wide, as its
+    ///   pixel array and the copy the image takes of it, and the image's table
+    ///   and records, 16 KiB);
+    /// - once globally: the serialized FFT planning scratch
+    ///   ([`casa_fft::planning_bytes`]);
+    /// - bookkeeping that grows with the request (#747 review): the work list,
+    ///   two presence bits per cell for the state a fill checks first, and the
+    ///   request manifest.
+    #[must_use]
+    pub const fn generation_bytes_with_fft_threads(
+        input: &NativeAwRequestInput,
+        workers: usize,
+        fft_threads: usize,
+    ) -> u64 {
+        let workers = if workers > 1 { workers } else { 1 };
+        let fft_threads = if fft_threads > 1 { fft_threads } else { 1 };
+        let cells = input.grid.size * input.grid.size;
+        let worker = EvlaAwWorkspace::bytes_with_fft_threads(input.grid.size, fft_threads)
+            + 2 * cells * size_of::<Complex32>()
+            + CELL_IMAGE_RECORD_BYTES;
+        let apertures =
+            input.pa_values.len() * input.frequencies.len() * input.mueller_elements.len();
+        let bookkeeping = units_bytes(apertures, workers)
+            + native_cache::cache_state_bytes(input)
+            + native_cache::manifest_bytes(input);
+        (workers * worker + bookkeeping) as u64 + casa_fft::planning_bytes::<f32>(cells)
+    }
+
+    /// Generate every cell of `input` natively into `root` as CASA-format
+    /// images (`CFS_<pa>_0_CF_<f>_<w>_<m>.im` and the `WTCFS_` partner, one
+    /// baseline type) so [`AwCatalog::open_casa`] serves them, and record
+    /// `input` in the directory's request manifest
+    /// ([`AwCatalog::native_cache_state`]).
+    ///
+    /// Without `only_missing` the directory is cleared first
+    /// ([`AwCatalog::clear_native`]). With it, the cells already present
+    /// are kept, and the directory must hold nothing of another request
+    /// ([`NativeCacheState::fillable`]). Each cell image is published only
+    /// once complete, and the manifest is written last, so generation that
+    /// fails or stops part way never leaves a directory that claims a
+    /// request it does not hold (#739 review). The caller holds the
+    /// exclusive [`NativeCacheLock`].
+    ///
+    /// The cells are generated on up to `workers` threads, each with its
+    /// own single-FFT-thread workspace, and are byte-identical to the cells
+    /// one worker generates (#708).
+    ///
+    /// # Errors
+    ///
+    /// Generation fails or an image cannot be written, or `only_missing`
+    /// is asked of a directory that holds cells of another request.
+    pub fn generate_native(
+        root: impl AsRef<Path>,
+        input: &NativeAwRequestInput,
+        only_missing: bool,
+        workers: usize,
+    ) -> Result<(), AwCatalogError> {
+        Self::generate_native_with_fft_threads(root, input, only_missing, workers, 1)
+    }
+
+    /// Generate every cell of `input` natively into `root` as
+    /// [`Self::generate_native`], configuring each worker's workspace to plan
+    /// its two-dimensional FFTs on `fft_threads.max(1)` native FFTW threads
+    /// (#708).
+    ///
+    /// With `fft_threads == 1`, each worker shares the single-threaded FFTW
+    /// plan cache and produces cells byte-identical to single-worker serial
+    /// generation. With `fft_threads > 1`, each worker owns its threaded FFTW
+    /// plan pair (accounted for by
+    /// [`Self::generation_bytes_with_fft_threads`]) and matches
+    /// `fft_threads == 1` within floating-point rounding.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::generate_native`].
+    pub fn generate_native_with_fft_threads(
+        root: impl AsRef<Path>,
+        input: &NativeAwRequestInput,
+        only_missing: bool,
+        workers: usize,
+        fft_threads: usize,
+    ) -> Result<(), AwCatalogError> {
+        let root = root.as_ref();
+        if only_missing {
+            let state = Self::native_cache_state(root, input)?;
+            if !state.fillable() {
+                return Err(cache_error(
+                    root,
+                    format!("cannot fill in a cache of another request: {state}"),
+                ));
+            }
+        } else {
+            Self::clear_native(root)?;
+        }
+        std::fs::create_dir_all(root)
+            .map_err(|error| cache_error(root, format!("cannot create: {error}")))?;
+        let units = units(root, input, only_missing, workers);
+        generate(
+            root,
+            input,
+            &units,
+            GenerationOptions {
+                only_missing,
+                legacy_coordinates: None,
+                legacy_vla_feed: false,
+                pa_index_offset: 0,
+                fft_threads: fft_threads.max(1),
+            },
+            workers,
+        )?;
+        write_manifest(root, input)
+    }
+
     /// Form CASA-compatible legacy L-band cells in an empty staging directory.
     /// Assign the first new PA the supplied index so the caller can promote
     /// the staged cells alongside an existing cache.
@@ -64,6 +194,7 @@ impl AwCatalog {
                 legacy_coordinates: Some((band, spectral)),
                 legacy_vla_feed,
                 pa_index_offset,
+                fft_threads: 1,
             },
             workers,
         )
@@ -241,6 +372,7 @@ fn generate_unit(
         legacy_coordinates,
         legacy_vla_feed,
         pa_index_offset,
+        fft_threads,
     }: GenerationOptions<'_>,
     workspace: &mut Option<EvlaAwWorkspace>,
 ) -> Result<(), AwCatalogError> {
@@ -298,7 +430,7 @@ fn generate_unit(
         let workspace = match workspace {
             Some(workspace) => workspace,
             None => workspace.insert(
-                EvlaAwWorkspace::new(model.clone(), request)?
+                EvlaAwWorkspace::with_fft_threads(model.clone(), request, fft_threads)?
                     .with_casa_cell_layout(legacy_coordinates.is_some(), legacy_vla_feed),
             ),
         };

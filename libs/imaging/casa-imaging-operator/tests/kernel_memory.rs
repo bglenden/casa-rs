@@ -593,6 +593,44 @@ fn native_generation_holds_at_most_its_charge() {
     }
 }
 
+/// #708: native generation with intra-cell FFT threading (`fft_threads > 1`),
+/// including the memory-capped 1-worker multi-FFT-thread case, holds at most
+/// [`AwCatalog::generation_bytes_with_fft_threads`], which accounts for each
+/// worker's owned threaded FFTW plan pair outside the process cache.
+#[test]
+fn threaded_fft_native_generation_holds_at_most_its_charge() {
+    if !alone("threaded_fft_native_generation_holds_at_most_its_charge") {
+        return;
+    }
+    for (size, workers, fft_threads) in [(64, 1, 4), (256, 1, 4), (256, 2, 2)] {
+        let request = aw_request(size);
+        let root = tempfile::tempdir().expect("cache directory");
+        let (peak, _, generated) = measure(|| {
+            AwCatalog::generate_native_with_fft_threads(
+                root.path(),
+                &request,
+                false,
+                workers,
+                fft_threads,
+            )
+        });
+        generated.expect("generate");
+        let charge = AwCatalog::generation_bytes_with_fft_threads(&request, workers, fft_threads);
+        let single_thread_charge = AwCatalog::generation_bytes(&request, workers);
+        eprintln!(
+            "working grid {size}, {workers} workers × {fft_threads} FFT threads: held {peak}, charged {charge} (single-thread {single_thread_charge})"
+        );
+        assert!(
+            charge > single_thread_charge,
+            "owned threaded FFTW plans must be charged above single-thread cache charge"
+        );
+        assert!(
+            peak <= charge,
+            "working grid {size}, {workers} workers × {fft_threads} FFT threads: generation held {peak}, charged {charge}"
+        );
+    }
+}
+
 #[test]
 fn legacy_aw_generation_holds_at_most_its_charge() {
     if !alone("legacy_aw_generation_holds_at_most_its_charge") {

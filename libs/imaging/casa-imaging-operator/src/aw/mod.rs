@@ -36,7 +36,7 @@ use rotation::PaSchedule;
 #[cfg(test)]
 use cell_image::{convolution_origin, dense_cell_padded};
 use cell_image::{load_group, read_header};
-use native_cache::{STAGING_PREFIX, write_manifest};
+use native_cache::STAGING_PREFIX;
 
 mod legacy_ep;
 mod legacy_model;
@@ -603,88 +603,6 @@ impl AwCatalog {
             ),
             load_ended: Condvar::new(),
         })
-    }
-
-    /// Heap bytes [`Self::generate_native`] holds at most for `input` on
-    /// `workers` workers (#738, #708): for each worker, the working grid
-    /// ([`EvlaAwWorkspace::bytes`]) and the cell image being written (a crop
-    /// of the working grid at most as wide, as its pixel array and the copy
-    /// the image takes of it, and the image's table and records, 16 KiB);
-    /// planning the grid's transform, which the process does one at a time
-    /// and then caches for every workspace; and the bookkeeping that grows
-    /// with the request (#747 review): the work list, two presence bits per
-    /// cell for the state a fill checks first, and the request manifest.
-    #[must_use]
-    pub const fn generation_bytes(input: &NativeAwRequestInput, workers: usize) -> u64 {
-        let workers = if workers > 1 { workers } else { 1 };
-        let cells = input.grid.size * input.grid.size;
-        let worker = EvlaAwWorkspace::bytes(input.grid.size)
-            + 2 * cells * size_of::<Complex32>()
-            + CELL_IMAGE_RECORD_BYTES;
-        let apertures =
-            input.pa_values.len() * input.frequencies.len() * input.mueller_elements.len();
-        let bookkeeping = generation::units_bytes(apertures, workers)
-            + native_cache::cache_state_bytes(input)
-            + native_cache::manifest_bytes(input);
-        (workers * worker + bookkeeping) as u64 + casa_fft::planning_bytes::<f32>(cells)
-    }
-
-    /// Generate every cell of `input` natively into `root` as CASA-format
-    /// images (`CFS_<pa>_0_CF_<f>_<w>_<m>.im` and the `WTCFS_` partner, one
-    /// baseline type) so [`AwCatalog::open_casa`] serves them, and record
-    /// `input` in the directory's request manifest
-    /// ([`AwCatalog::native_cache_state`]).
-    ///
-    /// Without `only_missing` the directory is cleared first
-    /// ([`AwCatalog::clear_native`]). With it, the cells already present
-    /// are kept, and the directory must hold nothing of another request
-    /// ([`NativeCacheState::fillable`]). Each cell image is published only
-    /// once complete, and the manifest is written last, so generation that
-    /// fails or stops part way never leaves a directory that claims a
-    /// request it does not hold (#739 review). The caller holds the
-    /// exclusive [`NativeCacheLock`].
-    ///
-    /// The cells are generated on up to `workers` threads, each with its
-    /// own workspace, and are the cells one worker generates (#708).
-    ///
-    /// # Errors
-    ///
-    /// Generation fails or an image cannot be written, or `only_missing`
-    /// is asked of a directory that holds cells of another request.
-    pub fn generate_native(
-        root: impl AsRef<Path>,
-        input: &NativeAwRequestInput,
-        only_missing: bool,
-        workers: usize,
-    ) -> Result<(), AwCatalogError> {
-        let root = root.as_ref();
-        if only_missing {
-            let state = Self::native_cache_state(root, input)?;
-            if !state.fillable() {
-                return Err(cache_error(
-                    root,
-                    format!("cannot fill in a cache of another request: {state}"),
-                ));
-            }
-        } else {
-            Self::clear_native(root)?;
-        }
-        std::fs::create_dir_all(root)
-            .map_err(|error| cache_error(root, format!("cannot create: {error}")))?;
-        let units = generation::units(root, input, only_missing, workers);
-        generation::generate(
-            root,
-            input,
-            &units,
-            generation::GenerationOptions {
-                only_missing,
-                legacy_coordinates: None,
-                legacy_vla_feed: false,
-                pa_index_offset: 0,
-            },
-            workers,
-        )?;
-        write_manifest(root, input)
     }
 
     /// Form the original VLA feed cells in a caller-owned, empty staging directory.
