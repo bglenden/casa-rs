@@ -170,6 +170,25 @@ impl ReplacingStore {
         }
     }
 
+    /// Open `key`'s underlying object and size for direct range/streaming reads,
+    /// recording chunk reads identically to [`ReadableStorageTraits::get`].
+    pub(super) fn open_object(&self, key: &StoreKey) -> Result<Option<(File, u64)>, StorageError> {
+        self.count_read(key);
+        #[cfg(unix)]
+        return self.object(key);
+        #[cfg(not(unix))]
+        {
+            match File::open(self.inner.key_to_fspath(key)) {
+                Ok(file) => {
+                    let size = file.metadata().map_err(io)?.len();
+                    Ok(Some((file, size)))
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(io(error)),
+            }
+        }
+    }
+
     fn count_read(&self, key: &StoreKey) {
         if key.as_str().contains("/c/") {
             self.counters.chunk_reads.fetch_add(1, Ordering::Relaxed);

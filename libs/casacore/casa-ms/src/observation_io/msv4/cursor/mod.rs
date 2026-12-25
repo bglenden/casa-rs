@@ -18,7 +18,7 @@ use num_complex::Complex32;
 use zarrs::array::{Array, ArraySubset, CodecOptions};
 use zarrs::storage::ReadableStorageTraits;
 
-use super::metadata::{chunk_bytes, invalid, storage};
+use super::metadata::{invalid, storage};
 use super::read::{Dataset, GroupArrays, Msv4Observation};
 use super::read_store::ReadStore;
 #[cfg(unix)]
@@ -27,6 +27,7 @@ use crate::observation_io::grouping::GroupIndex;
 
 mod chunk_rows;
 mod decode;
+mod stream_decode;
 use chunk_rows::{BatchDecoder, CachedRows, Variable, cache_layouts};
 use decode::{ArrayTarget, IntoDecodeArray, push_time_chunk_jobs, run_decode_jobs};
 
@@ -46,7 +47,7 @@ impl Msv4Observation {
                 }
             })?;
             for (_, array, _) in requested(dataset, &dataset.groups[index], request.roles) {
-                most = most.max(chunk_bytes(array)?.saturating_mul(2));
+                most = most.max(chunk_staging_bytes(array)?);
             }
         }
         Ok(most)
@@ -65,7 +66,7 @@ impl Msv4Observation {
                     reason: format!("partition {id:?} has no base data group"),
                 })?;
         let array = &dataset.groups[group].uvw;
-        let bytes = chunk_bytes(array)?.saturating_mul(2);
+        let bytes = chunk_staging_bytes(array)?;
         #[cfg(unix)]
         let bytes = bytes
             .saturating_add(super::opening::handle_bytes_from_document(
@@ -523,7 +524,7 @@ fn estimate_with_times(
 }
 
 fn chunk_staging_bytes<S>(array: &Array<S>) -> Result<usize, ObservationError> {
-    Ok(chunk_bytes(array)?.saturating_mul(2).saturating_add(4096))
+    stream_decode::chunk_staging_bytes(array)
 }
 
 /// The array subset of times `rows` and, for a cube, channels `channels`.
@@ -576,7 +577,8 @@ fn gather<T: Copy>(source: &[T], stored: usize, keep: &[usize], target: &mut Vec
 }
 
 /// Fold stored flags and non-finite weights into the delivered flags.
-/// Validate the external boolean bytes before the straight-line fill.
+/// Validate the external boolean bytes with a SIMD-friendly bitwise-OR sweep
+/// before the straight-line fill.
 fn fold_full_flags(
     bytes: &[u8],
     weights: &[f32],
@@ -585,7 +587,12 @@ fn fold_full_flags(
     if bytes.len() != weights.len() {
         return Err(invalid("FLAG and WEIGHT lengths differ"));
     }
-    if let Some(&byte) = bytes.iter().find(|&&byte| byte > 1) {
+    if bytes.iter().fold(0u8, |acc, &b| acc | b) > 1 {
+        let byte = bytes
+            .iter()
+            .copied()
+            .find(|&b| b > 1)
+            .expect("bitwise OR > 1 implies some byte > 1");
         return Err(invalid(format!("FLAG byte {byte} is not a boolean")));
     }
     target.extend(

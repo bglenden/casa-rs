@@ -605,6 +605,7 @@ dependencies = [
 name = "casa-ms"
 version = "0.27.0"
 dependencies = [
+ "blosc-src",
  "bytemuck",
  "casa-coordinates",
  "casa-core",
@@ -619,6 +620,7 @@ dependencies = [
  "fitsio",
  "flate2",
  "libc",
+ "lz4-sys",
  "ndarray",
  "num-complex",
  "quick-xml",
@@ -634,6 +636,7 @@ dependencies = [
  "unsafe_cell_slice",
  "zarrs",
  "zarrs_filesystem",
+ "zstd-safe",
 ]
 
 [[package]]

@@ -62,6 +62,27 @@ impl ReadStore {
         }
     }
 
+    /// Open `key`'s underlying file and length directly for streaming/range reads,
+    /// bypassing `zarrs_filesystem`'s per-key lock table while preserving held
+    /// directory pinning and chunk-read counters on [`Self::Held`].
+    pub(super) fn open_object(
+        &self,
+        key: &StoreKey,
+    ) -> Result<Option<(std::fs::File, u64)>, ObservationError> {
+        match self {
+            Self::Path(store) => match std::fs::File::open(store.key_to_fspath(key)) {
+                Ok(file) => {
+                    let size = file.metadata().map_err(storage)?.len();
+                    Ok(Some((file, size)))
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(storage(error)),
+            },
+            #[cfg(unix)]
+            Self::Held { reader, .. } => reader.open_object(key).map_err(storage),
+        }
+    }
+
     pub(super) fn visit_directories(
         &self,
         path: &str,
