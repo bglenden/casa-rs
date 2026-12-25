@@ -386,6 +386,7 @@ fn document_panel(
             id: format!("panel-{panel_number}"),
             title: bandpass.title.clone(),
             title_font_size: None,
+            grid_cell: None,
             axes: vec![
                 axis("x", &bandpass.x_label, x_limits(bandpass, display)),
                 axis(

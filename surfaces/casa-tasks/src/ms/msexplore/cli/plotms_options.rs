@@ -996,3 +996,36 @@ pub(super) fn legend_position(text: &str) -> Result<MsLegendPosition, String> {
         "unsupported value for --legendposition; expected one of: upperRight, upperLeft, lowerRight, lowerLeft, exteriorRight, exteriorLeft, exteriorTop, exteriorBottom".to_string()
     })
 }
+
+pub(super) fn validate_plotms_session_controls(
+    task: &TaskInvocation<'_>,
+) -> Result<(), TaskFailure> {
+    let plotindex = task.integer("plotindex")?;
+    if plotindex < 0 {
+        return Err(TaskFailure::validation("a negative plotindex is not valid.").at("plotindex"));
+    }
+    if plotindex > 0 && task.flag("clearplots")? {
+        return Err(TaskFailure::validation(
+            "a nonzero plotindex is not valid when clearing plots.",
+        )
+        .at("plotindex"));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_no_output_selection(
+    ms: &MeasurementSet,
+    options: &CliOptions,
+    pointing: bool,
+) -> Result<(), TaskFailure> {
+    let spec =
+        super::build_explore_spec(options, pointing, true).map_err(TaskFailure::validation)?;
+    let summary_options = spec.selection.to_summary_options();
+    casa_plot_data::msexplore::resolve_selected_rows_with_msselect(
+        ms,
+        &spec.selection,
+        &summary_options,
+    )
+    .map_err(TaskFailure::validation)?;
+    Ok(())
+}

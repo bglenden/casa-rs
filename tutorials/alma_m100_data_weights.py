@@ -27,9 +27,6 @@ import os
 import shutil
 from pathlib import Path
 
-import matplotlib.pyplot as plt
-import numpy as np
-
 ENGINE = os.environ.get("CASA_RS_TUTORIAL_ENGINE", "native").lower()
 if ENGINE == "casa":
     from casaplotms import plotms  # type: ignore[import-not-found]
@@ -412,8 +409,8 @@ _save_plotms(
 #
 # The black points represent the 12 m array and the red ones the 7 m array.
 # Keep the coordinates exported by each PlotMS call for a direct comparison.
-# CASA reuses the first plot in its session. For the static 1.0 figure, draw
-# the two sets of exported coordinates on the same axes.
+# Both CASA and casa-rs retain plotindex=0 in the PlotMS session when the
+# second call passes plotindex=1 and clearplots=False.
 
 # %%
 def _weight_overlay() -> None:
@@ -427,20 +424,8 @@ def _weight_overlay() -> None:
                verbose=False, overwrite=True, showgui=False, **selection)
     _save_plotms("12m_7m_WT_layer0.png", vis="M100_Band3_12m_CalibratedData.ms", clearplots=True,
                  plotindex=0, customsymbol=True, symbolcolor="000000", **selection)
-    if ENGINE == "casa":
-        _save_plotms(str(output), vis="M100_Band3_7m_CalibratedData.ms", clearplots=False,
-                     plotindex=1, customsymbol=True, symbolcolor="ff0000", **selection)
-        return
-    fig, ax = plt.subplots(figsize=(8, 6), layout="constrained")
-    try:
-        for array, color in (("12m", "black"), ("7m", "red")):
-            distance, weight = np.loadtxt(f"weights_{array}.txt", usecols=(0, 1), unpack=True)
-            ax.plot(distance, weight, ".", markersize=1, color=color, label=array)
-        ax.set(title="M100 before weight scaling", xlabel="UV distance (m)", ylabel="Weight")
-        ax.legend(markerscale=8)
-        fig.savefig(output)
-    finally:
-        plt.close(fig)
+    _save_plotms(str(output), vis="M100_Band3_7m_CalibratedData.ms", clearplots=False,
+                 plotindex=1, customsymbol=True, symbolcolor="ff0000", **selection)
 
 
 try:

@@ -230,6 +230,9 @@ pub(crate) fn run_task(
     if task.surface() == "listobs" {
         return crate::ms::listobs::run(task);
     }
+    if task.surface() == "plotms" {
+        plotms_options::validate_plotms_session_controls(task)?;
+    }
     if task.surface() == "plotms"
         && let Some(path) = super::calibration::input(task)?
     {
@@ -571,6 +574,8 @@ fn run_visibility_plot(
                 },
             )?;
         }
+    } else {
+        plotms_options::validate_no_output_selection(&ms, &options, pointing.is_some())?;
     }
     TaskSuccess::new(
         CasaValue::None,

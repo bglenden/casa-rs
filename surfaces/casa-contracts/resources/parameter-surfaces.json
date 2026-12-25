@@ -35779,9 +35779,6 @@
         },
         {
           "name": "plotindex",
-          "unimplemented": {
-            "issue": 1032
-          },
           "concept": {
             "id": "plotms.plotindex",
             "semantic_revision": 1
@@ -39637,9 +39634,6 @@
         },
         {
           "name": "clearplots",
-          "unimplemented": {
-            "issue": 1032
-          },
           "concept": {
             "id": "plotms.clearplots",
             "semantic_revision": 1

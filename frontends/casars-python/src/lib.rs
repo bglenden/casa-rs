@@ -176,6 +176,7 @@ fn _core(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
         module
     )?)?;
     module.add_function(wrap_pyfunction!(tasks::prepare_task_table_write, module)?)?;
+    module.add_function(wrap_pyfunction!(tasks::compose_plotms_overlay, module)?)?;
     module.add_function(wrap_pyfunction!(plot::build_measurement_set_plot, module)?)?;
     module.add_function(wrap_pyfunction!(
         tec_maps::_tec_maps_observation_window,

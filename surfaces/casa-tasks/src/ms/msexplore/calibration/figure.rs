@@ -293,6 +293,7 @@ fn make_panel(
         id: format!("calibration-panel-{index}"),
         title,
         title_font_size: None,
+        grid_cell: None,
         axes,
         layers,
         annotations: Vec::new(),

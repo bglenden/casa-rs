@@ -7,6 +7,10 @@ from functools import lru_cache
 from itertools import pairwise
 from math import ceil, floor, isfinite, log10
 
+from ._plotms_session import PlotMsSession, plotms_session, reset_plotms_session
+
+__all__ = ["PlotMsSession", "configure", "plotms_session", "reset_plotms_session", "validate"]
+
 _MJD_EPOCH = datetime(1858, 11, 17)
 
 _LEGEND = {
@@ -71,7 +75,7 @@ def _typed_values(name, value, expected, description):
     raise TypeError(f"invalid {name} type, should be {description} or list")
 
 
-def configure(figure, panel_axes, document, options):
+def configure(figure, panel_axes, document, options, *, slot_options=None):
     """Set figure formatting after the shared renderer draws the native layers."""
 
     headers = document["header_lines"]
@@ -91,7 +95,7 @@ def configure(figure, panel_axes, document, options):
             figure.suptitle(document["title"], fontsize=font, y=title_y)
     measurement_set = document["id"] == "plotms-visibility"
     primary = panel_axes if isinstance(panel_axes, list) else [panel_axes]
-    _format_axes(figure, primary, document, options)
+    _format_axes(figure, primary, document, options, slot_options=slot_options)
     if not document["panels"] and not positioned:
         primary[0].set_title("")
     layout = document.get("layout")
@@ -132,9 +136,10 @@ def configure(figure, panel_axes, document, options):
             layer = layers.get(line.get_gid())
             if layer is not None:
                 _line(line, layer, options, measurement_set=measurement_set,
-                      point_count=counts[_symbol_group(axis, layer)])
-    _fit_axes(figure, options)
-    if options.get("showlegend") and figure.axes:
+                      point_count=counts[_symbol_group(axis, layer)],
+                      slot_options=slot_options)
+    _fit_axes(figure, options, slot_options=slot_options)
+    if (options.get("showlegend") or document.get("show_legend")) and figure.axes:
         handles, labels = [], []
         for axis in figure.axes:
             these_handles, these_labels = axis.get_legend_handles_labels()
@@ -174,40 +179,67 @@ def _layout_page_headers(figure, headers):
     return top
 
 
-def _format_axes(figure, primary, document, options):
-    averaged = options.get("averagedata")
-    binned_channels = averaged and float(options.get("avgchannel") or 0) > 1
-    binned_time = averaged and float(options.get("avgtime") or 0) > 0
+def _panel_options(panel, options, slot_options):
+    if not slot_options:
+        return options
+    slots = {slot for layer in panel["layers"] if (slot := _layer_slot(layer["id"])[0]) is not None}
+    if len(slots) == 1:
+        sole = next(iter(slots))
+        return slot_options.get(sole, options)
+    return options
+
+
+def _format_axes(figure, primary, document, options, *, slot_options=None):
     for axis, panel in zip(primary, document["panels"] or [document], strict=True):
+        active = _panel_options(panel, options, slot_options)
+        averaged = active.get("averagedata")
+        binned_channels = averaged and float(active.get("avgchannel") or 0) > 1
+        binned_time = averaged and float(active.get("avgtime") or 0) > 0
         targets = [a for a in figure.axes if a.get_subplotspec() == axis.get_subplotspec()]
         for (dimension, target), data in zip(
             [("x", axis), *[("y", a) for a in targets]], panel["axes"], strict=True,
         ):
             scale = data["scale"]
-            kind = options.get(f"{dimension}axis")
+            kind = active.get(f"{dimension}axis")
             if isinstance(scale, dict):
-                _format_clock(target, dimension, scale["mjd_seconds_clock"], options, binned_time)
+                _format_clock(target, dimension, scale["mjd_seconds_clock"], active, binned_time)
             elif binned_channels and isinstance(kind, str) and kind.lower() in ("chan", "channel"):
                 set_label = getattr(target, f"set_{dimension}label")
                 set_label(f"Average {data['label']}")
 
 
-def _fit_axes(figure, options):
+def _axis_has_fixed_range(axis, offset, options, slot_options):
+    if slot_options:
+        axis_slots = {
+            slot
+            for line in axis.lines
+            if (gid := line.get_gid()) is not None and (slot := _layer_slot(gid)[0]) is not None
+        }
+        if axis_slots:
+            for slot in sorted(axis_slots):
+                limits = slot_options.get(slot, {}).get("plotrange")
+                if limits is not None and len(limits) == 4 and any(limits[offset:offset + 2]):
+                    return True
+            return False
+    explicit = options.get("plotrange")
+    if explicit is None or len(explicit) == 0:
+        return False
+    return any(explicit[offset:offset + 2])
+
+
+def _fit_axes(figure, options, *, slot_options=None):
     """Keep visible marker centers clear of the spines on automatic axes."""
     from matplotlib.ticker import MaxNLocator
 
-    explicit = options.get("plotrange")
-    if explicit is None or len(explicit) == 0:
-        explicit = (0, 0, 0, 0)
     for dimension, offset in (("x", 0), ("y", 2)):
-        if any(explicit[offset:offset + 2]):
-            continue
         seen = set()
         for axis in figure.axes:
             if axis in seen or getattr(axis, f"get_{dimension}scale")() != "linear":
                 continue
             siblings = getattr(axis, f"get_shared_{dimension}_axes")().get_siblings(axis)
             seen.update(siblings)
+            if any(_axis_has_fixed_range(a, offset, options, slot_options) for a in siblings):
+                continue
             intervals = [getattr(a.dataLim, f"interval{dimension}") for a in siblings]
             data = [value for interval in intervals for value in interval if isfinite(value)]
             if not data:
@@ -322,8 +354,17 @@ def _share_measurement_set_axes(figure, primary, layout, options):
                     axis.set_ylabel("")
 
 
+def _layer_slot(layer_id):
+    if layer_id.startswith("p"):
+        prefix, sep, rest = layer_id[1:].partition(":")
+        if sep and prefix.isdigit():
+            return int(prefix), rest
+    return None, layer_id
+
+
 def _symbol_group(axis, layer):
-    return axis, layer["id"].partition("-")[0], layer["color_group"].rsplit("::", 1)[-1] == "flagged"
+    slot, raw_id = _layer_slot(layer["id"])
+    return axis, slot, raw_id.partition("-")[0], layer["color_group"].rsplit("::", 1)[-1] == "flagged"
 
 
 def _auto_symbol(point_count):
@@ -334,8 +375,11 @@ def _auto_symbol(point_count):
     return "o", 4 if point_count > 1_000 else 6
 
 
-def _line(line, layer, options, *, measurement_set, point_count):
-    index = layer["id"].partition("-")[0]
+def _line(line, layer, options, *, measurement_set, point_count, slot_options=None):
+    slot, raw_id = _layer_slot(layer["id"])
+    if slot is not None and slot_options and slot in slot_options:
+        options = slot_options[slot]
+    index = raw_id.partition("-")[0]
     series = int(index) if index.isdigit() else 0
     group = layer["color_group"]
     if measurement_set:
@@ -366,6 +410,7 @@ def _line(line, layer, options, *, measurement_set, point_count):
             color = line.get_color()
         else:
             color = _color(color)
+            line.set_color(color)
         line.set_marker(marker)
         line.set_markersize(size)
         line.set_markeredgecolor("black" if outline else color)

@@ -208,6 +208,151 @@ pub(crate) fn decode_plot_documents_ref(
     Ok(reply.plots)
 }
 
+#[derive(FromPyObject)]
+#[pyo3(from_item_all)]
+pub(crate) struct OverlaySlotInput {
+    plot_index: usize,
+    cell: [u32; 2],
+    result: Py<crate::native_tasks::NativeTaskResult>,
+    payload_path: PathBuf,
+    fixed_x: Option<(f64, f64)>,
+    fixed_y: Option<(f64, f64)>,
+    explicit_title: bool,
+    explicit_xlabel: bool,
+    explicit_ylabel: bool,
+}
+
+struct PreparedOverlaySlot {
+    plot_index: usize,
+    cell: [u32; 2],
+    document: casa_plot_data::PlotDocument,
+    payload_path: PathBuf,
+    fixed_range: casa_plot_data::OverlayAxisRange,
+    explicit_title: bool,
+    explicit_xlabel: bool,
+    explicit_ylabel: bool,
+}
+
+fn overlay_py_error(error: casa_plot_data::PlotOverlayError) -> PyErr {
+    use casa_plot_data::PlotOverlayError;
+    use pyo3::exceptions::{PyRuntimeError, PyValueError};
+
+    match error {
+        PlotOverlayError::Payload(_) | PlotOverlayError::EmptyOverlay => {
+            PyRuntimeError::new_err(error.to_string())
+        }
+        _ => PyValueError::new_err(error.to_string()),
+    }
+}
+
+/// Merge multiple native PlotMS slot figures and binary payloads into one
+/// validated overlay figure backed by `merged_payload`.
+#[pyfunction]
+pub(crate) fn compose_plotms_overlay<'py>(
+    py: Python<'py>,
+    slots: Vec<OverlaySlotInput>,
+    grid: [u32; 2],
+    merged_payload: PathBuf,
+    output_file: Option<PathBuf>,
+    show: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    use casa_contracts::TaskReply;
+    use casa_plot_data::{
+        OverlayAxisRange, OverlayDocumentSlot, PlotFigure, PlotOverlayError, append_payload_file,
+        compose_overlay_document, rebase_binary_arrays,
+    };
+    use pyo3::exceptions::{PyRuntimeError, PyValueError};
+
+    let mut prepared = Vec::with_capacity(slots.len());
+    for slot in slots {
+        let payload_bytes = std::fs::metadata(&slot.payload_path)
+            .map_err(|error| PyRuntimeError::new_err(format!("stat PlotMS payload: {error}")))?
+            .len();
+        let borrowed = slot.result.borrow(py);
+        let figures = match borrowed.reply() {
+            TaskReply::Succeeded {
+                surface, result, ..
+            } => decode_plot_documents_ref(surface, result, payload_bytes)
+                .map_err(PyRuntimeError::new_err)?,
+            TaskReply::Failed { message, .. } => {
+                return Err(PyRuntimeError::new_err(message.clone()));
+            }
+        };
+        if figures.is_empty() {
+            return Err(PyValueError::new_err(format!(
+                "PlotMS overlay slot {} produced no figure",
+                slot.plot_index
+            )));
+        }
+        if figures.len() > 1 {
+            return Err(overlay_py_error(PlotOverlayError::MultiPanelSlot {
+                plot_index: slot.plot_index,
+                panels: figures.len(),
+            }));
+        }
+        let document = figures
+            .into_iter()
+            .next()
+            .expect("checked non-empty")
+            .document;
+        prepared.push(PreparedOverlaySlot {
+            plot_index: slot.plot_index,
+            cell: slot.cell,
+            document,
+            payload_path: slot.payload_path,
+            fixed_range: OverlayAxisRange {
+                x: slot.fixed_x,
+                y: slot.fixed_y,
+            },
+            explicit_title: slot.explicit_title,
+            explicit_xlabel: slot.explicit_xlabel,
+            explicit_ylabel: slot.explicit_ylabel,
+        });
+    }
+
+    let figures = py.detach(move || -> PyResult<Vec<PlotFigure>> {
+        prepared.sort_by_key(|slot| slot.plot_index);
+        std::fs::File::create(&merged_payload).map_err(|error| {
+            PyRuntimeError::new_err(format!("create merged PlotMS payload: {error}"))
+        })?;
+        let mut total_bytes = 0u64;
+        for slot in &mut prepared {
+            let (offset, bytes) = append_payload_file(&merged_payload, &slot.payload_path)
+                .map_err(|error| {
+                    PyRuntimeError::new_err(format!("append PlotMS payload: {error}"))
+                })?;
+            total_bytes = bytes;
+            rebase_binary_arrays(&mut slot.document, offset).map_err(overlay_py_error)?;
+            if slot.payload_path != merged_payload {
+                let _ = std::fs::remove_file(&slot.payload_path);
+            }
+        }
+        let overlay_slots: Vec<OverlayDocumentSlot<'_>> = prepared
+            .iter()
+            .map(|slot| OverlayDocumentSlot {
+                plot_index: slot.plot_index,
+                cell: slot.cell,
+                document: &slot.document,
+                fixed_range: slot.fixed_range,
+                explicit_title: slot.explicit_title,
+                explicit_xlabel: slot.explicit_xlabel,
+                explicit_ylabel: slot.explicit_ylabel,
+            })
+            .collect();
+        let composed = compose_overlay_document(&overlay_slots, grid).map_err(overlay_py_error)?;
+        composed
+            .validate_payload(total_bytes)
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+        Ok(vec![PlotFigure {
+            output_file,
+            show,
+            document: composed,
+        }])
+    })?;
+
+    crate::parameters::to_python(py, &figures)
+}
+
 #[cfg(test)]
 #[path = "tasks_tests.rs"]
 mod tests;

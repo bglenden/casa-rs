@@ -2797,9 +2797,8 @@ def plotms(
     """Plot selected MeasurementSet or calibration table data.
 
     CASA's ``plotms``: its parameters, defaults and return value.
-    Only CASA's defaults are accepted for ``plotindex``, ``extendflag``,
-    ``extcorr``, ``extchannel``, ``clearplots`` where CASA reads them (see
-    #1032).
+    Only CASA's defaults are accepted for ``extendflag``, ``extcorr``,
+    ``extchannel`` where CASA reads them (see #1032).
 
     Parameters:
         vis: Input MS or CalTable (blank for none)

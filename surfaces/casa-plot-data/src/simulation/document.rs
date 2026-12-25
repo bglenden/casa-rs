@@ -18,6 +18,7 @@ pub(crate) fn panel(
         id: id.into(),
         title: title.into(),
         title_font_size: None,
+        grid_cell: None,
         axes: ["x", "y"]
             .into_iter()
             .zip(labels)
