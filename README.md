@@ -195,50 +195,31 @@ for the full inventory.
 
 ## Performance
 
-End-to-end wall times below come from running all **27/27 executable CASA
-Guides** serially against CASA 6.7.6-14 (including MS/caltable/image writes
-and all 282 native PNG plots, with zero swap across every run). Full
-methodology, hardware notes, product checks, and per-guide breakdowns are
-in the [1.2 tutorial comparison report](docs/tutorial-parity/artifacts/1.2/comparison.md).
+In the first few rounds of optimization I had to be pretty specific about
+what the agents should try. I'd suggest reading a column in batches or
+trying FFTW. For imaging I'd spell out how to partition the grid, which
+threads should work on which pieces, and what to run on the GPU.
 
-- **All 27/27 CASA Guides (Apple M4, 32 GB RAM):** CASA 6.7.6-14
-  **79,519.55 s (22.09 h)** vs `casa-rs` 1.2 **3,584.41 s (59m 44s)** —
-  **22.18× aggregate speedup**, **16.19× median per-guide speedup**
-  (range **4.89×–111.33×**).
-- **Progress from `casa-rs` 1.1 RC1 (26 paired guides):** **38,286.38 s
-  (10.64 h) → 3,392.53 s (56m 33s)** — **11.29× aggregate** (**6.94×
-  median**) faster than 1.1 RC1, with peak RSS **14.70 GB** and **0 swaps**.
-- **Same-host Apple M4 subset (7 Phase-1.1 guides vs preserved M4 CASA
-  oracles):** **4,826.71 s → 550.38 s** — **8.77× aggregate** (**6.52×
-  median**).
-- **24 GB Apple M2 Mac mini validation (heaviest VLA guides):**
-  `vla_3c129_pband_continuum` finished in **1,764.36 s** (**17.18×** vs
-  CASA, 0 swaps, 0 spills) and `vla_3c75_polarization` in **1,562.73 s**
-  (**13.46×** vs CASA, 0 swaps).
+Lately I've found that the agents do better if I leave the experiments
+up to them. For 1.2 I asked them to make the whole tutorial suite run
+faster. One agent decided to try W-stacking for wide-field imaging. I
+hadn't suggested it. [WSClean](https://arxiv.org/abs/1407.1943) has used
+W-stacking for years. I don't know whether the agent worked it out
+independently, saw it in training, or looked it up.
 
-Representative guides from the 27-guide suite (`casa-rs` 1.2 on Apple M4):
+On my M2 Mac mini, the 26 guides I could time with both packages took
+**21 h 47 min** in CASA 6.7.6-14 and **1 h 55 min** in `casa-rs` 1.2.
+Overall, that's **5.54×** faster than the `casa-rs` 1.1 baseline and
+**11.33×** faster than CASA. The median speedup over CASA was **9.05×**.
 
-| CASA Guide | Workload | CASA 6.7.6-14 | `casa-rs` 1.1 RC1 | `casa-rs` 1.2 | vs CASA | vs 1.1 RC1 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| [`vla_3c129_pband_continuum`](docs/tutorial-parity/artifacts/1.2/comparison.md#vla_3c129_pband_continuum) | VLA P-band widefield W-stacking (`5832²`) | 30,305.57 s | 14,844.00 s | **749.65 s** | **40.43×** | **19.80×** |
-| [`vla_3c75_polarization`](docs/tutorial-parity/artifacts/1.2/comparison.md#vla_3c75_polarization) | VLA full-Stokes polarization & cubes | 21,029.61 s | 8,017.54 s | **844.57 s** | **24.90×** | **9.49×** |
-| [`alma_m100_data_weights`](docs/tutorial-parity/artifacts/1.2/comparison.md#alma_m100_data_weights) | ALMA multi-MS weights, `concat` & `plotms` | 5,620.51 s | 2,613.57 s | **119.76 s** | **46.93×** | **21.82×** |
-| [`vla_mg0414_pband_line`](docs/tutorial-parity/artifacts/1.2/comparison.md#vla_mg0414_pband_line) | VLA P-band 466-channel spectral cube | 5,211.41 s | 4,051.32 s | **457.20 s** | **11.40×** | **8.86×** |
-| [`vla_g55_imaging`](docs/tutorial-parity/artifacts/1.2/comparison.md#vla_g55_imaging) | VLA wideband multi-term mosaic (same-host M4 CASA: `1,883.50 s`) | 2,241.72 s | 880.64 s | **231.56 s** | **9.68×** | **3.80×** |
-| [`alma_3c286_band6_polarization`](docs/tutorial-parity/artifacts/1.2/comparison.md#alma_3c286_band6_polarization) | ALMA Band 6 full-Stokes polarization (same-host M4 CASA: `1,516.29 s`) | 2,046.20 s | 695.41 s | **102.39 s** | **19.98×** | **6.79×** |
-| [`alma_m100_band3_singledish`](docs/tutorial-parity/artifacts/1.2/comparison.md#alma_m100_band3_singledish) | ALMA 9-EB total-power single-dish reduction (same-host M4 CASA) | 1,128.93 s | Deferred | **191.88 s** | **5.88×** | – |
-| [`sim_vla_ppdisk`](docs/tutorial-parity/artifacts/1.2/comparison.md#sim_vla_ppdisk) | VLA multi-configuration disk simulation | 612.20 s | 248.22 s | **30.45 s** | **20.11×** | **8.15×** |
-| [`alma_automasking_twhya`](docs/tutorial-parity/artifacts/1.2/comparison.md#alma_automasking_twhya) | ALMA TW Hya automask CLEAN & restart | 527.70 s | 22.94 s | **4.74 s** | **111.33×** | **4.84×** |
-| [`alma_first_look_selfcal`](docs/tutorial-parity/artifacts/1.2/comparison.md#alma_first_look_selfcal) | ALMA continuum self-calibration & imaging | 490.97 s | 771.41 s | **13.51 s** | **36.34×** | **57.10×** |
+[**How casa-rs saves time**](https://bglenden.github.io/casa-rs-performance/)
+has three short films with interactive guides. Watch CASA and `casa-rs`
+side by side as they calculate weights, make an image of a radio galaxy,
+and flag and calibrate an observation.
 
-For continuity with the 1.1 release record, the 26 archived CASA 6.7.6-14
-timings above were measured primarily on an Apple M2 Mac mini while `casa-rs`
-1.2 ran on Apple M4; see the same-host M4 table and 24 GB M2 Mac mini
-comparisons in the [1.2 comparison report](docs/tutorial-parity/artifacts/1.2/comparison.md)
-for hardware-controlled figures. There are so many parameter regimes that no
-single benchmark suite covers everything (and I still basically only have
-access to Macs, other than CI VMs for Linux x86_64). Still, I consider any
-workload slower than CASA to be a bug, so please open an issue if you hit one.
+I still consider it a bug if `casa-rs` is slower than CASA on your workload,
+so please [open an issue](https://github.com/bglenden/casa-rs/issues/new)
+if you run into one.
 
 ## Rust libraries and contributing
 
