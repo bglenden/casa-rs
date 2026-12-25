@@ -15,6 +15,7 @@ pub(in crate::ms::msexplore) enum Axis {
     Row,
     Antenna1,
     Antenna2,
+    Baseline,
     Feed1,
     Receptor,
     Observation,
@@ -56,6 +57,7 @@ impl Axis {
             "row" => Row,
             "antenna" | "antenna1" | "ant" | "ant1" => Antenna1,
             "antenna2" | "ant2" => Antenna2,
+            "baseline" => Baseline,
             "feed1" => Feed1,
             "poln" | "polarization" | "corr" | "correlation" => Receptor,
             "observation" => Observation,
@@ -95,6 +97,7 @@ impl Axis {
             Row => "Row",
             Antenna1 => "Antenna1",
             Antenna2 => "Antenna2",
+            Baseline => "Baseline",
             Feed1 => "Feed1",
             Receptor => "Poln",
             Observation => "Observation",
@@ -150,6 +153,7 @@ impl Axis {
             Row => metadata.row as f64,
             Antenna1 => f64::from(metadata.antennas[0]),
             Antenna2 => f64::from(metadata.antennas[1]),
+            Baseline => f64::from(metadata.baseline),
             Feed1 => f64::from(metadata.feed1),
             Receptor => metadata.receptor as f64,
             Observation => f64::from(metadata.observation),
@@ -197,6 +201,34 @@ impl Axis {
     }
 }
 
+/// Compute CASA's `PMS::BASELINE` index for a calibration row or averaged group.
+///
+/// Matches `CalCache::loadCalAxis` in CASA 6.7.6.14:
+/// - Baseline averaging (`avgbaseline=True`) collapses every baseline to `0`.
+/// - When every row in a chunk has `ANTENNA2 == -1` (antenna-based tables without
+///   a reference antenna such as `K Jones`, `KAntPos Jones`, `B TSYS`, or
+///   `avgantenna=True`), the baseline index equals `ANTENNA1`.
+/// - Otherwise, negative antenna IDs map to `antenna_count` and
+///   `baseline = (n + 1) * a1 - (a1 * (a1 + 1)) / 2 + a2`.
+pub(super) fn baseline_index(
+    antennas: [i32; 2],
+    antenna_count: usize,
+    avgbaseline: bool,
+    all_ant2_missing: bool,
+) -> i32 {
+    if avgbaseline {
+        return 0;
+    }
+    let [a1, a2] = antennas;
+    if all_ant2_missing {
+        return a1;
+    }
+    let n = antenna_count as i64;
+    let a1 = if a1 < 0 { n } else { i64::from(a1) };
+    let a2 = if a2 < 0 { n } else { i64::from(a2) };
+    ((n + 1) * a1 - (a1 * (a1 + 1)) / 2 + a2) as i32
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct SampleCoordinates {
     pub(super) row: usize,
@@ -209,6 +241,7 @@ pub(super) struct SampleCoordinates {
     pub(super) field: i32,
     pub(super) window: i32,
     pub(super) antennas: [i32; 2],
+    pub(super) baseline: i32,
     pub(super) feed1: i32,
     pub(super) observation: i32,
 }

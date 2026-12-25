@@ -16,15 +16,87 @@ use casa_plot_data::plot_document::{
     PlotPayloadWriter,
 };
 
+pub(super) struct FigureOptions {
+    pub(super) destination: Option<PathBuf>,
+    pub(super) show: bool,
+    pub(super) overwrite: bool,
+    pub(super) color: Option<Axis>,
+}
+
+pub(super) fn resolve_color_axis(
+    task: &TaskInvocation<'_>,
+    subtype: &str,
+) -> Result<Option<Axis>, TaskFailure> {
+    let Some(raw) = task.text("coloraxis")?.filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let axis = Axis::parse(&raw).map_err(TaskFailure::validation)?;
+    let disabled = match axis {
+        Axis::Baseline | Axis::Antenna2 if matches!(subtype, "BPOLY" | "GSPLINE") => {
+            tracing::warn!(
+                "Cannot colorize Baseline or Antenna2 for this cal table type. Turning off colorize."
+            );
+            true
+        }
+        Axis::Channel | Axis::Frequency if subtype == "GSPLINE" => {
+            tracing::warn!(
+                "Cannot colorize Channel or Frequency for GSPLINE cal table. Turning off colorize."
+            );
+            true
+        }
+        Axis::AntennaPosition if !subtype.starts_with("KAntPos") => {
+            tracing::warn!(
+                "Cannot colorize Antenna Positions for cal table type. Turning off colorize."
+            );
+            true
+        }
+        _ => false,
+    };
+    Ok((!disabled).then_some(axis))
+}
+
+#[derive(Clone, Copy)]
+struct ColorKey(f64);
+
+impl ColorKey {
+    fn new(value: f64) -> Self {
+        Self(if value == 0.0 { 0.0 } else { value })
+    }
+}
+
+impl PartialEq for ColorKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.total_cmp(&other.0).is_eq()
+    }
+}
+
+impl Eq for ColorKey {}
+
+impl PartialOrd for ColorKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ColorKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
 pub(super) fn prepare(
     task: &TaskInvocation<'_>,
     payload: &Path,
-    destination: Option<PathBuf>,
-    show: bool,
-    overwrite: bool,
+    options: FigureOptions,
     panels: &PlotPanels,
     header: impl Fn(&[Panel]) -> Vec<String>,
 ) -> Result<Vec<PlotFigure>, TaskFailure> {
+    let FigureOptions {
+        destination,
+        show,
+        overwrite,
+        color,
+    } = options;
     let pages = panels.pages().collect::<Vec<_>>();
     let destinations = pages
         .iter()
@@ -53,7 +125,9 @@ pub(super) fn prepare(
         let content = source
             .iter()
             .enumerate()
-            .map(|(index, panel)| make_panel(task, &mut payload, panels, panel, index, &ranges))
+            .map(|(index, panel)| {
+                make_panel(task, &mut payload, panels, panel, index, &ranges, color)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let [rows, columns] = panels.grid;
         let mut document = PlotDocument {
@@ -104,17 +178,12 @@ fn make_panel(
     panel: &Panel,
     index: usize,
     ranges: &AxisRanges<'_>,
+    color: Option<Axis>,
 ) -> Result<PlotDocumentPanel, TaskFailure> {
     let series = &panel.series;
     let xlabel = task.text("xlabel")?.filter(|label| !label.is_empty());
     let ylabel = task.text("ylabel")?.filter(|label| !label.is_empty());
     let manual = plot_limits(task.value("plotrange"))?;
-    let color = task
-        .text("coloraxis")?
-        .filter(|value| !value.is_empty())
-        .map(|value| Axis::parse(&value))
-        .transpose()
-        .map_err(TaskFailure::validation)?;
     let on_right = |index| right_side(&ranges.locations, index);
     let x = &series[0].x;
     let [x_range, left_range, right_range] = ranges.for_panel(panel);
@@ -159,38 +228,42 @@ fn make_panel(
     let mut layers = Vec::new();
     for (id, series) in series.iter().enumerate() {
         let yid = ordinate_id(on_right(id));
-        let mut groups = BTreeMap::<(bool, String, u64), Vec<&Point>>::new();
+        let mut groups = BTreeMap::<(bool, Option<ColorKey>, u64), Vec<&Point>>::new();
         for point in series.points.iter().filter(|point| {
             point.x.is_finite()
                 && point.y.is_finite()
                 && (!point.flagged || shows_flagged(ranges.flagged_symbols, id))
         }) {
-            let label = color.map_or_else(
-                || series.y.label().to_string(),
-                |color| {
-                    format!(
-                        "{} {}",
-                        color.label(),
-                        color.value(&point.coordinates, Default::default(), 0.0)
-                    )
-                },
-            );
+            let key = color
+                .map(|axis| ColorKey::new(axis.value(&point.coordinates, Default::default(), 0.0)));
             let epoch = if connect && !connect_times {
                 point.coordinates.time.to_bits()
             } else {
                 0
             };
             groups
-                .entry((point.flagged, label, epoch))
+                .entry((point.flagged, key, epoch))
                 .or_default()
                 .push(point);
         }
-        for ((flagged, label, epoch), points) in groups {
+        for ((flagged, key, epoch), points) in groups {
+            let label = match (color, key) {
+                (Some(axis), Some(value)) => format!("{} {}", axis.label(), value.0),
+                _ => series.y.label().to_string(),
+            };
+            let color_group = if flagged {
+                "flagged".into()
+            } else if color.is_some() {
+                label.clone()
+            } else {
+                "all".into()
+            };
             layers.push(layer(
                 payload,
                 (index, id, yid, epoch),
                 flagged,
                 label,
+                color_group,
                 points,
                 connect,
             )?);
@@ -249,29 +322,32 @@ fn append_atmosphere(
     for (overlay_id, series) in panel.overlay.iter().enumerate() {
         let series_index = panel.series.len() + overlay_id;
         let show_flagged = shows_flagged(style.flagged_symbols, series_index);
-        let mut groups = BTreeMap::<String, Vec<&Point>>::new();
+        let mut groups = BTreeMap::<Option<ColorKey>, Vec<&Point>>::new();
         for point in series.points.iter().filter(|point| {
             point.x.is_finite() && point.y.is_finite() && (show_flagged || !point.flagged)
         }) {
             bounds = [bounds[0].min(point.y), bounds[1].max(point.y)];
-            let group = style.color.map_or_else(
-                || series.y.label().to_string(),
-                |axis| {
-                    format!(
-                        "{} {}",
-                        axis.label(),
-                        axis.value(&point.coordinates, Default::default(), 0.0)
-                    )
-                },
-            );
-            groups.entry(group).or_default().push(point);
+            let key = style
+                .color
+                .map(|axis| ColorKey::new(axis.value(&point.coordinates, Default::default(), 0.0)));
+            groups.entry(key).or_default().push(point);
         }
-        for (group, points) in groups {
+        for (key, points) in groups {
+            let group = match (style.color, key) {
+                (Some(axis), Some(value)) => format!("{} {}", axis.label(), value.0),
+                _ => series.y.label().to_string(),
+            };
+            let color_group = if style.color.is_some() {
+                group.clone()
+            } else {
+                "all".into()
+            };
             let mut curve = layer(
                 payload,
                 (index, series_index, "atmosphere", 0),
                 false,
                 group,
+                color_group,
                 points,
                 style.connect,
             )?;
@@ -300,6 +376,7 @@ fn layer(
     (panel, index, ordinate, epoch): (usize, usize, &str, u64),
     flagged: bool,
     label: String,
+    color_group: String,
     points: Vec<&Point>,
     connect: bool,
 ) -> Result<PlotDocumentLayer, TaskFailure> {
@@ -316,7 +393,7 @@ fn layer(
     };
     Ok(PlotDocumentLayer {
         id: format!("{index}-{panel}-{ordinate}-{flagged}-{epoch}-{label}"),
-        title: label.clone(),
+        title: label,
         kind,
         x_axis_id: "x".into(),
         y_axis_id: ordinate.into(),
@@ -330,7 +407,7 @@ fn layer(
         interval_height: Vec::new(),
         interval_labels: Vec::new(),
         provenance: Vec::new(),
-        color_group: if flagged { "flagged".into() } else { label },
+        color_group,
         symbol_size: 2.0,
         line_width: 1.0,
         opacity: 1.0,
