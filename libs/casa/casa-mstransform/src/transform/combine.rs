@@ -209,22 +209,6 @@ fn admit_grid(channels: usize, available_bytes: usize) -> Result<(), MsTransform
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::admit_grid;
-
-    #[test]
-    fn combined_grid_checks_its_footprint_before_allocation() {
-        assert!(admit_grid(10, 1024).is_ok());
-        assert!(
-            admit_grid(100, 1024)
-                .unwrap_err()
-                .to_string()
-                .contains("exceeding")
-        );
-    }
-}
-
 #[derive(Clone, Copy)]
 struct LinearSample {
     left: usize,
@@ -1323,4 +1307,20 @@ pub(super) fn remap_subtable_references(
         std::fs::remove_dir_all(original).map_err(io_error)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::admit_grid;
+
+    #[test]
+    fn combined_grid_checks_its_footprint_before_allocation() {
+        assert!(admit_grid(10, 1024).is_ok());
+        assert!(
+            admit_grid(100, 1024)
+                .unwrap_err()
+                .to_string()
+                .contains("exceeding")
+        );
+    }
 }

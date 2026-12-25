@@ -254,7 +254,7 @@ impl LegacySource {
         for clause in selection.antenna.split(';').map(str::trim) {
             let (set, expr) = clause
                 .strip_prefix('!')
-                .map_or_else(|| (&mut antennas, clause), |expr| (&mut excluded, expr));
+                .map_or((&mut antennas, clause), |expr| (&mut excluded, expr));
             set.extend(self.ms.resolve_reference_antennas(expr).map_err(display)?);
         }
         let windows = self

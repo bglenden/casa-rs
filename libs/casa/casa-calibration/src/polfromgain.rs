@@ -473,7 +473,7 @@ fn fit_antenna(samples: &[GainSample], coverage: f64) -> Result<Option<[f64; 2]>
     }
     let [intercept, cosine, sine] = casa_numerics::solve_least_squares(&points)
         .ok_or("SVD did not converge in Linear Least Squares")?;
-    Ok((intercept >= 0.0).then(|| [cosine / intercept / 2.0, sine / intercept / 2.0]))
+    Ok((intercept >= 0.0).then_some([cosine / intercept / 2.0, sine / intercept / 2.0]))
 }
 
 fn mean_polarization(fits: impl Iterator<Item = [f64; 2]>) -> Option<[f64; 2]> {

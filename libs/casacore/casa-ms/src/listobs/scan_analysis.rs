@@ -411,7 +411,7 @@ pub(super) fn compute_unflagged_row_fraction(
                         bandwidth_sum_hz += channel_widths
                             .get(channel_index)
                             .copied()
-                            .unwrap_or_else(|| bandwidth_hz / n_chan as f64);
+                            .unwrap_or(bandwidth_hz / n_chan as f64);
                     }
                 }
             }

@@ -177,7 +177,7 @@ fn failed() -> ImageError {
 fn inverse(matrix: [[f64; 2]; 2]) -> Option<[[f64; 2]; 2]> {
     let [[a, b], [c, d]] = matrix;
     let det = a * d - b * c;
-    (det.is_finite() && det != 0.).then(|| [[d / det, -b / det], [-c / det, a / det]])
+    (det.is_finite() && det != 0.).then_some([[d / det, -b / det], [-c / det, a / det]])
 }
 
 type ProfileLinearization<'a> = dyn Fn(&[f64; 4], f64) -> ([f64; 4], f64) + 'a;

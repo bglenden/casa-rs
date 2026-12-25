@@ -1250,7 +1250,7 @@ fn emit_sample_points(
                 interval: info.interval,
                 uvw_m: info.uvw_m,
                 display_channel: bin.display_channel(),
-                mean_freq_hz: (freq_n > 0).then(|| freq_sum / freq_n as f64),
+                mean_freq_hz: (freq_n > 0).then_some(freq_sum / freq_n as f64),
                 rest_freq_hz: info.rest_freq_hz,
                 doppler_ref: ctx.doppler_ref,
                 scalar_average: ctx.plot.averaging.scalar,

@@ -364,7 +364,7 @@ impl SpectralAxis {
             }
             None => self
                 .tabular_pixel(frequency_hz)
-                .unwrap_or_else(|| (frequency_hz - self.first_hz) / self.increment_hz),
+                .unwrap_or((frequency_hz - self.first_hz) / self.increment_hz),
         }
     }
 

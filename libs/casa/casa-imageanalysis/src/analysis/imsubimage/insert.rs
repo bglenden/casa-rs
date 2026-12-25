@@ -75,7 +75,7 @@ impl ImageInsertion {
                 locate
                     .get(axis)
                     .copied()
-                    .unwrap_or_else(|| (output as f64 - input as f64) / 2.0)
+                    .unwrap_or((output as f64 - input as f64) / 2.0)
             };
             if !origin.is_finite() {
                 return Err(ImageError::CasaSelection(

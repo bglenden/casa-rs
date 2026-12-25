@@ -51,10 +51,9 @@ impl ImageBeam {
                 let frequency = model.plane_frequency_hz(plane);
                 // PBMath1D converts POINTING before applying the squint;
                 // displacement axes belong to the image's native frame.
-                let centre = frame.map_or_else(
-                    || Ok(pointing),
-                    |frame| model.native_pointing_with_frame(pointing, frame),
-                )?;
+                let centre = frame.map_or(Ok(pointing), |frame| {
+                    model.native_pointing_with_frame(pointing, frame)
+                })?;
                 let [right, left] = [1., -1.].map(|sign| {
                     // BeamSquint::getPointingDirection quantizes the
                     // frequency scale before rotating the saved AZEL offset.
