@@ -112,6 +112,47 @@ pub(crate) fn read_table_link(path: &Path) -> Result<TableLink, StorageError> {
     }
 }
 
+/// Read only the public table keywords of a plain table, stopping before
+/// private keywords, column descriptors, and the column set.
+pub(crate) fn read_plain_table_keywords(path: &Path) -> Result<Option<RecordValue>, StorageError> {
+    let mut io = AipsIo::open(path, AipsOpenOption::Old)?;
+    let (_, _, _, kind) = read_table_header(&mut io)?;
+    match kind.as_str() {
+        "PlainTable" => {
+            let _version = io.getstart("TableDesc")?;
+            let _name = io.get_string()?;
+            let _vers = io.get_string()?;
+            let _comment = io.get_string()?;
+            let table_keywords = read_table_record(&mut io)?;
+            Ok(Some(table_keywords))
+        }
+        "RefTable" | "ConcatTable" => Ok(None),
+        other => Err(StorageError::FormatMismatch(format!(
+            "unsupported table type: {other}"
+        ))),
+    }
+}
+
+/// Parse persisted `(nrrow, column_count, data_manager_count)` from already-read
+/// `table.dat` bytes without reopening the control file.
+pub(crate) fn read_plain_table_shape_from_bytes(
+    bytes: &[u8],
+) -> Result<(u64, u32, usize), StorageError> {
+    let mut io = AipsIo::new_read_only(std::io::Cursor::new(bytes.to_vec()));
+    let (table_version, nrrow, _, table_type) = read_table_header(&mut io)?;
+    if table_type != "PlainTable" {
+        return Err(StorageError::FormatMismatch(format!(
+            "expected PlainTable but found {table_type}"
+        )));
+    }
+    let table_desc = read_table_desc(&mut io)?;
+    let ncol = table_desc.columns.len();
+    let col_is_array: Vec<bool> = table_desc.columns.iter().map(|c| c.is_array).collect();
+    let column_set = read_column_set(&mut io, table_version, ncol, &col_is_array)?;
+    io.getend()?;
+    Ok((nrrow, ncol as u32, column_set.data_managers.len()))
+}
+
 fn read_ref_parent(io: &mut AipsIo) -> Result<(u32, String), StorageError> {
     let version = io.getstart("RefTable")?;
     if version > 3 {

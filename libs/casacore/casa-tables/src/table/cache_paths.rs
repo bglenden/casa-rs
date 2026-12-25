@@ -167,10 +167,10 @@ impl Table {
                 "table directory changed while acquiring the read lock".into(),
             ));
         }
-        match read_table_dat_dispatch(&control)? {
-            TableDatResult::Plain(dat) => Ok(Some(read(&dat.table_desc.table_keywords))),
-            _ => Ok(None),
-        }
+        Ok(
+            crate::storage::table_control::read_plain_table_keywords(&control)?
+                .map(|keywords| read(&keywords)),
+        )
     }
 
     /// Repoint the immediate member links of a privately staged RefTable or

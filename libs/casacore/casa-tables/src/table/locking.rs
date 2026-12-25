@@ -135,7 +135,8 @@ impl Table {
             lock_opts.mode,
             LockMode::PermanentLocking | LockMode::PermanentLockingWait
         );
-        let lock_path = super::reference_writes::reference_lock_path(&options.path)?;
+        let (lock_path, probed_plain) =
+            super::reference_writes::reference_lock_target(&options.path)?;
         let mut lock_file = match LockFile::create_or_open(
             &lock_path,
             false,
@@ -154,12 +155,16 @@ impl Table {
             {
                 // Casacore can read a table on a read-only filesystem that
                 // has no lock file and cannot create one.
-                let parts = Self::open_automatic_parts(
-                    &lock_path,
-                    ancestors,
-                    reservations,
-                    initial_attempts,
-                )?;
+                let parts = if probed_plain {
+                    Vec::new()
+                } else {
+                    Self::open_automatic_parts(
+                        &lock_path,
+                        ancestors,
+                        reservations,
+                        initial_attempts,
+                    )?
+                };
                 let mut table = load(options)?;
                 table.automatic_parts = parts;
                 return Ok(table);
@@ -226,8 +231,17 @@ impl Table {
         };
 
         let automatic = ancestors.is_some();
-        let parts =
-            Self::open_automatic_parts(&lock_path, ancestors, reservations, initial_attempts)?;
+        let mut ancestors = ancestors;
+        let mut parts = if probed_plain && preloaded_sync.is_some() {
+            Vec::new()
+        } else {
+            Self::open_automatic_parts(
+                &lock_path,
+                ancestors.as_deref_mut(),
+                reservations,
+                initial_attempts,
+            )?
+        };
         // Metadata must be read only after the initial lock is acquired. A
         // writer may publish a new table generation while this opener waits;
         // opening first would retain the stale pre-publication descriptor.
@@ -240,13 +254,20 @@ impl Table {
             )?,
             None => load(options.clone())?,
         };
-        if preloaded_sync.is_some()
-            && !table.inner.has_cached_control_metadata()
-            && super::reference_writes::reference_lock_path(&options.path)? != lock_path
-        {
-            return Err(TableError::Storage(
-                "the saved reference changed while acquiring its lock; reopen it".into(),
-            ));
+        if preloaded_sync.is_some() && !table.inner.has_cached_control_metadata() {
+            if super::reference_writes::reference_lock_path(&options.path)? != lock_path {
+                return Err(TableError::Storage(
+                    "the saved reference changed while acquiring its lock; reopen it".into(),
+                ));
+            }
+            if probed_plain {
+                parts = Self::open_automatic_parts(
+                    &lock_path,
+                    ancestors,
+                    reservations,
+                    initial_attempts,
+                )?;
+            }
         }
         table.inner.track_dirty_changes();
 

@@ -13,13 +13,14 @@ use casa_ms::{MeasurementSet, MsResult};
 
 use super::{
     ChangeSet, CorrelationSelection, FlaggingError, Sample, SelectedFlagRowPolicy, flag_read_plan,
-    selected_flag_row_policy, set_selected_flags,
+    selected_flag_row_policy, set_selected_flags, set_selected_flags_with_summary,
 };
 
 pub(super) struct GeometricFlagTarget<'a> {
     pub(super) channels: Option<&'a BTreeMap<i32, ChannelSelection>>,
     pub(super) correlations: Option<&'a CorrelationSelection>,
     pub(super) flag_value: bool,
+    pub(super) direct_persist: bool,
     pub(super) cancellation: Option<&'a Cancellation>,
 }
 
@@ -32,12 +33,28 @@ pub(super) fn apply_geometric_flags(
     if rows.is_empty() {
         return Ok(changed);
     }
-    let plan = flag_read_plan(ms, rows.len(), size_of::<Sample>(), true)?;
     let row_policy = if target.channels.is_some() {
         SelectedFlagRowPolicy::Preserve
     } else {
         selected_flag_row_policy(target.correlations, SelectedFlagRowPolicy::AllSelectedRows)
     };
+    if target.direct_persist
+        && target.correlations.is_none()
+        && super::selection::is_whole_row_channel_selection(ms, target.channels)
+    {
+        return set_selected_flags_with_summary(
+            ms,
+            rows,
+            target.channels,
+            None,
+            target.flag_value,
+            row_policy,
+            false,
+            true,
+            target.cancellation,
+        );
+    }
+    let plan = flag_read_plan(ms, rows.len(), size_of::<Sample>(), true)?;
     for rows in rows.chunks(plan.rows_per_block.max(1)) {
         let block = set_selected_flags(
             ms,

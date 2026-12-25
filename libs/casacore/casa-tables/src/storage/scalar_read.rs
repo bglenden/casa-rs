@@ -642,7 +642,7 @@ impl CompositeStorage {
         })
     }
 
-    pub(super) fn load_plain_scalar_columns_filtered(
+    pub(crate) fn load_plain_scalar_columns_filtered(
         &self,
         table_path: &Path,
         table_dat: &TableDatContents,
@@ -776,7 +776,7 @@ impl CompositeStorage {
         })
     }
 
-    pub(super) fn load_plain_required_scalar_columns_filtered(
+    pub(crate) fn load_plain_required_scalar_columns_filtered(
         &self,
         table_path: &Path,
         table_dat: &TableDatContents,

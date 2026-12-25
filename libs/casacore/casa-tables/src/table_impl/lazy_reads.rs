@@ -58,10 +58,13 @@ impl TableImpl {
         ));
         let storage = CompositeStorage;
         let row_hint = Some(source.row_count_hint as u64);
-        let values = match source.retained_asdm_dat() {
-            Some(table_dat) => {
-                storage.load_plain_scalar_column(&source.path, table_dat, column, row_hint)
-            }
+        let values = match source.read_metadata.get() {
+            Some(metadata) => storage.load_plain_scalar_column(
+                &source.path,
+                &metadata.table_dat,
+                column,
+                row_hint,
+            ),
             None => storage.load_scalar_column_with_row_hint(&source.path, column, row_hint),
         }
         .map_err(|err| {

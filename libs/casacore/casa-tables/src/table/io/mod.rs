@@ -129,7 +129,7 @@ impl Table {
         Self::open_with_sync_row_hint(options, None)
     }
 
-    pub(super) fn open_with_sync_row_hint(
+    pub(crate) fn open_with_sync_row_hint(
         options: TableOptions,
         preloaded_sync_row_hint: Option<u64>,
     ) -> Result<Self, TableError> {

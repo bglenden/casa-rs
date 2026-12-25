@@ -1334,3 +1334,70 @@ fn opened_table_supports_multi_thread_shared_reads() {
 
     std::fs::remove_dir_all(&root).expect("cleanup test dir");
 }
+
+#[test]
+fn scalar_column_reads_and_plain_keywords_reuse_retained_control_metadata() {
+    use crate::storage::table_control::CONTROL_FILE_READS;
+
+    let schema = TableSchema::new(vec![
+        ColumnSchema::scalar("id", PrimitiveType::Int32),
+        ColumnSchema::scalar("label", PrimitiveType::String),
+    ])
+    .unwrap();
+    let root = unique_test_dir("scalar_reads_reuse_retained_control_metadata");
+    let mut table = Table::with_schema(schema);
+    table
+        .keywords_mut()
+        .upsert("TAG", Value::Scalar(ScalarValue::String("plain".into())));
+    for row in 0..4 {
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("id", Value::Scalar(ScalarValue::Int32(row))),
+                RecordField::new(
+                    "label",
+                    Value::Scalar(ScalarValue::String(format!("row_{row}"))),
+                ),
+            ]))
+            .unwrap();
+    }
+    table
+        .save(TableOptions::new(&root).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+
+    let opened = Table::open(TableOptions::new(&root)).unwrap();
+    let reads_after_open = CONTROL_FILE_READS.get();
+    assert_eq!(
+        opened
+            .column_accessor("label")
+            .unwrap()
+            .scalar_cells_owned()
+            .unwrap(),
+        (0..4)
+            .map(|r| Some(ScalarValue::String(format!("row_{r}"))))
+            .collect::<Vec<_>>()
+    );
+    let _ = opened.scalar_columns_owned(&["id", "label"]).unwrap();
+    let _ = opened.required_scalar_columns_owned(&["id"]).unwrap();
+    let _ = opened.row_accessor().prepare(&["id", "label"]).unwrap();
+    assert_eq!(
+        CONTROL_FILE_READS.get(),
+        reads_after_open,
+        "plain scalar column and prepared-row reads should reuse retained control metadata"
+    );
+
+    let kw_reads_before = CONTROL_FILE_READS.get();
+    let tag = Table::with_plain_keywords(&root, |kw| kw.get("TAG").cloned())
+        .unwrap()
+        .flatten();
+    assert_eq!(
+        tag,
+        Some(Value::Scalar(ScalarValue::String("plain".into())))
+    );
+    assert_eq!(
+        CONTROL_FILE_READS.get(),
+        kw_reads_before,
+        "with_plain_keywords should use the lightweight prefix keyword reader"
+    );
+
+    std::fs::remove_dir_all(&root).unwrap();
+}

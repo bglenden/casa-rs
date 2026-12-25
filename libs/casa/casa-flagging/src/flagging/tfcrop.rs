@@ -236,10 +236,18 @@ pub(super) fn evaluate_tfcrop_groups(
             .collect()
     };
     if !request.action.value() {
+        let mut last_row: Option<(usize, bool)> = None;
         for (idx, sample) in samples.iter().enumerate() {
-            let fully_flagged = flags_by_row
-                .get(&sample.row)
-                .is_some_and(|flags| flags.iter().all(|&f| f));
+            let fully_flagged = match last_row {
+                Some((row, value)) if row == sample.row => value,
+                _ => {
+                    let value = flags_by_row
+                        .get(&sample.row)
+                        .is_some_and(|flags| flags.iter().all(|&f| f));
+                    last_row = Some((sample.row, value));
+                    value
+                }
+            };
             if !fully_flagged {
                 modified[idx] = true;
             }

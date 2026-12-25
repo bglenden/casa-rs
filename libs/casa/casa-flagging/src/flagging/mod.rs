@@ -672,14 +672,36 @@ fn persist_changed_flags(
     cancellation: Option<&Cancellation>,
 ) -> Result<(), FlaggingError> {
     let mut maximum_flag_bytes = 0usize;
-    for &row in &changes.changed_row_indices {
-        check_cancelled(cancellation)?;
-        maximum_flag_bytes = maximum_flag_bytes.max(samples::table_flag_len(
-            ms.main_table(),
-            row,
-            FLAG_COLUMN,
-            ms.path(),
-        )?);
+    {
+        let flag_col = ms
+            .main_table()
+            .column_accessor(FLAG_COLUMN)
+            .map_err(|source| FlaggingError::MutateFlags {
+                path: ms_path.to_owned(),
+                reason: format!("read {FLAG_COLUMN} column: {source}"),
+            })?;
+        for &row in &changes.changed_row_indices {
+            check_cancelled(cancellation)?;
+            let value = flag_col
+                .array_cell(row)
+                .map_err(|source| FlaggingError::MutateFlags {
+                    path: ms_path.to_owned(),
+                    reason: format!("read {FLAG_COLUMN} row {row}: {source}"),
+                })?;
+            match value {
+                ArrayValue::Bool(flags) => {
+                    maximum_flag_bytes = maximum_flag_bytes.max(flags.len());
+                }
+                other => {
+                    return Err(FlaggingError::MutateFlags {
+                        path: ms_path.to_owned(),
+                        reason: format!(
+                            "{FLAG_COLUMN} row {row} must be Bool array, found {other:?}"
+                        ),
+                    });
+                }
+            }
+        }
     }
     let mut columns = vec![MeasurementSetWriteColumnPlan {
         name: FLAG_COLUMN.to_string(),
@@ -725,10 +747,6 @@ fn persist_changed_flags(
     let mut write_session = start_flag_mutation(ms, write_plan, ms_path, cancellation)?;
     let total_chunks = changes.changed_row_indices.chunks(batch_rows).len();
     for (chunk_idx, rows) in changes.changed_row_indices.chunks(batch_rows).enumerate() {
-        let flag_values = rows
-            .iter()
-            .map(|&row| clone_flag_matrix(ms, row).map(ArrayValue::Bool))
-            .collect::<Result<Vec<_>, _>>()?;
         let is_last_chunk = chunk_idx + 1 == total_chunks;
         // `patch_single_column_tiled_in_place` requires the entire FLAG column
         // to have no pending cell updates, so discarding earlier chunks alone
@@ -736,13 +754,17 @@ fn persist_changed_flags(
         // writes (the common case) and the final chunk pack into `BoolGrid`.
         // Tile-scan paths bypass this function via `write_compact_updates`.
         let flag_batch = if is_last_chunk && ms.path().is_some() {
-            let packed = pack_flag_batch(flag_values);
+            let packed = pack_flag_batch_borrowed(ms, rows, ms_path)?;
             if matches!(packed, MeasurementSetMutationColumnValues::BoolGrid { .. }) {
                 ms.main_table_mut()
                     .discard_persisted_cell_updates(&[FLAG_COLUMN], rows);
             }
             packed
         } else {
+            let flag_values = rows
+                .iter()
+                .map(|&row| clone_flag_matrix(ms, row).map(ArrayValue::Bool))
+                .collect::<Result<Vec<_>, _>>()?;
             MeasurementSetMutationColumnValues::Arrays(flag_values)
         };
         let mut batch_columns = vec![MeasurementSetMutationColumnBatch {
@@ -981,6 +1003,38 @@ fn summarize_flags(
             path: display_ms_path(ms),
             reason: format!("read FLAG rows: {source}"),
         })?;
+    #[cfg(not(feature = "flagdata-test-hooks"))]
+    {
+        let mut session = casa_tables::TileReadSession::new();
+        let mut all_packed = true;
+        for batch in selected_rows.chunks(tile_scan::TILE_SCAN_BLOCK_ROWS) {
+            check_cancelled(cancellation)?;
+            if let Some(bits) = flag_column
+                .read_packed_bool_bits_uncached_with_session(batch, &mut session)
+                .map_err(|source| FlaggingError::MutateFlags {
+                    path: display_ms_path(ms),
+                    reason: format!("read FLAG rows: {source}"),
+                })?
+            {
+                let row_len = bits.axis0_count() * bits.channel_count();
+                total_samples += row_len * bits.row_count();
+                for slot in 0..bits.row_count() {
+                    flagged_samples += bits.count_row_ones(slot);
+                }
+            } else {
+                all_packed = false;
+                flagged_samples = 0;
+                total_samples = 0;
+                break;
+            }
+        }
+        if all_packed {
+            return Ok(FlagSummary {
+                flagged_samples,
+                total_samples,
+            });
+        }
+    }
     // Reuse the staged overrides, and read each tiled batch once.
     // At most FLAG_BATCH_ROWS cells are live outside the table.
     for batch in selected_rows.chunks(FLAG_BATCH_ROWS) {
@@ -994,7 +1048,7 @@ fn summarize_flags(
             })?
             && let Some(flat) = packed.as_slice_memory_order()
         {
-            flagged_samples += flat.iter().filter(|flag| **flag).count();
+            flagged_samples += tile_scan::count_true_bools(flat);
             total_samples += flat.len();
             continue;
         }
@@ -1130,7 +1184,53 @@ fn _complex_norm64(value: Complex64) -> f64 {
     value.norm()
 }
 
+fn pack_flag_batch_borrowed(
+    ms: &MeasurementSet,
+    rows: &[usize],
+    ms_path: &str,
+) -> Result<MeasurementSetMutationColumnValues, FlaggingError> {
+    let flag_col = ms
+        .main_table()
+        .column_accessor(FLAG_COLUMN)
+        .map_err(|source| FlaggingError::MutateFlags {
+            path: ms_path.to_owned(),
+            reason: format!("read {FLAG_COLUMN} column: {source}"),
+        })?;
+    let mut borrowed = Vec::with_capacity(rows.len());
+    for &row in rows {
+        let value = flag_col
+            .array_cell(row)
+            .map_err(|source| FlaggingError::MutateFlags {
+                path: ms_path.to_owned(),
+                reason: format!("read {FLAG_COLUMN} row {row}: {source}"),
+            })?;
+        let ArrayValue::Bool(flags) = value else {
+            return Err(FlaggingError::MutateFlags {
+                path: ms_path.to_owned(),
+                reason: format!("{FLAG_COLUMN} row {row} must be Bool array, found {value:?}"),
+            });
+        };
+        borrowed.push(flags);
+    }
+    Ok(pack_borrowed_flag_arrays(&borrowed))
+}
+
+#[cfg(test)]
 fn pack_flag_batch(values: Vec<ArrayValue>) -> MeasurementSetMutationColumnValues {
+    let borrowed: Option<Vec<&ArrayD<bool>>> = values
+        .iter()
+        .map(|v| match v {
+            ArrayValue::Bool(a) => Some(a),
+            _ => None,
+        })
+        .collect();
+    match borrowed {
+        Some(borrowed) => pack_borrowed_flag_arrays(&borrowed),
+        None => MeasurementSetMutationColumnValues::Arrays(values),
+    }
+}
+
+fn pack_borrowed_flag_arrays(borrowed: &[&ArrayD<bool>]) -> MeasurementSetMutationColumnValues {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Layout2d {
         Fortran([usize; 2]),
@@ -1159,37 +1259,46 @@ fn pack_flag_batch(values: Vec<ArrayValue>) -> MeasurementSetMutationColumnValue
             None
         }
     };
-    let Some(ArrayValue::Bool(first)) = values.first() else {
-        return MeasurementSetMutationColumnValues::Arrays(values);
+    let Some(&first) = borrowed.first() else {
+        return MeasurementSetMutationColumnValues::Arrays(Vec::new());
     };
     let Some(first_layout) = classify_2d(first) else {
-        return MeasurementSetMutationColumnValues::Arrays(values);
+        return MeasurementSetMutationColumnValues::Arrays(
+            borrowed
+                .iter()
+                .map(|a| ArrayValue::Bool((*a).clone()))
+                .collect(),
+        );
     };
     let shape = first_layout.shape();
-    if !values.iter().all(
-        |v| matches!(v, ArrayValue::Bool(a) if classify_2d(a).map(Layout2d::shape) == Some(shape)),
-    ) {
-        return MeasurementSetMutationColumnValues::Arrays(values);
+    if !borrowed
+        .iter()
+        .all(|a| classify_2d(a).map(Layout2d::shape) == Some(shape))
+    {
+        return MeasurementSetMutationColumnValues::Arrays(
+            borrowed
+                .iter()
+                .map(|a| ArrayValue::Bool((*a).clone()))
+                .collect(),
+        );
     }
     let [n_corr, n_chan] = shape;
     let cell_len = n_corr * n_chan;
-    let mut packed = Vec::with_capacity(values.len() * cell_len);
-    for value in values {
-        if let ArrayValue::Bool(array) = value {
-            match classify_2d(&array).expect("checked layout") {
-                Layout2d::Fortran(_) => {
-                    packed.extend_from_slice(array.as_slice_memory_order().expect("checked slice"));
-                }
-                Layout2d::COrder(_) => {
-                    let src = array.as_slice_memory_order().expect("checked slice");
-                    let base = packed.len();
-                    packed.resize(base + cell_len, false);
-                    let dst = &mut packed[base..base + cell_len];
-                    for c in 0..n_corr {
-                        let c_base = c * n_chan;
-                        for k in 0..n_chan {
-                            dst[k * n_corr + c] = src[c_base + k];
-                        }
+    let mut packed = Vec::with_capacity(borrowed.len() * cell_len);
+    for array in borrowed {
+        match classify_2d(array).expect("checked layout") {
+            Layout2d::Fortran(_) => {
+                packed.extend_from_slice(array.as_slice_memory_order().expect("checked slice"));
+            }
+            Layout2d::COrder(_) => {
+                let src = array.as_slice_memory_order().expect("checked slice");
+                let base = packed.len();
+                packed.resize(base + cell_len, false);
+                let dst = &mut packed[base..base + cell_len];
+                for c in 0..n_corr {
+                    let c_base = c * n_chan;
+                    for k in 0..n_chan {
+                        dst[k * n_corr + c] = src[c_base + k];
                     }
                 }
             }

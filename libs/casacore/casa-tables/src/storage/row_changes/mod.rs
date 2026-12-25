@@ -80,21 +80,26 @@ pub(crate) struct StagedEdit<'a> {
 impl<'a> StagedEdit<'a> {
     pub(crate) fn stage(
         table: &'a Path,
+        dat: TableDatContents,
+        old_rows: u64,
+        rows: Rows<'_>,
+    ) -> Result<Self, StorageError> {
+        Self::stage_with_descriptor_dirty(table, dat, old_rows, rows, false)
+    }
+
+    pub(crate) fn stage_with_descriptor_dirty(
+        table: &'a Path,
         mut dat: TableDatContents,
         old_rows: u64,
         rows: Rows<'_>,
+        caller_modified_descriptor: bool,
     ) -> Result<Self, StorageError> {
         let new_rows = rows.len(old_rows)?;
         let mut edit = Self::new(table)?;
         edit.preserve_file_identity =
             matches!(rows, Rows::AppendRecords { .. } | Rows::ReplaceColumns(_));
-        let order = if dat.big_endian {
-            ByteOrder::BigEndian
-        } else {
-            ByteOrder::LittleEndian
-        };
-        let private_keywords = &dat.table_desc.private_keywords;
-        for manager in &mut dat.column_set.data_managers {
+        let mut updated_manager_data: Vec<(usize, Vec<u8>)> = Vec::new();
+        for (mgr_idx, manager) in dat.column_set.data_managers.iter().enumerate() {
             let columns: Vec<_> = dat
                 .table_desc
                 .columns
@@ -110,22 +115,37 @@ impl<'a> StagedEdit<'a> {
                 {
                     continue;
                 }
-                if edit.stage_replaced_scalars(manager, &columns, values, old_rows)? {
+                if let Some(new_data) =
+                    edit.stage_replaced_scalars(&dat, manager, &columns, values, old_rows)?
+                {
+                    if let Some(bytes) = new_data {
+                        updated_manager_data.push((mgr_idx, bytes));
+                    }
                     continue;
                 }
             }
-            edit.stage_manager(
-                manager,
-                &columns,
-                &rows,
-                old_rows,
-                new_rows,
-                (order, private_keywords),
-            )?;
+            if let Some(bytes) =
+                edit.stage_manager(&dat, manager, &columns, &rows, old_rows, new_rows)?
+            {
+                updated_manager_data.push((mgr_idx, bytes));
+            }
+        }
+        let mut descriptor_dirty = caller_modified_descriptor
+            || !matches!(rows, Rows::ReplaceColumns(_))
+            || dat.nrrow != new_rows
+            || dat.column_set.nrrow != new_rows
+            || !updated_manager_data.is_empty();
+        for (mgr_idx, bytes) in updated_manager_data {
+            if dat.column_set.data_managers[mgr_idx].data != bytes {
+                dat.column_set.data_managers[mgr_idx].data = bytes;
+                descriptor_dirty = true;
+            }
         }
         dat.nrrow = new_rows;
         dat.column_set.nrrow = new_rows;
-        edit.stage_control(&dat)?;
+        if descriptor_dirty {
+            edit.stage_control(&dat)?;
+        }
         Ok(edit)
     }
 
@@ -161,14 +181,19 @@ impl<'a> StagedEdit<'a> {
 
     fn stage_manager(
         &mut self,
-        manager: &mut DataManagerEntry,
+        dat: &TableDatContents,
+        manager: &DataManagerEntry,
         columns: &[ColumnDescContents],
         rows: &Rows<'_>,
         old_rows: u64,
         new_rows: u64,
-        layout: (ByteOrder, &RecordValue),
-    ) -> Result<(), StorageError> {
-        let (order, private_keywords) = layout;
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let order = if dat.big_endian {
+            ByteOrder::BigEndian
+        } else {
+            ByteOrder::LittleEndian
+        };
+        let private_keywords = &dat.table_desc.private_keywords;
         let name = format!("table.f{}", manager.seq_nr);
         let original = self.table.join(&name);
         let destination = self.staged.path().join(&name);
@@ -185,7 +210,7 @@ impl<'a> StagedEdit<'a> {
         } = rows
             && encoded.stage(self.staged.path(), manager.seq_nr, defined)?
         {
-            return Ok(());
+            return Ok(None);
         }
         match manager.type_name.as_str() {
             "IncrementalStMan" if append && !defined && !override_values && old_rows > 0 => {
@@ -211,7 +236,7 @@ impl<'a> StagedEdit<'a> {
                             "TiledShapeStMan" | "TiledCellStMan"
                         ))
                 {
-                    let values = self.manager_rows(columns, rows, old_rows, false)?;
+                    let values = self.manager_rows(dat, columns, rows, old_rows, false)?;
                     let tile = tiled_stman::tiled_tile_shape(self.table, manager.seq_nr)?;
                     let name = tiled_stman::append::manager_name(&original)?;
                     tiled_stman::save_tiled_columns(
@@ -229,7 +254,7 @@ impl<'a> StagedEdit<'a> {
                         &destination,
                         tiled_stman::append::cache_size(&original)?,
                     )?;
-                    return Ok(());
+                    return Ok(None);
                 }
                 if let Some((path, len)) = tiled_stman::append::stage_append(
                     self.table,
@@ -258,9 +283,9 @@ impl<'a> StagedEdit<'a> {
                         old_rows,
                     )?
                 {
-                    return Ok(());
+                    return Ok(None);
                 }
-                let values = self.manager_rows(columns, rows, old_rows, true)?;
+                let values = self.manager_rows(dat, columns, rows, old_rows, true)?;
                 let (endian, size, cache) = incremental_stman::ism_layout(&original)?;
                 incremental_stman::write_ism_with_layout(
                     &destination,
@@ -293,16 +318,17 @@ impl<'a> StagedEdit<'a> {
                 });
             }
             "StandardStMan" | "StManAipsIO" => {
-                let values = self.manager_rows(columns, rows, old_rows, false)?;
+                let values = self.manager_rows(dat, columns, rows, old_rows, false)?;
                 if manager.type_name == "StandardStMan" {
                     let name = standard_stman::dm_name_from_blob(&manager.data).unwrap_or_default();
-                    manager.data = standard_stman::rewrite_ssm_rows(
+                    let new_data = standard_stman::rewrite_ssm_rows(
                         &original,
                         &destination,
                         columns,
                         &values,
                         &name,
                     )?;
+                    return Ok((new_data != manager.data).then_some(new_data));
                 } else {
                     let name = stman_aipsio::name_from_file(&original).unwrap_or_default();
                     stman_aipsio::write_named_stman_file(
@@ -319,11 +345,12 @@ impl<'a> StagedEdit<'a> {
             other if !replacing && super::is_virtual_engine(other) => {}
             other => return Err(StorageError::UnsupportedDataManager(other.to_string())),
         }
-        Ok(())
+        Ok(None)
     }
 
     fn manager_rows(
         &self,
+        dat: &TableDatContents,
         columns: &[ColumnDescContents],
         rows: &Rows<'_>,
         old_rows: u64,
@@ -334,7 +361,7 @@ impl<'a> StagedEdit<'a> {
             .map(|column| column.col_name.as_str())
             .collect();
         let mut existing = CompositeStorage
-            .load_selected_columns_with_row_hint(self.table, &names, Some(old_rows))?
+            .load_plain_selected_columns(self.table, dat, &names, Some(old_rows))?
             .rows;
         let project = |record: &RecordValue, defaults: &RecordValue| {
             RecordValue::new(

@@ -38,6 +38,7 @@ struct LazyRowsSource {
     path: PathBuf,
     row_count_hint: usize,
     read_metadata: OnceLock<RetainedTableReadMetadata>,
+    opened_under_write_lock: Option<(u64, u64)>,
 }
 
 impl LazyRowsSource {
@@ -77,16 +78,6 @@ impl LazyRowsSource {
 
     fn plain_table_dat(&self) -> Result<&TableDatContents, TableError> {
         Ok(&self.read_metadata()?.table_dat)
-    }
-
-    fn retained_asdm_dat(&self) -> Option<&TableDatContents> {
-        let table_dat = &self.read_metadata.get()?.table_dat;
-        table_dat
-            .column_set
-            .data_managers
-            .iter()
-            .any(|manager| manager.type_name == crate::storage::asdm_stman::TYPE)
-            .then_some(table_dat)
     }
 }
 
@@ -562,6 +553,7 @@ impl TableImpl {
                 path,
                 row_count_hint: row_count,
                 read_metadata,
+                opened_under_write_lock: None,
             }),
             persisted_row_count: row_count,
             keywords,
@@ -572,6 +564,18 @@ impl TableImpl {
             dirty: None,
             rows_reshaped: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn stamp_write_lock(&mut self, lock_id: u64, write_epoch: u64) {
+        if let Some(source) = self.lazy_rows.as_mut() {
+            source.opened_under_write_lock = Some((lock_id, write_epoch));
+        }
+    }
+
+    pub(crate) fn opened_under_write_lock(&self) -> Option<(u64, u64)> {
+        self.lazy_rows
+            .as_ref()
+            .and_then(|source| source.opened_under_write_lock)
     }
 
     pub(crate) fn with_unloaded_rows_keywords_and_schema(
@@ -646,10 +650,13 @@ impl TableImpl {
 
         let storage = CompositeStorage;
         let row_hint = Some(source.row_count_hint as u64);
-        let mut rows = match source.retained_asdm_dat() {
-            Some(table_dat) => {
-                storage.load_plain_selected_columns(&source.path, table_dat, columns, row_hint)
-            }
+        let mut rows = match source.read_metadata.get() {
+            Some(metadata) => storage.load_plain_selected_columns(
+                &source.path,
+                &metadata.table_dat,
+                columns,
+                row_hint,
+            ),
             None => storage.load_selected_columns_with_row_hint(&source.path, columns, row_hint),
         }
         .map_err(|err| {

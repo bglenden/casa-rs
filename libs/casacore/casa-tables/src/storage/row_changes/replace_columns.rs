@@ -58,13 +58,31 @@ pub(crate) fn replace_private_int32_column(
 }
 
 impl StagedEdit<'_> {
+    /// Returns `Ok(Some(new_manager_data))` when this manager was staged;
+    /// `new_manager_data` is `Some` only when `manager.data` changed.
     pub(super) fn stage_replaced_scalars(
         &self,
-        manager: &mut DataManagerEntry,
+        dat: &table_control::TableDatContents,
+        manager: &DataManagerEntry,
         columns: &[ColumnDescContents],
         replacements: &BTreeMap<String, Vec<Option<Value>>>,
         rows: u64,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Option<Option<Vec<u8>>>, StorageError> {
+        let name = format!("table.f{}", manager.seq_nr);
+        let old = self.table.join(&name);
+        let staged = self.staged.path().join(&name);
+        if manager.type_name == "StandardStMan"
+            && standard_stman::stage_scalar_replacement(
+                &old,
+                &staged,
+                manager,
+                columns,
+                replacements,
+                rows,
+            )?
+        {
+            return Ok(Some(None));
+        }
         if !matches!(
             manager.type_name.as_str(),
             "StandardStMan" | "IncrementalStMan"
@@ -72,11 +90,8 @@ impl StagedEdit<'_> {
             .iter()
             .any(|column| column.is_array || column.is_record())
         {
-            return Ok(false);
+            return Ok(None);
         }
-        let name = format!("table.f{}", manager.seq_nr);
-        let old = self.table.join(&name);
-        let staged = self.staged.path().join(&name);
         if manager.type_name == "IncrementalStMan"
             && incremental_stman::stage_int32_replacement(
                 &old,
@@ -86,19 +101,7 @@ impl StagedEdit<'_> {
                 rows,
             )?
         {
-            return Ok(true);
-        }
-        if manager.type_name == "StandardStMan"
-            && standard_stman::stage_int32_replacement(
-                &old,
-                &staged,
-                manager,
-                columns,
-                replacements,
-                rows,
-            )?
-        {
-            return Ok(true);
+            return Ok(Some(None));
         }
         let unchanged = columns
             .iter()
@@ -109,7 +112,7 @@ impl StagedEdit<'_> {
             Default::default()
         } else {
             CompositeStorage
-                .load_named_scalar_columns_with_row_hint(self.table, &unchanged, Some(rows))?
+                .load_plain_scalar_columns_filtered(self.table, dat, Some(rows), Some(&unchanged))?
                 .columns
         };
         let values = columns
@@ -137,26 +140,28 @@ impl StagedEdit<'_> {
             })
             .collect::<Result<Vec<Vec<Option<ScalarValue>>>, StorageError>>()?;
         let columns_values = values.iter().map(Vec::as_slice).collect::<Vec<_>>();
-        manager.data = if manager.type_name == "IncrementalStMan" {
+        if manager.type_name == "IncrementalStMan" {
             let (endian, size, cache) = incremental_stman::ism_layout(&old)?;
             incremental_stman::write_ism_scalar_columns_with_layout(
                 &staged,
                 columns,
                 &columns_values,
                 (endian, Some(size), cache),
-            )?
+            )?;
+            Ok(Some(None))
         } else {
             let manager_name = standard_stman::dm_name_from_blob(&manager.data).unwrap_or_default();
-            standard_stman::rewrite_ssm_columns(
+            let new_data = standard_stman::rewrite_ssm_columns(
                 &old,
                 &staged,
                 columns,
                 rows as usize,
                 &manager_name,
                 |column, row| Ok(columns_values[column][row].clone().map(Value::Scalar)),
-            )?
-        };
-        Ok(true)
+            )?;
+            let changed = (new_data != manager.data).then_some(new_data);
+            Ok(Some(changed))
+        }
     }
 }
 
