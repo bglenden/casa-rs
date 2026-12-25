@@ -92,6 +92,17 @@ impl TaskSuccess {
         Self::from_report(value, Report::Json(to_json(result)?))
     }
 
+    /// Render the typed report directly to preserve field order in the CLI text.
+    #[cfg(any(feature = "images", feature = "ms"))]
+    pub(crate) fn pretty_report(
+        value: CasaValue,
+        result: &impl Serialize,
+    ) -> Result<Self, TaskFailure> {
+        let text = serde_json::to_string_pretty(result)
+            .map_err(|error| TaskFailure::execution(format!("serialize the result: {error}")))?;
+        Ok(Self::new(value, result)?.with_text(text + "\n"))
+    }
+
     /// Keep one Arc per cycle, even when several cycles share a mask.
     #[cfg(feature = "imaging")]
     pub(crate) fn imaging(
@@ -318,21 +329,13 @@ impl<'a> TaskInvocation<'a> {
         self.argument_text?.get(name).map(String::as_str)
     }
 
-    /// Every active parameter's resolved value, by CASA name.
-    pub fn values(&self) -> BTreeMap<String, ParameterValue> {
+    /// Every active parameter's resolved value as plain JSON, by CASA name.
+    pub fn plain_values(&self) -> Map<String, Value> {
         self.session
             .states()
             .iter()
             .filter(|(_, state)| state.active)
-            .filter_map(|(name, state)| Some((name.clone(), state.value.clone()?)))
-            .collect()
-    }
-
-    /// [`Self::values`] as plain JSON.
-    pub fn plain_values(&self) -> Map<String, Value> {
-        self.values()
-            .into_iter()
-            .map(|(name, value)| (name, value.to_plain_json()))
+            .filter_map(|(name, state)| Some((name.clone(), state.value.as_ref()?.to_plain_json())))
             .collect()
     }
 

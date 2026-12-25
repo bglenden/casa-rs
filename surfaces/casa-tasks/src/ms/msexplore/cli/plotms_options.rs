@@ -1,11 +1,22 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Effective MeasurementSet PlotMS columns and averaging controls.
 
-use std::{ops::ControlFlow, path::PathBuf};
+use std::{
+    ops::ControlFlow,
+    path::{Path, PathBuf},
+};
 
 use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 use casa_contracts::ParameterValue;
 use casa_core::measures::direction::MDirection;
+use casa_ms::{MeasurementSet, MeasurementSetSummaryOutputFormat, MsSelection};
+use casa_plot_data::msexplore::plotms_pointing::PointingAxes;
+use casa_plot_data::msexplore::{
+    MsAxis, MsColorAxis, MsDataColumn, MsExploreSpec, MsExportFormat, MsFlagAction,
+    MsIterationAxis, MsLegendPosition, PlotMsColumnSelection, PlotMsFigureData,
+    RawSymbolVisibility, plotms_row_axes, resolve_selected_rows_with_msselect,
+};
+use casa_plot_data::{PlotFigure, PlotLayout};
 
 use super::super::{
     calibration, plotms_columns, plotms_figure::VisibilityAxisColumns, plotms_phasecenter,
@@ -29,12 +40,6 @@ pub(super) fn usize_number(text: &str) -> Result<usize, String> {
         Ok(value as usize)
     }
 }
-use casa_ms::{MeasurementSet, MeasurementSetSummaryOutputFormat, MsSelection};
-use casa_plot_data::msexplore::plotms_pointing::PointingAxes;
-use casa_plot_data::msexplore::{
-    MsAxis, MsColorAxis, MsDataColumn, MsExportFormat, MsFlagAction, MsIterationAxis,
-    MsLegendPosition, RawSymbolVisibility, plotms_row_axes,
-};
 
 pub(super) fn open_for_plot(
     task: &TaskInvocation<'_>,
@@ -60,7 +65,7 @@ pub(super) fn open_for_plot(
                 && raw_symbol_visibility(task).unflagged
                 && !task.flag("showgui")?;
             if let Some((output, name)) = input.filter(|_| supported) {
-                let write = |plot: &pointing_plot::PointingPlot, destination: &std::path::Path| {
+                let write = |plot: &pointing_plot::PointingPlot, destination: &Path| {
                     super::build_explore_spec(options, true, true)
                         .map_err(TaskFailure::validation)?;
                     super::super::plotms_text::write_pointing(task, destination, plot)?;
@@ -802,7 +807,7 @@ pub(super) fn options_from_plotms(
     let export_format = text("expformat")?.or_else(|| {
         plot_output
             .as_deref()
-            .and_then(std::path::Path::extension)
+            .and_then(Path::extension)
             .and_then(std::ffi::OsStr::to_str)
             .map(str::to_owned)
     });
@@ -992,7 +997,6 @@ pub(super) fn options_from_plotms(
 }
 
 impl CliOptions {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn column_selection<'a>(
         &'a self,
         raw_symbols: Option<RawSymbolVisibility>,
@@ -1000,8 +1004,8 @@ impl CliOptions {
         phasecenter: Option<MDirection>,
         extended_derived: bool,
         implicit_derived_model: bool,
-    ) -> casa_plot_data::msexplore::PlotMsColumnSelection<'a> {
-        casa_plot_data::msexplore::PlotMsColumnSelection {
+    ) -> PlotMsColumnSelection<'a> {
+        PlotMsColumnSelection {
             x: self.x_data_column,
             secondary_y: self.secondary_y_data_column,
             additional_y: &self.additional_ordinates,
@@ -1045,12 +1049,8 @@ pub(super) fn validate_no_output_selection(
     let spec =
         super::build_explore_spec(options, pointing, true).map_err(TaskFailure::validation)?;
     let summary_options = spec.selection.to_summary_options();
-    casa_plot_data::msexplore::resolve_selected_rows_with_msselect(
-        ms,
-        &spec.selection,
-        &summary_options,
-    )
-    .map_err(TaskFailure::validation)?;
+    resolve_selected_rows_with_msselect(ms, &spec.selection, &summary_options)
+        .map_err(TaskFailure::validation)?;
     Ok(())
 }
 
@@ -1083,22 +1083,21 @@ pub(super) fn emit_visibility_outputs(
     task: &TaskInvocation<'_>,
     ms: &MeasurementSet,
     options: &CliOptions,
-    spec: &casa_plot_data::msexplore::MsExploreSpec,
-    payload: &casa_plot_data::msexplore::MsPlotPayload,
-    clock_reference: Option<i64>,
-    spectra: &[Vec<casa_plot_data::PlotLayerData>],
-    atmosphere: Option<crate::ms::msexplore::calibration::atmosphere::Options>,
-    array_payload: Option<&std::path::Path>,
-    figure_file: Option<&std::path::Path>,
-    text_file: Option<&std::path::Path>,
+    spec: &MsExploreSpec,
+    figure: &PlotMsFigureData,
+    atmosphere: Option<calibration::atmosphere::Options>,
+    array_payload: Option<&Path>,
+    figure_file: Option<&Path>,
+    text_file: Option<&Path>,
     show: bool,
     axis_columns: Option<[MsDataColumn; 3]>,
-    is_calibrated: bool,
     pointing: Option<&PointingAxes>,
-    static_grid: Option<casa_plot_data::PlotLayout>,
+    static_grid: Option<PlotLayout>,
     library: &[String],
-) -> Result<Vec<casa_plot_data::PlotFigure>, TaskFailure> {
+) -> Result<Vec<PlotFigure>, TaskFailure> {
     let plot = &spec.plots[0];
+    let payload = &figure.layout;
+    let is_calibrated = !library.is_empty();
     let overlays = match atmosphere {
         Some(atm) => {
             super::super::plotms_atmosphere::build(ms, &options.selection, payload, atm, plot)?
@@ -1118,10 +1117,10 @@ pub(super) fn emit_visibility_outputs(
             show,
             &overlays,
             super::super::plotms_figure::AxisPresentation {
-                spectra,
+                spectra: &figure.spectra,
                 columns: options.figure_axis_columns(axis_columns, is_calibrated, pointing),
                 spec: plot,
-                clock_reference,
+                clock_reference: figure.clock_reference,
                 frequency_frame: super::super::plotms_figure::reporting_frame(ms, plot, payload),
             },
         )?;

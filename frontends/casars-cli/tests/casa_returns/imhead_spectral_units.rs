@@ -7,11 +7,7 @@ use super::*;
 #[test]
 fn imhead_edits_spectral_units_as_casa_does() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_crpix");
-    let oracle: Value = serde_json::from_slice(
-        &std::fs::read(fixture.join("spectral_unit_expected.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(oracle["casa_version"], "6.7.6-14");
+    let oracle = edit_oracle(&fixture, "spectral_unit_expected.json");
     let workspace = tempfile::tempdir().unwrap();
     for (index, case) in oracle["cases"].as_array().unwrap().iter().enumerate() {
         let path = workspace.path().join(format!("spectral-{index}.im"));
@@ -119,10 +115,7 @@ fn imhead_edits_spectral_units_as_casa_does() {
 #[test]
 fn imhead_accepts_casacore_unit_spellings() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_crpix");
-    let oracle: Value = serde_json::from_slice(
-        &std::fs::read(fixture.join("unit_spellings_expected.json")).unwrap(),
-    )
-    .unwrap();
+    let oracle = edit_oracle(&fixture, "unit_spellings_expected.json");
     let workspace = tempfile::tempdir().unwrap();
     for (index, case) in oracle["cases"].as_array().unwrap().iter().enumerate() {
         let path = workspace.path().join(format!("spelling-{index}.im"));

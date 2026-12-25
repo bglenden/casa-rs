@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from casars import tasks, tools
-from test_gaincal_formats import prepare_multi_spw_stores, prepare_store
+from _ms_fixtures import prepare_multi_spw_stores, prepare_store
 from test_fluxscale_formats import snapshot_tree
 
 

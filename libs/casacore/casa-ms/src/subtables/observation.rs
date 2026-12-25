@@ -5,19 +5,9 @@
 
 use casa_core::measures::{MPosition, MeasuresProvider};
 
-use crate::schema::{self, SubtableId};
 use crate::{MsError, MsResult};
 
-crate::subtables::define_generic_subtable!(
-    read = MsObservation,
-    write = MsObservationMut,
-    id = SubtableId::Observation,
-    required = schema::observation::REQUIRED_COLUMNS,
-    optional = schema::observation::OPTIONAL_COLUMNS,
-    table_name = "OBSERVATION",
-    read_doc = "Read-only typed wrapper for the OBSERVATION subtable.",
-    write_doc = "Mutable typed wrapper for the OBSERVATION subtable."
-);
+crate::subtables::define_generic_subtable!(MsObservation, MsObservationMut, Observation);
 
 impl MsObservation<'_> {
     /// Resolve the observatory at `row` using the supplied Measures catalogue.

@@ -19,9 +19,10 @@ use casa_mstransform::{
     MsTransformRequest, MsTransformTaskOptions, SpectrumBaseline, SpectrumRow, SpectrumWeights,
     TimeAverageOptions, transform_baseline_spectra,
 };
+use casa_numerics::baseline::MadLineFinder;
 use ndarray::{ArrayD, Axis};
 
-use super::{SingleDishSession, baseline::SingleDishLineFinder, data_column};
+use super::{SingleDishSession, data_column};
 use casa_calibration::output::CalibrationOutput;
 
 /// Parameters for an attached single-dish line fit.
@@ -41,7 +42,7 @@ pub struct SingleDishLineFit<'a> {
     /// Comma-separated component counts for each fit range.
     pub nfit: &'a str,
     /// Detect ranges automatically when supplied.
-    pub finder: Option<SingleDishLineFinder>,
+    pub finder: Option<MadLineFinder>,
     /// Output file with original coordinates and fitted components.
     pub tempfile: &'a Path,
     /// Empty selected MeasurementSet created by the public tool.
@@ -296,7 +297,7 @@ fn parse_components(input: &str) -> Result<Vec<usize>, String> {
 }
 
 enum FitMode {
-    Auto(SingleDishLineFinder),
+    Auto(MadLineFinder),
     List(Vec<usize>),
 }
 

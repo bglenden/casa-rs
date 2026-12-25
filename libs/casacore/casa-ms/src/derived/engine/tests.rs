@@ -334,36 +334,43 @@ fn reproject_raw_uvw_matches_casa_fixvis_ra_offset_reference_values() {
 }
 
 #[test]
-fn hour_angle_is_finite() {
-    let engine = make_engine();
-    // MJD 59000 noon UTC
-    let time = 59000.5 * 86400.0;
-    let ha = engine.hour_angle(time, 0, 0).unwrap();
-    assert!(ha.is_finite(), "HA should be finite, got {ha}");
-}
+fn hour_and_parallactic_angles_track_time_and_position() {
+    fn check(name: &str, antenna: impl Fn(f64, usize) -> f64, observatory: impl Fn(f64) -> f64) {
+        use std::f64::consts::{PI, TAU};
 
-#[test]
-fn hour_angle_observatory_is_finite() {
-    let engine = make_engine();
-    let time = 59000.5 * 86400.0;
-    let ha = engine.hour_angle_observatory(time, 0).unwrap();
-    assert!(ha.is_finite(), "observatory HA should be finite, got {ha}");
-}
+        let separation = |a: f64, b: f64| {
+            assert!(a.is_finite() && b.is_finite(), "nonfinite {name}: {a}, {b}");
+            ((a - b + PI).rem_euclid(TAU) - PI).abs()
+        };
+        let start = 59_000.5 * 86_400.0;
+        let later = start + 6.0 * 3600.0;
+        let first = antenna(start, 0);
+        let offset = antenna(start, 1);
+        let next = antenna(later, 0);
+        let repeated = antenna(start, 0);
 
-#[test]
-fn parallactic_angle_is_finite() {
-    let engine = make_engine();
-    let time = 59000.5 * 86400.0;
-    let pa = engine.parallactic_angle(time, 0, 0).unwrap();
-    assert!(pa.is_finite(), "PA should be finite, got {pa}");
-}
+        // Antenna 0 shares the observatory position. The 100 m baseline
+        // subtends roughly 1e-5 rad at Earth's centre, well above roundoff.
+        for (time, angle) in [(start, first), (later, next)] {
+            let site = observatory(time);
+            assert!(separation(angle, site) < 1e-12, "{name} at {time}");
+        }
+        assert!(separation(first, offset) > 1e-8, "{name} ignores position");
+        assert!(separation(first, next) > 0.1, "{name} ignores time");
+        assert!(separation(first, repeated) < 1e-12, "unstable {name}");
+    }
 
-#[test]
-fn parallactic_angle_observatory_is_finite() {
     let engine = make_engine();
-    let time = 59000.5 * 86400.0;
-    let pa = engine.parallactic_angle_observatory(time, 0).unwrap();
-    assert!(pa.is_finite(), "observatory PA should be finite, got {pa}");
+    check(
+        "hour angle",
+        |time, id| engine.hour_angle(time, 0, id).unwrap(),
+        |time| engine.hour_angle_observatory(time, 0).unwrap(),
+    );
+    check(
+        "parallactic angle",
+        |time, id| engine.parallactic_angle(time, 0, id).unwrap(),
+        |time| engine.parallactic_angle_observatory(time, 0).unwrap(),
+    );
 }
 
 #[test]
@@ -414,8 +421,6 @@ fn last_monotonically_increases() {
     let dt = 600.0; // 10 minutes
     let last0 = engine.last(t0, 0).unwrap();
     let last1 = engine.last(t0 + dt, 0).unwrap();
-    // LAST should increase (modulo 2π)
-    // Over 10 minutes, LAST should increase by ~2.5 minutes of sidereal time
     let diff = (last1 - last0).rem_euclid(2.0 * std::f64::consts::PI);
     assert!(
         diff > 0.0 && diff < std::f64::consts::PI,
@@ -463,15 +468,6 @@ fn engine_public_methods_cover_observatory_and_invalid_index_paths() {
     assert_eq!(engine.num_fields(), 1);
     assert!(engine.field_direction_j2000(0).is_ok());
     assert!(engine.spectral_frame_observatory(time, 0).is_ok());
-    assert!(engine.hour_angle(time, 0, 0).unwrap().is_finite());
-    assert!(engine.hour_angle_observatory(time, 0).unwrap().is_finite());
-    assert!(engine.parallactic_angle(time, 0, 0).unwrap().is_finite());
-    assert!(
-        engine
-            .parallactic_angle_observatory(time, 0)
-            .unwrap()
-            .is_finite()
-    );
     assert!(engine.azel(time, 0, 0).unwrap().0.is_finite());
     assert!(engine.azel_observatory(time, 0).unwrap().0.is_finite());
     assert!(engine.last(time, 0).unwrap().is_finite());

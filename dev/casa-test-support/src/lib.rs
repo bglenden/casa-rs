@@ -30,7 +30,10 @@ pub mod table_sync;
 pub mod taql_interop;
 mod test_data;
 
-pub use aipsio_oracle::*;
+pub use aipsio_oracle::{
+    AipsIoCrossError, casacore_oracle_available, primitive_cross_check_values,
+    run_aipsio_cross_matrix,
+};
 use casa_aipsio::{Complex32, Complex64};
 pub use image_compare::{IMAGING_NRMS_TOLERANCE, image_nrms};
 pub use image_oracle::{HeldCppImageReader, HeldImageRead, ImageOracle};

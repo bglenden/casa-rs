@@ -7,19 +7,11 @@ use casa_contracts::CasaValue;
 use casa_ms::fits_visibility::{UvFitsImportOptions, import_uvfits};
 use casa_mstransform::append_task_history;
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::contract::{
-    MsWave2TaskResult, map_ms_err, ms_wave2_front_end, ms_wave2_success, wave2_task_history,
-};
+use super::contract::{MsWave2TaskResult, map_ms_err, ms_wave2_success, wave2_task_history};
 
-/// The front end of the `importuvfits` binary.
-pub fn importuvfits_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    ms_wave2_front_end("importuvfits", &["importuvfits"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let fitsfile = task.input_path("fitsfile")?;
     let vis_raw = task.text("vis")?.unwrap_or_default();
     let vis = if vis_raw.trim().is_empty() {

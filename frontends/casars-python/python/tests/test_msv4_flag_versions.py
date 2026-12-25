@@ -10,9 +10,9 @@ import pytest
 
 from casars import tasks
 from casars.tools import table
+from _ms_fixtures import trial_store
 
 from test_flagdata_formats import digests
-from test_msexplore_formats import trial_store
 
 
 def current_flags(store, path):

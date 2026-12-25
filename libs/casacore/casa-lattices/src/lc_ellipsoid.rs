@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Ellipsoidal region.
 
-use ndarray::{ArrayD, Dimension, IxDyn};
-
 use crate::region::LCRegion;
 
 /// An ellipsoidal region within a lattice.
@@ -42,19 +40,6 @@ impl LCEllipsoid {
         }
     }
 
-    fn is_inside(&self, position: &[usize]) -> bool {
-        let sum: f64 = position
-            .iter()
-            .zip(self.center.iter())
-            .zip(self.semi_axes.iter())
-            .map(|((&p, &c), &r)| {
-                let d = (p as f64 - c) / r;
-                d * d
-            })
-            .sum();
-        sum <= 1.0
-    }
-
     fn bounding_box(&self) -> (Vec<usize>, Vec<usize>) {
         let ndim = self.center.len();
         let mut blc = vec![0usize; ndim];
@@ -85,26 +70,17 @@ impl LCRegion for LCEllipsoid {
             .collect()
     }
 
-    fn get_mask(&self) -> ArrayD<bool> {
-        let (blc, _) = self.bounding_box();
-        let bb_shape = self.bounding_box_shape();
-        let mut mask = ArrayD::from_elem(IxDyn(&bb_shape), false);
-
-        for (idx, val) in mask.indexed_iter_mut() {
-            let pos: Vec<usize> = idx
-                .slice()
-                .iter()
-                .zip(blc.iter())
-                .map(|(&i, &b)| i + b)
-                .collect();
-            *val = self.is_inside(&pos);
-        }
-
-        mask
-    }
-
     fn contains(&self, position: &[usize]) -> bool {
-        self.is_inside(position)
+        let sum: f64 = position
+            .iter()
+            .zip(self.center.iter())
+            .zip(self.semi_axes.iter())
+            .map(|((&p, &c), &r)| {
+                let d = (p as f64 - c) / r;
+                d * d
+            })
+            .sum();
+        sum <= 1.0
     }
 }
 
@@ -113,32 +89,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ellipsoid_center_inside() {
-        let region = LCEllipsoid::new(vec![5.0, 5.0], vec![3.0, 3.0], vec![10, 10]);
-        assert!(region.contains(&[5, 5]));
-    }
-
-    #[test]
-    fn ellipsoid_boundary() {
-        let region = LCEllipsoid::new(vec![5.0, 5.0], vec![3.0, 3.0], vec![10, 10]);
-        assert!(region.contains(&[2, 5])); // exactly on semi-axis
-        assert!(region.contains(&[8, 5]));
-    }
-
-    #[test]
-    fn ellipsoid_outside() {
-        let region = LCEllipsoid::new(vec![5.0, 5.0], vec![2.0, 2.0], vec![10, 10]);
-        assert!(!region.contains(&[0, 0]));
+    fn fractional_center_includes_boundary_pixels_in_the_offset_mask() {
+        let region = LCEllipsoid::new(vec![3.5, 4.0], vec![1.5, 1.5], vec![10, 10]);
+        assert_eq!(region.bounding_box_start(), [2, 2]);
+        assert!(region.contains(&[2, 4]));
+        assert!(region.contains(&[5, 4]));
+        assert!(!region.contains(&[2, 5]));
         assert!(!region.contains(&[9, 9]));
-    }
-
-    #[test]
-    fn ellipsoid_mask() {
-        let region = LCEllipsoid::new(vec![2.0, 2.0], vec![1.5, 1.5], vec![5, 5]);
-        let mask = region.get_mask();
-        // Center should be true.
-        let (blc, _) = region.bounding_box();
-        let center_in_mask: Vec<usize> = vec![2 - blc[0], 2 - blc[1]];
-        assert!(mask[IxDyn(&center_in_mask)]);
+        assert_eq!(
+            region.get_mask(),
+            ndarray::array![
+                [false, false, true, false, false],
+                [false, true, true, true, false],
+                [false, true, true, true, false],
+                [false, false, true, false, false],
+            ]
+            .into_dyn()
+        );
     }
 }

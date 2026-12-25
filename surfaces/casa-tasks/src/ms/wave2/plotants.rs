@@ -2,19 +2,13 @@
 //! `plotants` - CASA antenna layout plotting task.
 
 use casa_contracts::CasaValue;
-use casa_plot_data::{PlotantsRequest, build_plotants_figure};
+use casa_plot_data::plotants::{PlotantsRequest, build_plotants_figure};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::contract::{MsWave2TaskResult, ms_wave2_front_end, ms_wave2_success};
+use super::contract::{MsWave2TaskResult, ms_wave2_success};
 
-/// The front end of the `plotants` binary.
-pub fn plotants_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    ms_wave2_front_end("plotants", &["plotants"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let vis_path = task.input_path("vis")?;
     let request = PlotantsRequest {
         vis_label: task.text("vis")?.unwrap_or_default(),

@@ -6,17 +6,11 @@ use std::ffi::CString;
 use casa_contracts::CasaValue;
 use casa_images::fits_table::listing::{FitsListingMessage, list_fits};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::contract::{MsWave2TaskResult, ms_wave2_front_end, ms_wave2_success};
+use super::contract::{MsWave2TaskResult, ms_wave2_success};
 
-/// The front end of the `listfits` binary.
-pub fn listfits_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    ms_wave2_front_end("listfits", &["listfits"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let fitsfile = task.input_path("fitsfile")?;
     if !fitsfile.is_file() {
         return Err(TaskFailure::execution(format!(

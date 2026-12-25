@@ -7,14 +7,13 @@
 //!
 //! Cf. C++ `tMSSelection`.
 
-use casa_core::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
-use casa_ms::MeasurementSet;
-use casa_ms::MeasurementSetBuilder;
+mod common;
+
+use casa_core::{RecordField, RecordValue, ScalarValue, Value};
 use casa_ms::schema;
 use casa_ms::selection::{MsSelection, MsSelectionIoBudget, ResolvedMsSelectionRow};
-use casa_ms::{ColumnDef, ColumnKind};
-use ndarray::ArrayD;
-use num_complex::Complex32;
+use casa_ms::{MeasurementSet, MeasurementSetBuilder};
+use common::add_main_row;
 
 fn main() {
     println!("=== t_ms_selection: MeasurementSet selection demo ===\n");
@@ -174,69 +173,4 @@ fn resolve_rows(ms: &MeasurementSet, selection: &MsSelection) -> Vec<usize> {
     .expect("resolve selection")
     .row_indices()
     .collect()
-}
-
-fn add_main_row(ms: &mut MeasurementSet, overrides: &[(&str, Value)]) {
-    let schema = ms.main_table().schema().unwrap().clone();
-    let all_cols: Vec<&ColumnDef> = schema::main_table::REQUIRED_COLUMNS
-        .iter()
-        .chain(schema::main_table::OPTIONAL_COLUMNS.iter())
-        .collect();
-
-    let fields: Vec<RecordField> = schema
-        .columns()
-        .iter()
-        .map(|col| {
-            if let Some((_, v)) = overrides.iter().find(|(n, _)| *n == col.name()) {
-                return RecordField::new(col.name(), v.clone());
-            }
-            if let Some(c) = all_cols.iter().find(|c| c.name == col.name()) {
-                RecordField::new(col.name(), default_value_for_def(c))
-            } else {
-                RecordField::new(col.name(), Value::Scalar(ScalarValue::Int32(0)))
-            }
-        })
-        .collect();
-    ms.main_table_mut()
-        .add_row(RecordValue::new(fields))
-        .unwrap();
-}
-
-fn default_value_for_def(c: &ColumnDef) -> Value {
-    match c.column_kind {
-        ColumnKind::Scalar => match c.data_type {
-            casa_core::PrimitiveType::Int32 => Value::Scalar(ScalarValue::Int32(0)),
-            casa_core::PrimitiveType::Float64 => Value::Scalar(ScalarValue::Float64(0.0)),
-            casa_core::PrimitiveType::Bool => Value::Scalar(ScalarValue::Bool(false)),
-            casa_core::PrimitiveType::String => Value::Scalar(ScalarValue::String(String::new())),
-            _ => Value::Scalar(ScalarValue::Float64(0.0)),
-        },
-        ColumnKind::FixedArray { shape } => {
-            let total: usize = shape.iter().product();
-            Value::Array(ArrayValue::Float64(
-                ArrayD::from_shape_vec(shape.to_vec(), vec![0.0; total]).unwrap(),
-            ))
-        }
-        ColumnKind::VariableArray { ndim } => {
-            let shape: Vec<usize> = vec![1; ndim];
-            let total: usize = shape.iter().product();
-            match c.data_type {
-                casa_core::PrimitiveType::Bool => Value::Array(ArrayValue::Bool(
-                    ArrayD::from_shape_vec(shape, vec![false; total]).unwrap(),
-                )),
-                casa_core::PrimitiveType::Float32 => Value::Array(ArrayValue::Float32(
-                    ArrayD::from_shape_vec(shape, vec![0.0; total]).unwrap(),
-                )),
-                casa_core::PrimitiveType::Complex32 => Value::Array(ArrayValue::Complex32(
-                    ArrayD::from_shape_vec(shape, vec![Complex32::new(0.0, 0.0); total]).unwrap(),
-                )),
-                casa_core::PrimitiveType::String => Value::Array(ArrayValue::String(
-                    ArrayD::from_shape_vec(shape, vec![String::new(); total]).unwrap(),
-                )),
-                _ => Value::Array(ArrayValue::Float64(
-                    ArrayD::from_shape_vec(shape, vec![0.0; total]).unwrap(),
-                )),
-            }
-        }
-    }
 }

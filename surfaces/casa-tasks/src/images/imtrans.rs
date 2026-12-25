@@ -5,18 +5,12 @@ use casa_contracts::{EmptyArrayType, ParameterValue, python_repr};
 use casa_imageanalysis::tool::attachment::AttachedImage;
 use casa_imageanalysis::tool::transpose::{TransposeOrder, transpose_attached};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::front_end::{image_task_front_end, image_task_success};
+use super::front_end::image_task_success;
 use super::task_contract::{ImageAnalysisTaskResult, ImtransTaskOutcome};
 
-/// The front end of the `imtrans` binary.
-pub fn imtrans_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    image_task_front_end("imtrans", &["imtrans"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let imagename = task.input_path("imagename")?;
     let input = AttachedImage::open(&imagename)
         .map_err(|error| TaskFailure::execution(error.to_string()).at("imagename"))?;

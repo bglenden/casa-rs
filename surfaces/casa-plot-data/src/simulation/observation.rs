@@ -9,7 +9,7 @@ use casa_simulation::{
 
 use super::document::{annotation, layer, panel};
 use super::failure;
-use crate::plot_document::{
+use crate::{
     PlotArrayDtype, PlotDocumentPanel, PlotLayerData, PlotLayerKind, PlotPayloadWriter,
     plot_array_view as view,
 };

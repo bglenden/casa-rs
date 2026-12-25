@@ -6,8 +6,6 @@ use crate::oracle_ffi::*;
 #[cfg(has_casacore_cpp)]
 use crate::oracle_runtime::{CasacoreOracleRuntime, OracleError};
 
-// ===== Safe wrappers for C++ table shim =====
-
 /// Fixture identifiers for C++ table operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CppTableFixture {
@@ -297,513 +295,163 @@ pub enum CppTableFixture {
 type CppFixtureEntry =
     unsafe extern "C" fn(*const std::ffi::c_char, *mut *mut std::ffi::c_char) -> i32;
 
-/// The C++ writer and verifier of a storage-manager cell fixture.
 #[cfg(has_casacore_cpp)]
-struct CellFixtureEntries {
-    write: CppFixtureEntry,
-    verify: CppFixtureEntry,
+struct FixtureEntries {
+    write: Option<CppFixtureEntry>,
+    verify: Option<CppFixtureEntry>,
 }
 
-/// The entry points of cell-specific fixtures (every element type,
-/// indirect arrays, bucket boundaries, virtual arrays), which the matches of
-/// [`cpp_table_write_unlocked`] and [`cpp_table_verify_unlocked`] leave to
-/// this table.
 #[cfg(has_casacore_cpp)]
-fn cell_fixture_entries(fixture: CppTableFixture) -> Result<CellFixtureEntries, String> {
-    let (write, verify): (CppFixtureEntry, CppFixtureEntry) = match fixture {
-        CppTableFixture::TiledShapeMixedDefinition => (
-            cpp_table_write_tiled_shape_mixed,
-            cpp_table_verify_tiled_shape_mixed_definition,
-        ),
-        CppTableFixture::TiledCellMixedDefinition => (
-            cpp_table_write_tiled_cell_mixed,
-            cpp_table_verify_tiled_cell_mixed_definition,
-        ),
-        CppTableFixture::TiledColumnCoord => (
-            cpp_table_write_tiled_column_coord,
-            cpp_table_verify_tiled_column_coord,
-        ),
-        CppTableFixture::TiledColumnCoordBigEndian => (
-            cpp_table_write_tiled_column_coord_big_endian,
-            cpp_table_verify_tiled_column_coord,
-        ),
-        CppTableFixture::TiledShapeCoord => (
-            cpp_table_write_tiled_shape_coord,
-            cpp_table_verify_tiled_shape_coord,
-        ),
-        CppTableFixture::TiledShapeCoordBigEndian => (
-            cpp_table_write_tiled_shape_coord_big_endian,
-            cpp_table_verify_tiled_shape_coord,
-        ),
-        CppTableFixture::TiledCellCoord => (
-            cpp_table_write_tiled_cell_coord,
-            cpp_table_verify_tiled_cell_coord,
-        ),
-        CppTableFixture::TiledCellCoordBigEndian => (
-            cpp_table_write_tiled_cell_coord_big_endian,
-            cpp_table_verify_tiled_cell_coord,
-        ),
-        CppTableFixture::TiledDataCoord => (
-            cpp_table_write_tiled_data_coord,
-            cpp_table_verify_tiled_data_coord,
-        ),
-        CppTableFixture::TiledDataCoordBigEndian => (
-            cpp_table_write_tiled_data_coord_big_endian,
-            cpp_table_verify_tiled_data_coord,
-        ),
-        CppTableFixture::IsmElementArrays => (
-            cpp_table_write_ism_element_arrays,
-            cpp_table_verify_ism_element_arrays,
-        ),
-        CppTableFixture::SsmElementArrays => (
-            cpp_table_write_ssm_element_arrays,
-            cpp_table_verify_ssm_element_arrays,
-        ),
-        CppTableFixture::IsmIndirectArrays => (
-            cpp_table_write_ism_indirect_arrays,
-            cpp_table_verify_ism_indirect_arrays,
-        ),
-        CppTableFixture::IsmIndirectArraysBigEndian => (
-            cpp_table_write_ism_indirect_arrays_big_endian,
-            cpp_table_verify_ism_indirect_arrays,
-        ),
-        CppTableFixture::IsmBucketStarts => (
-            cpp_table_write_ism_bucket_starts,
-            cpp_table_verify_ism_bucket_starts,
-        ),
-        CppTableFixture::IsmNearBucketSize => (
-            cpp_table_write_ism_near_bucket_size,
-            cpp_table_verify_ism_near_bucket_size,
-        ),
-        CppTableFixture::VirtualTaqlArray => (
-            cpp_table_write_virtual_taql_array,
-            cpp_table_verify_virtual_taql_array,
-        ),
-        CppTableFixture::MappedVisibility => (
-            cpp_table_write_mapped_visibility,
-            cpp_table_verify_mapped_visibility,
-        ),
-        other => return Err(format!("{other:?} has no C++ write and verify")),
-    };
-    Ok(CellFixtureEntries { write, verify })
+fn fixture_entries(fixture: CppTableFixture) -> FixtureEntries {
+    use CppTableFixture::*;
+    macro_rules! fixtures {
+        ($($id:ident => $write:tt, $verify:tt;)+) => {
+            match fixture {
+                $($id => FixtureEntries {
+                    write: table_entry!($write),
+                    verify: table_entry!($verify),
+                },)+
+            }
+        };
+    }
+
+    // Fixture ID => C++ writer, C++ verifier. A dash means that direction
+    // is unsupported. The match is exhaustive even for one-way fixtures.
+    fixtures! {
+        ScalarPrimitives => cpp_table_write_scalar_primitives, cpp_table_verify_scalar_primitives;
+        FixedArray => cpp_table_write_fixed_array, cpp_table_verify_fixed_array;
+        Keywords => cpp_table_write_keywords, cpp_table_verify_keywords;
+        SsmScalarPrimitives => cpp_table_write_ssm_scalar_primitives, cpp_table_verify_ssm_scalar_primitives;
+        SsmFixedArray => cpp_table_write_ssm_fixed_array, cpp_table_verify_ssm_fixed_array;
+        SsmKeywords => cpp_table_write_ssm_keywords, cpp_table_verify_ssm_keywords;
+        MutationRemovedColumn => -, cpp_table_verify_mutation_removed_column;
+        MutationRemovedRows => -, cpp_table_verify_mutation_removed_rows;
+        MutationAddedColumn => -, cpp_table_verify_mutation_added_column;
+        LockFile => cpp_table_write_with_lock, cpp_table_verify_with_lock;
+        RefTable => cpp_table_write_ref_table, cpp_table_verify_ref_table;
+        SortedRefTable => cpp_table_write_sorted_ref_table, cpp_table_verify_sorted_ref_table;
+        ConcatTable => cpp_table_write_concat_table, cpp_table_verify_concat_table;
+        DeepCopy => cpp_table_write_deep_copy, cpp_table_verify_deep_copy;
+        ColumnsIndex => cpp_table_write_columns_index_fixture, -;
+        IsmScalarPrimitives => cpp_table_write_ism_scalar_primitives, cpp_table_verify_ism_scalar_primitives;
+        IsmSlowlyChanging => cpp_table_write_ism_slowly_changing, cpp_table_verify_ism_slowly_changing;
+        IsmComplexScalars => cpp_table_write_ism_complex_scalars, cpp_table_verify_ism_complex_scalars;
+        TiledColumnStMan => cpp_table_write_tiled_column_stman, cpp_table_verify_tiled_column_stman;
+        TiledShapeStMan => cpp_table_write_tiled_shape_stman, cpp_table_verify_tiled_shape_stman;
+        TiledCellStMan => cpp_table_write_tiled_cell_stman, cpp_table_verify_tiled_cell_stman;
+        TiledDataStMan => cpp_table_write_tiled_data_stman, cpp_table_verify_tiled_data_stman;
+        TiledDataStManBigEndian => cpp_table_write_tiled_data_stman_big_endian, cpp_table_verify_tiled_data_stman;
+        TiledDataStManPatched => cpp_table_write_tiled_data_stman, cpp_table_verify_tiled_data_stman_patched;
+        TiledDataStManMulti => cpp_table_write_tiled_data_multi, cpp_table_verify_tiled_data_multi;
+        TiledDataStManMultiBigEndian => cpp_table_write_tiled_data_multi_big_endian, cpp_table_verify_tiled_data_multi;
+        TiledDataStManMultiPatched => cpp_table_write_tiled_data_multi, cpp_table_verify_tiled_data_multi_patched;
+        TiledDataStManScalar => cpp_table_write_tiled_data_scalar, cpp_table_verify_tiled_data_scalar;
+        TiledShapeMixed => cpp_table_write_tiled_shape_mixed, cpp_table_verify_tiled_shape_mixed;
+        TiledShapeMixedBigEndian => cpp_table_write_tiled_shape_mixed_big_endian, cpp_table_verify_tiled_shape_mixed;
+        TiledShapeMixedPatched => cpp_table_write_tiled_shape_mixed, cpp_table_verify_tiled_shape_mixed_patched;
+        TiledCellMixed => cpp_table_write_tiled_cell_mixed, cpp_table_verify_tiled_shape_mixed;
+        TiledCellMixedBigEndian => cpp_table_write_tiled_cell_mixed_big_endian, cpp_table_verify_tiled_shape_mixed;
+        TiledShapeMixedDefinition => cpp_table_write_tiled_shape_mixed, cpp_table_verify_tiled_shape_mixed_definition;
+        TiledCellMixedDefinition => cpp_table_write_tiled_cell_mixed, cpp_table_verify_tiled_cell_mixed_definition;
+        TiledColumnCoord => cpp_table_write_tiled_column_coord, cpp_table_verify_tiled_column_coord;
+        TiledColumnCoordBigEndian => cpp_table_write_tiled_column_coord_big_endian, cpp_table_verify_tiled_column_coord;
+        TiledShapeCoord => cpp_table_write_tiled_shape_coord, cpp_table_verify_tiled_shape_coord;
+        TiledShapeCoordBigEndian => cpp_table_write_tiled_shape_coord_big_endian, cpp_table_verify_tiled_shape_coord;
+        TiledCellCoord => cpp_table_write_tiled_cell_coord, cpp_table_verify_tiled_cell_coord;
+        TiledCellCoordBigEndian => cpp_table_write_tiled_cell_coord_big_endian, cpp_table_verify_tiled_cell_coord;
+        TiledDataCoord => cpp_table_write_tiled_data_coord, cpp_table_verify_tiled_data_coord;
+        TiledDataCoordBigEndian => cpp_table_write_tiled_data_coord_big_endian, cpp_table_verify_tiled_data_coord;
+        TiledColumnNoDef => cpp_table_write_tiled_column_nodef, cpp_table_verify_tiled_column_nodef;
+        TiledColumnNoDefBigEndian => cpp_table_write_tiled_column_nodef_big_endian, cpp_table_verify_tiled_column_nodef;
+        TiledColumnNoDefEmpty => cpp_table_write_tiled_column_nodef_empty, cpp_table_verify_tiled_column_nodef_empty;
+        TiledColumnNoDefEmptyBigEndian => cpp_table_write_tiled_column_nodef_empty_big_endian, cpp_table_verify_tiled_column_nodef_empty;
+        ForwardColumn => cpp_table_write_forward_column_fixture, cpp_table_verify_forward_column_fixture;
+        ScaledArray => cpp_table_write_scaled_array_fixture, cpp_table_verify_scaled_array_fixture;
+        VirtualTaqlArray => cpp_table_write_virtual_taql_array, cpp_table_verify_virtual_taql_array;
+        MappedVisibility => cpp_table_write_mapped_visibility, cpp_table_verify_mapped_visibility;
+        AipsIOVariableArray => cpp_table_write_aipsio_variable_array, cpp_table_verify_aipsio_variable_array;
+        SsmVariableArray => cpp_table_write_ssm_variable_array, cpp_table_verify_ssm_variable_array;
+        UndefinedScalars => cpp_table_write_undefined_scalars, cpp_table_verify_undefined_scalars;
+        ColumnKeywords => cpp_table_write_column_keywords, cpp_table_verify_column_keywords;
+        AipsIORecordColumn => cpp_table_write_record_column, cpp_table_verify_record_column;
+        MixedSchema => cpp_table_write_mixed_schema, cpp_table_verify_mixed_schema;
+        MixedManagers => cpp_table_write_mixed_managers, cpp_table_verify_mixed_managers;
+        TableInfoMetadata => cpp_table_write_table_info, cpp_table_verify_table_info;
+        LogTable => cpp_table_write_log_table, cpp_table_verify_log_table;
+        AipsioAllNumericScalars => cpp_table_write_aipsio_all_numeric_scalars, cpp_table_verify_aipsio_all_numeric_scalars;
+        AipsioComplexScalars => cpp_table_write_aipsio_complex_scalars, cpp_table_verify_aipsio_complex_scalars;
+        AipsioTypedArrays => cpp_table_write_aipsio_typed_arrays, cpp_table_verify_aipsio_typed_arrays;
+        Aipsio3DFixedArray => cpp_table_write_aipsio_3d_fixed_array, cpp_table_verify_aipsio_3d_fixed_array;
+        SsmAllNumericScalars => cpp_table_write_ssm_all_numeric_scalars, cpp_table_verify_ssm_all_numeric_scalars;
+        SsmComplexScalars => cpp_table_write_ssm_complex_scalars, cpp_table_verify_ssm_complex_scalars;
+        SsmTypedArrays => cpp_table_write_ssm_typed_arrays, cpp_table_verify_ssm_typed_arrays;
+        AipsIOComplexVariableArray => cpp_table_write_aipsio_complex_variable_array, cpp_table_verify_aipsio_complex_variable_array;
+        SsmComplexVariableArray => cpp_table_write_ssm_complex_variable_array, cpp_table_verify_ssm_complex_variable_array;
+        AipsioUnsignedArrays => cpp_table_write_aipsio_unsigned_arrays, cpp_table_verify_aipsio_unsigned_arrays;
+        SsmUnsignedArrays => cpp_table_write_ssm_unsigned_arrays, cpp_table_verify_ssm_unsigned_arrays;
+        AipsioStringArray => cpp_table_write_aipsio_string_array, cpp_table_verify_aipsio_string_array;
+        SsmStringArray => cpp_table_write_ssm_string_array, cpp_table_verify_ssm_string_array;
+        SsmLongStrings => cpp_table_write_ssm_long_strings, cpp_table_verify_ssm_long_strings;
+        AipsioComplex64Array2D => cpp_table_write_aipsio_complex64_2d_array, cpp_table_verify_aipsio_complex64_2d_array;
+        SsmComplex64Array2D => cpp_table_write_ssm_complex64_2d_array, cpp_table_verify_ssm_complex64_2d_array;
+        AipsioEmptyTable => cpp_table_write_aipsio_empty_table, cpp_table_verify_aipsio_empty_table;
+        SsmEmptyTable => cpp_table_write_ssm_empty_table, cpp_table_verify_ssm_empty_table;
+        TiledColumn3DArray => cpp_table_write_tiled_column_3d_array, cpp_table_verify_tiled_column_3d_array;
+        IsmTypedArrays => cpp_table_write_ism_typed_arrays, cpp_table_verify_ism_typed_arrays;
+        IsmComplexArrays => cpp_table_write_ism_complex_arrays, cpp_table_verify_ism_complex_arrays;
+        IsmColumnKeywords => cpp_table_write_ism_column_keywords, cpp_table_verify_ism_column_keywords;
+        IsmElementArrays => cpp_table_write_ism_element_arrays, cpp_table_verify_ism_element_arrays;
+        SsmElementArrays => cpp_table_write_ssm_element_arrays, cpp_table_verify_ssm_element_arrays;
+        IsmIndirectArrays => cpp_table_write_ism_indirect_arrays, cpp_table_verify_ism_indirect_arrays;
+        IsmIndirectArraysBigEndian => cpp_table_write_ism_indirect_arrays_big_endian, cpp_table_verify_ism_indirect_arrays;
+        IsmBucketStarts => cpp_table_write_ism_bucket_starts, cpp_table_verify_ism_bucket_starts;
+        IsmNearBucketSize => cpp_table_write_ism_near_bucket_size, cpp_table_verify_ism_near_bucket_size;
+    }
 }
 
-/// Write a table fixture using C++ casacore. Returns an error string on failure.
+#[cfg(has_casacore_cpp)]
+fn run_fixture(
+    path: &std::path::Path,
+    operation: &'static str,
+    entry: Option<CppFixtureEntry>,
+    unsupported: &'static str,
+) -> Result<(), String> {
+    let path = CasacoreOracleRuntime::c_path("table path", path).map_err(|e| e.to_string())?;
+    let entry = entry.ok_or(unsupported)?;
+    let mut error = std::ptr::null_mut();
+    // The path remains live through the call. cpp_status takes ownership of
+    // any allocated diagnostic, including on a malformed success response.
+    unsafe {
+        let status = entry(path.as_ptr(), &mut error);
+        CasacoreOracleRuntime::cpp_status(operation, status, error, cpp_table_free_error)
+    }
+    .map_err(|e| e.to_string())
+}
+
 #[cfg(has_casacore_cpp)]
 pub(crate) fn cpp_table_write_unlocked(
     fixture: CppTableFixture,
     path: &std::path::Path,
 ) -> Result<(), String> {
-    let c_path =
-        CasacoreOracleRuntime::c_path("table path", path).map_err(|error| error.to_string())?;
-    let mut error: *mut std::ffi::c_char = std::ptr::null_mut();
-
-    let rc = unsafe {
-        match fixture {
-            CppTableFixture::ScalarPrimitives => {
-                cpp_table_write_scalar_primitives(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::FixedArray => cpp_table_write_fixed_array(c_path.as_ptr(), &mut error),
-            CppTableFixture::Keywords => cpp_table_write_keywords(c_path.as_ptr(), &mut error),
-            CppTableFixture::SsmScalarPrimitives => {
-                cpp_table_write_ssm_scalar_primitives(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmFixedArray => {
-                cpp_table_write_ssm_fixed_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmKeywords => {
-                cpp_table_write_ssm_keywords(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::LockFile => cpp_table_write_with_lock(c_path.as_ptr(), &mut error),
-            CppTableFixture::RefTable => cpp_table_write_ref_table(c_path.as_ptr(), &mut error),
-            CppTableFixture::SortedRefTable => {
-                cpp_table_write_sorted_ref_table(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::ConcatTable => {
-                cpp_table_write_concat_table(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::DeepCopy => cpp_table_write_deep_copy(c_path.as_ptr(), &mut error),
-            CppTableFixture::ColumnsIndex => {
-                cpp_table_write_columns_index_fixture(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::IsmScalarPrimitives => {
-                cpp_table_write_ism_scalar_primitives(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::IsmSlowlyChanging => {
-                cpp_table_write_ism_slowly_changing(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::IsmComplexScalars => {
-                cpp_table_write_ism_complex_scalars(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledColumnStMan => {
-                cpp_table_write_tiled_column_stman(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledShapeStMan => {
-                cpp_table_write_tiled_shape_stman(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledCellStMan => {
-                cpp_table_write_tiled_cell_stman(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledDataStMan | CppTableFixture::TiledDataStManPatched => {
-                cpp_table_write_tiled_data_stman(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledDataStManBigEndian => {
-                cpp_table_write_tiled_data_stman_big_endian(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledDataStManMulti | CppTableFixture::TiledDataStManMultiPatched => {
-                cpp_table_write_tiled_data_multi(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledDataStManMultiBigEndian => {
-                cpp_table_write_tiled_data_multi_big_endian(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledDataStManScalar => {
-                cpp_table_write_tiled_data_scalar(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledShapeMixed | CppTableFixture::TiledShapeMixedPatched => {
-                cpp_table_write_tiled_shape_mixed(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledShapeMixedBigEndian => {
-                cpp_table_write_tiled_shape_mixed_big_endian(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledCellMixed => {
-                cpp_table_write_tiled_cell_mixed(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledCellMixedBigEndian => {
-                cpp_table_write_tiled_cell_mixed_big_endian(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledColumnNoDef => {
-                cpp_table_write_tiled_column_nodef(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledColumnNoDefBigEndian => {
-                cpp_table_write_tiled_column_nodef_big_endian(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledColumnNoDefEmpty => {
-                cpp_table_write_tiled_column_nodef_empty(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledColumnNoDefEmptyBigEndian => {
-                cpp_table_write_tiled_column_nodef_empty_big_endian(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::ForwardColumn => {
-                cpp_table_write_forward_column_fixture(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::ScaledArray => {
-                cpp_table_write_scaled_array_fixture(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::AipsIOVariableArray => {
-                cpp_table_write_aipsio_variable_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmVariableArray => {
-                cpp_table_write_ssm_variable_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::UndefinedScalars => {
-                cpp_table_write_undefined_scalars(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::ColumnKeywords => {
-                cpp_table_write_column_keywords(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::AipsIORecordColumn => {
-                cpp_table_write_record_column(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::MixedSchema => {
-                cpp_table_write_mixed_schema(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::MixedManagers => {
-                cpp_table_write_mixed_managers(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TableInfoMetadata => {
-                cpp_table_write_table_info(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::LogTable => cpp_table_write_log_table(c_path.as_ptr(), &mut error),
-            CppTableFixture::AipsioAllNumericScalars => {
-                cpp_table_write_aipsio_all_numeric_scalars(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::AipsioComplexScalars => {
-                cpp_table_write_aipsio_complex_scalars(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::AipsioTypedArrays => {
-                cpp_table_write_aipsio_typed_arrays(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::Aipsio3DFixedArray => {
-                cpp_table_write_aipsio_3d_fixed_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmAllNumericScalars => {
-                cpp_table_write_ssm_all_numeric_scalars(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmComplexScalars => {
-                cpp_table_write_ssm_complex_scalars(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmTypedArrays => {
-                cpp_table_write_ssm_typed_arrays(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::AipsIOComplexVariableArray => {
-                cpp_table_write_aipsio_complex_variable_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmComplexVariableArray => {
-                cpp_table_write_ssm_complex_variable_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::AipsioUnsignedArrays => {
-                cpp_table_write_aipsio_unsigned_arrays(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmUnsignedArrays => {
-                cpp_table_write_ssm_unsigned_arrays(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::AipsioStringArray => {
-                cpp_table_write_aipsio_string_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmStringArray => {
-                cpp_table_write_ssm_string_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmLongStrings => {
-                cpp_table_write_ssm_long_strings(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::AipsioComplex64Array2D => {
-                cpp_table_write_aipsio_complex64_2d_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmComplex64Array2D => {
-                cpp_table_write_ssm_complex64_2d_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::AipsioEmptyTable => {
-                cpp_table_write_aipsio_empty_table(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmEmptyTable => {
-                cpp_table_write_ssm_empty_table(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledColumn3DArray => {
-                cpp_table_write_tiled_column_3d_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::IsmTypedArrays => {
-                cpp_table_write_ism_typed_arrays(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::IsmComplexArrays => {
-                cpp_table_write_ism_complex_arrays(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::IsmColumnKeywords => {
-                cpp_table_write_ism_column_keywords(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::MutationRemovedColumn
-            | CppTableFixture::MutationRemovedRows
-            | CppTableFixture::MutationAddedColumn => {
-                return Err("mutation fixtures are verify-only (no C++ write)".to_string());
-            }
-            fixture => (cell_fixture_entries(fixture)?.write)(c_path.as_ptr(), &mut error),
-        }
-    };
-
-    unsafe {
-        CasacoreOracleRuntime::cpp_status("table.table_write", rc, error, cpp_table_free_error)
-    }
-    .map_err(|error| error.to_string())?;
-    Ok(())
+    run_fixture(
+        path,
+        "table.table_write",
+        fixture_entries(fixture).write,
+        "mutation fixtures are verify-only (no C++ write)",
+    )
 }
 
-/// Verify a table fixture using C++ casacore. Returns an error string on failure.
 #[cfg(has_casacore_cpp)]
 pub(crate) fn cpp_table_verify_unlocked(
     fixture: CppTableFixture,
     path: &std::path::Path,
 ) -> Result<(), String> {
-    let c_path =
-        CasacoreOracleRuntime::c_path("table path", path).map_err(|error| error.to_string())?;
-    let mut error: *mut std::ffi::c_char = std::ptr::null_mut();
-
-    let rc = unsafe {
-        match fixture {
-            CppTableFixture::ScalarPrimitives => {
-                cpp_table_verify_scalar_primitives(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::FixedArray => {
-                cpp_table_verify_fixed_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::Keywords => cpp_table_verify_keywords(c_path.as_ptr(), &mut error),
-            CppTableFixture::SsmScalarPrimitives => {
-                cpp_table_verify_ssm_scalar_primitives(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmFixedArray => {
-                cpp_table_verify_ssm_fixed_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmKeywords => {
-                cpp_table_verify_ssm_keywords(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::MutationRemovedColumn => {
-                cpp_table_verify_mutation_removed_column(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::MutationRemovedRows => {
-                cpp_table_verify_mutation_removed_rows(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::MutationAddedColumn => {
-                cpp_table_verify_mutation_added_column(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::LockFile => cpp_table_verify_with_lock(c_path.as_ptr(), &mut error),
-            CppTableFixture::RefTable => cpp_table_verify_ref_table(c_path.as_ptr(), &mut error),
-            CppTableFixture::SortedRefTable => {
-                cpp_table_verify_sorted_ref_table(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::ConcatTable => {
-                cpp_table_verify_concat_table(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::DeepCopy => cpp_table_verify_deep_copy(c_path.as_ptr(), &mut error),
-            CppTableFixture::IsmScalarPrimitives => {
-                cpp_table_verify_ism_scalar_primitives(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::IsmSlowlyChanging => {
-                cpp_table_verify_ism_slowly_changing(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::IsmComplexScalars => {
-                cpp_table_verify_ism_complex_scalars(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::ColumnsIndex => {
-                return Err(
-                    "ColumnsIndex fixture has no C++ verify (Rust does the verification)"
-                        .to_string(),
-                );
-            }
-            CppTableFixture::TiledColumnStMan => {
-                cpp_table_verify_tiled_column_stman(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledShapeStMan => {
-                cpp_table_verify_tiled_shape_stman(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledCellStMan => {
-                cpp_table_verify_tiled_cell_stman(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledDataStMan | CppTableFixture::TiledDataStManBigEndian => {
-                cpp_table_verify_tiled_data_stman(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledDataStManPatched => {
-                cpp_table_verify_tiled_data_stman_patched(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledDataStManMulti
-            | CppTableFixture::TiledDataStManMultiBigEndian => {
-                cpp_table_verify_tiled_data_multi(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledDataStManMultiPatched => {
-                cpp_table_verify_tiled_data_multi_patched(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledDataStManScalar => {
-                cpp_table_verify_tiled_data_scalar(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledShapeMixed
-            | CppTableFixture::TiledShapeMixedBigEndian
-            | CppTableFixture::TiledCellMixed
-            | CppTableFixture::TiledCellMixedBigEndian => {
-                cpp_table_verify_tiled_shape_mixed(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledShapeMixedPatched => {
-                cpp_table_verify_tiled_shape_mixed_patched(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledColumnNoDef | CppTableFixture::TiledColumnNoDefBigEndian => {
-                cpp_table_verify_tiled_column_nodef(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledColumnNoDefEmpty
-            | CppTableFixture::TiledColumnNoDefEmptyBigEndian => {
-                cpp_table_verify_tiled_column_nodef_empty(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::ForwardColumn => {
-                cpp_table_verify_forward_column_fixture(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::ScaledArray => {
-                cpp_table_verify_scaled_array_fixture(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::AipsIOVariableArray => {
-                cpp_table_verify_aipsio_variable_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmVariableArray => {
-                cpp_table_verify_ssm_variable_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::UndefinedScalars => {
-                cpp_table_verify_undefined_scalars(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::ColumnKeywords => {
-                cpp_table_verify_column_keywords(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::AipsIORecordColumn => {
-                cpp_table_verify_record_column(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::MixedSchema => {
-                cpp_table_verify_mixed_schema(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::MixedManagers => {
-                cpp_table_verify_mixed_managers(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TableInfoMetadata => {
-                cpp_table_verify_table_info(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::LogTable => cpp_table_verify_log_table(c_path.as_ptr(), &mut error),
-            CppTableFixture::AipsioAllNumericScalars => {
-                cpp_table_verify_aipsio_all_numeric_scalars(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::AipsioComplexScalars => {
-                cpp_table_verify_aipsio_complex_scalars(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::AipsioTypedArrays => {
-                cpp_table_verify_aipsio_typed_arrays(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::Aipsio3DFixedArray => {
-                cpp_table_verify_aipsio_3d_fixed_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmAllNumericScalars => {
-                cpp_table_verify_ssm_all_numeric_scalars(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmComplexScalars => {
-                cpp_table_verify_ssm_complex_scalars(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmTypedArrays => {
-                cpp_table_verify_ssm_typed_arrays(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::AipsIOComplexVariableArray => {
-                cpp_table_verify_aipsio_complex_variable_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmComplexVariableArray => {
-                cpp_table_verify_ssm_complex_variable_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::AipsioUnsignedArrays => {
-                cpp_table_verify_aipsio_unsigned_arrays(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmUnsignedArrays => {
-                cpp_table_verify_ssm_unsigned_arrays(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::AipsioStringArray => {
-                cpp_table_verify_aipsio_string_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmStringArray => {
-                cpp_table_verify_ssm_string_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmLongStrings => {
-                cpp_table_verify_ssm_long_strings(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::AipsioComplex64Array2D => {
-                cpp_table_verify_aipsio_complex64_2d_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmComplex64Array2D => {
-                cpp_table_verify_ssm_complex64_2d_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::AipsioEmptyTable => {
-                cpp_table_verify_aipsio_empty_table(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::SsmEmptyTable => {
-                cpp_table_verify_ssm_empty_table(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::TiledColumn3DArray => {
-                cpp_table_verify_tiled_column_3d_array(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::IsmTypedArrays => {
-                cpp_table_verify_ism_typed_arrays(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::IsmComplexArrays => {
-                cpp_table_verify_ism_complex_arrays(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::IsmColumnKeywords => {
-                cpp_table_verify_ism_column_keywords(c_path.as_ptr(), &mut error)
-            }
-            fixture => (cell_fixture_entries(fixture)?.verify)(c_path.as_ptr(), &mut error),
-        }
-    };
-
-    unsafe {
-        CasacoreOracleRuntime::cpp_status("table.table_verify", rc, error, cpp_table_free_error)
-    }
-    .map_err(|error| error.to_string())?;
-    Ok(())
+    run_fixture(
+        path,
+        "table.table_verify",
+        fixture_entries(fixture).verify,
+        "ColumnsIndex fixture has no C++ verify (Rust does the verification)",
+    )
 }
 
 #[cfg(has_casacore_cpp)]

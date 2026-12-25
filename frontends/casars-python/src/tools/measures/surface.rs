@@ -8,34 +8,24 @@
 //! (`python/tests/data/casa_measures_signatures.json`) in step.
 
 use crate::tools::surface::{
-    CasaDefault, Kind, Method, Parameter, Returns, Status, ToolSurface, method, param,
+    Argument::{Bool, Empty, EmptyRecord, Required, Text},
+    Kind as K, Method, Parameter, Returns as R, ToolSurface, method,
 };
 
-use CasaDefault::{Bool, Empty, EmptyRecord, Required, Text};
-use Kind as K;
-use Returns as R;
-use Status::Implemented as Yes;
-
-const OFF: Parameter = param("off", K::Record, EmptyRecord);
-const V: [Parameter; 1] = [param("v", K::Record, Required)];
-const RF_V0: [Parameter; 2] = [
-    param("rf", K::Text, Required),
-    param("v0", K::Record, Required),
-];
-const PAIR: [Parameter; 2] = [
-    param("m1", K::Record, Required),
-    param("m2", K::Record, Required),
-];
-const RISE: [Parameter; 2] = [param("crd", K::Any, Empty), param("ev", K::Any, Empty)];
+const OFF: Parameter = ("off", EmptyRecord);
+const V: [Parameter; 1] = [("v", Required(K::Record))];
+const RF_V0: [Parameter; 2] = [("rf", Required(K::Text)), ("v0", Required(K::Record))];
+const PAIR: [Parameter; 2] = [("m1", Required(K::Record)), ("m2", Required(K::Record))];
+const RISE: [Parameter; 2] = [("crd", Empty(K::Any)), ("ev", Empty(K::Any))];
 
 /// A measure of three values: `baseline`, `earthmagnetic`, `position`,
 /// `uvw`.
 const fn three(rf: &'static str) -> [Parameter; 5] {
     [
-        param("rf", K::Text, Text(rf)),
-        param("v0", K::Any, Empty),
-        param("v1", K::Any, Empty),
-        param("v2", K::Any, Empty),
+        ("rf", Text(rf)),
+        ("v0", Empty(K::Any)),
+        ("v1", Empty(K::Any)),
+        ("v2", Empty(K::Any)),
         OFF,
     ]
 }
@@ -43,11 +33,7 @@ const fn three(rf: &'static str) -> [Parameter; 5] {
 /// A measure of one value: `doppler`, `epoch`, `frequency`,
 /// `radialvelocity`.
 const fn one(rf: &'static str) -> [Parameter; 3] {
-    [
-        param("rf", K::Text, Text(rf)),
-        param("v0", K::Any, Empty),
-        OFF,
-    ]
+    [("rf", Text(rf)), ("v0", Empty(K::Any)), OFF]
 }
 
 const BASELINE: [Parameter; 5] = three("ITRF");
@@ -61,156 +47,99 @@ const RADIALVELOCITY: [Parameter; 3] = one("LSRK");
 
 /// Every public method of CASA's installed `measures` binding.
 const METHODS: &[Method] = &[
-    method(
-        "addxvalue",
-        &[param("a", K::Record, Required)],
-        R::Record,
-        Yes,
-    ),
-    method(
-        "asbaseline",
-        &[param("pos", K::Record, Required)],
-        R::Record,
-        Yes,
-    ),
-    method("baseline", &BASELINE, R::Record, Yes),
-    method("cometangdiam", &[], R::Record, Yes),
-    method("cometdist", &[], R::Record, Yes),
-    method("cometname", &[], R::Text, Yes),
-    method("comettopo", &[], R::Record, Yes),
-    method("comettype", &[], R::Text, Yes),
+    method("addxvalue", &[("a", Required(K::Record))], R::Record),
+    method("asbaseline", &[("pos", Required(K::Record))], R::Record),
+    method("baseline", &BASELINE, R::Record),
+    method("cometangdiam", &[], R::Record),
+    method("cometdist", &[], R::Record),
+    method("cometname", &[], R::Text),
+    method("comettopo", &[], R::Record),
+    method("comettype", &[], R::Text),
     method(
         "direction",
         &[
-            param("rf", K::Text, Text("J2000")),
-            param("v0", K::Any, Empty),
-            param("v1", K::Any, Empty),
+            ("rf", Text("J2000")),
+            ("v0", Empty(K::Any)),
+            ("v1", Empty(K::Any)),
             OFF,
         ],
         R::Record,
-        Yes,
     ),
-    method("dirshow", &V, R::Text, Yes),
-    method("doframe", &V, R::Bool, Yes),
-    method("done", &[], R::Bool, Yes),
-    method("doppler", &DOPPLER, R::Record, Yes),
-    method("earthmagnetic", &EARTHMAGNETIC, R::Record, Yes),
-    method("epoch", &EPOCH, R::Record, Yes),
-    method(
-        "expand",
-        &[param("v", K::Record, EmptyRecord)],
-        R::Record,
-        Yes,
-    ),
-    method("framecomet", &[param("v", K::Text, Text(""))], R::Bool, Yes),
-    method("framenow", &[], R::Bool, Yes),
-    method("frequency", &FREQUENCY, R::Record, Yes),
-    method("getoffset", &V, R::Record, Yes),
-    method("getref", &V, R::Text, Yes),
-    method("gettype", &V, R::Text, Yes),
-    method("getvalue", &V, R::Record, Yes),
-    method("ismeasure", &V, R::Bool, Yes),
-    method("linelist", &[], R::Text, Yes),
-    method(
-        "listcodes",
-        &[param("ms", K::Record, Required)],
-        R::Record,
-        Yes,
-    ),
+    method("dirshow", &V, R::Text),
+    method("doframe", &V, R::Bool),
+    method("done", &[], R::Bool),
+    method("doppler", &DOPPLER, R::Record),
+    method("earthmagnetic", &EARTHMAGNETIC, R::Record),
+    method("epoch", &EPOCH, R::Record),
+    method("expand", &[("v", EmptyRecord)], R::Record),
+    method("framecomet", &[("v", Text(""))], R::Bool),
+    method("framenow", &[], R::Bool),
+    method("frequency", &FREQUENCY, R::Record),
+    method("getoffset", &V, R::Record),
+    method("getref", &V, R::Text),
+    method("gettype", &V, R::Text),
+    method("getvalue", &V, R::Record),
+    method("ismeasure", &V, R::Bool),
+    method("linelist", &[], R::Text),
+    method("listcodes", &[("ms", Required(K::Record))], R::Record),
     method(
         "measure",
-        &[
-            param("v", K::Record, Required),
-            param("rf", K::Text, Required),
-            OFF,
-        ],
+        &[("v", Required(K::Record)), ("rf", Required(K::Text)), OFF],
         R::Record,
-        Yes,
     ),
-    method(
-        "observatory",
-        &[param("name", K::Text, Text("ALMA"))],
-        R::Record,
-        Yes,
-    ),
-    method("obslist", &[], R::Texts, Yes),
-    method("posangle", &PAIR, R::Record, Yes),
-    method("position", &POSITION, R::Record, Yes),
-    method("radialvelocity", &RADIALVELOCITY, R::Record, Yes),
-    method("rise", &RISE, R::Record, Yes),
-    method("riseset", &RISE, R::Record, Yes),
-    method("separation", &PAIR, R::Record, Yes),
+    method("observatory", &[("name", Text("ALMA"))], R::Record),
+    method("obslist", &[], R::Texts),
+    method("posangle", &PAIR, R::Record),
+    method("position", &POSITION, R::Record),
+    method("radialvelocity", &RADIALVELOCITY, R::Record),
+    method("rise", &RISE, R::Record),
+    method("riseset", &RISE, R::Record),
+    method("separation", &PAIR, R::Record),
     method(
         "shift",
         &[
-            param("v", K::Record, EmptyRecord),
-            param("offset", K::Quantity, Empty),
-            param("pa", K::Quantity, Empty),
+            ("v", EmptyRecord),
+            ("offset", Empty(K::Quantity)),
+            ("pa", Empty(K::Quantity)),
         ],
         R::Record,
-        Yes,
     ),
     method(
         "show",
-        &[
-            param("v", K::Record, Required),
-            param("refcode", K::Bool, Bool(true)),
-        ],
+        &[("v", Required(K::Record)), ("refcode", Bool(true))],
         R::Text,
-        Yes,
     ),
-    method("showframe", &[], R::Text, Yes),
-    method(
-        "source",
-        &[param("name", K::Measure, Empty)],
-        R::Record,
-        Yes,
-    ),
-    method("sourcelist", &[], R::Text, Yes),
-    method(
-        "spectralline",
-        &[param("name", K::Text, Text("HI"))],
-        R::Record,
-        Yes,
-    ),
+    method("showframe", &[], R::Text),
+    method("source", &[("name", Empty(K::Measure))], R::Record),
+    method("sourcelist", &[], R::Text),
+    method("spectralline", &[("name", Text("HI"))], R::Record),
     method(
         "todoppler",
         &[
-            param("rf", K::Text, Required),
-            param("v0", K::Record, Required),
-            param("rfq", K::Any, Empty),
+            ("rf", Required(K::Text)),
+            ("v0", Required(K::Record)),
+            ("rfq", Empty(K::Any)),
         ],
         R::Record,
-        Yes,
     ),
     method(
         "tofrequency",
         &[
-            param("rf", K::Text, Required),
-            param("v0", K::Record, Required),
-            param("rfq", K::Record, Required),
+            ("rf", Required(K::Text)),
+            ("v0", Required(K::Record)),
+            ("rfq", Required(K::Record)),
         ],
         R::Record,
-        Yes,
     ),
-    method("toradialvelocity", &RF_V0, R::Record, Yes),
+    method("toradialvelocity", &RF_V0, R::Record),
     method(
         "torestfrequency",
-        &[
-            param("v0", K::Record, Required),
-            param("d0", K::Record, Required),
-        ],
+        &[("v0", Required(K::Record)), ("d0", Required(K::Record))],
         R::Record,
-        Yes,
     ),
-    method(
-        "touvw",
-        &[param("v", K::Record, EmptyRecord)],
-        R::Record,
-        Yes,
-    ),
-    method("type", &[], R::Text, Yes),
-    method("uvw", &UVW, R::Record, Yes),
+    method("touvw", &[("v", EmptyRecord)], R::Record),
+    method("type", &[], R::Text),
+    method("uvw", &UVW, R::Record),
 ];
 
 /// `casars.tools.measures`.

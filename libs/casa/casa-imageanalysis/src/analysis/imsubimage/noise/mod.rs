@@ -87,7 +87,7 @@ impl ImageNoise {
                         .map(|((&start, &position), &step)| start + position * step)
                         .collect();
                     let existing = if zero {
-                        T::default_value()
+                        T::default()
                     } else {
                         image.get_at(&position)?
                     };
@@ -96,7 +96,7 @@ impl ImageNoise {
                 continue;
             }
             let mut pixels = if zero && unit_stride {
-                ArrayD::from_elem(IxDyn(&extent), T::default_value())
+                ArrayD::from_elem(IxDyn(&extent), T::default())
             } else {
                 image.get_slice(&origin, &extent, &ones)?
             };
@@ -111,7 +111,7 @@ impl ImageNoise {
                 .collect();
             let selected = pixels.slice_mut(slicing.as_slice()).reversed_axes();
             for value in selected {
-                let previous = if zero { T::default_value() } else { *value };
+                let previous = if zero { T::default() } else { *value };
                 *value = add_sample(previous, self);
             }
             image.put_slice(&pixels, &origin)?;

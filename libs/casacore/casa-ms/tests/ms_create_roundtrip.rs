@@ -1,88 +1,19 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Integration test: create an MS, save, reopen, validate, and verify data.
 
+#[path = "../examples/common/mod.rs"]
+mod rows;
+
 use casa_ms::MeasurementSet;
 use casa_ms::MeasurementSetBuilder;
 use casa_ms::schema::SubtableId;
 use casa_ms::selection::{MsSelection, MsSelectionIoBudget, ResolvedMsSelectionRow};
+use casa_ms::subtable_rows::{f, f32_array, i};
 use casa_ms::{OptionalMainColumn, SubTable};
+use rows::add_main_row;
 
 use casa_core::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
 use ndarray::ArrayD;
-
-/// Helper to add a main-table row with overrides.
-fn add_main_row(ms: &mut MeasurementSet, overrides: &[(&str, Value)]) {
-    use casa_ms::schema::main_table;
-    use casa_ms::{ColumnDef, ColumnKind};
-    use num_complex::Complex32;
-
-    let schema = ms.main_table().schema().unwrap().clone();
-    let all_cols: Vec<&ColumnDef> = main_table::REQUIRED_COLUMNS
-        .iter()
-        .chain(main_table::OPTIONAL_COLUMNS.iter())
-        .collect();
-
-    let fields: Vec<RecordField> = schema
-        .columns()
-        .iter()
-        .map(|col| {
-            if let Some((_, v)) = overrides.iter().find(|(n, _)| *n == col.name()) {
-                return RecordField::new(col.name(), v.clone());
-            }
-            if let Some(c) = all_cols.iter().find(|c| c.name == col.name()) {
-                let val = match c.column_kind {
-                    ColumnKind::Scalar => match c.data_type {
-                        casa_core::PrimitiveType::Int32 => Value::Scalar(ScalarValue::Int32(0)),
-                        casa_core::PrimitiveType::Float64 => {
-                            Value::Scalar(ScalarValue::Float64(0.0))
-                        }
-                        casa_core::PrimitiveType::Bool => Value::Scalar(ScalarValue::Bool(false)),
-                        casa_core::PrimitiveType::String => {
-                            Value::Scalar(ScalarValue::String(String::new()))
-                        }
-                        _ => Value::Scalar(ScalarValue::Float64(0.0)),
-                    },
-                    ColumnKind::FixedArray { shape } => {
-                        let total: usize = shape.iter().product();
-                        Value::Array(ArrayValue::Float64(
-                            ArrayD::from_shape_vec(shape.to_vec(), vec![0.0; total]).unwrap(),
-                        ))
-                    }
-                    ColumnKind::VariableArray { ndim } => {
-                        let shape: Vec<usize> = vec![1; ndim];
-                        let total: usize = shape.iter().product();
-                        match c.data_type {
-                            casa_core::PrimitiveType::Bool => Value::Array(ArrayValue::Bool(
-                                ArrayD::from_shape_vec(shape, vec![false; total]).unwrap(),
-                            )),
-                            casa_core::PrimitiveType::Float32 => Value::Array(ArrayValue::Float32(
-                                ArrayD::from_shape_vec(shape, vec![1.0; total]).unwrap(),
-                            )),
-                            casa_core::PrimitiveType::Complex32 => {
-                                Value::Array(ArrayValue::Complex32(
-                                    ArrayD::from_shape_vec(
-                                        shape,
-                                        vec![Complex32::new(0.0, 0.0); total],
-                                    )
-                                    .unwrap(),
-                                ))
-                            }
-                            _ => Value::Array(ArrayValue::Float64(
-                                ArrayD::from_shape_vec(shape, vec![0.0; total]).unwrap(),
-                            )),
-                        }
-                    }
-                };
-                RecordField::new(col.name(), val)
-            } else {
-                RecordField::new(col.name(), Value::Scalar(ScalarValue::Int32(0)))
-            }
-        })
-        .collect();
-    ms.main_table_mut()
-        .add_row(RecordValue::new(fields))
-        .unwrap();
-}
 
 fn add_minimal_data_description(ms: &mut MeasurementSet) {
     ms.subtable_mut(SubtableId::DataDescription)
@@ -169,13 +100,13 @@ fn round_trip_create_save_open_validate() {
         }
 
         // Add rows
-        let i = |v: i32| Value::Scalar(ScalarValue::Int32(v));
-        let f = |v: f64| Value::Scalar(ScalarValue::Float64(v));
 
         for &(ant1, ant2) in &[(0, 1), (0, 2), (1, 2)] {
             add_main_row(
                 &mut ms,
                 &[
+                    ("WEIGHT", f32_array(&[1.0], vec![1])),
+                    ("SIGMA", f32_array(&[1.0], vec![1])),
                     ("ANTENNA1", i(ant1)),
                     ("ANTENNA2", i(ant2)),
                     ("FIELD_ID", i(0)),
@@ -196,6 +127,25 @@ fn round_trip_create_save_open_validate() {
         assert!(issues.is_empty(), "Validation issues: {issues:?}");
 
         assert_eq!(ms.row_count(), 3);
+        for (name, expected) in [
+            ("ANTENNA2", i(2)),
+            ("UVW", Value::Array(ArrayValue::from_f64_vec(vec![0.0; 3]))),
+            (
+                "FLAG",
+                Value::Array(ArrayValue::Bool(ArrayD::from_elem(vec![1, 1], false))),
+            ),
+            ("WEIGHT", Value::Array(ArrayValue::from_f32_vec(vec![1.0]))),
+        ] {
+            assert_eq!(
+                ms.main_table()
+                    .cell_accessor(2, name)
+                    .unwrap()
+                    .value()
+                    .unwrap(),
+                Some(&expected),
+                "{name}"
+            );
+        }
         assert!(ms.ms_version().is_some());
 
         // Check subtables present
@@ -346,14 +296,13 @@ fn selection_round_trip() {
     add_minimal_data_description(&mut ms);
     add_minimal_fields(&mut ms, 3);
 
-    let i = |v: i32| Value::Scalar(ScalarValue::Int32(v));
-    let f = |v: f64| Value::Scalar(ScalarValue::Float64(v));
-
     // 5 rows with different fields and scans
     for &(field, scan) in &[(0, 1), (0, 2), (1, 1), (1, 2), (2, 3)] {
         add_main_row(
             &mut ms,
             &[
+                ("WEIGHT", f32_array(&[1.0], vec![1])),
+                ("SIGMA", f32_array(&[1.0], vec![1])),
                 ("FIELD_ID", i(field)),
                 ("SCAN_NUMBER", i(scan)),
                 ("TIME", f(59000.0 * 86400.0)),
@@ -361,28 +310,17 @@ fn selection_round_trip() {
         );
     }
 
-    // Select field 0
-    let sel = MsSelection::new().field(&[0]);
-    let rows = resolve_rows(&ms, &sel);
-    assert_eq!(rows.len(), 2);
-
-    // Select scan 2
-    let sel = MsSelection::new().scan(&[2]);
-    let rows = resolve_rows(&ms, &sel);
-    assert_eq!(rows.len(), 2);
-
-    // Combined: field 1 AND scan 1
-    let sel = MsSelection::new().field(&[1]).scan(&[1]);
-    let rows = resolve_rows(&ms, &sel);
-    assert_eq!(rows.len(), 1);
+    assert_eq!(resolve_rows(&ms, &MsSelection::new().field(&[0])), [0, 1]);
+    assert_eq!(resolve_rows(&ms, &MsSelection::new().scan(&[2])), [1, 3]);
+    assert_eq!(
+        resolve_rows(&ms, &MsSelection::new().field(&[1]).scan(&[1])),
+        [2]
+    );
 }
 
 #[test]
 fn grouping_integration() {
     let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
-
-    let i = |v: i32| Value::Scalar(ScalarValue::Int32(v));
-    let f = |v: f64| Value::Scalar(ScalarValue::Float64(v));
 
     // 2 fields × 2 times
     let mut time_counter = 100.0_f64;
@@ -392,6 +330,8 @@ fn grouping_integration() {
         add_main_row(
             &mut ms,
             &[
+                ("WEIGHT", f32_array(&[1.0], vec![1])),
+                ("SIGMA", f32_array(&[1.0], vec![1])),
                 ("FIELD_ID", i(field)),
                 ("DATA_DESC_ID", i(0)),
                 ("TIME", f(time)),
@@ -399,6 +339,17 @@ fn grouping_integration() {
         );
     }
 
-    let groups: Vec<_> = casa_ms::iter_ms(&ms).unwrap().collect();
-    assert!(groups.len() >= 2, "Should have at least 2 groups");
+    let groups: Vec<_> = casa_ms::iter_ms(&ms)
+        .unwrap()
+        .map(|g| (g.field_id, g.row_indices))
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            (Some(0), vec![0]),
+            (Some(0), vec![1]),
+            (Some(1), vec![2]),
+            (Some(1), vec![3])
+        ]
+    );
 }

@@ -12,7 +12,7 @@
 #include <casacore/tables/DataMan/TiledDataStMan.h>
 #include <casacore/tables/DataMan/TiledDataStManAccessor.h>
 
-using casacore_shim::make_error;
+using casacore_shim::run_fixture;
 
 namespace {
 
@@ -251,82 +251,58 @@ void verify_tiled_data_scalar_impl(const std::string& path) {
     }
 }
 
-int32_t guarded(const char* operation, char** out_error, void (*body)(const std::string&),
-                const char* path) {
-    try {
-        body(path);
-        return 0;
-    } catch (const std::exception& e) {
-        *out_error = make_error(e.what());
-        return -1;
-    } catch (...) {
-        *out_error = make_error(std::string("unknown exception in ") + operation);
-        return -1;
-    }
-}
-
 }  // namespace
 
 extern "C" {
 
 int32_t cpp_table_write_tiled_data_stman(const char* path, char** out_error) {
-    return guarded(
-        "write_tiled_data_stman", out_error,
-        [](const std::string& p) { write_tiled_data_stman_impl(p, casacore::Table::LittleEndian); },
-        path);
+    return run_fixture(path, out_error, [](const std::string& p) { write_tiled_data_stman_impl(p, casacore::Table::LittleEndian); },
+                       "unknown exception in write_tiled_data_stman");
 }
 
 int32_t cpp_table_write_tiled_data_stman_big_endian(const char* path, char** out_error) {
-    return guarded(
-        "write_tiled_data_stman_big_endian", out_error,
-        [](const std::string& p) { write_tiled_data_stman_impl(p, casacore::Table::BigEndian); },
-        path);
+    return run_fixture(path, out_error, [](const std::string& p) { write_tiled_data_stman_impl(p, casacore::Table::BigEndian); },
+                       "unknown exception in write_tiled_data_stman_big_endian");
 }
 
 int32_t cpp_table_verify_tiled_data_stman(const char* path, char** out_error) {
-    return guarded(
-        "verify_tiled_data_stman", out_error,
-        [](const std::string& p) { verify_tiled_data_stman_impl(p, false); }, path);
+    return run_fixture(path, out_error, [](const std::string& p) { verify_tiled_data_stman_impl(p, false); },
+                       "unknown exception in verify_tiled_data_stman");
 }
 
 int32_t cpp_table_verify_tiled_data_stman_patched(const char* path, char** out_error) {
-    return guarded(
-        "verify_tiled_data_stman_patched", out_error,
-        [](const std::string& p) { verify_tiled_data_stman_impl(p, true); }, path);
+    return run_fixture(path, out_error, [](const std::string& p) { verify_tiled_data_stman_impl(p, true); },
+                       "unknown exception in verify_tiled_data_stman_patched");
 }
 
 int32_t cpp_table_write_tiled_data_multi(const char* path, char** out_error) {
-    return guarded(
-        "write_tiled_data_multi", out_error,
-        [](const std::string& p) { write_tiled_data_multi_impl(p, casacore::Table::LittleEndian); },
-        path);
+    return run_fixture(path, out_error, [](const std::string& p) { write_tiled_data_multi_impl(p, casacore::Table::LittleEndian); },
+                       "unknown exception in write_tiled_data_multi");
 }
 
 int32_t cpp_table_write_tiled_data_multi_big_endian(const char* path, char** out_error) {
-    return guarded(
-        "write_tiled_data_multi_big_endian", out_error,
-        [](const std::string& p) { write_tiled_data_multi_impl(p, casacore::Table::BigEndian); },
-        path);
+    return run_fixture(path, out_error, [](const std::string& p) { write_tiled_data_multi_impl(p, casacore::Table::BigEndian); },
+                       "unknown exception in write_tiled_data_multi_big_endian");
 }
 
 int32_t cpp_table_verify_tiled_data_multi(const char* path, char** out_error) {
-    return guarded(
-        "verify_tiled_data_multi", out_error,
-        [](const std::string& p) { verify_tiled_data_multi_impl(p, false); }, path);
+    return run_fixture(path, out_error, [](const std::string& p) { verify_tiled_data_multi_impl(p, false); },
+                       "unknown exception in verify_tiled_data_multi");
 }
 
 int32_t cpp_table_verify_tiled_data_multi_patched(const char* path, char** out_error) {
-    return guarded(
-        "verify_tiled_data_multi_patched", out_error,
-        [](const std::string& p) { verify_tiled_data_multi_impl(p, true); }, path);
+    return run_fixture(path, out_error, [](const std::string& p) { verify_tiled_data_multi_impl(p, true); },
+                       "unknown exception in verify_tiled_data_multi_patched");
 }
 
 int32_t cpp_table_write_tiled_data_scalar(const char* path, char** out_error) {
-    return guarded("write_tiled_data_scalar", out_error, write_tiled_data_scalar_impl, path);
+    return run_fixture(path, out_error, write_tiled_data_scalar_impl,
+                       "unknown exception in write_tiled_data_scalar");
 }
 
 int32_t cpp_table_verify_tiled_data_scalar(const char* path, char** out_error) {
-    return guarded("verify_tiled_data_scalar", out_error, verify_tiled_data_scalar_impl, path);
+    return run_fixture(path, out_error, verify_tiled_data_scalar_impl,
+                       "unknown exception in verify_tiled_data_scalar");
 }
 
 }  // extern "C"

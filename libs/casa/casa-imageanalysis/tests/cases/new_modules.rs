@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use casa_core::{ScalarValue, Value};
 use casa_imageanalysis::analysis::{
-    ImheadValue, ImstatRequest, ImsubimageRequest, imstat, imsubimage,
+    ImageRegionSection, ImheadValue, ImstatRequest, ImsubimageRequest, SubimageRegion, imstat,
+    imsubimage,
 };
 use casa_imageanalysis::linear_mosaic::{
     ImageWeightType, LinearMosaicTool, LinearMosaicType, WeightType, parse_cell_radians,
@@ -25,13 +26,17 @@ use casa_imageanalysis::tool::ImageHandle;
 use casa_images::Image;
 
 fn fixture_dir(subdir: &str) -> Option<PathBuf> {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let path = manifest
-        .ancestors()
-        .nth(3)?
-        .join("target/casatestdata/unittest")
-        .join(subdir);
-    path.is_dir().then_some(path)
+    let root = std::env::var_os("CASA_RS_TESTDATA_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../target/casatestdata")
+        });
+    let path = root.join("unittest").join(subdir);
+    if !path.is_dir() {
+        eprintln!("Skipping CASA parity: missing {}", path.display());
+        return None;
+    }
+    Some(path)
 }
 
 fn copy_dir_all(src: &Path, dst: &Path) {
@@ -212,26 +217,39 @@ fn regions_from_bcs_and_crtf_match_casatestdata_fixtures() {
         el.get("name"),
         Some(&Value::Scalar(ScalarValue::String("WCEllipsoid".into())))
     );
+}
 
-    // Inline CRTF text + table storage roundtrip.
+#[test]
+fn crtf_box_keeps_its_pixel_bounds_until_deleted_from_the_image_table() {
     let dir = tempfile::tempdir().unwrap();
-    let im_copy = dir.path().join("reg_store.im");
-    let cs = casa_coordinates::defaults::coordinate_system_for_shape(&[10, 10, 1, 4], false);
-    let mut im = Image::create(vec![10, 10, 1, 4], cs.clone(), &im_copy).unwrap();
+    let path = dir.path().join("reg_store.im");
+    let shape = [10, 10, 1, 4];
+    let cs = casa_coordinates::defaults::coordinate_system_for_shape(&shape, false);
+    let region = from_text("box[[1pix,1pix],[4pix,4pix]]", &shape, &cs, None).unwrap();
+    let mut im = Image::create(shape.to_vec(), cs, &path).unwrap();
     im.save().unwrap();
     drop(im);
-    let r = from_text("box[[1pix,1pix],[4pix,4pix]]", &[10, 10, 1, 4], &cs, None).unwrap();
-    RegionManager::from_record_to_table(&im_copy, "mybox", &r, false).unwrap();
-    assert_eq!(
-        RegionManager::names_in_table(&im_copy).unwrap(),
-        vec!["mybox"]
-    );
+    RegionManager::from_record_to_table(&path, "mybox", &region, false).unwrap();
+    assert_eq!(RegionManager::names_in_table(&path).unwrap(), ["mybox"]);
+    let saved = RegionManager::from_table_to_record(&path, "mybox")
+        .unwrap()
+        .expect("stored CRTF box");
+    let bounds = ImageRegionSection::resolve(
+        &Image::open(&path).unwrap(),
+        Some(SubimageRegion::Record(&saved)),
+        false,
+    )
+    .unwrap();
+    assert_eq!(bounds.start, [1, 1, 0, 0]);
+    assert_eq!(bounds.count, [4, 4, 1, 4]);
+    assert_eq!(bounds.stride, [1; 4]);
+    assert!(RegionManager::delete_from_table(&path, "mybox").unwrap());
     assert!(
-        RegionManager::from_table_to_record(&im_copy, "mybox")
+        RegionManager::from_table_to_record(&path, "mybox")
             .unwrap()
-            .is_some()
+            .is_none()
     );
-    assert!(RegionManager::delete_from_table(&im_copy, "mybox").unwrap());
+    assert!(RegionManager::names_in_table(&path).unwrap().is_empty());
 }
 
 #[test]
@@ -360,12 +378,13 @@ fn makemask_matches_casatestdata_copy_merge_and_expand() {
 }
 
 #[test]
-fn imagepol_and_rmfit_match_casatestdata_beams_and_rm() {
+fn imagepol_matches_casatestdata_equal_and_unequal_beams() {
     let Some(dp) = fixture_dir("imagepol") else {
         return;
     };
     let eq = dp.join("pol_eq_beams.fits");
     let neq = dp.join("pol_neq_beams.fits");
+    let dir = tempfile::tempdir().unwrap();
 
     let mut po = ImagePolTool::new();
     po.open_path(&eq).unwrap();
@@ -378,7 +397,7 @@ fn imagepol_and_rmfit_match_casatestdata_beams_and_rm() {
     assert!(po.depol_ratio(&eq, false, 10.0, -1.0, None).is_ok());
     assert!(
         po.fourier_rotation_measure(&FourierRmOptions {
-            amp: Some(PathBuf::from("unused_mm.im")),
+            amp: Some(dir.path().join("unused_mm.im")),
             ..FourierRmOptions::default()
         })
         .is_err()
@@ -392,30 +411,48 @@ fn imagepol_and_rmfit_match_casatestdata_beams_and_rm() {
             .is_err()
     );
     assert!(po.sigma_lin_pol_int(10.0, -1.0).is_err());
+}
 
-    // Multi-image rmfit spectral concatenation smoke test.
+#[test]
+fn rmfit_uses_both_spectral_cubes_and_recovers_rm_and_pa0() {
     let dir = tempfile::tempdir().unwrap();
-    let i1 = dir.path().join("p1.iquv");
-    let i2 = dir.path().join("p2.iquv");
-    po.imagepol_test_image(&i1, &[40.0], 12.0, 1e-4, 4, 4, 8, 1.40e9, 32e6)
-        .unwrap();
-    po.imagepol_test_image(&i2, &[40.0], 12.0, 1e-4, 4, 4, 8, 1.45e9, 32e6)
-        .unwrap();
-    let rm_out = dir.path().join("rm.im");
-    let pa0_out = dir.path().join("pa0.im");
-    rmfit(&RmfitRequest {
-        imagename: vec![i1, i2],
-        rm: Some(rm_out.clone()),
-        pa0: Some(pa0_out.clone()),
+    let mut po = ImagePolTool::new();
+    let inputs = [("p1.iquv", 1.40e9), ("p2.iquv", 1.45e9)].map(|(name, freq)| {
+        let path = dir.path().join(name);
+        po.imagepol_test_image(&path, &[40.0], 12.0, 1e-4, 4, 4, 8, freq, 32e6)
+            .unwrap();
+        path
+    });
+    let [rm, pa0, rmerr] = ["rm.im", "pa0.im", "rmerr.im"].map(|name| dir.path().join(name));
+    let request = RmfitRequest {
+        imagename: inputs.into(),
+        rm: Some(rm.clone()),
+        pa0: Some(pa0.clone()),
+        rmerr: Some(rmerr.clone()),
         sigma: 1e-4,
         ..RmfitRequest::default()
-    })
-    .unwrap();
-    let rm_val = Image::open(&rm_out).unwrap().get().unwrap()[[2, 2]];
-    let pa0_val = Image::open(&pa0_out).unwrap().get().unwrap()[[2, 2, 0]];
-    assert!((rm_val - 40.0).abs() < 0.05, "got multi-image rm {rm_val}");
-    assert!(
-        (pa0_val - 12.0).abs() < 0.2,
-        "got multi-image pa0 {pa0_val}"
-    );
+    };
+    for index in 0..request.imagename.len() {
+        let mut invalid = request.clone();
+        invalid.imagename[index] = dir.path().join("missing.iquv");
+        assert!(rmfit(&invalid).is_err(), "ignored input {index}");
+        assert!(!rm.exists() && !pa0.exists() && !rmerr.exists());
+    }
+    rmfit(&request).unwrap();
+    for (path, shape, expected, tolerance) in [
+        (&rm, &[4, 4][..], 40.0, 0.05),
+        (&pa0, &[4, 4, 1][..], 12.0, 0.2),
+        // For unit polarization the slope error is (sigma/2) / sqrt(sum((λ² - mean(λ²))²)).
+        // Either band alone gives > 0.029 even when its RM and PA0 pass.
+        (&rmerr, &[4, 4][..], 0.007_517, 1e-5),
+    ] {
+        let pixels = Image::open(path).unwrap().get().unwrap();
+        assert_eq!(pixels.shape(), shape);
+        for (index, &value) in pixels.indexed_iter() {
+            assert!(
+                (value - expected).abs() < tolerance,
+                "{path:?} {index:?}: got {value}"
+            );
+        }
+    }
 }

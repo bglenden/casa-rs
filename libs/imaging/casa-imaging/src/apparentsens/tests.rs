@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::path::{Path, PathBuf};
-
 use serde_json::{Map, Value, json};
 
+use crate::counting_heap::{SINGLE_WORKER, context};
 use crate::{
-    ApparentSensRequest, TcleanRefusal, apparent_sensitivity, default_apparentsens_parameters,
+    ApparentSensError, ApparentSensRequest, TcleanRefusal, apparent_sensitivity,
+    default_apparentsens_parameters,
 };
 
 fn params_with(overrides: Value) -> Map<String, Value> {
@@ -16,12 +16,6 @@ fn params_with(overrides: Value) -> Map<String, Value> {
         }
     }
     map
-}
-
-fn refim_point_ms() -> Option<PathBuf> {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let candidate = manifest.join("../../../target/casatestdata/measurementset/vla/refim_point.ms");
-    candidate.exists().then_some(candidate)
 }
 
 #[test]
@@ -65,6 +59,22 @@ fn request_validation_checks_required_fields_and_bounds() {
     assert_eq!(pseudo_i.imsize, [128, 128]);
     assert_eq!(pseudo_i.cell, [2.0, 2.0]);
     assert_eq!(pseudo_i.vis[0].observation.as_deref(), Some("0"));
+}
+
+#[test]
+fn cancelled_sensitivity_does_not_open_the_measurement_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let req = ApparentSensRequest::from_parameters(&params_with(json!({
+        "vis": dir.path().join("missing.ms"),
+        "cell": "2arcsec",
+    })))
+    .unwrap();
+    let ctx = context(SINGLE_WORKER);
+    ctx.cancel.cancel();
+    assert!(matches!(
+        apparent_sensitivity(&req, &ctx),
+        Err(ApparentSensError::Cancelled)
+    ));
 }
 
 #[test]
@@ -119,7 +129,8 @@ fn synthetic_ms_matches_analytical_sensitivity_across_weights_and_flags() {
         "weighting": "natural",
     })))
     .unwrap();
-    let out = apparent_sensitivity(&req).unwrap();
+    let ctx = context(SINGLE_WORKER);
+    let out = apparent_sensitivity(&req, &ctx).unwrap();
     let expected = 1.0_f64 / expected_sum_2w.sqrt();
     assert!(
         (out.eff_sens - expected).abs() < 1e-12,
@@ -132,9 +143,10 @@ fn synthetic_ms_matches_analytical_sensitivity_across_weights_and_flags() {
 
 #[test]
 fn parity_against_casa_6_7_6_14_on_refim_point_ms() {
-    let Some(ms_path) = refim_point_ms() else {
+    let Some(ms_path) = casa_test_support::refim_point_ms() else {
         return;
     };
+    let ctx = context(SINGLE_WORKER);
     type ParityCase<'a> = (
         &'a str,
         f64,
@@ -254,7 +266,7 @@ fn parity_against_casa_6_7_6_14_on_refim_point_ms() {
             "field": field,
         })))
         .unwrap();
-        let out = apparent_sensitivity(&req).unwrap();
+        let out = apparent_sensitivity(&req, &ctx).unwrap();
         let rel_err_eff = (out.eff_sens - exp_eff).abs() / exp_eff;
         let rel_err_ratio = (out.rel_to_nat - exp_rel).abs() / exp_rel;
         assert!(
@@ -301,7 +313,7 @@ fn parity_against_casa_6_7_6_14_on_refim_point_ms() {
             "field": field,
         })))
         .unwrap();
-        let out = apparent_sensitivity(&req).unwrap();
+        let out = apparent_sensitivity(&req, &ctx).unwrap();
         assert!((out.eff_sens - exp_eff).abs() / exp_eff < 1e-5);
         assert!((out.rel_to_nat - exp_rel).abs() / exp_rel < 1e-5);
     }

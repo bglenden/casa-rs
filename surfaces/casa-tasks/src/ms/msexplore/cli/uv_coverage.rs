@@ -5,8 +5,8 @@ use casa_ms::ListObsOptions;
 use casa_ms::observation_io::UvCoverageSource;
 
 use super::{
-    CliOptions, MeasurementSet, MeasurementSetSummary, MsExploreSpec, MsPlotPreset, Path,
-    RunOutcome, TaskFailure, build_explore_spec,
+    CliOptions, ListObsSummary, MeasurementSet, MsExploreSpec, MsPlotPreset, Path, RunOutcome,
+    TaskFailure, build_explore_spec,
 };
 use crate::ms::msexplore::task_contract::export_whole_window_uv;
 
@@ -41,7 +41,7 @@ pub(super) fn native(
     spec: &MsExploreSpec,
     path: &Path,
     ms: &MeasurementSet,
-    summary: &MeasurementSetSummary,
+    summary: &ListObsSummary,
 ) -> Result<Option<RunOutcome>, TaskFailure> {
     export(spec, path, UvCoverageSource::Native { ms, summary })
 }

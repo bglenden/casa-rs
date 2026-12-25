@@ -5,10 +5,11 @@
 pub mod preparation;
 mod single_dish_import;
 
+pub use casa_numerics::baseline::MadLineFinder;
 pub use preparation::atmosphere::SingleDishAtmosphere;
 pub use preparation::baseline::{
     SingleDishBaseline, SingleDishBaselineBasis, SingleDishBaselineDiagnostics,
-    SingleDishBaselineMode, SingleDishLineFinder, SingleDishSinusoid,
+    SingleDishBaselineMode, SingleDishSinusoid,
 };
 pub use preparation::fix_scan::{
     FixScanMode, FixScanPressedOut, FixScanReport, FixScanSize, SingleDishFixScan, fix_scan,

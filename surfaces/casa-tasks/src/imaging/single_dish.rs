@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! The tsdimaging host; scientific composition lives in the application crate.
-use super::{ImagerArtifact, ImagerArtifactKind, ImagingParameters, imager_task_schema_bundle};
+use super::{ImagerArtifact, ImagerArtifactKind, ImagerTaskRequest, ImagingParameters};
+use crate::provider;
 use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
-use casa_contracts::{
-    ProviderProtocolDescriptor, ProviderSurfaceKind, TaskProviderContract, builtin_surface_bundle,
-    merged_components,
-};
+use casa_contracts::TaskProviderContract;
 use casa_imaging::{
     Cancel, HostResources, ResourcePolicy, RunContext, single_dish::image_from_parameters,
 };
-use schemars::{JsonSchema, schema_for};
+use schemars::JsonSchema;
 use serde::Serialize;
 use std::time::Instant;
 
@@ -37,23 +35,10 @@ pub struct TotalPowerRun {
 }
 /// The native task contract, with CASA's ordered 33-parameter surface.
 pub fn tsdimaging_task_schema_bundle() -> TaskProviderContract {
-    let mut bundle = imager_task_schema_bundle();
-    bundle.protocol = ProviderProtocolDescriptor::new(
-        "casa_tsdimaging_task",
-        1,
-        ProviderSurfaceKind::Task,
-        env!("CARGO_PKG_VERSION"),
-    );
-    let result = schema_for!(TotalPowerTaskResult);
-    bundle.semantic.result_schema = result.clone();
-    bundle.domain_schemas.result_schema = result;
-    bundle.components = merged_components([
-        &bundle.domain_schemas.request_schema,
-        &bundle.domain_schemas.result_schema,
-    ]);
-    bundle.parameter_surfaces =
-        vec![builtin_surface_bundle("tsdimaging").expect("built-in tsdimaging surface")];
-    bundle
+    provider::one_shot::<ImagerTaskRequest, TotalPowerTaskResult>(
+        provider::protocol("casa_tsdimaging_task", 1),
+        &["tsdimaging"],
+    )
 }
 /// The CLI and Python task host on the shared task envelope, observing
 /// `cancel`.

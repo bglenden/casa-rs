@@ -85,7 +85,6 @@ fn finish_averaged_scatter(
         panels: state.panels,
         contributing_rows: state.contributing_rows,
         symbols: ctx.symbols,
-        iteraxis: ctx.iteraxis,
         extended_derived: ctx.extended_derived,
         direct_time_projection: ctx.direct_time_projection,
         time_antenna: ctx.time_antenna,

@@ -12,7 +12,7 @@ use casa_core::quanta::Quantity;
 use casa_measures::{MeasuresRuntime, PlanetaryTable, RuntimePolicy};
 use serde::Serialize;
 
-use crate::plot_document::{
+use crate::{
     PlotAxisScale, PlotDocument, PlotDocumentAnnotation, PlotDocumentAxis, PlotDocumentLayer,
     PlotDocumentPanel, PlotLayerKind, PlotLayerStyle, PlotPayloadStrategy, PlotTextStyle,
 };

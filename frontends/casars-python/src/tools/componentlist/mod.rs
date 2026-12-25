@@ -72,6 +72,33 @@ fn supplied<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>
         .map_err(Into::into)
 }
 
+// CASA consumes NUL-terminated text. Trailing bytes need not be valid UTF-8.
+fn text(value: Option<&Bound<'_, PyAny>>, default: &str, name: &str) -> PyResult<String> {
+    let mut string: String = match value {
+        None => return Ok(default.to_string()),
+        Some(value) if value.is_instance_of::<PyString>() => value.extract()?,
+        Some(value) if value.is_instance_of::<PyBytes>() => {
+            let bytes = value.cast::<PyBytes>()?.as_bytes();
+            let end = bytes
+                .iter()
+                .position(|&byte| byte == 0)
+                .unwrap_or(bytes.len());
+            PyBytes::new(value.py(), &bytes[..end])
+                .call_method1("decode", ("utf-8",))?
+                .extract()?
+        }
+        Some(_) => {
+            return Err(PyTypeError::new_err(format!(
+                "argument _{name} must be a string"
+            )));
+        }
+    };
+    if let Some(end) = string.find('\0') {
+        string.truncate(end);
+    }
+    Ok(string)
+}
+
 /// CASA's `componentlist` tool.
 #[pyclass(name = "componentlist", module = "casars.tools", frozen)]
 pub(crate) struct PyComponentList {
@@ -392,30 +419,7 @@ impl PyComponentList {
             }
             Err(_) => return Err(PyTypeError::new_err("argument _which must be an integer")),
         };
-        let polarization: String = match polarization {
-            None => "Stokes".to_string(),
-            Some(value) if value.is_instance_of::<PyString>() => value.extract()?,
-            Some(value) if value.is_instance_of::<PyBytes>() => {
-                let bytes = value.cast::<PyBytes>()?.as_bytes();
-                let end = bytes
-                    .iter()
-                    .position(|&byte| byte == 0)
-                    .unwrap_or(bytes.len());
-                PyBytes::new(py, &bytes[..end])
-                    .call_method1("decode", ("utf-8",))?
-                    .extract()?
-            }
-            Some(_) => {
-                return Err(PyTypeError::new_err(
-                    "argument _polarization must be a string",
-                ));
-            }
-        };
-        let polarization = polarization
-            .split('\0')
-            .next()
-            .unwrap_or_default()
-            .to_string();
+        let polarization = text(polarization.as_ref(), "Stokes", "polarization")?;
         let result = self.call(py, move |state, lines| {
             state
                 .convertfluxpol(which, &polarization, pending, lines)
@@ -444,22 +448,7 @@ impl PyComponentList {
             }
             Err(_) => return Err(PyTypeError::new_err("argument _which must be an integer")),
         };
-        let unit: String = match unit {
-            None => "Jy".to_string(),
-            Some(value) if value.is_instance_of::<PyString>() => value.extract()?,
-            Some(value) if value.is_instance_of::<PyBytes>() => {
-                let bytes = value.cast::<PyBytes>()?.as_bytes();
-                let end = bytes
-                    .iter()
-                    .position(|&byte| byte == 0)
-                    .unwrap_or(bytes.len());
-                PyBytes::new(py, &bytes[..end])
-                    .call_method1("decode", ("utf-8",))?
-                    .extract()?
-            }
-            Some(_) => return Err(PyTypeError::new_err("argument _unit must be a string")),
-        };
-        let unit = unit.split('\0').next().unwrap_or_default().to_string();
+        let unit = text(unit.as_ref(), "Jy", "unit")?;
         let result = self.call(py, move |state, lines| {
             state
                 .convertfluxunit(which, &unit, lines)
@@ -486,22 +475,7 @@ impl PyComponentList {
             Err(error) if which.is_none() || error.is_instance_of::<PyOverflowError>(py) => -1,
             Err(_) => return Err(PyTypeError::new_err("argument _which must be an integer")),
         };
-        let unit: String = match unit {
-            None => "GHz".to_string(),
-            Some(value) if value.is_instance_of::<PyString>() => value.extract()?,
-            Some(value) if value.is_instance_of::<PyBytes>() => {
-                let bytes = value.cast::<PyBytes>()?.as_bytes();
-                let end = bytes
-                    .iter()
-                    .position(|&byte| byte == 0)
-                    .unwrap_or(bytes.len());
-                PyBytes::new(py, &bytes[..end])
-                    .call_method1("decode", ("utf-8",))?
-                    .extract()?
-            }
-            Some(_) => return Err(PyTypeError::new_err("argument _unit must be a string")),
-        };
-        let unit = unit.split('\0').next().unwrap_or_default().to_string();
+        let unit = text(unit.as_ref(), "GHz", "unit")?;
         self.call(py, move |state, _| {
             state.convertfrequnit(which, &unit).map(CasaValue::Bool)
         })
@@ -1077,31 +1051,8 @@ impl PyComponentList {
             Err(_) => return Err(PyTypeError::new_err("argument _which must be an integer")),
         };
         let (value, value_pending) = setflux::argument(value)?;
-        let string =
-            |arg: Option<Bound<'_, PyAny>>, default: &str, name: &str| -> PyResult<String> {
-                let text: String = match arg {
-                    None => default.to_string(),
-                    Some(v) if v.is_instance_of::<PyString>() => v.extract()?,
-                    Some(v) if v.is_instance_of::<PyBytes>() => {
-                        let bytes = v.cast::<PyBytes>()?.as_bytes();
-                        let end = bytes
-                            .iter()
-                            .position(|&byte| byte == 0)
-                            .unwrap_or(bytes.len());
-                        PyBytes::new(py, &bytes[..end])
-                            .call_method1("decode", ("utf-8",))?
-                            .extract()?
-                    }
-                    Some(_) => {
-                        return Err(PyTypeError::new_err(format!(
-                            "argument _{name} must be a string"
-                        )));
-                    }
-                };
-                Ok(text.split('\0').next().unwrap_or_default().to_string())
-            };
-        let unit = string(unit, "Jy", "unit")?;
-        let polarization = string(polarization, "Stokes", "polarization")?;
+        let unit = text(unit.as_ref(), "Jy", "unit")?;
+        let polarization = text(polarization.as_ref(), "Stokes", "polarization")?;
         let (error, error_pending) = setflux::argument(error)?;
         if log.is_some_and(|v| !v.is_instance_of::<PyBool>()) {
             return Err(PyTypeError::new_err(
@@ -1146,27 +1097,12 @@ impl PyComponentList {
         let converted = value.extract::<f64>();
         let invalid_value = converted.is_err();
         let value = converted.unwrap_or(-1.0);
-        let unit: String = match unit {
-            None => "GHz".to_string(),
-            Some(value) if value.is_instance_of::<PyString>() => value.extract()?,
-            Some(value) if value.is_instance_of::<PyBytes>() => {
-                let bytes = value.cast::<PyBytes>()?.as_bytes();
-                let end = bytes
-                    .iter()
-                    .position(|&byte| byte == 0)
-                    .unwrap_or(bytes.len());
-                PyBytes::new(py, &bytes[..end])
-                    .call_method1("decode", ("utf-8",))?
-                    .extract()?
-            }
-            Some(_) => return Err(PyTypeError::new_err("argument _unit must be a string")),
-        };
+        let unit = text(unit.as_ref(), "GHz", "unit")?;
         if log.is_some_and(|value| !value.is_instance_of::<PyBool>()) {
             return Err(PyTypeError::new_err(
                 "in method 'componentlist_setfreq', argument 5 of type 'bool'",
             ));
         }
-        let unit = unit.split('\0').next().unwrap_or_default().to_string();
         let result = self.call(py, move |state, _| {
             state.setfreq(which, value, &unit).map(CasaValue::Bool)
         })?;
@@ -1194,27 +1130,12 @@ impl PyComponentList {
             }
             Err(_) => return Err(PyTypeError::new_err("argument _which must be an integer")),
         };
-        let frame: String = match frame {
-            None => "LSRK".to_string(),
-            Some(value) if value.is_instance_of::<PyString>() => value.extract()?,
-            Some(value) if value.is_instance_of::<PyBytes>() => {
-                let bytes = value.cast::<PyBytes>()?.as_bytes();
-                let end = bytes
-                    .iter()
-                    .position(|&byte| byte == 0)
-                    .unwrap_or(bytes.len());
-                PyBytes::new(py, &bytes[..end])
-                    .call_method1("decode", ("utf-8",))?
-                    .extract()?
-            }
-            Some(_) => return Err(PyTypeError::new_err("argument _frame must be a string")),
-        };
+        let frame = text(frame.as_ref(), "LSRK", "frame")?;
         if log.is_some_and(|value| !value.is_instance_of::<PyBool>()) {
             return Err(PyTypeError::new_err(
                 "in method 'componentlist_setfreqframe', argument 4 of type 'bool'",
             ));
         }
-        let frame = frame.split('\0').next().unwrap_or_default().to_string();
         let result = self.call(py, move |state, lines| {
             state
                 .setfreqframe(which, &frame, lines)
@@ -1242,27 +1163,12 @@ impl PyComponentList {
             Err(error) if which.is_none() || error.is_instance_of::<PyOverflowError>(py) => -1,
             Err(_) => return Err(PyTypeError::new_err("argument _which must be an integer")),
         };
-        let value: String = if value.is_instance_of::<PyString>() {
-            value.extract()?
-        } else if value.is_instance_of::<PyBytes>() {
-            let bytes = value.cast::<PyBytes>()?.as_bytes();
-            let end = bytes
-                .iter()
-                .position(|&byte| byte == 0)
-                .unwrap_or(bytes.len());
-            PyBytes::new(py, &bytes[..end])
-                .call_method1("decode", ("utf-8",))?
-                .extract()?
-        } else {
-            return Err(PyTypeError::new_err("argument _value must be a string"));
-        };
+        let value = text(Some(value), "", "value")?;
         if log.as_ref().is_some_and(|v| !v.is_instance_of::<PyBool>()) {
             return Err(PyTypeError::new_err(
                 "in method 'componentlist_setlabel', argument 4 of type 'bool'",
             ));
         }
-        // The CASA wrapper passes a NUL-terminated C string to casacore.
-        let value = value.split('\0').next().unwrap_or_default().to_string();
         self.call(py, move |state, lines| {
             match state.setlabel(which, &value) {
                 Ok(result) => Ok(CasaValue::Bool(result)),

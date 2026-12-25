@@ -3,207 +3,50 @@
 //!
 //! Cf. C++ `MSWeatherEnums.h`.
 
-use casa_core::PrimitiveType;
+use casa_core::PrimitiveType::{Bool, Float32, Float64, Int32};
 use casa_measures::table_measures::MeasureType;
 
-use crate::column_def::{ColumnDef, ColumnKind};
+use crate::column_def::ColumnDef;
 
 /// Required columns of the WEATHER subtable (3 columns).
 pub const REQUIRED_COLUMNS: &[ColumnDef] = &[
-    ColumnDef {
-        name: "ANTENNA_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Antenna number",
-    },
-    ColumnDef {
-        name: "INTERVAL",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "s",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Interval over which data is relevant",
-    },
-    ColumnDef {
-        name: "TIME",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "s",
-        measure_type: Some(MeasureType::Epoch),
-        measure_ref: "UTC",
-        comment: "An MEpoch specifying the midpoint of the time for which data is relevant",
-    },
+    ColumnDef::scalar("ANTENNA_ID", Int32, "Antenna number"),
+    ColumnDef::scalar("INTERVAL", Float64, "Interval over which data is relevant").with_unit("s"),
+    ColumnDef::scalar(
+        "TIME",
+        Float64,
+        "An MEpoch specifying the midpoint of the time for which data is relevant",
+    )
+    .with_unit("s")
+    .with_measure(Some(MeasureType::Epoch), "UTC"),
 ];
 
 /// Optional columns of the WEATHER subtable.
 pub const OPTIONAL_COLUMNS: &[ColumnDef] = &[
-    ColumnDef {
-        name: "DEW_POINT",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::Scalar,
-        unit: "K",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Dew point",
-    },
-    ColumnDef {
-        name: "DEW_POINT_FLAG",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Flag for dew point",
-    },
-    ColumnDef {
-        name: "H2O",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::Scalar,
-        unit: "m-2",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Average column density of water-vapor",
-    },
-    ColumnDef {
-        name: "H2O_FLAG",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Flag for H2O",
-    },
-    ColumnDef {
-        name: "IONOS_ELECTRON",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::Scalar,
-        unit: "m-2",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Average column density of electrons",
-    },
-    ColumnDef {
-        name: "IONOS_ELECTRON_FLAG",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Flag for IONOS_ELECTRON",
-    },
-    ColumnDef {
-        name: "PRESSURE",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::Scalar,
-        unit: "hPa",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Ambient atmospheric pressure",
-    },
-    ColumnDef {
-        name: "PRESSURE_FLAG",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Flag for pressure",
-    },
-    ColumnDef {
-        name: "REL_HUMIDITY",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::Scalar,
-        unit: "%",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Ambient relative humidity",
-    },
-    ColumnDef {
-        name: "REL_HUMIDITY_FLAG",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Flag for rel humidity",
-    },
-    ColumnDef {
-        name: "TEMPERATURE",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::Scalar,
-        unit: "K",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Ambient air temperature for antenna",
-    },
-    ColumnDef {
-        name: "TEMPERATURE_FLAG",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Flag for temperature",
-    },
-    ColumnDef {
-        name: "WIND_DIRECTION",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::Scalar,
-        unit: "rad",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Average wind direction",
-    },
-    ColumnDef {
-        name: "WIND_DIRECTION_FLAG",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Flag for wind direction",
-    },
-    ColumnDef {
-        name: "WIND_SPEED",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::Scalar,
-        unit: "m/s",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Average wind speed",
-    },
-    ColumnDef {
-        name: "WIND_SPEED_FLAG",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Flag for wind speed",
-    },
+    ColumnDef::scalar("DEW_POINT", Float32, "Dew point").with_unit("K"),
+    ColumnDef::scalar("DEW_POINT_FLAG", Bool, "Flag for dew point"),
+    ColumnDef::scalar("H2O", Float32, "Average column density of water-vapor").with_unit("m-2"),
+    ColumnDef::scalar("H2O_FLAG", Bool, "Flag for H2O"),
+    ColumnDef::scalar(
+        "IONOS_ELECTRON",
+        Float32,
+        "Average column density of electrons",
+    )
+    .with_unit("m-2"),
+    ColumnDef::scalar("IONOS_ELECTRON_FLAG", Bool, "Flag for IONOS_ELECTRON"),
+    ColumnDef::scalar("PRESSURE", Float32, "Ambient atmospheric pressure").with_unit("hPa"),
+    ColumnDef::scalar("PRESSURE_FLAG", Bool, "Flag for pressure"),
+    ColumnDef::scalar("REL_HUMIDITY", Float32, "Ambient relative humidity").with_unit("%"),
+    ColumnDef::scalar("REL_HUMIDITY_FLAG", Bool, "Flag for rel humidity"),
+    ColumnDef::scalar(
+        "TEMPERATURE",
+        Float32,
+        "Ambient air temperature for antenna",
+    )
+    .with_unit("K"),
+    ColumnDef::scalar("TEMPERATURE_FLAG", Bool, "Flag for temperature"),
+    ColumnDef::scalar("WIND_DIRECTION", Float32, "Average wind direction").with_unit("rad"),
+    ColumnDef::scalar("WIND_DIRECTION_FLAG", Bool, "Flag for wind direction"),
+    ColumnDef::scalar("WIND_SPEED", Float32, "Average wind speed").with_unit("m/s"),
+    ColumnDef::scalar("WIND_SPEED_FLAG", Bool, "Flag for wind speed"),
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::column_def::build_table_schema;
-
-    #[test]
-    fn required_column_count() {
-        assert_eq!(REQUIRED_COLUMNS.len(), 3);
-    }
-
-    #[test]
-    fn optional_column_count() {
-        assert_eq!(OPTIONAL_COLUMNS.len(), 16);
-    }
-
-    #[test]
-    fn build_schema_succeeds() {
-        build_table_schema(REQUIRED_COLUMNS).expect("schema should build");
-    }
-}

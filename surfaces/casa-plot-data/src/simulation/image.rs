@@ -10,7 +10,7 @@ use ndarray::IxDyn;
 
 use super::document::{annotation, layer, panel};
 use super::failure;
-use crate::plot_document::{
+use crate::{
     PlotArrayDtype, PlotAspect, PlotDocumentPanel, PlotLayerData, PlotLayerKind, PlotPayloadWriter,
     plot_array_view as view,
 };

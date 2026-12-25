@@ -1,62 +1,57 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-//! Repository-level inventory proving every built-in provider bundle uses the
-//! shared envelope validator. Keep this list explicit so adding a provider
-//! without conformance evidence fails review visibly.
+//! Built-in task providers and their first (default) parameter surface.
+
+use casa_tasks::{calibration, images, imaging, ms, simulation, vla};
 
 #[test]
 fn every_builtin_provider_validates_through_the_shared_envelope() {
-    assert_task_provider(
-        "calibration",
-        casa_tasks::calibration::calibration_task_schema_bundle(),
-    );
-    assert_task_provider("importvla", casa_tasks::vla::importvla_task_schema_bundle());
+    assert_task_provider("calibrate", calibration::calibration_task_schema_bundle());
+    assert_task_provider("importvla", vla::importvla_task_schema_bundle());
     assert_task_provider(
         "msexplore",
-        casa_tasks::ms::msexplore::task_contract::msexplore_task_schema_bundle(),
+        ms::msexplore::task_contract::msexplore_task_schema_bundle(),
     );
-    assert_task_provider(
-        "simobserve",
-        casa_tasks::simulation::simobserve_task_schema_bundle(),
-    );
-    assert_task_provider(
-        "mstransform",
-        casa_tasks::ms::mstransform_task_schema_bundle(),
-    );
-    assert_task_provider("concat", casa_tasks::ms::concat_task_schema_bundle());
-    assert_task_provider("flagdata", casa_tasks::ms::flagdata_task_schema_bundle());
-    assert_task_provider(
-        "flagmanager",
-        casa_tasks::ms::flagmanager_task_schema_bundle(),
-    );
-    assert_task_provider(
-        "msconvert",
-        casa_tasks::ms::msconvert::msconvert_task_schema_bundle(),
-    );
-    assert_task_provider(
-        "image-analysis",
-        casa_tasks::images::image_analysis_task_schema_bundle(),
-    );
-    assert_task_provider("imager", casa_tasks::imaging::imager_task_schema_bundle());
+    assert_task_provider("simobserve", simulation::simobserve_task_schema_bundle());
+    assert_task_provider("simalma", simulation::simalma_task_schema_bundle());
+    assert_task_provider("simanalyze", simulation::simanalyze_task_schema_bundle());
+    assert_task_provider("predictcomp", simulation::predictcomp_task_schema_bundle());
+    assert_task_provider("mstransform", ms::mstransform_task_schema_bundle());
+    assert_task_provider("concat", ms::concat_task_schema_bundle());
+    assert_task_provider("flagdata", ms::flagdata_task_schema_bundle());
+    assert_task_provider("flagmanager", ms::flagmanager_task_schema_bundle());
+    assert_task_provider("msconvert", ms::msconvert::msconvert_task_schema_bundle());
+    assert_task_provider("imhead", images::image_analysis_task_schema_bundle());
+    assert_task_provider("tclean", imaging::imager_task_schema_bundle());
     assert_task_provider(
         "tsdimaging",
-        casa_tasks::imaging::single_dish::tsdimaging_task_schema_bundle(),
+        imaging::single_dish::tsdimaging_task_schema_bundle(),
     );
     assert_task_provider(
         "apparentsens",
-        casa_tasks::imaging::apparentsens::apparentsens_task_schema_bundle(),
+        imaging::apparentsens::apparentsens_task_schema_bundle(),
     );
     assert_task_provider(
         "widebandpbcor",
-        casa_tasks::imaging::widebandpbcor::widebandpbcor_task_schema_bundle(),
+        imaging::widebandpbcor::widebandpbcor_task_schema_bundle(),
     );
-    assert_task_provider("ms-wave2", casa_tasks::ms::ms_wave2_task_schema_bundle());
+    assert_task_provider("uvcontsub", ms::ms_wave2_task_schema_bundle());
 }
 
 fn assert_task_provider(name: &str, mut bundle: casa_contracts::TaskProviderContract) {
     bundle
         .validate()
         .unwrap_or_else(|errors| panic!("{name} provider contract: {errors:?}"));
+
+    assert_eq!(bundle.parameter_surfaces[0].surface.id(), name);
+    for operation in &bundle.semantic.operations {
+        assert_eq!(operation.request_kind, operation.name, "{name}");
+        let result = match (name, operation.name.as_str()) {
+            ("calibrate", "execute_apply") => "apply",
+            (_, kind) => kind,
+        };
+        assert_eq!(operation.result_kind.as_deref(), Some(result), "{name}");
+    }
 
     let protocol_version = std::mem::replace(&mut bundle.protocol.protocol_version, 0);
     assert_rejected(name, &bundle.validate(), "invalid_protocol_version");

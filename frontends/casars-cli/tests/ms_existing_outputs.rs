@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use casa_plot_data::msexplore;
 use common::{TIME_BASE_SECONDS, create_msexplore_fixture_ms};
 
 /// Every file under `path`, by relative path, with its bytes.
@@ -183,21 +184,21 @@ fn msexplore_refuses_conflicting_outputs_and_flag_arguments_before_anything() {
     assert!(!flag_versions(&ms).exists());
 
     // The same refusals on the provider path.
-    let spec = casa_plot_data::MsExploreSpec {
+    let spec = msexplore::MsExploreSpec {
         ms_path: ms.clone(),
         summary_format: casa_ms::MeasurementSetSummaryOutputFormat::Text,
         selection: casa_ms::MsSelection::default(),
         header_items: Vec::new(),
         page_title: None,
-        exprange: casa_plot_data::MsPageExportRange::Current,
-        max_plot_points: casa_plot_data::msexplore::DEFAULT_MAX_PLOT_POINTS,
-        plots: vec![casa_plot_data::MsPlotSpec::from_preset(
-            casa_plot_data::MsPlotPreset::AmplitudeVsTime,
+        exprange: msexplore::MsPageExportRange::Current,
+        max_plot_points: msexplore::DEFAULT_MAX_PLOT_POINTS,
+        plots: vec![msexplore::MsPlotSpec::from_preset(
+            msexplore::MsPlotPreset::AmplitudeVsTime,
         )],
     };
-    let edit = |plot_index| casa_plot_data::MsFlagEditSpec {
-        action: casa_plot_data::MsFlagAction::Flag,
-        region: casa_plot_data::MsFlagRegion {
+    let edit = |plot_index| msexplore::MsFlagEditSpec {
+        action: msexplore::MsFlagAction::Flag,
+        region: msexplore::MsFlagRegion {
             x_min: TIME_BASE_SECONDS - 0.1,
             x_max: TIME_BASE_SECONDS + 0.1,
             y_min: -0.1,

@@ -4,17 +4,11 @@
 use casa_contracts::CasaValue;
 use casa_ms::{MeasurementSet, ToolHistoryLogLevel, list_tool_history};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::contract::{MsWave2TaskResult, map_ms_err, ms_wave2_front_end, ms_wave2_success};
+use super::contract::{MsWave2TaskResult, map_ms_err, ms_wave2_success};
 
-/// The front end of the `listhistory` binary.
-pub fn listhistory_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    ms_wave2_front_end("listhistory", &["listhistory"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let vis = task.input_path("vis")?;
     let ms = MeasurementSet::open(&vis).map_err(|err| map_ms_err(err).at("vis"))?;
     let lines = list_tool_history(&ms, false).map_err(|err| map_ms_err(err).at("vis"))?;

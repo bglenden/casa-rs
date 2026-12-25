@@ -6,9 +6,8 @@ use std::path::PathBuf;
 use casa_contracts::ParameterValue;
 use casa_imageanalysis::spectral::{SpxDivisor, SpxfitRequest, spxfit};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::front_end::image_task_front_end;
 use super::specfit::parse_sigma;
 use super::task_contract::ImageAnalysisTaskResult;
 use super::task_parse::{
@@ -16,13 +15,7 @@ use super::task_parse::{
     parse_task_region, value_as_quantity_string,
 };
 
-/// The front end of the `spxfit` binary.
-pub fn spxfit_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    image_task_front_end("spxfit", &["spxfit"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let imagenames: Vec<PathBuf> = task
         .paths("imagename")?
         .into_iter()

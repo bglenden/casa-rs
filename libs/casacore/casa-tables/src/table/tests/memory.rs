@@ -53,12 +53,10 @@ fn from_rows_with_schema_memory_validates() {
 #[test]
 fn memory_table_full_crud_cycle() {
     let mut table = Table::with_schema_memory(memory_schema());
-    // add_row
     table.add_row(memory_row(1, "alice")).unwrap();
     table.add_row(memory_row(2, "bob")).unwrap();
     assert_eq!(table.row_count(), 2);
 
-    // set_cell
     table_set_cell(
         &mut table,
         0,
@@ -71,11 +69,9 @@ fn memory_table_full_crud_cycle() {
         Ok(Some(&Value::Scalar(ScalarValue::String("ALICE".into()))))
     );
 
-    // remove_rows
     table.remove_rows(&[1]).unwrap();
     assert_eq!(table.row_count(), 1);
 
-    // add_column
     table
         .add_column(
             ColumnSchema::scalar("score", PrimitiveType::Float64),
@@ -84,7 +80,6 @@ fn memory_table_full_crud_cycle() {
         .unwrap();
     assert!(table.schema().unwrap().contains_column("score"));
 
-    // remove_column
     table.remove_column("score").unwrap();
     assert!(!table.schema().unwrap().contains_column("score"));
 }

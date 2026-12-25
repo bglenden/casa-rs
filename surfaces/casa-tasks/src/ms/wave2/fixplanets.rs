@@ -5,19 +5,11 @@ use casa_contracts::CasaValue;
 use casa_ms::{FixplanetsError, FixplanetsRequest, apply_fixplanets};
 use casa_mstransform::append_task_history;
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::contract::{
-    MsWave2TaskResult, ms_wave2_front_end, ms_wave2_success, wave2_param_text, wave2_task_history,
-};
+use super::contract::{MsWave2TaskResult, ms_wave2_success, wave2_param_text, wave2_task_history};
 
-/// The front end of the `fixplanets` binary.
-pub fn fixplanets_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    ms_wave2_front_end("fixplanets", &["fixplanets"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let vis = task.input_path("vis")?;
     let field = wave2_param_text(task, "field")?;
     let fixuvw = task.flag("fixuvw")?;

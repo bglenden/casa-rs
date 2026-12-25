@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::PoisonError;
 
-use casa_singledish::{SingleDishLineFinder, SingleDishLineFit};
+use casa_singledish::{MadLineFinder, SingleDishLineFit};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 
@@ -51,7 +51,7 @@ impl PySingleDishMs {
                     fitfunc,
                     nfit,
                     finder: linefinding.then(|| {
-                        SingleDishLineFinder::new(
+                        MadLineFinder::from_params(
                             threshold,
                             avg_limit,
                             minwidth,

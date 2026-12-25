@@ -39,17 +39,8 @@ pub fn linked_subtable_row(
 }
 
 macro_rules! define_generic_subtable {
-    (
-        read = $read_ty:ident,
-        write = $write_ty:ident,
-        id = $id:path,
-        required = $required:path,
-        optional = $optional:path,
-        table_name = $table_name:literal,
-        read_doc = $read_doc:literal,
-        write_doc = $write_doc:literal
-    ) => {
-        #[doc = $read_doc]
+    ($read_ty:ident, $write_ty:ident, $id:ident) => {
+        #[doc = concat!("Read-only wrapper for [`crate::schema::SubtableId::", stringify!($id), "`].")]
         pub struct $read_ty<'a> {
             table: &'a casa_tables::Table,
         }
@@ -131,20 +122,14 @@ macro_rules! define_generic_subtable {
 
         impl crate::subtables::SubTable for $read_ty<'_> {
             fn id() -> crate::schema::SubtableId {
-                $id
-            }
-            fn required_columns() -> &'static [crate::column_def::ColumnDef] {
-                $required
-            }
-            fn optional_columns() -> &'static [crate::column_def::ColumnDef] {
-                $optional
+                crate::schema::SubtableId::$id
             }
             fn table(&self) -> &casa_tables::Table {
                 self.table
             }
         }
 
-        #[doc = $write_doc]
+        #[doc = concat!("Mutable wrapper for [`crate::schema::SubtableId::", stringify!($id), "`].")]
         pub struct $write_ty<'a> {
             table: &'a mut casa_tables::Table,
         }
@@ -228,13 +213,7 @@ macro_rules! define_generic_subtable {
 
         impl crate::subtables::SubTable for $write_ty<'_> {
             fn id() -> crate::schema::SubtableId {
-                $id
-            }
-            fn required_columns() -> &'static [crate::column_def::ColumnDef] {
-                $required
-            }
-            fn optional_columns() -> &'static [crate::column_def::ColumnDef] {
-                $optional
+                crate::schema::SubtableId::$id
             }
             fn table(&self) -> &casa_tables::Table {
                 self.table
@@ -297,14 +276,18 @@ pub trait SubTable {
     /// The subtable identity.
     fn id() -> SubtableId;
     /// Required column definitions for this subtable.
-    fn required_columns() -> &'static [ColumnDef];
+    fn required_columns() -> &'static [ColumnDef] {
+        crate::schema::required_columns(Self::id())
+    }
+
     /// Optional column definitions for this subtable.
-    fn optional_columns() -> &'static [ColumnDef];
+    fn optional_columns() -> &'static [ColumnDef] {
+        crate::schema::optional_columns(Self::id())
+    }
+
     /// Reference to the underlying table.
     fn table(&self) -> &Table;
 }
-
-// ---- Helper functions used by subtable wrapper macros ----
 
 /// Extract an `i32` from a scalar cell.
 pub fn get_i32(table: &Table, row: usize, col: &str) -> MsResult<i32> {
@@ -345,7 +328,7 @@ pub fn get_bool(table: &Table, row: usize, col: &str) -> MsResult<bool> {
     }
 }
 
-/// Extract a `&str` from a scalar cell.
+/// Copy the string stored in a scalar cell.
 pub fn get_string(table: &Table, row: usize, col: &str) -> MsResult<String> {
     match table.cell_accessor(row, col)?.scalar()? {
         ScalarValue::String(v) => Ok(v.clone()),

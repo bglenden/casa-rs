@@ -3,20 +3,18 @@
 
 use std::time::Instant;
 
-use casa_contracts::{
-    CasaValue, ProviderProtocolDescriptor, ProviderSurfaceKind, TaskProviderContract,
-    builtin_surface_bundle, merged_components,
-};
+use crate::provider;
+use casa_contracts::{CasaValue, TaskProviderContract};
 use casa_imaging::{
     ApparentSensError, ApparentSensRequest, Cancel, HostResources, ResourcePolicy, RunContext,
-    apparent_sensitivity_with_context,
+    apparent_sensitivity,
 };
-use schemars::{JsonSchema, schema_for};
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
 
-use super::{ImagingParameters, imager_task_schema_bundle};
+use super::{ImagerTaskRequest, ImagingParameters};
 
 /// Structured task result emitted by `apparentsens`.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -50,23 +48,10 @@ pub struct ApparentSensRun {
 
 /// The native `apparentsens` task contract bundle.
 pub fn apparentsens_task_schema_bundle() -> TaskProviderContract {
-    let mut bundle = imager_task_schema_bundle();
-    bundle.protocol = ProviderProtocolDescriptor::new(
-        "casa_apparentsens_task",
-        1,
-        ProviderSurfaceKind::Task,
-        env!("CARGO_PKG_VERSION"),
-    );
-    let result = schema_for!(ApparentSensTaskResult);
-    bundle.semantic.result_schema = result.clone();
-    bundle.domain_schemas.result_schema = result;
-    bundle.components = merged_components([
-        &bundle.domain_schemas.request_schema,
-        &bundle.domain_schemas.result_schema,
-    ]);
-    bundle.parameter_surfaces =
-        vec![builtin_surface_bundle("apparentsens").expect("built-in apparentsens surface")];
-    bundle
+    provider::one_shot::<ImagerTaskRequest, ApparentSensTaskResult>(
+        provider::protocol("casa_apparentsens_task", 1),
+        &["apparentsens"],
+    )
 }
 
 /// The CLI and Python front end for `apparentsens`, observing `cancel`.
@@ -112,7 +97,7 @@ pub(crate) fn run(task: &TaskInvocation<'_>, cancel: Cancel) -> Result<TaskSucce
         summary: None,
     };
 
-    let outcome = apparent_sensitivity_with_context(&request, &context).map_err(|error| {
+    let outcome = apparent_sensitivity(&request, &context).map_err(|error| {
         if cancel.is_cancelled() || matches!(error, ApparentSensError::Cancelled) {
             TaskFailure::interrupted(format!("{error}; nothing was computed"))
         } else if let ApparentSensError::InvalidRequest(refusal) = error {
@@ -155,18 +140,11 @@ pub(crate) fn run(task: &TaskInvocation<'_>, cancel: Cancel) -> Result<TaskSucce
 mod tests {
     use std::collections::BTreeMap;
     use std::ffi::OsString;
-    use std::path::{Path, PathBuf};
 
     use casa_contracts::{CasaKey, CasaValue, ParameterValue, TaskFailureKind, TaskReply};
 
     use super::*;
     use crate::{NativeTaskOptions, run_task_in_process};
-
-    fn refim_point_ms() -> Option<PathBuf> {
-        let candidate = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/casatestdata/measurementset/vla/refim_point.ms");
-        candidate.exists().then_some(candidate)
-    }
 
     #[test]
     fn apparentsens_front_end_and_refusal() {
@@ -200,7 +178,7 @@ mod tests {
 
     #[test]
     fn apparentsens_in_process_returns_casa_dict_on_refim_point() {
-        let Some(ms) = refim_point_ms() else {
+        let Some(ms) = casa_test_support::refim_point_ms() else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();

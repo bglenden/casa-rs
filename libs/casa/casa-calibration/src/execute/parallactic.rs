@@ -24,36 +24,9 @@ pub(super) fn apply_parallactic_step_slice(
     flag_slice: Option<&mut [bool]>,
     newly_flagged_samples: &mut usize,
     forward: bool,
-    mut geometry_cache: Option<&mut RowGeometryCache>,
+    geometry_cache: Option<&mut RowGeometryCache>,
 ) -> Result<(), ApplyExecutionError> {
-    let mut angle = |antenna, feed| {
-        let compute = || {
-            state
-                .feed_angle_components(
-                    row.time_seconds,
-                    row.field_id,
-                    antenna,
-                    feed,
-                    row.data_spw_id,
-                )
-                // The visibility iterator adds the mount and receptor angles as CASA Floats.
-                .map(|(mount, receptor)| f64::from(mount as f32 + receptor as f32))
-        };
-        if let Some(cache) = geometry_cache.as_deref_mut() {
-            let key = (
-                row.time_seconds.to_bits(),
-                row.field_id,
-                antenna,
-                feed,
-                row.data_spw_id,
-            );
-            cache.parallactic_angle(key, compute)
-        } else {
-            compute()
-        }
-    };
-    let ant1 = angle(row.antenna1, row.feed1)?;
-    let ant2 = angle(row.antenna2, row.feed2)?;
+    let (ant1, ant2) = state.row_angles(row, geometry_cache)?;
     if forward {
         parang::corrupt_slice(row.data_desc_id, correlation_types, ant1, ant2, data_slice)?;
     } else {
@@ -70,43 +43,16 @@ pub(super) fn apply_parallactic_step(
     state: &ParallacticAngleState,
     output: &mut ApplyBuffer<'_>,
     forward: bool,
-    mut geometry_cache: Option<&mut RowGeometryCache>,
+    geometry_cache: Option<&mut RowGeometryCache>,
     profile: Option<&mut ApplyRowComputeProfile>,
 ) -> Result<(), ApplyExecutionError> {
     let started = profile.as_ref().map(|_| Instant::now());
-    let mut angle = |antenna, feed| {
-        let compute = || {
-            state
-                .feed_angle_components(
-                    row.time_seconds,
-                    row.field_id,
-                    antenna,
-                    feed,
-                    row.data_spw_id,
-                )
-                // The visibility iterator adds the mount and receptor angles as CASA Floats.
-                .map(|(mount, receptor)| f64::from(mount as f32 + receptor as f32))
-        };
-        if let Some(cache) = geometry_cache.as_deref_mut() {
-            let key = (
-                row.time_seconds.to_bits(),
-                row.field_id,
-                antenna,
-                feed,
-                row.data_spw_id,
-            );
-            cache.parallactic_angle(key, compute)
-        } else {
-            compute()
-        }
-    };
     let apply = if forward {
         parang::corrupt
     } else {
         parang::apply
     };
-    let ant1 = angle(row.antenna1, row.feed1)?;
-    let ant2 = angle(row.antenna2, row.feed2)?;
+    let (ant1, ant2) = state.row_angles(row, geometry_cache)?;
     apply(
         row.data_desc_id,
         output.correlation_types,
@@ -125,6 +71,42 @@ pub(super) fn apply_parallactic_step(
 }
 
 impl ParallacticAngleState {
+    fn row_angles(
+        &self,
+        row: &ApplyRowPlan,
+        mut geometry_cache: Option<&mut RowGeometryCache>,
+    ) -> Result<(f64, f64), ApplyExecutionError> {
+        let mut angle = |antenna, feed| {
+            let compute = || {
+                self.feed_angle_components(
+                    row.time_seconds,
+                    row.field_id,
+                    antenna,
+                    feed,
+                    row.data_spw_id,
+                )
+                // The visibility iterator adds the mount and receptor angles as CASA Floats.
+                .map(|(mount, receptor)| f64::from(mount as f32 + receptor as f32))
+            };
+            if let Some(cache) = geometry_cache.as_deref_mut() {
+                let key = (
+                    row.time_seconds.to_bits(),
+                    row.field_id,
+                    antenna,
+                    feed,
+                    row.data_spw_id,
+                );
+                cache.parallactic_angle(key, compute)
+            } else {
+                compute()
+            }
+        };
+        Ok((
+            angle(row.antenna1, row.feed1)?,
+            angle(row.antenna2, row.feed2)?,
+        ))
+    }
+
     pub(crate) fn feed_parallactic_angle(
         &self,
         time_seconds: f64,
@@ -169,25 +151,23 @@ impl ParallacticAngleState {
         time_seconds: f64,
     ) -> Option<f64> {
         let rows = self.feed_rows.get(&(antenna_id, feed_id))?;
+        let distance = |row: &FeedAngleRow| {
+            interval_distance(row.time_seconds, row.interval_seconds, time_seconds)
+        };
+        let nearest = |a: &&FeedAngleRow, b: &&FeedAngleRow| distance(a).total_cmp(&distance(b));
         rows.iter()
             .filter(|row| row.spectral_window_id == data_spw_id)
-            .min_by(|left, right| {
-                feed_row_distance(left, time_seconds)
-                    .total_cmp(&feed_row_distance(right, time_seconds))
-            })
+            .min_by(nearest)
             .or_else(|| {
                 rows.iter()
                     .filter(|row| row.spectral_window_id < 0)
-                    .min_by(|left, right| {
-                        feed_row_distance(left, time_seconds)
-                            .total_cmp(&feed_row_distance(right, time_seconds))
-                    })
+                    .min_by(nearest)
             })
             .map(|row| row.receptor0_angle_rad)
     }
 }
 
-pub(super) fn interval_distance(epoch: f64, interval: f64, time_seconds: f64) -> f64 {
+fn interval_distance(epoch: f64, interval: f64, time_seconds: f64) -> f64 {
     if interval > 0.0 {
         let half = interval / 2.0;
         let start = epoch - half;
@@ -199,11 +179,7 @@ pub(super) fn interval_distance(epoch: f64, interval: f64, time_seconds: f64) ->
     (epoch - time_seconds).abs()
 }
 
-pub(super) fn feed_row_distance(row: &FeedAngleRow, time_seconds: f64) -> f64 {
-    interval_distance(row.time_seconds, row.interval_seconds, time_seconds)
-}
-
-pub(super) fn receptor0_angle(value: &ArrayValue) -> f64 {
+fn receptor0_angle(value: &ArrayValue) -> f64 {
     match value {
         ArrayValue::Float64(values) if !values.is_empty() => values[[0]],
         ArrayValue::Float32(values) if !values.is_empty() => f64::from(values[[0]]),
@@ -315,15 +291,11 @@ pub(super) fn load_correlation_types_by_ddid(
     for row in 0..dd.row_count() {
         let pol_id = dd.polarization_id(row)?;
         out.insert(
-            pol_id_of_ddid(row),
+            row as i32,
             pol.corr_type(usize::try_from(pol_id).unwrap_or(usize::MAX))?,
         );
     }
     Ok(out)
-}
-
-pub(crate) fn pol_id_of_ddid(ddid_row: usize) -> i32 {
-    ddid_row as i32
 }
 
 pub(crate) fn has_linear_full_pol(ms: &MeasurementSet) -> bool {

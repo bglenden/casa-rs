@@ -8,13 +8,6 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let payload = std::env::var_os("CASARS_PLOT_PAYLOAD").map(PathBuf::from);
-    let front_end = casa_tasks::ms::msexplore::cli::task_front_end_with_plot_payload(payload);
-    casars_cli::logging::run_front_end(
-        &front_end,
-        std::env::args_os().skip(1),
-        casars_cli::logging::CasaLoggingConfig::from_env(),
-        std::env::set_current_dir,
-        &mut std::io::stdout(),
-        std::io::stderr(),
-    )
+    let front_end = casa_tasks::ms::msexplore::cli::task_front_end(payload);
+    casars_cli::logging::run_binary(&front_end)
 }

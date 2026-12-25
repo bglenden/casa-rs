@@ -3,9 +3,9 @@
 
 use pyo3::exceptions::{PyOverflowError, PySystemError, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes, PyComplex, PyString};
+use pyo3::types::{PyBool, PyComplex, PyString};
 
-use super::{PyComponentList, setflux, setshape, supplied};
+use super::{PyComponentList, setflux, setshape, supplied, text};
 use crate::convert::Variant;
 use crate::convert::value::CasaValue;
 use crate::tools::LogLine;
@@ -85,29 +85,6 @@ pub(super) fn vector(value: Option<Bound<'_, PyAny>>, default: f64) -> PyResult<
     Ok((VectorArg { values, invalid }, pending))
 }
 
-pub(super) fn text(value: Option<Bound<'_, PyAny>>, default: &str, name: &str) -> PyResult<String> {
-    let string: String = match value {
-        None => default.to_string(),
-        Some(value) if value.is_instance_of::<PyString>() => value.extract()?,
-        Some(value) if value.is_instance_of::<PyBytes>() => {
-            let bytes = value.cast::<PyBytes>()?.as_bytes();
-            let end = bytes
-                .iter()
-                .position(|&byte| byte == 0)
-                .unwrap_or(bytes.len());
-            PyBytes::new(value.py(), &bytes[..end])
-                .call_method1("decode", ("utf-8",))?
-                .extract()?
-        }
-        Some(_) => {
-            return Err(PyTypeError::new_err(format!(
-                "argument _{name} must be a string"
-            )));
-        }
-    };
-    Ok(string.split('\0').next().unwrap_or_default().to_string())
-}
-
 #[pymethods]
 impl PyComponentList {
     /// Replace a component's spectral model while retaining its frequency.
@@ -133,11 +110,11 @@ impl PyComponentList {
             }
             Err(_) => return Err(PyTypeError::new_err("argument _which must be an integer")),
         };
-        let name = text(r#type, "spectral index", "type")?;
+        let name = text(r#type.as_ref(), "spectral index", "type")?;
         let (index, value_pending) = setflux::argument(index)?;
         let (frequencies, freq_pending) = vector(tabularfreqs, 1e11)?;
         let (flux, flux_pending) = vector(tabularflux, 1.0)?;
-        let frame = text(tabularframe, "LSRK", "tabularframe")?;
+        let frame = text(tabularframe.as_ref(), "LSRK", "tabularframe")?;
         let pending = index_pending || value_pending || freq_pending || flux_pending;
         let request = Request {
             name,

@@ -6,13 +6,14 @@ use std::path::Path;
 
 use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
 use casa_ms::{MeasurementSet, SubtableId};
+use casa_numerics::baseline::{sinusoid_terms, validate_sinusoid_context};
 use casa_tables::{ColumnSchema, Table, TableInfo, TableOptions, TableSchema, strip_directory};
 use ndarray::{Array2, Axis};
 
 use casa_measures::table_measures::{MeasureType, TableMeasDesc};
 use casa_tables::table_quantum::TableQuantumDesc;
 
-use super::{BaselineFamily, ModelBasis, StoredLineFinder, polynomial::Polynomial, sinusoid};
+use super::{BaselineFamily, ModelBasis, StoredLineFinder, polynomial::Polynomial};
 
 pub(super) struct BaselineRow {
     pub(super) scan: u32,
@@ -156,7 +157,7 @@ impl BaselineTable {
             }
             Some(3) => {
                 let waves = sinusoid_waves(parameters, receptor)?;
-                sinusoid::validate_context(*waves.last().expect("nonempty waves"), channels)?;
+                validate_sinusoid_context(*waves.last().expect("nonempty waves"), channels)?;
                 ModelBasis::Sinusoid(waves)
             }
             _ => return Err("Unsupported baseline type.".into()),
@@ -166,7 +167,7 @@ impl BaselineTable {
             ModelBasis::Spline { pieces, .. } => pieces
                 .checked_mul(4)
                 .ok_or("Invalid number of cubic-spline coefficients.")?,
-            ModelBasis::Sinusoid(waves) => sinusoid::terms(waves),
+            ModelBasis::Sinusoid(waves) => sinusoid_terms(waves),
         };
         let ArrayValue::Float32(result) = cell("RESULT")? else {
             return Err("Expected a floating-point RESULT cell.".into());

@@ -85,6 +85,8 @@ mod apply_support;
 mod casa_observatories;
 #[path = "image_frame_combinations/eop.rs"]
 mod eop;
+#[path = "common/existing_ms.rs"]
+mod existing_ms;
 mod existing_ms_calculations;
 mod pass_summary;
 mod predict_support;

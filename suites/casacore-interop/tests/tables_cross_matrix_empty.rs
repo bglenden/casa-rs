@@ -3,9 +3,9 @@
 #![cfg(feature = "cpp-interop-tests")]
 
 use casa_core::{PrimitiveType, RecordValue};
-use casa_tables::{ColumnOptions, ColumnSchema, TableSchema};
+use casa_tables::{ColumnOptions, ColumnSchema, DataManagerKind, TableSchema};
 use casa_test_support::CppTableFixture;
-use casa_test_support::table_interop::{ManagerKind, TableFixture, run_full_cross_matrix};
+use casa_test_support::table_interop::TableFixture;
 
 fn empty_table_fixture(cpp_fixture: CppTableFixture) -> TableFixture {
     let schema = TableSchema::new(vec![
@@ -30,25 +30,14 @@ fn empty_table_fixture(cpp_fixture: CppTableFixture) -> TableFixture {
     }
 }
 
-fn assert_matrix_results(results: &[casa_test_support::table_interop::MatrixCellResult]) {
-    for result in results {
-        assert!(
-            result.passed,
-            "[EmptyTable] {}: {}",
-            result.label,
-            result.error.as_deref().unwrap_or("unknown error")
-        );
-    }
-}
-
 #[test]
 fn empty_table_aipsio_cross_matrix() {
-    let fixture = empty_table_fixture(CppTableFixture::AipsioEmptyTable);
-    assert_matrix_results(&run_full_cross_matrix(&fixture, ManagerKind::StManAipsIO));
+    empty_table_fixture(CppTableFixture::AipsioEmptyTable)
+        .check_default_order(DataManagerKind::StManAipsIO);
 }
 
 #[test]
 fn empty_table_ssm_cross_matrix() {
-    let fixture = empty_table_fixture(CppTableFixture::SsmEmptyTable);
-    assert_matrix_results(&run_full_cross_matrix(&fixture, ManagerKind::StandardStMan));
+    empty_table_fixture(CppTableFixture::SsmEmptyTable)
+        .check_default_order(DataManagerKind::StandardStMan);
 }

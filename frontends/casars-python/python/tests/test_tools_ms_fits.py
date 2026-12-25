@@ -302,7 +302,7 @@ def fits_hdu_cards(raw, offset):
 
 
 def test_uvfits_selected_samples_match_signed_weights_on_wire(tmp_path):
-    from test_msexplore_formats import FIXTURES, trial_store
+    from _ms_fixtures import FIXTURES, trial_store
 
     source = trial_store(tmp_path, "mssel_test_small.ms", fixtures=FIXTURES)
     # MAIN row 345 is the 0–9 baseline at this timestamp in field 1, SPW 1.

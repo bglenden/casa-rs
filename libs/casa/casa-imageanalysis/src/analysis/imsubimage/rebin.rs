@@ -338,7 +338,7 @@ fn read_large_bin<T: ImageExprValue>(
             dense
         })
         .collect();
-    let mut sum = T::default_value();
+    let mut sum = T::default();
     let mut count = 0_usize;
     let mut masked = false;
     for tile in section.cursors(dense_cursor) {

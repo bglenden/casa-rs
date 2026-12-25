@@ -69,9 +69,7 @@ fn assert_numbered_header_values(workspace: &Path, path: &Path, case: &Value, in
 #[test]
 fn nonzenithal_projection_and_reference_edits_match_casa() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_crpix");
-    let oracle: Value =
-        serde_json::from_slice(&std::fs::read(fixture.join("nonzenithal_expected.json")).unwrap())
-            .unwrap();
+    let oracle = edit_oracle(&fixture, "nonzenithal_expected.json");
     let workspace = tempfile::tempdir().unwrap();
     for (index, case) in oracle["cases"].as_array().unwrap().iter().enumerate() {
         let path = workspace.path().join(format!("nonzenithal-{index}.im"));
@@ -95,7 +93,7 @@ fn nonzenithal_projection_and_reference_edits_match_casa() {
         );
         if case.get("error").is_some() {
             assert!(
-                matches!(reply, Some(TaskReply::Failed { .. })),
+                matches!(reply, TaskReply::Failed { .. }),
                 "case {index}: {reply:?}"
             );
             let image = casa_images::PagedImage::<f32>::open(&path).unwrap();
@@ -107,10 +105,10 @@ fn nonzenithal_projection_and_reference_edits_match_casa() {
         assert!(
             matches!(
                 reply,
-                Some(TaskReply::Succeeded {
+                TaskReply::Succeeded {
                     value: CasaValue::None,
                     ..
-                })
+                }
             ),
             "case {index}: {reply:?}"
         );

@@ -3,166 +3,68 @@
 //!
 //! Cf. C++ `MSPointingEnums.h`.
 
-use casa_core::PrimitiveType;
+use casa_core::PrimitiveType::{Bool, Float64, Int32, String};
 use casa_measures::table_measures::MeasureType;
 
-use crate::column_def::{ColumnDef, ColumnKind};
+use crate::column_def::ColumnDef;
 
 /// Required columns of the POINTING subtable (9 columns).
 pub const REQUIRED_COLUMNS: &[ColumnDef] = &[
-    ColumnDef {
-        name: "ANTENNA_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Antenna Id",
-    },
-    ColumnDef {
-        name: "DIRECTION",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "rad",
-        measure_type: Some(MeasureType::Direction),
-        measure_ref: "J2000",
-        comment: "Antenna pointing direction as polynomial in time",
-    },
-    ColumnDef {
-        name: "INTERVAL",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "s",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Time interval",
-    },
-    ColumnDef {
-        name: "NAME",
-        data_type: PrimitiveType::String,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Pointing position name",
-    },
-    ColumnDef {
-        name: "NUM_POLY",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Series order",
-    },
-    ColumnDef {
-        name: "TARGET",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "rad",
-        measure_type: Some(MeasureType::Direction),
-        measure_ref: "J2000",
-        comment: "Target direction as polynomial in time",
-    },
-    ColumnDef {
-        name: "TIME",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "s",
-        measure_type: Some(MeasureType::Epoch),
-        measure_ref: "UTC",
-        comment: "Time interval midpoint",
-    },
-    ColumnDef {
-        name: "TIME_ORIGIN",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "s",
-        measure_type: Some(MeasureType::Epoch),
-        measure_ref: "UTC",
-        comment: "Time origin for the directions and rates",
-    },
-    ColumnDef {
-        name: "TRACKING",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Tracking flag - True if on position",
-    },
+    ColumnDef::scalar("ANTENNA_ID", Int32, "Antenna Id"),
+    ColumnDef::variable(
+        "DIRECTION",
+        Float64,
+        2,
+        "Antenna pointing direction as polynomial in time",
+    )
+    .with_unit("rad")
+    .with_measure(Some(MeasureType::Direction), "J2000"),
+    ColumnDef::scalar("INTERVAL", Float64, "Time interval").with_unit("s"),
+    ColumnDef::scalar("NAME", String, "Pointing position name"),
+    ColumnDef::scalar("NUM_POLY", Int32, "Series order"),
+    ColumnDef::variable(
+        "TARGET",
+        Float64,
+        2,
+        "Target direction as polynomial in time",
+    )
+    .with_unit("rad")
+    .with_measure(Some(MeasureType::Direction), "J2000"),
+    ColumnDef::scalar("TIME", Float64, "Time interval midpoint")
+        .with_unit("s")
+        .with_measure(Some(MeasureType::Epoch), "UTC"),
+    ColumnDef::scalar(
+        "TIME_ORIGIN",
+        Float64,
+        "Time origin for the directions and rates",
+    )
+    .with_unit("s")
+    .with_measure(Some(MeasureType::Epoch), "UTC"),
+    ColumnDef::scalar("TRACKING", Bool, "Tracking flag - True if on position"),
 ];
 
 /// Optional columns of the POINTING subtable.
 pub const OPTIONAL_COLUMNS: &[ColumnDef] = &[
-    ColumnDef {
-        name: "ENCODER",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::FixedArray { shape: &[2] },
-        unit: "rad",
-        measure_type: Some(MeasureType::Direction),
-        measure_ref: "J2000",
-        comment: "Encoder values",
-    },
-    ColumnDef {
-        name: "ON_SOURCE",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "On source flag",
-    },
-    ColumnDef {
-        name: "OVER_THE_TOP",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "The antenna is driven past zenith",
-    },
-    ColumnDef {
-        name: "POINTING_MODEL_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Pointing model id",
-    },
-    ColumnDef {
-        name: "POINTING_OFFSET",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "rad",
-        measure_type: Some(MeasureType::Direction),
-        measure_ref: "J2000",
-        comment: "A priori pointing corrections as polynomial in time",
-    },
-    ColumnDef {
-        name: "SOURCE_OFFSET",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "rad",
-        measure_type: Some(MeasureType::Direction),
-        measure_ref: "J2000",
-        comment: "Offset from source as polynomial in time",
-    },
+    ColumnDef::fixed("ENCODER", Float64, &[2], "Encoder values")
+        .with_unit("rad")
+        .with_measure(Some(MeasureType::Direction), "J2000"),
+    ColumnDef::scalar("ON_SOURCE", Bool, "On source flag"),
+    ColumnDef::scalar("OVER_THE_TOP", Bool, "The antenna is driven past zenith"),
+    ColumnDef::scalar("POINTING_MODEL_ID", Int32, "Pointing model id"),
+    ColumnDef::variable(
+        "POINTING_OFFSET",
+        Float64,
+        2,
+        "A priori pointing corrections as polynomial in time",
+    )
+    .with_unit("rad")
+    .with_measure(Some(MeasureType::Direction), "J2000"),
+    ColumnDef::variable(
+        "SOURCE_OFFSET",
+        Float64,
+        2,
+        "Offset from source as polynomial in time",
+    )
+    .with_unit("rad")
+    .with_measure(Some(MeasureType::Direction), "J2000"),
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::column_def::build_table_schema;
-
-    #[test]
-    fn required_column_count() {
-        assert_eq!(REQUIRED_COLUMNS.len(), 9);
-    }
-
-    #[test]
-    fn build_schema_succeeds() {
-        build_table_schema(REQUIRED_COLUMNS).expect("schema should build");
-    }
-}

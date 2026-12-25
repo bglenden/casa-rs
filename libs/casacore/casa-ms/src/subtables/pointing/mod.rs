@@ -8,22 +8,12 @@ use std::collections::BTreeMap;
 use casa_core::{ArrayValue, measures::direction::MDirection};
 
 use crate::derived::engine::resolve_direction_reference;
-use crate::schema::{self, SubtableId};
 use crate::{MsError, MsResult};
 
 mod metadata;
 mod single_dish;
 
-crate::subtables::define_generic_subtable!(
-    read = MsPointing,
-    write = MsPointingMut,
-    id = SubtableId::Pointing,
-    required = schema::pointing::REQUIRED_COLUMNS,
-    optional = schema::pointing::OPTIONAL_COLUMNS,
-    table_name = "POINTING",
-    read_doc = "Read-only typed wrapper for the POINTING subtable.",
-    write_doc = "Mutable typed wrapper for the POINTING subtable."
-);
+crate::subtables::define_generic_subtable!(MsPointing, MsPointingMut, Pointing);
 
 impl MsPointing<'_> {
     /// Resolve the recorded direction for each `(MAIN row, antenna, time)`

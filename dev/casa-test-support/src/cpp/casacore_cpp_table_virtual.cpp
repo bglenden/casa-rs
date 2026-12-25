@@ -8,7 +8,7 @@
 #include <casacore/tables/DataMan/StandardStMan.h>
 #include <casacore/tables/DataMan/VirtualTaQLColumn.h>
 
-using casacore_shim::make_error;
+using casacore_shim::run_fixture;
 
 namespace {
 
@@ -252,90 +252,48 @@ void verify_mapped_visibility_fixture(const std::string& path) {
 
 namespace {
 
-int32_t run_virtual_array(
-    const char* path, void (*operation)(const std::string&), char** out_error) {
-    try {
-        operation(path);
-        return 0;
-    } catch (const std::exception& e) {
-        *out_error = make_error(e.what());
-        return -1;
-    } catch (...) {
-        *out_error = make_error("unknown exception in virtual array fixture");
-        return -1;
-    }
-}
-
 } // anonymous namespace
 
 extern "C" {
 
 int32_t cpp_table_write_virtual_taql_array(const char* path, char** out_error) {
-    return run_virtual_array(path, write_virtual_taql_array_fixture, out_error);
+    return run_fixture(path, out_error, write_virtual_taql_array_fixture,
+                       "unknown exception in virtual array fixture");
 }
 
 int32_t cpp_table_verify_virtual_taql_array(const char* path, char** out_error) {
-    return run_virtual_array(path, verify_virtual_taql_array_fixture, out_error);
+    return run_fixture(path, out_error, verify_virtual_taql_array_fixture,
+                       "unknown exception in virtual array fixture");
 }
 
 int32_t cpp_table_write_mapped_visibility(const char* path, char** out_error) {
-    return run_virtual_array(path, write_mapped_visibility_fixture, out_error);
+    return run_fixture(path, out_error, write_mapped_visibility_fixture,
+                       "unknown exception in virtual array fixture");
 }
 
 int32_t cpp_table_verify_mapped_visibility(const char* path, char** out_error) {
-    return run_virtual_array(path, verify_mapped_visibility_fixture, out_error);
+    return run_fixture(path, out_error, verify_mapped_visibility_fixture,
+                       "unknown exception in virtual array fixture");
 }
 
 int32_t cpp_table_write_forward_column_fixture(const char* path, char** out_error) {
-    try {
-        write_forward_column_fixture_impl(path);
-        return 0;
-    } catch (const std::exception& e) {
-        *out_error = make_error(e.what());
-        return -1;
-    } catch (...) {
-        *out_error = make_error("unknown exception in write_forward_column_fixture");
-        return -1;
-    }
+    return run_fixture(path, out_error, write_forward_column_fixture_impl,
+                       "unknown exception in write_forward_column_fixture");
 }
 
 int32_t cpp_table_verify_forward_column_fixture(const char* path, char** out_error) {
-    try {
-        verify_forward_column_fixture_impl(path);
-        return 0;
-    } catch (const std::exception& e) {
-        *out_error = make_error(e.what());
-        return -1;
-    } catch (...) {
-        *out_error = make_error("unknown exception in verify_forward_column_fixture");
-        return -1;
-    }
+    return run_fixture(path, out_error, verify_forward_column_fixture_impl,
+                       "unknown exception in verify_forward_column_fixture");
 }
 
 int32_t cpp_table_write_scaled_array_fixture(const char* path, char** out_error) {
-    try {
-        write_scaled_array_fixture_impl(path);
-        return 0;
-    } catch (const std::exception& e) {
-        *out_error = make_error(e.what());
-        return -1;
-    } catch (...) {
-        *out_error = make_error("unknown exception in write_scaled_array_fixture");
-        return -1;
-    }
+    return run_fixture(path, out_error, write_scaled_array_fixture_impl,
+                       "unknown exception in write_scaled_array_fixture");
 }
 
 int32_t cpp_table_verify_scaled_array_fixture(const char* path, char** out_error) {
-    try {
-        verify_scaled_array_fixture_impl(path);
-        return 0;
-    } catch (const std::exception& e) {
-        *out_error = make_error(e.what());
-        return -1;
-    } catch (...) {
-        *out_error = make_error("unknown exception in verify_scaled_array_fixture");
-        return -1;
-    }
+    return run_fixture(path, out_error, verify_scaled_array_fixture_impl,
+                       "unknown exception in verify_scaled_array_fixture");
 }
 
 } // extern "C"

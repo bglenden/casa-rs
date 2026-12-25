@@ -2,13 +2,9 @@
 //! simobserve's task contract over the shared provider envelope: CASA's
 //! catalog-named parameters of one run in, its report and products out.
 
-use casa_contracts::{
-    ProviderCliMachineActions, ProviderCliProjection, ProviderProjectionMetadata,
-    ProviderProtocolDescriptor, ProviderSurfaceKind, RunProductKind, TaskOperationDescriptor,
-    TaskProviderContract, TaskProviderSchemas, TaskSemanticContract, builtin_surface_bundle,
-    merged_components,
-};
-use schemars::{JsonSchema, schema_for};
+use crate::provider;
+use casa_contracts::{ProviderProtocolDescriptor, RunProductKind, TaskProviderContract};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Stable protocol name advertised by `simobserve --protocol-info`.
@@ -19,52 +15,19 @@ pub const SIMOBSERVE_TASK_PROTOCOL_VERSION: u32 = 4;
 
 /// simobserve's protocol descriptor.
 pub fn simobserve_protocol_descriptor() -> ProviderProtocolDescriptor {
-    ProviderProtocolDescriptor::new(
+    provider::protocol(
         SIMOBSERVE_TASK_PROTOCOL_NAME,
         SIMOBSERVE_TASK_PROTOCOL_VERSION,
-        ProviderSurfaceKind::Task,
-        env!("CARGO_PKG_VERSION"),
     )
 }
 
 /// simobserve's schema bundle in the shared envelope; the catalog's
 /// `simobserve` surface defines the request's parameters.
 pub fn simobserve_task_schema_bundle() -> TaskProviderContract {
-    let request_schema = schema_for!(SimobserveTaskRequest);
-    let result_schema = schema_for!(SimobserveTaskResult);
-    TaskProviderContract {
-        protocol: simobserve_protocol_descriptor(),
-        semantic: TaskSemanticContract {
-            request_schema: request_schema.clone(),
-            result_schema: result_schema.clone(),
-            operations: vec![TaskOperationDescriptor {
-                name: "run".to_string(),
-                request_kind: "run".to_string(),
-                result_kind: Some("run".to_string()),
-            }],
-            front_end: None,
-        },
-        components: merged_components([&request_schema, &result_schema]),
-        annotations: serde_json::json!({}),
-        projections: ProviderProjectionMetadata {
-            cli: Some(ProviderCliProjection {
-                machine_actions: ProviderCliMachineActions {
-                    json_schema: Some("--json-schema".to_string()),
-                    protocol_info: Some("--protocol-info".to_string()),
-                    json_run: Some("--json-run <SOURCE>".to_string()),
-                },
-            }),
-            python: None,
-        },
-        parameter_surfaces: vec![
-            builtin_surface_bundle("simobserve")
-                .expect("built-in simobserve parameter surface must remain valid"),
-        ],
-        domain_schemas: TaskProviderSchemas {
-            request_schema,
-            result_schema,
-        },
-    }
+    provider::one_shot::<SimobserveTaskRequest, SimobserveTaskResult>(
+        simobserve_protocol_descriptor(),
+        &["simobserve"],
+    )
 }
 
 /// Catalog-named simobserve parameters as plain JSON: sparse in a request,
@@ -104,7 +67,7 @@ pub struct SimobserveRunTaskResult {
     pub artifacts: Vec<SimobserveArtifact>,
     /// Native figure documents; arrays belong to the host's payload file.
     #[serde(default)]
-    pub plots: Vec<casa_plot_data::plot_document::PlotFigure>,
+    pub plots: Vec<casa_plot_data::PlotFigure>,
 }
 
 /// The report of one completed run.

@@ -3,261 +3,67 @@
 //!
 //! Cf. C++ `MSSysCalEnums.h`.
 
-use casa_core::PrimitiveType;
+use casa_core::PrimitiveType::{Bool, Float32, Float64, Int32};
 use casa_measures::table_measures::MeasureType;
 
-use crate::column_def::{ColumnDef, ColumnKind};
+use crate::column_def::ColumnDef;
 
 /// Required columns of the SYSCAL subtable (5 columns).
 pub const REQUIRED_COLUMNS: &[ColumnDef] = &[
-    ColumnDef {
-        name: "ANTENNA_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Antenna Id",
-    },
-    ColumnDef {
-        name: "FEED_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Feed id",
-    },
-    ColumnDef {
-        name: "INTERVAL",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "s",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Interval for which data is relevant",
-    },
-    ColumnDef {
-        name: "SPECTRAL_WINDOW_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Spectral window id",
-    },
-    ColumnDef {
-        name: "TIME",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "s",
-        measure_type: Some(MeasureType::Epoch),
-        measure_ref: "UTC",
-        comment: "Midpoint of time for which data is relevant",
-    },
+    ColumnDef::scalar("ANTENNA_ID", Int32, "Antenna Id"),
+    ColumnDef::scalar("FEED_ID", Int32, "Feed id"),
+    ColumnDef::scalar("INTERVAL", Float64, "Interval for which data is relevant").with_unit("s"),
+    ColumnDef::scalar("SPECTRAL_WINDOW_ID", Int32, "Spectral window id"),
+    ColumnDef::scalar(
+        "TIME",
+        Float64,
+        "Midpoint of time for which data is relevant",
+    )
+    .with_unit("s")
+    .with_measure(Some(MeasureType::Epoch), "UTC"),
 ];
 
 /// Optional columns of the SYSCAL subtable.
 pub const OPTIONAL_COLUMNS: &[ColumnDef] = &[
-    ColumnDef {
-        name: "PHASE_DIFF",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::Scalar,
-        unit: "rad",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Phase difference between receptor 2 and receptor 1",
-    },
-    ColumnDef {
-        name: "PHASE_DIFF_FLAG",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Flag for PHASE_DIFF",
-    },
-    ColumnDef {
-        name: "TANT",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 1 },
-        unit: "K",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Antenna temperature",
-    },
-    ColumnDef {
-        name: "TANT_FLAG",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Flag for TANT",
-    },
-    ColumnDef {
-        name: "TANT_SPECTRUM",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "K",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Antenna temperature spectrum",
-    },
-    ColumnDef {
-        name: "TANT_TSYS",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 1 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Ratio of antenna temperature to system temperature",
-    },
-    ColumnDef {
-        name: "TANT_TSYS_FLAG",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Flag for TANT_TSYS",
-    },
-    ColumnDef {
-        name: "TANT_TSYS_SPECTRUM",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Spectrum of Tant/Tsys ratio",
-    },
-    ColumnDef {
-        name: "TCAL",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 1 },
-        unit: "K",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Calibration temperature",
-    },
-    ColumnDef {
-        name: "TCAL_FLAG",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Flag for TCAL",
-    },
-    ColumnDef {
-        name: "TCAL_SPECTRUM",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "K",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Calibration temperature spectrum",
-    },
-    ColumnDef {
-        name: "TRX",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 1 },
-        unit: "K",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Receiver temperature",
-    },
-    ColumnDef {
-        name: "TRX_FLAG",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Flag for TRX",
-    },
-    ColumnDef {
-        name: "TRX_SPECTRUM",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "K",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Receiver temperature spectrum",
-    },
-    ColumnDef {
-        name: "TSKY",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 1 },
-        unit: "K",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Sky temperature",
-    },
-    ColumnDef {
-        name: "TSKY_FLAG",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Flag for TSKY",
-    },
-    ColumnDef {
-        name: "TSKY_SPECTRUM",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "K",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Sky temperature spectrum",
-    },
-    ColumnDef {
-        name: "TSYS",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 1 },
-        unit: "K",
-        measure_type: None,
-        measure_ref: "",
-        comment: "System temperature",
-    },
-    ColumnDef {
-        name: "TSYS_FLAG",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Flag for TSYS",
-    },
-    ColumnDef {
-        name: "TSYS_SPECTRUM",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "K",
-        measure_type: None,
-        measure_ref: "",
-        comment: "System temperature spectrum",
-    },
+    ColumnDef::scalar(
+        "PHASE_DIFF",
+        Float32,
+        "Phase difference between receptor 2 and receptor 1",
+    )
+    .with_unit("rad"),
+    ColumnDef::scalar("PHASE_DIFF_FLAG", Bool, "Flag for PHASE_DIFF"),
+    ColumnDef::variable("TANT", Float32, 1, "Antenna temperature").with_unit("K"),
+    ColumnDef::scalar("TANT_FLAG", Bool, "Flag for TANT"),
+    ColumnDef::variable("TANT_SPECTRUM", Float32, 2, "Antenna temperature spectrum").with_unit("K"),
+    ColumnDef::variable(
+        "TANT_TSYS",
+        Float32,
+        1,
+        "Ratio of antenna temperature to system temperature",
+    ),
+    ColumnDef::scalar("TANT_TSYS_FLAG", Bool, "Flag for TANT_TSYS"),
+    ColumnDef::variable(
+        "TANT_TSYS_SPECTRUM",
+        Float32,
+        2,
+        "Spectrum of Tant/Tsys ratio",
+    ),
+    ColumnDef::variable("TCAL", Float32, 1, "Calibration temperature").with_unit("K"),
+    ColumnDef::scalar("TCAL_FLAG", Bool, "Flag for TCAL"),
+    ColumnDef::variable(
+        "TCAL_SPECTRUM",
+        Float32,
+        2,
+        "Calibration temperature spectrum",
+    )
+    .with_unit("K"),
+    ColumnDef::variable("TRX", Float32, 1, "Receiver temperature").with_unit("K"),
+    ColumnDef::scalar("TRX_FLAG", Bool, "Flag for TRX"),
+    ColumnDef::variable("TRX_SPECTRUM", Float32, 2, "Receiver temperature spectrum").with_unit("K"),
+    ColumnDef::variable("TSKY", Float32, 1, "Sky temperature").with_unit("K"),
+    ColumnDef::scalar("TSKY_FLAG", Bool, "Flag for TSKY"),
+    ColumnDef::variable("TSKY_SPECTRUM", Float32, 2, "Sky temperature spectrum").with_unit("K"),
+    ColumnDef::variable("TSYS", Float32, 1, "System temperature").with_unit("K"),
+    ColumnDef::scalar("TSYS_FLAG", Bool, "Flag for TSYS"),
+    ColumnDef::variable("TSYS_SPECTRUM", Float32, 2, "System temperature spectrum").with_unit("K"),
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::column_def::build_table_schema;
-
-    #[test]
-    fn required_column_count() {
-        assert_eq!(REQUIRED_COLUMNS.len(), 5);
-    }
-
-    #[test]
-    fn optional_column_count() {
-        assert_eq!(OPTIONAL_COLUMNS.len(), 20);
-    }
-
-    #[test]
-    fn build_schema_succeeds() {
-        build_table_schema(REQUIRED_COLUMNS).expect("schema should build");
-    }
-}

@@ -5,25 +5,22 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import shutil
-import sys
-import tarfile
 
 import numpy as np
 import pytest
 
 from casars import tasks
 from casars.tools import table
-
-
-FIXTURES = Path(__file__).resolve().parents[4] / "libs/casacore/casa-ms/tests/fixtures"
-TRIAL = FIXTURES / "ms_trial"
-
-
-def trial_store(directory, name, *, fixtures=TRIAL):
-    with tarfile.open(fixtures / f"{name}.tgz") as archive:
-        options = {"filter": "data"} if sys.version_info >= (3, 12) else {}
-        archive.extractall(directory, **options)
-    return directory / name
+from _ms_fixtures import (
+    FIXTURES,
+    TRIAL,
+    put_zarr_metadata,
+    trial_store,
+    uncompressed_trial_msv4,
+    write_labels,
+    write_raw_coordinate,
+    zarr_metadata,
+)
 
 
 def plain_summary(path, **selection):
@@ -110,21 +107,6 @@ def test_plain_msexplore_preserves_msv2_native_state_ids(tmp_path):
     groups = [item for item in summary["scans"] if item["scan_number"] == scan]
     assert {state for item in groups for state in item["state_ids"]} == {native_state, duplicate}
     assert {intent for item in groups for intent in item["scan_intents"]} == {cells["OBS_MODE"]}
-
-
-def uncompressed_trial_msv4(tmp_path, *, time_chunk=0):
-    source = trial_store(tmp_path, "ms_trial.ps.zarr")
-    path = tmp_path / "trial.ps.zarr"
-    result = tasks.msconvert(
-        vis=source,
-        outputvis=path,
-        outformat="msv4",
-        withpointing=False,
-        codec="none",
-        chunks=[time_chunk, 0, 0, 0],
-    )
-    assert result.successful, result.describe()
-    return path
 
 
 def test_plain_msexplore_counts_sparse_msv4_acquisitions(tmp_path):
@@ -718,30 +700,6 @@ def test_msexplore_skips_weight_chunks_outside_the_selected_scan(tmp_path):
     assert {scan["scan_number"] for scan in selected["scans"]} == {1}
     with pytest.raises(tasks.TaskExecutionError, match="decoded chunk is 3, expected 1280"):
         plain_summary(path, selectdata=True, scan="3")
-
-
-def zarr_metadata(node):
-    return json.loads((node / "zarr.json").read_text())
-
-
-def put_zarr_metadata(node, metadata):
-    (node / "zarr.json").write_text(json.dumps(metadata))
-
-
-def write_raw_coordinate(node, layout, data):
-    assert layout["codecs"][0]["name"] == "bytes"
-    layout["codecs"] = layout["codecs"][:1]
-    put_zarr_metadata(node, layout)
-    (node / "c/0").write_bytes(data)
-
-
-def write_labels(node, labels):
-    layout = zarr_metadata(node)
-    assert layout["shape"] == layout["chunk_grid"]["configuration"]["chunk_shape"] == [len(labels)]
-    encoded = [label.encode("utf-32-le") for label in labels]
-    width = max(map(len, encoded))
-    layout["data_type"]["configuration"]["length_bytes"] = width
-    write_raw_coordinate(node, layout, b"".join(label.ljust(width, b"\x00") for label in encoded))
 
 
 def name_source(fields, name):

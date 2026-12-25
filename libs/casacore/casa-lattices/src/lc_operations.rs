@@ -62,6 +62,15 @@ impl LCRegion for LCComplement {
     }
 }
 
+/// Exclusive upper bound on each axis.
+fn ends(region: &dyn LCRegion) -> impl Iterator<Item = usize> {
+    region
+        .bounding_box_start()
+        .into_iter()
+        .zip(region.bounding_box_shape())
+        .map(|(start, size)| start + size)
+}
+
 /// Intersection (AND) of two regions.
 ///
 /// Corresponds to C++ `LCIntersection`.
@@ -90,57 +99,20 @@ impl LCRegion for LCIntersection {
     }
 
     fn bounding_box_start(&self) -> Vec<usize> {
-        let a_start = self.a.bounding_box_start();
-        let b_start = self.b.bounding_box_start();
-        a_start
-            .iter()
-            .zip(b_start.iter())
-            .map(|(&a, &b)| a.max(b))
+        self.a
+            .bounding_box_start()
+            .into_iter()
+            .zip(self.b.bounding_box_start())
+            .map(|(a, b)| a.max(b))
             .collect()
     }
 
     fn bounding_box_shape(&self) -> Vec<usize> {
-        let start = self.bounding_box_start();
-        let a_end: Vec<usize> = self
-            .a
-            .bounding_box_start()
-            .iter()
-            .zip(self.a.bounding_box_shape().iter())
-            .map(|(&s, &l)| s + l)
-            .collect();
-        let b_end: Vec<usize> = self
-            .b
-            .bounding_box_start()
-            .iter()
-            .zip(self.b.bounding_box_shape().iter())
-            .map(|(&s, &l)| s + l)
-            .collect();
-        start
-            .iter()
-            .zip(a_end.iter())
-            .zip(b_end.iter())
-            .map(|((&s, &ae), &be)| {
-                let end = ae.min(be);
-                end.saturating_sub(s)
-            })
+        self.bounding_box_start()
+            .into_iter()
+            .zip(ends(&*self.a).zip(ends(&*self.b)))
+            .map(|(start, (a, b))| a.min(b).saturating_sub(start))
             .collect()
-    }
-
-    fn get_mask(&self) -> ArrayD<bool> {
-        let bb_shape = self.bounding_box_shape();
-        let bb_start = self.bounding_box_start();
-        let mut mask = ArrayD::from_elem(IxDyn(&bb_shape), false);
-
-        for (idx, val) in mask.indexed_iter_mut() {
-            let pos: Vec<usize> = idx
-                .slice()
-                .iter()
-                .zip(bb_start.iter())
-                .map(|(&i, &s)| i + s)
-                .collect();
-            *val = self.a.contains(&pos) && self.b.contains(&pos);
-        }
-        mask
     }
 
     fn contains(&self, position: &[usize]) -> bool {
@@ -176,54 +148,20 @@ impl LCRegion for LCUnion {
     }
 
     fn bounding_box_start(&self) -> Vec<usize> {
-        let a_start = self.a.bounding_box_start();
-        let b_start = self.b.bounding_box_start();
-        a_start
-            .iter()
-            .zip(b_start.iter())
-            .map(|(&a, &b)| a.min(b))
+        self.a
+            .bounding_box_start()
+            .into_iter()
+            .zip(self.b.bounding_box_start())
+            .map(|(a, b)| a.min(b))
             .collect()
     }
 
     fn bounding_box_shape(&self) -> Vec<usize> {
-        let start = self.bounding_box_start();
-        let a_end: Vec<usize> = self
-            .a
-            .bounding_box_start()
-            .iter()
-            .zip(self.a.bounding_box_shape().iter())
-            .map(|(&s, &l)| s + l)
-            .collect();
-        let b_end: Vec<usize> = self
-            .b
-            .bounding_box_start()
-            .iter()
-            .zip(self.b.bounding_box_shape().iter())
-            .map(|(&s, &l)| s + l)
-            .collect();
-        start
-            .iter()
-            .zip(a_end.iter())
-            .zip(b_end.iter())
-            .map(|((&s, &ae), &be)| ae.max(be) - s)
+        self.bounding_box_start()
+            .into_iter()
+            .zip(ends(&*self.a).zip(ends(&*self.b)))
+            .map(|(start, (a, b))| a.max(b) - start)
             .collect()
-    }
-
-    fn get_mask(&self) -> ArrayD<bool> {
-        let bb_shape = self.bounding_box_shape();
-        let bb_start = self.bounding_box_start();
-        let mut mask = ArrayD::from_elem(IxDyn(&bb_shape), false);
-
-        for (idx, val) in mask.indexed_iter_mut() {
-            let pos: Vec<usize> = idx
-                .slice()
-                .iter()
-                .zip(bb_start.iter())
-                .map(|(&i, &s)| i + s)
-                .collect();
-            *val = self.a.contains(&pos) || self.b.contains(&pos);
-        }
-        mask
     }
 
     fn contains(&self, position: &[usize]) -> bool {
@@ -266,23 +204,6 @@ impl LCRegion for LCDifference {
         self.a.bounding_box_shape()
     }
 
-    fn get_mask(&self) -> ArrayD<bool> {
-        let bb_shape = self.bounding_box_shape();
-        let bb_start = self.bounding_box_start();
-        let mut mask = ArrayD::from_elem(IxDyn(&bb_shape), false);
-
-        for (idx, val) in mask.indexed_iter_mut() {
-            let pos: Vec<usize> = idx
-                .slice()
-                .iter()
-                .zip(bb_start.iter())
-                .map(|(&i, &s)| i + s)
-                .collect();
-            *val = self.a.contains(&pos) && !self.b.contains(&pos);
-        }
-        mask
-    }
-
     fn contains(&self, position: &[usize]) -> bool {
         self.a.contains(position) && !self.b.contains(position)
     }
@@ -314,51 +235,47 @@ mod tests {
     }
 
     #[test]
-    fn intersection() {
-        let a = make_box(vec![1, 1], vec![6, 6]);
-        let b = make_box(vec![4, 4], vec![8, 8]);
-        let region = LCIntersection::new(a, b);
-        assert!(region.contains(&[5, 5])); // in both
-        assert!(!region.contains(&[2, 2])); // only in a
-        assert!(!region.contains(&[7, 7])); // only in b
-        assert_eq!(region.bounding_box_start(), vec![4, 4]);
-        assert_eq!(region.bounding_box_shape(), vec![3, 3]);
+    fn set_masks_use_parent_coordinates_and_inclusive_edges() {
+        let a = || make_box(vec![2, 3], vec![4, 4]);
+        let b = || make_box(vec![3, 4], vec![5, 5]);
+        let overlap = LCIntersection::new(a(), b());
+        assert_eq!(overlap.bounding_box_start(), [3, 4]);
+        assert_eq!(
+            overlap.get_mask(),
+            ndarray::array![[true], [true]].into_dyn()
+        );
+        assert!(!overlap.contains(&[2, 3]));
+        assert!(!overlap.contains(&[5, 5]));
 
-        let mask = region.get_mask();
-        assert_eq!(mask.shape(), &[3, 3]);
-        assert!(mask[[0, 0]]);
-        assert!(mask[[2, 2]]);
+        let union = LCUnion::new(a(), b());
+        assert_eq!(union.bounding_box_start(), [2, 3]);
+        assert_eq!(
+            union.get_mask(),
+            ndarray::array![
+                [true, true, false],
+                [true, true, true],
+                [true, true, true],
+                [false, true, true],
+            ]
+            .into_dyn()
+        );
+
+        let difference = LCDifference::new(a(), b());
+        assert_eq!(difference.bounding_box_start(), [2, 3]);
+        assert_eq!(
+            difference.get_mask(),
+            ndarray::array![[true, true], [true, false], [true, false]].into_dyn()
+        );
     }
 
     #[test]
-    fn union() {
-        let a = make_box(vec![0, 0], vec![3, 3]);
-        let b = make_box(vec![6, 6], vec![9, 9]);
-        let region = LCUnion::new(a, b);
-        assert!(region.contains(&[1, 1]));
-        assert!(region.contains(&[7, 7]));
-        assert!(!region.contains(&[5, 5]));
-        assert_eq!(region.bounding_box_start(), vec![0, 0]);
-        assert_eq!(region.bounding_box_shape(), vec![10, 10]);
-
-        let mask = region.get_mask();
-        assert!(mask[[0, 0]]);
-        assert!(mask[[7, 7]]);
-        assert!(!mask[[5, 5]]);
-    }
-
-    #[test]
-    fn difference() {
-        let a = make_box(vec![0, 0], vec![6, 6]);
-        let b = make_box(vec![3, 3], vec![6, 6]);
-        let region = LCDifference::new(a, b);
-        assert!(region.contains(&[1, 1])); // in a, not in b
-        assert!(!region.contains(&[4, 4])); // in both
-        assert_eq!(region.bounding_box_start(), vec![0, 0]);
-        assert_eq!(region.bounding_box_shape(), vec![7, 7]);
-
-        let mask = region.get_mask();
-        assert!(mask[[1, 1]]);
-        assert!(!mask[[4, 4]]);
+    fn disjoint_intersection_keeps_the_overlapping_axis() {
+        let region = LCIntersection::new(
+            make_box(vec![2, 3], vec![4, 4]),
+            make_box(vec![7, 3], vec![8, 4]),
+        );
+        let region: &dyn LCRegion = &region;
+        assert_eq!(region.bounding_box_start(), [7, 3]);
+        assert_eq!(region.get_mask().shape(), &[0, 2]);
     }
 }

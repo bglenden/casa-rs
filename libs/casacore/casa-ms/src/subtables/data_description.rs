@@ -8,9 +8,8 @@
 use casa_core::ScalarValue;
 use casa_tables::Table;
 
-use crate::column_def::ColumnDef;
 use crate::error::MsResult;
-use crate::schema::{self, SubtableId};
+use crate::schema::SubtableId;
 use crate::subtables::{SubTable, get_bool, get_i32, set_scalar};
 
 /// Read-only typed wrapper for the DATA_DESCRIPTION subtable.
@@ -48,12 +47,6 @@ impl<'a> MsDataDescription<'a> {
 impl SubTable for MsDataDescription<'_> {
     fn id() -> SubtableId {
         SubtableId::DataDescription
-    }
-    fn required_columns() -> &'static [ColumnDef] {
-        schema::data_description::REQUIRED_COLUMNS
-    }
-    fn optional_columns() -> &'static [ColumnDef] {
-        schema::data_description::OPTIONAL_COLUMNS
     }
     fn table(&self) -> &Table {
         self.table
@@ -101,12 +94,6 @@ impl SubTable for MsDataDescriptionMut<'_> {
     fn id() -> SubtableId {
         SubtableId::DataDescription
     }
-    fn required_columns() -> &'static [ColumnDef] {
-        schema::data_description::REQUIRED_COLUMNS
-    }
-    fn optional_columns() -> &'static [ColumnDef] {
-        schema::data_description::OPTIONAL_COLUMNS
-    }
     fn table(&self) -> &Table {
         self.table
     }
@@ -116,6 +103,7 @@ impl SubTable for MsDataDescriptionMut<'_> {
 mod tests {
     use super::*;
     use crate::column_def::build_table_schema;
+    use crate::schema;
     use casa_core::{RecordField, RecordValue, ScalarValue, Value};
 
     #[test]

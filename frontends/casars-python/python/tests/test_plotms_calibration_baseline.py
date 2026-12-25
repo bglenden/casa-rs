@@ -7,10 +7,10 @@ from matplotlib.colors import to_hex
 import pytest
 
 from casars import tasks
+from _ms_fixtures import trial_store
 from casars.tasks import _plotms_plot
 from casars.tools import table
 
-from test_msexplore_formats import trial_store
 
 
 def _expected_baseline_id(n_ants: int, a1: int, a2: int) -> int:

@@ -10,9 +10,8 @@ use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_tables::{Table, TableError};
 use ndarray::ArrayD;
 
-use crate::column_def::ColumnDef;
 use crate::error::{MsError, MsResult};
-use crate::schema::{self, SubtableId};
+use crate::schema::SubtableId;
 use crate::subtables::{
     SubTable, get_array, get_bool, get_f64, get_string, has_column, set_array, set_scalar,
 };
@@ -138,12 +137,6 @@ impl<'a> MsAntenna<'a> {
 impl SubTable for MsAntenna<'_> {
     fn id() -> SubtableId {
         SubtableId::Antenna
-    }
-    fn required_columns() -> &'static [ColumnDef] {
-        schema::antenna::REQUIRED_COLUMNS
-    }
-    fn optional_columns() -> &'static [ColumnDef] {
-        schema::antenna::OPTIONAL_COLUMNS
     }
     fn table(&self) -> &Table {
         self.table
@@ -300,12 +293,6 @@ impl SubTable for MsAntennaMut<'_> {
     fn id() -> SubtableId {
         SubtableId::Antenna
     }
-    fn required_columns() -> &'static [ColumnDef] {
-        schema::antenna::REQUIRED_COLUMNS
-    }
-    fn optional_columns() -> &'static [ColumnDef] {
-        schema::antenna::OPTIONAL_COLUMNS
-    }
     fn table(&self) -> &Table {
         self.table
     }
@@ -352,6 +339,7 @@ fn optional_i32(table: &Table, row: usize, col: &str) -> MsResult<Option<i32>> {
 mod tests {
     use super::*;
     use crate::column_def::build_table_schema;
+    use crate::schema;
 
     fn make_antenna_table() -> Table {
         let schema = build_table_schema(schema::antenna::REQUIRED_COLUMNS).expect("valid schema");

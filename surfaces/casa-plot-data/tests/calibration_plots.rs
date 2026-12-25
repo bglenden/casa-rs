@@ -11,10 +11,10 @@ use std::process::Command;
 
 use casa_core::{ArrayValue, Complex32, RecordField, RecordValue, ScalarValue, Value};
 use casa_ms::MsSelection;
-use casa_plot_data::{
+use casa_plot_data::calibration::plots::{
     CalibrationPlotPreset, CalibrationPlotRequest, build_calibration_plot_payload,
 };
-use casa_plot_data::{MsAxis, MsPlotPayload};
+use casa_plot_data::msexplore::{MsAxis, MsPlotPayload};
 use casa_tables::{ColumnSchema, Table, TableInfo, TableOptions, TableSchema};
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 use tempfile::tempdir;

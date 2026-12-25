@@ -153,33 +153,68 @@ fn validate_missing_subtable() {
 
 #[test]
 fn typed_subtable_accessors() {
-    let ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
-    assert_eq!(ms.antenna().unwrap().row_count(), 0);
-    assert_eq!(ms.data_description().unwrap().row_count(), 0);
-    assert_eq!(ms.feed().unwrap().row_count(), 0);
-    assert_eq!(ms.field().unwrap().row_count(), 0);
-    assert_eq!(ms.flag_cmd().unwrap().row_count(), 0);
-    assert_eq!(ms.history().unwrap().row_count(), 0);
-    assert_eq!(ms.observation().unwrap().row_count(), 0);
-    assert_eq!(ms.pointing().unwrap().row_count(), 0);
-    assert_eq!(ms.spectral_window().unwrap().row_count(), 0);
-    assert_eq!(ms.polarization().unwrap().row_count(), 0);
-    assert_eq!(ms.processor().unwrap().row_count(), 0);
-    assert_eq!(ms.state().unwrap().row_count(), 0);
-}
+    use crate::column_def::build_table_schema;
 
-#[test]
-fn optional_subtable_accessors() {
     let mut builder = MeasurementSetBuilder::new();
-    for id in SubtableId::ALL_OPTIONAL {
-        builder = builder.with_optional_subtable(*id);
+    for &id in SubtableId::ALL_OPTIONAL {
+        builder = builder.with_optional_subtable(id);
     }
-    let ms = MeasurementSet::create_memory(builder).unwrap();
-    assert_eq!(ms.doppler().unwrap().row_count(), 0);
-    assert_eq!(ms.freq_offset().unwrap().row_count(), 0);
-    assert_eq!(ms.source().unwrap().row_count(), 0);
-    assert_eq!(ms.syscal().unwrap().row_count(), 0);
-    assert_eq!(ms.weather().unwrap().row_count(), 0);
+    let mut ms = MeasurementSet::create_memory(builder).unwrap();
+
+    fn verify<S: SubTable>(
+        wrapper: &S,
+        id: SubtableId,
+        expected: *const Table,
+        required: &[ColumnDef],
+        optional: &[ColumnDef],
+    ) {
+        assert_eq!(S::id(), id);
+        assert!(
+            std::ptr::eq(wrapper.table(), expected),
+            "wrong table for {id}"
+        );
+        assert_eq!(
+            build_table_schema(S::required_columns()).unwrap(),
+            build_table_schema(required).unwrap()
+        );
+        assert_eq!(
+            build_table_schema(S::optional_columns()).unwrap(),
+            build_table_schema(optional).unwrap()
+        );
+    }
+    macro_rules! check {
+        ($id:ident, $read:ident, $write:ident) => {{
+            let id = SubtableId::$id;
+            let expected = std::ptr::from_ref(ms.subtable(id).unwrap());
+            let required = crate::schema::$read::REQUIRED_COLUMNS;
+            let optional = crate::schema::$read::OPTIONAL_COLUMNS;
+            let view = ms.$read().unwrap();
+            assert_eq!(view.row_count(), 0);
+            verify(&view, id, expected, required, optional);
+            verify(&ms.$write().unwrap(), id, expected, required, optional);
+            ms.subtables.remove(&id).unwrap();
+            assert!(matches!(ms.$read(), Err(MsError::MissingSubtable(name)) if name == id.name()));
+            assert!(matches!(ms.$write(), Err(MsError::MissingSubtable(name)) if name == id.name()));
+        }};
+    }
+    check!(Antenna, antenna, antenna_mut);
+    check!(Field, field, field_mut);
+    check!(SpectralWindow, spectral_window, spectral_window_mut);
+    check!(Polarization, polarization, polarization_mut);
+    check!(DataDescription, data_description, data_description_mut);
+    check!(Feed, feed, feed_mut);
+    check!(FlagCmd, flag_cmd, flag_cmd_mut);
+    check!(History, history, history_mut);
+    check!(Observation, observation, observation_mut);
+    check!(Pointing, pointing, pointing_mut);
+    check!(Processor, processor, processor_mut);
+    check!(State, state, state_mut);
+    check!(Doppler, doppler, doppler_mut);
+    check!(FreqOffset, freq_offset, freq_offset_mut);
+    check!(Source, source, source_mut);
+    check!(SysCal, syscal, syscal_mut);
+    check!(Weather, weather, weather_mut);
+    assert!(ms.subtable_ids().is_empty());
 }
 
 #[test]

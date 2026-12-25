@@ -9,7 +9,7 @@ use crate::{TaskFailure, TaskInvocation};
 use super::axis::SampleCoordinates;
 use super::selection::Selection;
 use super::table_data::CalibrationTable;
-use casa_plot_data::MsAverageSpec;
+use casa_plot_data::msexplore::MsAverageSpec;
 
 pub(in crate::ms::msexplore) fn options(
     task: &TaskInvocation<'_>,

@@ -15,10 +15,10 @@ use casa_mstransform::WeightKind;
 use ndarray::Ix2;
 use rayon::prelude::*;
 
+use super::ScatterLayout;
 use super::plotms_columns;
 use super::plotms_ordinates::channel_visibility_mean;
 use super::plotms_row_axes;
-use super::raw_output::RawScatterOutput;
 use super::raw_stream_helpers::{
     MetaBlock, MetaCols, MultiSeriesChunk, PanelKey, RawMode, RowUvw, SeriesCache, Shape,
     avg_derived_packed, avg_single_packed, block_columns, build_shapes_and_runs, classify,
@@ -1282,8 +1282,7 @@ pub(super) fn stream(
                 .unwrap_or("Requested plot")
         ));
     }
-    let mut layout = RawScatterOutput {
-        spec: plot,
+    let mut layout = ScatterLayout::Raw {
         metadata_axes: matches!(
             mode,
             RawMode::UvPlane { .. } | RawMode::MetadataBuffer { .. }
@@ -1293,11 +1292,9 @@ pub(super) fn stream(
         x_column: input.x_data_column.unwrap_or(plot.data_column),
         secondary_column: plot.data_column,
         paged_iteration: true,
-        contributing_rows: total_rows,
-        contributing_points: total_points,
-        row_sampling_summary: String::new(),
+        row_sampling_summary: "",
     }
-    .finish(out_panels)?;
+    .build(plot, out_panels, total_rows, total_points)?;
     apply_page_header_lines(&mut layout, plotms_page_headers::lines(ms, spec, input));
     Ok(Some(PlotMsFigureData {
         layout,

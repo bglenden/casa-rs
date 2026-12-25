@@ -3,30 +3,28 @@
 mod ms_plots_support;
 
 use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use casa_ms::{MeasurementSet, MeasurementSetSummaryOptions};
-use casa_plot_data::{
-    MeasurementSetPlotKind, MeasurementSetPlotPayload,
-    build_measurement_set_plot_payload_from_summary, build_measurement_set_visibility_plot_payload,
+use casa_ms::{ListObsOptions, ListObsSummary, MeasurementSet};
+use casa_plot_data::plot::{
+    ListObsPlotKind, ListObsPlotPayload, build_listobs_plot_payload_from_summary,
+    build_listobs_visibility_plot_payload,
 };
 use ms_plots_support::{
-    StreamedPlotCase, assert_streamed_plotms_case, prepare_derived_fixture_ms, unpack_fixture_ms,
+    DEFAULT_COLUMNS, StreamedPlotCase, assert_streamed_plotms_case, prepare_derived_fixture_ms,
+    unpack_fixture_ms,
 };
 use tempfile::tempdir;
 
 #[test]
 fn antenna_plot_uses_offset_coordinates_for_real_alma_fixture() {
     let (_temp, ms_path) = unpack_fixture_ms("mssel_test_small.ms.tgz");
-    let summary = MeasurementSet::open(&ms_path)
-        .expect("open MS")
-        .summary()
-        .expect("summary");
+    let ms = MeasurementSet::open(&ms_path).expect("open MS");
+    let summary = ListObsSummary::from_ms(&ms).expect("summary");
 
-    let spec = MeasurementSetPlotKind::AntennaLayout.default_spec();
-    let payload =
-        build_measurement_set_plot_payload_from_summary(&summary, &spec).expect("plot payload");
-    let MeasurementSetPlotPayload::AntennaLayout(payload) = payload else {
+    let spec = ListObsPlotKind::AntennaLayout.default_spec();
+    let payload = build_listobs_plot_payload_from_summary(&summary, &spec).expect("plot payload");
+    let ListObsPlotPayload::AntennaLayout(payload) = payload else {
         panic!("expected antenna layout payload");
     };
 
@@ -44,10 +42,10 @@ fn antenna_plot_uses_offset_coordinates_for_real_alma_fixture() {
 fn curated_visibility_plots_build_stable_payloads_from_real_fixture() {
     let (_temp, ms_path) = unpack_fixture_ms("mssel_test_small_multifield_spw.ms.tgz");
     let ms = MeasurementSet::open(&ms_path).expect("open MS");
-    let options = MeasurementSetSummaryOptions {
+    let options = ListObsOptions {
         field: Some("NGC4826-F3".to_string()),
         spw: Some("5".to_string()),
-        ..MeasurementSetSummaryOptions::default()
+        ..ListObsOptions::default()
     };
 
     // CASA 6.7.6.14 table reader, MAIN row 4770 in field 5 / SPW 5.
@@ -56,7 +54,7 @@ fn curated_visibility_plots_build_stable_payloads_from_real_fixture() {
     let amplitude = 0.659_141_245_157;
     let cases = [
         (
-            MeasurementSetPlotKind::AmplitudeVsTime,
+            ListObsPlotKind::AmplitudeVsTime,
             "Time (MJD seconds)",
             "Amplitude",
             None,
@@ -65,7 +63,7 @@ fn curated_visibility_plots_build_stable_payloads_from_real_fixture() {
             (time, amplitude),
         ),
         (
-            MeasurementSetPlotKind::PhaseVsTime,
+            ListObsPlotKind::PhaseVsTime,
             "Time (MJD seconds)",
             "Phase (deg)",
             Some((-180.0, 180.0)),
@@ -74,7 +72,7 @@ fn curated_visibility_plots_build_stable_payloads_from_real_fixture() {
             (time, -26.756_903_568_173),
         ),
         (
-            MeasurementSetPlotKind::AmplitudeVsUvDistance,
+            ListObsPlotKind::AmplitudeVsUvDistance,
             "UV Distance (m)",
             "Amplitude",
             None,
@@ -86,9 +84,9 @@ fn curated_visibility_plots_build_stable_payloads_from_real_fixture() {
 
     for (kind, x_label, y_label, fixed_y_bounds, color_group, expected_label, (x, y)) in cases {
         let spec = kind.default_spec();
-        let payload = build_measurement_set_visibility_plot_payload(&ms, &options, &spec)
+        let payload = build_listobs_visibility_plot_payload(&ms, &options, &spec)
             .expect("visibility plot payload");
-        let MeasurementSetPlotPayload::VisibilityScatter(payload) = payload else {
+        let ListObsPlotPayload::VisibilityScatter(payload) = payload else {
             panic!("expected visibility scatter payload");
         };
 
@@ -191,19 +189,8 @@ fn tied_windows_share_correlation_panels_after_spectral_averaging() {
         max_plot_points: 1000,
         plots: vec![plot],
     };
-    let columns = PlotMsColumnSelection {
-        x: None,
-        secondary_y: None,
-        additional_y: &[],
-        weights: [None; 3],
-        raw_symbols: None,
-        pointing: None,
-        phasecenter: None,
-        extended_derived: false,
-        implicit_derived_model: false,
-    };
     let (payload, _) =
-        build_uncalibrated_plotms_payload(&ms, &spec, columns, false, None, false).unwrap();
+        build_uncalibrated_plotms_payload(&ms, &spec, DEFAULT_COLUMNS, false, None, false).unwrap();
     let MsPlotPayload::ScatterGrid(grid) = payload else {
         panic!("expected iterated grid")
     };
@@ -282,6 +269,7 @@ fn calibrated_channels_follow_iterator_then_channel_then_correlation() {
     assert_eq!(scatter.series.len(), 1);
     let series = &scatter.series[0];
     assert_eq!(series.points.len(), 1920);
+    assert_eq!(series.provenance.len(), series.points.len());
     for (i, point) in series.provenance.iter().enumerate() {
         assert_eq!(
             (point.row, point.chan_start, point.corr),
@@ -319,19 +307,8 @@ fn mixed_uvw_time_and_channel_average_keeps_one_geometric_pair_per_baseline() {
         max_plot_points: 100000,
         plots: vec![plot],
     };
-    let columns = PlotMsColumnSelection {
-        x: None,
-        secondary_y: None,
-        additional_y: &[],
-        weights: [None; 3],
-        raw_symbols: None,
-        pointing: None,
-        phasecenter: None,
-        extended_derived: false,
-        implicit_derived_model: false,
-    };
     let (payload, _) =
-        build_uncalibrated_plotms_payload(&ms, &spec, columns, false, None, false).unwrap();
+        build_uncalibrated_plotms_payload(&ms, &spec, DEFAULT_COLUMNS, false, None, false).unwrap();
     let MsPlotPayload::Scatter(plot) = payload else {
         panic!("expected scatter")
     };
@@ -368,7 +345,7 @@ fn mixed_uvw_time_and_channel_average_keeps_one_geometric_pair_per_baseline() {
 fn streamed_spectra_keep_observations_and_every_selected_point() {
     use casa_core::{ScalarValue, Value};
     use casa_ms::{MeasurementSetSummaryOutputFormat, MsSelection};
-    use casa_plot_data::{PlotLayerData, msexplore::*};
+    use casa_plot_data::{PlotArrayDtype, PlotLayerData, msexplore::*};
     use casa_tables::{Table, TableOptions};
     let (temp, path) = unpack_fixture_ms("ms_trial/ms_trial.ms.tgz");
     // Two identical spectra in each of two observations. Even an interval
@@ -407,19 +384,8 @@ fn streamed_spectra_keep_observations_and_every_selected_point() {
         max_plot_points: usize::MAX,
         plots: vec![plot],
     };
-    let columns = || PlotMsColumnSelection {
-        x: None,
-        secondary_y: None,
-        additional_y: &[],
-        weights: [None; 3],
-        raw_symbols: None,
-        pointing: None,
-        phasecenter: None,
-        extended_derived: false,
-        implicit_derived_model: false,
-    };
     let (inline, _) =
-        build_uncalibrated_plotms_payload(&ms, &spec, columns(), false, None, false).unwrap();
+        build_uncalibrated_plotms_payload(&ms, &spec, DEFAULT_COLUMNS, false, None, false).unwrap();
     let MsPlotPayload::ScatterGrid(grid) = inline else {
         panic!("missing spectral panels")
     };
@@ -427,9 +393,16 @@ fn streamed_spectra_keep_observations_and_every_selected_point() {
     assert_eq!(points.len(), 12);
     let dest = temp.path().join("coordinates");
     File::create(&dest).unwrap();
-    let figure =
-        build_uncalibrated_plotms_figure(&ms, &spec, columns(), false, None, false, Some(&dest))
-            .unwrap();
+    let figure = build_uncalibrated_plotms_figure(
+        &ms,
+        &spec,
+        DEFAULT_COLUMNS,
+        false,
+        None,
+        false,
+        Some(&dest),
+    )
+    .unwrap();
     let [panel] = figure.spectra.as_slice() else {
         panic!("missing panel spectra")
     };
@@ -437,23 +410,18 @@ fn streamed_spectra_keep_observations_and_every_selected_point() {
         panic!("missing binary coordinates")
     };
     assert_eq!((x.offset_bytes, y.offset_bytes), (0, 8));
-    assert_eq!(x.strides_bytes, [16]);
-    assert_eq!(y.strides_bytes, [16]);
-    assert_eq!(x.shape, [12]);
-    assert_eq!(y.shape, [12]);
+    for axis in [x, y] {
+        assert_eq!(axis.dtype, PlotArrayDtype::F64Le);
+        assert_eq!(axis.strides_bytes, [16]);
+        assert_eq!(axis.shape, [12]);
+    }
     let bytes = std::fs::read(dest).unwrap();
-    let (pairs, remainder) = bytes.as_chunks::<16>();
-    assert!(remainder.is_empty());
-    let streamed = pairs
-        .iter()
-        .map(|p| {
-            (
-                f64::from_le_bytes(p[..8].try_into().unwrap()),
-                f64::from_le_bytes(p[8..].try_into().unwrap()),
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(streamed, *points);
+    assert_eq!(bytes.len(), 16 * points.len());
+    for (pair, &(x, y)) in bytes.as_chunks::<16>().0.iter().zip(points) {
+        assert!(x.is_finite() && y.is_finite());
+        assert_eq!(pair[..8], x.to_le_bytes());
+        assert_eq!(pair[8..], y.to_le_bytes());
+    }
 }
 
 #[test]
@@ -573,53 +541,6 @@ fn streamed_figures_match_inline_averaged_scatter_across_axes_and_colors() {
     }
 }
 
-struct DerivedStreamCase<'a> {
-    name: &'a str,
-    data_column: casa_plot_data::msexplore::MsDataColumn,
-    extended_derived: bool,
-    x_axis: casa_plot_data::msexplore::MsAxis,
-    y_axis: casa_plot_data::msexplore::MsAxis,
-    avgtime: Option<f64>,
-    avgchannel: Option<usize>,
-    avgbaseline: bool,
-    color_by: casa_plot_data::msexplore::MsColorAxis,
-    corr: Option<&'a str>,
-    iteraxis: Option<casa_plot_data::msexplore::MsIterationAxis>,
-    clock_labels: bool,
-    x_scale: f64,
-}
-
-fn assert_derived_stream_case(
-    ms: &MeasurementSet,
-    path: &Path,
-    temp_dir: &Path,
-    case: DerivedStreamCase<'_>,
-) {
-    assert_streamed_plotms_case(
-        ms,
-        path,
-        temp_dir,
-        StreamedPlotCase {
-            name: case.name,
-            data_column: case.data_column,
-            extended_derived: case.extended_derived,
-            x_axis: case.x_axis,
-            y_axis: case.y_axis,
-            avgtime: case.avgtime,
-            avgchannel: case.avgchannel,
-            avgbaseline: case.avgbaseline,
-            color_by: case.color_by,
-            corr: case.corr,
-            iteraxis: case.iteraxis,
-            clock_labels: case.clock_labels,
-            x_scale: case.x_scale,
-            tol: 1e-11,
-            check_stream_bounds: true,
-            ..Default::default()
-        },
-    );
-}
-
 #[test]
 fn streamed_derived_data_and_c64_columns_match_inline() {
     use casa_plot_data::msexplore::*;
@@ -631,180 +552,139 @@ fn streamed_derived_data_and_c64_columns_match_inline() {
     let ms_data = MeasurementSet::open(&data_only_path).unwrap();
     let ms_c64 = MeasurementSet::open(&c64_path).unwrap();
 
-    // 1. DATA + MODEL_DATA (3C75 #40/#41 pattern, including zero-model edge case)
+    // The 3C75 DATA / MODEL_DATA cases include a zero denominator.
     for case in [
-        DerivedStreamCase {
+        StreamedPlotCase {
             name: "ext_data_div_model_uvdist_amp_xx",
             data_column: MsDataColumn::DataDivModel,
             extended_derived: true,
             x_axis: MsAxis::UvDistance,
             y_axis: MsAxis::Amplitude,
             avgtime: Some(30.0),
-            avgchannel: None,
-            avgbaseline: false,
-            color_by: MsColorAxis::None,
             corr: Some("XX"),
-            iteraxis: None,
-            clock_labels: false,
-            x_scale: 1.0,
+            check_stream_bounds: true,
+            ..Default::default()
         },
-        DerivedStreamCase {
+        StreamedPlotCase {
             name: "ext_data_div_model_uvdist_amp_xy",
             data_column: MsDataColumn::DataDivModel,
             extended_derived: true,
             x_axis: MsAxis::UvDistance,
             y_axis: MsAxis::Amplitude,
             avgtime: Some(30.0),
-            avgchannel: None,
-            avgbaseline: false,
-            color_by: MsColorAxis::None,
             corr: Some("XY"),
-            iteraxis: None,
-            clock_labels: false,
-            x_scale: 1.0,
+            check_stream_bounds: true,
+            ..Default::default()
         },
-        DerivedStreamCase {
+        StreamedPlotCase {
             name: "ext_data_div_model_uvdist_phase",
             data_column: MsDataColumn::DataDivModel,
             extended_derived: true,
             x_axis: MsAxis::UvDistance,
             y_axis: MsAxis::Phase,
             avgtime: Some(30.0),
-            avgchannel: None,
-            avgbaseline: false,
             color_by: MsColorAxis::Correlation,
-            corr: None,
-            iteraxis: None,
-            clock_labels: false,
-            x_scale: 1.0,
+            check_stream_bounds: true,
+            ..Default::default()
         },
-        DerivedStreamCase {
+        StreamedPlotCase {
             name: "nonext_data_div_model_uvdist_zero_denom",
             data_column: MsDataColumn::DataDivModel,
             extended_derived: false,
             x_axis: MsAxis::UvDistance,
             y_axis: MsAxis::Amplitude,
             avgtime: Some(30.0),
-            avgchannel: None,
-            avgbaseline: false,
-            color_by: MsColorAxis::None,
             corr: Some("XX"),
-            iteraxis: None,
-            clock_labels: false,
-            x_scale: 1.0,
+            check_stream_bounds: true,
+            ..Default::default()
         },
-        DerivedStreamCase {
+        StreamedPlotCase {
             name: "nonext_data_minus_model_freq_avgbl",
             data_column: MsDataColumn::DataMinusModel,
             extended_derived: false,
             x_axis: MsAxis::Frequency,
             y_axis: MsAxis::Amplitude,
             avgtime: Some(60.0),
-            avgchannel: None,
             avgbaseline: true,
             color_by: MsColorAxis::Correlation,
-            corr: None,
-            iteraxis: None,
-            clock_labels: false,
             x_scale: 1e9,
+            check_stream_bounds: true,
+            ..Default::default()
         },
-        DerivedStreamCase {
+        StreamedPlotCase {
             name: "raw_data_div_model_time_clock_zero_denom",
             data_column: MsDataColumn::DataDivModel,
             extended_derived: false,
             x_axis: MsAxis::Time,
             y_axis: MsAxis::Amplitude,
-            avgtime: None,
-            avgchannel: None,
-            avgbaseline: false,
-            color_by: MsColorAxis::None,
             corr: Some("XX"),
-            iteraxis: None,
             clock_labels: true,
-            x_scale: 1.0,
+            check_stream_bounds: true,
+            ..Default::default()
         },
-        DerivedStreamCase {
+        StreamedPlotCase {
             name: "raw_data_div_model_time_avgchan4_clock",
             data_column: MsDataColumn::DataDivModel,
             extended_derived: false,
             x_axis: MsAxis::Time,
             y_axis: MsAxis::Amplitude,
-            avgtime: None,
             avgchannel: Some(4),
-            avgbaseline: false,
             color_by: MsColorAxis::Field,
-            corr: None,
-            iteraxis: None,
             clock_labels: true,
-            x_scale: 1.0,
+            check_stream_bounds: true,
+            ..Default::default()
         },
-        DerivedStreamCase {
+        StreamedPlotCase {
             name: "raw_data_minus_model_uvwave_real",
             data_column: MsDataColumn::DataMinusModel,
             extended_derived: false,
             x_axis: MsAxis::UvWave,
             y_axis: MsAxis::Real,
-            avgtime: None,
-            avgchannel: None,
-            avgbaseline: false,
-            color_by: MsColorAxis::None,
             corr: Some("XX"),
-            iteraxis: None,
-            clock_labels: false,
-            x_scale: 1.0,
+            check_stream_bounds: true,
+            ..Default::default()
         },
-        DerivedStreamCase {
+        StreamedPlotCase {
             name: "raw_data_minus_model_freq_real_avgchan4",
             data_column: MsDataColumn::DataMinusModel,
             extended_derived: false,
             x_axis: MsAxis::Frequency,
             y_axis: MsAxis::Real,
-            avgtime: None,
             avgchannel: Some(4),
-            avgbaseline: false,
-            color_by: MsColorAxis::None,
             corr: Some("XX"),
-            iteraxis: None,
-            clock_labels: false,
             x_scale: 1e9,
+            check_stream_bounds: true,
+            ..Default::default()
         },
     ] {
-        assert_derived_stream_case(&ms_data, &data_only_path, temp.path(), case);
+        assert_streamed_plotms_case(&ms_data, &data_only_path, temp.path(), case);
     }
 
     for case in [
-        DerivedStreamCase {
+        StreamedPlotCase {
             name: "c64_fallback_ext_data_div_model_uvdist",
             data_column: MsDataColumn::DataDivModel,
             extended_derived: true,
             x_axis: MsAxis::UvDistance,
             y_axis: MsAxis::Amplitude,
             avgtime: Some(30.0),
-            avgchannel: None,
-            avgbaseline: false,
-            color_by: MsColorAxis::None,
             corr: Some("XX"),
-            iteraxis: None,
-            clock_labels: false,
-            x_scale: 1.0,
+            check_stream_bounds: true,
+            ..Default::default()
         },
-        DerivedStreamCase {
+        StreamedPlotCase {
             name: "c64_fallback_raw_data_div_model_time_clock",
             data_column: MsDataColumn::DataDivModel,
             extended_derived: false,
             x_axis: MsAxis::Time,
             y_axis: MsAxis::Amplitude,
-            avgtime: None,
-            avgchannel: None,
-            avgbaseline: false,
-            color_by: MsColorAxis::None,
             corr: Some("XX"),
-            iteraxis: None,
             clock_labels: true,
-            x_scale: 1.0,
+            check_stream_bounds: true,
+            ..Default::default()
         },
     ] {
-        assert_derived_stream_case(&ms_c64, &c64_path, temp.path(), case);
+        assert_streamed_plotms_case(&ms_c64, &c64_path, temp.path(), case);
     }
 }
 
@@ -816,114 +696,86 @@ fn streamed_derived_dual_weight_columns_match_inline() {
     let full_path = prepare_derived_fixture_ms(temp.path(), "full_model.ms", true, false, false);
     let ms_full = MeasurementSet::open(&full_path).unwrap();
 
-    // DATA + CORRECTED_DATA + MODEL_DATA + WEIGHT_SPECTRUM (dual Observed/Calibrated weights!)
     for case in [
-        DerivedStreamCase {
+        StreamedPlotCase {
             name: "dual_weight_ext_data_div_model_uvdist",
             data_column: MsDataColumn::DataDivModel,
             extended_derived: true,
             x_axis: MsAxis::UvDistance,
             y_axis: MsAxis::Amplitude,
             avgtime: Some(30.0),
-            avgchannel: None,
-            avgbaseline: false,
-            color_by: MsColorAxis::None,
             corr: Some("XX"),
-            iteraxis: None,
-            clock_labels: false,
-            x_scale: 1.0,
+            check_stream_bounds: true,
+            ..Default::default()
         },
-        DerivedStreamCase {
+        StreamedPlotCase {
             name: "dual_weight_ext_corrected_div_model_uvdist",
             data_column: MsDataColumn::CorrectedDivModel,
             extended_derived: true,
             x_axis: MsAxis::UvDistance,
             y_axis: MsAxis::Amplitude,
             avgtime: Some(30.0),
-            avgchannel: None,
-            avgbaseline: false,
-            color_by: MsColorAxis::None,
             corr: Some("XX"),
-            iteraxis: None,
-            clock_labels: false,
-            x_scale: 1.0,
+            check_stream_bounds: true,
+            ..Default::default()
         },
-        DerivedStreamCase {
+        StreamedPlotCase {
             name: "dual_weight_ext_residual_uvdist_amp",
             data_column: MsDataColumn::CorrectedMinusModel,
             extended_derived: true,
             x_axis: MsAxis::UvDistance,
             y_axis: MsAxis::Amplitude,
             avgtime: Some(30.0),
-            avgchannel: None,
-            avgbaseline: false,
-            color_by: MsColorAxis::None,
             corr: Some("XX"),
-            iteraxis: None,
-            clock_labels: false,
-            x_scale: 1.0,
+            check_stream_bounds: true,
+            ..Default::default()
         },
-        DerivedStreamCase {
+        StreamedPlotCase {
             name: "dual_weight_ext_data_minus_model_chan_phase",
             data_column: MsDataColumn::DataMinusModel,
             extended_derived: true,
             x_axis: MsAxis::Channel,
             y_axis: MsAxis::Phase,
             avgtime: Some(60.0),
-            avgchannel: None,
-            avgbaseline: false,
             color_by: MsColorAxis::Correlation,
-            corr: None,
-            iteraxis: None,
-            clock_labels: false,
-            x_scale: 1.0,
+            check_stream_bounds: true,
+            ..Default::default()
         },
-        DerivedStreamCase {
+        StreamedPlotCase {
             name: "dual_weight_nonext_residual_uvwave",
             data_column: MsDataColumn::CorrectedMinusModel,
             extended_derived: false,
             x_axis: MsAxis::UvWave,
             y_axis: MsAxis::Amplitude,
             avgtime: Some(30.0),
-            avgchannel: None,
-            avgbaseline: false,
-            color_by: MsColorAxis::None,
             corr: Some("XX"),
-            iteraxis: None,
-            clock_labels: false,
-            x_scale: 1.0,
+            check_stream_bounds: true,
+            ..Default::default()
         },
-        DerivedStreamCase {
+        StreamedPlotCase {
             name: "raw_residual_freq_phase_corr",
             data_column: MsDataColumn::CorrectedMinusModel,
             extended_derived: false,
             x_axis: MsAxis::Frequency,
             y_axis: MsAxis::Phase,
-            avgtime: None,
-            avgchannel: None,
-            avgbaseline: false,
             color_by: MsColorAxis::Correlation,
-            corr: None,
-            iteraxis: None,
-            clock_labels: false,
             x_scale: 1e9,
+            check_stream_bounds: true,
+            ..Default::default()
         },
-        DerivedStreamCase {
+        StreamedPlotCase {
             name: "raw_corrected_div_model_freq_avgchan4_spw",
             data_column: MsDataColumn::CorrectedDivModel,
             extended_derived: false,
             x_axis: MsAxis::Frequency,
             y_axis: MsAxis::Amplitude,
-            avgtime: None,
             avgchannel: Some(4),
-            avgbaseline: false,
-            color_by: MsColorAxis::None,
-            corr: None,
             iteraxis: Some(MsIterationAxis::SpectralWindow),
-            clock_labels: false,
             x_scale: 1e9,
+            check_stream_bounds: true,
+            ..Default::default()
         },
     ] {
-        assert_derived_stream_case(&ms_full, &full_path, temp.path(), case);
+        assert_streamed_plotms_case(&ms_full, &full_path, temp.path(), case);
     }
 }

@@ -4,19 +4,12 @@
 use casa_contracts::{CasaEntry, CasaFloat, CasaKey, CasaValue, ComplexDtype, FloatDtype};
 use casa_imageanalysis::spatial::{ImvalData, ImvalOutcome, ImvalRequest, imval};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::front_end::image_task_front_end;
 use super::task_contract::ImageAnalysisTaskResult;
 use super::task_parse::{image_outcome_success, parse_task_region};
 
-/// The front end of the `imval` binary.
-pub fn imval_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    image_task_front_end("imval", &["imval"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let request = ImvalRequest {
         imagename: task.input_path("imagename")?,
         region: parse_task_region(task, "region")?,

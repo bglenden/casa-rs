@@ -23,7 +23,7 @@ use casa_tables::{Table, TableError, TableOptions};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{
+use crate::msexplore::{
     MsAxis, MsDataColumn, MsLegendPosition, MsPlotPayload, MsPlotPreset, MsPlotSpec,
     MsScatterPlotPayload, MsScatterPointRef, MsScatterSeries, build_msexplore_plot_payload,
 };

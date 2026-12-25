@@ -1,61 +1,31 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use super::*;
+use crate::ms_fixture::synthetic_summary;
 use crate::plot::UvCoveragePlotPayload;
-use casa_core::{RecordField, RecordValue};
-use casa_ms::{
-    AntennaSummary, DataDescriptionSummary, FieldSummary, MeasurementSetInfo, ObservationSummary,
-    PolarizationSummary, SourceSummary, SpectralWindowSummary,
-};
-use casa_ms::{ColumnDef, ColumnKind};
+use casa_core::RecordField;
+use casa_ms::subtable_rows::{complex_array, f32_array, row_from_defs};
 use casa_ms::{MeasurementSetBuilder, OptionalMainColumn, schema};
 use ndarray::ArrayD;
 use num_complex::Complex32;
 use tempfile::tempdir;
 
-fn default_value(col_name: &str) -> Value {
-    let all_cols: Vec<&ColumnDef> = schema::main_table::REQUIRED_COLUMNS
-        .iter()
-        .chain(schema::main_table::OPTIONAL_COLUMNS.iter())
-        .collect();
-    if let Some(c) = all_cols.iter().find(|c| c.name == col_name) {
-        default_value_for_def(c)
-    } else {
-        Value::Scalar(ScalarValue::Int32(0))
+fn add_visibility_row(ms: &mut MeasurementSet, cells: &[(&str, &[f32])]) {
+    let mut row = row_from_defs(
+        schema::main_table::REQUIRED_COLUMNS,
+        &[
+            ("SIGMA", f32_array(&[1.0], vec![1])),
+            ("WEIGHT", f32_array(&[1.0], vec![1])),
+        ],
+    );
+    for &(name, samples) in cells {
+        let values: Vec<_> = samples.iter().copied().map(Complex32::from).collect();
+        row.push(RecordField::new(
+            name,
+            complex_array(&values, vec![1, samples.len()]),
+        ));
     }
-}
-
-fn default_value_for_def(c: &ColumnDef) -> Value {
-    match c.column_kind {
-        ColumnKind::Scalar => match c.data_type {
-            casa_core::PrimitiveType::Int32 => Value::Scalar(ScalarValue::Int32(0)),
-            casa_core::PrimitiveType::Float64 => Value::Scalar(ScalarValue::Float64(0.0)),
-            casa_core::PrimitiveType::Bool => Value::Scalar(ScalarValue::Bool(false)),
-            casa_core::PrimitiveType::String => Value::Scalar(ScalarValue::String(String::new())),
-            _ => Value::Scalar(ScalarValue::Float64(0.0)),
-        },
-        ColumnKind::FixedArray { shape } => {
-            let total: usize = shape.iter().product();
-            Value::Array(ArrayValue::Float64(
-                ArrayD::from_shape_vec(shape.to_vec(), vec![0.0; total]).unwrap(),
-            ))
-        }
-        ColumnKind::VariableArray { ndim } => {
-            let shape: Vec<usize> = vec![1; ndim];
-            let total: usize = shape.iter().product();
-            match c.data_type {
-                casa_core::PrimitiveType::Bool => Value::Array(ArrayValue::Bool(
-                    ArrayD::from_shape_vec(shape, vec![false; total]).unwrap(),
-                )),
-                casa_core::PrimitiveType::Float32 => Value::Array(ArrayValue::Float32(
-                    ArrayD::from_shape_vec(shape, vec![1.0; total]).unwrap(),
-                )),
-                _ => Value::Array(ArrayValue::Float64(
-                    ArrayD::from_shape_vec(shape, vec![0.0; total]).unwrap(),
-                )),
-            }
-        }
-    }
+    ms.main_table_mut().add_row(row).expect("add main row");
 }
 
 fn scatter_point_ref(row: usize) -> MsScatterPointRef {
@@ -123,33 +93,8 @@ fn prepared_selected_data_source_preserves_selected_row_order() {
         MeasurementSetBuilder::new().with_main_column(OptionalMainColumn::Data),
     )
     .expect("create in-memory MS");
-    let schema = ms.main_table().schema().expect("main schema").clone();
-
-    for amplitude in [10.0_f32, 20.0_f32, 30.0_f32] {
-        let data = ArrayValue::Complex32(
-            ArrayD::from_shape_vec(
-                vec![1, 2],
-                vec![
-                    Complex32::new(amplitude, 0.0),
-                    Complex32::new(amplitude + 1.0, 0.0),
-                ],
-            )
-            .expect("data shape"),
-        );
-        let fields = schema
-            .columns()
-            .iter()
-            .map(|column| {
-                if column.name() == "DATA" {
-                    RecordField::new("DATA", Value::Array(data.clone()))
-                } else {
-                    RecordField::new(column.name(), default_value(column.name()))
-                }
-            })
-            .collect::<Vec<_>>();
-        ms.main_table_mut()
-            .add_row(RecordValue::new(fields))
-            .expect("add main row");
+    for amplitude in [10.0, 20.0, 30.0] {
+        add_visibility_row(&mut ms, &[("DATA", &[amplitude, amplitude + 1.0])]);
     }
 
     let source =
@@ -171,26 +116,8 @@ fn paged_array_column_crosses_windows_and_preserves_window_on_spectrum_probe() {
         MeasurementSetBuilder::new().with_main_column(OptionalMainColumn::Data),
     )
     .expect("create in-memory MS");
-    let schema = ms.main_table().schema().expect("main schema").clone();
     for row in 0..2200 {
-        let data = ArrayValue::Complex32(
-            ArrayD::from_shape_vec(vec![1, 1], vec![Complex32::new(row as f32, 0.0)])
-                .expect("data shape"),
-        );
-        let fields = schema
-            .columns()
-            .iter()
-            .map(|column| {
-                if column.name() == "DATA" {
-                    RecordField::new("DATA", Value::Array(data.clone()))
-                } else {
-                    RecordField::new(column.name(), default_value(column.name()))
-                }
-            })
-            .collect::<Vec<_>>();
-        ms.main_table_mut()
-            .add_row(RecordValue::new(fields))
-            .expect("add main row");
+        add_visibility_row(&mut ms, &[("DATA", &[row as f32])]);
     }
 
     let rows: Vec<usize> = (0..2200).collect();
@@ -357,157 +284,6 @@ fn compact_payload_to_budget_downsamples_scatter_payload_and_warns() {
     assert_eq!(compacted.header_lines.len(), 1);
     assert!(compacted.header_lines[0].contains("Downsampled plot"));
     assert!(compacted.summary.contains("Decimated points from 10 to 6"));
-}
-
-fn synthetic_summary() -> ListObsSummary {
-    ListObsSummary {
-        schema_version: 1,
-        options: ListObsOptions::default(),
-        measurement_set: MeasurementSetInfo {
-            path: Some("fixture.ms".to_string()),
-            ms_version: Some(2.0),
-            row_count: 4,
-            observation_count: 1,
-            field_count: 2,
-            spectral_window_count: 2,
-            polarization_count: 1,
-            data_description_count: 2,
-            source_count: 1,
-            antenna_count: 2,
-            antenna_table_count: 2,
-            time_reference: Some("UTC".to_string()),
-            start_mjd_seconds: None,
-            end_mjd_seconds: Some(180.0),
-            total_elapsed_seconds: Some(80.0),
-        },
-        observations: vec![ObservationSummary {
-            observation_id: 0,
-            telescope_name: "VLA".to_string(),
-            observer: "  ".to_string(),
-            project: "Project-42".to_string(),
-            release_date_mjd_seconds: 0.0,
-            start_mjd_seconds: Some(100.0),
-            end_mjd_seconds: Some(180.0),
-        }],
-        scans: vec![],
-        fields: vec![
-            FieldSummary {
-                field_id: 0,
-                name: "FIELD_A".to_string(),
-                code: "".to_string(),
-                source_id: 0,
-                row_count: 2,
-                unflagged_row_count: None,
-                time_mjd_seconds: 100.0,
-                direction_reference: Some("J2000".to_string()),
-                phase_direction_radians: [0.0, 0.0],
-            },
-            FieldSummary {
-                field_id: 1,
-                name: "FIELD_B".to_string(),
-                code: "".to_string(),
-                source_id: 0,
-                row_count: 2,
-                unflagged_row_count: None,
-                time_mjd_seconds: 140.0,
-                direction_reference: Some("J2000".to_string()),
-                phase_direction_radians: [0.1, 0.2],
-            },
-        ],
-        polarization_setups: vec![PolarizationSummary {
-            polarization_id: 0,
-            num_correlations: 2,
-            correlation_types: vec!["XX".to_string(), "YY".to_string()],
-        }],
-        data_descriptions: vec![
-            DataDescriptionSummary {
-                data_description_id: 0,
-                spectral_window_id: 0,
-                polarization_id: 0,
-                flagged: false,
-            },
-            DataDescriptionSummary {
-                data_description_id: 1,
-                spectral_window_id: 1,
-                polarization_id: 0,
-                flagged: false,
-            },
-        ],
-        spectral_windows: vec![
-            SpectralWindowSummary {
-                spectral_window_id: 0,
-                name: "LOW".to_string(),
-                num_channels: 16,
-                frame: Some("TOPO".to_string()),
-                first_channel_frequency_hz: 1.0e9,
-                channel_width_hz: 1.0e6,
-                reference_frequency_hz: 1.0e9,
-                center_frequency_hz: 1.008e9,
-                min_frequency_hz: 0.9995e9,
-                max_frequency_hz: 1.0165e9,
-                total_bandwidth_hz: 16.0e6,
-                baseband_converter_number: None,
-                data_description_ids: vec![0],
-                polarization_ids: vec![0],
-                correlation_types: vec!["XX".to_string(), "YY".to_string()],
-            },
-            SpectralWindowSummary {
-                spectral_window_id: 1,
-                name: "HIGH".to_string(),
-                num_channels: 32,
-                frame: Some("TOPO".to_string()),
-                first_channel_frequency_hz: 1.2e9,
-                channel_width_hz: 5.0e5,
-                reference_frequency_hz: 1.2e9,
-                center_frequency_hz: 1.208e9,
-                min_frequency_hz: 1.19975e9,
-                max_frequency_hz: 1.21625e9,
-                total_bandwidth_hz: 16.0e6,
-                baseband_converter_number: None,
-                data_description_ids: vec![1],
-                polarization_ids: vec![0],
-                correlation_types: vec!["XX".to_string(), "YY".to_string()],
-            },
-        ],
-        sources: vec![SourceSummary {
-            source_id: 0,
-            name: "SOURCE_A".to_string(),
-            code: "".to_string(),
-            spectral_window_id: -1,
-            calibration_group: 0,
-            num_lines: 0,
-            rest_frequency_hz: None,
-            system_velocity_m_s: None,
-            time_mjd_seconds: 100.0,
-            direction_radians: [0.0, 0.0],
-        }],
-        antennas: vec![
-            AntennaSummary {
-                antenna_id: 0,
-                name: "ea01".to_string(),
-                station: "A01".to_string(),
-                antenna_type: "GROUND-BASED".to_string(),
-                mount: "ALT-AZ".to_string(),
-                dish_diameter_m: 25.0,
-                longitude_radians: 0.0,
-                latitude_radians: 0.0,
-                offset_from_observatory_m: [0.0, 0.0, 0.0],
-                position_m: [1000.0, 2000.0, 0.0],
-            },
-            AntennaSummary {
-                antenna_id: 1,
-                name: "ea02".to_string(),
-                station: "A02".to_string(),
-                antenna_type: "GROUND-BASED".to_string(),
-                mount: "ALT-AZ".to_string(),
-                dish_diameter_m: 25.0,
-                longitude_radians: 0.0,
-                latitude_radians: 0.0,
-                offset_from_observatory_m: [120.0, 40.0, 0.0],
-                position_m: [1120.0, 2040.0, 0.0],
-            },
-        ],
-    }
 }
 
 #[test]
@@ -707,10 +483,10 @@ fn compact_payload_to_budget_handles_grid_page_passthrough_and_empty_results() {
 
 #[test]
 fn page_header_resolution_uses_summary_fallbacks_and_wrapping() {
-    let summary = synthetic_summary();
-    assert_eq!(measurement_set_start_time(&summary), Some(100.0));
-    assert_eq!(first_non_empty([" ", "", "Observer"]), Some("Observer"));
-    assert_eq!(first_non_empty([" ", "   "]), None);
+    let mut summary = synthetic_summary();
+    summary.measurement_set.start_mjd_seconds = None;
+    summary.observations[0].observer = "  ".into();
+    summary.observations[0].project = " Project-42 ".into();
 
     let spec = MsExploreSpec {
         ms_path: std::path::PathBuf::from("fixture.ms"),
@@ -733,32 +509,18 @@ fn page_header_resolution_uses_summary_fallbacks_and_wrapping() {
         plots: vec![MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsTime)],
     };
 
-    let lines = [
-        resolve_page_header_segment(MsPageHeaderItem::Filename, &spec, &summary),
-        resolve_page_header_segment(MsPageHeaderItem::ObsDate, &spec, &summary),
-        resolve_page_header_segment(MsPageHeaderItem::ObsTime, &spec, &summary),
-        resolve_page_header_segment(MsPageHeaderItem::Observer, &spec, &summary),
-        resolve_page_header_segment(MsPageHeaderItem::ProjId, &spec, &summary),
-        resolve_page_header_segment(MsPageHeaderItem::Telescope, &spec, &summary),
-        resolve_page_header_segment(MsPageHeaderItem::TargName, &spec, &summary),
-        resolve_page_header_segment(MsPageHeaderItem::TargDir, &spec, &summary),
-        resolve_page_header_segment(MsPageHeaderItem::YColumn, &spec, &summary),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
-    let joined = lines.join(" | ");
-    assert!(joined.contains("fixture.ms"));
-    assert!(joined.contains("Obs Date:"));
-    assert!(joined.contains("Obs Time:"));
-    assert!(joined.contains("Project-42"));
-    assert!(joined.contains("VLA"));
-    assert!(joined.contains("FIELD_A"));
-    assert!(joined.contains("J2000"));
-    assert!(joined.contains("Amplitude"));
     assert_eq!(
-        wrap_header_segments(&["x".repeat(40), "y".repeat(40), "z".repeat(40),]).len(),
-        2
+        resolve_page_header_lines_from_summary(&spec, &summary),
+        [
+            "Filename: fixture.ms   Obs Date: 17-Nov-1858/00:01:40.0   Obs Time: 00:01:40.0",
+            "Project: Project-42   Telescope: VLA   Target: FIELD_A",
+            "Target Dir: 00:00:00.000000 +00.00.00.00000 J2000   Y Column: Amplitude",
+        ]
+    );
+    summary.fields.clear();
+    assert_eq!(
+        resolve_page_header_segment(MsPageHeaderItem::TargName, &spec, &summary).as_deref(),
+        Some("Target: SOURCE")
     );
 }
 
@@ -771,48 +533,18 @@ fn prepared_selected_data_source_and_grid_helpers_cover_ratio_and_errors() {
             .with_main_column(OptionalMainColumn::ModelData),
     )
     .expect("create in-memory MS");
-    let schema = ms.main_table().schema().expect("main schema").clone();
-    let make_complex = |values: &[(f32, f32)]| {
-        ArrayValue::Complex32(
-            ArrayD::from_shape_vec(
-                vec![1, values.len()],
-                values
-                    .iter()
-                    .map(|(re, im)| Complex32::new(*re, *im))
-                    .collect(),
-            )
-            .expect("complex shape"),
-        )
-    };
-
     for (data, corrected, model) in [
-        (
-            make_complex(&[(10.0, 0.0), (20.0, 0.0)]),
-            make_complex(&[(12.0, 0.0), (24.0, 0.0)]),
-            make_complex(&[(2.0, 0.0), (4.0, 0.0)]),
-        ),
-        (
-            make_complex(&[(5.0, 0.0), (15.0, 0.0)]),
-            make_complex(&[(8.0, 0.0), (0.0, 0.0)]),
-            make_complex(&[(4.0, 0.0), (0.0, 0.0)]),
-        ),
+        ([10.0, 20.0], [12.0, 24.0], [2.0, 4.0]),
+        ([5.0, 15.0], [8.0, 0.0], [4.0, 0.0]),
     ] {
-        let fields = schema
-            .columns()
-            .iter()
-            .map(|column| {
-                let value = match column.name() {
-                    "DATA" => Value::Array(data.clone()),
-                    "CORRECTED_DATA" => Value::Array(corrected.clone()),
-                    "MODEL_DATA" => Value::Array(model.clone()),
-                    _ => default_value(column.name()),
-                };
-                RecordField::new(column.name(), value)
-            })
-            .collect::<Vec<_>>();
-        ms.main_table_mut()
-            .add_row(RecordValue::new(fields))
-            .expect("add main row");
+        add_visibility_row(
+            &mut ms,
+            &[
+                ("DATA", &data),
+                ("CORRECTED_DATA", &corrected),
+                ("MODEL_DATA", &model),
+            ],
+        );
     }
 
     let difference =

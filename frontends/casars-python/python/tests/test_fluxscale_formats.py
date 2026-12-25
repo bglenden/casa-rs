@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from casars import tasks, tools
-from test_gaincal_formats import TRIAL, prepare_store
+from _ms_fixtures import TRIAL, prepare_store
 from test_smoothcal_formats import extract_fixture, set_zarr_direction
 
 

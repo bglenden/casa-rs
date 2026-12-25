@@ -7,12 +7,15 @@
 
 mod support;
 
-use std::io::Write;
+#[path = "support/task_routes.rs"]
+mod task_routes;
+
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
+use task_routes::{json_run, read_both};
 
 use casa_contracts::{CasaValue, TaskReply};
-use serde_json::{Value, json};
+use serde_json::json;
 use support::write_image;
 
 fn run(binary: &str, args: &[&str], workspace: &Path) -> Output {
@@ -22,31 +25,6 @@ fn run(binary: &str, args: &[&str], workspace: &Path) -> Output {
         .current_dir(workspace)
         .output()
         .expect("run task binary")
-}
-
-fn json_run(binary: &str, surface: &str, values: Value, workspace: &Path) -> TaskReply {
-    let mut child = Command::new(binary)
-        .args(["--json-run", "-"])
-        .current_dir(workspace)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start task binary");
-    let request = json!({"surface": surface, "values": values}).to_string();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(request.as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().expect("run task binary");
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-        panic!(
-            "{surface}: {error}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        )
-    })
 }
 
 /// `output` is a refusal (exit 2) that names `issue`.
@@ -114,14 +92,14 @@ fn immoments_takes_casas_moments_and_includepix() {
         &["in.image", "--outfile", "two.mom", "--moments", "0,1"],
         root,
     );
-    let summary = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
     let bundle = casa_contracts::builtin_surface_bundle("immoments").unwrap();
-    let products = casa_tasks::decode_task_completion(&bundle, &summary, root, &[])
+    let result = serde_json::from_slice(&output.stdout).expect("immoments JSON");
+    let products = casa_tasks::decode_task_completion(&bundle, &result, root, &[])
         .unwrap()
         .products;
     assert_eq!(products.len(), 2);
@@ -400,18 +378,16 @@ fn imregrid_returns_a_reusable_template_or_writes_the_default_product() {
     let root = workspace.path();
     write_image(&root.join("in.image"), 1.0);
     let imregrid = env!("CARGO_BIN_EXE_imregrid");
-    let reply = json_run(
+    let [template, native] = read_both(
         imregrid,
         "imregrid",
         json!({"imagename": "in.image", "output": "unused.image"}),
         root,
     );
-    let TaskReply::Succeeded { value, .. } = reply else {
-        panic!("{reply:?}");
-    };
-    let template = value.to_plain_json();
-    assert_eq!(template["shap"], json!([4, 4, 3]));
-    assert!(template["csys"]["direction0"].is_object());
+    for result in [&template, &native] {
+        assert_eq!(result["shap"], json!([4, 4, 3]));
+        assert!(result["csys"]["direction0"].is_object());
+    }
     assert!(!root.join("unused.image").exists());
     let reply = json_run(
         imregrid,

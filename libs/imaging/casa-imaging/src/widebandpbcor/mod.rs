@@ -16,6 +16,4 @@ mod run;
 mod tests;
 
 pub use request::{WidebandPbcorAction, WidebandPbcorRequest, default_widebandpbcor_parameters};
-pub use run::{
-    WidebandPbcorError, WidebandPbcorOutcome, wideband_pbcor, wideband_pbcor_with_context,
-};
+pub use run::{WidebandPbcorError, WidebandPbcorOutcome, wideband_pbcor};

@@ -13,11 +13,10 @@ use casa_mstransform::{PreparedTransformInputView, TransformInputColumns, Transf
 #[cfg(not(feature = "calibration"))]
 use casa_tables::{Table, TableError};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
 use super::contract::{
-    MsWave2TaskResult, casacore_to_casa_checked, map_ms_err, ms_wave2_front_end, ms_wave2_success,
-    wave2_param_text,
+    MsWave2TaskResult, casacore_to_casa_checked, map_ms_err, ms_wave2_success, wave2_param_text,
 };
 
 #[cfg(not(feature = "calibration"))]
@@ -60,13 +59,7 @@ impl TransformInputView for NoOpModelInput {
     }
 }
 
-/// The front end of the `visstat` binary.
-pub fn visstat_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    ms_wave2_front_end("visstat", &["visstat"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let vis = task.input_path("vis")?;
     let options = VisStatOptions {
         axis: task.required_text("axis")?,

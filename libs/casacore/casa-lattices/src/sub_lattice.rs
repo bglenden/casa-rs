@@ -31,35 +31,29 @@ use crate::region::LCRegion;
 /// ```
 pub struct SubLattice<'a, T: LatticeElement, L: Lattice<T>> {
     parent: &'a L,
-    region: Box<dyn LCRegion>,
-    bb_start: Vec<usize>,
-    bb_shape: Vec<usize>,
+    region: SubRegion,
     _phantom: std::marker::PhantomData<T>,
 }
 
 impl<'a, T: LatticeElement, L: Lattice<T>> SubLattice<'a, T, L> {
     /// Creates a sub-lattice view restricted by the given region.
     pub fn new(parent: &'a L, region: Box<dyn LCRegion>) -> Self {
-        let bb_start = region.bounding_box_start();
-        let bb_shape = region.bounding_box_shape();
         Self {
             parent,
-            region,
-            bb_start,
-            bb_shape,
+            region: SubRegion::new(region),
             _phantom: std::marker::PhantomData,
         }
     }
 
     /// Returns the region defining this sub-lattice.
     pub fn region(&self) -> &dyn LCRegion {
-        self.region.as_ref()
+        self.region.mask.as_ref()
     }
 }
 
 impl<'a, T: LatticeElement, L: Lattice<T>> Lattice<T> for SubLattice<'a, T, L> {
     fn shape(&self) -> &[usize] {
-        &self.bb_shape
+        &self.region.shape
     }
 
     fn is_writable(&self) -> bool {
@@ -67,25 +61,7 @@ impl<'a, T: LatticeElement, L: Lattice<T>> Lattice<T> for SubLattice<'a, T, L> {
     }
 
     fn get_at(&self, position: &[usize]) -> Result<T, LatticeError> {
-        if position.len() != self.bb_shape.len() {
-            return Err(LatticeError::NdimMismatch {
-                expected: self.bb_shape.len(),
-                got: position.len(),
-            });
-        }
-
-        // Translate to parent coordinates.
-        let parent_pos: Vec<usize> = position
-            .iter()
-            .zip(self.bb_start.iter())
-            .map(|(&p, &s)| p + s)
-            .collect();
-
-        if self.region.contains(&parent_pos) {
-            self.parent.get_at(&parent_pos)
-        } else {
-            Ok(T::default_value())
-        }
+        self.region.get_at(self.parent, position)
     }
 
     fn get_slice(
@@ -94,38 +70,7 @@ impl<'a, T: LatticeElement, L: Lattice<T>> Lattice<T> for SubLattice<'a, T, L> {
         shape: &[usize],
         stride: &[usize],
     ) -> Result<ArrayD<T>, LatticeError> {
-        let ndim = self.bb_shape.len();
-        if start.len() != ndim || shape.len() != ndim || stride.len() != ndim {
-            return Err(LatticeError::NdimMismatch {
-                expected: ndim,
-                got: start.len(),
-            });
-        }
-
-        // Build the result array.
-        let mut result = ArrayD::from_elem(IxDyn(shape), T::default_value());
-
-        for (idx, val) in result.indexed_iter_mut() {
-            let sub_pos: Vec<usize> = idx
-                .slice()
-                .iter()
-                .zip(start.iter())
-                .zip(stride.iter())
-                .map(|((&i, &s), &st)| s + i * st)
-                .collect();
-
-            let parent_pos: Vec<usize> = sub_pos
-                .iter()
-                .zip(self.bb_start.iter())
-                .map(|(&p, &s)| p + s)
-                .collect();
-
-            if self.region.contains(&parent_pos) {
-                *val = self.parent.get_at(&parent_pos)?;
-            }
-        }
-
-        Ok(result)
+        self.region.get_slice(self.parent, start, shape, stride)
     }
 }
 
@@ -135,22 +80,16 @@ impl<'a, T: LatticeElement, L: Lattice<T>> Lattice<T> for SubLattice<'a, T, L> {
 /// region are silently ignored.
 pub struct SubLatticeMut<'a, T: LatticeElement, L: LatticeMut<T>> {
     parent: &'a mut L,
-    region: Box<dyn LCRegion>,
-    bb_start: Vec<usize>,
-    bb_shape: Vec<usize>,
+    region: SubRegion,
     _phantom: std::marker::PhantomData<T>,
 }
 
 impl<'a, T: LatticeElement, L: LatticeMut<T>> SubLatticeMut<'a, T, L> {
     /// Creates a mutable sub-lattice view.
     pub fn new(parent: &'a mut L, region: Box<dyn LCRegion>) -> Self {
-        let bb_start = region.bounding_box_start();
-        let bb_shape = region.bounding_box_shape();
         Self {
             parent,
-            region,
-            bb_start,
-            bb_shape,
+            region: SubRegion::new(region),
             _phantom: std::marker::PhantomData,
         }
     }
@@ -158,26 +97,11 @@ impl<'a, T: LatticeElement, L: LatticeMut<T>> SubLatticeMut<'a, T, L> {
 
 impl<'a, T: LatticeElement, L: LatticeMut<T>> Lattice<T> for SubLatticeMut<'a, T, L> {
     fn shape(&self) -> &[usize] {
-        &self.bb_shape
+        &self.region.shape
     }
 
     fn get_at(&self, position: &[usize]) -> Result<T, LatticeError> {
-        if position.len() != self.bb_shape.len() {
-            return Err(LatticeError::NdimMismatch {
-                expected: self.bb_shape.len(),
-                got: position.len(),
-            });
-        }
-        let parent_pos: Vec<usize> = position
-            .iter()
-            .zip(self.bb_start.iter())
-            .map(|(&p, &s)| p + s)
-            .collect();
-        if self.region.contains(&parent_pos) {
-            self.parent.get_at(&parent_pos)
-        } else {
-            Ok(T::default_value())
-        }
+        self.region.get_at(self.parent, position)
     }
 
     fn get_slice(
@@ -186,52 +110,20 @@ impl<'a, T: LatticeElement, L: LatticeMut<T>> Lattice<T> for SubLatticeMut<'a, T
         shape: &[usize],
         stride: &[usize],
     ) -> Result<ArrayD<T>, LatticeError> {
-        let ndim = self.bb_shape.len();
-        if start.len() != ndim || shape.len() != ndim || stride.len() != ndim {
-            return Err(LatticeError::NdimMismatch {
-                expected: ndim,
-                got: start.len(),
-            });
-        }
-
-        let mut result = ArrayD::from_elem(IxDyn(shape), T::default_value());
-        for (idx, val) in result.indexed_iter_mut() {
-            let sub_pos: Vec<usize> = idx
-                .slice()
-                .iter()
-                .zip(start.iter())
-                .zip(stride.iter())
-                .map(|((&i, &s), &st)| s + i * st)
-                .collect();
-            let parent_pos: Vec<usize> = sub_pos
-                .iter()
-                .zip(self.bb_start.iter())
-                .map(|(&p, &s)| p + s)
-                .collect();
-            if self.region.contains(&parent_pos) {
-                *val = self.parent.get_at(&parent_pos)?;
-            }
-        }
-        Ok(result)
+        self.region.get_slice(self.parent, start, shape, stride)
     }
 }
 
 impl<'a, T: LatticeElement, L: LatticeMut<T>> LatticeMut<T> for SubLatticeMut<'a, T, L> {
     fn put_at(&mut self, value: T, position: &[usize]) -> Result<(), LatticeError> {
-        let parent_pos: Vec<usize> = position
-            .iter()
-            .zip(self.bb_start.iter())
-            .map(|(&p, &s)| p + s)
-            .collect();
-        if self.region.contains(&parent_pos) {
+        if let Some(parent_pos) = self.region.parent_position(position) {
             self.parent.put_at(value, &parent_pos)
         } else {
-            Ok(()) // silently ignore writes outside region
+            Ok(())
         }
     }
 
     fn put_slice(&mut self, data: &ArrayD<T>, start: &[usize]) -> Result<(), LatticeError> {
-        // Write each element individually, checking region membership.
         for (idx, val) in data.indexed_iter() {
             let sub_pos: Vec<usize> = idx
                 .slice()
@@ -239,12 +131,7 @@ impl<'a, T: LatticeElement, L: LatticeMut<T>> LatticeMut<T> for SubLatticeMut<'a
                 .zip(start.iter())
                 .map(|(&i, &s)| i + s)
                 .collect();
-            let parent_pos: Vec<usize> = sub_pos
-                .iter()
-                .zip(self.bb_start.iter())
-                .map(|(&p, &s)| p + s)
-                .collect();
-            if self.region.contains(&parent_pos) {
+            if let Some(parent_pos) = self.region.parent_position(&sub_pos) {
                 self.parent.put_at(val.clone(), &parent_pos)?;
             }
         }
@@ -252,18 +139,82 @@ impl<'a, T: LatticeElement, L: LatticeMut<T>> LatticeMut<T> for SubLatticeMut<'a
     }
 
     fn set(&mut self, value: T) -> Result<(), LatticeError> {
-        // Set only pixels within the region.
-        for axis_sizes in IterPositions::new(&self.bb_shape) {
-            let parent_pos: Vec<usize> = axis_sizes
-                .iter()
-                .zip(self.bb_start.iter())
-                .map(|(&p, &s)| p + s)
-                .collect();
-            if self.region.contains(&parent_pos) {
+        for axis_sizes in IterPositions::new(&self.region.shape) {
+            if let Some(parent_pos) = self.region.parent_position(&axis_sizes) {
                 self.parent.put_at(value.clone(), &parent_pos)?;
             }
         }
         Ok(())
+    }
+}
+
+struct SubRegion {
+    mask: Box<dyn LCRegion>,
+    origin: Vec<usize>,
+    shape: Vec<usize>,
+}
+
+impl SubRegion {
+    fn new(mask: Box<dyn LCRegion>) -> Self {
+        Self {
+            origin: mask.bounding_box_start(),
+            shape: mask.bounding_box_shape(),
+            mask,
+        }
+    }
+
+    fn parent_position(&self, position: &[usize]) -> Option<Vec<usize>> {
+        let parent: Vec<_> = position
+            .iter()
+            .zip(&self.origin)
+            .map(|(x, offset)| x + offset)
+            .collect();
+        self.mask.contains(&parent).then_some(parent)
+    }
+
+    fn get_at<T: LatticeElement>(
+        &self,
+        parent: &impl Lattice<T>,
+        position: &[usize],
+    ) -> Result<T, LatticeError> {
+        if position.len() != self.shape.len() {
+            return Err(LatticeError::NdimMismatch {
+                expected: self.shape.len(),
+                got: position.len(),
+            });
+        }
+        match self.parent_position(position) {
+            Some(pos) => parent.get_at(&pos),
+            None => Ok(T::default()),
+        }
+    }
+
+    fn get_slice<T: LatticeElement>(
+        &self,
+        parent: &impl Lattice<T>,
+        start: &[usize],
+        shape: &[usize],
+        stride: &[usize],
+    ) -> Result<ArrayD<T>, LatticeError> {
+        let ndim = self.shape.len();
+        if start.len() != ndim || shape.len() != ndim || stride.len() != ndim {
+            return Err(LatticeError::NdimMismatch {
+                expected: ndim,
+                got: start.len(),
+            });
+        }
+
+        let mut result = ArrayD::from_elem(IxDyn(shape), T::default());
+        let mut pos = vec![0; self.origin.len().min(ndim)];
+        for (idx, val) in result.indexed_iter_mut() {
+            for (axis, coordinate) in pos.iter_mut().enumerate() {
+                *coordinate = self.origin[axis] + start[axis] + idx[axis] * stride[axis];
+            }
+            if self.mask.contains(&pos) {
+                *val = parent.get_at(&pos)?;
+            }
+        }
+        Ok(result)
     }
 }
 
@@ -311,7 +262,7 @@ impl Iterator for IterPositions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ArrayLattice, LCBox};
+    use crate::{ArrayLattice, LCBox, LCEllipsoid};
     use ndarray::ArrayD;
 
     #[test]
@@ -327,15 +278,24 @@ mod tests {
     }
 
     #[test]
-    fn sub_lattice_get_slice() {
-        let data = ArrayD::from_shape_fn(IxDyn(&[10, 10]), |idx| (idx[0] * 10 + idx[1]) as f64);
-        let lat = ArrayLattice::new(data);
-        let region = LCBox::new(vec![0, 0], vec![4, 4], vec![10, 10]);
-        let sub = SubLattice::new(&lat, Box::new(region));
+    fn masked_reads_use_parent_coordinates_and_default_fill() {
+        fn check(view: &impl Lattice<i32>) {
+            assert_eq!(view.get_at(&[0, 0]).unwrap(), 0);
+            assert_eq!(view.get_at(&[0, 2]).unwrap(), 25);
+            let slice = view.get_slice(&[1, 0], &[2, 3], &[1, 2]).unwrap();
+            assert_eq!(slice, ndarray::array![[0, 35, 0], [43, 45, 47]].into_dyn());
+        }
 
-        let slice = sub.get_slice(&[1, 1], &[2, 2], &[1, 1]).unwrap();
-        assert_eq!(slice.shape(), &[2, 2]);
-        assert_eq!(slice[IxDyn(&[0, 0])], 11.0); // lat[1, 1]
+        let data = ArrayD::from_shape_fn(IxDyn(&[10, 10]), |idx| (idx[0] * 10 + idx[1]) as i32);
+        let mut lat = ArrayLattice::new(data);
+        let region = LCEllipsoid::new(vec![4.0, 5.0], vec![2.0, 2.0], vec![10, 10]);
+        check(&SubLattice::new(&lat, Box::new(region.clone())));
+        let mut view = SubLatticeMut::new(&mut lat, Box::new(region));
+        check(&view);
+        view.put_slice(&ndarray::array![[7, 8, 9]].into_dyn(), &[0, 0])
+            .unwrap();
+        assert_eq!(lat.get_at(&[2, 3]).unwrap(), 23);
+        assert_eq!(lat.get_at(&[2, 5]).unwrap(), 9);
     }
 
     #[test]

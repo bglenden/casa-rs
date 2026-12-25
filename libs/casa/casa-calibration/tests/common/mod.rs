@@ -16,6 +16,7 @@ use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 mod ms_rows;
 pub mod synthetic_tables;
 
+pub(crate) use ms_rows::gains_for_fixture_kind;
 use ms_rows::*;
 use synthetic_tables::*;
 
@@ -139,10 +140,15 @@ pub fn assert_corrected_rows_are_unit_model_except(ms_path: &Path, skipped_rows:
     let corrected = ms
         .data_column(VisibilityDataColumn::CorrectedData)
         .expect("corrected data column");
+    assert!(
+        ms.row_count() > skipped_rows.len(),
+        "no corrected rows to check"
+    );
     for row in (0..ms.row_count()).filter(|row| !skipped_rows.contains(row)) {
         let ArrayValue::Complex32(values) = corrected.get(row).expect("corrected row") else {
             panic!("expected complex corrected data");
         };
+        assert_eq!(values.shape(), [2, 2], "corrected row {row}");
         for value in values.iter() {
             assert!(
                 (value.re - 1.0).abs() <= 1.0e-3 && value.im.abs() <= 1.0e-3,
@@ -196,6 +202,7 @@ pub fn assert_corrected_rows_match_model_column(ms_path: &Path) {
     let model = ms
         .data_column(VisibilityDataColumn::ModelData)
         .expect("model data column");
+    assert_eq!(ms.row_count(), 9);
     for row in 0..ms.row_count() {
         let ArrayValue::Complex32(corrected_values) = corrected.get(row).expect("corrected row")
         else {
@@ -204,6 +211,7 @@ pub fn assert_corrected_rows_match_model_column(ms_path: &Path) {
         let ArrayValue::Complex32(model_values) = model.get(row).expect("model row") else {
             panic!("expected complex model data");
         };
+        assert_eq!(model_values.shape(), [2, 2], "model row {row}");
         assert_eq!(corrected_values.shape(), model_values.shape());
         for (corrected, model) in corrected_values.iter().zip(model_values.iter()) {
             assert!(
@@ -389,27 +397,19 @@ pub fn set_ms_antenna_mounts(path: &Path, mounts: &[(usize, &str)]) {
     set_antenna_mounts_in_table(&path.join("ANTENNA"), mounts);
 }
 
+const SOLVE_BASELINES: [[i32; 2]; 3] = [[0, 1], [0, 2], [1, 2]];
+
+fn gain_clusters(kind: SyntheticGainFixtureKind) -> [SyntheticGainTimeCluster; 3] {
+    let gains = gains_for_fixture_kind(kind);
+    [100.0, 101.0, 102.0].map(|time_seconds| SyntheticGainTimeCluster {
+        time_seconds,
+        scan_number: 1,
+        gains,
+    })
+}
+
 pub fn create_gain_solve_fixture_ms(root: &Path, kind: SyntheticGainFixtureKind) -> PathBuf {
-    create_gain_solve_fixture_ms_from_clusters(
-        root,
-        &[
-            SyntheticGainTimeCluster {
-                time_seconds: 100.0,
-                scan_number: 1,
-                gains: gains_for_fixture_kind(kind),
-            },
-            SyntheticGainTimeCluster {
-                time_seconds: 101.0,
-                scan_number: 1,
-                gains: gains_for_fixture_kind(kind),
-            },
-            SyntheticGainTimeCluster {
-                time_seconds: 102.0,
-                scan_number: 1,
-                gains: gains_for_fixture_kind(kind),
-            },
-        ],
-    )
+    create_gain_solve_fixture_ms_from_clusters(root, &gain_clusters(kind))
 }
 
 pub fn create_gain_solve_weight_spectrum_fixture_ms(root: &Path) -> PathBuf {
@@ -422,11 +422,10 @@ pub fn create_gain_solve_weight_spectrum_fixture_ms(root: &Path) -> PathBuf {
         MeasurementSet::create(&ms_path, builder).expect("create weight-spectrum gain solve MS");
 
     populate_gain_solve_subtables(&mut ms);
-    let gains = gains_for_fixture_kind(SyntheticGainFixtureKind::G);
-    for time_seconds in [100.0, 101.0, 102.0] {
-        add_custom_gain_solve_row_with_weight_spectrum(&mut ms, 0, 1, time_seconds, &gains);
-        add_custom_gain_solve_row_with_weight_spectrum(&mut ms, 0, 2, time_seconds, &gains);
-        add_custom_gain_solve_row_with_weight_spectrum(&mut ms, 1, 2, time_seconds, &gains);
+    for cluster in gain_clusters(SyntheticGainFixtureKind::G) {
+        for baseline in SOLVE_BASELINES {
+            add_weight_spectrum_solve_row(&mut ms, baseline, &cluster);
+        }
     }
 
     ms.save().expect("save weight-spectrum gain solve MS");
@@ -443,33 +442,7 @@ pub fn create_gain_solve_fixture_ms_from_clusters(
 
     populate_gain_solve_subtables(&mut ms);
     for cluster in clusters {
-        add_custom_gain_solve_row(
-            &mut ms,
-            0,
-            1,
-            0,
-            cluster.scan_number,
-            cluster.time_seconds,
-            &cluster.gains,
-        );
-        add_custom_gain_solve_row(
-            &mut ms,
-            0,
-            2,
-            0,
-            cluster.scan_number,
-            cluster.time_seconds,
-            &cluster.gains,
-        );
-        add_custom_gain_solve_row(
-            &mut ms,
-            1,
-            2,
-            0,
-            cluster.scan_number,
-            cluster.time_seconds,
-            &cluster.gains,
-        );
+        append_gain_solve_cluster_for_field(&mut ms, 0, cluster);
     }
 
     ms.save().expect("save gain solve fixture MS");
@@ -499,151 +472,14 @@ pub fn create_gain_solve_model_column_fixture_ms_for_kind(
     let mut ms = MeasurementSet::create(&ms_path, builder).expect("create model-column MS");
 
     populate_gain_solve_subtables(&mut ms);
-    let gains = gains_for_fixture_kind(kind);
-    for time_seconds in [100.0, 101.0, 102.0] {
-        add_custom_gain_solve_row_with_model(
-            &mut ms,
-            0,
-            1,
-            0,
-            1,
-            time_seconds,
-            &gains,
-            model_values,
-        );
-        add_custom_gain_solve_row_with_model(
-            &mut ms,
-            0,
-            2,
-            0,
-            1,
-            time_seconds,
-            &gains,
-            model_values,
-        );
-        add_custom_gain_solve_row_with_model(
-            &mut ms,
-            1,
-            2,
-            0,
-            1,
-            time_seconds,
-            &gains,
-            model_values,
-        );
+    for cluster in gain_clusters(kind) {
+        for baseline in SOLVE_BASELINES {
+            add_gain_solve_row(&mut ms, baseline, 0, &cluster, model_values);
+        }
     }
 
     ms.save().expect("save model-column gain solve MS");
     ms_path
-}
-
-fn add_custom_gain_solve_row_with_weight_spectrum(
-    ms: &mut MeasurementSet,
-    antenna1: i32,
-    antenna2: i32,
-    time: f64,
-    gains: &[[Complex32; 2]; 3],
-) {
-    let g1 = gains[usize::try_from(antenna1).expect("antenna1 index")];
-    let g2 = gains[usize::try_from(antenna2).expect("antenna2 index")];
-    let rr = g1[0] * g2[0].conj();
-    let ll = g1[1] * g2[1].conj();
-    let data_values = [rr, ll, -rr, -ll];
-
-    let row = RecordValue::new(
-        ms.main_table()
-            .schema()
-            .expect("main schema")
-            .columns()
-            .iter()
-            .map(|column| match column.name() {
-                "ANTENNA1" => {
-                    RecordField::new("ANTENNA1", Value::Scalar(ScalarValue::Int32(antenna1)))
-                }
-                "ANTENNA2" => {
-                    RecordField::new("ANTENNA2", Value::Scalar(ScalarValue::Int32(antenna2)))
-                }
-                "ARRAY_ID" => RecordField::new("ARRAY_ID", Value::Scalar(ScalarValue::Int32(0))),
-                "DATA_DESC_ID" => {
-                    RecordField::new("DATA_DESC_ID", Value::Scalar(ScalarValue::Int32(0)))
-                }
-                "EXPOSURE" => {
-                    RecordField::new("EXPOSURE", Value::Scalar(ScalarValue::Float64(10.0)))
-                }
-                "FIELD_ID" => RecordField::new("FIELD_ID", Value::Scalar(ScalarValue::Int32(0))),
-                "FLAG" => RecordField::new(
-                    "FLAG",
-                    Value::Array(ArrayValue::Bool(
-                        ArrayD::from_shape_vec(IxDyn(&[2, 2]).f(), vec![false; 4]).unwrap(),
-                    )),
-                ),
-                "FLAG_ROW" => RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
-                "INTERVAL" => {
-                    RecordField::new("INTERVAL", Value::Scalar(ScalarValue::Float64(10.0)))
-                }
-                "OBSERVATION_ID" => {
-                    RecordField::new("OBSERVATION_ID", Value::Scalar(ScalarValue::Int32(0)))
-                }
-                "SCAN_NUMBER" => {
-                    RecordField::new("SCAN_NUMBER", Value::Scalar(ScalarValue::Int32(1)))
-                }
-                "SIGMA" => RecordField::new(
-                    "SIGMA",
-                    Value::Array(ArrayValue::Float32(
-                        ArrayD::from_shape_vec(vec![2], vec![1.0, 1.0]).unwrap(),
-                    )),
-                ),
-                "TIME" => RecordField::new("TIME", Value::Scalar(ScalarValue::Float64(time))),
-                "TIME_CENTROID" => {
-                    RecordField::new("TIME_CENTROID", Value::Scalar(ScalarValue::Float64(time)))
-                }
-                "UVW" => RecordField::new(
-                    "UVW",
-                    Value::Array(ArrayValue::Float64(
-                        ArrayD::from_shape_vec(vec![3], vec![0.0, 1.0, 2.0]).unwrap(),
-                    )),
-                ),
-                "WEIGHT" => RecordField::new(
-                    "WEIGHT",
-                    Value::Array(ArrayValue::Float32(
-                        ArrayD::from_shape_vec(vec![2], vec![1.0, 1.0]).unwrap(),
-                    )),
-                ),
-                "WEIGHT_SPECTRUM" => RecordField::new(
-                    "WEIGHT_SPECTRUM",
-                    Value::Array(ArrayValue::Float32(
-                        ArrayD::from_shape_vec(IxDyn(&[2, 2]).f(), vec![1.0, 1.0, 0.0, 0.0])
-                            .unwrap(),
-                    )),
-                ),
-                // CASA's solver weights come from SIGMA_SPECTRUM when both
-                // spectrum columns exist; a zero sigma gives a zero weight.
-                "SIGMA_SPECTRUM" => RecordField::new(
-                    "SIGMA_SPECTRUM",
-                    Value::Array(ArrayValue::Float32(
-                        ArrayD::from_shape_vec(IxDyn(&[2, 2]).f(), vec![1.0, 1.0, 0.0, 0.0])
-                            .unwrap(),
-                    )),
-                ),
-                "DATA" => RecordField::new(
-                    "DATA",
-                    Value::Array(ArrayValue::Complex32(
-                        ArrayD::from_shape_vec(IxDyn(&[2, 2]).f(), data_values.to_vec()).unwrap(),
-                    )),
-                ),
-                name => RecordField::new(
-                    name,
-                    default_value_for_column_name(
-                        name,
-                        ms.main_table().schema().expect("main schema").columns(),
-                    ),
-                ),
-            })
-            .collect(),
-    );
-    ms.main_table_mut()
-        .add_row(row)
-        .expect("add weight-spectrum gain solve row");
 }
 
 pub fn append_gain_solve_cluster_for_field(
@@ -651,33 +487,15 @@ pub fn append_gain_solve_cluster_for_field(
     field_id: i32,
     cluster: &SyntheticGainTimeCluster,
 ) {
-    add_custom_gain_solve_row(
-        ms,
-        0,
-        1,
-        field_id,
-        cluster.scan_number,
-        cluster.time_seconds,
-        &cluster.gains,
-    );
-    add_custom_gain_solve_row(
-        ms,
-        0,
-        2,
-        field_id,
-        cluster.scan_number,
-        cluster.time_seconds,
-        &cluster.gains,
-    );
-    add_custom_gain_solve_row(
-        ms,
-        1,
-        2,
-        field_id,
-        cluster.scan_number,
-        cluster.time_seconds,
-        &cluster.gains,
-    );
+    for baseline in SOLVE_BASELINES {
+        add_gain_solve_row(
+            ms,
+            baseline,
+            field_id,
+            cluster,
+            [Complex32::new(1.0, 0.0); 4],
+        );
+    }
 }
 
 pub fn create_bandpass_solve_fixture_ms(
@@ -690,36 +508,9 @@ pub fn create_bandpass_solve_fixture_ms(
 
     populate_gain_solve_subtables(&mut ms);
     for cluster in clusters {
-        add_custom_bandpass_solve_row(
-            &mut ms,
-            cluster.field_id,
-            0,
-            1,
-            cluster.scan_number,
-            cluster.time_seconds,
-            &cluster.prior_gains,
-            &cluster.bandpass_gains,
-        );
-        add_custom_bandpass_solve_row(
-            &mut ms,
-            cluster.field_id,
-            0,
-            2,
-            cluster.scan_number,
-            cluster.time_seconds,
-            &cluster.prior_gains,
-            &cluster.bandpass_gains,
-        );
-        add_custom_bandpass_solve_row(
-            &mut ms,
-            cluster.field_id,
-            1,
-            2,
-            cluster.scan_number,
-            cluster.time_seconds,
-            &cluster.prior_gains,
-            &cluster.bandpass_gains,
-        );
+        for baseline in SOLVE_BASELINES {
+            add_bandpass_solve_row(&mut ms, baseline, cluster);
+        }
     }
 
     ms.save().expect("save bandpass fixture MS");

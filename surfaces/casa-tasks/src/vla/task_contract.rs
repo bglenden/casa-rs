@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Canonical `importvla` task request/result contracts shared by CLI, shell, and Python.
 
-use casa_contracts::{
-    ProviderCliMachineActions, ProviderCliProjection, ProviderProjectionMetadata,
-    ProviderProtocolDescriptor, ProviderSurfaceKind, TaskOperationDescriptor, TaskProviderContract,
-    TaskProviderSchemas, TaskSemanticContract, builtin_surface_bundle, merged_components,
-};
+use crate::provider;
+use casa_contracts::{ProviderProtocolDescriptor, TaskProviderContract};
 use casa_vla::{
     ArchiveSummary, ImportReport, ImportVlaOptions,
     import_archive_files_to_measurement_set_from_options, scan_disk_archive_files_from_options,
 };
-use schemars::{JsonSchema, schema_for};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Stable protocol name advertised by `importvla --protocol-info`.
@@ -20,11 +17,9 @@ pub const IMPORTVLA_TASK_PROTOCOL_VERSION: u32 = 1;
 
 /// Build the current shared `importvla` protocol descriptor.
 pub fn importvla_protocol_descriptor() -> ProviderProtocolDescriptor {
-    ProviderProtocolDescriptor::new(
+    provider::protocol(
         IMPORTVLA_TASK_PROTOCOL_NAME,
         IMPORTVLA_TASK_PROTOCOL_VERSION,
-        ProviderSurfaceKind::Task,
-        env!("CARGO_PKG_VERSION"),
     )
 }
 
@@ -80,57 +75,17 @@ pub enum ImportVlaTaskResult {
 
 /// Build the current request/result schema bundle with the shared envelope.
 pub fn importvla_task_schema_bundle() -> TaskProviderContract {
-    let request_schema = schema_for!(ImportVlaTaskRequest);
-    let result_schema = schema_for!(ImportVlaTaskResult);
-    TaskProviderContract {
-        protocol: importvla_protocol_descriptor(),
-        semantic: TaskSemanticContract {
-            request_schema: request_schema.clone(),
-            result_schema: result_schema.clone(),
-            operations: importvla_task_operations(),
-            front_end: None,
-        },
-        components: merged_components([&request_schema, &result_schema]),
-        annotations: serde_json::json!({}),
-        projections: ProviderProjectionMetadata {
-            cli: Some(ProviderCliProjection {
-                machine_actions: ProviderCliMachineActions {
-                    json_schema: Some("--json-schema".to_string()),
-                    protocol_info: Some("--protocol-info".to_string()),
-                    json_run: Some("--json-run <SOURCE>".to_string()),
-                },
-            }),
-            python: None,
-        },
-        parameter_surfaces: vec![
-            builtin_surface_bundle("importvla")
-                .expect("built-in importvla parameter surface must remain valid"),
-        ],
-        domain_schemas: TaskProviderSchemas {
-            request_schema,
-            result_schema,
-        },
-    }
-}
-
-fn importvla_task_operations() -> Vec<TaskOperationDescriptor> {
-    vec![
-        TaskOperationDescriptor {
-            name: "scan".to_string(),
-            request_kind: "scan".to_string(),
-            result_kind: Some("scan".to_string()),
-        },
-        TaskOperationDescriptor {
-            name: "import".to_string(),
-            request_kind: "import".to_string(),
-            result_kind: Some("import".to_string()),
-        },
-    ]
+    provider::contract::<ImportVlaTaskRequest, ImportVlaTaskResult>(
+        importvla_protocol_descriptor(),
+        &["importvla"],
+        vec![provider::operation("scan"), provider::operation("import")],
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use casa_contracts::ProviderSurfaceKind;
 
     #[test]
     fn schema_bundle_advertises_importvla_protocol_and_actions() {
@@ -142,7 +97,15 @@ mod tests {
             IMPORTVLA_TASK_PROTOCOL_VERSION
         );
         assert_eq!(bundle.protocol.surface_kind, ProviderSurfaceKind::Task);
-        assert_eq!(bundle.semantic.operations.len(), 2);
+        assert_eq!(
+            bundle
+                .semantic
+                .operations
+                .iter()
+                .map(|op| op.request_kind.as_str())
+                .collect::<Vec<_>>(),
+            ["scan", "import"]
+        );
         assert_eq!(bundle.parameter_surfaces.len(), 1);
         assert_eq!(bundle.parameter_surfaces[0].surface.id(), "importvla");
         bundle.parameter_surfaces[0]

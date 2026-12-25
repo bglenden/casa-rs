@@ -153,215 +153,81 @@ mod tests {
     use crate::column_def::build_table_schema;
     use crate::schema;
     use crate::{MeasurementSetBuilder, OptionalMainColumn};
-    use casa_core::{RecordField, RecordValue, ScalarValue, Value};
-    use ndarray::ArrayD;
+    use casa_core::{RecordField, RecordValue, Value};
+    use ndarray::{Array2, ArrayD};
     use num_complex::Complex32;
+
+    fn table_with_data(data: ArrayValue) -> Table {
+        let schemas = MeasurementSetBuilder::new()
+            .with_main_column(OptionalMainColumn::Data)
+            .build_schemas()
+            .unwrap();
+        let fields = schemas
+            .main
+            .columns()
+            .iter()
+            .map(|column| {
+                let name = column.name();
+                let value = if name == "DATA" {
+                    Value::Array(data.clone())
+                } else {
+                    crate::test_helpers::default_value(name)
+                };
+                RecordField::new(name, value)
+            })
+            .collect();
+        let mut table = Table::with_schema(schemas.main);
+        table.add_row(RecordValue::new(fields)).unwrap();
+        table
+    }
+
+    fn ramp(imaginary: f32) -> ArrayValue {
+        let data = Array2::from_shape_fn((2, 4), |(corr, chan)| {
+            Complex32::new((4 * corr + chan) as f32, imaginary)
+        });
+        ArrayValue::Complex32(data.into_dyn())
+    }
 
     #[test]
     fn data_column_not_present() {
-        // Main table without DATA column should return ColumnNotPresent
         let schema =
             build_table_schema(schema::main_table::REQUIRED_COLUMNS).expect("valid schema");
         let table = Table::with_schema(schema);
-        assert!(DataColumn::data(&table).is_err());
+        assert!(matches!(
+            DataColumn::data(&table),
+            Err(MsError::ColumnNotPresent(name)) if name == "DATA"
+        ));
     }
 
     #[test]
     fn read_data_column() {
-        let schemas = MeasurementSetBuilder::new()
-            .with_main_column(OptionalMainColumn::Data)
-            .build_schemas()
-            .unwrap();
-        let mut table = Table::with_schema(schemas.main);
-
-        // Create a row with DATA = Complex32[2, 4]
-        let data = ArrayValue::Complex32(
-            ArrayD::from_shape_vec(
-                vec![2, 4],
-                (0..8).map(|i| Complex32::new(i as f32, 0.0)).collect(),
-            )
-            .unwrap(),
-        );
-
-        // Build a full row
-        let overrides = [("DATA", Value::Array(data))];
-        let fields: Vec<RecordField> = table
-            .schema()
-            .unwrap()
-            .columns()
-            .iter()
-            .map(|col| {
-                if let Some((_, v)) = overrides.iter().find(|(n, _)| *n == col.name()) {
-                    return RecordField::new(col.name(), v.clone());
-                }
-                // Find the column def for default values
-                let all_cols: Vec<_> = schema::main_table::REQUIRED_COLUMNS
-                    .iter()
-                    .chain(schema::main_table::OPTIONAL_COLUMNS.iter())
-                    .collect();
-                if let Some(cdef) = all_cols.iter().find(|c| c.name == col.name()) {
-                    use crate::column_def::ColumnKind;
-                    let val = match cdef.column_kind {
-                        ColumnKind::Scalar => match cdef.data_type {
-                            casa_core::PrimitiveType::Int32 => Value::Scalar(ScalarValue::Int32(0)),
-                            casa_core::PrimitiveType::Float64 => {
-                                Value::Scalar(ScalarValue::Float64(0.0))
-                            }
-                            casa_core::PrimitiveType::Bool => {
-                                Value::Scalar(ScalarValue::Bool(false))
-                            }
-                            _ => Value::Scalar(ScalarValue::Float64(0.0)),
-                        },
-                        ColumnKind::FixedArray { shape } => {
-                            let total: usize = shape.iter().product();
-                            Value::Array(ArrayValue::Float64(
-                                ArrayD::from_shape_vec(shape.to_vec(), vec![0.0; total]).unwrap(),
-                            ))
-                        }
-                        ColumnKind::VariableArray { ndim } => {
-                            let shape: Vec<usize> = vec![1; ndim];
-                            let total: usize = shape.iter().product();
-                            match cdef.data_type {
-                                casa_core::PrimitiveType::Bool => Value::Array(ArrayValue::Bool(
-                                    ArrayD::from_shape_vec(shape, vec![false; total]).unwrap(),
-                                )),
-                                casa_core::PrimitiveType::Float32 => {
-                                    Value::Array(ArrayValue::Float32(
-                                        ArrayD::from_shape_vec(shape, vec![1.0; total]).unwrap(),
-                                    ))
-                                }
-                                casa_core::PrimitiveType::Complex32 => {
-                                    Value::Array(ArrayValue::Complex32(
-                                        ArrayD::from_shape_vec(
-                                            shape,
-                                            vec![Complex32::new(0.0, 0.0); total],
-                                        )
-                                        .unwrap(),
-                                    ))
-                                }
-                                _ => Value::Array(ArrayValue::Float64(
-                                    ArrayD::from_shape_vec(shape, vec![0.0; total]).unwrap(),
-                                )),
-                            }
-                        }
-                    };
-                    RecordField::new(col.name(), val)
-                } else {
-                    RecordField::new(col.name(), Value::Scalar(ScalarValue::Int32(0)))
-                }
-            })
-            .collect();
-        table.add_row(RecordValue::new(fields)).unwrap();
-
+        let table = table_with_data(ramp(0.0));
         let col = DataColumn::data(&table).unwrap();
-        assert_eq!(col.shape(0).unwrap(), vec![2, 4]);
+        assert_eq!(col.shape(0).unwrap(), [2, 4]);
+        let ArrayValue::Complex32(data) = col.get(0).unwrap() else {
+            panic!("expected Complex32 DATA");
+        };
+        assert_eq!(data[[0, 1]], Complex32::new(1.0, 0.0));
+        assert_eq!(data[[1, 3]], Complex32::new(7.0, 0.0));
     }
 
     #[test]
     fn write_data_column_mut() {
-        let schemas = MeasurementSetBuilder::new()
-            .with_main_column(OptionalMainColumn::Data)
-            .build_schemas()
-            .unwrap();
-        let mut table = Table::with_schema(schemas.main);
+        let mut table = table_with_data(ArrayValue::Complex32(ArrayD::zeros(vec![2, 4])));
+        let mut col = DataColumnMut::data(&mut table).unwrap();
+        let ArrayValue::Complex32(initial) = col.get(0).unwrap() else {
+            panic!("expected Complex32 DATA");
+        };
+        assert_eq!(initial.shape(), [2, 4]);
+        assert!(initial.iter().all(|&value| value == Complex32::ZERO));
 
-        // Create initial row with zeros
-        let zeros = ArrayValue::Complex32(
-            ArrayD::from_shape_vec(vec![2, 4], vec![Complex32::new(0.0, 0.0); 8]).unwrap(),
-        );
-
-        let overrides = [("DATA", Value::Array(zeros))];
-        let fields: Vec<RecordField> = table
-            .schema()
-            .unwrap()
-            .columns()
-            .iter()
-            .map(|col| {
-                if let Some((_, v)) = overrides.iter().find(|(n, _)| *n == col.name()) {
-                    return RecordField::new(col.name(), v.clone());
-                }
-                let all_cols: Vec<_> = schema::main_table::REQUIRED_COLUMNS
-                    .iter()
-                    .chain(schema::main_table::OPTIONAL_COLUMNS.iter())
-                    .collect();
-                if let Some(cdef) = all_cols.iter().find(|c| c.name == col.name()) {
-                    use crate::column_def::ColumnKind;
-                    let val = match cdef.column_kind {
-                        ColumnKind::Scalar => match cdef.data_type {
-                            casa_core::PrimitiveType::Int32 => Value::Scalar(ScalarValue::Int32(0)),
-                            casa_core::PrimitiveType::Float64 => {
-                                Value::Scalar(ScalarValue::Float64(0.0))
-                            }
-                            casa_core::PrimitiveType::Bool => {
-                                Value::Scalar(ScalarValue::Bool(false))
-                            }
-                            _ => Value::Scalar(ScalarValue::Float64(0.0)),
-                        },
-                        ColumnKind::FixedArray { shape } => {
-                            let total: usize = shape.iter().product();
-                            Value::Array(ArrayValue::Float64(
-                                ArrayD::from_shape_vec(shape.to_vec(), vec![0.0; total]).unwrap(),
-                            ))
-                        }
-                        ColumnKind::VariableArray { ndim } => {
-                            let shape: Vec<usize> = vec![1; ndim];
-                            let total: usize = shape.iter().product();
-                            match cdef.data_type {
-                                casa_core::PrimitiveType::Bool => Value::Array(ArrayValue::Bool(
-                                    ArrayD::from_shape_vec(shape, vec![false; total]).unwrap(),
-                                )),
-                                casa_core::PrimitiveType::Float32 => {
-                                    Value::Array(ArrayValue::Float32(
-                                        ArrayD::from_shape_vec(shape, vec![1.0; total]).unwrap(),
-                                    ))
-                                }
-                                casa_core::PrimitiveType::Complex32 => {
-                                    Value::Array(ArrayValue::Complex32(
-                                        ArrayD::from_shape_vec(
-                                            shape,
-                                            vec![Complex32::new(0.0, 0.0); total],
-                                        )
-                                        .unwrap(),
-                                    ))
-                                }
-                                _ => Value::Array(ArrayValue::Float64(
-                                    ArrayD::from_shape_vec(shape, vec![0.0; total]).unwrap(),
-                                )),
-                            }
-                        }
-                    };
-                    RecordField::new(col.name(), val)
-                } else {
-                    RecordField::new(col.name(), Value::Scalar(ScalarValue::Int32(0)))
-                }
-            })
-            .collect();
-        table.add_row(RecordValue::new(fields)).unwrap();
-
-        // Write new data via DataColumnMut
-        let new_data = ArrayValue::Complex32(
-            ArrayD::from_shape_vec(
-                vec![2, 4],
-                (0..8).map(|i| Complex32::new(i as f32, 1.0)).collect(),
-            )
-            .unwrap(),
-        );
-
-        {
-            let mut col = DataColumnMut::data(&mut table).unwrap();
-            col.put(0, new_data).unwrap();
-            assert_eq!(col.shape(0).unwrap(), vec![2, 4]);
-        }
-
-        // Verify via read-only accessor
-        let col = DataColumn::data(&table).unwrap();
-        let arr = col.get(0).unwrap();
-        match arr {
-            ArrayValue::Complex32(a) => {
-                assert_eq!(a[[0, 0]], Complex32::new(0.0, 1.0));
-                assert_eq!(a[[1, 3]], Complex32::new(7.0, 1.0));
-            }
-            _ => panic!("Expected Complex32 array"),
-        }
+        col.put(0, ramp(1.0)).unwrap();
+        assert_eq!(col.shape(0).unwrap(), [2, 4]);
+        let reader = DataColumn::data(&table).unwrap();
+        let ArrayValue::Complex32(data) = reader.get(0).unwrap() else {
+            panic!("expected Complex32 DATA");
+        };
+        assert_eq!(data[[0, 0]], Complex32::new(0.0, 1.0));
+        assert_eq!(data[[1, 3]], Complex32::new(7.0, 1.0));
     }
 }

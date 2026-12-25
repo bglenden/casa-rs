@@ -167,7 +167,7 @@ impl PyComponentList {
                 Err(_) => return Err(PyTypeError::new_err("argument _which must be an integer")),
             }
         };
-        let name = setspectrum::text(r#type, "spectral index", "type")?;
+        let name = super::text(r#type.as_ref(), "spectral index", "type")?;
         let (index, mut pending) = setspectrum::vector(index, 0.)?;
         let mut vectors = Vec::new();
         for (value, default) in [
@@ -183,7 +183,7 @@ impl PyComponentList {
         }
         let (reference, reference_pending) = setflux::argument(reffreq)?;
         pending |= reference_pending || index_pending;
-        let frame = setspectrum::text(frame, "LSRK", "frame")?;
+        let frame = super::text(frame.as_ref(), "LSRK", "frame")?;
         let request = Request {
             name,
             index,

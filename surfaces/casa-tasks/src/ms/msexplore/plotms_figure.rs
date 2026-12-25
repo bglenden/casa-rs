@@ -17,10 +17,10 @@ use casa_plot_data::msexplore::{
     MsScatterGridPayload, MsScatterPanelPayload, MsScatterSeries, axis_label, column_axis_name,
     plotms_averaged_colors, plotms_row_axes, reference_midnight, selected_i32_values,
 };
-use casa_plot_data::plot_document::{
+use casa_plot_data::plot_document::{label_unit, plotms_visibility_document, series_y_bounds};
+use casa_plot_data::{
     PlotAxisScale, PlotDocument, PlotDocumentAxis, PlotDocumentLayer, PlotFigure, PlotLayerData,
-    PlotLayerKind, PlotLayerStyle, PlotLayout, PlotPayloadStrategy, PlotPayloadWriter, label_unit,
-    plotms_visibility_document, series_y_bounds,
+    PlotLayerKind, PlotLayerStyle, PlotLayout, PlotPayloadStrategy, PlotPayloadWriter,
 };
 
 pub(super) struct VisibilityAxisColumns<'a> {

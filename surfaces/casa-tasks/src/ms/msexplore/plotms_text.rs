@@ -122,29 +122,16 @@ impl PlotMsTextSink for StreamingTextSink<'_> {
     }
 }
 
-pub(super) struct StreamedTextExport<'a> {
-    pub(super) ms: &'a MeasurementSet,
-    pub(super) spec: &'a MsExploreSpec,
-    pub(super) columns: &'a PlotMsColumnSelection<'a>,
-    pub(super) prefer_float_data: bool,
-    pub(super) load_models: Option<PlotMsModelLoader>,
-    pub(super) output: &'a Path,
-    pub(super) library: &'a [String],
-}
-
+/// Only uncalibrated, text-only requests can stream directly to a file.
 pub(super) fn try_write_streamed_export(
     task: &TaskInvocation<'_>,
-    req: StreamedTextExport<'_>,
+    ms: &MeasurementSet,
+    spec: &MsExploreSpec,
+    columns: &PlotMsColumnSelection<'_>,
+    prefer_float_data: bool,
+    load_models: Option<PlotMsModelLoader>,
+    output: &Path,
 ) -> Result<bool, TaskFailure> {
-    let StreamedTextExport {
-        ms,
-        spec,
-        columns,
-        prefer_float_data,
-        load_models,
-        output,
-        library,
-    } = req;
     let [plot] = spec.plots.as_slice() else {
         return Ok(false);
     };
@@ -173,7 +160,7 @@ pub(super) fn try_write_streamed_export(
     };
     let file = tempfile::NamedTempFile::new_in(parent).map_err(io)?;
     let mut writer = BufWriter::with_capacity(256 * 1024, file.as_file());
-    write_header(&mut writer, task, &task.path("vis")?, library)?;
+    write_header(&mut writer, task, &task.path("vis")?, &[])?;
     if let Some(iteraxis) = plot.iteration.iteraxis {
         let axis = super::plotms_figure::iteration_name(iteraxis);
         writeln!(writer, "# iteraxis: {axis}").map_err(io)?;

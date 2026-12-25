@@ -2,21 +2,15 @@
 //! `impbcor` - CASA-style primary-beam correction, on the shared task front
 //! end.
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 use casa_contracts::{ParameterValue, parameter_array_to_casa};
 use casa_core::ArrayValue;
 use casa_imageanalysis::{ImpbcorRequest, PbcorBeam, impbcor_with_cancellation};
 
-use super::front_end::{image_task_front_end, image_task_success, parse_region_parameter};
+use super::front_end::{image_task_success, parse_region_parameter};
 use super::task_contract::ImageAnalysisTaskResult;
 
-/// The front end of the `impbcor` binary.
-pub fn impbcor_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    image_task_front_end("impbcor", &["impbcor"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let pbimage = match task.value("pbimage") {
         Some(ParameterValue::String(name)) if !name.is_empty() => {
             PbcorBeam::Image(task.input_path("pbimage")?)

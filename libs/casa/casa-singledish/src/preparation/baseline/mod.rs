@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Fit single-dish baselines and apply saved spectra models.
 
-mod auto_mask;
 mod batch;
 mod diagnostics;
 mod linear_fit;
 mod polynomial;
-pub mod sinusoid;
+mod sinusoid;
 mod spline;
 pub mod table;
 #[cfg(test)]
@@ -23,10 +22,10 @@ use casa_mstransform::{
     SpectrumBaseline, SpectrumRow, SpectrumWeights, TransformTaskHistory,
     transform_baseline_spectra,
 };
+use casa_numerics::baseline::MadLineFinder;
 use ndarray::{Array1, ArrayD, Axis};
 
-pub use auto_mask::SingleDishLineFinder;
-use batch::{FitCaches, FitOutcome};
+use batch::FitCaches;
 use diagnostics::Diagnostics;
 use polynomial::{Polynomial, PolynomialFit};
 pub use sinusoid::SingleDishSinusoid;
@@ -54,15 +53,20 @@ pub enum SingleDishBaselineBasis {
     Sinusoid(SingleDishSinusoid),
 }
 
+fn polynomial_family(chebyshev: bool) -> Polynomial {
+    if chebyshev {
+        Polynomial::Chebyshev
+    } else {
+        Polynomial::Monomial
+    }
+}
+
 impl SingleDishBaselineBasis {
     fn family(&self) -> BaselineFamily {
         match self {
-            Self::Polynomial {
-                chebyshev: false, ..
-            } => BaselineFamily::Polynomial(Polynomial::Monomial),
-            Self::Polynomial {
-                chebyshev: true, ..
-            } => BaselineFamily::Polynomial(Polynomial::Chebyshev),
+            Self::Polynomial { chebyshev, .. } => {
+                BaselineFamily::Polynomial(polynomial_family(*chebyshev))
+            }
             Self::CubicSpline { .. } => BaselineFamily::CubicSpline,
             Self::Sinusoid(_) => BaselineFamily::Sinusoid,
         }
@@ -80,7 +84,7 @@ pub enum SingleDishBaselineMode<'a> {
         /// Maximum number of fits, including the initial fit.
         max_fits: usize,
         /// Detect and exclude line channels before fitting.
-        line_finder: Option<SingleDishLineFinder>,
+        line_finder: Option<MadLineFinder>,
         /// Optional CASA baseline-table destination.
         table: Option<&'a Path>,
         /// Optional coefficient and residual reports.
@@ -348,7 +352,7 @@ impl BaselineFamily {
         match self {
             Self::Polynomial(_) => polynomial::INVALID_FIT_ARGUMENT,
             Self::CubicSpline => spline::INVALID_FIT_ARGUMENT,
-            Self::Sinusoid => sinusoid::INVALID_FIT,
+            Self::Sinusoid => casa_numerics::baseline::basis::INVALID_SINUSOID_FIT,
         }
     }
 }
@@ -410,7 +414,7 @@ impl FitSettings {
 enum FitRequest<'a> {
     Fixed {
         settings: FitSettings,
-        line_finder: Option<SingleDishLineFinder>,
+        line_finder: Option<MadLineFinder>,
     },
     Variable {
         input: &'a MeasurementSet,
@@ -524,19 +528,9 @@ impl<'a> FitOperation<'a> {
                 (&entry.settings, entry.line_finder)
             }
         };
-        let FitSettings {
-            basis,
-            clip_sigma,
-            max_fits,
-        } = settings;
-        let (clip_sigma, max_fits) = (*clip_sigma, *max_fits);
-        let fitted = match basis {
-            SingleDishBaselineBasis::Polynomial { order, chebyshev } => {
-                let family = if *chebyshev {
-                    Polynomial::Chebyshev
-                } else {
-                    Polynomial::Monomial
-                };
+        let polynomial =
+            if let SingleDishBaselineBasis::Polynomial { order, chebyshev } = &settings.basis {
+                let family = polynomial_family(*chebyshev);
                 let basis = match self.bases.entry((values.len(), *chebyshev, *order)) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
@@ -545,6 +539,79 @@ impl<'a> FitOperation<'a> {
                         entry.insert(fit)
                     }
                 };
+                Some(&*basis)
+            } else {
+                None
+            };
+        self.caches.fit(
+            settings,
+            polynomial,
+            stored_line_finder,
+            has_unflagged_data,
+            need_rms,
+        )
+    }
+
+    fn fit_receptor(
+        &mut self,
+        row: &SpectrumRow,
+        receptor: usize,
+        has_unflagged: bool,
+        models: Option<&mut Vec<Option<SpectrumModel>>>,
+        weights: Option<(Noise, &mut [f32])>,
+    ) -> Result<bool, String> {
+        let outcome = self.fit_current_buffers(row, receptor, has_unflagged, models.is_some())?;
+        self.caches.finish_fit(
+            outcome,
+            receptor,
+            self.request.fixed_family().is_none(),
+            models,
+            weights,
+        )
+    }
+
+    fn report(&mut self, row: BaselineRow) -> Result<(), String> {
+        let fixed_family = self.request.fixed_family();
+        if self.diagnostics.enabled() {
+            self.diagnostics.report(&row, fixed_family.is_none())?;
+        }
+        if self.record_models {
+            self.records.push(row.record(fixed_family));
+        }
+        Ok(())
+    }
+}
+
+struct FitOutcome {
+    basis: ModelBasis,
+    rms: f32,
+    clipped_used: bool,
+    clip_threshold: f32,
+    clip_iterations: u32,
+    line_finder: StoredLineFinder,
+}
+
+impl FitCaches {
+    fn fit(
+        &mut self,
+        settings: &FitSettings,
+        polynomial: Option<&PolynomialFit>,
+        stored_line_finder: StoredLineFinder,
+        has_unflagged_data: bool,
+        need_rms: bool,
+    ) -> Result<Option<FitOutcome>, String> {
+        let values = &mut self.values;
+        let mask = &self.mask;
+        let FitSettings {
+            basis,
+            clip_sigma,
+            max_fits,
+        } = settings;
+        let (clip_sigma, max_fits) = (*clip_sigma, *max_fits);
+        let fitted = match basis {
+            SingleDishBaselineBasis::Polynomial { order, chebyshev } => {
+                let family = polynomial_family(*chebyshev);
+                let basis = polynomial.expect("polynomial basis prepared for this channel count");
                 basis
                     .fit_in_place(
                         values,
@@ -552,8 +619,8 @@ impl<'a> FitOperation<'a> {
                         clip_sigma,
                         max_fits,
                         need_rms,
-                        &mut self.caches.polynomial,
-                        &mut self.caches.scratch,
+                        &mut self.polynomial,
+                        &mut self.scratch,
                     )?
                     .map(|(rms, clipped_used)| {
                         (rms, clipped_used, ModelBasis::Polynomial(family, *order))
@@ -566,8 +633,8 @@ impl<'a> FitOperation<'a> {
                 clip_sigma,
                 max_fits,
                 need_rms,
-                &mut self.caches.spline,
-                &mut self.caches.scratch,
+                &mut self.spline,
+                &mut self.scratch,
             )?
             .map(|(rms, clipped_used, boundaries)| {
                 (
@@ -587,8 +654,8 @@ impl<'a> FitOperation<'a> {
                     max_fits,
                     has_unflagged_data,
                     need_rms,
-                    &mut self.caches.sinusoid,
-                    &mut self.caches.scratch,
+                    &mut self.sinusoid,
+                    &mut self.scratch,
                 )?
                 .map(|(rms, clipped_used, waves)| (rms, clipped_used, ModelBasis::Sinusoid(waves))),
         };
@@ -600,6 +667,67 @@ impl<'a> FitOperation<'a> {
             clip_iterations: max_fits.saturating_sub(1) as u32,
             line_finder: stored_line_finder,
         }))
+    }
+
+    /// Return false when no fit was available and the caller must flag this receptor.
+    fn finish_fit(
+        &self,
+        outcome: Option<FitOutcome>,
+        receptor: usize,
+        variable: bool,
+        models: Option<&mut Vec<Option<SpectrumModel>>>,
+        weights: Option<(Noise, &mut [f32])>,
+    ) -> Result<bool, String> {
+        let Some(FitOutcome {
+            basis,
+            rms,
+            clipped_used,
+            clip_threshold,
+            clip_iterations,
+            line_finder,
+        }) = outcome
+        else {
+            if let Some(models) = models {
+                models.push(None);
+            }
+            return Ok(false);
+        };
+        let channels = self.values.len();
+        let original = &self.mask[..channels];
+        let final_mask = if clipped_used {
+            &self.scratch.included[..channels]
+        } else {
+            original
+        };
+        if let Some(models) = models {
+            let clipped = if clipped_used {
+                original
+                    .iter()
+                    .zip(final_mask)
+                    .filter(|(before, after)| **before && !**after)
+                    .count()
+            } else {
+                0
+            };
+            models.push(Some(SpectrumModel {
+                basis,
+                coefficients: self.scratch.coefficients.clone(),
+                mask: mask_ranges(final_mask),
+                rms,
+                clipped,
+                clip_threshold,
+                clip_iterations,
+                line_finder,
+            }));
+        }
+        if let Some((noise, weights)) = weights {
+            let weight = weights
+                .get_mut(receptor)
+                .ok_or("Baseline weight and correlation axes disagree.")?;
+            // Variable baselines include residuals excluded by clipping in their noise estimate.
+            *weight = noise.weight(&self.values, if variable { original } else { final_mask });
+        }
+        Ok(true)
     }
 }
 
@@ -692,67 +820,13 @@ impl SpectrumBaseline for BaselineWorker<'_> {
                         );
                     }
                     let need_models = fitting.record_models || fitting.diagnostics.enabled();
-                    let is_variable = fitting.request.fixed_family().is_none();
-                    let outcome = fitting.fit_current_buffers(
+                    if !fitting.fit_receptor(
                         row,
                         receptor,
                         has_unflagged_data,
-                        need_models,
-                    )?;
-                    if let Some(FitOutcome {
-                        basis,
-                        rms,
-                        clipped_used,
-                        clip_threshold,
-                        clip_iterations,
-                        line_finder,
-                    }) = outcome
-                    {
-                        let final_mask: &[bool] = if clipped_used {
-                            &fitting.caches.scratch.included[..channels]
-                        } else {
-                            &fitting.caches.mask[..channels]
-                        };
-                        if need_models {
-                            let clipped = if clipped_used {
-                                fitting
-                                    .caches
-                                    .mask
-                                    .iter()
-                                    .zip(final_mask)
-                                    .filter(|(before, after)| **before && !**after)
-                                    .count()
-                            } else {
-                                0
-                            };
-                            models.push(Some(SpectrumModel {
-                                basis,
-                                coefficients: fitting.caches.scratch.coefficients.clone(),
-                                mask: mask_ranges(final_mask),
-                                rms,
-                                clipped,
-                                clip_threshold,
-                                clip_iterations,
-                                line_finder,
-                            }));
-                        }
-                        if let (Some(noise), Some(weights)) = (self.noise, &mut weights) {
-                            let weight = weights
-                                .get_mut(receptor)
-                                .ok_or("Baseline weight and correlation axes disagree.")?;
-                            // Variable baselines derive weights from their original fit mask,
-                            // including residuals excluded by the clipping iterations.
-                            let noise_mask = if is_variable {
-                                &fitting.caches.mask[..channels]
-                            } else {
-                                final_mask
-                            };
-                            *weight = noise.weight(&fitting.caches.values, noise_mask);
-                        }
-                    } else {
-                        if need_models {
-                            models.push(None);
-                        }
+                        need_models.then_some(&mut models),
+                        self.noise.zip(weights.as_deref_mut()),
+                    )? {
                         flags.fill(true);
                     }
                     put_real_spectrum(data, receptor, &fitting.caches.values);
@@ -809,18 +883,11 @@ impl SpectrumBaseline for BaselineWorker<'_> {
         if let Operation::Fit(fitting) = &mut self.operation
             && models.iter().any(Option::is_some)
         {
-            let row = BaselineRow {
+            fitting.report(BaselineRow {
                 channels,
                 models,
                 ..ids
-            };
-            let fixed_family = fitting.request.fixed_family();
-            if fitting.diagnostics.enabled() {
-                fitting.diagnostics.report(&row, fixed_family.is_none())?;
-            }
-            if fitting.record_models {
-                fitting.records.push(row.record(fixed_family));
-            }
+            })?;
         }
         Ok(weights.map(|weights| ArrayValue::Float32(Array1::from_vec(weights).into_dyn())))
     }

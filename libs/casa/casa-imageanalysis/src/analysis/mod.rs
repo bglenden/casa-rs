@@ -31,6 +31,7 @@ pub use expression_workspace::with_image_expression_workspace;
 mod feather;
 pub use feather::{FeatherOptions, feather, feather_plane, feather_with_cancellation};
 mod image_output;
+mod imhead_edit;
 mod imhead_fits;
 mod imhead_masks;
 mod immath;
@@ -99,6 +100,7 @@ pub use self::exportfits::{
     ImageFitsExportOptions, ImageFitsHeader, export_attached_fits, image_fits_header,
     image_fits_header_with_beams, validate_attached_fits_target,
 };
+pub(crate) use self::extrema::extrema_from_open_image;
 pub use self::extrema::imhead_extrema;
 pub use self::importfits::importfits;
 pub use self::imsubimage::ImageNoise;
@@ -135,13 +137,27 @@ pub fn imhead(path: impl AsRef<Path>) -> Result<ImageHeaderSummary, ImageError> 
     if path.is_file() {
         return imhead_fits::summary(path);
     }
-    let image = AnyPagedImage::open(path)?;
-    match &image {
-        AnyPagedImage::Float32(image) => imhead_typed(path, image, image.pixel_type_label()),
-        AnyPagedImage::Float64(image) => imhead_typed(path, image, image.pixel_type_label()),
-        AnyPagedImage::Complex32(image) => imhead_typed(path, image, "Complex32".into()),
-        AnyPagedImage::Complex64(image) => imhead_typed(path, image, "Complex64".into()),
-    }
+    summary_from_paged_image(path, &AnyPagedImage::open(path)?)
+}
+
+// Bind the concrete PagedImage<T> once for metadata operations shared by all pixel types.
+macro_rules! with_paged_image {
+    ($source:expr, |$image:ident| $body:expr) => {
+        match $source {
+            AnyPagedImage::Float32($image) => $body,
+            AnyPagedImage::Float64($image) => $body,
+            AnyPagedImage::Complex32($image) => $body,
+            AnyPagedImage::Complex64($image) => $body,
+        }
+    };
+}
+
+pub(crate) fn summary_from_paged_image(
+    path: &Path,
+    image: &AnyPagedImage,
+) -> Result<ImageHeaderSummary, ImageError> {
+    let label = pixel_type_label(image.pixel_type());
+    with_paged_image!(image, |image| imhead_typed(path, image, label))
 }
 
 mod edit_coordinates;
@@ -152,28 +168,14 @@ mod regions;
 mod selection_masks;
 mod statistics;
 
-pub use edit_coordinates::imhead_add_rest_frequency;
 pub use edit_coordinates::imhead_axis_index;
-pub use edit_coordinates::imhead_change_beam;
-pub use edit_coordinates::imhead_put;
-pub use edit_coordinates::imhead_put_axis_quantity;
-pub use edit_coordinates::imhead_put_direction_reference;
-pub use edit_coordinates::imhead_put_observation_date;
-pub use edit_coordinates::imhead_put_projection;
-pub use edit_coordinates::imhead_put_reference_pixel;
-pub use edit_coordinates::imhead_put_rest_frequency;
-pub use edit_coordinates::imhead_put_spectral_reference;
-use edit_coordinates::*;
-pub use edit_metadata::imhead_add_delete;
-pub use edit_metadata::imhead_custom_value;
-pub use edit_metadata::imhead_custom_value_change;
-pub use edit_metadata::imhead_is_custom_key;
-pub use edit_metadata::imhead_put_axis_name;
-pub use edit_metadata::imhead_put_axis_unit;
-pub use edit_metadata::validate_imhead_image;
-pub use edit_metadata::validate_imhead_writable;
-use edit_metadata::*;
+pub(crate) use edit_metadata::custom_value_from_paged;
+use edit_metadata::{header_image_type, imhead_unknown_keyword};
+pub use edit_metadata::{imhead_custom_value, validate_imhead_image, validate_imhead_writable};
 use header_summary::*;
+pub(crate) use imhead_edit::StagedEdit;
+use imhead_edit::persist_edit;
+pub use imhead_edit::{ImheadEdit, imhead_is_custom_key};
 use imstat_flux::{ImstatFlux, sample_channel_sums};
 pub(super) use moment_coordinates::patch_saved_coords_keyword;
 use moment_coordinates::*;
@@ -543,7 +545,7 @@ where
         fitsimage: fitsimage.display().to_string(),
         imagename: imagename.display().to_string(),
         shape,
-        pixel_type: image_pixel_type::<T>().pixel_type_label(),
+        pixel_type: pixel_type_label(image_pixel_type::<T>()),
         units: casa_images::fits_read::brightness_unit(&header),
         object_name: image_info.0.object_name,
         has_restoring_beam: image_info

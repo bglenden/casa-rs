@@ -13,7 +13,7 @@ use casa_simulation::{SimobservePlotInput, simobserve::SimobserveError, simutil:
 use super::document::{layer, panel};
 use super::failure;
 use super::simutil::EphemerisPlotRequest;
-use crate::plot_document::{PlotDocumentPanel, PlotLayerData, PlotLayerKind, PlotPayloadWriter};
+use crate::{PlotDocumentPanel, PlotLayerData, PlotLayerKind, PlotPayloadWriter};
 
 pub(super) fn prepare(
     input: &SimobservePlotInput<'_>,

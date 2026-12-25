@@ -9,9 +9,8 @@
 use casa_core::{ArrayValue, ScalarValue};
 use casa_tables::Table;
 
-use crate::column_def::ColumnDef;
 use crate::error::MsResult;
-use crate::schema::{self, SubtableId};
+use crate::schema::SubtableId;
 use crate::subtables::{
     SubTable, get_array, get_bool, get_f64, get_i32, get_string, set_array, set_scalar,
 };
@@ -94,12 +93,6 @@ impl SubTable for MsField<'_> {
     fn id() -> SubtableId {
         SubtableId::Field
     }
-    fn required_columns() -> &'static [ColumnDef] {
-        schema::field::REQUIRED_COLUMNS
-    }
-    fn optional_columns() -> &'static [ColumnDef] {
-        schema::field::OPTIONAL_COLUMNS
-    }
     fn table(&self) -> &Table {
         self.table
     }
@@ -161,12 +154,6 @@ impl SubTable for MsFieldMut<'_> {
     fn id() -> SubtableId {
         SubtableId::Field
     }
-    fn required_columns() -> &'static [ColumnDef] {
-        schema::field::REQUIRED_COLUMNS
-    }
-    fn optional_columns() -> &'static [ColumnDef] {
-        schema::field::OPTIONAL_COLUMNS
-    }
     fn table(&self) -> &Table {
         self.table
     }
@@ -176,6 +163,7 @@ impl SubTable for MsFieldMut<'_> {
 mod tests {
     use super::*;
     use crate::column_def::build_table_schema;
+    use crate::schema;
     use casa_core::{RecordField, RecordValue, Value};
     use ndarray::ArrayD;
 

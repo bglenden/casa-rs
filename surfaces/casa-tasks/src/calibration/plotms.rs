@@ -20,7 +20,7 @@ use casa_mstransform::{PlotMsModelReferences, TransformInputView};
 /// pointer, so PlotMS can use its physical or default model reader.
 /// When supplied, `references` identifies the input buffer recipe and chunk
 /// phase reference for each selected row.
-pub fn load_models(
+pub(crate) fn load_models(
     ms: &MeasurementSet,
     rows: &[ResolvedMsSelectionRow],
     references: Option<PlotMsModelReferences<'_>>,
@@ -51,7 +51,7 @@ pub fn load_models(
 /// Correct the selected plot rows through the applycal engine without saving them.
 /// For channel-weighted ordinates, the calibration preview expands scalar sigma
 /// to the stored weight spectrum grid when the MS has no sigma spectrum.
-pub fn load_calibration(
+pub(crate) fn load_calibration(
     ms: &MeasurementSet,
     selection: &MsSelection,
     library: &[String],

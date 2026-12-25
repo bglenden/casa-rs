@@ -9,9 +9,7 @@ use casa_simulation::{SessionResources, SimanalyzePlotInput, simobserve::Simobse
 use super::document::document;
 use super::failure;
 use super::{image, observation};
-use crate::plot_document::{
-    PlotDocument, PlotDocumentPanel, PlotFigure, PlotLayerData, PlotPayloadWriter,
-};
+use crate::{PlotDocument, PlotDocumentPanel, PlotFigure, PlotLayerData, PlotPayloadWriter};
 
 pub(super) fn prepare(
     input: &SimanalyzePlotInput<'_>,

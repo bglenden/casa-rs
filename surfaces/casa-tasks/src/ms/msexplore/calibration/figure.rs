@@ -10,7 +10,7 @@ use casa_contracts::ParameterValue;
 use super::axis::Axis;
 use super::iteration::{Panel, PlotPanels};
 use super::samples::Point;
-use casa_plot_data::plot_document::{
+use casa_plot_data::{
     PlotAxisScale, PlotDocument, PlotDocumentAxis, PlotDocumentLayer, PlotDocumentPanel,
     PlotFigure, PlotLayerData, PlotLayerKind, PlotLayerStyle, PlotLayout, PlotPayloadStrategy,
     PlotPayloadWriter,

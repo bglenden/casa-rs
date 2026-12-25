@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use casa_coordinates::{
     CoordinateSystem, DirectionCoordinate, Projection, ProjectionType, SpectralCoordinate,
@@ -11,9 +11,10 @@ use casa_images::{GaussianBeam, ImageBeamSet, ImageInfo, PagedImage};
 use ndarray::{ArrayD, IxDyn};
 use serde_json::{Map, Value, json};
 
+use crate::counting_heap::{SINGLE_WORKER, context};
 use crate::{
-    ImagingRequest, RunContext, WidebandPbcorError, WidebandPbcorRequest,
-    default_widebandpbcor_parameters, execute, wideband_pbcor,
+    ImagingRequest, WidebandPbcorError, WidebandPbcorRequest, default_widebandpbcor_parameters,
+    execute, wideband_pbcor,
 };
 
 fn params_with(overrides: Value) -> Map<String, Value> {
@@ -24,12 +25,6 @@ fn params_with(overrides: Value) -> Map<String, Value> {
         }
     }
     map
-}
-
-fn refim_point_ms() -> Option<PathBuf> {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let candidate = manifest.join("../../../target/casatestdata/measurementset/vla/refim_point.ms");
-    candidate.exists().then_some(candidate)
 }
 
 fn write_taylor_images(
@@ -190,22 +185,38 @@ fn request_validation_checks_inputs_and_lists() {
 }
 
 #[test]
+fn cancelled_pbcor_does_not_inspect_inputs_or_publish_products() {
+    let dir = tempfile::tempdir().unwrap();
+    let req = WidebandPbcorRequest::from_parameters(&params_with(json!({
+        "vis": dir.path(),
+        "imagename": dir.path().join("missing"),
+        "action": "pbcor",
+        "nterms": 1,
+        "spwlist": [0],
+        "chanlist": [0],
+        "weightlist": [1.0],
+    })))
+    .unwrap();
+    let ctx = context(SINGLE_WORKER);
+    ctx.cancel.cancel();
+    assert!(matches!(
+        wideband_pbcor(&req, &ctx),
+        Err(WidebandPbcorError::Cancelled)
+    ));
+    assert!(dir.path().read_dir().unwrap().next().is_none());
+}
+
+#[test]
 fn synthetic_mtmfs_and_calcalpha_verify_polynomial_division_and_alpha_beta() {
     let dir = tempfile::tempdir().unwrap();
     let ms_path = crate::counting_heap::synthetic_observation::observation(dir.path(), 4);
     let prefix = dir.path().join("synth");
 
-    // Extract phase centre and reference frequency from the synthetic MS (Q-band VLA).
+    let ctx = context(SINGLE_WORKER);
     let opened = crate::compile::opening::open_observation(
         &ms_path,
         casa_ms::observation_io::PartitionScheme::default(),
-        (
-            &casa_imaging_runtime::HostResources::detect().unwrap(),
-            &casa_imaging_runtime::ResourcePolicy::Explicit {
-                workers: 1,
-                memory: u64::MAX,
-            },
-        ),
+        (&ctx.host, &ctx.policy),
     )
     .unwrap();
     let cat = opened.value.catalogue();
@@ -263,7 +274,7 @@ fn synthetic_mtmfs_and_calcalpha_verify_polynomial_division_and_alpha_beta() {
         "weightlist": [1.0, 1.0, 1.0],
     })))
     .unwrap();
-    let out3 = wideband_pbcor(&req3).unwrap();
+    let out3 = wideband_pbcor(&req3, &ctx).unwrap();
     assert_eq!(out3.pbcor_images.len(), 3);
     assert!(out3.workdirectory.as_ref().unwrap().exists());
     assert!(out3.pb_cube_image.as_ref().unwrap().exists());
@@ -315,7 +326,7 @@ fn synthetic_mtmfs_and_calcalpha_verify_polynomial_division_and_alpha_beta() {
         "action": "calcalpha",
     })))
     .unwrap();
-    let out_ca = wideband_pbcor(&req_ca).unwrap();
+    let out_ca = wideband_pbcor(&req_ca, &ctx).unwrap();
     assert!(out_ca.pbcor_images.is_empty());
     let (ca_vals, ca_mask) = read_plane_and_mask(out_ca.alpha_image.as_ref().unwrap(), nx, ny);
     let true_count = ca_mask.iter().filter(|&&m| m).count();
@@ -331,7 +342,7 @@ fn synthetic_mtmfs_and_calcalpha_verify_polynomial_division_and_alpha_beta() {
         "action": "calcalpha",
     })))
     .unwrap();
-    let out_ca_pbcor = wideband_pbcor(&req_ca_pbcor).unwrap();
+    let out_ca_pbcor = wideband_pbcor(&req_ca_pbcor, &ctx).unwrap();
     let (_, ca_pbcor_mask) =
         read_plane_and_mask(out_ca_pbcor.alpha_image.as_ref().unwrap(), nx, ny);
     let pbcor_true_count = ca_pbcor_mask.iter().filter(|&&m| m).count();
@@ -359,7 +370,7 @@ fn synthetic_mtmfs_and_calcalpha_verify_polynomial_division_and_alpha_beta() {
         "weightlist": [1.0],
     })))
     .unwrap();
-    let out1 = wideband_pbcor(&req1).unwrap();
+    let out1 = wideband_pbcor(&req1, &ctx).unwrap();
     assert_eq!(out1.pbcor_images.len(), 1);
     assert!(out1.alpha_image.is_none());
     assert!(out1.alpha_error_image.is_none());
@@ -369,14 +380,14 @@ fn synthetic_mtmfs_and_calcalpha_verify_polynomial_division_and_alpha_beta() {
     let mut bad = req_ca;
     bad.imagename = dir.path().join("does_not_exist");
     assert!(matches!(
-        wideband_pbcor(&bad),
+        wideband_pbcor(&bad, &ctx),
         Err(WidebandPbcorError::MissingInputImage { .. })
     ));
 }
 
 #[test]
 fn parity_against_casa_6_7_6_14_on_refim_point_ms() {
-    let Some(ms_path) = refim_point_ms() else {
+    let Some(ms_path) = casa_test_support::refim_point_ms() else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
@@ -396,16 +407,8 @@ fn parity_against_casa_6_7_6_14_on_refim_point_ms() {
     clean_map.insert("calcpsf".into(), json!(true));
     clean_map.insert("gridder".into(), json!("standard"));
     let clean_req = ImagingRequest::from_tclean_with_defaults(&clean_map).unwrap();
-    let ctx = RunContext {
-        host: casa_imaging_runtime::HostResources::detect().unwrap(),
-        policy: casa_imaging_runtime::ResourcePolicy::Explicit {
-            workers: 1,
-            memory: u64::MAX,
-        },
-        cancel: crate::Cancel::new(),
-        summary: None,
-    };
-    execute(&clean_req, ctx).unwrap();
+    let ctx = context(SINGLE_WORKER);
+    execute(&clean_req, ctx.clone()).unwrap();
 
     let req = WidebandPbcorRequest::from_parameters(&params_with(json!({
         "vis": ms_path.display().to_string(),
@@ -421,7 +424,7 @@ fn parity_against_casa_6_7_6_14_on_refim_point_ms() {
         "weightlist": [1.0, 1.0, 1.0],
     })))
     .unwrap();
-    let out = wideband_pbcor(&req).unwrap();
+    let out = wideband_pbcor(&req, &ctx).unwrap();
     assert_eq!(out.pbcor_images.len(), 3);
 
     // Compare against CASA 6.7.6.14 reference numbers for uniformly spaced chanlist=[2, 9, 16].
@@ -503,7 +506,7 @@ fn parity_against_casa_6_7_6_14_on_refim_point_ms() {
         "weightlist": [1.0, 1.0, 1.0],
     })))
     .unwrap();
-    let out_nonuniform = wideband_pbcor(&req_nonuniform).unwrap();
+    let out_nonuniform = wideband_pbcor(&req_nonuniform, &ctx).unwrap();
     let (_, nonunif_mask) = read_plane_and_mask(&out_nonuniform.pbcor_images[0], 64, 64);
     assert_eq!(nonunif_mask.iter().filter(|&&m| m).count(), 3149);
 
@@ -516,7 +519,7 @@ fn parity_against_casa_6_7_6_14_on_refim_point_ms() {
         "action": "calcalpha",
     })))
     .unwrap();
-    let out_ca = wideband_pbcor(&req_ca).unwrap();
+    let out_ca = wideband_pbcor(&req_ca, &ctx).unwrap();
     let (_, ca_mask) = read_plane_and_mask(out_ca.alpha_image.as_ref().unwrap(), 64, 64);
     assert_eq!(ca_mask.iter().filter(|&&m| m).count(), 1);
 }

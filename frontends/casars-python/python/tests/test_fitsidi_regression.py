@@ -2,24 +2,17 @@
 """Check FITS-IDI decoding against CASA and the planted wire values."""
 
 from contextlib import closing
-from pathlib import Path
-import sys
-import tarfile
 
 import numpy as np
 import pytest
 
 from casars import tools
+from _ms_fixtures import unpack_reference
 
 
 @pytest.fixture(scope="module")
 def fitsidi_reference(tmp_path_factory):
-    root = tmp_path_factory.mktemp("casa-fitsidi")
-    fixture = Path(__file__).parent / "data/casa_fitsidi.tar.xz"
-    with tarfile.open(fixture) as archive:
-        options = {"filter": "data"} if sys.version_info >= (3, 12) else {}
-        archive.extractall(root, **options)
-    return root
+    return unpack_reference(tmp_path_factory.mktemp("casa-fitsidi"), "casa_fitsidi.tar.xz")
 
 
 def read(output, group, column):

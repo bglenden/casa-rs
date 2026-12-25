@@ -16,8 +16,9 @@ pub struct MadLineFinder {
 }
 
 impl MadLineFinder {
-    /// Construct a line finder with CASA's threshold, averaging width, minimum line width,
-    /// and `[left, right]` edge channel exclusions (one value applies to both ends; empty keeps both).
+    /// Store the controls without validating them. Single-dish tasks skip fully
+    /// flagged spectra, so widths and edges are checked only in [`Self::find_lines`].
+    /// A single edge applies to both ends. Empty edges keep all channels.
     #[must_use]
     pub fn from_params(threshold: f64, average_limit: i64, min_width: i64, edges: &[i64]) -> Self {
         let left = edges.first().copied().unwrap_or(0);
@@ -31,10 +32,11 @@ impl MadLineFinder {
         }
     }
 
-    /// Validating constructor for eager parameter checking (`threshold > 0`, `average_limit > 0`, `min_width > 0`).
+    /// Validate controls before processing spectra, as required for image baselines.
     ///
     /// # Errors
-    /// Returns an error when any argument is non-finite or out of range.
+    /// Requires a finite positive threshold, nonnegative averaging limit,
+    /// positive minimum width and at most two nonnegative edge counts.
     pub fn new(
         threshold: f64,
         average_limit: i64,
@@ -75,8 +77,8 @@ impl MadLineFinder {
     /// Mask configured `[left, right]` edge channels and return inclusive channel ranges of detected lines.
     ///
     /// # Errors
-    /// Returns an error if `spectrum.len() != included.len()`, widths/edges are invalid,
-    /// or fewer than `min_width` / `2 + edges` valid channels remain.
+    /// Fails on mismatched lengths, invalid widths or edges, fewer than
+    /// `2 + left + right` usable channels after masking, or a binning failure.
     pub fn find_lines(
         &self,
         spectrum: &[f32],
@@ -153,6 +155,8 @@ impl MadLineFinder {
         let mut best_threshold = f32::MAX;
         let mut best_channels = 0;
         for _ in 0..10 {
+            // A level can have too few fully unmasked bins even when the
+            // original spectrum has enough channels for its fit.
             if search.iter().filter(|&&valid| valid).take(2).count() < 2 {
                 break;
             }
@@ -183,6 +187,8 @@ impl MadLineFinder {
                 .filter(|range| (min_width..=channels).contains(&range.clone().count()))
                 .collect();
 
+            // CASA updates the binned search mask with de-binned indices,
+            // clipped to the length of the binned array.
             for range in &ranges {
                 if *range.start() < search.len() {
                     let end = (*range.end()).min(search.len() - 1);
@@ -214,8 +220,13 @@ fn masked_median(values: &[f32], mask: &[bool], fraction: f32) -> f32 {
     if count == 0 {
         return f32::NAN;
     }
-    samples.sort_unstable_by(f32::total_cmp);
-    (samples[(count - 1) / 2] + samples[count / 2]) / 2.0
+    let (left, &mut hi, _) = samples.select_nth_unstable_by(count / 2, f32::total_cmp);
+    let lo = if count.is_multiple_of(2) {
+        left.iter().copied().max_by(f32::total_cmp).unwrap_or(hi)
+    } else {
+        hi
+    };
+    (lo + hi) / 2.0
 }
 
 fn bin_spectrum(
@@ -224,6 +235,8 @@ fn bin_spectrum(
     factor: usize,
     offset: usize,
 ) -> Result<(Vec<f32>, Vec<bool>), String> {
+    // CASA's binDataAndMask returns zero bins even for an exact fit at
+    // this boundary. Computing MAD on that empty result fails.
     if offset + factor >= spectrum.len() {
         return Err(BIN_STATISTICS_FAILED.into());
     }
@@ -327,6 +340,67 @@ fn merge_ranges(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn masked_median_uses_the_lowest_fraction_of_valid_samples() {
+        let values = [9.0_f32, -1.0, -0.0, 5.0, 2.0, -4.0, 0.0, 7.0, 1.0];
+        let mut mask = [true; 9];
+        mask[1] = false;
+        for len in 2..=values.len() {
+            let mut sorted: Vec<_> = values[..len]
+                .iter()
+                .copied()
+                .zip(mask)
+                .filter_map(|(value, valid)| valid.then_some(value))
+                .collect();
+            sorted.sort_by(f32::total_cmp);
+            for fraction in [0.8_f32, 1.0] {
+                let count = (sorted.len() as f32 * fraction) as usize;
+                let actual = masked_median(&values[..len], &mask[..len], fraction);
+                if count == 0 {
+                    assert!(actual.is_nan());
+                } else {
+                    let expected = (sorted[(count - 1) / 2] + sorted[count / 2]) / 2.0;
+                    assert_eq!(actual.to_bits(), expected.to_bits());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn four_channel_bins_return_inclusive_ranges_before_exclusion() {
+        let mut spectrum = [0.0; 69];
+        spectrum[2..66].copy_from_slice(&[1., -2., 1., -2., 2., -1., 2., -1.].repeat(8));
+        // Too narrow at full resolution. With offset two, bin seven spans 30..=33.
+        spectrum[30] = 102.0;
+        let finder = MadLineFinder::new(5.0, 4, 4, &[2, 3]).unwrap();
+        let mut mask = [true; 69];
+        let lines = finder.find_lines(&spectrum, &mut mask).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0], 30..=33);
+        assert_eq!(mask, std::array::from_fn(|i| (2..66).contains(&i)));
+        finder.exclude_lines(&spectrum, &mut mask).unwrap();
+        assert_eq!(
+            mask,
+            std::array::from_fn(|i| (2..66).contains(&i) && !(30..=33).contains(&i))
+        );
+    }
+
+    #[test]
+    fn masked_bins_are_skipped_but_an_empty_binning_level_fails() {
+        let finder = MadLineFinder::new(5.0, 4, 3, &[]).unwrap();
+        let mut mask = [true, false].repeat(8);
+        assert!(finder.find_lines(&[1.0; 16], &mut mask).unwrap().is_empty());
+        assert_eq!(mask, [true, false].repeat(8));
+        assert_eq!(
+            finder.find_lines(&[1.0; 6], &mut [true; 6]).unwrap_err(),
+            "Failed AlwaysAssert status == LIBSAKURA_SYMBOL(Status_kOK)"
+        );
+        assert_eq!(
+            finder.find_lines(&[1.0; 6], &mut [true; 5]).unwrap_err(),
+            "Spectrum and line-finder mask lengths disagree."
+        );
+    }
 
     #[test]
     fn line_finder_masks_emission_spike_and_edges() {

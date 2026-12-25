@@ -128,11 +128,7 @@ pub(super) fn execute_insert_with_rows(
             fields.push(RecordField::new(col_name.as_str(), value));
         }
 
-        append_omitted_schema_defaults(table, &mut fields);
-
-        table
-            .add_row(RecordValue::new(fields))
-            .map_err(|e| TaqlError::Table(e.to_string()))?;
+        append_row(table, fields)?;
         count += 1;
     }
 
@@ -268,35 +264,24 @@ pub(super) fn execute_calc(
     })
 }
 
+pub(super) fn added_row_count(count: Option<&Expr>) -> Result<usize, TaqlError> {
+    let count = count.map(eval_const_int).transpose()?.unwrap_or(1);
+    usize::try_from(count).map_err(|_| TaqlError::TypeError {
+        message: format!("invalid ADD ROW count {count}"),
+    })
+}
+
 /// Execute an ALTER TABLE statement.
 pub(super) fn execute_alter_table(
     alt: &AlterTableStatement,
     table: &mut crate::Table,
 ) -> Result<TaqlResult, TaqlError> {
-    use casa_core::{PrimitiveType, ScalarValue, Value};
-
     match &alt.operation {
         AlterOperation::AddColumn { name, data_type } => {
-            let ptype = match data_type.to_lowercase().as_str() {
-                "bool" | "boolean" => PrimitiveType::Bool,
-                "int16" | "short" => PrimitiveType::Int16,
-                "int32" | "int" | "integer" => PrimitiveType::Int32,
-                "int64" | "long" => PrimitiveType::Int64,
-                "float32" | "float" => PrimitiveType::Float32,
-                "float64" | "double" => PrimitiveType::Float64,
-                "complex" | "complex32" => PrimitiveType::Complex32,
-                "dcomplex" | "complex64" => PrimitiveType::Complex64,
-                "string" | "text" => PrimitiveType::String,
-                other => {
-                    return Err(TaqlError::TypeError {
-                        message: format!("unknown data type '{other}'"),
-                    });
-                }
-            };
-            let col = crate::ColumnSchema::scalar(name, ptype);
-            let default_val = default_value_for_type(ptype);
+            let column = crate::ColumnSchema::scalar(name, parse_data_type(data_type)?);
+            let initial = column.initial_value();
             table
-                .add_column(col, Some(default_val))
+                .add_column(column, initial)
                 .map_err(|e| TaqlError::Table(e.to_string()))?;
             Ok(TaqlResult::Update { rows_affected: 0 })
         }
@@ -313,27 +298,9 @@ pub(super) fn execute_alter_table(
             Ok(TaqlResult::Update { rows_affected: 0 })
         }
         AlterOperation::AddRow { count } => {
-            let n = match count {
-                Some(expr) => eval_const_int(expr)? as usize,
-                None => 1,
-            };
+            let n = added_row_count(count.as_ref())?;
             for _ in 0..n {
-                // Add a row with default values for each column
-                let fields: Vec<casa_core::RecordField> = table
-                    .schema()
-                    .map(|s| s.columns())
-                    .unwrap_or(&[])
-                    .iter()
-                    .filter_map(|col: &crate::ColumnSchema| {
-                        col.data_type().map(|pt| {
-                            let default_val = default_value_for_type(pt);
-                            casa_core::RecordField::new(col.name(), default_val)
-                        })
-                    })
-                    .collect();
-                table
-                    .add_row(casa_core::RecordValue::new(fields))
-                    .map_err(|e| TaqlError::Table(e.to_string()))?;
+                append_row(table, Vec::new())?;
             }
             Ok(TaqlResult::Insert { rows_inserted: n })
         }
@@ -391,7 +358,7 @@ pub(super) fn execute_drop_table(dt: &DropTableStatement) -> Result<TaqlResult, 
 }
 
 /// Parse a data type string into a PrimitiveType.
-pub(super) fn parse_data_type(type_str: &str) -> Result<casa_core::PrimitiveType, TaqlError> {
+fn parse_data_type(type_str: &str) -> Result<casa_core::PrimitiveType, TaqlError> {
     use casa_core::PrimitiveType;
     match type_str.to_lowercase().as_str() {
         "bool" | "boolean" => Ok(PrimitiveType::Bool),
@@ -409,27 +376,8 @@ pub(super) fn parse_data_type(type_str: &str) -> Result<casa_core::PrimitiveType
     }
 }
 
-/// Return a default value for a given primitive type.
-pub(super) fn default_value_for_type(ptype: casa_core::PrimitiveType) -> casa_core::Value {
-    use casa_core::{PrimitiveType as PT, ScalarValue as SV, Value};
-    match ptype {
-        PT::Bool => Value::Scalar(SV::Bool(false)),
-        PT::UInt8 => Value::Scalar(SV::UInt8(0)),
-        PT::UInt16 => Value::Scalar(SV::UInt16(0)),
-        PT::UInt32 => Value::Scalar(SV::UInt32(0)),
-        PT::Int16 => Value::Scalar(SV::Int16(0)),
-        PT::Int32 => Value::Scalar(SV::Int32(0)),
-        PT::Int64 => Value::Scalar(SV::Int64(0)),
-        PT::Float32 => Value::Scalar(SV::Float32(0.0)),
-        PT::Float64 => Value::Scalar(SV::Float64(0.0)),
-        PT::Complex32 => Value::Scalar(SV::Complex32(num_complex::Complex32::new(0.0, 0.0))),
-        PT::Complex64 => Value::Scalar(SV::Complex64(num_complex::Complex64::new(0.0, 0.0))),
-        PT::String => Value::Scalar(SV::String(String::new())),
-    }
-}
-
 /// Return a zero-initialized Fortran-layout array value for a fixed-shape column.
-pub(super) fn default_array_for_type(ptype: casa_core::PrimitiveType, shape: &[usize]) -> Value {
+fn default_array_for_type(ptype: casa_core::PrimitiveType, shape: &[usize]) -> Value {
     use casa_core::{ArrayValue as AV, PrimitiveType as PT};
     use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 
@@ -451,42 +399,33 @@ pub(super) fn default_array_for_type(ptype: casa_core::PrimitiveType, shape: &[u
     Value::Array(av)
 }
 
-/// Populate omitted schema columns for `INSERT INTO` rows.
-///
-/// Scalar, fixed-shape array, and record columns receive schema-valid defaults;
-/// variable-shape array columns remain omitted so inserted cells stay undefined,
-/// matching CASA C++ `INSERT` semantics.
-pub(super) fn append_omitted_schema_defaults(table: &crate::Table, fields: &mut Vec<RecordField>) {
+/// INSERT and ALTER ADD ROW leave variable arrays undefined. Fixed arrays
+/// use TaQL's column-major layout and record cells start defined and empty.
+fn append_row(table: &mut crate::Table, mut fields: Vec<RecordField>) -> Result<(), TaqlError> {
     use crate::schema::{ArrayShapeContract, ColumnType};
 
-    let Some(schema) = table.schema() else {
-        return;
-    };
-    for col in schema.columns() {
-        if fields.iter().any(|f| f.name == col.name()) {
-            continue;
-        }
-        match col.column_type() {
-            ColumnType::Scalar => {
-                if let Some(ptype) = col.data_type() {
-                    fields.push(RecordField::new(col.name(), default_value_for_type(ptype)));
-                }
+    if let Some(schema) = table.schema() {
+        let supplied = fields.len();
+        for column in schema.columns() {
+            if fields[..supplied]
+                .iter()
+                .any(|field| field.name == column.name())
+            {
+                continue;
             }
-            ColumnType::Array(ArrayShapeContract::Fixed { shape }) => {
-                if let Some(ptype) = col.data_type() {
-                    fields.push(RecordField::new(
-                        col.name(),
-                        default_array_for_type(ptype, shape),
-                    ));
-                }
+            let initial = match column.column_type() {
+                ColumnType::Array(ArrayShapeContract::Fixed { shape }) => column
+                    .data_type()
+                    .map(|ty| default_array_for_type(ty, shape)),
+                ColumnType::Record => Some(Value::Record(RecordValue::default())),
+                _ => column.initial_value(),
+            };
+            if let Some(value) = initial {
+                fields.push(RecordField::new(column.name(), value));
             }
-            ColumnType::Record => {
-                fields.push(RecordField::new(
-                    col.name(),
-                    Value::Record(RecordValue::default()),
-                ));
-            }
-            ColumnType::Array(ArrayShapeContract::Variable { .. }) => {}
         }
     }
+    table
+        .add_row(RecordValue::new(fields))
+        .map_err(|e| TaqlError::Table(e.to_string()))
 }

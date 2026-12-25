@@ -84,6 +84,14 @@ impl std::error::Error for OracleError {}
 pub(crate) struct CasacoreOracleRuntime;
 
 macro_rules! oracle_operation {
+    ($operation:literal, cpp $body:block) => {
+        $crate::oracle_runtime::oracle_operation!($operation, {
+            $body.map_err(|message| $crate::oracle_runtime::OracleError::CppFailure {
+                operation: $operation,
+                message,
+            })
+        })
+    };
     ($capability:expr, $body:block) => {{
         #[cfg(has_casacore_cpp)]
         {
@@ -586,6 +594,29 @@ mod tests {
                 capability: "quanta"
             })
         );
+    }
+
+    #[cfg(has_casacore_cpp)]
+    #[test]
+    fn guarded_operations_preserve_typed_errors_and_label_cpp_messages() -> Result<(), OracleError>
+    {
+        let cpp = oracle_operation!("table.test", cpp {
+            Err::<(), _>("bad row".to_owned())
+        });
+        assert_eq!(
+            cpp,
+            Err(OracleError::CppFailure {
+                operation: "table.test",
+                message: "bad row".into(),
+            })
+        );
+        let invalid = OracleError::InvalidInput {
+            context: "row",
+            message: "out of bounds".into(),
+        };
+        let typed = oracle_operation!("table.test", { Err::<(), _>(invalid.clone()) });
+        assert_eq!(typed, Err(invalid));
+        Ok(())
     }
 
     #[cfg(has_casacore_cpp)]

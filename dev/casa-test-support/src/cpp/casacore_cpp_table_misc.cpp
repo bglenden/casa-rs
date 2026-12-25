@@ -17,6 +17,7 @@
 #include <chrono>
 
 using casacore_shim::make_error;
+using casacore_shim::run_fixture;
 
 namespace {
 
@@ -698,38 +699,26 @@ int32_t cpp_table_delete(const char* path, char** out_error) {
 
 // Mixed data managers
 int32_t cpp_table_write_mixed_managers(const char* path, char** out_error) {
-    try { write_mixed_managers_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_mixed_managers_impl);
 }
 int32_t cpp_table_verify_mixed_managers(const char* path, char** out_error) {
-    try { verify_mixed_managers_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_mixed_managers_impl);
 }
 
 // Mutation verifiers
 int32_t cpp_table_verify_mutation_removed_column(const char* path, char** out_error) {
-    try { verify_mutation_removed_column_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_mutation_removed_column_impl);
 }
 int32_t cpp_table_verify_mutation_removed_rows(const char* path, char** out_error) {
-    try { verify_mutation_removed_rows_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_mutation_removed_rows_impl);
 }
 int32_t cpp_table_verify_mutation_added_column(const char* path, char** out_error) {
-    try { verify_mutation_added_column_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_mutation_added_column_impl);
 }
 
 // Lock
 int32_t cpp_table_write_with_lock(const char* path, char** out_error) {
-    try { write_with_lock_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_with_lock_impl);
 }
 int32_t cpp_table_lock_read_relock(const char* path, uint64_t* out_rows,
                                    uint32_t* out_columns, char** out_error) {
@@ -786,55 +775,37 @@ void cpp_table_held_reader_close(void* reader) {
     delete static_cast<HeldTableReader*>(reader);
 }
 int32_t cpp_table_verify_with_lock(const char* path, char** out_error) {
-    try { verify_with_lock_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_with_lock_impl);
 }
 
 // Ref tables
 int32_t cpp_table_write_ref_table(const char* path, char** out_error) {
-    try { write_ref_table_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_ref_table_impl);
 }
 int32_t cpp_table_verify_ref_table(const char* path, char** out_error) {
-    try { verify_ref_table_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_ref_table_impl);
 }
 int32_t cpp_table_write_sorted_ref_table(const char* path, char** out_error) {
-    try { write_sorted_ref_table_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_sorted_ref_table_impl);
 }
 int32_t cpp_table_verify_sorted_ref_table(const char* path, char** out_error) {
-    try { verify_sorted_ref_table_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_sorted_ref_table_impl);
 }
 
 // Concat
 int32_t cpp_table_write_concat_table(const char* path, char** out_error) {
-    try { write_concat_table_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_concat_table_impl);
 }
 int32_t cpp_table_verify_concat_table(const char* path, char** out_error) {
-    try { verify_concat_table_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_concat_table_impl);
 }
 
 // Deep copy
 int32_t cpp_table_write_deep_copy(const char* path, char** out_error) {
-    try { write_deep_copy_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_deep_copy_impl);
 }
 int32_t cpp_table_verify_deep_copy(const char* path, char** out_error) {
-    try { verify_deep_copy_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_deep_copy_impl);
 }
 
 // Free error
@@ -844,9 +815,7 @@ void cpp_table_free_error(char* ptr) {
 
 // ColumnsIndex
 int32_t cpp_table_write_columns_index_fixture(const char* path, char** out_error) {
-    try { write_columns_index_fixture_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_columns_index_fixture_impl);
 }
 
 int32_t cpp_columns_index_time_lookups(
@@ -862,26 +831,18 @@ int32_t cpp_columns_index_time_lookups(
 
 // TableInfo
 int32_t cpp_table_write_table_info(const char* path, char** out_error) {
-    try { write_table_info_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_table_info_impl);
 }
 int32_t cpp_table_verify_table_info(const char* path, char** out_error) {
-    try { verify_table_info_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_table_info_impl);
 }
 
 // LOG table
 int32_t cpp_table_write_log_table(const char* path, char** out_error) {
-    try { write_log_table_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_log_table_impl);
 }
 int32_t cpp_table_verify_log_table(const char* path, char** out_error) {
-    try { verify_log_table_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_log_table_impl);
 }
 
 } // extern "C"

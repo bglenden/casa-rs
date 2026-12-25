@@ -21,7 +21,7 @@ use tracing_subscriber::{Registry, filter::Targets, layer::SubscriberExt};
 
 use crate::convert::reply_value::reply_value;
 use crate::parameters::{parameter_values, reason_error, to_python};
-use crate::tasks::{TaskTableWrite, completion, decode_plot_documents_ref};
+use crate::tasks::{TaskTableWrite, completion, decode_plot_documents};
 
 #[cfg(all(unix, feature = "flagdata-test-hooks"))]
 use crate::native_flagdata_test_hooks as flagdata_test_hooks;
@@ -116,7 +116,7 @@ impl NativeTaskResult {
             TaskReply::Succeeded {
                 surface, result, ..
             } => py
-                .detach(|| decode_plot_documents_ref(surface, result, payload_bytes))
+                .detach(|| decode_plot_documents(surface, result, payload_bytes))
                 .map_err(|reason| reason_error(py, reason))?,
             _ => Vec::new(),
         };
@@ -136,10 +136,7 @@ impl NativeTaskResult {
             return Ok(py.None().into_bound(py));
         };
         let projection = py
-            .detach(|| {
-                let result = serde_json::to_string(result).map_err(|error| error.to_string())?;
-                completion(surface, &result, &workspace, values)
-            })
+            .detach(|| completion(surface, result, &workspace, &values))
             .map_err(|reason| reason_error(py, reason))?;
         to_python(py, &projection)
     }

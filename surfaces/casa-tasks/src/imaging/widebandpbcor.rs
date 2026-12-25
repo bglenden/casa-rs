@@ -4,20 +4,18 @@
 use std::path::Path;
 use std::time::Instant;
 
-use casa_contracts::{
-    CasaValue, ProviderProtocolDescriptor, ProviderSurfaceKind, TaskProviderContract,
-    builtin_surface_bundle, merged_components,
-};
+use crate::provider;
+use casa_contracts::{CasaValue, TaskProviderContract};
 use casa_imaging::{
     Cancel, HostResources, ResourcePolicy, RunContext, WidebandPbcorError, WidebandPbcorRequest,
-    wideband_pbcor_with_context,
+    wideband_pbcor,
 };
-use schemars::{JsonSchema, schema_for};
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
 
-use super::{ImagerArtifact, ImagerArtifactKind, ImagingParameters, imager_task_schema_bundle};
+use super::{ImagerArtifact, ImagerArtifactKind, ImagerTaskRequest, ImagingParameters};
 
 /// Structured task result emitted by `widebandpbcor`.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -47,23 +45,10 @@ pub struct WidebandPbcorRun {
 
 /// The native `widebandpbcor` task contract bundle.
 pub fn widebandpbcor_task_schema_bundle() -> TaskProviderContract {
-    let mut bundle = imager_task_schema_bundle();
-    bundle.protocol = ProviderProtocolDescriptor::new(
-        "casa_widebandpbcor_task",
-        1,
-        ProviderSurfaceKind::Task,
-        env!("CARGO_PKG_VERSION"),
-    );
-    let result = schema_for!(WidebandPbcorTaskResult);
-    bundle.semantic.result_schema = result.clone();
-    bundle.domain_schemas.result_schema = result;
-    bundle.components = merged_components([
-        &bundle.domain_schemas.request_schema,
-        &bundle.domain_schemas.result_schema,
-    ]);
-    bundle.parameter_surfaces =
-        vec![builtin_surface_bundle("widebandpbcor").expect("built-in widebandpbcor surface")];
-    bundle
+    provider::one_shot::<ImagerTaskRequest, WidebandPbcorTaskResult>(
+        provider::protocol("casa_widebandpbcor_task", 1),
+        &["widebandpbcor"],
+    )
 }
 
 /// The CLI and Python front end for `widebandpbcor`, observing `cancel`.
@@ -122,7 +107,7 @@ pub(crate) fn run(task: &TaskInvocation<'_>, cancel: Cancel) -> Result<TaskSucce
         summary: None,
     };
 
-    let outcome = wideband_pbcor_with_context(&request, &context).map_err(|error| {
+    let outcome = wideband_pbcor(&request, &context).map_err(|error| {
         if cancel.is_cancelled() || matches!(error, WidebandPbcorError::Cancelled) {
             TaskFailure::interrupted(format!("{error}; nothing was published"))
         } else if let WidebandPbcorError::InvalidRequest(refusal) = error {
@@ -181,18 +166,11 @@ pub(crate) fn run(task: &TaskInvocation<'_>, cancel: Cancel) -> Result<TaskSucce
 mod tests {
     use std::collections::BTreeMap;
     use std::ffi::OsString;
-    use std::path::{Path, PathBuf};
 
     use casa_contracts::{CasaValue, ParameterValue, TaskFailureKind, TaskReply};
 
     use super::*;
     use crate::{NativeTaskOptions, run_task_in_process};
-
-    fn refim_point_ms() -> Option<PathBuf> {
-        let candidate = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/casatestdata/measurementset/vla/refim_point.ms");
-        candidate.exists().then_some(candidate)
-    }
 
     #[test]
     fn widebandpbcor_front_end_and_refusal() {
@@ -226,7 +204,7 @@ mod tests {
 
     #[test]
     fn widebandpbcor_in_process_runs_pbcor_and_calcalpha_on_refim_point() {
-        let Some(ms) = refim_point_ms() else {
+        let Some(ms) = casa_test_support::refim_point_ms() else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();

@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Sinusoidal bases and Fourier-assisted wavenumber selection for baseline fitting.
 
-use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use casa_core::Complex32;
 use casa_fft::RealFft2;
+use casa_numerics::baseline::basis::{
+    FftThreshold, WaveSelection, append_fft_waves, interpolate_masked_spectrum, resolve_base_waves,
+    select_fft_peaks_from_amplitudes, sinusoid_terms, validate_sinusoid_waves,
+};
 
 use super::linear_fit::{FitScratch, LinearFit, PreparedDesign};
 
@@ -18,213 +21,6 @@ pub(super) struct PreparedSinusoid {
     design: Option<PreparedDesign>,
 }
 
-/// Invalid wave selector error message.
-pub const INVALID_WAVE: &str = "wrong value given for addwn/rejwn";
-const NO_WAVES: &str = "No effective wave number given for sinusoidal fitting.";
-pub(super) const INVALID_FIT: &str = "sakura_LSQFitSinusoidFloat() failed -- InvalidArgument";
-
-/// Wave-number selection for sinusoidal baseline fitting.
-#[derive(Clone)]
-pub enum WaveSelection {
-    /// Explicit 1-based/0-based integer list.
-    Explicit(Vec<usize>),
-    /// Exact wave indices.
-    Exact(Vec<usize>),
-    /// Closed `[first, last]` wave interval.
-    Interval {
-        /// Lower bound.
-        first: usize,
-        /// Upper bound.
-        last: usize,
-    },
-    /// All waves from this threshold through Nyquist.
-    ThroughNyquist(usize),
-}
-
-impl WaveSelection {
-    /// Construct an explicit wave list from integer arguments.
-    pub fn explicit(numbers: impl IntoIterator<Item = i64>) -> Result<Self, String> {
-        numbers
-            .into_iter()
-            .map(|number| usize::try_from(number).map_err(|_| INVALID_WAVE.into()))
-            .collect::<Result<Vec<_>, _>>()
-            .map(Self::Explicit)
-    }
-
-    /// Parse wave-number specification strings into a selection.
-    pub fn from_task_text(text: &str) -> Result<Self, String> {
-        let index = |value: &str| value.trim().parse::<usize>().map_err(|_| INVALID_WAVE);
-        if text.contains(',') {
-            let indexes = text
-                .split(',')
-                .map(index)
-                .collect::<Result<BTreeSet<_>, _>>()?;
-            return Ok(Self::Explicit(indexes.into_iter().collect()));
-        }
-        if let Some(delimiter) = ['-', '~']
-            .into_iter()
-            .find(|&delimiter| text.contains(delimiter))
-        {
-            let bounds = text
-                .split(delimiter)
-                .map(index)
-                .collect::<Result<Vec<_>, _>>()?;
-            let [first, last, ..] = bounds.as_slice() else {
-                return Err(INVALID_WAVE.into());
-            };
-            let (first, last) = (*first, *last);
-            return Ok(Self::Interval {
-                first: first.min(last),
-                last: first.max(last),
-            });
-        }
-        if let Some(last) = text
-            .strip_prefix("<=")
-            .or_else(|| text.strip_prefix("=<"))
-            .or_else(|| text.strip_suffix(">="))
-            .or_else(|| text.strip_suffix("=>"))
-        {
-            return Ok(Self::Interval {
-                first: 0,
-                last: index(last)?,
-            });
-        }
-        if let Some(last) = text.strip_prefix('<').or_else(|| text.strip_suffix('>')) {
-            return Ok(Self::Interval {
-                first: 0,
-                last: index(last)?.checked_sub(1).ok_or(INVALID_WAVE)?,
-            });
-        }
-        if let Some(first) = text
-            .strip_prefix(">=")
-            .or_else(|| text.strip_prefix("=>"))
-            .or_else(|| text.strip_suffix("<="))
-            .or_else(|| text.strip_suffix("=<"))
-        {
-            return Ok(Self::ThroughNyquist(index(first)?));
-        }
-        if let Some(first) = text.strip_prefix('>').or_else(|| text.strip_suffix('<')) {
-            return Ok(Self::ThroughNyquist(
-                index(first)?.checked_add(1).ok_or(INVALID_WAVE)?,
-            ));
-        }
-        Ok(Self::Explicit(vec![index(text)?]))
-    }
-
-    fn from_tool_text(text: &str) -> Self {
-        let values = text
-            .split(',')
-            .filter(|term| !term.is_empty())
-            .map(c_integer)
-            .collect::<Vec<_>>();
-        if let [first, -999] = values.as_slice() {
-            return Self::ThroughNyquist(usize::try_from(*first).unwrap_or_default());
-        }
-        Self::Explicit(
-            values
-                .into_iter()
-                .filter_map(|value| usize::try_from(value).ok())
-                .collect(),
-        )
-    }
-
-    fn includes(&self, wave: usize) -> bool {
-        match self {
-            Self::Explicit(values) | Self::Exact(values) => values.contains(&wave),
-            Self::Interval { first, last } => (*first..=*last).contains(&wave),
-            Self::ThroughNyquist(first) => wave >= *first,
-        }
-    }
-
-    fn rejects_fft(&self, wave: usize) -> bool {
-        match self {
-            // CASA's merge sees the original two-element sentinel representation.
-            Self::ThroughNyquist(first) => wave == *first,
-            _ => self.includes(wave),
-        }
-    }
-}
-
-// The direct binding passes each comma-delimited token through atoi.
-fn c_integer(text: &str) -> i32 {
-    parse_integer_prefix(text).unwrap_or_default() as i32
-}
-
-fn parse_integer_prefix(text: &str) -> Option<i64> {
-    let text = text.trim_start();
-    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
-    let count = digits.bytes().take_while(u8::is_ascii_digit).count();
-    let sign = text.len() - digits.len();
-    text[..sign + count].parse().ok()
-}
-
-#[derive(Clone, Copy)]
-/// FFT peak detection threshold for automatic sinusoidal wave selection.
-pub enum FftThreshold {
-    /// Signal-to-noise ratio threshold.
-    Sigma(f32),
-    /// Fixed number of top Fourier components.
-    Top(usize),
-}
-
-impl FftThreshold {
-    /// Validate an `fftthresh` parameter string.
-    pub fn validate(text: &str) -> Result<(), String> {
-        const FORMAT: &str = "fftthresh has a wrong format.";
-        const POSITIVE: &str = "threshold given to fftthresh must be positive.";
-        let not_positive = if let Some(top) = text.strip_prefix("top") {
-            top.trim().parse::<i64>().map_err(|_| FORMAT)? <= 0
-        } else {
-            text.strip_suffix("sigma")
-                .unwrap_or(text)
-                .trim()
-                .parse::<f64>()
-                .map_err(|_| FORMAT)?
-                <= 0.
-        };
-        if not_positive {
-            Err(POSITIVE.into())
-        } else {
-            Ok(())
-        }
-    }
-
-    fn from_tool(text: &str) -> Result<Self, &'static str> {
-        const INVALID: &str = "fftthresh has a wrong value";
-        if let Some(count) = text.strip_prefix("top") {
-            return parse_integer_prefix(count)
-                .and_then(|count| i32::try_from(count).ok())
-                .map(|count| Self::Top(count.max(0) as usize))
-                .ok_or(INVALID);
-        }
-        let sigma = if let Some(sigma) = text.strip_suffix("sigma") {
-            sigma
-        } else if text.is_empty()
-            || !text
-                .bytes()
-                .take(text.len() - 1)
-                .all(|byte| byte.is_ascii_digit() || byte == b'.')
-        {
-            return Err(INVALID);
-        } else {
-            text
-        };
-        let sigma = sigma.trim_start();
-        let prefix = sigma
-            .bytes()
-            .take_while(|&byte| {
-                byte.is_ascii_digit() || matches!(byte, b'+' | b'-' | b'.' | b'e' | b'E')
-            })
-            .count();
-        sigma[..prefix]
-            .parse::<f32>()
-            .ok()
-            .filter(|value| value.is_finite())
-            .map(Self::Sigma)
-            .ok_or(INVALID)
-    }
-}
-
 /// Wave selection for the sinusoidal single-dish baseline.
 pub struct SingleDishSinusoid {
     include: WaveSelection,
@@ -234,7 +30,7 @@ pub struct SingleDishSinusoid {
 
 impl SingleDishSinusoid {
     /// Interpret the comma-delimited wavenumbers from the direct CASA tool.
-    /// A final sentinel of `-999` denotes an interval through Nyquist.
+    /// The pair `first,-999` denotes an interval through Nyquist.
     pub fn from_tool(
         addwn: &str,
         rejwn: &str,
@@ -302,117 +98,50 @@ impl SingleDishSinusoid {
         prepared: &mut Option<Arc<PreparedSinusoid>>,
         scratch: &mut FitScratch,
     ) -> Result<Option<(f32, bool, Vec<usize>)>, String> {
-        let maximum = (spectrum.len() / 2).checked_sub(1).ok_or(NO_WAVES)?;
-        let extended = matches!(self.exclude, WaveSelection::ThroughNyquist(_));
-        let first_rejected = match self.exclude {
-            WaveSelection::ThroughNyquist(first) => Some(first),
-            _ => None,
-        };
-        let mut waves = match (&self.include, first_rejected) {
-            (WaveSelection::Exact(waves), _) => waves.clone(),
-            (WaveSelection::Explicit(values), _) => values
-                .iter()
-                .copied()
-                .filter(|&wave| (extended || wave <= maximum) && !self.exclude.includes(wave))
-                .collect::<Vec<_>>(),
-            (WaveSelection::Interval { first, last }, Some(rejected)) => {
-                let last = (*last).min(rejected.checked_sub(1).ok_or(NO_WAVES)?);
-                if last < *first {
-                    return Err(NO_WAVES.into());
-                }
-                validate_context(last, spectrum.len())?;
-                (*first..=last).collect()
-            }
-            _ => (0..=maximum)
-                .filter(|&wave| self.include.includes(wave) && !self.exclude.includes(wave))
-                .collect(),
-        };
-        let base_maximum = *waves.last().ok_or(NO_WAVES)?;
-        if self.fft.is_none() || extended {
-            validate_context(base_maximum, spectrum.len())?;
-        }
+        let size = spectrum.len();
+        let (mut waves, base_maximum, extended) =
+            resolve_base_waves(&self.include, &self.exclude, size, self.fft.is_some())?;
         if !has_unflagged_data {
             return Ok(None);
         }
-        let base_len = waves.len();
         if let Some(choice) = self.fft {
-            let choice = choice?;
-            let selected = peaks(spectrum, included, maximum, choice)?;
-            for wave in selected {
-                if !self.exclude.rejects_fft(wave) && !waves[..base_len].contains(&wave) {
-                    waves.push(wave);
-                }
-            }
-            waves.sort_unstable();
+            let selected = peaks(spectrum, included, size / 2 - 1, choice?)?;
+            append_fft_waves(&mut waves, &self.exclude, &selected);
         }
-        let term_count = terms(&waves);
+        let term_count = sinusoid_terms(&waves);
         if included.iter().filter(|&&value| value).count() < term_count {
             return Ok(None);
         }
-        let largest = *waves.last().expect("nonempty waves");
-        if self.fft.is_some() && !extended {
-            validate_context(largest, spectrum.len())?;
-        }
-        if (extended && largest > base_maximum) || !waves.windows(2).all(|pair| pair[0] < pair[1]) {
-            return Err(INVALID_FIT.into());
-        }
-        let size = spectrum.len();
-        let cache_hit = prepared.as_ref().is_some_and(|cached| {
+        validate_sinusoid_waves(&waves, size, base_maximum, extended)?;
+        let cached = prepared.as_mut().filter(|cached| {
             cached.channels == size && cached.waves == waves && cached.included == included
         });
-        let outcome = if cache_hit {
-            let cached = prepared.as_mut().expect("cache hit");
-            if let Some(shared) = cached.design.as_ref() {
-                cached.linear.solve_in_place_with_shared_design(
-                    spectrum, included, clip_sigma, max_fits, need_rms, shared, scratch,
-                )?
-            } else if let Some(inner) = Arc::get_mut(cached) {
-                inner.linear.solve_in_place(
-                    spectrum,
-                    included,
-                    clip_sigma,
-                    max_fits,
-                    need_rms,
-                    Some(&mut inner.design),
-                    scratch,
-                )?
-            } else {
-                let mut fresh = build_sinusoid(size, waves.clone(), included, term_count);
-                let result = fresh.linear.solve_in_place(
-                    spectrum,
-                    included,
-                    clip_sigma,
-                    max_fits,
-                    need_rms,
-                    Some(&mut fresh.design),
-                    scratch,
-                );
-                *cached = Arc::new(fresh);
-                result?
-            }
+        let mut fresh = None;
+        let outcome = if let Some(entry) = cached.as_deref()
+            && let Some(design) = &entry.design
+        {
+            entry.linear.solve_in_place_with_shared_design(
+                spectrum, included, clip_sigma, max_fits, need_rms, design, scratch,
+            )
         } else {
-            let mut fresh = build_sinusoid(size, waves.clone(), included, term_count);
-            let result = fresh.linear.solve_in_place(
+            let entry = match cached.and_then(Arc::get_mut) {
+                Some(entry) => entry,
+                None => fresh.insert(build_sinusoid(size, waves.clone(), included, term_count)),
+            };
+            entry.linear.solve_in_place(
                 spectrum,
                 included,
                 clip_sigma,
                 max_fits,
                 need_rms,
-                Some(&mut fresh.design),
+                Some(&mut entry.design),
                 scratch,
-            );
-            *prepared = Some(Arc::new(fresh));
-            result?
+            )
         };
-        Ok(outcome.map(|(rms, clipped_used)| (rms, clipped_used, waves)))
-    }
-}
-
-pub(super) fn validate_context(wave: usize, channels: usize) -> Result<(), String> {
-    if wave.saturating_mul(2).saturating_add(2) > channels {
-        Err("sakura_CreateLSQFitContextSinusoidFloat() failed -- InvalidArgument".into())
-    } else {
-        Ok(())
+        if let Some(entry) = fresh {
+            *prepared = Some(Arc::new(entry));
+        }
+        Ok(outcome?.map(|(rms, clipped_used)| (rms, clipped_used, waves)))
     }
 }
 
@@ -422,7 +151,7 @@ fn peaks(
     maximum: usize,
     threshold: FftThreshold,
 ) -> Result<Vec<usize>, String> {
-    let samples = interpolate(spectrum, included)?;
+    let samples = interpolate_masked_spectrum(spectrum, included)?;
     let mut fft = RealFft2::<f32>::with_threads([1, spectrum.len()], 1)
         .map_err(|error| error.to_string())?
         .with_estimated_plan();
@@ -441,64 +170,12 @@ fn peaks(
         .into_iter()
         .map(|amplitude| amplitude.norm() * scale)
         .collect::<Vec<_>>();
-    match threshold {
-        FftThreshold::Sigma(sigma) => {
-            let count = amplitudes.len() as f32;
-            let sum = amplitudes.iter().sum::<f32>();
-            let squared = amplitudes
-                .iter()
-                .map(|&amplitude| amplitude * amplitude)
-                .sum::<f32>();
-            let mean = sum / count;
-            let cutoff = mean + sigma * (squared / count - mean * mean).sqrt();
-            Ok(amplitudes
-                .iter()
-                .take(maximum + 1)
-                .enumerate()
-                .filter_map(|(wave, &amplitude)| (cutoff <= amplitude).then_some(wave))
-                .collect())
-        }
-        FftThreshold::Top(count) => {
-            let mut indexes = (0..=maximum)
-                .filter(|&index| amplitudes[index] > 0.)
-                .collect::<Vec<_>>();
-            indexes.sort_by(|&left, &right| amplitudes[right].total_cmp(&amplitudes[left]));
-            indexes.truncate(count);
-            indexes.extend(std::iter::repeat_n(
-                0,
-                count
-                    .saturating_sub(indexes.len())
-                    .min(spectrum.len().saturating_add(1)),
-            ));
-            Ok(indexes)
-        }
-    }
-}
-
-fn interpolate(spectrum: &[f32], included: &[bool]) -> Result<Vec<f32>, String> {
-    let mut values = spectrum.to_vec();
-    let mut previous = None;
-    let mut from = 0;
-    for (channel, &valid) in included.iter().enumerate() {
-        if !valid {
-            continue;
-        }
-        if from < channel {
-            let value = previous.map_or(spectrum[channel], |before| {
-                (before + spectrum[channel]) / 2.
-            });
-            values[from..channel].fill(value);
-        }
-        previous = Some(spectrum[channel]);
-        from = channel + 1;
-    }
-    let last = previous.ok_or("Bad data. all channels are masked.")?;
-    values[from..].fill(last);
-    Ok(values)
-}
-
-pub(super) fn terms(waves: &[usize]) -> usize {
-    2 * waves.len() - usize::from(waves.first() == Some(&0))
+    Ok(select_fft_peaks_from_amplitudes(
+        &amplitudes,
+        maximum,
+        spectrum.len(),
+        threshold,
+    ))
 }
 
 fn build_sinusoid(
@@ -549,7 +226,7 @@ pub(super) fn subtract(
     coefficients: &[f64],
     waves: &[usize],
 ) -> Result<(), String> {
-    if waves.is_empty() || coefficients.len() != terms(waves) {
+    if waves.is_empty() || coefficients.len() != sinusoid_terms(waves) {
         return Err("Invalid sinusoidal baseline coefficients.".into());
     }
     let channels = spectrum.len();

@@ -141,6 +141,8 @@ mod mixed_correlations;
 #[path = "session_memory_cases/mixed_creation.rs"]
 mod mixed_creation;
 
+#[path = "common/existing_ms.rs"]
+mod existing_ms;
 #[path = "session_memory_cases/mosaic/mod.rs"]
 mod mosaic;
 #[path = "session_memory_cases/noise_tables.rs"]

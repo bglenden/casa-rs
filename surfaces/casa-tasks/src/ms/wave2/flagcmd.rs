@@ -8,20 +8,13 @@ use casa_flagging::{
     FlagCmdAction, FlagCmdInputMode, FlagCmdListInput, FlagCmdOptions, FlagCmdOutcome, flag_cmd,
 };
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
 use super::contract::{
-    MsWave2TaskResult, ms_wave2_front_end, ms_wave2_success, param_value_to_string, wave2_cancel,
-    wave2_string_list,
+    MsWave2TaskResult, ms_wave2_success, param_value_to_string, wave2_cancel, wave2_string_list,
 };
 
-/// The front end of the `flagcmd` binary.
-pub fn flagcmd_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    ms_wave2_front_end("flagcmd", &["flagcmd"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let vis = task.input_path("vis")?;
     let inpmode_str = task.required_text("inpmode")?;
     let inpmode = match inpmode_str.trim().to_ascii_lowercase().as_str() {

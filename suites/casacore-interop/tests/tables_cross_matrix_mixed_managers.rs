@@ -14,7 +14,7 @@ use casa_core::{
 };
 use casa_tables::{ColumnBinding, ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema};
 use casa_test_support::table_interop::{
-    ManagerKind, MatrixCellResult, TableFixture, run_endian_cross_matrix, run_full_cross_matrix,
+    TableFixture, assert_matrix_results, run_endian_cross_matrix, run_full_cross_matrix,
 };
 use casa_test_support::{CppTableFixture, casacore_oracle_available};
 
@@ -93,17 +93,6 @@ fn mixed_managers_fixture() -> TableFixture {
     }
 }
 
-fn assert_passed(results: &[MatrixCellResult]) {
-    for result in results {
-        assert!(
-            result.passed,
-            "[MixedManagers] {}: {}",
-            result.label,
-            result.error.as_deref().unwrap_or("unknown error")
-        );
-    }
-}
-
 /// Save the fixture with casa-rs: StandardStMan by default, the bindings
 /// for the rest.
 fn rust_write(fixture: &TableFixture, path: &Path) {
@@ -138,11 +127,14 @@ fn a_mixed_manager_table_crosses_between_rust_and_cpp() {
     );
     drop(table);
 
-    let results = run_full_cross_matrix(&fixture, ManagerKind::StandardStMan);
+    let results = run_full_cross_matrix(&fixture, DataManagerKind::StandardStMan);
     if casacore_oracle_available() {
-        assert_eq!(results.len(), 4, "RR, CC, CR and RC");
+        assert_eq!(
+            results.iter().map(|r| r.label).collect::<Vec<_>>(),
+            ["RR", "CC", "CR", "RC"]
+        );
     }
-    assert_passed(&results);
+    assert_matrix_results("MixedManagers", &results);
 }
 
 /// The same table written big- and little-endian. The other managers follow
@@ -151,9 +143,13 @@ fn a_mixed_manager_table_crosses_between_rust_and_cpp() {
 /// writes it.
 #[test]
 fn a_mixed_manager_table_crosses_in_either_byte_order() {
-    let results = run_endian_cross_matrix(&mixed_managers_fixture(), ManagerKind::StandardStMan);
+    let results =
+        run_endian_cross_matrix(&mixed_managers_fixture(), DataManagerKind::StandardStMan);
     if casacore_oracle_available() {
-        assert_eq!(results.len(), 4, "RR and RC, big- and little-endian");
+        assert_eq!(
+            results.iter().map(|r| r.label).collect::<Vec<_>>(),
+            ["RR-BE", "RR-LE", "RC-BE", "RC-LE"]
+        );
     }
-    assert_passed(&results);
+    assert_matrix_results("MixedManagers", &results);
 }

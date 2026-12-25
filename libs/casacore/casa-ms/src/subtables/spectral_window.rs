@@ -10,9 +10,8 @@ use casa_core::measures::frequency::FrequencyRef;
 use casa_core::{ArrayValue, ScalarValue};
 use casa_tables::Table;
 
-use crate::column_def::ColumnDef;
 use crate::error::{MsError, MsResult};
-use crate::schema::{self, SubtableId};
+use crate::schema::SubtableId;
 use crate::subtables::{
     SubTable, get_array, get_bool, get_f64, get_i32, get_string, set_array, set_scalar,
 };
@@ -127,12 +126,6 @@ impl SubTable for MsSpectralWindow<'_> {
     fn id() -> SubtableId {
         SubtableId::SpectralWindow
     }
-    fn required_columns() -> &'static [ColumnDef] {
-        schema::spectral_window::REQUIRED_COLUMNS
-    }
-    fn optional_columns() -> &'static [ColumnDef] {
-        schema::spectral_window::OPTIONAL_COLUMNS
-    }
     fn table(&self) -> &Table {
         self.table
     }
@@ -194,12 +187,6 @@ impl SubTable for MsSpectralWindowMut<'_> {
     fn id() -> SubtableId {
         SubtableId::SpectralWindow
     }
-    fn required_columns() -> &'static [ColumnDef] {
-        schema::spectral_window::REQUIRED_COLUMNS
-    }
-    fn optional_columns() -> &'static [ColumnDef] {
-        schema::spectral_window::OPTIONAL_COLUMNS
-    }
     fn table(&self) -> &Table {
         self.table
     }
@@ -221,6 +208,7 @@ fn extract_f64_vec(arr: &ArrayValue) -> MsResult<Vec<f64>> {
 mod tests {
     use super::*;
     use crate::column_def::build_table_schema;
+    use crate::schema;
     use casa_core::{RecordField, RecordValue, ScalarValue, Value};
     use ndarray::ArrayD;
 

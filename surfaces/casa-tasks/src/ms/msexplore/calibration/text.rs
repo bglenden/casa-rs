@@ -156,7 +156,7 @@ fn trim_trailing_zeroes(value: &str) -> &str {
 
 pub(in crate::ms::msexplore) fn write_averaging_header(
     output: &mut dyn Write,
-    average: &casa_plot_data::MsAverageSpec,
+    average: &casa_plot_data::msexplore::MsAverageSpec,
     requested_channels: Option<f64>,
 ) -> io::Result<()> {
     if requested_channels.is_some() || super::averaging::active(average) {

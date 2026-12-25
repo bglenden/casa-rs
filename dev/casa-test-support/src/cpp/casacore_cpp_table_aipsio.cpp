@@ -5,7 +5,7 @@
 #include <casacore/tables/Tables/ScaRecordColDesc.h>
 #include <casacore/tables/Tables/ScaRecordColData.h>
 
-using casacore_shim::make_error;
+using casacore_shim::run_fixture;
 static casacore_shim::TerminateGuard g_terminate_guard_aipsio;
 
 namespace {
@@ -664,51 +664,43 @@ void verify_aipsio_empty_table_impl(const std::string& path) {
 extern "C" {
 
 int32_t cpp_table_write_scalar_primitives(const char* path, char** out_error) {
-    try { write_scalar_primitives_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception in write_scalar_primitives"); return -1; }
+    return run_fixture(path, out_error, write_scalar_primitives_impl,
+                       "unknown exception in write_scalar_primitives");
 }
 
 int32_t cpp_table_verify_scalar_primitives(const char* path, char** out_error) {
-    try { verify_scalar_primitives_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception in verify_scalar_primitives"); return -1; }
+    return run_fixture(path, out_error, verify_scalar_primitives_impl,
+                       "unknown exception in verify_scalar_primitives");
 }
 
 int32_t cpp_table_write_fixed_array(const char* path, char** out_error) {
-    try { write_fixed_array_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception in write_fixed_array"); return -1; }
+    return run_fixture(path, out_error, write_fixed_array_impl,
+                       "unknown exception in write_fixed_array");
 }
 
 int32_t cpp_table_verify_fixed_array(const char* path, char** out_error) {
-    try { verify_fixed_array_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception in verify_fixed_array"); return -1; }
+    return run_fixture(path, out_error, verify_fixed_array_impl,
+                       "unknown exception in verify_fixed_array");
 }
 
 int32_t cpp_table_write_keywords(const char* path, char** out_error) {
-    try { write_keywords_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception in write_keywords"); return -1; }
+    return run_fixture(path, out_error, write_keywords_impl,
+                       "unknown exception in write_keywords");
 }
 
 int32_t cpp_table_verify_keywords(const char* path, char** out_error) {
-    try { verify_keywords_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception in verify_keywords"); return -1; }
+    return run_fixture(path, out_error, verify_keywords_impl,
+                       "unknown exception in verify_keywords");
 }
 
 int32_t cpp_table_write_undefined_scalars(const char* path, char** out_error) {
-    try { write_undefined_scalars_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception in write_undefined_scalars"); return -1; }
+    return run_fixture(path, out_error, write_undefined_scalars_impl,
+                       "unknown exception in write_undefined_scalars");
 }
 
 int32_t cpp_table_verify_undefined_scalars(const char* path, char** out_error) {
-    try { verify_undefined_scalars_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception in verify_undefined_scalars"); return -1; }
+    return run_fixture(path, out_error, verify_undefined_scalars_impl,
+                       "unknown exception in verify_undefined_scalars");
 }
 
 void define_rank_zero_empty_record_arrays(casacore::TableRecord& arrays) {
@@ -840,27 +832,23 @@ void verify_record_column_impl(const std::string& path) {
 }
 
 int32_t cpp_table_write_record_column(const char* path, char** out_error) {
-    try { write_record_column_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception in write_record_column"); return -1; }
+    return run_fixture(path, out_error, write_record_column_impl,
+                       "unknown exception in write_record_column");
 }
 
 int32_t cpp_table_verify_record_column(const char* path, char** out_error) {
-    try { verify_record_column_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception in verify_record_column"); return -1; }
+    return run_fixture(path, out_error, verify_record_column_impl,
+                       "unknown exception in verify_record_column");
 }
 
 int32_t cpp_table_write_column_keywords(const char* path, char** out_error) {
-    try { write_column_keywords_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception in write_column_keywords"); return -1; }
+    return run_fixture(path, out_error, write_column_keywords_impl,
+                       "unknown exception in write_column_keywords");
 }
 
 int32_t cpp_table_verify_column_keywords(const char* path, char** out_error) {
-    try { verify_column_keywords_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception in verify_column_keywords"); return -1; }
+    return run_fixture(path, out_error, verify_column_keywords_impl,
+                       "unknown exception in verify_column_keywords");
 }
 
 // Mixed schema: 2-row table combining scalar, fixed array, variable array,
@@ -874,15 +862,13 @@ int32_t cpp_table_verify_column_keywords(const char* path, char** out_error) {
 // Table keywords: telescope="ALMA", version=3
 // Column keywords: flux: unit="Jy"
 int32_t cpp_table_write_mixed_schema(const char* path, char** out_error) {
-    try { write_mixed_schema_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception in write_mixed_schema"); return -1; }
+    return run_fixture(path, out_error, write_mixed_schema_impl,
+                       "unknown exception in write_mixed_schema");
 }
 
 int32_t cpp_table_verify_mixed_schema(const char* path, char** out_error) {
-    try { verify_mixed_schema_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception in verify_mixed_schema"); return -1; }
+    return run_fixture(path, out_error, verify_mixed_schema_impl,
+                       "unknown exception in verify_mixed_schema");
 }
 
 // ===== AllNumericScalars: 3 rows × 6 cols (uChar, Short, uShort, uInt, Float, Int64) =====
@@ -1209,85 +1195,53 @@ void verify_aipsio_3d_fixed_array_impl(const std::string& path) {
 }
 
 int32_t cpp_table_write_aipsio_all_numeric_scalars(const char* path, char** out_error) {
-    try { write_aipsio_all_numeric_scalars_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_aipsio_all_numeric_scalars_impl);
 }
 int32_t cpp_table_verify_aipsio_all_numeric_scalars(const char* path, char** out_error) {
-    try { verify_aipsio_all_numeric_scalars_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_aipsio_all_numeric_scalars_impl);
 }
 int32_t cpp_table_write_aipsio_complex_scalars(const char* path, char** out_error) {
-    try { write_aipsio_complex_scalars_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_aipsio_complex_scalars_impl);
 }
 int32_t cpp_table_verify_aipsio_complex_scalars(const char* path, char** out_error) {
-    try { verify_aipsio_complex_scalars_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_aipsio_complex_scalars_impl);
 }
 int32_t cpp_table_write_aipsio_typed_arrays(const char* path, char** out_error) {
-    try { write_aipsio_typed_arrays_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_aipsio_typed_arrays_impl);
 }
 int32_t cpp_table_verify_aipsio_typed_arrays(const char* path, char** out_error) {
-    try { verify_aipsio_typed_arrays_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_aipsio_typed_arrays_impl);
 }
 int32_t cpp_table_write_aipsio_3d_fixed_array(const char* path, char** out_error) {
-    try { write_aipsio_3d_fixed_array_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_aipsio_3d_fixed_array_impl);
 }
 int32_t cpp_table_verify_aipsio_3d_fixed_array(const char* path, char** out_error) {
-    try { verify_aipsio_3d_fixed_array_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_aipsio_3d_fixed_array_impl);
 }
 
 int32_t cpp_table_write_aipsio_unsigned_arrays(const char* path, char** out_error) {
-    try { write_aipsio_unsigned_arrays_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_aipsio_unsigned_arrays_impl);
 }
 int32_t cpp_table_verify_aipsio_unsigned_arrays(const char* path, char** out_error) {
-    try { verify_aipsio_unsigned_arrays_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_aipsio_unsigned_arrays_impl);
 }
 int32_t cpp_table_write_aipsio_string_array(const char* path, char** out_error) {
-    try { write_aipsio_string_array_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_aipsio_string_array_impl);
 }
 int32_t cpp_table_verify_aipsio_string_array(const char* path, char** out_error) {
-    try { verify_aipsio_string_array_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_aipsio_string_array_impl);
 }
 int32_t cpp_table_write_aipsio_complex64_2d_array(const char* path, char** out_error) {
-    try { write_aipsio_complex64_2d_array_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_aipsio_complex64_2d_array_impl);
 }
 int32_t cpp_table_verify_aipsio_complex64_2d_array(const char* path, char** out_error) {
-    try { verify_aipsio_complex64_2d_array_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_aipsio_complex64_2d_array_impl);
 }
 int32_t cpp_table_write_aipsio_empty_table(const char* path, char** out_error) {
-    try { write_aipsio_empty_table_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_aipsio_empty_table_impl);
 }
 int32_t cpp_table_verify_aipsio_empty_table(const char* path, char** out_error) {
-    try { verify_aipsio_empty_table_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_aipsio_empty_table_impl);
 }
 
 } // extern "C"

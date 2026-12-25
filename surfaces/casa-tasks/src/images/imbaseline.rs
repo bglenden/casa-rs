@@ -4,21 +4,14 @@
 use casa_contracts::CasaValue;
 use casa_imageanalysis::spectral::{ImbaselineRequest, imbaseline};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::front_end::image_task_front_end;
 use super::task_contract::ImageAnalysisTaskResult;
 use super::task_parse::{
     image_outcome_success, int_list, optional_io_path, optional_path_buf, value_as_quantity_string,
 };
 
-/// The front end of the `imbaseline` binary.
-pub fn imbaseline_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    image_task_front_end("imbaseline", &["imbaseline"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let request = ImbaselineRequest {
         imagename: task.input_path("imagename")?,
         linefile: optional_path_buf(task, "linefile")?.unwrap_or_default(),

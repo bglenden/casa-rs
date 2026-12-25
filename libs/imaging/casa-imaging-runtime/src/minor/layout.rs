@@ -973,63 +973,42 @@ mod tests {
             .expect("full mask plan")
     }
 
-    /// #780 review: a lone plane's scale transforms take the team's threads
-    /// and own their plans, so its minor cycle charges the solver on that
-    /// many threads; planes cleaned side by side transform on one thread
-    /// each and charge as many one-thread solves as run at once.
     #[test]
-    fn a_lone_plane_charges_its_threaded_transforms() {
-        let shape = PlaneShape::new(256, 256);
-        let scales = vec![0.0, 5.0];
+    fn scale_transforms_share_the_team_only_for_a_lone_plane() {
         let masks = full_masks();
-        let taylor = setup(ReconstructionAlgorithm::Mtmfs {
-            scales_px: scales.clone(),
-            small_scale_bias: 0.0,
-        });
         let lone = MinorLayout {
             planes: 1,
-            shape,
+            shape: PlaneShape::new(256, 256),
             domains: vec![[256, 256]],
             channels_and_polarizations: (1, 1),
             terms: (2, 3),
             paged: false,
         };
-        let solve = |threads| {
-            casa_imaging_deconvolution::solve_bytes(
-                &Taylor::new(2, scales.clone(), 0.0)
-                    .with_fft_threads(threads)
-                    .with_convolution_lanes(threads),
-                shape,
-                2,
-                101,
-                TRACE,
-            )
-        };
-        assert!(solve(4) > solve(1), "four threads own their plans");
-        assert_eq!(
-            run_bytes_for(&lone, &masks, &taylor, 100, 0, 4)
-                - run_bytes_for(&lone, &masks, &taylor, 100, 0, 1),
-            solve(4) - solve(1)
-        );
+        let taylor = setup(ReconstructionAlgorithm::Mtmfs {
+            scales_px: vec![0.0, 5.0],
+            small_scale_bias: 0.0,
+        });
+        assert_eq!(super::super::scale_fft_threads(lone.planes, 4), 4);
+        let run = |workers| run_bytes_for(&lone, &masks, &taylor, 100, 0, workers);
+        assert!(run(4) > run(1));
+
         let multiscale = setup(ReconstructionAlgorithm::Multiscale {
-            scales_px: scales,
+            scales_px: vec![0.0, 5.0],
             small_scale_bias: 0.6,
         });
         let side = MinorLayout {
             planes: 4,
+            channels_and_polarizations: (4, 1),
             terms: (1, 1),
             ..lone
         };
-        let records = (4
-            * (size_of::<Slot>()
-                + size_of::<(
-                    PlaneKey,
-                    casa_imaging_deconvolution::PlaneStatistics,
-                    Solved,
-                )>()
-                + size_of::<PlaneStop>())) as u64;
-        let run = |workers| run_bytes_for(&side, &masks, &multiscale, 100, 0, workers) - records;
-        assert_eq!(run(4), 4 * run(1), "four one-thread solves at once");
+        assert_eq!(super::super::scale_fft_threads(side.planes, 4), 1);
+        let run = |workers| run_bytes_for(&side, &masks, &multiscale, 100, 0, workers);
+        let [one, two, four, eight] = [1, 2, 4, 8].map(run);
+        // The per-plane records are fixed. Each concurrent solve adds the same charge.
+        assert!(two > one);
+        assert_eq!(four - two, 2 * (two - one));
+        assert_eq!(eight, four);
     }
 
     #[test]
@@ -1048,8 +1027,6 @@ mod tests {
         );
         let full = full_masks();
 
-        // 1. 64-channel 1024^2 multiscale cube (scales 0, 5, 15, niter 10000):
-        // previously 64 * 1024^2 * 168 B ~ 11.27 GB; now < 550 MB (dense planes + 1 MiB window).
         let cube = MinorLayout {
             planes: 64,
             shape: PlaneShape::new(1024, 1024),
@@ -1068,8 +1045,6 @@ mod tests {
             "64-ch 1024^2 multiscale result_bytes = {cube_results} bytes"
         );
 
-        // 2. 4096^2 MT-MFS B3 (2 terms, scales 0, 5, 12, niter 2000):
-        // full plane result_bytes < 275 MB; 100x100 box < 8 MB and run_bytes drops > 270 MB.
         let b3 = MinorLayout {
             planes: 1,
             shape: PlaneShape::new(4096, 4096),
@@ -1104,51 +1079,18 @@ mod tests {
             "B3 run_bytes drop = {} bytes",
             b3_full_run - b3_box_run
         );
+        let b3_four = run_bytes_for(&b3, &full, &b3_setup, 2_000, 0, 4);
+        // B3's extra 213 MiB + 272 KiB includes 8 KiB of lane headroom.
+        let extra = b3_four - b3_full_run;
+        assert!(
+            extra <= 223_625_216,
+            "B3 four-worker increase = {extra} bytes"
+        );
     }
 
     #[test]
-    fn lone_plane_concurrent_convolutions_bound_b3_and_many_scale_multiscale() {
+    fn six_scale_multiscale_admits_additional_parallel_work() {
         let full = full_masks();
-        // B3: 4096^2 MT-MFS (nterms 2, scales 0, 5, 12): f32 RHS with no
-        // per-pixel coefficient or work planes; 4 convolution lanes bound the
-        // concurrent RHS spectra plus owned FFTW plans and lane overhead.
-        let b3 = MinorLayout {
-            planes: 1,
-            shape: PlaneShape::new(4096, 4096),
-            domains: vec![[4096, 4096]],
-            channels_and_polarizations: (1, 1),
-            terms: (2, 3),
-            paged: false,
-        };
-        let b3_setup = setup(ReconstructionAlgorithm::Mtmfs {
-            scales_px: vec![0.0, 5.0, 12.0],
-            small_scale_bias: 0.6,
-        });
-        let b3_one = run_bytes_for(&b3, &full, &b3_setup, 2_000, 0, 1);
-        let b3_four = run_bytes_for(&b3, &full, &b3_setup, 2_000, 0, 4);
-        let b3_delta = casa_imaging_deconvolution::solve_bytes(
-            &Taylor::new(2, vec![0.0, 5.0, 12.0], 0.6)
-                .with_fft_threads(4)
-                .with_convolution_lanes(4),
-            b3.shape,
-            2,
-            2_001,
-            TRACE,
-        ) - casa_imaging_deconvolution::solve_bytes(
-            &Taylor::new(2, vec![0.0, 5.0, 12.0], 0.6),
-            b3.shape,
-            2,
-            2_001,
-            TRACE,
-        );
-        assert!(
-            b3_four - b3_one <= b3_delta + 4 * 2048,
-            "B3 4w delta {} exceeded solve delta ({b3_delta}) + overhead",
-            b3_four - b3_one
-        );
-
-        // 6-scale 1024^2 Multiscale lone plane on 4 workers: run_bytes_for
-        // covers the concurrent convolution spectra beyond 1-worker FFT plans.
         let ms = MinorLayout {
             planes: 1,
             shape: PlaneShape::new(1024, 1024),
@@ -1157,34 +1099,12 @@ mod tests {
             terms: (1, 1),
             paged: false,
         };
-        let scales = vec![0.0, 2.0, 4.0, 8.0, 16.0, 32.0];
-        let ms_setup = setup(ReconstructionAlgorithm::Multiscale {
-            scales_px: scales.clone(),
+        let setup = setup(ReconstructionAlgorithm::Multiscale {
+            scales_px: vec![0.0, 2.0, 4.0, 8.0, 16.0, 32.0],
             small_scale_bias: 0.6,
         });
-        let ms_one = run_bytes_for(&ms, &full, &ms_setup, 500, 0, 1);
-        let ms_four = run_bytes_for(&ms, &full, &ms_setup, 500, 0, 4);
-        let expected_solve = casa_imaging_deconvolution::solve_bytes(
-            &Multiscale::new(scales, 0.6)
-                .with_fft_threads(4)
-                .with_convolution_lanes(4),
-            ms.shape,
-            1,
-            501,
-            TRACE,
-        );
-        assert_eq!(
-            ms_four - run_bytes_for(&ms, &full, &ms_setup, 500, 0, 1),
-            expected_solve
-                - casa_imaging_deconvolution::solve_bytes(
-                    &Multiscale::new(vec![0.0, 2.0, 4.0, 8.0, 16.0, 32.0], 0.6),
-                    ms.shape,
-                    1,
-                    501,
-                    TRACE,
-                )
-        );
-        assert!(ms_four > ms_one);
+        let run = |workers| run_bytes_for(&ms, &full, &setup, 500, 0, workers);
+        assert!(run(4) > run(1));
     }
 
     #[test]

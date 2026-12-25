@@ -11,6 +11,7 @@
 #include <vector>
 
 using casacore_shim::make_error;
+using casacore_shim::run_fixture;
 
 namespace {
 
@@ -263,14 +264,10 @@ void ssm_statistics_impl(const std::string& path, int64_t* out) {
 extern "C" {
 
 int32_t cpp_table_write_ssm_long_strings(const char* path, char** out_error) {
-    try { write_ssm_long_strings_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_ssm_long_strings_impl);
 }
 int32_t cpp_table_verify_ssm_long_strings(const char* path, char** out_error) {
-    try { verify_ssm_long_strings_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_ssm_long_strings_impl);
 }
 int32_t cpp_table_write_ssm_long_strings_by_column(const char* path, int32_t big_endian,
                                                    char** out_error) {

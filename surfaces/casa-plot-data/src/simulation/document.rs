@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Simulation plot panels expressed through the shared plot document.
 
-use crate::plot_document::{
+use crate::{
     PlotAspect, PlotAxisScale, PlotDocument, PlotDocumentAnnotation, PlotDocumentAxis,
     PlotDocumentLayer, PlotDocumentPanel, PlotLayerData, PlotLayerKind, PlotLayerStyle, PlotLayout,
     PlotPayloadStrategy, PlotTextStyle,

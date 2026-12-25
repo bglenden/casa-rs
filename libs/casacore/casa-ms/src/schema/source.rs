@@ -3,175 +3,72 @@
 //!
 //! Cf. C++ `MSSourceEnums.h`.
 
-use casa_core::PrimitiveType;
+use casa_core::PrimitiveType::{Float64, Int32, String};
 use casa_measures::table_measures::MeasureType;
 
-use crate::column_def::{ColumnDef, ColumnKind};
+use crate::column_def::ColumnDef;
 
 /// Required columns of the SOURCE subtable (10 columns).
 pub const REQUIRED_COLUMNS: &[ColumnDef] = &[
-    ColumnDef {
-        name: "CALIBRATION_GROUP",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Number of grouping for calibration purpose",
-    },
-    ColumnDef {
-        name: "CODE",
-        data_type: PrimitiveType::String,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Special characteristics of source, e.g. Bandpass calibrator",
-    },
-    ColumnDef {
-        name: "DIRECTION",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::FixedArray { shape: &[2] },
-        unit: "rad",
-        measure_type: Some(MeasureType::Direction),
-        measure_ref: "J2000",
-        comment: "Direction (e.g. RA, DEC)",
-    },
-    ColumnDef {
-        name: "INTERVAL",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "s",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Interval of time for which this set of parameters is accurate",
-    },
-    ColumnDef {
-        name: "NAME",
-        data_type: PrimitiveType::String,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Name of source as given during observations",
-    },
-    ColumnDef {
-        name: "NUM_LINES",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Number of spectral lines",
-    },
-    ColumnDef {
-        name: "PROPER_MOTION",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::FixedArray { shape: &[2] },
-        unit: "rad/s",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Proper motion",
-    },
-    ColumnDef {
-        name: "SOURCE_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Source id",
-    },
-    ColumnDef {
-        name: "SPECTRAL_WINDOW_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "ID for this spectral window setup",
-    },
-    ColumnDef {
-        name: "TIME",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "s",
-        measure_type: Some(MeasureType::Epoch),
-        measure_ref: "UTC",
-        comment: "Midpoint of time for which this set of parameters is accurate",
-    },
+    ColumnDef::scalar(
+        "CALIBRATION_GROUP",
+        Int32,
+        "Number of grouping for calibration purpose",
+    ),
+    ColumnDef::scalar(
+        "CODE",
+        String,
+        "Special characteristics of source, e.g. Bandpass calibrator",
+    ),
+    ColumnDef::fixed("DIRECTION", Float64, &[2], "Direction (e.g. RA, DEC)")
+        .with_unit("rad")
+        .with_measure(Some(MeasureType::Direction), "J2000"),
+    ColumnDef::scalar(
+        "INTERVAL",
+        Float64,
+        "Interval of time for which this set of parameters is accurate",
+    )
+    .with_unit("s"),
+    ColumnDef::scalar(
+        "NAME",
+        String,
+        "Name of source as given during observations",
+    ),
+    ColumnDef::scalar("NUM_LINES", Int32, "Number of spectral lines"),
+    ColumnDef::fixed("PROPER_MOTION", Float64, &[2], "Proper motion").with_unit("rad/s"),
+    ColumnDef::scalar("SOURCE_ID", Int32, "Source id"),
+    ColumnDef::scalar(
+        "SPECTRAL_WINDOW_ID",
+        Int32,
+        "ID for this spectral window setup",
+    ),
+    ColumnDef::scalar(
+        "TIME",
+        Float64,
+        "Midpoint of time for which this set of parameters is accurate",
+    )
+    .with_unit("s")
+    .with_measure(Some(MeasureType::Epoch), "UTC"),
 ];
 
 /// Optional columns of the SOURCE subtable.
 pub const OPTIONAL_COLUMNS: &[ColumnDef] = &[
-    ColumnDef {
-        name: "POSITION",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::FixedArray { shape: &[3] },
-        unit: "m",
-        measure_type: Some(MeasureType::Position),
-        measure_ref: "ITRF",
-        comment: "Position (e.g. for solar system objects)",
-    },
-    ColumnDef {
-        name: "PULSAR_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Pulsar Id",
-    },
-    ColumnDef {
-        name: "REST_FREQUENCY",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::VariableArray { ndim: 1 },
-        unit: "Hz",
-        measure_type: Some(MeasureType::Frequency),
-        measure_ref: "REST",
-        comment: "Line rest frequency",
-    },
-    ColumnDef {
-        name: "SOURCE_MODEL",
-        data_type: PrimitiveType::String, // Record in C++, but we use String placeholder
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Component Source Model",
-    },
-    ColumnDef {
-        name: "SYSVEL",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::VariableArray { ndim: 1 },
-        unit: "m/s",
-        measure_type: Some(MeasureType::RadialVelocity),
-        measure_ref: "LSRK",
-        comment: "Systemic velocity at reference",
-    },
-    ColumnDef {
-        name: "TRANSITION",
-        data_type: PrimitiveType::String,
-        column_kind: ColumnKind::VariableArray { ndim: 1 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Line Transition name",
-    },
+    ColumnDef::fixed(
+        "POSITION",
+        Float64,
+        &[3],
+        "Position (e.g. for solar system objects)",
+    )
+    .with_unit("m")
+    .with_measure(Some(MeasureType::Position), "ITRF"),
+    ColumnDef::scalar("PULSAR_ID", Int32, "Pulsar Id"),
+    ColumnDef::variable("REST_FREQUENCY", Float64, 1, "Line rest frequency")
+        .with_unit("Hz")
+        .with_measure(Some(MeasureType::Frequency), "REST"),
+    // String is a placeholder here. The MS writer stores SOURCE_MODEL as a record.
+    ColumnDef::scalar("SOURCE_MODEL", String, "Component Source Model"),
+    ColumnDef::variable("SYSVEL", Float64, 1, "Systemic velocity at reference")
+        .with_unit("m/s")
+        .with_measure(Some(MeasureType::RadialVelocity), "LSRK"),
+    ColumnDef::variable("TRANSITION", String, 1, "Line Transition name"),
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::column_def::build_table_schema;
-
-    #[test]
-    fn required_column_count() {
-        assert_eq!(REQUIRED_COLUMNS.len(), 10);
-    }
-
-    #[test]
-    fn build_schema_succeeds() {
-        build_table_schema(REQUIRED_COLUMNS).expect("schema should build");
-    }
-}

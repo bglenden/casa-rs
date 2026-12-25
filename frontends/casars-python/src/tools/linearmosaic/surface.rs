@@ -2,76 +2,54 @@
 //! Installed CASA 6.7.6.14 `linearmosaic` signatures.
 
 use crate::tools::surface::{
-    CasaDefault as D, Kind as K, Method, Returns as R, Status as S, ToolSurface, method, param,
+    Argument::{Empty, Float, Int, Text},
+    Kind as K, Method, Returns as R, ToolSurface, method,
 };
 
 const METHODS: &[Method] = &[
-    Method {
-        mutating: true,
-        ..method(
-            "defineoutputimage",
-            &[
-                param("nx", K::Int, D::Int(128)),
-                param("ny", K::Int, D::Int(-1)),
-                param("cellx", K::Any, D::Empty),
-                param("celly", K::Any, D::Empty),
-                param("imagecenter", K::Any, D::Empty),
-                param("outputimage", K::Text, D::Text("")),
-                param("outputweight", K::Text, D::Text("")),
-            ],
-            R::Bool,
-            S::Implemented,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "makemosaic",
-            &[
-                param("images", K::Any, D::Empty),
-                param("weightimages", K::Any, D::Empty),
-                param("imageweighttype", K::Int, D::Int(1)),
-                param("weighttype", K::Int, D::Int(1)),
-            ],
-            R::Bool,
-            S::Implemented,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "saultweightimage",
-            &[
-                param("outputimage", K::Text, D::Text("")),
-                param("fracpeak", K::Float, D::Float(0.1)),
-            ],
-            R::Bool,
-            S::Implemented,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "setlinmostype",
-            &[param("linmostype", K::Text, D::Text("optimal"))],
-            R::Bool,
-            S::Implemented,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "setoutputimage",
-            &[
-                param("outputimage", K::Text, D::Text("")),
-                param("outputweight", K::Text, D::Text("")),
-                param("imageweighttype", K::Int, D::Int(1)),
-                param("weighttype", K::Int, D::Int(1)),
-            ],
-            R::Bool,
-            S::Implemented,
-        )
-    },
+    method(
+        "defineoutputimage",
+        &[
+            ("nx", Int(128)),
+            ("ny", Int(-1)),
+            ("cellx", Empty(K::Any)),
+            ("celly", Empty(K::Any)),
+            ("imagecenter", Empty(K::Any)),
+            ("outputimage", Text("")),
+            ("outputweight", Text("")),
+        ],
+        R::Bool,
+    )
+    .mutating(),
+    method(
+        "makemosaic",
+        &[
+            ("images", Empty(K::Any)),
+            ("weightimages", Empty(K::Any)),
+            ("imageweighttype", Int(1)),
+            ("weighttype", Int(1)),
+        ],
+        R::Bool,
+    )
+    .mutating(),
+    method(
+        "saultweightimage",
+        &[("outputimage", Text("")), ("fracpeak", Float(0.1))],
+        R::Bool,
+    )
+    .mutating(),
+    method("setlinmostype", &[("linmostype", Text("optimal"))], R::Bool).mutating(),
+    method(
+        "setoutputimage",
+        &[
+            ("outputimage", Text("")),
+            ("outputweight", Text("")),
+            ("imageweighttype", Int(1)),
+            ("weighttype", Int(1)),
+        ],
+        R::Bool,
+    )
+    .mutating(),
 ];
 
 pub(crate) const SURFACE: ToolSurface = ToolSurface {

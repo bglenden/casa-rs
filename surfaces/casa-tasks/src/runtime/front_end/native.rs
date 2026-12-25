@@ -158,58 +158,6 @@ fn execute(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
         }
         #[cfg(feature = "images")]
         "imhead" | "imstat" => crate::images::imexplore::run(task, task.default_stderr_logs()),
-        #[cfg(feature = "images")]
-        "exportfits" => crate::images::exportfits::run(task),
-        #[cfg(feature = "images")]
-        "feather" => crate::images::feather::run(task),
-        #[cfg(feature = "images")]
-        "imbaseline" => crate::images::imbaseline::run(task),
-        #[cfg(feature = "images")]
-        "imcollapse" => crate::images::imcollapse::run(task),
-        #[cfg(feature = "images")]
-        "imcontsub" => crate::images::imcontsub::run(task),
-        #[cfg(feature = "images")]
-        "imdev" => crate::images::imdev::run(task),
-        #[cfg(feature = "images")]
-        "imfit" => crate::images::imfit::run(task),
-        #[cfg(feature = "images")]
-        "imhistory" => crate::images::imhistory::run(task),
-        #[cfg(feature = "images")]
-        "immath" => crate::images::immath::run(task),
-        #[cfg(feature = "images")]
-        "immoments" => crate::images::immoments::run(task),
-        #[cfg(feature = "images")]
-        "impbcor" => crate::images::impbcor::run(task),
-        #[cfg(feature = "images")]
-        "importfits" => crate::images::importfits::run(task),
-        #[cfg(feature = "images")]
-        "impv" => crate::images::impv::run(task),
-        #[cfg(feature = "images")]
-        "imrebin" => crate::images::imrebin::run(task),
-        #[cfg(feature = "images")]
-        "imreframe" => crate::images::imreframe::run(task),
-        #[cfg(feature = "images")]
-        "imregrid" => crate::images::imregrid::run(task),
-        #[cfg(feature = "images")]
-        "imsmooth" => crate::images::imsmooth::run(task),
-        #[cfg(feature = "images")]
-        "imsubimage" => crate::images::imsubimage::run(task),
-        #[cfg(feature = "images")]
-        "imtrans" => crate::images::imtrans::run(task),
-        #[cfg(feature = "images")]
-        "imval" => crate::images::imval::run(task),
-        #[cfg(feature = "images")]
-        "makemask" => crate::images::makemask::run(task),
-        #[cfg(feature = "images")]
-        "rmfit" => crate::images::rmfit::run(task),
-        #[cfg(feature = "images")]
-        "specfit" => crate::images::specfit::run(task),
-        #[cfg(feature = "images")]
-        "specflux" => crate::images::specflux::run(task),
-        #[cfg(feature = "images")]
-        "specsmooth" => crate::images::specsmooth::run(task),
-        #[cfg(feature = "images")]
-        "spxfit" => crate::images::spxfit::run(task),
         #[cfg(feature = "ms")]
         "concat" => crate::ms::concat::run(task),
         #[cfg(feature = "ms")]
@@ -221,60 +169,7 @@ fn execute(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
         #[cfg(feature = "ms")]
         "listobs" => crate::ms::listobs::run(task),
         #[cfg(feature = "ms")]
-        "msexplore" | "plotms" => {
-            let payload = task
-                .native_options()
-                .and_then(|options| options.plot_payload.as_deref());
-            #[cfg(feature = "calibration")]
-            return crate::ms::msexplore::cli::run_task(
-                task,
-                payload,
-                Some(crate::calibration::plotms::load_calibration),
-                Some(crate::calibration::plotms::load_models),
-            );
-            #[cfg(not(feature = "calibration"))]
-            crate::ms::msexplore::cli::run_task(task, payload, None, None)
-        }
-        #[cfg(feature = "ms")]
-        "uvcontsub" => crate::ms::wave2::uvcontsub::run(task),
-        #[cfg(feature = "ms")]
-        "phaseshift" => crate::ms::wave2::phaseshift::run(task),
-        #[cfg(feature = "ms")]
-        "fixvis" => crate::ms::wave2::fixvis::run(task),
-        #[cfg(feature = "ms")]
-        "fixplanets" => crate::ms::wave2::fixplanets::run(task),
-        #[cfg(feature = "ms")]
-        "cvel2" => crate::ms::wave2::cvel2::run(task),
-        #[cfg(feature = "ms")]
-        "conjugatevis" => crate::ms::wave2::conjugatevis::run(task),
-        #[cfg(feature = "ms")]
-        "visstat" => crate::ms::wave2::visstat::run(task),
-        #[cfg(feature = "ms")]
-        "vishead" => crate::ms::wave2::vishead::run(task),
-        #[cfg(feature = "ms")]
-        "listvis" => crate::ms::wave2::listvis::run(task),
-        #[cfg(feature = "ms")]
-        "listhistory" => crate::ms::wave2::listhistory::run(task),
-        #[cfg(feature = "ms")]
-        "flagcmd" => crate::ms::wave2::flagcmd::run(task),
-        #[cfg(feature = "ms")]
-        "defintent" => crate::ms::wave2::defintent::run(task),
-        #[cfg(feature = "ms")]
-        "asdmsummary" => crate::ms::wave2::asdmsummary::run(task),
-        #[cfg(feature = "ms")]
-        "listsdm" => crate::ms::wave2::listsdm::run(task),
-        #[cfg(feature = "ms")]
-        "plotants" => crate::ms::wave2::plotants::run(task),
-        #[cfg(feature = "ms")]
-        "importuvfits" => crate::ms::wave2::importuvfits::run(task),
-        #[cfg(feature = "ms")]
-        "importfitsidi" => crate::ms::wave2::importfitsidi::run(task),
-        #[cfg(feature = "ms")]
-        "listfits" => crate::ms::wave2::listfits::run(task),
-        #[cfg(feature = "ms")]
-        "msuvbin" => crate::ms::wave2::msuvbin::run(task),
-        #[cfg(feature = "ms")]
-        "msuvbinflag" => crate::ms::wave2::msuvbinflag::run(task),
+        "msexplore" | "plotms" => crate::ms::msexplore::cli::run_native(task),
         #[cfg(feature = "simulation")]
         "simobserve" => crate::simulation::run_task(task),
         #[cfg(feature = "simulation")]
@@ -285,9 +180,19 @@ fn execute(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
         "predictcomp" => crate::simulation::run_predictcomp(task),
         #[cfg(feature = "vla")]
         "importvla" => crate::vla::run_task(task),
-        id => Err(TaskFailure::validation(format!(
-            "task {id:?} is unavailable in this build"
-        ))),
+        id => {
+            #[cfg(feature = "images")]
+            if let Some(run) = crate::images::TASKS.handler(id) {
+                return run(task);
+            }
+            #[cfg(feature = "ms")]
+            if let Some(run) = crate::ms::wave2::TASKS.handler(id) {
+                return run(task);
+            }
+            Err(TaskFailure::validation(format!(
+                "task {id:?} is unavailable in this build"
+            )))
+        }
     }
 }
 
@@ -295,6 +200,63 @@ fn execute(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
 mod tests {
     use super::*;
     use casa_contracts::TaskFailureKind;
+
+    #[cfg(any(feature = "images", feature = "ms"))]
+    #[test]
+    fn native_dispatch_reaches_the_registered_family_handlers() {
+        // These values pass session validation. Only the selected handler
+        // rejects them, before opening the input directory as an image or MS.
+        let workspace = tempfile::tempdir().unwrap();
+        let check = |family: crate::TaskFamily,
+                     surface: &str,
+                     values: serde_json::Value,
+                     expected: &str| {
+            let request = workspace.path().join("request.json");
+            let body = serde_json::json!({"surface": surface, "values": values});
+            std::fs::write(&request, body.to_string()).unwrap();
+            let cli = family
+                .front_end(surface)
+                .unwrap()
+                .dispatch(&["--json-run".into(), request.into_os_string()]);
+            let Some(ParameterValue::Table(values)) = ParameterValue::from_plain_json(&values)
+            else {
+                unreachable!();
+            };
+            let (reply, _) = run_task_in_process(
+                surface,
+                values,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                workspace.path(),
+                &NativeTaskOptions::default(),
+            );
+            assert_eq!(cli.code, casa_contracts::EXIT_EXECUTION_FAILED, "{cli:?}");
+            assert_eq!(
+                serde_json::from_str::<TaskReply>(&cli.stdout).unwrap(),
+                reply
+            );
+            assert!(
+                matches!(&reply, TaskReply::Failed {
+                    kind: TaskFailureKind::Execution, parameter: Some(name), ..
+                } if name == expected),
+                "{surface}: {reply:?}"
+            );
+        };
+        #[cfg(feature = "images")]
+        check(
+            crate::images::TASKS,
+            "imdev",
+            serde_json::json!({"imagename": ".", "anchor": "invalid"}),
+            "anchor",
+        );
+        #[cfg(feature = "ms")]
+        check(
+            crate::ms::wave2::TASKS,
+            "vishead",
+            serde_json::json!({"vis": ".", "mode": "get", "hdkey": "field", "hdindex": "-1"}),
+            "hdindex",
+        );
+    }
 
     #[test]
     fn native_invocations_honor_a_shared_cancellation_request() {

@@ -7,7 +7,7 @@ use casa_simulation::{SimobservePlotInput, simobserve::SimobserveError, simutil:
 use super::document::{layer, panel};
 use super::failure;
 use super::image::image_panel;
-use crate::plot_document::{
+use crate::{
     PlotArrayDtype, PlotDocumentPanel, PlotLayerData, PlotLayerKind, PlotPayloadWriter,
     plot_array_view as view,
 };

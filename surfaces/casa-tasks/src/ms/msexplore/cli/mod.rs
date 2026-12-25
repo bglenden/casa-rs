@@ -15,14 +15,12 @@ use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
 use casa_contracts::{CasaValue, ParameterValue};
 use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_ms::observation_io::is_msv4_store;
-use casa_ms::{
-    MeasurementSet, MeasurementSetSummary, MeasurementSetSummaryOutputFormat, MsSelection,
-};
+use casa_ms::{ListObsSummary, MeasurementSet, MeasurementSetSummaryOutputFormat, MsSelection};
 use casa_plot_data::msexplore::{
     MsAxis, MsColorAxis, MsDataColumn, MsExploreSpec, MsExportFormat, MsFlagAction,
     MsFlagEditPreview, MsFlagEditSpec, MsFlagRegion, MsFlagRowEdit, MsFlagSampleEdit,
     MsIterationAxis, MsLegendPosition, MsPageExportRange, MsPageHeaderItem, MsPlotPreset,
-    MsPlotSpec, MsPlotStyleSpec, PlotMsCalibration, PlotMsFigureData,
+    MsPlotSpec, MsPlotStyleSpec, PlotMsCalibration, PlotMsFigureData, PlotMsModelLoader,
     apply_msexplore_flag_edit_for_request, build_calibrated_plotms_payload,
     build_msexplore_payload, build_uncalibrated_plotms_figure, clone_flag_matrix,
     export_msexplore_plot, preview_msexplore_flag_edit_for_request,
@@ -178,23 +176,7 @@ const fn one() -> usize {
     1
 }
 
-/// The front end of the `msexplore` binary, which hosts `msexplore` (the
-/// default), `plotms` and `listobs`.
-pub fn task_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    task_front_end_with_plot_payload(None)
-}
-
-/// Provide a caller-owned array payload for PlotMS figures.
-pub fn task_front_end_with_plot_payload(
-    payload: Option<PathBuf>,
-) -> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    task_front_end_with_plot_sources(payload, None, None)
-}
-
-/// Load transient PlotMS calibration from the user's callibrary entries.
-/// The final argument requests channel weighting for independent ordinates.
-pub type PlotMsCalibrationLoader = fn(
+type PlotMsCalibrationLoader = fn(
     &MeasurementSet,
     &MsSelection,
     &[String],
@@ -202,31 +184,60 @@ pub type PlotMsCalibrationLoader = fn(
     &Path,
 ) -> Result<PlotMsCalibration, TaskFailure>;
 
-pub use casa_mstransform::{PlotMsModelReferences, PlotMsModelSpwSelection};
-pub use casa_plot_data::msexplore::PlotMsModelLoader;
+#[derive(Clone, Copy)]
+struct PlotSources {
+    calibration: PlotMsCalibrationLoader,
+    models: PlotMsModelLoader,
+}
 
-/// Use the existing PlotMS front end with caller-provided calibration and model sources.
-pub fn task_front_end_with_plot_sources(
+#[cfg(feature = "calibration")]
+const CALIBRATION_SOURCES: Option<PlotSources> = Some(PlotSources {
+    calibration: crate::calibration::plotms::load_calibration,
+    models: crate::calibration::plotms::load_models,
+});
+#[cfg(not(feature = "calibration"))]
+const CALIBRATION_SOURCES: Option<PlotSources> = None;
+
+/// Host `msexplore`, `plotms` and `listobs` without on-the-fly calibration
+/// or virtual model prediction. `payload` receives the PlotMS figure arrays.
+pub fn task_front_end(
     payload: Option<PathBuf>,
-    load_calibration: Option<PlotMsCalibrationLoader>,
-    load_models: Option<PlotMsModelLoader>,
+) -> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
+    front_end(payload, None)
+}
+
+/// Host PlotMS with read-only calibration and virtual model prediction.
+#[cfg(feature = "calibration")]
+pub fn calibrated_task_front_end(
+    payload: Option<PathBuf>,
+) -> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
+    front_end(payload, CALIBRATION_SOURCES)
+}
+
+fn front_end(
+    payload: Option<PathBuf>,
+    sources: Option<PlotSources>,
 ) -> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
     TaskFrontEnd::new_with_deferred_schema(
         "msexplore",
         msexplore_task_schema_bundle(),
         &["msexplore", "plotms", "listobs"],
-        move |task| run_task(task, payload.as_deref(), load_calibration, load_models),
+        move |task| run_task(task, payload.as_deref(), sources),
     )
     .expect("the msexplore contract carries msexplore, plotms and listobs")
 }
 
-/// Run one resolved `msexplore` or `plotms` request. `msexplore` returns its
-/// summary, as CASA's `listobs` returns its record; `plotms` returns None.
-pub(crate) fn run_task(
+pub(crate) fn run_native(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+    let payload = task
+        .native_options()
+        .and_then(|options| options.plot_payload.as_deref());
+    run_task(task, payload, CALIBRATION_SOURCES)
+}
+
+fn run_task(
     task: &TaskInvocation<'_>,
     payload: Option<&Path>,
-    load_calibration: Option<PlotMsCalibrationLoader>,
-    load_models: Option<PlotMsModelLoader>,
+    sources: Option<PlotSources>,
 ) -> Result<TaskSuccess, TaskFailure> {
     if task.surface() == "listobs" {
         return crate::ms::listobs::run(task);
@@ -256,22 +267,21 @@ pub(crate) fn run_task(
         let calibration = if library.is_empty() {
             None
         } else {
-            let load = load_calibration.ok_or_else(|| {
+            let sources = sources.ok_or_else(|| {
                 TaskFailure::validation("use casars.tasks.plotms for on-the-fly calibration")
                     .at("callib")
             })?;
-            Some((load, library))
+            Some((sources.calibration, library))
         };
         let atmosphere = super::calibration::atmosphere::Options::from_task(task)?;
-        let visibility_document = calibration.is_some() || atmosphere.is_some();
+        let calibration_or_atmosphere = calibration.is_some() || atmosphere.is_some();
         let (mut options, visibility_document) =
-            plotms_options::options_from_plotms(task, visibility_document)?;
+            plotms_options::options_from_plotms(task, calibration_or_atmosphere)?;
         if options.avgbaseline && options.iteraxis == Some(MsIterationAxis::Antenna) {
             // CASA disables antenna iteration when all baselines are combined.
             options.iteraxis = None;
         }
-        if options.iteraxis.is_some_and(MsIterationAxis::groups_by_row)
-            && (calibration.is_some() || atmosphere.is_some())
+        if options.iteraxis.is_some_and(MsIterationAxis::groups_by_row) && calibration_or_atmosphere
         {
             return Err(TaskFailure::validation(
                 "PlotMS antenna, baseline or time iteration with a callibrary or overlays is pending (#1032)",
@@ -279,9 +289,7 @@ pub(crate) fn run_task(
             .at("iteraxis"));
         }
         let phasecenter = super::plotms_phasecenter::requested(task)?
-            .map(|value| {
-                options.plotms_phasecenter(&value, calibration.is_none() && atmosphere.is_none())
-            })
+            .map(|value| options.plotms_phasecenter(&value, !calibration_or_atmosphere))
             .transpose()?;
         let iterated_averaging = options.supports_averaged_ordinate_iteration();
         let calibrated_ordinates = calibration.is_some()
@@ -344,7 +352,7 @@ pub(crate) fn run_task(
                 payload,
                 calibration,
                 atmosphere,
-                load_models,
+                sources.map(|sources| sources.models),
                 phasecenter,
             );
         }
@@ -467,25 +475,21 @@ fn run_visibility_plot(
     if !options.selection.selectdata {
         options.selection = MsSelection::default();
     }
-    let library = calibration
-        .as_ref()
-        .map_or(&[][..], |(_, entries)| entries.as_slice());
-    let calibrated = calibration
-        .as_ref()
-        .map(|(load, _)| {
-            let channel_weighting = options.secondary_y_data_column.is_some()
-                && options.avgchannel.is_some_and(|width| width > 1);
-            let mut input = load(
-                &ms,
-                &options.selection,
-                library,
-                channel_weighting,
-                task.workspace(),
-            )?;
-            input.x_data_column = options.x_data_column;
-            Ok::<_, TaskFailure>(input)
-        })
-        .transpose()?;
+    let (library, calibrated) = if let Some((load, library)) = calibration {
+        let channel_weighting = options.secondary_y_data_column.is_some()
+            && options.avgchannel.is_some_and(|width| width > 1);
+        let mut input = load(
+            &ms,
+            &options.selection,
+            &library,
+            channel_weighting,
+            task.workspace(),
+        )?;
+        input.x_data_column = options.x_data_column;
+        (library, Some(input))
+    } else {
+        (Vec::new(), None)
+    };
     let show = task.flag("showgui")?;
     let output = options.plot_output.as_deref();
     let text_file = output.filter(|_| is_text);
@@ -506,15 +510,12 @@ fn run_visibility_plot(
             text_file.filter(|_| calibrated.is_none() && atmosphere.is_none() && !show)
             && super::plotms_text::try_write_streamed_export(
                 task,
-                super::plotms_text::StreamedTextExport {
-                    ms: &ms,
-                    spec: &spec,
-                    columns: &columns,
-                    prefer_float_data,
-                    load_models,
-                    output,
-                    library,
-                },
+                &ms,
+                &spec,
+                &columns,
+                prefer_float_data,
+                load_models,
+                output,
             )?
         {
             return TaskSuccess::new(
@@ -524,11 +525,7 @@ fn run_visibility_plot(
         }
         let clock_labels = (show || figure_file.is_some())
             && (plot.x_axis == MsAxis::Time || plot.y_axes.contains(&MsAxis::Time));
-        let PlotMsFigureData {
-            layout: payload,
-            clock_reference,
-            spectra,
-        } = match &calibrated {
+        let figure = match &calibrated {
             Some(input) => {
                 build_calibrated_plotms_payload(&ms, &spec, input, options.secondary_y_data_column)
                     .map(|payload| PlotMsFigureData::inline(payload, None))
@@ -549,19 +546,16 @@ fn run_visibility_plot(
             &ms,
             &options,
             &spec,
-            &payload,
-            clock_reference,
-            &spectra,
+            &figure,
             atmosphere,
             array_payload,
             figure_file,
             text_file,
             show,
             axis_columns,
-            calibrated.is_some(),
             pointing.as_ref(),
             static_grid,
-            library,
+            &library,
         )?;
     } else {
         plotms_options::validate_no_output_selection(&ms, &options, pointing.is_some())?;
@@ -629,7 +623,7 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
     let mut ms = MeasurementSet::open(&options.ms_path)
         .map_err(|error| failed(open_error_message(&options.ms_path, error)))?;
 
-    let summary = MeasurementSetSummary::from_ms_with_options(&ms, &summary_options)
+    let summary = ListObsSummary::from_ms_with_options(&ms, &summary_options)
         .map_err(|error| failed(error.to_string()))?;
     #[cfg(unix)]
     if let Some((path, spec)) = uv_output.zip(explore_spec.as_ref())

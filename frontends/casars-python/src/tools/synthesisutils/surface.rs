@@ -1,170 +1,132 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Installed CASA 6.7.6.14 synthesisutils signatures.
 use crate::tools::surface::{
-    CasaDefault as D, Kind as K, Method, Returns as R, Status as S, ToolSurface, method, param,
+    Argument::{Bool, Empty, EmptyRecord, Float, Int, Text},
+    Kind as K, Method, Returns as R, Status, ToolSurface, method,
 };
 
 const METHODS: &[Method] = &[
     method(
         "advisechansel",
         &[
-            param("freqstart", K::Any, D::Empty),
-            param("freqend", K::Any, D::Empty),
-            param("freqstep", K::Any, D::Empty),
-            param("freqframe", K::Text, D::Text("LSRK")),
-            param("ephemtable", K::Text, D::Text("")),
-            param("msname", K::Text, D::Text("")),
-            param("fieldid", K::Int, D::Int(0)),
-            param("getfreqrange", K::Bool, D::Bool(false)),
-            param("spwselection", K::Text, D::Text("")),
+            ("freqstart", Empty(K::Any)),
+            ("freqend", Empty(K::Any)),
+            ("freqstep", Empty(K::Any)),
+            ("freqframe", Text("LSRK")),
+            ("ephemtable", Text("")),
+            ("msname", Text("")),
+            ("fieldid", Int(0)),
+            ("getfreqrange", Bool(false)),
+            ("spwselection", Text("")),
         ],
         R::Record,
-        S::Partial,
-    ),
-    Method {
-        mutating: true,
-        ..method(
-            "apply_freq_dep_pb",
-            &[
-                param("cubename", K::Text, D::Text("")),
-                param("mtname", K::Text, D::Text("")),
-                param("pblimit", K::Float, D::Float(0.2)),
-            ],
-            R::Bool,
-            S::Partial,
-        )
-    },
+    )
+    .status(Status::Partial),
     method(
-        "checkgridparams",
-        &[param("gridpars", K::Record, D::EmptyRecord)],
-        R::Record,
-        S::Partial,
-    ),
-    method(
-        "checkimageparams",
-        &[param("impars", K::Record, D::EmptyRecord)],
-        R::Record,
-        S::Partial,
-    ),
+        "apply_freq_dep_pb",
+        &[
+            ("cubename", Text("")),
+            ("mtname", Text("")),
+            ("pblimit", Float(0.2)),
+        ],
+        R::Bool,
+    )
+    .status(Status::Partial)
+    .mutating(),
+    method("checkgridparams", &[("gridpars", EmptyRecord)], R::Record).status(Status::Partial),
+    method("checkimageparams", &[("impars", EmptyRecord)], R::Record).status(Status::Partial),
     method(
         "checkselectionparams",
-        &[param("selpars", K::Record, D::EmptyRecord)],
+        &[("selpars", EmptyRecord)],
         R::Record,
-        S::Partial,
-    ),
+    )
+    .status(Status::Partial),
     method(
         "contdatapartition",
-        &[
-            param("selpars", K::Record, D::EmptyRecord),
-            param("npart", K::Int, D::Int(1)),
-        ],
+        &[("selpars", EmptyRecord), ("npart", Int(1))],
         R::Record,
-        S::Partial,
-    ),
-    Method {
-        mutating: true,
-        ..method(
-            "cube_to_taylor_sum",
-            &[
-                param("cubename", K::Text, D::Text("")),
-                param("mtname", K::Text, D::Text("")),
-                param("nterms", K::Int, D::Int(2)),
-                param("reffreq", K::Text, D::Text("")),
-                param("imtype", K::Int, D::Int(0)),
-                param("pblimit", K::Float, D::Float(0.2)),
-            ],
-            R::Bool,
-            S::Partial,
-        )
-    },
+    )
+    .status(Status::Partial),
+    method(
+        "cube_to_taylor_sum",
+        &[
+            ("cubename", Text("")),
+            ("mtname", Text("")),
+            ("nterms", Int(2)),
+            ("reffreq", Text("")),
+            ("imtype", Int(0)),
+            ("pblimit", Float(0.2)),
+        ],
+        R::Bool,
+    )
+    .status(Status::Partial)
+    .mutating(),
     method(
         "cubedataimagepartition",
         &[
-            param("selpars", K::Record, D::EmptyRecord),
-            param("incsys", K::Record, D::EmptyRecord),
-            param("npart", K::Int, D::Int(1)),
-            param("nchannel", K::Int, D::Int(1)),
+            ("selpars", EmptyRecord),
+            ("incsys", EmptyRecord),
+            ("npart", Int(1)),
+            ("nchannel", Int(1)),
         ],
         R::Record,
-        S::Partial,
-    ),
+    )
+    .status(Status::Partial),
     method(
         "cubedatapartition",
         &[
-            param("selpars", K::Record, D::EmptyRecord),
-            param("npart", K::Int, D::Int(1)),
-            param("fstart", K::Any, D::Empty),
-            param("fend", K::Any, D::Empty),
-            param("frame", K::Text, D::Text("LSRK")),
+            ("selpars", EmptyRecord),
+            ("npart", Int(1)),
+            ("fstart", Empty(K::Any)),
+            ("fend", Empty(K::Any)),
+            ("frame", Text("LSRK")),
         ],
         R::Record,
-        S::Partial,
-    ),
+    )
+    .status(Status::Partial),
     method(
         "cubeimagepartition",
+        &[("impars", EmptyRecord), ("npart", Int(1))],
+        R::Record,
+    )
+    .status(Status::Partial),
+    method("done", &[], R::Bool).mutating(),
+    method(
+        "fitPsfBeam",
         &[
-            param("impars", K::Record, D::EmptyRecord),
-            param("npart", K::Int, D::Int(1)),
+            ("imagename", Text("")),
+            ("nterms", Int(1)),
+            ("psfcutoff", Float(0.35)),
         ],
-        R::Record,
-        S::Partial,
-    ),
-    Method {
-        mutating: true,
-        ..method("done", &[], R::Bool, S::Implemented)
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "fitPsfBeam",
-            &[
-                param("imagename", K::Text, D::Text("")),
-                param("nterms", K::Int, D::Int(1)),
-                param("psfcutoff", K::Float, D::Float(0.35)),
-            ],
-            R::Bool,
-            S::Partial,
-        )
-    },
+        R::Bool,
+    )
+    .status(Status::Partial)
+    .mutating(),
+    method("getOptimumSize", &[("size", Int(100))], R::Int),
     method(
-        "getOptimumSize",
-        &[param("size", K::Int, D::Int(100))],
-        R::Int,
-        S::Implemented,
-    ),
-    Method {
-        mutating: true,
-        ..method(
-            "remove_freq_dep_pb",
-            &[
-                param("cubename", K::Text, D::Text("")),
-                param("mtname", K::Text, D::Text("")),
-                param("pblimit", K::Float, D::Float(0.2)),
-            ],
-            R::Bool,
-            S::Partial,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "taylor_coeffs_to_cube",
-            &[
-                param("cubename", K::Text, D::Text("")),
-                param("mtname", K::Text, D::Text("")),
-                param("nterms", K::Int, D::Int(2)),
-                param("reffreq", K::Text, D::Text("")),
-            ],
-            R::Bool,
-            S::Partial,
-        )
-    },
+        "remove_freq_dep_pb",
+        &[
+            ("cubename", Text("")),
+            ("mtname", Text("")),
+            ("pblimit", Float(0.2)),
+        ],
+        R::Bool,
+    )
+    .status(Status::Partial)
+    .mutating(),
     method(
-        "updateimpars",
-        &[param("impars", K::Record, D::EmptyRecord)],
-        R::Record,
-        S::Partial,
-    ),
+        "taylor_coeffs_to_cube",
+        &[
+            ("cubename", Text("")),
+            ("mtname", Text("")),
+            ("nterms", Int(2)),
+            ("reffreq", Text("")),
+        ],
+        R::Bool,
+    )
+    .status(Status::Partial)
+    .mutating(),
+    method("updateimpars", &[("impars", EmptyRecord)], R::Record).status(Status::Partial),
 ];
 
 pub(crate) const SURFACE: ToolSurface = ToolSurface {

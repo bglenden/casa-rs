@@ -460,7 +460,7 @@ impl<T: ImagePixel> PagedImage<T> {
         });
         // Add a row with a tiny 1-element placeholder array; the actual pixel
         // data lives in the TSM tile file.
-        let placeholder = ArrayD::from_elem(IxDyn(&vec![1; shape.len()]), T::default_value());
+        let placeholder = ArrayD::from_elem(IxDyn(&vec![1; shape.len()]), T::default());
         table.add_row(RecordValue::new(vec![RecordField::new(
             MAP_COLUMN,
             Value::Array(to_array_value(&placeholder)),
@@ -543,7 +543,7 @@ impl<T: ImagePixel> PagedImage<T> {
             sub_type: "PAGEDIMAGE".into(),
             readme: Vec::new(),
         });
-        let placeholder = ArrayD::from_elem(IxDyn(&tile_shape), T::default_value());
+        let placeholder = ArrayD::from_elem(IxDyn(&tile_shape), T::default());
         table.add_row(RecordValue::new(vec![RecordField::new(
             MAP_COLUMN,
             Value::Array(to_array_value(&placeholder)),

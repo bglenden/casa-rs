@@ -77,45 +77,45 @@ pub(super) fn build_msexplore_payload_internal(
         Some(input) => plotms_page_headers::lines(ms, spec, input),
         None => resolve_page_header_lines(ms, spec)?,
     };
-    if spec.plots.len() == 1 {
-        let mut payload = build_msexplore_plot_payload_validated(
+    let payload = build_plot_page(spec, header_lines, |plot| {
+        build_msexplore_plot_payload_validated(
             ms,
             &spec.selection,
-            &spec.plots[0],
+            plot,
             &mut point_budget,
             calibration,
-        )?;
-        apply_page_header_lines(&mut payload, header_lines);
-        return if allow_decimation {
-            compact_payload_to_budget(payload, &point_budget)
-        } else if point_budget.rendered_points > spec.max_plot_points {
-            Err(format!(
-                "{} would render more than {}; narrow the selection, add averaging, or raise --max-points",
-                spec.plots[0]
-                    .preset
-                    .map(MsPlotPreset::display_name)
-                    .unwrap_or("Requested plot"),
-                spec.max_plot_points
-            ))
-        } else {
-            Ok(payload)
-        };
-    }
+        )
+    })?;
+    let context = if spec.plots.len() == 1 {
+        spec.plots[0]
+            .preset
+            .map(MsPlotPreset::display_name)
+            .unwrap_or("Requested plot")
+    } else {
+        "MeasurementSet multi-plot page"
+    };
+    point_budget.finish(payload, context)
+}
 
+/// Both visibility readers must validate and order a page identically. Build
+/// children in request order so the first child error and row metadata agree.
+pub(super) fn build_plot_page(
+    spec: &MsExploreSpec,
+    header_lines: Vec<String>,
+    mut build: impl FnMut(&MsPlotSpec) -> Result<MsPlotPayload, String>,
+) -> Result<MsPlotPayload, String> {
+    if let [plot] = spec.plots.as_slice() {
+        let mut payload = build(plot)?;
+        apply_page_header_lines(&mut payload, header_lines);
+        return Ok(payload);
+    }
     let (gridrows, gridcols) = {
         let layout = &spec.plots[0].layout;
         (layout.gridrows, layout.gridcols)
     };
     let mut items = Vec::with_capacity(spec.plots.len());
     for plot in &spec.plots {
-        let payload = build_msexplore_plot_payload_validated(
-            ms,
-            &spec.selection,
-            plot,
-            &mut point_budget,
-            calibration,
-        )?;
-        let scatter = match payload {
+        let scatter = match build(plot)? {
             MsPlotPayload::Scatter(payload) => payload,
             MsPlotPayload::ListObs(_) => {
                 return Err(
@@ -150,7 +150,7 @@ pub(super) fn build_msexplore_payload_internal(
         .clone()
         .unwrap_or_else(|| "MeasurementSet Multi-Plot Page".to_string());
 
-    let payload = MsPlotPayload::ScatterPage(MsScatterPagePayload {
+    Ok(MsPlotPayload::ScatterPage(MsScatterPagePayload {
         title,
         exprange: spec.exprange,
         gridrows,
@@ -169,17 +169,7 @@ pub(super) fn build_msexplore_payload_internal(
             spec.exprange
         ),
         items,
-    });
-    if allow_decimation {
-        compact_payload_to_budget(payload, &point_budget)
-    } else if point_budget.rendered_points > spec.max_plot_points {
-        Err(format!(
-            "MeasurementSet multi-plot page would render more than {}; narrow the selection, add averaging, or raise --max-points",
-            spec.max_plot_points
-        ))
-    } else {
-        Ok(payload)
-    }
+    }))
 }
 
 /// Rejects a page whose plots share a grid cell but not its axes.

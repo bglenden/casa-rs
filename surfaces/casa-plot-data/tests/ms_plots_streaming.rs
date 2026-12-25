@@ -4,8 +4,54 @@ mod ms_plots_support;
 
 use casa_ms::MeasurementSet;
 use ms_plots_support::{
-    StreamedPlotCase, assert_streamed_plotms_case, prepare_derived_fixture_ms, unpack_fixture_ms,
+    DEFAULT_COLUMNS, PointComparison, StreamedPlotCase, assert_streamed_plotms_case,
+    prepare_derived_fixture_ms, rel_diff, unpack_fixture_ms,
 };
+
+#[test]
+fn streamed_nonfinite_values_must_match_on_both_sides() {
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(rel_diff(value, value), 0.0);
+        assert!(rel_diff(1.0, value) > 1e-10);
+        assert!(rel_diff(value, 1.0) > 1e-10);
+    }
+    assert!(rel_diff(f64::INFINITY, f64::NEG_INFINITY) > 1e-10);
+    assert!(rel_diff(f64::NAN, f64::INFINITY) > 1e-10);
+}
+
+#[test]
+fn streamed_points_tie_signed_zeros_and_nan_encodings_before_pairing() {
+    use casa_plot_data::{PlotArrayDtype, PlotLayerData, plot_array_view};
+    let view = |offset| plot_array_view(offset, vec![3], vec![16], PlotArrayDtype::F64Le);
+    let bytes = [0., -f64::NAN, -0., 2., 0., 1.].map(f64::to_le_bytes);
+    ms_plots_support::assert_streamed_points(
+        &PlotLayerData::Points {
+            x: view(0),
+            y: view(8),
+        },
+        bytes.as_flattened(),
+        &[(0., 1.), (0., f64::NAN), (0., 2.)],
+        &StreamedPlotCase::default(),
+        "nonfinite ties panel 0 series 0",
+    );
+}
+
+#[test]
+#[should_panic(expected = "short Y panel 0 series 0: y shape")]
+fn streamed_points_reject_truncated_y_even_when_the_bytes_exist() {
+    use casa_plot_data::{PlotArrayDtype, PlotLayerData, plot_array_view};
+    let layer = PlotLayerData::Points {
+        x: plot_array_view(0, vec![2], vec![16], PlotArrayDtype::F64Le),
+        y: plot_array_view(8, vec![1], vec![16], PlotArrayDtype::F64Le),
+    };
+    ms_plots_support::assert_streamed_points(
+        &layer,
+        &[0; 32],
+        &[(0., 0.); 2],
+        &StreamedPlotCase::default(),
+        "short Y panel 0 series 0",
+    );
+}
 
 #[test]
 fn streamed_avgchannel_and_freqframe_velocity_match_averaged_scatter() {
@@ -258,10 +304,8 @@ fn iteraxis_spw_avgtime_avgscan_and_bucketed_streaming_match_inline() {
     ] {
         assert_streamed_plotms_case(&ms, &path, temp.path(), case);
     }
-    // Frequency cases on mssel_test_small_multifield_spw.ms: inline's NumericAxisStats
-    // averages identical channel frequencies across N rows (sum / N), which can drift by
-    // 1 ULP on spw-3 and break raw total_cmp(x) ties; sort by quantized x then y while
-    // still asserting exact panel/summary/bounds and <= 1e-10 rel diff on both x and y.
+    // Averaging equal channel frequencies can shift X by one ULP. Quantize
+    // only the sort key so that ties are resolved by Y before comparing raw pairs.
     for case in [
         StreamedPlotCase {
             name: "bucketed_unbounded_iter_spw_freq_amp_avgscan",
@@ -327,126 +371,15 @@ fn iteraxis_spw_avgtime_avgscan_and_bucketed_streaming_match_inline() {
             ..Default::default()
         },
     ] {
-        assert_streamed_freq_case(&ms, &path, temp.path(), case);
-    }
-}
-
-fn assert_streamed_freq_case(
-    ms: &MeasurementSet,
-    path: &std::path::Path,
-    temp_dir: &std::path::Path,
-    case: StreamedPlotCase<'_>,
-) {
-    use casa_ms::MeasurementSetSummaryOutputFormat;
-    use casa_plot_data::{PlotLayerData, msexplore::*};
-
-    let cols = || PlotMsColumnSelection {
-        x: None,
-        secondary_y: None,
-        additional_y: &[],
-        weights: [None; 3],
-        raw_symbols: None,
-        pointing: None,
-        phasecenter: None,
-        extended_derived: false,
-        implicit_derived_model: false,
-    };
-    let mut plot = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsChannel);
-    plot.data_column = case.data_column;
-    plot.x_axis = case.x_axis;
-    plot.y_axes = vec![case.y_axis];
-    plot.color_by = case.color_by;
-    plot.averaging.avgtime = case.avgtime;
-    plot.averaging.avgchannel = case.avgchannel;
-    plot.averaging.avgscan = case.avgscan;
-    plot.averaging.avgfield = case.avgfield;
-    plot.iteration.iteraxis = case.iteraxis;
-    let spec = MsExploreSpec {
-        ms_path: path.to_path_buf(),
-        summary_format: MeasurementSetSummaryOutputFormat::Text,
-        selection: casa_ms::MsSelection {
-            spw: case.spw.map(str::to_string),
-            ..Default::default()
-        },
-        header_items: vec![],
-        page_title: None,
-        exprange: MsPageExportRange::All,
-        max_plot_points: usize::MAX,
-        plots: vec![plot],
-    };
-    let name = case.name;
-    let (inline, _) =
-        build_uncalibrated_plotms_payload(ms, &spec, cols(), false, None, false).unwrap();
-    let dest = temp_dir.join(format!("{name}.bin"));
-    std::fs::File::create(&dest).unwrap();
-    let figure =
-        build_uncalibrated_plotms_figure(ms, &spec, cols(), false, None, false, Some(&dest))
-            .unwrap();
-    assert!(
-        !figure.spectra.is_empty(),
-        "{name}: must hit streaming path"
-    );
-    fn extract<'a>(
-        payload: &'a MsPlotPayload,
-        name: &str,
-    ) -> Vec<(&'a str, &'a [MsScatterSeries])> {
-        match payload {
-            MsPlotPayload::Scatter(p) => vec![(p.summary.as_str(), p.series.as_slice())],
-            MsPlotPayload::ScatterGrid(g) => g
-                .panels
-                .iter()
-                .map(|p| (p.summary.as_str(), p.series.as_slice()))
-                .collect(),
-            _ => panic!("{name}: expected scatter"),
-        }
-    }
-    let (i_panels, s_panels) = (extract(&inline, name), extract(&figure.layout, name));
-    assert_eq!(s_panels.len(), i_panels.len(), "{name}: panel count");
-    let bytes = std::fs::read(&dest).unwrap();
-    let quant_scale = if case.x_scale > 1.0 { 1e-3 } else { 1e6 };
-    let cmp = |a: &(f64, f64), b: &(f64, f64)| {
-        let qa = (a.0 * quant_scale).round();
-        let qb = (b.0 * quant_scale).round();
-        qa.total_cmp(&qb).then(a.1.total_cmp(&b.1))
-    };
-    let rel = |g: f64, e: f64| (g - e).abs() / e.abs().max(1.0);
-    for (p_idx, ((i_sum, i_series), (s_sum, s_series))) in
-        i_panels.iter().zip(&s_panels).enumerate()
-    {
-        assert_eq!(s_sum, i_sum, "{name} panel {p_idx}: summary");
-        assert_eq!(
-            s_series.len(),
-            i_series.len(),
-            "{name} panel {p_idx}: series"
+        assert_streamed_plotms_case(
+            &ms,
+            &path,
+            temp.path(),
+            StreamedPlotCase {
+                comparison: PointComparison::QuantizedX(1e-3),
+                ..case
+            },
         );
-        for (s_idx, (is_, ss)) in i_series.iter().zip(*s_series).enumerate() {
-            assert_eq!(ss.label, is_.label, "{name}: series label");
-            assert_eq!(ss.points.len(), 2, "{name}: extrema count");
-            let PlotLayerData::Points { x, y } = &figure.spectra[p_idx][s_idx] else {
-                panic!("{name}: expected Points");
-            };
-            assert_eq!(x.shape[0] as usize, is_.points.len(), "{name}: point count");
-            let mut got: Vec<(f64, f64)> = (0..is_.points.len())
-                .map(|i| {
-                    let xo = (x.offset_bytes + (i as u64) * x.strides_bytes[0]) as usize;
-                    let yo = (y.offset_bytes + (i as u64) * y.strides_bytes[0]) as usize;
-                    (
-                        f64::from_le_bytes(bytes[xo..xo + 8].try_into().unwrap()) * case.x_scale,
-                        f64::from_le_bytes(bytes[yo..yo + 8].try_into().unwrap()),
-                    )
-                })
-                .collect();
-            let mut exp = is_.points.clone();
-            got.sort_by(cmp);
-            exp.sort_by(cmp);
-            let max_diff = got.iter().zip(&exp).fold(0.0_f64, |acc, (g, e)| {
-                acc.max(rel(g.0, e.0)).max(rel(g.1, e.1))
-            });
-            assert!(
-                max_diff <= case.tol,
-                "{name} panel {p_idx} series {s_idx}: max rel diff {max_diff}"
-            );
-        }
     }
 }
 
@@ -690,94 +623,21 @@ fn assert_streamed_uv_plane_case(
     y_axis: casa_plot_data::msexplore::MsAxis,
     color_by: casa_plot_data::msexplore::MsColorAxis,
 ) {
-    use casa_ms::{MeasurementSetSummaryOutputFormat, MsSelection};
-    use casa_plot_data::{PlotLayerData, msexplore::*};
-
-    let cols = || PlotMsColumnSelection {
-        x: None,
-        secondary_y: None,
-        additional_y: &[],
-        weights: [None; 3],
-        raw_symbols: None,
-        pointing: None,
-        phasecenter: None,
-        extended_derived: false,
-        implicit_derived_model: false,
-    };
-    let mut plot = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsChannel);
-    plot.x_axis = x_axis;
-    plot.y_axes = vec![y_axis];
-    plot.color_by = color_by;
-    let spec = MsExploreSpec {
-        ms_path: path.to_path_buf(),
-        summary_format: MeasurementSetSummaryOutputFormat::Text,
-        selection: MsSelection {
-            spw: Some("0:0~2".into()),
+    assert_streamed_plotms_case(
+        ms,
+        path,
+        temp_dir,
+        StreamedPlotCase {
+            name,
+            x_axis,
+            y_axis,
+            color_by,
+            spw: Some("0:0~2"),
+            comparison: PointComparison::ConjugateUv,
+            tol: 1e-10,
             ..Default::default()
         },
-        header_items: vec![],
-        page_title: None,
-        exprange: MsPageExportRange::All,
-        max_plot_points: usize::MAX,
-        plots: vec![plot],
-    };
-    let (inline, _) =
-        build_uncalibrated_plotms_payload(ms, &spec, cols(), false, None, false).unwrap();
-    let dest = temp_dir.join(format!("{name}.bin"));
-    std::fs::File::create(&dest).unwrap();
-    let figure =
-        build_uncalibrated_plotms_figure(ms, &spec, cols(), false, None, false, Some(&dest))
-            .unwrap();
-    assert!(!figure.spectra.is_empty(), "{name}: must stream");
-    let MsPlotPayload::Scatter(ip) = inline else {
-        panic!("{name}: expected Scatter");
-    };
-    let MsPlotPayload::Scatter(sp) = figure.layout else {
-        panic!("{name}: expected Scatter");
-    };
-    assert_eq!(sp.summary, ip.summary, "{name}: summary");
-    assert_eq!(sp.series.len(), ip.series.len(), "{name}: series len");
-    let bytes = std::fs::read(&dest).unwrap();
-    let cmp = |a: &(f64, f64), b: &(f64, f64)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1));
-    for (s_idx, (is_, ss)) in ip.series.iter().zip(&sp.series).enumerate() {
-        assert_eq!(ss.label, is_.label, "{name} s{s_idx}: label");
-        let PlotLayerData::Points { x, y } = &figure.spectra[0][s_idx] else {
-            panic!("{name}: expected Points");
-        };
-        let n = is_.points.len();
-        assert_eq!(
-            x.shape[0] as usize,
-            2 * n,
-            "{name} s{s_idx}: conjugated count"
-        );
-        let mut got: Vec<(f64, f64)> = (0..2 * n)
-            .map(|i| {
-                let xo = (x.offset_bytes + (i as u64) * x.strides_bytes[0]) as usize;
-                let yo = (y.offset_bytes + (i as u64) * y.strides_bytes[0]) as usize;
-                (
-                    f64::from_le_bytes(bytes[xo..xo + 8].try_into().unwrap()),
-                    f64::from_le_bytes(bytes[yo..yo + 8].try_into().unwrap()),
-                )
-            })
-            .collect();
-        let mut exp: Vec<(f64, f64)> = is_
-            .points
-            .iter()
-            .copied()
-            .chain(is_.points.iter().map(|&(a, b)| (-a, -b)))
-            .collect();
-        got.sort_by(cmp);
-        exp.sort_by(cmp);
-        let max_diff = got.iter().zip(&exp).fold(0.0_f64, |acc, (g, e)| {
-            let rx = (g.0 - e.0).abs() / e.0.abs().max(1.0);
-            let ry = (g.1 - e.1).abs() / e.1.abs().max(1.0);
-            acc.max(rx).max(ry)
-        });
-        assert!(
-            max_diff <= 1e-10,
-            "{name} s{s_idx}: max rel diff {max_diff}"
-        );
-    }
+    );
 }
 
 #[test]
@@ -1218,55 +1078,36 @@ fn assert_streamed_velocity_text_matches_inline(
 
     use casa_plot_data::msexplore::*;
 
-    let columns = PlotMsColumnSelection {
-        x: None,
-        secondary_y: None,
-        additional_y: &[],
-        weights: [None; 3],
-        raw_symbols: None,
-        pointing: None,
-        phasecenter: None,
-        extended_derived: false,
-        implicit_derived_model: false,
-    };
-    let mut verbose_sink = RecordingTextSink::default();
-    let streamed = try_stream_uncalibrated_plotms_text(
-        ms,
-        spec,
-        &columns,
-        false,
-        None,
-        true,
-        1,
-        &mut verbose_sink,
-    )
-    .unwrap();
-    assert!(streamed.is_some(), "expected streamed text path");
-    assert_eq!(verbose_sink.panels, 1);
-
-    let mut compact_sink = RecordingTextSink::default();
-    assert!(
-        try_stream_uncalibrated_plotms_text(
+    let stream = |verbose| {
+        let mut sink = RecordingTextSink::default();
+        let streamed = try_stream_uncalibrated_plotms_text(
             ms,
             spec,
-            &columns,
+            &DEFAULT_COLUMNS,
             false,
             None,
-            false,
+            verbose,
             1,
-            &mut compact_sink,
+            &mut sink,
         )
-        .unwrap()
-        .is_some()
-    );
-    assert_eq!(compact_sink.points.len(), verbose_sink.points.len());
-    for (v, c) in verbose_sink.points.iter().zip(&compact_sink.points) {
+        .unwrap();
+        assert!(
+            streamed.is_some(),
+            "expected streamed text path, verbose={verbose}"
+        );
+        assert_eq!(sink.panels, 1, "verbose={verbose}");
+        sink.points
+    };
+    let verbose = stream(true);
+    let compact = stream(false);
+    assert_eq!(compact.len(), verbose.len());
+    for (v, c) in verbose.iter().zip(&compact) {
         assert!((v.x - c.x).abs() <= 1e-12);
         assert!((v.y - c.y).abs() <= 1e-12);
     }
 
     let (inline, _) =
-        build_uncalibrated_plotms_payload(ms, spec, columns, false, None, false).unwrap();
+        build_uncalibrated_plotms_payload(ms, spec, DEFAULT_COLUMNS, false, None, false).unwrap();
     let MsPlotPayload::Scatter(scatter) = inline else {
         panic!("expected Scatter payload");
     };
@@ -1301,14 +1142,14 @@ fn assert_streamed_velocity_text_matches_inline(
         }
     }
     inline_pts.sort_by_key(|p| p.0);
-    assert_eq!(verbose_sink.points.len(), inline_pts.len());
+    assert_eq!(verbose.len(), inline_pts.len());
 
     type VelKey = (i32, i32, i32, i32, usize, String);
     let mut obs_by_spw: BTreeMap<i32, BTreeSet<i32>> = BTreeMap::new();
     let mut vel_by_key: BTreeMap<VelKey, BTreeMap<i32, f64>> = BTreeMap::new();
-    for (got, exp) in verbose_sink.points.iter().zip(&inline_pts) {
-        let rel_x = (got.x - exp.1).abs() / exp.1.abs().max(1.0);
-        let rel_y = (got.y - exp.2).abs() / exp.2.abs().max(1.0);
+    for (got, exp) in verbose.iter().zip(&inline_pts) {
+        let rel_x = rel_diff(got.x, exp.1);
+        let rel_y = rel_diff(got.y, exp.2);
         assert!(rel_x <= 1e-10, "velocity diff: {} vs {}", got.x, exp.1);
         assert!(rel_y <= 1e-10, "amp diff: {} vs {}", got.y, exp.2);
         assert_eq!(got.channel, exp.3);
@@ -1364,7 +1205,6 @@ fn assert_streamed_velocity_text_matches_inline(
 
 #[test]
 fn three_window_multi_obs_velocity_lsrk_figure_and_text_stream_match_inline() {
-    use casa_ms::{MeasurementSetSummaryOutputFormat, MsSelection};
     use casa_plot_data::msexplore::*;
 
     let (temp, src_path) = unpack_fixture_ms("mssel_test_small_multifield_spw.ms.tgz");
@@ -1376,74 +1216,43 @@ fn three_window_multi_obs_velocity_lsrk_figure_and_text_stream_match_inline() {
         .collect::<Vec<_>>()
         .join(",");
 
-    assert_streamed_plotms_case(
-        &ms,
-        &dst_path,
-        temp.path(),
-        StreamedPlotCase {
-            name: "m100_3spw_multi_obs_vel_lsrk",
-            x_axis: MsAxis::Velocity,
-            y_axis: MsAxis::Amplitude,
-            avgtime: Some(1e8),
-            avgchannel: Some(5),
-            avgscan: true,
-            color_by: MsColorAxis::SpectralWindow,
-            spw: Some(&spw_expr),
-            freqframe: Some("LSRK"),
-            restfreq: Some("115.271201800GHz"),
-            tol: 1e-10,
-            check_stream_bounds: true,
-            ..Default::default()
-        },
-    );
-    // Untransformed velocity averages static channel velocities via inline's NumericAxisStats
-    // (sum / N), which can drift by 1 ULP on spw-3 and break raw total_cmp(x) ties; check the
-    // streamed figure with quantized x tie-breaking and verify exact plotms_order point-for-point
-    // parity in streamed text below.
-    assert_streamed_freq_case(
-        &ms,
-        &dst_path,
-        temp.path(),
-        StreamedPlotCase {
-            name: "m100_3spw_multi_obs_vel_notrans",
-            x_axis: MsAxis::Velocity,
-            y_axis: MsAxis::Amplitude,
-            avgtime: Some(1e8),
-            avgchannel: Some(5),
-            avgscan: true,
-            color_by: MsColorAxis::SpectralWindow,
-            spw: Some(&spw_expr),
-            tol: 1e-10,
-            check_stream_bounds: true,
-            ..Default::default()
-        },
-    );
-
-    for (freqframe, restfreq) in [(Some("LSRK"), Some("115.271201800GHz")), (None, None)] {
-        let mut plot = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsChannel);
-        plot.data_column = MsDataColumn::Data;
-        plot.x_axis = MsAxis::Velocity;
-        plot.y_axes = vec![MsAxis::Amplitude];
-        plot.color_by = MsColorAxis::SpectralWindow;
-        plot.averaging.avgtime = Some(1e8);
-        plot.averaging.avgchannel = Some(5);
-        plot.averaging.avgscan = true;
-        plot.transforms.freqframe = freqframe.map(str::to_string);
-        plot.transforms.restfreq = restfreq.map(str::to_string);
-        plot.transforms.veldef = "RADIO".into();
-        let spec = MsExploreSpec {
-            ms_path: dst_path.clone(),
-            summary_format: MeasurementSetSummaryOutputFormat::Text,
-            selection: MsSelection {
-                spw: Some(spw_expr.clone()),
+    for (name, freqframe, restfreq, comparison) in [
+        (
+            "m100_3spw_multi_obs_vel_lsrk",
+            Some("LSRK"),
+            Some("115.271201800GHz"),
+            PointComparison::Direct,
+        ),
+        // Untransformed channel means can differ by one ULP on SPW 3.
+        // Quantize only for figure sorting. The text check keeps exact point order.
+        (
+            "m100_3spw_multi_obs_vel_notrans",
+            None,
+            None,
+            PointComparison::QuantizedX(1e6),
+        ),
+    ] {
+        let spec = assert_streamed_plotms_case(
+            &ms,
+            &dst_path,
+            temp.path(),
+            StreamedPlotCase {
+                name,
+                x_axis: MsAxis::Velocity,
+                y_axis: MsAxis::Amplitude,
+                avgtime: Some(1e8),
+                avgchannel: Some(5),
+                avgscan: true,
+                color_by: MsColorAxis::SpectralWindow,
+                spw: Some(&spw_expr),
+                freqframe,
+                restfreq,
+                comparison,
+                tol: 1e-10,
+                check_stream_bounds: true,
                 ..Default::default()
             },
-            header_items: Vec::new(),
-            page_title: None,
-            exprange: MsPageExportRange::All,
-            max_plot_points: usize::MAX,
-            plots: vec![plot],
-        };
+        );
         assert_streamed_velocity_text_matches_inline(&ms, &spec, &chosen_spws);
     }
 }

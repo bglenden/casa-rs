@@ -23,7 +23,7 @@ fn imhead_refuses_to_save_direction_frames_without_conversion_context() {
             "imhead",
             json!({"imagename": path, "mode": "put", "hdkey": "equinox", "hdvalue": frame}),
         );
-        assert!(matches!(reply, Some(TaskReply::Failed { .. })), "{frame}");
+        assert!(matches!(reply, TaskReply::Failed { .. }), "{frame}");
         assert_eq!(std::fs::read(&table).unwrap(), original_metadata, "{frame}");
         assert_eq!(
             casa_images::PagedImage::<f32>::open(&path)
@@ -45,11 +45,7 @@ fn imhead_refuses_to_save_direction_frames_without_conversion_context() {
 #[test]
 fn direction_reference_edits_match_casa() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_crpix");
-    let oracle: Value = serde_json::from_slice(
-        &std::fs::read(fixture.join("direction_edit_expected.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(oracle["casa_version"], "6.7.6-14");
+    let oracle = edit_oracle(&fixture, "direction_edit_expected.json");
     let workspace = tempfile::tempdir().unwrap();
     for (index, case) in oracle["cases"].as_array().unwrap().iter().enumerate() {
         let path = workspace.path().join(format!("direction-{index}.im"));
@@ -64,45 +60,8 @@ fn direction_reference_edits_match_casa() {
                 json!({"imagename":path,"mode":"put","hdkey":"equinox","hdvalue":initial}),
             );
         }
-        let before = casa_images::PagedImage::<f32>::open(&path)
-            .unwrap()
-            .history()
-            .unwrap()
-            .len();
-        let (output, reply) = json_run(
-            workspace.path(),
-            "imhead",
-            json!({"imagename":path,"mode":"put","hdkey":case["key"],"hdvalue":case["value"]}),
-        );
-        if case.get("error").is_some() {
-            assert!(
-                matches!(reply, Some(TaskReply::Failed { .. })),
-                "{index}: {reply:?}"
-            );
-        } else {
-            assert!(
-                matches!(
-                    reply,
-                    Some(TaskReply::Succeeded {
-                        value: CasaValue::None,
-                        ..
-                    })
-                ),
-                "{index}: {reply:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
+        let _ = check_recorded_edit(&path, "put", case["key"].as_str().unwrap(), case, index);
         let image = casa_images::PagedImage::<f32>::open(&path).unwrap();
-        let history = image.history().unwrap();
-        let expected = case["history"].as_array().unwrap();
-        assert_eq!(
-            history.len() - before,
-            expected.len(),
-            "{index}: history count"
-        );
-        if expected.len() == 3 {
-            assert_eq!(history[before], expected[0], "{index}: metadata history");
-        }
         let coords = image.coordinates();
         let direction = (0..coords.n_coordinates())
             .find_map(|i| match coords.coordinate(i) {

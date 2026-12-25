@@ -25,11 +25,11 @@ fn imhead_reads_fits_without_modifying_it() {
         );
         if case.get("error").is_some() {
             assert!(
-                matches!(reply, Some(TaskReply::Failed { ref message, .. }) if message.contains("read-only")),
+                matches!(reply, TaskReply::Failed { ref message, .. } if message.contains("read-only")),
                 "{name}: {reply:?}"
             );
         } else {
-            let Some(TaskReply::Succeeded { value, .. }) = reply else {
+            let TaskReply::Succeeded { value, .. } = reply else {
                 panic!("{name}: {reply:?}");
             };
             assert_eq!(describe(&value), case["structure"], "{name}");

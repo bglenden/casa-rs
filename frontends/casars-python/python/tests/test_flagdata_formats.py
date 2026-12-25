@@ -8,8 +8,8 @@ import pytest
 
 from casars import tasks
 from casars.tools import table
+from _ms_fixtures import FIXTURES, TRIAL, trial_store
 
-from test_msexplore_formats import FIXTURES, TRIAL, trial_store
 
 
 def digests(root):

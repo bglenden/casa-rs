@@ -20,8 +20,8 @@ use ndarray::{ArrayD, Ix2, IxDyn};
 
 use super::grid::GridAccum;
 use super::{GridSpec, MsUvBinOptions};
-use crate::transform::MsTransformError;
 use crate::transform::task_history::append_task_history;
+use crate::transform::{MsTransformError, as_ms_err, output_error, write_err};
 
 pub(super) fn create_binned_ms(
     input: &MeasurementSet,
@@ -34,17 +34,10 @@ pub(super) fn create_binned_ms(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
     {
-        fs::create_dir_all(parent).map_err(|e| MsTransformError::PrepareOutput {
-            path: options.output_ms.display().to_string(),
-            reason: e.to_string(),
-        })?;
+        fs::create_dir_all(parent).map_err(|e| output_error(&options.output_ms, e))?;
     }
-    let stage = Stage::reserve(&options.output_ms, "casa-rs-msuvbin").map_err(|e| {
-        MsTransformError::PrepareOutput {
-            path: options.output_ms.display().to_string(),
-            reason: e.to_string(),
-        }
-    })?;
+    let stage = Stage::reserve(&options.output_ms, "casa-rs-msuvbin")
+        .map_err(|e| output_error(&options.output_ms, e))?;
 
     let result = (|| -> Result<(), MsTransformError> {
         let total_rows = spec.nx * spec.ny;
@@ -278,10 +271,10 @@ pub(super) fn update_existing_binned_ms(
         &mut ms,
         plan,
         None,
-        |reason| MsError::InvalidInput(reason.to_string()),
+        as_ms_err,
         |session, ms| {
             loop {
-                let rows = session.next_mutation_rows().map_err(as_ms)?.to_vec();
+                let rows = session.next_mutation_rows().map_err(as_ms_err)?.to_vec();
                 if rows.is_empty() {
                     break;
                 }
@@ -309,15 +302,15 @@ pub(super) fn update_existing_binned_ms(
                     let mut dv = d_arr
                         .view_mut()
                         .into_dimensionality::<Ix2>()
-                        .map_err(as_ms)?;
+                        .map_err(as_ms_err)?;
                     let mut fv = f_arr
                         .view_mut()
                         .into_dimensionality::<Ix2>()
-                        .map_err(as_ms)?;
+                        .map_err(as_ms_err)?;
                     let mut wv = w_arr
                         .view_mut()
                         .into_dimensionality::<Ix2>()
-                        .map_err(as_ms)?;
+                        .map_err(as_ms_err)?;
 
                     let mut old_w_tot = 0.0_f64;
                     for p in 0..spec.ncorr {
@@ -354,7 +347,7 @@ pub(super) fn update_existing_binned_ms(
                         let iv = row / spec.nx;
                         let uvw = spec.row_uvw(iu, iv, new_w);
                         uvw_cells[slot] = ArrayValue::Float64(
-                            ArrayD::from_shape_vec(IxDyn(&[3]), uvw.to_vec()).map_err(as_ms)?,
+                            ArrayD::from_shape_vec(IxDyn(&[3]), uvw.to_vec()).map_err(as_ms_err)?,
                         );
                     }
                     flag_row_vals.push(ScalarValue::Bool(fv.iter().all(|&f| f)));
@@ -379,7 +372,7 @@ pub(super) fn update_existing_binned_ms(
                             columns,
                         },
                     )
-                    .map_err(as_ms)?;
+                    .map_err(as_ms_err)?;
             }
             Ok(())
         },
@@ -703,22 +696,11 @@ fn read_arrays(table: &Table, name: &str, rows: &[usize]) -> Result<Vec<ArrayVal
     table
         .column_accessor(name)
         .and_then(|c| c.array_cells_owned_uncached(rows))
-        .map_err(|e| MsError::InvalidInput(e.to_string()))?
+        .map_err(as_ms_err)?
         .into_iter()
         .enumerate()
         .map(|(i, v)| {
             v.ok_or_else(|| MsError::InvalidInput(format!("missing {name} at row {}", rows[i])))
         })
         .collect()
-}
-
-fn write_err(path: &Path, error: impl std::fmt::Display) -> MsTransformError {
-    MsTransformError::WriteMeasurementSet {
-        path: path.display().to_string(),
-        reason: error.to_string(),
-    }
-}
-
-fn as_ms(error: impl std::fmt::Display) -> MsError {
-    MsError::InvalidInput(error.to_string())
 }

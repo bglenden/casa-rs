@@ -1,19 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! `exportfits` - CASA image to FITS export, on the shared task front end.
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 use casa_imageanalysis::{ExportFitsRequest, exportfits};
 
-use super::front_end::{image_task_front_end, image_task_success};
+use super::front_end::image_task_success;
 use super::task_contract::ImageAnalysisTaskResult;
 
-/// The front end of the `exportfits` binary.
-pub fn exportfits_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    image_task_front_end("exportfits", &["exportfits"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let bitpix = task.integer("bitpix")?;
     if bitpix != -32 && bitpix != 16 {
         return Err(TaskFailure::validation(format!(

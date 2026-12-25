@@ -2,21 +2,12 @@
 use crate::TableOracle;
 use std::path::Path;
 
-use casa_core::{RecordValue, Value};
-use casa_tables::{ColumnBinding, EndianFormat, Table, TableError, TableOptions, TableSchema};
+use casa_core::RecordValue;
+use casa_tables::{
+    ColumnBinding, DataManagerKind, EndianFormat, Table, TableError, TableOptions, TableSchema,
+};
 
 use crate::CppTableFixture;
-
-/// Which storage manager to use for the fixture.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ManagerKind {
-    StManAipsIO,
-    StandardStMan,
-    IncrementalStMan,
-    TiledColumnStMan,
-    TiledShapeStMan,
-    TiledCellStMan,
-}
 
 /// A complete table fixture: schema, rows, table keywords, and column keywords.
 ///
@@ -40,453 +31,210 @@ pub struct TableFixture {
     pub column_bindings: Vec<(String, ColumnBinding)>,
 }
 
+impl TableFixture {
+    /// Check the default encoding with every available reader and writer.
+    #[track_caller]
+    pub fn check_default_order(&self, manager: DataManagerKind) {
+        self.check_cells(manager, &run_full_cross_matrix(self, manager));
+    }
+
+    /// Check the default encoding and both explicit byte orders with every available reader.
+    #[track_caller]
+    pub fn check_all_orders(&self, manager: DataManagerKind) {
+        let mut cells = run_full_cross_matrix(self, manager);
+        cells.extend(run_endian_cross_matrix(self, manager));
+        self.check_cells(manager, &cells);
+    }
+
+    #[track_caller]
+    fn check_cells(&self, manager: DataManagerKind, cells: &[MatrixCellResult]) {
+        let case = match self.cpp_fixture {
+            Some(id) => format!("{manager:?} {id:?}"),
+            None => format!("{manager:?}"),
+        };
+        assert_matrix_results(&case, cells);
+    }
+}
+
 /// Result of one cell in the 2x2 interop matrix.
 #[derive(Debug)]
 pub struct MatrixCellResult {
+    /// Writer and reader (R for Rust, C for C++) and the requested byte order, if any.
     pub label: &'static str,
-    pub passed: bool,
-    pub error: Option<String>,
+    pub(crate) result: Result<(), String>,
 }
 
-/// Map a `ManagerKind` to `casa_tables::DataManagerKind`.
-fn to_dm_kind(manager: ManagerKind) -> casa_tables::DataManagerKind {
-    match manager {
-        ManagerKind::StManAipsIO => casa_tables::DataManagerKind::StManAipsIO,
-        ManagerKind::StandardStMan => casa_tables::DataManagerKind::StandardStMan,
-        ManagerKind::IncrementalStMan => casa_tables::DataManagerKind::IncrementalStMan,
-        ManagerKind::TiledColumnStMan => casa_tables::DataManagerKind::TiledColumnStMan,
-        ManagerKind::TiledShapeStMan => casa_tables::DataManagerKind::TiledShapeStMan,
-        ManagerKind::TiledCellStMan => casa_tables::DataManagerKind::TiledCellStMan,
+/// Report every failed direction for this fixture in one assertion.
+#[track_caller]
+pub fn assert_matrix_results(case: &str, results: &[MatrixCellResult]) {
+    let mut failures = Vec::new();
+    for cell in results {
+        if let Err(error) = &cell.result {
+            failures.push(format!("[{case}] {}: {error}", cell.label));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Build `TableOptions` for saving with the given manager, dir, and fixture tile shape.
-fn save_opts(fixture: &TableFixture, manager: ManagerKind, dir: &Path) -> TableOptions {
-    let mut opts = TableOptions::new(dir).with_data_manager(to_dm_kind(manager));
-    if let Some(ref ts) = fixture.tile_shape {
-        opts = opts.with_tile_shape(ts.clone());
-    }
-    opts
-}
-
-/// Build `TableOptions` for saving with explicit endian format.
-fn save_opts_endian(
+fn save_opts(
     fixture: &TableFixture,
-    manager: ManagerKind,
+    manager: DataManagerKind,
     dir: &Path,
-    endian: EndianFormat,
+    endian: Option<EndianFormat>,
 ) -> TableOptions {
-    let mut opts = TableOptions::new(dir)
-        .with_data_manager(to_dm_kind(manager))
-        .with_endian_format(endian);
-    if let Some(ref ts) = fixture.tile_shape {
+    let mut opts = TableOptions::new(dir).with_data_manager(manager);
+    if let Some(ts) = &fixture.tile_shape {
         opts = opts.with_tile_shape(ts.clone());
+    }
+    if let Some(endian) = endian {
+        opts = opts.with_endian_format(endian);
     }
     opts
 }
 
-/// Save `table` with `options` and the fixture's column bindings.
-fn save_fixture(
-    table: &Table,
+fn rust_write(
     fixture: &TableFixture,
-    options: TableOptions,
-) -> Result<(), TableError> {
+    manager: DataManagerKind,
+    path: &Path,
+    endian: Option<EndianFormat>,
+) -> Result<(), String> {
+    let table = build_table_from_fixture(fixture).map_err(|e| format!("build table: {e}"))?;
+    let options = save_opts(fixture, manager, path, endian);
     if fixture.column_bindings.is_empty() {
         table.save(options)
     } else {
         let bindings = fixture.column_bindings.iter().cloned().collect();
         table.save_with_bindings(options, &bindings)
     }
+    .map_err(|e| format!("Rust save: {e}"))
 }
 
-/// Write a table from the fixture using Rust, then read it back and compare.
-pub fn rust_write_rust_read(
-    fixture: &TableFixture,
-    manager: ManagerKind,
-    dir: &Path,
-) -> Result<(), String> {
-    let table = build_table_from_fixture(fixture).map_err(|e| format!("build table: {e}"))?;
-    save_fixture(&table, fixture, save_opts(fixture, manager, dir))
-        .map_err(|e| format!("save: {e}"))?;
-
-    let reopened = Table::open(TableOptions::new(dir)).map_err(|e| format!("open: {e}"))?;
-    compare_table_to_fixture(&reopened, fixture)
-}
-
-/// Read a table (written by C++ or Rust) and compare it to the expected fixture.
-pub fn read_and_verify(
-    fixture: &TableFixture,
-    _manager: ManagerKind,
-    dir: &Path,
-) -> Result<(), String> {
+/// Read a table written by either implementation and compare it with the fixture.
+pub fn read_and_verify(fixture: &TableFixture, dir: &Path) -> Result<(), String> {
     let table = Table::open(TableOptions::new(dir)).map_err(|e| format!("open: {e}"))?;
     compare_table_to_fixture(&table, fixture)
 }
 
-/// Run RR (Rust write, Rust read) test only.
-pub fn run_table_cross_matrix(
-    fixture: &TableFixture,
-    manager: ManagerKind,
-) -> Vec<MatrixCellResult> {
-    vec![run_rr(fixture, manager)]
+fn cell(label: &'static str, run: impl FnOnce(&Path) -> Result<(), String>) -> MatrixCellResult {
+    let result = tempfile::tempdir()
+        .map_err(|e| format!("create table matrix temp dir: {e}"))
+        .and_then(|dir| run(&dir.path().join("table")));
+    MatrixCellResult { label, result }
 }
 
-/// Run CC (C++ write, C++ verify) test only. Skipped if C++ unavailable.
-pub fn run_cc_only(fixture: &TableFixture) -> Option<MatrixCellResult> {
-    if !crate::casacore_oracle_available() {
-        return None;
-    }
-    fixture.cpp_fixture.map(run_cc)
+fn cpp_write(fixture: CppTableFixture, path: &Path) -> Result<(), String> {
+    TableOracle::table_write(fixture, path).map_err(|e| format!("C++ write failed: {e}"))
 }
 
-/// Run CC and CR for a layout casa-rs reads but does not write: casacore
-/// writes the fixture's table and verifies it, and casa-rs reads it.
-/// Empty if C++ is unavailable or the fixture has no C++ side.
-pub fn run_read_cross_matrix(
-    fixture: &TableFixture,
-    manager: ManagerKind,
-) -> Vec<MatrixCellResult> {
-    match fixture.cpp_fixture {
-        Some(cpp_fix) if crate::casacore_oracle_available() => {
-            vec![run_cc(cpp_fix), run_cr(fixture, manager, cpp_fix)]
-        }
-        _ => Vec::new(),
-    }
+fn cpp_verify(fixture: CppTableFixture, path: &Path) -> Result<(), String> {
+    TableOracle::table_verify(fixture, path).map_err(|e| format!("C++ verify failed: {e}"))
 }
 
-/// Run the full 2x2 matrix including CR and RC.
-/// Only call this once the Rust storage format is casacore-compatible.
-pub fn run_full_cross_matrix(
-    fixture: &TableFixture,
-    manager: ManagerKind,
-) -> Vec<MatrixCellResult> {
-    let mut results = Vec::with_capacity(4);
-
-    // RR: Rust write, Rust read
-    eprintln!("[cross-matrix] starting RR");
-    results.push(run_rr(fixture, manager));
-    eprintln!(
-        "[cross-matrix] RR done: passed={}",
-        results.last().unwrap().passed
-    );
-
-    if crate::casacore_oracle_available()
-        && let Some(cpp_fix) = fixture.cpp_fixture
-    {
-        eprintln!("[cross-matrix] starting CC");
-        results.push(run_cc(cpp_fix));
-        eprintln!(
-            "[cross-matrix] CC done: passed={}",
-            results.last().unwrap().passed
-        );
-
-        eprintln!("[cross-matrix] starting CR");
-        results.push(run_cr(fixture, manager, cpp_fix));
-        eprintln!(
-            "[cross-matrix] CR done: passed={}",
-            results.last().unwrap().passed
-        );
-
-        eprintln!("[cross-matrix] starting RC");
-        results.push(run_rc(fixture, manager, cpp_fix));
-        eprintln!(
-            "[cross-matrix] RC done: passed={}",
-            results.last().unwrap().passed
-        );
-    }
-
-    results
+fn available_cpp(fixture: &TableFixture) -> Option<CppTableFixture> {
+    fixture
+        .cpp_fixture
+        .filter(|_| crate::casacore_oracle_available())
 }
 
-/// Run the endian-aware cross-matrix: RR-BE, RR-LE, and (when C++ is available)
-/// RC-BE and RC-LE.
-///
-/// StManAipsIO always stores data in big-endian, but the table.dat endian
-/// marker still varies. StandardStMan stores bucket data in the requested
-/// endian. In both cases C++ casacore should read the table transparently.
-pub fn run_endian_cross_matrix(
-    fixture: &TableFixture,
-    manager: ManagerKind,
-) -> Vec<MatrixCellResult> {
-    let mut results = Vec::with_capacity(4);
-
-    results.push(run_rr_with_endian(
-        fixture,
-        manager,
-        EndianFormat::BigEndian,
-    ));
-    results.push(run_rr_with_endian(
-        fixture,
-        manager,
-        EndianFormat::LittleEndian,
-    ));
-
-    if crate::casacore_oracle_available()
-        && let Some(cpp_fix) = fixture.cpp_fixture
-    {
-        results.push(run_rc_with_endian(
-            fixture,
-            manager,
-            cpp_fix,
-            EndianFormat::BigEndian,
-        ));
-        results.push(run_rc_with_endian(
-            fixture,
-            manager,
-            cpp_fix,
-            EndianFormat::LittleEndian,
-        ));
-    }
-
-    results
+fn run_cc(cpp: CppTableFixture) -> MatrixCellResult {
+    cell("CC", |path| {
+        cpp_write(cpp, path)?;
+        cpp_verify(cpp, path)
+    })
 }
 
-fn run_rr_with_endian(
+fn run_cr(fixture: &TableFixture, cpp: CppTableFixture) -> MatrixCellResult {
+    cell("CR", |path| {
+        cpp_write(cpp, path)?;
+        read_and_verify(fixture, path)
+    })
+}
+
+fn run_rr(
     fixture: &TableFixture,
-    manager: ManagerKind,
-    endian: EndianFormat,
+    manager: DataManagerKind,
+    endian: Option<EndianFormat>,
 ) -> MatrixCellResult {
     let label = match endian {
-        EndianFormat::BigEndian => "RR-BE",
-        EndianFormat::LittleEndian => "RR-LE",
-        EndianFormat::LocalEndian => "RR-Local",
+        None => "RR",
+        Some(EndianFormat::BigEndian) => "RR-BE",
+        Some(EndianFormat::LittleEndian) => "RR-LE",
+        Some(EndianFormat::LocalEndian) => "RR-Local",
     };
-    let dir = tempfile::tempdir().expect("create temp dir");
-    let table_path = dir.path().join("rr_endian_table");
-
-    let table = match build_table_from_fixture(fixture) {
-        Ok(t) => t,
-        Err(e) => {
-            return MatrixCellResult {
-                label: leak_label(label),
-                passed: false,
-                error: Some(format!("build table: {e}")),
-            };
-        }
-    };
-
-    if let Err(e) = save_fixture(
-        &table,
-        fixture,
-        save_opts_endian(fixture, manager, &table_path, endian),
-    ) {
-        return MatrixCellResult {
-            label: leak_label(label),
-            passed: false,
-            error: Some(format!("save: {e}")),
-        };
-    }
-
-    let reopened = match Table::open(TableOptions::new(&table_path)) {
-        Ok(t) => t,
-        Err(e) => {
-            return MatrixCellResult {
-                label: leak_label(label),
-                passed: false,
-                error: Some(format!("open: {e}")),
-            };
-        }
-    };
-
-    match compare_table_to_fixture(&reopened, fixture) {
-        Ok(()) => MatrixCellResult {
-            label: leak_label(label),
-            passed: true,
-            error: None,
-        },
-        Err(msg) => MatrixCellResult {
-            label: leak_label(label),
-            passed: false,
-            error: Some(msg),
-        },
-    }
-}
-
-fn run_rc_with_endian(
-    fixture: &TableFixture,
-    manager: ManagerKind,
-    cpp_fix: CppTableFixture,
-    endian: EndianFormat,
-) -> MatrixCellResult {
-    let label = match endian {
-        EndianFormat::BigEndian => "RC-BE",
-        EndianFormat::LittleEndian => "RC-LE",
-        EndianFormat::LocalEndian => "RC-Local",
-    };
-    let dir = tempfile::tempdir().expect("create temp dir");
-    let table_path = dir.path().join("rc_endian_table");
-    let table = match build_table_from_fixture(fixture) {
-        Ok(t) => t,
-        Err(e) => {
-            return MatrixCellResult {
-                label: leak_label(label),
-                passed: false,
-                error: Some(format!("build table: {e}")),
-            };
-        }
-    };
-
-    if let Err(e) = save_fixture(
-        &table,
-        fixture,
-        save_opts_endian(fixture, manager, &table_path, endian),
-    ) {
-        return MatrixCellResult {
-            label: leak_label(label),
-            passed: false,
-            error: Some(format!("Rust save: {e}")),
-        };
-    }
-
-    let verify_result = TableOracle::table_verify(cpp_fix, &table_path);
-    match verify_result {
-        Ok(()) => MatrixCellResult {
-            label: leak_label(label),
-            passed: true,
-            error: None,
-        },
-        Err(msg) => MatrixCellResult {
-            label: leak_label(label),
-            passed: false,
-            error: Some(format!("C++ verify failed: {msg}")),
-        },
-    }
-}
-
-/// Leak a short string to get a `&'static str` for `MatrixCellResult::label`.
-/// These are only test labels, so the tiny leak is harmless.
-fn leak_label(s: &str) -> &'static str {
-    Box::leak(s.to_string().into_boxed_str())
-}
-
-fn run_rr(fixture: &TableFixture, manager: ManagerKind) -> MatrixCellResult {
-    let dir = tempfile::tempdir().expect("create temp dir for RR");
-    let table_path = dir.path().join("rr_table");
-
-    match rust_write_rust_read(fixture, manager, &table_path) {
-        Ok(()) => MatrixCellResult {
-            label: "RR",
-            passed: true,
-            error: None,
-        },
-        Err(msg) => MatrixCellResult {
-            label: "RR",
-            passed: false,
-            error: Some(msg),
-        },
-    }
-}
-
-fn run_cc(cpp_fix: CppTableFixture) -> MatrixCellResult {
-    let dir = tempfile::tempdir().expect("create temp dir for CC");
-    let table_path = dir.path().join("cc_table");
-    let write_result = TableOracle::table_write(cpp_fix, &table_path);
-    if let Err(msg) = write_result {
-        return MatrixCellResult {
-            label: "CC",
-            passed: false,
-            error: Some(format!("C++ write failed: {msg}")),
-        };
-    }
-
-    let verify_result = TableOracle::table_verify(cpp_fix, &table_path);
-    match verify_result {
-        Ok(()) => MatrixCellResult {
-            label: "CC",
-            passed: true,
-            error: None,
-        },
-        Err(msg) => MatrixCellResult {
-            label: "CC",
-            passed: false,
-            error: Some(format!("C++ verify failed: {msg}")),
-        },
-    }
-}
-
-fn run_cr(
-    fixture: &TableFixture,
-    manager: ManagerKind,
-    cpp_fix: CppTableFixture,
-) -> MatrixCellResult {
-    let dir = tempfile::tempdir().expect("create temp dir for CR");
-    let table_path = dir.path().join("cr_table");
-    let write_result = TableOracle::table_write(cpp_fix, &table_path);
-    if let Err(msg) = write_result {
-        return MatrixCellResult {
-            label: "CR",
-            passed: false,
-            error: Some(format!("C++ write failed: {msg}")),
-        };
-    }
-
-    match read_and_verify(fixture, manager, &table_path) {
-        Ok(()) => MatrixCellResult {
-            label: "CR",
-            passed: true,
-            error: None,
-        },
-        Err(msg) => MatrixCellResult {
-            label: "CR",
-            passed: false,
-            error: Some(msg),
-        },
-    }
+    cell(label, |path| {
+        rust_write(fixture, manager, path, endian)?;
+        read_and_verify(fixture, path)
+    })
 }
 
 fn run_rc(
     fixture: &TableFixture,
-    manager: ManagerKind,
-    cpp_fix: CppTableFixture,
+    manager: DataManagerKind,
+    cpp: CppTableFixture,
+    endian: Option<EndianFormat>,
 ) -> MatrixCellResult {
-    let dir = tempfile::tempdir().expect("create temp dir for RC");
-    let table_path = dir.path().join("rc_table");
-    let table = match build_table_from_fixture(fixture) {
-        Ok(t) => t,
-        Err(e) => {
-            return MatrixCellResult {
-                label: "RC",
-                passed: false,
-                error: Some(format!("build table: {e}")),
-            };
-        }
+    let label = match endian {
+        None => "RC",
+        Some(EndianFormat::BigEndian) => "RC-BE",
+        Some(EndianFormat::LittleEndian) => "RC-LE",
+        Some(EndianFormat::LocalEndian) => "RC-Local",
     };
+    cell(label, |path| {
+        rust_write(fixture, manager, path, endian)?;
+        cpp_verify(cpp, path)
+    })
+}
 
-    if let Err(e) = save_fixture(&table, fixture, save_opts(fixture, manager, &table_path)) {
-        return MatrixCellResult {
-            label: "RC",
-            passed: false,
-            error: Some(format!("Rust save: {e}")),
-        };
-    }
+/// Run the C++ self-check when the fixture and SDK support it.
+pub fn run_cc_only(fixture: &TableFixture) -> Option<MatrixCellResult> {
+    available_cpp(fixture).map(run_cc)
+}
 
-    let verify_result = TableOracle::table_verify(cpp_fix, &table_path);
-    match verify_result {
-        Ok(()) => MatrixCellResult {
-            label: "RC",
-            passed: true,
-            error: None,
-        },
-        Err(msg) => MatrixCellResult {
-            label: "RC",
-            passed: false,
-            error: Some(format!("C++ verify failed: {msg}")),
-        },
+/// Test a layout that Rust can read but cannot write. No cells run without C++.
+pub fn run_read_cross_matrix(fixture: &TableFixture) -> Vec<MatrixCellResult> {
+    match available_cpp(fixture) {
+        Some(cpp) => vec![run_cc(cpp), run_cr(fixture, cpp)],
+        None => Vec::new(),
     }
+}
+
+/// Run RR, plus CC, CR and RC when the fixture and SDK support C++.
+pub fn run_full_cross_matrix(
+    fixture: &TableFixture,
+    manager: DataManagerKind,
+) -> Vec<MatrixCellResult> {
+    let mut results = vec![run_rr(fixture, manager, None)];
+    if let Some(cpp) = available_cpp(fixture) {
+        results.extend([
+            run_cc(cpp),
+            run_cr(fixture, cpp),
+            run_rc(fixture, manager, cpp, None),
+        ]);
+    }
+    results
+}
+
+/// Check Rust writes in both byte orders with each available reader.
+///
+/// StManAipsIO data stays big-endian while the table.dat marker varies.
+/// StandardStMan stores bucket data in the requested byte order.
+pub fn run_endian_cross_matrix(
+    fixture: &TableFixture,
+    manager: DataManagerKind,
+) -> Vec<MatrixCellResult> {
+    let orders = [EndianFormat::BigEndian, EndianFormat::LittleEndian];
+    let mut results = Vec::with_capacity(4);
+    results.extend(orders.map(|order| run_rr(fixture, manager, Some(order))));
+    if let Some(cpp) = available_cpp(fixture) {
+        results.extend(orders.map(|order| run_rc(fixture, manager, cpp, Some(order))));
+    }
+    results
 }
 
 fn build_table_from_fixture(fixture: &TableFixture) -> Result<Table, TableError> {
     let mut table = Table::from_rows_with_schema(fixture.rows.clone(), fixture.schema.clone())?;
 
-    // Copy table keywords
-    for field in fixture.table_keywords.fields() {
-        table.keywords_mut().push(casa_core::RecordField::new(
-            field.name.clone(),
-            field.value.clone(),
-        ));
-    }
-
-    // Copy column keywords
+    *table.keywords_mut() = fixture.table_keywords.clone();
     for (col_name, kw) in &fixture.column_keywords {
         table.set_column_keywords(col_name.clone(), kw.clone());
     }
@@ -495,7 +243,6 @@ fn build_table_from_fixture(fixture: &TableFixture) -> Result<Table, TableError>
 }
 
 fn compare_table_to_fixture(table: &Table, fixture: &TableFixture) -> Result<(), String> {
-    // Compare schema
     let schema = table.schema().ok_or("reopened table has no schema")?;
 
     // The columns, not the description's name: casacore fixtures name their
@@ -523,7 +270,6 @@ fn compare_table_to_fixture(table: &Table, fixture: &TableFixture) -> Result<(),
         }
     }
 
-    // Compare row count
     if table.row_count() != fixture.rows.len() {
         return Err(format!(
             "row count mismatch: expected {}, found {}",
@@ -532,104 +278,71 @@ fn compare_table_to_fixture(table: &Table, fixture: &TableFixture) -> Result<(),
         ));
     }
 
-    // Compare per-cell values
     for (row_idx, expected_row) in fixture.rows.iter().enumerate() {
         for col_schema in fixture.schema.columns() {
             let col_name = col_schema.name();
             let expected = expected_row.get(col_name);
             let actual = table
                 .cell_accessor(row_idx, col_name)
-                .and_then(|cell| cell.value());
-
-            match (expected, actual) {
-                (None, Ok(None)) => {} // Both undefined — OK
-                (Some(e), Ok(Some(a))) => {
-                    if !values_equal(e, a) {
-                        return Err(format!(
-                            "cell mismatch at row={row_idx}, col=\"{col_name}\":\n  expected: {e:?}\n  found:    {a:?}"
-                        ));
-                    }
-                }
-                (Some(e), Ok(None)) => {
-                    return Err(format!(
-                        "cell missing at row={row_idx}, col=\"{col_name}\": expected {e:?}"
-                    ));
-                }
-                (None, Ok(Some(a))) => {
-                    return Err(format!(
-                        "unexpected cell at row={row_idx}, col=\"{col_name}\": found {a:?}"
-                    ));
-                }
-                (_, Err(err)) => {
-                    return Err(format!(
-                        "cell read error at row={row_idx}, col=\"{col_name}\": {err}"
-                    ));
-                }
+                .and_then(|cell| cell.value())
+                .map_err(|err| {
+                    format!("cell read error at row={row_idx}, col={col_name:?}: {err}")
+                })?;
+            if expected != actual {
+                let reason = match (expected, actual) {
+                    (None, _) => "unexpected cell",
+                    (_, None) => "cell missing",
+                    _ => "cell mismatch",
+                };
+                return Err(format!(
+                    "{reason} at row={row_idx}, col={col_name:?}:\n  expected: {expected:?}\n  found:    {actual:?}"
+                ));
             }
         }
     }
 
-    // Compare table keywords
-    for field in fixture.table_keywords.fields() {
-        let actual = table.keywords().get(&field.name);
-        match actual {
-            Some(a) => {
-                if !values_equal(&field.value, a) {
-                    return Err(format!(
-                        "table keyword \"{}\" mismatch:\n  expected: {:?}\n  found:    {:?}",
-                        field.name, field.value, a
-                    ));
-                }
-            }
-            None => {
-                return Err(format!("table keyword \"{}\" missing", field.name));
-            }
-        }
+    compare_keywords("table", &fixture.table_keywords, table.keywords())?;
+    for (column, expected) in &fixture.column_keywords {
+        let actual = table
+            .column_keywords(column)
+            .ok_or_else(|| format!("column keywords missing for column {column:?}"))?;
+        compare_keywords(&format!("column {column:?}"), expected, actual)?;
     }
-
-    // Compare column keywords
-    for (col_name, expected_kw) in &fixture.column_keywords {
-        let actual_kw = table.column_keywords(col_name);
-        match actual_kw {
-            Some(actual) => {
-                for field in expected_kw.fields() {
-                    let actual_val = actual.get(&field.name);
-                    match actual_val {
-                        Some(a) => {
-                            if !values_equal(&field.value, a) {
-                                return Err(format!(
-                                    "column keyword \"{col_name}\".\"{}\": expected {:?}, found {:?}",
-                                    field.name, field.value, a
-                                ));
-                            }
-                        }
-                        None => {
-                            return Err(format!(
-                                "column keyword \"{col_name}\".\"{}\" missing",
-                                field.name
-                            ));
-                        }
-                    }
-                }
-            }
-            None => {
-                return Err(format!("column keywords missing for column \"{col_name}\""));
-            }
-        }
-    }
-
     Ok(())
 }
 
-/// Compare two values with tolerance for floating-point.
-fn values_equal(a: &Value, b: &Value) -> bool {
-    a == b
+// Storage managers can add their own fields. Compare every requested field exactly.
+fn compare_keywords(
+    owner: &str,
+    expected: &RecordValue,
+    actual: &RecordValue,
+) -> Result<(), String> {
+    for field in expected.fields() {
+        let name = &field.name;
+        let found = actual
+            .get(name)
+            .ok_or_else(|| format!("{owner} keyword {name:?} missing"))?;
+        if found != &field.value {
+            return Err(format!(
+                "{owner} keyword {name:?} mismatch:\n  expected: {:?}\n  found:    {found:?}",
+                field.value
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use casa_core::{PrimitiveType, RecordField, ScalarValue};
+    use casa_core::{PrimitiveType, RecordField, ScalarValue, Value};
+
+    fn keyword(name: &str, value: &str) -> RecordValue {
+        RecordValue::new(vec![RecordField::new(
+            name,
+            Value::Scalar(ScalarValue::String(value.into())),
+        )])
+    }
 
     fn scalar_fixture() -> TableFixture {
         let schema = TableSchema::new(vec![
@@ -647,17 +360,8 @@ mod tests {
                 RecordField::new("name", Value::Scalar(ScalarValue::String("two".into()))),
             ]),
         ];
-        let table_keywords = RecordValue::new(vec![RecordField::new(
-            "observer",
-            Value::Scalar(ScalarValue::String("Rust".into())),
-        )]);
-        let column_keywords = vec![(
-            "id".to_string(),
-            RecordValue::new(vec![RecordField::new(
-                "UNIT",
-                Value::Scalar(ScalarValue::String("count".into())),
-            )]),
-        )];
+        let table_keywords = keyword("observer", "Rust");
+        let column_keywords = vec![("id".to_string(), keyword("UNIT", "count"))];
         TableFixture {
             schema,
             rows,
@@ -672,163 +376,98 @@ mod tests {
     #[test]
     fn rust_roundtrip_and_matrix_helpers_cover_rr_paths() {
         let fixture = scalar_fixture();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("roundtrip.tbl");
-
-        rust_write_rust_read(&fixture, ManagerKind::StandardStMan, &path).unwrap();
-        read_and_verify(&fixture, ManagerKind::StandardStMan, &path).unwrap();
-
-        let rr = run_table_cross_matrix(&fixture, ManagerKind::StandardStMan);
-        assert_eq!(rr.len(), 1);
-        assert_eq!(rr[0].label, "RR");
-        assert!(rr[0].passed);
-
-        let full = run_full_cross_matrix(&fixture, ManagerKind::StandardStMan);
-        assert_eq!(full.len(), 1);
-        assert_eq!(full[0].label, "RR");
-        assert!(full[0].passed);
-
-        let endian = run_endian_cross_matrix(&fixture, ManagerKind::StandardStMan);
+        let manager = DataManagerKind::StandardStMan;
+        let results = run_full_cross_matrix(&fixture, manager);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].label, "RR");
+        assert_matrix_results("Rust only", &results);
+        let endian = run_endian_cross_matrix(&fixture, manager);
         assert_eq!(endian.len(), 2);
-        assert!(endian.iter().all(|result| result.passed));
         assert_eq!(endian[0].label, "RR-BE");
         assert_eq!(endian[1].label, "RR-LE");
+        assert_matrix_results("Rust only", &endian);
+        let local = run_rr(&fixture, manager, Some(EndianFormat::LocalEndian));
+        assert_eq!(local.label, "RR-Local");
+        assert_matrix_results("Rust only", &[local]);
         assert!(run_cc_only(&fixture).is_none());
+        assert!(run_read_cross_matrix(&fixture).is_empty());
     }
 
     #[test]
-    fn local_endian_rr_helper_and_label_roundtrip() {
-        let fixture = scalar_fixture();
-        let rr = run_rr_with_endian(
-            &fixture,
-            ManagerKind::StandardStMan,
-            EndianFormat::LocalEndian,
-        );
-        assert_eq!(rr.label, "RR-Local");
-        assert!(rr.passed, "{rr:?}");
-
-        let leaked = leak_label("hello");
-        assert_eq!(leaked, "hello");
+    #[should_panic(expected = "[bad row] RR-BE: open: missing\n[bad row] RC-LE: wrong shape")]
+    fn matrix_failure_names_case_direction_and_error_for_each_failure() {
+        let results = [
+            cell("RR-BE", |_| Err("open: missing".into())),
+            cell("RR-LE", |_| Ok(())),
+            cell("RC-LE", |_| Err("wrong shape".into())),
+        ];
+        assert_matrix_results("bad row", &results);
     }
 
     #[cfg(not(has_casacore_cpp))]
     #[test]
     fn cpp_matrix_cells_report_unavailable_backend_cleanly() {
         let mut fixture = scalar_fixture();
-        fixture.cpp_fixture = Some(CppTableFixture::ScalarPrimitives);
-
-        let cc = run_cc(CppTableFixture::ScalarPrimitives);
-        assert_eq!(cc.label, "CC");
-        assert!(!cc.passed);
-        assert!(
-            cc.error
-                .as_deref()
-                .is_some_and(|err| err.contains("C++ write failed"))
-        );
-
-        let cr = run_cr(
-            &fixture,
-            ManagerKind::StandardStMan,
-            CppTableFixture::ScalarPrimitives,
-        );
-        assert_eq!(cr.label, "CR");
-        assert!(!cr.passed);
-        assert!(
-            cr.error
-                .as_deref()
-                .is_some_and(|err| err.contains("C++ write failed"))
-        );
-
-        let rc = run_rc(
-            &fixture,
-            ManagerKind::StandardStMan,
-            CppTableFixture::ScalarPrimitives,
-        );
-        assert_eq!(rc.label, "RC");
-        assert!(!rc.passed);
-        assert!(
-            rc.error
-                .as_deref()
-                .is_some_and(|err| err.contains("C++ verify failed"))
-        );
-
-        let rc_le = run_rc_with_endian(
-            &fixture,
-            ManagerKind::StandardStMan,
-            CppTableFixture::ScalarPrimitives,
-            EndianFormat::LittleEndian,
-        );
-        assert_eq!(rc_le.label, "RC-LE");
-        assert!(!rc_le.passed);
-        assert!(
-            rc_le
-                .error
-                .as_deref()
-                .is_some_and(|err| err.contains("C++ verify failed"))
-        );
+        let cpp = CppTableFixture::ScalarPrimitives;
+        fixture.cpp_fixture = Some(cpp);
+        let manager = DataManagerKind::StandardStMan;
+        assert!(run_read_cross_matrix(&fixture).is_empty());
+        assert!(run_cc_only(&fixture).is_none());
+        for (result, label, stage) in [
+            (run_cc(cpp), "CC", "C++ write failed"),
+            (run_cr(&fixture, cpp), "CR", "C++ write failed"),
+            (
+                run_rc(&fixture, manager, cpp, None),
+                "RC",
+                "C++ verify failed",
+            ),
+            (
+                run_rc(&fixture, manager, cpp, Some(EndianFormat::LittleEndian)),
+                "RC-LE",
+                "C++ verify failed",
+            ),
+        ] {
+            assert_eq!(result.label, label);
+            assert!(result.result.unwrap_err().contains(stage));
+        }
     }
 
     #[test]
-    fn manager_mapping_and_save_options_cover_all_fixture_shapes() {
-        assert_eq!(
-            to_dm_kind(ManagerKind::StManAipsIO),
-            casa_tables::DataManagerKind::StManAipsIO
-        );
-        assert_eq!(
-            to_dm_kind(ManagerKind::IncrementalStMan),
-            casa_tables::DataManagerKind::IncrementalStMan
-        );
-        assert_eq!(
-            to_dm_kind(ManagerKind::TiledColumnStMan),
-            casa_tables::DataManagerKind::TiledColumnStMan
-        );
-        assert_eq!(
-            to_dm_kind(ManagerKind::TiledShapeStMan),
-            casa_tables::DataManagerKind::TiledShapeStMan
-        );
-        assert_eq!(
-            to_dm_kind(ManagerKind::TiledCellStMan),
-            casa_tables::DataManagerKind::TiledCellStMan
-        );
-
+    fn save_options_preserve_manager_tile_shape_and_endian() {
         let mut fixture = scalar_fixture();
         fixture.tile_shape = Some(vec![2, 3, 4]);
         let dir = tempfile::tempdir().unwrap();
-        let opts = save_opts(&fixture, ManagerKind::TiledColumnStMan, dir.path());
-        assert_eq!(opts.path(), dir.path());
-        assert_eq!(
-            opts.data_manager(),
-            casa_tables::DataManagerKind::TiledColumnStMan
+        let opts = save_opts(
+            &fixture,
+            DataManagerKind::TiledColumnStMan,
+            dir.path(),
+            None,
         );
+        assert_eq!(opts.path(), dir.path());
+        assert_eq!(opts.data_manager(), DataManagerKind::TiledColumnStMan);
         assert_eq!(opts.tile_shape(), Some(&[2, 3, 4][..]));
 
-        let endian_opts = save_opts_endian(
+        let endian_opts = save_opts(
             &fixture,
-            ManagerKind::TiledCellStMan,
+            DataManagerKind::TiledCellStMan,
             dir.path(),
-            EndianFormat::LittleEndian,
+            Some(EndianFormat::LittleEndian),
         );
-        assert_eq!(
-            endian_opts.data_manager(),
-            casa_tables::DataManagerKind::TiledCellStMan
-        );
+        assert_eq!(endian_opts.data_manager(), DataManagerKind::TiledCellStMan);
         assert_eq!(endian_opts.endian_format(), EndianFormat::LittleEndian);
-        assert!(values_equal(
-            &Value::Scalar(ScalarValue::Int32(1)),
-            &Value::Scalar(ScalarValue::Int32(1))
-        ));
+        assert_eq!(endian_opts.tile_shape(), Some(&[2, 3, 4][..]));
     }
 
     #[test]
     fn read_and_verify_reports_missing_table() {
         let fixture = scalar_fixture();
         let dir = tempfile::tempdir().unwrap();
-        let err = read_and_verify(&fixture, ManagerKind::StandardStMan, dir.path()).unwrap_err();
+        let err = read_and_verify(&fixture, dir.path()).unwrap_err();
         assert!(err.contains("open:"));
     }
 
     #[test]
-    fn compare_table_to_fixture_reports_mismatches() {
+    fn compare_table_to_fixture_checks_schema_and_row_count() {
         let fixture = scalar_fixture();
         let table = build_table_from_fixture(&fixture).unwrap();
 
@@ -851,56 +490,36 @@ mod tests {
                 .unwrap_err()
                 .contains("row count mismatch")
         );
+    }
 
-        let mut keyword_mismatch = fixture.clone();
-        keyword_mismatch.table_keywords = RecordValue::new(vec![RecordField::new(
-            "observer",
-            Value::Scalar(ScalarValue::String("Other".into())),
-        )]);
-        assert!(
-            compare_table_to_fixture(&table, &keyword_mismatch)
-                .unwrap_err()
-                .contains("table keyword")
-        );
-
-        let mut missing_table_keyword = fixture.clone();
-        missing_table_keyword.table_keywords = RecordValue::new(vec![RecordField::new(
-            "missing",
-            Value::Scalar(ScalarValue::String("x".into())),
-        )]);
-        assert!(
-            compare_table_to_fixture(&table, &missing_table_keyword)
-                .unwrap_err()
-                .contains("missing")
-        );
-
-        let mut column_keyword_mismatch = fixture.clone();
-        column_keyword_mismatch.column_keywords = vec![(
-            "id".to_string(),
-            RecordValue::new(vec![RecordField::new(
+    #[test]
+    fn keyword_failures_name_the_owner_and_field() {
+        let fixture = scalar_fixture();
+        let table = build_table_from_fixture(&fixture).unwrap();
+        for (column, name, message) in [
+            (None, "observer", r#"table keyword "observer" mismatch"#),
+            (None, "project", r#"table keyword "project" missing"#),
+            (Some("id"), "UNIT", r#"column "id" keyword "UNIT" mismatch"#),
+            (Some("id"), "NOTE", r#"column "id" keyword "NOTE" missing"#),
+            (
+                Some("name"),
                 "UNIT",
-                Value::Scalar(ScalarValue::String("seconds".into())),
-            )]),
-        )];
-        assert!(
-            compare_table_to_fixture(&table, &column_keyword_mismatch)
-                .unwrap_err()
-                .contains("column keyword")
-        );
-
-        let mut missing_column_keywords = fixture.clone();
-        missing_column_keywords.column_keywords = vec![(
-            "name".to_string(),
-            RecordValue::new(vec![RecordField::new(
-                "UNIT",
-                Value::Scalar(ScalarValue::String("n/a".into())),
-            )]),
-        )];
-        assert!(
-            compare_table_to_fixture(&table, &missing_column_keywords)
-                .unwrap_err()
-                .contains("column keywords missing")
-        );
+                r#"column keywords missing for column "name""#,
+            ),
+        ] {
+            let mut expected = fixture.clone();
+            let fields = keyword(name, "other");
+            if let Some(column) = column {
+                expected.column_keywords = vec![(column.to_owned(), fields)];
+            } else {
+                expected.table_keywords = fields;
+            }
+            let error = compare_table_to_fixture(&table, &expected).unwrap_err();
+            assert!(
+                error.starts_with(message),
+                "expected {message}, got {error}"
+            );
+        }
     }
 
     #[test]

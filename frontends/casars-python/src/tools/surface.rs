@@ -44,11 +44,12 @@ pub(crate) enum Kind {
     Any,
 }
 
-/// A default as the installed CASA binding declares it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum CasaDefault {
+/// The accepted value kind and default in CASA's installed Python binding.
+/// Defaults that do not imply the kind, such as an empty list, carry it explicitly.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Argument {
     /// No default: the argument is required.
-    Required,
+    Required(Kind),
     /// A `str`.
     Text(&'static str),
     /// A `bool`.
@@ -65,23 +66,42 @@ pub(crate) enum CasaDefault {
     Texts(&'static [&'static str]),
     /// A list of `bool`.
     Bools(&'static [bool]),
-    /// `[]`, the default of every `any` parameter.
-    Empty,
+    /// An empty Python list.
+    Empty(Kind),
+    /// An unconstrained argument whose default happens to be a string.
+    AnyText(&'static str),
     /// `{}`, the default of record parameters.
     EmptyRecord,
     /// A scalar quantity record with value and unit fields.
     Quantity(f64, &'static str),
     /// `None` (casa-rs constructor controls).
-    None,
+    Nullable(Kind),
 }
 
-impl CasaDefault {
+impl Argument {
+    fn kind(self) -> Kind {
+        match self {
+            Self::Required(kind) | Self::Empty(kind) | Self::Nullable(kind) => kind,
+            Self::Text(_) => Kind::Text,
+            Self::Bool(_) => Kind::Bool,
+            Self::Float(_) => Kind::Float,
+            Self::Int(_) => Kind::Int,
+            Self::Floats(_) => Kind::Floats,
+            Self::Ints(_) => Kind::Ints,
+            Self::Texts(_) => Kind::Texts,
+            Self::Bools(_) => Kind::Bools,
+            Self::AnyText(_) => Kind::Any,
+            Self::EmptyRecord => Kind::Record,
+            Self::Quantity(..) => Kind::Quantity,
+        }
+    }
+
     /// The default as JSON, as Python's `json` reads it back; `None` for a
     /// required parameter.
-    pub(crate) fn to_json(self) -> Option<JsonValue> {
+    fn json_default(self) -> Option<JsonValue> {
         Some(match self {
-            Self::Required => return None,
-            Self::Text(text) => json!(text),
+            Self::Required(_) => return None,
+            Self::Text(text) | Self::AnyText(text) => json!(text),
             Self::Bool(flag) => json!(flag),
             Self::Float(value) => json!(value),
             Self::Int(value) => json!(value),
@@ -89,21 +109,16 @@ impl CasaDefault {
             Self::Ints(values) => json!(values),
             Self::Texts(values) => json!(values),
             Self::Bools(values) => json!(values),
-            Self::Empty => json!([]),
+            Self::Empty(_) => json!([]),
             Self::EmptyRecord => json!({}),
             Self::Quantity(value, unit) => json!({"value": value, "unit": unit}),
-            Self::None => JsonValue::Null,
+            Self::Nullable(_) => JsonValue::Null,
         })
     }
 }
 
-/// One parameter.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Parameter {
-    pub(crate) name: &'static str,
-    pub(crate) kind: Kind,
-    pub(crate) default: CasaDefault,
-}
+/// One named parameter in signature order.
+pub(crate) type Parameter = (&'static str, Argument);
 
 /// What a method returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,7 +169,6 @@ pub(crate) enum Status {
     /// Available with documented gaps in supported values or workflows.
     Partial,
     /// Not yet implemented in casa-rs; raises `NotImplementedError`.
-    #[allow(dead_code)]
     NotYetImplemented,
     /// Disabled in CASA itself: logs CASA's error and returns `False`.
     DisabledInCasa,
@@ -177,36 +191,46 @@ impl Status {
 /// One method.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Method {
-    pub(crate) name: &'static str,
-    pub(crate) parameters: &'static [Parameter],
-    pub(crate) returns: Returns,
-    pub(crate) status: Status,
-    /// Whether the method writes persistent data.
-    pub(crate) mutating: bool,
-    pub(crate) keyword_only: &'static [&'static str],
-}
-
-/// A parameter.
-pub(crate) const fn param(name: &'static str, kind: Kind, default: CasaDefault) -> Parameter {
-    Parameter {
-        name,
-        kind,
-        default,
-    }
-}
-
-/// A method that does not write.
-pub(crate) const fn method(
     name: &'static str,
     parameters: &'static [Parameter],
     returns: Returns,
     status: Status,
+    /// Whether the method writes persistent data.
+    mutating: bool,
+    keyword_only: &'static [&'static str],
+}
+
+impl Method {
+    pub(crate) const fn mutating(self) -> Self {
+        Self {
+            mutating: true,
+            ..self
+        }
+    }
+
+    pub(crate) const fn status(self, status: Status) -> Self {
+        Self { status, ..self }
+    }
+
+    pub(crate) const fn keyword_only(self, names: &'static [&'static str]) -> Self {
+        Self {
+            keyword_only: names,
+            ..self
+        }
+    }
+}
+
+/// An implemented method that does not write persistent data by default.
+pub(crate) const fn method(
+    name: &'static str,
+    parameters: &'static [Parameter],
+    returns: Returns,
 ) -> Method {
     Method {
         name,
         parameters,
         returns,
-        status,
+        status: Status::Implemented,
         mutating: false,
         keyword_only: &[],
     }
@@ -261,12 +285,8 @@ impl ToolSurface {
     /// (including keyword-only extensions), which JSON Schema properties do
     /// not carry.
     pub(crate) fn python_projection(&self) -> JsonValue {
-        let names = |parameters: &[Parameter]| {
-            parameters
-                .iter()
-                .map(|parameter| parameter.name)
-                .collect::<Vec<_>>()
-        };
+        let names =
+            |parameters: &[Parameter]| parameters.iter().map(|&(name, _)| name).collect::<Vec<_>>();
         let methods = self
             .methods
             .iter()
@@ -312,19 +332,19 @@ fn parameters_schema(parameters: &[Parameter]) -> RootSchema {
     let mut required = Vec::new();
     let properties = parameters
         .iter()
-        .map(|parameter| {
-            let mut schema = kind_schema(parameter.kind);
+        .map(|&(name, argument)| {
+            let mut schema = kind_schema(argument.kind());
             if schema.get("$ref").is_some() {
                 schema = json!({"allOf": [schema]});
             }
-            if parameter.default == CasaDefault::None {
+            if matches!(argument, Argument::Nullable(_)) {
                 schema = json!({"anyOf": [schema, {"type": "null"}]});
             }
-            match parameter.default.to_json() {
+            match argument.json_default() {
                 Some(default) => schema["default"] = default,
-                None => required.push(parameter.name),
+                None => required.push(name),
             }
-            (parameter.name.to_string(), schema)
+            (name.to_string(), schema)
         })
         .collect::<Map<_, _>>();
     let mut root = json!({
@@ -365,7 +385,11 @@ fn kind_schema(kind: Kind) -> JsonValue {
 
 /// The shared definitions `parameters` refer to.
 fn argument_definitions(parameters: &[Parameter]) -> Map<String, JsonValue> {
-    let uses = |kind| parameters.iter().any(|parameter| parameter.kind == kind);
+    let uses = |kind| {
+        parameters
+            .iter()
+            .any(|(_, argument)| argument.kind() == kind)
+    };
     let mut definitions = Map::new();
     let empty = json!({"type": "array", "maxItems": 0});
     if uses(Kind::Quantity) || uses(Kind::Measure) {
@@ -429,24 +453,34 @@ fn root_schema(value: JsonValue) -> RootSchema {
 
 #[cfg(test)]
 mod tests {
-    use super::{CasaDefault, Kind, Returns, Status, ToolSurface, method, param};
+    use super::{Argument, Kind, Returns, ToolSurface, method, parameters_schema};
 
     const PARAMETERS: [super::Parameter; 2] = [
-        param("v", Kind::Record, CasaDefault::Required),
-        param("off", Kind::Record, CasaDefault::EmptyRecord),
+        ("v", Argument::Required(Kind::Record)),
+        ("off", Argument::EmptyRecord),
     ];
     const SURFACE: ToolSurface = ToolSurface {
         name: "probe",
         module: "casars.tools",
         constructor: &[],
-        methods: &[method(
-            "m",
-            &PARAMETERS,
-            Returns::Record,
-            Status::Implemented,
-        )],
+        methods: &[method("m", &PARAMETERS, Returns::Record)],
         lifecycle: &[],
     };
+
+    #[test]
+    fn a_string_default_does_not_constrain_an_any_argument() {
+        let schema = parameters_schema(&[
+            ("spw", Argument::AnyText("*")),
+            ("field", Argument::Text("*")),
+        ]);
+        let schema = serde_json::to_value(schema).unwrap();
+        let properties = &schema["properties"];
+        assert_eq!(properties["spw"], serde_json::json!({"default": "*"}));
+        assert_eq!(
+            properties["field"],
+            serde_json::json!({"type": "string", "default": "*"})
+        );
+    }
 
     #[test]
     fn required_parameters_have_no_default_and_are_listed() {

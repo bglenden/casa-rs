@@ -1392,10 +1392,3 @@ impl FastArrayPath {
         Ok(())
     }
 }
-
-fn write_err(path: &Path, error: casa_ms::MeasurementSetWriteError) -> MsTransformError {
-    MsTransformError::WriteMeasurementSet {
-        path: path.display().to_string(),
-        reason: error.to_string(),
-    }
-}

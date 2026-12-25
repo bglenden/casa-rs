@@ -95,7 +95,7 @@ impl<T: ImageExprValue> Lattice<T> for CountingImage<T> {
         stride: &[usize],
     ) -> Result<ArrayD<T>, LatticeError> {
         self.slice_shapes.borrow_mut().push(shape.to_vec());
-        let mut out = ArrayD::from_elem(IxDyn(shape), T::default_value());
+        let mut out = ArrayD::from_elem(IxDyn(shape), T::default());
         for (idx, value) in out.indexed_iter_mut() {
             let src: Vec<usize> = idx
                 .slice()

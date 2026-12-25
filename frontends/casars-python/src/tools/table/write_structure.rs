@@ -12,11 +12,8 @@
 //! `addrows` of a negative count removes rows there (the count wraps); here
 //! it is refused.
 
-use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
-use casa_tables::{
-    ArrayShapeContract, ColumnAddition, ColumnSchema, ColumnType, Table, TableOptions,
-};
-use ndarray::{ArrayD, IxDyn};
+use casa_core::{RecordField, RecordValue, Value};
+use casa_tables::{ColumnAddition, ColumnSchema, ColumnType, Table, TableOptions};
 
 use super::keyword_value::Incoming;
 use super::new_column::parse;
@@ -44,70 +41,26 @@ pub(super) fn whole_table(table: &Table, what: &str) -> Result<TableOptions, Fai
     })
 }
 
-/// What a column holds in a row nobody has written: zero, false or the
-/// empty string for a scalar, zeros for a fixed-shape array, an empty record
-/// for a record column; no cell for an array of variable shape.
+/// The Python table tool materializes an empty record for each new record
+/// cell. Variable arrays remain undefined until their first write.
+fn tool_initial_value(column: &ColumnSchema) -> Option<Value> {
+    match column.column_type() {
+        ColumnType::Record => Some(Value::Record(RecordValue::default())),
+        _ => column.initial_value(),
+    }
+}
+
 pub(super) fn default_row(table: &Table) -> RecordValue {
     let Some(schema) = table.schema() else {
         return RecordValue::default();
     };
-    let fields = schema
-        .columns()
-        .iter()
-        .filter_map(|column| {
-            default_value(column).map(|value| RecordField::new(column.name(), value))
-        })
-        .collect();
-    RecordValue::new(fields)
-}
-
-/// What `column` holds in a row nobody has written (see [`default_row`]).
-fn default_value(column: &ColumnSchema) -> Option<Value> {
-    match (column.column_type(), column.data_type()) {
-        (ColumnType::Scalar, Some(ty)) => Some(Value::Scalar(default_scalar(ty))),
-        (ColumnType::Array(ArrayShapeContract::Fixed { shape }), Some(ty)) => {
-            Some(Value::Array(default_array(ty, shape)))
-        }
-        (ColumnType::Record, _) => Some(Value::Record(RecordValue::default())),
-        _ => None,
-    }
-}
-
-fn default_scalar(ty: PrimitiveType) -> ScalarValue {
-    match ty {
-        PrimitiveType::Bool => ScalarValue::Bool(false),
-        PrimitiveType::UInt8 => ScalarValue::UInt8(0),
-        PrimitiveType::UInt16 => ScalarValue::UInt16(0),
-        PrimitiveType::UInt32 => ScalarValue::UInt32(0),
-        PrimitiveType::Int16 => ScalarValue::Int16(0),
-        PrimitiveType::Int32 => ScalarValue::Int32(0),
-        PrimitiveType::Int64 => ScalarValue::Int64(0),
-        PrimitiveType::Float32 => ScalarValue::Float32(0.0),
-        PrimitiveType::Float64 => ScalarValue::Float64(0.0),
-        PrimitiveType::Complex32 => ScalarValue::Complex32(Default::default()),
-        PrimitiveType::Complex64 => ScalarValue::Complex64(Default::default()),
-        PrimitiveType::String => ScalarValue::String(String::new()),
-    }
-}
-
-fn default_array(ty: PrimitiveType, shape: &[usize]) -> ArrayValue {
-    fn zeros<T: Clone + Default>(shape: &[usize]) -> ArrayD<T> {
-        ArrayD::from_elem(IxDyn(shape), T::default())
-    }
-    match ty {
-        PrimitiveType::Bool => ArrayValue::Bool(zeros(shape)),
-        PrimitiveType::UInt8 => ArrayValue::UInt8(zeros(shape)),
-        PrimitiveType::UInt16 => ArrayValue::UInt16(zeros(shape)),
-        PrimitiveType::UInt32 => ArrayValue::UInt32(zeros(shape)),
-        PrimitiveType::Int16 => ArrayValue::Int16(zeros(shape)),
-        PrimitiveType::Int32 => ArrayValue::Int32(zeros(shape)),
-        PrimitiveType::Int64 => ArrayValue::Int64(zeros(shape)),
-        PrimitiveType::Float32 => ArrayValue::Float32(zeros(shape)),
-        PrimitiveType::Float64 => ArrayValue::Float64(zeros(shape)),
-        PrimitiveType::Complex32 => ArrayValue::Complex32(zeros(shape)),
-        PrimitiveType::Complex64 => ArrayValue::Complex64(zeros(shape)),
-        PrimitiveType::String => ArrayValue::String(zeros(shape)),
-    }
+    RecordValue::new(
+        schema
+            .columns()
+            .iter()
+            .filter_map(|col| Some(RecordField::new(col.name(), tool_initial_value(col)?)))
+            .collect(),
+    )
 }
 
 impl State {
@@ -280,7 +233,7 @@ impl State {
                     let columns = columns
                         .into_iter()
                         .map(|column| ColumnAddition {
-                            default: default_value(&column.schema),
+                            default: tool_initial_value(&column.schema),
                             schema: column.schema,
                             keywords: column.keywords.unwrap_or_default(),
                             manager_type: column.manager_type,
@@ -296,7 +249,7 @@ impl State {
                     }
                     for column in columns {
                         let name = column.schema.name().to_string();
-                        let default = default_value(&column.schema);
+                        let default = tool_initial_value(&column.schema);
                         table.add_column(column.schema, default)?;
                         if let Some(keywords) = column.keywords {
                             table.set_column_keywords(&name, keywords);
@@ -413,4 +366,20 @@ impl State {
             Ok(Persist::Done)
         })
     }
+}
+
+#[test]
+fn tool_rows_materialize_record_fields_before_storage() {
+    let schema = casa_tables::TableSchema::new(vec![
+        ColumnSchema::record("meta"),
+        ColumnSchema::array_variable("variable", casa_core::PrimitiveType::Float32, Some(2)),
+    ])
+    .unwrap();
+    // Reading through record_cell also yields an empty record for a missing field.
+    let row = default_row(&Table::with_schema_memory(schema));
+    assert_eq!(
+        row.get("meta"),
+        Some(&Value::Record(RecordValue::default()))
+    );
+    assert!(row.get("variable").is_none());
 }

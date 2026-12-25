@@ -8,10 +8,10 @@
 //! axes and layers, with the metadata a renderer shows beside it.
 //!
 //! A document is either one panel, held in its top-level `axes`, `layers` and
-//! `annotations`, or a list of [`PlotDocumentPanel`]s. Each
-//! [`PlotDocumentLayer`] is a point cloud (scatter samples, antenna
+//! `annotations`, or a list of [`crate::PlotDocumentPanel`]s. Each
+//! [`crate::PlotDocumentLayer`] is a point cloud (scatter samples, antenna
 //! positions) or a set of intervals (scan and spectral-window lanes); the
-//! layer's [`PlotPayloadStrategy`] says which of its arrays are filled.
+//! layer's [`crate::PlotPayloadStrategy`] says which of its arrays are filled.
 //!
 //! The Python package renders these documents with Matplotlib (ADR-0017
 //! item 3). The types serialize with serde, so a task can return a document
@@ -25,11 +25,11 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use self::convert::{plot_document, plot_payload_metadata};
-pub use crate::document::*;
 use crate::msexplore::{
     MsColorAxis, MsDataColumn, MsExploreSpec, MsIterationAxis, MsPageExportRange, MsPlotPayload,
     MsPlotPreset, MsPlotSpec, build_msexplore_payload_from_spec,
 };
+use crate::{PlotAxisMetadata, PlotDocument, PlotSamplingDiagnostics, PlotSeriesMetadata};
 use casa_ms::{MeasurementSetSummaryOutputFormat, MsSelection};
 
 pub use convert::{label_unit, series_y_bounds};

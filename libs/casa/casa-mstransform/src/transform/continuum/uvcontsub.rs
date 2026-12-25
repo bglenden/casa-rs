@@ -27,7 +27,8 @@ use super::evaluate;
 use crate::transform::task_history::{TransformTaskHistory, append_task_history};
 use crate::transform::{
     MsTransformError, MsTransformRequest, MsTransformTaskOptions, TransformChannelSelection,
-    TransformDataColumn, mstransform_task, resolve_transform_channels, scalar_i32,
+    TransformDataColumn, as_ms_err, mstransform_task, output_error, read_array_cells, read_i32_col,
+    resolve_transform_channels, write_err,
 };
 
 /// Specification of continuum channels and polynomial orders for [`uvcontsub`].
@@ -237,18 +238,11 @@ pub fn uvcontsub(options: &UvContSubOptions) -> Result<RecordValue, MsTransformE
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
     {
-        fs::create_dir_all(parent).map_err(|error| MsTransformError::PrepareOutput {
-            path: options.output_ms.display().to_string(),
-            reason: error.to_string(),
-        })?;
+        fs::create_dir_all(parent).map_err(|error| output_error(&options.output_ms, error))?;
     }
 
-    let stage = Stage::reserve(&options.output_ms, "casa-rs-uvcontsub").map_err(|error| {
-        MsTransformError::PrepareOutput {
-            path: options.output_ms.display().to_string(),
-            reason: error.to_string(),
-        }
-    })?;
+    let stage = Stage::reserve(&options.output_ms, "casa-rs-uvcontsub")
+        .map_err(|error| output_error(&options.output_ms, error))?;
 
     let non_empty = |s: &str| (!s.trim().is_empty()).then(|| s.to_owned());
     let transform_req = MsTransformRequest {
@@ -290,10 +284,7 @@ pub fn uvcontsub(options: &UvContSubOptions) -> Result<RecordValue, MsTransformE
         }
         stage
             .publish_new(&options.output_ms)
-            .map_err(|error| MsTransformError::PrepareOutput {
-                path: options.output_ms.display().to_string(),
-                reason: error.to_string(),
-            })?;
+            .map_err(|error| output_error(&options.output_ms, error))?;
         Ok(summary)
     })();
 
@@ -634,7 +625,7 @@ fn apply_uvcontsub_staged(
         &mut ms,
         plan,
         None,
-        |reason| MsError::InvalidInput(reason.to_string()),
+        as_ms_err,
         |session, ms| {
             let model_dest = create_model
                 .then(|| VisibilityWriteDestination::new(ms.main_table(), "MODEL_DATA"))
@@ -1222,53 +1213,4 @@ fn build_summary_record(stats: BTreeMap<(i32, i32, i32, usize), ChiSqAccum>) -> 
         ),
         RecordField::new("goodness_of_fit", Value::Record(gof)),
     ])
-}
-
-fn read_i32_col(table: &Table, name: &str, path: &Path) -> Result<Vec<i32>, MsTransformError> {
-    let values = table
-        .column_accessor(name)
-        .and_then(|col| col.scalar_cells_owned())
-        .map_err(|source| MsTransformError::MutateMeasurementSet {
-            path: path.display().to_string(),
-            source: Box::new(source),
-        })?;
-    values
-        .into_iter()
-        .enumerate()
-        .map(|(row, value)| scalar_i32(value.as_ref(), name, row))
-        .collect()
-}
-
-fn read_array_cells(
-    table: &Table,
-    name: &str,
-    rows: &[usize],
-    path: &Path,
-) -> Result<Vec<ArrayValue>, MsTransformError> {
-    table
-        .column_accessor(name)
-        .and_then(|col| col.array_cells_owned_uncached(rows))
-        .map_err(|source| MsTransformError::MutateMeasurementSet {
-            path: path.display().to_string(),
-            source: Box::new(source),
-        })?
-        .into_iter()
-        .enumerate()
-        .map(|(slot, value)| {
-            value.ok_or_else(|| {
-                MsTransformError::Spectrum(format!("missing {name} array at row {}", rows[slot]))
-            })
-        })
-        .collect()
-}
-
-fn write_err(path: &Path, error: impl std::fmt::Display) -> MsTransformError {
-    MsTransformError::WriteMeasurementSet {
-        path: path.display().to_string(),
-        reason: error.to_string(),
-    }
-}
-
-fn as_ms_err(error: impl std::fmt::Display) -> MsError {
-    MsError::InvalidInput(error.to_string())
 }

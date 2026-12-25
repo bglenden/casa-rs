@@ -5,12 +5,14 @@ use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
 use casa_contracts::{CasaValue, TaskProviderContract};
 use casa_mstransform::concat::{ConcatReport, ConcatRequest, concat};
 
-use super::front_end::ms_task_success;
-use super::task_contract::one_shot_contract;
+use crate::provider;
 
 /// The canonical task contract on the shared CLI/Python envelope.
 pub fn concat_task_schema_bundle() -> TaskProviderContract {
-    one_shot_contract::<ConcatRequest, ConcatReport>("casa_ms_concat_task", &["concat"])
+    provider::one_shot::<ConcatRequest, ConcatReport>(
+        provider::protocol("casa_ms_concat_task", 1),
+        &["concat"],
+    )
 }
 
 /// The command-line host; all scientific work is in [`casa_mstransform::concat::concat()`].
@@ -21,8 +23,9 @@ pub fn concat_front_end()
 }
 
 pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
-    let mut request: ConcatRequest = serde_json::from_value(serde_json::json!(task.plain_values()))
-        .map_err(|error| TaskFailure::validation(error.to_string()))?;
+    let mut request: ConcatRequest =
+        serde_json::from_value(serde_json::Value::Object(task.plain_values()))
+            .map_err(|error| TaskFailure::validation(error.to_string()))?;
     request
         .vis
         .iter_mut()
@@ -36,5 +39,5 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
             TaskFailure::execution(message)
         }
     })?;
-    ms_task_success(CasaValue::None, &report)
+    TaskSuccess::pretty_report(CasaValue::None, &report)
 }

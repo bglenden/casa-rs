@@ -156,8 +156,7 @@ enum PlanKind {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-#[doc(hidden)]
-pub struct Key {
+struct Key {
     shape: [usize; 2],
     alignment: c_int,
     threads: usize,
@@ -192,26 +191,32 @@ impl fmt::Display for FftError {
 
 impl std::error::Error for FftError {}
 
-mod sealed {
-    pub trait Sealed {}
-    impl Sealed for f32 {}
-    impl Sealed for f64 {}
-}
+/// The two supported FFTW scalar precisions, `f32` and `f64`.
+///
+/// This sealed bound permits generic transforms through [`Fft2`],
+/// [`RealFft2`] and [`Fft1Many`]. Only this crate manages FFTW threads.
+///
+/// ```compile_fail,E0624
+/// use casa_fft::FftScalar;
+/// fn probe<T: FftScalar>() { unsafe { let _ = T::init_threads(); } }
+/// ```
+#[expect(
+    private_bounds,
+    reason = "Raw FFTW methods must be private even to generic callers"
+)]
+pub trait FftScalar: Fftw + Copy + Default + Send + Sync + 'static {}
 
-/// The two supported FFTW scalar precisions. This trait is sealed.
-pub trait FftScalar: sealed::Sealed + Copy + Default + Send + Sync + 'static {
-    #[doc(hidden)]
+// A public trait in a private module would still expose these methods
+// through the FftScalar bound on downstream generic code.
+trait Fftw: Sized {
     fn alignment(pointer: *mut Complex<Self>) -> c_int;
-    #[doc(hidden)]
     unsafe fn plan(
         shape: [c_int; 2],
         pointer: *mut Complex<Self>,
         sign: c_int,
         flags: c_uint,
     ) -> *mut c_void;
-    #[doc(hidden)]
     unsafe fn execute(plan: *mut c_void, pointer: *mut Complex<Self>);
-    #[doc(hidden)]
     unsafe fn plan_many_1d(
         len: c_int,
         howmany: c_int,
@@ -221,23 +226,19 @@ pub trait FftScalar: sealed::Sealed + Copy + Default + Send + Sync + 'static {
         sign: c_int,
         flags: c_uint,
     ) -> *mut c_void;
-    #[doc(hidden)]
     unsafe fn plan_real(
         shape: [c_int; 2],
         pointer: *mut Complex<Self>,
         inverse: bool,
         flags: c_uint,
     ) -> *mut c_void;
-    #[doc(hidden)]
     unsafe fn execute_real(plan: *mut c_void, pointer: *mut Complex<Self>, inverse: bool);
-    #[doc(hidden)]
     unsafe fn destroy(plan: *mut c_void);
-    #[doc(hidden)]
     unsafe fn init_threads() -> c_int;
-    #[doc(hidden)]
     unsafe fn set_threads(count: c_int);
-    #[doc(hidden)]
-    fn get_plan(key: Key, elements: usize) -> Result<Arc<Plans<Self>>, FftError>;
+    fn get_plan(key: Key, elements: usize) -> Result<Arc<Plans<Self>>, FftError>
+    where
+        Self: FftScalar;
 }
 
 macro_rules! ffi {
@@ -322,7 +323,9 @@ macro_rules! ffi {
             }
         }
 
-        impl FftScalar for $scalar {
+        impl FftScalar for $scalar {}
+
+        impl Fftw for $scalar {
             fn alignment(pointer: *mut Complex<Self>) -> c_int {
                 // SAFETY: Complex<T> is repr(C) with adjacent real/imaginary T.
                 unsafe { $module::alignment_of(pointer.cast()) }
@@ -450,8 +453,7 @@ ffi!(
     F64_THREADS
 );
 
-#[doc(hidden)]
-pub struct Plans<T: FftScalar> {
+struct Plans<T: FftScalar> {
     forward: *mut c_void,
     inverse: *mut c_void,
     _precision: PhantomData<T>,
@@ -473,6 +475,10 @@ impl<T: FftScalar> Drop for Plans<T> {
 }
 
 impl<T: FftScalar> Plans<T> {
+    fn for_direction(&self, inverse: bool) -> *mut c_void {
+        if inverse { self.inverse } else { self.forward }
+    }
+
     fn create(key: Key, elements: usize) -> Result<Self, FftError> {
         let _guard = PLANNER.lock().expect("FFTW planner lock poisoned");
         let threads = c_int::try_from(key.threads).map_err(|_| FftError::InvalidThreads)?;
@@ -536,6 +542,32 @@ enum PlanHandle<T: FftScalar> {
 }
 
 impl<T: FftScalar> PlanHandle<T> {
+    // Keep a strong reference through execution even if another thread
+    // evicts this key. An idle transform retains only its owned plans.
+    fn acquire(
+        current: &mut Option<(Key, Self)>,
+        key: Key,
+        elements: usize,
+        owned: bool,
+    ) -> Result<Arc<Plans<T>>, FftError> {
+        if let Some((held_key, handle)) = current
+            && *held_key == key
+            && let Some(plans) = handle.get()
+        {
+            return Ok(plans);
+        }
+        if owned {
+            *current = None;
+            let plans = Arc::new(Plans::create(key, elements)?);
+            *current = Some((key, Self::Owned(Arc::clone(&plans))));
+            Ok(plans)
+        } else {
+            let plans = T::get_plan(key, elements)?;
+            *current = Some((key, Self::Cached(Arc::downgrade(&plans))));
+            Ok(plans)
+        }
+    }
+
     fn get(&self) -> Option<Arc<Plans<T>>> {
         match self {
             Self::Owned(plan) => Some(Arc::clone(plan)),
@@ -653,30 +685,8 @@ impl<T: FftScalar> Fft2<T> {
             kind,
             estimate: self.estimate,
         };
-        let held = self
-            .current
-            .as_ref()
-            .filter(|(k, _)| *k == key)
-            .and_then(|(_, handle)| handle.get());
-        // Hold a strong reference through execution even if a concurrent
-        // insertion evicts this key.
-        let plans = if let Some(plans) = held {
-            plans
-        } else if self.owned {
-            self.current = None;
-            let plans = Arc::new(Plans::create(key, self.elements)?);
-            self.current = Some((key, PlanHandle::Owned(Arc::clone(&plans))));
-            plans
-        } else {
-            let plans = T::get_plan(key, self.elements)?;
-            self.current = Some((key, PlanHandle::Cached(Arc::downgrade(&plans))));
-            plans
-        };
-        let plan = if inverse {
-            plans.inverse
-        } else {
-            plans.forward
-        };
+        let plans = PlanHandle::acquire(&mut self.current, key, self.elements, self.owned)?;
+        let plan = plans.for_direction(inverse);
         // SAFETY: key verifies equal rank, contiguous strides, in-place layout,
         // precision, and FFTW alignment class. The plane is uniquely borrowed.
         unsafe {
@@ -895,28 +905,8 @@ impl<T: FftScalar> Fft1Many<T> {
             },
             estimate: self.estimate,
         };
-        let held = self
-            .current
-            .as_ref()
-            .filter(|(k, _)| *k == key)
-            .and_then(|(_, handle)| handle.get());
-        let plans = if let Some(plans) = held {
-            plans
-        } else if self.owned {
-            self.current = None;
-            let plans = Arc::new(Plans::create(key, self.elements)?);
-            self.current = Some((key, PlanHandle::Owned(Arc::clone(&plans))));
-            plans
-        } else {
-            let plans = T::get_plan(key, self.elements)?;
-            self.current = Some((key, PlanHandle::Cached(Arc::downgrade(&plans))));
-            plans
-        };
-        let plan = if inverse {
-            plans.inverse
-        } else {
-            plans.forward
-        };
+        let plans = PlanHandle::acquire(&mut self.current, key, self.elements, self.owned)?;
+        let plan = plans.for_direction(inverse);
         // SAFETY: key verifies length, batch count, stride, dist, in-place layout and alignment.
         unsafe {
             T::execute(plan, pointer);

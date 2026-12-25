@@ -290,6 +290,25 @@ pub fn casatestdata_path(relative: impl AsRef<Path>) -> Option<PathBuf> {
     casatestdata_root().map(|root| root.join(relative.as_ref()))
 }
 
+/// Locate the optional VLA point-source MS for imaging and transform parity.
+/// An explicit test-data root takes precedence over checkout-local staging.
+pub fn refim_point_ms() -> Option<PathBuf> {
+    const DATASET: &str = "measurementset/vla/refim_point.ms";
+    if let Some(path) = casatestdata_path(DATASET).filter(|path| path.is_dir()) {
+        return Some(path);
+    }
+    if std::env::var_os("CASA_RS_TESTDATA_ROOT").is_none() {
+        let staged = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/casatestdata")
+            .join(DATASET);
+        if staged.is_dir() {
+            return Some(staged);
+        }
+    }
+    eprintln!("Skipping CASA parity: missing {DATASET} under the casatestdata root");
+    None
+}
+
 /// Resolve the separate tutorial data mirror from `CASA_RS_TUTORIAL_DATA_ROOT`.
 pub fn casa_tutorial_data_root() -> Option<PathBuf> {
     existing_path_from_candidates([
@@ -382,41 +401,32 @@ pub(crate) fn casa_python_candidates() -> Vec<PathBuf> {
 }
 
 pub(crate) fn probe_casa_python(program: PathBuf) -> Option<CasaPython> {
-    if !python_can_import(&program, "casatasks") {
+    // Startup diagnostics from casaconfig also go to stdout. Only consume our tagged line.
+    let script = r"
+import importlib.util
+import casatasks
+plotms = hasattr(casatasks, 'plotms') or importlib.util.find_spec('casaplotms') is not None
+tclean = hasattr(casatasks, 'tclean')
+print('CASA_RS_TASKS', str(plotms).lower(), str(tclean).lower())
+";
+    let output = Command::new(&program)
+        .current_dir(crate::test_log_dir())
+        .args(["-c", script])
+        .output()
+        .ok()?;
+    if !output.status.success() {
         return None;
     }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (plotms, tclean) = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("CASA_RS_TASKS "))?
+        .split_once(' ')?;
     Some(CasaPython {
-        plotms_available: python_has_callable(&program, "plotms"),
-        tclean_available: python_has_callable(&program, "tclean"),
         program,
+        plotms_available: plotms.parse().ok()?,
+        tclean_available: tclean.parse().ok()?,
     })
-}
-
-pub(crate) fn python_can_import(program: &Path, module: &str) -> bool {
-    Command::new(program)
-        .current_dir(crate::test_log_dir())
-        .arg("-c")
-        .arg(format!("import {module}"))
-        .output()
-        .is_ok_and(|output| output.status.success())
-}
-
-pub(crate) fn python_has_callable(program: &Path, attribute: &str) -> bool {
-    let script = if attribute == "plotms" {
-        "import importlib.util\nimport casatasks\nok = hasattr(casatasks, 'plotms') or importlib.util.find_spec('casaplotms') is not None\nprint('1' if ok else '0')\n".to_string()
-    } else {
-        format!(
-            "import casatasks\nok = hasattr(casatasks, {attribute:?})\nprint('1' if ok else '0')\n"
-        )
-    };
-    Command::new(program)
-        .current_dir(crate::test_log_dir())
-        .arg("-c")
-        .arg(script)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .is_some_and(|output| String::from_utf8_lossy(&output.stdout).trim() == "1")
 }
 
 pub(crate) fn existing_path_from_candidates<const N: usize>(

@@ -40,8 +40,7 @@ fn main() {
     build.file("src/cpp/casacore_cpp_table_tiled_data.cpp");
     build.file("src/cpp/casacore_cpp_table_tiled_order.cpp");
     build.file("src/cpp/casacore_cpp_table_virtual.cpp");
-    build.file("src/cpp/casacore_cpp_table_aipsio_vararray.cpp");
-    build.file("src/cpp/casacore_cpp_table_ssm_vararray.cpp");
+    build.file("src/cpp/casacore_cpp_table_vararray.cpp");
     build.file("src/cpp/casacore_cpp_table_vararray_bench.cpp");
     build.file("src/cpp/casacore_cpp_taql.cpp");
     build.file("src/cpp/casacore_cpp_table_perf_bench.cpp");
@@ -50,7 +49,6 @@ fn main() {
     build.file("src/cpp/casacore_cpp_measures_shim.cpp");
     build.file("src/cpp/casacore_cpp_measures_runtime_shim.cpp");
     build.file("src/cpp/casacore_cpp_measures_frames_shim.cpp");
-    build.file("src/cpp/casacore_cpp_table_complex_vararray.cpp");
     build.file("src/cpp/casacore_cpp_ms.cpp");
     build.file("src/cpp/casacore_cpp_direction_shim.cpp");
     build.file("src/cpp/casacore_cpp_image_shim.cpp");

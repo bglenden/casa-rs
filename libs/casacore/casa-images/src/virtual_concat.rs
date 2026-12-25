@@ -464,7 +464,7 @@ impl<T: ImagePixel> Lattice<T> for ConcatImage<T> {
         stride: &[usize],
     ) -> Result<ArrayD<T>, LatticeError> {
         validate_slice_request(&self.shape, start, count, stride)?;
-        let mut output = ArrayD::from_elem(IxDyn(count), T::default_value());
+        let mut output = ArrayD::from_elem(IxDyn(count), T::default());
         for (member, samples, start, count) in self.windows(start, count, stride) {
             let pixels = member.read(&start, &count, stride).map_err(lattice_error)?;
             output

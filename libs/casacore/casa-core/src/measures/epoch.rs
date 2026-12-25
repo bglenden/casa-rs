@@ -651,7 +651,6 @@ fn apply_hop(
     let (jd1, jd2) = value.as_jd_pair();
 
     match (from_ref, to_ref) {
-        // UTC → TAI
         (UTC, TAI) => {
             let provider = frame.measures().ok_or(MeasureError::MissingFrameData {
                 what: "TAI-UTC measures provider",
@@ -665,7 +664,6 @@ fn apply_hop(
                     })?;
             Ok(value + tai_minus_utc / SECONDS_PER_DAY)
         }
-        // TAI → UTC
         (TAI, UTC) => {
             let provider = frame.measures().ok_or(MeasureError::MissingFrameData {
                 what: "TAI-UTC measures provider",
@@ -678,26 +676,22 @@ fn apply_hop(
                 })?;
             Ok(MjdHighPrec::from_mjd(utc_mjd))
         }
-        // TAI → TT
         (TAI, TT) => {
             let (r1, r2) =
                 sofars::ts::taitt(jd1, jd2).map_err(|code| MeasureError::SofarsError { code })?;
             Ok(MjdHighPrec::from_jd_pair(r1, r2))
         }
-        // TT → TAI
         (TT, TAI) => {
             let (r1, r2) =
                 sofars::ts::tttai(jd1, jd2).map_err(|code| MeasureError::SofarsError { code })?;
             Ok(MjdHighPrec::from_jd_pair(r1, r2))
         }
-        // TT → TDB
         (TT, TDB) => {
             let dtr = compute_dtdb(value, frame);
             let (r1, r2) = sofars::ts::tttdb(jd1, jd2, dtr)
                 .map_err(|code| MeasureError::SofarsError { code })?;
             Ok(MjdHighPrec::from_jd_pair(r1, r2))
         }
-        // TDB → TT
         (TDB, TT) => {
             // For the inverse, we need dtr as well. Use approximate TDB≈TT for dtdb.
             let dtr = compute_dtdb(value, frame);
@@ -705,25 +699,21 @@ fn apply_hop(
                 .map_err(|code| MeasureError::SofarsError { code })?;
             Ok(MjdHighPrec::from_jd_pair(r1, r2))
         }
-        // TT → TCG
         (TT, TCG) => {
             let (r1, r2) =
                 sofars::ts::tttcg(jd1, jd2).map_err(|code| MeasureError::SofarsError { code })?;
             Ok(MjdHighPrec::from_jd_pair(r1, r2))
         }
-        // TCG → TT
         (TCG, TT) => {
             let (r1, r2) =
                 sofars::ts::tcgtt(jd1, jd2).map_err(|code| MeasureError::SofarsError { code })?;
             Ok(MjdHighPrec::from_jd_pair(r1, r2))
         }
-        // TDB → TCB
         (TDB, TCB) => {
             let (r1, r2) =
                 sofars::ts::tdbtcb(jd1, jd2).map_err(|code| MeasureError::SofarsError { code })?;
             Ok(MjdHighPrec::from_jd_pair(r1, r2))
         }
-        // TCB → TDB
         (TCB, TDB) => {
             let (r1, r2) =
                 sofars::ts::tcbtdb(jd1, jd2).map_err(|code| MeasureError::SofarsError { code })?;

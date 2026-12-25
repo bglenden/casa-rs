@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use casa_core::{ArrayValue, Complex32, ScalarValue, Value};
 use casa_ms::selection::MsSelection;
-use casa_ms::{MeasurementSet, ResolvedMsSelectionRow, SubTable};
+use casa_ms::{MeasurementSet, ResolvedMsSelectionRow};
 use casa_mstransform::tool_lister::{ListVisOptions, list_vis};
 use casa_mstransform::tool_statistics::{VisStatOptions, visstat};
 use casa_mstransform::{
@@ -19,10 +19,12 @@ use casa_mstransform::{
     msuvbin, phase_shift, uvcontsub,
 };
 use casa_tables::{Table, TableError};
-use ndarray::Ix2;
+use ndarray::{ArrayD, Ix2, IxDyn, ShapeBuilder};
 use tempfile::tempdir;
 
-use crate::common::{NUM_CHAN, NUM_CORR, create_msexplore_fixture_ms};
+use crate::common::{
+    NUM_CHAN, NUM_CORR, create_msexplore_fixture_ms, create_msexplore_spectrum_fixture_ms,
+};
 
 #[derive(Debug)]
 struct NoOpModelInput;
@@ -60,60 +62,71 @@ impl TransformInputView for NoOpModelInput {
     }
 }
 
+fn complex_cell<'a>(ms: &'a MeasurementSet, row: usize, column: &str) -> &'a ArrayD<Complex32> {
+    let ArrayValue::Complex32(data) = ms
+        .main_table()
+        .row_accessor()
+        .array_cell(row, column)
+        .unwrap()
+    else {
+        panic!("expected Complex32 in {column} row {row}");
+    };
+    data
+}
+
+fn uvw(ms: &MeasurementSet, row: usize) -> &ArrayD<f64> {
+    let ArrayValue::Float64(uvw) = ms
+        .main_table()
+        .row_accessor()
+        .array_cell(row, "UVW")
+        .unwrap()
+    else {
+        panic!("expected UVW in row {row}");
+    };
+    assert_eq!(uvw.shape(), [3]);
+    uvw
+}
+
+fn phase_direction(ms: &MeasurementSet) -> ArrayD<f64> {
+    let field = ms.field().unwrap();
+    let ArrayValue::Float64(direction) = field.phase_dir(0).unwrap() else {
+        panic!("expected PHASE_DIR");
+    };
+    assert_eq!(direction.ndim(), 2);
+    direction.clone()
+}
+
 #[test]
 fn conjugate_vis_negates_imag_and_respects_spwlist_and_overwrite() {
     let dir = tempdir().expect("tempdir");
     let input = create_msexplore_fixture_ms(dir.path());
     let output = dir.path().join("conj.ms");
 
-    let report = conjugate_vis(&ConjugateVisOptions {
+    let options = ConjugateVisOptions {
         input_ms: input.clone(),
         output_ms: Some(output.clone()),
         spw_list: vec![0],
         overwrite: false,
         history: None,
-    })
-    .expect("conjugatevis");
-    assert!(report.conjugated_rows > 0);
+    };
+    let report = conjugate_vis(&options).expect("conjugatevis");
+    assert_eq!(report.conjugated_rows, 4);
     assert!(report.conjugated_columns.contains(&"DATA".to_owned()));
-
-    // Overwrite=false refuses existing output.
     assert!(
-        conjugate_vis(&ConjugateVisOptions {
-            input_ms: input.clone(),
-            output_ms: Some(output.clone()),
-            spw_list: vec![0],
-            overwrite: false,
-            history: None,
-        })
-        .is_err()
+        conjugate_vis(&options).is_err(),
+        "overwrote existing output"
     );
 
     let orig_ms = MeasurementSet::open(&input).unwrap();
     let conj_ms = MeasurementSet::open(&output).unwrap();
-    let rows = [0usize, 1, 2, 3];
-    let orig_data = orig_ms
-        .main_table()
-        .column_accessor("DATA")
-        .unwrap()
-        .array_cells_owned(&rows)
-        .unwrap();
-    let conj_data = conj_ms
-        .main_table()
-        .column_accessor("DATA")
-        .unwrap()
-        .array_cells_owned(&rows)
-        .unwrap();
-    for (o, c) in orig_data.into_iter().zip(conj_data) {
-        let (Some(ArrayValue::Complex32(oa)), Some(ArrayValue::Complex32(ca))) = (o, c) else {
-            panic!("DATA must be Complex32");
-        };
-        for (ov, cv) in oa.iter().zip(ca.iter()) {
-            assert_eq!(ov.re, cv.re);
-            assert_eq!(-ov.im, cv.im);
-        }
+    for row in 0..4 {
+        let original = complex_cell(&orig_ms, row, "DATA");
+        assert_eq!(original.shape(), [NUM_CORR, NUM_CHAN]);
+        assert_eq!(
+            *complex_cell(&conj_ms, row, "DATA"),
+            original.mapv(|v| v.conj())
+        );
     }
-    let _ = (NUM_CHAN, NUM_CORR);
 }
 
 #[test]
@@ -121,24 +134,37 @@ fn visstat_computes_real_imag_amp_and_axis_spw() {
     let dir = tempdir().expect("tempdir");
     let input = create_msexplore_fixture_ms(dir.path());
 
-    let res = visstat(
-        &input,
-        &VisStatOptions {
-            axis: "amp".to_owned(),
-            data_column: "data".to_owned(),
-            use_flags: true,
-            select_data: true,
-            reporting_axes: "ddid".to_owned(),
-            do_quantiles: true,
-            ..VisStatOptions::default()
-        },
-        &NoOpModelInput,
-    )
-    .expect("visstat");
-    assert!(
-        !res.fields().is_empty(),
-        "expected non-empty visstat summary"
-    );
+    for (spw, channels) in [("", 0..NUM_CHAN), ("0:2~6", 2..7)] {
+        // Each row is an equally spaced run of (k, -k/2) samples.
+        let first = channels.start * NUM_CORR;
+        let last = (3 * NUM_CHAN + channels.end) * NUM_CORR - 1;
+        let mean_k = (first + last) as f64 / 2.0;
+        for (axis, scale) in [("real", 1.0), ("imag", -0.5), ("amp", 1.25_f64.sqrt())] {
+            let res = visstat(
+                &input,
+                &VisStatOptions {
+                    axis: axis.to_owned(),
+                    spw: spw.to_owned(),
+                    ..VisStatOptions::default()
+                },
+                &NoOpModelInput,
+            )
+            .expect("visstat");
+            let Some(Value::Record(ddid)) = res.get("DATA_DESC_ID=0") else {
+                panic!("missing DATA_DESC_ID=0 for {axis} {spw}");
+            };
+            let scalar = |name| match ddid.get(name) {
+                Some(Value::Scalar(ScalarValue::Float64(value))) => *value,
+                _ => panic!("missing {name} for {axis} {spw}"),
+            };
+            assert_eq!(scalar("npts"), (4 * channels.len() * NUM_CORR) as f64);
+            let mean = scalar("mean");
+            assert!(
+                (mean - mean_k * scale).abs() < 1e-5,
+                "{axis} {spw} mean={mean}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -158,7 +184,81 @@ fn listvis_formats_rows_and_writes_listfile() {
     )
     .expect("listvis");
     let content = fs::read_to_string(&listfile).unwrap();
-    assert!(!content.is_empty());
+    let mut samples = 0;
+    let mut pages = 0;
+    for line in content.lines() {
+        if line.starts_with("Date/Time:") {
+            assert_eq!(samples, 2 * pages);
+            pages += 1;
+        } else if line.contains("ANT0-ANT1") {
+            let (label, values) = line.rsplit_once(':').unwrap();
+            let row = samples / NUM_CHAN;
+            let channel = samples % NUM_CHAN;
+            let listed_channel = label.split_whitespace().next_back().unwrap();
+            assert_eq!(listed_channel.parse::<usize>().unwrap(), channel);
+            let values: Vec<f64> = values
+                .split_whitespace()
+                .map(|v| v.parse().unwrap())
+                .collect();
+            assert_eq!(&values[3 * NUM_CORR..], [30.0 + row as f64, 40.0, 0.0]);
+            for corr in 0..NUM_CORR {
+                let k = (samples * NUM_CORR + corr) as f64;
+                let amp = values[3 * corr];
+                assert!(
+                    (amp - k * 1.25_f64.sqrt()).abs() <= 0.0005,
+                    "row {row} channel {channel} correlation {corr} amplitude {amp}"
+                );
+                assert_eq!(values[3 * corr + 1], if k == 0.0 { 0.0 } else { -26.6 });
+                assert_eq!(values[3 * corr + 2], ((row + 1) * 100 + corr) as f64);
+            }
+            samples += 1;
+        }
+    }
+    assert_eq!(samples, 4 * NUM_CHAN);
+    assert_eq!(samples, 2 * pages);
+}
+
+fn assert_uvcontsub_fit(
+    input: &std::path::Path,
+    output: &std::path::Path,
+    expected: impl Fn(usize, usize, usize) -> (Complex32, Complex32),
+    sum_matches: impl Fn(f32, f32) -> bool,
+) {
+    let input = MeasurementSet::open(input).unwrap();
+    let output = MeasurementSet::open(output).unwrap();
+    assert_eq!(input.row_count(), 4);
+    assert_eq!(output.row_count(), 4);
+    for row in 0..4 {
+        let [original, residual, model] =
+            [(&input, "DATA"), (&output, "DATA"), (&output, "MODEL_DATA")].map(|(ms, name)| {
+                let cell = complex_cell(ms, row, name);
+                assert_eq!(cell.shape(), [NUM_CORR, NUM_CHAN], "{name} row {row}");
+                cell
+            });
+        for corr in 0..NUM_CORR {
+            for chan in 0..NUM_CHAN {
+                let index = [corr, chan];
+                let (continuum, line) = expected(row, corr, chan);
+                let input = original[index];
+                let fit = model[index];
+                let data = residual[index];
+                assert_eq!(input, continuum + line, "fixture row {row} {index:?}");
+                assert!(
+                    (fit - continuum).norm() <= 2e-5,
+                    "MODEL_DATA row {row} {index:?}: expected {continuum}, got {fit}"
+                );
+                assert!(
+                    (data - line).norm() <= 2e-5,
+                    "DATA row {row} {index:?}: expected {line}, got {data}"
+                );
+                let sum = fit + data;
+                assert!(
+                    sum_matches(input.re, sum.re) && sum_matches(input.im, sum.im),
+                    "row {row} {index:?}: {data} + {fit} did not reconstruct {input}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -170,12 +270,6 @@ fn uvcontsub_subtracts_polynomial_and_preserves_sum() {
     let summary = uvcontsub(&UvContSubOptions {
         input_ms: input.clone(),
         output_ms: output.clone(),
-        field: String::new(),
-        spw: String::new(),
-        scan: String::new(),
-        intent: String::new(),
-        array: String::new(),
-        observation: String::new(),
         data_column: "DATA".to_owned(),
         fit_spec: FitSpec::PerField(vec![FieldFitRule {
             field: "*".to_owned(),
@@ -188,97 +282,123 @@ fn uvcontsub_subtracts_polynomial_and_preserves_sum() {
         fit_method: "casacore".to_owned(),
         fit_order: 1,
         write_model: true,
-        history: None,
-        cancel: None,
+        ..UvContSubOptions::default()
     })
     .expect("uvcontsub");
-    assert!(summary.get("goodness_of_fit").is_some());
-
-    let orig = MeasurementSet::open(&input).unwrap();
-    let out = MeasurementSet::open(&output).unwrap();
-    let rows = [0usize, 1, 2, 3];
-    let od = orig
-        .main_table()
-        .column_accessor("DATA")
-        .unwrap()
-        .array_cells_owned(&rows)
-        .unwrap();
-    let sd = out
-        .main_table()
-        .column_accessor("DATA")
-        .unwrap()
-        .array_cells_owned(&rows)
-        .unwrap();
-    let sm = out
-        .main_table()
-        .column_accessor("MODEL_DATA")
-        .unwrap()
-        .array_cells_owned(&rows)
-        .unwrap();
-    for ((o, d), m) in od.into_iter().zip(sd).zip(sm) {
-        let (
-            Some(ArrayValue::Complex32(oa)),
-            Some(ArrayValue::Complex32(da)),
-            Some(ArrayValue::Complex32(ma)),
-        ) = (o, d, m)
-        else {
-            panic!("expected Complex32");
+    let mut scans = &summary;
+    for key in ["goodness_of_fit", "field", "0", "scan"] {
+        let Some(Value::Record(next)) = scans.get(key) else {
+            panic!("missing {key} in fit summary");
         };
-        for ((ov, dv), mv) in oa.iter().zip(da.iter()).zip(ma.iter()) {
-            assert!((ov.re - (dv.re + mv.re)).abs() < 1e-4);
-            assert!((ov.im - (dv.im + mv.im)).abs() < 1e-4);
-        }
+        scans = next;
     }
+    assert_eq!(scans.len(), 4);
+    for scan in 1..=4 {
+        assert!(matches!(
+            scans.get(&scan.to_string()),
+            Some(Value::Record(_))
+        ));
+    }
+    assert_uvcontsub_fit(
+        &input,
+        &output,
+        |row, corr, chan| {
+            let k = ((row * NUM_CHAN + chan) * NUM_CORR + corr) as f32;
+            (Complex32::new(k, -0.5 * k), Complex32::ZERO)
+        },
+        |original, sum| (original - sum).abs() < 1e-4,
+    );
 }
 
 #[test]
 fn cvel2_regrids_and_applies_hanning() {
     let dir = tempdir().expect("tempdir");
     let input = create_msexplore_fixture_ms(dir.path());
-    let output = dir.path().join("cvel2.ms");
+    {
+        let mut ms = MeasurementSet::open(&input).unwrap();
+        let mut data = ArrayD::zeros(IxDyn(&[NUM_CORR, NUM_CHAN]).f());
+        data[[0, 8]] = Complex32::new(16.0, -8.0);
+        ms.main_table_mut()
+            .row_accessor_mut()
+            .set_cell(0, "DATA", Value::Array(ArrayValue::Complex32(data)))
+            .unwrap();
+        ms.save().unwrap();
+    }
+    let regrid = |frame: &str, hanning| {
+        let output = dir.path().join(format!("{frame}-{hanning}.ms"));
+        let report = cvel2(&Cvel2Options {
+            input_ms: input.clone(),
+            output_ms: output.clone(),
+            nchan: 8,
+            width: "2".to_owned(),
+            hanning,
+            outframe: frame.to_owned(),
+            ..Cvel2Options::default()
+        })
+        .expect("cvel2");
+        assert_eq!(report.row_count, 4);
+        let ms = MeasurementSet::open(&output).unwrap();
+        assert_eq!(ms.spectral_window().unwrap().num_chan(0).unwrap(), 8);
+        ms
+    };
+    regrid("LSRK", true);
+    // In the native frame each output averages two half-channel samples.
+    // The impulse contributes 1/2 to bin 4, or [1, 6, 1]/16 after Hanning.
+    for (hanning, expected) in [
+        (false, [0., 0., 0., 0., 8., 0., 0., 0.]),
+        (true, [0., 0., 0., 1., 6., 1., 0., 0.]),
+    ] {
+        let ms = regrid("TOPO", hanning);
+        let data = complex_cell(&ms, 0, "DATA");
+        assert_eq!(data.shape(), [NUM_CORR, 8]);
+        for (index, &actual) in data.indexed_iter() {
+            let re = if index[0] == 0 {
+                expected[index[1]]
+            } else {
+                0.
+            };
+            assert_eq!(
+                actual,
+                Complex32::new(re, -0.5 * re),
+                "hanning={hanning} {index:?}"
+            );
+        }
+    }
+}
 
-    let report = cvel2(&Cvel2Options {
-        input_ms: input,
-        output_ms: output.clone(),
-        mode: "channel".to_owned(),
-        nchan: 8,
-        start: "0".to_owned(),
-        width: "2".to_owned(),
-        hanning: true,
-        outframe: "LSRK".to_owned(),
-        ..Cvel2Options::default()
-    })
-    .expect("cvel2");
-    assert_eq!(report.row_count, 4);
-    let out_ms = MeasurementSet::open(&output).unwrap();
-    assert_eq!(out_ms.spectral_window().unwrap().num_chan(0).unwrap(), 8);
+fn assert_shifted_phase_center(ms: &MeasurementSet) {
+    assert_eq!(ms.row_count(), 4);
+    let direction = phase_direction(ms);
+    assert_eq!(direction.shape(), [2, 1]);
+    assert!((direction[[0, 0]] - 0.25_f64.to_radians()).abs() < 1e-12);
+    assert!(direction[[1, 0]].abs() < 1e-12);
+
+    let uvw = uvw(ms, 0);
+    // Row zero starts at [30, 40, 0] metres.
+    assert!(uvw[[2]].abs() > 1.0);
+    assert!((uvw.iter().map(|v| v * v).sum::<f64>().sqrt() - 50.0).abs() < 1e-8);
+    let data = complex_cell(ms, 0, "DATA");
+    assert_eq!(data.shape(), [NUM_CORR, NUM_CHAN]);
+    let original = Complex32::new(4.0, -2.0);
+    let shifted = data[[0, 1]];
+    assert!((shifted - original).norm() > 1e-3);
+    assert!((shifted.norm() - original.norm()).abs() <= 1e-6);
 }
 
 #[test]
-fn phaseshift_and_fixvis_update_uvw_and_visibilities() {
+fn phaseshift_updates_uvw_and_rotates_visibilities() {
     let dir = tempdir().expect("tempdir");
     let input = create_msexplore_fixture_ms(dir.path());
     let ps_out = dir.path().join("ps.ms");
-    let fv_out = dir.path().join("fv.ms");
 
     phase_shift(&PhaseShiftOptions {
-        input_ms: input.clone(),
+        input_ms: input,
         output_ms: ps_out.clone(),
         phase_center: PhaseCenterTarget::Single("J2000 00h01m00s +00d00m00s".to_owned()),
         ..PhaseShiftOptions::default()
     })
     .expect("phaseshift");
-    assert!(ps_out.exists());
-
-    fix_vis(&FixVisOptions {
-        input_ms: input,
-        output_ms: Some(fv_out.clone()),
-        phasecenter: "J2000 00h01m00s +00d00m00s".to_owned(),
-        refcode: "J2000".to_owned(),
-        ..FixVisOptions::default()
-    })
-    .expect("fixvis");
-    assert!(fv_out.exists());
+    assert_shifted_phase_center(&MeasurementSet::open(&ps_out).unwrap());
 }
 
 #[test]
@@ -352,23 +472,14 @@ fn msuvbin_and_mstransformer_session_roundtrip() {
     MsTransformerSession::mergespwtables(&[mt_out.clone(), mt_out2]).expect("mergespwtables");
     let merged = MeasurementSet::open(&mt_out).unwrap();
     assert_eq!(merged.spectral_window().unwrap().row_count(), 2);
-    let _ = (
-        Complex32::ZERO,
-        ScalarValue::Int32(0),
-        Value::Scalar,
-        MsSelection::new,
-    );
 }
 
 #[test]
 fn refim_point_casa_parity() {
     let dir = tempdir().expect("tempdir");
-    // Test against real VLA refim_point.ms if hydrated locally.
-    let refim = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../target/casatestdata/measurementset/vla/refim_point.ms");
-    if refim.exists() {
+    if let Some(refim) = casa_test_support::refim_point_ms() {
         let real_grid = dir.path().join("refim_grid.ms");
-        let rep = msuvbin(&MsUvBinOptions {
+        msuvbin(&MsUvBinOptions {
             input_ms: refim.clone(),
             output_ms: real_grid.clone(),
             phasecenter: "J2000 19:59:28.5 40d44m01.5".to_owned(),
@@ -407,7 +518,6 @@ fn refim_point_casa_parity() {
             (max_ch19 - 0.769271).abs() < 1e-4,
             "expected ch19 max ~0.769271, got {max_ch19}"
         );
-        let _ = rep;
 
         // Verify uvcontsub parity against CASA 6.7.6.14 on refim_point.ms.
         let real_uvcs = dir.path().join("refim_uvcs.ms");
@@ -514,39 +624,22 @@ fn refim_point_casa_parity() {
 
         // Check PHASE_DIR RA normalized to (-PI, PI] on >12h target.
         let ps_ms = MeasurementSet::open(&real_ps).unwrap();
-        let ps_field = ps_ms.field().unwrap();
-        let pdir_cell = ps_field
-            .table()
-            .column_accessor("PHASE_DIR")
-            .unwrap()
-            .array_cell(0)
-            .unwrap();
-        let ArrayValue::Float64(pdir_arr) = pdir_cell else {
-            panic!("PHASE_DIR");
-        };
+        let pdir_arr = phase_direction(&ps_ms);
         assert!(
             pdir_arr[[0, 0]] < 0.0 && (pdir_arr[[0, 0]] - (-1.04876108)).abs() < 1e-6,
             "PHASE_DIR RA not normalized to (-PI, PI]: {}",
             pdir_arr[[0, 0]]
         );
     }
-    let _ = (
-        Complex32::ZERO,
-        ScalarValue::Int32(0),
-        Value::Scalar,
-        MsSelection::new,
-    );
 }
 
 #[test]
 fn refim_point_wave2_extras() {
     let dir = tempdir().expect("tempdir");
-    let refim = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../target/casatestdata/measurementset/vla/refim_point.ms");
-    if refim.exists() {
+    if let Some(refim) = casa_test_support::refim_point_ms() {
         // Verify uvcontsub fitorder=2 parity on refim_point.ms.
         let real_uv2 = dir.path().join("refim_uvcs2.ms");
-        let _ = uvcontsub(&UvContSubOptions {
+        uvcontsub(&UvContSubOptions {
             input_ms: refim.clone(),
             output_ms: real_uv2.clone(),
             fit_spec: FitSpec::Simple("0:0~5;14~19".to_owned()),
@@ -686,6 +779,7 @@ fn refim_point_wave2_extras() {
             -180.883_156_23,
             -118.536_058_60,
         ];
+        assert_eq!(first5_w.len(), expected_w.len());
         for (got, exp) in first5_w.iter().zip(expected_w.iter()) {
             assert!(
                 (got - exp).abs() < 1e-4,
@@ -693,12 +787,6 @@ fn refim_point_wave2_extras() {
             );
         }
     }
-    let _ = (
-        Complex32::ZERO,
-        ScalarValue::Int32(0),
-        Value::Scalar,
-        MsSelection::new,
-    );
 }
 
 #[test]
@@ -753,16 +841,7 @@ fn phaseshift_phase_dir_exact_and_frame_parity() {
         })
         .expect(name);
         let ms = MeasurementSet::open(&out).unwrap();
-        let ms_field = ms.field().unwrap();
-        let pdir = ms_field
-            .table()
-            .column_accessor("PHASE_DIR")
-            .unwrap()
-            .array_cell(0)
-            .unwrap();
-        let ArrayValue::Float64(arr) = pdir else {
-            panic!("PHASE_DIR");
-        };
+        let arr = phase_direction(&ms);
         if name == "ps_gal" {
             assert_eq!(arr[[0, 0]], exp_ra, "{name} RA mismatch");
             assert!(
@@ -801,99 +880,54 @@ fn phaseshift_phase_dir_exact_and_frame_parity() {
     })
     .expect("phaseshift ICRS default frame");
     let icrs_ms = MeasurementSet::open(&icrs_ps).unwrap();
-    let icrs_field = icrs_ms.field().unwrap();
-    let icrs_pdir = icrs_field
-        .table()
-        .column_accessor("PHASE_DIR")
-        .unwrap()
-        .array_cell(0)
-        .unwrap();
-    let ArrayValue::Float64(icrs_arr) = icrs_pdir else {
-        panic!("PHASE_DIR");
-    };
-    assert!(
-        (icrs_arr[[0, 0]] - 0.027_197_981_280_239_182_f64).abs() <= 5e-15,
-        "ICRS default-frame RA mismatch: {} vs 0.027197981280239182",
-        icrs_arr[[0, 0]]
-    );
-    assert!(
-        (icrs_arr[[1, 0]] - (-0.146_486_372_315_802_33_f64)).abs() <= 5e-15,
-        "ICRS default-frame Dec mismatch: {} vs -0.14648637231580233",
-        icrs_arr[[1, 0]]
-    );
+    let icrs_arr = phase_direction(&icrs_ms);
     assert_eq!(icrs_arr[[0, 0]], 0.027_197_981_280_239_182_f64);
     assert_eq!(icrs_arr[[1, 0]], -0.146_486_372_315_802_33_f64);
 }
 
 #[test]
-fn uvcontsub_fitorder2_and_writemodel_roundtrip() {
+fn uvcontsub_fitorder2_extrapolates_continuum_and_preserves_a_held_out_line() {
     let dir = tempdir().expect("tempdir");
-    let ps_in = create_msexplore_fixture_ms(dir.path());
-    // Verify uvcontsub fitorder=2 f32 model subtraction & writemodel_from_corrected roundtrip.
-    let uv2_out = dir.path().join("uv2_fitorder2.ms");
+    let input = create_msexplore_fixture_ms(dir.path());
+    let output = dir.path().join("uv2_fitorder2.ms");
+    let expected = |row: usize, corr: usize, chan: usize| {
+        let offset = (row * NUM_CORR + corr + 1) as f32;
+        let x = chan as f32 - 7.0;
+        let continuum = Complex32::new(offset + x * x, 2.0 * x - x * x - offset);
+        let line = if chan == 14 {
+            Complex32::new(8.0, -4.0)
+        } else {
+            Complex32::ZERO
+        };
+        (continuum, line)
+    };
+    {
+        let mut ms = MeasurementSet::open(&input).unwrap();
+        for row in 0..ms.row_count() {
+            let data = ArrayD::from_shape_fn(IxDyn(&[NUM_CORR, NUM_CHAN]).f(), |index| {
+                let (continuum, line) = expected(row, index[0], index[1]);
+                continuum + line
+            });
+            ms.main_table_mut()
+                .row_accessor_mut()
+                .set_cell(row, "DATA", Value::Array(ArrayValue::Complex32(data)))
+                .unwrap();
+        }
+        ms.save().unwrap();
+    }
+
     uvcontsub(&UvContSubOptions {
-        input_ms: ps_in.clone(),
-        output_ms: uv2_out.clone(),
+        input_ms: input.clone(),
+        output_ms: output.clone(),
         fit_spec: FitSpec::Simple("0:2~12".to_owned()),
         fit_order: 2,
         write_model: true,
         ..UvContSubOptions::default()
     })
     .expect("uvcontsub fitorder=2");
-    let orig_ms = MeasurementSet::open(&ps_in).unwrap();
-    let sub_ms = MeasurementSet::open(&uv2_out).unwrap();
-    let rows = [0usize, 1, 2, 3];
-    let od = orig_ms
-        .main_table()
-        .column_accessor("DATA")
-        .unwrap()
-        .array_cells_owned(&rows)
-        .unwrap();
-    let sd = sub_ms
-        .main_table()
-        .column_accessor("DATA")
-        .unwrap()
-        .array_cells_owned(&rows)
-        .unwrap();
-    let sm = sub_ms
-        .main_table()
-        .column_accessor("MODEL_DATA")
-        .unwrap()
-        .array_cells_owned(&rows)
-        .unwrap();
-    for ((o, d), m) in od.into_iter().zip(sd).zip(sm) {
-        let (
-            Some(ArrayValue::Complex32(oa)),
-            Some(ArrayValue::Complex32(da)),
-            Some(ArrayValue::Complex32(ma)),
-        ) = (o, d, m)
-        else {
-            panic!("Complex32");
-        };
-        for ((ov, dv), mv) in oa.iter().zip(da.iter()).zip(ma.iter()) {
-            let sum_re = dv.re + mv.re;
-            let sum_im = dv.im + mv.im;
-            assert!(
-                (ov.re - sum_re).abs() <= 1e-8 + 1e-6 * ov.re.abs(),
-                "re sum mismatch: orig={} vs {}",
-                ov.re,
-                sum_re
-            );
-            assert!(
-                (ov.im - sum_im).abs() <= 1e-8 + 1e-6 * ov.im.abs(),
-                "im sum mismatch: orig={} vs {}",
-                ov.im,
-                sum_im
-            );
-        }
-    }
-
-    let _ = (
-        Complex32::ZERO,
-        ScalarValue::Int32(0),
-        Value::Scalar,
-        MsSelection::new,
-    );
+    assert_uvcontsub_fit(&input, &output, expected, |original, sum| {
+        (original - sum).abs() <= 1e-8 + 1e-6 * original.abs()
+    });
 }
 
 fn mean_complex_data(ms_path: &std::path::Path, col_name: &str) -> (f64, f64) {
@@ -921,11 +955,8 @@ fn mean_complex_data(ms_path: &std::path::Path, col_name: &str) -> (f64, f64) {
 
 #[test]
 fn phaseshift_ephemeris_field_ignores_updated_phase_dir() {
-    use crate::common::{TIME_BASE_SECONDS, create_msexplore_spectrum_fixture_ms};
-    use casa_core::ScalarValue;
-    use casa_ms::SubTable;
+    use crate::common::TIME_BASE_SECONDS;
     use casa_tables::ColumnSchema;
-    use ndarray::{ArrayD, Ix2};
 
     let dir = tempdir().expect("tempdir");
     // Keep the fixture's distinct timestamps in a single iterator chunk.
@@ -1048,64 +1079,22 @@ fn phaseshift_ephemeris_field_ignores_updated_phase_dir() {
     let e_ms = MeasurementSet::open(&ephem_out).unwrap();
     let c_ms = MeasurementSet::open(&control_out).unwrap();
 
-    // Check output FIELD.PHASE_DIR updated to target.
-    let e_field = e_ms.field().unwrap();
-    let ArrayValue::Float64(e_pdir) = e_field
-        .table()
-        .column_accessor("PHASE_DIR")
-        .unwrap()
-        .array_cell(0)
-        .unwrap()
-    else {
-        panic!("PHASE_DIR");
-    };
-    let e_view = e_pdir.view().into_dimensionality::<Ix2>().unwrap();
+    let e_view = phase_direction(&e_ms);
     assert!((e_view[[0, 0]] - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
     assert!((e_view[[1, 0]] - 20.0_f64.to_radians()).abs() < 1e-12);
 
-    // Check UVW and DATA match the fixed-field control MS.
-    let rows = [0usize, 1, 2, 3];
-    let e_uvw = e_ms
-        .main_table()
-        .column_accessor("UVW")
-        .unwrap()
-        .array_cells_owned(&rows)
-        .unwrap();
-    let c_uvw = c_ms
-        .main_table()
-        .column_accessor("UVW")
-        .unwrap()
-        .array_cells_owned(&rows)
-        .unwrap();
-    for (eu, cu) in e_uvw.into_iter().zip(c_uvw) {
-        let (Some(ArrayValue::Float64(ea)), Some(ArrayValue::Float64(ca))) = (eu, cu) else {
-            panic!("UVW");
-        };
-        for (ev, cv) in ea.iter().zip(ca.iter()) {
+    for row in 0..4 {
+        for (ev, cv) in uvw(&e_ms, row).iter().zip(uvw(&c_ms, row)) {
             assert!(
                 (ev - cv).abs() < 1e-12,
                 "ephemeris UVW mismatch: {ev} vs {cv}"
             );
         }
-    }
-
-    let e_data = e_ms
-        .main_table()
-        .column_accessor("DATA")
-        .unwrap()
-        .array_cells_owned(&rows)
-        .unwrap();
-    let c_data = c_ms
-        .main_table()
-        .column_accessor("DATA")
-        .unwrap()
-        .array_cells_owned(&rows)
-        .unwrap();
-    for (ed, cd) in e_data.into_iter().zip(c_data) {
-        let (Some(ArrayValue::Complex32(ea)), Some(ArrayValue::Complex32(ca))) = (ed, cd) else {
-            panic!("DATA");
-        };
-        for (ev, cv) in ea.iter().zip(ca.iter()) {
+        let ephem = complex_cell(&e_ms, row, "DATA");
+        let control = complex_cell(&c_ms, row, "DATA");
+        assert_eq!(ephem.shape(), [NUM_CORR, NUM_CHAN]);
+        assert_eq!(control.shape(), ephem.shape());
+        for (ev, cv) in ephem.iter().zip(control) {
             assert!(
                 (*ev - *cv).norm() < 1e-6,
                 "ephemeris DATA mismatch: {ev} vs {cv}"
@@ -1116,9 +1105,6 @@ fn phaseshift_ephemeris_field_ignores_updated_phase_dir() {
 
 #[test]
 fn uvcontsub_fitorder0_exact_weighted_mean_cancellation_parity() {
-    use crate::common::{NUM_CHAN, NUM_CORR, create_msexplore_spectrum_fixture_ms};
-    use ndarray::{ArrayD, ShapeBuilder};
-
     let dir = tempdir().expect("tempdir");
     let input = create_msexplore_spectrum_fixture_ms(dir.path(), true, &[]);
 
@@ -1183,32 +1169,9 @@ fn uvcontsub_fitorder0_exact_weighted_mean_cancellation_parity() {
 
     let orig = MeasurementSet::open(&input).unwrap();
     let out = MeasurementSet::open(&output).unwrap();
-    let od = orig
-        .main_table()
-        .column_accessor("DATA")
-        .unwrap()
-        .array_cells_owned(&[0])
-        .unwrap();
-    let sd = out
-        .main_table()
-        .column_accessor("DATA")
-        .unwrap()
-        .array_cells_owned(&[0])
-        .unwrap();
-    let sm = out
-        .main_table()
-        .column_accessor("MODEL_DATA")
-        .unwrap()
-        .array_cells_owned(&[0])
-        .unwrap();
-    let (
-        Some(ArrayValue::Complex32(oa)),
-        Some(ArrayValue::Complex32(da)),
-        Some(ArrayValue::Complex32(ma)),
-    ) = (&od[0], &sd[0], &sm[0])
-    else {
-        panic!("Complex32");
-    };
+    let oa = complex_cell(&orig, 0, "DATA");
+    let da = complex_cell(&out, 0, "DATA");
+    let ma = complex_cell(&out, 0, "MODEL_DATA");
 
     for chan in 0..NUM_CHAN {
         let model = ma[[0, chan]];
@@ -1330,23 +1293,22 @@ fn fixvis_in_place_matches_distinct_output() {
     let orig = create_msexplore_fixture_ms(dir.path());
     let distinct_out = dir.path().join("distinct.ms");
 
-    fix_vis(&FixVisOptions {
-        input_ms: orig.clone(),
-        output_ms: Some(distinct_out.clone()),
-        phasecenter: "J2000 00h01m00s +00d00m00s".to_owned(),
-        refcode: "J2000".to_owned(),
-        ..FixVisOptions::default()
-    })
-    .expect("fixvis distinct");
+    let shift = |input_ms, output_ms| {
+        fix_vis(&FixVisOptions {
+            input_ms,
+            output_ms,
+            phasecenter: "J2000 00h01m00s +00d00m00s".to_owned(),
+            refcode: "J2000".to_owned(),
+            ..FixVisOptions::default()
+        })
+        .expect("fixvis")
+    };
+    shift(orig.clone(), Some(distinct_out.clone()));
 
     let expected_mean = mean_complex_data(&distinct_out, "DATA");
     let expected_ms = MeasurementSet::open(&distinct_out).unwrap();
-    let expected_pdir = expected_ms
-        .field()
-        .unwrap()
-        .phase_dir(0)
-        .unwrap()
-        .to_owned();
+    assert_shifted_phase_center(&expected_ms);
+    let expected_pdir = phase_direction(&expected_ms);
 
     // Test all in-place forms: None, empty PathBuf, identical path, and "./" relative alias.
     for (idx, target_builder) in [
@@ -1361,113 +1323,56 @@ fn fixvis_in_place_matches_distinct_output() {
         let copy = dir.path().join(format!("inplace_{idx}.ms"));
         casa_tables::publication::copy_locked_table_tree(&orig.canonicalize().unwrap(), &copy)
             .unwrap();
-        let output_ms = target_builder(&copy);
-        let returned = fix_vis(&FixVisOptions {
-            input_ms: copy.clone(),
-            output_ms,
-            phasecenter: "J2000 00h01m00s +00d00m00s".to_owned(),
-            refcode: "J2000".to_owned(),
-            ..FixVisOptions::default()
-        })
-        .expect("fixvis in-place");
+        let returned = shift(copy.clone(), target_builder(&copy));
         assert!(returned.exists());
         let got_mean = mean_complex_data(&copy, "DATA");
         let got_ms = MeasurementSet::open(&copy).unwrap();
-        let got_pdir = got_ms.field().unwrap().phase_dir(0).unwrap().to_owned();
+        assert_eq!(got_ms.row_count(), expected_ms.row_count());
         assert_eq!(got_mean.0.to_bits(), expected_mean.0.to_bits());
         assert_eq!(got_mean.1.to_bits(), expected_mean.1.to_bits());
-        assert_eq!(got_pdir, expected_pdir);
+        assert_eq!(phase_direction(&got_ms), expected_pdir);
+        for row in 0..expected_ms.row_count() {
+            assert_eq!(
+                uvw(&got_ms, row),
+                uvw(&expected_ms, row),
+                "alias {idx} row {row}"
+            );
+            assert_eq!(
+                complex_cell(&got_ms, row, "DATA"),
+                complex_cell(&expected_ms, row, "DATA"),
+                "alias {idx} row {row}"
+            );
+        }
     }
 }
 
 #[test]
 fn uvcontsub_syncs_flag_row_from_channel_flags() {
-    use crate::common::{NUM_CHAN, NUM_CORR, create_msexplore_spectrum_fixture_ms};
-    use casa_core::ScalarValue;
-    use casa_ms::{
-        MeasurementSetColumnStorage, MeasurementSetColumnWriteMode, MeasurementSetMutationBatch,
-        MeasurementSetMutationColumnBatch, MeasurementSetMutationColumnValues,
-        MeasurementSetWriteColumnPlan, MeasurementSetWritePlan, MeasurementSetWriteResources,
-        MeasurementSetWriteSession, MsError,
-    };
-    use ndarray::{ArrayD, ShapeBuilder};
-
     let dir = tempdir().expect("tempdir");
-    let input = create_msexplore_spectrum_fixture_ms(dir.path(), true, &[]);
-    let total_rows = MeasurementSet::open(&input).unwrap().row_count();
-    assert!(total_rows >= 2, "fixture should have at least 2 rows");
-
-    // Set row 0 to all-flagged channels while leaving input FLAG_ROW=false, and row 1 unflagged.
+    let input = create_msexplore_spectrum_fixture_ms(dir.path(), true, &[1]);
     {
         let mut ms = MeasurementSet::open(&input).unwrap();
-        let flag_bytes = NUM_CORR * NUM_CHAN;
-        let plan = MeasurementSetWritePlan::selected_row_mutation(
-            vec![0, 1],
-            vec![
-                MeasurementSetWriteColumnPlan {
-                    name: "FLAG".to_owned(),
-                    bytes_per_row: flag_bytes,
-                    mode: MeasurementSetColumnWriteMode::Replace,
-                    storage_manager: MeasurementSetColumnStorage::Persisted,
-                    tile_shape: None,
-                    create_source_column: None,
-                },
-                MeasurementSetWriteColumnPlan {
-                    name: "FLAG_ROW".to_owned(),
-                    bytes_per_row: 1,
-                    mode: MeasurementSetColumnWriteMode::Replace,
-                    storage_manager: MeasurementSetColumnStorage::Persisted,
-                    tile_shape: None,
-                    create_source_column: None,
-                },
-            ],
-            MeasurementSetWriteResources::from_system_memory(1).unwrap(),
-        )
-        .unwrap();
-        let all_true = ArrayValue::Bool(ArrayD::from_elem(
-            ndarray::IxDyn(&[NUM_CORR, NUM_CHAN]).f(),
-            true,
-        ));
-        let all_false = ArrayValue::Bool(ArrayD::from_elem(
-            ndarray::IxDyn(&[NUM_CORR, NUM_CHAN]).f(),
-            false,
-        ));
-        MeasurementSetWriteSession::mutate_selected_rows(
-            &mut ms,
-            plan,
-            None,
-            |r| MsError::InvalidInput(r.to_string()),
-            |session, ms| {
-                if !session.next_mutation_rows().unwrap().is_empty() {
-                    session
-                        .write_mutation_batch(
-                            ms,
-                            MeasurementSetMutationBatch {
-                                row_indices: vec![0, 1],
-                                columns: vec![
-                                    MeasurementSetMutationColumnBatch {
-                                        name: "FLAG".to_owned(),
-                                        values: MeasurementSetMutationColumnValues::Arrays(vec![
-                                            all_true.clone(),
-                                            all_false.clone(),
-                                        ]),
-                                    },
-                                    MeasurementSetMutationColumnBatch {
-                                        name: "FLAG_ROW".to_owned(),
-                                        values: MeasurementSetMutationColumnValues::Scalars(vec![
-                                            ScalarValue::Bool(false),
-                                            ScalarValue::Bool(true),
-                                        ]),
-                                    },
-                                ],
-                            },
-                        )
-                        .unwrap();
-                }
-                Ok(())
-            },
-        )
-        .unwrap();
+        let flagged = ArrayD::from_elem(IxDyn(&[NUM_CORR, NUM_CHAN]).f(), true);
+        ms.main_table_mut()
+            .row_accessor_mut()
+            .set_cell(0, "FLAG", Value::Array(ArrayValue::Bool(flagged)))
+            .unwrap();
+        ms.save().unwrap();
+    }
+
+    // Both stale row flags must survive the fixture write.
+    {
+        let ms = MeasurementSet::open(&input).unwrap();
+        assert_eq!(ms.row_count(), 4);
+        for (row, flagged) in [(0, true), (1, false)] {
+            assert_eq!(ms.flag_row_column().get(row).unwrap(), !flagged);
+            let flags = ms.flag_column();
+            let ArrayValue::Bool(values) = flags.get(row).unwrap() else {
+                panic!("expected flags at row {row}");
+            };
+            assert_eq!(values.shape(), [NUM_CORR, NUM_CHAN]);
+            assert!(values.iter().all(|&value| value == flagged));
+        }
     }
 
     let output = dir.path().join("uvcontsub_flag_row.ms");
@@ -1480,7 +1385,8 @@ fn uvcontsub_syncs_flag_row_from_channel_flags() {
     .expect("uvcontsub should sync FLAG_ROW");
 
     let out_ms = MeasurementSet::open(&output).unwrap();
-    let flag_col = out_ms.main_table().column_accessor("FLAG_ROW").unwrap();
-    assert_eq!(flag_col.scalar_cell(0).unwrap(), &ScalarValue::Bool(true));
-    assert_eq!(flag_col.scalar_cell(1).unwrap(), &ScalarValue::Bool(false));
+    assert_eq!(out_ms.row_count(), 4);
+    let flags = out_ms.flag_row_column();
+    assert!(flags.get(0).unwrap());
+    assert!(!flags.get(1).unwrap());
 }

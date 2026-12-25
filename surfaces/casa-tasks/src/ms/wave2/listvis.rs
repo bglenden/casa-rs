@@ -6,19 +6,11 @@ use std::path::PathBuf;
 use casa_contracts::CasaValue;
 use casa_mstransform::tool_lister::{ListVisOptions, list_vis};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::contract::{
-    MsWave2TaskResult, map_ms_err, ms_wave2_front_end, ms_wave2_success, wave2_param_text,
-};
+use super::contract::{MsWave2TaskResult, map_ms_err, ms_wave2_success, wave2_param_text};
 
-/// The front end of the `listvis` binary.
-pub fn listvis_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    ms_wave2_front_end("listvis", &["listvis"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let vis = task.input_path("vis")?;
     let pagerows = i32::try_from(task.integer("pagerows")?)
         .map_err(|_| TaskFailure::validation("pagerows out of range").at("pagerows"))?;

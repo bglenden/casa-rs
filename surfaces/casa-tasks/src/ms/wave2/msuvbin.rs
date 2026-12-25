@@ -4,20 +4,14 @@
 use casa_contracts::{CasaValue, ParameterValue};
 use casa_mstransform::{MsUvBinMode, MsUvBinOptions, msuvbin};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
 use super::contract::{
-    MsWave2TaskResult, map_mt_err, ms_wave2_front_end, ms_wave2_success, param_value_to_string,
-    wave2_cancel, wave2_i32_list, wave2_param_text, wave2_task_history,
+    MsWave2TaskResult, map_mt_err, ms_wave2_success, param_value_to_string, wave2_cancel,
+    wave2_i32_list, wave2_param_text, wave2_task_history,
 };
 
-/// The front end of the `msuvbin` binary.
-pub fn msuvbin_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    ms_wave2_front_end("msuvbin", &["msuvbin"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let input_ms = task.input_path("vis")?;
     let out_raw = task.text("outputvis")?.unwrap_or_default();
     let output_ms = if out_raw.is_empty() {

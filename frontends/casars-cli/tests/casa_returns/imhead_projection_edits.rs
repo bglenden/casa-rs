@@ -99,11 +99,7 @@ fn projection_edit_preserves_direction_frame_conversion() {
 #[test]
 fn projection_edits_match_casa() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_crpix");
-    let oracle: Value = serde_json::from_slice(
-        &std::fs::read(fixture.join("projection_edit_expected.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(oracle["casa_version"], "6.7.6-14");
+    let oracle = edit_oracle(&fixture, "projection_edit_expected.json");
     let workspace = tempfile::tempdir().unwrap();
     for (index, case) in oracle["cases"].as_array().unwrap().iter().enumerate() {
         let path = workspace.path().join(format!("projection-{index}.im"));
@@ -123,44 +119,8 @@ fn projection_edits_match_casa() {
                 CasaValue::None
             );
         }
-        let before = casa_images::PagedImage::<f32>::open(&path)
-            .unwrap()
-            .history()
-            .unwrap()
-            .len();
-        let (output, reply) = json_run(
-            workspace.path(),
-            "imhead",
-            json!({"imagename": path, "mode": "put", "hdkey": case["key"], "hdvalue": case["value"]}),
-        );
-        if case.get("error").is_some() {
-            assert!(
-                matches!(reply, Some(TaskReply::Failed { .. })),
-                "{index}: {reply:?}"
-            );
-        } else {
-            assert!(
-                matches!(
-                    reply,
-                    Some(TaskReply::Succeeded {
-                        value: CasaValue::None,
-                        ..
-                    })
-                ),
-                "{index}: {reply:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
+        let _ = check_recorded_edit(&path, "put", case["key"].as_str().unwrap(), case, index);
         let image = casa_images::PagedImage::<f32>::open(&path).unwrap();
-        let history = image.history().unwrap();
-        assert_eq!(
-            history.len() - before,
-            case["history"].as_array().unwrap().len(),
-            "{index}: history count"
-        );
-        if case["history"].as_array().unwrap().len() == 3 {
-            assert_eq!(history[before], case["history"][0], "{index}: history");
-        }
         let coordinates = image.coordinates();
         let direction = (0..coordinates.n_coordinates())
             .find_map(|i| match coordinates.coordinate(i) {
@@ -302,7 +262,7 @@ fn invalid_zpn_polynomial_leaves_the_image_unchanged() {
             json!({"imagename": path, "mode": "put", "hdkey": "projection", "hdvalue": target}),
         );
         assert!(
-            matches!(&reply, Some(TaskReply::Failed { message, .. }) if message.contains("Invalid ZPN polynomial coefficients")),
+            matches!(&reply, TaskReply::Failed { message, .. } if message.contains("Invalid ZPN polynomial coefficients")),
             "{target}: {reply:?}"
         );
         let image = casa_images::PagedImage::<f32>::open(&path).unwrap();

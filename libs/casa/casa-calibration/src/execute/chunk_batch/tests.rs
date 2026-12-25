@@ -4,7 +4,7 @@ use super::*;
 use crate::plan::{ApplyCalibrationTableSpec, ApplySpwMapping};
 use std::collections::BTreeMap;
 
-fn make_row(
+pub(super) fn make_row(
     row_index: usize,
     time_seconds: f64,
     spw: i32,
@@ -50,7 +50,7 @@ fn make_gain_grid(n_rec: usize, n_chan: usize, base: f32, flag_last: bool) -> Ar
     }))
 }
 
-fn make_table(
+pub(super) fn make_table(
     solutions: HashMap<(i32, i32, i32), Vec<CalibrationSolution>>,
 ) -> LoadedCalibrationTable {
     LoadedCalibrationTable {
@@ -110,7 +110,6 @@ fn build_balanced_chunk_ranges_preserves_timestamps_and_splits_large_runs() {
 
 #[test]
 fn packed_row_in_place_matches_reference_row_apply_parity() {
-    let n_corr = 4;
     let n_chan = 16;
     let corr_types = [5, 6, 7, 8];
     let freqs: Vec<f64> = (0..n_chan).map(|c| 1.0e9 + c as f64 * 1.0e6).collect();
@@ -261,15 +260,13 @@ fn packed_row_in_place_matches_reference_row_apply_parity() {
                 ],
             };
             verify_parity_case(
-                &rows,
-                &corr_types,
-                n_corr,
-                n_chan,
-                mode,
-                has_ws,
-                has_sigma_ws,
                 &plan,
                 &chain,
+                &corr_types,
+                n_chan,
+                has_ws,
+                has_sigma_ws,
+                RowFixture::Gains,
             );
         }
     }
@@ -277,7 +274,6 @@ fn packed_row_in_place_matches_reference_row_apply_parity() {
 
 #[test]
 fn packed_row_fallback_via_scratch_matches_reference_parity() {
-    let n_corr = 4;
     let n_chan = 8;
     let corr_types = [5, 6, 7, 8];
     let freqs: Vec<f64> = (0..n_chan).map(|c| 1.4e9 + c as f64 * 1.0e6).collect();
@@ -350,74 +346,104 @@ fn packed_row_fallback_via_scratch_matches_reference_parity() {
         measurement_set_spectral_windows: vec![spw],
         calibration_tables: vec![tp],
     };
-    verify_parity_case(
-        &rows,
-        &corr_types,
-        n_corr,
-        n_chan,
-        ApplyMode::CalFlag,
-        true,
-        true,
-        &plan,
-        &chain,
-    );
-    verify_parity_case(
-        &rows,
-        &corr_types,
-        n_corr,
-        n_chan,
-        ApplyMode::CalFlag,
-        true,
-        false,
-        &plan,
-        &chain,
-    );
+    for has_sigma_ws in [true, false] {
+        verify_parity_case(
+            &plan,
+            &chain,
+            &corr_types,
+            n_chan,
+            true,
+            has_sigma_ws,
+            RowFixture::Gains,
+        );
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn verify_parity_case(
-    rows: &[ApplyRowPlan],
-    corr_types: &[i32],
-    n_corr: usize,
-    n_chan: usize,
-    mode: ApplyMode,
-    has_ws: bool,
-    has_sigma_ws: bool,
+pub(super) enum RowFixture {
+    Gains,
+    SkyTsys,
+}
+
+pub(super) fn verify_parity_case(
     plan: &ApplyPlan,
     chain: &ApplyChain,
-) {
+    corr_types: &[i32],
+    n_chan: usize,
+    has_ws: bool,
+    has_sigma_ws: bool,
+    fixture: RowFixture,
+) -> ChunkContext {
+    let mode = plan.apply_mode;
+    let n_corr = corr_types.len();
     let step_meta = build_step_meta(plan, chain, false, false);
     let mut ref_cache = RowGeometryCache::default();
     let mut fast_cache = RowGeometryCache::default();
     let mut scratch = RowScratch::default();
     let mut chunk = ChunkContext::new(chain.tables.len());
 
-    for row in rows {
-        let data_vec: Vec<Complex32> = (0..n_corr * n_chan)
-            .map(|i| Complex32::new((i + 1) as f32, -(i as f32) * 0.25))
-            .collect();
-        let flags_vec: Vec<bool> = (0..n_corr * n_chan).map(|i| i % 11 == 0).collect();
-        let weight_vec: Vec<f32> = vec![1.0, 2.0, 3.0, 4.0];
-        let ws_vec: Vec<f32> = if has_sigma_ws {
-            (0..n_corr * n_chan).map(|i| 0.5 + (i % 7) as f32).collect()
-        } else {
-            vec![0.0; n_corr * n_chan]
+    let sky_tsys = matches!(fixture, RowFixture::SkyTsys);
+    let mut data_vec = Vec::with_capacity(n_corr * n_chan);
+    let mut flags_vec = Vec::with_capacity(n_corr * n_chan);
+    let mut ws_vec = Vec::with_capacity(n_corr * n_chan);
+    for i in 0..n_corr * n_chan {
+        let (value, flag, spectrum) = match fixture {
+            RowFixture::Gains => (
+                Complex32::new((i + 1) as f32, -(i as f32) * 0.25),
+                i % 11 == 0,
+                0.5 + (i % 7) as f32,
+            ),
+            RowFixture::SkyTsys => (
+                Complex32::new(25.0 + i as f32 * 0.75, 0.0),
+                i % 19 == 0,
+                0.4 + (i % 9) as f32 * 0.25,
+            ),
         };
+        data_vec.push(value);
+        flags_vec.push(flag);
+        ws_vec.push(if has_sigma_ws { spectrum } else { 0.0 });
+    }
+    let initial_weight = if sky_tsys { 1.5 } else { 1.0 };
+    let weight_vec: Vec<_> = (0..n_corr).map(|c| initial_weight + c as f32).collect();
+    let data_arr = ArrayValue::Complex32(
+        ArrayD::from_shape_vec(IxDyn(&[n_corr, n_chan]).f(), data_vec.clone()).unwrap(),
+    );
+    let flag_arr = ArrayValue::Bool(
+        ArrayD::from_shape_vec(IxDyn(&[n_corr, n_chan]).f(), flags_vec.clone()).unwrap(),
+    );
+    let w_arr = ArrayValue::Float32(
+        ArrayD::from_shape_vec(IxDyn(&[n_corr]).f(), weight_vec.clone()).unwrap(),
+    );
+    let ws_arr = has_sigma_ws.then(|| {
+        ArrayValue::Float32(
+            ArrayD::from_shape_vec(IxDyn(&[n_corr, n_chan]).f(), ws_vec.clone()).unwrap(),
+        )
+    });
 
-        let data_arr = ArrayValue::Complex32(
-            ArrayD::from_shape_vec(IxDyn(&[n_corr, n_chan]).f(), data_vec.clone()).unwrap(),
-        );
-        let flag_arr = ArrayValue::Bool(
-            ArrayD::from_shape_vec(IxDyn(&[n_corr, n_chan]).f(), flags_vec.clone()).unwrap(),
-        );
-        let w_arr = ArrayValue::Float32(
-            ArrayD::from_shape_vec(IxDyn(&[n_corr]).f(), weight_vec.clone()).unwrap(),
-        );
-        let ws_arr = has_sigma_ws.then(|| {
-            ArrayValue::Float32(
-                ArrayD::from_shape_vec(IxDyn(&[n_corr, n_chan]).f(), ws_vec.clone()).unwrap(),
-            )
-        });
+    for row in &plan.selected_rows {
+        if sky_tsys {
+            chunk.prepare_row(row, plan, chain, &step_meta);
+            let calwt_mode = if has_ws {
+                packed::PackedCalwtMode::WithSpectrumSlice
+            } else {
+                packed::PackedCalwtMode::ScalarOnly
+            };
+            assert!(
+                packed::prepare_packed_steps::<false>(
+                    row,
+                    corr_types,
+                    mode.writes_flags(),
+                    calwt_mode,
+                    plan,
+                    chain,
+                    &step_meta,
+                    &mut fast_cache,
+                    &mut scratch,
+                    &mut chunk,
+                )
+                .unwrap(),
+                "expected packed path for corr_types={corr_types:?} mode={mode:?} has_ws={has_ws}"
+            );
+        }
         let ref_res = apply_row_all_channels(
             row,
             ExecutionRowInputs {
@@ -444,10 +470,10 @@ fn verify_parity_case(
         )
         .unwrap();
 
-        let mut fast_data = data_vec;
+        let mut fast_data = data_vec.clone();
         let mut fast_flags = mode.writes_flags().then_some(flags_vec.clone());
-        let mut fast_w = weight_vec;
-        let mut fast_ws = has_ws.then_some(ws_vec);
+        let mut fast_w = weight_vec.clone();
+        let mut fast_ws = has_ws.then(|| ws_vec.clone());
         let (nf, full) = apply_packed_row_in_place(
             row,
             corr_types,
@@ -469,12 +495,20 @@ fn verify_parity_case(
         let ArrayValue::Complex32(ref_data) = ref_res.corrected_data else {
             unreachable!()
         };
-        assert_eq!(
-            fast_data,
-            ref_data.as_slice_memory_order().unwrap(),
-            "data mismatch mode={mode:?} has_ws={has_ws} has_sigma_ws={has_sigma_ws} row={}",
-            row.row_index
-        );
+        let expected = ref_data.as_slice_memory_order().unwrap();
+        assert_eq!(fast_data.len(), expected.len());
+        for (i, (&a, &b)) in fast_data.iter().zip(expected).enumerate() {
+            let ok = if sky_tsys {
+                (a - b).norm() <= 1e-6 * b.norm().max(1.0)
+            } else {
+                a == b
+            };
+            assert!(
+                ok,
+                "data[{i}] mismatch corr={corr_types:?} mode={mode:?} has_ws={has_ws} has_sigma_ws={has_sigma_ws} row={}: {a} vs {b}",
+                row.row_index
+            );
+        }
         assert_eq!(nf, ref_res.newly_flagged_samples);
         assert_eq!(full, ref_res.row_became_fully_flagged);
         if let Some(ref_flags) = ref_res.updated_flags {
@@ -488,20 +522,31 @@ fn verify_parity_case(
         } else if mode.writes_flags() {
             assert_eq!(fast_flags.as_deref().unwrap(), flags_vec.as_slice());
         }
-        let ArrayValue::Float32(ref_w) = ref_res.updated_weight.unwrap() else {
-            unreachable!()
-        };
-        assert_eq!(fast_w, ref_w.as_slice_memory_order().unwrap());
-        if has_ws {
-            let ArrayValue::Float32(ref_ws) = ref_res.updated_weight_spectrum.unwrap() else {
-                unreachable!()
+        let check_weights = |name: &str, actual: &[f32], expected: Option<ArrayValue>| {
+            let Some(ArrayValue::Float32(values)) = expected else {
+                panic!("missing {name} values")
             };
-            assert_eq!(
-                fast_ws.as_deref().unwrap(),
-                ref_ws.as_slice_memory_order().unwrap()
-            );
+            let values = values.as_slice_memory_order().unwrap();
+            assert_eq!(actual.len(), values.len(), "{name}");
+            for (i, (&a, &b)) in actual.iter().zip(values).enumerate() {
+                let ok = if sky_tsys {
+                    (a - b).abs() <= 1e-6 * b.abs().max(1.0)
+                } else {
+                    a == b
+                };
+                assert!(
+                    ok,
+                    "{name}[{i}] mismatch corr={corr_types:?} has_ws={has_ws} has_sigma_ws={has_sigma_ws} row={}: {a} vs {b}",
+                    row.row_index
+                );
+            }
+        };
+        check_weights("WEIGHT", &fast_w, ref_res.updated_weight);
+        if let Some(ws) = fast_ws {
+            check_weights("WEIGHT_SPECTRUM", &ws, ref_res.updated_weight_spectrum);
         }
     }
+    chunk
 }
 
 #[test]
@@ -537,9 +582,101 @@ fn complex_solution_into_gain_grid_emits_fortran_layout_with_exact_parity() {
     }
 }
 
+fn complex_bits(value: Complex32) -> [u32; 2] {
+    [value.re.to_bits(), value.im.to_bits()]
+}
+
+enum GainComparison {
+    Bitwise,
+    Nrms(f64),
+}
+
+fn check_gain_pairs(
+    pairs: &[FastGainPair],
+    freqs: &[f64],
+    corr_types: &[i32],
+    sample: impl Fn(usize) -> (Complex32, bool),
+    comparison: GainComparison,
+) {
+    let (n_corr, n_chan) = (corr_types.len(), freqs.len());
+    for forward in [false, true] {
+        let (mut data, mut flags): (Vec<_>, Vec<_>) = (0..n_corr * n_chan).map(&sample).unzip();
+        // C order forces the reference implementation off the packed path.
+        let shape = IxDyn(&[n_corr, n_chan]);
+        let mut reference =
+            ArrayD::from_shape_fn(shape.clone(), |idx| data[idx[1] * n_corr + idx[0]]);
+        let mut ref_flags = ArrayD::from_shape_fn(shape, |idx| flags[idx[1] * n_corr + idx[0]]);
+        assert_ne!(reference.strides()[0], 1);
+        let mut ref_count = 0;
+        apply_complex_gain_pairs_fast(
+            pairs,
+            forward,
+            &mut ApplyBuffer {
+                data_desc_id: 0,
+                correlation_types: corr_types,
+                data_channels: DataChannelGrid::all(freqs),
+                corrected: &mut reference,
+                flags: &mut ref_flags,
+                propagate_flags: true,
+                newly_flagged_samples: &mut ref_count,
+            },
+        )
+        .unwrap();
+        let packed = if forward {
+            apply_complex_gain_pairs_fast_fortran::<true>
+        } else {
+            apply_complex_gain_pairs_fast_fortran::<false>
+        };
+        let mut count = 0;
+        packed(
+            pairs,
+            0,
+            corr_types,
+            DataChannelGrid::all(freqs),
+            n_corr,
+            n_chan,
+            &mut data,
+            Some(&mut flags),
+            &mut count,
+        )
+        .unwrap();
+        assert_eq!(count, ref_count);
+        assert!(data.iter().enumerate().any(|(i, &v)| v != sample(i).0));
+        let (mut err_sq, mut ref_sq) = (0.0_f64, 0.0_f64);
+        for ch in 0..n_chan {
+            for c in 0..n_corr {
+                let off = ch * n_corr + c;
+                let (a, b) = (data[off], reference[[c, ch]]);
+                assert_eq!(
+                    flags[off],
+                    ref_flags[[c, ch]],
+                    "flag corr={c} ch={ch} forward={forward}"
+                );
+                match comparison {
+                    GainComparison::Bitwise => assert_eq!(
+                        complex_bits(a),
+                        complex_bits(b),
+                        "corr={c} ch={ch} forward={forward}"
+                    ),
+                    GainComparison::Nrms(_) => {
+                        err_sq += f64::from((a - b).norm_sqr());
+                        ref_sq += f64::from(b.norm_sqr());
+                    }
+                }
+            }
+        }
+        if let GainComparison::Nrms(limit) = comparison {
+            let nrms = (err_sq / ref_sq.max(1e-30)).sqrt();
+            assert!(
+                nrms <= limit,
+                "n_corr={n_corr} forward={forward} nrms={nrms}"
+            );
+        }
+    }
+}
+
 #[test]
 fn gain_pairs_channel_major_matches_generic_path_bitwise() {
-    let n_corr = 4;
     let n_chan = 16;
     let corr_types = [5, 6, 7, 8];
     let freqs: Vec<f64> = (0..n_chan).map(|c| 1.0e9 + c as f64 * 1.0e6).collect();
@@ -564,92 +701,26 @@ fn gain_pairs_channel_major_matches_generic_path_bitwise() {
         })),
         make_gain_grid(2, 1, 1.4, false),
     );
-    let mut many_pairs = vec![
-        FastGainPair::Complex(
-            make_gain_grid(2, 1, 1.3, false),
-            make_gain_grid(2, 1, 1.7, false),
-        ),
-        flagged_scalar_pair,
-        zero_scalar_pair,
-    ];
+    let mut many_pairs = vec![scalar_pair, flagged_scalar_pair, zero_scalar_pair];
     for k in 0..10 {
         many_pairs.push(FastGainPair::Complex(
             make_gain_grid(2, n_chan, 1.0 + 0.05 * k as f32, k == 3),
             make_gain_grid(2, n_chan, 1.2 + 0.03 * k as f32, k == 7),
         ));
     }
-    for pairs in [vec![scalar_pair], many_pairs] {
-        for forward in [false, true] {
-            let data_vec: Vec<Complex32> = (0..n_corr * n_chan)
-                .map(|i| Complex32::new(0.5 + i as f32 * 0.3, -1.2 + i as f32 * 0.17))
-                .collect();
-            let flags_vec: Vec<bool> = (0..n_corr * n_chan).map(|i| i % 9 == 0).collect();
-
-            // Non-Fortran (C-order) forces the generic path.
-            let mut gen_data = ArrayD::from_elem(IxDyn(&[n_corr, n_chan]), Complex32::ZERO);
-            let mut gen_flags = ArrayD::from_elem(IxDyn(&[n_corr, n_chan]), false);
-            for ch in 0..n_chan {
-                for c in 0..n_corr {
-                    gen_data[[c, ch]] = data_vec[ch * n_corr + c];
-                    gen_flags[[c, ch]] = flags_vec[ch * n_corr + c];
-                }
-            }
-            let mut gen_nf = 0usize;
-            apply_complex_gain_pairs_fast(
-                &pairs,
-                forward,
-                &mut ApplyBuffer {
-                    data_desc_id: 0,
-                    correlation_types: &corr_types,
-                    data_channels: DataChannelGrid::all(&freqs),
-                    corrected: &mut gen_data,
-                    flags: &mut gen_flags,
-                    propagate_flags: true,
-                    newly_flagged_samples: &mut gen_nf,
-                },
-            )
-            .unwrap();
-
-            let mut fast_data = data_vec;
-            let mut fast_flags = flags_vec;
-            let mut fast_nf = 0usize;
-            if forward {
-                apply_complex_gain_pairs_fast_fortran::<true>(
-                    &pairs,
-                    0,
-                    &corr_types,
-                    DataChannelGrid::all(&freqs),
-                    n_corr,
-                    n_chan,
-                    &mut fast_data,
-                    Some(&mut fast_flags),
-                    &mut fast_nf,
+    for pairs in [&many_pairs[..1], &many_pairs[..]] {
+        check_gain_pairs(
+            pairs,
+            &freqs,
+            &corr_types,
+            |i| {
+                (
+                    Complex32::new(0.5 + i as f32 * 0.3, -1.2 + i as f32 * 0.17),
+                    i % 9 == 0,
                 )
-                .unwrap();
-            } else {
-                apply_complex_gain_pairs_fast_fortran::<false>(
-                    &pairs,
-                    0,
-                    &corr_types,
-                    DataChannelGrid::all(&freqs),
-                    n_corr,
-                    n_chan,
-                    &mut fast_data,
-                    Some(&mut fast_flags),
-                    &mut fast_nf,
-                )
-                .unwrap();
-            }
-            assert_eq!(fast_nf, gen_nf);
-            for ch in 0..n_chan {
-                for c in 0..n_corr {
-                    let off = ch * n_corr + c;
-                    assert_eq!(fast_data[off].re.to_bits(), gen_data[[c, ch]].re.to_bits());
-                    assert_eq!(fast_data[off].im.to_bits(), gen_data[[c, ch]].im.to_bits());
-                    assert_eq!(fast_flags[off], gen_flags[[c, ch]]);
-                }
-            }
-        }
+            },
+            GainComparison::Bitwise,
+        );
     }
 }
 
@@ -1035,41 +1106,24 @@ fn packed_df_posang_ionosphere_forward_prior_matches_reference() {
 #[test]
 fn parang_slice_and_corrupt_slice_match_array_path_bitwise() {
     for corrs in [&[5, 6, 7, 8][..], &[9, 10, 11, 12][..]] {
-        let vals: Vec<Complex32> = (0..16)
-            .map(|i| Complex32::new(0.7 + i as f32 * 0.2, -0.3 + i as f32 * 0.15))
-            .collect();
-        let mut arr_apply = ArrayD::from_shape_vec(IxDyn(&[4, 4]), vals.clone()).unwrap();
-        let mut arr_corrupt = arr_apply.clone();
-        let mut slice_apply = vec![Complex32::ZERO; 16];
-        let mut slice_corrupt = vec![Complex32::ZERO; 16];
-        for ch in 0..4 {
-            for c in 0..4 {
-                slice_apply[ch * 4 + c] = arr_apply[[c, ch]];
-                slice_corrupt[ch * 4 + c] = arr_corrupt[[c, ch]];
+        for forward in [false, true] {
+            let mut array = ArrayD::from_shape_fn(IxDyn(&[4, 4]), |idx| {
+                let i = (idx[0] * 4 + idx[1]) as f32;
+                Complex32::new(0.7 + i * 0.2, -0.3 + i * 0.15)
+            });
+            let mut packed: Vec<_> = array.t().iter().copied().collect();
+            if forward {
+                parang::corrupt(0, corrs, 0.37, -0.61, &mut array).unwrap();
+                parang::corrupt_slice(0, corrs, 0.37, -0.61, &mut packed).unwrap();
+            } else {
+                parang::apply(0, corrs, 0.37, -0.61, &mut array).unwrap();
+                parang::apply_slice(0, corrs, 0.37, -0.61, &mut packed).unwrap();
             }
-        }
-        parang::apply(0, corrs, 0.37, -0.61, &mut arr_apply).unwrap();
-        parang::apply_slice(0, corrs, 0.37, -0.61, &mut slice_apply).unwrap();
-        parang::corrupt(0, corrs, 0.37, -0.61, &mut arr_corrupt).unwrap();
-        parang::corrupt_slice(0, corrs, 0.37, -0.61, &mut slice_corrupt).unwrap();
-        for ch in 0..4 {
-            for c in 0..4 {
-                let off = ch * 4 + c;
+            for (i, (a, &b)) in packed.into_iter().zip(array.t()).enumerate() {
                 assert_eq!(
-                    slice_apply[off].re.to_bits(),
-                    arr_apply[[c, ch]].re.to_bits()
-                );
-                assert_eq!(
-                    slice_apply[off].im.to_bits(),
-                    arr_apply[[c, ch]].im.to_bits()
-                );
-                assert_eq!(
-                    slice_corrupt[off].re.to_bits(),
-                    arr_corrupt[[c, ch]].re.to_bits()
-                );
-                assert_eq!(
-                    slice_corrupt[off].im.to_bits(),
-                    arr_corrupt[[c, ch]].im.to_bits()
+                    complex_bits(a),
+                    complex_bits(b),
+                    "corrs={corrs:?} forward={forward} packed index={i}"
                 );
             }
         }
@@ -1118,84 +1172,18 @@ fn fused_multi_table_quad_and_dual_channel_gains_match_generic_path() {
         make_custom(vals2, flags2),
     ));
 
-    for corr_types in [vec![5_i32, 6, 7, 8], vec![5_i32, 8]] {
-        let n_corr = corr_types.len();
-        for forward in [false, true] {
-            let data_vec: Vec<Complex32> = (0..n_corr * n_chan)
-                .map(|i| Complex32::new(0.4 + i as f32 * 0.21, -0.8 + i as f32 * 0.13))
-                .collect();
-            let flags_vec: Vec<bool> = (0..n_corr * n_chan).map(|i| i % 11 == 0).collect();
-
-            let mut gen_data = ArrayD::from_elem(IxDyn(&[n_corr, n_chan]), Complex32::ZERO);
-            let mut gen_flags = ArrayD::from_elem(IxDyn(&[n_corr, n_chan]), false);
-            for ch in 0..n_chan {
-                for c in 0..n_corr {
-                    gen_data[[c, ch]] = data_vec[ch * n_corr + c];
-                    gen_flags[[c, ch]] = flags_vec[ch * n_corr + c];
-                }
-            }
-            let mut gen_nf = 0usize;
-            apply_complex_gain_pairs_fast(
-                &pairs,
-                forward,
-                &mut ApplyBuffer {
-                    data_desc_id: 0,
-                    correlation_types: &corr_types,
-                    data_channels: DataChannelGrid::all(&freqs),
-                    corrected: &mut gen_data,
-                    flags: &mut gen_flags,
-                    propagate_flags: true,
-                    newly_flagged_samples: &mut gen_nf,
-                },
-            )
-            .unwrap();
-
-            let mut fast_data = data_vec;
-            let mut fast_flags = flags_vec;
-            let mut fast_nf = 0usize;
-            if forward {
-                apply_complex_gain_pairs_fast_fortran::<true>(
-                    &pairs,
-                    0,
-                    &corr_types,
-                    DataChannelGrid::all(&freqs),
-                    n_corr,
-                    n_chan,
-                    &mut fast_data,
-                    Some(&mut fast_flags),
-                    &mut fast_nf,
+    for corr_types in [&[5, 6, 7, 8][..], &[5, 8][..]] {
+        check_gain_pairs(
+            &pairs,
+            &freqs,
+            corr_types,
+            |i| {
+                (
+                    Complex32::new(0.4 + i as f32 * 0.21, -0.8 + i as f32 * 0.13),
+                    i % 11 == 0,
                 )
-                .unwrap();
-            } else {
-                apply_complex_gain_pairs_fast_fortran::<false>(
-                    &pairs,
-                    0,
-                    &corr_types,
-                    DataChannelGrid::all(&freqs),
-                    n_corr,
-                    n_chan,
-                    &mut fast_data,
-                    Some(&mut fast_flags),
-                    &mut fast_nf,
-                )
-                .unwrap();
-            }
-            assert_eq!(fast_nf, gen_nf);
-            let (mut err_sq, mut ref_sq) = (0.0_f64, 0.0_f64);
-            for ch in 0..n_chan {
-                for c in 0..n_corr {
-                    let off = ch * n_corr + c;
-                    assert_eq!(fast_flags[off], gen_flags[[c, ch]]);
-                    let d = fast_data[off] - gen_data[[c, ch]];
-                    err_sq += f64::from(d.norm_sqr());
-                    ref_sq += f64::from(gen_data[[c, ch]].norm_sqr());
-                }
-            }
-            let nrms = (err_sq / ref_sq.max(1e-30)).sqrt();
-            assert!(
-                nrms <= 1e-6,
-                "n_corr={n_corr} forward={forward} nrms={nrms}"
-            );
-        }
+            },
+            GainComparison::Nrms(1e-6),
+        );
     }
 }

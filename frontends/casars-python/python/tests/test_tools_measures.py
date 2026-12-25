@@ -37,15 +37,6 @@ from _casa_tools import (
 LOGGER = "casars.tools.measures"
 CASA = casa_signatures("measures")
 
-IMPLEMENTED = {
-    "asbaseline", "baseline", "earthmagnetic", "expand", "touvw", "uvw",
-    "doppler", "radialvelocity", "todoppler", "tofrequency", "toradialvelocity", "torestfrequency",
-    "addxvalue", "cometangdiam", "cometdist", "cometname", "comettopo", "comettype", "direction", "dirshow", "doframe", "done", "epoch", "framecomet", "framenow", "frequency", "getoffset", "getref",
-    "gettype", "getvalue", "ismeasure", "linelist", "listcodes", "measure", "observatory", "obslist",
-    "posangle", "position", "rise", "riseset", "separation", "shift", "show", "showframe", "source", "sourcelist", "spectralline", "type",
-}
-NOT_YET_IMPLEMENTED = set(CASA["methods"]) - IMPLEMENTED
-
 
 def q(value: float, unit: str) -> dict[str, Any]:
     return {"unit": unit, "value": value}
@@ -110,7 +101,7 @@ def test_the_bundle_describes_the_class() -> None:
     assert_bundle_describes(
         measures,
         "measures",
-        {"implemented": IMPLEMENTED, "not_yet_implemented": NOT_YET_IMPLEMENTED},
+        {"implemented": set(CASA["methods"])},
     )
 
 

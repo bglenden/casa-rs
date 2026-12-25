@@ -2,20 +2,9 @@
 #![cfg(feature = "cpp-interop-tests")]
 
 use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
-use casa_tables::{ColumnOptions, ColumnSchema, TableSchema};
+use casa_tables::{ColumnOptions, ColumnSchema, DataManagerKind, TableSchema};
 use casa_test_support::CppTableFixture;
-use casa_test_support::table_interop::{ManagerKind, TableFixture, run_full_cross_matrix};
-
-fn assert_matrix_results(results: &[casa_test_support::table_interop::MatrixCellResult]) {
-    for result in results {
-        assert!(
-            result.passed,
-            "[StManAipsIO undefined] {}: {}",
-            result.label,
-            result.error.as_deref().unwrap_or("unknown error")
-        );
-    }
-}
+use casa_test_support::table_interop::TableFixture;
 
 /// Keep undefined-scalar cross-matrix coverage in its own integration binary.
 ///
@@ -74,6 +63,5 @@ fn undefined_scalars_fixture() -> TableFixture {
 
 #[test]
 fn undefined_scalars_cross_matrix() {
-    let fixture = undefined_scalars_fixture();
-    assert_matrix_results(&run_full_cross_matrix(&fixture, ManagerKind::StManAipsIO));
+    undefined_scalars_fixture().check_default_order(DataManagerKind::StManAipsIO);
 }

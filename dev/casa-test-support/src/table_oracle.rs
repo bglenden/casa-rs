@@ -9,10 +9,6 @@ use crate::{
     DeepCopyBenchResult, SetAlgebraBenchResult, SsmStatistics,
 };
 
-macro_rules! table_operation {
-    ($operation:expr, $body:block) => {{ oracle_operation!($operation, $body) }};
-}
-
 /// Stable Rust-facing domain facade.
 pub struct TableOracle;
 
@@ -20,7 +16,7 @@ pub struct TableOracle;
 impl TableOracle {
     /// Attempt casacore's table-aware deletion, including the in-use check.
     pub fn delete(path: &std::path::Path) -> Result<(), OracleError> {
-        table_operation!("table.delete", { cpp_delete_table(path) })
+        oracle_operation!("table.delete", { cpp_delete_table(path) })
     }
 
     /// Read the bound manager's actual name from casacore's column descriptor.
@@ -28,33 +24,25 @@ impl TableOracle {
         path: &std::path::Path,
         column: &str,
     ) -> Result<String, OracleError> {
-        table_operation!("table.column_manager_name", {
+        oracle_operation!("table.column_manager_name", {
             cpp_column_manager_name(path, column)
         })
     }
-    #[allow(clippy::too_many_arguments)]
     pub fn table_write(
         fixture: CppTableFixture,
         path: &std::path::Path,
     ) -> Result<(), OracleError> {
-        table_operation!("table.table_write", {
-            cpp_table_write_unlocked(fixture, path).map_err(|message| OracleError::CppFailure {
-                operation: "table.table_write",
-                message,
-            })
+        oracle_operation!("table.table_write", cpp {
+            cpp_table_write_unlocked(fixture, path)
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn table_verify(
         fixture: CppTableFixture,
         path: &std::path::Path,
     ) -> Result<(), OracleError> {
-        table_operation!("table.table_verify", {
-            cpp_table_verify_unlocked(fixture, path).map_err(|message| OracleError::CppFailure {
-                operation: "table.table_verify",
-                message,
-            })
+        oracle_operation!("table.table_verify", cpp {
+            cpp_table_verify_unlocked(fixture, path)
         })
     }
 
@@ -66,13 +54,8 @@ impl TableOracle {
         column: Option<&str>,
         keyword: &str,
     ) -> Result<String, OracleError> {
-        table_operation!("table.keyword_table_name", {
-            cpp_keyword_table_name(path, column, keyword).map_err(|message| {
-                OracleError::CppFailure {
-                    operation: "table.keyword_table_name",
-                    message,
-                }
-            })
+        oracle_operation!("table.keyword_table_name", cpp {
+            cpp_keyword_table_name(path, column, keyword)
         })
     }
 
@@ -84,11 +67,8 @@ impl TableOracle {
         path: &std::path::Path,
         keyword: &str,
     ) -> Result<(Vec<usize>, Vec<f64>), OracleError> {
-        table_operation!("table.keyword_double_array", {
-            cpp_keyword_double_array(path, keyword).map_err(|message| OracleError::CppFailure {
-                operation: "table.keyword_double_array",
-                message,
-            })
+        oracle_operation!("table.keyword_double_array", cpp {
+            cpp_keyword_double_array(path, keyword)
         })
     }
 
@@ -99,13 +79,8 @@ impl TableOracle {
         path: &std::path::Path,
         big_endian: bool,
     ) -> Result<(), OracleError> {
-        table_operation!("table.write_ssm_long_strings_by_column", {
-            cpp_write_ssm_long_strings_by_column(path, big_endian).map_err(|message| {
-                OracleError::CppFailure {
-                    operation: "table.write_ssm_long_strings_by_column",
-                    message,
-                }
-            })
+        oracle_operation!("table.write_ssm_long_strings_by_column", cpp {
+            cpp_write_ssm_long_strings_by_column(path, big_endian)
         })
     }
 
@@ -116,29 +91,23 @@ impl TableOracle {
     /// of a 50,000-byte `NAME`, `FIXED` `p`, `q`, `r` and `VARIABLE` `s`.
     /// Then it reopens the table and checks every cell there.
     pub fn update_ssm_long_strings(path: &std::path::Path) -> Result<(), OracleError> {
-        table_operation!("table.update_ssm_long_strings", {
-            cpp_update_ssm_long_strings(path, false).map_err(|message| OracleError::CppFailure {
-                operation: "table.update_ssm_long_strings",
-                message,
-            })
+        oracle_operation!("table.update_ssm_long_strings", cpp {
+            cpp_update_ssm_long_strings(path, false)
         })
     }
 
     /// Append a copy of the last row after [`Self::update_ssm_long_strings`].
     /// C++ casacore reopens the table and checks every cell again.
     pub fn rewrite_ssm_long_strings_index(path: &std::path::Path) -> Result<(), OracleError> {
-        table_operation!("table.rewrite_ssm_long_strings_index", {
-            cpp_update_ssm_long_strings(path, true).map_err(|message| OracleError::CppFailure {
-                operation: "table.rewrite_ssm_long_strings_index",
-                message,
-            })
+        oracle_operation!("table.rewrite_ssm_long_strings_index", cpp {
+            cpp_update_ssm_long_strings(path, true)
         })
     }
 
     /// Append to the 1 KiB StandardStMan index fixture through C++ casacore.
     /// Reopen it and check the string and fixed-array cells of every row.
     pub fn append_ssm_index_rows(path: &std::path::Path, count: u32) -> Result<(), OracleError> {
-        table_operation!("table.append_ssm_index_rows", {
+        oracle_operation!("table.append_ssm_index_rows", {
             cpp_append_ssm_index_rows(path, count)
         })
     }
@@ -146,11 +115,8 @@ impl TableOracle {
     /// C++ casacore's account of the StandardStMan holding column `NAME` of
     /// the table at `path` (`ROStandardStManAccessor::showBaseStatistics`).
     pub fn ssm_statistics(path: &std::path::Path) -> Result<SsmStatistics, OracleError> {
-        table_operation!("table.ssm_statistics", {
-            cpp_ssm_statistics(path).map_err(|message| OracleError::CppFailure {
-                operation: "table.ssm_statistics",
-                message,
-            })
+        oracle_operation!("table.ssm_statistics", cpp {
+            cpp_ssm_statistics(path)
         })
     }
 
@@ -162,106 +128,71 @@ impl TableOracle {
     /// `table.lock`, so this fails when that data does not describe the
     /// table on disk (column count, or one counter per data manager).
     pub fn lock_read_relock(path: &std::path::Path) -> Result<(u64, u32), OracleError> {
-        table_operation!("table.lock_read_relock", {
-            cpp_lock_read_relock(path).map_err(|message| OracleError::CppFailure {
-                operation: "table.lock_read_relock",
-                message,
-            })
+        oracle_operation!("table.lock_read_relock", cpp {
+            cpp_lock_read_relock(path)
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn columns_index_time_lookups(
         path: &std::path::Path,
         key_value: i32,
         nqueries: u64,
     ) -> Result<(u64, u64), OracleError> {
-        table_operation!("table.columns_index_time_lookups", {
-            cpp_columns_index_time_lookups(path, key_value, nqueries).map_err(|message| {
-                OracleError::CppFailure {
-                    operation: "table.columns_index_time_lookups",
-                    message,
-                }
-            })
+        oracle_operation!("table.columns_index_time_lookups", cpp {
+            cpp_columns_index_time_lookups(path, key_value, nqueries)
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn vararray_bench(
         path: &std::path::Path,
         nrows: u64,
     ) -> Result<(u64, u64, u64), OracleError> {
-        table_operation!("table.vararray_bench", {
-            cpp_vararray_bench(path, nrows).map_err(|message| OracleError::CppFailure {
-                operation: "table.vararray_bench",
-                message,
-            })
+        oracle_operation!("table.vararray_bench", cpp {
+            cpp_vararray_bench(path, nrows)
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn set_algebra_bench(
         path: &std::path::Path,
         nrows: u64,
         split_a: u64,
         split_b: u64,
     ) -> Result<SetAlgebraBenchResult, OracleError> {
-        table_operation!("table.set_algebra_bench", {
-            cpp_set_algebra_bench(path, nrows, split_a, split_b).map_err(|message| {
-                OracleError::CppFailure {
-                    operation: "table.set_algebra_bench",
-                    message,
-                }
-            })
+        oracle_operation!("table.set_algebra_bench", cpp {
+            cpp_set_algebra_bench(path, nrows, split_a, split_b)
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn copy_rows_bench(dir: &std::path::Path, nrows: u64) -> Result<u64, OracleError> {
-        table_operation!("table.copy_rows_bench", {
-            cpp_copy_rows_bench(dir, nrows).map_err(|message| OracleError::CppFailure {
-                operation: "table.copy_rows_bench",
-                message,
-            })
+        oracle_operation!("table.copy_rows_bench", cpp {
+            cpp_copy_rows_bench(dir, nrows)
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn cell_slice_bench(
         path: &std::path::Path,
         params: &CellSliceBenchParams,
     ) -> Result<CellSliceBenchResult, OracleError> {
-        table_operation!("table.cell_slice_bench", {
-            cpp_cell_slice_bench(path, params).map_err(|message| OracleError::CppFailure {
-                operation: "table.cell_slice_bench",
-                message,
-            })
+        oracle_operation!("table.cell_slice_bench", cpp {
+            cpp_cell_slice_bench(path, params)
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn bulk_scalar_io_bench(
         path: &std::path::Path,
         nrows: u64,
     ) -> Result<BulkScalarIoBenchResult, OracleError> {
-        table_operation!("table.bulk_scalar_io_bench", {
-            cpp_bulk_scalar_io_bench(path, nrows).map_err(|message| OracleError::CppFailure {
-                operation: "table.bulk_scalar_io_bench",
-                message,
-            })
+        oracle_operation!("table.bulk_scalar_io_bench", cpp {
+            cpp_bulk_scalar_io_bench(path, nrows)
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn deep_copy_bench(
         dir: &std::path::Path,
         nrows: u64,
     ) -> Result<DeepCopyBenchResult, OracleError> {
-        table_operation!("table.deep_copy_bench", {
-            cpp_deep_copy_bench(dir, nrows).map_err(|message| OracleError::CppFailure {
-                operation: "table.deep_copy_bench",
-                message,
-            })
+        oracle_operation!("table.deep_copy_bench", cpp {
+            cpp_deep_copy_bench(dir, nrows)
         })
     }
 }
@@ -305,14 +236,10 @@ impl HeldCppTableReader {
     }
 
     fn open_impl(path: &std::path::Path, rows_to_keep: Option<u64>) -> Result<Self, OracleError> {
-        table_operation!("table.held_reader_open", {
+        oracle_operation!("table.held_reader_open", cpp {
             cpp_held_reader_open(path, rows_to_keep)
                 .map(|handle| Self {
                     handle: Some(handle),
-                })
-                .map_err(|message| OracleError::CppFailure {
-                    operation: "table.held_reader_open",
-                    message,
                 })
         })
     }
@@ -334,7 +261,7 @@ impl HeldCppTableReader {
         keyword: Option<&str>,
         operation: &'static str,
     ) -> Result<i32, OracleError> {
-        table_operation!(operation, {
+        oracle_operation!(operation, {
             let handle = self.handle.as_mut().expect("an open reader");
             cpp_held_reader_read_int(handle, keyword, operation)
         })

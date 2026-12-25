@@ -31,17 +31,6 @@ from _casa_tools import (
 
 CASA = casa_signatures("quanta")
 
-IMPLEMENTED = {
-    'abs', 'acos', 'add', 'angle', 'asin', 'atan', 'atan2', 'canon',
-    'canonical', 'ceil', 'check', 'checkfreq', 'compare', 'constants', 'convert',
-    'convertdop', 'convertfreq', 'cos',
-    'define', 'div', 'done', 'exp', 'fits', 'floor', 'formxxx', 'getformat', 'getunit', 'getvalue', 'setformat',
-    'isangle', 'isquantity', 'log', 'log10', 'map', 'maprec', 'mul', 'neg', 'norm', 'pow', 'quantity',
-    'sin', 'splitdate', 'sqrt', 'sub', 'tan', 'time', 'toangle', 'tos',
-    'totime', 'type', 'unit', 'eq', 'ne', 'lt', 'le', 'gt', 'ge',
-}
-NOT_YET_IMPLEMENTED = set(CASA["methods"]) - IMPLEMENTED
-
 
 def test_constants_match_casa() -> None:
     fixture = json.loads((Path(__file__).parent / "data" / "casa_quanta_constants.json").read_text())
@@ -205,7 +194,7 @@ def test_signatures_match_a_live_casa_when_one_is_importable() -> None:
 
 def test_the_bundle_describes_the_class() -> None:
     assert_bundle_describes(
-        quanta, "quanta", {"implemented": IMPLEMENTED, "not_yet_implemented": NOT_YET_IMPLEMENTED}
+        quanta, "quanta", {"implemented": set(CASA["methods"])}
     )
 
 
@@ -379,7 +368,6 @@ def test_casa_exceptions_raise_runtime_error(call: Any, message: str) -> None:
 
 
 def test_map_and_maprec_match_casa() -> None:
-    assert not NOT_YET_IMPLEMENTED
     fixture = Path(__file__).parent / "data" / "casa_quanta_map.json"
     qa = quanta()
     for method in (qa.map, qa.maprec):

@@ -1,92 +1,43 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Installed CASA 6.7.6.14 iterbotsink signatures.
 use crate::tools::surface::{
-    CasaDefault as D, Kind as K, Method, Returns as R, Status as S, ToolSurface, method, param,
+    Argument::{Bool, EmptyRecord, Int},
+    Method, Returns as R, Status, ToolSurface, method,
 };
 
 const METHODS: &[Method] = &[
-    Method {
-        mutating: true,
-        ..method(
-            "changestopflag",
-            &[param("stopflag", K::Bool, D::Bool(false))],
-            R::Bool,
-            S::Implemented,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "cleanComplete",
-            &[
-                param("lastcyclecheck", K::Bool, D::Bool(false)),
-                param("reachedMajorLimit", K::Bool, D::Bool(false)),
-            ],
-            R::Int,
-            S::Implemented,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method("done", &[], R::Bool, S::Implemented)
-    },
-    Method {
-        mutating: true,
-        ..method("endmajorcycle", &[], R::Bool, S::Implemented)
-    },
-    Method {
-        mutating: true,
-        ..method("getiterationdetails", &[], R::Record, S::Implemented)
-    },
-    Method {
-        mutating: true,
-        ..method("getiterationsummary", &[], R::Record, S::Implemented)
-    },
-    Method {
-        mutating: true,
-        ..method("getminorcyclecontrols", &[], R::Record, S::Implemented)
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "mergeexecrecord",
-            &[
-                param("execrecord", K::Record, D::EmptyRecord),
-                param("immod", K::Int, D::Int(0)),
-            ],
-            R::Bool,
-            S::Implemented,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "mergeinitrecord",
-            &[
-                param("initrecord", K::Record, D::EmptyRecord),
-                param("immod", K::Int, D::Int(0)),
-            ],
-            R::Bool,
-            S::Implemented,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method("pauseforinteraction", &[], R::Record, S::Partial)
-    },
-    Method {
-        mutating: true,
-        ..method("resetminorcycleinfo", &[], R::Bool, S::Implemented)
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "setupiteration",
-            &[param("iterpars", K::Record, D::EmptyRecord)],
-            R::Record,
-            S::Implemented,
-        )
-    },
+    method("changestopflag", &[("stopflag", Bool(false))], R::Bool).mutating(),
+    method(
+        "cleanComplete",
+        &[
+            ("lastcyclecheck", Bool(false)),
+            ("reachedMajorLimit", Bool(false)),
+        ],
+        R::Int,
+    )
+    .mutating(),
+    method("done", &[], R::Bool).mutating(),
+    method("endmajorcycle", &[], R::Bool).mutating(),
+    method("getiterationdetails", &[], R::Record).mutating(),
+    method("getiterationsummary", &[], R::Record).mutating(),
+    method("getminorcyclecontrols", &[], R::Record).mutating(),
+    method(
+        "mergeexecrecord",
+        &[("execrecord", EmptyRecord), ("immod", Int(0))],
+        R::Bool,
+    )
+    .mutating(),
+    method(
+        "mergeinitrecord",
+        &[("initrecord", EmptyRecord), ("immod", Int(0))],
+        R::Bool,
+    )
+    .mutating(),
+    method("pauseforinteraction", &[], R::Record)
+        .status(Status::Partial)
+        .mutating(),
+    method("resetminorcycleinfo", &[], R::Bool).mutating(),
+    method("setupiteration", &[("iterpars", EmptyRecord)], R::Record).mutating(),
 ];
 
 pub(crate) const SURFACE: ToolSurface = ToolSurface {

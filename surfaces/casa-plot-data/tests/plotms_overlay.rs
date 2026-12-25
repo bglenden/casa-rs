@@ -11,11 +11,11 @@ use casa_plot_data::msexplore::{
     MsAxis, MsColorAxis, MsDataColumn, MsExploreSpec, MsPageExportRange, MsPlotPreset, MsPlotSpec,
     PlotMsColumnSelection, build_uncalibrated_plotms_figure,
 };
-use casa_plot_data::plot_document::{
+use casa_plot_data::plot_document::plotms_visibility_document;
+use casa_plot_data::{
     OverlayAxisRange, OverlayDocumentSlot, PlotDocument, PlotLayerData, PlotOverlayError,
     PlotOverlaySession, PlotPayloadStrategy, PlotPayloadWriter, append_payload_file,
-    compose_overlay_document, parse_overlay_layer_id, plotms_visibility_document,
-    rebase_binary_arrays,
+    compose_overlay_document, parse_overlay_layer_id, rebase_binary_arrays,
 };
 use casa_tables::{Table, TableOptions};
 use ms_plots_support::unpack_fixture_ms;

@@ -1,19 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Provider contract and shared parameter helpers for Wave 2 MS/flagging tasks.
 
-use casa_contracts::{
-    CasaValue, DefaultSpec, ParameterValue, ProviderCliMachineActions, ProviderCliProjection,
-    ProviderProjectionMetadata, ProviderProtocolDescriptor, ProviderSurfaceKind,
-    TaskOperationDescriptor, TaskProviderContract, TaskProviderSchemas, TaskSemanticContract,
-    builtin_surface_bundle, casacore_value_to_casa, merged_components,
-};
+use crate::ms::history;
+use crate::provider;
+use casa_contracts::{CasaValue, ParameterValue, TaskProviderContract, casacore_value_to_casa};
 use casa_core::Value;
 use casa_ms::MsError;
 use casa_mstransform::TransformTaskHistory;
-use schemars::{JsonSchema, schema_for};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
 /// Catalog-named task parameters carried as a JSON map.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -122,93 +119,13 @@ pub const MS_WAVE2_TASK_PROTOCOL_NAME: &str = "casa_ms_wave2_task";
 /// Stable protocol version advertised by Wave 2 MeasurementSet task binaries.
 pub const MS_WAVE2_TASK_PROTOCOL_VERSION: u32 = 1;
 
-pub(crate) const MS_WAVE2_TASK_SURFACES: [&str; 20] = [
-    "uvcontsub",
-    "phaseshift",
-    "fixvis",
-    "fixplanets",
-    "cvel2",
-    "conjugatevis",
-    "visstat",
-    "vishead",
-    "listvis",
-    "listhistory",
-    "flagcmd",
-    "defintent",
-    "asdmsummary",
-    "listsdm",
-    "plotants",
-    "importuvfits",
-    "importfitsidi",
-    "listfits",
-    "msuvbin",
-    "msuvbinflag",
-];
-
 /// Build the provider contract covering all Wave 2 MeasurementSet tasks.
 pub fn ms_wave2_task_schema_bundle() -> TaskProviderContract {
-    let request_schema = schema_for!(MsWave2TaskRequest);
-    let result_schema = schema_for!(MsWave2TaskResult);
-    let operations = MS_WAVE2_TASK_SURFACES
-        .iter()
-        .map(|&name| TaskOperationDescriptor {
-            name: name.to_string(),
-            request_kind: name.to_string(),
-            result_kind: Some(name.to_string()),
-        })
-        .collect();
-    TaskProviderContract {
-        protocol: ProviderProtocolDescriptor::new(
-            MS_WAVE2_TASK_PROTOCOL_NAME,
-            MS_WAVE2_TASK_PROTOCOL_VERSION,
-            ProviderSurfaceKind::Task,
-            env!("CARGO_PKG_VERSION"),
-        ),
-        semantic: TaskSemanticContract {
-            request_schema: request_schema.clone(),
-            result_schema: result_schema.clone(),
-            operations,
-            front_end: None,
-        },
-        components: merged_components([&request_schema, &result_schema]),
-        annotations: serde_json::json!({}),
-        projections: ProviderProjectionMetadata {
-            cli: Some(ProviderCliProjection {
-                machine_actions: ProviderCliMachineActions {
-                    json_schema: Some("--json-schema".to_string()),
-                    protocol_info: Some("--protocol-info".to_string()),
-                    json_run: Some("--json-run <SOURCE>".to_string()),
-                },
-            }),
-            python: None,
-        },
-        parameter_surfaces: MS_WAVE2_TASK_SURFACES
-            .iter()
-            .map(|surface| {
-                builtin_surface_bundle(surface).unwrap_or_else(|error| {
-                    panic!("built-in Wave 2 MS surface {surface:?}: {error}")
-                })
-            })
-            .collect(),
-        domain_schemas: TaskProviderSchemas {
-            request_schema,
-            result_schema,
-        },
-    }
-}
-
-/// Build a [`TaskFrontEnd`] for one Wave 2 MeasurementSet task binary.
-pub fn ms_wave2_front_end<F>(program: &str, surfaces: &[&str], execute: F) -> TaskFrontEnd<F>
-where
-    F: Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>,
-{
-    TaskFrontEnd::new_with_deferred_schema(
-        program,
-        ms_wave2_task_schema_bundle(),
-        surfaces,
-        execute,
+    provider::contract::<MsWave2TaskRequest, MsWave2TaskResult>(
+        provider::protocol(MS_WAVE2_TASK_PROTOCOL_NAME, MS_WAVE2_TASK_PROTOCOL_VERSION),
+        &super::TASKS.surfaces().collect::<Vec<_>>(),
+        super::TASKS.surfaces().map(provider::operation).collect(),
     )
-    .expect("the Wave 2 MS contract carries every Wave 2 MS surface")
 }
 
 pub(crate) fn ms_wave2_success(
@@ -217,9 +134,7 @@ pub(crate) fn ms_wave2_success(
     payload: serde_json::Value,
 ) -> Result<TaskSuccess, TaskFailure> {
     let result = wrap(MsWave2Outcome(payload));
-    let text = serde_json::to_string_pretty(&result)
-        .map_err(|error| TaskFailure::execution(format!("serialize the result: {error}")))?;
-    Ok(TaskSuccess::new(value, &result)?.with_text(text + "\n"))
+    TaskSuccess::pretty_report(value, &result)
 }
 
 pub(crate) fn wave2_cancel(
@@ -335,72 +250,8 @@ pub(crate) fn casacore_to_casa_checked(value: &Value) -> Result<CasaValue, TaskF
     casacore_value_to_casa(value).map_err(|err| TaskFailure::execution(err.to_string()))
 }
 
-pub(crate) fn wave2_task_history(task: &TaskInvocation<'_>) -> TransformTaskHistory {
-    let mut bindings = task
-        .session()
-        .bundle()
-        .surface
-        .bindings()
-        .iter()
-        .filter(|binding| {
-            binding
-                .projections
-                .python
-                .as_ref()
-                .is_some_and(|python| !python.keyword_only)
-        })
-        .collect::<Vec<_>>();
-    bindings.sort_by_key(|binding| binding.order);
-    let parameters = bindings
-        .into_iter()
-        .filter_map(|binding| {
-            let value = task
-                .session()
-                .states()
-                .get(&binding.name)
-                .and_then(|state| state.value.as_ref())
-                .or(match &binding.default {
-                    DefaultSpec::Literal { value } => Some(value),
-                    DefaultSpec::Conditional { fallback, .. } => Some(fallback),
-                    DefaultSpec::Required => None,
-                })?;
-            Some((binding.name.clone(), history_repr(value)))
-        })
-        .collect();
-    TransformTaskHistory {
-        task: task.surface().to_string(),
-        parameters,
-    }
-}
-
-fn history_repr(value: &ParameterValue) -> String {
-    match value {
-        ParameterValue::Bool(flag) => if *flag { "True" } else { "False" }.to_string(),
-        ParameterValue::Integer(num) => num.to_string(),
-        ParameterValue::Float(num) => num.to_string(),
-        ParameterValue::Complex([re, im]) => format!("({}+{}j)", re.0, im.0),
-        ParameterValue::String(text) => format!("{text:?}"),
-        ParameterValue::EmptyArray { .. } => "[]".to_string(),
-        ParameterValue::ScalarArray(inner) | ParameterValue::NumpyScalar { value: inner, .. } => {
-            history_repr(inner)
-        }
-        ParameterValue::Array(items) => format!(
-            "[{}]",
-            items
-                .iter()
-                .map(history_repr)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        ParameterValue::Table(fields) => format!(
-            "{{{}}}",
-            fields
-                .iter()
-                .map(|(k, v)| format!("{k:?}: {}", history_repr(v)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
+pub(super) fn wave2_task_history(task: &TaskInvocation<'_>) -> TransformTaskHistory {
+    history::build(task, history::positional, |_, value| history::repr(value))
 }
 
 pub(crate) fn map_ms_err(error: MsError) -> TaskFailure {
@@ -409,4 +260,13 @@ pub(crate) fn map_ms_err(error: MsError) -> TaskFailure {
 
 pub(crate) fn map_mt_err(error: casa_mstransform::MsTransformError) -> TaskFailure {
     TaskFailure::execution(error.to_string())
+}
+
+#[test]
+fn wave2_contract_covers_the_registered_single_surface_tasks() {
+    crate::assert_task_order(&ms_wave2_task_schema_bundle());
+    let Err(error) = super::ms_wave2_front_end("msexplore") else {
+        panic!("msexplore cannot be a single-surface Wave 2 task");
+    };
+    assert!(error.contains("msexplore"), "{error}");
 }

@@ -3,25 +3,18 @@
 
 from contextlib import closing
 import json
-from pathlib import Path
 from shutil import copytree
-import sys
-import tarfile
 
 import numpy as np
 import pytest
 
 from casars import tasks, tools
+from _ms_fixtures import unpack_reference
 
 
 @pytest.fixture(scope="module")
 def flagging_reference(tmp_path_factory):
-    root = tmp_path_factory.mktemp("casa-calibration-flagging")
-    fixture = Path(__file__).parent / "data/casa_calibration_flagging.tar.xz"
-    with tarfile.open(fixture) as archive:
-        options = {"filter": "data"} if sys.version_info >= (3, 12) else {}
-        archive.extractall(root, **options)
-    return root
+    return unpack_reference(tmp_path_factory.mktemp("casa-calibration-flagging"), "casa_calibration_flagging.tar.xz")
 
 
 def columns(path, data_column):

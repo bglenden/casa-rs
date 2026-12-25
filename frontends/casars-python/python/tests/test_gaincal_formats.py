@@ -3,74 +3,12 @@
 import json
 from pathlib import Path
 from shutil import copytree
-import sys
-import tarfile
 
 import numpy as np
 import pytest
 
 from casars import tasks, tools
-
-
-TRIAL = (
-    Path(__file__).resolve().parents[4]
-    / "libs/casacore/casa-ms/tests/fixtures/ms_trial"
-)
-
-
-def prepare_store(tmp_path, monkeypatch, store):
-    with tarfile.open(TRIAL / f"{store}.tgz") as archive:
-        extract_opts = {"filter": "data"} if sys.version_info >= (3, 12) else {}
-        archive.extractall(tmp_path, **extract_opts)
-    monkeypatch.chdir(tmp_path)
-
-
-def prepare_multi_spw_stores(tmp_path, monkeypatch):
-    prepare_store(tmp_path, monkeypatch, "ms_trial.ms")
-    source = "ms_trial.ms"
-    table = tools.table()
-
-    assert table.open(f"{source}/FIELD", nomodify=False)
-    try:
-        assert table.copyrows(f"{source}/FIELD", startrowin=0, startrowout=1, nrow=1)
-        assert table.putcell("NAME", 1, "second-field")
-    finally:
-        assert table.close()
-
-    assert table.open(f"{source}/SPECTRAL_WINDOW", nomodify=False)
-    try:
-        assert table.copyrows(f"{source}/SPECTRAL_WINDOW", startrowin=0, startrowout=1, nrow=1)
-        assert table.putcell("NAME", 0, "low_band")
-        assert table.putcell("NAME", 1, "high_band")
-        freq0 = table.getcell("CHAN_FREQ", 0)
-        assert table.putcell("CHAN_FREQ", 1, freq0 + 1.0e9)
-        assert table.putcell("REF_FREQUENCY", 1, float(table.getcell("REF_FREQUENCY", 0)) + 1.0e9)
-    finally:
-        assert table.close()
-
-    assert table.open(f"{source}/DATA_DESCRIPTION", nomodify=False)
-    try:
-        assert table.copyrows(f"{source}/DATA_DESCRIPTION", startrowin=0, startrowout=1, nrow=1)
-        assert table.putcell("SPECTRAL_WINDOW_ID", 1, 1)
-    finally:
-        assert table.close()
-
-    assert table.open(source, nomodify=False)
-    try:
-        _, times = np.unique(table.getcol("TIME"), return_inverse=True)
-        positions = times % 4
-        for column, pattern in [
-            ("FIELD_ID", [0, 1, 0, 1]),
-            ("SCAN_NUMBER", [1, 2, 1, 2]),
-            ("DATA_DESC_ID", [0, 0, 1, 1]),
-        ]:
-            assert table.putcol(column, np.array(pattern, dtype=np.int32)[positions])
-    finally:
-        assert table.close()
-
-    converted = "ms_trial_multi.ps.zarr"
-    tasks.msconvert(vis=source, outputvis=converted, outformat="msv4", withpointing=False)
-    return source, converted
+from _ms_fixtures import TRIAL, prepare_multi_spw_stores, prepare_store
 
 
 @pytest.mark.parametrize("store", ["ms_trial.ms", "ms_trial.ps.zarr"])

@@ -343,7 +343,7 @@ struct ExportHeader<'a> {
     expressions: Expressions<'a>,
     polarization: String,
     antenna_position: String,
-    averaging: &'a casa_plot_data::MsAverageSpec,
+    averaging: &'a casa_plot_data::msexplore::MsAverageSpec,
     requested_channels: Option<f64>,
     plotindex: usize,
     verbose: bool,

@@ -5,11 +5,7 @@ use super::*;
 #[test]
 fn large_integer_writes_match_casa() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_crpix");
-    let oracle: Value = serde_json::from_slice(
-        &std::fs::read(fixture.join("large_integer_expected.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(oracle["casa_version"], "6.7.6-14");
+    let oracle = edit_oracle(&fixture, "large_integer_expected.json");
     let workspace = tempfile::tempdir().unwrap();
     for (index, case) in oracle["cases"].as_array().unwrap().iter().enumerate() {
         let path = workspace.path().join(format!("large-int-{index}.im"));
@@ -22,10 +18,10 @@ fn large_integer_writes_match_casa() {
         assert!(
             matches!(
                 reply,
-                Some(TaskReply::Succeeded {
+                TaskReply::Succeeded {
                     value: CasaValue::None,
                     ..
-                })
+                }
             ),
             "{index}: {reply:?}"
         );
@@ -52,62 +48,13 @@ fn large_integer_writes_match_casa() {
 #[test]
 fn custom_record_sequences_match_casa() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_crpix");
-    let oracle: Value = serde_json::from_slice(
-        &std::fs::read(fixture.join("custom_record_expected.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(oracle["casa_version"], "6.7.6-14");
+    let oracle = edit_oracle(&fixture, "custom_record_expected.json");
     let workspace = tempfile::tempdir().unwrap();
     for (index, case) in oracle["cases"].as_array().unwrap().iter().enumerate() {
         let path = workspace.path().join(format!("record-{index}.im"));
         copy_tree(&fixture.join("normal.im"), &path);
         for op in case["operations"].as_array().unwrap() {
-            let before = casa_images::PagedImage::<f32>::open(&path)
-                .unwrap()
-                .history()
-                .unwrap()
-                .len();
-            let (output, reply) = json_run(
-                workspace.path(),
-                "imhead",
-                json!({"imagename": path, "mode": op["mode"], "hdkey": "custom", "hdvalue": op["value"]}),
-            );
-            if op.get("error").is_some() {
-                assert!(
-                    matches!(reply, Some(TaskReply::Failed { .. })),
-                    "{index}: {reply:?}"
-                );
-            } else {
-                assert!(
-                    matches!(
-                        reply,
-                        Some(TaskReply::Succeeded {
-                            value: CasaValue::None,
-                            ..
-                        })
-                    ),
-                    "{index}: {reply:?}: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-            }
-            let image = casa_images::PagedImage::<f32>::open(&path).unwrap();
-            let history = image.history().unwrap();
-            let expected = op["history"].as_array().unwrap();
-            assert_eq!(
-                history.len() - before,
-                expected.len(),
-                "{index}: history count"
-            );
-            if !expected.is_empty() {
-                assert_eq!(history[before], expected[0], "{index}: metadata history");
-            }
-            if expected.len() == 3 {
-                let task = expected[2]
-                    .as_str()
-                    .unwrap()
-                    .replace("<IMAGE>", path.to_str().unwrap());
-                assert_eq!(history[before + 2], task, "{index}: task history");
-            }
+            let _ = check_recorded_edit(&path, op["mode"].as_str().unwrap(), "custom", op, index);
         }
         if let Some(expected) = case.get("get") {
             let value = returned(
@@ -123,7 +70,7 @@ fn custom_record_sequences_match_casa() {
                 json!({"imagename":path, "mode":"get", "hdkey":"custom"}),
             );
             assert!(
-                matches!(reply, Some(TaskReply::Failed { .. })),
+                matches!(reply, TaskReply::Failed { .. }),
                 "{index}: missing get"
             );
         }

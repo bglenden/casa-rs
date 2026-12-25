@@ -2,7 +2,7 @@
 //! `imregrid` - CASA-style regridding onto a template, on the shared task
 //! front end.
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 use casa_contracts::{
     CasaValue, ParameterValue, casacore_value_to_casa, parameter_value_to_casacore,
 };
@@ -12,16 +12,10 @@ use casa_imageanalysis::{
 };
 use casa_images::ImageError;
 
-use super::front_end::{image_task_front_end, image_task_returning};
+use super::front_end::image_task_returning;
 use super::task_contract::{ImageAnalysisTaskResult, ImregridTaskOutcome};
 
-/// The front end of the `imregrid` binary.
-pub fn imregrid_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    image_task_front_end("imregrid", &["imregrid"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let template = match task.value("template") {
         Some(ParameterValue::String(template)) if ImregridTemplate::is_selector(template) => {
             ImregridTemplate::Image(template.into())

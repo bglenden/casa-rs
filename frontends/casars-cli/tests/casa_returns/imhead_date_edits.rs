@@ -40,10 +40,7 @@ fn large_representable_observation_date_matches_casa() {
 #[test]
 fn observation_date_edits_match_casa() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_dates");
-    let oracle: Value =
-        serde_json::from_slice(&std::fs::read(fixture.join("edit_expected.json")).unwrap())
-            .unwrap();
-    assert_eq!(oracle["casa_version"], "6.7.6-14");
+    let oracle = edit_oracle(&fixture, "edit_expected.json");
     let workspace = tempfile::tempdir().unwrap();
     for (index, case) in oracle["cases"].as_array().unwrap().iter().enumerate() {
         let path = workspace.path().join(format!("date-{index}.im"));
@@ -51,38 +48,8 @@ fn observation_date_edits_match_casa() {
             &fixture.join(format!("{}.im", case["image"].as_str().unwrap())),
             &path,
         );
-        let (output, reply) = json_run(
-            workspace.path(),
-            "imhead",
-            json!({
-                "imagename": path, "mode": "put", "hdkey": case["key"], "hdvalue": case["value"]
-            }),
-        );
-        if case.get("error").is_some() {
-            assert!(
-                matches!(reply, Some(TaskReply::Failed { .. })),
-                "{index}: {reply:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        } else {
-            assert!(
-                matches!(
-                    reply,
-                    Some(TaskReply::Succeeded {
-                        value: CasaValue::None,
-                        ..
-                    })
-                ),
-                "{index}: {reply:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+        if check_recorded_edit(&path, "put", case["key"].as_str().unwrap(), case, index).is_none() {
             let image = casa_images::PagedImage::<f32>::open(&path).unwrap();
-            let history = image.history().unwrap();
-            assert_eq!(
-                history[history.len() - 3],
-                case["history"][0],
-                "{index}: history"
-            );
             assert_eq!(
                 image
                     .coordinates()
@@ -122,7 +89,7 @@ fn extreme_observation_date_does_not_modify_image() {
                 "hdvalue": {"unit": "d", "value": mjd}
             }),
         );
-        assert!(matches!(reply, Some(TaskReply::Failed { .. })), "{reply:?}");
+        assert!(matches!(reply, TaskReply::Failed { .. }), "{reply:?}");
     }
     let image = casa_images::PagedImage::<f32>::open(&path).unwrap();
     assert_eq!(

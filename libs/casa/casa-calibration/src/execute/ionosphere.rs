@@ -14,6 +14,12 @@ pub(super) struct Ionosphere {
     field_cache: Mutex<HashMap<(u64, i32, i32), f64>>,
 }
 
+struct IonosphereSpectra {
+    antennas: [Arc<IonosphereAntennaSpectrum>; 2],
+    linear_order: Option<[usize; 4]>,
+    any_missing: bool,
+}
+
 impl Ionosphere {
     #[cfg(test)]
     pub(super) fn for_test(height_m: f64) -> Self {
@@ -112,18 +118,16 @@ impl Ionosphere {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn apply_slice(
+    fn prepare_spectra(
         &self,
         row: &ApplyRowPlan,
         grids: [&CalibrationGrid; 2],
         context: &CalibrationSamplingContext<'_>,
         correlation_types: &[i32],
-        data_slice: &mut [Complex32],
-        flag_slice: Option<&mut [bool]>,
-        newly_flagged_samples: &mut usize,
+        nchan: usize,
         forward: bool,
         mut geometry_cache: Option<&mut RowGeometryCache>,
-    ) -> Result<(), ApplyExecutionError> {
+    ) -> Result<IonosphereSpectra, ApplyExecutionError> {
         let (left, left_flag) = electrons(grids[0], context.path)?;
         let (right, right_flag) = electrons(grids[1], context.path)?;
         let values = [left, right];
@@ -142,12 +146,6 @@ impl Ionosphere {
             .then(|| polarization::coherency_order(row.data_desc_id, correlation_types))
             .transpose()?;
         let sign = if forward { 1. } else { -1. };
-        let ncorr = correlation_types.len();
-        let nchan = context
-            .data_channels
-            .frequencies_hz
-            .len()
-            .min(data_slice.len() / ncorr.max(1));
         let mut build_spec =
             |side: usize| -> Result<Arc<IonosphereAntennaSpectrum>, ApplyExecutionError> {
                 let antenna = [row.antenna1, row.antenna2][side];
@@ -204,8 +202,45 @@ impl Ionosphere {
                     compute().map(Arc::new)
                 }
             };
-        let s0 = build_spec(0)?;
-        let s1 = build_spec(1)?;
+        Ok(IonosphereSpectra {
+            antennas: [build_spec(0)?, build_spec(1)?],
+            linear_order,
+            any_missing,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_slice(
+        &self,
+        row: &ApplyRowPlan,
+        grids: [&CalibrationGrid; 2],
+        context: &CalibrationSamplingContext<'_>,
+        correlation_types: &[i32],
+        data_slice: &mut [Complex32],
+        flag_slice: Option<&mut [bool]>,
+        newly_flagged_samples: &mut usize,
+        forward: bool,
+        geometry_cache: Option<&mut RowGeometryCache>,
+    ) -> Result<(), ApplyExecutionError> {
+        let ncorr = correlation_types.len();
+        let nchan = context
+            .data_channels
+            .frequencies_hz
+            .len()
+            .min(data_slice.len() / ncorr.max(1));
+        let IonosphereSpectra {
+            antennas: [s0, s1],
+            linear_order,
+            any_missing,
+        } = self.prepare_spectra(
+            row,
+            grids,
+            context,
+            correlation_types,
+            nchan,
+            forward,
+            geometry_cache,
+        )?;
         if let Some(order) = linear_order {
             apply_linear_slice(
                 s0.as_ref(),
@@ -241,7 +276,7 @@ impl Ionosphere {
         context: &CalibrationSamplingContext<'_>,
         output: &mut ApplyBuffer<'_>,
         forward: bool,
-        mut geometry_cache: Option<&mut RowGeometryCache>,
+        geometry_cache: Option<&mut RowGeometryCache>,
     ) -> Result<(), ApplyExecutionError> {
         let write_flags = output.propagate_flags;
         let is_fortran = output.corrected.ndim() == 2
@@ -271,92 +306,27 @@ impl Ionosphere {
                 geometry_cache,
             );
         }
-        let (left, left_flag) = electrons(grids[0], context.path)?;
-        let (right, right_flag) = electrons(grids[1], context.path)?;
-        let values = [left, right];
-        let missing = [left_flag, right_flag];
-        let mut rotation = [0.; 2];
-        for (side, antenna) in [row.antenna1, row.antenna2].into_iter().enumerate() {
-            if !missing[side] {
-                rotation[side] = 2.3649
-                    * values[side]
-                    * self.magnetic_field(row, antenna, context, geometry_cache.as_deref_mut())?;
-            }
-        }
-        let circular = output
-            .correlation_types
-            .iter()
-            .all(|code| matches!(code, 5..=8));
-        let linear_order = (!circular)
-            .then(|| polarization::coherency_order(row.data_desc_id, output.correlation_types))
-            .transpose()?;
-        let sign = if forward { 1. } else { -1. };
         let nchan = context
             .data_channels
             .frequencies_hz
             .len()
             .min(output.corrected.shape()[1]);
         let ncorr = output.correlation_types.len();
-        let mut build_spec =
-            |side: usize| -> Result<Arc<IonosphereAntennaSpectrum>, ApplyExecutionError> {
-                let antenna = [row.antenna1, row.antenna2][side];
-                let tec = values[side];
-                let rot = rotation[side];
-                let is_missing = missing[side];
-                let compute = || {
-                    if circular {
-                        let mut receptor_cs = Vec::with_capacity(nchan);
-                        for &freq in context.data_channels.frequencies_hz.iter().take(nchan) {
-                            if is_missing {
-                                receptor_cs.push([(1.0_f32, 0.0_f32), (1.0_f32, 0.0_f32)]);
-                            } else {
-                                let inv_freq = freq.recip();
-                                let delay = -8.4483e-7 * tec * inv_freq;
-                                let angle = rot * inv_freq * inv_freq;
-                                let (sr, cr) = (sign * (delay + angle)).sin_cos();
-                                let (sl, cl) = (sign * (delay - angle)).sin_cos();
-                                receptor_cs.push([(cr as f32, sr as f32), (cl as f32, sl as f32)]);
-                            }
-                        }
-                        Ok(IonosphereAntennaSpectrum::Circular { receptor_cs })
-                    } else {
-                        let mut delay_cs = Vec::with_capacity(nchan);
-                        let mut rot_sc = Vec::with_capacity(nchan);
-                        for &freq in context.data_channels.frequencies_hz.iter().take(nchan) {
-                            if is_missing {
-                                delay_cs.push((1.0_f32, 0.0_f32));
-                                rot_sc.push((0.0_f32, 1.0_f32));
-                            } else {
-                                let inv_freq = freq.recip();
-                                let (s, c) = (sign * -8.4483e-7 * tec * inv_freq).sin_cos();
-                                delay_cs.push((c as f32, s as f32));
-                                rot_sc.push(((sign * rot * inv_freq * inv_freq) as f32).sin_cos());
-                            }
-                        }
-                        Ok(IonosphereAntennaSpectrum::Linear { delay_cs, rot_sc })
-                    }
-                };
-                if let Some(cache) = geometry_cache.as_deref_mut() {
-                    let mode_bits = u8::from(forward) | (u8::from(circular) << 1);
-                    let key = (
-                        self as *const _ as usize,
-                        row.data_spw_id,
-                        row.field_id,
-                        antenna,
-                        row.time_seconds.to_bits(),
-                        mode_bits,
-                        tec.to_bits(),
-                        self.height_m.to_bits(),
-                    );
-                    cache.ionosphere_spectrum(key, compute)
-                } else {
-                    compute().map(Arc::new)
-                }
-            };
-        let s0 = build_spec(0)?;
-        let s1 = build_spec(1)?;
+        let IonosphereSpectra {
+            antennas: [s0, s1],
+            linear_order,
+            any_missing,
+        } = self.prepare_spectra(
+            row,
+            grids,
+            context,
+            output.correlation_types,
+            nchan,
+            forward,
+            geometry_cache,
+        )?;
         for channel in 0..nchan {
-            let mut invalid = missing.into_iter().any(|flag| flag);
+            let mut invalid = any_missing;
             if let Some(order) = linear_order {
                 let (
                     IonosphereAntennaSpectrum::Linear {
@@ -642,69 +612,75 @@ mod tests {
             engine: None,
             antpos_tropo: None,
         };
-        let iono = Ionosphere {
-            height_m: 350_000.0,
-            field_cache: Mutex::default(),
-        };
-        // Pre-populate both shared and thread-local field cache so no MS engine is needed.
-        let mut cache = RowGeometryCache::default();
-        for ant in [0, 1] {
-            let key = (
-                row.time_seconds.to_bits(),
-                row.field_id,
-                ant,
-                iono.height_m.to_bits(),
+        let mut iono = Ionosphere::for_test(350_000.0);
+        for ant in [row.antenna1, row.antenna2] {
+            iono.field_cache.get_mut().unwrap().insert(
+                (row.time_seconds.to_bits(), row.field_id, ant),
+                0.35 + f64::from(ant) * 0.1,
             );
-            cache
-                .ionosphere_field(key, || {
-                    Ok::<_, ApplyExecutionError>(0.35 + ant as f64 * 0.1)
-                })
-                .unwrap();
         }
-        let g0 = tec_grid(12.5, false);
-        let g1 = tec_grid(8.25, false);
-        let g1_flag = tec_grid(8.25, true);
-        for (corrs, grids) in [
-            (&[9, 10, 11, 12][..], [&g0, &g1]),
-            (&[9, 10, 11, 12][..], [&g0, &g1_flag]),
-            (&[5, 6, 7, 8][..], [&g0, &g1]),
-        ] {
-            let vals: Vec<Complex32> = (0..16)
-                .map(|i| Complex32::new(1.0 + i as f32 * 0.2, -0.3 + i as f32 * 0.1))
-                .collect();
-            let mut df = ArrayD::from_shape_vec(IxDyn(&[4, 4]).f(), vals).unwrap();
-            let mut dc = ArrayD::from_elem(IxDyn(&[4, 4]), Complex32::default());
-            dc.assign(&df);
-            let mut ff = ArrayD::from_elem(IxDyn(&[4, 4]).f(), false);
-            let mut fc = ArrayD::from_elem(IxDyn(&[4, 4]), false);
-            ff[[2, 1]] = true;
-            fc[[2, 1]] = true;
-            let (mut nf, mut nc) = (0, 0);
-            // Warm cache and compare against generic non-Fortran layout.
-            for (d, f, n) in [(&mut df, &mut ff, &mut nf), (&mut dc, &mut fc, &mut nc)] {
-                iono.apply(
-                    &row,
-                    grids,
-                    &sampling,
-                    &mut ApplyBuffer {
-                        data_desc_id: 0,
-                        correlation_types: corrs,
-                        data_channels: DataChannelGrid::all(&freqs),
-                        corrected: d,
-                        flags: f,
-                        propagate_flags: true,
-                        newly_flagged_samples: n,
-                    },
-                    false,
-                    Some(&mut cache),
-                )
-                .unwrap();
+
+        // FPARAM stores electrons per square meter (1 TECU = 10^16 electrons/m²).
+        // Reuse the right antenna's TEC on the left to exercise both cache-key fields.
+        let mut cache = RowGeometryCache::default();
+        for (left_tec, missing) in [(12.5e16, false), (8.25e16, true)] {
+            let left = tec_grid(left_tec, false);
+            let right = tec_grid(8.25e16, missing);
+            for (corrs, linear) in [([9, 10, 11, 12], true), ([5, 6, 7, 8], false)] {
+                let expected_flags = ArrayD::from_shape_fn(IxDyn(&[4, 4]), |i| {
+                    missing || (i[1] == 1 && (linear || i[0] == 2))
+                });
+                let newly_flagged = expected_flags.iter().filter(|&&flag| flag).count() - 1;
+                for forward in [false, true] {
+                    let apply = |fortran, geometry_cache: Option<&mut RowGeometryCache>| {
+                        let shape = IxDyn(&[4, 4]).set_f(fortran);
+                        let mut data = ArrayD::from_shape_fn(shape.clone(), |index| {
+                            let i = (index[0] + 4 * index[1]) as f32;
+                            Complex32::new(1.0 + i * 0.2, -0.3 + i * 0.1)
+                        });
+                        let mut flags = ArrayD::from_elem(shape, false);
+                        flags[[2, 1]] = true;
+                        let mut count = 0;
+                        iono.apply(
+                            &row,
+                            [&left, &right],
+                            &sampling,
+                            &mut ApplyBuffer {
+                                data_desc_id: row.data_desc_id,
+                                correlation_types: &corrs,
+                                data_channels: DataChannelGrid::all(&freqs),
+                                corrected: &mut data,
+                                flags: &mut flags,
+                                propagate_flags: true,
+                                newly_flagged_samples: &mut count,
+                            },
+                            forward,
+                            geometry_cache,
+                        )
+                        .unwrap();
+                        (data, flags, count)
+                    };
+                    let (reference, flags, count) = apply(false, None);
+                    assert_ne!(reference[[0, 0]], Complex32::new(1.0, -0.3));
+                    assert_eq!(flags, expected_flags);
+                    assert_eq!(count, newly_flagged);
+
+                    let entries = cache.ionosphere_spectra.len() + 2;
+                    for state in ["cold", "warm"] {
+                        let (actual, actual_flags, actual_count) = apply(true, Some(&mut cache));
+                        assert_eq!(cache.ionosphere_spectra.len(), entries);
+                        assert_eq!(actual.shape(), reference.shape());
+                        for (a, b) in actual.iter().zip(&reference) {
+                            assert!(
+                                (*a - *b).norm() < 1e-6,
+                                "{state} {corrs:?} forward={forward} missing={missing}: {a:?} vs {b:?}"
+                            );
+                        }
+                        assert_eq!(actual_flags, flags);
+                        assert_eq!(actual_count, count);
+                    }
+                }
             }
-            for (a, b) in df.iter().zip(dc.iter()) {
-                assert!((*a - *b).norm() < 1e-6, "got {a:?} vs {b:?}");
-            }
-            assert_eq!(ff, fc);
-            assert_eq!(nf, nc);
         }
     }
 }

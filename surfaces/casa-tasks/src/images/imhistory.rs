@@ -4,19 +4,12 @@
 use casa_contracts::CasaValue;
 use casa_imageanalysis::{ImhistoryOutcome, ImhistoryRequest, imhistory};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::front_end::image_task_front_end;
 use super::task_contract::ImageAnalysisTaskResult;
 use super::task_parse::{image_outcome_success, replay_info_lines, string_or_scalar_list};
 
-/// The front end of the `imhistory` binary.
-pub fn imhistory_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    image_task_front_end("imhistory", &["imhistory"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let origin = task
         .text("origin")?
         .filter(|s| !s.is_empty())

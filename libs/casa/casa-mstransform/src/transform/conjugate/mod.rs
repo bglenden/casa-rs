@@ -23,7 +23,7 @@ use rayon::prelude::*;
 
 use super::multi_ms;
 use super::task_history::{TransformTaskHistory, append_task_history};
-use super::{MsTransformError, scalar_i32};
+use super::{MsTransformError, as_ms_err, output_error, scalar_i32, table_error, write_err};
 
 /// Configuration for [`conjugate_vis`].
 #[derive(Debug, Clone)]
@@ -112,18 +112,11 @@ pub fn conjugate_vis(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
     {
-        fs::create_dir_all(parent).map_err(|error| MsTransformError::PrepareOutput {
-            path: output_ms.display().to_string(),
-            reason: error.to_string(),
-        })?;
+        fs::create_dir_all(parent).map_err(|error| output_error(&output_ms, error))?;
     }
 
-    let stage = Stage::reserve(&output_ms, "casa-rs-conjugate").map_err(|error| {
-        MsTransformError::PrepareOutput {
-            path: output_ms.display().to_string(),
-            reason: error.to_string(),
-        }
-    })?;
+    let stage = Stage::reserve(&output_ms, "casa-rs-conjugate")
+        .map_err(|error| output_error(&output_ms, error))?;
     let result = stage_and_conjugate(
         &options.input_ms,
         stage.path(),
@@ -231,19 +224,10 @@ fn stage_and_conjugate(
             conjugated_rows,
         })
     } else {
-        let canonical =
-            input_ms
-                .canonicalize()
-                .map_err(|error| MsTransformError::PrepareOutput {
-                    path: staged.display().to_string(),
-                    reason: error.to_string(),
-                })?;
-        copy_locked_table_tree(&canonical, staged).map_err(|error| {
-            MsTransformError::PrepareOutput {
-                path: staged.display().to_string(),
-                reason: error.to_string(),
-            }
-        })?;
+        let canonical = input_ms
+            .canonicalize()
+            .map_err(|error| output_error(staged, error))?;
+        copy_locked_table_tree(&canonical, staged).map_err(|error| output_error(staged, error))?;
         let (conjugated_columns, conjugated_rows) = conjugate_single_ms(staged, ddids)?;
         if let Some(history) = history {
             append_task_history(staged, history)?;
@@ -261,10 +245,7 @@ fn copy_mms_tree(
     dest_root: &Path,
     members: &[PathBuf],
 ) -> Result<(), MsTransformError> {
-    let io_err = |error: std::io::Error| MsTransformError::PrepareOutput {
-        path: dest_root.display().to_string(),
-        reason: error.to_string(),
-    };
+    let io_err = |error: std::io::Error| output_error(dest_root, error);
     let canonical = source_root.canonicalize().map_err(io_err)?;
     copy_locked_table_tree(&canonical, dest_root).map_err(io_err)?;
     for member in members {
@@ -350,7 +331,7 @@ fn conjugate_single_ms(
         &mut ms,
         plan,
         None,
-        |reason| MsError::InvalidInput(reason.to_string()),
+        as_ms_err,
         |session, ms| {
             loop {
                 let rows = session.next_mutation_rows().map_err(as_ms_err)?.to_vec();
@@ -383,10 +364,7 @@ fn matching_rows(
     let values = main
         .column_accessor("DATA_DESC_ID")
         .and_then(|column| column.scalar_cells_owned())
-        .map_err(|source| MsTransformError::MutateMeasurementSet {
-            path: ms_path.display().to_string(),
-            source: Box::new(source),
-        })?;
+        .map_err(|source| table_error(ms_path, source))?;
     let mut selected = Vec::new();
     for (row, value) in values.into_iter().enumerate() {
         let ddid = scalar_i32(value.as_ref(), "DATA_DESC_ID", row)?;
@@ -448,10 +426,7 @@ fn conjugate_array(cell: &mut ArrayValue) {
 fn check_replacement_target(output: &Path) -> Result<(), MsTransformError> {
     let meta = output
         .symlink_metadata()
-        .map_err(|error| MsTransformError::PrepareOutput {
-            path: output.display().to_string(),
-            reason: error.to_string(),
-        })?;
+        .map_err(|error| output_error(output, error))?;
     if !meta.is_dir() {
         return Err(MsTransformError::PrepareOutput {
             path: output.display().to_string(),
@@ -459,35 +434,20 @@ fn check_replacement_target(output: &Path) -> Result<(), MsTransformError> {
         });
     }
     if output.join("table.dat").is_file() {
-        check_write_access(output).map_err(|error| MsTransformError::PrepareOutput {
-            path: output.display().to_string(),
-            reason: error.to_string(),
-        })?;
-        Table::open(TableOptions::new(output)).map_err(|error| {
-            MsTransformError::MutateMeasurementSet {
-                path: output.display().to_string(),
-                source: Box::new(error),
-            }
-        })?;
+        check_write_access(output).map_err(|error| output_error(output, error))?;
+        Table::open(TableOptions::new(output)).map_err(|error| table_error(output, error))?;
     }
     Ok(())
 }
 
 fn publish_output(stage: &Stage, output: &Path, overwrite: bool) -> Result<(), MsTransformError> {
-    let publish_err = |error: std::io::Error| MsTransformError::PrepareOutput {
-        path: output.display().to_string(),
-        reason: error.to_string(),
-    };
+    let publish_err = |error: std::io::Error| output_error(output, error);
     match rename_without_replacing(stage.path(), output) {
         Ok(()) => Ok(()),
         Err(error) if overwrite && error.kind() == std::io::ErrorKind::AlreadyExists => {
             if output.join("table.dat").is_file() {
-                let _guards = lock_table_tree_for_replacement(output).map_err(|err| {
-                    MsTransformError::PrepareOutput {
-                        path: output.display().to_string(),
-                        reason: err.to_string(),
-                    }
-                })?;
+                let _guards = lock_table_tree_for_replacement(output)
+                    .map_err(|err| output_error(output, err))?;
                 exchange_directories(stage.path(), output).map_err(publish_err)
             } else {
                 exchange_directories(stage.path(), output).map_err(publish_err)
@@ -495,17 +455,6 @@ fn publish_output(stage: &Stage, output: &Path, overwrite: bool) -> Result<(), M
         }
         Err(error) => Err(publish_err(error)),
     }
-}
-
-fn write_err(path: &Path, error: impl std::fmt::Display) -> MsTransformError {
-    MsTransformError::WriteMeasurementSet {
-        path: path.display().to_string(),
-        reason: error.to_string(),
-    }
-}
-
-fn as_ms_err(error: impl std::fmt::Display) -> MsError {
-    MsError::InvalidInput(error.to_string())
 }
 
 #[cfg(test)]

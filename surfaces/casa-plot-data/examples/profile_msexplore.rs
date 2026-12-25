@@ -13,10 +13,8 @@ use std::hint::black_box;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use casa_ms::{
-    MeasurementSet, MeasurementSetSummary, MeasurementSetSummaryOutputFormat, MsSelection,
-};
-use casa_plot_data::{
+use casa_ms::{ListObsSummary, MeasurementSet, MeasurementSetSummaryOutputFormat, MsSelection};
+use casa_plot_data::msexplore::{
     MsColorAxis, MsIterationAxis, MsPlotPayload, MsPlotPreset, MsPlotSpec,
     build_msexplore_plot_payload,
 };
@@ -115,11 +113,9 @@ fn run() -> Result<(), String> {
         options.repeats,
         options.warmups,
         || {
-            let summary = MeasurementSetSummary::from_ms_with_options(
-                &open_ms,
-                &selection.to_summary_options(),
-            )
-            .map_err(|error| error.to_string())?;
+            let summary =
+                ListObsSummary::from_ms_with_options(&open_ms, &selection.to_summary_options())
+                    .map_err(|error| error.to_string())?;
             let rendered = summary
                 .render(MeasurementSetSummaryOutputFormat::Json)
                 .map_err(|error| error.to_string())?;
@@ -133,7 +129,7 @@ fn run() -> Result<(), String> {
         || {
             let ms = MeasurementSet::open(&options.ms_path).map_err(|error| error.to_string())?;
             let summary =
-                MeasurementSetSummary::from_ms_with_options(&ms, &selection.to_summary_options())
+                ListObsSummary::from_ms_with_options(&ms, &selection.to_summary_options())
                     .map_err(|error| error.to_string())?;
             let rendered = summary
                 .render(MeasurementSetSummaryOutputFormat::Json)
@@ -206,11 +202,9 @@ fn run() -> Result<(), String> {
         options.repeats,
         options.warmups,
         || {
-            let summary = MeasurementSetSummary::from_ms_with_options(
-                &open_ms,
-                &selection.to_summary_options(),
-            )
-            .map_err(|error| error.to_string())?;
+            let summary =
+                ListObsSummary::from_ms_with_options(&open_ms, &selection.to_summary_options())
+                    .map_err(|error| error.to_string())?;
             let rendered_summary = summary
                 .render(MeasurementSetSummaryOutputFormat::Json)
                 .map_err(|error| error.to_string())?;
@@ -226,7 +220,7 @@ fn run() -> Result<(), String> {
         || {
             let ms = MeasurementSet::open(&options.ms_path).map_err(|error| error.to_string())?;
             let summary =
-                MeasurementSetSummary::from_ms_with_options(&ms, &selection.to_summary_options())
+                ListObsSummary::from_ms_with_options(&ms, &selection.to_summary_options())
                     .map_err(|error| error.to_string())?;
             let rendered_summary = summary
                 .render(MeasurementSetSummaryOutputFormat::Json)

@@ -1,87 +1,28 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-//! The MeasurementSet task binaries return what CASA 6.7.6's tasks return
-//! (#931): the structure of each return is compared with CASA's own,
-//! recorded in `resources/casa-compat/casa-6.7.6.14/returns.json` by
-//! `tools/casa-compat/record_casa_returns.py`. The CASA values casa-rs does
-//! not implement yet are refused before the task starts, naming #978.
+//! Flagging summaries, actions and backup counts on synthetic MeasurementSets.
 
 #[path = "../../../libs/casacore/casa-ms/tests/common/mod.rs"]
 mod common;
 
-use std::io::Write;
-use std::path::Path;
-use std::process::{Command, Stdio};
+#[path = "support/casa_returns.rs"]
+mod recording;
+#[path = "support/json_run.rs"]
+mod task_process;
 
-use casa_contracts::{CasaKey, CasaValue, TaskReply};
+use recording::{casa, describe, entry, succeeded};
+use std::path::Path;
+use std::process::Command;
+
+use casa_contracts::{CasaKey, CasaValue};
 use common::{NUM_CHAN, NUM_CORR, create_msexplore_fixture_ms_with_flags};
 use serde_json::{Value, json};
 
 const FLAGDATA: &str = env!("CARGO_BIN_EXE_flagdata");
 
-/// `binary`'s reply to a `--json-run` request of `values` on `surface`.
-fn json_run(binary: &str, surface: &str, values: Value, workspace: &Path) -> TaskReply {
-    let mut child = Command::new(binary)
-        .args(["--json-run", "-"])
-        .current_dir(workspace)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start task binary");
-    let request = json!({"surface": surface, "values": values}).to_string();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(request.as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().expect("run task binary");
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-        panic!(
-            "{surface}: {error}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        )
-    })
-}
-
-/// What `binary` returns for `values` on `surface`, which must succeed.
-fn returned(binary: &str, surface: &str, values: Value, workspace: &Path) -> CasaValue {
-    match json_run(binary, surface, values, workspace) {
-        TaskReply::Succeeded { value, .. } => value,
-        other => panic!("{surface}: {other:?}"),
-    }
-}
-
-/// `value`'s structure, as the CASA recording describes Python values.
-fn describe(value: &CasaValue) -> Value {
-    match value {
-        CasaValue::None => json!({"type": "None"}),
-        CasaValue::Bool { .. } => json!({"type": "bool"}),
-        CasaValue::Int { .. } => json!({"type": "int"}),
-        CasaValue::Float { .. } => json!({"type": "float"}),
-        CasaValue::String { .. } => json!({"type": "str"}),
-        CasaValue::Dict { entries } => json!({
-            "type": "dict",
-            "items": entries
-                .iter()
-                .map(|entry| match &entry.key {
-                    CasaKey::String(key) => json!([key, "str", describe(&entry.value)]),
-                    CasaKey::Int(key) => json!([key, "int", describe(&entry.value)]),
-                })
-                .collect::<Vec<_>>(),
-        }),
-        other => panic!("no MeasurementSet task returns {other:?}"),
-    }
-}
-
-/// CASA's recorded return value for `case`.
-fn casa(case: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../resources/casa-compat/casa-6.7.6.14/returns.json");
-    let document: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert_eq!(document["casa_version"], "6.7.6.14");
-    document["cases"][case]["returns"].clone()
+fn flagdata(workspace: &Path, vis: &Path, mut values: Value) -> CasaValue {
+    values["vis"] = json!(vis);
+    succeeded(task_process::run(&mut Command::new(FLAGDATA), workspace, "flagdata", values).1)
 }
 
 /// A summary's structure with each breakdown's keys (antenna names, scan
@@ -105,29 +46,12 @@ fn summary_shape(structure: &Value) -> Value {
     json!({"type": structure["type"], "items": items})
 }
 
-/// The entry `key` of the dictionary `value`.
-fn entry<'a>(value: &'a CasaValue, key: &str) -> &'a CasaValue {
-    let CasaValue::Dict { entries } = value else {
-        panic!("{value:?}");
-    };
-    &entries
-        .iter()
-        .find(|entry| entry.key == CasaKey::String(key.to_string()))
-        .unwrap_or_else(|| panic!("no {key:?} in {value:?}"))
-        .value
-}
-
 #[test]
 fn flagdata_summary_returns_casas_dictionary() {
     let workspace = tempfile::tempdir().unwrap();
     let flagged = [(0, 0, 0), (1, 1, 2), (3, 3, 15)];
     let vis = create_msexplore_fixture_ms_with_flags(workspace.path(), &flagged);
-    let summary = returned(
-        FLAGDATA,
-        "flagdata",
-        json!({"vis": vis, "mode": "summary"}),
-        workspace.path(),
-    );
+    let summary = flagdata(workspace.path(), &vis, json!({"mode": "summary"}));
     assert_eq!(
         summary_shape(&describe(&summary)),
         summary_shape(&casa("flagdata summary"))
@@ -158,12 +82,7 @@ fn flagdata_summary_counts_each_row_by_its_own_data_description() {
     let flagged = [(0, 0, 0), (2, 3, 0), (2, 3, 1), (2, 3, 2), (2, 3, 3)];
     let vis =
         common::create_two_polarization_fixture_ms(workspace.path(), [9, 10, 11, 12], &flagged);
-    let summary = returned(
-        FLAGDATA,
-        "flagdata",
-        json!({"vis": vis, "mode": "summary"}),
-        workspace.path(),
-    );
+    let summary = flagdata(workspace.path(), &vis, json!({"mode": "summary"}));
     let float = |value: usize| CasaValue::float(value as f64);
     let row = NUM_CORR * NUM_CHAN;
     assert_eq!(counts(&summary, "spw", "0"), (float(5), float(4 * row)));
@@ -204,12 +123,7 @@ fn flagdata_summary_names_every_casacore_correlation() {
     // docs/CASA (C++) bugs.md); casa-rs keys them by casacore's names.
     let workspace = tempfile::tempdir().unwrap();
     let vis = common::create_two_polarization_fixture_ms(workspace.path(), [13, 14, 15, 16], &[]);
-    let summary = returned(
-        FLAGDATA,
-        "flagdata",
-        json!({"vis": vis, "mode": "summary"}),
-        workspace.path(),
-    );
+    let summary = flagdata(workspace.path(), &vis, json!({"mode": "summary"}));
     for name in ["RX", "RY", "LX", "LY"] {
         assert_eq!(
             counts(&summary, "correlation", name),
@@ -225,14 +139,7 @@ fn flagdata_summary_names_every_casacore_correlation() {
 fn flagdata_returns_an_empty_dictionary_in_its_other_modes() {
     let workspace = tempfile::tempdir().unwrap();
     let vis = create_msexplore_fixture_ms_with_flags(workspace.path(), &[]);
-    let flags = || {
-        returned(
-            FLAGDATA,
-            "flagdata",
-            json!({"vis": vis, "mode": "summary"}),
-            workspace.path(),
-        )
-    };
+    let flags = || flagdata(workspace.path(), &vis, json!({"mode": "summary"}));
     let flagged = |summary: &CasaValue| entry(summary, "flagged").clone();
     let total = (4 * NUM_CORR * NUM_CHAN) as f64;
     for (case, values, after) in [
@@ -249,9 +156,7 @@ fn flagdata_returns_an_empty_dictionary_in_its_other_modes() {
         ),
         ("flagdata unflag", json!({"mode": "unflag"}), 0.0),
     ] {
-        let mut values = values;
-        values["vis"] = json!(vis);
-        let value = returned(FLAGDATA, "flagdata", values, workspace.path());
+        let value = flagdata(workspace.path(), &vis, values);
         assert_eq!(describe(&value), casa(case), "{case}");
         assert_eq!(flagged(&flags()), CasaValue::float(after), "{case}");
     }
@@ -270,56 +175,45 @@ fn flagdata_returns_an_empty_dictionary_in_its_other_modes() {
 fn flagdata_list_and_rflag_return_casa_shapes() {
     let workspace = tempfile::tempdir().unwrap();
     let vis = create_msexplore_fixture_ms_with_flags(workspace.path(), &[]);
-    let empty = returned(
-        FLAGDATA,
-        "flagdata",
+    let empty = flagdata(
+        workspace.path(),
+        &vis,
         json!({
-            "vis": vis,
             "mode": "list",
             "action": "calculate",
             "inpfile": ["mode='manual' antenna='0'"],
             "flagbackup": false,
         }),
-        workspace.path(),
     );
     assert_eq!(describe(&empty), casa("flagdata manual"));
 
-    let summary = returned(
-        FLAGDATA,
-        "flagdata",
+    let summary = flagdata(
+        workspace.path(),
+        &vis,
         json!({
-            "vis": vis,
             "mode": "list",
             "action": "calculate",
             "inpfile": ["mode='manual' antenna='0'", "mode='summary'"],
             "flagbackup": false,
         }),
-        workspace.path(),
     );
-    let direct_summary = returned(
-        FLAGDATA,
-        "flagdata",
-        json!({"vis": vis, "mode": "summary"}),
-        workspace.path(),
-    );
+    let direct_summary = flagdata(workspace.path(), &vis, json!({"mode": "summary"}));
     assert_eq!(describe(&summary), describe(&direct_summary));
     assert_eq!(
         entry(&summary, "flagged"),
         &CasaValue::float((4 * NUM_CORR * NUM_CHAN) as f64)
     );
 
-    let rflag = returned(
-        FLAGDATA,
-        "flagdata",
+    let rflag = flagdata(
+        workspace.path(),
+        &vis,
         json!({
-            "vis": vis,
             "mode": "rflag",
             "action": "calculate",
             "channelavg": true,
             "chanbin": 2,
             "flagbackup": false,
         }),
-        workspace.path(),
     );
     assert_eq!(entry(&rflag, "type"), &CasaValue::string("list"));
     assert_eq!(entry(&rflag, "nreport"), &CasaValue::Int { value: 1 });
@@ -331,14 +225,9 @@ fn a_sub_parameter_casa_ignores_takes_any_value() {
     let vis = create_msexplore_fixture_ms_with_flags(workspace.path(), &[]);
     let total = (4 * NUM_CORR * NUM_CHAN) as f64;
     // Manual flagging with clip's, tfcrop's and summary's controls set.
-    let values = json!({"vis": vis, "mode": "manual", "antenna": "0", "clipminmax": [0.0, 1.0],
+    let values = json!({"mode": "manual", "antenna": "0", "clipminmax": [0.0, 1.0],
                         "timefit": "poly", "spwchan": true, "cmdreason": "ignored"});
-    returned(FLAGDATA, "flagdata", values, workspace.path());
-    let summary = returned(
-        FLAGDATA,
-        "flagdata",
-        json!({"vis": vis, "mode": "summary"}),
-        workspace.path(),
-    );
+    flagdata(workspace.path(), &vis, values);
+    let summary = flagdata(workspace.path(), &vis, json!({"mode": "summary"}));
     assert_eq!(entry(&summary, "flagged"), &CasaValue::float(total));
 }

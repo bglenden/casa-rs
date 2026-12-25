@@ -2,6 +2,7 @@
 #![cfg(feature = "slow-tests")]
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,7 +25,7 @@ use tempfile::tempdir;
 #[path = "../../../libs/casacore/casa-ms/tests/common/mod.rs"]
 mod common;
 
-use common::casa_plotms::{discover_casa_python, ngc5921_ms_path, skip_reason};
+use common::casa_plotms::{casa_python, ngc5921_ms_path, skip_reason};
 
 fn casa_plotms_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -806,7 +807,7 @@ fn azimuth_vs_elevation_txt_manifest_tracks_casa_plotms_xy_values() {
 }
 
 fn plotms_available() -> bool {
-    discover_casa_python().is_some_and(|python| python.plotms_available)
+    casa_python().is_some_and(|python| python.plotms_available)
 }
 
 fn plotms_shared_dataset_available() -> bool {
@@ -910,7 +911,7 @@ fn run_casa_plotms_export_on_with_expr(
     expformat: &str,
 ) -> Result<CasaPlotmsExport, String> {
     let _guard = casa_plotms_lock().lock().expect("lock CASA plotms");
-    let casa = discover_casa_python().ok_or_else(|| skip_reason(false))?;
+    let casa = casa_python().ok_or_else(|| skip_reason(false))?;
     let temp = tempdir().map_err(|error| format!("tempdir: {error}"))?;
     let local_ms_path = temp.path().join("casa-plotms-input.ms");
     copy_measurement_set(ms_path, &local_ms_path)?;
@@ -1065,7 +1066,7 @@ fn apply_casa_flag_preview(
     preview: &casa_plot_data::msexplore::MsFlagEditPreview,
 ) -> Result<(), String> {
     let _guard = casa_plotms_lock().lock().expect("lock CASA plotms");
-    let casa = discover_casa_python().ok_or_else(|| skip_reason(false))?;
+    let casa = casa_python().ok_or_else(|| skip_reason(false))?;
     let temp = tempdir().map_err(|error| format!("tempdir: {error}"))?;
     let preview_path = temp.path().join("flag-preview.json");
     fs::write(
@@ -1163,131 +1164,66 @@ fn count_casa_points(text: &str) -> usize {
         .count()
 }
 
+fn rust_manifest_points<'a, const N: usize>(
+    text: &'a str,
+    header: &'static str,
+) -> impl Iterator<Item = ([&'a str; N], (f64, f64))> {
+    text.lines().filter_map(move |line| {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(header) {
+            return None;
+        }
+        let mut fields = line.split('\t');
+        let labels = std::array::from_fn(|_| fields.next().expect("manifest label"));
+        let x = fields
+            .next()
+            .expect("x value")
+            .parse()
+            .expect("parse rust x");
+        let y = fields
+            .next()
+            .expect("y value")
+            .parse()
+            .expect("parse rust y");
+        Some((labels, (x, y)))
+    })
+}
+
 fn rust_xy_points(text: &str) -> Vec<(f64, f64)> {
-    let mut points = text
-        .lines()
-        .filter(|line| {
-            let trimmed = line.trim();
-            !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with("series_key")
-        })
-        .map(|line| {
-            let mut parts = line.split('\t');
-            let _key = parts.next().expect("series key");
-            let _label = parts.next().expect("series label");
-            let x = parts
-                .next()
-                .expect("x value")
-                .parse::<f64>()
-                .expect("parse rust x");
-            let y = parts
-                .next()
-                .expect("y value")
-                .parse::<f64>()
-                .expect("parse rust y");
-            (x, y)
-        })
-        .collect::<Vec<_>>();
-    points.sort_by(point_order);
-    points
+    rust_manifest_points::<2>(text, "series_key")
+        .map(|(_, point)| point)
+        .collect()
 }
 
-fn rust_dual_axis_points(text: &str) -> std::collections::BTreeMap<String, Vec<(f64, f64)>> {
-    let mut points = std::collections::BTreeMap::<String, Vec<(f64, f64)>>::new();
-    for line in text.lines().filter(|line| {
-        let trimmed = line.trim();
-        !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with("series_key")
-    }) {
-        let mut parts = line.split('\t');
-        let _series_key = parts.next().expect("series key");
-        let _series_label = parts.next().expect("series label");
-        let y_axis = parts.next().expect("y axis").to_string();
-        let x = parts
-            .next()
-            .expect("x value")
-            .parse::<f64>()
-            .expect("parse rust x");
-        let y = parts
-            .next()
-            .expect("y value")
-            .parse::<f64>()
-            .expect("parse rust y");
-        points.entry(y_axis).or_default().push((x, y));
-    }
-    for values in points.values_mut() {
-        values.sort_by(point_order);
+fn rust_dual_axis_points(text: &str) -> BTreeMap<&str, Vec<(f64, f64)>> {
+    let mut points = BTreeMap::<_, Vec<_>>::new();
+    for ([_, _, axis], point) in rust_manifest_points::<3>(text, "series_key") {
+        points.entry(axis).or_default().push(point);
     }
     points
 }
 
-fn rust_iterated_xy_points(text: &str) -> std::collections::BTreeMap<String, Vec<(f64, f64)>> {
-    let mut panels = std::collections::BTreeMap::<String, Vec<(f64, f64)>>::new();
-    for line in text.lines().filter(|line| {
-        let trimmed = line.trim();
-        !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with("panel_key")
-    }) {
-        let mut parts = line.split('\t');
-        let panel_key = parts.next().expect("panel key").to_string();
-        let _panel_label = parts.next().expect("panel label");
-        let _series_key = parts.next().expect("series key");
-        let _series_label = parts.next().expect("series label");
-        let x = parts
-            .next()
-            .expect("x value")
-            .parse::<f64>()
-            .expect("parse rust x");
-        let y = parts
-            .next()
-            .expect("y value")
-            .parse::<f64>()
-            .expect("parse rust y");
-        panels.entry(panel_key).or_default().push((x, y));
-    }
-    for points in panels.values_mut() {
-        points.sort_by(point_order);
+fn rust_iterated_xy_points(text: &str) -> BTreeMap<&str, Vec<(f64, f64)>> {
+    let mut panels = BTreeMap::<_, Vec<_>>::new();
+    for ([key, ..], point) in rust_manifest_points::<4>(text, "panel_key") {
+        panels.entry(key).or_default().push(point);
     }
     panels
 }
 
-fn rust_page_points_by_plot(text: &str) -> std::collections::BTreeMap<usize, Vec<(f64, f64)>> {
-    let mut plots = std::collections::BTreeMap::<usize, Vec<(f64, f64)>>::new();
-    for line in text.lines().filter(|line| {
-        let trimmed = line.trim();
-        !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with("plotindex")
-    }) {
-        let mut parts = line.split('\t');
-        let plotindex = parts
-            .next()
-            .expect("plot index")
-            .parse::<usize>()
-            .expect("parse plot index");
-        let _rowindex = parts.next().expect("row index");
-        let _colindex = parts.next().expect("col index");
-        let _plot_title = parts.next().expect("plot title");
-        let _x_axis = parts.next().expect("x axis");
-        let _y_axis = parts.next().expect("y axis");
-        let _series_key = parts.next().expect("series key");
-        let _series_label = parts.next().expect("series label");
-        let x = parts
-            .next()
-            .expect("x value")
-            .parse::<f64>()
-            .expect("parse rust x");
-        let y = parts
-            .next()
-            .expect("y value")
-            .parse::<f64>()
-            .expect("parse rust y");
-        plots.entry(plotindex).or_default().push((x, y));
-    }
-    for points in plots.values_mut() {
-        points.sort_by(point_order);
+fn rust_page_points_by_plot(text: &str) -> BTreeMap<usize, Vec<(f64, f64)>> {
+    let mut plots = BTreeMap::<_, Vec<_>>::new();
+    for ([index, ..], point) in rust_manifest_points::<8>(text, "plotindex") {
+        plots
+            .entry(index.parse().expect("parse plot index"))
+            .or_default()
+            .push(point);
     }
     plots
 }
 
 fn casa_xy_points(text: &str) -> Vec<(f64, f64)> {
-    let mut points = text
-        .lines()
+    text.lines()
         .filter_map(|line| {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -1298,12 +1234,44 @@ fn casa_xy_points(text: &str) -> Vec<(f64, f64)> {
             let y = parts.next()?.parse::<f64>().ok()?;
             Some((x, y))
         })
-        .collect::<Vec<_>>();
-    points.sort_by(point_order);
-    points
+        .collect()
+}
+
+#[test]
+#[should_panic(expected = "unmatched normalized pair")]
+fn plotms_rejects_swapped_coordinates() {
+    assert_points_match(&[(1., 10.), (2., 20.)], &[(1., 20.), (2., 10.)]);
+}
+
+#[test]
+#[should_panic(expected = "unmatched normalized pair")]
+fn plotms_cannot_reuse_a_duplicate() {
+    // Both axis distributions and the set of distinct pairs agree.
+    let [a, b, c, d] = [(1., 10.), (1., 20.), (2., 10.), (2., 20.)];
+    assert_points_match(&[a, a, b, c, d, d], &[a, b, b, c, c, d]);
+}
+
+#[test]
+#[should_panic(expected = "unmatched normalized pair")]
+fn plotms_rejects_y_outside_tolerance() {
+    assert_points_match(&[(1., 10.)], &[(1., 10.002)]);
+}
+
+#[test]
+fn plotms_matches_permutations_duplicates_and_near_ties() {
+    assert_points_match(
+        &[(1., 10.), (2., 20.), (1., 10.)],
+        &[(2., 20.), (1., 10.), (1., 10.)],
+    );
+    assert_points_match(&[(1., 10.), (1.001, 20.)], &[(1., 20.), (1.001, 10.)]);
+    assert_points_match(&[(-0.0004, 20.), (0., 10.)], &[(0., 20.), (0., 10.)]);
+    // Only the first point can take (0.001, 0.001), despite matching (0, 0) exactly.
+    assert_points_match(&[(0., 0.), (0.001, -0.001)], &[(0., 0.), (0.001, 0.001)]);
 }
 
 fn assert_points_match(rust: &[(f64, f64)], casa: &[(f64, f64)]) {
+    use std::collections::{HashMap, VecDeque};
+
     const CASA_TXT_X_TOLERANCE: f64 = 1.1e-3;
     const CASA_TXT_Y_TOLERANCE: f64 = 1.1e-3;
 
@@ -1315,58 +1283,76 @@ fn assert_points_match(rust: &[(f64, f64)], casa: &[(f64, f64)]) {
         !casa.is_empty(),
         "expected CASA txt export to contain plotted points"
     );
-    let mut rust = rust
-        .iter()
-        .copied()
-        .map(normalize_casa_txt_point)
-        .collect::<Vec<_>>();
-    let mut casa = casa
-        .iter()
-        .copied()
-        .map(normalize_casa_txt_point)
-        .collect::<Vec<_>>();
-    rust.sort_by(point_order);
-    casa.sort_by(point_order);
-
     assert_eq!(rust.len(), casa.len(), "point count mismatch");
-    if points_match_pairwise(&rust, &casa, CASA_TXT_X_TOLERANCE, CASA_TXT_Y_TOLERANCE) {
+    let normalized = |points: &[(f64, f64)]| {
+        let mut points = points
+            .iter()
+            .copied()
+            .map(normalize_casa_txt_point)
+            .collect::<Vec<_>>();
+        points.sort_unstable_by(point_order);
+        points
+    };
+    let (rust, casa) = (normalized(rust), normalized(casa));
+    let close = |a: &(f64, f64), b: &(f64, f64)| {
+        (a.0 - b.0).abs() <= CASA_TXT_X_TOLERANCE && (a.1 - b.1).abs() <= CASA_TXT_Y_TOLERANCE
+    };
+    let Some(first_mismatch) = rust.iter().zip(&casa).position(|(a, b)| !close(a, b)) else {
         return;
+    };
+    let unmatched = |index: usize| {
+        panic!(
+            "unmatched normalized pair {:?} at Rust index {index} (x tolerance {CASA_TXT_X_TOLERANCE}, y tolerance {CASA_TXT_Y_TOLERANCE})",
+            rust[index]
+        );
+    };
+
+    // Separated X runs (e.g. timestamps) can each match at most one opposite
+    // run. Within a run the sorted Y pairing minimizes the worst difference.
+    let isolated = |points: &[(f64, f64)]| {
+        points.windows(2).all(|pair| {
+            pair[0].0 == pair[1].0 || pair[1].0 - pair[0].0 > 2.0 * CASA_TXT_X_TOLERANCE
+        })
+    };
+    if isolated(&rust) && isolated(&casa) {
+        unmatched(first_mismatch);
     }
 
-    let (rust_x, rust_y): (Vec<_>, Vec<_>) = rust.iter().copied().unzip();
-    let (casa_x, casa_y): (Vec<_>, Vec<_>) = casa.iter().copied().unzip();
-    assert_sorted_axis_matches("x", &rust_x, &casa_x, CASA_TXT_X_TOLERANCE);
-    assert_sorted_axis_matches("y", &rust_y, &casa_y, CASA_TXT_Y_TOLERANCE);
-}
-
-fn points_match_pairwise(
-    rust: &[(f64, f64)],
-    casa: &[(f64, f64)],
-    x_tolerance: f64,
-    y_tolerance: f64,
-) -> bool {
-    rust.iter()
-        .zip(casa.iter())
-        .all(|(rust_point, casa_point)| {
-            (rust_point.0 - casa_point.0).abs() <= x_tolerance
-                && (rust_point.1 - casa_point.1).abs() <= y_tolerance
-        })
-}
-
-fn assert_sorted_axis_matches(label: &str, rust: &[f64], casa: &[f64], tolerance: f64) {
-    assert_eq!(rust.len(), casa.len(), "{label}-axis point count mismatch");
-    let mut rust = rust.to_vec();
-    let mut casa = casa.to_vec();
-    rust.sort_by(f64::total_cmp);
-    casa.sort_by(f64::total_cmp);
-
-    for (index, (rust_value, casa_value)) in rust.iter().zip(casa.iter()).enumerate() {
-        assert!(
-            (rust_value - casa_value).abs() <= tolerance,
-            "{label} mismatch at sorted index {index}: rust={} casa={}",
-            rust_value,
-            casa_value
-        );
+    // A near tie can require moving an earlier match. Search for an augmenting
+    // path to a free CASA sample, keeping duplicates distinct by their indices.
+    let mut owner = vec![None; casa.len()];
+    'point: for (start, point) in rust.iter().enumerate() {
+        if owner[start].is_none() && close(point, &casa[start]) {
+            owner[start] = Some(start);
+            continue;
+        }
+        let mut queue = VecDeque::from([(start, None)]);
+        let mut path = HashMap::new();
+        while let Some((r, previous)) = queue.pop_front() {
+            let x = rust[r].0;
+            let first = casa.partition_point(|p| x - p.0 > CASA_TXT_X_TOLERANCE);
+            for c in first..casa.len() {
+                if casa[c].0 - x > CASA_TXT_X_TOLERANCE {
+                    break;
+                }
+                if !close(&rust[r], &casa[c]) || path.contains_key(&c) {
+                    continue;
+                }
+                path.insert(c, (r, previous));
+                if let Some(other) = owner[c] {
+                    queue.push_back((other, Some(c)));
+                    continue;
+                }
+                let mut next = Some(c);
+                while let Some(index) = next {
+                    let (claimant, predecessor) = path[&index];
+                    owner[index] = Some(claimant);
+                    next = predecessor;
+                }
+                continue 'point;
+            }
+        }
+        unmatched(start);
     }
 }
 
@@ -1376,15 +1362,11 @@ fn point_order(left: &(f64, f64), right: &(f64, f64)) -> Ordering {
         .then_with(|| left.1.total_cmp(&right.1))
 }
 
-fn normalize_casa_txt_point(point: (f64, f64)) -> (f64, f64) {
-    (
-        normalize_casa_txt_value(point.0),
-        normalize_casa_txt_value(point.1),
-    )
-}
-
-fn normalize_casa_txt_value(value: f64) -> f64 {
-    (value * 1_000.0).round() / 1_000.0
+fn normalize_casa_txt_point((x, y): (f64, f64)) -> (f64, f64) {
+    let rounded = |value: f64| (value * 1_000.0).round() / 1_000.0;
+    // Keep both signs of rounded zero in one X run so total_cmp orders it by Y.
+    let x = rounded(x);
+    (if x == 0.0 { 0.0 } else { x }, rounded(y))
 }
 
 #[derive(Debug)]

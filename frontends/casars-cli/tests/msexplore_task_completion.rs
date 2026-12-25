@@ -18,8 +18,7 @@ use std::process::{Command, Stdio};
 
 use casa_contracts::{ParameterValue, RunProductKind, TaskReply, builtin_surface_bundle};
 use casa_tasks::{
-    ParameterSession, TaskCompletion, TaskOutputValue, decode_task_completion,
-    project_provider_invocation,
+    ParameterSession, TaskCompletion, decode_task_completion, project_provider_invocation,
 };
 use common::{NUM_CHAN, NUM_CORR, TIME_BASE_SECONDS, create_msexplore_fixture_ms};
 use tempfile::tempdir;
@@ -63,21 +62,22 @@ fn run(
     let reply: TaskReply = serde_json::from_str(&stdout).expect("typed reply");
     let values = parameters
         .iter()
-        .map(|(name, value)| TaskOutputValue {
-            name: (*name).to_string(),
-            value: match value {
-                ParameterValue::String(value) => value.clone(),
-                ParameterValue::Bool(value) => value.to_string(),
-                other => panic!("unexpected test parameter value {other:?}"),
-            },
+        .map(|(name, value)| {
+            (
+                (*name).to_string(),
+                match value {
+                    ParameterValue::String(value) => value.clone(),
+                    ParameterValue::Bool(value) => value.to_string(),
+                    other => panic!("unexpected test parameter value {other:?}"),
+                },
+            )
         })
         .collect::<Vec<_>>();
     let TaskReply::Succeeded { result, .. } = &reply else {
         panic!("{surface}: {reply:?}");
     };
-    let completion =
-        decode_task_completion(session.bundle(), &result.to_string(), workspace, &values)
-            .unwrap_or_else(|error| panic!("{surface} completion: {error}\nstdout: {stdout}"));
+    let completion = decode_task_completion(session.bundle(), result, workspace, &values)
+        .unwrap_or_else(|error| panic!("{surface} completion: {error}\nstdout: {stdout}"));
     (reply, completion)
 }
 
@@ -256,6 +256,62 @@ fn plot_and_flag_preview_products_are_reported_as_files() {
         preview.get("matched_points").is_some(),
         "{surface}: {preview}"
     );
+}
+
+#[test]
+#[cfg(feature = "calibration")]
+fn plotms_callibrary_errors_distinguish_plain_and_calibrated_hosts() {
+    let workspace = tempdir().unwrap();
+    let vis = create_msexplore_fixture_ms(workspace.path());
+    let request = serde_json::json!({
+        "surface": "plotms",
+        "values": {
+            "vis": vis, "xaxis": "Time", "yaxis": "amp",
+            "plotfile": "plot.txt", "showgui": false, "callib": ["missing.callib"]
+        }
+    });
+    let path = workspace.path().join("request.json");
+    fs::write(&path, request.to_string()).unwrap();
+    let cli = |binary| {
+        let output = Command::new(binary)
+            .args(["plotms", "--json-run"])
+            .arg(&path)
+            .current_dir(workspace.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        serde_json::from_slice(&output.stdout).expect("typed refusal")
+    };
+    let check = |reply: TaskReply, reason: &str| {
+        let TaskReply::Failed {
+            parameter, message, ..
+        } = reply
+        else {
+            panic!("accepted missing callibrary");
+        };
+        assert_eq!(parameter.as_deref(), Some("callib"), "{message}");
+        assert!(message.contains(reason), "{message}");
+    };
+    check(
+        cli(env!("CARGO_BIN_EXE_msexplore")),
+        "use casars.tasks.plotms",
+    );
+    let missing = "callib file does not exist";
+    check(cli(env!("CARGO_BIN_EXE_calibrate")), missing);
+    let ParameterValue::Table(values) =
+        ParameterValue::from_plain_json(&request["values"]).unwrap()
+    else {
+        unreachable!()
+    };
+    let (native, _) = casa_tasks::run_task_in_process(
+        "plotms",
+        values,
+        &Default::default(),
+        &Default::default(),
+        workspace.path(),
+        &Default::default(),
+    );
+    check(native, missing);
 }
 
 #[test]

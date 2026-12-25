@@ -8,7 +8,6 @@ use std::path::Path;
 
 use crate::ms::{
     flagdata_empty_record, flagdata_named_summary_record, flagdata_task_schema_bundle,
-    ms_task_success, task_selection_text,
 };
 use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
 use casa_contracts::{
@@ -145,7 +144,7 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
             } else {
                 tracing::warn!("Parameter action='' is only meaningful with savepars=True.");
             }
-            return ms_task_success(flagdata_empty_record(), &None::<FlagDataReport>);
+            return TaskSuccess::pretty_report(flagdata_empty_record(), &None::<FlagDataReport>);
         }
         _ => {
             return Err(unknown(
@@ -240,7 +239,7 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
     } else {
         flagdata_empty_record()
     };
-    ms_task_success(value, &Some(report))
+    TaskSuccess::pretty_report(value, &Some(report))
 }
 
 fn prepare_flagdata_request(
@@ -359,7 +358,7 @@ fn save_flag_parameters(
                 .collect::<Vec<_>>();
             arguments.push(format!("{name}=[{}]", values.join(", ")));
         } else {
-            let text = task_selection_text(task, name)?;
+            let text = task.text(name)?.unwrap_or_default();
             push_command_argument(&mut arguments, name, &ParameterValue::String(text));
         }
     }
@@ -499,7 +498,10 @@ fn save_flag_parameters(
         "mode",
         &ParameterValue::String(mode.to_owned()),
     );
-    let correlation = task_selection_text(task, "correlation")?.to_ascii_uppercase();
+    let correlation = task
+        .text("correlation")?
+        .unwrap_or_default()
+        .to_ascii_uppercase();
     push_command_argument(
         &mut arguments,
         "correlation",
@@ -812,8 +814,8 @@ fn flagdata_request(
     let (mode, action) = mode(&task.required_text("mode")?)?;
     let (automatic_enabled, automatic_average_vector) =
         automatic::controls(task, mode, calibration)?;
-    let spw = task_selection_text(task, "spw")?;
-    let correlation = task_selection_text(task, "correlation")?;
+    let spw = task.text("spw")?.unwrap_or_default();
+    let correlation = task.text("correlation")?.unwrap_or_default();
     let clipminmax = match task.numbers("clipminmax")?.as_slice() {
         [minimum, maximum] => Some([*minimum, *maximum]),
         _ => None,
@@ -1038,7 +1040,7 @@ fn channel_bin_widths(task: &TaskInvocation<'_>) -> Result<Vec<u32>, TaskFailure
 
 /// The row and channel selection passed to the flagging engine.
 fn selection(task: &TaskInvocation<'_>, spw: &str) -> Result<MsSelection, TaskFailure> {
-    let field = task_selection_text(task, "field")?;
+    let field = task.text("field")?.unwrap_or_default();
     if !field.is_empty() && field.trim().is_empty() {
         // The CASA lexer accepts a space token, even when followed by an
         // unrecognized non-ASCII byte. Other whitespace alone is an error.
@@ -1054,7 +1056,7 @@ fn selection(task: &TaskInvocation<'_>, spw: &str) -> Result<MsSelection, TaskFa
         }
     }
     let selector = |name| -> Result<Option<String>, TaskFailure> {
-        let text = task_selection_text(task, name)?;
+        let text = task.text(name)?.unwrap_or_default();
         Ok((!text.is_empty()).then_some(text))
     };
     let selection = MsSelection {

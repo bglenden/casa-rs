@@ -10,11 +10,10 @@ use casa_ms::velocity_ms_from_frequency_hz;
 use casa_observation::{Catalogue, FieldId, OrderedBaseline, PartitionEntry};
 
 use super::super::{
-    MsAxis, MsColorAxis, MsIterationAxis, MsPlotPayload, MsPlotPreset, MsPlotSpec,
-    MsScatterGridPayload, MsScatterPanelPayload, MsScatterPlotMsMetadata, MsScatterPlotPayload,
-    MsScatterPointRef, MsScatterSeries, PointBudget, axis_label, compute_weighted_visibility_math,
-    fixed_bounds, metres_to_wavelengths, resolve_iterated_grid, share_axis_bounds,
-    uvw_metres_coordinate, weight_amplitude,
+    MsAxis, MsColorAxis, MsIterationAxis, MsPlotPayload, MsPlotSpec, MsScatterPanelPayload,
+    MsScatterPlotMsMetadata, MsScatterPointRef, MsScatterSeries, PointBudget, ScatterLayout,
+    compute_weighted_visibility_math, metres_to_wavelengths, uvw_metres_coordinate,
+    weight_amplitude,
 };
 use super::check_observation_axis;
 
@@ -404,37 +403,10 @@ pub(super) fn finalize_scatter_payload(
     contributing_rows: usize,
     contributing_points: usize,
 ) -> Result<MsPlotPayload, String> {
-    let title = plot
-        .style
-        .title
-        .clone()
-        .or_else(|| plot.preset.map(|p| p.display_name().to_string()))
-        .unwrap_or_else(|| {
-            format!(
-                "{} vs {}",
-                plot.y_axis().display_name(),
-                plot.x_axis.display_name()
-            )
-        });
-    let x_label = plot
-        .style
-        .xlabel
-        .clone()
-        .unwrap_or_else(|| axis_label(plot.x_axis));
-    let y_label = plot
-        .style
-        .ylabel
-        .clone()
-        .unwrap_or_else(|| axis_label(plot.y_axis()));
-    let secondary_y_label = plot.secondary_y_axis().map(axis_label);
-    let fixed_x_bounds = fixed_bounds(plot.x_axis);
-    let fixed_y_bounds = fixed_bounds(plot.y_axis());
-    let secondary_fixed_y_bounds = plot.secondary_y_axis().and_then(fixed_bounds);
-
     if plot.iteration.iteraxis.is_some() {
         panel_order.sort_by_key(|key| panels[key].rank);
     }
-    let mut built_panels: Vec<MsScatterPanelPayload> = panel_order
+    let built_panels: Vec<MsScatterPanelPayload> = panel_order
         .into_iter()
         .filter_map(|key| {
             let panel = panels.remove(&key)?;
@@ -452,78 +424,5 @@ pub(super) fn finalize_scatter_payload(
         })
         .collect();
 
-    if let Some(iteraxis) = plot.iteration.iteraxis {
-        let (gridrows, gridcols) = resolve_iterated_grid(
-            built_panels.len(),
-            plot.layout.gridrows,
-            plot.layout.gridcols,
-        )?;
-        let share_x_bounds =
-            share_axis_bounds(plot.iteration.xselfscale, plot.iteration.xsharedaxis);
-        let share_y_bounds =
-            share_axis_bounds(plot.iteration.yselfscale, plot.iteration.ysharedaxis);
-        return Ok(MsPlotPayload::ScatterGrid(MsScatterGridPayload {
-            title,
-            x_axis: plot.x_axis,
-            y_axis: plot.y_axis(),
-            x_label,
-            y_label,
-            fixed_x_bounds,
-            fixed_y_bounds,
-            showlegend: plot.style.showlegend,
-            legend_position: plot.style.legendposition,
-            showmajorgrid: plot.style.showmajorgrid,
-            showminorgrid: plot.style.showminorgrid,
-            symbol_size_px: plot.style.symbol_size,
-            iteraxis,
-            gridrows,
-            gridcols,
-            share_x_bounds,
-            share_y_bounds,
-            header_lines: Vec::new(),
-            summary: format!(
-                "{}. Panels={} Rows={} Points={} Data column={}.",
-                plot.preset
-                    .map(MsPlotPreset::display_name)
-                    .unwrap_or("MeasurementSet iterated plot"),
-                built_panels.len(),
-                contributing_rows,
-                contributing_points,
-                plot.data_column
-            ),
-            panels: built_panels,
-        }));
-    }
-
-    let panel = built_panels
-        .pop()
-        .ok_or_else(|| "msexplore observation scatter lost its only panel".to_string())?;
-    Ok(MsPlotPayload::Scatter(MsScatterPlotPayload {
-        title,
-        x_axis: plot.x_axis,
-        y_axis: plot.y_axis(),
-        secondary_y_axis: plot.secondary_y_axis(),
-        x_label,
-        y_label,
-        secondary_y_label,
-        fixed_x_bounds,
-        fixed_y_bounds,
-        secondary_fixed_y_bounds,
-        showlegend: plot.style.showlegend,
-        legend_position: plot.style.legendposition,
-        showmajorgrid: plot.style.showmajorgrid,
-        showminorgrid: plot.style.showminorgrid,
-        symbol_size_px: plot.style.symbol_size,
-        series: panel.series,
-        header_lines: Vec::new(),
-        summary: format!(
-            "{}. Rows={} Points={} Data column={}.",
-            plot.preset
-                .map(MsPlotPreset::display_name)
-                .unwrap_or("MeasurementSet plot"),
-            contributing_rows,
-            contributing_points,
-            plot.data_column
-        ),
-    }))
+    ScatterLayout::Observation.build(plot, built_panels, contributing_rows, contributing_points)
 }

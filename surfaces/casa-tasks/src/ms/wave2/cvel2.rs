@@ -4,20 +4,14 @@
 use casa_contracts::CasaValue;
 use casa_mstransform::{Cvel2Options, cvel2};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
 use super::contract::{
-    MsWave2TaskResult, map_mt_err, ms_wave2_front_end, ms_wave2_success, wave2_cancel,
-    wave2_param_text, wave2_task_history,
+    MsWave2TaskResult, map_mt_err, ms_wave2_success, wave2_cancel, wave2_param_text,
+    wave2_task_history,
 };
 
-/// The front end of the `cvel2` binary.
-pub fn cvel2_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    ms_wave2_front_end("cvel2", &["cvel2"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let vis = task.input_path("vis")?;
     let out_raw = task.text("outputvis")?.unwrap_or_default();
     let output_ms = if out_raw.is_empty() {
