@@ -125,18 +125,20 @@ exchange a single untapered `.gridwt` image with CASA. Use
 a snapshot on a matching grid. Calling `setweighting()` clears that
 snapshot. Natural weighting returns an empty density path.
 
-For a partitioned continuum image, pass the full product prefix as
-`imagename` and the contributing prefixes as `partimagenames` to
-`synthesisnormalizer.setupnormalizer()`. Use the same single-field grid
-and untapered weighting on every partition. The normalizer gathers
-uniform or Briggs density planes and recomputes the normalized Briggs
-coefficient from the combined weights. Pass the path returned by
-`scatterweightdensity()` to each imager's `setweightdensity()`.
-CASA copies pixels to the partitions and keeps the combined coefficient
-in the global file. Gathering holds one Float sum plane and one input
-plane at a time, plus a scalar sum of weighted squared norms and image
-tile caches. Faceted and multi-term normalization and multiple density
-maps remain unsupported ([#2756](https://github.com/bglenden/casa-rs/issues/2756)).
+For a partitioned image, pass the full product prefix as `imagename` and the
+contributing prefixes as `partimagenames` to
+`synthesisnormalizer.setupnormalizer()`. The normalizer supports single-term
+and multi-term (`deconvolver="mtmfs"`, `nterms >= 1`) stores, `facets >= 1`,
+multi-channel and multi-polarization cubes with per-plane PSF beam sets, and
+4D/5D uniform, normalized Briggs, absolute Briggs (`d2 != 1`), UV-tapered
+(`dofilter`), and per-channel `.gridwt` density products. It gathers density
+planes across partitions, merges field-map keys, and recomputes normalized
+Briggs coefficients from the combined weights. Pass the path returned by
+`scatterweightdensity()` to each imager's `setweightdensity()`. CASA copies
+pixels to the partitions and keeps the combined coefficient in the global
+file. Operations stream one 2D spatial plane (or facet sub-plane) at a time
+plus O(maps) scalar accumulators and image tile caches, and stage newly
+created outputs atomically so failures leave no partial files behind.
 
 For continuum or cube prediction, select a writable copy with
 `readonly=False, usescratch=True` and provide a matching, unmasked

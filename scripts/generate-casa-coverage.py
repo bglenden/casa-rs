@@ -38,8 +38,8 @@ SCOPE = {
         f"and [convolution functions]({ISSUES}/2793)."
     ),
     "synthesisnormalizer": (
-        "Single-term continuum and one untapered density map. "
-        f"See [facets, multiple Taylor terms and density maps]({ISSUES}/2794)."
+        "Single-term, multi-term (`mtmfs`), faceted, cube, and multi-map/tapered/Briggs density normalization on matching grids. "
+        "No MPI or automatic model regridding."
     ),
     "synthesisdeconvolver": "Högbom, Clark and two-term point-scale MT-MFS. No interactive viewer.",
 }

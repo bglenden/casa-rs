@@ -171,6 +171,11 @@ fn same_grid(a: &CoordinateSystem, b: &CoordinateSystem) -> bool {
                     (CoordinateModel::Stokes(a), CoordinateModel::Stokes(b)) => {
                         a.stokes() == b.stokes()
                     }
+                    (CoordinateModel::Linear(a), CoordinateModel::Linear(b)) => a
+                        .pc_matrix()
+                        .iter()
+                        .zip(b.pc_matrix())
+                        .all(|(&a, &b)| near(a, b, 1e-6)),
                     _ => false,
                 }
         })

@@ -14045,3 +14045,64 @@ committing the update to `PlotOverlaySession` / `PlotMsSession`. Any validation,
 selection, axis-compatibility, or output-writability failure leaves prior slots
 unmodified so subsequent `clearplots=False` calls recover cleanly without
 requiring a full `clearplots=True` reset.
+
+## `SIImageStoreMultiTerm` corrupts zero-weight models with NaN and drops `useweightimage` on facets (#2794)
+
+- Status: CASA 6.7.6.14 bugs; `casa-rs` guards zero-weight planes and preserves `useweightimage` on faceted multi-term stores
+- Affected code:
+  - `casatools/src/code/synthesis/ImagerObjects/SIImageStoreMultiTerm.cc`
+    (`getSubImageStore`, lines 350–435 & 1359–1366; `divideResidualByWeight`,
+    lines 892–953; `divideModelByWeight`, lines 955–998;
+    `multiplyModelByWeight`, lines 1001–1045)
+  - `casatools/src/code/synthesis/ImagerObjects/SIImageStore.cc`
+    (`accessImage`, line 1154)
+
+Two independent multi-term normalization defects reproduce on 16 × 16 `mtmfs`
+(`nterms = 2`, `useweightimage = true`) fixtures with CASA 6.7.6.14:
+
+* **Zero weight divides by zero (`NaN`/`Inf`):** Unlike single-term
+  `SIImageStore::divideModelByWeight`, `multiplyModelByWeight`, and
+  `divideResidualByWeight`, `SIImageStoreMultiTerm` does not check
+  `if (itsPBScaleFactor <= 0)` after `itsPBScaleFactor = getPbMax()`. With
+  `.weight.tt0` identically zero (`itsPBScaleFactor == 0`), `dividemodelbyweight`
+  evaluates `sqrt(abs(weight(0))) / 0.0` (`NaN`), turning all `.model.tt0` and
+  `.model.tt1` pixels into `NaN`; `divideresidualbyweight` with
+  `normtype = "pbsquare"` divides by `0.0`. `casa-rs` skips weighted model and
+  residual scaling when the facet/plane `pbmax <= 0` (matching single-term
+  `SIImageStore`) and keeps every pixel finite.
+* **Faceted multi-term drops `useweightimage`:** `SIImageStore::getSubImageStore`
+  forwards `itsUseWeight` to each facet sub-store, whereas
+  `SIImageStoreMultiTerm::getSubImageStore` omits `itsUseWeight`, leaving the
+  facet sub-store at the default `itsUseWeight = false`. On first access to
+  `sumwt()`, `SIImageStore::accessImage` line 1154 calls
+  `setUseWeightImage(*parentptr, itsUseWeight)`, overwriting `useweightimage`
+  on `.sumwt.tt0` on disk with `false` and skipping weight normalization in both
+  `divideresidualbyweight` and `dividemodelbyweight` (on a 16 × 16 `facets = 2`
+  store with `weight.tt0 = 9.0`, `sumwt.tt0 = [[2, 4], [8, 16]]`, and
+  `residual.tt0 = 32.0`, CASA writes `[16, 4, 8, 2]` instead of dividing by the
+  weight image, and leaves `.model.tt0` unchanged). `casa-rs` reads
+  `useweightimage` from `.sumwt.tt0` without overwriting it and applies
+  per-facet weight normalization consistently.
+
+## `SynthesisNormalizer` rejects 5D `.gridwt` when 4D `.psf` or `.residual` exist and creates stray `.psf`/`.sumwt` when gathering density alone (#2794)
+
+- Status: CASA 6.7.6.14 bug; `casa-rs` opens `.gridwt` directly for density gather and scatter
+- Affected code:
+  - `casatools/src/code/synthesis/ImagerObjects/SynthesisNormalizer.cc`
+    (`setupImagesOnDisk`, lines 562–735)
+  - `casatools/src/code/synthesis/ImagerObjects/SIImageStore.cc`
+    (`openImage`, lines 597–602)
+
+On `unittest/vishead/ngc5921.ms` (`field = "0,1"`, `spw = "0:3~6"`,
+`imsize = [16, 16]`, `multifield = True`, `type = "briggs"`),
+`synthesisimager.getweightdensity()` writes a 5D `.gridwt` of shape
+`[16, 16, 1, 1, 2]`. If `makepsf()` has already written a 4D `[16, 16, 1, 1]`
+`.psf`, `synthesisnormalizer.gatherweightdensity()` fails in `SIImageStore::openImage`
+with `There is a shape mismatch between existing images ([16, 16, 1, 1, 2]) and current parameters ([16, 16, 1, 1])`
+(CASA's `imager_parallel_continuum.py` works around this by deleting `.psf`,
+`.residual`, and `.pb` before gathering density). Conversely, when only
+partition `.gridwt` directories exist and the full store is absent,
+`setupImagesOnDisk()` calls `itsImages->psf()` and `itsPartImages[0]->sumwt()`,
+leaving stray empty `full.psf` and `part0.sumwt` directories on disk alongside
+`full.gridwt`. `casa-rs` validates and gathers/scatters `.gridwt` directly
+without requiring or creating unrelated `.psf`/`.sumwt` products.

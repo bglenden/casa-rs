@@ -215,10 +215,7 @@ impl Imager {
         let prepared = crate::compile::prepare(&req, &context).map_err(err)?;
         let coordinates = prepared.deployment.main_coordinates().clone();
         self.field = Some(Field {
-            store: Arc::new(Store {
-                prefix,
-                parts: vec![],
-            }),
+            store: Arc::new(Store::single(prefix)),
             options,
             coordinates,
             channels,
