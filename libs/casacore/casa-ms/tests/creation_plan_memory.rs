@@ -484,8 +484,100 @@ fn a_creation_plan_holds_what_it_admits() {
         &options(integration, at_min_batch.least),
     );
 
+    interleaved_multi_shape_holds_its_charges_and_scales_boundedly(root.path());
+
     #[cfg(feature = "msv4")]
     msv4_estimate::holds_batch_estimate_workspace(root.path());
+}
+
+/// Multi-input MSv2s with interleaved heterogeneous spectral-window shapes
+/// (`[32, 8, 8, 8]` channels) and interleaved fields hold their admitted
+/// `kept`, `planning`, and `writing` charges at generous, minimum-batch, and
+/// `least` budgets, and scaling the row count 4× keeps streaming memory
+/// bounded by the admitted charge.
+fn interleaved_multi_shape_holds_its_charges_and_scales_boundedly(root: &Path) {
+    let make = |name: &str, offset_s: f64, integrations: usize| {
+        let path = root.join(format!("{name}.ms"));
+        let mut request = ObservationRequest::vla_ppdisk(
+            root.join("unused.fits"),
+            &path,
+            tutorial_vla_a_antennas()[..8].to_vec(),
+        );
+        request.start_time_mjd_seconds += offset_s;
+        request.duration_seconds = 10.0 * integrations as f64;
+        request.integration_seconds = 10.0;
+        request.predict_model = false;
+        request.allow_below_elevation_limit = true;
+        request.fields = vec![
+            Field {
+                name: "F0".into(),
+                phase_center_rad: request.phase_center_rad,
+            },
+            Field {
+                name: "F1".into(),
+                phase_center_rad: [
+                    request.phase_center_rad[0] + 0.01,
+                    request.phase_center_rad[1],
+                ],
+            },
+        ];
+        request.spectral_windows = [32usize, 8, 8, 8]
+            .iter()
+            .enumerate()
+            .map(|(i, &ch)| casa_simulation::synthetic::SpectralSetup {
+                name: format!("SPW{i}"),
+                start_frequency_hz: 100.0e9 + (i as f64) * 2.0e9,
+                channel_width_hz: 1.0e6,
+                channel_count: ch,
+            })
+            .collect();
+        generate_unflagged(&request).expect("synthesise interleaved MS");
+        path
+    };
+    let destination = root.join("interleaved-created.ms");
+    let generous = 1 << 30;
+    let small_inputs = [
+        CreationInput::new(make("interleaved-s0", 0.0, 6)),
+        CreationInput::new(make("interleaved-s1", 600.0, 6)),
+    ];
+    plan(&small_inputs, &destination, &options(1 << 20, generous))
+        .and_then(CreationPlan::write)
+        .expect("warm interleaved small");
+    std::fs::remove_dir_all(&destination).expect("remove warm");
+
+    let small_gen = holds_its_charges(&small_inputs, &destination, &options(1 << 20, generous));
+    let small_min = holds_its_charges(
+        &small_inputs,
+        &destination,
+        &options(small_gen.integration, generous),
+    );
+    // Tightest budget (`least`): verifies `partition_runs()` row-map admission
+    // and bounded `DirectBatch` + `KeyChunk` capacities hold simultaneously.
+    holds_its_charges(
+        &small_inputs,
+        &destination,
+        &options(small_gen.integration, small_min.least),
+    );
+
+    // 4× more rows: streaming writing memory stays within admitted charges.
+    let large_inputs = [
+        CreationInput::new(make("interleaved-l0", 0.0, 24)),
+        CreationInput::new(make("interleaved-l1", 1200.0, 24)),
+    ];
+    plan(&large_inputs, &destination, &options(1 << 20, generous))
+        .and_then(CreationPlan::write)
+        .expect("warm interleaved large");
+    std::fs::remove_dir_all(&destination).expect("remove warm large");
+    let large_min = holds_its_charges(
+        &large_inputs,
+        &destination,
+        &options(small_gen.integration, generous),
+    );
+    holds_its_charges(
+        &large_inputs,
+        &destination,
+        &options(small_gen.integration, large_min.least),
+    );
 }
 
 fn heavy_pointing_track(root: &Path) -> PathBuf {

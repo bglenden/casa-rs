@@ -277,3 +277,245 @@ fn invalid_table_link_cannot_redirect_physical_output() {
     assert!(err.contains("invalid subtable keyword"), "{err}");
     assert!(!request.concatvis.exists());
 }
+
+fn build_interleaved_concat_ms(
+    path: &Path,
+    offset_s: f64,
+    reverse_ants: bool,
+    project: &str,
+    tag_base: f32,
+) -> std::path::PathBuf {
+    use casa_simulation::synthetic::{
+        Field, ObservationRequest, PolarizationBasis, PolarizationSetup, SpectralSetup,
+        generate_unflagged, tutorial_vla_a_antennas,
+    };
+    use ndarray::{ArrayD, IxDyn};
+    use num_complex::Complex32;
+
+    let mut ants = tutorial_vla_a_antennas()[..3].to_vec();
+    if reverse_ants {
+        ants.reverse();
+    }
+    let mut req = ObservationRequest::vla_ppdisk(path.with_extension("fits"), path, ants);
+    req.project = project.to_string();
+    req.start_time_mjd_seconds += offset_s;
+    req.duration_seconds = 30.0;
+    req.integration_seconds = 10.0;
+    req.predict_model = false;
+    req.allow_below_elevation_limit = true;
+    req.polarization_setup = PolarizationSetup::new(PolarizationBasis::Linear, 4).unwrap();
+    req.fields = vec![
+        Field {
+            name: "SrcA".into(),
+            phase_center_rad: req.phase_center_rad,
+        },
+        Field {
+            name: "SrcB".into(),
+            phase_center_rad: [req.phase_center_rad[0] + 0.015, req.phase_center_rad[1]],
+        },
+    ];
+    req.spectral_windows = vec![
+        SpectralSetup {
+            name: "SPW0".into(),
+            start_frequency_hz: 100.0e9,
+            channel_width_hz: 1.0e6,
+            channel_count: 6,
+        },
+        SpectralSetup {
+            name: "SPW1".into(),
+            start_frequency_hz: 104.0e9,
+            channel_width_hz: 2.0e6,
+            channel_count: 3,
+        },
+    ];
+    generate_unflagged(&req).unwrap();
+
+    let mut ms = MeasurementSet::open(path).unwrap();
+    let state = ms.subtable_mut(SubtableId::State).unwrap();
+    let st_tpl = state.row_accessor().row(0).unwrap().clone();
+    state
+        .row_accessor_mut()
+        .set_cell(
+            0,
+            "OBS_MODE",
+            Value::Scalar(ScalarValue::String("OBSERVE_TARGET#ON_SOURCE".into())),
+        )
+        .unwrap();
+    state.add_row(st_tpl).unwrap();
+    state
+        .row_accessor_mut()
+        .set_cell(
+            1,
+            "OBS_MODE",
+            Value::Scalar(ScalarValue::String("CALIBRATE_PHASE#ON_SOURCE".into())),
+        )
+        .unwrap();
+
+    let main = ms.main_table_mut();
+    let tpl0 = main.row_accessor().row(0).unwrap().clone();
+    let spw1_row = (0..main.row_count())
+        .find(|&r| {
+            main.row_accessor().row(r).unwrap().get("DATA_DESC_ID")
+                == Some(&Value::Scalar(ScalarValue::Int32(1)))
+        })
+        .unwrap();
+    let tpl1 = main.row_accessor().row(spw1_row).unwrap().clone();
+    main.remove_rows(&(0..main.row_count()).collect::<Vec<_>>())
+        .unwrap();
+
+    let t0 = req.start_time_mjd_seconds;
+    let steps = [(t0 + 20.0, 1, 2, 1), (t0, 0, 1, 0), (t0 + 10.0, 0, 3, 0)];
+    let baselines = [(0i32, 0i32), (1, 1), (0, 1), (0, 2), (1, 2)];
+    let mut r = 0usize;
+    for (time, fld, scan, st) in steps {
+        for (a1, a2) in baselines {
+            for ddi in [1i32, 0i32] {
+                main.add_row(if ddi == 0 { tpl0.clone() } else { tpl1.clone() })
+                    .unwrap();
+                let nch = if ddi == 0 { 6 } else { 3 };
+                let tag = tag_base + r as f32;
+                let data = ArrayD::from_shape_fn(IxDyn(&[4, nch]), |at| {
+                    Complex32::new(
+                        tag * 10.0 + at[0] as f32 + 0.1 * at[1] as f32,
+                        1.0 + 2.0 * at[0] as f32 + 0.25 * at[1] as f32,
+                    )
+                });
+                let flag = ArrayD::from_shape_fn(IxDyn(&[4, nch]), |at| {
+                    (r + at[0] + at[1]).is_multiple_of(5)
+                });
+                let uvw = ArrayD::from_shape_vec(
+                    IxDyn(&[3]),
+                    vec![10.0 + r as f64, -20.0 - r as f64, 30.0 + 0.5 * r as f64],
+                )
+                .unwrap();
+                let weight =
+                    ArrayD::from_shape_vec(IxDyn(&[4]), vec![1.0 + r as f32 * 0.1, 2.0, 3.0, 4.0])
+                        .unwrap();
+                let sigma = ArrayD::from_shape_vec(IxDyn(&[4]), vec![0.5, 0.4, 0.3, 0.2]).unwrap();
+                for (col, val) in [
+                    ("ANTENNA1", Value::Scalar(ScalarValue::Int32(a1))),
+                    ("ANTENNA2", Value::Scalar(ScalarValue::Int32(a2))),
+                    ("DATA_DESC_ID", Value::Scalar(ScalarValue::Int32(ddi))),
+                    ("FIELD_ID", Value::Scalar(ScalarValue::Int32(fld))),
+                    ("SCAN_NUMBER", Value::Scalar(ScalarValue::Int32(scan))),
+                    ("STATE_ID", Value::Scalar(ScalarValue::Int32(st))),
+                    ("TIME", Value::Scalar(ScalarValue::Float64(time))),
+                    (
+                        "TIME_CENTROID",
+                        Value::Scalar(ScalarValue::Float64(time + 0.125)),
+                    ),
+                    ("INTERVAL", Value::Scalar(ScalarValue::Float64(10.0))),
+                    ("EXPOSURE", Value::Scalar(ScalarValue::Float64(9.5))),
+                    (
+                        "FLAG_ROW",
+                        Value::Scalar(ScalarValue::Bool(r.is_multiple_of(7))),
+                    ),
+                    ("DATA", Value::Array(ArrayValue::Complex32(data))),
+                    ("FLAG", Value::Array(ArrayValue::Bool(flag))),
+                    ("UVW", Value::Array(ArrayValue::Float64(uvw))),
+                    ("WEIGHT", Value::Array(ArrayValue::Float32(weight))),
+                    ("SIGMA", Value::Array(ArrayValue::Float32(sigma))),
+                ] {
+                    main.row_accessor_mut().set_cell(r, col, val).unwrap();
+                }
+                r += 1;
+            }
+        }
+    }
+    ms.save().unwrap();
+    path.to_path_buf()
+}
+
+#[test]
+fn concat_timesort_false_preserves_interleaved_physical_row_order_and_timesort_true_stays_rejected()
+{
+    use ndarray::ArrayD;
+
+    let root = tempfile::tempdir().unwrap();
+    let early =
+        build_interleaved_concat_ms(&root.path().join("early.ms"), 0.0, false, "proj-1", 1.0);
+    let late =
+        build_interleaved_concat_ms(&root.path().join("late.ms"), 600.0, true, "proj-2", 100.0);
+    let out_path = root.path().join("concat_interleaved.ms");
+    // Pass inputs out of chronological order; concat sorts chronologically so early precedes late.
+    let mut request: ConcatRequest = serde_json::from_value(json!({
+        "vis": [late, early],
+        "concatvis": out_path,
+        "freqtol": "", "dirtol": "", "respectname": false, "timesort": false,
+        "copypointing": false, "visweightscale": [4.0, 0.25], "forcesingleephemfield": "",
+    }))
+    .unwrap();
+    let report = concat(&request).unwrap();
+    let ms0 = MeasurementSet::open(&report.inputs[0]).unwrap();
+    let ms1 = MeasurementSet::open(&report.inputs[1]).unwrap();
+    let out = MeasurementSet::open(&request.concatvis).unwrap();
+    let (n0, n1) = (ms0.row_count(), ms1.row_count());
+    assert_eq!(out.row_count(), n0 + n1);
+    let (m0, m1, mo) = (
+        ms0.main_table().row_accessor(),
+        ms1.main_table().row_accessor(),
+        out.main_table().row_accessor(),
+    );
+    for r in 0..n0 {
+        for col in [
+            "ANTENNA1",
+            "ANTENNA2",
+            "DATA_DESC_ID",
+            "FIELD_ID",
+            "SCAN_NUMBER",
+            "STATE_ID",
+            "TIME",
+            "FLAG_ROW",
+            "UVW",
+            "FLAG",
+            "DATA",
+        ] {
+            assert_eq!(
+                mo.row(r).unwrap().get(col),
+                m0.row(r).unwrap().get(col),
+                "input 0 row {r} col {col}"
+            );
+        }
+    }
+    let swap = [0usize, 2, 1, 3];
+    for r in 0..n1 {
+        let src = m1.row(r).unwrap();
+        let dst = mo.row(n0 + r).unwrap();
+        let sa1 = get_i32(ms1.main_table(), r, "ANTENNA1").unwrap();
+        let sa2 = get_i32(ms1.main_table(), r, "ANTENNA2").unwrap();
+        let (ma1, ma2) = (2 - sa1, 2 - sa2);
+        let reversed = ma1 > ma2;
+        let (ea1, ea2) = if reversed { (ma2, ma1) } else { (ma1, ma2) };
+        assert_eq!(
+            dst.get("ANTENNA1"),
+            Some(&Value::Scalar(ScalarValue::Int32(ea1)))
+        );
+        assert_eq!(
+            dst.get("ANTENNA2"),
+            Some(&Value::Scalar(ScalarValue::Int32(ea2)))
+        );
+        for col in ["DATA_DESC_ID", "FIELD_ID", "STATE_ID", "TIME", "FLAG_ROW"] {
+            assert_eq!(dst.get(col), src.get(col), "input 1 row {r} col {col}");
+        }
+        let ArrayValue::Complex32(sdata) = get_array(ms1.main_table(), r, "DATA").unwrap() else {
+            panic!()
+        };
+        let ArrayValue::Complex32(ddata) = get_array(out.main_table(), n0 + r, "DATA").unwrap()
+        else {
+            panic!()
+        };
+        let expected = if reversed {
+            ArrayD::from_shape_fn(sdata.raw_dim(), |at| sdata[[swap[at[0]], at[1]]].conj())
+        } else {
+            sdata.clone()
+        };
+        assert_eq!(ddata, &expected, "input 1 row {r} DATA");
+    }
+
+    // Existing timesort=True rejection remains intact.
+    request.concatvis = root.path().join("timesorted.ms");
+    request.timesort = true;
+    let err = concat(&request).unwrap_err().to_string();
+    assert!(err.contains("timesort"), "{err}");
+    assert!(!request.concatvis.exists());
+}

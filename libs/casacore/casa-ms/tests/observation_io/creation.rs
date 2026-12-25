@@ -55,6 +55,9 @@ mod ancillary;
 #[path = "creation_pointing.rs"]
 mod pointing;
 
+#[path = "creation_row_order.rs"]
+mod row_order;
+
 /// An input's weight scale multiplies every `WEIGHT`, and `SIGMA` is derived
 /// from the scaled weight: `1/√(W·w)`.
 #[test]

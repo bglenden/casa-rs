@@ -9,9 +9,10 @@
 //! their tile bands in memory when the budget holds them, and otherwise
 //! write each tile row in place.
 
+use std::collections::BTreeSet;
+
 use casa_observation::{ObservationError, Roles};
 
-use super::HistoryRow;
 use super::combine::Combined;
 use super::inputs::Input;
 use super::lockstep::Sizing;
@@ -19,6 +20,7 @@ use super::memory::{Ledger, MemoryCharges, history_table_bytes, subtables_bytes}
 use super::msv2_ephemeris;
 use super::msv2_rows::{self, Occupancy};
 use super::pointing_plan::PointingPlan;
+use super::{HistoryRow, PaddingRows};
 use crate::observation_io::update::storage;
 use crate::write_session::MeasurementSetWritePlan;
 
@@ -94,7 +96,12 @@ fn batches(
 pub(super) fn admit(
     ledger: &mut Ledger,
     (inputs, combined, pointing): (&[Input], &Combined, &[PointingPlan]),
-    (data_columns, occupancy, history): (&[&'static str], &Occupancy, &[HistoryRow]),
+    (data_columns, occupancy, history, padding): (
+        &[&'static str],
+        &Occupancy,
+        &[HistoryRow],
+        PaddingRows,
+    ),
     batch_bytes: usize,
 ) -> Result<Writing, ObservationError> {
     let (planning, kept) = (ledger.peak(), ledger.held());
@@ -106,12 +113,31 @@ pub(super) fn admit(
     } = batches(inputs, combined, batch_bytes)?;
     let catalogue = &combined.catalogue;
     let columns = msv2_rows::array_columns(catalogue, data_columns, occupancy)?;
-    // Each input partition's rows are written together, in one cell shape,
-    // so a column's rows come as at most a run per input partition and one
-    // of undefined cells.
+    // Physical-order MSv2 streaming with padding omitted writes contiguous
+    // runs of compatible shapes: an input with one shape and no spectrum
+    // columns emits at most one run; multi-shape or spectrum-bearing inputs
+    // emit at most `partition_runs()` runs (bounded above by row count).
+    // Partition-wise paths (MSv4 or flagged padding) emit at most one run per
+    // input partition, plus one for undefined cells.
+    let has_spectra = data_columns.iter().any(|name| name.ends_with("_SPECTRUM"));
     let runs = 1 + inputs
         .iter()
-        .map(|input| input.observation().catalogue().partitions.len())
+        .map(|input| match input.msv2() {
+            Some(msv2) if padding == PaddingRows::Omitted => {
+                let parts = &msv2.catalogue().partitions;
+                let distinct_shapes = parts
+                    .iter()
+                    .map(|p| (p.correlations.len(), p.frequencies_hz.len()))
+                    .collect::<BTreeSet<_>>()
+                    .len();
+                if distinct_shapes <= 1 && !has_spectra {
+                    usize::from(!parts.is_empty())
+                } else {
+                    msv2.partition_runs()
+                }
+            }
+            _ => input.observation().catalogue().partitions.len(),
+        })
         .sum::<usize>();
     let (least, buffered) =
         MeasurementSetWritePlan::variable_array_column_bytes(&columns, runs).map_err(storage)?;
