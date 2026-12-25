@@ -13341,12 +13341,20 @@ reference, with antenna and spectral-window IDs translated to output rows.
 The output retains the original negative wildcard ID for weather records.
 An ID with no valid mapping must prevent publication.
 
-Raw ASDM tables require separate handling. Each W49A input contains
-16 ASDM_RECEIVER rows. CASA retains only B's 16. The MSv2 writer keeps
-all four tables intact because equal ASDM tags can identify different
-entities in separate observations. The [W49A replay](tutorial-parity/w49a.md#raw-asdm-tables)
-describes how to locate each copy. A unified tag and reference mapping
-is tracked in [#2765](https://github.com/bglenden/casa-rs/issues/2765).
+Raw ASDM tables require relational merging. Each W49A input contains
+16 `ASDM_RECEIVER` rows (and an empty `ASDM_CALATMOSPHERE` table). CASA
+`concat` (`MSConcat`) copies only the first input's `ASDM_*` subtables and
+discards donor `ASDM_*` rows (retaining only B's 16 `ASDM_RECEIVER` rows).
+`casa-rs` merges all supported `ASDM_*` subtables into a single consistent
+set of conventional `ASDM_*` tables, remapping colliding local tags and
+integer IDs across scalar and array references, deduplicating genuinely
+shared entities, and recording row-level provenance in
+`CASA_RS_ASDM_PROVENANCE` (version 2) and `CASA_RS_ASDM_PROVENANCE_ROWS`
+([#2765](https://github.com/bglenden/casa-rs/issues/2765),
+[Relational ASDM metadata merging](measurement-set/asdm-merge.md)). On
+W49A, all 64 `ASDM_RECEIVER` rows survive with distinct remapped
+`receiverId` (`0..3`) and unbacked `spectralWindowId`
+(`SpectralWindow_0..63`) values.
 
 ### Donor loss in the upstream concat fixtures (#2782)
 
@@ -13364,9 +13372,10 @@ combines `X1127a.smaller.ms` and `Xd21.smaller.ms` with different processors.
 The [independent comparison](https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/test_concat_outputs.py)
 uses the inputs as the row-count reference for these tables. Both readers
 agree on all 6,895,680 visibility samples and their flags across the two
-outputs. The native output for case 18 also keeps all 24 raw ASDM tables
-in three separate namespaces. Neither case requires discarding donor
-metadata to reproduce CASA's visibility data.
+outputs. On case 18, CASA keeps only the first input's 8 raw ASDM tables,
+whereas `casa-rs` merges all three inputs' ASDM tables into a single
+consistent conventional set with v2 row-level provenance (#2765). Neither
+case requires discarding donor metadata to reproduce CASA's visibility data.
 
 ## R1.1 numerical differences accepted for two imaging fixtures
 
@@ -13735,6 +13744,26 @@ replay (`imsize=480`, `cell='3.4arcsec'`, `weighting='briggs'`, `robust=0.5`,
   perturbs multi-scale MT-MFS minor-cycle tie-breaks on the `18`-pixel Taylor
   Hessian (`3C75_initial.model.tt0` NRMS `9.34e-3`, while restored `image.tt0`
   agrees to `2.00e-4`).
+
+The same mechanism accounts for the `-5.6304e-5` combined `sumwt` difference
+on the reweighted, CASA-concatenated `ABCD-W49A.ms` (`3,165,318` rows,
+`4 × 64` TOPO channels converted to LSRK, post-`statwt` median weights `102.5`
+for B, `217.9` for A, `34.2` for D, and `31.6` for C; see
+[W49A combined-image causal analysis](tutorial-parity/w49a.md#causal-decomposition-of-the-combined-image-difference-2770)):
+
+- Central density cells `(639, 639)` and `(640, 640)` receive `4,336,741` and
+  `4,336,165` visibility hits (including conjugates) and cross `2^28 = 268,435,456`
+  where the IEEE-754 `f32` ULP reaches `32.0`, comparable to D- and C-array
+  sample weights. CASA's `f32` `a_gwt_p` drifts by `+222,336` at `(639, 639)`
+  (`268,727,136` vs exact `f64` `268,504,800`, `3.114e-4` NRMS across `51,361`
+  nonzero cells), shifting `sum(gridwt^2)` by `+1.3653e-4`, Briggs `f2` by
+  `-1.3652e-4` (`8.973104e-7` vs `8.974329e-7`), and combined `sumwt` by
+  `+5.6304e-5` (`1.44404828e10` vs `1.44396698e10`).
+- Loading CASA's dumped `.gridwt` into `casa-rs` via
+  `synthesisimager.setweightdensity` eliminates the `sumwt` difference
+  bit-for-bit (`0.0` relative error) and drops dirty PSF and residual NRMS to
+  `2.670e-6` and `2.628e-6` (matching the `weighting='natural'` control at
+  `sumwt` error `0.0`, PSF `2.864e-6`, residual `2.180e-6`).
 
 `casa-rs` (`casa-imaging-operator::weighting::DensityGrid`) accumulates the
 Briggs density grid in double precision (`f64`) so density sums and derived

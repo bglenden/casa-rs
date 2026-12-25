@@ -21,15 +21,15 @@ const STANDARD: &[SubtableId] = &[SubtableId::FlagCmd, SubtableId::Weather];
 const BATCH: usize = 4096;
 
 fn applicable(inputs: &[Input]) -> bool {
-    inputs.len() > 1 && inputs.iter().all(|i| i.msv2().is_some())
+    inputs.iter().all(|i| i.msv2().is_some())
+        && (inputs.len() > 1
+            || inputs.first().and_then(Input::msv2).is_some_and(|i| {
+                super::msv2_asdm::has_separated_asdm(i.measurement_set().main_table().keywords())
+            }))
 }
 
 fn has_asdm(ms: &MeasurementSet) -> bool {
-    ms.main_table()
-        .keywords()
-        .fields()
-        .iter()
-        .any(|f| super::is_raw_asdm_table(&f.name))
+    super::msv2_asdm::has_asdm_metadata(ms.main_table().keywords())
 }
 
 pub(super) fn empty_like(source: &Table) -> Result<Table, ObservationError> {
@@ -81,7 +81,7 @@ pub(super) fn plan(
         bytes = bytes.saturating_add(BATCH * 8192);
     }
     ledger.admit("MSv2 ancillary subtable rows", bytes)?;
-    super::msv2_asdm::plan(inputs, losses)?;
+    super::msv2_asdm::plan(inputs, losses, ledger)?;
     losses.retain(|loss| match loss {
         Loss::Table(name) => {
             !EXTRA.contains(&name.as_str()) && !STANDARD.iter().any(|id| id.name() == name)
@@ -242,6 +242,22 @@ impl<'a> Msv2InputMapping<'a> {
                 .enumerate()
                 .map(|(n, id)| (n as i32, id))
                 .collect(),
+        }
+    }
+
+    pub(super) fn from_planning(
+        path: &'a Path,
+        keywords: &'a RecordValue,
+        observations: Vec<(i32, i32)>,
+    ) -> Self {
+        Self {
+            path,
+            keywords,
+            ids: Arc::new(Ids {
+                antennas: Vec::new(),
+                windows: Vec::new(),
+            }),
+            observations,
         }
     }
 }

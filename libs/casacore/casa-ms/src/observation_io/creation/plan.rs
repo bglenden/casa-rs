@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! A new MeasurementSet v2 planned from observations, then written:
-//! subtables from the merged catalogue, and one MAIN row per grid cell (or
-//! per acquisition, padding omitted), input after input, each input's
-//! partitions in output-partition order and each partition's rows in time
-//! and baseline order.
+//! subtables from the merged catalogue, and one MAIN row per acquisition
+//! (input after input: MSv2 inputs with padding omitted stream in exact
+//! physical MAIN row order `0..N` matching CASA `concat(timesort=False)`,
+//! while MSv4 inputs and flagged-padding writes iterate output partitions in
+//! time and baseline order).
 
 use std::path::{Path, PathBuf};
 
@@ -299,7 +300,7 @@ impl CreationPlan {
         let writing = writing::admit(
             &mut ledger,
             (&inputs, &combined, &pointing),
-            (&data_columns, &occupancy, &options.history),
+            (&data_columns, &occupancy, &options.history, options.padding),
             options.batch_bytes,
         )?;
         Ok(Self {
@@ -478,26 +479,25 @@ impl CreationPlan {
         let mut row_states = RowStates::default();
         let mut stored = super::stored_weights::StoredWeights::default();
         for (input, map) in self.inputs.iter().zip(&self.combined.rows) {
+            if let Some(msv2) = input.msv2()
+                && self.padding == PaddingRows::Omitted
+            {
+                let read = direct_msv2::stream_input(
+                    msv2,
+                    map,
+                    &mut main,
+                    (self.batch_bytes, self.direct_buffer_bytes),
+                )?;
+                report.partitions += msv2.catalogue().partitions.len();
+                report.batches += read.batches;
+                report.samples += read.samples;
+                continue;
+            }
             let observation = input.observation();
             let mut ids = observation.catalogue().partition_ids();
             ids.sort_by_key(|id| map.partitions[id.0 as usize].output);
             for id in ids {
                 let placement = &map.partitions[id.0 as usize];
-                if let Some(msv2) = input.msv2()
-                    && self.padding == PaddingRows::Omitted
-                {
-                    let read = direct_msv2::stream_partition(
-                        msv2,
-                        id,
-                        (map, placement),
-                        &mut main,
-                        (self.batch_bytes, self.direct_buffer_bytes),
-                    )?;
-                    report.partitions += 1;
-                    report.batches += read.batches;
-                    report.samples += read.samples;
-                    continue;
-                }
                 let per_row = match (&placement.state, input.msv2()) {
                     (StateIds::PerRow(_), Some(msv2)) => Some(msv2),
                     _ => None,

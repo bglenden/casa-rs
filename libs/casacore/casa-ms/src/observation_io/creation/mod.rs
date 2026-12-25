@@ -72,7 +72,10 @@ pub(super) use memory::subtables_bytes;
 pub use memory::{MemoryCharges, default_memory_bytes};
 pub use msv2_ancillary::{Msv2InputMapping, write_msv2_ancillary};
 pub use msv2_append::Msv2EncodedAppend;
-pub use msv2_asdm::is_raw_asdm_table;
+pub use msv2_asdm::{
+    ASDM_PROVENANCE_KEYWORD, ASDM_PROVENANCE_ROWS_TABLE, is_asdm_managed_table, is_raw_asdm_table,
+    is_separated_asdm_table,
+};
 pub use msv2_writer::{Msv2CreationRow, Msv2MainWriter, msv2_array_columns, msv2_main_plan};
 pub use plan::CreationPlan;
 #[cfg(feature = "msv4")]

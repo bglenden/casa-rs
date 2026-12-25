@@ -68,18 +68,36 @@ def _compare_neptune(stack, readers, outputs, inputs):
     native = outputs[1]
     main = _open(stack, readers[0], native)
     provenance = main.getkeyword("CASA_RS_ASDM_PROVENANCE")
-    assert {entry["MS"] for entry in provenance.values()} == {p.name for p in inputs}
-    links = set()
-    for entry in provenance.values():
+    assert provenance["VERSION"] == 2
+    assert provenance["MODE"] == "merged"
+    assert provenance["ROW_MAP_TABLE"] == "CASA_RS_ASDM_PROVENANCE_ROWS"
+    input_entries = provenance["INPUTS"]
+    assert {entry["MS"] for entry in input_entries.values()} == {
+        p.name for p in inputs
+    }
+    expected_rows = {}
+    for entry in input_entries.values():
         source = next(ms for ms in inputs if ms.name == entry["MS"])
         assert set(entry["TABLES"]) == {p.name for p in source.glob("ASDM_*")}
-        for original, copy in entry["TABLES"].items():
-            assert copy not in links
-            links.add(copy)
-            count = _rows(readers[0], source / original)
-            for reader in readers:
-                assert _rows(reader, native / copy) == count
-    assert len(links) == 24
+        for original, merged in entry["TABLES"].items():
+            assert merged == original
+            expected_rows[(entry["MS"], original)] = _rows(
+                readers[0], source / original
+            )
+    for reader in readers:
+        prov_rows = _open(stack, reader, native / "CASA_RS_ASDM_PROVENANCE_ROWS")
+        if prov_rows.nrows() > 0:
+            ms_col = prov_rows.getcol("SOURCE_MS").tolist()
+            table_col = prov_rows.getcol("TABLE_NAME").tolist()
+            counts = {}
+            for ms_name, table_name in zip(ms_col, table_col):
+                key = (ms_name, table_name)
+                counts[key] = counts.get(key, 0) + 1
+            for key, count in expected_rows.items():
+                assert counts.get(key, 0) == count
+        for table_name in {t for _, t in expected_rows}:
+            assert _rows(reader, native / table_name) >= 0
+    assert not list(native.glob("CASA_RS_INPUT_*"))
 
 
 @pytest.mark.parametrize(

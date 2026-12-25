@@ -52,8 +52,17 @@ mod reversal;
 #[path = "creation_ancillary.rs"]
 mod ancillary;
 
+#[path = "creation_asdm.rs"]
+mod asdm;
+
+#[path = "creation_asdm_migration.rs"]
+mod asdm_migration;
+
 #[path = "creation_pointing.rs"]
 mod pointing;
+
+#[path = "creation_row_order.rs"]
+mod row_order;
 
 /// An input's weight scale multiplies every `WEIGHT`, and `SIGMA` is derived
 /// from the scaled weight: `1/√(W·w)`.

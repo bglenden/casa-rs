@@ -5,14 +5,14 @@ use casa_observation::{FieldId, OrderedBaseline, PartitionId, ScanId};
 
 use super::{Msv2Observation, index};
 
+pub(in crate::observation_io) use index::{RowClassifier, RowKey};
+
 /// Sentinel in [`GridView::cells`] marking a padded cell with no MAIN row.
 pub(in crate::observation_io) const NO_GRID_ROW: u32 = index::NO_ROW;
 
 /// Borrowed view of one partition's opening time × baseline grid.
 pub(in crate::observation_io) struct GridView<'a> {
     pub(in crate::observation_io) times_s: &'a [f64],
-    pub(in crate::observation_io) field_per_time: &'a [FieldId],
-    pub(in crate::observation_io) scan_per_time: &'a [ScanId],
     pub(in crate::observation_io) baselines: &'a [OrderedBaseline],
     pub(in crate::observation_io) cells: &'a [u32],
     pub(in crate::observation_io) rows: usize,
@@ -29,11 +29,41 @@ impl Msv2Observation {
         let grid = &self.partitions[id.0 as usize].grid;
         GridView {
             times_s: &grid.times_s,
-            field_per_time: &grid.field_per_time,
-            scan_per_time: &grid.scan_per_time,
             baselines: &grid.baselines,
             cells: &grid.cells,
             rows: grid.rows,
         }
+    }
+
+    /// Borrow the opening row-to-partition classifier (`O(P + fields + states)`).
+    #[must_use]
+    pub(in crate::observation_io) fn row_classifier(&self) -> &RowClassifier {
+        &self.classifier
+    }
+
+    /// Contiguous same-partition run count in physical MAIN row order.
+    #[must_use]
+    pub(in crate::observation_io) fn partition_runs(&self) -> usize {
+        self.classifier.partition_runs()
+    }
+
+    /// Bytes the opening's index holds while the observation is open: each
+    /// partition's grid (a MAIN row number per cell with its time and baseline
+    /// tables) plus the compact row-to-partition classifier.
+    #[must_use]
+    pub fn index_bytes(&self) -> usize {
+        let grids: usize = self
+            .partitions
+            .iter()
+            .map(|partition| {
+                let grid = &partition.grid;
+                grid.cells.capacity() * size_of::<u32>()
+                    + grid.times_s.capacity() * size_of::<f64>()
+                    + grid.field_per_time.capacity() * size_of::<FieldId>()
+                    + grid.scan_per_time.capacity() * size_of::<ScanId>()
+                    + grid.baselines.capacity() * size_of::<OrderedBaseline>()
+            })
+            .sum();
+        grids + self.classifier.held_bytes()
     }
 }

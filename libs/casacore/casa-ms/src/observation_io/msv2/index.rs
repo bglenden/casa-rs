@@ -180,7 +180,7 @@ impl PartitionKey<'_> {
 /// A row's [`PartitionKey`] with `OBS_MODE` as the mode's rank and the
 /// adaptive field and scan keys last. It costs no allocation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct RowKey {
+pub(in crate::observation_io) struct RowKey {
     data_description: i32,
     obs_mode: usize,
     observation: i32,
@@ -192,6 +192,98 @@ struct RowKey {
     /// Adaptive field and scan keys, after the original key. An unused
     /// component is zero for every row with that original key.
     split: [i32; 2],
+}
+
+/// Compact, row-count-independent classifier mapping any physical MAIN row's
+/// scalar keys to the [`casa_observation::PartitionId`] assigned by
+/// [`Index::build`].
+#[derive(Debug, PartialEq)]
+pub(in crate::observation_io) struct RowClassifier {
+    scheme: PartitionScheme,
+    splits: Vec<(RowKey, PartitionScheme)>,
+    field_ephemeris: Vec<Option<i32>>,
+    state_mode: Vec<usize>,
+    no_mode: usize,
+    order: Vec<RowKey>,
+    partition_runs: usize,
+}
+
+impl RowClassifier {
+    /// Attach the table's per-field `EPHEMERIS_ID` list (moved from opening).
+    pub(super) fn set_field_ephemeris(&mut self, field_ephemeris: Vec<Option<i32>>) {
+        self.field_ephemeris = field_ephemeris;
+    }
+
+    /// Exact heap bytes retained by this classifier (`O(P + fields + states)`).
+    pub(super) fn held_bytes(&self) -> usize {
+        self.splits.capacity() * size_of::<(RowKey, PartitionScheme)>()
+            + self.field_ephemeris.capacity() * size_of::<Option<i32>>()
+            + self.state_mode.capacity() * size_of::<usize>()
+            + self.order.capacity() * size_of::<RowKey>()
+    }
+
+    /// Count of contiguous same-partition runs in physical MAIN row order.
+    pub(in crate::observation_io) fn partition_runs(&self) -> usize {
+        self.partition_runs
+    }
+
+    /// Classify a physical MAIN row's scalar keys into its `PartitionId`,
+    /// using a 1-entry cache (`last`) for O(1) contiguous runs.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::observation_io) fn classify(
+        &self,
+        data_description: i32,
+        state: i32,
+        observation: i32,
+        field: i32,
+        feeds: [i32; 2],
+        scan_number: i32,
+        processor: i32,
+        last: &mut Option<(RowKey, casa_observation::PartitionId)>,
+    ) -> Result<casa_observation::PartitionId, ObservationError> {
+        let ephemeris = usize::try_from(field)
+            .ok()
+            .and_then(|index| self.field_ephemeris.get(index))
+            .copied()
+            .ok_or_else(|| invalid(format!("FIELD_ID {field} outside FIELD")))?;
+        let obs_mode = usize::try_from(state)
+            .ok()
+            .and_then(|index| self.state_mode.get(index))
+            .copied()
+            .unwrap_or(self.no_mode);
+        let mut key = RowKey {
+            data_description,
+            obs_mode,
+            observation,
+            ephemeris,
+            feeds,
+            field: self.scheme.fields.then_some(field),
+            scan: self.scheme.scans.then_some(scan_number),
+            processor,
+            split: [0; 2],
+        };
+        if !self.splits.is_empty()
+            && let Ok(index) = self.splits.binary_search_by_key(&key, |&(k, _)| k)
+        {
+            let split = self.splits[index].1;
+            key.split = [
+                if split.fields { field } else { 0 },
+                if split.scans { scan_number } else { 0 },
+            ];
+        }
+        if let Some((known, id)) = *last
+            && known == key
+        {
+            return Ok(id);
+        }
+        let index = self
+            .order
+            .binary_search(&key)
+            .map_err(|_| invalid("MAIN row key missing from opening partition index"))?;
+        let id = casa_observation::PartitionId(index as u32);
+        *last = Some((key, id));
+        Ok(id)
+    }
 }
 
 /// The subtables' part of every row's key.
@@ -605,6 +697,8 @@ pub(super) struct Index<'a> {
     /// The `STATE_ID`s MAIN's rows hold, -1 and those beyond `STATE`
     /// included.
     pub(super) states: BTreeSet<i32>,
+    /// Row-to-partition classifier and contiguous partition run count.
+    pub(super) classifier: RowClassifier,
 }
 
 impl<'a> Index<'a> {
@@ -704,6 +798,8 @@ impl<'a> Index<'a> {
             .into_values()
             .map(Placing::new)
             .collect::<Vec<_>>();
+        let mut prev_partition: Option<usize> = None;
+        let mut partition_runs = 0usize;
         for chunk in &chunks {
             if chunks.len() > 1 {
                 columns.read(main, chunk.clone())?;
@@ -722,17 +818,33 @@ impl<'a> Index<'a> {
                         partition
                     }
                 };
+                if prev_partition != Some(partition) {
+                    partition_runs += 1;
+                    prev_partition = Some(partition);
+                }
                 grids[partition].place(&columns, i, row, field, &scan_ids)?;
             }
         }
+        let partitions = order
+            .iter()
+            .copied()
+            .zip(grids)
+            .map(|(key, grid)| (keys.partition_key(key), grid.finish()))
+            .collect();
+        let classifier = RowClassifier {
+            scheme,
+            splits: keys.splits,
+            field_ephemeris: Vec::new(),
+            state_mode: keys.state_mode,
+            no_mode: keys.no_mode,
+            order,
+            partition_runs,
+        };
         Ok(Self {
-            partitions: order
-                .into_iter()
-                .zip(grids)
-                .map(|(key, grid)| (keys.partition_key(key), grid.finish()))
-                .collect(),
+            partitions,
             scans,
             states,
+            classifier,
         })
     }
 }

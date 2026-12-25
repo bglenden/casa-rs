@@ -45,6 +45,9 @@ built from `main`.
 - `adr/`: accepted architecture decisions
 - [MeasurementSet boundary](measurement-set/contracts.md): storage
   independence, bounded ownership and scientific update rules
+- [Relational ASDM metadata merging](measurement-set/asdm-merge.md): upstream
+  `ASDM_*` table inventory, tag/ID remapping, deduplication, provenance v2 and
+  migration from separated 1.1 tables
 - [Tutorial parity](tutorial-parity/README.md): CASA Guide parity runner and per-guide reports
 - [Pure Rust FITS evaluation](fits-library-evaluation.md)
 

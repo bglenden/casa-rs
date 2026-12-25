@@ -9,7 +9,7 @@ pub(super) mod creation_metadata;
 mod cursor;
 mod grid_view;
 pub(super) mod held;
-pub(in crate::observation_io) use grid_view::{GridView, NO_GRID_ROW};
+pub(in crate::observation_io) use grid_view::{NO_GRID_ROW, RowClassifier, RowKey};
 mod index;
 pub(super) mod integrations;
 mod main_rows;
@@ -110,6 +110,7 @@ pub struct Msv2Observation {
     ms: MeasurementSet,
     catalogue: Arc<Catalogue>,
     partitions: Vec<Partition>,
+    classifier: index::RowClassifier,
     /// Each `STATE` row's `OBS_MODE`.
     state_modes: Vec<String>,
     /// The `STATE_ID`s MAIN's rows hold.
@@ -368,6 +369,7 @@ impl Msv2Observation {
             partitions: indexed_grids,
             scans,
             states: main_states,
+            mut classifier,
         } = index;
         let mut grids = indexed_grids.into_iter();
         let mut spectral_weights = false;
@@ -462,6 +464,7 @@ impl Msv2Observation {
             });
         }
         drop(grids);
+        classifier.set_field_ephemeris(ephemerides);
         if let Some((antenna, feed, window)) = feeds.varying(&catalogue::feed_reads(&entries)) {
             tracing::warn!(
                 "FEED states receptors that vary in time (first for antenna {antenna}, feed \
@@ -482,6 +485,7 @@ impl Msv2Observation {
                 processors,
             }),
             partitions,
+            classifier,
             state_modes: modes,
             main_states,
             spectral_sigmas,
@@ -653,24 +657,6 @@ impl Msv2Observation {
         self.ms
             .path()
             .ok_or_else(|| invalid("the MeasurementSet has no path to write back to"))
-    }
-
-    /// Bytes the opening's index holds while the observation is open: each
-    /// partition's grid, a MAIN row number per cell with its time and
-    /// baseline tables.
-    #[must_use]
-    pub fn index_bytes(&self) -> usize {
-        self.partitions
-            .iter()
-            .map(|partition| {
-                let grid = &partition.grid;
-                grid.cells.capacity() * size_of::<u32>()
-                    + grid.times_s.capacity() * size_of::<f64>()
-                    + grid.field_per_time.capacity() * size_of::<FieldId>()
-                    + grid.scan_per_time.capacity() * size_of::<ScanId>()
-                    + grid.baselines.capacity() * size_of::<OrderedBaseline>()
-            })
-            .sum()
     }
 
     /// The most its open tables hold while it is open: their descriptions

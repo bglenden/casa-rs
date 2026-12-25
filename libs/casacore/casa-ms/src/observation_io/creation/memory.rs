@@ -21,9 +21,16 @@
 //! first and trimmed to what was built: an opening's tables and catalogue
 //! (bounded by their files and by the rows the readers load), the merge
 //! (by the inputs' catalogues together) and the written catalogue (by the
-//! merged one). Catalogues are measured at their strings' and arrays'
-//! capacities (`heap::catalogue_bytes`); the counting law
-//! (`creation_plan_memory.rs`) holds the plan to its charges.
+//! merged one). Each opened MSv2's `index_bytes()` includes its `O(P + fields
+//! + states)` `RowClassifier` used to classify physical rows `0..N` in exact
+//! input order without any `O(N)` map. For `PaddingRows::Omitted` MSv2
+//! inputs, `writing::admit` bounds TSM row-map entries by `partition_runs()`
+//! (or `1` for uniform-shape non-spectrum inputs), and `direct_msv2` fits its
+//! static spec, `KeyChunk`, optional `ModelCache`, and one or two
+//! pre-allocated `DirectBatch` buffers strictly inside the admitted
+//! `direct_buffer_bytes` (`batch + rows`). Catalogues are measured at their
+//! strings' and arrays' capacities (`heap::catalogue_bytes`); the counting
+//! law (`creation_plan_memory.rs`) holds the plan to its charges.
 
 use casa_observation::{Catalogue, FieldId, ObservationError, OrderedBaseline, ScanId, StateEntry};
 
