@@ -296,8 +296,8 @@ pub(super) fn flush_averaged_buckets(ctx: &mut ScatterContext<'_>) -> Result<(),
         if bucket.flags.is_empty() || bucket.time_count == 0 {
             continue;
         }
-        let interval =
-            (bucket.interval_count > 0).then(|| bucket.interval_sum / bucket.interval_count as f64);
+        let interval = (bucket.interval_count > 0)
+            .then_some(bucket.interval_sum / bucket.interval_count as f64);
         let time_mjd_s = if avgtime_enabled {
             let min_time = bucket.time_min_mjd_s.unwrap_or(bucket.time_sum);
             let max_time = bucket.time_max_mjd_s.unwrap_or(min_time);
@@ -317,7 +317,7 @@ pub(super) fn flush_averaged_buckets(ctx: &mut ScatterContext<'_>) -> Result<(),
             bucket.uvw_sum[2] / bucket.uvw_weight.max(1e-30),
         ];
         let mean_freq_hz =
-            (bucket.freq_count > 0).then(|| bucket.freq_sum / bucket.freq_count as f64);
+            (bucket.freq_count > 0).then_some(bucket.freq_sum / bucket.freq_count as f64);
         let mean_weight = if bucket.weights.is_empty() {
             1.0
         } else {

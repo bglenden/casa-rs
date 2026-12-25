@@ -553,9 +553,14 @@ pub(super) fn publish_svd_cpu(
     let mut ring = vec![[0.0_f32; RANK]; TAPS * nx];
     let mut in_row = vec![[0.0_f32; SVD22_MODES]; nx];
 
-    for plane in 0..dims.planes {
+    for (plane, &rescaled) in svd_state
+        .rescaled_planes
+        .iter()
+        .enumerate()
+        .take(dims.planes)
+    {
         let mut bbox = meta.plane_dirty_bbox(plane);
-        if svd_state.rescaled_planes[plane] {
+        if rescaled {
             for gpol in 0..dims.gpols {
                 for term in 0..dims.terms {
                     let b = (plane * dims.gpols + gpol) * dims.terms + term;
@@ -582,7 +587,7 @@ pub(super) fn publish_svd_cpu(
                 let BlockMode::Fixed { exp } = meta.blocks[block].mode else {
                     continue;
                 };
-                if !meta.blocks[block].pending_publish && !svd_state.rescaled_planes[plane] {
+                if !meta.blocks[block].pending_publish && !rescaled {
                     continue;
                 }
                 let inv_scale = inv_scale_for_exp(exp);
@@ -743,13 +748,18 @@ fn collect_plane_bboxes(
         return Vec::new();
     };
     let mut out = Vec::new();
-    for plane in 0..dims.planes {
+    for (plane, &rescaled) in svd_state
+        .rescaled_planes
+        .iter()
+        .enumerate()
+        .take(dims.planes)
+    {
         let mut bbox = if force_all_fixed {
             None
         } else {
             meta.plane_dirty_bbox(plane)
         };
-        if force_all_fixed || svd_state.rescaled_planes[plane] {
+        if force_all_fixed || rescaled {
             for gpol in 0..dims.gpols {
                 for term in 0..dims.terms {
                     let b = (plane * dims.gpols + gpol) * dims.terms + term;

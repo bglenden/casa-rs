@@ -238,10 +238,11 @@ pub fn imstat_with_cancellation(
     // CASA's image tool opens FITS images directly, so imstat accepts a
     // FITS file as its image: converted here, then run as any image.
     let imported = import_fits_for_reading(&request.imagename)?;
-    let open_path = imported.as_ref().map_or_else(
-        || request.imagename.as_path(),
-        |(_, converted)| converted.as_path(),
-    );
+    let open_path = imported
+        .as_ref()
+        .map_or(request.imagename.as_path(), |(_, converted)| {
+            converted.as_path()
+        });
     let image = AnyPagedImage::open(open_path)?;
     let path = request.imagename.as_path();
     let outcome = match &image {

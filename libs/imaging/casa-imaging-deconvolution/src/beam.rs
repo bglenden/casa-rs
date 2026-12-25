@@ -1023,7 +1023,7 @@ fn has_three_radial_directions(samples: &[FitSample]) -> bool {
         |[x, y]: [f64; 2], [u, v]: [f64; 2]| (x * v - y * u).abs() > 16.0 * f64::EPSILON;
     let mut directions = samples.iter().filter_map(|sample| {
         let length = sample.x_rad.hypot(sample.y_rad);
-        (length > 0.0).then(|| [sample.x_rad / length, sample.y_rad / length])
+        (length > 0.0).then_some([sample.x_rad / length, sample.y_rad / length])
     });
     let Some(first) = directions.next() else {
         return false;

@@ -44,7 +44,7 @@ const COLUMNS: [Column; 5] = [
         name: "GAIN",
         primitive: PrimitiveType::Float32,
         streamed: StreamedScalarType::Float32,
-        value: |row| (row % 17 != 5).then(|| ScalarValue::Float32((row / 7) as f32 * -0.25)),
+        value: |row| (row % 17 != 5).then_some(ScalarValue::Float32((row / 7) as f32 * -0.25)),
     },
     Column {
         name: "SCAN_NUMBER",

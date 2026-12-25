@@ -211,7 +211,7 @@ impl FrequencyGrid {
             .flat_map(|(channels, _)| channels.iter().copied());
         let first = values.clone().reduce(f64::min)?;
         let last = values.reduce(f64::max)?;
-        (step.is_finite() && step > 0.0 && first.is_finite() && last.is_finite()).then(|| Self {
+        (step.is_finite() && step > 0.0 && first.is_finite() && last.is_finite()).then_some(Self {
             first,
             step,
             count: ((last - first) / step + 1.5) as usize,

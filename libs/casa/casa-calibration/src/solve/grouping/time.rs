@@ -188,7 +188,7 @@ impl WeightedTime {
     }
 
     pub(super) fn mean(self) -> Option<f64> {
-        (self.weight > 0.0).then(|| self.origin + self.weighted_offset / self.weight)
+        (self.weight > 0.0).then_some(self.origin + self.weighted_offset / self.weight)
     }
 
     pub(super) fn merge(&mut self, other: Self) {
