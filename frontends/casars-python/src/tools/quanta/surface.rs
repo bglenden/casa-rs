@@ -8,185 +8,119 @@
 //! (`python/tests/data/casa_quanta_signatures.json`) in step.
 
 use crate::tools::surface::{
-    CasaDefault, Kind, Method, Parameter, Returns, Status, ToolSurface, method, param,
+    Argument::{Bool, Empty, Float, Int, Required, Text, Texts},
+    Kind as K, Method, Parameter, Returns as R, ToolSurface, method,
 };
 
-use CasaDefault::{Bool, Empty, Float, Int, Required, Text, Texts};
-use Kind as K;
-use Returns as R;
-use Status::Implemented as Yes;
-
-const V: [Parameter; 1] = [param("v", K::Quantity, Empty)];
-const V_A: [Parameter; 2] = [
-    param("v", K::Quantity, Empty),
-    param("a", K::Quantity, Empty),
-];
+const V: [Parameter; 1] = [("v", Empty(K::Quantity))];
+const V_A: [Parameter; 2] = [("v", Empty(K::Quantity)), ("a", Empty(K::Quantity))];
 const QUANTITY: [Parameter; 3] = [
-    param("v", K::Any, Empty),
-    param("unitname", K::Text, Text("")),
-    param("keepshape", K::Bool, Bool(false)),
+    ("v", Empty(K::Any)),
+    ("unitname", Text("")),
+    ("keepshape", Bool(false)),
 ];
 const FORMAT: [Parameter; 4] = [
-    param("v", K::Quantity, Empty),
-    param("prec", K::Int, Int(0)),
-    param("form", K::Texts, Texts(&[])),
-    param("showform", K::Bool, Bool(false)),
+    ("v", Empty(K::Quantity)),
+    ("prec", Int(0)),
+    ("form", Texts(&[])),
+    ("showform", Bool(false)),
 ];
-
-/// A one-argument quantity method.
-const fn unary(name: &'static str, returns: Returns, status: Status) -> Method {
-    method(name, &V, returns, status)
-}
-
-/// A two-argument quantity method.
-const fn binary(name: &'static str, returns: Returns, status: Status) -> Method {
-    method(name, &V_A, returns, status)
-}
 
 /// Every public method of CASA's installed `quanta` binding.
 const METHODS: &[Method] = &[
-    unary("abs", R::Record, Yes),
-    unary("acos", R::Record, Yes),
-    binary("add", R::Record, Yes),
-    method("angle", &FORMAT, R::Texts, Yes),
-    unary("asin", R::Record, Yes),
-    unary("atan", R::Record, Yes),
-    binary("atan2", R::Record, Yes),
-    unary("canon", R::Record, Yes),
-    unary("canonical", R::Record, Yes),
-    unary("ceil", R::Record, Yes),
-    method("check", &[param("v", K::Text, Required)], R::Bool, Yes),
-    method(
-        "checkfreq",
-        &[param("cm", K::Quantity, Empty)],
-        R::Bool,
-        Yes,
-    ),
-    binary("compare", R::Bool, Yes),
-    method(
-        "constants",
-        &[param("v", K::Text, Text("pi"))],
-        R::Record,
-        Yes,
-    ),
+    method("abs", &V, R::Record),
+    method("acos", &V, R::Record),
+    method("add", &V_A, R::Record),
+    method("angle", &FORMAT, R::Texts),
+    method("asin", &V, R::Record),
+    method("atan", &V, R::Record),
+    method("atan2", &V_A, R::Record),
+    method("canon", &V, R::Record),
+    method("canonical", &V, R::Record),
+    method("ceil", &V, R::Record),
+    method("check", &[("v", Required(K::Text))], R::Bool),
+    method("checkfreq", &[("cm", Empty(K::Quantity))], R::Bool),
+    method("compare", &V_A, R::Bool),
+    method("constants", &[("v", Text("pi"))], R::Record),
     method(
         "convert",
-        &[
-            param("v", K::Quantity, Empty),
-            param("outunit", K::Quantity, Empty),
-        ],
+        &[("v", Empty(K::Quantity)), ("outunit", Empty(K::Quantity))],
         R::Record,
-        Yes,
     ),
     method(
         "convertdop",
-        &[
-            param("v", K::Quantity, Empty),
-            param("outunit", K::Text, Text("km/s")),
-        ],
+        &[("v", Empty(K::Quantity)), ("outunit", Text("km/s"))],
         R::Record,
-        Yes,
     ),
     method(
         "convertfreq",
-        &[
-            param("v", K::Quantity, Empty),
-            param("outunit", K::Text, Text("Hz")),
-        ],
+        &[("v", Empty(K::Quantity)), ("outunit", Text("Hz"))],
         R::Record,
-        Yes,
     ),
-    unary("cos", R::Record, Yes),
+    method("cos", &V, R::Record),
     method(
         "define",
-        &[
-            param("name", K::Text, Required),
-            param("v", K::Quantity, Empty),
-        ],
+        &[("name", Required(K::Text)), ("v", Empty(K::Quantity))],
         R::Bool,
-        Yes,
     ),
-    binary("div", R::Record, Yes),
-    method("done", &[param("kill", K::Bool, Bool(false))], R::Bool, Yes),
-    binary("eq", R::Bool, Yes),
-    unary("exp", R::Record, Yes),
-    method("fits", &[], R::Bool, Yes),
-    unary("floor", R::Record, Yes),
+    method("div", &V_A, R::Record),
+    method("done", &[("kill", Bool(false))], R::Bool),
+    method("eq", &V_A, R::Bool),
+    method("exp", &V, R::Record),
+    method("fits", &[], R::Bool),
+    method("floor", &V, R::Record),
     method(
         "formxxx",
         &[
-            param("v", K::Quantity, Empty),
-            param("format", K::Text, Text("dms")),
-            param("prec", K::Int, Int(2)),
+            ("v", Empty(K::Quantity)),
+            ("format", Text("dms")),
+            ("prec", Int(2)),
         ],
         R::Text,
-        Yes,
     ),
-    binary("ge", R::Bool, Yes),
-    method("getformat", &[param("t", K::Text, Text(""))], R::Text, Yes),
-    method("getunit", &[param("v", K::Any, Empty)], R::Text, Yes),
-    method("getvalue", &[param("v", K::Any, Empty)], R::Floats, Yes),
-    binary("gt", R::Bool, Yes),
-    unary("isangle", R::Bool, Yes),
-    method("isquantity", &[param("v", K::Any, Empty)], R::Bool, Yes),
-    binary("le", R::Bool, Yes),
-    unary("log", R::Record, Yes),
-    unary("log10", R::Record, Yes),
-    binary("lt", R::Bool, Yes),
-    method("map", &[param("v", K::Text, Text("all"))], R::Text, Yes),
-    method(
-        "maprec",
-        &[param("v", K::Text, Text("all"))],
-        R::Record,
-        Yes,
-    ),
-    binary("mul", R::Record, Yes),
-    binary("ne", R::Bool, Yes),
-    unary("neg", R::Record, Yes),
+    method("ge", &V_A, R::Bool),
+    method("getformat", &[("t", Text(""))], R::Text),
+    method("getunit", &[("v", Empty(K::Any))], R::Text),
+    method("getvalue", &[("v", Empty(K::Any))], R::Floats),
+    method("gt", &V_A, R::Bool),
+    method("isangle", &V, R::Bool),
+    method("isquantity", &[("v", Empty(K::Any))], R::Bool),
+    method("le", &V_A, R::Bool),
+    method("log", &V, R::Record),
+    method("log10", &V, R::Record),
+    method("lt", &V_A, R::Bool),
+    method("map", &[("v", Text("all"))], R::Text),
+    method("maprec", &[("v", Text("all"))], R::Record),
+    method("mul", &V_A, R::Record),
+    method("ne", &V_A, R::Bool),
+    method("neg", &V, R::Record),
     method(
         "norm",
-        &[
-            param("v", K::Quantity, Empty),
-            param("a", K::Float, Float(-0.5)),
-        ],
+        &[("v", Empty(K::Quantity)), ("a", Float(-0.5))],
         R::Record,
-        Yes,
     ),
     method(
         "pow",
-        &[param("v", K::Quantity, Empty), param("a", K::Int, Int(1))],
+        &[("v", Empty(K::Quantity)), ("a", Int(1))],
         R::Record,
-        Yes,
     ),
-    method("quantity", &QUANTITY, R::Record, Yes),
-    method(
-        "setformat",
-        &[
-            param("t", K::Text, Text("")),
-            param("v", K::Text, Text("F")),
-        ],
-        R::Bool,
-        Yes,
-    ),
-    unary("sin", R::Record, Yes),
-    unary("splitdate", R::Record, Yes),
-    unary("sqrt", R::Record, Yes),
-    binary("sub", R::Record, Yes),
-    unary("tan", R::Record, Yes),
-    method("time", &FORMAT, R::Texts, Yes),
-    unary("toangle", R::Record, Yes),
+    method("quantity", &QUANTITY, R::Record),
+    method("setformat", &[("t", Text("")), ("v", Text("F"))], R::Bool),
+    method("sin", &V, R::Record),
+    method("splitdate", &V, R::Record),
+    method("sqrt", &V, R::Record),
+    method("sub", &V_A, R::Record),
+    method("tan", &V, R::Record),
+    method("time", &FORMAT, R::Texts),
+    method("toangle", &V, R::Record),
     method(
         "tos",
-        &[
-            param("v", K::Quantity, Empty),
-            param("prec", K::Int, Int(9)),
-        ],
+        &[("v", Empty(K::Quantity)), ("prec", Int(9))],
         R::Text,
-        Yes,
     ),
-    unary("totime", R::Record, Yes),
-    method("type", &[], R::Text, Yes),
-    method("unit", &QUANTITY, R::Record, Yes),
+    method("totime", &V, R::Record),
+    method("type", &[], R::Text),
+    method("unit", &QUANTITY, R::Record),
 ];
 
 /// `casars.tools.quanta`.

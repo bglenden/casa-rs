@@ -4,7 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use casa_contracts::{RunProductKind, RunProductRole, builtin_surface_bundle};
-use casa_tasks::{TaskOutputValue, decode_task_completion};
+use casa_plot_data::PlotFigure;
+use casa_tasks::decode_task_completion;
 use pyo3::prelude::*;
 use serde::Serialize;
 
@@ -35,16 +36,12 @@ pub(crate) struct CompletionView {
 /// products. `values` are the task's parameters as display text.
 pub(crate) fn completion(
     surface_id: &str,
-    stdout: &str,
+    result: &serde_json::Value,
     workspace: &Path,
-    values: Vec<(String, String)>,
+    values: &[(String, String)],
 ) -> Result<CompletionView, String> {
     let bundle = builtin_surface_bundle(surface_id)?;
-    let values = values
-        .into_iter()
-        .map(|(name, value)| TaskOutputValue { name, value })
-        .collect::<Vec<_>>();
-    let completion = decode_task_completion(&bundle, stdout, workspace, &values)
+    let completion = decode_task_completion(&bundle, result, workspace, values)
         .map_err(|error| error.to_string())?;
     let products = completion
         .products
@@ -150,26 +147,17 @@ fn clearcal_lock_targets(path: &Path) -> PyResult<Vec<PathBuf>> {
     Ok(targets.into_iter().collect())
 }
 
-#[cfg(test)]
 pub(crate) fn decode_plot_documents(
-    surface_id: &str,
-    result: serde_json::Value,
-    payload_bytes: u64,
-) -> Result<Vec<casa_plot_data::plot_document::PlotFigure>, String> {
-    decode_plot_documents_ref(surface_id, &result, payload_bytes)
-}
-
-pub(crate) fn decode_plot_documents_ref(
     surface_id: &str,
     result: &serde_json::Value,
     payload_bytes: u64,
-) -> Result<Vec<casa_plot_data::plot_document::PlotFigure>, String> {
+) -> Result<Vec<PlotFigure>, String> {
     use serde::Deserialize;
 
-    #[derive(serde::Deserialize)]
+    #[derive(Deserialize)]
     struct PlotReply {
         #[serde(default)]
-        plots: Vec<casa_plot_data::plot_document::PlotFigure>,
+        plots: Vec<PlotFigure>,
         #[serde(default)]
         artifacts: Vec<casa_tasks::simulation::SimobserveArtifact>,
     }
@@ -258,7 +246,7 @@ pub(crate) fn compose_plotms_overlay<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     use casa_contracts::TaskReply;
     use casa_plot_data::{
-        OverlayAxisRange, OverlayDocumentSlot, PlotFigure, PlotOverlayError, append_payload_file,
+        OverlayAxisRange, OverlayDocumentSlot, PlotOverlayError, append_payload_file,
         compose_overlay_document, rebase_binary_arrays,
     };
     use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -272,7 +260,7 @@ pub(crate) fn compose_plotms_overlay<'py>(
         let figures = match borrowed.reply() {
             TaskReply::Succeeded {
                 surface, result, ..
-            } => decode_plot_documents_ref(surface, result, payload_bytes)
+            } => decode_plot_documents(surface, result, payload_bytes)
                 .map_err(PyRuntimeError::new_err)?,
             TaskReply::Failed { message, .. } => {
                 return Err(PyRuntimeError::new_err(message.clone()));

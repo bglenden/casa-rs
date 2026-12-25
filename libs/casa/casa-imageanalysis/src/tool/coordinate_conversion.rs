@@ -65,7 +65,7 @@ fn sample_intensity<T: ImagePixel>(
             })
         }
         None => Ok(CoordMeasureIntensity {
-            value: wrap(T::default_value()),
+            value: wrap(T::default()),
             unit: String::new(),
             mask: None,
         }),

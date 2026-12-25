@@ -1,18 +1,11 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 
 from pathlib import Path
-import sys
-import tarfile
 
 import pytest
 
 from casars import tasks, tools
-
-
-TRIAL = (
-    Path(__file__).resolve().parents[4]
-    / "libs/casacore/casa-ms/tests/fixtures/ms_trial"
-)
+from _ms_fixtures import trial_store
 
 
 @pytest.fixture
@@ -20,9 +13,7 @@ def paired_calibration(tmp_path, monkeypatch):
     ms_v2 = "ms_trial_lines.ms"
     ms_v4 = "ms_trial_lines.ps.zarr"
     for store in (ms_v2, ms_v4):
-        with tarfile.open(TRIAL / f"{store}.tgz") as archive:
-            kwargs = {"filter": "data"} if sys.version_info >= (3, 12) else {}
-            archive.extractall(tmp_path, **kwargs)
+        trial_store(tmp_path, store)
     monkeypatch.chdir(tmp_path)
     assert tasks.gencal(vis=ms_v2, caltable="input.cal", caltype="amp", parameter=[2.0]) is None
     return ms_v2, ms_v4

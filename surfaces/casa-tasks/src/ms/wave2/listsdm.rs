@@ -4,17 +4,11 @@
 use casa_contracts::{CasaEntry, CasaKey, CasaValue};
 use casa_ms::asdm_import::{SdmScanEntry, list_sdm};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::contract::{MsWave2TaskResult, map_ms_err, ms_wave2_front_end, ms_wave2_success};
+use super::contract::{MsWave2TaskResult, map_ms_err, ms_wave2_success};
 
-/// The front end of the `listsdm` binary.
-pub fn listsdm_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    ms_wave2_front_end("listsdm", &["listsdm"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let sdm = task.input_path("sdm")?;
     let scan_xml = sdm.join("Scan.xml");
     if !scan_xml.is_file() {

@@ -8,8 +8,7 @@ import numpy as np
 import pytest
 
 from casars import tasks, tools
-from test_gaincal_formats import prepare_store
-from test_msexplore_formats import FIXTURES, TRIAL, trial_store
+from _ms_fixtures import FIXTURES, TRIAL, prepare_store, trial_store
 
 
 ROOT = Path(__file__).resolve().parents[4]

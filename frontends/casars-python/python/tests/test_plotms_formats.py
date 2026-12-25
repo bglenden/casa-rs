@@ -6,8 +6,8 @@ import pytest
 
 from casars import tasks
 from casars.tools import table
+from _ms_fixtures import trial_store
 
-from test_msexplore_formats import trial_store
 
 
 def test_elevation_against_time_uses_array_position_per_buffer(tmp_path):
@@ -26,6 +26,28 @@ def test_elevation_against_time_uses_array_position_per_buffer(tmp_path):
         assert float(point[1]) == pytest.approx(expected[index], rel=0, abs=1e-5)
     assert tasks.plotms(**(args | {"plotfile": str(output.with_suffix(".png"))})) is None
     assert output.with_suffix(".png").read_bytes().startswith(b"\x89PNG")
+
+
+def test_plotms_predicts_virtual_model_without_writing_model_data(tmp_path):
+    vis = str(trial_store(tmp_path, "ms_trial.ms"))
+    tasks.setjy(vis=vis, field="0", standard="manual", fluxdensity=[2.5, 0, 0, 0], usescratch=False)
+
+    def assert_virtual_only():
+        ms = table()
+        assert ms.open(vis)
+        try:
+            assert "MODEL_DATA" not in ms.colnames()
+        finally:
+            ms.close()
+
+    assert_virtual_only()
+    output = tmp_path / "model.txt"
+    assert tasks.plotms(vis=vis, field="0", antenna="0&1", spw="0:1", correlation="XX",
+                        xaxis="time", yaxis="amp", ydatacolumn="model", showgui=False,
+                        plotfile=str(output)) is None
+    # The sixth of twelve XX integrations is flagged on this baseline and channel.
+    assert np.loadtxt(output, usecols=1).tolist() == [2.5] * 11
+    assert_virtual_only()
 
 
 def test_uv_distance_uses_time_averaged_visibilities_before_model_division(tmp_path):

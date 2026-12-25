@@ -37,6 +37,25 @@ impl PointBudget {
             .ok_or_else(|| format!("{context} exceeded the supported plotted-point range"))?;
         Ok(())
     }
+
+    pub(super) fn finish(
+        &self,
+        payload: MsPlotPayload,
+        context: &str,
+    ) -> Result<MsPlotPayload, String> {
+        if self.allow_predecimation {
+            return compact_payload_to_budget(payload, self);
+        }
+        if let Some(limit) = self
+            .max_plot_points
+            .filter(|limit| self.rendered_points > *limit)
+        {
+            return Err(format!(
+                "{context} would render more than {limit}; narrow the selection, add averaging, or raise --max-points"
+            ));
+        }
+        Ok(payload)
+    }
 }
 
 pub(super) fn allocate_series_point_quotas(lengths: &[usize], budget: usize) -> Vec<usize> {

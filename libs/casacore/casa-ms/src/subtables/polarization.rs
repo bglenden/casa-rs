@@ -8,7 +8,6 @@
 use casa_core::{ArrayValue, ScalarValue};
 use casa_tables::Table;
 
-use crate::column_def::ColumnDef;
 use crate::error::{MsError, MsResult};
 use crate::schema::{self, SubtableId};
 use crate::subtables::{SubTable, get_array, get_bool, get_i32, set_array, set_scalar};
@@ -53,12 +52,6 @@ impl<'a> MsPolarization<'a> {
 impl SubTable for MsPolarization<'_> {
     fn id() -> SubtableId {
         SubtableId::Polarization
-    }
-    fn required_columns() -> &'static [ColumnDef] {
-        schema::polarization::REQUIRED_COLUMNS
-    }
-    fn optional_columns() -> &'static [ColumnDef] {
-        schema::polarization::OPTIONAL_COLUMNS
     }
     fn table(&self) -> &Table {
         self.table
@@ -110,12 +103,6 @@ impl<'a> MsPolarizationMut<'a> {
 impl SubTable for MsPolarizationMut<'_> {
     fn id() -> SubtableId {
         SubtableId::Polarization
-    }
-    fn required_columns() -> &'static [ColumnDef] {
-        schema::polarization::REQUIRED_COLUMNS
-    }
-    fn optional_columns() -> &'static [ColumnDef] {
-        schema::polarization::OPTIONAL_COLUMNS
     }
     fn table(&self) -> &Table {
         self.table

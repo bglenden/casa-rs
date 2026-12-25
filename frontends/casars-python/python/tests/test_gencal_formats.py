@@ -2,30 +2,17 @@
 
 import json
 from pathlib import Path
-import sys
-import tarfile
 
 import numpy as np
 import pytest
 
 from casars import tasks, tools
-
-
-TRIAL = (
-    Path(__file__).resolve().parents[4]
-    / "libs/casacore/casa-ms/tests/fixtures/ms_trial"
-)
-
-
-def extract_store(name, destination):
-    with tarfile.open(TRIAL / f"{name}.tgz") as archive:
-        kwargs = {"filter": "data"} if sys.version_info >= (3, 12) else {}
-        archive.extractall(destination, **kwargs)
+from _ms_fixtures import trial_store
 
 
 @pytest.fixture(params=["ms_trial.ms", "ms_trial.ps.zarr"])
 def store(request, tmp_path, monkeypatch):
-    extract_store(request.param, tmp_path)
+    trial_store(tmp_path, request.param)
     monkeypatch.chdir(tmp_path)
     return request.param
 
@@ -33,7 +20,7 @@ def store(request, tmp_path, monkeypatch):
 @pytest.fixture
 def antpos_stores(tmp_path, monkeypatch):
     ms_v2 = "ms_trial_lines.ms"
-    extract_store(ms_v2, tmp_path)
+    trial_store(tmp_path, ms_v2)
     monkeypatch.chdir(tmp_path)
     table = tools.table()
     assert table.open(f"{ms_v2}/OBSERVATION", nomodify=False)
@@ -319,7 +306,7 @@ def test_unreadable_msv2_manual_antenna_offsets_preserve_diagnostic(tmp_path):
 
 def test_automatic_evla_antpos_reads_local_archive_from_env(tmp_path, monkeypatch):
     ms_v2 = "ms_trial_lines.ms"
-    extract_store(ms_v2, tmp_path)
+    trial_store(tmp_path, ms_v2)
     monkeypatch.chdir(tmp_path)
 
     # 2010-07-17T12:00:00 UTC in MJD seconds.

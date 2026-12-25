@@ -5,17 +5,18 @@ use std::sync::Arc;
 
 use casa_core::Complex32;
 use casa_mstransform::{PackedBaselineData, PackedBaselineStrip, SpectrumRow};
+use casa_numerics::baseline::MadLineFinder;
 use rayon::prelude::*;
 
 use super::linear_fit::FitScratch;
-use super::polynomial::{Polynomial, PolynomialFit, PreparedPolynomial};
+use super::polynomial::{PolynomialFit, PreparedPolynomial};
 use super::sinusoid::PreparedSinusoid;
 use super::spline::PreparedSpline;
-use super::table::{AppliedBaseline, BaselineRow, BaselineTable, SpectrumModel, mask_ranges};
+use super::table::{AppliedBaseline, BaselineRow, BaselineTable};
 use super::variable::StoredLineFinder;
 use super::{
-    BaselineFamily, BaselineWorker, FitOperation, FitRequest, FitSettings, ModelBasis, Noise,
-    Operation, SingleDishBaselineBasis, SingleDishLineFinder, WindowMasks, row_ids, spline,
+    BaselineFamily, BaselineWorker, FitOperation, FitRequest, FitSettings, Noise, Operation,
+    SingleDishBaselineBasis, WindowMasks, row_ids,
 };
 
 /// Minimum number of rows before fanning fixed baseline fits across Rayon workers.
@@ -47,15 +48,6 @@ impl FitCaches {
             mask: Vec::new(),
         }
     }
-}
-
-pub(super) struct FitOutcome {
-    pub(super) basis: ModelBasis,
-    pub(super) rms: f32,
-    pub(super) clipped_used: bool,
-    pub(super) clip_threshold: f32,
-    pub(super) clip_iterations: u32,
-    pub(super) line_finder: StoredLineFinder,
 }
 
 enum PackedRowData<'a> {
@@ -364,8 +356,9 @@ fn process_packed_fit(
     match strip.data {
         PackedBaselineData::Float32(buf) => {
             let data_tail = &mut buf[row_elems..];
-            run_parallel_float_chunks(
+            run_parallel_chunks(
                 &shared,
+                |row| PackedRowData::Float(row),
                 seed_caches,
                 chunk_rows,
                 rows_tail,
@@ -377,8 +370,9 @@ fn process_packed_fit(
         }
         PackedBaselineData::Complex32(buf) => {
             let data_tail = &mut buf[row_elems..];
-            run_parallel_complex_chunks(
+            run_parallel_chunks(
                 &shared,
+                |row| PackedRowData::Complex(row),
                 seed_caches,
                 chunk_rows,
                 rows_tail,
@@ -390,15 +384,9 @@ fn process_packed_fit(
         }
     }
 
-    let fixed_family = fitting.request.fixed_family();
     for outcome in outcomes {
         if let Some(row) = outcome? {
-            if fitting.diagnostics.enabled() {
-                fitting.diagnostics.report(&row, false)?;
-            }
-            if fitting.record_models {
-                fitting.records.push(row.record(fixed_family));
-            }
+            fitting.report(row)?;
         }
     }
     Ok(())
@@ -406,7 +394,7 @@ fn process_packed_fit(
 
 struct FixedParallelContext<'a> {
     settings: &'a FitSettings,
-    line_finder: Option<SingleDishLineFinder>,
+    line_finder: Option<MadLineFinder>,
     poly_basis: Option<&'a PolynomialFit>,
     masks: &'a WindowMasks,
     noise: Option<Noise>,
@@ -417,12 +405,13 @@ struct FixedParallelContext<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_parallel_float_chunks(
+fn run_parallel_chunks<T: Send>(
     shared: &FixedParallelContext<'_>,
+    wrap: impl Fn(&mut [T]) -> PackedRowData<'_> + Sync,
     seed_caches: &FitCaches,
     chunk_rows: usize,
     rows: &[SpectrumRow],
-    data: &mut [f32],
+    data: &mut [T],
     flags: &mut [bool],
     weights: Option<&mut [f32]>,
     outcomes: &mut [Result<Option<BaselineRow>, String>],
@@ -430,116 +419,41 @@ fn run_parallel_float_chunks(
     let row_elems = shared.row_elems;
     let corr = shared.corr;
     let chunk_elems = chunk_rows * row_elems;
-    if let Some(weights) = weights {
-        rows.par_chunks(chunk_rows)
-            .zip(data.par_chunks_mut(chunk_elems))
-            .zip(flags.par_chunks_mut(chunk_elems))
-            .zip(weights.par_chunks_mut(chunk_rows * corr))
-            .zip(outcomes.par_chunks_mut(chunk_rows))
-            .for_each_init(
-                || FitCaches::seeded_from(seed_caches),
-                |caches, ((((r_chunk, d_chunk), f_chunk), w_chunk), o_chunk)| {
-                    for (i, row) in r_chunk.iter().enumerate() {
-                        let d_row = &mut d_chunk[i * row_elems..(i + 1) * row_elems];
-                        let f_row = &mut f_chunk[i * row_elems..(i + 1) * row_elems];
-                        let w_row = &mut w_chunk[i * corr..(i + 1) * corr];
-                        o_chunk[i] = process_fixed_row_parallel(
-                            shared,
-                            caches,
-                            row,
-                            PackedRowData::Float(d_row),
-                            f_row,
-                            Some(w_row),
-                        );
-                    }
-                },
-            );
-    } else {
-        rows.par_chunks(chunk_rows)
-            .zip(data.par_chunks_mut(chunk_elems))
-            .zip(flags.par_chunks_mut(chunk_elems))
-            .zip(outcomes.par_chunks_mut(chunk_rows))
-            .for_each_init(
-                || FitCaches::seeded_from(seed_caches),
-                |caches, (((r_chunk, d_chunk), f_chunk), o_chunk)| {
-                    for (i, row) in r_chunk.iter().enumerate() {
-                        let d_row = &mut d_chunk[i * row_elems..(i + 1) * row_elems];
-                        let f_row = &mut f_chunk[i * row_elems..(i + 1) * row_elems];
-                        o_chunk[i] = process_fixed_row_parallel(
-                            shared,
-                            caches,
-                            row,
-                            PackedRowData::Float(d_row),
-                            f_row,
-                            None,
-                        );
-                    }
-                },
-            );
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_parallel_complex_chunks(
-    shared: &FixedParallelContext<'_>,
-    seed_caches: &FitCaches,
-    chunk_rows: usize,
-    rows: &[SpectrumRow],
-    data: &mut [Complex32],
-    flags: &mut [bool],
-    weights: Option<&mut [f32]>,
-    outcomes: &mut [Result<Option<BaselineRow>, String>],
-) {
-    let row_elems = shared.row_elems;
-    let corr = shared.corr;
-    let chunk_elems = chunk_rows * row_elems;
-    if let Some(weights) = weights {
-        rows.par_chunks(chunk_rows)
-            .zip(data.par_chunks_mut(chunk_elems))
-            .zip(flags.par_chunks_mut(chunk_elems))
-            .zip(weights.par_chunks_mut(chunk_rows * corr))
-            .zip(outcomes.par_chunks_mut(chunk_rows))
-            .for_each_init(
-                || FitCaches::seeded_from(seed_caches),
-                |caches, ((((r_chunk, d_chunk), f_chunk), w_chunk), o_chunk)| {
-                    for (i, row) in r_chunk.iter().enumerate() {
-                        let d_row = &mut d_chunk[i * row_elems..(i + 1) * row_elems];
-                        let f_row = &mut f_chunk[i * row_elems..(i + 1) * row_elems];
-                        let w_row = &mut w_chunk[i * corr..(i + 1) * corr];
-                        o_chunk[i] = process_fixed_row_parallel(
-                            shared,
-                            caches,
-                            row,
-                            PackedRowData::Complex(d_row),
-                            f_row,
-                            Some(w_row),
-                        );
-                    }
-                },
-            );
-    } else {
-        rows.par_chunks(chunk_rows)
-            .zip(data.par_chunks_mut(chunk_elems))
-            .zip(flags.par_chunks_mut(chunk_elems))
-            .zip(outcomes.par_chunks_mut(chunk_rows))
-            .for_each_init(
-                || FitCaches::seeded_from(seed_caches),
-                |caches, (((r_chunk, d_chunk), f_chunk), o_chunk)| {
-                    for (i, row) in r_chunk.iter().enumerate() {
-                        let d_row = &mut d_chunk[i * row_elems..(i + 1) * row_elems];
-                        let f_row = &mut f_chunk[i * row_elems..(i + 1) * row_elems];
-                        o_chunk[i] = process_fixed_row_parallel(
-                            shared,
-                            caches,
-                            row,
-                            PackedRowData::Complex(d_row),
-                            f_row,
-                            None,
-                        );
-                    }
-                },
-            );
-    }
+    let weights = match weights {
+        Some(slice) => rayon::iter::Either::Left(slice.par_chunks_mut(chunk_rows * corr).map(Some)),
+        None => rayon::iter::Either::Right(
+            (0..rows.len().div_ceil(chunk_rows))
+                .into_par_iter()
+                .map(|_| None),
+        ),
+    };
+    (
+        rows.par_chunks(chunk_rows),
+        data.par_chunks_mut(chunk_elems),
+        flags.par_chunks_mut(chunk_elems),
+        weights,
+        outcomes.par_chunks_mut(chunk_rows),
+    )
+        .into_par_iter()
+        .for_each_init(
+            || FitCaches::seeded_from(seed_caches),
+            |caches, (rows, data, flags, mut weights, outcomes)| {
+                for (i, row) in rows.iter().enumerate() {
+                    let range = i * row_elems..(i + 1) * row_elems;
+                    let weight = weights
+                        .as_deref_mut()
+                        .map(|w| &mut w[i * corr..(i + 1) * corr]);
+                    outcomes[i] = process_fixed_row_parallel(
+                        shared,
+                        caches,
+                        row,
+                        wrap(&mut data[range.clone()]),
+                        &mut flags[range],
+                        weight,
+                    );
+                }
+            },
+        );
 }
 
 fn process_fixed_row_parallel(
@@ -560,12 +474,6 @@ fn process_fixed_row_parallel(
     } else {
         Vec::new()
     };
-    let FitSettings {
-        basis,
-        clip_sigma,
-        max_fits,
-    } = shared.settings;
-    let (clip_sigma, max_fits) = (*clip_sigma, *max_fits);
     for receptor in 0..shared.corr {
         data.read_receptor(receptor, shared.corr, shared.channels, &mut caches.values);
         let has_unflagged = fill_packed_mask(
@@ -581,97 +489,20 @@ fn process_fixed_row_parallel(
         {
             finder.exclude_lines(&caches.values, &mut caches.mask)?;
         }
-        let fitted = match basis {
-            SingleDishBaselineBasis::Polynomial { order, chebyshev } => {
-                let family = if *chebyshev {
-                    Polynomial::Chebyshev
-                } else {
-                    Polynomial::Monomial
-                };
-                let poly = shared
-                    .poly_basis
-                    .expect("polynomial basis warmed up on row 0");
-                poly.fit_in_place(
-                    &mut caches.values,
-                    &caches.mask,
-                    clip_sigma,
-                    max_fits,
-                    shared.need_models,
-                    &mut caches.polynomial,
-                    &mut caches.scratch,
-                )?
-                .map(|(rms, clipped_used)| {
-                    (rms, clipped_used, ModelBasis::Polynomial(family, *order))
-                })
-            }
-            SingleDishBaselineBasis::CubicSpline { pieces } => spline::fit_in_place(
-                &mut caches.values,
-                &caches.mask,
-                *pieces,
-                clip_sigma,
-                max_fits,
-                shared.need_models,
-                &mut caches.spline,
-                &mut caches.scratch,
-            )?
-            .map(|(rms, clipped_used, boundaries)| {
-                (
-                    rms,
-                    clipped_used,
-                    ModelBasis::Spline {
-                        pieces: *pieces,
-                        boundaries,
-                    },
-                )
-            }),
-            SingleDishBaselineBasis::Sinusoid(sinusoid) => sinusoid
-                .fit_in_place(
-                    &mut caches.values,
-                    &caches.mask,
-                    clip_sigma,
-                    max_fits,
-                    has_unflagged,
-                    shared.need_models,
-                    &mut caches.sinusoid,
-                    &mut caches.scratch,
-                )?
-                .map(|(rms, clipped_used, waves)| (rms, clipped_used, ModelBasis::Sinusoid(waves))),
-        };
-        if let Some((rms, clipped_used, model_basis)) = fitted {
-            let final_mask: &[bool] = if clipped_used {
-                &caches.scratch.included[..shared.channels]
-            } else {
-                &caches.mask[..shared.channels]
-            };
-            if shared.need_models {
-                let clipped = if clipped_used {
-                    caches
-                        .mask
-                        .iter()
-                        .zip(final_mask)
-                        .filter(|(before, after)| **before && !**after)
-                        .count()
-                } else {
-                    0
-                };
-                models.push(Some(SpectrumModel {
-                    basis: model_basis,
-                    coefficients: caches.scratch.coefficients.clone(),
-                    mask: mask_ranges(final_mask),
-                    rms,
-                    clipped,
-                    clip_threshold: clip_sigma as f32,
-                    clip_iterations: max_fits.saturating_sub(1) as u32,
-                    line_finder: StoredLineFinder::default(),
-                }));
-            }
-            if let (Some(noise), Some(weights)) = (shared.noise, weights.as_deref_mut()) {
-                weights[receptor] = noise.weight(&caches.values, final_mask);
-            }
-        } else {
-            if shared.need_models {
-                models.push(None);
-            }
+        let outcome = caches.fit(
+            shared.settings,
+            shared.poly_basis,
+            StoredLineFinder::default(),
+            has_unflagged,
+            shared.need_models,
+        )?;
+        if !caches.finish_fit(
+            outcome,
+            receptor,
+            false,
+            shared.need_models.then_some(&mut models),
+            shared.noise.zip(weights.as_deref_mut()),
+        )? {
             fill_receptor_flags_true(flags, receptor, shared.corr, shared.channels);
         }
         data.write_receptor(receptor, shared.corr, &caches.values);
@@ -722,7 +553,6 @@ fn process_packed_fit_row_mut(
         return Err(error.into());
     }
     let need_models = fitting.record_models || fitting.diagnostics.enabled();
-    let is_variable = fitting.request.fixed_family().is_none();
     let mut models = if need_models {
         Vec::with_capacity(corr)
     } else {
@@ -750,74 +580,24 @@ fn process_packed_fit_row_mut(
             fit_mask,
             &mut fitting.caches.mask,
         );
-        let outcome = fitting.fit_current_buffers(row, receptor, has_unflagged, need_models)?;
-        if let Some(FitOutcome {
-            basis,
-            rms,
-            clipped_used,
-            clip_threshold,
-            clip_iterations,
-            line_finder,
-        }) = outcome
-        {
-            let final_mask: &[bool] = if clipped_used {
-                &fitting.caches.scratch.included[..channels]
-            } else {
-                &fitting.caches.mask[..channels]
-            };
-            if need_models {
-                let clipped = if clipped_used {
-                    fitting
-                        .caches
-                        .mask
-                        .iter()
-                        .zip(final_mask)
-                        .filter(|(before, after)| **before && !**after)
-                        .count()
-                } else {
-                    0
-                };
-                models.push(Some(SpectrumModel {
-                    basis,
-                    coefficients: fitting.caches.scratch.coefficients.clone(),
-                    mask: mask_ranges(final_mask),
-                    rms,
-                    clipped,
-                    clip_threshold,
-                    clip_iterations,
-                    line_finder,
-                }));
-            }
-            if let (Some(noise), Some(weights)) = (noise, weights.as_deref_mut()) {
-                let noise_mask = if is_variable {
-                    &fitting.caches.mask[..channels]
-                } else {
-                    final_mask
-                };
-                weights[receptor] = noise.weight(&fitting.caches.values, noise_mask);
-            }
-        } else {
-            if need_models {
-                models.push(None);
-            }
+        if !fitting.fit_receptor(
+            row,
+            receptor,
+            has_unflagged,
+            need_models.then_some(&mut models),
+            noise.zip(weights.as_deref_mut()),
+        )? {
             fill_receptor_flags_true(flags, receptor, corr, channels);
         }
         data.write_receptor(receptor, corr, &fitting.caches.values);
     }
 
     if need_models && models.iter().any(Option::is_some) {
-        let row = BaselineRow {
+        fitting.report(BaselineRow {
             channels,
             models,
             ..ids
-        };
-        let fixed_family = fitting.request.fixed_family();
-        if fitting.diagnostics.enabled() {
-            fitting.diagnostics.report(&row, fixed_family.is_none())?;
-        }
-        if fitting.record_models {
-            fitting.records.push(row.record(fixed_family));
-        }
+        })?;
     }
     Ok(())
 }

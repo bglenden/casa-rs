@@ -1,17 +1,14 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Compare non-closing baseline calibration and its application with CASA."""
 
-from contextlib import contextmanager
 import json
-from pathlib import Path
 from shutil import copytree
-import sys
-import tarfile
 
 import numpy as np
 import pytest
 
-from casars import tasks, tools
+from casars import tasks
+from _ms_fixtures import opened, unpack_reference
 
 
 ROW_KEYS = ("ANTENNA2", "ANTENNA1", "TIME", "SPECTRAL_WINDOW_ID", "FIELD_ID", "OBSERVATION_ID")
@@ -19,22 +16,7 @@ ROW_KEYS = ("ANTENNA2", "ANTENNA1", "TIME", "SPECTRAL_WINDOW_ID", "FIELD_ID", "O
 
 @pytest.fixture(scope="module")
 def reference_root(tmp_path_factory):
-    root = tmp_path_factory.mktemp("casa-blcal")
-    path = Path(__file__).parent / "data/casa_blcal.tar.xz"
-    with tarfile.open(path) as archive:
-        options = {"filter": "data"} if sys.version_info >= (3, 12) else {}
-        archive.extractall(root, **options)
-    return root
-
-
-@contextmanager
-def opened(path):
-    table = tools.table()
-    assert table.open(str(path))
-    try:
-        yield table
-    finally:
-        assert table.close()
+    return unpack_reference(tmp_path_factory.mktemp("casa-blcal"), "casa_blcal.tar.xz")
 
 
 def assert_solution(caltable, reference):

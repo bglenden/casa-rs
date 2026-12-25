@@ -4,24 +4,16 @@
 use casa_contracts::{CasaEntry, CasaKey, CasaValue, ParameterValue};
 use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_ms::{
-    ListObsOptions, MeasurementSet, MeasurementSetSummary, VisHeadEntry, VisHeadPutValue,
-    VisHeadValue, vishead_get_path, vishead_list_path, vishead_put,
+    ListObsOptions, ListObsSummary, MeasurementSet, VisHeadEntry, VisHeadPutValue, VisHeadValue,
+    vishead_get_path, vishead_list_path, vishead_put,
 };
 use ndarray::{ArrayD, IxDyn};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::contract::{
-    MsWave2TaskResult, casacore_to_casa_checked, map_ms_err, ms_wave2_front_end, ms_wave2_success,
-};
+use super::contract::{MsWave2TaskResult, casacore_to_casa_checked, map_ms_err, ms_wave2_success};
 
-/// The front end of the `vishead` binary.
-pub fn vishead_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    ms_wave2_front_end("vishead", &["vishead"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let vis = task.input_path("vis")?;
     let mode = task
         .text("mode")?
@@ -59,9 +51,8 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         }
         "summary" => {
             let ms = MeasurementSet::open(&vis).map_err(|err| map_ms_err(err).at("vis"))?;
-            let (summary, _) =
-                MeasurementSetSummary::from_casa_task(&ms, &ListObsOptions::default())
-                    .map_err(|err| TaskFailure::execution(err.to_string()))?;
+            let (summary, _) = ListObsSummary::from_casa_task(&ms, &ListObsOptions::default())
+                .map_err(|err| TaskFailure::execution(err.to_string()))?;
             let text = summary.render_tool_text();
             let success = ms_wave2_success(
                 CasaValue::None,

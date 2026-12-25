@@ -2,6 +2,16 @@
 
 use super::*;
 
+pub(super) fn pixel_type_label(pixel: ImagePixelType) -> String {
+    match pixel {
+        ImagePixelType::Float32 => "Float32",
+        ImagePixelType::Float64 => "Float64",
+        ImagePixelType::Complex32 => "Complex32",
+        ImagePixelType::Complex64 => "Complex64",
+    }
+    .to_owned()
+}
+
 pub(super) fn imhead_typed<T>(
     path: &Path,
     image: &PagedImage<T>,

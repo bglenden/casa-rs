@@ -11,19 +11,11 @@ use casa_coordinates::CoordinateType;
 use casa_core::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
 use casa_images::{AnyPagedImage, ImageError, ImageHistoryEntry, append_image_history_entries};
 
-use super::extrema::extrema_from_open_image;
-use super::summary::{
-    custom_value_from_paged, edit_beam_in_memory, edit_custom_value_in_memory,
-    edit_string_in_memory, summary_from_paged_image,
-};
 use crate::analysis::{
-    ImageExtrema, ImageHeaderSummary, ImheadValue, RestoringBeamSummary, imhead, imhead_add_delete,
-    imhead_add_rest_frequency, imhead_axis_index, imhead_change_beam, imhead_custom_value,
-    imhead_custom_value_change, imhead_extrema, imhead_is_custom_key, imhead_list_log,
-    imhead_put_axis_name, imhead_put_axis_quantity, imhead_put_axis_unit,
-    imhead_put_direction_reference, imhead_put_observation_date, imhead_put_projection,
-    imhead_put_reference_pixel, imhead_put_rest_frequency, imhead_put_spectral_reference,
-    validate_imhead_image,
+    ImageExtrema, ImageHeaderSummary, ImheadEdit, ImheadValue, RestoringBeamSummary, StagedEdit,
+    custom_value_from_paged, extrema_from_open_image, imhead, imhead_axis_index,
+    imhead_custom_value, imhead_extrema, imhead_is_custom_key, imhead_list_log,
+    summary_from_paged_image, validate_imhead_image,
 };
 
 /// Result of [`ImageMetaDataTool::list`].
@@ -35,99 +27,100 @@ pub struct MetaDataListOutcome {
     pub logs: Vec<String>,
 }
 
-enum OpenState {
-    Fits {
-        path: PathBuf,
-        summary: Option<ImageHeaderSummary>,
-        extrema: Option<Option<ImageExtrema>>,
-    },
-    Paged {
-        path: PathBuf,
-        image: Box<AnyPagedImage>,
-        summary: Option<ImageHeaderSummary>,
-        extrema: Option<Option<ImageExtrema>>,
-        dirty: bool,
-        pending_history: Vec<ImageHistoryEntry>,
-    },
+struct OpenState {
+    path: PathBuf,
+    source: Source,
+    summary: Option<ImageHeaderSummary>,
+    // A scan that found no extrema is cached too. Text-only edits keep this result.
+    extrema: Option<Option<ImageExtrema>>,
+}
+
+enum Source {
+    Fits,
+    Paged(PagedState),
+}
+
+struct PagedState {
+    image: Box<AnyPagedImage>,
+    dirty: bool,
+    pending_history: Vec<ImageHistoryEntry>,
+}
+
+impl PagedState {
+    fn flush(&mut self, path: &Path) -> Result<(), ImageError> {
+        if self.dirty {
+            self.image.save()?;
+            self.dirty = false;
+        }
+        if !self.pending_history.is_empty() {
+            append_image_history_entries(path, &self.pending_history)?;
+            self.pending_history.clear();
+        }
+        Ok(())
+    }
 }
 
 impl OpenState {
-    fn path(&self) -> &Path {
-        match self {
-            Self::Fits { path, .. } | Self::Paged { path, .. } => path,
-        }
-    }
-
-    fn ensure_summary(&mut self) -> Result<ImageHeaderSummary, ImageError> {
-        match self {
-            Self::Fits { path, summary, .. } => {
-                if let Some(s) = summary {
-                    return Ok(s.clone());
-                }
-                let built = imhead(path)?;
-                *summary = Some(built.clone());
-                Ok(built)
-            }
-            Self::Paged {
-                path,
-                image,
-                summary,
-                ..
-            } => {
-                if let Some(s) = summary {
-                    return Ok(s.clone());
-                }
-                let built = summary_from_paged_image(path, image)?;
-                *summary = Some(built.clone());
-                Ok(built)
-            }
-        }
-    }
-
-    fn ensure_extrema(&mut self) -> Result<Option<ImageExtrema>, ImageError> {
-        match self {
-            Self::Fits { path, extrema, .. } => {
-                if let Some(cached) = extrema {
-                    return Ok(cached.clone());
-                }
-                let val = imhead_extrema(path)?;
-                *extrema = Some(val.clone());
-                Ok(val)
-            }
-            Self::Paged {
-                path,
-                image,
-                extrema,
-                ..
-            } => {
-                if let Some(cached) = extrema {
-                    return Ok(cached.clone());
-                }
-                let val = extrema_from_open_image(path, image)?;
-                *extrema = Some(val.clone());
-                Ok(val)
-            }
-        }
-    }
-
-    fn flush(&mut self) -> Result<(), ImageError> {
-        let Self::Paged {
-            path,
-            image,
-            dirty,
-            pending_history,
-            ..
-        } = self
-        else {
-            return Ok(());
+    fn summary(&mut self, with_extrema: bool) -> Result<&ImageHeaderSummary, ImageError> {
+        let header = match &mut self.summary {
+            Some(header) => header,
+            slot @ None => slot.insert(match &self.source {
+                Source::Fits => imhead(&self.path)?,
+                Source::Paged(paged) => summary_from_paged_image(&self.path, &paged.image)?,
+            }),
         };
-        if *dirty {
-            image.save()?;
-            *dirty = false;
+        if with_extrema && header.extrema.is_none() {
+            let extrema = match &mut self.extrema {
+                Some(cached) => cached,
+                slot @ None => slot.insert(match &self.source {
+                    Source::Fits => imhead_extrema(&self.path)?,
+                    Source::Paged(paged) => extrema_from_open_image(&paged.image)?,
+                }),
+            };
+            header.extrema = extrema.clone().map(Box::new);
         }
-        if !pending_history.is_empty() {
-            append_image_history_entries(path, pending_history)?;
-            pending_history.clear();
+        Ok(header)
+    }
+
+    fn edit(&mut self, mode: &str, key: &str, value: &ImheadValue) -> Result<(), ImageError> {
+        let Source::Paged(paged) = &mut self.source else {
+            return Err(ImageError::InvalidMetadata(
+                "This image is not writable; metadata may not be modified in it.".into(),
+            ));
+        };
+        let lower = key.to_ascii_lowercase();
+        let edit = ImheadEdit::for_tool(mode, key, &lower).ok_or_else(|| {
+            let operation = match mode {
+                "put" => "modified via imagemetadata.set",
+                "add" => "added via imagemetadata.add",
+                _ => "removed via imagemetadata.remove",
+            };
+            ImageError::InvalidMetadata(format!("Keyword {key} cannot be {operation}"))
+        })?;
+        match edit.stage(&mut paged.image, value)? {
+            StagedEdit::Unchanged => {}
+            StagedEdit::Changed(origin, message) => {
+                let entry = ImageHistoryEntry {
+                    time_mjd_seconds: ImageHistoryEntry::current_time()?,
+                    priority: "INFO".into(),
+                    location: format!("::{origin}"),
+                    message,
+                };
+                paged.dirty = true;
+                if !edit.is_custom() {
+                    self.summary = None;
+                }
+                paged.pending_history.push(entry);
+            }
+            StagedEdit::Persist { invalidate_extrema } => {
+                paged.flush(&self.path)?;
+                let (summary, _) = edit.apply(&self.path, value)?;
+                *paged.image = AnyPagedImage::open(&self.path)?;
+                self.summary = Some(summary);
+                if invalidate_extrema {
+                    self.extrema = None;
+                }
+            }
         }
         Ok(())
     }
@@ -164,33 +157,37 @@ impl ImageMetaDataTool {
     pub fn open(&mut self, infile: impl AsRef<Path>) -> Result<(), ImageError> {
         self.close();
         let path = infile.as_ref();
-        let state = if path.is_file() {
+        let (source, summary) = if path.is_file() {
             validate_imhead_image(path)?;
-            OpenState::Fits {
-                path: path.to_path_buf(),
-                summary: None,
-                extrema: None,
-            }
+            (Source::Fits, None)
         } else {
             let image = AnyPagedImage::open(path)?;
             let summary = summary_from_paged_image(path, &image)?;
-            OpenState::Paged {
-                path: path.to_path_buf(),
+            let paged = PagedState {
                 image: Box::new(image),
-                summary: Some(summary),
-                extrema: None,
                 dirty: false,
                 pending_history: Vec::new(),
-            }
+            };
+            (Source::Paged(paged), Some(summary))
         };
-        *self.inner.get_mut().unwrap() = Some(state);
+        *self.inner.get_mut().unwrap() = Some(OpenState {
+            path: path.to_path_buf(),
+            source,
+            summary,
+            extrema: None,
+        });
         Ok(())
     }
 
     /// Flush pending edits and close the attached image (`imd.close`).
     pub fn close(&mut self) {
-        if let Some(mut state) = self.inner.get_mut().unwrap().take() {
-            let _ = state.flush();
+        if let Some(OpenState {
+            path,
+            source: Source::Paged(mut paged),
+            ..
+        }) = self.inner.get_mut().unwrap().take()
+        {
+            let _ = paged.flush(&path);
         }
     }
 
@@ -206,20 +203,17 @@ impl ImageMetaDataTool {
             .lock()
             .unwrap()
             .as_ref()
-            .map(|st| st.path().to_path_buf())
+            .map(|st| st.path.clone())
     }
 
     /// Return all standard metadata fields as a casacore [`RecordValue`] (`imd.list`).
     pub fn list(&self, verbose: bool) -> Result<MetaDataListOutcome, ImageError> {
         let mut guard = self.inner.lock().unwrap();
         let state = guard.as_mut().ok_or_else(not_attached)?;
-        let mut summary = state.ensure_summary()?;
-        if summary.extrema.is_none() {
-            summary.extrema = state.ensure_extrema()?.map(Box::new);
-        }
-        let record = build_list_record(&summary);
+        let summary = state.summary(true)?;
+        let record = build_list_record(summary);
         let logs = if verbose {
-            imhead_list_log(&summary)
+            imhead_list_log(summary)
         } else {
             Vec::new()
         };
@@ -231,382 +225,49 @@ impl ImageMetaDataTool {
         let mut guard = self.inner.lock().unwrap();
         let state = guard.as_mut().ok_or_else(not_attached)?;
         if imhead_is_custom_key(key) {
-            return match state {
-                OpenState::Fits { path, .. } => imhead_custom_value(path, key),
-                OpenState::Paged { image, .. } => custom_value_from_paged(image, key),
+            return match &state.source {
+                Source::Fits => imhead_custom_value(&state.path, key),
+                Source::Paged(paged) => custom_value_from_paged(&paged.image, key),
             };
         }
-        let mut summary = state.ensure_summary()?;
-        let lower = key.to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
+        let with_extrema = matches!(
+            key.to_ascii_lowercase().as_str(),
             "datamin" | "datamax" | "minpixpos" | "maxpixpos" | "minpos" | "maxpos"
-        ) && summary.extrema.is_none()
-        {
-            summary.extrema = state.ensure_extrema()?.map(Box::new);
-        }
-        get_standard_value(&summary, key)
+        );
+        get_standard_value(state.summary(with_extrema)?, key)
     }
 
     /// Modify an existing or standard metadata key (`imd.set`).
     pub fn set(&self, key: &str, value: &ImheadValue) -> Result<(), ImageError> {
-        let mut guard = self.inner.lock().unwrap();
-        let state = guard.as_mut().ok_or_else(not_attached)?;
-        let (path, image, summary, extrema, dirty, pending_history) = require_paged_mut(state)?;
-
-        if imhead_is_custom_key(key) {
-            if let Some(entry) = edit_custom_value_in_memory(image, "put", key, value)? {
-                *dirty = true;
-                pending_history.push(entry);
-                return Ok(());
-            }
-            return delegate_reload(
-                path,
-                image,
-                summary,
-                extrema,
-                dirty,
-                pending_history,
-                false,
-                |p| imhead_custom_value_change(p, "put", key, value),
-            );
-        }
-        let lower = key.to_ascii_lowercase();
-        match lower.as_str() {
-            "beammajor" | "beamminor" | "beampa" | "bmaj" | "bmin" | "bpa" => {
-                if let Some(entry) = edit_beam_in_memory(image, "put", key, value)? {
-                    *dirty = true;
-                    *summary = None;
-                    pending_history.push(entry);
-                    return Ok(());
-                }
-                delegate_reload(
-                    path,
-                    image,
-                    summary,
-                    extrema,
-                    dirty,
-                    pending_history,
-                    false,
-                    |p| imhead_change_beam(p, "put", key, value).map(|(s, _)| s),
-                )
-            }
-            "bunit" | "object" | "observer" | "telescope" | "imtype" => {
-                let text = as_string_or_err(key, value)?;
-                let entry = edit_string_in_memory(image, "put", key, text)?;
-                *dirty = true;
-                *summary = None;
-                pending_history.push(entry);
-                Ok(())
-            }
-            "restfreq" => delegate_reload(
-                path,
-                image,
-                summary,
-                extrema,
-                dirty,
-                pending_history,
-                true,
-                |p| imhead_put_rest_frequency(p, value),
-            ),
-            "reffreqtype" => delegate_reload(
-                path,
-                image,
-                summary,
-                extrema,
-                dirty,
-                pending_history,
-                true,
-                |p| imhead_put_spectral_reference(p, "reffreqtype", value),
-            ),
-            "equinox" => delegate_reload(
-                path,
-                image,
-                summary,
-                extrema,
-                dirty,
-                pending_history,
-                true,
-                |p| imhead_put_direction_reference(p, "equinox", value),
-            ),
-            "projection" => delegate_reload(
-                path,
-                image,
-                summary,
-                extrema,
-                dirty,
-                pending_history,
-                true,
-                |p| imhead_put_projection(p, "projection", value),
-            ),
-            "date-obs" | "epoch" => delegate_reload(
-                path,
-                image,
-                summary,
-                extrema,
-                dirty,
-                pending_history,
-                true,
-                |p| imhead_put_observation_date(p, &lower, value),
-            ),
-            _ if lower.starts_with("ctype") => delegate_reload(
-                path,
-                image,
-                summary,
-                extrema,
-                dirty,
-                pending_history,
-                true,
-                |p| imhead_put_axis_name(p, &lower, value),
-            ),
-            _ if lower.starts_with("cunit") => delegate_reload(
-                path,
-                image,
-                summary,
-                extrema,
-                dirty,
-                pending_history,
-                true,
-                |p| imhead_put_axis_unit(p, &lower, value),
-            ),
-            _ if lower.starts_with("crpix") => delegate_reload(
-                path,
-                image,
-                summary,
-                extrema,
-                dirty,
-                pending_history,
-                true,
-                |p| imhead_put_reference_pixel(p, &lower, value),
-            ),
-            _ if lower.starts_with("crval") || lower.starts_with("cdelt") => delegate_reload(
-                path,
-                image,
-                summary,
-                extrema,
-                dirty,
-                pending_history,
-                true,
-                |p| imhead_put_axis_quantity(p, &lower, value),
-            ),
-            _ => Err(ImageError::InvalidMetadata(format!(
-                "Keyword {key} cannot be modified via imagemetadata.set"
-            ))),
-        }
+        self.edit("put", key, value)
     }
 
     /// Add a new metadata key or restoring beam (`imd.add`).
     pub fn add(&self, key: &str, value: &ImheadValue) -> Result<(), ImageError> {
-        let mut guard = self.inner.lock().unwrap();
-        let state = guard.as_mut().ok_or_else(not_attached)?;
-        let (path, image, summary, extrema, dirty, pending_history) = require_paged_mut(state)?;
-
-        if imhead_is_custom_key(key) {
-            if let Some(entry) = edit_custom_value_in_memory(image, "add", key, value)? {
-                *dirty = true;
-                pending_history.push(entry);
-                return Ok(());
-            }
-            return delegate_reload(
-                path,
-                image,
-                summary,
-                extrema,
-                dirty,
-                pending_history,
-                false,
-                |p| imhead_custom_value_change(p, "add", key, value),
-            );
-        }
-        let lower = key.to_ascii_lowercase();
-        match lower.as_str() {
-            "beammajor" | "beamminor" | "beampa" | "bmaj" | "bmin" | "bpa" => {
-                if let Some(entry) = edit_beam_in_memory(image, "add", key, value)? {
-                    *dirty = true;
-                    *summary = None;
-                    pending_history.push(entry);
-                    return Ok(());
-                }
-                delegate_reload(
-                    path,
-                    image,
-                    summary,
-                    extrema,
-                    dirty,
-                    pending_history,
-                    false,
-                    |p| imhead_change_beam(p, "add", key, value).map(|(s, _)| s),
-                )
-            }
-            "restfreq" => delegate_reload(
-                path,
-                image,
-                summary,
-                extrema,
-                dirty,
-                pending_history,
-                true,
-                |p| imhead_add_rest_frequency(p, value),
-            ),
-            "bunit" | "object" | "observer" | "telescope" => {
-                let text = as_string_or_err(key, value)?;
-                let entry = edit_string_in_memory(image, "add", &lower, text)?;
-                *dirty = true;
-                *summary = None;
-                pending_history.push(entry);
-                Ok(())
-            }
-            _ => Err(ImageError::InvalidMetadata(format!(
-                "Keyword {key} cannot be added via imagemetadata.add"
-            ))),
-        }
+        self.edit("add", key, value)
     }
 
     /// Remove a metadata key, restoring beam, or mask (`imd.remove`).
     pub fn remove(&self, key: &str, value: Option<&ImheadValue>) -> Result<(), ImageError> {
-        let mut guard = self.inner.lock().unwrap();
-        let state = guard.as_mut().ok_or_else(not_attached)?;
-        let (path, image, summary, extrema, dirty, pending_history) = require_paged_mut(state)?;
+        // Only masks use a deletion value. A missing or non-string value removes all.
+        let empty = ImheadValue::String(String::new());
+        let name = value
+            .filter(|v| matches!(v, ImheadValue::String(_)))
+            .unwrap_or(&empty);
+        self.edit("del", key, name)
+    }
 
-        if imhead_is_custom_key(key) {
-            if let Some(entry) = edit_custom_value_in_memory(
-                image,
-                "del",
-                key,
-                value.unwrap_or(&ImheadValue::Unsupported),
-            )? {
-                *dirty = true;
-                pending_history.push(entry);
-                return Ok(());
-            }
-            return delegate_reload(
-                path,
-                image,
-                summary,
-                extrema,
-                dirty,
-                pending_history,
-                false,
-                |p| {
-                    imhead_custom_value_change(
-                        p,
-                        "del",
-                        key,
-                        value.unwrap_or(&ImheadValue::Unsupported),
-                    )
-                },
-            );
-        }
-        let lower = key.to_ascii_lowercase();
-        match lower.as_str() {
-            "beammajor" | "beamminor" | "beampa" | "bmaj" | "bmin" | "bpa" => {
-                if let Some(entry) =
-                    edit_beam_in_memory(image, "del", key, &ImheadValue::String(String::new()))?
-                {
-                    *dirty = true;
-                    *summary = None;
-                    pending_history.push(entry);
-                }
-                Ok(())
-            }
-            "masks" => {
-                let mask_name = match value {
-                    Some(ImheadValue::String(s)) => s.as_str(),
-                    _ => "",
-                };
-                delegate_reload(
-                    path,
-                    image,
-                    summary,
-                    extrema,
-                    dirty,
-                    pending_history,
-                    true,
-                    |p| imhead_add_delete(p, "del", "masks", mask_name),
-                )
-            }
-            "bunit" | "object" | "observer" | "telescope" => {
-                let entry = edit_string_in_memory(image, "del", &lower, "")?;
-                *dirty = true;
-                *summary = None;
-                pending_history.push(entry);
-                Ok(())
-            }
-            _ => Err(ImageError::InvalidMetadata(format!(
-                "Keyword {key} cannot be removed via imagemetadata.remove"
-            ))),
-        }
+    fn edit(&self, mode: &str, key: &str, value: &ImheadValue) -> Result<(), ImageError> {
+        let mut guard = self.inner.lock().unwrap();
+        guard
+            .as_mut()
+            .ok_or_else(not_attached)?
+            .edit(mode, key, value)
     }
 }
 
 fn not_attached() -> ImageError {
     ImageError::InvalidMetadata("ImageMetaData object has no attached image".into())
-}
-
-#[allow(clippy::type_complexity)]
-fn require_paged_mut(
-    state: &mut OpenState,
-) -> Result<
-    (
-        &Path,
-        &mut AnyPagedImage,
-        &mut Option<ImageHeaderSummary>,
-        &mut Option<Option<ImageExtrema>>,
-        &mut bool,
-        &mut Vec<ImageHistoryEntry>,
-    ),
-    ImageError,
-> {
-    match state {
-        OpenState::Fits { .. } => Err(ImageError::InvalidMetadata(
-            "This image is not writable; metadata may not be modified in it.".into(),
-        )),
-        OpenState::Paged {
-            path,
-            image,
-            summary,
-            extrema,
-            dirty,
-            pending_history,
-        } => Ok((path, image, summary, extrema, dirty, pending_history)),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn delegate_reload(
-    path: &Path,
-    image: &mut AnyPagedImage,
-    summary: &mut Option<ImageHeaderSummary>,
-    extrema: &mut Option<Option<ImageExtrema>>,
-    dirty: &mut bool,
-    pending_history: &mut Vec<ImageHistoryEntry>,
-    invalidate_extrema: bool,
-    op: impl FnOnce(&Path) -> Result<ImageHeaderSummary, ImageError>,
-) -> Result<(), ImageError> {
-    if *dirty {
-        image.save()?;
-        *dirty = false;
-    }
-    if !pending_history.is_empty() {
-        append_image_history_entries(path, pending_history)?;
-        pending_history.clear();
-    }
-    let updated = op(path)?;
-    *image = AnyPagedImage::open(path)?;
-    *summary = Some(updated);
-    if invalidate_extrema {
-        *extrema = None;
-    }
-    Ok(())
-}
-
-fn as_string_or_err<'a>(key: &str, value: &'a ImheadValue) -> Result<&'a str, ImageError> {
-    match value {
-        ImheadValue::String(s) => Ok(s.as_str()),
-        _ => Err(ImageError::InvalidMetadata(format!(
-            "{key} requires a string value"
-        ))),
-    }
 }
 
 fn qty_rec(value: f64, unit: &str) -> Value {

@@ -45,9 +45,11 @@ def product_sources(tmp_path, monkeypatch):
 def test_imagecalc_lazy_releases_and_reacquires_native_input_lock(product_sources, named_mask):
     casa, _, _ = product_sources
     writer = """
+import signal
 import sys
 from casatools import image
 from numpy import full
+signal.alarm(10)
 source = image()
 assert source.open(sys.argv[1])
 acquired = source.lock(writelock=True, nattempts=1)
@@ -55,7 +57,13 @@ assert acquired == (sys.argv[2] == "write")
 if acquired:
     assert source.putchunk(full((3, 4), 7.0))
 assert source.done()
+signal.alarm(0)
 """
+    def try_writer(path, state):
+        # CASA startup can exceed the ten-second limit on the lock operation itself.
+        subprocess.run([sys.executable, "-c", writer, path, state],
+                       check=True, capture_output=True, timeout=60)
+
     for backend in (casa, tools):
         name = f"{backend.__name__}.im"
         factory = backend.image()
@@ -66,12 +74,10 @@ assert source.done()
         result = factory.imagecalc(pixels=f'"{operand}" + 1')
         try:
             np.testing.assert_array_equal(result.haslock(), [True, False])
-            subprocess.run([sys.executable, "-c", writer, name, "blocked"],
-                           check=True, capture_output=True, timeout=10)
+            try_writer(name, "blocked")
             assert result.unlock()
             np.testing.assert_array_equal(result.haslock(), [False, False])
-            subprocess.run([sys.executable, "-c", writer, name, "write"],
-                           check=True, capture_output=True, timeout=10)
+            try_writer(name, "write")
             np.testing.assert_array_equal(result.getchunk(), np.full((3, 4), 8.0))
             np.testing.assert_array_equal(result.haslock(), [True, False])
             assert result.lock(writelock=True, nattempts=1)
@@ -405,9 +411,12 @@ def test_imagecalc_applies_position_angle_metadata_after_copy(product_sources, p
         assert writer.setbrightnessunit("K")
         assert writer.setmiscinfo({"input": name})
         assert writer.done()
-    for backend, name in [(casa, "reference.im"), (tools, "rust.im")]:
+    expected = np.full((2, 2, 1), 0.5 * np.rad2deg(np.arctan2(4, 3)))
+    # CASA's case-sensitive metadata scan misses PA. The evaluator accepts both spellings.
+    angle = ("deg", "Pangle")
+    for backend, name, uppercase in [(casa, "reference.im", ("K", "I")), (tools, "rust.im", angle)]:
         factory = backend.image()
-        for spelling, unit, stokes in [("pa ", "deg", "Pangle"), ("PA", "K", "I")]:
+        for spelling, (unit, stokes) in [("pa ", angle), ("PA", uppercase)]:
             result = factory.imagecalc(name if persistent else "", f'{spelling}("u.im","q.im")',
                                        overwrite=True, imagemd="md.im")
             try:
@@ -416,7 +425,7 @@ def test_imagecalc_applies_position_angle_metadata_after_copy(product_sources, p
                 coords = result.coordsys()
                 assert list(coords.stokes()) == [stokes]
                 coords.done()
-                np.testing.assert_allclose(result.getchunk(), 0.5 * np.rad2deg(np.arctan2(4, 3)), rtol=1e-6)
+                np.testing.assert_allclose(result.getchunk(), expected, rtol=1e-6)
             finally:
                 result.done()
         factory.done()

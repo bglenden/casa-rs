@@ -1,43 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+use super::edit_metadata::edit_beam;
 use super::*;
-
-pub(super) trait PixelTypeLabel {
-    fn pixel_type_label(&self) -> String;
-}
-
-impl PixelTypeLabel for ImagePixelType {
-    fn pixel_type_label(&self) -> String {
-        match self {
-            Self::Float32 => "Float32",
-            Self::Float64 => "Float64",
-            Self::Complex32 => "Complex32",
-            Self::Complex64 => "Complex64",
-        }
-        .to_string()
-    }
-}
-
-impl PixelTypeLabel for PagedImage<f32> {
-    fn pixel_type_label(&self) -> String {
-        "Float32".to_string()
-    }
-}
-
-impl PixelTypeLabel for PagedImage<f64> {
-    fn pixel_type_label(&self) -> String {
-        "Float64".to_string()
-    }
-}
-
-/// Apply a supported string-valued CASA `imhead(..., mode="put")` update.
-pub fn imhead_put(
-    path: impl AsRef<Path>,
-    hdkey: &str,
-    hdvalue: impl Into<String>,
-) -> Result<ImageHeaderSummary, ImageError> {
-    imhead_change_string(path, "put", hdkey, &hdvalue.into())
-}
 
 /// Set a CASA `crpixN` image-header value, preserving coordinate axis maps.
 ///
@@ -49,12 +13,11 @@ pub fn imhead_put(
 /// Returns an error for an invalid or polarization axis, non-numeric value,
 /// malformed metadata, or image I/O failure. As in CASA, a history I/O error
 /// can be reported after the metadata has been saved.
-pub fn imhead_put_reference_pixel(
-    path: impl AsRef<Path>,
+pub(super) fn imhead_put_reference_pixel(
+    path: &Path,
     hdkey: &str,
     hdvalue: &ImheadValue,
 ) -> Result<ImageHeaderSummary, ImageError> {
-    let path = path.as_ref();
     validate_imhead_image(path)?;
     let key = hdkey.to_ascii_lowercase();
     let axis = key
@@ -95,21 +58,16 @@ pub fn imhead_put_reference_pixel(
             ));
         }
     };
-    let old = match &mut image {
-        AnyPagedImage::Float32(image) => image.set_reference_pixel(axis, value)?,
-        AnyPagedImage::Float64(image) => image.set_reference_pixel(axis, value)?,
-        AnyPagedImage::Complex32(image) => image.set_reference_pixel(axis, value)?,
-        AnyPagedImage::Complex64(image) => image.set_reference_pixel(axis, value)?,
-    };
-    image.save()?;
-    drop(image);
+    let old = with_paged_image!(&mut image, |image| image.set_reference_pixel(axis, value))?;
     let old = projection_header::cpp_number_precision(old, 12);
-    casa_images::add_image_history(
+    persist_edit(
         path,
-        "ImageMetaDataRW::_setCoordinateValue",
-        &[format!("Modified {key} from {old} to {rendered}")],
-    )?;
-    imhead(path)
+        image,
+        Some((
+            "ImageMetaDataRW::_setCoordinateValue",
+            format!("Modified {key} from {old} to {rendered}"),
+        )),
+    )
 }
 
 /// Parse the one-based digit prefix used by CASA's image-header axis keys.
@@ -124,12 +82,11 @@ pub fn imhead_axis_index(suffix: &str) -> Option<usize> {
 ///
 /// Returns an error for invalid or unsupported axes, quantities, metadata,
 /// or image I/O. History I/O may fail after metadata has been saved.
-pub fn imhead_put_axis_quantity(
-    path: impl AsRef<Path>,
+pub(super) fn imhead_put_axis_quantity(
+    path: &Path,
     hdkey: &str,
     hdvalue: &ImheadValue,
 ) -> Result<ImageHeaderSummary, ImageError> {
-    let path = path.as_ref();
     validate_imhead_image(path)?;
     let key = hdkey.to_ascii_lowercase();
     let (prefix, suffix) = key
@@ -172,23 +129,18 @@ pub fn imhead_put_axis_quantity(
         CoordinateSystem::set_world_reference_value_in_record
     };
     let edit = |record: &mut RecordValue| set_value(record, axis, value);
-    match &mut image {
-        AnyPagedImage::Float32(image) => image.edit_coordinates(edit)?,
-        AnyPagedImage::Float64(image) => image.edit_coordinates(edit)?,
-        AnyPagedImage::Complex32(image) => image.edit_coordinates(edit)?,
-        AnyPagedImage::Complex64(image) => image.edit_coordinates(edit)?,
-    };
-    image.save()?;
-    drop(image);
-    casa_images::add_image_history(
+    with_paged_image!(&mut image, |image| image.edit_coordinates(edit))?;
+    persist_edit(
         path,
-        "ImageMetaDataRW::_setCoordinateValue",
-        &[format!("Modified {key} from \"{old}\" to {rendered}")],
-    )?;
-    imhead(path)
+        image,
+        Some((
+            "ImageMetaDataRW::_setCoordinateValue",
+            format!("Modified {key} from \"{old}\" to {rendered}"),
+        )),
+    )
 }
 
-pub(super) fn imhead_put_stokes_values(
+fn imhead_put_stokes_values(
     path: &Path,
     key: &str,
     axis: usize,
@@ -264,23 +216,15 @@ pub(super) fn imhead_put_stokes_values(
     let edit = |record: &mut RecordValue| {
         CoordinateSystem::set_world_stokes_types_in_record(record, axis, &names)
     };
-    let old = match &mut image {
-        AnyPagedImage::Float32(image) => image.edit_coordinates(edit)?,
-        AnyPagedImage::Float64(image) => image.edit_coordinates(edit)?,
-        AnyPagedImage::Complex32(image) => image.edit_coordinates(edit)?,
-        AnyPagedImage::Complex64(image) => image.edit_coordinates(edit)?,
-    };
-    image.save()?;
-    drop(image);
-    casa_images::add_image_history(
+    let old = with_paged_image!(&mut image, |image| image.edit_coordinates(edit))?;
+    persist_edit(
         path,
-        "ImageMetaDataRW::_setCoordinateValue",
-        &[format!(
-            "Modified {key} from [{}] to {rendered}",
-            old.join(", ")
-        )],
-    )?;
-    imhead(path)
+        image,
+        Some((
+            "ImageMetaDataRW::_setCoordinateValue",
+            format!("Modified {key} from [{}] to {rendered}", old.join(", ")),
+        )),
+    )
 }
 
 /// Set a CASA `restfreq` value from a quantity string or value-and-unit record.
@@ -289,11 +233,10 @@ pub(super) fn imhead_put_stokes_values(
 ///
 /// Returns an error for an invalid quantity, absent spectral metadata, or
 /// image I/O failure. History I/O may fail after the metadata is saved.
-pub fn imhead_put_rest_frequency(
-    path: impl AsRef<Path>,
+pub(super) fn imhead_put_rest_frequency(
+    path: &Path,
     hdvalue: &ImheadValue,
 ) -> Result<ImageHeaderSummary, ImageError> {
-    let path = path.as_ref();
     validate_imhead_image(path)?;
     let summary = imhead(path)?;
     let spectral = summary
@@ -316,21 +259,16 @@ pub fn imhead_put_rest_frequency(
     };
     let frequency = quantity_input::in_unit(&quantity, &spectral.unit)?;
     let mut image = AnyPagedImage::open(path)?;
-    let old = match &mut image {
-        AnyPagedImage::Float32(image) => image.set_rest_frequency(frequency)?,
-        AnyPagedImage::Float64(image) => image.set_rest_frequency(frequency)?,
-        AnyPagedImage::Complex32(image) => image.set_rest_frequency(frequency)?,
-        AnyPagedImage::Complex64(image) => image.set_rest_frequency(frequency)?,
-    };
-    image.save()?;
-    drop(image);
+    let old = with_paged_image!(&mut image, |image| image.set_rest_frequency(frequency))?;
     let old = projection_header::cpp_number_precision(old, 12);
-    casa_images::add_image_history(
+    persist_edit(
         path,
-        "ImageMetaDataRW::set",
-        &[format!("Modified restfreq from {old} to {rendered}")],
-    )?;
-    imhead(path)
+        image,
+        Some((
+            "ImageMetaDataRW::set",
+            format!("Modified restfreq from {old} to {rendered}"),
+        )),
+    )
 }
 
 /// Add a rest frequency if the image does not already have a positive one.
@@ -339,11 +277,10 @@ pub fn imhead_put_rest_frequency(
 ///
 /// Returns an error if a rest frequency exists, or if the quantity or image
 /// cannot be updated. History I/O may fail after the metadata is saved.
-pub fn imhead_add_rest_frequency(
-    path: impl AsRef<Path>,
+pub(super) fn imhead_add_rest_frequency(
+    path: &Path,
     hdvalue: &ImheadValue,
 ) -> Result<ImageHeaderSummary, ImageError> {
-    let path = path.as_ref();
     let summary = imhead(path)?;
     if summary
         .spectral
@@ -363,15 +300,14 @@ pub fn imhead_add_rest_frequency(
 ///
 /// Returns an error for an invalid time quantity or image I/O failure.
 /// History I/O may fail after the metadata is saved.
-pub fn imhead_put_observation_date(
-    path: impl AsRef<Path>,
+pub(super) fn imhead_put_observation_date(
+    path: &Path,
     hdkey: &str,
     hdvalue: &ImheadValue,
 ) -> Result<ImageHeaderSummary, ImageError> {
     use casa_core::measures::{EpochRef, MEpoch};
     use casa_core::quanta::{Unit, casacore::get_conformant_value, format};
 
-    let path = path.as_ref();
     validate_imhead_image(path)?;
     if matches!(hdvalue, ImheadValue::String(value) if value.is_empty()) {
         return Err(ImageError::InvalidMetadata(format!(
@@ -391,41 +327,27 @@ pub fn imhead_put_observation_date(
     }
     let epoch = MEpoch::from_mjd(days, EpochRef::UTC);
     let mut image = AnyPagedImage::open(path)?;
-    macro_rules! set_date {
-        ($image:expr) => {{
-            let old = $image
-                .coordinates()
-                .obs_info()
-                .date
-                .as_ref()
-                .map_or(0.0, |epoch| epoch.value().as_mjd());
-            if !valid_imhead_calendar_date(old) {
-                return Err(ImageError::InvalidMetadata(
-                    "Existing observation date is non-finite or extreme (#977)".into(),
-                ));
-            }
-            $image.set_observation_date(epoch)?;
-            old
-        }};
+    let old = image
+        .coordinates()
+        .obs_info()
+        .date
+        .as_ref()
+        .map_or(0.0, |epoch| epoch.value().as_mjd());
+    if !valid_imhead_calendar_date(old) {
+        return Err(ImageError::InvalidMetadata(
+            "Existing observation date is non-finite or extreme (#977)".into(),
+        ));
     }
-    let old = match &mut image {
-        AnyPagedImage::Float32(image) => set_date!(image),
-        AnyPagedImage::Float64(image) => set_date!(image),
-        AnyPagedImage::Complex32(image) => set_date!(image),
-        AnyPagedImage::Complex64(image) => set_date!(image),
-    };
-    image.save()?;
-    drop(image);
+    with_paged_image!(&mut image, |image| image.set_observation_date(epoch))?;
     let old = format::format_time(old, format::MJD, 10).replacen('/', "::", 1);
-    casa_images::add_image_history(
+    persist_edit(
         path,
-        "ImageMetaDataRW::set",
-        &[format!(
-            "Modified {} from \"Epoch: {old}\n\" to {rendered}",
-            hdkey
-        )],
-    )?;
-    imhead(path)
+        image,
+        Some((
+            "ImageMetaDataRW::set",
+            format!("Modified {} from \"Epoch: {old}\n\" to {rendered}", hdkey),
+        )),
+    )
 }
 
 pub(super) fn valid_imhead_calendar_date(days: f64) -> bool {
@@ -453,142 +375,50 @@ pub(super) fn valid_imhead_calendar_date(days: f64) -> bool {
     calendar_range.contains(&(julian_day + gregorian + 1524.0))
 }
 
-/// Set CASA's native direction reference while retaining its conversion frame.
-///
-/// # Errors
-///
-/// Returns an error for an invalid or unsupported frame or image I/O.
-/// History I/O may fail after the metadata is saved.
-pub fn imhead_put_direction_reference(
-    path: impl AsRef<Path>,
-    hdkey: &str,
-    hdvalue: &ImheadValue,
-) -> Result<ImageHeaderSummary, ImageError> {
-    let path = path.as_ref();
-    validate_imhead_image(path)?;
-    let ImheadValue::String(reference) = hdvalue else {
-        return Err(ImageError::InvalidMetadata(
-            "equinox value must be a string".into(),
-        ));
-    };
-    if reference.contains('\0') {
-        return Err(ImageError::InvalidMetadata(
-            "direction frames containing NUL are unsupported (#977)".into(),
-        ));
-    }
-    let mut image = AnyPagedImage::open(path)?;
-    let old = match &mut image {
-        AnyPagedImage::Float32(image) => image.set_direction_reference(reference)?,
-        AnyPagedImage::Float64(image) => image.set_direction_reference(reference)?,
-        AnyPagedImage::Complex32(image) => image.set_direction_reference(reference)?,
-        AnyPagedImage::Complex64(image) => image.set_direction_reference(reference)?,
-    };
-    if old.is_some() {
-        image.save()?;
-    }
-    drop(image);
-    if let Some(old) = old {
-        casa_images::add_image_history(
-            path,
-            "ImageMetaDataRW::set",
-            &[format!(
-                "Modified {hdkey} from \"{old}\" to \"{reference}\""
-            )],
-        )?;
-    }
-    imhead(path)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CoordinateField {
+    DirectionReference,
+    Projection,
+    SpectralReference,
 }
 
-/// Set CASA's direction projection where its coordinate model is supported.
-///
-/// # Errors
-///
-/// Returns an error for an invalid or unsupported projection or image I/O.
-/// History I/O may fail after the metadata is saved.
-pub fn imhead_put_projection(
-    path: impl AsRef<Path>,
-    hdkey: &str,
-    hdvalue: &ImheadValue,
-) -> Result<ImageHeaderSummary, ImageError> {
-    let path = path.as_ref();
-    validate_imhead_image(path)?;
-    let ImheadValue::String(projection) = hdvalue else {
-        return Err(ImageError::InvalidMetadata(
-            "projection value must be a string".into(),
-        ));
-    };
-    if projection.contains('\0') {
-        return Err(ImageError::InvalidMetadata(
-            "projection names containing NUL are unsupported (#977)".into(),
-        ));
+impl CoordinateField {
+    pub(super) fn put(
+        self,
+        path: &Path,
+        key: &str,
+        value: &ImheadValue,
+    ) -> Result<ImageHeaderSummary, ImageError> {
+        validate_imhead_image(path)?;
+        let (keyword, description) = match self {
+            Self::DirectionReference => ("equinox", "direction frames"),
+            Self::Projection => ("projection", "projection names"),
+            Self::SpectralReference => ("reffreqtype", "spectral frames"),
+        };
+        let ImheadValue::String(value) = value else {
+            return Err(ImageError::InvalidMetadata(format!(
+                "{keyword} value must be a string"
+            )));
+        };
+        if value.contains('\0') {
+            return Err(ImageError::InvalidMetadata(format!(
+                "{description} containing NUL are unsupported (#977)"
+            )));
+        }
+        let mut image = AnyPagedImage::open(path)?;
+        let old = with_paged_image!(&mut image, |image| match self {
+            Self::DirectionReference => image.set_direction_reference(value),
+            Self::Projection => image.set_direction_projection(value),
+            Self::SpectralReference => image.set_spectral_reference(value),
+        })?;
+        let history = old.map(|old| {
+            (
+                "ImageMetaDataRW::set",
+                format!("Modified {key} from \"{old}\" to \"{value}\""),
+            )
+        });
+        persist_edit(path, image, history)
     }
-    let mut image = AnyPagedImage::open(path)?;
-    let old = match &mut image {
-        AnyPagedImage::Float32(image) => image.set_direction_projection(projection)?,
-        AnyPagedImage::Float64(image) => image.set_direction_projection(projection)?,
-        AnyPagedImage::Complex32(image) => image.set_direction_projection(projection)?,
-        AnyPagedImage::Complex64(image) => image.set_direction_projection(projection)?,
-    };
-    if old.is_some() {
-        image.save()?;
-    }
-    drop(image);
-    if let Some(old) = old {
-        casa_images::add_image_history(
-            path,
-            "ImageMetaDataRW::set",
-            &[format!(
-                "Modified {hdkey} from \"{old}\" to \"{projection}\""
-            )],
-        )?;
-    }
-    imhead(path)
-}
-
-/// Set CASA's `reffreqtype`, resetting the spectral conversion frame.
-///
-/// # Errors
-///
-/// Returns an error for an invalid frame, absent or malformed spectral
-/// metadata, or image I/O failure. History I/O may fail after metadata is saved.
-pub fn imhead_put_spectral_reference(
-    path: impl AsRef<Path>,
-    hdkey: &str,
-    hdvalue: &ImheadValue,
-) -> Result<ImageHeaderSummary, ImageError> {
-    let path = path.as_ref();
-    validate_imhead_image(path)?;
-    let ImheadValue::String(reference) = hdvalue else {
-        return Err(ImageError::InvalidMetadata(
-            "reffreqtype value must be a string".into(),
-        ));
-    };
-    if reference.contains('\0') {
-        return Err(ImageError::InvalidMetadata(
-            "spectral frames containing NUL are unsupported (#977)".into(),
-        ));
-    }
-    let mut image = AnyPagedImage::open(path)?;
-    let old = match &mut image {
-        AnyPagedImage::Float32(image) => image.set_spectral_reference(reference)?,
-        AnyPagedImage::Float64(image) => image.set_spectral_reference(reference)?,
-        AnyPagedImage::Complex32(image) => image.set_spectral_reference(reference)?,
-        AnyPagedImage::Complex64(image) => image.set_spectral_reference(reference)?,
-    };
-    if old.is_some() {
-        image.save()?;
-    }
-    drop(image);
-    if let Some(old) = old {
-        casa_images::add_image_history(
-            path,
-            "ImageMetaDataRW::set",
-            &[format!(
-                "Modified {hdkey} from \"{old}\" to \"{reference}\""
-            )],
-        )?;
-    }
-    imhead(path)
 }
 
 /// Add, modify, or remove restoring-beam header metadata.
@@ -600,40 +430,16 @@ pub fn imhead_put_spectral_reference(
 ///
 /// Returns an error for invalid quantities, unsupported operations, malformed
 /// beam metadata, or image I/O failure. History I/O may fail after saving.
-pub fn imhead_change_beam(
-    path: impl AsRef<Path>,
+pub(super) fn imhead_change_beam(
+    path: &Path,
     mode: &str,
     hdkey: &str,
+    component: casa_images::BeamComponent,
     hdvalue: &ImheadValue,
 ) -> Result<(ImageHeaderSummary, bool), ImageError> {
-    let path = path.as_ref();
     validate_imhead_image(path)?;
-    let key = hdkey.to_ascii_lowercase();
-    let component = match key.as_str() {
-        "beammajor" | "bmaj" => casa_images::BeamComponent::Major,
-        "beamminor" | "bmin" => casa_images::BeamComponent::Minor,
-        "beampa" | "bpa" => casa_images::BeamComponent::PositionAngle,
-        _ => {
-            return Err(ImageError::InvalidMetadata(format!(
-                "invalid beam keyword {hdkey:?}"
-            )));
-        }
-    };
     let mut image = AnyPagedImage::open(path)?;
-    let history = match &mut image {
-        AnyPagedImage::Float32(image) => edit_beam(image, mode, hdkey, component, hdvalue)?,
-        AnyPagedImage::Float64(image) => edit_beam(image, mode, hdkey, component, hdvalue)?,
-        AnyPagedImage::Complex32(image) => edit_beam(image, mode, hdkey, component, hdvalue)?,
-        AnyPagedImage::Complex64(image) => edit_beam(image, mode, hdkey, component, hdvalue)?,
-    };
-    if history.is_some() {
-        image.save()?;
-    }
-    drop(image);
-    if let Some((origin, message)) = history {
-        casa_images::add_image_history(path, origin, &[message])?;
-        Ok((imhead(path)?, true))
-    } else {
-        Ok((imhead(path)?, false))
-    }
+    let history = edit_beam(&mut image, mode, hdkey, component, Some(hdvalue))?;
+    let changed = history.is_some();
+    Ok((persist_edit(path, image, history)?, changed))
 }

@@ -1,22 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! `listobs`-style MeasurementSet summaries.
 //!
-//! CASA's `listobs` task produces a rich human-readable summary, but its
-//! returned Python dictionary contains only a subset of that information. This
-//! module keeps a richer canonical Rust summary model and renders both
-//! human-oriented text and machine-oriented JSON from the same data.
+//! [`ListObsSummary`] renders metadata as text or JSON. For MSv2, the `listobs`
+//! task uses [`ListObsSummary::from_casa_task`] and Python's `ms.summary` uses
+//! [`ListObsSummary::from_tool_view`] for the attached selection.
 //!
-//! The intent is:
-//!
-//! - CLI tools default to CASA-like text output.
-//! - Automation and future bindings consume the structured summary directly or
-//!   render it as JSON.
-//! - The summary builder stays reusable so Python bindings do not need to parse
-//!   terminal output later.
-//!
-//! The first implementation focuses on the common read-only `listobs` subset:
-//! observation metadata, scan summaries, fields, spectral windows, sources,
-//! antennas, polarization setups, and data-description mappings.
+//! Load [`ListObsUvCoverage`] separately when a plot needs UV samples.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -70,11 +59,7 @@ pub enum ListObsOutputFormat {
     Json,
 }
 
-/// Library-level `listobs` options shared by the CLI and future bindings.
-///
-/// This keeps the application layer thin: callers construct options once and
-/// then reuse the same summary builder and renderers regardless of whether the
-/// entrypoint is a standalone executable or a future Python binding.
+/// Selection and reporting options for [`ListObsSummary`] and [`ListObsUvCoverage`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ListObsOptions {
     /// Render the verbose CASA-style text layout.

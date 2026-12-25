@@ -951,22 +951,18 @@ mod tests {
             TempImage::<f32>::new(vec![3, 3], cs(), casa_lattices::TempStoragePolicy::Memory)
                 .unwrap();
 
-        // No masks initially.
         assert!(!img.has_pixel_mask());
         assert!(img.mask_names().is_empty());
         assert!(img.get_mask().unwrap().is_none());
 
-        // Create mask.
         img.make_mask("quality", true, true).unwrap();
         assert!(img.has_pixel_mask());
         assert_eq!(img.default_mask_name().as_deref(), Some("quality"));
         assert_eq!(img.mask_names(), vec!["quality".to_string()]);
 
-        // Read mask.
         let mask = img.get_mask().unwrap().unwrap();
         assert!(mask.iter().all(|&v| v));
 
-        // Write mask.
         let mut modified = mask.clone();
         modified[[0, 0]] = false;
         img.put_mask("quality", &modified).unwrap();
@@ -979,12 +975,10 @@ mod tests {
         assert!(!slice[[0, 0]]);
         assert!(slice[[1, 0]]);
 
-        // Remove mask.
         img.remove_mask("quality").unwrap();
         assert!(!img.has_pixel_mask());
         assert!(img.mask_names().is_empty());
 
-        // Error on removing non-existent mask.
         assert!(img.remove_mask("missing").is_err());
     }
 
@@ -1184,19 +1178,16 @@ mod tests {
 
     #[test]
     fn all_pixel_types() {
-        // f32
         let mut img =
             TempImage::<f32>::new(vec![2], cs(), casa_lattices::TempStoragePolicy::Memory).unwrap();
         img.set(1.5).unwrap();
         assert_eq!(img.get_at(&[0]).unwrap(), 1.5f32);
 
-        // f64
         let mut img =
             TempImage::<f64>::new(vec![2], cs(), casa_lattices::TempStoragePolicy::Memory).unwrap();
         img.set(2.5).unwrap();
         assert_eq!(img.get_at(&[0]).unwrap(), 2.5f64);
 
-        // Complex32
         let c32 = Complex32::new(1.0, -2.0);
         let mut img =
             TempImage::<Complex32>::new(vec![2], cs(), casa_lattices::TempStoragePolicy::Memory)
@@ -1204,7 +1195,6 @@ mod tests {
         img.set(c32).unwrap();
         assert_eq!(img.get_at(&[0]).unwrap(), c32);
 
-        // Complex64
         let c64 = Complex64::new(3.0, -4.0);
         let mut img =
             TempImage::<Complex64>::new(vec![2], cs(), casa_lattices::TempStoragePolicy::Memory)

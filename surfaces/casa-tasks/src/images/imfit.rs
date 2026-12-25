@@ -6,22 +6,15 @@ use casa_core::Value;
 use casa_core::quanta::Quantity;
 use casa_imageanalysis::spatial::{ImfitQuantity, ImfitRequest, imfit};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::front_end::image_task_front_end;
 use super::task_contract::ImageAnalysisTaskResult;
 use super::task_parse::{
     float_list, image_outcome_success, optional_io_path, parse_chans_selection, parse_task_region,
     value_as_quantity_string,
 };
 
-/// The front end of the `imfit` binary.
-pub fn imfit_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    image_task_front_end("imfit", &["imfit"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let request = ImfitRequest {
         imagename: task.input_path("imagename")?,
         box_selection: task.text("box")?.unwrap_or_default(),

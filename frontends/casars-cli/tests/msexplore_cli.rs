@@ -14,10 +14,7 @@ use casa_core::measures::frequency::FrequencyRef;
 use casa_ms::columns::frequency_columns::ChanFreqColumn;
 use casa_ms::derived::engine::MsCalEngine;
 use casa_ms::subtables::SubTable;
-use casa_ms::{
-    ListObsUvCoverage as MeasurementSetUvCoverage, MeasurementSet,
-    MeasurementSetSummaryOutputFormat, MsSelection,
-};
+use casa_ms::{ListObsUvCoverage, MeasurementSet, MeasurementSetSummaryOutputFormat, MsSelection};
 use casa_plot_data::msexplore::{
     DEFAULT_MAX_PLOT_POINTS, MsAxis, MsColorAxis, MsDataColumn, MsExploreSpec, MsFlagAction,
     MsFlagEditSpec, MsFlagRegion, MsIterationAxis, MsLayoutSpec, MsLegendPosition,
@@ -26,10 +23,7 @@ use casa_plot_data::msexplore::{
     build_msexplore_payload_from_spec, build_msexplore_plot_payload, export_msexplore_plot,
     preview_msexplore_flag_edit, preview_msexplore_flag_edit_for_request,
 };
-use casa_plot_data::{
-    MeasurementSetPlotKind, MeasurementSetPlotSpec,
-    build_listobs_uv_plot_payload as build_measurement_set_uv_plot_payload,
-};
+use casa_plot_data::plot::{ListObsPlotKind, ListObsPlotSpec, build_listobs_uv_plot_payload};
 use casa_tasks::ms::msexplore::task_contract::{
     MSEXPLORE_TASK_PROTOCOL_NAME, MsExploreFlagEditRequest, MsExploreRunTaskRequest,
 };

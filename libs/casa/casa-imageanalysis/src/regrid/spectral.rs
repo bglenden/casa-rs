@@ -153,7 +153,7 @@ impl SpectralPlan {
         write: impl Fn(V) -> T,
         cancellation: Option<&Cancellation>,
     ) -> Result<(ArrayD<T>, ArrayD<bool>), ImageError> {
-        let mut out_data = ArrayD::<T>::from_elem(IxDyn(shape).f(), T::default_value());
+        let mut out_data = ArrayD::<T>::from_elem(IxDyn(shape).f(), T::default());
         let mut out_mask = ArrayD::<bool>::from_elem(IxDyn(shape).f(), false);
         let axis = Axis(self.axis);
         let completed = Zip::from(out_data.lanes_mut(axis))

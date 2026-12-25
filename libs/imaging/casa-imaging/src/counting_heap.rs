@@ -171,6 +171,11 @@ pub(crate) fn alone(name: &str) -> bool {
 
 pub(crate) const AMPLE: u64 = 4 << 30;
 
+pub(crate) const SINGLE_WORKER: ResourcePolicy = ResourcePolicy::Explicit {
+    workers: 1,
+    memory: u64::MAX,
+};
+
 pub(crate) const HOST: HostResources = HostResources {
     threads: 64,
     performance_cores: 64,

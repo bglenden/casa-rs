@@ -12,9 +12,7 @@ use casa_imaging_model::{
     CompileObservationError, CompileProblemError, ModelContractError, ProductValidityPolicyError,
 };
 use casa_imaging_products::ProductsError;
-use casa_imaging_runtime::{
-    Admission, Cancelled, HostResources, ResourcePolicy, charge_process_caches,
-};
+use casa_imaging_runtime::{Admission, Cancelled, charge_process_caches};
 use ndarray::{ArrayD, IxDyn};
 use thiserror::Error;
 
@@ -140,37 +138,16 @@ pub struct WidebandPbcorOutcome {
     pub reffreq_hz: f64,
 }
 
-/// Run CASA `widebandpbcor` with default host resources and one worker.
+/// Run CASA `widebandpbcor` with the caller's host and resource policy.
 ///
-/// # Errors
-///
-/// Returns [`WidebandPbcorError`] if parameters are invalid, required input
-/// images or MS metadata are missing/inconsistent, or writing outputs fails.
-pub fn wideband_pbcor(
-    request: &WidebandPbcorRequest,
-) -> Result<WidebandPbcorOutcome, WidebandPbcorError> {
-    let host = HostResources::detect().map_err(|e| WidebandPbcorError::InvalidImage {
-        reason: e.to_string(),
-    })?;
-    let context = RunContext {
-        host,
-        policy: ResourcePolicy::Explicit {
-            workers: 1,
-            memory: u64::MAX,
-        },
-        cancel: crate::Cancel::new(),
-        summary: None,
-    };
-    wideband_pbcor_with_context(request, &context)
-}
-
-/// Run CASA `widebandpbcor` with an explicit [`RunContext`].
+/// A pre-cancelled [`RunContext`] returns [`WidebandPbcorError::Cancelled`]
+/// before inspecting the input images or publishing any products.
 ///
 /// # Errors
 ///
 /// Returns [`WidebandPbcorError`] on validation, input inspection, admission,
 /// cancellation, or I/O failure.
-pub fn wideband_pbcor_with_context(
+pub fn wideband_pbcor(
     request: &WidebandPbcorRequest,
     context: &RunContext,
 ) -> Result<WidebandPbcorOutcome, WidebandPbcorError> {

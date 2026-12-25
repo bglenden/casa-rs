@@ -240,6 +240,7 @@ fn tfcrop_zero_fill_matches_reference_in_place_recurrence() {
         let fast = super::tfcrop_fit_piecewise_poly(&case, &mut f1, 5, 4, true);
         let reference = super::tfcrop_fit_piecewise_poly(&filled, &mut f2, 5, 4, true);
         assert_eq!(f1, f2);
+        assert_eq!(fast.len(), reference.len());
         for (a, b) in fast.iter().zip(&reference) {
             assert_eq!(a.to_bits(), b.to_bits());
         }
@@ -250,6 +251,13 @@ fn tfcrop_zero_fill_matches_reference_in_place_recurrence() {
 fn list_mode_and_summary_packed_match_exact_counts() {
     let tmp = TempDir::new().unwrap();
     let ms_path = build_fixture_ms(tmp.path(), "list_summary.ms", false);
+    let opts = super::FlagSummaryOptions {
+        spwchan: true,
+        spwcorr: true,
+        basecnt: true,
+        fieldcnt: true,
+        ..Default::default()
+    };
     let requests = vec![
         FlagDataRequest {
             mode: FlagDataMode::Manual,
@@ -284,13 +292,7 @@ fn list_mode_and_summary_packed_match_exact_counts() {
         FlagDataRequest {
             mode: FlagDataMode::Summary,
             casa_row_selection: true,
-            summary_options: super::FlagSummaryOptions {
-                spwchan: true,
-                spwcorr: true,
-                basecnt: true,
-                fieldcnt: true,
-                ..Default::default()
-            },
+            summary_options: opts,
             flagbackup: false,
             ..FlagDataRequest::default()
         },
@@ -298,51 +300,52 @@ fn list_mode_and_summary_packed_match_exact_counts() {
     let ms = MeasurementSet::open(&ms_path).unwrap();
     let reports = super::flagdata_ms_program(ms, &requests, true, true, None).unwrap();
     assert_eq!(reports.len(), 4);
-    let sum_rep = reports[3].as_ref().unwrap();
-    assert!(sum_rep.summary.is_some());
-    assert_eq!(
-        sum_rep.flagged_samples,
-        sum_rep.summary.as_ref().unwrap().overall.flagged as usize
-    );
+    let (flags, _) = read_all_flags(&ms_path);
     let reopened = MeasurementSet::open(&ms_path).unwrap();
-    let rows: Vec<usize> = (0..reopened.row_count()).collect();
-    let exact = super::summarize_flags(&reopened, &rows, None).unwrap();
-    assert_eq!(sum_rep.flagged_samples, exact.flagged_samples);
-    assert_eq!(sum_rep.total_samples, exact.total_samples);
-    let ext_rep = reports[2].as_ref().unwrap();
-    assert_eq!(ext_rep.flagged_samples, exact.flagged_samples);
-    assert_eq!(ext_rep.total_samples, exact.total_samples);
+    let check_counts = |rows: &[usize], expected_total: usize, report: &super::FlagDataReport| {
+        let exact = super::FlagSummary {
+            flagged_samples: rows
+                .iter()
+                .flat_map(|&row| flags[row].iter())
+                .filter(|&&v| v)
+                .count(),
+            total_samples: rows.iter().map(|&row| flags[row].len()).sum(),
+        };
+        assert_eq!(exact.total_samples, expected_total);
+        assert!(exact.flagged_samples > 0);
+        assert_eq!(
+            super::summarize_flags(&reopened, rows, None).unwrap(),
+            exact
+        );
+        assert_eq!(report.flagged_samples, exact.flagged_samples);
+        assert_eq!(report.total_samples, exact.total_samples);
+        let overall = &report.summary.as_ref().unwrap().overall;
+        assert_eq!(overall.flagged as usize, exact.flagged_samples);
+        assert_eq!(overall.total as usize, exact.total_samples);
+    };
+    let rows: Vec<_> = (0..reopened.row_count()).collect();
+    let summary = reports[3].as_ref().unwrap();
+    check_counts(&rows, 24 * 4 * (16 + 24), summary);
+    let extend = reports[2].as_ref().unwrap();
+    assert_eq!(extend.flagged_samples, summary.flagged_samples);
+    assert_eq!(extend.total_samples, summary.total_samples);
 
-    // Exercise the uniform-shape packed summary path (SPW 0 only) and compare
-    // directly against the uncached cell-array path.
-    let spw0_rows: Vec<usize> = (0..reopened.row_count())
+    // SPW 0 alone has uniform shapes, enabling the packed summary path.
+    let ddid = reopened
+        .main_table()
+        .column_accessor("DATA_DESC_ID")
+        .unwrap();
+    let spw0: Vec<_> = rows
+        .into_iter()
         .filter(|&r| {
             matches!(
-                reopened
-                    .main_table()
-                    .column_accessor("DATA_DESC_ID")
-                    .unwrap()
-                    .scalar_cell(r)
-                    .unwrap(),
+                ddid.scalar_cell(r).unwrap(),
                 casa_core::ScalarValue::Int32(0)
             )
         })
         .collect();
-    let opts = super::FlagSummaryOptions {
-        spwchan: true,
-        spwcorr: true,
-        basecnt: true,
-        fieldcnt: true,
-        ..Default::default()
-    };
-    let packed_rep = super::summary::report(&reopened, &spw0_rows, None, None, opts, None).unwrap();
-    let spw0_exact = super::summarize_flags(&reopened, &spw0_rows, None).unwrap();
-    assert_eq!(packed_rep.flagged_samples, spw0_exact.flagged_samples);
-    assert_eq!(packed_rep.total_samples, spw0_exact.total_samples);
-    assert_eq!(
-        packed_rep.summary.as_ref().unwrap().overall.flagged as usize,
-        spw0_exact.flagged_samples
-    );
+    let packed = super::summary::report(&reopened, &spw0, None, None, opts, None).unwrap();
+    check_counts(&spw0, 24 * 4 * 16, &packed);
 }
 
 #[test]
@@ -356,17 +359,6 @@ fn whole_row_manual_direct_and_coalesced_match_staged_writes() {
     let half = rows.len() / 2;
     let first = rows[..half].to_vec();
     let overlap = rows[half / 2..].to_vec();
-    let read_flag_rows = |path: &Path| -> Vec<bool> {
-        let ms = MeasurementSet::open(path).unwrap();
-        super::load_bool_cells(
-            ms.main_table(),
-            &rows,
-            "FLAG_ROW",
-            &path.display().to_string(),
-        )
-        .unwrap()
-    };
-
     // Single whole-row manual flag + unflag: direct BoolGrid vs staged.
     for (flag_val, policy) in [
         (true, super::SelectedFlagRowPolicy::AllSelectedRows),
@@ -403,7 +395,6 @@ fn whole_row_manual_direct_and_coalesced_match_staged_writes() {
         assert_eq!(cs_d.changed_flag_row_rows, cs_s.changed_flag_row_rows);
         assert_eq!(cs_d.summary, cs_s.summary);
         assert_eq!(read_all_flags(&direct), read_all_flags(&staged));
-        assert_eq!(read_flag_rows(&direct), read_flag_rows(&staged));
     }
 
     // Coalesced overlapping flag/unflag/flag sequence: direct vs staged vs sequential.
@@ -468,6 +459,8 @@ fn whole_row_manual_direct_and_coalesced_match_staged_writes() {
         .expect("packed manual sequence");
     drop(dr_ms);
 
+    assert_eq!(st_res.len(), cmds.len());
+    assert_eq!(dr_res.len(), cmds.len());
     for ((r, s), d) in ref_res.iter().zip(&st_res).zip(&dr_res) {
         assert_eq!(s.changed_samples, r.changed_samples);
         assert_eq!(d.changed_samples, r.changed_samples);
@@ -480,6 +473,4 @@ fn whole_row_manual_direct_and_coalesced_match_staged_writes() {
     }
     assert_eq!(read_all_flags(&seq_staged), read_all_flags(&seq_ref));
     assert_eq!(read_all_flags(&seq_direct), read_all_flags(&seq_ref));
-    assert_eq!(read_flag_rows(&seq_staged), read_flag_rows(&seq_ref));
-    assert_eq!(read_flag_rows(&seq_direct), read_flag_rows(&seq_ref));
 }

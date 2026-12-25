@@ -794,11 +794,11 @@ where
     for (axis, length) in out_axis.into_iter().zip(out_plane) {
         direction_shape[axis] = length;
     }
-    let mut out_data = ArrayD::<T>::from_elem(IxDyn(&direction_shape).f(), T::default_value());
+    let mut out_data = ArrayD::<T>::from_elem(IxDyn(&direction_shape).f(), T::default());
     let mut out_mask = ArrayD::<bool>::from_elem(IxDyn(&direction_shape).f(), false);
     let mut plane = vec![0.0f64; in_plane[0] * in_plane[1]];
     let mut plane_mask = mask.map(|_| vec![true; plane.len()]);
-    let mut out_values = vec![T::default_value(); out_plane[0] * out_plane[1]];
+    let mut out_values = vec![T::default(); out_plane[0] * out_plane[1]];
     let mut out_valid = vec![false; out_values.len()];
     let planes = PlaneIndex::new(input_shape, in_axis);
     let out_planes = PlaneIndex::new(&direction_shape, out_axis);

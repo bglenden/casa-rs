@@ -2,7 +2,7 @@
 
 use super::*;
 use casa_lattices::LatticeError;
-use ndarray::{Dimension, ShapeBuilder};
+use ndarray::{Dimension, Order, ShapeBuilder};
 
 fn make_coords() -> CoordinateSystem {
     CoordinateSystem::new()
@@ -155,7 +155,7 @@ impl<T: ImagePixel> Lattice<T> for BareImage<T> {
                 got: start.len().max(shape.len()).max(stride.len()),
             });
         }
-        let mut out = ArrayD::from_elem(IxDyn(shape), T::default_value());
+        let mut out = ArrayD::from_elem(IxDyn(shape), T::default());
         for (idx, value) in out.indexed_iter_mut() {
             let src: Vec<usize> = idx
                 .slice()
@@ -232,201 +232,83 @@ fn put_slice_view_writes_borrowed_data() {
     assert_eq!(observed, vec![1.0, 2.0, 3.0, 4.0]);
 }
 
-#[test]
-fn put_slice_view_direct_writes_aligned_tiled_plane() {
+fn check_direct_plane_write(
+    order: Order,
+    [width, height, depth]: [usize; 3],
+    [tile_x, tile_y]: [usize; 2],
+    channels: usize,
+) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("direct-plane.image");
     let mut image = PagedImage::<f32>::create_with_tile_shape_and_cache(
-        vec![4, 4, 1, 2],
-        vec![2, 2, 1, 1],
+        vec![width, height, 1, depth],
+        vec![tile_x, tile_y, 1, 1],
         make_coords(),
         &path,
-        16,
+        tile_x * tile_y * size_of::<f32>(),
     )
     .unwrap();
-    let values = (0..16).map(|value| value as f32).collect::<Vec<_>>();
-    let data = ArrayD::from_shape_vec(IxDyn(&[4, 4, 1, 1]), values.clone()).unwrap();
+    let shape = [width, height, 1, channels];
+    let start = [0, 0, 0, 1];
+    let data = ArrayD::from_shape_fn(IxDyn(&shape).set_f(order == Order::F), |index| {
+        (index[3] * 100_000 + index[0] * 100 + index[1]) as f32
+    });
+    image.put_slice_view(data.view(), &start).unwrap();
 
-    image.put_slice_view(data.view(), &[0, 0, 0, 1]).unwrap();
-
-    let stats = image.tiled_io_stats().expect("tile io stats");
+    let stats = image.tiled_io_stats().unwrap();
     assert_eq!(stats.direct_tile_write_calls, 1);
-    assert_eq!(stats.direct_tile_write_tiles, 4);
-    assert_eq!(stats.direct_tile_write_bytes, 64);
+    assert_eq!(
+        stats.direct_tile_write_tiles,
+        channels * (width / tile_x) * (height / tile_y)
+    );
+    assert_eq!(stats.direct_tile_write_bytes, data.len() * size_of::<f32>());
     assert_eq!(stats.put_slice_c_order_calls, 0);
-    let observed = image.get_slice(&[0, 0, 0, 1], &[4, 4, 1, 1]).unwrap();
-    for x in 0..4 {
-        for y in 0..4 {
-            assert_eq!(observed[IxDyn(&[x, y, 0, 0])], data[IxDyn(&[x, y, 0, 0])]);
-        }
+    assert_eq!(stats.put_slice_fortran_calls, 0);
+    if order == Order::F && [width, height] == [tile_x, tile_y] {
+        assert_eq!(stats.direct_tile_pack_ns, 0);
+    }
+    assert_eq!(image.get_slice(&start, &shape).unwrap(), data);
+    image.save().unwrap();
+    drop(image);
+
+    let reopened = PagedImage::<f32>::open(&path).unwrap();
+    assert_eq!(reopened.get_slice(&start, &shape).unwrap(), data);
+    for channel in [0, channels + 1].into_iter().filter(|&c| c < depth) {
+        assert!(
+            reopened
+                .get_slice(&[0, 0, 0, channel], &[width, height, 1, 1])
+                .unwrap()
+                .iter()
+                .all(|value| *value == 0.0)
+        );
     }
 }
 
 #[test]
+fn put_slice_view_direct_writes_aligned_tiled_plane() {
+    check_direct_plane_write(Order::C, [4, 4, 2], [2, 2], 1);
+}
+
+#[test]
 fn put_slice_view_direct_writes_c_order_plane_groups_across_copy_blocks() {
-    for (width, height, tile_x, tile_y) in [(70, 66, 70, 66), (70, 66, 35, 33)] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("direct-c-order-group.image");
-        let mut image = PagedImage::<f32>::create_with_tile_shape_and_cache(
-            vec![width, height, 1, 5],
-            vec![tile_x, tile_y, 1, 1],
-            make_coords(),
-            &path,
-            tile_x * tile_y * 4,
-        )
-        .unwrap();
-        let data = ndarray::Array4::from_shape_fn((width, height, 1, 3), |(x, y, _, c)| {
-            (c * 100_000 + x * 100 + y) as f32
-        });
-        image
-            .put_slice_view(data.view().into_dyn(), &[0, 0, 0, 1])
-            .unwrap();
-        let stats = image.tiled_io_stats().unwrap();
-        assert_eq!(stats.direct_tile_write_calls, 1);
-        assert_eq!(
-            stats.direct_tile_write_tiles,
-            3 * (width / tile_x) * (height / tile_y)
-        );
-        assert_eq!(stats.direct_tile_write_bytes, width * height * 3 * 4);
-        assert_eq!(stats.put_slice_c_order_calls, 0);
-        image.save().unwrap();
-        drop(image);
-        let reopened = PagedImage::<f32>::open(&path).unwrap();
-        assert_eq!(
-            reopened
-                .get_slice(&[0, 0, 0, 1], &[width, height, 1, 3])
-                .unwrap(),
-            data.into_dyn()
-        );
-        for channel in [0, 4] {
-            assert!(
-                reopened
-                    .get_slice(&[0, 0, 0, channel], &[width, height, 1, 1])
-                    .unwrap()
-                    .iter()
-                    .all(|value| *value == 0.0)
-            );
-        }
+    for tile in [[70, 66], [35, 33]] {
+        check_direct_plane_write(Order::C, [70, 66, 5], tile, 3);
     }
 }
 
 #[test]
 fn put_slice_view_direct_writes_fortran_aligned_tiled_plane() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("direct-fortran-plane.image");
-    let mut image = PagedImage::<f32>::create_with_tile_shape_and_cache(
-        vec![4, 4, 1, 2],
-        vec![2, 2, 1, 1],
-        make_coords(),
-        &path,
-        16,
-    )
-    .unwrap();
-    let mut data = ndarray::Array4::<f32>::zeros((4, 4, 1, 1).f());
-    for x in 0..4 {
-        for y in 0..4 {
-            data[(x, y, 0, 0)] = (x * 10 + y) as f32;
-        }
-    }
-
-    image
-        .put_slice_view(data.view().into_dyn(), &[0, 0, 0, 1])
-        .unwrap();
-
-    let stats = image.tiled_io_stats().expect("tile io stats");
-    assert_eq!(stats.direct_tile_write_calls, 1);
-    assert_eq!(stats.direct_tile_write_tiles, 4);
-    assert_eq!(stats.direct_tile_write_bytes, 64);
-    assert_eq!(stats.put_slice_c_order_calls, 0);
-    assert_eq!(stats.put_slice_fortran_calls, 0);
-    let observed = image.get_slice(&[0, 0, 0, 1], &[4, 4, 1, 1]).unwrap();
-    for x in 0..4 {
-        for y in 0..4 {
-            assert_eq!(observed[IxDyn(&[x, y, 0, 0])], data[(x, y, 0, 0)]);
-        }
-    }
+    check_direct_plane_write(Order::F, [4, 4, 2], [2, 2], 1);
 }
 
 #[test]
 fn put_slice_view_direct_writes_fortran_whole_plane_without_pack_copy() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("direct-fortran-whole-plane.image");
-    let mut image = PagedImage::<f32>::create_with_tile_shape_and_cache(
-        vec![4, 4, 1, 2],
-        vec![4, 4, 1, 1],
-        make_coords(),
-        &path,
-        16,
-    )
-    .unwrap();
-    let mut data = ndarray::Array4::<f32>::zeros((4, 4, 1, 1).f());
-    for x in 0..4 {
-        for y in 0..4 {
-            data[(x, y, 0, 0)] = (x * 10 + y) as f32;
-        }
-    }
-
-    image
-        .put_slice_view(data.view().into_dyn(), &[0, 0, 0, 1])
-        .unwrap();
-
-    let stats = image.tiled_io_stats().expect("tile io stats");
-    assert_eq!(stats.direct_tile_write_calls, 1);
-    assert_eq!(stats.direct_tile_write_tiles, 1);
-    assert_eq!(stats.direct_tile_write_bytes, 64);
-    assert_eq!(stats.direct_tile_pack_ns, 0);
-    assert_eq!(stats.put_slice_c_order_calls, 0);
-    assert_eq!(stats.put_slice_fortran_calls, 0);
-    let observed = image.get_slice(&[0, 0, 0, 1], &[4, 4, 1, 1]).unwrap();
-    for x in 0..4 {
-        for y in 0..4 {
-            assert_eq!(observed[IxDyn(&[x, y, 0, 0])], data[(x, y, 0, 0)]);
-        }
-    }
+    check_direct_plane_write(Order::F, [4, 4, 2], [4, 4], 1);
 }
 
 #[test]
 fn put_slice_view_direct_writes_fortran_aligned_tiled_plane_group() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("direct-fortran-plane-group.image");
-    let mut image = PagedImage::<f32>::create_with_tile_shape_and_cache(
-        vec![4, 4, 1, 4],
-        vec![2, 2, 1, 1],
-        make_coords(),
-        &path,
-        16,
-    )
-    .unwrap();
-    let mut data = ndarray::Array4::<f32>::zeros((4, 4, 1, 3).f());
-    for x in 0..4 {
-        for y in 0..4 {
-            for channel in 0..3 {
-                data[(x, y, 0, channel)] = (channel * 100 + x * 10 + y) as f32;
-            }
-        }
-    }
-
-    image
-        .put_slice_view(data.view().into_dyn(), &[0, 0, 0, 1])
-        .unwrap();
-
-    let stats = image.tiled_io_stats().expect("tile io stats");
-    assert_eq!(stats.direct_tile_write_calls, 1);
-    assert_eq!(stats.direct_tile_write_tiles, 12);
-    assert_eq!(stats.direct_tile_write_bytes, 192);
-    assert_eq!(stats.put_slice_c_order_calls, 0);
-    assert_eq!(stats.put_slice_fortran_calls, 0);
-    let observed = image.get_slice(&[0, 0, 0, 1], &[4, 4, 1, 3]).unwrap();
-    for x in 0..4 {
-        for y in 0..4 {
-            for channel in 0..3 {
-                assert_eq!(
-                    observed[IxDyn(&[x, y, 0, channel])],
-                    data[(x, y, 0, channel)]
-                );
-            }
-        }
-    }
+    check_direct_plane_write(Order::F, [4, 4, 4], [2, 2], 3);
 }
 
 #[test]

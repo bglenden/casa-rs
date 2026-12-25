@@ -617,36 +617,60 @@ pub(super) fn update_spectral_window_metadata(
     output_ms: &Path,
 ) -> Result<(), MsTransformError> {
     let spw_path = output_ms.join(SubtableId::SpectralWindow.name());
-    let mut spectral_window = Table::open(TableOptions::new(&spw_path)).map_err(|source| {
-        MsTransformError::MutateMeasurementSet {
-            path: spw_path.display().to_string(),
-            source: Box::new(source),
-        }
-    })?;
+    let error = |source| MsTransformError::MutateMeasurementSet {
+        path: spw_path.display().to_string(),
+        source: Box::new(source),
+    };
+    let mut spectral_window = Table::open(TableOptions::new(&spw_path)).map_err(error)?;
     for (&spw_id, bins) in channel_bins {
         let row = spw_id as usize;
-        update_f64_frequency_column(&mut spectral_window, row, "CHAN_FREQ", bins, &spw_path)?;
-        update_f64_width_column(&mut spectral_window, row, "CHAN_WIDTH", bins, &spw_path)?;
-        update_f64_width_column(&mut spectral_window, row, "EFFECTIVE_BW", bins, &spw_path)?;
-        update_f64_width_column(&mut spectral_window, row, "RESOLUTION", bins, &spw_path)?;
-        spectral_window
-            .column_accessor_mut("NUM_CHAN")
-            .and_then(|mut column| {
-                column.set(row, Value::Scalar(ScalarValue::Int32(bins.len() as i32)))
-            })
-            .map_err(|source| MsTransformError::SpectralMetadata {
-                path: spw_path.display().to_string(),
-                reason: source.to_string(),
-            })?;
-        let chan_freq = f64_vector_cell(&spectral_window, row, "CHAN_FREQ", &spw_path)?;
-        if let (Some(first), Some(last)) = (chan_freq.first(), chan_freq.last()) {
-            spectral_window
-                .column_accessor_mut("REF_FREQUENCY")
-                .and_then(|mut column| column.set(row, Value::Scalar(ScalarValue::Float64(*first))))
+        let write = |table: &mut Table, column: &str, value| {
+            table
+                .column_accessor_mut(column)
+                .and_then(|mut column| column.set(row, value))
                 .map_err(|source| MsTransformError::SpectralMetadata {
                     path: spw_path.display().to_string(),
                     reason: source.to_string(),
-                })?;
+                })
+        };
+        for column in ["CHAN_FREQ", "CHAN_WIDTH", "EFFECTIVE_BW", "RESOLUTION"] {
+            let values = f64_vector_cell(&spectral_window, row, column, &spw_path)?;
+            let len = values.len();
+            if let Some(&channel) = bins.iter().flatten().find(|&&ch| ch >= len) {
+                return Err(MsTransformError::SpectralMetadata {
+                    path: spw_path.display().to_string(),
+                    reason: format!("{column} channel {channel} is outside vector length {len}"),
+                });
+            }
+            let binned = bins
+                .iter()
+                .map(|bin| {
+                    let sum = bin.iter().map(|&channel| values[channel]).sum::<f64>();
+                    if column == "CHAN_FREQ" {
+                        sum / bin.len() as f64
+                    } else {
+                        sum
+                    }
+                })
+                .collect();
+            write(
+                &mut spectral_window,
+                column,
+                Value::Array(ArrayValue::from_f64_vec(binned)),
+            )?;
+        }
+        write(
+            &mut spectral_window,
+            "NUM_CHAN",
+            Value::Scalar(ScalarValue::Int32(bins.len() as i32)),
+        )?;
+        let chan_freq = f64_vector_cell(&spectral_window, row, "CHAN_FREQ", &spw_path)?;
+        if let (Some(first), Some(last)) = (chan_freq.first(), chan_freq.last()) {
+            write(
+                &mut spectral_window,
+                "REF_FREQUENCY",
+                Value::Scalar(ScalarValue::Float64(*first)),
+            )?;
             let total_bw = f64_vector_cell(&spectral_window, row, "CHAN_WIDTH", &spw_path)
                 .map(|widths| widths.iter().map(|width| width.abs()).sum())
                 .unwrap_or_else(|_| {
@@ -656,148 +680,17 @@ pub(super) fn update_spectral_window_metadata(
                         0.0
                     }
                 });
-            spectral_window
-                .column_accessor_mut("TOTAL_BANDWIDTH")
-                .and_then(|mut column| {
-                    column.set(row, Value::Scalar(ScalarValue::Float64(total_bw)))
-                })
-                .map_err(|source| MsTransformError::SpectralMetadata {
-                    path: spw_path.display().to_string(),
-                    reason: source.to_string(),
-                })?;
+            write(
+                &mut spectral_window,
+                "TOTAL_BANDWIDTH",
+                Value::Scalar(ScalarValue::Float64(total_bw)),
+            )?;
         }
     }
     spectral_window
         .prepare_write()
         .save(TableOptions::new(&spw_path))
-        .map_err(|source| MsTransformError::MutateMeasurementSet {
-            path: spw_path.display().to_string(),
-            source: Box::new(source),
-        })?;
-    Ok(())
-}
-
-pub(super) fn update_f64_frequency_column(
-    spectral_window: &mut Table,
-    row: usize,
-    column: &str,
-    bins: &[Vec<usize>],
-    spw_path: &Path,
-) -> Result<(), MsTransformError> {
-    let values = spectral_window
-        .cell_accessor(row, column)
-        .and_then(|cell| cell.array().cloned())
-        .map_err(|source| MsTransformError::MutateMeasurementSet {
-            path: spw_path.display().to_string(),
-            source: Box::new(source),
-        })?;
-    let ArrayValue::Float64(values) = values else {
-        return Err(MsTransformError::SpectralMetadata {
-            path: spw_path.display().to_string(),
-            reason: format!("{column} must be a Float64 vector"),
-        });
-    };
-    if values.ndim() != 1 {
-        return Err(MsTransformError::SpectralMetadata {
-            path: spw_path.display().to_string(),
-            reason: format!("{column} must be rank-1"),
-        });
-    }
-    validate_bins_for_vector(bins, values.len(), column, spw_path)?;
-    let averaged = bins
-        .iter()
-        .map(|bin| {
-            bin.iter()
-                .copied()
-                .map(|channel| values[channel])
-                .sum::<f64>()
-                / bin.len() as f64
-        })
-        .collect::<Vec<_>>();
-    spectral_window
-        .column_accessor_mut(column)
-        .and_then(|mut column| {
-            column.set(
-                row,
-                Value::Array(ArrayValue::Float64(
-                    ndarray::Array1::from(averaged).into_dyn(),
-                )),
-            )
-        })
-        .map_err(|source| MsTransformError::SpectralMetadata {
-            path: spw_path.display().to_string(),
-            reason: source.to_string(),
-        })
-}
-
-pub(super) fn update_f64_width_column(
-    spectral_window: &mut Table,
-    row: usize,
-    column: &str,
-    bins: &[Vec<usize>],
-    spw_path: &Path,
-) -> Result<(), MsTransformError> {
-    let values = spectral_window
-        .cell_accessor(row, column)
-        .and_then(|cell| cell.array().cloned())
-        .map_err(|source| MsTransformError::MutateMeasurementSet {
-            path: spw_path.display().to_string(),
-            source: Box::new(source),
-        })?;
-    let ArrayValue::Float64(values) = values else {
-        return Err(MsTransformError::SpectralMetadata {
-            path: spw_path.display().to_string(),
-            reason: format!("{column} must be a Float64 vector"),
-        });
-    };
-    if values.ndim() != 1 {
-        return Err(MsTransformError::SpectralMetadata {
-            path: spw_path.display().to_string(),
-            reason: format!("{column} must be rank-1"),
-        });
-    }
-    validate_bins_for_vector(bins, values.len(), column, spw_path)?;
-    let averaged = bins
-        .iter()
-        .map(|bin| {
-            bin.iter()
-                .copied()
-                .map(|channel| values[channel])
-                .sum::<f64>()
-        })
-        .collect::<Vec<_>>();
-    spectral_window
-        .column_accessor_mut(column)
-        .and_then(|mut column| {
-            column.set(
-                row,
-                Value::Array(ArrayValue::Float64(
-                    ndarray::Array1::from(averaged).into_dyn(),
-                )),
-            )
-        })
-        .map_err(|source| MsTransformError::SpectralMetadata {
-            path: spw_path.display().to_string(),
-            reason: source.to_string(),
-        })
-}
-
-pub(super) fn validate_bins_for_vector(
-    bins: &[Vec<usize>],
-    len: usize,
-    column: &str,
-    spw_path: &Path,
-) -> Result<(), MsTransformError> {
-    for bin in bins {
-        for &channel in bin {
-            if channel >= len {
-                return Err(MsTransformError::SpectralMetadata {
-                    path: spw_path.display().to_string(),
-                    reason: format!("{column} channel {channel} is outside vector length {len}"),
-                });
-            }
-        }
-    }
+        .map_err(error)?;
     Ok(())
 }
 
@@ -809,7 +702,7 @@ pub(super) fn f64_vector_cell(
 ) -> Result<Vec<f64>, MsTransformError> {
     let value = table
         .cell_accessor(row, column)
-        .and_then(|cell| cell.array().cloned())
+        .and_then(|cell| cell.array())
         .map_err(|source| MsTransformError::MutateMeasurementSet {
             path: path.display().to_string(),
             source: Box::new(source),

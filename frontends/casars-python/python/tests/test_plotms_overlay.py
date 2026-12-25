@@ -10,6 +10,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 from casars import tasks
+from _ms_fixtures import trial_store
 from casars.tasks import _plotms_plot
 from casars.tasks._plotms_session import (
     current_plotms_session,
@@ -18,7 +19,6 @@ from casars.tasks._plotms_session import (
 )
 from casars.tools import table
 from PIL import Image
-from test_msexplore_formats import trial_store
 
 
 def _make_uv_weight_ms(

@@ -2,32 +2,18 @@
 """Installed, CLI-free metadata reads from the pinned MS trial pair."""
 
 import json
-from pathlib import Path
 import shutil
-import sys
-import tarfile
 
 import numpy as np
 import pytest
 
 from casars import tasks, tools
-from test_msexplore_formats import FIXTURES, trial_store, uncompressed_trial_msv4, write_labels
+from _ms_fixtures import FIXTURES, TRIAL, trial_store, uncompressed_trial_msv4, write_labels
 
 
-TRIAL = (
-    Path(__file__).resolve().parents[4]
-    / "libs/casacore/casa-ms/tests/fixtures/ms_trial"
-)
 STATIONS = ["W08", "W16", "W24", "W32", "W40"]
 MSV4_ANTENNAS = [f"{station}_{station}" for station in STATIONS]
 PROJECT = "casa-rs-ms-trial"
-
-
-def unpack(directory, name):
-    with tarfile.open(TRIAL / f"{name}.tgz") as archive:
-        options = {"filter": "data"} if sys.version_info >= (3, 12) else {}
-        archive.extractall(directory, **options)
-    return directory / name
 
 
 def update_attributes(group, **replacements):
@@ -45,8 +31,8 @@ def stored_entries(directory):
 
 
 def test_msmetadata_catalogue_reads_both_formats_without_visibility(tmp_path):
-    native = unpack(tmp_path, "ms_trial.ms")
-    store = unpack(tmp_path, "ms_trial.ps.zarr")
+    native = trial_store(tmp_path, "ms_trial.ms")
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
     # Leave the XRADIO array metadata intact but render any chunk decode invalid.
     for role in ("VISIBILITY", "WEIGHT", "FLAG"):
         chunks = [path for path in (store / "ms_trial_0" / role / "c").rglob("*") if path.is_file()]
@@ -198,7 +184,7 @@ def test_msmetadata_reports_stored_scan_and_intent_membership(tmp_path, suffix):
 
 
 def test_msmetadata_keeps_equal_scan_numbers_separate_across_sessions(tmp_path):
-    store = unpack(tmp_path, "ms_trial.ps.zarr")
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
     first, second = store / "ms_trial_0", store / "ms_trial_1"
     shutil.copytree(first, second)
     attributes = json.loads((first / "zarr.json").read_text())["attributes"]
@@ -224,7 +210,7 @@ def test_msmetadata_keeps_equal_scan_numbers_separate_across_sessions(tmp_path):
 
 @pytest.mark.parametrize("suffix", ["ms", "ps.zarr"])
 def test_msmetadata_reads_acquired_times(tmp_path, suffix):
-    store = unpack(tmp_path, f"ms_trial.{suffix}")
+    store = trial_store(tmp_path, f"ms_trial.{suffix}")
     # Pinned CASA's TIME values for the twelve integrations.
     expected = 4895231290.733246 + 10.0 * np.arange(12)
     metadata = tools.msmetadata()
@@ -374,7 +360,7 @@ def test_msmetadata_refuses_ambiguous_numeric_scan_names(tmp_path):
 
 
 def test_msmetadata_msv4_prefers_nominal_wvr_and_reports_an_unstated_reference(tmp_path):
-    store = unpack(tmp_path, "ms_trial.ps.zarr")
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
     first, second = store / "ms_trial_0", store / "ms_trial_1"
     shutil.copytree(first, second)
     update_attributes(first / "frequency", spectral_window_name="WVR#NOMINAL_0")
@@ -396,7 +382,7 @@ def test_msmetadata_msv4_prefers_nominal_wvr_and_reports_an_unstated_reference(t
 
 
 def test_msmetadata_declared_telescope_and_multiple_observers_per_session(tmp_path):
-    store = unpack(tmp_path, "ms_trial.ps.zarr")
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
     first = store / "ms_trial_0"
     second = store / "ms_trial_1"
     shutil.copytree(first, second)
@@ -428,7 +414,7 @@ def test_msmetadata_declared_telescope_and_multiple_observers_per_session(tmp_pa
 
 
 def test_msmetadata_alias_and_replaced_directory_require_reopen(tmp_path):
-    original = unpack(tmp_path, "ms_trial.ps.zarr")
+    original = trial_store(tmp_path, "ms_trial.ps.zarr")
     alias = tmp_path / "metadata-link"
     alias.symlink_to(original.name, target_is_directory=True)
     replacement = tmp_path / "replacement.ps.zarr"
@@ -474,7 +460,7 @@ def test_msmetadata_counts_physical_bandwidth_in_descending_channels(tmp_path, s
 
 
 def test_msmetadata_row_totals_and_fractions_with_autocorrelations(tmp_path):
-    source = unpack(tmp_path, "ms_trial.ms")
+    source = trial_store(tmp_path, "ms_trial.ms")
     table = tools.table()
     assert table.open(str(source), nomodify=False)
     first, second = table.getcol("ANTENNA1"), table.getcol("ANTENNA2").copy()
@@ -614,7 +600,7 @@ def test_msmetadata_field_window_membership_uses_only_acquired_weights(tmp_path)
 
 
 def test_msmetadata_one_explicit_session_across_constituent_telescopes(tmp_path):
-    store = unpack(tmp_path, "ms_trial.ps.zarr")
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
     first = store / "ms_trial_0"
     second = store / "ms_trial_1"
     shutil.copytree(first, second)

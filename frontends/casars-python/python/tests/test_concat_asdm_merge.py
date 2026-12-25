@@ -7,8 +7,7 @@ from shutil import copytree
 import numpy as np
 import pytest
 from casars import tasks, tools
-from test_msconvert_formats import read_columns
-from test_msexplore_formats import trial_store
+from _ms_fixtures import read_columns, trial_store
 
 
 def _create_asdm_subtable(ms_path: Path, name: str, desc: dict, rows: dict) -> None:

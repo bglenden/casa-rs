@@ -16,7 +16,8 @@ use casa_observation::{
 use casa_simulation::synthetic::{Antenna, ObservationRequest, SpectralSetup, generate_unflagged};
 use num_complex::Complex32;
 
-use super::{Key, Sample, fixture, samples};
+use super::trial::{Key, Sample, acquisitions, fixture, read_weighted};
+pub(super) use super::trial::{rows_and_sigmas, split_sessions};
 
 pub(super) fn options(accept: &[LossKind]) -> ConversionOptions {
     ConversionOptions {
@@ -35,34 +36,6 @@ pub(super) fn options(accept: &[LossKind]) -> ConversionOptions {
 /// Every sample of `group` in partition `id` of the store at `path`.
 fn read(path: &Path, id: PartitionId, group: &str) -> BTreeMap<Key, Sample> {
     read_weighted(path, id, group, WeightRequest::Stored)
-}
-
-/// [`read`], with the weights `weights` names.
-fn read_weighted(
-    path: &Path,
-    id: PartitionId,
-    group: &str,
-    weights: WeightRequest,
-) -> BTreeMap<Key, Sample> {
-    let observation = open(path, &OpenOptions::default()).expect("open");
-    let channels = observation.catalogue().partition(id).frequencies_hz.len();
-    let request = AccessRequest {
-        partitions: vec![id],
-        data_group: group.to_string(),
-        roles: Roles::ALL,
-        channels: 0..channels,
-        times: TimeSelection::All,
-        fields: casa_observation::FieldSelection::All,
-        weights,
-        correlations: CorrelationRequest::ALL,
-        grouping: Grouping::None,
-        batch_bytes: usize::MAX,
-    };
-    samples(
-        &mut observation.bind_read(&request).expect("bind"),
-        observation.catalogue(),
-    )
-    .expect("read")
 }
 
 /// The MSv2 fixture converts to an MSv4 holding every sample as it is,
@@ -338,41 +311,6 @@ fn partitions_and_data_groups_convert_together() {
         matches!(refused, Err(ObservationError::InvalidRequest { ref reason }) if reason.contains("model")),
         "leaving a group behind is a loss: {refused:?}"
     );
-}
-
-/// Every acquisition of `group` in partition `id`: the samples that are not
-/// padding (a NaN weight).
-pub(crate) fn acquisitions(path: &Path, id: PartitionId, group: &str) -> BTreeMap<Key, Sample> {
-    read(path, id, group)
-        .into_iter()
-        .filter(|(_, sample)| !sample.weights.iter().all(|weight| weight.is_nan()))
-        .collect()
-}
-
-/// MAIN's row count and `SIGMA`, `WEIGHT` of the MSv2 at `path`.
-pub(crate) fn rows_and_sigmas(path: &Path) -> (usize, Vec<(f32, f32)>) {
-    let ms = casa_ms::MeasurementSet::open(path).expect("ms");
-    let main = ms.main_table();
-    let column = |name: &str| {
-        main.column_accessor(name)
-            .and_then(|column| column.array_cells_owned(&(0..main.row_count()).collect::<Vec<_>>()))
-            .expect(name)
-    };
-    let pairs = column("WEIGHT")
-        .into_iter()
-        .zip(column("SIGMA"))
-        .flat_map(|(weight, sigma)| {
-            let (
-                Some(casa_core::ArrayValue::Float32(weight)),
-                Some(casa_core::ArrayValue::Float32(sigma)),
-            ) = (weight, sigma)
-            else {
-                panic!("float WEIGHT and SIGMA cells");
-            };
-            weight.into_iter().zip(sigma).collect::<Vec<_>>()
-        })
-        .collect();
-    (main.row_count(), pairs)
 }
 
 /// XRADIO's MSv4 of the fixture converts to an MSv2 holding every
@@ -772,81 +710,6 @@ fn two_sessions(root: &Path, early: bool) -> PathBuf {
     let path = fixture(root, "ms_trial.ms");
     split_sessions(&path, early);
     path
-}
-
-/// Put half the times of the MSv2 at `path` in a second observation, as
-/// [`two_sessions`] does.
-pub(super) fn split_sessions(path: &Path, early: bool) {
-    let mut ms = casa_ms::MeasurementSet::open(path).expect("ms");
-    let rows = ms.main_table().row_count();
-    let times: Vec<f64> = (0..rows)
-        .map(|row| {
-            match ms
-                .main_table()
-                .cell_accessor(row, "TIME")
-                .and_then(|cell| cell.scalar())
-            {
-                Ok(casa_core::ScalarValue::Float64(time)) => *time,
-                other => panic!("TIME of row {row}: {other:?}"),
-            }
-        })
-        .collect();
-    let middle = 0.5
-        * (times.iter().copied().fold(f64::INFINITY, f64::min)
-            + times.iter().copied().fold(f64::NEG_INFINITY, f64::max));
-    for (row, time) in times.iter().enumerate() {
-        if (*time > middle) != early {
-            ms.main_table_mut()
-                .cell_accessor_mut(row, "OBSERVATION_ID")
-                .and_then(|mut cell| {
-                    cell.set(casa_core::Value::Scalar(casa_core::ScalarValue::Int32(1)))
-                })
-                .expect("second session");
-        }
-    }
-    let string_array = |values: &[&str]| {
-        casa_core::Value::Array(casa_core::ArrayValue::String(
-            ndarray::ArrayD::from_shape_vec(
-                vec![values.len()],
-                values.iter().map(ToString::to_string).collect(),
-            )
-            .expect("shape"),
-        ))
-    };
-    let scalar = |value: casa_core::ScalarValue| casa_core::Value::Scalar(value);
-    let session = casa_core::RecordValue::new(vec![
-        casa_core::RecordField::new("FLAG_ROW", scalar(casa_core::ScalarValue::Bool(false))),
-        casa_core::RecordField::new("LOG", string_array(&[])),
-        casa_core::RecordField::new(
-            "OBSERVER",
-            scalar(casa_core::ScalarValue::String("second".to_string())),
-        ),
-        casa_core::RecordField::new(
-            "PROJECT",
-            scalar(casa_core::ScalarValue::String("trial".to_string())),
-        ),
-        casa_core::RecordField::new("RELEASE_DATE", scalar(casa_core::ScalarValue::Float64(0.0))),
-        casa_core::RecordField::new("SCHEDULE", string_array(&[])),
-        casa_core::RecordField::new(
-            "SCHEDULE_TYPE",
-            scalar(casa_core::ScalarValue::String(String::new())),
-        ),
-        casa_core::RecordField::new(
-            "TELESCOPE_NAME",
-            scalar(casa_core::ScalarValue::String("VLA".to_string())),
-        ),
-        casa_core::RecordField::new(
-            "TIME_RANGE",
-            casa_core::Value::Array(casa_core::ArrayValue::Float64(
-                ndarray::ArrayD::from_shape_vec(vec![2], vec![middle, middle]).expect("shape"),
-            )),
-        ),
-    ]);
-    ms.subtable_mut(casa_ms::SubtableId::Observation)
-        .expect("OBSERVATION")
-        .add_row(session)
-        .expect("a second session");
-    ms.save().expect("save");
 }
 
 /// Two partitions of one spectral window keep one window name in the MSv4

@@ -17,7 +17,9 @@ use ndarray::{ArrayD, ArrayView2, Ix2};
 
 use super::writer::{create_binned_ms, update_existing_binned_ms};
 use super::{GridSpec, MsUvBinOptions, MsUvBinReport};
-use crate::transform::{MsTransformError, scalar_bool, scalar_f64, scalar_i32};
+use crate::transform::{
+    MsTransformError, as_ms_err, scalar_bool, scalar_f64, scalar_i32, write_err,
+};
 
 pub(super) struct GridAccum {
     pub(super) data_sum: Vec<Complex64>,
@@ -124,10 +126,10 @@ pub(super) fn run_binning(
         {
             return Err(MsTransformError::Interrupted);
         }
-        let times = read_f64_cells(main, "TIME", chunk)?;
-        let fields = read_i32_cells(main, "FIELD_ID", chunk)?;
-        let ddids = read_i32_cells(main, "DATA_DESC_ID", chunk)?;
-        let flag_rows = read_bool_cells(main, "FLAG_ROW", chunk)?;
+        let times = read_scalars(main, "TIME", chunk, scalar_f64)?;
+        let fields = read_scalars(main, "FIELD_ID", chunk, scalar_i32)?;
+        let ddids = read_scalars(main, "DATA_DESC_ID", chunk, scalar_i32)?;
+        let flag_rows = read_scalars(main, "FLAG_ROW", chunk, scalar_bool)?;
         let uvws = read_array_cells(main, "UVW", chunk)?;
         let vis_cells = read_array_cells(main, data_col, chunk)?;
         let flag_cells = read_array_cells(main, "FLAG", chunk)?;
@@ -434,7 +436,7 @@ pub(super) fn run_write_flags_back(
         &mut input,
         plan,
         None,
-        |reason| MsError::InvalidInput(reason.to_string()),
+        as_ms_err,
         |session, ms| {
             loop {
                 if options
@@ -444,16 +446,18 @@ pub(super) fn run_write_flags_back(
                 {
                     return Err(MsError::Interrupted);
                 }
-                let rows = session.next_mutation_rows().map_err(as_ms)?.to_vec();
+                let rows = session.next_mutation_rows().map_err(as_ms_err)?.to_vec();
                 if rows.is_empty() {
                     break;
                 }
                 let table = ms.main_table();
-                let times = read_f64_cells(table, "TIME", &rows).map_err(as_ms)?;
-                let fields = read_i32_cells(table, "FIELD_ID", &rows).map_err(as_ms)?;
-                let ddids = read_i32_cells(table, "DATA_DESC_ID", &rows).map_err(as_ms)?;
-                let uvws = read_array_cells(table, "UVW", &rows).map_err(as_ms)?;
-                let mut flag_cells = read_array_cells(table, "FLAG", &rows).map_err(as_ms)?;
+                let times = read_scalars(table, "TIME", &rows, scalar_f64).map_err(as_ms_err)?;
+                let fields =
+                    read_scalars(table, "FIELD_ID", &rows, scalar_i32).map_err(as_ms_err)?;
+                let ddids =
+                    read_scalars(table, "DATA_DESC_ID", &rows, scalar_i32).map_err(as_ms_err)?;
+                let uvws = read_array_cells(table, "UVW", &rows).map_err(as_ms_err)?;
+                let mut flag_cells = read_array_cells(table, "FLAG", &rows).map_err(as_ms_err)?;
                 let mut flag_row_vals = Vec::with_capacity(rows.len());
 
                 for slot in 0..rows.len() {
@@ -468,14 +472,14 @@ pub(super) fn run_write_flags_back(
                         .unwrap_or(&[]);
                     let freqs = freq_converter
                         .lsrk_channels(t, fid, spw_id, raw_freqs)
-                        .map_err(as_ms)?;
+                        .map_err(as_ms_err)?;
                     let in_corrs = pol_corr_types
                         .get(&pol_id)
                         .map(Vec::as_slice)
                         .unwrap_or(&[5, 8]);
                     let pol_map = map_correlations(spec.ncorr, in_corrs);
 
-                    let mut uvw = extract_uvw(&uvws[slot]).map_err(as_ms)?;
+                    let mut uvw = extract_uvw(&uvws[slot]).map_err(as_ms_err)?;
                     if let Some(Some(rot)) = field_rotations.get(&fid) {
                         let ([ru, rv, rw], _) = rot.apply([-uvw[0], -uvw[1], uvw[2]]);
                         uvw = [-ru, -rv, rw];
@@ -487,7 +491,7 @@ pub(super) fn run_write_flags_back(
                     let mut view = flag_arr
                         .view_mut()
                         .into_dimensionality::<Ix2>()
-                        .map_err(|e| MsError::InvalidInput(e.to_string()))?;
+                        .map_err(as_ms_err)?;
 
                     let chan_mask = spw_chans.get(&spw_id);
                     let (mapped_chans, frac_bw) =
@@ -532,15 +536,12 @@ pub(super) fn run_write_flags_back(
                             columns,
                         },
                     )
-                    .map_err(as_ms)?;
+                    .map_err(as_ms_err)?;
             }
             Ok(())
         },
     )
-    .map_err(|e| MsTransformError::WriteMeasurementSet {
-        path: options.input_ms.display().to_string(),
-        reason: e.to_string(),
-    })?;
+    .map_err(|e| write_err(&options.input_ms, e))?;
 
     Ok(MsUvBinReport {
         output_ms: options.output_ms.clone(),
@@ -599,40 +600,19 @@ fn extract_uvw(cell: &ArrayValue) -> Result<[f64; 3], MsTransformError> {
     }
 }
 
-fn read_i32_cells(table: &Table, name: &str, rows: &[usize]) -> Result<Vec<i32>, MsTransformError> {
-    table
-        .column_accessor(name)
-        .and_then(|c| c.scalar_cells_owned_for_rows(rows))
-        .map_err(|e| MsTransformError::Spectrum(e.to_string()))?
-        .into_iter()
-        .enumerate()
-        .map(|(i, v)| scalar_i32(v.as_ref(), name, rows[i]))
-        .collect()
-}
-
-fn read_f64_cells(table: &Table, name: &str, rows: &[usize]) -> Result<Vec<f64>, MsTransformError> {
-    table
-        .column_accessor(name)
-        .and_then(|c| c.scalar_cells_owned_for_rows(rows))
-        .map_err(|e| MsTransformError::Spectrum(e.to_string()))?
-        .into_iter()
-        .enumerate()
-        .map(|(i, v)| scalar_f64(v.as_ref(), name, rows[i]))
-        .collect()
-}
-
-fn read_bool_cells(
+fn read_scalars<T>(
     table: &Table,
     name: &str,
     rows: &[usize],
-) -> Result<Vec<bool>, MsTransformError> {
+    decode: impl Fn(Option<&ScalarValue>, &str, usize) -> Result<T, MsTransformError>,
+) -> Result<Vec<T>, MsTransformError> {
     table
         .column_accessor(name)
         .and_then(|c| c.scalar_cells_owned_for_rows(rows))
         .map_err(|e| MsTransformError::Spectrum(e.to_string()))?
         .into_iter()
         .enumerate()
-        .map(|(i, v)| scalar_bool(v.as_ref(), name, rows[i]))
+        .map(|(i, v)| decode(v.as_ref(), name, rows[i]))
         .collect()
 }
 
@@ -661,8 +641,4 @@ fn read_array_cells(
             })
         })
         .collect()
-}
-
-fn as_ms(error: impl std::fmt::Display) -> MsError {
-    MsError::InvalidInput(error.to_string())
 }

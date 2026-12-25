@@ -16,7 +16,7 @@ use casa_simulation::{
 
 use super::failure;
 use super::{document, ephemeris, image, observation};
-use crate::plot_document::{PlotDocument, PlotLayerData, PlotPayloadWriter};
+use crate::{PlotDocument, PlotLayerData, PlotPayloadWriter};
 
 /// The physical frame and observation represented by an elevation plot.
 pub struct EphemerisPlotRequest<'a> {

@@ -165,7 +165,7 @@ impl<T: ImageExprValue> ImageExpression<T> {
             output_element_bytes: std::mem::size_of::<T>(),
             resources: self.execution_resources,
         })?;
-        let mut out = ArrayD::from_elem(IxDyn(shape), T::default_value());
+        let mut out = ArrayD::from_elem(IxDyn(shape), T::default());
         let base_start = start.to_vec();
 
         try_map_traversal_cursors_ordered_with_strategy(
@@ -907,14 +907,14 @@ pub(super) fn reduce_numeric_child<T: ImageExprValue>(
         ctx.check()?;
         let scalar = child.eval_slice(arena, &mut ctx, &[], &[], &[])?;
         return Ok(match op {
-            ReductionOp::Variance | ReductionOp::Stddev | ReductionOp::Avdev => T::default_value(),
+            ReductionOp::Variance | ReductionOp::Stddev | ReductionOp::Avdev => T::default(),
             _ => scalar[IxDyn(&[])],
         });
     }
 
     match op {
         ReductionOp::Sum => {
-            let mut sum = T::default_value();
+            let mut sum = T::default();
             for_each_compiled_numeric_and_mask_chunk(
                 child,
                 child_shape,
@@ -941,7 +941,7 @@ pub(super) fn reduce_numeric_child<T: ImageExprValue>(
             Ok(sum)
         }
         ReductionOp::Mean => {
-            let mut sum = T::default_value();
+            let mut sum = T::default();
             let mut count = 0usize;
             for_each_compiled_numeric_and_mask_chunk(
                 child,
@@ -969,7 +969,7 @@ pub(super) fn reduce_numeric_child<T: ImageExprValue>(
                 },
             )?;
             Ok(if count == 0 {
-                empty_value.unwrap_or_else(T::default_value)
+                empty_value.unwrap_or_default()
             } else {
                 sum * T::from_f64_lossy(1.0 / count as f64)
             })
@@ -1004,7 +1004,7 @@ pub(super) fn reduce_numeric_child<T: ImageExprValue>(
                     Ok(())
                 },
             )?;
-            Ok(result.unwrap_or_else(|| empty_value.unwrap_or_else(T::default_value)))
+            Ok(result.or(empty_value).unwrap_or_default())
         }
         ReductionOp::Variance | ReductionOp::Stddev => {
             let mut acc = WelfordAccum::default();
@@ -1064,7 +1064,7 @@ pub(super) fn reduce_numeric_child<T: ImageExprValue>(
                 },
             )?;
             if acc.count == 0 {
-                return Ok(T::default_value());
+                return Ok(T::default());
             }
             let mean = acc.mean;
             let mut abs_sum = 0.0f64;
@@ -1097,7 +1097,8 @@ pub(super) fn reduce_numeric_child<T: ImageExprValue>(
             let mut values = collect_numeric_child(child, child_shape, arena, cancellation)?;
             check_cancellation(cancellation)?;
             Ok(fractile_in_place(&mut values, 0.5)
-                .unwrap_or_else(|| empty_value.unwrap_or_else(T::default_value)))
+                .or(empty_value)
+                .unwrap_or_default())
         }
     }
 }

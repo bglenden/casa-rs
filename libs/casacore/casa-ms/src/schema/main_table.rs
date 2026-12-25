@@ -7,10 +7,10 @@
 //!
 //! Cf. C++ `MSMainEnums.h` and `MSTableImpl::colMapDef` for the main table.
 
-use casa_core::PrimitiveType;
+use casa_core::PrimitiveType::{Bool, Complex32, Float32, Float64, Int32};
 use casa_measures::table_measures::MeasureType;
 
-use crate::column_def::{ColumnDef, ColumnKind, KeywordDef, KeywordValueType};
+use crate::column_def::{ColumnDef, KeywordDef, KeywordValueType};
 use crate::schema::SubtableId;
 
 /// Required columns of the MS main table.
@@ -18,370 +18,148 @@ use crate::schema::SubtableId;
 /// These 21 columns must be present in every valid MeasurementSet.
 /// Cf. C++ `MSMainEnums::PredefinedColumns` (required subset).
 pub const REQUIRED_COLUMNS: &[ColumnDef] = &[
-    ColumnDef {
-        name: "ANTENNA1",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "ID of first antenna in interferometer",
-    },
-    ColumnDef {
-        name: "ANTENNA2",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "ID of second antenna in interferometer",
-    },
-    ColumnDef {
-        name: "ARRAY_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "ID of array or subarray",
-    },
-    ColumnDef {
-        name: "DATA_DESC_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "The data description table index",
-    },
-    ColumnDef {
-        name: "EXPOSURE",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "s",
-        measure_type: None,
-        measure_ref: "",
-        comment: "The effective integration time",
-    },
-    ColumnDef {
-        name: "FEED1",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "The feed index for ANTENNA1",
-    },
-    ColumnDef {
-        name: "FEED2",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "The feed index for ANTENNA2",
-    },
-    ColumnDef {
-        name: "FIELD_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Unique id for this pointing",
-    },
-    ColumnDef {
-        name: "FLAG",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "The data flags, array of bools with same shape as data",
-    },
-    ColumnDef {
-        name: "FLAG_CATEGORY",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::VariableArray { ndim: 3 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "The flag category, NUM_CAT flags for each datum",
-    },
-    ColumnDef {
-        name: "FLAG_ROW",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Row flag - flag all data in this row if True",
-    },
-    ColumnDef {
-        name: "INTERVAL",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "s",
-        measure_type: None,
-        measure_ref: "",
-        comment: "The sampling interval",
-    },
-    ColumnDef {
-        name: "OBSERVATION_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "ID for this observation, index in OBSERVATION table",
-    },
-    ColumnDef {
-        name: "PROCESSOR_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Id for backend processor, index in PROCESSOR table",
-    },
-    ColumnDef {
-        name: "SCAN_NUMBER",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Sequential scan number from on-line system",
-    },
-    ColumnDef {
-        name: "SIGMA",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 1 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Estimated rms noise for channel with unity bandpass response",
-    },
-    ColumnDef {
-        name: "STATE_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "ID for this observing state",
-    },
-    ColumnDef {
-        name: "TIME",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "s",
-        measure_type: Some(MeasureType::Epoch),
-        measure_ref: "UTC",
-        comment: "Modified Julian Day",
-    },
-    ColumnDef {
-        name: "TIME_CENTROID",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "s",
-        measure_type: Some(MeasureType::Epoch),
-        measure_ref: "UTC",
-        comment: "Modified Julian Day for centroid",
-    },
-    ColumnDef {
-        name: "UVW",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::FixedArray { shape: &[3] },
-        unit: "m",
-        // casacore's measure is Muvw, which `MeasureType` does not model;
-        // `metadata::measure_type_name_for` writes its type, "uvw". The
-        // reference is `MSTableImpl::addMeasColumn`'s `Muvw::DEFAULT`, ITRF,
-        // which a casacore-created MS keeps unless its writer sets another
-        // (importvla sets J2000) (#847).
-        measure_type: None,
-        measure_ref: "ITRF",
-        comment: "Vector with uvw coordinates (in meters)",
-    },
-    ColumnDef {
-        name: "WEIGHT",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 1 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Weight for each polarization spectrum",
-    },
+    ColumnDef::scalar("ANTENNA1", Int32, "ID of first antenna in interferometer"),
+    ColumnDef::scalar("ANTENNA2", Int32, "ID of second antenna in interferometer"),
+    ColumnDef::scalar("ARRAY_ID", Int32, "ID of array or subarray"),
+    ColumnDef::scalar("DATA_DESC_ID", Int32, "The data description table index"),
+    ColumnDef::scalar("EXPOSURE", Float64, "The effective integration time").with_unit("s"),
+    ColumnDef::scalar("FEED1", Int32, "The feed index for ANTENNA1"),
+    ColumnDef::scalar("FEED2", Int32, "The feed index for ANTENNA2"),
+    ColumnDef::scalar("FIELD_ID", Int32, "Unique id for this pointing"),
+    ColumnDef::variable(
+        "FLAG",
+        Bool,
+        2,
+        "The data flags, array of bools with same shape as data",
+    ),
+    ColumnDef::variable(
+        "FLAG_CATEGORY",
+        Bool,
+        3,
+        "The flag category, NUM_CAT flags for each datum",
+    ),
+    ColumnDef::scalar(
+        "FLAG_ROW",
+        Bool,
+        "Row flag - flag all data in this row if True",
+    ),
+    ColumnDef::scalar("INTERVAL", Float64, "The sampling interval").with_unit("s"),
+    ColumnDef::scalar(
+        "OBSERVATION_ID",
+        Int32,
+        "ID for this observation, index in OBSERVATION table",
+    ),
+    ColumnDef::scalar(
+        "PROCESSOR_ID",
+        Int32,
+        "Id for backend processor, index in PROCESSOR table",
+    ),
+    ColumnDef::scalar(
+        "SCAN_NUMBER",
+        Int32,
+        "Sequential scan number from on-line system",
+    ),
+    ColumnDef::variable(
+        "SIGMA",
+        Float32,
+        1,
+        "Estimated rms noise for channel with unity bandpass response",
+    ),
+    ColumnDef::scalar("STATE_ID", Int32, "ID for this observing state"),
+    ColumnDef::scalar("TIME", Float64, "Modified Julian Day")
+        .with_unit("s")
+        .with_measure(Some(MeasureType::Epoch), "UTC"),
+    ColumnDef::scalar("TIME_CENTROID", Float64, "Modified Julian Day for centroid")
+        .with_unit("s")
+        .with_measure(Some(MeasureType::Epoch), "UTC"),
+    // Muvw has no MeasureType. Metadata writes "uvw" with casacore’s default ITRF frame (#847).
+    ColumnDef::fixed(
+        "UVW",
+        Float64,
+        &[3],
+        "Vector with uvw coordinates (in meters)",
+    )
+    .with_unit("m")
+    .with_measure(None, "ITRF"),
+    ColumnDef::variable(
+        "WEIGHT",
+        Float32,
+        1,
+        "Weight for each polarization spectrum",
+    ),
 ];
 
 /// Optional columns of the MS main table.
 ///
 /// Cf. C++ `MSMainEnums::PredefinedColumns` (optional subset).
 pub const OPTIONAL_COLUMNS: &[ColumnDef] = &[
-    ColumnDef {
-        name: "ANTENNA3",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "ID of third antenna in triple correlations",
-    },
-    ColumnDef {
-        name: "BASELINE_REF",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Reference antenna for this baseline, True for ANTENNA1",
-    },
-    ColumnDef {
-        name: "CORRECTED_DATA",
-        data_type: PrimitiveType::Complex32,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "The corrected data column",
-    },
-    ColumnDef {
-        name: "DATA",
-        data_type: PrimitiveType::Complex32,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "The data column, i.e. the raw data",
-    },
-    ColumnDef {
-        name: "FEED3",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Feed id on ANTENNA3",
-    },
-    ColumnDef {
-        name: "FLOAT_DATA",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Floating point data - for single dish",
-    },
-    ColumnDef {
-        name: "IMAGING_WEIGHT",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 1 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Weight set by imaging task (e.g. uniform weighting)",
-    },
-    ColumnDef {
-        name: "LAG_DATA",
-        data_type: PrimitiveType::Complex32,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "The lag data column (NUM_CORR, NUM_LAG)",
-    },
-    ColumnDef {
-        name: "MODEL_DATA",
-        data_type: PrimitiveType::Complex32,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "The model data column",
-    },
-    ColumnDef {
-        name: "PHASE_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Id for phase switching",
-    },
-    ColumnDef {
-        name: "PULSAR_BIN",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Pulsar pulse-phase bin for this DATA",
-    },
-    ColumnDef {
-        name: "PULSAR_GATE_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "ID for this gate, index into PULSAR_GATE table",
-    },
-    ColumnDef {
-        name: "SIGMA_SPECTRUM",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Estimated rms noise for each data point",
-    },
-    ColumnDef {
-        name: "TIME_EXTRA_PREC",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "s",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Additional precision for TIME",
-    },
-    ColumnDef {
-        name: "UVW2",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::FixedArray { shape: &[3] },
-        unit: "m",
-        // A Muvw column like UVW, with the same ITRF default reference
-        // (`MeasurementSet.cc`'s `colMapDef` for UVW2).
-        measure_type: None,
-        measure_ref: "ITRF",
-        comment: "UVW for second pair of triple correlation",
-    },
-    ColumnDef {
-        name: "VIDEO_POINT",
-        data_type: PrimitiveType::Complex32,
-        column_kind: ColumnKind::VariableArray { ndim: 1 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Zero frequency point for lag transform",
-    },
-    ColumnDef {
-        name: "WEIGHT_SPECTRUM",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Weight for each data point",
-    },
-    ColumnDef {
-        name: "CORRECTED_WEIGHT_SPECTRUM",
-        data_type: PrimitiveType::Float32,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Weight for each corrected data point",
-    },
+    ColumnDef::scalar(
+        "ANTENNA3",
+        Int32,
+        "ID of third antenna in triple correlations",
+    ),
+    ColumnDef::scalar(
+        "BASELINE_REF",
+        Bool,
+        "Reference antenna for this baseline, True for ANTENNA1",
+    ),
+    ColumnDef::variable("CORRECTED_DATA", Complex32, 2, "The corrected data column"),
+    ColumnDef::variable("DATA", Complex32, 2, "The data column, i.e. the raw data"),
+    ColumnDef::scalar("FEED3", Int32, "Feed id on ANTENNA3"),
+    ColumnDef::variable(
+        "FLOAT_DATA",
+        Float32,
+        2,
+        "Floating point data - for single dish",
+    ),
+    ColumnDef::variable(
+        "IMAGING_WEIGHT",
+        Float32,
+        1,
+        "Weight set by imaging task (e.g. uniform weighting)",
+    ),
+    ColumnDef::variable(
+        "LAG_DATA",
+        Complex32,
+        2,
+        "The lag data column (NUM_CORR, NUM_LAG)",
+    ),
+    ColumnDef::variable("MODEL_DATA", Complex32, 2, "The model data column"),
+    ColumnDef::scalar("PHASE_ID", Int32, "Id for phase switching"),
+    ColumnDef::scalar("PULSAR_BIN", Int32, "Pulsar pulse-phase bin for this DATA"),
+    ColumnDef::scalar(
+        "PULSAR_GATE_ID",
+        Int32,
+        "ID for this gate, index into PULSAR_GATE table",
+    ),
+    ColumnDef::variable(
+        "SIGMA_SPECTRUM",
+        Float32,
+        2,
+        "Estimated rms noise for each data point",
+    ),
+    ColumnDef::scalar("TIME_EXTRA_PREC", Float64, "Additional precision for TIME").with_unit("s"),
+    ColumnDef::fixed(
+        "UVW2",
+        Float64,
+        &[3],
+        "UVW for second pair of triple correlation",
+    )
+    .with_unit("m")
+    .with_measure(None, "ITRF"),
+    ColumnDef::variable(
+        "VIDEO_POINT",
+        Complex32,
+        1,
+        "Zero frequency point for lag transform",
+    ),
+    ColumnDef::variable("WEIGHT_SPECTRUM", Float32, 2, "Weight for each data point"),
+    ColumnDef::variable(
+        "CORRECTED_WEIGHT_SPECTRUM",
+        Float32,
+        2,
+        "Weight for each corrected data point",
+    ),
 ];
 
 /// Enum-backed selector for optional MS main-table columns.
@@ -454,26 +232,7 @@ impl OptionalMainColumn {
 
     /// The on-disk column name.
     pub const fn name(self) -> &'static str {
-        match self {
-            Self::Antenna3 => "ANTENNA3",
-            Self::BaselineRef => "BASELINE_REF",
-            Self::CorrectedData => "CORRECTED_DATA",
-            Self::Data => "DATA",
-            Self::Feed3 => "FEED3",
-            Self::FloatData => "FLOAT_DATA",
-            Self::ImagingWeight => "IMAGING_WEIGHT",
-            Self::LagData => "LAG_DATA",
-            Self::ModelData => "MODEL_DATA",
-            Self::PhaseId => "PHASE_ID",
-            Self::PulsarBin => "PULSAR_BIN",
-            Self::PulsarGateId => "PULSAR_GATE_ID",
-            Self::SigmaSpectrum => "SIGMA_SPECTRUM",
-            Self::TimeExtraPrec => "TIME_EXTRA_PREC",
-            Self::Uvw2 => "UVW2",
-            Self::VideoPoint => "VIDEO_POINT",
-            Self::WeightSpectrum => "WEIGHT_SPECTRUM",
-            Self::CorrectedWeightSpectrum => "CORRECTED_WEIGHT_SPECTRUM",
-        }
+        self.column_def().name
     }
 
     /// The schema definition for this optional column.
@@ -521,11 +280,7 @@ impl VisibilityDataColumn {
 
     /// The on-disk column name.
     pub const fn name(self) -> &'static str {
-        match self {
-            Self::CorrectedData => "CORRECTED_DATA",
-            Self::Data => "DATA",
-            Self::ModelData => "MODEL_DATA",
-        }
+        self.optional_column().name()
     }
 
     /// The corresponding optional main-table column selector.
@@ -568,6 +323,15 @@ impl From<VisibilityDataColumn> for OptionalMainColumn {
     }
 }
 
+const fn subtable_keyword(id: SubtableId, comment: &'static str) -> KeywordDef {
+    KeywordDef {
+        name: id.name(),
+        value_type: KeywordValueType::Table,
+        required: id.is_required(),
+        comment,
+    }
+}
+
 /// Required keywords of the MS main table.
 ///
 /// Includes the 12 required subtable references plus MS_VERSION.
@@ -579,112 +343,27 @@ pub const REQUIRED_KEYWORDS: &[KeywordDef] = &[
         required: true,
         comment: "MS version number",
     },
-    KeywordDef {
-        name: SubtableId::Antenna.name(),
-        value_type: KeywordValueType::Table,
-        required: true,
-        comment: "Antenna subtable",
-    },
-    KeywordDef {
-        name: SubtableId::DataDescription.name(),
-        value_type: KeywordValueType::Table,
-        required: true,
-        comment: "Data description subtable",
-    },
-    KeywordDef {
-        name: SubtableId::Feed.name(),
-        value_type: KeywordValueType::Table,
-        required: true,
-        comment: "Feed subtable",
-    },
-    KeywordDef {
-        name: SubtableId::Field.name(),
-        value_type: KeywordValueType::Table,
-        required: true,
-        comment: "Field subtable",
-    },
-    KeywordDef {
-        name: SubtableId::FlagCmd.name(),
-        value_type: KeywordValueType::Table,
-        required: true,
-        comment: "Flag command subtable",
-    },
-    KeywordDef {
-        name: SubtableId::History.name(),
-        value_type: KeywordValueType::Table,
-        required: true,
-        comment: "History subtable",
-    },
-    KeywordDef {
-        name: SubtableId::Observation.name(),
-        value_type: KeywordValueType::Table,
-        required: true,
-        comment: "Observation subtable",
-    },
-    KeywordDef {
-        name: SubtableId::Pointing.name(),
-        value_type: KeywordValueType::Table,
-        required: true,
-        comment: "Pointing subtable",
-    },
-    KeywordDef {
-        name: SubtableId::Polarization.name(),
-        value_type: KeywordValueType::Table,
-        required: true,
-        comment: "Polarization subtable",
-    },
-    KeywordDef {
-        name: SubtableId::Processor.name(),
-        value_type: KeywordValueType::Table,
-        required: true,
-        comment: "Processor subtable",
-    },
-    KeywordDef {
-        name: SubtableId::SpectralWindow.name(),
-        value_type: KeywordValueType::Table,
-        required: true,
-        comment: "Spectral window subtable",
-    },
-    KeywordDef {
-        name: SubtableId::State.name(),
-        value_type: KeywordValueType::Table,
-        required: true,
-        comment: "State subtable",
-    },
+    subtable_keyword(SubtableId::Antenna, "Antenna subtable"),
+    subtable_keyword(SubtableId::DataDescription, "Data description subtable"),
+    subtable_keyword(SubtableId::Feed, "Feed subtable"),
+    subtable_keyword(SubtableId::Field, "Field subtable"),
+    subtable_keyword(SubtableId::FlagCmd, "Flag command subtable"),
+    subtable_keyword(SubtableId::History, "History subtable"),
+    subtable_keyword(SubtableId::Observation, "Observation subtable"),
+    subtable_keyword(SubtableId::Pointing, "Pointing subtable"),
+    subtable_keyword(SubtableId::Polarization, "Polarization subtable"),
+    subtable_keyword(SubtableId::Processor, "Processor subtable"),
+    subtable_keyword(SubtableId::SpectralWindow, "Spectral window subtable"),
+    subtable_keyword(SubtableId::State, "State subtable"),
 ];
 
 /// Optional keywords of the MS main table.
 pub const OPTIONAL_KEYWORDS: &[KeywordDef] = &[
-    KeywordDef {
-        name: SubtableId::Doppler.name(),
-        value_type: KeywordValueType::Table,
-        required: false,
-        comment: "Doppler subtable",
-    },
-    KeywordDef {
-        name: SubtableId::FreqOffset.name(),
-        value_type: KeywordValueType::Table,
-        required: false,
-        comment: "Frequency offset subtable",
-    },
-    KeywordDef {
-        name: SubtableId::Source.name(),
-        value_type: KeywordValueType::Table,
-        required: false,
-        comment: "Source subtable",
-    },
-    KeywordDef {
-        name: SubtableId::SysCal.name(),
-        value_type: KeywordValueType::Table,
-        required: false,
-        comment: "System calibration subtable",
-    },
-    KeywordDef {
-        name: SubtableId::Weather.name(),
-        value_type: KeywordValueType::Table,
-        required: false,
-        comment: "Weather subtable",
-    },
+    subtable_keyword(SubtableId::Doppler, "Doppler subtable"),
+    subtable_keyword(SubtableId::FreqOffset, "Frequency offset subtable"),
+    subtable_keyword(SubtableId::Source, "Source subtable"),
+    subtable_keyword(SubtableId::SysCal, "System calibration subtable"),
+    subtable_keyword(SubtableId::Weather, "Weather subtable"),
     KeywordDef {
         name: "SORT_COLUMNS",
         value_type: KeywordValueType::String,
@@ -715,11 +394,13 @@ pub const OPTIONAL_KEYWORDS: &[KeywordDef] = &[
 mod tests {
     use super::*;
     use crate::column_def::build_table_schema;
-    use std::collections::HashSet;
 
     #[test]
-    fn required_column_count() {
+    fn main_schema_builds_with_and_without_optional_columns() {
         assert_eq!(REQUIRED_COLUMNS.len(), 21);
+        build_table_schema(REQUIRED_COLUMNS).expect("required columns");
+        build_table_schema(&[REQUIRED_COLUMNS, OPTIONAL_COLUMNS].concat())
+            .expect("distinct required and optional columns");
     }
 
     /// CASA's initial model (`VisSetUtil::initScrCols`): 0 in exactly the
@@ -744,52 +425,51 @@ mod tests {
     }
 
     #[test]
-    fn no_duplicate_required_column_names() {
-        let names: HashSet<&str> = REQUIRED_COLUMNS.iter().map(|c| c.name).collect();
-        assert_eq!(names.len(), REQUIRED_COLUMNS.len());
-    }
-
-    #[test]
-    fn no_duplicate_optional_column_names() {
-        let names: HashSet<&str> = OPTIONAL_COLUMNS.iter().map(|c| c.name).collect();
-        assert_eq!(names.len(), OPTIONAL_COLUMNS.len());
-    }
-
-    #[test]
-    fn no_overlap_required_optional() {
-        let req: HashSet<&str> = REQUIRED_COLUMNS.iter().map(|c| c.name).collect();
-        for col in OPTIONAL_COLUMNS {
-            assert!(!req.contains(col.name), "overlap: {}", col.name);
-        }
-    }
-
-    #[test]
-    fn build_schema_succeeds() {
-        build_table_schema(REQUIRED_COLUMNS).expect("required schema should build");
-    }
-
-    #[test]
-    fn optional_main_column_enum_matches_schema() {
-        assert_eq!(OptionalMainColumn::ALL.len(), OPTIONAL_COLUMNS.len());
-        for column in OptionalMainColumn::ALL {
-            assert_eq!(column.column_def().name, column.name());
+    fn optional_selectors_follow_the_ms_schema_order() {
+        use OptionalMainColumn::*;
+        let expected = [
+            (Antenna3, "ANTENNA3"),
+            (BaselineRef, "BASELINE_REF"),
+            (CorrectedData, "CORRECTED_DATA"),
+            (Data, "DATA"),
+            (Feed3, "FEED3"),
+            (FloatData, "FLOAT_DATA"),
+            (ImagingWeight, "IMAGING_WEIGHT"),
+            (LagData, "LAG_DATA"),
+            (ModelData, "MODEL_DATA"),
+            (PhaseId, "PHASE_ID"),
+            (PulsarBin, "PULSAR_BIN"),
+            (PulsarGateId, "PULSAR_GATE_ID"),
+            (SigmaSpectrum, "SIGMA_SPECTRUM"),
+            (TimeExtraPrec, "TIME_EXTRA_PREC"),
+            (Uvw2, "UVW2"),
+            (VideoPoint, "VIDEO_POINT"),
+            (WeightSpectrum, "WEIGHT_SPECTRUM"),
+            (CorrectedWeightSpectrum, "CORRECTED_WEIGHT_SPECTRUM"),
+        ];
+        assert_eq!(OPTIONAL_COLUMNS.len(), expected.len());
+        assert_eq!(OptionalMainColumn::ALL, expected.map(|(column, _)| column));
+        for ((column, name), definition) in expected.into_iter().zip(OPTIONAL_COLUMNS) {
+            assert_eq!(column.name(), name);
+            assert_eq!(definition.name, name);
         }
     }
 
     #[test]
     fn visibility_data_columns_map_to_optional_columns() {
-        assert_eq!(
-            VisibilityDataColumn::Data.optional_column(),
-            OptionalMainColumn::Data
-        );
-        assert_eq!(
-            VisibilityDataColumn::CorrectedData.optional_column().name(),
-            "CORRECTED_DATA"
-        );
-        assert_eq!(
-            VisibilityDataColumn::ModelData.optional_column().name(),
-            "MODEL_DATA"
-        );
+        use VisibilityDataColumn::*;
+        for (column, optional, name) in [
+            (Data, OptionalMainColumn::Data, "DATA"),
+            (
+                CorrectedData,
+                OptionalMainColumn::CorrectedData,
+                "CORRECTED_DATA",
+            ),
+            (ModelData, OptionalMainColumn::ModelData, "MODEL_DATA"),
+        ] {
+            assert_eq!(column.optional_column(), optional);
+            assert_eq!(column.name(), name);
+        }
     }
 
     #[test]

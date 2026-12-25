@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use casa_contracts::{
@@ -9,13 +8,6 @@ use casa_contracts::{
 };
 use serde::Deserialize;
 use thiserror::Error;
-
-/// One resolved scalar value made available to product projection.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskOutputValue {
-    pub name: String,
-    pub value: String,
-}
 
 /// A declared product from a successfully completed task.
 ///
@@ -57,84 +49,79 @@ pub enum TaskCompletionError {
 /// Decode a successful provider result and project only contract-declared products.
 ///
 /// The caller supplies resolved parameter strings because several providers
-/// report success without repeating their output path in stdout. The canonical
-/// product descriptor selects exact parameter names; arbitrary-key searches are
-/// never performed.
+/// report success without repeating their output path in the result. The
+/// last value for each exact parameter name wins. Unmanaged surfaces ignore
+/// the result.
 pub fn decode_task_completion(
     bundle: &SurfaceContractBundle,
-    stdout: &str,
+    result: &serde_json::Value,
     workspace: &Path,
-    values: &[TaskOutputValue],
+    values: &[(String, String)],
 ) -> Result<TaskCompletion, TaskCompletionError> {
-    let decoded = bundle
-        .surface
-        .execution()
+    let surface = &bundle.surface;
+    let execution = surface.execution();
+    let decoder = execution
         .managed_output
         .as_ref()
-        .map(|managed| decode_managed_result(bundle.surface.id(), managed.decoder, stdout))
-        .transpose()?;
-    let values = values
-        .iter()
-        .map(|entry| (entry.name.as_str(), entry.value.as_str()))
-        .collect::<BTreeMap<_, _>>();
+        .map(|managed| managed.decoder);
+    let decoded = decode_result(surface.id(), decoder, result).map_err(|error| {
+        TaskCompletionError::MalformedResult {
+            surface: surface.id().to_owned(),
+            detail: error.to_string(),
+        }
+    })?;
     let mut products = Vec::new();
-    for descriptor in bundle.surface.execution().products.descriptors() {
+    for descriptor in execution.products.descriptors() {
         match &descriptor.source {
             RunProductSource::Parameter { parameter } => {
                 let value = values
-                    .get(parameter.as_str())
-                    .map(|value| value.trim())
+                    .iter()
+                    .rfind(|(name, _)| name == parameter)
+                    .map(|(_, value)| value.trim())
                     .filter(|value| !value.is_empty() && *value != "none")
                     .or_else(|| {
-                        (bundle.surface.id() == "immath" && parameter == "outfile")
-                            .then(|| {
-                                bundle
-                                    .surface
-                                    .bindings()
-                                    .iter()
-                                    .find(|entry| entry.name == *parameter)
-                            })
-                            .flatten()
-                            .and_then(|entry| match &entry.default {
-                                DefaultSpec::Literal {
-                                    value: ParameterValue::String(default),
-                                } if !default.is_empty() => Some(default.as_str()),
-                                _ => None,
-                            })
+                        if surface.id() != "immath" || parameter != "outfile" {
+                            return None;
+                        }
+                        let binding = surface
+                            .bindings()
+                            .iter()
+                            .find(|entry| entry.name == *parameter)?;
+                        match &binding.default {
+                            DefaultSpec::Literal {
+                                value: ParameterValue::String(default),
+                            } if !default.is_empty() => Some(default.as_str()),
+                            _ => None,
+                        }
                     });
                 let Some(value) = value else {
                     if descriptor.optional {
                         continue;
                     }
                     return Err(TaskCompletionError::MissingProductValue {
-                        surface: bundle.surface.id().to_string(),
+                        surface: surface.id().to_string(),
                         parameter: parameter.clone(),
                     });
                 };
                 products.push(product_from_parameter(descriptor, value, workspace));
             }
             RunProductSource::DecodedArtifacts => {
-                let Some(artifacts) = decoded.as_ref().and_then(DecodedManagedResult::artifacts)
-                else {
+                let Some(artifacts) = &decoded.artifacts else {
                     return Err(TaskCompletionError::MissingDecoder {
-                        surface: bundle.surface.id().to_string(),
+                        surface: surface.id().to_string(),
                     });
                 };
                 products.extend(artifacts.iter().map(|artifact| {
-                    product_from_artifact(bundle.surface.id(), descriptor, artifact, workspace)
+                    product_from_artifact(surface.id(), descriptor, artifact, workspace)
                 }));
             }
         }
     }
-    let (summary, diagnostics) = decoded.map_or_else(
-        || (format!("{} completed", bundle.surface.id()), Vec::new()),
-        DecodedManagedResult::summary_and_diagnostics,
-    );
     Ok(TaskCompletion {
-        surface_id: bundle.surface.id().to_string(),
-        summary,
+        surface_id: surface.id().to_string(),
+        summary: decoded.summary,
         products,
-        diagnostics,
+        diagnostics: decoded.diagnostics,
     })
 }
 
@@ -143,7 +130,7 @@ fn product_from_parameter(
     value: &str,
     workspace: &Path,
 ) -> RunProductReference {
-    let path = resolve_product_path(workspace, value);
+    let path = workspace.join(value);
     let exists = path.exists();
     RunProductReference {
         id: descriptor.id.clone(),
@@ -154,7 +141,6 @@ fn product_from_parameter(
             .and_then(|name| name.to_str())
             .unwrap_or(&descriptor.id)
             .to_string(),
-        path: path.clone(),
         exists,
         preview_path: None,
         preview_exists: false,
@@ -164,6 +150,7 @@ fn product_from_parameter(
                 path.display()
             )
         }),
+        path,
     }
 }
 
@@ -175,14 +162,13 @@ fn product_from_artifact(
     artifact: &ArtifactWire,
     workspace: &Path,
 ) -> RunProductReference {
-    let path = resolve_product_path(workspace, &artifact.path);
+    let path = workspace.join(&artifact.path);
     let exists = (artifact.exists || artifact.render_pending) && path.exists();
     RunProductReference {
         id: format!("{}:{}", descriptor.id, artifact.kind),
         role: descriptor.role,
         resource_kind: artifact.resource_kind.unwrap_or(descriptor.resource_kind),
         label: artifact.label.clone(),
-        path: path.clone(),
         exists,
         preview_path: None,
         preview_exists: false,
@@ -192,96 +178,70 @@ fn product_from_artifact(
                 path.display()
             )
         }),
+        path,
     }
 }
 
-fn resolve_product_path(workspace: &Path, value: &str) -> PathBuf {
-    let path = Path::new(value);
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        workspace.join(path)
-    }
+struct DecodedResult {
+    summary: String,
+    diagnostics: Vec<String>,
+    // None means the decoder cannot supply artifacts. An empty list is valid.
+    artifacts: Option<Vec<ArtifactWire>>,
 }
 
-enum DecodedManagedResult {
-    Calibration(CalibrationResultWire),
-    Imager(ImagerOutputWire),
-    Immoments(Vec<ArtifactWire>),
-    Plotms(Vec<ArtifactWire>),
-    Predictcomp(Vec<ArtifactWire>),
-    Simobserve(SimobserveOutputWire),
-}
-
-impl DecodedManagedResult {
-    /// The products the result names, for a decoder that names them.
-    fn artifacts(&self) -> Option<&[ArtifactWire]> {
-        match self {
-            Self::Calibration(_) => None,
-            Self::Imager(result) => Some(&result.artifacts),
-            Self::Immoments(artifacts) | Self::Plotms(artifacts) | Self::Predictcomp(artifacts) => {
-                Some(artifacts)
-            }
-            Self::Simobserve(result) => Some(&result.artifacts),
-        }
-    }
-
-    fn summary_and_diagnostics(self) -> (String, Vec<String>) {
-        match self {
-            Self::Calibration(result) => {
-                (format!("Calibration result: {}", result.kind), Vec::new())
-            }
-            Self::Imager(result) => (
-                format!(
-                    "{} gridded samples, {} major cycles, {} minor iterations",
-                    result.run.gridded_samples,
-                    result.run.major_cycles,
-                    result.run.minor_iterations
-                ),
-                result.run.warnings,
-            ),
-            Self::Immoments(products) => (format!("{} moment images", products.len()), Vec::new()),
-            Self::Predictcomp(_) => ("predictcomp completed".into(), Vec::new()),
-            Self::Plotms(_) => ("plotms completed".into(), Vec::new()),
-            Self::Simobserve(result) => (
-                format!("{} products of {}", result.artifacts.len(), result.run.stem),
-                result.run.warnings,
-            ),
-        }
-    }
-}
-
-fn decode_managed_result(
+fn decode_result(
     surface: &str,
-    decoder: ManagedResultDecoder,
-    stdout: &str,
-) -> Result<DecodedManagedResult, TaskCompletionError> {
-    let malformed = |error: serde_json::Error| TaskCompletionError::MalformedResult {
-        surface: surface.to_string(),
-        detail: error.to_string(),
-    };
-    match decoder {
-        ManagedResultDecoder::CalibrationReportV1 => serde_json::from_str(stdout)
-            .map(DecodedManagedResult::Calibration)
-            .map_err(malformed),
-        ManagedResultDecoder::ImagerRunV1 => serde_json::from_str(stdout)
-            .map(DecodedManagedResult::Imager)
-            .map_err(malformed),
-        ManagedResultDecoder::ImmomentsRunV1 => serde_json::from_str::<MomentsOutputWire>(stdout)
-            .map(|output| DecodedManagedResult::Immoments(output.artifacts()))
-            .map_err(malformed),
-        ManagedResultDecoder::PlotmsRunV1 => serde_json::from_str::<PlotmsOutputWire>(stdout)
-            .map(|output| DecodedManagedResult::Plotms(output.artifacts()))
-            .map_err(malformed),
-        ManagedResultDecoder::PredictcompRunV1 => {
-            serde_json::from_str::<PredictcompOutputWire>(stdout)
-                .map(|output| DecodedManagedResult::Predictcomp(output.artifacts))
-                .map_err(malformed)
+    decoder: Option<ManagedResultDecoder>,
+    result: &serde_json::Value,
+) -> serde_json::Result<DecodedResult> {
+    use ManagedResultDecoder::*;
+
+    let mut diagnostics = Vec::new();
+    let (summary, artifacts) = match decoder {
+        None => (format!("{surface} completed"), None),
+        Some(CalibrationReportV1) => {
+            let output = CalibrationResultWire::deserialize(result)?;
+            (format!("Calibration result: {}", output.kind), None)
         }
-        ManagedResultDecoder::SimobserveRunV1 => serde_json::from_str(stdout)
-            .map(DecodedManagedResult::Simobserve)
-            .map_err(malformed),
-    }
+        Some(ImagerRunV1) => {
+            let ImagerOutputWire { run, artifacts } = ImagerOutputWire::deserialize(result)?;
+            diagnostics = run.warnings;
+            let summary = format!(
+                "{} gridded samples, {} major cycles, {} minor iterations",
+                run.gridded_samples, run.major_cycles, run.minor_iterations
+            );
+            (summary, Some(artifacts))
+        }
+        Some(ImmomentsRunV1) => {
+            let artifacts = MomentsOutputWire::deserialize(result)?.artifacts();
+            (
+                format!("{} moment images", artifacts.len()),
+                Some(artifacts),
+            )
+        }
+        Some(PlotmsRunV1) => {
+            let artifacts = PlotmsOutputWire::deserialize(result)?.artifacts();
+            ("plotms completed".into(), Some(artifacts))
+        }
+        Some(PredictcompRunV1) => {
+            let output = PredictcompOutputWire::deserialize(result)?;
+            ("predictcomp completed".into(), Some(output.artifacts))
+        }
+        Some(SimobserveRunV1) => {
+            let SimobserveOutputWire { run, artifacts } =
+                SimobserveOutputWire::deserialize(result)?;
+            diagnostics = run.warnings;
+            (
+                format!("{} products of {}", artifacts.len(), run.stem),
+                Some(artifacts),
+            )
+        }
+    };
+    Ok(DecodedResult {
+        summary,
+        diagnostics,
+        artifacts,
+    })
 }
 
 #[derive(Deserialize)]
@@ -431,7 +391,7 @@ mod tests {
         let root = tempdir().unwrap();
         let image = root.path().join("target.image");
         fs::create_dir(&image).unwrap();
-        let stdout = serde_json::json!({
+        let result = serde_json::json!({
             "request": {},
             "run": {
                 "warnings": ["science warning"],
@@ -449,24 +409,44 @@ mod tests {
                 {
                     "kind": "model",
                     "label": "Model",
-                    "path": "missing.model",
+                    "path": root.path().join("missing.model"),
                     "exists": true
                 }
             ]
-        })
-        .to_string();
+        });
         let completion = decode_task_completion(
             &builtin_surface_bundle("tclean").unwrap(),
-            &stdout,
+            &result,
             root.path(),
             &[],
         )
         .unwrap();
+        assert_eq!(
+            completion.summary,
+            "42 gridded samples, 2 major cycles, 3 minor iterations"
+        );
         assert_eq!(completion.products.len(), 2);
         assert!(completion.products[0].exists);
+        assert_eq!(
+            completion.products[1].path,
+            root.path().join("missing.model")
+        );
         assert!(!completion.products[1].exists);
         assert!(completion.products[1].diagnostic.is_some());
         assert_eq!(completion.diagnostics, ["science warning"]);
+    }
+
+    #[test]
+    fn display_only_plotms_has_a_valid_empty_artifact_list() {
+        let completion = decode_task_completion(
+            &builtin_surface_bundle("plotms").unwrap(),
+            &serde_json::json!({"plots":[{"output_file":null}]}),
+            Path::new("."),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(completion.summary, "plotms completed");
+        assert!(completion.products.is_empty());
     }
 
     #[test]
@@ -474,7 +454,7 @@ mod tests {
         let root = tempdir().unwrap();
         fs::create_dir_all(root.path().join("p/p.alma.out01.ms")).unwrap();
         fs::write(root.path().join("p/p.alma.out01.ptg.txt"), "").unwrap();
-        let stdout = serde_json::json!({
+        let result = serde_json::json!({
             "request": {},
             "run": {"stem": "p.alma.out01", "elapsed_ns": 1},
             "artifacts": [
@@ -483,11 +463,10 @@ mod tests {
                 {"kind": "ptg.txt", "label": "Pointings", "path": "p/p.alma.out01.ptg.txt",
                  "exists": true, "resource_kind": "file"}
             ]
-        })
-        .to_string();
+        });
         let completion = decode_task_completion(
             &builtin_surface_bundle("simobserve").unwrap(),
-            &stdout,
+            &result,
             root.path(),
             &[],
         )
@@ -510,16 +489,15 @@ mod tests {
     #[test]
     fn a_prepared_renderer_product_exists_only_after_the_host_writes_it() {
         let root = tempdir().unwrap();
-        let stdout = serde_json::json!({
+        let result = serde_json::json!({
             "request": {}, "run": {"stem": "p", "elapsed_ns": 1},
             "artifacts": [{"kind":"skymodel.png","label":"Model","path":"p.png",
                 "exists":false,"render_pending":true,"resource_kind":"file"}]
-        })
-        .to_string();
+        });
         let decode = || {
             decode_task_completion(
                 &builtin_surface_bundle("simobserve").unwrap(),
-                &stdout,
+                &result,
                 root.path(),
                 &[],
             )
@@ -536,12 +514,15 @@ mod tests {
     fn malformed_managed_result_is_not_silently_discarded() {
         let error = decode_task_completion(
             &builtin_surface_bundle("tclean").unwrap(),
-            "{not-json}",
+            &serde_json::json!({"artifacts": []}),
             Path::new("."),
             &[],
         )
         .unwrap_err();
-        assert!(matches!(error, TaskCompletionError::MalformedResult { .. }));
+        assert!(
+            matches!(error, TaskCompletionError::MalformedResult { surface, detail }
+            if surface == "tclean" && detail.contains("missing field `run`"))
+        );
     }
 
     #[test]
@@ -551,12 +532,12 @@ mod tests {
         fs::write(&fits, b"fits").unwrap();
         let completion = decode_task_completion(
             &builtin_surface_bundle("exportfits").unwrap(),
-            "arbitrary human output",
+            &serde_json::json!("arbitrary human output"),
             root.path(),
-            &[TaskOutputValue {
-                name: "fitsimage".into(),
-                value: "target.fits".into(),
-            }],
+            &[
+                ("fitsimage".into(), "superseded.fits".into()),
+                ("fitsimage".into(), "target.fits".into()),
+            ],
         )
         .unwrap();
         assert_eq!(completion.products.len(), 1);
@@ -568,12 +549,9 @@ mod tests {
     fn absent_optional_product_parameter_does_not_fabricate_a_product() {
         let completion = decode_task_completion(
             &builtin_surface_bundle("gaincal").unwrap(),
-            r#"{"kind":"solve_gain","report":{}}"#,
+            &serde_json::json!({"kind":"solve_gain","report":{}}),
             Path::new("."),
-            &[TaskOutputValue {
-                name: "output".into(),
-                value: "none".into(),
-            }],
+            &[("output".into(), "none".into())],
         )
         .unwrap();
 
@@ -587,12 +565,9 @@ mod tests {
         for stdout in ["MeasurementSet Name: target.ms\n", ""] {
             let completion = decode_task_completion(
                 &builtin_surface_bundle("msexplore").unwrap(),
-                stdout,
+                &serde_json::json!(stdout),
                 root.path(),
-                &[TaskOutputValue {
-                    name: "flag_output".into(),
-                    value: "preview.json".into(),
-                }],
+                &[("flag_output".into(), "preview.json".into())],
             )
             .unwrap();
 
@@ -610,12 +585,9 @@ mod tests {
         fs::create_dir(&default_out).unwrap();
         let completion = decode_task_completion(
             &builtin_surface_bundle("immath").unwrap(),
-            "",
+            &serde_json::Value::Null,
             root.path(),
-            &[TaskOutputValue {
-                name: "outfile".into(),
-                value: String::new(),
-            }],
+            &[("outfile".into(), String::new())],
         )
         .unwrap();
 

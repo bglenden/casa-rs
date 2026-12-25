@@ -15,17 +15,22 @@ mod common;
 #[path = "../../../libs/casacore/casa-ms/tests/common/mod.rs"]
 mod ms_common;
 
-use std::io::Write;
-use std::path::Path;
-use std::process::{Command, Output, Stdio};
+#[path = "support/casa_returns.rs"]
+mod recording;
+#[path = "support/json_run.rs"]
+mod task_process;
 
-use casa_contracts::{CasaKey, CasaValue, FloatDtype, IntDtype, TaskReply};
+use recording::{describe, entry, succeeded};
+use std::path::Path;
+use std::process::{Command, Output};
+
+use casa_contracts::{CasaValue, TaskReply};
 use casa_core::Complex32;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 /// `calibrate SURFACE --json-run -` with `values`, in `workspace`.
-fn json_run(workspace: &Path, surface: &str, values: Value) -> (Output, Option<TaskReply>) {
+fn json_run(workspace: &Path, surface: &str, values: Value) -> (Output, TaskReply) {
     json_run_binary(env!("CARGO_BIN_EXE_calibrate"), workspace, surface, values)
 }
 
@@ -34,82 +39,19 @@ fn json_run_binary(
     workspace: &Path,
     surface: &str,
     values: Value,
-) -> (Output, Option<TaskReply>) {
-    let mut child = Command::new(binary)
-        .args([surface, "--json-run", "-"])
-        .current_dir(workspace)
-        .env_remove("CASA_RS_STATE_DIR")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start calibrate");
-    let request = json!({"surface": surface, "values": values}).to_string();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(request.as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().expect("run calibrate");
-    let reply = serde_json::from_slice(&output.stdout).ok();
-    (output, reply)
+) -> (Output, TaskReply) {
+    task_process::run(
+        Command::new(binary)
+            .arg(surface)
+            .env_remove("CASA_RS_STATE_DIR"),
+        workspace,
+        surface,
+        values,
+    )
 }
 
 fn returned(workspace: &Path, surface: &str, values: Value) -> CasaValue {
-    let (output, reply) = json_run(workspace, surface, values);
-    match reply {
-        Some(TaskReply::Succeeded { value, .. }) => value,
-        other => panic!(
-            "{surface}: {other:?}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        ),
-    }
-}
-
-/// `value`'s structure as the CASA recording describes Python values, an
-/// array by its dtype and number of axes.
-fn describe(value: &CasaValue) -> Value {
-    let array = |dtype: &str, shape: &[usize]| json!({"type": "ndarray", "dtype": dtype, "ndim": shape.len()});
-    match value {
-        CasaValue::None => json!({"type": "None"}),
-        CasaValue::Bool { .. } => json!({"type": "bool"}),
-        CasaValue::Int { .. } => json!({"type": "int"}),
-        CasaValue::Float { .. } => json!({"type": "float"}),
-        CasaValue::Complex { .. } => json!({"type": "complex"}),
-        CasaValue::String { .. } => json!({"type": "str"}),
-        CasaValue::List { items } => {
-            json!({"type": "list", "items": items.iter().map(describe).collect::<Vec<_>>()})
-        }
-        CasaValue::Dict { entries } => json!({
-            "type": "dict",
-            "items": entries
-                .iter()
-                .map(|entry| match &entry.key {
-                    CasaKey::String(key) => json!([key, "str", describe(&entry.value)]),
-                    CasaKey::Int(key) => json!([key, "int", describe(&entry.value)]),
-                })
-                .collect::<Vec<_>>(),
-        }),
-        CasaValue::BoolArray { shape, .. } => array("bool", shape),
-        CasaValue::IntArray { dtype, shape, .. } => array(
-            match dtype {
-                IntDtype::Int32 => "int32",
-                IntDtype::Int64 => "int64",
-            },
-            shape,
-        ),
-        CasaValue::FloatArray { dtype, shape, .. } => array(
-            match dtype {
-                FloatDtype::Float32 => "float32",
-                FloatDtype::Float64 => "float64",
-            },
-            shape,
-        ),
-        CasaValue::ComplexArray { shape, .. } => array("complex", shape),
-        CasaValue::UInt64Array { shape, .. } => array("uint64", shape),
-        CasaValue::StrArray { shape, .. } => array("str", shape),
-    }
+    succeeded(json_run(workspace, surface, values).1)
 }
 
 /// A recorded CASA structure as [`describe`] gives it: NumPy's sized
@@ -171,45 +113,24 @@ fn collapse_ids(structure: &Value) -> Value {
     }
 }
 
-/// CASA's recorded return for `case`, comparable with [`describe`].
 fn casa(case: &str) -> Value {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../resources/casa-compat/casa-6.7.6.14/returns.json"
-    );
-    let document: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let recorded = &document["cases"][case]["returns"];
-    assert!(!recorded.is_null(), "no recorded return for {case}");
-    collapse_ids(&comparable(recorded))
+    collapse_ids(&comparable(&recording::casa(case)))
 }
 
-/// `value`'s structure, comparable with [`casa`].
 fn structure(value: &CasaValue) -> Value {
-    collapse_ids(&describe(value))
+    collapse_ids(&comparable(&describe(value)))
 }
 
-/// `value`'s entry `key`.
-fn entry<'a>(value: &'a CasaValue, key: &str) -> &'a CasaValue {
-    let CasaValue::Dict { entries } = value else {
-        panic!("not a dictionary: {value:?}");
-    };
-    &entries
-        .iter()
-        .find(|entry| entry.key == CasaKey::String(key.into()))
-        .unwrap_or_else(|| panic!("no {key} in {value:?}"))
-        .value
-}
-
-fn ints(value: &CasaValue) -> Vec<i64> {
+fn ints(value: &CasaValue) -> &[i64] {
     match value {
-        CasaValue::IntArray { data, .. } => data.clone(),
+        CasaValue::IntArray { data, .. } => data,
         other => panic!("not integers: {other:?}"),
     }
 }
 
-fn strs(value: &CasaValue) -> Vec<String> {
+fn strs(value: &CasaValue) -> &[String] {
     match value {
-        CasaValue::StrArray { data, .. } => data.clone(),
+        CasaValue::StrArray { data, .. } => data,
         other => panic!("not strings: {other:?}"),
     }
 }
@@ -524,7 +445,7 @@ fn bandpass_returns_its_tables_and_selected_data() {
     );
     // Pinned CASA returns the statistics even when no channel solves (#945).
     assert!(output.status.success());
-    let Some(TaskReply::Succeeded { value, .. }) = reply else {
+    let TaskReply::Succeeded { value, .. } = reply else {
         panic!("no-solution solve must succeed")
     };
     assert_eq!(
@@ -790,11 +711,11 @@ fn gencal_refuses_a_missing_tec_image_without_publishing_a_table() {
     );
     assert!(!output.status.success());
     match reply {
-        Some(TaskReply::Failed {
+        TaskReply::Failed {
             parameter: Some(name),
             message,
             ..
-        }) => {
+        } => {
             assert_eq!(name, "infile");
             assert_eq!(message, "An existing tec map must be specified in infile");
         }
@@ -834,7 +755,7 @@ fn a_sub_parameter_casa_ignores_takes_any_value() {
     ] {
         let (output, reply) = json_run(dir.path(), surface, values);
         assert!(
-            matches!(reply, Some(TaskReply::Succeeded { .. })),
+            matches!(reply, TaskReply::Succeeded { .. }),
             "{surface}: {reply:?}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
@@ -878,7 +799,7 @@ fn gaincal_and_bandpass_use_the_unit_model_for_an_empty_virtual_record() {
                        "minsnr": 0.0, "smodel": smodel}),
             );
             assert!(
-                matches!(reply, Some(TaskReply::Succeeded { .. })),
+                matches!(reply, TaskReply::Succeeded { .. }),
                 "{reply:?}\n{}",
                 String::from_utf8_lossy(&output.stderr)
             );
@@ -905,10 +826,10 @@ fn split_and_mstransform_return_none() {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         let (_, reply) = json_run_binary(MSTRANSFORM, workspace.path(), surface, values);
-        let Some(TaskReply::Succeeded { value, .. }) = reply else {
+        let TaskReply::Succeeded { value, .. } = reply else {
             panic!("{surface} returned {reply:?}");
         };
-        assert_eq!(describe(&value), casa(surface), "{surface}");
+        assert_eq!(structure(&value), casa(surface), "{surface}");
         assert!(outputvis.exists(), "{surface}");
     }
 }
@@ -922,9 +843,9 @@ fn transform_refuses_channel_averaging_by_one_before_creating_output() {
     // does, rather than copy the data unaveraged (Astra's #997 F8).
     let values = json!({"vis": vis, "outputvis": outputvis, "datacolumn": "data",
                         "chanaverage": true});
-    let Some(TaskReply::Failed {
+    let TaskReply::Failed {
         message, parameter, ..
-    }) = json_run_binary(MSTRANSFORM, workspace.path(), "mstransform", values).1
+    } = json_run_binary(MSTRANSFORM, workspace.path(), "mstransform", values).1
     else {
         panic!("chanaverage with chanbin=1 was not refused");
     };
@@ -941,9 +862,6 @@ fn ignored_transform_sub_parameters_do_not_refuse() {
     let values = json!({"vis": vis, "outputvis": outputvis, "datacolumn": "data",
                         "nchan": 3, "outframe": "LSRK", "timebin": "10s", "fitorder": 2});
     let (_, reply) = json_run_binary(MSTRANSFORM, workspace.path(), "mstransform", values);
-    assert!(
-        matches!(reply, Some(TaskReply::Succeeded { .. })),
-        "{reply:?}"
-    );
+    assert!(matches!(reply, TaskReply::Succeeded { .. }), "{reply:?}");
     assert!(outputvis.exists());
 }

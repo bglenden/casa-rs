@@ -1,289 +1,210 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Installed CASA 6.7.6.14 synthesisimager signatures.
 use crate::tools::surface::{
-    CasaDefault as D, Kind as K, Method, Returns as R, Status as S, ToolSurface, method, param,
+    Argument::{Bool, Empty, EmptyRecord, Float, Int, Text, Texts},
+    Kind as K, Method, Returns as R, Status, ToolSurface, method,
 };
 
 const METHODS: &[Method] = &[
-    Method {
-        mutating: true,
-        ..method("apparentsens", &[], R::Record, S::Partial)
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "defineimage",
-            &[
-                param("impars", K::Record, D::EmptyRecord),
-                param("gridpars", K::Record, D::EmptyRecord),
-            ],
-            R::Bool,
-            S::Partial,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method("done", &[], R::Bool, S::Implemented)
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "drygridding",
-            &[param("cflist", K::Texts, D::Texts(&[""]))],
-            R::Bool,
-            S::Partial,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method("estimatememory", &[], R::Int, S::Partial)
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "executemajorcycle",
-            &[param("controls", K::Record, D::EmptyRecord)],
-            R::Bool,
-            S::Partial,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "fillcfcache",
-            &[
-                param("cflist", K::Texts, D::Texts(&[""])),
-                param("ftmname", K::Text, D::Text("")),
-                param("cfcpath", K::Text, D::Text("")),
-                param("pstermon", K::Bool, D::Bool(false)),
-                param("atermon", K::Bool, D::Bool(true)),
-                param("conjbeams", K::Bool, D::Bool(false)),
-            ],
-            R::Bool,
-            S::Partial,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "getImageName",
-            &[
-                param("facetId", K::Int, D::Int(0)),
-                param("imageId", K::Text, D::Text("IMAGE")),
-                param("taylorTerm", K::Int, D::Int(0)),
-            ],
-            R::Text,
-            S::Partial,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method("getcsys", &[], R::Record, S::Partial)
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "getimstore",
-            &[param("id", K::Int, D::Int(0))],
-            R::Any,
-            S::Partial,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method("getweightdensity", &[], R::Text, S::Partial)
-    },
-    Method {
-        mutating: true,
-        ..method("hpg_enabled", &[], R::Bool, S::Implemented)
-    },
-    Method {
-        mutating: true,
-        ..method("inithpg", &[], R::Bool, S::NotYetImplemented)
-    },
-    Method {
-        mutating: true,
-        ..method("initmpi", &[], R::Bool, S::NotYetImplemented)
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "makeimage",
-            &[
-                param("type", K::Text, D::Text("observed")),
-                param("image", K::Text, D::Text("")),
-                param("compleximage", K::Text, D::Text("")),
-                param("model", K::Int, D::Int(0)),
-            ],
-            R::Bool,
-            S::Partial,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method("makepb", &[], R::Bool, S::Partial)
-    },
-    Method {
-        mutating: true,
-        ..method("makepsf", &[], R::Bool, S::Partial)
-    },
-    Method {
-        mutating: true,
-        ..method("makesdimage", &[], R::Bool, S::Partial)
-    },
-    Method {
-        mutating: true,
-        ..method("makesdpsf", &[], R::Bool, S::Partial)
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "normalizerinfo",
-            &[param("normpars", K::Record, D::EmptyRecord)],
-            R::Bool,
-            S::Partial,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method("predictmodel", &[], R::Bool, S::Partial)
-    },
-    Method {
-        mutating: true,
-        ..method("releasempi", &[], R::Bool, S::NotYetImplemented)
-    },
-    Method {
-        mutating: true,
-        ..method("reloadcfcache", &[], R::Bool, S::Partial)
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "selectdata",
-            &[param("selpars", K::Record, D::EmptyRecord)],
-            R::Bool,
-            S::Partial,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "setdata",
-            &[
-                param("msname", K::Text, D::Text("")),
-                param("spw", K::Text, D::Text("")),
-                param("freqbeg", K::Text, D::Text("")),
-                param("freqend", K::Text, D::Text("")),
-                param("freqframe", K::Text, D::Text("LSRK")),
-                param("field", K::Text, D::Text("")),
-                param("antenna", K::Text, D::Text("")),
-                param("timestr", K::Text, D::Text("")),
-                param("scan", K::Text, D::Text("")),
-                param("obs", K::Text, D::Text("")),
-                param("state", K::Text, D::Text("")),
-                param("uvdist", K::Text, D::Text("")),
-                param("taql", K::Text, D::Text("")),
-                param("usescratch", K::Bool, D::Bool(false)),
-                param("readonly", K::Bool, D::Bool(false)),
-                param("incrmodel", K::Bool, D::Bool(false)),
-            ],
-            R::Bool,
-            S::Partial,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "setimage",
-            &[
-                param("imagename", K::Text, D::Text("")),
-                param("nx", K::Int, D::Int(128)),
-                param("ny", K::Int, D::Int(-1)),
-                param("cellx", K::Any, D::Empty),
-                param("celly", K::Any, D::Empty),
-                param("stokes", K::Text, D::Text("I")),
-                param("phasecenter", K::Any, D::Empty),
-                param("nchan", K::Int, D::Int(-1)),
-                param("freqstart", K::Any, D::Empty),
-                param("freqstep", K::Any, D::Empty),
-                param("restfreq", K::Any, D::Empty),
-                param("facets", K::Int, D::Int(1)),
-                param("ftmachine", K::Text, D::Text("gridft")),
-                param("ntaylorterms", K::Int, D::Int(1)),
-                param("reffreq", K::Any, D::Empty),
-                param("projection", K::Text, D::Text("SIN")),
-                param("distance", K::Any, D::Empty),
-                param("freqframe", K::Text, D::Text("LSRK")),
-                param("tracksource", K::Bool, D::Bool(false)),
-                param("trackdir", K::Any, D::Empty),
-                param("overwrite", K::Bool, D::Bool(true)),
-                param("padding", K::Float, D::Float(1.0)),
-                param("useautocorr", K::Bool, D::Bool(false)),
-                param("usedoubleprec", K::Bool, D::Bool(true)),
-                param("wprojplanes", K::Int, D::Int(1)),
-                param("convfunc", K::Text, D::Text("SF")),
-                param("startmodel", K::Text, D::Text("")),
-                param("aterm", K::Bool, D::Bool(true)),
-                param("psterm", K::Bool, D::Bool(true)),
-                param("mterm", K::Bool, D::Bool(false)),
-                param("wbawp", K::Bool, D::Bool(true)),
-                param("cfcache", K::Text, D::Text("")),
-                param("usepointing", K::Bool, D::Bool(false)),
-                param("pointingoffsetsigdev", K::Any, D::Empty),
-                param("dopbcorr", K::Bool, D::Bool(true)),
-                param("conjbeams", K::Bool, D::Bool(false)),
-                param("computepastep", K::Float, D::Float(360.0)),
-                param("rotatepastep", K::Float, D::Float(5.0)),
-            ],
-            R::Bool,
-            S::Partial,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "setweightdensity",
-            &[param("type", K::Text, D::Text(""))],
-            R::Bool,
-            S::Partial,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "setweighting",
-            &[
-                param("type", K::Text, D::Text("natural")),
-                param("rmode", K::Text, D::Text("norm")),
-                param("noise", K::Any, D::Empty),
-                param("robust", K::Float, D::Float(0.0)),
-                param("fieldofview", K::Any, D::Empty),
-                param("npixels", K::Int, D::Int(0)),
-                param("multifield", K::Bool, D::Bool(false)),
-                param("usecubebriggs", K::Bool, D::Bool(false)),
-                param("uvtaper", K::Any, D::Empty),
-            ],
-            R::Bool,
-            S::Partial,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method("tuneselectdata", &[], R::Record, S::Partial)
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "unlockimages",
-            &[param("imagefieldid", K::Int, D::Int(0))],
-            R::Bool,
-            S::Partial,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method("updatenchan", &[], R::Int, S::Partial)
-    },
+    method("apparentsens", &[], R::Record)
+        .status(Status::Partial)
+        .mutating(),
+    method(
+        "defineimage",
+        &[("impars", EmptyRecord), ("gridpars", EmptyRecord)],
+        R::Bool,
+    )
+    .status(Status::Partial)
+    .mutating(),
+    method("done", &[], R::Bool).mutating(),
+    method("drygridding", &[("cflist", Texts(&[""]))], R::Bool)
+        .status(Status::Partial)
+        .mutating(),
+    method("estimatememory", &[], R::Int)
+        .status(Status::Partial)
+        .mutating(),
+    method("executemajorcycle", &[("controls", EmptyRecord)], R::Bool)
+        .status(Status::Partial)
+        .mutating(),
+    method(
+        "fillcfcache",
+        &[
+            ("cflist", Texts(&[""])),
+            ("ftmname", Text("")),
+            ("cfcpath", Text("")),
+            ("pstermon", Bool(false)),
+            ("atermon", Bool(true)),
+            ("conjbeams", Bool(false)),
+        ],
+        R::Bool,
+    )
+    .status(Status::Partial)
+    .mutating(),
+    method(
+        "getImageName",
+        &[
+            ("facetId", Int(0)),
+            ("imageId", Text("IMAGE")),
+            ("taylorTerm", Int(0)),
+        ],
+        R::Text,
+    )
+    .status(Status::Partial)
+    .mutating(),
+    method("getcsys", &[], R::Record)
+        .status(Status::Partial)
+        .mutating(),
+    method("getimstore", &[("id", Int(0))], R::Any)
+        .status(Status::Partial)
+        .mutating(),
+    method("getweightdensity", &[], R::Text)
+        .status(Status::Partial)
+        .mutating(),
+    method("hpg_enabled", &[], R::Bool).mutating(),
+    method("inithpg", &[], R::Bool)
+        .status(Status::NotYetImplemented)
+        .mutating(),
+    method("initmpi", &[], R::Bool)
+        .status(Status::NotYetImplemented)
+        .mutating(),
+    method(
+        "makeimage",
+        &[
+            ("type", Text("observed")),
+            ("image", Text("")),
+            ("compleximage", Text("")),
+            ("model", Int(0)),
+        ],
+        R::Bool,
+    )
+    .status(Status::Partial)
+    .mutating(),
+    method("makepb", &[], R::Bool)
+        .status(Status::Partial)
+        .mutating(),
+    method("makepsf", &[], R::Bool)
+        .status(Status::Partial)
+        .mutating(),
+    method("makesdimage", &[], R::Bool)
+        .status(Status::Partial)
+        .mutating(),
+    method("makesdpsf", &[], R::Bool)
+        .status(Status::Partial)
+        .mutating(),
+    method("normalizerinfo", &[("normpars", EmptyRecord)], R::Bool)
+        .status(Status::Partial)
+        .mutating(),
+    method("predictmodel", &[], R::Bool)
+        .status(Status::Partial)
+        .mutating(),
+    method("releasempi", &[], R::Bool)
+        .status(Status::NotYetImplemented)
+        .mutating(),
+    method("reloadcfcache", &[], R::Bool)
+        .status(Status::Partial)
+        .mutating(),
+    method("selectdata", &[("selpars", EmptyRecord)], R::Bool)
+        .status(Status::Partial)
+        .mutating(),
+    method(
+        "setdata",
+        &[
+            ("msname", Text("")),
+            ("spw", Text("")),
+            ("freqbeg", Text("")),
+            ("freqend", Text("")),
+            ("freqframe", Text("LSRK")),
+            ("field", Text("")),
+            ("antenna", Text("")),
+            ("timestr", Text("")),
+            ("scan", Text("")),
+            ("obs", Text("")),
+            ("state", Text("")),
+            ("uvdist", Text("")),
+            ("taql", Text("")),
+            ("usescratch", Bool(false)),
+            ("readonly", Bool(false)),
+            ("incrmodel", Bool(false)),
+        ],
+        R::Bool,
+    )
+    .status(Status::Partial)
+    .mutating(),
+    method(
+        "setimage",
+        &[
+            ("imagename", Text("")),
+            ("nx", Int(128)),
+            ("ny", Int(-1)),
+            ("cellx", Empty(K::Any)),
+            ("celly", Empty(K::Any)),
+            ("stokes", Text("I")),
+            ("phasecenter", Empty(K::Any)),
+            ("nchan", Int(-1)),
+            ("freqstart", Empty(K::Any)),
+            ("freqstep", Empty(K::Any)),
+            ("restfreq", Empty(K::Any)),
+            ("facets", Int(1)),
+            ("ftmachine", Text("gridft")),
+            ("ntaylorterms", Int(1)),
+            ("reffreq", Empty(K::Any)),
+            ("projection", Text("SIN")),
+            ("distance", Empty(K::Any)),
+            ("freqframe", Text("LSRK")),
+            ("tracksource", Bool(false)),
+            ("trackdir", Empty(K::Any)),
+            ("overwrite", Bool(true)),
+            ("padding", Float(1.0)),
+            ("useautocorr", Bool(false)),
+            ("usedoubleprec", Bool(true)),
+            ("wprojplanes", Int(1)),
+            ("convfunc", Text("SF")),
+            ("startmodel", Text("")),
+            ("aterm", Bool(true)),
+            ("psterm", Bool(true)),
+            ("mterm", Bool(false)),
+            ("wbawp", Bool(true)),
+            ("cfcache", Text("")),
+            ("usepointing", Bool(false)),
+            ("pointingoffsetsigdev", Empty(K::Any)),
+            ("dopbcorr", Bool(true)),
+            ("conjbeams", Bool(false)),
+            ("computepastep", Float(360.0)),
+            ("rotatepastep", Float(5.0)),
+        ],
+        R::Bool,
+    )
+    .status(Status::Partial)
+    .mutating(),
+    method("setweightdensity", &[("type", Text(""))], R::Bool)
+        .status(Status::Partial)
+        .mutating(),
+    method(
+        "setweighting",
+        &[
+            ("type", Text("natural")),
+            ("rmode", Text("norm")),
+            ("noise", Empty(K::Any)),
+            ("robust", Float(0.0)),
+            ("fieldofview", Empty(K::Any)),
+            ("npixels", Int(0)),
+            ("multifield", Bool(false)),
+            ("usecubebriggs", Bool(false)),
+            ("uvtaper", Empty(K::Any)),
+        ],
+        R::Bool,
+    )
+    .status(Status::Partial)
+    .mutating(),
+    method("tuneselectdata", &[], R::Record)
+        .status(Status::Partial)
+        .mutating(),
+    method("unlockimages", &[("imagefieldid", Int(0))], R::Bool)
+        .status(Status::Partial)
+        .mutating(),
+    method("updatenchan", &[], R::Int)
+        .status(Status::Partial)
+        .mutating(),
 ];
 
 pub(crate) const SURFACE: ToolSurface = ToolSurface {

@@ -7,10 +7,7 @@ use super::*;
 #[test]
 fn imhead_edits_restoring_beams_as_casa_does() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_crpix");
-    let oracle: Value =
-        serde_json::from_slice(&std::fs::read(fixture.join("beam_edit_expected.json")).unwrap())
-            .unwrap();
-    assert_eq!(oracle["casa_version"], "6.7.6-14");
+    let oracle = edit_oracle(&fixture, "beam_edit_expected.json");
     let workspace = tempfile::tempdir().unwrap();
     for (index, case) in oracle["cases"].as_array().unwrap().iter().enumerate() {
         let path = workspace.path().join(format!("beam-edit-{index}.im"));
@@ -26,33 +23,15 @@ fn imhead_edits_restoring_beams_as_casa_does() {
         };
         copy_tree(&source_path, &path);
         let image = casa_images::PagedImage::<f32>::open(&path).unwrap();
-        let count = image.history().unwrap().len();
         let before = image.image_info().unwrap();
         drop(image);
-        let (_, reply) = json_run(
-            workspace.path(),
-            "imhead",
-            json!({
-                "imagename": path, "mode": case["mode"], "hdkey": case["key"], "hdvalue": case["value"]
-            }),
+        let _ = check_recorded_edit(
+            &path,
+            case["mode"].as_str().unwrap(),
+            case["key"].as_str().unwrap(),
+            case,
+            index,
         );
-        if case.get("error").is_some() {
-            assert!(
-                matches!(reply, Some(TaskReply::Failed { .. })),
-                "{index}: {reply:?}"
-            );
-        } else {
-            assert!(
-                matches!(
-                    reply,
-                    Some(TaskReply::Succeeded {
-                        value: CasaValue::None,
-                        ..
-                    })
-                ),
-                "{index}: {reply:?}"
-            );
-        }
         let image = casa_images::PagedImage::<f32>::open(&path).unwrap();
         let info = image.image_info().unwrap();
         let expected_beam = &case["beam"];
@@ -78,25 +57,7 @@ fn imhead_edits_restoring_beams_as_casa_does() {
                 );
             }
         }
-        if let Some(expected) = case.get("history") {
-            let history = image.history().unwrap();
-            let tail = &history[count..];
-            let expected = expected.as_array().unwrap();
-            assert_eq!(tail.len(), expected.len(), "{index}: history count");
-            if expected.len() == 3 {
-                assert_eq!(tail[0], expected[0], "{index}: metadata history");
-            }
-            if !tail.is_empty() {
-                assert_eq!(
-                    tail[tail.len() - 1],
-                    expected[expected.len() - 1]
-                        .as_str()
-                        .unwrap()
-                        .replace("<IMAGE>", &path.display().to_string()),
-                    "{index}: task history"
-                );
-            }
-        } else {
+        if case.get("error").is_some() {
             assert_eq!(
                 info, before,
                 "{index}: failed operation must not change metadata"
@@ -122,7 +83,7 @@ fn imhead_refuses_beam_axes_that_underflow_in_the_shared_model() {
             "imagename": path, "mode": "put", "hdkey": "bmaj", "hdvalue": "1e-322deg"
         }),
     );
-    assert!(matches!(reply, Some(TaskReply::Failed { message, .. }) if message.contains("#977")));
+    assert!(matches!(reply, TaskReply::Failed { message, .. } if message.contains("#977")));
     let after = casa_images::PagedImage::<f32>::open(&path)
         .unwrap()
         .image_info()
@@ -174,10 +135,7 @@ fn imhead_beam_position_angle_exports_in_casas_wrapped_range() {
 #[test]
 fn imhead_edits_spectral_reference_frames() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_crpix");
-    let oracle: Value =
-        serde_json::from_slice(&std::fs::read(fixture.join("reffreq_expected.json")).unwrap())
-            .unwrap();
-    assert_eq!(oracle["casa_version"], "6.7.6-14");
+    let oracle = edit_oracle(&fixture, "reffreq_expected.json");
     let workspace = tempfile::tempdir().unwrap();
     for (index, case) in oracle["cases"].as_array().unwrap().iter().enumerate() {
         let path = workspace.path().join(format!("reffreq-{index}.im"));
@@ -185,49 +143,7 @@ fn imhead_edits_spectral_reference_frames() {
             &fixture.join(format!("{}.im", case["image"].as_str().unwrap())),
             &path,
         );
-        let image = casa_images::PagedImage::<f32>::open(&path).unwrap();
-        let count = image.history().unwrap().len();
-        drop(image);
-        let (_, reply) = json_run(
-            workspace.path(),
-            "imhead",
-            json!({
-                "imagename": path, "mode": "put", "hdkey": case["key"], "hdvalue": case["value"]
-            }),
-        );
-        if case.get("error").is_some() {
-            assert!(
-                matches!(reply, Some(TaskReply::Failed { .. })),
-                "{index}: {reply:?}"
-            );
-        } else {
-            assert!(
-                matches!(
-                    reply,
-                    Some(TaskReply::Succeeded {
-                        value: CasaValue::None,
-                        ..
-                    })
-                ),
-                "{index}: {reply:?}"
-            );
-            let image = casa_images::PagedImage::<f32>::open(&path).unwrap();
-            let history = image.history().unwrap();
-            let expected = case["history"].as_array().unwrap();
-            let tail = &history[count..];
-            assert_eq!(tail.len(), expected.len(), "{index}: history count");
-            if expected.len() == 3 {
-                assert_eq!(tail[0], expected[0], "{index}: metadata history");
-            }
-            assert_eq!(
-                tail[tail.len() - 1],
-                expected[expected.len() - 1]
-                    .as_str()
-                    .unwrap()
-                    .replace("<IMAGE>", &path.display().to_string()),
-                "{index}: task history"
-            );
-        }
+        let _ = check_recorded_edit(&path, "put", case["key"].as_str().unwrap(), case, index);
         if let Some(expected) = case.get("get") {
             let value = returned(
                 workspace.path(),
@@ -363,54 +279,69 @@ fn imhead_undefined_spectral_frame_is_not_mislabeled_by_fits_export() {
 
 #[test]
 fn imhead_edits_axis_units_and_rescales_coordinate_values() {
+    check_axis_edits("axis_unit_expected.json");
+}
+
+#[test]
+fn imhead_edits_coordinate_values_as_casa_quantities() {
+    check_axis_edits("axis_quantity_expected.json");
+}
+
+fn check_axis_edits(filename: &str) {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_crpix");
-    let oracle: Value =
-        serde_json::from_slice(&std::fs::read(fixture.join("axis_unit_expected.json")).unwrap())
-            .unwrap();
-    assert_eq!(oracle["casa_version"], "6.7.6-14");
+    let oracle = edit_oracle(&fixture, filename);
+    let cases = oracle["cases"].as_array().unwrap();
     let workspace = tempfile::tempdir().unwrap();
-    for (index, case) in oracle["cases"].as_array().unwrap().iter().enumerate() {
-        let path = workspace.path().join(format!("axis-unit-{index}.im"));
+    for (index, case) in cases.iter().enumerate() {
+        let context = format!("{filename} case {index}");
+        let path = workspace.path().join(format!("{filename}-{index}.im"));
         copy_tree(
             &fixture.join(format!("{}.im", case["image"].as_str().unwrap())),
             &path,
         );
-        let (_, reply) = json_run(
-            workspace.path(),
-            "imhead",
-            json!({
-                "imagename": path, "mode": "put", "hdkey": case["key"], "hdvalue": case["value"]
-            }),
-        );
-        if case.get("error").is_some() {
-            assert!(
-                matches!(reply, Some(TaskReply::Failed { .. })),
-                "{index}: {reply:?}"
-            );
-        } else {
-            assert!(
-                matches!(
-                    reply,
-                    Some(TaskReply::Succeeded {
-                        value: CasaValue::None,
-                        ..
-                    })
-                ),
-                "{index}: {reply:?}"
-            );
+        let check_get = |key: &str, expected: &Value| {
             let value = returned(
                 workspace.path(),
                 "imhead",
-                json!({"imagename": path, "mode": "get", "hdkey": case["key"]}),
+                json!({"imagename": path, "mode": "get", "hdkey": key}),
             );
-            assert_header_value_near(&value.to_plain_json(), &case["get"], index);
-            let image = casa_images::PagedImage::<f32>::open(&path).unwrap();
-            let history = image.history().unwrap();
-            assert_eq!(
-                history[history.len() - 3],
-                case["history"][0],
-                "{index}: history"
+            assert_header_value_near(
+                &value.to_plain_json(),
+                expected,
+                &format!("{context}: get {key}"),
             );
+        };
+        if let Some(message) =
+            check_recorded_edit(&path, "put", case["key"].as_str().unwrap(), case, &context)
+        {
+            // CASA reports the WCS consequence. Rust identifies the invalid input.
+            let recorded = case["error"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap()
+                .trim_start_matches("Exception: ")
+                .trim_end_matches('.');
+            let reason = match recorded {
+                "wcs wcsset_error: Linear transformation matrix is singular" => {
+                    "axis increment cannot be zero"
+                }
+                "wcs wcsset_error: Ill-conditioned coordinate transformation parameter" => {
+                    "direction latitude is out of range"
+                }
+                "cunit1value must be a string" => "cunit1 value must be a string",
+                text if text.starts_with("Input ValueHolder is of type ") => {
+                    "Quantity must be a record or string"
+                }
+                text => text,
+            };
+            assert!(
+                message.ends_with(reason),
+                "{context}: expected {recorded:?}, got {message:?}"
+            );
+        } else {
+            check_get(case["key"].as_str().unwrap(), &case["get"]);
         }
         let summary = returned(
             workspace.path(),
@@ -426,15 +357,11 @@ fn imhead_edits_axis_units_and_rescales_coordinate_values() {
             "refval",
             "shape",
         ] {
-            assert_header_value_near(&summary[key], &case["after"][key], index);
+            let field = format!("{context}: post-edit {key}");
+            assert_header_value_near(&summary[key], &case["after"][key], &field);
         }
         if let Some(expected) = case.get("restfreq") {
-            let value = returned(
-                workspace.path(),
-                "imhead",
-                json!({"imagename": path, "mode": "get", "hdkey": "restfreq"}),
-            );
-            assert_header_value_near(&value.to_plain_json(), expected, index);
+            check_get("restfreq", expected);
             let image = casa_images::PagedImage::<f32>::open(&path).unwrap();
             let system = image.coordinates();
             let frequencies = (0..system.n_coordinates())
@@ -445,7 +372,7 @@ fn imhead_edits_axis_units_and_rescales_coordinate_values() {
                     _ => None,
                 })
                 .unwrap();
-            assert_header_value_near(&json!(frequencies), &case["frequencies"], index);
+            assert_header_value_near(&json!(frequencies), &case["frequencies"], &context);
         }
     }
 }
@@ -465,7 +392,7 @@ fn imhead_validates_unit_axis_before_value_type() {
             }),
         );
         assert!(
-            matches!(reply, Some(TaskReply::Failed { message, .. }) if message.contains(expected)),
+            matches!(reply, TaskReply::Failed { message, .. } if message.contains(expected)),
             "{key}"
         );
     }
@@ -505,7 +432,11 @@ fn imhead_spectral_unit_conversion_to_hz_remains_correct_for_fits_export() {
     assert_eq!(number, 1.4e9);
 }
 
-pub(super) fn assert_header_value_near(actual: &Value, expected: &Value, case: usize) {
+pub(super) fn assert_header_value_near(
+    actual: &Value,
+    expected: &Value,
+    case: impl std::fmt::Display + Copy,
+) {
     match (actual, expected) {
         (Value::Number(a), Value::Number(b)) => {
             let (a, b) = (a.as_f64().unwrap(), b.as_f64().unwrap());
@@ -523,81 +454,13 @@ pub(super) fn assert_header_value_near(actual: &Value, expected: &Value, case: u
         (Value::Object(a), Value::Object(b)) => {
             assert_eq!(a.len(), b.len(), "{case}");
             for (key, value) in a {
-                assert_header_value_near(value, &b[key], case);
+                let expected = b
+                    .get(key)
+                    .unwrap_or_else(|| panic!("{case}: unexpected {key}"));
+                assert_header_value_near(value, expected, case);
             }
         }
         _ => assert_eq!(actual, expected, "{case}"),
-    }
-}
-
-#[test]
-fn imhead_edits_coordinate_values_as_casa_quantities() {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_crpix");
-    let oracle: Value = serde_json::from_slice(
-        &std::fs::read(fixture.join("axis_quantity_expected.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(oracle["casa_version"], "6.7.6-14");
-    let workspace = tempfile::tempdir().unwrap();
-    for (index, case) in oracle["cases"].as_array().unwrap().iter().enumerate() {
-        let path = workspace.path().join(format!("axis-quantity-{index}.im"));
-        copy_tree(
-            &fixture.join(format!("{}.im", case["image"].as_str().unwrap())),
-            &path,
-        );
-        let (_, reply) = json_run(
-            workspace.path(),
-            "imhead",
-            json!({
-                "imagename": path, "mode": "put", "hdkey": case["key"], "hdvalue": case["value"]
-            }),
-        );
-        if case.get("error").is_some() {
-            assert!(
-                matches!(reply, Some(TaskReply::Failed { .. })),
-                "{index}: {reply:?}"
-            );
-        } else {
-            assert!(
-                matches!(
-                    reply,
-                    Some(TaskReply::Succeeded {
-                        value: CasaValue::None,
-                        ..
-                    })
-                ),
-                "{index}: {reply:?}"
-            );
-            let value = returned(
-                workspace.path(),
-                "imhead",
-                json!({"imagename": path, "mode": "get", "hdkey": case["key"]}),
-            );
-            assert_header_value_near(&value.to_plain_json(), &case["get"], index);
-            let image = casa_images::PagedImage::<f32>::open(&path).unwrap();
-            let history = image.history().unwrap();
-            assert_eq!(
-                history[history.len() - 3],
-                case["history"][0],
-                "{index}: history"
-            );
-        }
-        let summary = returned(
-            workspace.path(),
-            "imhead",
-            json!({"imagename": path, "mode": "summary"}),
-        )
-        .to_plain_json();
-        for key in [
-            "axisnames",
-            "axisunits",
-            "incr",
-            "refpix",
-            "refval",
-            "shape",
-        ] {
-            assert_header_value_near(&summary[key], &case["after"][key], index);
-        }
     }
 }
 
@@ -622,7 +485,7 @@ fn imhead_refuses_direction_increment_underflow_without_mutation() {
                 "imagename": path, "mode": "put", "hdkey": "cdelt1", "hdvalue": value
             }),
         );
-        assert!(matches!(reply, Some(TaskReply::Failed { .. })), "{value}");
+        assert!(matches!(reply, TaskReply::Failed { .. }), "{value}");
     }
     let after = returned(
         workspace.path(),
@@ -635,10 +498,7 @@ fn imhead_refuses_direction_increment_underflow_without_mutation() {
 #[test]
 fn imhead_edits_rest_frequency_as_a_casa_quantity() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_crpix");
-    let oracle: Value =
-        serde_json::from_slice(&std::fs::read(fixture.join("restfreq_expected.json")).unwrap())
-            .unwrap();
-    assert_eq!(oracle["casa_version"], "6.7.6-14");
+    let oracle = edit_oracle(&fixture, "restfreq_expected.json");
     let workspace = tempfile::tempdir().unwrap();
     for (index, case) in oracle["cases"].as_array().unwrap().iter().enumerate() {
         let path = workspace.path().join(format!("restfreq-{index}.im"));
@@ -646,37 +506,7 @@ fn imhead_edits_rest_frequency_as_a_casa_quantity() {
             &fixture.join(format!("{}.im", case["image"].as_str().unwrap())),
             &path,
         );
-        let (_, reply) = json_run(
-            workspace.path(),
-            "imhead",
-            json!({
-                "imagename": path, "mode": "put", "hdkey": "restfreq", "hdvalue": case["value"]
-            }),
-        );
-        if case.get("error").is_some() {
-            assert!(
-                matches!(reply, Some(TaskReply::Failed { .. })),
-                "{index}: {reply:?}"
-            );
-        } else {
-            assert!(
-                matches!(
-                    reply,
-                    Some(TaskReply::Succeeded {
-                        value: CasaValue::None,
-                        ..
-                    })
-                ),
-                "{index}: {reply:?}"
-            );
-            let image = casa_images::PagedImage::<f32>::open(&path).unwrap();
-            let history = image.history().unwrap();
-            assert_eq!(
-                history[history.len() - 3],
-                case["history"][0],
-                "{index}: history"
-            );
-        }
+        let _ = check_recorded_edit(&path, "put", "restfreq", case, index);
         let value = returned(
             workspace.path(),
             "imhead",
@@ -712,9 +542,7 @@ fn imhead_edits_rest_frequency_as_a_casa_quantity() {
 #[test]
 fn imhead_edits_coordinate_headers_on_normal_and_transposed_images() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_crpix");
-    let oracle: Value =
-        serde_json::from_slice(&std::fs::read(fixture.join("expected.json")).unwrap()).unwrap();
-    assert_eq!(oracle["casa_version"], "6.7.6-14");
+    let oracle = edit_oracle(&fixture, "expected.json");
     let workspace = tempfile::tempdir().unwrap();
     for (index, case) in oracle["cases"].as_array().unwrap().iter().enumerate() {
         let path = workspace.path().join(format!("crpix-{index}.im"));
@@ -722,45 +550,14 @@ fn imhead_edits_coordinate_headers_on_normal_and_transposed_images() {
             &fixture.join(format!("{}.im", case["image"].as_str().unwrap())),
             &path,
         );
-        let (_, reply) = json_run(
-            workspace.path(),
-            "imhead",
-            json!({"imagename": path, "mode": "put", "hdkey": case["key"], "hdvalue": case["value"]}),
-        );
-        if case.get("error").is_some() {
-            assert!(
-                matches!(reply, Some(TaskReply::Failed { .. })),
-                "{index}: {reply:?}"
-            );
-        } else {
-            assert!(
-                matches!(
-                    reply,
-                    Some(TaskReply::Succeeded {
-                        value: CasaValue::None,
-                        ..
-                    })
-                ),
-                "{index}: {reply:?}"
-            );
+        let key = case["key"].as_str().unwrap();
+        if check_recorded_edit(&path, "put", key, case, index).is_none() {
             let value = returned(
                 workspace.path(),
                 "imhead",
-                json!({"imagename": path, "mode": "get", "hdkey": case["key"]}),
+                json!({"imagename": path, "mode": "get", "hdkey": key}),
             );
             assert_eq!(value.to_plain_json(), case["get"], "{index}: get");
-            let image = casa_images::PagedImage::<f32>::open(&path).unwrap();
-            let history = image.history().unwrap();
-            let tail = &history[history.len() - 3..];
-            assert_eq!(tail[0], case["history"][0], "{index}");
-            assert_eq!(
-                tail[2],
-                case["history"][2]
-                    .as_str()
-                    .unwrap()
-                    .replace("<IMAGE>", &path.display().to_string()),
-                "{index}"
-            );
         }
         let summary = returned(
             workspace.path(),
@@ -787,56 +584,60 @@ fn imhead_refuses_unimplemented_variants_without_mutating_metadata() {
     let workspace = tempfile::tempdir().unwrap();
     let path = workspace.path().join("variants.im");
     copy_tree(&fixture, &path);
-    let (_, reply) = json_run(
-        workspace.path(),
-        "imhead",
-        json!({"imagename": path, "mode": "put", "hdkey": "ctype1", "hdvalue": "a\0b"}),
-    );
-    assert!(matches!(reply, Some(TaskReply::Failed { message, .. }) if message.contains("#977")));
-    for value in [json!([[1], [2, 3]]), json!({"nested": [[1], [2, 3]]})] {
-        let (_, reply) = json_run(
+    let initial = casa_imageanalysis::imhead(&path).unwrap();
+    let history = casa_images::image_history_entries(&path).unwrap();
+    let run = |mode, key, value| {
+        json_run(
             workspace.path(),
             "imhead",
-            json!({"imagename": path, "mode": "put", "hdkey": "custom", "hdvalue": value}),
-        );
+            json!({"imagename": path, "mode": mode, "hdkey": key, "hdvalue": value}),
+        )
+        .1
+    };
+    for (mode, key) in [("del", "Masks"), ("put", "shape"), ("add", "ctype1")] {
+        let reply = run(mode, key, json!("bad"));
         assert!(
-            matches!(reply, Some(TaskReply::Failed { message, .. }) if message.contains("#977"))
+            matches!(&reply, TaskReply::Failed {
+            kind: casa_contracts::TaskFailureKind::Validation, parameter: Some(p), message, ..
+        } if p == "hdkey" && message.contains("#977")),
+            "{mode} {key}: {reply:?}"
         );
     }
-    let (_, reply) = json_run(
-        workspace.path(),
-        "imhead",
-        json!({"imagename": path, "mode": "get", "hdkey": "custom"}),
-    );
-    assert!(matches!(reply, Some(TaskReply::Failed { .. })));
-    let (_, reply) = json_run(
-        workspace.path(),
-        "imhead",
-        json!({"imagename": path, "mode": "put", "hdkey": "object", "hdvalue": 42}),
-    );
+    for (key, value) in [
+        ("ctype1", json!("a\0b")),
+        ("custom", json!([[1], [2, 3]])),
+        ("custom", json!({"nested": [[1], [2, 3]]})),
+    ] {
+        let reply = run("put", key, value);
+        assert!(
+            matches!(&reply, TaskReply::Failed {message, ..} if message.contains("#977")),
+            "{key}: {reply:?}"
+        );
+    }
     assert!(matches!(
-        reply,
-        Some(TaskReply::Failed {
-            kind: casa_contracts::TaskFailureKind::Execution,
-            ..
-        })
+        run("get", "custom", json!("")),
+        TaskReply::Failed { .. }
     ));
+    assert!(matches!(
+        run("put", "object", json!(42)),
+        TaskReply::Failed {
+            kind: casa_contracts::TaskFailureKind::Execution,
+            message, ..
+        } if message == "object value must be a string"
+    ));
+    assert_eq!(casa_imageanalysis::imhead(&path).unwrap(), initial);
+    assert_eq!(casa_images::image_history_entries(&path).unwrap(), history);
     returned(
         workspace.path(),
         "imhead",
         json!({"imagename": path, "mode": "put", "hdkey": "object", "hdvalue": "preserved"}),
     );
-    let (_, reply) = json_run(
-        workspace.path(),
-        "imhead",
-        json!({"imagename": path, "mode": "del", "hdkey": "object", "hdvalue": [1, 2]}),
-    );
     assert!(matches!(
-        reply,
-        Some(TaskReply::Succeeded {
+        run("del", "object", json!([1, 2])),
+        TaskReply::Succeeded {
             value: CasaValue::None,
             ..
-        })
+        }
     ));
     assert_eq!(
         returned(
@@ -943,52 +744,14 @@ fn imhead_does_not_round_out_of_range_json_integers_into_float_values() {
 #[test]
 fn imhead_custom_string_keys_follow_casa_casing_and_history() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_put");
-    let expected: Value =
-        serde_json::from_slice(&std::fs::read(fixture.join("custom_expected.json")).unwrap())
-            .unwrap();
-    assert_eq!(expected["casa_version"], "6.7.6-14");
+    let expected = edit_oracle(&fixture, "custom_expected.json");
     let workspace = tempfile::tempdir().unwrap();
     for (index, sequence) in expected["cases"].as_array().unwrap().iter().enumerate() {
         let path = workspace.path().join(format!("custom-{index}.im"));
         copy_tree(&fixture.join("base.im"), &path);
         for case in sequence.as_array().unwrap() {
             let mode = case["mode"].as_str().unwrap();
-            let (_, reply) = json_run(
-                workspace.path(),
-                "imhead",
-                json!({"imagename": path, "mode": mode, "hdkey": case["key"], "hdvalue": case["value"]}),
-            );
-            if case.get("error").is_some() {
-                assert!(
-                    matches!(
-                        reply,
-                        Some(TaskReply::Failed {
-                            kind: casa_contracts::TaskFailureKind::Execution,
-                            ..
-                        })
-                    ),
-                    "{case}: {reply:?}"
-                );
-            } else {
-                let Some(TaskReply::Succeeded { value, .. }) = reply else {
-                    panic!("{case}: {reply:?}");
-                };
-                assert_eq!(value.to_plain_json(), case["return"], "{case}");
-                if mode != "get" {
-                    let image = casa_images::PagedImage::<f32>::open(&path).unwrap();
-                    let history = image.history().unwrap();
-                    let tail = &history[history.len() - 3..];
-                    assert_eq!(tail[0], case["history"][0], "{case}");
-                    assert_eq!(
-                        tail[2],
-                        case["history"][2]
-                            .as_str()
-                            .unwrap()
-                            .replace("<IMAGE>", &path.display().to_string()),
-                        "{case}"
-                    );
-                }
-            }
+            let _ = check_recorded_edit(&path, mode, case["key"].as_str().unwrap(), case, index);
         }
     }
     let numeric = workspace.path().join("numeric.im");
@@ -1009,10 +772,7 @@ fn imhead_custom_string_keys_follow_casa_casing_and_history() {
 #[test]
 fn imhead_add_and_delete_string_fields_follow_casa() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_put");
-    let expected: Value =
-        serde_json::from_slice(&std::fs::read(fixture.join("add_del_expected.json")).unwrap())
-            .unwrap();
-    assert_eq!(expected["casa_version"], "6.7.6-14");
+    let expected = edit_oracle(&fixture, "add_del_expected.json");
     let workspace = tempfile::tempdir().unwrap();
     for (index, case) in expected["cases"].as_array().unwrap().iter().enumerate() {
         let path = workspace.path().join(format!("{index}.im"));
@@ -1023,40 +783,7 @@ fn imhead_add_and_delete_string_fields_follow_casa() {
             "imhead",
             json!({"imagename": path, "mode": "put", "hdkey": key, "hdvalue": case["initial"]}),
         );
-        let (_, reply) = json_run(
-            workspace.path(),
-            "imhead",
-            json!({"imagename": path, "mode": case["mode"], "hdkey": key, "hdvalue": case["value"]}),
-        );
-        if case.get("error").is_some() {
-            assert!(
-                matches!(reply, Some(TaskReply::Failed { .. })),
-                "{index}: {reply:?}"
-            );
-        } else {
-            assert!(
-                matches!(
-                    reply,
-                    Some(TaskReply::Succeeded {
-                        value: CasaValue::None,
-                        ..
-                    })
-                ),
-                "{index}: {reply:?}"
-            );
-            let image = casa_images::PagedImage::<f32>::open(&path).unwrap();
-            let history = image.history().unwrap();
-            let tail = &history[history.len() - 3..];
-            assert_eq!(tail[0], case["history"][0], "{index}");
-            assert_eq!(
-                tail[2],
-                case["history"][2]
-                    .as_str()
-                    .unwrap()
-                    .replace("<IMAGE>", &path.display().to_string()),
-                "{index}"
-            );
-        }
+        let _ = check_recorded_edit(&path, case["mode"].as_str().unwrap(), key, case, index);
         assert_eq!(
             returned(
                 workspace.path(),
@@ -1091,8 +818,7 @@ fn imhead_put_history_keeps_the_given_relative_image_path() {
 #[test]
 fn imhead_uses_casas_default_type_when_imageinfo_is_missing() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_put");
-    let expected: Value =
-        serde_json::from_slice(&std::fs::read(fixture.join("expected.json")).unwrap()).unwrap();
+    let expected = edit_oracle(&fixture, "expected.json");
     let workspace = tempfile::tempdir().unwrap();
     let path = workspace.path().join("missing.im");
     copy_tree(&fixture.join("without_imageinfo.im"), &path);
@@ -1292,48 +1018,14 @@ fn imhead_history_refuses_an_advertised_missing_logtable() {
 #[test]
 fn imhead_put_preserves_literal_strings_and_unrelated_beam_metadata() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_put");
-    let expected: Value =
-        serde_json::from_str(&std::fs::read_to_string(fixture.join("expected.json")).unwrap())
-            .unwrap();
-    assert_eq!(expected["casa_version"], "6.7.6-14");
+    let expected = edit_oracle(&fixture, "expected.json");
     let workspace = tempfile::tempdir().unwrap();
     for (index, case) in expected["cases"].as_array().unwrap().iter().enumerate() {
         let path = workspace.path().join(format!("case-{index}.im"));
         copy_tree(&fixture.join("base.im"), &path);
         let key = case["key"].as_str().unwrap();
         let value = case["value"].as_str().unwrap();
-        let (_, reply) = json_run(
-            workspace.path(),
-            "imhead",
-            json!({
-                "imagename": path, "mode": "put", "hdkey": key, "hdvalue": value
-            }),
-        );
-        if case.get("error").is_some() {
-            assert!(
-                matches!(reply, Some(TaskReply::Failed { .. })),
-                "{index}: {reply:?}"
-            );
-        } else {
-            let Some(TaskReply::Succeeded { value: result, .. }) = reply else {
-                panic!("{index}: {reply:?}")
-            };
-            assert_eq!(result, CasaValue::None, "{index}");
-            let image = casa_images::PagedImage::<f32>::open(&path).unwrap();
-            let history = image.history().unwrap();
-            let tail = &history[history.len() - 3..];
-            assert_eq!(tail[0], case["history"][0], "{index}: metadata history");
-            assert!(
-                tail[1].starts_with("version: casa-rs "),
-                "{index}: {}",
-                tail[1]
-            );
-            let command = case["history"][2]
-                .as_str()
-                .unwrap()
-                .replace("<IMAGE>", &path.display().to_string());
-            assert_eq!(tail[2], command, "{index}: task history");
-        }
+        let _ = check_recorded_edit(&path, "put", key, case, index);
         let actual = returned(
             workspace.path(),
             "imhead",

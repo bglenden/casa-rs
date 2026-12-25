@@ -82,9 +82,7 @@ fn check_image(path: &Path, case: &Value, index: usize) {
 #[test]
 fn tabular_spectral_unit_edits_and_casa_images_match() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_crpix");
-    let oracle: Value =
-        serde_json::from_slice(&std::fs::read(fixture.join("tabular_unit_expected.json")).unwrap())
-            .unwrap();
+    let oracle = edit_oracle(&fixture, "tabular_unit_expected.json");
     let cases = oracle["cases"].as_array().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let casa = workspace.path().join("casa.im");
@@ -106,9 +104,7 @@ fn tabular_spectral_unit_edits_and_casa_images_match() {
 #[test]
 fn tabular_spectral_coordinate_edits_match_casa() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_crpix");
-    let oracle: Value =
-        serde_json::from_slice(&std::fs::read(fixture.join("tabular_unit_expected.json")).unwrap())
-            .unwrap();
+    let oracle = edit_oracle(&fixture, "tabular_unit_expected.json");
     let workspace = tempfile::tempdir().unwrap();
     for (index, case) in oracle["edits"].as_array().unwrap().iter().enumerate() {
         let path = workspace.path().join(format!("tabular-edit-{index}.im"));
@@ -138,9 +134,7 @@ fn tabular_spectral_coordinate_edits_match_casa() {
 #[test]
 fn tabular_spectral_fits_export_uses_casas_conversion_frame() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_crpix");
-    let oracle: Value =
-        serde_json::from_slice(&std::fs::read(fixture.join("tabular_unit_expected.json")).unwrap())
-            .unwrap();
+    let oracle = edit_oracle(&fixture, "tabular_unit_expected.json");
     let workspace = tempfile::tempdir().unwrap();
     let path = workspace.path().join("conversion.im");
     copy_tree(&fixture.join("tabular_conversion.im"), &path);
@@ -165,9 +159,7 @@ fn tabular_spectral_fits_export_uses_casas_conversion_frame() {
 #[test]
 fn tabular_spectral_restore_matches_casa_for_nonunit_pixel_samples() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_crpix");
-    let oracle: Value =
-        serde_json::from_slice(&std::fs::read(fixture.join("tabular_unit_expected.json")).unwrap())
-            .unwrap();
+    let oracle = edit_oracle(&fixture, "tabular_unit_expected.json");
     let workspace = tempfile::tempdir().unwrap();
     for (index, case) in oracle["nonunit_cases"]
         .as_array()
@@ -184,10 +176,7 @@ fn tabular_spectral_restore_matches_casa_for_nonunit_pixel_samples() {
 #[test]
 fn generic_tabular_coordinate_edits_match_casa() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/imhead_crpix");
-    let oracle: Value = serde_json::from_slice(
-        &std::fs::read(fixture.join("generic_tabular_expected.json")).unwrap(),
-    )
-    .unwrap();
+    let oracle = edit_oracle(&fixture, "generic_tabular_expected.json");
     let workspace = tempfile::tempdir().unwrap();
     for (source, cases) in [
         ("generic_tabular.im", "cases"),

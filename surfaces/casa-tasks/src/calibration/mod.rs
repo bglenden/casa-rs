@@ -10,7 +10,7 @@ pub mod managed_output;
 mod mstransform;
 mod pccor;
 pub mod plotbandpass_statistics;
-pub mod plotms;
+pub(crate) mod plotms;
 pub mod single_dish;
 pub mod task_contract;
 

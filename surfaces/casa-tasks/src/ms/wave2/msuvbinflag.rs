@@ -4,17 +4,11 @@
 use casa_contracts::CasaValue;
 use casa_flagging::{MsUvBinFlagMethod, MsUvBinFlagOptions, msuvbinflag};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::contract::{MsWave2TaskResult, ms_wave2_front_end, ms_wave2_success};
+use super::contract::{MsWave2TaskResult, ms_wave2_success};
 
-/// The front end of the `msuvbinflag` binary.
-pub fn msuvbinflag_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    ms_wave2_front_end("msuvbinflag", &["msuvbinflag"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let binned_vis = task.input_path("binnedvis")?;
     let method_str = task.required_text("method")?;
     let method = match method_str.trim() {

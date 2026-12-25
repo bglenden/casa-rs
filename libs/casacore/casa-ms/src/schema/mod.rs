@@ -118,93 +118,75 @@ pub fn optional_columns(id: SubtableId) -> &'static [ColumnDef] {
 mod tests {
     use super::*;
     use crate::column_def::build_table_schema;
-    use std::collections::HashSet;
 
     #[test]
     fn all_subtable_schemas_build() {
-        let all_ids: Vec<SubtableId> = SubtableId::ALL_REQUIRED
-            .iter()
-            .chain(SubtableId::ALL_OPTIONAL.iter())
-            .copied()
-            .collect();
+        use SubtableId::*;
 
-        for id in &all_ids {
-            build_table_schema(required_columns(*id))
-                .unwrap_or_else(|e| panic!("{}: {e}", id.name()));
+        for &id in SubtableId::ALL_REQUIRED
+            .iter()
+            .chain(SubtableId::ALL_OPTIONAL)
+        {
+            let counts = match id {
+                Antenna => (8, 3),
+                DataDescription => (3, 1),
+                Feed => (12, 2),
+                Field => (9, 1),
+                FlagCmd => (8, 0),
+                History => (9, 0),
+                Observation => (9, 0),
+                Pointing => (9, 6),
+                Polarization => (4, 0),
+                Processor => (5, 1),
+                SpectralWindow => (14, 6),
+                State => (7, 0),
+                Doppler => (4, 0),
+                FreqOffset => (7, 0),
+                Source => (10, 6),
+                SysCal => (5, 20),
+                Weather => (3, 16),
+            };
+            let required = required_columns(id);
+            let optional = optional_columns(id);
+            assert_eq!((required.len(), optional.len()), counts, "{id}");
+            build_table_schema(required).unwrap_or_else(|e| panic!("{id}: {e}"));
+            build_table_schema(&[required, optional].concat())
+                .unwrap_or_else(|e| panic!("{id} with optional columns: {e}"));
+            let schema = required_subtable_schema(id).unwrap();
+            let names: Vec<_> = schema.columns().iter().map(ColumnSchema::name).collect();
+            assert_eq!(names, casacore_order::column_order(id), "{id}");
         }
     }
 
     #[test]
-    fn no_duplicate_column_names_within_subtables() {
-        let all_ids: Vec<SubtableId> = SubtableId::ALL_REQUIRED
-            .iter()
-            .chain(SubtableId::ALL_OPTIONAL.iter())
-            .copied()
-            .collect();
+    fn required_interop_columns_have_the_expected_types_and_units() {
+        use crate::column_def::ColumnKind::{FixedArray, Scalar, VariableArray};
+        use SubtableId::*;
+        use casa_core::PrimitiveType::{Float64, Int32};
 
-        for id in &all_ids {
-            let mut names = HashSet::new();
-            for col in required_columns(*id)
+        let vector = VariableArray { ndim: 1 };
+        let matrix = VariableArray { ndim: 2 };
+        let xyz = FixedArray { shape: &[3] };
+        for (id, name, ty, kind, unit) in [
+            (Antenna, "POSITION", Float64, xyz, "m"),
+            (Antenna, "DISH_DIAMETER", Float64, Scalar, "m"),
+            (SpectralWindow, "CHAN_FREQ", Float64, vector, "Hz"),
+            (SpectralWindow, "MEAS_FREQ_REF", Int32, Scalar, ""),
+            (Field, "PHASE_DIR", Float64, matrix, "rad"),
+            (Field, "DELAY_DIR", Float64, matrix, "rad"),
+            (Field, "REFERENCE_DIR", Float64, matrix, "rad"),
+            (Polarization, "CORR_TYPE", Int32, vector, ""),
+            (Polarization, "CORR_PRODUCT", Int32, matrix, ""),
+        ] {
+            let col = required_columns(id)
                 .iter()
-                .chain(optional_columns(*id).iter())
-            {
-                assert!(
-                    names.insert(col.name),
-                    "{}: duplicate column {}",
-                    id.name(),
-                    col.name
-                );
-            }
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("missing {id}.{name}"));
+            assert_eq!(
+                (col.data_type, col.column_kind, col.unit),
+                (ty, kind, unit),
+                "{id}.{name}"
+            );
         }
-    }
-
-    #[test]
-    fn column_names_match_expected() {
-        // Spot-check a few critical column names for C++ interop
-        assert!(
-            antenna::REQUIRED_COLUMNS
-                .iter()
-                .any(|c| c.name == "POSITION")
-        );
-        assert!(
-            antenna::REQUIRED_COLUMNS
-                .iter()
-                .any(|c| c.name == "DISH_DIAMETER")
-        );
-        assert!(
-            spectral_window::REQUIRED_COLUMNS
-                .iter()
-                .any(|c| c.name == "CHAN_FREQ")
-        );
-        assert!(
-            spectral_window::REQUIRED_COLUMNS
-                .iter()
-                .any(|c| c.name == "MEAS_FREQ_REF")
-        );
-        assert!(
-            field::REQUIRED_COLUMNS
-                .iter()
-                .any(|c| c.name == "PHASE_DIR")
-        );
-        assert!(
-            field::REQUIRED_COLUMNS
-                .iter()
-                .any(|c| c.name == "DELAY_DIR")
-        );
-        assert!(
-            field::REQUIRED_COLUMNS
-                .iter()
-                .any(|c| c.name == "REFERENCE_DIR")
-        );
-        assert!(
-            polarization::REQUIRED_COLUMNS
-                .iter()
-                .any(|c| c.name == "CORR_TYPE")
-        );
-        assert!(
-            polarization::REQUIRED_COLUMNS
-                .iter()
-                .any(|c| c.name == "CORR_PRODUCT")
-        );
     }
 }

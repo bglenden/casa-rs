@@ -3,7 +3,6 @@
 use casa_core::{RecordValue, quanta::Quantity};
 use casa_imageanalysis::analysis::{
     HistogramOptions, ImageCropOptions, ImagePadOptions, ImageRegridTarget, SmoothingKernel,
-    SubimageRegion,
 };
 use casa_imageanalysis::tool::add_axes::{AddDegAxesRequest, add_degenerate_axes};
 use casa_imageanalysis::tool::attachment::{AttachedImage, no_external_open, remove_file};
@@ -21,7 +20,7 @@ use casa_imageanalysis::tool::coords::default_record_for_shape;
 use casa_imageanalysis::tool::create::{
     FromShapeRequest, PixelArrayInput, create_from_array, create_from_shape,
 };
-use casa_imageanalysis::tool::imagecalc::image_calc;
+use casa_imageanalysis::tool::imagecalc::evaluate_image_calc_casa;
 use casa_imageanalysis::tool::lifecycle::ImageToolState;
 use casa_imageanalysis::tool::locking::{has_lock, lock_image, unlock_image};
 use casa_imageanalysis::tool::mask_expression::calc_mask;
@@ -44,7 +43,7 @@ use casa_imageanalysis::tool::subimage::{SubimageRequest, extract_subimage};
 use casa_imageanalysis::tool::summary::{SummaryOptions, summarize_image};
 use casa_imageanalysis::tool::transpose::{TransposeOrder, transpose_attached};
 use casa_images::{GaussianBeam, ImagePixelType};
-use ndarray::{ArrayD, IxDyn};
+use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 
 fn create_test_cube(
     dir: &std::path::Path,
@@ -485,16 +484,25 @@ fn pure_rust_image_tool_subimage_spatial_and_transforms() {
 #[test]
 fn pure_rust_image_tool_serialization_calc_concat_and_rename() {
     let dir = tempfile::tempdir().unwrap();
-    let (img_path, _data, mut state, attached) = create_test_cube(dir.path(), "base.im");
+    let (img_path, data, mut state, attached) = create_test_cube(dir.path(), "base.im");
 
-    // Conformance, serialization, adddegaxes, noise, set, imagecalc, concat, rename
     let coords_copy = attached.lock().coordinates().clone();
     let conf = check_conformance(&attached.lock(), &[8, 8, 1, 4], &coords_copy, "self").unwrap();
     assert!(conf.conforms);
 
+    let float_pixels = |image: &AttachedImage| {
+        assert_eq!(image.lock().kind(), ImagePixelType::Float32);
+        let ChunkData::Floats { shape, values } =
+            read_chunk_casa(image, &[], &[], &[], &[], false, false).unwrap()
+        else {
+            panic!("expected float chunk");
+        };
+        ArrayD::from_shape_vec(IxDyn(&shape).f(), values).unwrap()
+    };
     let rec = image_to_record(&attached).unwrap();
     let restored = image_from_record(&rec, "", true, &no_external_open).unwrap();
-    assert_eq!(restored.lock().shape(), &[8, 8, 1, 4]);
+    let source = data.mapv(f64::from);
+    assert_eq!(float_pixels(&restored), source);
 
     let shape2 = vec![4, 4];
     let (att2d, _) = create_from_shape(
@@ -532,13 +540,15 @@ fn pure_rust_image_tool_serialization_calc_concat_and_rename() {
     add_noise(&att2d, "normal", &[0.0, 0.1], &[1, 2], None, false, None).unwrap();
     set_pixels_and_mask(&att2d, Some("2.0"), -1, None, false, None).unwrap();
 
-    // imagecalc & concatenate
     let calc_expr = format!("'{}' * 2.0", img_path.display());
-    let (calc_att, _) = image_calc("", &calc_expr, true, "", false, &no_external_open).unwrap();
-    assert_eq!(calc_att.lock().shape(), &[8, 8, 1, 4]);
+    let calc =
+        evaluate_image_calc_casa("", &calc_expr, true, "", "float", false, &no_external_open)
+            .unwrap();
+    assert_eq!(float_pixels(&calc), &source * 2.0);
+    drop(calc);
 
     let img_b = dir.path().join("base_b.im");
-    let (_, _) = create_from_array(
+    create_from_array(
         img_b.to_str().unwrap(),
         PixelArrayInput::Float(ArrayD::ones(IxDyn(&[8, 8, 1, 4]))),
         None,
@@ -550,43 +560,36 @@ fn pure_rust_image_tool_serialization_calc_concat_and_rename() {
     )
     .unwrap();
 
-    let (concat_paged, _) = concatenate_casa_images(
-        "",
-        "",
-        &[img_path.clone(), img_b.clone()],
-        "['base.im', 'base_b.im']",
-        3,
-        true,
-        false,
-        true,
-        false,
-        "paged",
-        false,
-        &no_external_open,
+    let paths = [img_path.clone(), img_b];
+    let concat = |output: &str, tempclose, mode: &str| {
+        concatenate_casa_images(
+            output,
+            output,
+            &paths,
+            "['base.im', 'base_b.im']",
+            3,
+            true,
+            tempclose,
+            true,
+            false,
+            mode,
+            false,
+            &no_external_open,
+        )
+        .unwrap()
+        .0
+    };
+    let joined = ndarray::concatenate(
+        ndarray::Axis(3),
+        &[source.view(), ArrayD::ones(source.raw_dim()).view()],
     )
     .unwrap();
-    assert_eq!(concat_paged.lock().shape(), &[8, 8, 1, 8]);
-
+    let concat_paged = concat("", false, "paged");
+    assert_eq!(float_pixels(&concat_paged), joined);
     let concat_virt_path = dir.path().join("joined.imgconcat");
-    let concat_virt_str = concat_virt_path.to_str().unwrap();
-    let (concat_virt, _) = concatenate_casa_images(
-        concat_virt_str,
-        concat_virt_str,
-        &[img_path.clone(), img_b],
-        "['base.im', 'base_b.im']",
-        3,
-        true,
-        true,
-        true,
-        false,
-        "nomovevirtual",
-        false,
-        &no_external_open,
-    )
-    .unwrap();
-    assert_eq!(concat_virt.lock().shape(), &[8, 8, 1, 8]);
+    let concat_virt = concat(concat_virt_path.to_str().unwrap(), true, "nomovevirtual");
+    assert_eq!(float_pixels(&concat_virt), joined);
 
-    // Rename & done
     unlock_image(&attached).unwrap();
     drop(attached);
     let renamed = dir.path().join("renamed.im");
@@ -595,7 +598,6 @@ fn pure_rust_image_tool_serialization_calc_concat_and_rename() {
         .unwrap();
     assert!(renamed.join("table.dat").is_file());
     assert!(!img_path.exists());
-    let _ = SubimageRegion::Text("");
     state.done(true, true, &no_external_open).unwrap();
     assert!(!renamed.exists());
 }

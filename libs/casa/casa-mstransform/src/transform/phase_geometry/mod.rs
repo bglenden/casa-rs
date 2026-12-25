@@ -24,7 +24,10 @@ use casa_ms::{
 use casa_tables::{RequiredScalarColumnValues, Table, TableOptions};
 use ndarray::{ArrayD, Ix2, IxDyn, s};
 
-use super::{MsTransformError, data_description_spw_map, scalar_i32};
+use super::{
+    MsTransformError, as_ms_err, data_description_spw_map, read_array_cells, read_i32_col,
+    table_error, write_err,
+};
 
 pub mod fixvis;
 pub mod phaseshift;
@@ -248,7 +251,7 @@ pub(super) fn apply_phase_shift_with_ms(
                 &mut ms,
                 plan,
                 None,
-                |reason| MsError::InvalidInput(reason.to_string()),
+                as_ms_err,
                 |session, ms| {
                     mutate_shift_batches(
                         session,
@@ -392,8 +395,7 @@ fn mutate_shift_batches(
                 }
             };
             uvw_cells[slot] = ArrayValue::Float64(
-                ArrayD::from_shape_vec(IxDyn(&[3]), new_uvw.to_vec())
-                    .map_err(|e| MsError::InvalidInput(e.to_string()))?,
+                ArrayD::from_shape_vec(IxDyn(&[3]), new_uvw.to_vec()).map_err(as_ms_err)?,
             );
 
             if factor_scale != 0.0 && !freqs.is_empty() {
@@ -755,7 +757,7 @@ fn shift_visibility_cell(
             let mut view = arr
                 .view_mut()
                 .into_dimensionality::<Ix2>()
-                .map_err(|e| MsError::InvalidInput(e.to_string()))?;
+                .map_err(as_ms_err)?;
             let n_chan = view.ncols();
             if freqs_hz.len() != n_chan {
                 return Err(MsError::InvalidInput(format!(
@@ -777,7 +779,7 @@ fn shift_visibility_cell(
             let mut view = arr
                 .view_mut()
                 .into_dimensionality::<Ix2>()
-                .map_err(|e| MsError::InvalidInput(e.to_string()))?;
+                .map_err(as_ms_err)?;
             let n_chan = view.ncols();
             if freqs_hz.len() != n_chan {
                 return Err(MsError::InvalidInput(format!(
@@ -871,20 +873,6 @@ fn extract_int_array(value: Option<&Value>) -> Result<Vec<i32>, MsTransformError
     }
 }
 
-fn read_i32_col(table: &Table, name: &str, path: &Path) -> Result<Vec<i32>, MsTransformError> {
-    table
-        .column_accessor(name)
-        .and_then(|col| col.scalar_cells_owned())
-        .map_err(|source| MsTransformError::MutateMeasurementSet {
-            path: path.display().to_string(),
-            source: Box::new(source),
-        })?
-        .into_iter()
-        .enumerate()
-        .map(|(row, value)| scalar_i32(value.as_ref(), name, row))
-        .collect()
-}
-
 fn phase_epochs(
     table: &Table,
     path: &Path,
@@ -894,10 +882,7 @@ fn phase_epochs(
 ) -> Result<Vec<f64>, MsTransformError> {
     let mut columns = table
         .required_scalar_columns_owned(&["OBSERVATION_ID", "ARRAY_ID", "SCAN_NUMBER", "STATE_ID"])
-        .map_err(|source| MsTransformError::MutateMeasurementSet {
-            path: path.display().to_string(),
-            source: Box::new(source),
-        })?;
+        .map_err(|source| table_error(path, source))?;
     let mut take = |name: &str| match columns.remove(name) {
         Some(RequiredScalarColumnValues::Int32(values)) => Ok(values),
         _ => Err(MsTransformError::Spectrum(format!(
@@ -943,10 +928,7 @@ struct ShiftRowKeys {
 fn read_shift_row_keys(table: &Table, path: &Path) -> Result<ShiftRowKeys, MsTransformError> {
     let mut values = table
         .required_scalar_columns_owned(&["FIELD_ID", "TIME", "DATA_DESC_ID"])
-        .map_err(|source| MsTransformError::MutateMeasurementSet {
-            path: path.display().to_string(),
-            source: Box::new(source),
-        })?;
+        .map_err(|source| table_error(path, source))?;
     let fields = match values.remove("FIELD_ID") {
         Some(RequiredScalarColumnValues::Int32(v)) => v,
         _ => {
@@ -976,40 +958,6 @@ fn read_shift_row_keys(table: &Table, path: &Path) -> Result<ShiftRowKeys, MsTra
         times,
         ddids,
     })
-}
-
-fn read_array_cells(
-    table: &Table,
-    name: &str,
-    rows: &[usize],
-    path: &Path,
-) -> Result<Vec<ArrayValue>, MsTransformError> {
-    table
-        .column_accessor(name)
-        .and_then(|col| col.array_cells_owned_uncached(rows))
-        .map_err(|source| MsTransformError::MutateMeasurementSet {
-            path: path.display().to_string(),
-            source: Box::new(source),
-        })?
-        .into_iter()
-        .enumerate()
-        .map(|(slot, value)| {
-            value.ok_or_else(|| {
-                MsTransformError::Spectrum(format!("missing {name} array at row {}", rows[slot]))
-            })
-        })
-        .collect()
-}
-
-fn write_err(path: &Path, error: impl std::fmt::Display) -> MsTransformError {
-    MsTransformError::WriteMeasurementSet {
-        path: path.display().to_string(),
-        reason: error.to_string(),
-    }
-}
-
-fn as_ms_err(error: impl std::fmt::Display) -> MsError {
-    MsError::InvalidInput(error.to_string())
 }
 
 #[test]

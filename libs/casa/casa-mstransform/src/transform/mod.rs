@@ -652,6 +652,55 @@ fn materialize_transform(
     result
 }
 
+fn read_i32_col(table: &Table, name: &str, path: &Path) -> Result<Vec<i32>, MsTransformError> {
+    table
+        .column_accessor(name)
+        .and_then(|col| col.scalar_cells_owned())
+        .map_err(|source| table_error(path, source))?
+        .into_iter()
+        .enumerate()
+        .map(|(row, value)| scalar_i32(value.as_ref(), name, row))
+        .collect()
+}
+
+fn read_array_cells(
+    table: &Table,
+    name: &str,
+    rows: &[usize],
+    path: &Path,
+) -> Result<Vec<ArrayValue>, MsTransformError> {
+    table
+        .column_accessor(name)
+        .and_then(|col| col.array_cells_owned_uncached(rows))
+        .map_err(|source| table_error(path, source))?
+        .into_iter()
+        .enumerate()
+        .map(|(slot, value)| {
+            value.ok_or_else(|| {
+                MsTransformError::Spectrum(format!("missing {name} array at row {}", rows[slot]))
+            })
+        })
+        .collect()
+}
+
+fn write_err(path: &Path, error: impl std::fmt::Display) -> MsTransformError {
+    MsTransformError::WriteMeasurementSet {
+        path: path.display().to_string(),
+        reason: error.to_string(),
+    }
+}
+
+fn as_ms_err(error: impl std::fmt::Display) -> MsError {
+    MsError::InvalidInput(error.to_string())
+}
+
+fn table_error(path: &Path, source: TableError) -> MsTransformError {
+    MsTransformError::MutateMeasurementSet {
+        path: path.display().to_string(),
+        source: Box::new(source),
+    }
+}
+
 fn output_error(output: &Path, error: impl ToString) -> MsTransformError {
     MsTransformError::PrepareOutput {
         path: output.display().to_string(),

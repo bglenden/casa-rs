@@ -5,7 +5,7 @@
 #include <casacore/tables/DataMan/TiledShapeStMan.h>
 #include <casacore/tables/DataMan/TiledCellStMan.h>
 
-using casacore_shim::make_error;
+using casacore_shim::run_fixture;
 
 namespace {
 
@@ -384,107 +384,43 @@ void verify_tiled_column_3d_array_impl(const std::string& path) {
 extern "C" {
 
 int32_t cpp_table_write_tiled_column_stman(const char* path, char** out_error) {
-    try {
-        write_tiled_column_stman_impl(path);
-        return 0;
-    } catch (const std::exception& e) {
-        *out_error = make_error(e.what());
-        return -1;
-    } catch (...) {
-        *out_error = make_error("unknown exception in write_tiled_column_stman");
-        return -1;
-    }
+    return run_fixture(path, out_error, write_tiled_column_stman_impl,
+                       "unknown exception in write_tiled_column_stman");
 }
 
 int32_t cpp_table_verify_tiled_column_stman(const char* path, char** out_error) {
-    try {
-        verify_tiled_column_stman_impl(path);
-        return 0;
-    } catch (const std::exception& e) {
-        *out_error = make_error(e.what());
-        return -1;
-    } catch (...) {
-        *out_error = make_error("unknown exception in verify_tiled_column_stman");
-        return -1;
-    }
+    return run_fixture(path, out_error, verify_tiled_column_stman_impl,
+                       "unknown exception in verify_tiled_column_stman");
 }
 
 int32_t cpp_table_write_tiled_shape_stman(const char* path, char** out_error) {
-    try {
-        write_tiled_shape_stman_impl(path);
-        return 0;
-    } catch (const std::exception& e) {
-        *out_error = make_error(e.what());
-        return -1;
-    } catch (...) {
-        *out_error = make_error("unknown exception in write_tiled_shape_stman");
-        return -1;
-    }
+    return run_fixture(path, out_error, write_tiled_shape_stman_impl,
+                       "unknown exception in write_tiled_shape_stman");
 }
 
 int32_t cpp_table_verify_tiled_shape_stman(const char* path, char** out_error) {
-    try {
-        verify_tiled_shape_stman_impl(path);
-        return 0;
-    } catch (const std::exception& e) {
-        *out_error = make_error(e.what());
-        return -1;
-    } catch (...) {
-        *out_error = make_error("unknown exception in verify_tiled_shape_stman");
-        return -1;
-    }
+    return run_fixture(path, out_error, verify_tiled_shape_stman_impl,
+                       "unknown exception in verify_tiled_shape_stman");
 }
 
 int32_t cpp_table_write_tiled_cell_stman(const char* path, char** out_error) {
-    try {
-        write_tiled_cell_stman_impl(path);
-        return 0;
-    } catch (const std::exception& e) {
-        *out_error = make_error(e.what());
-        return -1;
-    } catch (...) {
-        *out_error = make_error("unknown exception in write_tiled_cell_stman");
-        return -1;
-    }
+    return run_fixture(path, out_error, write_tiled_cell_stman_impl,
+                       "unknown exception in write_tiled_cell_stman");
 }
 
 int32_t cpp_table_verify_tiled_cell_stman(const char* path, char** out_error) {
-    try {
-        verify_tiled_cell_stman_impl(path);
-        return 0;
-    } catch (const std::exception& e) {
-        *out_error = make_error(e.what());
-        return -1;
-    } catch (...) {
-        *out_error = make_error("unknown exception in verify_tiled_cell_stman");
-        return -1;
-    }
+    return run_fixture(path, out_error, verify_tiled_cell_stman_impl,
+                       "unknown exception in verify_tiled_cell_stman");
 }
 
 int32_t cpp_table_write_tiled_column_3d_array(const char* path, char** out_error) {
-    try {
-        write_tiled_column_3d_array_impl(path);
-        return 0;
-    } catch (const std::exception& e) {
-        *out_error = make_error(e.what());
-        return -1;
-    } catch (...) {
-        *out_error = make_error("unknown exception in write_tiled_column_3d_array");
-        return -1;
-    }
+    return run_fixture(path, out_error, write_tiled_column_3d_array_impl,
+                       "unknown exception in write_tiled_column_3d_array");
 }
 
 int32_t cpp_table_verify_tiled_column_3d_array(const char* path, char** out_error) {
-    try {
-        verify_tiled_column_3d_array_impl(path);
-        return 0;
-    } catch (const std::exception& e) {
-        *out_error = make_error(e.what());
-        return -1;
-    } catch (...) {
-        *out_error = make_error("unknown exception in verify_tiled_column_3d_array");
-        return -1;
-    }
+    return run_fixture(path, out_error, verify_tiled_column_3d_array_impl,
+                       "unknown exception in verify_tiled_column_3d_array");
 }
 
 } // extern "C"

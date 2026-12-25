@@ -330,17 +330,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn coordinate_type_display() {
-        assert_eq!(CoordinateType::Linear.to_string(), "Linear");
-        assert_eq!(CoordinateType::Direction.to_string(), "Direction");
-        assert_eq!(CoordinateType::Spectral.to_string(), "Spectral");
-        assert_eq!(CoordinateType::Stokes.to_string(), "Stokes");
-        assert_eq!(CoordinateType::Tabular.to_string(), "Tabular");
-    }
-
-    #[test]
-    fn coordinate_type_equality() {
-        assert_eq!(CoordinateType::Linear, CoordinateType::Linear);
-        assert_ne!(CoordinateType::Linear, CoordinateType::Direction);
+    fn coordinate_type_display_and_record_prefix() {
+        for (kind, display, prefix) in [
+            (CoordinateType::Linear, "Linear", "linear"),
+            (CoordinateType::Direction, "Direction", "direction"),
+            (CoordinateType::Spectral, "Spectral", "spectral"),
+            (CoordinateType::Stokes, "Stokes", "stokes"),
+            (CoordinateType::Tabular, "Tabular", "tabular"),
+            (CoordinateType::Quality, "Quality", "quality"),
+            (CoordinateType::System, "System", "coordsys"),
+        ] {
+            assert_eq!(kind.to_string(), display, "{kind:?}");
+            assert_eq!(kind.record_prefix(), prefix, "{kind:?}");
+        }
     }
 }

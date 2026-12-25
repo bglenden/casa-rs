@@ -6,13 +6,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use casa_core::{RecordValue, Value};
-use casa_tables::{Table, TableError, TableInfo, TableOptions};
+use casa_tables::{Table, TableInfo, TableOptions};
 
 use super::subtable_copy::{attached_subtable_name, copy_dir_recursive};
 use super::time_work::METADATA_ROWS;
 use super::{
     MsTransformError, MsTransformReport, MsTransformRequest, MsTransformTaskOptions, RowGrammar,
-    TimeWork, scalar_f64, scalar_i32, transform_product,
+    TimeWork, scalar_f64, scalar_i32, table_error, transform_product, write_err,
 };
 use casa_ms::SubtableId;
 use casa_ms::selection::syntax::parse_numeric_row_id_ranges;
@@ -264,10 +264,10 @@ fn install_shared_subtable(
         if !destination.exists() {
             continue;
         }
-        fs::remove_dir_all(&destination).map_err(|error| write_error(&destination, error))?;
+        fs::remove_dir_all(&destination).map_err(|error| write_err(&destination, error))?;
         if copy_to_members {
             copy_dir_recursive(&source, &destination)
-                .map_err(|error| write_error(&destination, error))?;
+                .map_err(|error| write_err(&destination, error))?;
         } else {
             link_directory(&member_link, &destination)?;
         }
@@ -280,7 +280,7 @@ fn link_directory(target: &Path, destination: &Path) -> Result<(), MsTransformEr
     let result = std::os::unix::fs::symlink(target, destination);
     #[cfg(windows)]
     let result = std::os::windows::fs::symlink_dir(target, destination);
-    result.map_err(|error| write_error(destination, error))
+    result.map_err(|error| write_err(destination, error))
 }
 
 fn accumulate(report: &mut Option<MsTransformReport>, mut next: MsTransformReport) {
@@ -310,18 +310,4 @@ fn accumulate(report: &mut Option<MsTransformReport>, mut next: MsTransformRepor
     total.producer_seconds += part.producer_seconds;
     total.queue_wait_seconds += part.queue_wait_seconds;
     total.finalize_seconds += part.finalize_seconds;
-}
-
-fn table_error(path: &Path, source: TableError) -> MsTransformError {
-    MsTransformError::MutateMeasurementSet {
-        path: path.display().to_string(),
-        source: Box::new(source),
-    }
-}
-
-fn write_error(path: &Path, error: std::io::Error) -> MsTransformError {
-    MsTransformError::WriteMeasurementSet {
-        path: path.display().to_string(),
-        reason: error.to_string(),
-    }
 }

@@ -3,15 +3,4 @@
 //!
 //! Cf. C++ `MSProcessorColumns`.
 
-use crate::schema::{self, SubtableId};
-
-crate::subtables::define_generic_subtable!(
-    read = MsProcessor,
-    write = MsProcessorMut,
-    id = SubtableId::Processor,
-    required = schema::processor::REQUIRED_COLUMNS,
-    optional = schema::processor::OPTIONAL_COLUMNS,
-    table_name = "PROCESSOR",
-    read_doc = "Read-only typed wrapper for the PROCESSOR subtable.",
-    write_doc = "Mutable typed wrapper for the PROCESSOR subtable."
-);
+crate::subtables::define_generic_subtable!(MsProcessor, MsProcessorMut, Processor);

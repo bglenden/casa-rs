@@ -225,6 +225,16 @@ pub(super) struct LinearFit {
     pub(super) failure: &'static str,
 }
 
+impl FitScratch {
+    fn start_fit(&mut self, included: &[bool], channels: usize, max_fits: usize) {
+        if max_fits != 1 {
+            self.included.clear();
+            self.included.extend_from_slice(included);
+            self.residuals.resize(channels, 0.0);
+        }
+    }
+}
+
 impl LinearFit {
     pub(super) fn prepare(&self, included: &[bool]) -> Option<PreparedDesign> {
         if self.terms == 0 || included.len() < self.channels {
@@ -279,82 +289,13 @@ impl LinearFit {
         clip_sigma: f64,
         max_fits: usize,
         need_rms: bool,
-        mut first_design: Option<&mut Option<PreparedDesign>>,
-        scratch: &mut FitScratch,
-    ) -> Result<Option<(f32, bool)>, String> {
-        if max_fits == 1 {
-            return self.solve_single_pass_in_place(
-                spectrum,
-                included,
-                need_rms,
-                first_design,
-                scratch,
-            );
-        }
-        scratch.included.clear();
-        scratch.included.extend_from_slice(included);
-        scratch.residuals.resize(self.channels, 0.0);
-        for iteration in 0..max_fits {
-            let mut uncached = None;
-            let design_slot = first_design.take().unwrap_or(&mut uncached);
-            if design_slot.is_none() {
-                let Some(finite) = count_and_check_finite(spectrum, &scratch.included, self.terms)
-                else {
-                    return if iteration == 0 {
-                        Ok(None)
-                    } else {
-                        Err(self.failure.into())
-                    };
-                };
-                if !finite {
-                    return Err(self.failure.into());
-                }
-                *design_slot = self.prepare(&scratch.included);
-            }
-            let Some(design) = design_slot.as_ref() else {
-                return Err(self.failure.into());
-            };
-            if !design.solve(
-                spectrum,
-                &self.basis,
-                self.channels,
-                &mut scratch.coefficients,
-                &mut scratch.rhs,
-                &mut scratch.observed,
-            ) {
-                return Err(self.failure.into());
-            }
-            self.subtract_into(spectrum, &scratch.coefficients, &mut scratch.residuals);
-            let is_last = iteration + 1 >= max_fits;
-            let (mean, rms) = if !is_last || need_rms {
-                residual_stats(&scratch.residuals, design.runs(), design.count())
-            } else {
-                (0.0, 0.0)
-            };
-            if !is_last
-                && self.clip(
-                    &scratch.residuals,
-                    &mut scratch.included,
-                    mean,
-                    clip_sigma * rms,
-                )
-            {
-                continue;
-            }
-            spectrum.copy_from_slice(&scratch.residuals);
-            return Ok(Some((rms as f32, true)));
-        }
-        Err(self.failure.into())
-    }
-
-    fn solve_single_pass_in_place(
-        &self,
-        spectrum: &mut [f32],
-        included: &[bool],
-        need_rms: bool,
         first_design: Option<&mut Option<PreparedDesign>>,
         scratch: &mut FitScratch,
     ) -> Result<Option<(f32, bool)>, String> {
+        scratch.start_fit(included, self.channels, max_fits);
+        if max_fits == 0 {
+            return Err(self.failure.into());
+        }
         let mut uncached = None;
         let design_slot = first_design.unwrap_or(&mut uncached);
         if design_slot.is_none() {
@@ -369,23 +310,7 @@ impl LinearFit {
         let Some(design) = design_slot.as_ref() else {
             return Err(self.failure.into());
         };
-        if !design.solve(
-            spectrum,
-            &self.basis,
-            self.channels,
-            &mut scratch.coefficients,
-            &mut scratch.rhs,
-            &mut scratch.observed,
-        ) {
-            return Err(self.failure.into());
-        }
-        self.subtract_in_place(spectrum, &scratch.coefficients);
-        let rms = if need_rms {
-            residual_stats(spectrum, design.runs(), design.count()).1 as f32
-        } else {
-            0.0
-        };
-        Ok(Some((rms, false)))
+        self.solve_prepared(spectrum, clip_sigma, max_fits, need_rms, design, scratch)
     }
 
     /// Solve and subtract using an immutable shared design for iteration 0.
@@ -403,28 +328,26 @@ impl LinearFit {
         shared_design: &PreparedDesign,
         scratch: &mut FitScratch,
     ) -> Result<Option<(f32, bool)>, String> {
-        if max_fits == 1 {
-            if !shared_design.solve(
-                spectrum,
-                &self.basis,
-                self.channels,
-                &mut scratch.coefficients,
-                &mut scratch.rhs,
-                &mut scratch.observed,
-            ) {
-                return Err(self.failure.into());
-            }
-            self.subtract_in_place(spectrum, &scratch.coefficients);
-            let rms = if need_rms {
-                residual_stats(spectrum, shared_design.runs(), shared_design.count()).1 as f32
-            } else {
-                0.0
-            };
-            return Ok(Some((rms, false)));
-        }
-        scratch.included.clear();
-        scratch.included.extend_from_slice(included);
-        scratch.residuals.resize(self.channels, 0.0);
+        scratch.start_fit(included, self.channels, max_fits);
+        self.solve_prepared(
+            spectrum,
+            clip_sigma,
+            max_fits,
+            need_rms,
+            shared_design,
+            scratch,
+        )
+    }
+
+    fn solve_prepared(
+        &self,
+        spectrum: &mut [f32],
+        clip_sigma: f64,
+        max_fits: usize,
+        need_rms: bool,
+        shared_design: &PreparedDesign,
+        scratch: &mut FitScratch,
+    ) -> Result<Option<(f32, bool)>, String> {
         for iteration in 0..max_fits {
             let uncached;
             let design = if iteration == 0 {
@@ -452,6 +375,15 @@ impl LinearFit {
                 &mut scratch.observed,
             ) {
                 return Err(self.failure.into());
+            }
+            if max_fits == 1 {
+                self.subtract_in_place(spectrum, &scratch.coefficients);
+                let rms = if need_rms {
+                    residual_stats(spectrum, design.runs(), design.count()).1 as f32
+                } else {
+                    0.0
+                };
+                return Ok(Some((rms, false)));
             }
             self.subtract_into(spectrum, &scratch.coefficients, &mut scratch.residuals);
             let is_last = iteration + 1 >= max_fits;

@@ -3,27 +3,12 @@
 
 import hashlib
 import json
-from pathlib import Path
 import shutil
-import sys
-import tarfile
 
 import pytest
 
 from casars import tools
-
-
-TRIAL = (
-    Path(__file__).resolve().parents[4]
-    / "libs/casacore/casa-ms/tests/fixtures/ms_trial"
-)
-
-
-def unpack(directory, name):
-    with tarfile.open(TRIAL / f"{name}.tgz") as archive:
-        options = {"filter": "data"} if sys.version_info >= (3, 12) else {}
-        archive.extractall(directory, **options)
-    return directory / name
+from _ms_fixtures import trial_store
 
 
 def tree_digests(root):
@@ -49,8 +34,8 @@ def verify_trial_summary(record, scan_id, state_id):
 
 
 def test_ms_summary_lifecycle_and_typed_msv4_refusals(tmp_path):
-    native = unpack(tmp_path, "ms_trial.ms")
-    store = unpack(tmp_path, "ms_trial.ps.zarr")
+    native = trial_store(tmp_path, "ms_trial.ms")
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
     persisted = tree_digests(store)
     ms = tools.ms()
     assert ms.name() == "none" and not ms.iswritable()
@@ -113,7 +98,7 @@ def change_scan_name(store, number):
 
 
 def test_ms_summary_refuses_replacement_until_reopened(tmp_path):
-    original = unpack(tmp_path, "ms_trial.ps.zarr")
+    original = trial_store(tmp_path, "ms_trial.ps.zarr")
     next_store = tmp_path / "next.ps.zarr"
     shutil.copytree(original, next_store)
     change_scan_name(next_store, 9)
@@ -143,7 +128,7 @@ def test_ms_summary_refuses_replacement_until_reopened(tmp_path):
 
 
 def test_ms_metadata_keeps_the_original_msv4_attachment_after_parent_rebind(tmp_path):
-    original = unpack(tmp_path, "ms_trial.ps.zarr")
+    original = trial_store(tmp_path, "ms_trial.ps.zarr")
     second = tmp_path / "second.ps.zarr"
     shutil.copytree(original, second)
     change_scan_name(second, 9)
@@ -172,7 +157,7 @@ def test_ms_metadata_keeps_the_original_msv4_attachment_after_parent_rebind(tmp_
 
 
 def test_ms_metadata_refuses_a_retargeted_msv4_alias_until_parent_reopens(tmp_path):
-    original = unpack(tmp_path, "ms_trial.ps.zarr")
+    original = trial_store(tmp_path, "ms_trial.ps.zarr")
     replacement = tmp_path / "replacement.ps.zarr"
     shutil.copytree(original, replacement)
     change_scan_name(replacement, 9)
@@ -198,7 +183,7 @@ def test_ms_metadata_refuses_a_retargeted_msv4_alias_until_parent_reopens(tmp_pa
 
 
 def test_ms_summary_reads_nested_coords_and_weights_together(tmp_path):
-    store = unpack(tmp_path, "ms_trial.ps.zarr")
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
     ms = tools.ms()
     assert ms.open(str(store))
     verify_trial_summary(ms.summary(), 1, -1)
@@ -224,8 +209,8 @@ def test_ms_summary_reads_nested_coords_and_weights_together(tmp_path):
 
 
 def test_ms_empty_history_calls_follow_attachment_format(tmp_path):
-    native = unpack(tmp_path, "ms_trial.ms")
-    store = unpack(tmp_path, "ms_trial.ps.zarr")
+    native = trial_store(tmp_path, "ms_trial.ms")
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
     persisted = tree_digests(store)
     ms = tools.ms()
     assert ms.writehistory() is False
@@ -245,7 +230,7 @@ def test_ms_empty_history_calls_follow_attachment_format(tmp_path):
 
 
 def test_ms_summary_refuses_colliding_scans_from_two_sessions(tmp_path):
-    store = unpack(tmp_path, "ms_trial.ps.zarr")
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
     source, = store.glob("*/WEIGHT")
     second = store / "second_session"
     shutil.copytree(source.parent, second)

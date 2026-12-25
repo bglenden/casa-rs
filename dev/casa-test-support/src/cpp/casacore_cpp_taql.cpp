@@ -29,7 +29,7 @@ std::once_flag g_meas_udf_register_once;
 // ── Simple fixture (50 rows) ──
 // Schema: id(Int32), name(String), ra(Double), dec(Double), flux(Double),
 //         category(String), flag(Bool), bigid(Int64), vis(DComplex)
-// Must match Rust build_simple_fixture() exactly.
+// Must match Rust build_simple_fixture_n(50) exactly.
 void write_simple_fixture_impl(const std::string& path) {
     TableDesc td("SimpleFixture", TableDesc::Scratch);
     td.addColumn(ScalarColumnDesc<Int>("id"));

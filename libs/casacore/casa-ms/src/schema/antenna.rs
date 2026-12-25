@@ -3,137 +3,49 @@
 //!
 //! Cf. C++ `MSAntennaEnums.h`.
 
-use casa_core::PrimitiveType;
+use casa_core::PrimitiveType::{Bool, Float64, Int32, String};
 use casa_measures::table_measures::MeasureType;
 
-use crate::column_def::{ColumnDef, ColumnKind};
+use crate::column_def::ColumnDef;
 
 /// Required columns of the ANTENNA subtable (8 columns).
 pub const REQUIRED_COLUMNS: &[ColumnDef] = &[
-    ColumnDef {
-        name: "DISH_DIAMETER",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "m",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Physical diameter of dish",
-    },
-    ColumnDef {
-        name: "FLAG_ROW",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Flag for this row",
-    },
-    ColumnDef {
-        name: "MOUNT",
-        data_type: PrimitiveType::String,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Mount type e.g. alt-az, equatorial, etc.",
-    },
-    ColumnDef {
-        name: "NAME",
-        data_type: PrimitiveType::String,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Antenna name, e.g. VLA22, CA03",
-    },
-    ColumnDef {
-        name: "OFFSET",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::FixedArray { shape: &[3] },
-        unit: "m",
-        measure_type: Some(MeasureType::Position),
-        measure_ref: "ITRF",
-        comment: "Axes offset of mount to FEED REFERENCE point",
-    },
-    ColumnDef {
-        name: "POSITION",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::FixedArray { shape: &[3] },
-        unit: "m",
-        measure_type: Some(MeasureType::Position),
-        measure_ref: "ITRF",
-        comment: "Antenna X,Y,Z phase reference position",
-    },
-    ColumnDef {
-        name: "STATION",
-        data_type: PrimitiveType::String,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Station (antenna pad) name",
-    },
-    ColumnDef {
-        name: "TYPE",
-        data_type: PrimitiveType::String,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Antenna type (e.g. GROUND-BASED)",
-    },
+    ColumnDef::scalar("DISH_DIAMETER", Float64, "Physical diameter of dish").with_unit("m"),
+    ColumnDef::scalar("FLAG_ROW", Bool, "Flag for this row"),
+    ColumnDef::scalar("MOUNT", String, "Mount type e.g. alt-az, equatorial, etc."),
+    ColumnDef::scalar("NAME", String, "Antenna name, e.g. VLA22, CA03"),
+    ColumnDef::fixed(
+        "OFFSET",
+        Float64,
+        &[3],
+        "Axes offset of mount to FEED REFERENCE point",
+    )
+    .with_unit("m")
+    .with_measure(Some(MeasureType::Position), "ITRF"),
+    ColumnDef::fixed(
+        "POSITION",
+        Float64,
+        &[3],
+        "Antenna X,Y,Z phase reference position",
+    )
+    .with_unit("m")
+    .with_measure(Some(MeasureType::Position), "ITRF"),
+    ColumnDef::scalar("STATION", String, "Station (antenna pad) name"),
+    ColumnDef::scalar("TYPE", String, "Antenna type (e.g. GROUND-BASED)"),
 ];
 
 /// Optional columns of the ANTENNA subtable.
 pub const OPTIONAL_COLUMNS: &[ColumnDef] = &[
-    ColumnDef {
-        name: "MEAN_ORBIT",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::FixedArray { shape: &[6] },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Mean Keplerian orbital elements",
-    },
-    ColumnDef {
-        name: "ORBIT_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Index into optional ORBIT table",
-    },
-    ColumnDef {
-        name: "PHASED_ARRAY_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Index into optional PHASED_ARRAY table",
-    },
+    ColumnDef::fixed(
+        "MEAN_ORBIT",
+        Float64,
+        &[6],
+        "Mean Keplerian orbital elements",
+    ),
+    ColumnDef::scalar("ORBIT_ID", Int32, "Index into optional ORBIT table"),
+    ColumnDef::scalar(
+        "PHASED_ARRAY_ID",
+        Int32,
+        "Index into optional PHASED_ARRAY table",
+    ),
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::column_def::build_table_schema;
-    use std::collections::HashSet;
-
-    #[test]
-    fn required_column_count() {
-        assert_eq!(REQUIRED_COLUMNS.len(), 8);
-    }
-
-    #[test]
-    fn no_duplicate_names() {
-        let names: HashSet<&str> = REQUIRED_COLUMNS.iter().map(|c| c.name).collect();
-        assert_eq!(names.len(), REQUIRED_COLUMNS.len());
-    }
-
-    #[test]
-    fn build_schema_succeeds() {
-        build_table_schema(REQUIRED_COLUMNS).expect("schema should build");
-    }
-}

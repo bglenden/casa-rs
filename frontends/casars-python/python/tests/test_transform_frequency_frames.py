@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from casars import tasks
-from test_msexplore_formats import trial_store
+from _ms_fixtures import trial_store
 from test_tools_ms import pinned_casa
 from test_tools_simulator import measures  # noqa: F401 -- pytest fixture
 

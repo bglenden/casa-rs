@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use casa_aipsio::{ArrayValue, ByteOrder, ScalarValue, TypeTag, Value};
-use ndarray::{ArrayD, IxDyn};
+use casa_aipsio::{ArrayValue, ByteOrder, ScalarValue, TypeTag, Value, decode_value, encode_value};
+use ndarray::{ArrayD, array, s};
 use std::process::Command;
 
 use super::*;
+use crate::aipsio_oracle::{
+    AipsIoOracle, flatten_array_value_fortran, prepare_primitive_case,
+    reshape_array_value_from_fortran, restore_decoded_shape,
+};
 use casa_core::{PrimitiveType, RecordValue};
 use std::sync::Mutex;
 use tempfile::tempdir;
@@ -19,48 +23,42 @@ unsafe fn restore_env_var(key: &str, value: Option<std::ffi::OsString>) {
 }
 
 #[test]
-fn primitive_case_set_is_non_empty() {
-    let values = primitive_cross_check_values();
-    assert!(!values.is_empty());
-    assert!(values.iter().all(|v| v.type_tag().is_some()));
-}
-
-#[test]
-fn multidimensional_cases_use_fortran_linearization() {
-    let original = Value::Array(ArrayValue::Int32(
-        ArrayD::from_shape_vec(IxDyn(&[2, 3]), vec![0, 1, 2, 3, 4, 5]).expect("shape"),
-    ));
-
-    let case = prepare_primitive_case(&original).expect("prepare case");
-    let Value::Array(ArrayValue::Int32(flattened)) = case.wire_value.clone() else {
-        panic!("expected int32 array wire case");
-    };
-    let flattened_vec: Vec<i32> = flattened.iter().copied().collect();
-    assert_eq!(flattened_vec, vec![0, 3, 1, 4, 2, 5]);
+fn strided_input_uses_fortran_wire_order_and_restores_c_order() {
+    let view = array![[0, -1, 1, -1, 2], [3, -1, 4, -1, 5]].slice_move(s![.., ..;2]);
+    let original = Value::Array(ArrayValue::Int32(view.into_dyn()));
+    let case = prepare_primitive_case(&original).unwrap();
+    assert_eq!(case.original_shape, Some([2, 3].as_slice()));
+    assert_eq!(
+        case.wire_value.as_ref(),
+        &Value::Array(ArrayValue::from_i32_vec(vec![0, 3, 1, 4, 2, 5]))
+    );
 
     let restored =
-        restore_decoded_shape(case.wire_value, case.original_shape.as_deref()).expect("restore");
+        restore_decoded_shape(case.wire_value.into_owned(), case.original_shape).unwrap();
     assert_eq!(restored, original);
+    let Value::Array(ArrayValue::Int32(array)) = restored else {
+        panic!("expected Int32 array");
+    };
+    assert!(array.is_standard_layout());
 }
 
 #[test]
 fn rust_backend_round_trip_for_primitive_cases() {
-    let backend = RustBackend::new();
+    let mut tags = std::collections::HashSet::new();
     for value in primitive_cross_check_values() {
+        let tag = value.type_tag().expect("primitive case has tag");
         let case = prepare_primitive_case(&value).expect("case should be supported");
-        let tag = case.wire_value.type_tag().expect("primitive case has tag");
+        tags.insert(tag);
+        assert_eq!(case.wire_value.type_tag(), Some(tag));
         for order in [ByteOrder::BigEndian, ByteOrder::LittleEndian] {
-            let wire = backend
-                .encode_value(&case.wire_value, order)
-                .expect("rust encode should succeed");
-            let decoded = backend
-                .decode_value(&wire, tag, order)
-                .expect("rust decode should succeed");
-            let decoded = restore_decoded_shape(decoded, case.original_shape.as_deref())
-                .expect("restore decoded shape");
-            assert_eq!(decoded, case.expected_value);
+            let wire = encode_value(&case.wire_value, order).expect("rust encode should succeed");
+            let decoded = decode_value(&wire, tag, order).expect("rust decode should succeed");
+            let decoded =
+                restore_decoded_shape(decoded, case.original_shape).expect("restore decoded shape");
+            assert_eq!(decoded, value, "{order:?}");
         }
     }
+    assert_eq!(tags.len(), 2 * 12, "scalar and array coverage: {tags:?}");
 }
 
 #[test]
@@ -344,7 +342,7 @@ fn casa_python_discovery_uses_env_candidates_and_callable_probes() {
         let fake_python = dir.path().join("python");
         std::fs::write(
             &fake_python,
-            "#!/bin/sh\nscript=\"$2\"\ncase \"$script\" in\n  *\"import casatasks\"*\"plotms\"*) echo 1; exit 0 ;;\n  *\"import casatasks\"*\"tclean\"*) echo 1; exit 0 ;;\n  *\"import casatasks\"*) exit 0 ;;\nesac\nexit 1\n",
+            "#!/bin/sh\necho 'measures update unavailable'\necho 'CASA_RS_TASKS true false'\necho '1'\n",
         )
         .unwrap();
         let mut perms = std::fs::metadata(&fake_python).unwrap().permissions();
@@ -368,15 +366,19 @@ fn casa_python_discovery_uses_env_candidates_and_callable_probes() {
                 .count(),
             1
         );
-        assert!(python_can_import(&fake_python, "casatasks"));
-        assert!(!python_can_import(&fake_python, "not_casa"));
-        assert!(python_has_callable(&fake_python, "plotms"));
-        assert!(python_has_callable(&fake_python, "tclean"));
-
         let discovered = discover_casa_python().unwrap();
         assert_eq!(discovered.program, fake_python);
         assert!(discovered.plotms_available);
-        assert!(discovered.tclean_available);
+        assert!(!discovered.tclean_available);
+
+        std::fs::write(&fake_python, "#!/bin/sh\necho '1'\n").unwrap();
+        assert!(probe_casa_python(fake_python.clone()).is_none());
+        std::fs::write(
+            &fake_python,
+            "#!/bin/sh\necho 'CASA_RS_TASKS true true'\nexit 1\n",
+        )
+        .unwrap();
+        assert!(probe_casa_python(fake_python).is_none());
 
         unsafe {
             restore_env_var("CASA_RS_CASA_PYTHON", old_casa_rs_python);
@@ -450,122 +452,85 @@ fn cpp_backend_matches_build_configuration() {
     assert_eq!(casacore_oracle_available(), cfg!(has_casacore_cpp));
 
     let value = Value::Scalar(ScalarValue::Int32(7));
-    let rust_backend = RustBackend::new();
-    assert!(
-        rust_backend
-            .encode_value(&value, ByteOrder::BigEndian)
-            .is_ok()
-    );
+    let wire = [0, 0, 0, 7];
+    let tag = TypeTag::scalar(PrimitiveType::Int32);
+    let order = ByteOrder::BigEndian;
+    assert_eq!(encode_value(&value, order).unwrap(), wire);
+    assert_eq!(decode_value(&wire, tag, order).unwrap(), value);
 
-    let cpp_backend = CppBackend::new();
-    let encoded = cpp_backend.encode_value(&value, ByteOrder::BigEndian);
-    let decoded = cpp_backend.decode_value(
-        &[0, 0, 0, 7],
-        TypeTag::scalar(PrimitiveType::Int32),
-        ByteOrder::BigEndian,
-    );
-
+    let encoded = AipsIoOracle::encode_value(&value, order);
+    let decoded = AipsIoOracle::decode_value(&wire, tag, order);
     if cfg!(has_casacore_cpp) {
-        assert!(encoded.is_ok());
-        assert!(decoded.is_ok());
+        assert_eq!(encoded.unwrap(), wire);
+        assert_eq!(decoded.unwrap(), value);
     } else {
-        assert_eq!(rust_backend.name(), "rust");
-        assert_eq!(cpp_backend.name(), "cpp");
-        assert!(
-            encoded
-                .unwrap_err()
-                .contains("casacore C++ oracle is unavailable for aipsio.encode_value")
+        assert_eq!(
+            encoded.unwrap_err(),
+            OracleError::Unavailable {
+                capability: "aipsio.encode_value"
+            }
         );
-        assert!(
-            decoded
-                .unwrap_err()
-                .contains("casacore C++ oracle is unavailable for aipsio.decode_value")
+        assert_eq!(
+            decoded.unwrap_err(),
+            OracleError::Unavailable {
+                capability: "aipsio.decode_value"
+            }
         );
     }
 }
 
 #[test]
-fn flatten_and_reshape_cover_all_array_variants() {
+fn every_array_variant_preserves_fortran_wire_order() {
     use casa_core::{Complex32, Complex64};
 
-    let cases = vec![
-        ArrayValue::Bool(
-            ArrayD::from_shape_vec(IxDyn(&[2, 2]), vec![true, false, true, false]).unwrap(),
-        ),
-        ArrayValue::UInt8(ArrayD::from_shape_vec(IxDyn(&[2, 2]), vec![1u8, 2, 3, 4]).unwrap()),
-        ArrayValue::UInt16(ArrayD::from_shape_vec(IxDyn(&[2, 2]), vec![1u16, 2, 3, 4]).unwrap()),
-        ArrayValue::UInt32(ArrayD::from_shape_vec(IxDyn(&[2, 2]), vec![1u32, 2, 3, 4]).unwrap()),
-        ArrayValue::Int16(ArrayD::from_shape_vec(IxDyn(&[2, 2]), vec![1i16, 2, 3, 4]).unwrap()),
-        ArrayValue::Int32(ArrayD::from_shape_vec(IxDyn(&[2, 2]), vec![1i32, 2, 3, 4]).unwrap()),
-        ArrayValue::Int64(ArrayD::from_shape_vec(IxDyn(&[2, 2]), vec![1i64, 2, 3, 4]).unwrap()),
-        ArrayValue::Float32(
-            ArrayD::from_shape_vec(IxDyn(&[2, 2]), vec![1.0f32, 2.0, 3.0, 4.0]).unwrap(),
-        ),
-        ArrayValue::Float64(
-            ArrayD::from_shape_vec(IxDyn(&[2, 2]), vec![1.0f64, 2.0, 3.0, 4.0]).unwrap(),
-        ),
-        ArrayValue::Complex32(
-            ArrayD::from_shape_vec(
-                IxDyn(&[2, 2]),
-                vec![
-                    Complex32::new(1.0, 0.5),
-                    Complex32::new(2.0, 0.5),
-                    Complex32::new(3.0, 0.5),
-                    Complex32::new(4.0, 0.5),
-                ],
-            )
-            .unwrap(),
-        ),
-        ArrayValue::Complex64(
-            ArrayD::from_shape_vec(
-                IxDyn(&[2, 2]),
-                vec![
-                    Complex64::new(1.0, 0.5),
-                    Complex64::new(2.0, 0.5),
-                    Complex64::new(3.0, 0.5),
-                    Complex64::new(4.0, 0.5),
-                ],
-            )
-            .unwrap(),
-        ),
-        ArrayValue::String(
-            ArrayD::from_shape_vec(
-                IxDyn(&[2, 2]),
-                vec![
-                    "a".to_string(),
-                    "b".to_string(),
-                    "c".to_string(),
-                    "d".to_string(),
-                ],
-            )
-            .unwrap(),
-        ),
-    ];
-
-    for case in cases {
-        let flattened = flatten_array_value_fortran(&case);
-        assert_eq!(flattened.ndim(), 1);
-        let reshaped = reshape_array_value_from_fortran(flattened, &[2, 2]).unwrap();
-        assert_eq!(reshaped, case);
+    #[track_caller]
+    fn check<T: Clone>(wrap: fn(ArrayD<T>) -> ArrayValue, cells: [T; 4]) {
+        let original = wrap(ArrayD::from_shape_vec(vec![2, 2], cells.to_vec()).unwrap());
+        let [a, b, c, d] = cells;
+        let wire = wrap(array![a, c, b, d].into_dyn());
+        assert_eq!(flatten_array_value_fortran(&original), wire);
+        assert_eq!(
+            reshape_array_value_from_fortran(wire, &[2, 2]).unwrap(),
+            original
+        );
     }
+
+    check(ArrayValue::Bool, [true, false, true, false]);
+    check(ArrayValue::UInt8, [1, 2, 3, 4]);
+    check(ArrayValue::UInt16, [1, 2, 3, 4]);
+    check(ArrayValue::UInt32, [1, 2, 3, 4]);
+    check(ArrayValue::Int16, [1, -2, 3, -4]);
+    check(ArrayValue::Int32, [1, -2, 3, -4]);
+    check(ArrayValue::Int64, [1, -2, 3, -4]);
+    check(ArrayValue::Float32, [1.0, 2.0, 3.0, 4.0]);
+    check(ArrayValue::Float64, [1.0, 2.0, 3.0, 4.0]);
+    check(
+        ArrayValue::Complex32,
+        [1., 2., 3., 4.].map(|x| Complex32::new(x, -x)),
+    );
+    check(
+        ArrayValue::Complex64,
+        [1., 2., 3., 4.].map(|x| Complex64::new(x, -x)),
+    );
+    check(ArrayValue::String, ["a", "b", "c", "d"].map(String::from));
 }
 
 #[test]
-fn reshape_helpers_validate_lengths_and_index_conversions() {
-    let err = reshape_from_fortran(&[1u8, 2u8, 3u8], &[2, 2]).unwrap_err();
-    assert!(
-        matches!(err, AipsIoCrossError::UnsupportedValue(message) if message.contains("length"))
-    );
-
-    assert_eq!(unravel_fortran_index(4, &[2, 3]), vec![0, 2]);
-    assert_eq!(unravel_c_index(4, &[2, 3]), vec![1, 1]);
-    assert_eq!(ravel_fortran_index(&[1, 2], &[2, 3]), 5);
-    assert_eq!(
-        flatten_ndarray_fortran(
-            &ArrayD::from_shape_vec(IxDyn(&[2, 3]), vec![0, 1, 2, 3, 4, 5]).unwrap()
-        ),
-        vec![0, 3, 1, 4, 2, 5]
-    );
+fn reshape_accepts_empty_axes_and_rejects_wrong_lengths_and_overflow() {
+    let empty = ArrayValue::from_u8_vec(vec![]);
+    let restored = reshape_array_value_from_fortran(empty.clone(), &[2, 0, 3]).unwrap();
+    assert_eq!(restored.shape(), &[2, 0, 3]);
+    assert_eq!(flatten_array_value_fortran(&restored), empty);
+    for (shape, reason) in [([2, 2], "length"), ([usize::MAX, 2], "overflow")] {
+        let wire = ArrayValue::from_u8_vec(vec![1, 2, 3]);
+        assert!(
+            matches!(
+                reshape_array_value_from_fortran(wire, &shape),
+                Err(AipsIoCrossError::UnsupportedValue(message)) if message.contains(reason)
+            ),
+            "{shape:?}: expected {reason}"
+        );
+    }
 }
 
 #[cfg(not(has_casacore_cpp))]

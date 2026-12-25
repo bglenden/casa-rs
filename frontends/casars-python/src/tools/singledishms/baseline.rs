@@ -5,8 +5,8 @@ use std::path::Path;
 use std::sync::PoisonError;
 
 use casa_singledish::{
-    SingleDishBaseline, SingleDishBaselineBasis, SingleDishBaselineDiagnostics,
-    SingleDishBaselineMode, SingleDishLineFinder, SingleDishSinusoid,
+    MadLineFinder, SingleDishBaseline, SingleDishBaselineBasis, SingleDishBaselineDiagnostics,
+    SingleDishBaselineMode, SingleDishSinusoid,
 };
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
@@ -256,7 +256,7 @@ enum ToolFit<'a> {
         basis: SingleDishBaselineBasis,
         clip_sigma: f64,
         num_fitting_max: i32,
-        line_finder: Option<SingleDishLineFinder>,
+        line_finder: Option<MadLineFinder>,
     },
     Variable {
         parameters: &'a Path,
@@ -274,9 +274,9 @@ fn line_finder(
     avg_limit: i32,
     minwidth: i32,
     edge: Option<&IntList>,
-) -> Option<SingleDishLineFinder> {
+) -> Option<MadLineFinder> {
     enabled.then(|| {
-        SingleDishLineFinder::new(
+        MadLineFinder::from_params(
             threshold,
             i64::from(avg_limit),
             i64::from(minwidth),

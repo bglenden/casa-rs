@@ -132,7 +132,7 @@ pub(crate) fn regrid_direction_frame<T: RegridPixel>(
     .with_world_units([&units[0], &units[1]])?;
     if pad > 0 {
         check(cancellation)?;
-        result.data = pad_direction(&result.data, axes, pad, T::default_value());
+        result.data = pad_direction(&result.data, axes, pad, T::default());
         result.mask = pad_direction(&result.mask, axes, pad, false);
     }
     validate_decimation(decimate, dimensions, &[true, true], false)?;

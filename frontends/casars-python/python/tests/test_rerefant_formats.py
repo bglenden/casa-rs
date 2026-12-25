@@ -2,20 +2,13 @@
 
 import json
 from pathlib import Path
-import sys
-import tarfile
 
 import numpy as np
 import pytest
 
 from casars import tasks
 from casars.tools import table
-
-
-TRIAL = (
-    Path(__file__).resolve().parents[4]
-    / "libs/casacore/casa-ms/tests/fixtures/ms_trial"
-)
+from _ms_fixtures import trial_store
 
 
 def read_calibration(path):
@@ -48,9 +41,7 @@ def reverse_antenna_ids(path):
 @pytest.fixture
 def trial_calibration(tmp_path, monkeypatch):
     for name in ("ms_trial.ms", "ms_trial.ps.zarr"):
-        with tarfile.open(TRIAL / f"{name}.tgz") as archive:
-            options = {"filter": "data"} if sys.version_info >= (3, 12) else {}
-            archive.extractall(tmp_path, **options)
+        trial_store(tmp_path, name)
     monkeypatch.chdir(tmp_path)
     caltable = "original.cal"
     tasks.gaincal(

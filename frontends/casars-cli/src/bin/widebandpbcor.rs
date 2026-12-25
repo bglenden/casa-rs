@@ -11,12 +11,5 @@ fn main() -> ExitCode {
     let front_end = casa_tasks::imaging::widebandpbcor::widebandpbcor_front_end_with_cancel(
         casars_cli::interrupt::token().clone(),
     );
-    casars_cli::logging::run_front_end(
-        &front_end,
-        std::env::args_os().skip(1),
-        casars_cli::logging::CasaLoggingConfig::from_env(),
-        std::env::set_current_dir,
-        &mut std::io::stdout(),
-        std::io::stderr(),
-    )
+    casars_cli::logging::run_binary(&front_end)
 }

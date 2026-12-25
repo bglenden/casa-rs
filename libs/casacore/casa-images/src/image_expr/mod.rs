@@ -173,429 +173,231 @@ pub trait ImageExprValue:
     fn expr_compare(self, rhs: Self, op: ImageExprCompareOp) -> bool;
 }
 
-impl ImageExprValue for f32 {
-    fn expr_exp(self) -> Self {
-        self.exp()
-    }
-    fn expr_sin(self) -> Self {
-        self.sin()
-    }
-    fn expr_cos(self) -> Self {
-        self.cos()
-    }
-    fn expr_tan(self) -> Self {
-        self.tan()
-    }
-    fn expr_asin(self) -> Self {
-        self.asin()
-    }
-    fn expr_acos(self) -> Self {
-        self.acos()
-    }
-    fn expr_atan(self) -> Self {
-        self.atan()
-    }
-    fn expr_sinh(self) -> Self {
-        self.sinh()
-    }
-    fn expr_cosh(self) -> Self {
-        self.cosh()
-    }
-    fn expr_tanh(self) -> Self {
-        self.tanh()
-    }
-    fn expr_log(self) -> Self {
-        self.ln()
-    }
-    fn expr_log10(self) -> Self {
-        self.log10()
-    }
-    fn expr_sqrt(self) -> Self {
-        self.sqrt()
-    }
-    fn expr_abs(self) -> Self {
-        self.abs()
-    }
-    fn expr_conj(self) -> Self {
-        self
-    }
-    fn expr_ceil(self) -> Self {
-        self.ceil()
-    }
-    fn expr_floor(self) -> Self {
-        self.floor()
-    }
-    fn expr_round(self) -> Self {
-        self.round()
-    }
-    fn expr_sign(self) -> Self {
-        if self > 0.0 {
-            1.0
-        } else if self < 0.0 {
-            -1.0
-        } else {
-            0.0
-        }
-    }
-    fn expr_pow(self, rhs: Self) -> Self {
-        self.powf(rhs)
-    }
-    fn expr_fmod(self, rhs: Self) -> Self {
-        self % rhs
-    }
-    fn expr_atan2(self, rhs: Self) -> Self {
-        self.atan2(rhs)
-    }
-    fn expr_min(self, rhs: Self) -> Self {
-        f32::min(self, rhs)
-    }
-    fn expr_max(self, rhs: Self) -> Self {
-        f32::max(self, rhs)
-    }
-    fn expr_isnan(&self) -> bool {
-        self.is_nan()
-    }
-    fn from_f64_lossy(v: f64) -> Self {
-        v as f32
-    }
-    fn to_f64_lossy(&self) -> f64 {
-        *self as f64
-    }
+macro_rules! impl_real_expr_value {
+    ($real:ty) => {
+        impl ImageExprValue for $real {
+            fn expr_exp(self) -> Self {
+                self.exp()
+            }
+            fn expr_sin(self) -> Self {
+                self.sin()
+            }
+            fn expr_cos(self) -> Self {
+                self.cos()
+            }
+            fn expr_tan(self) -> Self {
+                self.tan()
+            }
+            fn expr_asin(self) -> Self {
+                self.asin()
+            }
+            fn expr_acos(self) -> Self {
+                self.acos()
+            }
+            fn expr_atan(self) -> Self {
+                self.atan()
+            }
+            fn expr_sinh(self) -> Self {
+                self.sinh()
+            }
+            fn expr_cosh(self) -> Self {
+                self.cosh()
+            }
+            fn expr_tanh(self) -> Self {
+                self.tanh()
+            }
+            fn expr_log(self) -> Self {
+                self.ln()
+            }
+            fn expr_log10(self) -> Self {
+                self.log10()
+            }
+            fn expr_sqrt(self) -> Self {
+                self.sqrt()
+            }
+            fn expr_abs(self) -> Self {
+                self.abs()
+            }
+            fn expr_conj(self) -> Self {
+                self
+            }
+            fn expr_ceil(self) -> Self {
+                self.ceil()
+            }
+            fn expr_floor(self) -> Self {
+                self.floor()
+            }
+            fn expr_round(self) -> Self {
+                self.round()
+            }
+            fn expr_sign(self) -> Self {
+                if self > 0.0 {
+                    1.0
+                } else if self < 0.0 {
+                    -1.0
+                } else {
+                    0.0
+                }
+            }
+            fn expr_pow(self, rhs: Self) -> Self {
+                self.powf(rhs)
+            }
+            fn expr_fmod(self, rhs: Self) -> Self {
+                self % rhs
+            }
+            fn expr_atan2(self, rhs: Self) -> Self {
+                self.atan2(rhs)
+            }
+            fn expr_min(self, rhs: Self) -> Self {
+                self.min(rhs)
+            }
+            fn expr_max(self, rhs: Self) -> Self {
+                self.max(rhs)
+            }
+            fn expr_isnan(&self) -> bool {
+                self.is_nan()
+            }
+            fn from_f64_lossy(v: f64) -> Self {
+                v as Self
+            }
+            fn to_f64_lossy(&self) -> f64 {
+                f64::from(*self)
+            }
 
-    fn expr_compare(self, rhs: Self, op: ImageExprCompareOp) -> bool {
-        match op {
-            ImageExprCompareOp::GreaterThan => self > rhs,
-            ImageExprCompareOp::LessThan => self < rhs,
-            ImageExprCompareOp::GreaterEqual => self >= rhs,
-            ImageExprCompareOp::LessEqual => self <= rhs,
-            ImageExprCompareOp::Equal => self == rhs,
-            ImageExprCompareOp::NotEqual => self != rhs,
+            fn expr_compare(self, rhs: Self, op: ImageExprCompareOp) -> bool {
+                match op {
+                    ImageExprCompareOp::GreaterThan => self > rhs,
+                    ImageExprCompareOp::LessThan => self < rhs,
+                    ImageExprCompareOp::GreaterEqual => self >= rhs,
+                    ImageExprCompareOp::LessEqual => self <= rhs,
+                    ImageExprCompareOp::Equal => self == rhs,
+                    ImageExprCompareOp::NotEqual => self != rhs,
+                }
+            }
         }
-    }
+    };
 }
 
-impl ImageExprValue for f64 {
-    fn expr_exp(self) -> Self {
-        self.exp()
-    }
-    fn expr_sin(self) -> Self {
-        self.sin()
-    }
-    fn expr_cos(self) -> Self {
-        self.cos()
-    }
-    fn expr_tan(self) -> Self {
-        self.tan()
-    }
-    fn expr_asin(self) -> Self {
-        self.asin()
-    }
-    fn expr_acos(self) -> Self {
-        self.acos()
-    }
-    fn expr_atan(self) -> Self {
-        self.atan()
-    }
-    fn expr_sinh(self) -> Self {
-        self.sinh()
-    }
-    fn expr_cosh(self) -> Self {
-        self.cosh()
-    }
-    fn expr_tanh(self) -> Self {
-        self.tanh()
-    }
-    fn expr_log(self) -> Self {
-        self.ln()
-    }
-    fn expr_log10(self) -> Self {
-        self.log10()
-    }
-    fn expr_sqrt(self) -> Self {
-        self.sqrt()
-    }
-    fn expr_abs(self) -> Self {
-        self.abs()
-    }
-    fn expr_conj(self) -> Self {
-        self
-    }
-    fn expr_ceil(self) -> Self {
-        self.ceil()
-    }
-    fn expr_floor(self) -> Self {
-        self.floor()
-    }
-    fn expr_round(self) -> Self {
-        self.round()
-    }
-    fn expr_sign(self) -> Self {
-        if self > 0.0 {
-            1.0
-        } else if self < 0.0 {
-            -1.0
-        } else {
-            0.0
-        }
-    }
-    fn expr_pow(self, rhs: Self) -> Self {
-        self.powf(rhs)
-    }
-    fn expr_fmod(self, rhs: Self) -> Self {
-        self % rhs
-    }
-    fn expr_atan2(self, rhs: Self) -> Self {
-        self.atan2(rhs)
-    }
-    fn expr_min(self, rhs: Self) -> Self {
-        f64::min(self, rhs)
-    }
-    fn expr_max(self, rhs: Self) -> Self {
-        f64::max(self, rhs)
-    }
-    fn expr_isnan(&self) -> bool {
-        self.is_nan()
-    }
-    fn from_f64_lossy(v: f64) -> Self {
-        v
-    }
-    fn to_f64_lossy(&self) -> f64 {
-        *self
-    }
+impl_real_expr_value!(f32);
+impl_real_expr_value!(f64);
 
-    fn expr_compare(self, rhs: Self, op: ImageExprCompareOp) -> bool {
-        match op {
-            ImageExprCompareOp::GreaterThan => self > rhs,
-            ImageExprCompareOp::LessThan => self < rhs,
-            ImageExprCompareOp::GreaterEqual => self >= rhs,
-            ImageExprCompareOp::LessEqual => self <= rhs,
-            ImageExprCompareOp::Equal => self == rhs,
-            ImageExprCompareOp::NotEqual => self != rhs,
+macro_rules! impl_complex_expr_value {
+    ($complex:ty, $real:ident) => {
+        impl ImageExprValue for $complex {
+            fn expr_exp(self) -> Self {
+                self.exp()
+            }
+            fn expr_sin(self) -> Self {
+                self.sin()
+            }
+            fn expr_cos(self) -> Self {
+                self.cos()
+            }
+            fn expr_tan(self) -> Self {
+                self.tan()
+            }
+            fn expr_asin(self) -> Self {
+                self.asin()
+            }
+            fn expr_acos(self) -> Self {
+                self.acos()
+            }
+            fn expr_atan(self) -> Self {
+                self.atan()
+            }
+            fn expr_sinh(self) -> Self {
+                self.sinh()
+            }
+            fn expr_cosh(self) -> Self {
+                self.cosh()
+            }
+            fn expr_tanh(self) -> Self {
+                self.tanh()
+            }
+            fn expr_log(self) -> Self {
+                self.ln()
+            }
+            fn expr_log10(self) -> Self {
+                self.ln() / Self::new(std::$real::consts::LN_10, 0.0)
+            }
+            fn expr_sqrt(self) -> Self {
+                self.sqrt()
+            }
+            fn expr_abs(self) -> Self {
+                Self::new(self.norm(), 0.0)
+            }
+            fn expr_conj(self) -> Self {
+                self.conj()
+            }
+            fn expr_ceil(self) -> Self {
+                Self::new(self.re.ceil(), self.im.ceil())
+            }
+            fn expr_floor(self) -> Self {
+                Self::new(self.re.floor(), self.im.floor())
+            }
+            fn expr_round(self) -> Self {
+                Self::new(self.re.round(), self.im.round())
+            }
+            fn expr_sign(self) -> Self {
+                let n = self.norm();
+                if n == 0.0 {
+                    Self::new(0.0, 0.0)
+                } else {
+                    self / Self::new(n, 0.0)
+                }
+            }
+            fn expr_pow(self, rhs: Self) -> Self {
+                self.powc(rhs)
+            }
+            fn expr_fmod(self, rhs: Self) -> Self {
+                Self::new(self.re % rhs.re, self.im % rhs.im)
+            }
+            fn expr_atan2(self, rhs: Self) -> Self {
+                Self::new(self.re.atan2(rhs.re), self.im.atan2(rhs.im))
+            }
+            fn expr_min(self, rhs: Self) -> Self {
+                if self.norm_sqr() <= rhs.norm_sqr() {
+                    self
+                } else {
+                    rhs
+                }
+            }
+            fn expr_max(self, rhs: Self) -> Self {
+                if self.norm_sqr() >= rhs.norm_sqr() {
+                    self
+                } else {
+                    rhs
+                }
+            }
+            fn expr_isnan(&self) -> bool {
+                self.re.is_nan() || self.im.is_nan()
+            }
+            fn from_f64_lossy(v: f64) -> Self {
+                Self::new(v as $real, 0.0)
+            }
+            fn div_by_real(self, divisor: f64) -> Self {
+                self / divisor as $real
+            }
+            fn to_f64_lossy(&self) -> f64 {
+                f64::from(self.norm())
+            }
+
+            fn expr_compare(self, rhs: Self, op: ImageExprCompareOp) -> bool {
+                match op {
+                    ImageExprCompareOp::Equal => self == rhs,
+                    ImageExprCompareOp::NotEqual => self != rhs,
+                    ImageExprCompareOp::GreaterThan => self.norm_sqr() > rhs.norm_sqr(),
+                    ImageExprCompareOp::LessThan => self.norm_sqr() < rhs.norm_sqr(),
+                    ImageExprCompareOp::GreaterEqual => self.norm_sqr() >= rhs.norm_sqr(),
+                    ImageExprCompareOp::LessEqual => self.norm_sqr() <= rhs.norm_sqr(),
+                }
+            }
         }
-    }
+    };
 }
 
-impl ImageExprValue for casa_core::Complex32 {
-    fn expr_exp(self) -> Self {
-        self.exp()
-    }
-    fn expr_sin(self) -> Self {
-        self.sin()
-    }
-    fn expr_cos(self) -> Self {
-        self.cos()
-    }
-    fn expr_tan(self) -> Self {
-        self.tan()
-    }
-    fn expr_asin(self) -> Self {
-        self.asin()
-    }
-    fn expr_acos(self) -> Self {
-        self.acos()
-    }
-    fn expr_atan(self) -> Self {
-        self.atan()
-    }
-    fn expr_sinh(self) -> Self {
-        self.sinh()
-    }
-    fn expr_cosh(self) -> Self {
-        self.cosh()
-    }
-    fn expr_tanh(self) -> Self {
-        self.tanh()
-    }
-    fn expr_log(self) -> Self {
-        self.ln()
-    }
-    fn expr_log10(self) -> Self {
-        self.ln() / Self::new(std::f32::consts::LN_10, 0.0)
-    }
-    fn expr_sqrt(self) -> Self {
-        self.sqrt()
-    }
-    fn expr_abs(self) -> Self {
-        Self::new(self.norm(), 0.0)
-    }
-    fn expr_conj(self) -> Self {
-        self.conj()
-    }
-    fn expr_ceil(self) -> Self {
-        Self::new(self.re.ceil(), self.im.ceil())
-    }
-    fn expr_floor(self) -> Self {
-        Self::new(self.re.floor(), self.im.floor())
-    }
-    fn expr_round(self) -> Self {
-        Self::new(self.re.round(), self.im.round())
-    }
-    fn expr_sign(self) -> Self {
-        let n = self.norm();
-        if n == 0.0 {
-            Self::new(0.0, 0.0)
-        } else {
-            self / Self::new(n, 0.0)
-        }
-    }
-    fn expr_pow(self, rhs: Self) -> Self {
-        self.powc(rhs)
-    }
-    fn expr_fmod(self, rhs: Self) -> Self {
-        Self::new(self.re % rhs.re, self.im % rhs.im)
-    }
-    fn expr_atan2(self, rhs: Self) -> Self {
-        Self::new(self.re.atan2(rhs.re), self.im.atan2(rhs.im))
-    }
-    fn expr_min(self, rhs: Self) -> Self {
-        if self.norm_sqr() <= rhs.norm_sqr() {
-            self
-        } else {
-            rhs
-        }
-    }
-    fn expr_max(self, rhs: Self) -> Self {
-        if self.norm_sqr() >= rhs.norm_sqr() {
-            self
-        } else {
-            rhs
-        }
-    }
-    fn expr_isnan(&self) -> bool {
-        self.re.is_nan() || self.im.is_nan()
-    }
-    fn from_f64_lossy(v: f64) -> Self {
-        Self::new(v as f32, 0.0)
-    }
-    fn div_by_real(self, divisor: f64) -> Self {
-        self / divisor as f32
-    }
-    fn to_f64_lossy(&self) -> f64 {
-        self.norm() as f64
-    }
-
-    fn expr_compare(self, rhs: Self, op: ImageExprCompareOp) -> bool {
-        match op {
-            ImageExprCompareOp::Equal => self == rhs,
-            ImageExprCompareOp::NotEqual => self != rhs,
-            ImageExprCompareOp::GreaterThan => self.norm_sqr() > rhs.norm_sqr(),
-            ImageExprCompareOp::LessThan => self.norm_sqr() < rhs.norm_sqr(),
-            ImageExprCompareOp::GreaterEqual => self.norm_sqr() >= rhs.norm_sqr(),
-            ImageExprCompareOp::LessEqual => self.norm_sqr() <= rhs.norm_sqr(),
-        }
-    }
-}
-
-impl ImageExprValue for casa_core::Complex64 {
-    fn expr_exp(self) -> Self {
-        self.exp()
-    }
-    fn expr_sin(self) -> Self {
-        self.sin()
-    }
-    fn expr_cos(self) -> Self {
-        self.cos()
-    }
-    fn expr_tan(self) -> Self {
-        self.tan()
-    }
-    fn expr_asin(self) -> Self {
-        self.asin()
-    }
-    fn expr_acos(self) -> Self {
-        self.acos()
-    }
-    fn expr_atan(self) -> Self {
-        self.atan()
-    }
-    fn expr_sinh(self) -> Self {
-        self.sinh()
-    }
-    fn expr_cosh(self) -> Self {
-        self.cosh()
-    }
-    fn expr_tanh(self) -> Self {
-        self.tanh()
-    }
-    fn expr_log(self) -> Self {
-        self.ln()
-    }
-    fn expr_log10(self) -> Self {
-        self.ln() / Self::new(std::f64::consts::LN_10, 0.0)
-    }
-    fn expr_sqrt(self) -> Self {
-        self.sqrt()
-    }
-    fn expr_abs(self) -> Self {
-        Self::new(self.norm(), 0.0)
-    }
-    fn expr_conj(self) -> Self {
-        self.conj()
-    }
-    fn expr_ceil(self) -> Self {
-        Self::new(self.re.ceil(), self.im.ceil())
-    }
-    fn expr_floor(self) -> Self {
-        Self::new(self.re.floor(), self.im.floor())
-    }
-    fn expr_round(self) -> Self {
-        Self::new(self.re.round(), self.im.round())
-    }
-    fn expr_sign(self) -> Self {
-        let n = self.norm();
-        if n == 0.0 {
-            Self::new(0.0, 0.0)
-        } else {
-            self / Self::new(n, 0.0)
-        }
-    }
-    fn expr_pow(self, rhs: Self) -> Self {
-        self.powc(rhs)
-    }
-    fn expr_fmod(self, rhs: Self) -> Self {
-        Self::new(self.re % rhs.re, self.im % rhs.im)
-    }
-    fn expr_atan2(self, rhs: Self) -> Self {
-        Self::new(self.re.atan2(rhs.re), self.im.atan2(rhs.im))
-    }
-    fn expr_min(self, rhs: Self) -> Self {
-        if self.norm_sqr() <= rhs.norm_sqr() {
-            self
-        } else {
-            rhs
-        }
-    }
-    fn expr_max(self, rhs: Self) -> Self {
-        if self.norm_sqr() >= rhs.norm_sqr() {
-            self
-        } else {
-            rhs
-        }
-    }
-    fn expr_isnan(&self) -> bool {
-        self.re.is_nan() || self.im.is_nan()
-    }
-    fn from_f64_lossy(v: f64) -> Self {
-        Self::new(v, 0.0)
-    }
-    fn div_by_real(self, divisor: f64) -> Self {
-        self / divisor
-    }
-    fn to_f64_lossy(&self) -> f64 {
-        self.norm()
-    }
-
-    fn expr_compare(self, rhs: Self, op: ImageExprCompareOp) -> bool {
-        match op {
-            ImageExprCompareOp::Equal => self == rhs,
-            ImageExprCompareOp::NotEqual => self != rhs,
-            ImageExprCompareOp::GreaterThan => self.norm_sqr() > rhs.norm_sqr(),
-            ImageExprCompareOp::LessThan => self.norm_sqr() < rhs.norm_sqr(),
-            ImageExprCompareOp::GreaterEqual => self.norm_sqr() >= rhs.norm_sqr(),
-            ImageExprCompareOp::LessEqual => self.norm_sqr() <= rhs.norm_sqr(),
-        }
-    }
-}
+impl_complex_expr_value!(casa_core::Complex32, f32);
+impl_complex_expr_value!(casa_core::Complex64, f64);
 
 /// Unary operators on lazy numeric image expressions.
 ///

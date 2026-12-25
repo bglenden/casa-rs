@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::ms::{flagdata_empty_record, flagdata_named_summary_record, ms_task_success};
+use crate::ms::{flagdata_empty_record, flagdata_named_summary_record};
 use crate::{ParameterSession, ResolutionPatch, TaskFailure, TaskInvocation, TaskSuccess};
 use casa_contracts::{CasaValue, ParameterValue};
 use casa_flagging::{
@@ -72,7 +72,7 @@ pub(super) fn run(task: &TaskInvocation<'_>, action: &str) -> Result<TaskSuccess
         } else {
             tracing::warn!("Parameter action='' is only meaningful with savepars=True.");
         }
-        return ms_task_success(flagdata_empty_record(), &Vec::<FlagDataReport>::new());
+        return TaskSuccess::pretty_report(flagdata_empty_record(), &Vec::<FlagDataReport>::new());
     }
     if !calibration && !display_option.is_empty() && column_argument.is_none() {
         return Err(
@@ -204,7 +204,7 @@ pub(super) fn run(task: &TaskInvocation<'_>, action: &str) -> Result<TaskSuccess
         return Err(TaskFailure::execution("nreport").at("flag-list-no-report"));
     }
     let value = summary_value(&reports, &agents);
-    ms_task_success(value, &reports.into_iter().flatten().collect::<Vec<_>>())
+    TaskSuccess::pretty_report(value, &reports.into_iter().flatten().collect::<Vec<_>>())
 }
 
 #[cfg(unix)]
@@ -232,7 +232,7 @@ fn run_msv4_list(
         } else {
             tracing::warn!("Parameter action='' is only meaningful with savepars=True.");
         }
-        return ms_task_success(flagdata_empty_record(), &Vec::<FlagDataReport>::new());
+        return TaskSuccess::pretty_report(flagdata_empty_record(), &Vec::<FlagDataReport>::new());
     }
     if !display_option.is_empty() && !scalar_column {
         return Err(
@@ -310,7 +310,7 @@ fn run_msv4_list(
         return Err(TaskFailure::execution("nreport").at("flag-list-no-report"));
     }
     let value = summary_value(&reports, &agents);
-    ms_task_success(value, &reports.into_iter().flatten().collect::<Vec<_>>())
+    TaskSuccess::pretty_report(value, &reports.into_iter().flatten().collect::<Vec<_>>())
 }
 
 #[cfg(not(unix))]

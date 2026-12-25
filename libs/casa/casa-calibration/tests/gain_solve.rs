@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+use crate::solve_support::{
+    PRIOR_GAINS, apply_cal_only, gain_prior, phase_gain_request, run_gain_solve,
+};
+use std::path::Path;
+
 use crate::common;
 use common::synthetic_tables::{
     SyntheticBPolySolutionRow, SyntheticGainFixtureKind, SyntheticGainSolutionRow,
@@ -14,68 +19,26 @@ use casa_calibration::{
         execute_apply_from_path,
     },
     solve::{
-        CalibrationDataset, CalibrationError, CalibrationSolveRequest, CalibrationSolveResult,
-        GainSolveCombine, GainSolveInterval, GainSolveMode, GainSolveModelSource, GainSolveReport,
-        GainSolveRequest, GainType, RefAntSelector, solve_calibration,
+        CalibrationError, GainSolveCombine, GainSolveInterval, GainSolveMode, GainSolveModelSource,
+        GainSolveReport, GainSolveRequest, GainType, RefAntSelector,
     },
     table::summarize_table,
 };
-use casa_core::{ArrayValue, ScalarValue, Value};
+use casa_core::{ArrayValue, Complex32, ScalarValue, Value};
 use casa_ms::MeasurementSet;
 use casa_ms::selection::MsSelection;
 use casa_tables::{Table, TableOptions};
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 
-fn run_gain_solve(
-    path: impl AsRef<std::path::Path>,
-    request: &GainSolveRequest,
-) -> Result<GainSolveReport, CalibrationError> {
-    match solve_calibration(
-        CalibrationDataset::path(path),
-        CalibrationSolveRequest::Gain(request.clone()),
-    )? {
-        CalibrationSolveResult::Gain(report) => Ok(report),
-        CalibrationSolveResult::Bandpass(_) | CalibrationSolveResult::LegacyEp { .. } => {
-            unreachable!("gain request result")
-        }
-    }
-}
-
 /// Assert that a solve found nothing to solve: CASA's behaviour is to write
 /// no caltable at all rather than a table of flagged or fabricated rows.
-fn assert_no_solutions(
-    result: Result<GainSolveReport, CalibrationError>,
-    caltable_path: &std::path::Path,
-) {
+fn assert_no_solutions(result: Result<GainSolveReport, CalibrationError>, caltable_path: &Path) {
     // CASA 6.7.6.14 returns statistics for a zero-solution solve (#945).
     assert_eq!(result.expect("no-solution report").solution_row_count, 0);
     assert!(
         !caltable_path.exists(),
         "no caltable should be written when nothing solves"
     );
-}
-
-fn phase_gain_request(output_table: std::path::PathBuf) -> GainSolveRequest {
-    GainSolveRequest {
-        selection: MsSelection::new(),
-        output_table,
-        gain_type: GainType::G,
-        solve_mode: GainSolveMode::Phase,
-        solve_interval: GainSolveInterval::Infinite,
-        combine: GainSolveCombine::default(),
-        refant: RefAntSelector::AntennaId(0),
-        prior_calibration_tables: Vec::new(),
-        parang: false,
-        model_source: GainSolveModelSource::PointSource,
-        normalize_average_amplitude: false,
-        preaverage_seconds: 0.0,
-        correlation_dependent_flags: false,
-        normalization_type: Default::default(),
-        robustness: Default::default(),
-        min_snr: 0.0,
-        min_baselines_per_antenna: 0,
-        smodel: [1.0, 0.0, 0.0, 0.0],
-    }
 }
 
 #[test]
@@ -91,7 +54,7 @@ fn measurement_set_unit_fallback_ignores_the_point_source_request() {
     request.smodel = [4.0, 0.0, 0.0, 0.0];
     run_gain_solve(&ms, &request).unwrap();
     let fallback = Table::open(TableOptions::new(&request.output_table)).unwrap();
-    assert!(unit.row_count() > 0);
+    assert_eq!(unit.row_count(), 3);
     assert_eq!(fallback.rows().unwrap(), unit.rows().unwrap());
 }
 
@@ -100,11 +63,11 @@ fn unavailable_prior_spectral_window_excludes_data_from_solving() {
     let dir = TempDir::new().expect("tempdir");
     let ms_path = common::create_gain_solve_fixture_ms(dir.path(), SyntheticGainFixtureKind::G);
     let baseline = phase_gain_request(dir.path().join("baseline.gcal"));
-    assert!(
+    assert_eq!(
         run_gain_solve(&ms_path, &baseline)
             .unwrap()
-            .solution_row_count
-            > 0
+            .solution_row_count,
+        3
     );
 
     let rows = (0..3)
@@ -113,7 +76,7 @@ fn unavailable_prior_spectral_window_excludes_data_from_solving() {
             field_id: 0,
             spectral_window_id: 1,
             antenna_id,
-            gains: vec![num_complex::Complex32::new(1.0, 0.0); 2],
+            gains: vec![Complex32::new(1.0, 0.0); 2],
             flags: vec![false; 2],
         })
         .collect::<Vec<_>>();
@@ -125,7 +88,7 @@ fn unavailable_prior_spectral_window_excludes_data_from_solving() {
             field_id: 0,
             spectral_window_id: 1,
             antenna_id,
-            scale_factor: casa_core::Complex32::new(1., 0.),
+            scale_factor: Complex32::new(1., 0.),
             valid_domain_hz: [1.0e9, 1.2e9],
             amp_coefficients: vec![vec![0.]; 2],
             phase_coefficients: vec![vec![0.]; 2],
@@ -194,6 +157,16 @@ fn shared_solve_setup_reports_invalid_empty_missing_prior_and_refant_errors() {
     );
 }
 
+fn assert_single_interval_correction(ms_path: &Path, caltable_path: &Path, subtype: &str) {
+    let summary = summarize_table(caltable_path).expect("summarize solved table");
+    assert_eq!(summary.table_subtype, subtype);
+    assert_eq!(summary.row_count, 3);
+    assert_eq!(summary.antenna1_ids, [0, 1, 2]);
+    assert!(summary.supported_for_v1_apply());
+    apply_cal_only(ms_path, vec![ApplyCalibrationTableSpec::new(caltable_path)]);
+    common::assert_corrected_rows_are_unit_model(ms_path);
+}
+
 #[test]
 fn solve_gain_phase_g_corrects_synthetic_ms_downstream() {
     let dir = TempDir::new().expect("tempdir");
@@ -203,45 +176,14 @@ fn solve_gain_phase_g_corrects_synthetic_ms_downstream() {
     let report = run_gain_solve(
         &ms_path,
         &GainSolveRequest {
-            selection: MsSelection::new(),
-            output_table: caltable_path.clone(),
-            gain_type: GainType::G,
-            solve_mode: GainSolveMode::Phase,
-            solve_interval: GainSolveInterval::Infinite,
-            combine: GainSolveCombine::default(),
-            refant: RefAntSelector::AntennaId(0),
-            prior_calibration_tables: Vec::new(),
-            parang: false,
-            model_source: GainSolveModelSource::PointSource,
-            normalize_average_amplitude: false,
-            preaverage_seconds: 0.0,
-            correlation_dependent_flags: false,
-            normalization_type: Default::default(),
-            robustness: Default::default(),
             min_snr: 3.0,
-            min_baselines_per_antenna: 0,
-            smodel: [1.0, 0.0, 0.0, 0.0],
+            ..phase_gain_request(caltable_path.clone())
         },
     )
     .expect("solve synthetic G gains");
 
     assert_eq!(report.solution_row_count, 3);
-    let summary = summarize_table(&caltable_path).expect("summarize solved table");
-    assert_eq!(summary.table_subtype, "G Jones");
-    assert!(summary.supported_for_v1_apply());
-
-    execute_apply_from_path(
-        &ms_path,
-        &ApplyPlanRequest {
-            selection: MsSelection::new(),
-            apply_mode: ApplyMode::CalOnly,
-            parang: false,
-            calibration_tables: vec![ApplyCalibrationTableSpec::new(&caltable_path)],
-        },
-    )
-    .expect("apply solved G table");
-
-    common::assert_corrected_rows_are_unit_model(&ms_path);
+    assert_single_interval_correction(&ms_path, &caltable_path, "G Jones");
 }
 
 #[test]
@@ -249,52 +191,25 @@ fn solve_gain_phase_g_uses_model_data_column_downstream() {
     let dir = TempDir::new().expect("tempdir");
     let ms_path = common::create_gain_solve_model_column_fixture_ms(
         dir.path(),
-        [
-            casa_core::Complex32::new(2.0, 0.0),
-            casa_core::Complex32::new(3.0, 0.0),
-            casa_core::Complex32::new(4.0, 0.0),
-            casa_core::Complex32::new(5.0, 0.0),
-        ],
+        [2.0, 3.0, 4.0, 5.0].map(|value| Complex32::new(value, 0.0)),
     );
     let caltable_path = dir.path().join("solved-model.gcal");
 
     let report = run_gain_solve(
         &ms_path,
         &GainSolveRequest {
-            selection: MsSelection::new(),
-            output_table: caltable_path.clone(),
-            gain_type: GainType::G,
-            solve_mode: GainSolveMode::Phase,
-            solve_interval: GainSolveInterval::Infinite,
-            combine: GainSolveCombine::default(),
-            refant: RefAntSelector::AntennaId(0),
-            prior_calibration_tables: Vec::new(),
-            parang: false,
             model_source: GainSolveModelSource::ModelColumn,
-            normalize_average_amplitude: false,
-            preaverage_seconds: 0.0,
-            correlation_dependent_flags: false,
-            normalization_type: Default::default(),
-            robustness: Default::default(),
             min_snr: 3.0,
-            min_baselines_per_antenna: 0,
-            smodel: [1.0, 0.0, 0.0, 0.0],
+            ..phase_gain_request(caltable_path.clone())
         },
     )
     .expect("solve synthetic G gains against MODEL_DATA");
 
     assert_eq!(report.solution_row_count, 3);
-    execute_apply_from_path(
+    apply_cal_only(
         &ms_path,
-        &ApplyPlanRequest {
-            selection: MsSelection::new(),
-            apply_mode: ApplyMode::CalOnly,
-            parang: false,
-            calibration_tables: vec![ApplyCalibrationTableSpec::new(&caltable_path)],
-        },
-    )
-    .expect("apply model-column solved G table");
-
+        vec![ApplyCalibrationTableSpec::new(&caltable_path)],
+    );
     common::assert_corrected_rows_match_model_column(&ms_path);
 }
 
@@ -304,43 +219,16 @@ fn solve_gain_channel_average_uses_sigma_spectrum_when_present() {
     let ms_path = common::create_gain_solve_weight_spectrum_fixture_ms(dir.path());
     let caltable_path = dir.path().join("solved-weight-spectrum.gcal");
 
-    run_gain_solve(
-        &ms_path,
-        &GainSolveRequest {
-            selection: MsSelection::new(),
-            output_table: caltable_path.clone(),
-            gain_type: GainType::G,
-            solve_mode: GainSolveMode::Phase,
-            solve_interval: GainSolveInterval::Infinite,
-            combine: GainSolveCombine::default(),
-            refant: RefAntSelector::AntennaId(0),
-            prior_calibration_tables: Vec::new(),
-            parang: false,
-            model_source: GainSolveModelSource::PointSource,
-            normalize_average_amplitude: false,
-            preaverage_seconds: 0.0,
-            correlation_dependent_flags: false,
-            normalization_type: Default::default(),
-            robustness: Default::default(),
-            min_snr: 0.0,
-            min_baselines_per_antenna: 0,
-            smodel: [1.0, 0.0, 0.0, 0.0],
-        },
-    )
-    .expect("solve synthetic G gains with weight spectrum");
+    run_gain_solve(&ms_path, &phase_gain_request(caltable_path.clone()))
+        .expect("solve synthetic G gains with weight spectrum");
 
-    execute_apply_from_path(
+    apply_cal_only(
         &ms_path,
-        &ApplyPlanRequest {
-            selection: MsSelection::new(),
-            apply_mode: ApplyMode::CalOnly,
-            parang: false,
-            calibration_tables: vec![ApplyCalibrationTableSpec::new(&caltable_path)],
-        },
-    )
-    .expect("apply weight-spectrum solved G table");
+        vec![ApplyCalibrationTableSpec::new(&caltable_path)],
+    );
 
     let ms = MeasurementSet::open(&ms_path).expect("reopen solved weight-spectrum MS");
+    assert_eq!(ms.row_count(), 9);
     let corrected = ms
         .data_column(casa_ms::schema::main_table::VisibilityDataColumn::CorrectedData)
         .expect("corrected data column");
@@ -348,6 +236,7 @@ fn solve_gain_channel_average_uses_sigma_spectrum_when_present() {
         let ArrayValue::Complex32(values) = corrected.get(row).expect("corrected row") else {
             panic!("expected complex corrected data");
         };
+        assert_eq!(values.shape(), [2, 2]);
         for corr_index in 0..2 {
             let value = values[[corr_index, 0]];
             assert!(
@@ -365,10 +254,10 @@ fn solve_gain_phase_t_uses_per_correlation_model_data_column_downstream() {
         dir.path(),
         SyntheticGainFixtureKind::T,
         [
-            casa_core::Complex32::new(1.0, 0.0),
-            casa_core::Complex32::new(0.0, 2.0),
-            casa_core::Complex32::new(1.0, 0.0),
-            casa_core::Complex32::new(0.0, 2.0),
+            Complex32::new(1.0, 0.0),
+            Complex32::new(0.0, 2.0),
+            Complex32::new(1.0, 0.0),
+            Complex32::new(0.0, 2.0),
         ],
     );
     let caltable_path = dir.path().join("solved-model.tcal");
@@ -376,165 +265,66 @@ fn solve_gain_phase_t_uses_per_correlation_model_data_column_downstream() {
     let report = run_gain_solve(
         &ms_path,
         &GainSolveRequest {
-            selection: MsSelection::new(),
-            output_table: caltable_path.clone(),
             gain_type: GainType::T,
-            solve_mode: GainSolveMode::Phase,
-            solve_interval: GainSolveInterval::Infinite,
-            combine: GainSolveCombine::default(),
-            refant: RefAntSelector::AntennaId(0),
-            prior_calibration_tables: Vec::new(),
-            parang: false,
             model_source: GainSolveModelSource::ModelColumn,
-            normalize_average_amplitude: false,
-            preaverage_seconds: 0.0,
-            correlation_dependent_flags: false,
-            normalization_type: Default::default(),
-            robustness: Default::default(),
-            min_snr: 0.0,
-            min_baselines_per_antenna: 0,
-            smodel: [1.0, 0.0, 0.0, 0.0],
+            ..phase_gain_request(caltable_path.clone())
         },
     )
     .expect("solve synthetic T gains against per-correlation MODEL_DATA");
 
     assert_eq!(report.solution_row_count, 3);
-    execute_apply_from_path(
+    apply_cal_only(
         &ms_path,
-        &ApplyPlanRequest {
-            selection: MsSelection::new(),
-            apply_mode: ApplyMode::CalOnly,
-            parang: false,
-            calibration_tables: vec![ApplyCalibrationTableSpec::new(&caltable_path)],
-        },
-    )
-    .expect("apply model-column solved T table");
-
+        vec![ApplyCalibrationTableSpec::new(&caltable_path)],
+    );
     common::assert_corrected_rows_match_model_column(&ms_path);
 }
 
-/// FLAG is set for LL on every channel. CASA flags samples independently
-/// of correlation (`VisCalSolver2` via `SolveDataBuffer::enforceAPonData`
-/// and `corrIndepFlags`), so no RR samples remain either; CASA then solves
-/// nothing and writes no table ("No output calibration table written"). A
-/// per-correlation flag reading would have solved RR.
+// CASA's SolveDataBuffer::enforceAPonData uses corrIndepFlags, so marking
+// LL on every channel also excludes RR and leaves no solutions.
+fn flag_ll_on_all_channels(ms_path: &Path) {
+    let mut ms = MeasurementSet::open(ms_path).expect("open synthetic MS");
+    let flags = Value::Array(ArrayValue::Bool(
+        ArrayD::from_shape_vec(IxDyn(&[2, 2]).f(), vec![false, true, false, true]).unwrap(),
+    ));
+    let rows = (0..ms.row_count()).collect::<Vec<_>>();
+    let mut column = ms.main_table_mut().column_accessor_mut("FLAG").unwrap();
+    for &row in &rows {
+        column
+            .set(row, flags.clone())
+            .expect("write asymmetric flags");
+    }
+    ms.main_table_mut()
+        .prepare_patch()
+        .expect("row-stable patch")
+        .save_selected_rows(&["FLAG"], &rows)
+        .expect("save asymmetric flags");
+}
+
 #[test]
 fn solve_gain_g_uses_casa_correlation_independent_flags() {
     let dir = TempDir::new().expect("tempdir");
     let ms_path = common::create_gain_solve_fixture_ms(dir.path(), SyntheticGainFixtureKind::G);
-    {
-        let mut ms = MeasurementSet::open(&ms_path).expect("open synthetic MS");
-        for row in 0..ms.row_count() {
-            ms.main_table_mut()
-                .column_accessor_mut("FLAG")
-                .and_then(|mut column| {
-                    column.set(
-                        row,
-                        Value::Array(ArrayValue::Bool(
-                            ArrayD::from_shape_vec(
-                                IxDyn(&[2, 2]).f(),
-                                vec![false, true, false, true],
-                            )
-                            .expect("flag array"),
-                        )),
-                    )
-                })
-                .expect("write asymmetric flags");
-        }
-        let rows = (0..ms.row_count()).collect::<Vec<_>>();
-        ms.main_table_mut()
-            .prepare_patch()
-            .expect("row-stable patch")
-            .save_selected_rows(&["FLAG"], &rows)
-            .expect("save asymmetric flags");
-    }
+    flag_ll_on_all_channels(&ms_path);
     let caltable_path = dir.path().join("solved-corr-independent.gcal");
 
-    let result = run_gain_solve(
-        &ms_path,
-        &GainSolveRequest {
-            selection: MsSelection::new(),
-            output_table: caltable_path.clone(),
-            gain_type: GainType::G,
-            solve_mode: GainSolveMode::Phase,
-            solve_interval: GainSolveInterval::Infinite,
-            combine: GainSolveCombine::default(),
-            refant: RefAntSelector::AntennaId(0),
-            prior_calibration_tables: Vec::new(),
-            parang: false,
-            model_source: GainSolveModelSource::PointSource,
-            normalize_average_amplitude: false,
-            preaverage_seconds: 0.0,
-            correlation_dependent_flags: false,
-            normalization_type: Default::default(),
-            robustness: Default::default(),
-            min_snr: 0.0,
-            min_baselines_per_antenna: 0,
-            smodel: [1.0, 0.0, 0.0, 0.0],
-        },
-    );
+    let result = run_gain_solve(&ms_path, &phase_gain_request(caltable_path.clone()));
 
     assert_no_solutions(result, &caltable_path);
 }
 
-/// FLAG is set for LL on every channel. CASA flags samples independently
-/// of correlation (`VisCalSolver2` via `SolveDataBuffer::enforceAPonData`
-/// and `corrIndepFlags`), so no RR samples remain either; CASA then solves
-/// nothing and writes no table ("No output calibration table written"). A
-/// per-correlation flag reading would have solved RR.
 #[test]
 fn solve_gain_t_uses_casa_correlation_independent_flags() {
     let dir = TempDir::new().expect("tempdir");
     let ms_path = common::create_gain_solve_fixture_ms(dir.path(), SyntheticGainFixtureKind::T);
-    {
-        let mut ms = MeasurementSet::open(&ms_path).expect("open synthetic MS");
-        for row in 0..ms.row_count() {
-            ms.main_table_mut()
-                .column_accessor_mut("FLAG")
-                .and_then(|mut column| {
-                    column.set(
-                        row,
-                        Value::Array(ArrayValue::Bool(
-                            ArrayD::from_shape_vec(
-                                IxDyn(&[2, 2]).f(),
-                                vec![false, true, false, true],
-                            )
-                            .expect("flag array"),
-                        )),
-                    )
-                })
-                .expect("write asymmetric flags");
-        }
-        let rows = (0..ms.row_count()).collect::<Vec<_>>();
-        ms.main_table_mut()
-            .prepare_patch()
-            .expect("row-stable patch")
-            .save_selected_rows(&["FLAG"], &rows)
-            .expect("save asymmetric flags");
-    }
+    flag_ll_on_all_channels(&ms_path);
     let caltable_path = dir.path().join("solved-t-per-corr-flags.tcal");
 
     let result = run_gain_solve(
         &ms_path,
         &GainSolveRequest {
-            selection: MsSelection::new(),
-            output_table: caltable_path.clone(),
             gain_type: GainType::T,
-            solve_mode: GainSolveMode::Phase,
-            solve_interval: GainSolveInterval::Infinite,
-            combine: GainSolveCombine::default(),
-            refant: RefAntSelector::AntennaId(0),
-            prior_calibration_tables: Vec::new(),
-            parang: false,
-            model_source: GainSolveModelSource::PointSource,
-            normalize_average_amplitude: false,
-            preaverage_seconds: 0.0,
-            correlation_dependent_flags: false,
-            normalization_type: Default::default(),
-            robustness: Default::default(),
-            min_snr: 0.0,
-            min_baselines_per_antenna: 0,
-            smodel: [1.0, 0.0, 0.0, 0.0],
+            ..phase_gain_request(caltable_path.clone())
         },
     );
 
@@ -550,74 +340,47 @@ fn solve_gain_min_snr_flags_low_snr_solutions_and_writes_diagnostics() {
     run_gain_solve(
         &ms_path,
         &GainSolveRequest {
-            selection: MsSelection::new(),
-            output_table: caltable_path.clone(),
-            gain_type: GainType::G,
-            solve_mode: GainSolveMode::Phase,
-            solve_interval: GainSolveInterval::Infinite,
-            combine: GainSolveCombine::default(),
-            refant: RefAntSelector::AntennaId(0),
-            prior_calibration_tables: Vec::new(),
-            parang: false,
-            model_source: GainSolveModelSource::PointSource,
-            normalize_average_amplitude: false,
-            preaverage_seconds: 0.0,
-            correlation_dependent_flags: false,
-            normalization_type: Default::default(),
-            robustness: Default::default(),
             min_snr: 1.0e9,
-            min_baselines_per_antenna: 0,
-            smodel: [1.0, 0.0, 0.0, 0.0],
+            ..phase_gain_request(caltable_path.clone())
         },
     )
     .expect("solve synthetic G gains with strict SNR threshold");
 
     let table = Table::open(TableOptions::new(&caltable_path)).expect("open gain table");
+    assert_eq!(table.row_count(), 3);
+    let rows = table.row_accessor();
     let mut saw_finite_snr = false;
     let mut saw_positive_error = false;
     for row in 0..table.row_count() {
-        let flags = match table
-            .cell_accessor(row, "FLAG")
-            .and_then(|cell| cell.array())
-            .expect("FLAG cell")
-        {
-            ArrayValue::Bool(values) => values.iter().copied().collect::<Vec<_>>(),
-            other => panic!("unexpected FLAG value: {other:?}"),
+        let (
+            ArrayValue::Bool(flags),
+            ArrayValue::Complex32(gains),
+            ArrayValue::Float32(snrs),
+            ArrayValue::Float32(param_errors),
+        ) = (
+            rows.array_cell(row, "FLAG").unwrap(),
+            rows.array_cell(row, "CPARAM").unwrap(),
+            rows.array_cell(row, "SNR").unwrap(),
+            rows.array_cell(row, "PARAMERR").unwrap(),
+        )
+        else {
+            panic!("unexpected gain diagnostic types at row {row}");
         };
+        for shape in [
+            flags.shape(),
+            gains.shape(),
+            snrs.shape(),
+            param_errors.shape(),
+        ] {
+            assert_eq!(shape, [2, 1], "gain diagnostics at row {row}");
+        }
         assert!(flags.iter().all(|flag| *flag));
-
-        let gains = match table
-            .cell_accessor(row, "CPARAM")
-            .and_then(|cell| cell.array())
-            .expect("CPARAM cell")
-        {
-            ArrayValue::Complex32(values) => values.iter().copied().collect::<Vec<_>>(),
-            other => panic!("unexpected CPARAM value: {other:?}"),
-        };
         assert!(
             gains
                 .iter()
                 .all(|gain| (gain.re - 1.0).abs() < 1.0e-6 && gain.im.abs() < 1.0e-6)
         );
-
-        let snrs = match table
-            .cell_accessor(row, "SNR")
-            .and_then(|cell| cell.array())
-            .expect("SNR cell")
-        {
-            ArrayValue::Float32(values) => values.iter().copied().collect::<Vec<_>>(),
-            other => panic!("unexpected SNR value: {other:?}"),
-        };
         saw_finite_snr |= snrs.iter().any(|snr| snr.is_finite() && *snr > 0.0);
-
-        let param_errors = match table
-            .cell_accessor(row, "PARAMERR")
-            .and_then(|cell| cell.array())
-            .expect("PARAMERR cell")
-        {
-            ArrayValue::Float32(values) => values.iter().copied().collect::<Vec<_>>(),
-            other => panic!("unexpected PARAMERR value: {other:?}"),
-        };
         saw_positive_error |= param_errors
             .iter()
             .any(|error| error.is_finite() && *error > 0.0);
@@ -635,45 +398,14 @@ fn solve_gain_phase_t_corrects_synthetic_ms_downstream() {
     let report = run_gain_solve(
         &ms_path,
         &GainSolveRequest {
-            selection: MsSelection::new(),
-            output_table: caltable_path.clone(),
             gain_type: GainType::T,
-            solve_mode: GainSolveMode::Phase,
-            solve_interval: GainSolveInterval::Infinite,
-            combine: GainSolveCombine::default(),
-            refant: RefAntSelector::AntennaId(0),
-            prior_calibration_tables: Vec::new(),
-            parang: false,
-            model_source: GainSolveModelSource::PointSource,
-            normalize_average_amplitude: false,
-            preaverage_seconds: 0.0,
-            correlation_dependent_flags: false,
-            normalization_type: Default::default(),
-            robustness: Default::default(),
-            min_snr: 0.0,
-            min_baselines_per_antenna: 0,
-            smodel: [1.0, 0.0, 0.0, 0.0],
+            ..phase_gain_request(caltable_path.clone())
         },
     )
     .expect("solve synthetic T gains");
 
     assert_eq!(report.solution_row_count, 3);
-    let summary = summarize_table(&caltable_path).expect("summarize solved table");
-    assert_eq!(summary.table_subtype, "T Jones");
-    assert!(summary.supported_for_v1_apply());
-
-    execute_apply_from_path(
-        &ms_path,
-        &ApplyPlanRequest {
-            selection: MsSelection::new(),
-            apply_mode: ApplyMode::CalOnly,
-            parang: false,
-            calibration_tables: vec![ApplyCalibrationTableSpec::new(&caltable_path)],
-        },
-    )
-    .expect("apply solved T table");
-
-    common::assert_corrected_rows_are_unit_model(&ms_path);
+    assert_single_interval_correction(&ms_path, &caltable_path, "T Jones");
 }
 
 #[test]
@@ -686,45 +418,14 @@ fn solve_gain_amplitude_phase_g_corrects_synthetic_ms_downstream() {
     let report = run_gain_solve(
         &ms_path,
         &GainSolveRequest {
-            selection: MsSelection::new(),
-            output_table: caltable_path.clone(),
-            gain_type: GainType::G,
             solve_mode: GainSolveMode::AmplitudePhase,
-            solve_interval: GainSolveInterval::Infinite,
-            combine: GainSolveCombine::default(),
-            refant: RefAntSelector::AntennaId(0),
-            prior_calibration_tables: Vec::new(),
-            parang: false,
-            model_source: GainSolveModelSource::PointSource,
-            normalize_average_amplitude: false,
-            preaverage_seconds: 0.0,
-            correlation_dependent_flags: false,
-            normalization_type: Default::default(),
-            robustness: Default::default(),
-            min_snr: 0.0,
-            min_baselines_per_antenna: 0,
-            smodel: [1.0, 0.0, 0.0, 0.0],
+            ..phase_gain_request(caltable_path.clone())
         },
     )
     .expect("solve synthetic amplitude+phase G gains");
 
     assert_eq!(report.solution_row_count, 3);
-    let summary = summarize_table(&caltable_path).expect("summarize solved table");
-    assert_eq!(summary.table_subtype, "G Jones");
-    assert!(summary.supported_for_v1_apply());
-
-    execute_apply_from_path(
-        &ms_path,
-        &ApplyPlanRequest {
-            selection: MsSelection::new(),
-            apply_mode: ApplyMode::CalOnly,
-            parang: false,
-            calibration_tables: vec![ApplyCalibrationTableSpec::new(&caltable_path)],
-        },
-    )
-    .expect("apply solved G table");
-
-    common::assert_corrected_rows_are_unit_model(&ms_path);
+    assert_single_interval_correction(&ms_path, &caltable_path, "G Jones");
 }
 
 #[test]
@@ -737,45 +438,15 @@ fn solve_gain_amplitude_phase_t_corrects_synthetic_ms_downstream() {
     let report = run_gain_solve(
         &ms_path,
         &GainSolveRequest {
-            selection: MsSelection::new(),
-            output_table: caltable_path.clone(),
             gain_type: GainType::T,
             solve_mode: GainSolveMode::AmplitudePhase,
-            solve_interval: GainSolveInterval::Infinite,
-            combine: GainSolveCombine::default(),
-            refant: RefAntSelector::AntennaId(0),
-            prior_calibration_tables: Vec::new(),
-            parang: false,
-            model_source: GainSolveModelSource::PointSource,
-            normalize_average_amplitude: false,
-            preaverage_seconds: 0.0,
-            correlation_dependent_flags: false,
-            normalization_type: Default::default(),
-            robustness: Default::default(),
-            min_snr: 0.0,
-            min_baselines_per_antenna: 0,
-            smodel: [1.0, 0.0, 0.0, 0.0],
+            ..phase_gain_request(caltable_path.clone())
         },
     )
     .expect("solve synthetic amplitude+phase T gains");
 
     assert_eq!(report.solution_row_count, 3);
-    let summary = summarize_table(&caltable_path).expect("summarize solved table");
-    assert_eq!(summary.table_subtype, "T Jones");
-    assert!(summary.supported_for_v1_apply());
-
-    execute_apply_from_path(
-        &ms_path,
-        &ApplyPlanRequest {
-            selection: MsSelection::new(),
-            apply_mode: ApplyMode::CalOnly,
-            parang: false,
-            calibration_tables: vec![ApplyCalibrationTableSpec::new(&caltable_path)],
-        },
-    )
-    .expect("apply solved T table");
-
-    common::assert_corrected_rows_are_unit_model(&ms_path);
+    assert_single_interval_correction(&ms_path, &caltable_path, "T Jones");
 }
 
 #[test]
@@ -788,346 +459,162 @@ fn solve_gain_amplitude_phase_t_with_solnorm_normalizes_average_amplitude() {
     run_gain_solve(
         &ms_path,
         &GainSolveRequest {
-            selection: MsSelection::new(),
-            output_table: caltable_path.clone(),
             gain_type: GainType::T,
             solve_mode: GainSolveMode::AmplitudePhase,
-            solve_interval: GainSolveInterval::Infinite,
-            combine: GainSolveCombine::default(),
-            refant: RefAntSelector::AntennaId(0),
-            prior_calibration_tables: Vec::new(),
-            parang: false,
-            model_source: GainSolveModelSource::PointSource,
             normalize_average_amplitude: true,
-            preaverage_seconds: 0.0,
-            correlation_dependent_flags: false,
-            normalization_type: Default::default(),
-            robustness: Default::default(),
-            min_snr: 0.0,
-            min_baselines_per_antenna: 0,
-            smodel: [1.0, 0.0, 0.0, 0.0],
+            ..phase_gain_request(caltable_path.clone())
         },
     )
     .expect("solve normalized amplitude+phase T gains");
 
     let table = Table::open(TableOptions::new(&caltable_path)).expect("open gain table");
-    let mut power_sum = 0.0_f32;
-    let mut count = 0usize;
+    assert_eq!(table.row_count(), 3);
+    let rows = table.row_accessor();
+    let mut amplitudes = [f32::NAN; 3];
     for row in 0..table.row_count() {
-        let gains = match table
-            .cell_accessor(row, "CPARAM")
-            .and_then(|cell| cell.array())
-            .expect("CPARAM cell")
-        {
-            ArrayValue::Complex32(values) => values.iter().copied().collect::<Vec<_>>(),
-            other => panic!("unexpected CPARAM value: {other:?}"),
+        let (ScalarValue::Int32(ant), ArrayValue::Complex32(gains)) = (
+            rows.scalar_cell(row, "ANTENNA1").unwrap(),
+            rows.array_cell(row, "CPARAM").unwrap(),
+        ) else {
+            panic!("expected antenna and complex CPARAM at row {row}");
         };
-        for gain in gains {
-            let amplitude = gain.norm();
-            power_sum += amplitude * amplitude;
-            count += 1;
-        }
+        assert_eq!(gains.shape(), [1, 1]);
+        amplitudes[*ant as usize] = gains[[0, 0]].norm();
     }
 
-    let rms_amplitude = (power_sum / count as f32).sqrt();
+    // Normalization preserves the injected amplitude ratios.
+    let rms = |values: [f32; 3]| (values.iter().map(|v| v * v).sum::<f32>() / 3.0).sqrt();
+    let injected = common::gains_for_fixture_kind(SyntheticGainFixtureKind::TAmplitudePhase)
+        .map(|gains| gains[0].norm());
+    let scale = rms(injected);
+    for (antenna, &amplitude) in amplitudes.iter().enumerate() {
+        assert!(
+            (amplitude - injected[antenna] / scale).abs() <= 1.0e-4,
+            "antenna {antenna}: {amplitude}"
+        );
+    }
+    let rms_amplitude = rms(amplitudes);
     assert!(
         (rms_amplitude - 1.0).abs() <= 1.0e-4,
         "expected unit RMS amplitude, found {rms_amplitude}"
     );
 }
 
+fn four_integration_clusters() -> [SyntheticGainTimeCluster; 4] {
+    let gains_a = common::gains_for_fixture_kind(SyntheticGainFixtureKind::G);
+    let gains_b = [
+        [Complex32::new(1.0, 0.0); 2],
+        [
+            Complex32::new(0.6967067, 0.7173561),
+            Complex32::new(0.7648422, -0.64421767),
+        ],
+        [
+            Complex32::new(0.5403023, -0.84147096),
+            Complex32::new(0.8253356, 0.5646425),
+        ],
+    ];
+    [
+        (100.0, gains_a),
+        (110.0, gains_a),
+        (200.0, gains_b),
+        (210.0, gains_b),
+    ]
+    .map(|(time_seconds, gains)| SyntheticGainTimeCluster {
+        time_seconds,
+        scan_number: 1,
+        gains,
+    })
+}
+
 #[test]
 fn solve_gain_phase_g_solint_integration_writes_per_integration_solutions() {
     let dir = TempDir::new().expect("tempdir");
-    let gains_a = [
-        [
-            casa_core::Complex32::new(1.0, 0.0),
-            casa_core::Complex32::new(1.0, 0.0),
-        ],
-        [
-            casa_core::Complex32::new(0.9553365, 0.29552022),
-            casa_core::Complex32::new(0.921061, -0.38941833),
-        ],
-        [
-            casa_core::Complex32::new(0.9800666, -0.19866933),
-            casa_core::Complex32::new(0.87758255, 0.47942555),
-        ],
-    ];
-    let gains_b = [
-        [
-            casa_core::Complex32::new(1.0, 0.0),
-            casa_core::Complex32::new(1.0, 0.0),
-        ],
-        [
-            casa_core::Complex32::new(0.6967067, 0.7173561),
-            casa_core::Complex32::new(0.7648422, -0.64421767),
-        ],
-        [
-            casa_core::Complex32::new(0.5403023, -0.84147096),
-            casa_core::Complex32::new(0.8253356, 0.5646425),
-        ],
-    ];
     let ms_path = common::create_gain_solve_fixture_ms_from_clusters(
         dir.path(),
-        &[
-            SyntheticGainTimeCluster {
-                time_seconds: 100.0,
-                scan_number: 1,
-                gains: gains_a,
-            },
-            SyntheticGainTimeCluster {
-                time_seconds: 110.0,
-                scan_number: 1,
-                gains: gains_a,
-            },
-            SyntheticGainTimeCluster {
-                time_seconds: 200.0,
-                scan_number: 1,
-                gains: gains_b,
-            },
-            SyntheticGainTimeCluster {
-                time_seconds: 210.0,
-                scan_number: 1,
-                gains: gains_b,
-            },
-        ],
+        &four_integration_clusters(),
     );
     let caltable_path = dir.path().join("solved-int.gcal");
 
     let report = run_gain_solve(
         &ms_path,
         &GainSolveRequest {
-            selection: MsSelection::new(),
-            output_table: caltable_path.clone(),
-            gain_type: GainType::G,
-            solve_mode: GainSolveMode::Phase,
             solve_interval: GainSolveInterval::Integration,
-            combine: GainSolveCombine::default(),
-            refant: RefAntSelector::AntennaId(0),
-            prior_calibration_tables: Vec::new(),
-            parang: false,
-            model_source: GainSolveModelSource::PointSource,
-            normalize_average_amplitude: false,
-            preaverage_seconds: 0.0,
-            correlation_dependent_flags: false,
-            normalization_type: Default::default(),
-            robustness: Default::default(),
-            min_snr: 0.0,
-            min_baselines_per_antenna: 0,
-            smodel: [1.0, 0.0, 0.0, 0.0],
+            ..phase_gain_request(caltable_path.clone())
         },
     )
     .expect("solve integration-bucket gains");
 
     assert_eq!(report.solution_row_count, 12);
-    execute_apply_from_path(
+    apply_cal_only(
         &ms_path,
-        &ApplyPlanRequest {
-            selection: MsSelection::new(),
-            apply_mode: ApplyMode::CalOnly,
-            parang: false,
-            calibration_tables: vec![ApplyCalibrationTableSpec::new(&caltable_path)],
-        },
-    )
-    .expect("apply solved integration-bucket table");
+        vec![ApplyCalibrationTableSpec::new(&caltable_path)],
+    );
     common::assert_corrected_rows_are_unit_model(&ms_path);
 }
 
 #[test]
 fn solve_gain_phase_g_solint_seconds_groups_nearby_integrations() {
     let dir = TempDir::new().expect("tempdir");
-    let gains_a = [
-        [
-            casa_core::Complex32::new(1.0, 0.0),
-            casa_core::Complex32::new(1.0, 0.0),
-        ],
-        [
-            casa_core::Complex32::new(0.9553365, 0.29552022),
-            casa_core::Complex32::new(0.921061, -0.38941833),
-        ],
-        [
-            casa_core::Complex32::new(0.9800666, -0.19866933),
-            casa_core::Complex32::new(0.87758255, 0.47942555),
-        ],
-    ];
-    let gains_b = [
-        [
-            casa_core::Complex32::new(1.0, 0.0),
-            casa_core::Complex32::new(1.0, 0.0),
-        ],
-        [
-            casa_core::Complex32::new(0.6967067, 0.7173561),
-            casa_core::Complex32::new(0.7648422, -0.64421767),
-        ],
-        [
-            casa_core::Complex32::new(0.5403023, -0.84147096),
-            casa_core::Complex32::new(0.8253356, 0.5646425),
-        ],
-    ];
     let ms_path = common::create_gain_solve_fixture_ms_from_clusters(
         dir.path(),
-        &[
-            SyntheticGainTimeCluster {
-                time_seconds: 100.0,
-                scan_number: 1,
-                gains: gains_a,
-            },
-            SyntheticGainTimeCluster {
-                time_seconds: 110.0,
-                scan_number: 1,
-                gains: gains_a,
-            },
-            SyntheticGainTimeCluster {
-                time_seconds: 200.0,
-                scan_number: 1,
-                gains: gains_b,
-            },
-            SyntheticGainTimeCluster {
-                time_seconds: 210.0,
-                scan_number: 1,
-                gains: gains_b,
-            },
-        ],
+        &four_integration_clusters(),
     );
     let caltable_path = dir.path().join("solved-30s.gcal");
 
     let report = run_gain_solve(
         &ms_path,
         &GainSolveRequest {
-            selection: MsSelection::new(),
-            output_table: caltable_path.clone(),
-            gain_type: GainType::G,
-            solve_mode: GainSolveMode::Phase,
             solve_interval: GainSolveInterval::Seconds(30.0),
-            combine: GainSolveCombine::default(),
-            refant: RefAntSelector::AntennaId(0),
-            prior_calibration_tables: Vec::new(),
-            parang: false,
-            model_source: GainSolveModelSource::PointSource,
-            normalize_average_amplitude: false,
-            preaverage_seconds: 0.0,
-            correlation_dependent_flags: false,
-            normalization_type: Default::default(),
-            robustness: Default::default(),
-            min_snr: 0.0,
-            min_baselines_per_antenna: 0,
-            smodel: [1.0, 0.0, 0.0, 0.0],
+            ..phase_gain_request(caltable_path.clone())
         },
     )
     .expect("solve 30s-bucket gains");
 
     assert_eq!(report.solution_row_count, 6);
-    execute_apply_from_path(
-        &ms_path,
-        &ApplyPlanRequest {
-            selection: MsSelection::new(),
-            apply_mode: ApplyMode::CalOnly,
-            parang: false,
-            calibration_tables: vec![{
-                let mut spec = ApplyCalibrationTableSpec::new(&caltable_path);
-                spec.interp = ApplyInterpolationMode::Nearest;
-                spec
-            }],
-        },
-    )
-    .expect("apply solved 30s-bucket table");
+    let mut spec = ApplyCalibrationTableSpec::new(&caltable_path);
+    spec.interp = ApplyInterpolationMode::Nearest;
+    apply_cal_only(&ms_path, vec![spec]);
     common::assert_corrected_rows_are_unit_model(&ms_path);
 }
 
 #[test]
 fn solve_gain_phase_g_combine_scans_writes_one_solution_group_across_scans() {
     let dir = TempDir::new().expect("tempdir");
-    let gains = [
-        [
-            casa_core::Complex32::new(1.0, 0.0),
-            casa_core::Complex32::new(1.0, 0.0),
-        ],
-        [
-            casa_core::Complex32::new(0.9553365, 0.29552022),
-            casa_core::Complex32::new(0.921061, -0.38941833),
-        ],
-        [
-            casa_core::Complex32::new(0.9800666, -0.19866933),
-            casa_core::Complex32::new(0.87758255, 0.47942555),
-        ],
-    ];
+    let gains = common::gains_for_fixture_kind(SyntheticGainFixtureKind::G);
     let ms_path = common::create_gain_solve_fixture_ms_from_clusters(
         dir.path(),
-        &[
-            SyntheticGainTimeCluster {
-                time_seconds: 100.0,
-                scan_number: 1,
-                gains,
-            },
-            SyntheticGainTimeCluster {
-                time_seconds: 200.0,
-                scan_number: 2,
-                gains,
-            },
-        ],
+        &[(100.0, 1), (200.0, 2)].map(|(time_seconds, scan_number)| SyntheticGainTimeCluster {
+            time_seconds,
+            scan_number,
+            gains,
+        }),
     );
     let caltable_path = dir.path().join("solved-combine-scan.gcal");
 
     let report = run_gain_solve(
         &ms_path,
         &GainSolveRequest {
-            selection: MsSelection::new(),
-            output_table: caltable_path.clone(),
-            gain_type: GainType::G,
-            solve_mode: GainSolveMode::Phase,
-            solve_interval: GainSolveInterval::Infinite,
             combine: GainSolveCombine {
                 scans: true,
-                fields: false,
                 ..GainSolveCombine::default()
             },
-            refant: RefAntSelector::AntennaId(0),
-            prior_calibration_tables: Vec::new(),
-            parang: false,
-            model_source: GainSolveModelSource::PointSource,
-            normalize_average_amplitude: false,
-            preaverage_seconds: 0.0,
-            correlation_dependent_flags: false,
-            normalization_type: Default::default(),
-            robustness: Default::default(),
-            min_snr: 0.0,
-            min_baselines_per_antenna: 0,
-            smodel: [1.0, 0.0, 0.0, 0.0],
+            ..phase_gain_request(caltable_path.clone())
         },
     )
     .expect("solve combine-scan gains");
 
     assert_eq!(report.solution_row_count, 3);
-    execute_apply_from_path(
+    apply_cal_only(
         &ms_path,
-        &ApplyPlanRequest {
-            selection: MsSelection::new(),
-            apply_mode: ApplyMode::CalOnly,
-            parang: false,
-            calibration_tables: vec![ApplyCalibrationTableSpec::new(&caltable_path)],
-        },
-    )
-    .expect("apply combined-scan solved table");
+        vec![ApplyCalibrationTableSpec::new(&caltable_path)],
+    );
     common::assert_corrected_rows_are_unit_model(&ms_path);
 }
 
 #[test]
 fn solve_gain_phase_g_combine_scan_and_field_writes_one_solution_group_across_fields() {
     let dir = TempDir::new().expect("tempdir");
-    let gains = [
-        [
-            casa_core::Complex32::new(1.0, 0.0),
-            casa_core::Complex32::new(1.0, 0.0),
-        ],
-        [
-            casa_core::Complex32::new(0.9553365, 0.29552022),
-            casa_core::Complex32::new(0.921061, -0.38941833),
-        ],
-        [
-            casa_core::Complex32::new(0.9800666, -0.19866933),
-            casa_core::Complex32::new(0.87758255, 0.47942555),
-        ],
-    ];
+    let gains = common::gains_for_fixture_kind(SyntheticGainFixtureKind::G);
     let ms_path = common::create_gain_solve_fixture_ms_from_clusters(
         dir.path(),
         &[SyntheticGainTimeCluster {
@@ -1153,27 +640,12 @@ fn solve_gain_phase_g_combine_scan_and_field_writes_one_solution_group_across_fi
         &ms_path,
         &GainSolveRequest {
             selection: MsSelection::new().field(&[0, 1]),
-            output_table: caltable_path.clone(),
-            gain_type: GainType::G,
-            solve_mode: GainSolveMode::Phase,
-            solve_interval: GainSolveInterval::Infinite,
             combine: GainSolveCombine {
                 scans: true,
                 fields: true,
                 ..GainSolveCombine::default()
             },
-            refant: RefAntSelector::AntennaId(0),
-            prior_calibration_tables: Vec::new(),
-            parang: false,
-            model_source: GainSolveModelSource::PointSource,
-            normalize_average_amplitude: false,
-            preaverage_seconds: 0.0,
-            correlation_dependent_flags: false,
-            normalization_type: Default::default(),
-            robustness: Default::default(),
-            min_snr: 0.0,
-            min_baselines_per_antenna: 0,
-            smodel: [1.0, 0.0, 0.0, 0.0],
+            ..phase_gain_request(caltable_path.clone())
         },
     )
     .expect("solve combined scan+field gains");
@@ -1195,48 +667,20 @@ fn solve_gain_phase_g_combine_scan_and_field_writes_one_solution_group_across_fi
 #[test]
 fn solve_gain_phase_g_with_prior_caltable_corrects_residual_downstream() {
     let dir = TempDir::new().expect("tempdir");
-    let prior_gains = [
-        [
-            casa_core::Complex32::new(1.0, 0.0),
-            casa_core::Complex32::new(1.0, 0.0),
-        ],
-        [
-            casa_core::Complex32::new(0.9887711, 0.14943813),
-            casa_core::Complex32::new(0.9689124, -0.24740396),
-        ],
-        [
-            casa_core::Complex32::new(0.9950042, -0.09983342),
-            casa_core::Complex32::new(0.9393727, 0.3428978),
-        ],
-    ];
     let residual_gains = [
+        [Complex32::new(1.0, 0.0); 2],
         [
-            casa_core::Complex32::new(1.0, 0.0),
-            casa_core::Complex32::new(1.0, 0.0),
+            Complex32::new(0.99875027, 0.04997917),
+            Complex32::new(0.9800666, -0.19866933),
         ],
         [
-            casa_core::Complex32::new(0.99875027, 0.04997917),
-            casa_core::Complex32::new(0.9800666, -0.19866933),
-        ],
-        [
-            casa_core::Complex32::new(0.9921977, -0.12467473),
-            casa_core::Complex32::new(0.9553365, 0.29552022),
+            Complex32::new(0.9921977, -0.12467473),
+            Complex32::new(0.9553365, 0.29552022),
         ],
     ];
-    let total_gains = [
-        [
-            prior_gains[0][0] * residual_gains[0][0],
-            prior_gains[0][1] * residual_gains[0][1],
-        ],
-        [
-            prior_gains[1][0] * residual_gains[1][0],
-            prior_gains[1][1] * residual_gains[1][1],
-        ],
-        [
-            prior_gains[2][0] * residual_gains[2][0],
-            prior_gains[2][1] * residual_gains[2][1],
-        ],
-    ];
+    let total_gains = std::array::from_fn(|ant| {
+        std::array::from_fn(|pol| PRIOR_GAINS[ant][pol] * residual_gains[ant][pol])
+    });
     let ms_path = common::create_gain_solve_fixture_ms_from_clusters(
         dir.path(),
         &[SyntheticGainTimeCluster {
@@ -1245,77 +689,28 @@ fn solve_gain_phase_g_with_prior_caltable_corrects_residual_downstream() {
             gains: total_gains,
         }],
     );
-    let prior_table = create_apply_gain_caltable(
+    let prior = gain_prior(
         &dir.path().join("prior.gcal"),
         &["TARGET0"],
-        &[
-            SyntheticGainSolutionRow {
-                time_seconds: 100.0,
-                field_id: 0,
-                spectral_window_id: 0,
-                antenna_id: 0,
-                gains: prior_gains[0].to_vec(),
-                flags: vec![false, false],
-            },
-            SyntheticGainSolutionRow {
-                time_seconds: 100.0,
-                field_id: 0,
-                spectral_window_id: 0,
-                antenna_id: 1,
-                gains: prior_gains[1].to_vec(),
-                flags: vec![false, false],
-            },
-            SyntheticGainSolutionRow {
-                time_seconds: 100.0,
-                field_id: 0,
-                spectral_window_id: 0,
-                antenna_id: 2,
-                gains: prior_gains[2].to_vec(),
-                flags: vec![false, false],
-            },
-        ],
+        100.0,
+        PRIOR_GAINS,
     );
     let residual_table = dir.path().join("residual.gcal");
 
     let report = run_gain_solve(
         &ms_path,
         &GainSolveRequest {
-            selection: MsSelection::new(),
-            output_table: residual_table.clone(),
-            gain_type: GainType::G,
-            solve_mode: GainSolveMode::Phase,
-            solve_interval: GainSolveInterval::Infinite,
-            combine: GainSolveCombine::default(),
-            refant: RefAntSelector::AntennaId(0),
-            prior_calibration_tables: vec![ApplyCalibrationTableSpec::new(&prior_table)],
-            parang: false,
-            model_source: GainSolveModelSource::PointSource,
-            normalize_average_amplitude: false,
-            preaverage_seconds: 0.0,
-            correlation_dependent_flags: false,
-            normalization_type: Default::default(),
-            robustness: Default::default(),
-            min_snr: 0.0,
-            min_baselines_per_antenna: 0,
-            smodel: [1.0, 0.0, 0.0, 0.0],
+            prior_calibration_tables: vec![prior.clone()],
+            ..phase_gain_request(residual_table.clone())
         },
     )
     .expect("solve residual gains after prior caltable");
 
     assert_eq!(report.solution_row_count, 3);
-    execute_apply_from_path(
+    apply_cal_only(
         &ms_path,
-        &ApplyPlanRequest {
-            selection: MsSelection::new(),
-            apply_mode: ApplyMode::CalOnly,
-            parang: false,
-            calibration_tables: vec![
-                ApplyCalibrationTableSpec::new(&prior_table),
-                ApplyCalibrationTableSpec::new(&residual_table),
-            ],
-        },
-    )
-    .expect("apply prior and residual solved tables");
+        vec![prior, ApplyCalibrationTableSpec::new(&residual_table)],
+    );
     common::assert_corrected_rows_are_unit_model(&ms_path);
 }
 

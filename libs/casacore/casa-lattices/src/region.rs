@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Lattice region types for spatial selection.
 
-use ndarray::ArrayD;
+use ndarray::{ArrayD, Dimension, IxDyn};
 
 /// A region within a lattice defining a subset of pixels.
 ///
@@ -25,7 +25,15 @@ pub trait LCRegion: std::fmt::Debug + Send + Sync {
     ///
     /// The returned array has the same shape as [`bounding_box_shape`](Self::bounding_box_shape).
     /// `true` means the pixel is inside the region.
-    fn get_mask(&self) -> ArrayD<bool>;
+    fn get_mask(&self) -> ArrayD<bool> {
+        let start = self.bounding_box_start();
+        ArrayD::from_shape_fn(IxDyn(&self.bounding_box_shape()), |mut index| {
+            for (coordinate, offset) in index.slice_mut().iter_mut().zip(&start) {
+                *coordinate += offset;
+            }
+            self.contains(index.slice())
+        })
+    }
 
     /// Tests whether a single position is inside the region.
     fn contains(&self, position: &[usize]) -> bool;

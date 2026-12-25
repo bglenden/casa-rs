@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from casars import tasks, tools
-from test_msexplore_formats import trial_store
+from _ms_fixtures import trial_store
 from test_tools_ms import pinned_casa
 from test_tools_ms_selection_indices import same_record, two_spws_dataset
 from test_tools_msmetadata import measures, native_dataset

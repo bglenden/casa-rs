@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from casars import tasks, tools
-from test_msexplore_formats import FIXTURES, trial_store
+from _ms_fixtures import FIXTURES, trial_store
 
 
 CASA_PYTHON = Path(

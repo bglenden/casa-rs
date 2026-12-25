@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! The image task binaries on the shared task front end (#931).
-//!
-//! Each binary's `main` builds its front end here, passing the surfaces it
-//! hosts and a callback that reads the resolved run into its typed request.
-//! The front end owns the command line, `--json-run`, Last and logging.
+//! Shared image argument conversion and task replies.
 
 use std::collections::BTreeMap;
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
+
+use casa_contracts::{CasaValue, ParameterValue, parameter_value_to_casacore};
+use casa_core::{RecordValue, Value};
+use casa_imageanalysis::PbcorRegion;
+use casa_images::ImageError;
+
+use super::task_contract::ImageAnalysisTaskResult;
 
 pub(super) fn region_in_workspace(
     task: &TaskInvocation<'_>,
@@ -21,30 +24,10 @@ pub(super) fn region_in_workspace(
         }
     }))
 }
-use casa_contracts::{CasaValue, ParameterValue, parameter_value_to_casacore};
-use casa_core::{RecordValue, Value};
-use casa_imageanalysis::PbcorRegion;
-use casa_images::ImageError;
-
-use super::task_contract::{ImageAnalysisTaskResult, image_analysis_task_schema_bundle};
-
-/// The front end of the image binary `program`, which hosts `surfaces`.
-pub fn image_task_front_end<F>(program: &str, surfaces: &[&str], execute: F) -> TaskFrontEnd<F>
-where
-    F: Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>,
-{
-    TaskFrontEnd::new_with_deferred_schema(
-        program,
-        image_analysis_task_schema_bundle(),
-        surfaces,
-        execute,
-    )
-    .expect("the image-analysis contract carries every image surface")
-}
 
 /// A product-writing image task's reply: CASA's return value `None`, and
 /// its summary as the result, which a command line prints as JSON.
-pub fn image_task_success(
+pub(super) fn image_task_success(
     result: Result<ImageAnalysisTaskResult, ImageError>,
 ) -> Result<TaskSuccess, TaskFailure> {
     image_task_returning(CasaValue::None, result)
@@ -52,7 +35,7 @@ pub fn image_task_success(
 
 /// A product-writing image task's reply that returns CASA's `value`, as
 /// `immath` returns `True`.
-pub fn image_task_returning(
+pub(super) fn image_task_returning(
     value: CasaValue,
     result: Result<ImageAnalysisTaskResult, ImageError>,
 ) -> Result<TaskSuccess, TaskFailure> {
@@ -62,9 +45,7 @@ pub fn image_task_returning(
         }
         error => TaskFailure::execution(error.to_string()),
     })?;
-    let text = serde_json::to_string_pretty(&result)
-        .map_err(|error| TaskFailure::execution(format!("serialize the result: {error}")))?;
-    Ok(TaskSuccess::new(value, &result)?.with_text(text + "\n"))
+    TaskSuccess::pretty_report(value, &result)
 }
 
 /// Convert a serialized table parameter dictionary into a casacore [`RecordValue`].
@@ -102,44 +83,59 @@ pub(super) fn parse_region_parameter(
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-
-    use crate::{TaskFrontEnd, TaskSuccess};
-    use casa_contracts::CasaValue;
-
-    use super::image_task_front_end;
-    use crate::images::image_analysis_task_schema_bundle;
+    use crate::images::imexplore::imexplore_front_end;
+    use casa_contracts::{
+        EXIT_VALIDATION_FAILED, ProviderProtocolDescriptor, TaskFailureKind, TaskReply,
+    };
+    use serde_json::json;
 
     #[test]
-    fn image_front_end_matches_the_runtime_contract() {
-        let old = TaskFrontEnd::new_with_deferred_schema(
-            "imexplore",
-            image_analysis_task_schema_bundle(),
-            &["imhead", "imstat"],
-            |_| TaskSuccess::new(CasaValue::None, &()),
-        )
-        .unwrap();
-        let current = image_task_front_end("imexplore", &["imhead", "imstat"], |_| {
-            TaskSuccess::new(CasaValue::None, &())
-        });
-        for option in ["--help", "--json-schema", "--protocol-info", "--show"] {
-            let args = [OsString::from("imhead"), OsString::from(option)];
-            assert_eq!(current.dispatch(&args), old.dispatch(&args), "{option}");
+    fn imexplore_advertises_its_protocol_and_selects_the_requested_surface() {
+        let host = imexplore_front_end(false);
+        let info = host.dispatch(&["--protocol-info".into()]);
+        assert_eq!(info.code, 0);
+        let protocol: ProviderProtocolDescriptor = serde_json::from_str(&info.stdout).unwrap();
+        assert_eq!(protocol.protocol_name, "casa_image_analysis_task");
+        assert_eq!(protocol.protocol_version, 1);
+
+        let help = host.dispatch(&["--help".into()]);
+        assert_eq!(help.code, 0);
+        assert_eq!(help.stdout.split_whitespace().next(), Some("imexplore"));
+        let (_, after_imhead) = help.stdout.split_once("imhead").expect("imhead in help");
+        assert!(after_imhead.contains("imstat"));
+        for (args, selected) in [
+            (vec!["--template".into()], "imhead"),
+            (vec!["imstat".into(), "--template".into()], "imstat"),
+        ] {
+            let output = host.dispatch(&args);
+            assert_eq!(output.code, 0, "{output:?}");
+            let profile = crate::parse_profile(&output.stdout).unwrap();
+            assert_eq!(profile.header.surface, selected);
         }
+    }
+
+    #[test]
+    fn imexplore_refuses_an_invalid_or_missing_imagename_before_execution() {
+        let host = imexplore_front_end(false);
         let workspace = tempfile::tempdir().unwrap();
-        let request = workspace.path().join("invalid.json");
-        std::fs::write(
-            &request,
-            r#"{"surface":"imhead","values":{"imagename":123}}"#,
-        )
-        .unwrap();
-        let args = [
-            OsString::from("imhead"),
-            OsString::from("--json-run"),
-            request.into_os_string(),
-        ];
-        let refused = current.dispatch(&args);
-        assert_ne!(refused.code, 0);
-        assert_eq!(refused, old.dispatch(&args));
+        let path = workspace.path().join("request.json");
+        for (surface, values) in [("imhead", json!({"imagename": 123})), ("imstat", json!({}))] {
+            let request = json!({"surface": surface, "values": values});
+            std::fs::write(&path, request.to_string()).unwrap();
+            let output = host.dispatch(&["--json-run".into(), path.clone().into_os_string()]);
+            assert_eq!(output.code, EXIT_VALIDATION_FAILED, "{request}: {output:?}");
+            let TaskReply::Failed {
+                surface: refused,
+                kind,
+                parameter,
+                ..
+            } = serde_json::from_str(&output.stdout).unwrap()
+            else {
+                panic!("{request}: expected refusal, got {output:?}");
+            };
+            assert_eq!(refused, surface);
+            assert_eq!(kind, TaskFailureKind::Validation);
+            assert_eq!(parameter.as_deref(), Some("imagename"));
+        }
     }
 }

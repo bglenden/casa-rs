@@ -1,37 +1,19 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Check total-power sky subtraction and exposure weights against CASA."""
 
-from contextlib import contextmanager
 import json
-from pathlib import Path
 from shutil import copytree
-import sys
-import tarfile
 
 import numpy as np
 import pytest
 
-from casars import tasks, tools
+from casars import tasks
+from _ms_fixtures import opened, unpack_reference
 
 
 @pytest.fixture(scope="module")
 def calibration_reference(tmp_path_factory):
-    root = tmp_path_factory.mktemp("casa-sdcal")
-    fixture = Path(__file__).parent / "data/casa_sdcal.tar.xz"
-    with tarfile.open(fixture) as archive:
-        options = {"filter": "data"} if sys.version_info >= (3, 12) else {}
-        archive.extractall(root, **options)
-    return root
-
-
-@contextmanager
-def opened(path, *, writable=False):
-    table = tools.table()
-    assert table.open(str(path), nomodify=not writable)
-    try:
-        yield table
-    finally:
-        assert table.close()
+    return unpack_reference(tmp_path_factory.mktemp("casa-sdcal"), "casa_sdcal.tar.xz")
 
 
 def assert_solution(path, kind, reference):

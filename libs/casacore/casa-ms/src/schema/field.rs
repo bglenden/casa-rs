@@ -3,119 +3,54 @@
 //!
 //! Cf. C++ `MSFieldEnums.h`.
 
-use casa_core::PrimitiveType;
+use casa_core::PrimitiveType::{Bool, Float64, Int32, String};
 use casa_measures::table_measures::MeasureType;
 
-use crate::column_def::{ColumnDef, ColumnKind};
+use crate::column_def::ColumnDef;
 
 /// Required columns of the FIELD subtable (9 columns).
 pub const REQUIRED_COLUMNS: &[ColumnDef] = &[
-    ColumnDef {
-        name: "CODE",
-        data_type: PrimitiveType::String,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Special characteristics of field, e.g. Bandpass calibrator",
-    },
-    ColumnDef {
-        name: "DELAY_DIR",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "rad",
-        measure_type: Some(MeasureType::Direction),
-        measure_ref: "J2000",
-        comment: "Direction of delay center (e.g. RA, DEC) as polynomial in time",
-    },
-    ColumnDef {
-        name: "FLAG_ROW",
-        data_type: PrimitiveType::Bool,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Row Flag",
-    },
-    ColumnDef {
-        name: "NAME",
-        data_type: PrimitiveType::String,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Name of this field",
-    },
-    ColumnDef {
-        name: "NUM_POLY",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Polynomial order of *_DIR columns",
-    },
-    ColumnDef {
-        name: "PHASE_DIR",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "rad",
-        measure_type: Some(MeasureType::Direction),
-        measure_ref: "J2000",
-        comment: "Direction of phase center (e.g. RA, DEC) as polynomial in time",
-    },
-    ColumnDef {
-        name: "REFERENCE_DIR",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "rad",
-        measure_type: Some(MeasureType::Direction),
-        measure_ref: "J2000",
-        comment: "Direction of REFERENCE Center (e.g. RA, DEC) as polynomial in time",
-    },
-    ColumnDef {
-        name: "SOURCE_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Source id",
-    },
-    ColumnDef {
-        name: "TIME",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "s",
-        measure_type: Some(MeasureType::Epoch),
-        measure_ref: "UTC",
-        comment: "Time origin for direction and rate",
-    },
+    ColumnDef::scalar(
+        "CODE",
+        String,
+        "Special characteristics of field, e.g. Bandpass calibrator",
+    ),
+    ColumnDef::variable(
+        "DELAY_DIR",
+        Float64,
+        2,
+        "Direction of delay center (e.g. RA, DEC) as polynomial in time",
+    )
+    .with_unit("rad")
+    .with_measure(Some(MeasureType::Direction), "J2000"),
+    ColumnDef::scalar("FLAG_ROW", Bool, "Row Flag"),
+    ColumnDef::scalar("NAME", String, "Name of this field"),
+    ColumnDef::scalar("NUM_POLY", Int32, "Polynomial order of *_DIR columns"),
+    ColumnDef::variable(
+        "PHASE_DIR",
+        Float64,
+        2,
+        "Direction of phase center (e.g. RA, DEC) as polynomial in time",
+    )
+    .with_unit("rad")
+    .with_measure(Some(MeasureType::Direction), "J2000"),
+    ColumnDef::variable(
+        "REFERENCE_DIR",
+        Float64,
+        2,
+        "Direction of REFERENCE Center (e.g. RA, DEC) as polynomial in time",
+    )
+    .with_unit("rad")
+    .with_measure(Some(MeasureType::Direction), "J2000"),
+    ColumnDef::scalar("SOURCE_ID", Int32, "Source id"),
+    ColumnDef::scalar("TIME", Float64, "Time origin for direction and rate")
+        .with_unit("s")
+        .with_measure(Some(MeasureType::Epoch), "UTC"),
 ];
 
 /// Optional columns of the FIELD subtable.
-pub const OPTIONAL_COLUMNS: &[ColumnDef] = &[ColumnDef {
-    name: "EPHEMERIS_ID",
-    data_type: PrimitiveType::Int32,
-    column_kind: ColumnKind::Scalar,
-    unit: "",
-    measure_type: None,
-    measure_ref: "",
-    comment: "Ephemeris id, index into EPHEMERIS table",
-}];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::column_def::build_table_schema;
-
-    #[test]
-    fn required_column_count() {
-        assert_eq!(REQUIRED_COLUMNS.len(), 9);
-    }
-
-    #[test]
-    fn build_schema_succeeds() {
-        build_table_schema(REQUIRED_COLUMNS).expect("schema should build");
-    }
-}
+pub const OPTIONAL_COLUMNS: &[ColumnDef] = &[ColumnDef::scalar(
+    "EPHEMERIS_ID",
+    Int32,
+    "Ephemeris id, index into EPHEMERIS table",
+)];

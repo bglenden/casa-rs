@@ -1,6 +1,47 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use super::*;
+use ndarray::Order;
+
+fn pack_aligned_tiles<T: TilePixel>(
+    data: &[T],
+    packed: &mut [T],
+    order: Order,
+    [width, height, channels]: [usize; 3],
+    [tile_x, tile_y]: [usize; 2],
+) {
+    let mut tiles = packed.chunks_exact_mut(tile_x * tile_y);
+    for channel in 0..channels {
+        for y in (0..height).step_by(tile_y) {
+            for x in (0..width).step_by(tile_x) {
+                let tile = tiles.next().expect("buffer sized for aligned tiles");
+                if order == Order::F {
+                    for (row, values) in tile.chunks_exact_mut(tile_x).enumerate() {
+                        let start = (channel * height + y + row) * width + x;
+                        values.copy_from_slice(&data[start..start + tile_x]);
+                    }
+                    continue;
+                }
+
+                // Transpose C input in 32-pixel blocks so reads and writes
+                // stay local instead of evicting partially written cache lines.
+                const TRANSPOSE_EDGE: usize = 32;
+                for block_y in (0..tile_y).step_by(TRANSPOSE_EDGE) {
+                    for block_x in (0..tile_x).step_by(TRANSPOSE_EDGE) {
+                        let end_x = (block_x + TRANSPOSE_EDGE).min(tile_x);
+                        let end_y = (block_y + TRANSPOSE_EDGE).min(tile_y);
+                        for local_x in block_x..end_x {
+                            let start = ((x + local_x) * height + y) * channels + channel;
+                            for local_y in block_y..end_y {
+                                tile[local_x + local_y * tile_x] = data[start + local_y * channels];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 impl TiledFileIO {
     /// Creates a new `TiledFileIO`, writing the TSM header and allocating
@@ -443,156 +484,14 @@ impl TiledFileIO {
         Ok(())
     }
 
-    /// Writes a rectangular slice of C-order (row-major) data into tiles.
-    ///
-    /// Fast path for full, tile-aligned spatial plane groups. The input
-    /// remains in C-order, but the output buffer is laid out as contiguous
-    /// Fortran-order tiles and written to the tiled data file in one operation.
+    /// Writes full, tile-aligned spatial plane groups from C-order input.
     pub fn put_aligned_c_order_tiles<T: TilePixel>(
         &mut self,
         data: &[T],
         start: &[usize],
         shape: &[usize],
     ) -> Result<bool, StorageError> {
-        let ndim = self.cube_shape.len();
-        if ndim != 4 || start.len() != ndim || shape.len() != ndim {
-            return Ok(false);
-        }
-        if self.file_tile_bytes != self.tile_bytes
-            || T::ELEM_SIZE != self.elem_size
-            || self.tile_shape[2] != 1
-            || self.tile_shape[3] != 1
-            || shape[2] != 1
-            || shape[3] == 0
-            || start[0] != 0
-            || start[1] != 0
-            || start[2] != 0
-            || self.tiles_per_dim[2] != 1
-            || shape[0] != self.cube_shape[0]
-            || shape[1] != self.cube_shape[1]
-            || shape[2] != self.cube_shape[2]
-            || !shape[0].is_multiple_of(self.tile_shape[0])
-            || !shape[1].is_multiple_of(self.tile_shape[1])
-        {
-            return Ok(false);
-        }
-        for d in 0..ndim {
-            if start[d].saturating_add(shape[d]) > self.cube_shape[d]
-                || !start[d].is_multiple_of(self.tile_shape[d])
-            {
-                return Ok(false);
-            }
-        }
-        if data.len() != shape.iter().product::<usize>() {
-            return Err(StorageError::FormatMismatch(format!(
-                "aligned tile write data length {} does not match shape {:?}",
-                data.len(),
-                shape
-            )));
-        }
-        if !matches!(self.cache, TileCache::Lru(_)) {
-            return Ok(false);
-        }
-        let lru_has_tiles = match &self.cache {
-            TileCache::Lru(lru) => lru.used_slots > 0,
-            TileCache::Flat(_) => false,
-        };
-        if lru_has_tiles {
-            self.flush()?;
-        }
-
-        let tile_x = self.tile_shape[0];
-        let tile_y = self.tile_shape[1];
-        let tiles_x = shape[0] / tile_x;
-        let tiles_y = shape[1] / tile_y;
-        let plane_tile_count = tiles_x.saturating_mul(tiles_y);
-        let tile_count = plane_tile_count.saturating_mul(shape[3]);
-        let base_tile = (start[0] / tile_x) * self.tiles_per_dim_strides[0]
-            + (start[1] / tile_y) * self.tiles_per_dim_strides[1]
-            + start[2] * self.tiles_per_dim_strides[2]
-            + start[3] * self.tiles_per_dim_strides[3];
-        if base_tile.saturating_add(tile_count) > self.nr_tiles {
-            return Ok(false);
-        }
-
-        let total_bytes = tile_count.saturating_mul(self.tile_bytes);
-        if self.direct_write_buffer.len() != total_bytes {
-            self.direct_write_buffer.resize(total_bytes, 0);
-        }
-        let pack_started = Instant::now();
-        {
-            let tile_nelem = self.tile_nelem;
-            let typed = tile_as_typed_mut::<T>(&mut self.direct_write_buffer);
-            for channel in 0..shape[3] {
-                for ty in 0..tiles_y {
-                    for tx in 0..tiles_x {
-                        let tile_number = channel * plane_tile_count + ty * tiles_x + tx;
-                        let tile_base = tile_number * tile_nelem;
-                        let src_x0 = tx * tile_x;
-                        let src_y0 = ty * tile_y;
-                        // Keep both sides of the C-to-Fortran transpose local;
-                        // a whole-plane inner loop repeatedly evicts partially
-                        // written cache lines. This is traversal only, not a
-                        // different persisted tile shape or a scratch buffer.
-                        const TRANSPOSE_EDGE: usize = 32;
-                        for block_y in (0..tile_y).step_by(TRANSPOSE_EDGE) {
-                            for block_x in (0..tile_x).step_by(TRANSPOSE_EDGE) {
-                                let end_x = (block_x + TRANSPOSE_EDGE).min(tile_x);
-                                let end_y = (block_y + TRANSPOSE_EDGE).min(tile_y);
-                                for local_x in block_x..end_x {
-                                    let tile_base_x = tile_base + local_x;
-                                    let src_base = ((src_x0 + local_x) * shape[1] + src_y0)
-                                        * shape[3]
-                                        + channel;
-                                    for local_y in block_y..end_y {
-                                        typed[tile_base_x + local_y * tile_x] =
-                                            data[src_base + local_y * shape[3]];
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        self.stats.direct_tile_pack_ns = self
-            .stats
-            .direct_tile_pack_ns
-            .saturating_add(duration_nanos_usize(pack_started.elapsed()));
-        if self.needs_swap {
-            let swap_started = Instant::now();
-            swap_bytes_inplace(&mut self.direct_write_buffer, self.swap_size);
-            self.stats.direct_tile_swap_ns = self
-                .stats
-                .direct_tile_swap_ns
-                .saturating_add(duration_nanos_usize(swap_started.elapsed()));
-        }
-        let file_pos = (self.file_offset + base_tile * self.file_tile_bytes) as u64;
-        let lru = match &mut self.cache {
-            TileCache::Lru(lru) => lru,
-            TileCache::Flat(_) => return Ok(false),
-        };
-        let write_started = Instant::now();
-        lru.file.seek(SeekFrom::Start(file_pos))?;
-        lru.file.write_all(&self.direct_write_buffer)?;
-        self.stats.direct_tile_write_ns = self
-            .stats
-            .direct_tile_write_ns
-            .saturating_add(duration_nanos_usize(write_started.elapsed()));
-        for tile_index in base_tile..base_tile + tile_count {
-            self.tile_on_disk[tile_index] = true;
-            lru.tile_to_slot[tile_index] = -1;
-        }
-        self.stats.direct_tile_write_calls = self.stats.direct_tile_write_calls.saturating_add(1);
-        self.stats.direct_tile_write_tiles = self
-            .stats
-            .direct_tile_write_tiles
-            .saturating_add(tile_count);
-        self.stats.direct_tile_write_bytes = self
-            .stats
-            .direct_tile_write_bytes
-            .saturating_add(total_bytes);
-        Ok(true)
+        self.put_aligned_tiles(data, start, shape, Order::C)
     }
 
     /// Writes full, tile-aligned spatial plane groups from Fortran-order input.
@@ -602,34 +501,31 @@ impl TiledFileIO {
         start: &[usize],
         shape: &[usize],
     ) -> Result<bool, StorageError> {
-        let ndim = self.cube_shape.len();
-        if ndim != 4 || start.len() != ndim || shape.len() != ndim {
+        self.put_aligned_tiles(data, start, shape, Order::F)
+    }
+
+    fn put_aligned_tiles<T: TilePixel>(
+        &mut self,
+        data: &[T],
+        start: &[usize],
+        shape: &[usize],
+        order: Order,
+    ) -> Result<bool, StorageError> {
+        let (&[0, 0, 0, first], &[width, height, 1, channels]) = (start, shape) else {
             return Ok(false);
-        }
-        if self.file_tile_bytes != self.tile_bytes
+        };
+        if self.cube_shape.len() != 4
+            || shape[..3] != self.cube_shape[..3]
+            || channels == 0
+            || first.saturating_add(channels) > self.cube_shape[3]
+            || self.file_tile_bytes != self.tile_bytes
             || T::ELEM_SIZE != self.elem_size
-            || self.tile_shape[2] != 1
-            || self.tile_shape[3] != 1
-            || shape[2] != 1
-            || shape[3] == 0
-            || start[0] != 0
-            || start[1] != 0
-            || start[2] != 0
+            || self.tile_shape[2..] != [1, 1]
             || self.tiles_per_dim[2] != 1
-            || shape[0] != self.cube_shape[0]
-            || shape[1] != self.cube_shape[1]
-            || shape[2] != self.cube_shape[2]
-            || !shape[0].is_multiple_of(self.tile_shape[0])
-            || !shape[1].is_multiple_of(self.tile_shape[1])
+            || !width.is_multiple_of(self.tile_shape[0])
+            || !height.is_multiple_of(self.tile_shape[1])
         {
             return Ok(false);
-        }
-        for d in 0..ndim {
-            if start[d].saturating_add(shape[d]) > self.cube_shape[d]
-                || !start[d].is_multiple_of(self.tile_shape[d])
-            {
-                return Ok(false);
-            }
         }
         if data.len() != shape.iter().product::<usize>() {
             return Err(StorageError::FormatMismatch(format!(
@@ -638,69 +534,40 @@ impl TiledFileIO {
                 shape
             )));
         }
-        if !matches!(self.cache, TileCache::Lru(_)) {
-            return Ok(false);
-        }
-        let lru_has_tiles = match &self.cache {
-            TileCache::Lru(lru) => lru.used_slots > 0,
-            TileCache::Flat(_) => false,
-        };
-        if lru_has_tiles {
+        if matches!(&self.cache, TileCache::Lru(lru) if lru.used_slots > 0) {
             self.flush()?;
         }
+        let TileCache::Lru(lru) = &mut self.cache else {
+            return Ok(false);
+        };
 
-        let tile_x = self.tile_shape[0];
-        let tile_y = self.tile_shape[1];
-        let tiles_x = shape[0] / tile_x;
-        let tiles_y = shape[1] / tile_y;
-        let plane_tile_count = tiles_x.saturating_mul(tiles_y);
-        let tile_count = plane_tile_count.saturating_mul(shape[3]);
-        let base_tile = (start[0] / tile_x) * self.tiles_per_dim_strides[0]
-            + (start[1] / tile_y) * self.tiles_per_dim_strides[1]
-            + start[2] * self.tiles_per_dim_strides[2]
-            + start[3] * self.tiles_per_dim_strides[3];
-        if base_tile.saturating_add(tile_count) > self.nr_tiles {
+        // Each channel spans a complete, contiguous plane of tiles.
+        let plane_tiles = self.tiles_per_dim_strides[3];
+        let base_tile = first * plane_tiles;
+        let tile_count = channels.saturating_mul(plane_tiles);
+        let end_tile = base_tile.saturating_add(tile_count);
+        if end_tile > self.nr_tiles {
             return Ok(false);
         }
 
         let total_bytes = tile_count.saturating_mul(self.tile_bytes);
-        let direct_source_is_file_order = tile_x == shape[0] && tile_y == shape[1];
-        if !direct_source_is_file_order || self.needs_swap {
-            if self.direct_write_buffer.len() != total_bytes {
-                self.direct_write_buffer.resize(total_bytes, 0);
-            }
+        let file_order = order == Order::F && self.tile_shape[..2] == shape[..2];
+        let bytes = if file_order && !self.needs_swap {
+            tile_values_as_bytes(data)
+        } else {
+            let buffer = &mut self.direct_write_buffer;
+            buffer.resize(total_bytes, 0);
             let pack_started = Instant::now();
-            {
-                let tile_nelem = self.tile_nelem;
-                let plane_nelem = shape[0].saturating_mul(shape[1]).saturating_mul(shape[2]);
-                let typed = tile_as_typed_mut::<T>(&mut self.direct_write_buffer);
-                if tile_x == shape[0] && tile_y == shape[1] {
-                    for channel in 0..shape[3] {
-                        let src_base = channel * plane_nelem;
-                        let tile_base = channel * tile_nelem;
-                        typed[tile_base..tile_base + plane_nelem]
-                            .copy_from_slice(&data[src_base..src_base + plane_nelem]);
-                    }
-                } else {
-                    for channel in 0..shape[3] {
-                        let channel_data_base = channel * plane_nelem;
-                        for ty in 0..tiles_y {
-                            for tx in 0..tiles_x {
-                                let tile_number = channel * plane_tile_count + ty * tiles_x + tx;
-                                let tile_base = tile_number * tile_nelem;
-                                let src_x0 = tx * tile_x;
-                                let src_y0 = ty * tile_y;
-                                for local_y in 0..tile_y {
-                                    let src_base =
-                                        channel_data_base + src_x0 + (src_y0 + local_y) * shape[0];
-                                    let tile_base_y = tile_base + local_y * tile_x;
-                                    typed[tile_base_y..tile_base_y + tile_x]
-                                        .copy_from_slice(&data[src_base..src_base + tile_x]);
-                                }
-                            }
-                        }
-                    }
-                }
+            if file_order {
+                buffer.copy_from_slice(tile_values_as_bytes(data));
+            } else {
+                pack_aligned_tiles(
+                    data,
+                    tile_as_typed_mut(buffer),
+                    order,
+                    [width, height, channels],
+                    [self.tile_shape[0], self.tile_shape[1]],
+                );
             }
             self.stats.direct_tile_pack_ns = self
                 .stats
@@ -708,33 +575,25 @@ impl TiledFileIO {
                 .saturating_add(duration_nanos_usize(pack_started.elapsed()));
             if self.needs_swap {
                 let swap_started = Instant::now();
-                swap_bytes_inplace(&mut self.direct_write_buffer, self.swap_size);
+                swap_bytes_inplace(buffer, self.swap_size);
                 self.stats.direct_tile_swap_ns = self
                     .stats
                     .direct_tile_swap_ns
                     .saturating_add(duration_nanos_usize(swap_started.elapsed()));
             }
-        }
-        let file_pos = (self.file_offset + base_tile * self.file_tile_bytes) as u64;
-        let lru = match &mut self.cache {
-            TileCache::Lru(lru) => lru,
-            TileCache::Flat(_) => return Ok(false),
+            buffer.as_slice()
         };
+
+        let file_pos = (self.file_offset + base_tile * self.file_tile_bytes) as u64;
         let write_started = Instant::now();
         lru.file.seek(SeekFrom::Start(file_pos))?;
-        if direct_source_is_file_order && !self.needs_swap {
-            lru.file.write_all(tile_values_as_bytes(data))?;
-        } else {
-            lru.file.write_all(&self.direct_write_buffer)?;
-        }
+        lru.file.write_all(bytes)?;
         self.stats.direct_tile_write_ns = self
             .stats
             .direct_tile_write_ns
             .saturating_add(duration_nanos_usize(write_started.elapsed()));
-        for tile_index in base_tile..base_tile + tile_count {
-            self.tile_on_disk[tile_index] = true;
-            lru.tile_to_slot[tile_index] = -1;
-        }
+        self.tile_on_disk[base_tile..end_tile].fill(true);
+        lru.tile_to_slot[base_tile..end_tile].fill(-1);
         self.stats.direct_tile_write_calls = self.stats.direct_tile_write_calls.saturating_add(1);
         self.stats.direct_tile_write_tiles = self
             .stats

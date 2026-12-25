@@ -4,12 +4,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use casa_contracts::{
-    CasaValue, ParameterValue, ProviderCliMachineActions, ProviderCliProjection,
-    ProviderProjectionMetadata, ProviderProtocolDescriptor, ProviderSurfaceKind,
-    TaskOperationDescriptor, TaskProviderContract, TaskProviderSchemas, TaskSemanticContract,
-    builtin_surface_bundle, merged_components,
-};
+use crate::provider;
+use casa_contracts::{CasaValue, ParameterValue, ProviderProtocolDescriptor, TaskProviderContract};
 use casa_imageanalysis::analysis::ImheadRequest;
 use casa_imageanalysis::{
     ExportFitsRequest, FeatherRequest, FeatherSummary, FitsExportSummary, FitsImportSummary,
@@ -17,7 +13,7 @@ use casa_imageanalysis::{
     ImmomentsRequest, ImportFitsRequest, ImstatOutcome, ImstatRequest, ImsubimageRequest,
     MomentMapSummary, PbcorSummary, PvImageSummary, PvPosition,
 };
-use schemars::{JsonSchema, schema_for};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Top-level image-analysis JSON task request.
@@ -391,99 +387,30 @@ pub const IMAGE_ANALYSIS_TASK_PROTOCOL_NAME: &str = "casa_image_analysis_task";
 /// Stable protocol version advertised by the image-analysis task binaries.
 pub const IMAGE_ANALYSIS_TASK_PROTOCOL_VERSION: u32 = 1;
 
-pub(crate) const IMAGE_ANALYSIS_TASK_SURFACES: [&str; 28] = [
-    "imhead",
-    "imstat",
-    "immoments",
-    "impv",
-    "imsubimage",
-    "imtrans",
-    "immath",
-    "impbcor",
-    "imregrid",
-    "feather",
-    "exportfits",
-    "importfits",
-    "makemask",
-    "imfit",
-    "imcontsub",
-    "imcollapse",
-    "imsmooth",
-    "imval",
-    "imrebin",
-    "imreframe",
-    "imhistory",
-    "specflux",
-    "specfit",
-    "specsmooth",
-    "spxfit",
-    "rmfit",
-    "imdev",
-    "imbaseline",
-];
-
 /// Build the current image-analysis protocol descriptor.
 pub fn image_analysis_protocol_descriptor() -> ProviderProtocolDescriptor {
-    ProviderProtocolDescriptor::new(
+    provider::protocol(
         IMAGE_ANALYSIS_TASK_PROTOCOL_NAME,
         IMAGE_ANALYSIS_TASK_PROTOCOL_VERSION,
-        ProviderSurfaceKind::Task,
-        env!("CARGO_PKG_VERSION"),
     )
 }
 
 /// Build the current request/result schema bundle.
 pub fn image_analysis_task_schema_bundle() -> TaskProviderContract {
-    try_image_analysis_task_schema_bundle().unwrap_or_else(|error| panic!("{error}"))
-}
-
-pub(super) fn try_image_analysis_task_schema_bundle() -> Result<TaskProviderContract, String> {
-    let request_schema = schema_for!(ImageAnalysisTaskRequest);
-    let result_schema = schema_for!(ImageAnalysisTaskResult);
-    let operations = IMAGE_ANALYSIS_TASK_SURFACES
-        .iter()
-        .map(|&name| TaskOperationDescriptor {
-            name: name.to_string(),
-            request_kind: name.to_string(),
-            result_kind: Some(name.to_string()),
-        })
+    let surfaces: Vec<_> = super::IMEXPLORE_SURFACES
+        .into_iter()
+        .chain(super::TASKS.surfaces())
         .collect();
-    Ok(TaskProviderContract {
-        protocol: image_analysis_protocol_descriptor(),
-        semantic: TaskSemanticContract {
-            request_schema: request_schema.clone(),
-            result_schema: result_schema.clone(),
-            operations,
-            front_end: None,
-        },
-        components: merged_components([&request_schema, &result_schema]),
-        annotations: serde_json::json!({}),
-        projections: ProviderProjectionMetadata {
-            cli: Some(ProviderCliProjection {
-                machine_actions: ProviderCliMachineActions {
-                    json_schema: Some("--json-schema".to_string()),
-                    protocol_info: Some("--protocol-info".to_string()),
-                    json_run: Some("--json-run <SOURCE>".to_string()),
-                },
-            }),
-            python: Some(serde_json::json!({
-                "module": "casars.tasks.image_analysis",
-                "functions": IMAGE_ANALYSIS_TASK_SURFACES,
-            })),
-        },
-        parameter_surfaces: IMAGE_ANALYSIS_TASK_SURFACES
-            .into_iter()
-            .map(|surface| {
-                builtin_surface_bundle(surface).map_err(|error| {
-                    format!("built-in image-analysis parameter surface {surface:?}: {error}")
-                })
-            })
-            .collect::<Result<_, _>>()?,
-        domain_schemas: TaskProviderSchemas {
-            request_schema,
-            result_schema,
-        },
-    })
+    let mut bundle = provider::contract::<ImageAnalysisTaskRequest, ImageAnalysisTaskResult>(
+        image_analysis_protocol_descriptor(),
+        &surfaces,
+        surfaces.iter().copied().map(provider::operation).collect(),
+    );
+    bundle.projections.python = Some(serde_json::json!({
+        "module": "casars.tasks.image_analysis",
+        "functions": surfaces,
+    }));
+    bundle
 }
 
 #[cfg(test)]
@@ -493,36 +420,23 @@ mod tests {
     use casa_imageanalysis::analysis::ImheadRequest;
 
     use super::{
-        IMAGE_ANALYSIS_TASK_PROTOCOL_NAME, IMAGE_ANALYSIS_TASK_SURFACES, ImageAnalysisTaskRequest,
+        IMAGE_ANALYSIS_TASK_PROTOCOL_NAME, ImageAnalysisTaskRequest,
         image_analysis_task_schema_bundle,
     };
 
     #[test]
     fn image_analysis_schema_and_ui_surfaces_advertise_task_contracts() {
         let bundle = image_analysis_task_schema_bundle();
-        bundle.validate().expect("image-analysis provider contract");
+        let expected = crate::assert_task_order(&bundle);
         assert_eq!(
             bundle.protocol.protocol_name,
             IMAGE_ANALYSIS_TASK_PROTOCOL_NAME
         );
-        let expected = IMAGE_ANALYSIS_TASK_SURFACES;
-        assert_eq!(
-            bundle
-                .semantic
-                .operations
-                .iter()
-                .map(|operation| operation.name.as_str())
-                .collect::<Vec<_>>(),
-            expected
-        );
-        assert_eq!(
-            bundle
-                .parameter_surfaces
-                .iter()
-                .map(|surface| surface.surface.id())
-                .collect::<Vec<_>>(),
-            expected
-        );
+        assert_eq!(&expected[..2], ["imhead", "imstat"]);
+        let Err(error) = crate::images::image_task_front_end("imhead") else {
+            panic!("imhead must be hosted by imexplore");
+        };
+        assert!(error.contains("imhead"), "{error}");
         for surface in &bundle.parameter_surfaces {
             surface.validate().unwrap_or_else(|errors| {
                 panic!(

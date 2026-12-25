@@ -13,6 +13,4 @@ pub(crate) mod run;
 mod tests;
 
 pub use request::{ApparentSensRequest, default_apparentsens_parameters};
-pub use run::{
-    ApparentSensError, ApparentSensOutcome, apparent_sensitivity, apparent_sensitivity_with_context,
-};
+pub use run::{ApparentSensError, ApparentSensOutcome, apparent_sensitivity};

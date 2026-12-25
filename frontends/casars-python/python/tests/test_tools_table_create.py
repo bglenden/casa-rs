@@ -12,6 +12,48 @@ from casars import tools
 
 
 DESCRIPTION = {"id": {"valueType": "int"}}
+NEW_COLUMNS = {
+    "meta": {"valueType": "record"},
+    "fixed": {"valueType": "float", "ndim": 2, "shape": [2, 3]},
+    "variable": {"valueType": "float", "ndim": 2},
+}
+
+
+def assert_zero_array(actual, shape, dtype=np.float64) -> None:
+    np.testing.assert_array_equal(actual, np.zeros(shape, dtype=dtype), strict=True)
+
+
+def assert_new_cells(tool, row: int) -> None:
+    assert tool.getcell("meta", row) == {}
+    assert_zero_array(tool.getcell("fixed", row), (2, 3))
+    assert not tool.iscelldefined("variable", row)
+
+
+def test_new_cells_on_create_append_and_copy(tmp_path: Path) -> None:
+    path = str(tmp_path / "dest.table")
+    tool = tools.table()
+    assert tool.create(path, {**DESCRIPTION, **NEW_COLUMNS}, nrow=1)
+    assert tool.addrows(1)
+    assert tool.close()
+    assert tool.create(str(tmp_path / "source.table"), DESCRIPTION, nrow=1)
+    assert tool.putcell("id", 0, 7)
+    assert tool.copyrows(path)
+    assert tool.close()
+    assert tool.open(path)
+    assert tool.getcol("id").tolist() == [0, 0, 7]
+    for row in range(3):
+        assert_new_cells(tool, row)
+    tool.done()
+
+
+def test_new_cells_on_memory_column_and_row_addition(tmp_path: Path) -> None:
+    tool = tools.table()
+    assert tool.create(str(tmp_path / "memory.table"), DESCRIPTION, memtype="memory", nrow=1)
+    assert tool.addcols(NEW_COLUMNS)
+    assert_new_cells(tool, 0)
+    assert tool.addrows(1)
+    assert_new_cells(tool, 1)
+    tool.done()
 
 
 def contents(path: Path) -> dict[str, bytes]:
@@ -286,7 +328,7 @@ def test_append_to_mixed_measurement_set_preserves_manager_layout(tmp_path: Path
         assert not tool.getcell("FLAG_ROW", row)
         assert not tool.iscelldefined("DATA", row)
         assert not tool.iscelldefined("FLAG", row)
-        np.testing.assert_array_equal(tool.getcell("UVW", row), [0.0, 0.0, 0.0])
+        assert_zero_array(tool.getcell("UVW", row), 3)
     tool.done()
 
 
@@ -316,13 +358,13 @@ def test_column_addition_changes_only_the_selected_manager(tmp_path: Path) -> No
                 "SPEC": {"DEFAULTTILESHAPE": [2, 8]}}},
     )
     assert next(dm["NAME"] for dm in tool.getdminfo().values() if "PROBE_VEC" in dm["COLUMNS"]) == "TiledProbe"
-    np.testing.assert_array_equal(tool.getcell("PROBE_VEC", 0), [0.0, 0.0])
+    assert_zero_array(tool.getcell("PROBE_VEC", 0), 2)
     assert tool.close()
     new = contents(path)
     assert {name for name in after if after[name] != new[name]} == {"table.dat"}
     assert tool.open(str(path))
     assert tool.getcell("PROBE", 0) == 0
-    np.testing.assert_array_equal(tool.getcell("PROBE_VEC", 1057), [0.0, 0.0])
+    assert_zero_array(tool.getcell("PROBE_VEC", 1057), 2)
     tool.done()
 
 
@@ -409,7 +451,7 @@ def test_add_direct_column_wider_than_one_shared_bucket_stream(tmp_path: Path) -
     assert tool.open(str(path))
     assert tool.getcol("probe").tolist() == [22, 33, 44, 0]
     np.testing.assert_array_equal(tool.getcell("wide", 1), np.arange(32, dtype=np.float32))
-    np.testing.assert_array_equal(tool.getcell("wide", 3), np.zeros(32, dtype=np.float32))
+    assert_zero_array(tool.getcell("wide", 3), 32)
     assert next(iter(tool.getdminfo().values()))["SPEC"]["BUCKETSIZE"] == 128
     tool.done()
 
@@ -451,7 +493,7 @@ def test_append_to_casa_tiled_column_extends_row_coordinate(tmp_path: Path) -> N
     cube = tool.getdminfo()["*1"]["SPEC"]["HYPERCUBES"]["*1"]
     np.testing.assert_array_equal(cube["ID"]["TIME"], [10.5, 21.5, 0.0])
     np.testing.assert_array_equal(tool.getcell("VALUE", 1), [2.0, 3.0])
-    np.testing.assert_array_equal(tool.getcell("VALUE", 2), [0.0, 0.0])
+    assert_zero_array(tool.getcell("VALUE", 2), 2)
     tool.done()
 
 
@@ -473,9 +515,9 @@ def test_packed_tiled_putcol_publishes_complete_tiles(tmp_path: Path) -> None:
     # Keep a reader open across the write and prime its cell and tile caches.
     reader = tools.table()
     assert reader.open(str(path))
-    np.testing.assert_array_equal(reader.getcell("DATA", 2), np.zeros((4, 6)))
+    assert_zero_array(reader.getcell("DATA", 2), (4, 6), np.complex128)
     assert tool.open(str(path), nomodify=False)
-    np.testing.assert_array_equal(tool.getcell("DATA", 2), np.zeros((4, 6)))
+    assert_zero_array(tool.getcell("DATA", 2), (4, 6), np.complex128)
 
     values = np.arange(48, dtype=np.float32).reshape(4, 6, 2)
     packed = np.asfortranarray(values - (values + 1) * np.complex64(1j))
@@ -484,7 +526,7 @@ def test_packed_tiled_putcol_publishes_complete_tiles(tmp_path: Path) -> None:
         np.testing.assert_array_equal(handle.getcell("DATA", 2), packed[..., 0])
         all_rows = handle.getcol("DATA")
         np.testing.assert_array_equal(all_rows[..., 2:4], packed)
-        np.testing.assert_array_equal(all_rows[..., [0, 1, 4, 5]], np.zeros((4, 6, 4)))
+        assert_zero_array(all_rows[..., [0, 1, 4, 5]], (4, 6, 4), np.complex128)
         np.testing.assert_array_equal(handle.getcol("id"), np.arange(6))
 
     # A Fortran-contiguous input can still require the partial-tile writer.

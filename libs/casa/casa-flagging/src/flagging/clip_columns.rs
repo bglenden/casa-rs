@@ -21,16 +21,6 @@ pub(super) struct PackedVisColumns {
     pub(super) subtract: Option<&'static str>,
 }
 
-#[cfg(test)]
-impl PackedVisColumns {
-    pub(super) const fn single(primary: &'static str) -> Self {
-        Self {
-            primary,
-            subtract: None,
-        }
-    }
-}
-
 pub(super) struct ClipColumns {
     primary: ClipColumn,
     subtract: Option<&'static str>,

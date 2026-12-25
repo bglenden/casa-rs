@@ -2,12 +2,24 @@
 
 use super::*;
 
-pub(super) fn edit_beam<T: ImagePixel>(
+pub(super) fn edit_beam(
+    image: &mut AnyPagedImage,
+    mode: &str,
+    key: &str,
+    component: casa_images::BeamComponent,
+    value: Option<&ImheadValue>,
+) -> Result<Option<(&'static str, String)>, ImageError> {
+    with_paged_image!(image, |image| apply_beam(
+        image, mode, key, component, value
+    ))
+}
+
+fn apply_beam<T: ImagePixel>(
     image: &mut PagedImage<T>,
     mode: &str,
     hdkey: &str,
     component: casa_images::BeamComponent,
-    hdvalue: &ImheadValue,
+    hdvalue: Option<&ImheadValue>,
 ) -> Result<Option<(&'static str, String)>, ImageError> {
     use casa_images::BeamComponent;
     let info = image.image_info()?;
@@ -22,11 +34,6 @@ pub(super) fn edit_beam<T: ImagePixel>(
             "Removed image's single beam"
         };
         return Ok(Some(("ImageMetaDataRW::remove", message.into())));
-    }
-    if mode != "add" && mode != "put" {
-        return Err(ImageError::InvalidMetadata(format!(
-            "invalid beam operation {mode:?}"
-        )));
     }
     if mode == "add" && component == BeamComponent::PositionAngle {
         return Err(ImageError::InvalidMetadata(
@@ -43,6 +50,10 @@ pub(super) fn edit_beam<T: ImagePixel>(
             "This image has multiple beams".into(),
         ));
     }
+    // The open tool checks the current beam before flushing for a non-string quantity.
+    let Some(hdvalue) = hdvalue else {
+        return Ok(None);
+    };
     let (quantity, rendered) = quantity_input::parse(hdvalue)?;
     let old = image.stored_restoring_beam()?;
     let quantity_text = |quantity: &casa_core::quanta::Quantity| {
@@ -87,34 +98,6 @@ pub(super) fn edit_beam<T: ImagePixel>(
     Ok(Some(("ImageMetaDataRW::set", message)))
 }
 
-/// Set a CASA `ctypeN` axis name and record the image history.
-///
-/// # Errors
-///
-/// Returns an error for an invalid axis or value, malformed metadata, or an
-/// image I/O failure. History I/O may fail after the metadata is saved.
-pub fn imhead_put_axis_name(
-    path: impl AsRef<Path>,
-    hdkey: &str,
-    hdvalue: &ImheadValue,
-) -> Result<ImageHeaderSummary, ImageError> {
-    imhead_put_axis_text(path.as_ref(), hdkey, hdvalue, "ctype")
-}
-
-/// Set a CASA `cunitN` axis unit and rescale its coordinate values.
-///
-/// # Errors
-///
-/// Returns an error for invalid units, unsupported axes, malformed metadata,
-/// or image I/O failure. History I/O may fail after the metadata is saved.
-pub fn imhead_put_axis_unit(
-    path: impl AsRef<Path>,
-    hdkey: &str,
-    hdvalue: &ImheadValue,
-) -> Result<ImageHeaderSummary, ImageError> {
-    imhead_put_axis_text(path.as_ref(), hdkey, hdvalue, "cunit")
-}
-
 pub(super) fn imhead_put_axis_text(
     path: &Path,
     hdkey: &str,
@@ -156,78 +139,24 @@ pub(super) fn imhead_put_axis_text(
         CoordinateSystem::set_world_axis_name_in_record
     };
     let edit = |record: &mut RecordValue| set_label(record, axis, name);
-    let old = match &mut image {
-        AnyPagedImage::Float32(image) => image.edit_coordinates(edit)?,
-        AnyPagedImage::Float64(image) => image.edit_coordinates(edit)?,
-        AnyPagedImage::Complex32(image) => image.edit_coordinates(edit)?,
-        AnyPagedImage::Complex64(image) => image.edit_coordinates(edit)?,
-    };
-    image.save()?;
-    drop(image);
-    casa_images::add_image_history(
+    let old = with_paged_image!(&mut image, |image| image.edit_coordinates(edit))?;
+    persist_edit(
         path,
-        "ImageMetaDataRW::_setCoordinateValue",
-        &[format!("Modified {key} from \"{old}\" to \"{name}\"")],
-    )?;
-    imhead(path)
+        image,
+        Some((
+            "ImageMetaDataRW::_setCoordinateValue",
+            format!("Modified {key} from \"{old}\" to \"{name}\""),
+        )),
+    )
 }
 
-/// Add or remove a supported string-valued CASA image header field.
-/// For `del` of `masks`, an empty value removes all masks.
-pub fn imhead_add_delete(
-    path: impl AsRef<Path>,
-    mode: &str,
-    hdkey: &str,
-    hdvalue: &str,
+pub(super) fn imhead_remove_masks(
+    path: &Path,
+    name: &str,
 ) -> Result<ImageHeaderSummary, ImageError> {
-    if !["add", "del"].contains(&mode) {
-        return Err(ImageError::InvalidMetadata(format!(
-            "unknown imhead operation {mode:?}"
-        )));
-    }
-    if mode == "del" && hdkey == "masks" {
-        let path = path.as_ref();
-        validate_imhead_writable(path)?;
-        imhead_masks::remove(path, hdvalue)?;
-        return imhead(path);
-    }
-    imhead_change_string(path, mode, hdkey, if mode == "del" { "" } else { hdvalue })
-}
-
-/// Whether a name is available for CASA's user-defined metadata fields.
-pub fn imhead_is_custom_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    !["cdelt", "crpix", "crval", "ctype", "cunit"]
-        .iter()
-        .any(|prefix| lower.starts_with(prefix))
-        && ![
-            "bunit",
-            "object",
-            "imtype",
-            "observer",
-            "telescope",
-            "date-obs",
-            "epoch",
-            "equinox",
-            "projection",
-            "reffreqtype",
-            "restfreq",
-            "masks",
-            "shape",
-            "datamin",
-            "datamax",
-            "minpixpos",
-            "maxpixpos",
-            "minpos",
-            "maxpos",
-            "beammajor",
-            "beamminor",
-            "beampa",
-            "bmaj",
-            "bmin",
-            "bpa",
-        ]
-        .contains(&lower.as_str())
+    validate_imhead_writable(path)?;
+    imhead_masks::remove(path, name)?;
+    imhead(path)
 }
 
 /// Read a user-defined scalar field, preserving its stored casacore type.
@@ -242,6 +171,13 @@ pub fn imhead_custom_value(path: impl AsRef<Path>, key: &str) -> Result<Value, I
     if path.is_file() {
         return imhead_fits::custom_value(path, key);
     }
+    custom_value_from_paged(&AnyPagedImage::open(path)?, key)
+}
+
+pub(crate) fn custom_value_from_paged(
+    image: &AnyPagedImage,
+    key: &str,
+) -> Result<Value, ImageError> {
     fn get<T: ImagePixel>(image: &PagedImage<T>, key: &str) -> Result<Value, ImageError> {
         let info = image.misc_info();
         let value = info
@@ -281,13 +217,7 @@ pub fn imhead_custom_value(path: impl AsRef<Path>, key: &str) -> Result<Value, I
             ))),
         }
     }
-    let image = AnyPagedImage::open(path)?;
-    match &image {
-        AnyPagedImage::Float32(image) => get(image, key),
-        AnyPagedImage::Float64(image) => get(image, key),
-        AnyPagedImage::Complex32(image) => get(image, key),
-        AnyPagedImage::Complex64(image) => get(image, key),
-    }
+    with_paged_image!(image, |image| get(image, key))
 }
 
 pub(super) fn imhead_unknown_keyword(key: &str) -> ImageError {
@@ -306,24 +236,29 @@ pub(super) fn imhead_unknown_keyword(key: &str) -> ImageError {
 ///
 /// # Errors
 ///
-/// Returns an error for a reserved key, unsupported value, duplicate add,
+/// Returns an error for an unsupported value, duplicate add,
 /// missing delete, incompatible existing field, or image I/O failure. The
 /// metadata may already be updated if appending image history fails, as in
 /// CASA's metadata writer.
-pub fn imhead_custom_value_change(
-    path: impl AsRef<Path>,
+pub(super) fn imhead_custom_value_change(
+    path: &Path,
     mode: &str,
     key: &str,
     value: &ImheadValue,
 ) -> Result<ImageHeaderSummary, ImageError> {
-    let path = path.as_ref();
     validate_imhead_image(path)?;
-    if !imhead_is_custom_key(key) || !["add", "put", "del"].contains(&mode) {
-        return Err(ImageError::InvalidMetadata(format!(
-            "Unsupported custom metadata operation {mode:?} for {key:?} (#977)"
-        )));
-    }
-    let (stored, rendered) = if mode == "del" {
+    let input = custom_input(mode, key, value)?;
+    let mut image = AnyPagedImage::open(path)?;
+    let history = edit_custom_value(&mut image, mode, key, input)?;
+    persist_edit(path, image, Some(history))
+}
+
+pub(super) fn custom_input(
+    mode: &str,
+    key: &str,
+    value: &ImheadValue,
+) -> Result<(Value, String), ImageError> {
+    Ok(if mode == "del" {
         (
             Value::Scalar(ScalarValue::String(String::new())),
             String::new(),
@@ -364,7 +299,15 @@ pub fn imhead_custom_value_change(
                 ));
             }
         }
-    };
+    })
+}
+
+pub(super) fn edit_custom_value(
+    image: &mut AnyPagedImage,
+    mode: &str,
+    key: &str,
+    (stored, rendered): (Value, String),
+) -> Result<(&'static str, String), ImageError> {
     fn change<T: ImagePixel>(
         image: &mut PagedImage<T>,
         mode: &str,
@@ -409,55 +352,35 @@ pub fn imhead_custom_value_change(
         image.set_misc_info(info)?;
         Ok(message)
     }
-    let mut image = AnyPagedImage::open(path)?;
-    let message = match &mut image {
-        AnyPagedImage::Float32(image) => change(image, mode, key, &stored, &rendered)?,
-        AnyPagedImage::Float64(image) => change(image, mode, key, &stored, &rendered)?,
-        AnyPagedImage::Complex32(image) => change(image, mode, key, &stored, &rendered)?,
-        AnyPagedImage::Complex64(image) => change(image, mode, key, &stored, &rendered)?,
-    };
-    image.save()?;
-    drop(image);
+    let message = with_paged_image!(image, |image| change(image, mode, key, &stored, &rendered))?;
     let origin = if mode == "del" {
         "ImageMetaDataRW::remove"
     } else {
         "ImageMetaDataRW::_setUserDefined"
     };
-    casa_images::add_image_history(path, origin, &[message])?;
-    imhead(path)
+    Ok((origin, message))
 }
 
 pub(super) fn imhead_change_string(
-    path: impl AsRef<Path>,
+    path: &Path,
     mode: &str,
     hdkey: &str,
     hdvalue: &str,
 ) -> Result<ImageHeaderSummary, ImageError> {
-    let path = path.as_ref();
-    if imhead_is_custom_key(hdkey) {
-        return imhead_custom_value_change(
-            path,
-            mode,
-            hdkey,
-            &ImheadValue::String(hdvalue.to_string()),
-        );
-    }
     validate_imhead_image(path)?;
-    let key = hdkey.to_ascii_lowercase();
-    if !["bunit", "object", "observer", "telescope"].contains(&key.as_str())
-        && !(mode == "put" && key == "imtype")
-    {
-        return Err(ImageError::InvalidMetadata(format!(
-            "imhead mode={mode:?} does not yet support hdkey={hdkey:?} (#977)"
-        )));
-    }
     let mut image = AnyPagedImage::open(path)?;
-    let old = match &image {
-        AnyPagedImage::Float32(image) => header_string(image, &key)?,
-        AnyPagedImage::Float64(image) => header_string(image, &key)?,
-        AnyPagedImage::Complex32(image) => header_string(image, &key)?,
-        AnyPagedImage::Complex64(image) => header_string(image, &key)?,
-    };
+    let history = edit_string(&mut image, mode, hdkey, hdvalue)?;
+    persist_edit(path, image, Some(history))
+}
+
+pub(super) fn edit_string(
+    image: &mut AnyPagedImage,
+    mode: &str,
+    hdkey: &str,
+    hdvalue: &str,
+) -> Result<(&'static str, String), ImageError> {
+    let key = hdkey.to_ascii_lowercase();
+    let old = with_paged_image!(&*image, |image| header_string(image, &key))?;
     if mode == "add" && !old.is_empty() {
         return Err(ImageError::InvalidMetadata(format!(
             "{hdkey} is already present and has value {old}. It may be modified but not added."
@@ -478,28 +401,17 @@ pub(super) fn imhead_change_string(
     } else {
         hdvalue.to_string()
     };
-    match &mut image {
-        AnyPagedImage::Float32(image) => put_header_string(image, &key, &value)?,
-        AnyPagedImage::Float64(image) => put_header_string(image, &key, &value)?,
-        AnyPagedImage::Complex32(image) => put_header_string(image, &key, &value)?,
-        AnyPagedImage::Complex64(image) => put_header_string(image, &key, &value)?,
-    }
-    image.save()?;
-    drop(image);
+    with_paged_image!(image, |image| put_header_string(image, &key, &value))?;
     let origin = match (mode, key.as_str()) {
         ("del", _) => "ImageMetaDataRW::remove",
         ("add", "bunit") => "ImageMetaDataRW::add",
         _ => "ImageMetaDataRW::set",
     };
     let history_key = if mode == "put" { hdkey } else { &key };
-    casa_images::add_image_history(
-        path,
+    Ok((
         origin,
-        &[format!(
-            "Modified {history_key} from \"{old}\" to \"{hdvalue}\""
-        )],
-    )?;
-    imhead(path)
+        format!("Modified {history_key} from \"{old}\" to \"{hdvalue}\""),
+    ))
 }
 
 /// Validate image metadata required when CASA opens an image for `imhead`.
@@ -518,12 +430,7 @@ pub fn validate_imhead_image(path: impl AsRef<Path>) -> Result<(), ImageError> {
         per_plane_beam_summary(image, &info.beam_set)?;
         Ok(())
     }
-    match &AnyPagedImage::open(path)? {
-        AnyPagedImage::Float32(image) => validate(image),
-        AnyPagedImage::Float64(image) => validate(image),
-        AnyPagedImage::Complex32(image) => validate(image),
-        AnyPagedImage::Complex64(image) => validate(image),
-    }
+    with_paged_image!(&AnyPagedImage::open(path)?, |image| validate(image))
 }
 
 /// Validate metadata and require a writable CASA image for an imhead edit.
@@ -540,10 +447,7 @@ pub fn validate_imhead_writable(path: impl AsRef<Path>) -> Result<(), ImageError
     Ok(())
 }
 
-pub(super) fn header_string<T: ImagePixel>(
-    image: &PagedImage<T>,
-    key: &str,
-) -> Result<String, ImageError> {
+fn header_string<T: ImagePixel>(image: &PagedImage<T>, key: &str) -> Result<String, ImageError> {
     Ok(match key {
         "bunit" => image.units().to_string(),
         "object" => image.image_info()?.object_name,
@@ -565,7 +469,7 @@ pub(super) fn header_image_type<T: ImagePixel>(
     }
 }
 
-pub(super) fn put_header_string<T: ImagePixel>(
+fn put_header_string<T: ImagePixel>(
     image: &mut PagedImage<T>,
     key: &str,
     value: &str,

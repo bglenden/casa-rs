@@ -231,17 +231,28 @@ fn swapped_baselines_keep_flag_categories_and_merge_online_shadow_flags() {
     assert_eq!(reordered_flag_category, expected_flag_category);
 }
 
-#[test]
-fn writes_normalized_record_into_measurement_set() {
-    let dir = tempfile::tempdir().unwrap();
-    let ms_path = dir.path().join("synthetic.ms");
+fn test_ms(path: &Path) -> MeasurementSet {
     let builder = MeasurementSetBuilder::new()
         .with_main_column(OptionalMainColumn::Data)
         .with_main_column(OptionalMainColumn::CorrectedData)
         .with_main_column(OptionalMainColumn::ModelData)
         .with_optional_subtable(SubtableId::Source)
         .with_optional_subtable(SubtableId::Doppler);
-    let ms = MeasurementSet::create(&ms_path, builder).unwrap();
+    MeasurementSet::create(path, builder).unwrap()
+}
+
+fn test_writer(path: &Path, row_count: usize) -> VlaImportState {
+    let mut writer =
+        VlaImportState::new(ImportVlaOptions::default(), test_ms(path), row_count, 1).unwrap();
+    set_flag_category_names(writer.ms.main_table_mut()).unwrap();
+    writer
+}
+
+#[test]
+fn writes_normalized_record_into_measurement_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let ms_path = dir.path().join("synthetic.ms");
+    let ms = test_ms(&ms_path);
     let mut writer = VlaImportState::new(
         ImportVlaOptions {
             archivefiles: vec![PathBuf::from("synthetic.xp1")],
@@ -254,93 +265,16 @@ fn writes_normalized_record_into_measurement_set() {
     )
     .unwrap();
 
-    let data = ArrayValue::Complex32(
-        ArrayD::from_shape_vec(
-            IxDyn(&[4, 1]).f(),
-            vec![
-                Complex32::new(1.0, 0.0),
-                Complex32::new(2.0, 0.0),
-                Complex32::new(3.0, 0.0),
-                Complex32::new(4.0, 0.0),
-            ],
-        )
-        .unwrap(),
-    );
-    let model = ArrayValue::Complex32(
-        ArrayD::from_shape_vec(
-            IxDyn(&[4, 1]).f(),
-            vec![
-                Complex32::new(1.0, 0.0),
-                Complex32::new(0.0, 0.0),
-                Complex32::new(0.0, 0.0),
-                Complex32::new(1.0, 0.0),
-            ],
-        )
-        .unwrap(),
-    );
-    let flag =
-        ArrayValue::Bool(ArrayD::from_shape_vec(IxDyn(&[4, 1]).f(), vec![false; 4]).unwrap());
-    let flag_category =
-        ArrayValue::Bool(ArrayD::from_shape_vec(IxDyn(&[4, 1, 1]).f(), vec![false; 4]).unwrap());
-    let weight =
-        ArrayValue::Float32(ArrayD::from_shape_vec(IxDyn(&[4]).f(), vec![1.0; 4]).unwrap());
-    let sigma = ArrayValue::Float32(ArrayD::from_shape_vec(IxDyn(&[4]).f(), vec![1.0; 4]).unwrap());
-
-    writer
-        .push_record(NormalizedRecord {
-            project: "AB123".to_string(),
-            source_name: "3C286".to_string(),
-            calibration_code: "C".to_string(),
-            source_num_lines: 1,
-            source_direction: [1.0, 0.5],
-            array_id: 0,
-            time_seconds: 5_097_600_000.0,
-            integration_seconds: 10.0,
-            direction_epoch: DirectionEpoch::J2000,
-            antennas: vec![
-                NormalizedAntenna {
-                    antenna_id: 1,
-                    name: "VA01".to_string(),
-                    station: "VA01".to_string(),
-                    position_itrf_m: [-1601185.4, -5041977.5, 3554875.9],
-                },
-                NormalizedAntenna {
-                    antenna_id: 2,
-                    name: "VA02".to_string(),
-                    station: "VA02".to_string(),
-                    position_itrf_m: [-1601085.4, -5041977.5, 3554875.9],
-                },
-            ],
-            groups: vec![NormalizedGroup {
-                cda_ids: vec![CdaId::Cda0],
-                descriptor: SpectralDescriptor {
-                    edge_frequency_hz: 1.4e9 - 0.5 * 5.0e7,
-                    observed_frequency_hz: 1.4e9,
-                    channel_width_hz: 5.0e7,
-                    num_chan: 1,
-                    if_conv_chain: 0,
-                    rest_frequency_hz: 0.0,
-                    rest_frame: FrequencyFrame::Topocentric,
-                    doppler_definition: DopplerDefinition::Radio,
-                    doppler_velocity_mps: 0.0,
-                    doppler_tracking: false,
-                },
-                baselines: vec![NormalizedBaselineRow {
-                    antenna1_archive: 0,
-                    antenna2_archive: 1,
-                    corr_types: vec![5, 6, 7, 8],
-                    uvw_m: [10.0, 20.0, 30.0],
-                    data: data.clone(),
-                    corrected_data: data,
-                    model_data: model,
-                    flag,
-                    flag_category,
-                    weight,
-                    sigma,
-                }],
-            }],
-        })
-        .unwrap();
+    let mut record = test_record("3C286", 5_097_600_000.0, test_descriptor(1.4e9));
+    record.project = "AB123".into();
+    record.calibration_code = "C".into();
+    let baseline = &mut record.groups[0].baselines[0];
+    let data = ArrayValue::Complex32(ArrayD::from_shape_fn(IxDyn(&[4, 1]).f(), |index| {
+        Complex32::new((index[0] + 1) as f32, 0.0)
+    }));
+    baseline.data = data.clone();
+    baseline.corrected_data = data;
+    writer.push_record(record).unwrap();
     writer.finish().unwrap();
 
     let reopened = MeasurementSet::open(&ms_path).unwrap();
@@ -361,8 +295,9 @@ fn writes_normalized_record_into_measurement_set() {
         panic!("expected Complex32 DATA column");
     };
     assert_eq!(array.shape(), &[4, 1]);
-    assert_eq!(array[[0, 0]], Complex32::new(1.0, 0.0));
-    assert_eq!(array[[3, 0]], Complex32::new(4.0, 0.0));
+    for (i, expected) in [1.0, 2.0, 3.0, 4.0].into_iter().enumerate() {
+        assert_eq!(array[[i, 0]], Complex32::new(expected, 0.0));
+    }
 }
 
 fn test_descriptor(observed_frequency_hz: f64) -> SpectralDescriptor {
@@ -469,30 +404,17 @@ fn main_scan_number(ms: &MeasurementSet, row: usize) -> i32 {
     *scan_number
 }
 
-fn measure_ref_keyword(table: &Table, column: &str) -> String {
-    let Some(keywords) = table.column_keywords(column) else {
-        panic!("expected keywords for {column}");
-    };
-    let Some(Value::Record(measinfo)) = keywords.get("MEASINFO") else {
+fn measure_keyword<'a>(table: &'a Table, column: &str, key: &str) -> &'a str {
+    let Some(Value::Record(measinfo)) = table
+        .column_keywords(column)
+        .and_then(|kw| kw.get("MEASINFO"))
+    else {
         panic!("expected MEASINFO for {column}");
     };
-    let Some(Value::Scalar(ScalarValue::String(reference))) = measinfo.get("Ref") else {
-        panic!("expected Ref string for {column}");
+    let Some(Value::Scalar(ScalarValue::String(value))) = measinfo.get(key) else {
+        panic!("expected {key} string for {column}");
     };
-    reference.clone()
-}
-
-fn measure_type_keyword(table: &Table, column: &str) -> String {
-    let Some(keywords) = table.column_keywords(column) else {
-        panic!("expected keywords for {column}");
-    };
-    let Some(Value::Record(measinfo)) = keywords.get("MEASINFO") else {
-        panic!("expected MEASINFO for {column}");
-    };
-    let Some(Value::Scalar(ScalarValue::String(measure_type))) = measinfo.get("type") else {
-        panic!("expected type string for {column}");
-    };
-    measure_type.clone()
+    value
 }
 
 fn quantum_units_keyword(table: &Table, column: &str) -> Vec<String> {
@@ -517,13 +439,7 @@ fn optional_i32_scalar(row: &RecordValue, column: &str) -> Option<i32> {
 fn spectral_window_lookup_tries_the_cda_then_the_newest_match() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("overlapping-spw.ms");
-    let builder = MeasurementSetBuilder::new()
-        .with_main_column(OptionalMainColumn::Data)
-        .with_main_column(OptionalMainColumn::CorrectedData)
-        .with_main_column(OptionalMainColumn::ModelData)
-        .with_optional_subtable(SubtableId::Source)
-        .with_optional_subtable(SubtableId::Doppler);
-    let ms = MeasurementSet::create(&path, builder).unwrap();
+    let ms = test_ms(&path);
     let options = ImportVlaOptions {
         frequencytol_hz: 3.2e9,
         ..Default::default()
@@ -614,15 +530,7 @@ fn original_version_keeps_correlation_and_channel_order() {
 fn skipped_records_force_new_scan_numbers() {
     let dir = tempfile::tempdir().unwrap();
     let ms_path = dir.path().join("skip-scan.ms");
-    let builder = MeasurementSetBuilder::new()
-        .with_main_column(OptionalMainColumn::Data)
-        .with_main_column(OptionalMainColumn::CorrectedData)
-        .with_main_column(OptionalMainColumn::ModelData)
-        .with_optional_subtable(SubtableId::Source)
-        .with_optional_subtable(SubtableId::Doppler);
-    let ms = MeasurementSet::create(&ms_path, builder).unwrap();
-    let mut writer = VlaImportState::new(ImportVlaOptions::default(), ms, 3, 1).unwrap();
-    set_flag_category_names(writer.ms.main_table_mut()).unwrap();
+    let mut writer = test_writer(&ms_path, 3);
 
     let descriptor = test_descriptor(1.4e9);
     writer
@@ -647,37 +555,17 @@ fn skipped_records_force_new_scan_numbers() {
 fn data_description_changes_force_new_scan_numbers() {
     let dir = tempfile::tempdir().unwrap();
     let ms_path = dir.path().join("dd-scan.ms");
-    let builder = MeasurementSetBuilder::new()
-        .with_main_column(OptionalMainColumn::Data)
-        .with_main_column(OptionalMainColumn::CorrectedData)
-        .with_main_column(OptionalMainColumn::ModelData)
-        .with_optional_subtable(SubtableId::Source)
-        .with_optional_subtable(SubtableId::Doppler);
-    let ms = MeasurementSet::create(&ms_path, builder).unwrap();
-    let mut writer = VlaImportState::new(ImportVlaOptions::default(), ms, 3, 1).unwrap();
-    set_flag_category_names(writer.ms.main_table_mut()).unwrap();
+    let mut writer = test_writer(&ms_path, 3);
 
-    writer
-        .push_record(test_record(
-            "0836+710",
-            5_097_600_000.0,
-            test_descriptor(1.4e9),
-        ))
-        .unwrap();
-    writer
-        .push_record(test_record(
-            "0836+710",
-            5_097_600_010.0,
-            test_descriptor(1.4e9),
-        ))
-        .unwrap();
-    writer
-        .push_record(test_record(
-            "0836+710",
-            5_097_600_020.0,
-            test_descriptor(1.5e9),
-        ))
-        .unwrap();
+    for (time, frequency) in [
+        (5_097_600_000.0, 1.4e9),
+        (5_097_600_010.0, 1.4e9),
+        (5_097_600_020.0, 1.5e9),
+    ] {
+        writer
+            .push_record(test_record("0836+710", time, test_descriptor(frequency)))
+            .unwrap();
+    }
     writer.finish().unwrap();
 
     let reopened = MeasurementSet::open(&ms_path).unwrap();
@@ -690,15 +578,7 @@ fn data_description_changes_force_new_scan_numbers() {
 fn spectral_windows_match_across_frequency_reference_frames() {
     let dir = tempfile::tempdir().unwrap();
     let ms_path = dir.path().join("frame-match.ms");
-    let builder = MeasurementSetBuilder::new()
-        .with_main_column(OptionalMainColumn::Data)
-        .with_main_column(OptionalMainColumn::CorrectedData)
-        .with_main_column(OptionalMainColumn::ModelData)
-        .with_optional_subtable(SubtableId::Source)
-        .with_optional_subtable(SubtableId::Doppler);
-    let ms = MeasurementSet::create(&ms_path, builder).unwrap();
-    let mut writer = VlaImportState::new(ImportVlaOptions::default(), ms, 2, 1).unwrap();
-    set_flag_category_names(writer.ms.main_table_mut()).unwrap();
+    let mut writer = test_writer(&ms_path, 2);
 
     let topo_descriptor = SpectralDescriptor {
         edge_frequency_hz: 23_691_048_000.0 - 127.0 / 2.0 * 24_414.062_5,
@@ -796,15 +676,7 @@ fn spectral_conversion_frame_uses_tai_like_casa_vlafiller() {
 fn importer_marks_vla_epoch_columns_as_tai() {
     let dir = tempfile::tempdir().unwrap();
     let ms_path = dir.path().join("tai-metadata.ms");
-    let builder = MeasurementSetBuilder::new()
-        .with_main_column(OptionalMainColumn::Data)
-        .with_main_column(OptionalMainColumn::CorrectedData)
-        .with_main_column(OptionalMainColumn::ModelData)
-        .with_optional_subtable(SubtableId::Source)
-        .with_optional_subtable(SubtableId::Doppler);
-    let ms = MeasurementSet::create(&ms_path, builder).unwrap();
-    let mut writer = VlaImportState::new(ImportVlaOptions::default(), ms, 1, 1).unwrap();
-    set_flag_category_names(writer.ms.main_table_mut()).unwrap();
+    let mut writer = test_writer(&ms_path, 1);
     writer
         .push_record(test_record(
             "0836+710",
@@ -815,30 +687,37 @@ fn importer_marks_vla_epoch_columns_as_tai() {
     writer.finish().unwrap();
 
     let reopened = MeasurementSet::open(&ms_path).unwrap();
-    assert_eq!(measure_ref_keyword(reopened.main_table(), "TIME"), "TAI");
+    assert_eq!(measure_keyword(reopened.main_table(), "TIME", "Ref"), "TAI");
     assert_eq!(
-        measure_ref_keyword(reopened.main_table(), "TIME_CENTROID"),
-        "TAI"
-    );
-    assert_eq!(measure_ref_keyword(reopened.main_table(), "UVW"), "J2000");
-    assert_eq!(
-        measure_ref_keyword(reopened.field().unwrap().table(), "TIME"),
+        measure_keyword(reopened.main_table(), "TIME_CENTROID", "Ref"),
         "TAI"
     );
     assert_eq!(
-        measure_ref_keyword(reopened.feed().unwrap().table(), "TIME"),
+        measure_keyword(reopened.main_table(), "UVW", "Ref"),
+        "J2000"
+    );
+    assert_eq!(
+        measure_keyword(reopened.field().unwrap().table(), "TIME", "Ref"),
         "TAI"
     );
     assert_eq!(
-        measure_ref_keyword(reopened.source().unwrap().table(), "TIME"),
+        measure_keyword(reopened.feed().unwrap().table(), "TIME", "Ref"),
         "TAI"
     );
     assert_eq!(
-        measure_ref_keyword(reopened.observation().unwrap().table(), "TIME_RANGE"),
+        measure_keyword(reopened.source().unwrap().table(), "TIME", "Ref"),
         "TAI"
     );
     assert_eq!(
-        measure_ref_keyword(reopened.observation().unwrap().table(), "RELEASE_DATE"),
+        measure_keyword(reopened.observation().unwrap().table(), "TIME_RANGE", "Ref"),
+        "TAI"
+    );
+    assert_eq!(
+        measure_keyword(
+            reopened.observation().unwrap().table(),
+            "RELEASE_DATE",
+            "Ref"
+        ),
         "TAI"
     );
 }
@@ -847,15 +726,7 @@ fn importer_marks_vla_epoch_columns_as_tai() {
 fn importer_persists_measure_types_refs_and_units_for_vla_columns() {
     let dir = tempfile::tempdir().unwrap();
     let ms_path = dir.path().join("measure-keywords.ms");
-    let builder = MeasurementSetBuilder::new()
-        .with_main_column(OptionalMainColumn::Data)
-        .with_main_column(OptionalMainColumn::CorrectedData)
-        .with_main_column(OptionalMainColumn::ModelData)
-        .with_optional_subtable(SubtableId::Source)
-        .with_optional_subtable(SubtableId::Doppler);
-    let ms = MeasurementSet::create(&ms_path, builder).unwrap();
-    let mut writer = VlaImportState::new(ImportVlaOptions::default(), ms, 1, 1).unwrap();
-    set_flag_category_names(writer.ms.main_table_mut()).unwrap();
+    let mut writer = test_writer(&ms_path, 1);
     writer
         .push_record(test_record(
             "0836+710",
@@ -866,9 +737,15 @@ fn importer_persists_measure_types_refs_and_units_for_vla_columns() {
     writer.finish().unwrap();
 
     let reopened = MeasurementSet::open(&ms_path).unwrap();
-    assert_eq!(measure_type_keyword(reopened.main_table(), "TIME"), "epoch");
-    assert_eq!(measure_type_keyword(reopened.main_table(), "UVW"), "uvw");
-    assert_eq!(measure_ref_keyword(reopened.main_table(), "UVW"), "J2000");
+    assert_eq!(
+        measure_keyword(reopened.main_table(), "TIME", "type"),
+        "epoch"
+    );
+    assert_eq!(measure_keyword(reopened.main_table(), "UVW", "type"), "uvw");
+    assert_eq!(
+        measure_keyword(reopened.main_table(), "UVW", "Ref"),
+        "J2000"
+    );
     assert_eq!(
         quantum_units_keyword(reopened.main_table(), "UVW"),
         vec!["m".to_string(), "m".to_string(), "m".to_string()]
@@ -876,8 +753,8 @@ fn importer_persists_measure_types_refs_and_units_for_vla_columns() {
 
     let field = reopened.field().unwrap();
     for column in ["DELAY_DIR", "PHASE_DIR", "REFERENCE_DIR"] {
-        assert_eq!(measure_type_keyword(field.table(), column), "direction");
-        assert_eq!(measure_ref_keyword(field.table(), column), "J2000");
+        assert_eq!(measure_keyword(field.table(), column, "type"), "direction");
+        assert_eq!(measure_keyword(field.table(), column, "Ref"), "J2000");
         assert_eq!(
             quantum_units_keyword(field.table(), column),
             vec!["rad".to_string(), "rad".to_string()]
@@ -886,10 +763,10 @@ fn importer_persists_measure_types_refs_and_units_for_vla_columns() {
 
     let feed = reopened.feed().unwrap();
     assert_eq!(
-        measure_type_keyword(feed.table(), "BEAM_OFFSET"),
+        measure_keyword(feed.table(), "BEAM_OFFSET", "type"),
         "direction"
     );
-    assert_eq!(measure_ref_keyword(feed.table(), "BEAM_OFFSET"), "J2000");
+    assert_eq!(measure_keyword(feed.table(), "BEAM_OFFSET", "Ref"), "J2000");
     assert_eq!(
         quantum_units_keyword(feed.table(), "BEAM_OFFSET"),
         vec!["rad".to_string(), "rad".to_string()]
@@ -897,10 +774,10 @@ fn importer_persists_measure_types_refs_and_units_for_vla_columns() {
 
     let antenna = reopened.antenna().unwrap();
     assert_eq!(
-        measure_type_keyword(antenna.table(), "POSITION"),
+        measure_keyword(antenna.table(), "POSITION", "type"),
         "position"
     );
-    assert_eq!(measure_ref_keyword(antenna.table(), "POSITION"), "ITRF");
+    assert_eq!(measure_keyword(antenna.table(), "POSITION", "Ref"), "ITRF");
     assert_eq!(
         quantum_units_keyword(antenna.table(), "POSITION"),
         vec!["m".to_string(), "m".to_string(), "m".to_string()]
@@ -908,7 +785,7 @@ fn importer_persists_measure_types_refs_and_units_for_vla_columns() {
 
     let observation = reopened.observation().unwrap();
     assert_eq!(
-        measure_type_keyword(observation.table(), "TIME_RANGE"),
+        measure_keyword(observation.table(), "TIME_RANGE", "type"),
         "epoch"
     );
     assert_eq!(
@@ -918,10 +795,10 @@ fn importer_persists_measure_types_refs_and_units_for_vla_columns() {
 
     let source = reopened.source().unwrap();
     assert_eq!(
-        measure_type_keyword(source.table(), "DIRECTION"),
+        measure_keyword(source.table(), "DIRECTION", "type"),
         "direction"
     );
-    assert_eq!(measure_ref_keyword(source.table(), "DIRECTION"), "J2000");
+    assert_eq!(measure_keyword(source.table(), "DIRECTION", "Ref"), "J2000");
     assert_eq!(
         quantum_units_keyword(source.table(), "DIRECTION"),
         vec!["rad".to_string(), "rad".to_string()]
@@ -929,7 +806,7 @@ fn importer_persists_measure_types_refs_and_units_for_vla_columns() {
 
     let spw = reopened.spectral_window().unwrap();
     for column in ["REF_FREQUENCY", "CHAN_FREQ"] {
-        assert_eq!(measure_type_keyword(spw.table(), column), "frequency");
+        assert_eq!(measure_keyword(spw.table(), column, "type"), "frequency");
     }
     for column in [
         "CHAN_WIDTH",
@@ -950,15 +827,7 @@ fn importer_persists_measure_types_refs_and_units_for_vla_columns() {
 fn importer_persists_spw_doppler_id_for_doppler_tracked_rows() {
     let dir = tempfile::tempdir().unwrap();
     let ms_path = dir.path().join("spw-doppler-id.ms");
-    let builder = MeasurementSetBuilder::new()
-        .with_main_column(OptionalMainColumn::Data)
-        .with_main_column(OptionalMainColumn::CorrectedData)
-        .with_main_column(OptionalMainColumn::ModelData)
-        .with_optional_subtable(SubtableId::Source)
-        .with_optional_subtable(SubtableId::Doppler);
-    let ms = MeasurementSet::create(&ms_path, builder).unwrap();
-    let mut writer = VlaImportState::new(ImportVlaOptions::default(), ms, 1, 1).unwrap();
-    set_flag_category_names(writer.ms.main_table_mut()).unwrap();
+    let mut writer = test_writer(&ms_path, 1);
     writer
         .push_record(test_record(
             "0530+135",
@@ -1215,16 +1084,8 @@ fn inspect_real_archive_target_row_when_configured() {
             continue;
         };
 
-        let grouped_cdas = grouped_cdas_for_test(&record, options.frequencytol_hz)
-            .expect("group CDAs for diagnostic");
-        assert_eq!(grouped_cdas.len(), normalized.groups.len());
-
-        for (group_index, (group, (_, cda_ids))) in normalized
-            .groups
-            .iter()
-            .zip(grouped_cdas.iter())
-            .enumerate()
-        {
+        assert_cda_membership(&record, &normalized.groups);
+        for (group_index, group) in normalized.groups.iter().enumerate() {
             let row_end = row_base + group.baselines.len();
             if !(row_base..row_end).contains(&target_row) {
                 row_base = row_end;
@@ -1256,7 +1117,7 @@ fn inspect_real_archive_target_row_when_configured() {
                 bool_cube(&baseline.flag_category).expect("flag cube")
             );
 
-            for &cda_id in cda_ids {
+            for &cda_id in &group.cda_ids {
                 let global_stokes = record
                     .stokes_products(cda_id, 0, 0)
                     .expect("global stokes products");
@@ -1312,90 +1173,27 @@ fn inspect_real_archive_target_row_when_configured() {
     panic!("target row {target_row} not found in archive");
 }
 
-fn grouped_cdas_for_test(
-    record: &LogicalRecord,
-    tolerance_hz: f64,
-) -> Result<Vec<(SpectralDescriptor, Vec<CdaId>)>, VlaError> {
-    let rca = record.rca();
-    let sda = record
-        .sda()
-        .map_err(|error| VlaError::import(format!("decode SDA: {error}")))?;
-    let mut cda_groups: Vec<(SpectralDescriptor, Vec<CdaId>)> = Vec::new();
-
-    for cda_id in [CdaId::Cda0, CdaId::Cda1, CdaId::Cda2, CdaId::Cda3] {
-        if rca
-            .cda_offset_bytes(cda_id.index())
-            .map_err(|error| VlaError::import(format!("decode CDA offset {:?}: {error}", cda_id)))?
-            == 0
-        {
-            continue;
-        }
-        let cda = record
-            .cda(cda_id)
-            .map_err(|error| VlaError::import(format!("decode CDA {:?}: {error}", cda_id)))?;
-        if !cda.is_valid() {
-            continue;
-        }
-        if sda
-            .n_polarizations(cda_id)
-            .map_err(|error| VlaError::import(format!("decode CDA polarization count: {error}")))?
-            == 0
-        {
-            continue;
-        }
-
-        let descriptor = SpectralDescriptor {
-            edge_frequency_hz: sda.edge_frequency_hz(cda_id).map_err(|error| {
-                VlaError::import(format!("decode edge frequency for {:?}: {error}", cda_id))
-            })?,
-            observed_frequency_hz: sda.observed_frequency_hz(cda_id).map_err(|error| {
-                VlaError::import(format!(
-                    "decode observed frequency for {:?}: {error}",
-                    cda_id
-                ))
-            })?,
-            channel_width_hz: sda.channel_width_hz(cda_id).map_err(|error| {
-                VlaError::import(format!("decode channel width for {:?}: {error}", cda_id))
-            })?,
-            num_chan: usize::try_from(sda.n_channels(cda_id).map_err(|error| {
-                VlaError::import(format!("decode channel count for {:?}: {error}", cda_id))
-            })?)
-            .map_err(|_| VlaError::import("channel count does not fit in usize"))?,
-            if_conv_chain: i32::try_from(sda.electronic_path(cda_id).map_err(|error| {
-                VlaError::import(format!("decode IF chain for {:?}: {error}", cda_id))
-            })?)
-            .map_err(|_| VlaError::import("IF conversion chain does not fit in i32"))?,
-            rest_frequency_hz: sda.rest_frequency_hz(cda_id).map_err(|error| {
-                VlaError::import(format!("decode rest frequency for {:?}: {error}", cda_id))
-            })?,
-            rest_frame: sda.rest_frame(cda_id).map_err(|error| {
-                VlaError::import(format!("decode rest frame for {:?}: {error}", cda_id))
-            })?,
-            doppler_definition: sda.doppler_definition(cda_id).map_err(|error| {
-                VlaError::import(format!(
-                    "decode doppler definition for {:?}: {error}",
-                    cda_id
-                ))
-            })?,
-            doppler_velocity_mps: sda.radial_velocity_mps(cda_id).map_err(|error| {
-                VlaError::import(format!("decode radial velocity for {:?}: {error}", cda_id))
-            })?,
-            doppler_tracking: sda.doppler_tracking(cda_id).map_err(|error| {
-                VlaError::import(format!("decode doppler tracking for {:?}: {error}", cda_id))
-            })?,
-        };
-
-        if let Some((_, cdas)) = cda_groups
-            .iter_mut()
-            .find(|(existing, _)| same_spectral_descriptor(existing, &descriptor, tolerance_hz))
-        {
-            cdas.push(cda_id);
-        } else {
-            cda_groups.push((descriptor, vec![cda_id]));
+fn assert_cda_membership(record: &LogicalRecord, groups: &[NormalizedGroup]) {
+    let sda = record.sda().expect("SDA");
+    let mut seen = [false; 4];
+    for group in groups {
+        assert!(!group.cda_ids.is_empty());
+        for &id in &group.cda_ids {
+            assert!(!seen[id.index()], "duplicate {id:?}");
+            seen[id.index()] = true;
+            assert_eq!(
+                sda.n_channels(id).unwrap() as usize,
+                group.descriptor.num_chan,
+                "{id:?}"
+            );
         }
     }
-
-    Ok(cda_groups)
+    for id in [CdaId::Cda0, CdaId::Cda1, CdaId::Cda2, CdaId::Cda3] {
+        let active = record.rca().cda_offset_bytes(id.index()).unwrap() != 0
+            && record.cda(id).unwrap().is_valid()
+            && sda.n_polarizations(id).unwrap() != 0;
+        assert_eq!(seen[id.index()], active, "{id:?}");
+    }
 }
 
 fn bool_matrix(value: &ArrayValue) -> Result<Vec<Vec<bool>>, VlaError> {

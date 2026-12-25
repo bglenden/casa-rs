@@ -7,7 +7,8 @@ use std::f64::consts::TAU;
 /// Error message when a sinusoidal wave specification is invalid.
 pub const INVALID_WAVE_SPEC: &str = "wrong value given for addwn/rejwn";
 const NO_WAVES: &str = "No effective wave number given for sinusoidal fitting.";
-const INVALID_SINUSOID_FIT: &str = "sakura_LSQFitSinusoidFloat() failed -- InvalidArgument";
+/// CASA error for an invalid sinusoidal fit order or input mask.
+pub const INVALID_SINUSOID_FIT: &str = "sakura_LSQFitSinusoidFloat() failed -- InvalidArgument";
 
 /// Polynomial basis family for 1D linear baseline fitting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,7 +327,7 @@ impl WaveSelection {
         Ok(Self::Explicit(vec![index(text)?]))
     }
 
-    /// Parse comma-delimited tool wave strings (with `-999` sentinel for Nyquist).
+    /// Parse comma-delimited tool waves. Only the pair `first,-999` selects an interval through Nyquist.
     #[must_use]
     pub fn from_tool_text(text: &str) -> Self {
         let values: Vec<i32> = text
@@ -356,6 +357,8 @@ impl WaveSelection {
     }
 
     /// Whether `wave` is rejected from FFT-discovered candidate wavenumbers.
+    /// CASA compares candidates with the original `[first, -999]` list for
+    /// a through-Nyquist rejection, so only `first` matches.
     #[must_use]
     pub fn rejects_fft(&self, wave: usize) -> bool {
         match self {
@@ -515,6 +518,16 @@ pub fn merge_fft_waves(
     base_maximum: usize,
     extended: bool,
 ) -> Result<(), String> {
+    append_fft_waves(waves, exclude, fft_waves);
+    validate_sinusoid_waves(waves, channels, base_maximum, extended)
+}
+
+/// Add FFT candidates absent from the original selection and sort the result.
+///
+/// Retain repeated FFT peaks. Single-dish fits need the full term count to
+/// skip undersampled spectra before calling [`validate_sinusoid_waves`].
+/// Use [`merge_fft_waves`] for immediate validation.
+pub fn append_fft_waves(waves: &mut Vec<usize>, exclude: &WaveSelection, fft_waves: &[usize]) {
     let base_len = waves.len();
     for &wave in fft_waves {
         if !exclude.rejects_fft(wave) && !waves[..base_len].contains(&wave) {
@@ -522,6 +535,18 @@ pub fn merge_fft_waves(
         }
     }
     waves.sort_unstable();
+}
+
+/// Check the final wave order using the fit limits from [`resolve_base_waves`].
+///
+/// # Errors
+/// Returns an error for empty, unordered, repeated or out-of-context waves.
+pub fn validate_sinusoid_waves(
+    waves: &[usize],
+    channels: usize,
+    base_maximum: usize,
+    extended: bool,
+) -> Result<(), String> {
     let largest = *waves.last().ok_or(NO_WAVES)?;
     if !extended {
         validate_sinusoid_context(largest, channels)?;
@@ -532,7 +557,8 @@ pub fn merge_fft_waves(
     Ok(())
 }
 
-/// Linearly fill masked gaps across a spectrum prior to real FFT peak estimation.
+/// Fill each masked gap with the mean of its two neighbors before the FFT.
+/// At an edge, repeat the nearest unmasked sample.
 ///
 /// # Errors
 /// Returns an error if every channel is masked.
@@ -599,7 +625,9 @@ pub fn select_fft_peaks_from_amplitudes(
     }
 }
 
-/// Number of basis columns for the given sorted wave numbers (`1` for wave 0, `2` per wave > 0).
+/// Count two terms per wave, subtracting one for a leading zero.
+/// Repeated zeros from FFT padding still count toward the minimum number
+/// of samples required before checking the final wave order.
 #[must_use]
 pub fn sinusoid_terms(waves: &[usize]) -> usize {
     2 * waves.len() - usize::from(waves.first() == Some(&0))
@@ -741,5 +769,43 @@ impl ChebyshevQr {
             }
         }
         Some(self.rhs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_ranges_and_tool_sentinels_reject_different_fft_candidates() {
+        let include = WaveSelection::from_task_text("6~1").unwrap();
+        let exclude = WaveSelection::from_tool_text("  +4tail,-999");
+        let (mut waves, maximum, extended) =
+            resolve_base_waves(&include, &exclude, 16, true).unwrap();
+        assert_eq!(waves, [1, 2, 3]);
+        // During FFT merging CASA checks candidates against the literal
+        // [4, -999] list. Wave 5 therefore exceeds the original fit context.
+        let error =
+            merge_fft_waves(&mut waves, &exclude, &[2, 4, 5], 16, maximum, extended).unwrap_err();
+        assert_eq!(waves, [1, 2, 3, 5]);
+        assert_eq!(
+            error,
+            "sakura_LSQFitSinusoidFloat() failed -- InvalidArgument"
+        );
+    }
+
+    #[test]
+    fn fft_gap_fill_and_padded_top_peaks_follow_tool_rules() {
+        let filled = interpolate_masked_spectrum(
+            &[0., 2., 9., 9., 8., 0.],
+            &[false, true, false, false, true, false],
+        )
+        .unwrap();
+        assert_eq!(filled, [2., 2., 5., 5., 8., 8.]);
+
+        assert!(FftThreshold::validate("top4x").is_err());
+        let threshold = FftThreshold::from_tool("top4x").unwrap();
+        let peaks = select_fft_peaks_from_amplitudes(&[0., 3., 0., 4., 8.], 3, 8, threshold);
+        assert_eq!(peaks, [3, 1, 0, 0]);
     }
 }

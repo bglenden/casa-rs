@@ -22,27 +22,18 @@ pub use task_contract::*;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use casa_contracts::{RunProductKind, SurfaceContractBundle};
-use casa_plot_data::{plot_document::PlotFigure, simulation::PlotDocumentSink};
+use casa_contracts::RunProductKind;
+use casa_plot_data::{PlotFigure, simulation::PlotDocumentSink};
 use casa_simulation::SimulationPlotSink;
 use casa_simulation::simobserve::{
-    Cancel, SimobserveError, SimobserveParameters, SimobserveRequest, simobserve_with_controls,
+    Cancel, SimobserveError, SimobserveOutcome, SimobserveParameters, SimobserveRequest,
+    simobserve_with_controls,
 };
 use casa_simulation::simutil::direction::Directions;
 use casa_simulation::{ExecutionControls, SessionResources, SimulatorFormat, SimulatorOptions};
 use serde_json::{Map, Value};
 
-use crate::{
-    CasaValue, TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess, resolve_plain_values,
-};
-
-fn simobserve_surface() -> Result<SurfaceContractBundle, String> {
-    casa_contracts::builtin_surface_bundle("simobserve")
-}
-
-fn workspace() -> Result<PathBuf, String> {
-    std::env::current_dir().map_err(|error| format!("the working directory: {error}"))
-}
+use crate::{CasaValue, TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
 
 /// The task's parameters from `resolved`, every simobserve parameter.
 fn parameters_from(
@@ -143,19 +134,9 @@ fn parameters_from(
     Ok((SimobserveTaskParameters(resolved), parameters))
 }
 
-/// Resolve `parameters`, catalog-named and sparse, over CASA's defaults:
-/// the resolved parameters and the task's.
-pub fn resolve_request(
-    parameters: &SimobserveTaskParameters,
-) -> Result<(SimobserveTaskParameters, SimobserveParameters), String> {
-    let resolved = resolve_plain_values(simobserve_surface()?, workspace()?, &parameters.0)
-        .map_err(|error| format!("resolve simobserve parameters: {error}"))?;
-    parameters_from(resolved)
-}
-
 /// CASA's data directories: the measures data's candidates, which hold
 /// `alma/simmos` in a CASA data tree.
-pub(crate) fn data_roots() -> Result<Vec<PathBuf>, String> {
+fn data_roots() -> Result<Vec<PathBuf>, String> {
     casa_measures::MeasuresRuntime::discover_candidates()
         .map(|candidates| {
             candidates
@@ -166,20 +147,10 @@ pub(crate) fn data_roots() -> Result<Vec<PathBuf>, String> {
         .map_err(|error| format!("CASA's data directories: {error}"))
 }
 
-/// Run `task`, resolved as `parameters`, with the host's measures data,
-/// CASA data directories and resources.
-pub fn run(
-    parameters: SimobserveTaskParameters,
-    task: SimobserveParameters,
-) -> Result<SimobserveRunTaskResult, String> {
-    let payload = std::env::var_os("CASARS_PLOT_PAYLOAD").map(PathBuf::from);
-    run_with_payload(parameters, task, None, payload.as_deref(), &Cancel::new())
-}
-
 fn run_with_payload(
     parameters: SimobserveTaskParameters,
     task: SimobserveParameters,
-    workspace: Option<&Path>,
+    workspace: &Path,
     payload: Option<&Path>,
     cancel: &Cancel,
 ) -> Result<SimobserveRunTaskResult, String> {
@@ -187,7 +158,7 @@ fn run_with_payload(
     let resources = SessionResources::from_controls(&ExecutionControls::default())
         .map_err(|error| error.to_string())?;
     let request = SimobserveRequest {
-        workspace: workspace.map(Path::to_path_buf),
+        workspace: Some(workspace.to_path_buf()),
         parameters: task,
         data_roots: data_roots()?,
         options: SimulatorOptions::from_system(resources).map_err(|error| error.to_string())?,
@@ -196,6 +167,15 @@ fn run_with_payload(
         simobserve_with_controls(&request, sink, cancel)
     })
     .map_err(|error| error.to_string())?;
+    Ok(run_report(parameters, outcome, plots, started))
+}
+
+fn run_report(
+    parameters: SimobserveTaskParameters,
+    outcome: SimobserveOutcome,
+    plots: Vec<PlotFigure>,
+    started: Instant,
+) -> SimobserveRunTaskResult {
     let mut artifacts: Vec<_> = outcome
         .products
         .iter()
@@ -209,21 +189,21 @@ fn run_with_payload(
             artifacts.push(product);
         }
     }
-    Ok(SimobserveRunTaskResult {
+    SimobserveRunTaskResult {
         request: parameters,
         run: SimobserveRunReport {
-            stem: outcome.stem.clone(),
+            stem: outcome.stem,
             directory: outcome.directory.display().to_string(),
-            warnings: outcome.warnings.clone(),
+            warnings: outcome.warnings,
             elapsed_ns: u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
         },
         artifacts,
         plots,
-    })
+    }
 }
 
 /// The product at `path`, named by its suffix after `stem`.
-pub(crate) fn artifact(stem: &str, path: &Path) -> SimobserveArtifact {
+fn artifact(stem: &str, path: &Path) -> SimobserveArtifact {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -289,7 +269,7 @@ pub(crate) fn run_task(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFai
     let result = run_with_payload(
         parameters,
         simulation,
-        Some(task.workspace()),
+        task.workspace(),
         payload.as_deref(),
         &cancel,
     )
@@ -342,7 +322,7 @@ fn plot_payload(task: &TaskInvocation<'_>) -> Option<PathBuf> {
 mod tests {
     use std::ffi::OsString;
 
-    use crate::{ParameterRuntime, TaskCommandLine};
+    use crate::{ParameterRuntime, TaskCommandLine, resolve_plain_values};
 
     use super::*;
 
@@ -351,7 +331,7 @@ mod tests {
     fn resolve_cli_request(
         args: &[OsString],
     ) -> Result<(SimobserveTaskParameters, SimobserveParameters), String> {
-        let bundle = simobserve_surface()?;
+        let bundle = casa_contracts::builtin_surface_bundle("simobserve")?;
         let line = TaskCommandLine::parse(&bundle, args)?;
         let session = ParameterRuntime::default()
             .open_session(line.open_session_request(bundle))
@@ -359,11 +339,19 @@ mod tests {
         parameters_from(TaskInvocation::new(&session, Path::new(".")).plain_values())
     }
 
+    fn resolve_request(parameters: &Map<String, Value>) -> SimobserveParameters {
+        let bundle = casa_contracts::builtin_surface_bundle("simobserve").unwrap();
+        let resolved =
+            resolve_plain_values(bundle, std::env::current_dir().unwrap(), parameters).unwrap();
+        parameters_from(resolved).expect("simobserve parameters").1
+    }
+
     #[test]
     fn the_defaults_resolve_to_casas() {
-        let (_, parameters) =
-            resolve_request(&SimobserveTaskParameters::default()).expect("CASA's defaults");
-        assert_eq!(parameters, SimobserveParameters::default());
+        assert_eq!(
+            resolve_request(&Map::new()),
+            SimobserveParameters::default()
+        );
     }
 
     #[test]
@@ -415,10 +403,8 @@ mod tests {
             "direction": "J2000 19h00m00 -23d00m00",
             "overwrite": false,
         });
-        let (_, from_json) = resolve_request(&SimobserveTaskParameters(
-            json.as_object().expect("an object").clone(),
-        ))
-        .expect("JSON");
+        let json = json.as_object().expect("an object");
+        let from_json = resolve_request(json);
         assert_eq!(from_flags, from_json);
         assert_eq!(
             from_json.direction,
@@ -428,12 +414,9 @@ mod tests {
         assert_eq!(from_json.ptgfile, "$project.ptg.txt");
         // A list of one is its direction; several are the pointings.
         let directions = |value: Value| {
-            let mut json = json.as_object().expect("an object").clone();
+            let mut json = json.clone();
             json.insert("direction".to_string(), value);
-            resolve_request(&SimobserveTaskParameters(json))
-                .expect("JSON")
-                .1
-                .direction
+            resolve_request(&json).direction
         };
         assert_eq!(
             directions(serde_json::json!(["J2000 19h00m00 -23d00m00"])),
@@ -457,30 +440,67 @@ mod tests {
 
     #[test]
     fn products_are_named_by_their_suffix() {
-        let stem = "p.alma.out01";
-        let kinds: Vec<_> = [
-            "p.alma.out01.ms",
-            "p.alma.out01.noisy.ms",
-            "p.alma.out01.skymodel.flat",
-            "p.alma.out01.quick.psf",
-            "p.alma.out01.ptg.txt",
-            "p.alma.out01.fullpol.cal",
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        let products = [
+            "ms",
+            "noisy.ms",
+            "skymodel.flat",
+            "quick.psf",
+            "ptg.txt",
+            "fullpol.cal",
         ]
-        .into_iter()
-        .map(|name| {
-            let product = artifact(stem, Path::new(name));
-            (product.kind, product.resource_kind)
-        })
-        .collect();
+        .map(|suffix| project.join(format!("p.alma.out01.{suffix}")));
+        std::fs::create_dir(&products[0]).unwrap();
+        let png = project.join("p.alma.out01.quick.png");
+        std::fs::write(&png, "previous run").unwrap();
+        let figure = |output_file| PlotFigure {
+            output_file,
+            show: true,
+            document: casa_plot_data::PlotDocument {
+                id: "summary".into(),
+                title: String::new(),
+                subtitle: String::new(),
+                header_lines: vec![],
+                axes: vec![],
+                layers: vec![],
+                annotations: vec![],
+                panels: vec![],
+                show_legend: false,
+                layout: None,
+            },
+        };
+        let report = run_report(
+            SimobserveTaskParameters::default(),
+            SimobserveOutcome {
+                stem: "p.alma.out01".into(),
+                directory: project.to_owned(),
+                products: products.into(),
+                warnings: vec!["summary".into()],
+            },
+            vec![figure(None), figure(Some(png))],
+            Instant::now(),
+        );
+        assert_eq!(report.run.warnings, ["summary"]);
+        assert_eq!(report.plots.len(), 2);
+        assert!(report.artifacts[0].exists && !report.artifacts[0].render_pending);
+        let pending = report.artifacts.last().unwrap();
+        assert!(pending.render_pending && !pending.exists);
+        let kinds: Vec<_> = report
+            .artifacts
+            .iter()
+            .map(|a| (a.kind.as_str(), a.resource_kind))
+            .collect();
         assert_eq!(
             kinds,
             [
-                ("ms".to_string(), RunProductKind::MeasurementSet),
-                ("noisy.ms".to_string(), RunProductKind::MeasurementSet),
-                ("skymodel.flat".to_string(), RunProductKind::CasaImage),
-                ("quick.psf".to_string(), RunProductKind::CasaImage),
-                ("ptg.txt".to_string(), RunProductKind::File),
-                ("fullpol.cal".to_string(), RunProductKind::CasaTable),
+                ("ms", RunProductKind::MeasurementSet),
+                ("noisy.ms", RunProductKind::MeasurementSet),
+                ("skymodel.flat", RunProductKind::CasaImage),
+                ("quick.psf", RunProductKind::CasaImage),
+                ("ptg.txt", RunProductKind::File),
+                ("fullpol.cal", RunProductKind::CasaTable),
+                ("quick.png", RunProductKind::File),
             ]
         );
     }

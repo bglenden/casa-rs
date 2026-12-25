@@ -86,7 +86,7 @@ impl<'a, T: ImageExprValue> ImageExprBuilder<'a, T> {
     }
 
     pub(crate) fn from_vector(values: Vec<T>) -> Self {
-        let mut meta = Self::scalar(T::default_value()).meta;
+        let mut meta = Self::scalar(T::default()).meta;
         meta.shape = vec![values.len()];
         Self {
             node: NumericExprNode::Vector(Arc::new(ndarray::Array1::from_vec(values).into_dyn())),

@@ -4,19 +4,13 @@
 
 use std::path::PathBuf;
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 use casa_imageanalysis::{ImsubimageRequest, imsubimage_with_cancellation};
 
-use super::front_end::{image_task_front_end, image_task_success};
+use super::front_end::image_task_success;
 use super::task_contract::ImageAnalysisTaskResult;
 
-/// The front end of the `imsubimage` binary.
-pub fn imsubimage_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    image_task_front_end("imsubimage", &["imsubimage"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let outfile = task
         .text("outfile")?
         .map_or_else(PathBuf::new, |path| task.io_path(path));

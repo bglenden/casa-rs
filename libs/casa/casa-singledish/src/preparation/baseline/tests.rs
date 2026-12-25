@@ -8,14 +8,14 @@ use casa_core::{ArrayValue, Complex32};
 use casa_mstransform::{
     PackedBaselineData, PackedBaselineStrip, SpectrumBaseline, SpectrumRow, SpectrumWeights,
 };
+use casa_numerics::baseline::{MadLineFinder, WaveSelection};
 use casa_numerics::{LeastSquaresDesign, solve_weighted_least_squares};
 use ndarray::{Array1, ArrayD, IxDyn, ShapeBuilder};
 
-use super::auto_mask::SingleDishLineFinder;
 use super::diagnostics::Diagnostics;
-use super::linear_fit::LinearFit;
+use super::linear_fit::{FitScratch, LinearFit};
 use super::polynomial::{Polynomial, PolynomialFit};
-use super::sinusoid::{SingleDishSinusoid, WaveSelection};
+use super::sinusoid::SingleDishSinusoid;
 use super::{
     BaselineWorker, FitOperation, FitRequest, FitSettings, Noise, Operation, SingleDishBaseline,
     SingleDishBaselineBasis, SingleDishBaselineDiagnostics, SingleDishBaselineMode,
@@ -67,7 +67,7 @@ fn make_worker(
     basis: SingleDishBaselineBasis,
     clip_sigma: f64,
     max_fits: usize,
-    line_finder: Option<SingleDishLineFinder>,
+    line_finder: Option<MadLineFinder>,
     fit_mask: Vec<bool>,
     noise: Option<Noise>,
     record_models: bool,
@@ -111,6 +111,71 @@ fn make_worker(
     }
 }
 
+#[test]
+fn line_finder_checks_width_only_for_unflagged_spectra() {
+    let mut worker = make_worker(
+        SingleDishBaselineBasis::Polynomial {
+            order: 1,
+            chebyshev: false,
+        },
+        3.0,
+        1,
+        Some(MadLineFinder::from_params(5.0, 4, 0, &[])),
+        vec![true; 8],
+        None,
+        false,
+        None,
+        None,
+    );
+    let mut process = |flagged| {
+        worker.process(
+            &synthetic_row(0),
+            &mut ArrayValue::Float32(ArrayD::ones(IxDyn(&[1, 8]))),
+            &mut ArrayD::from_elem(IxDyn(&[1, 8]), flagged),
+            SpectrumWeights {
+                scalar: None,
+                spectrum: None,
+            },
+        )
+    };
+    assert!(process(true).unwrap().is_none());
+    assert_eq!(
+        process(false).unwrap_err(),
+        "Failed AlwaysAssert minwidth > 0"
+    );
+}
+
+#[test]
+fn sinusoid_checks_fft_method_and_wave_order_at_distinct_stages() {
+    let fit = |method, count| {
+        let model = SingleDishSinusoid::from_tool("1", "", true, method, "top3").unwrap();
+        let mask: [bool; 8] = std::array::from_fn(|i| i < count);
+        model.fit_in_place(
+            &mut [0.0; 8],
+            &mask,
+            3.0,
+            1,
+            count > 0,
+            false,
+            &mut None,
+            &mut FitScratch::default(),
+        )
+    };
+    assert!(fit("unsupported", 0).unwrap().is_none());
+    assert_eq!(
+        fit("unsupported", 1).unwrap_err(),
+        "fftmethod must be 'fft' for now."
+    );
+
+    // A zero spectrum pads top3 with three zero waves. Merging with wave 1
+    // gives seven terms, so six usable samples skip the invalid wave order.
+    assert!(fit("fft", 6).unwrap().is_none());
+    assert_eq!(
+        fit("fft", 7).unwrap_err(),
+        "sakura_LSQFitSinusoidFloat() failed -- InvalidArgument"
+    );
+}
+
 fn assert_records_match(left: &[casa_core::RecordValue], right: &[casa_core::RecordValue]) {
     assert_eq!(left.len(), right.len(), "record count mismatch");
     for (row_idx, (l_rec, r_rec)) in left.iter().zip(right).enumerate() {
@@ -132,7 +197,7 @@ fn check_single_vs_batch_case(
     make_basis: impl Fn() -> SingleDishBaselineBasis,
     clip_sigma: f64,
     max_fits: usize,
-    line_finder: Option<SingleDishLineFinder>,
+    line_finder: Option<MadLineFinder>,
     noise: Option<Noise>,
     complex: bool,
     with_spikes: bool,
@@ -194,35 +259,20 @@ fn check_single_vs_batch_case(
         }
     }
 
-    // Run single-row reference path.
-    let mut single_float = vec![0.0_f32; n_rows * row_elems];
-    let mut single_complex = vec![Complex32::new(0.0, 0.0); n_rows * row_elems];
-    let mut single_flags = vec![false; n_rows * row_elems];
+    let mut single_values = Vec::with_capacity(n_rows * row_elems);
+    let mut single_flags = Vec::with_capacity(n_rows * row_elems);
     let mut single_weights = batch_weights.clone();
-
     for row in 0..n_rows {
-        let mut flags_arr = ArrayD::from_elem(IxDyn(&[corr, channels]).f(), false);
-        for ch in 0..channels {
-            for pol in 0..corr {
-                flags_arr[[pol, ch]] = batch_flags[row * row_elems + ch * corr + pol];
-            }
-        }
+        let span = row * row_elems..(row + 1) * row_elems;
+        let shape = IxDyn(&[corr, channels]).f();
+        let mut flags_arr =
+            ArrayD::from_shape_vec(shape.clone(), batch_flags[span.clone()].to_vec()).unwrap();
         let mut data_val = if complex {
-            let mut arr = ArrayD::from_elem(IxDyn(&[corr, channels]).f(), Complex32::new(0.0, 0.0));
-            for ch in 0..channels {
-                for pol in 0..corr {
-                    arr[[pol, ch]] = batch_complex[row * row_elems + ch * corr + pol];
-                }
-            }
-            ArrayValue::Complex32(arr)
+            ArrayValue::Complex32(
+                ArrayD::from_shape_vec(shape, batch_complex[span].to_vec()).unwrap(),
+            )
         } else {
-            let mut arr = ArrayD::from_elem(IxDyn(&[corr, channels]).f(), 0.0_f32);
-            for ch in 0..channels {
-                for pol in 0..corr {
-                    arr[[pol, ch]] = batch_float[row * row_elems + ch * corr + pol];
-                }
-            }
-            ArrayValue::Float32(arr)
+            ArrayValue::Float32(ArrayD::from_shape_vec(shape, batch_float[span].to_vec()).unwrap())
         };
         let scalar_w = ArrayValue::Float32(
             Array1::from_vec(batch_weights[row * corr..(row + 1) * corr].to_vec()).into_dyn(),
@@ -241,22 +291,31 @@ fn check_single_vs_batch_case(
         for ch in 0..channels {
             for pol in 0..corr {
                 let idx = row * row_elems + ch * corr + pol;
-                single_flags[idx] = flags_arr[[pol, ch]];
-                match &data_val {
-                    ArrayValue::Float32(arr) => single_float[idx] = arr[[pol, ch]],
-                    ArrayValue::Complex32(arr) => single_complex[idx] = arr[[pol, ch]],
+                single_flags.push(flags_arr[[pol, ch]]);
+                single_values.push(match &data_val {
+                    ArrayValue::Float32(arr) => arr[[pol, ch]],
+                    ArrayValue::Complex32(arr) => {
+                        let sample = arr[[pol, ch]];
+                        assert_eq!(
+                            sample.im, 0.0,
+                            "{name}: single-row imaginary not zeroed at {idx}"
+                        );
+                        sample.re
+                    }
                     _ => unreachable!(),
-                }
+                });
             }
         }
-        if let Some(ArrayValue::Float32(w)) = out_w {
-            for pol in 0..corr {
-                single_weights[row * corr + pol] = w[[pol]];
+        match (noise, out_w) {
+            (Some(_), Some(ArrayValue::Float32(w))) => {
+                assert_eq!(w.shape(), &[corr]);
+                single_weights[row * corr..(row + 1) * corr].copy_from_slice(w.as_slice().unwrap());
             }
+            (None, None) => {}
+            _ => panic!("{name}: wrong weight output on row {row}"),
         }
     }
 
-    // Run packed parallel batch path.
     let handled = batch_worker
         .process_packed_strip(PackedBaselineStrip {
             rows: &rows,
@@ -274,41 +333,31 @@ fn check_single_vs_batch_case(
     assert!(handled, "{name}: expected packed strip handled");
 
     assert_eq!(batch_flags, single_flags, "{name}: flags differ");
-    if complex {
-        for (idx, (a, b)) in batch_complex.iter().zip(&single_complex).enumerate() {
-            assert_eq!(a.im, 0.0, "{name}: imaginary not zeroed at {idx}");
-            assert!(
-                (a.re - b.re).abs() <= 1e-6,
-                "{name}: complex re mismatch at {idx}: {} vs {}",
-                a.re,
-                b.re
-            );
+    for (idx, expected) in single_values.into_iter().enumerate() {
+        let actual = if complex {
             assert_eq!(
-                a.re.to_bits(),
-                b.re.to_bits(),
-                "{name}: expected bit-exact parity at {idx}"
+                batch_complex[idx].im, 0.0,
+                "{name}: imaginary not zeroed at {idx}"
             );
-        }
-    } else {
-        for (idx, (&a, &b)) in batch_float.iter().zip(&single_float).enumerate() {
-            assert_eq!(
-                a.to_bits(),
-                b.to_bits(),
-                "{name}: float mismatch at {idx}: {a} vs {b}"
-            );
-        }
+            batch_complex[idx].re
+        } else {
+            batch_float[idx]
+        };
+        assert!(actual.is_finite(), "{name}: nonfinite value at {idx}");
+        assert_eq!(
+            actual.to_bits(),
+            expected.to_bits(),
+            "{name}: value mismatch at {idx}: {actual} vs {expected}"
+        );
     }
-    assert_eq!(
-        batch_weights
-            .iter()
-            .map(|v| v.to_bits())
-            .collect::<Vec<_>>(),
-        single_weights
-            .iter()
-            .map(|v| v.to_bits())
-            .collect::<Vec<_>>(),
-        "{name}: weights differ"
-    );
+    for (idx, (&a, &b)) in batch_weights.iter().zip(&single_weights).enumerate() {
+        assert!(a.is_finite(), "{name}: nonfinite weight at {idx}");
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "{name}: weights differ at {idx}: {a} vs {b}"
+        );
+    }
 
     let Operation::Fit(single_fit) = single_worker.operation else {
         unreachable!()
@@ -447,7 +496,7 @@ fn batch_parallel_matches_single_row_across_all_families_and_options() {
         },
         3.0,
         1,
-        Some(SingleDishLineFinder::new(5.0, 4, 3, &[4, 4])),
+        Some(MadLineFinder::from_params(5.0, 4, 3, &[4, 4])),
         Some(Noise::Rms),
         false,
         true,
@@ -502,39 +551,63 @@ fn batch_parallel_matches_single_row_across_all_families_and_options() {
 
 #[test]
 fn batch_parallel_preserves_first_error() {
-    let n_rows = 32usize;
-    let corr = 2usize;
-    let channels = 128usize;
-    let fit_mask = vec![true; channels];
-    let mut worker = make_worker(
-        SingleDishBaselineBasis::Polynomial {
-            order: 1,
-            chebyshev: false,
-        },
-        3.0,
-        1,
-        None,
-        fit_mask,
-        None,
-        false,
-        None,
-        None,
-    );
-    let rows: Vec<SpectrumRow> = (0..n_rows).map(synthetic_row).collect();
-    let mut data = vec![1.0_f32; n_rows * corr * channels];
-    let mut flags = vec![false; n_rows * corr * channels];
-    data[15 * corr * channels + 20 * corr + 1] = f32::NAN;
-    let err = worker
-        .process_packed_strip(PackedBaselineStrip {
-            rows: &rows,
-            correlations: corr,
-            channels,
-            data: PackedBaselineData::Float32(&mut data),
-            flags: &mut flags,
-            scalar_weights: None,
-        })
-        .unwrap_err();
-    assert_eq!(err, "sakura_LSQFitPolynomialFloat() failed -- NG");
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    let fit_failure = "sakura_LSQFitPolynomialFloat() failed -- NG";
+    // 130 rows leave three chunks after warm-up. The two bad rows are in different chunks.
+    for (n_rows, nan_row, bad_id_row, expected) in [
+        (32usize, 15usize, None, fit_failure),
+        (130, 15, Some(85usize), fit_failure),
+        (130, 85, Some(15), "Negative baseline row identifier."),
+    ] {
+        pool.install(|| {
+            let corr = 2usize;
+            let channels = 128usize;
+            let fit_mask = vec![true; channels];
+            let mut worker = make_worker(
+                SingleDishBaselineBasis::Polynomial {
+                    order: 1,
+                    chebyshev: false,
+                },
+                3.0,
+                1,
+                None,
+                fit_mask,
+                None,
+                false,
+                None,
+                None,
+            );
+            let mut rows: Vec<SpectrumRow> = (0..n_rows).map(synthetic_row).collect();
+            let mut data = vec![1.0_f32; n_rows * corr * channels];
+            let mut flags = vec![false; n_rows * corr * channels];
+            data[nan_row * corr * channels + 20 * corr + 1] = f32::NAN;
+            if let Some(row) = bad_id_row {
+                rows[row].scan = -1;
+            }
+            let err = worker
+                .process_packed_strip(PackedBaselineStrip {
+                    rows: &rows,
+                    correlations: corr,
+                    channels,
+                    data: PackedBaselineData::Float32(&mut data),
+                    flags: &mut flags,
+                    scalar_weights: None,
+                })
+                .unwrap_err();
+            assert_eq!(err, expected);
+            // Parallel workers finish later chunks before ordered error collection.
+            // Sequential processing stops at the first bad row.
+            let last = if bad_id_row.is_some() { 0.0 } else { 1.0 };
+            assert_eq!(
+                data.last(),
+                Some(&last),
+                "n_rows={n_rows} nan_row={nan_row}"
+            );
+        });
+    }
 }
 
 #[test]

@@ -8,12 +8,14 @@
 //!
 //! Cf. C++ `tMeasurementSet`.
 
-use casa_core::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
-use casa_ms::MeasurementSet;
-use casa_ms::MeasurementSetBuilder;
+mod common;
+
+use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_ms::schema::{self, SubtableId};
-use casa_ms::{ColumnDef, ColumnKind};
+use casa_ms::subtable_rows::row_from_defs;
+use casa_ms::{MeasurementSet, MeasurementSetBuilder};
 use casa_ms::{OptionalMainColumn, VisibilityDataColumn};
+use common::add_main_row;
 use ndarray::ArrayD;
 use num_complex::Complex32;
 
@@ -74,7 +76,7 @@ fn add_antennas_and_fields(ms: &mut MeasurementSet) {
         for (name, code, ra, dec) in &fields_data {
             let dir_array =
                 ArrayValue::Float64(ArrayD::from_shape_vec(vec![2, 1], vec![*ra, *dec]).unwrap());
-            let row = make_subtable_row(
+            let row = row_from_defs(
                 schema::field::REQUIRED_COLUMNS,
                 &[
                     ("NAME", Value::Scalar(ScalarValue::String(name.to_string()))),
@@ -107,7 +109,7 @@ fn add_spectral_setup(ms: &mut MeasurementSet, num_chan: usize) {
         let corr_product_full = ArrayValue::Int32(
             ArrayD::from_shape_vec(vec![2, 4], vec![0, 0, 1, 1, 0, 1, 0, 1]).unwrap(),
         );
-        let row0 = make_subtable_row(
+        let row0 = row_from_defs(
             schema::polarization::REQUIRED_COLUMNS,
             &[
                 ("NUM_CORR", Value::Scalar(ScalarValue::Int32(4))),
@@ -123,7 +125,7 @@ fn add_spectral_setup(ms: &mut MeasurementSet, num_chan: usize) {
             ArrayValue::Int32(ArrayD::from_shape_vec(vec![2], vec![5, 8]).unwrap());
         let corr_product_rr_ll =
             ArrayValue::Int32(ArrayD::from_shape_vec(vec![2, 2], vec![0, 1, 0, 1]).unwrap());
-        let row1 = make_subtable_row(
+        let row1 = row_from_defs(
             schema::polarization::REQUIRED_COLUMNS,
             &[
                 ("NUM_CORR", Value::Scalar(ScalarValue::Int32(2))),
@@ -152,7 +154,7 @@ fn add_spectral_setup(ms: &mut MeasurementSet, num_chan: usize) {
                 ArrayD::from_shape_vec(vec![v.len()], v.to_vec()).unwrap(),
             ))
         };
-        let row = make_subtable_row(
+        let row = row_from_defs(
             schema::spectral_window::REQUIRED_COLUMNS,
             &[
                 (
@@ -198,7 +200,7 @@ fn add_spectral_setup(ms: &mut MeasurementSet, num_chan: usize) {
         let dd_table = ms
             .subtable_mut(SubtableId::DataDescription)
             .expect("dd subtable");
-        let row = make_subtable_row(
+        let row = row_from_defs(
             schema::data_description::REQUIRED_COLUMNS,
             &[
                 ("SPECTRAL_WINDOW_ID", Value::Scalar(ScalarValue::Int32(0))),
@@ -221,7 +223,7 @@ fn add_observation(ms: &mut MeasurementSet) {
             ArrayValue::Float64(ArrayD::from_shape_vec(vec![2], vec![5.0976e9, 5.0977e9]).unwrap());
         let empty_string_arr =
             ArrayValue::String(ArrayD::from_shape_vec(vec![1], vec!["".to_string()]).unwrap());
-        let row = make_subtable_row(
+        let row = row_from_defs(
             schema::observation::REQUIRED_COLUMNS,
             &[
                 (
@@ -377,87 +379,6 @@ fn validate_and_print(ms: &MeasurementSet) {
     );
 
     println!("\n=== t_ms_create complete ===");
-}
-
-/// Build a RecordValue for a subtable row, using column defs for defaults.
-fn make_subtable_row(defs: &[ColumnDef], overrides: &[(&str, Value)]) -> RecordValue {
-    let fields: Vec<RecordField> = defs
-        .iter()
-        .map(|c| {
-            if let Some((_, v)) = overrides.iter().find(|(n, _)| *n == c.name) {
-                RecordField::new(c.name, v.clone())
-            } else {
-                RecordField::new(c.name, default_value_for_def(c))
-            }
-        })
-        .collect();
-    RecordValue::new(fields)
-}
-
-/// Add a main-table row with overrides.
-fn add_main_row(ms: &mut MeasurementSet, overrides: &[(&str, Value)]) {
-    let schema = ms.main_table().schema().unwrap().clone();
-    let all_cols: Vec<&ColumnDef> = schema::main_table::REQUIRED_COLUMNS
-        .iter()
-        .chain(schema::main_table::OPTIONAL_COLUMNS.iter())
-        .collect();
-
-    let fields: Vec<RecordField> = schema
-        .columns()
-        .iter()
-        .map(|col| {
-            if let Some((_, v)) = overrides.iter().find(|(n, _)| *n == col.name()) {
-                return RecordField::new(col.name(), v.clone());
-            }
-            if let Some(c) = all_cols.iter().find(|c| c.name == col.name()) {
-                RecordField::new(col.name(), default_value_for_def(c))
-            } else {
-                RecordField::new(col.name(), Value::Scalar(ScalarValue::Int32(0)))
-            }
-        })
-        .collect();
-    ms.main_table_mut()
-        .add_row(RecordValue::new(fields))
-        .unwrap();
-}
-
-fn default_value_for_def(c: &ColumnDef) -> Value {
-    match c.column_kind {
-        ColumnKind::Scalar => match c.data_type {
-            casa_core::PrimitiveType::Int32 => Value::Scalar(ScalarValue::Int32(0)),
-            casa_core::PrimitiveType::Float64 => Value::Scalar(ScalarValue::Float64(0.0)),
-            casa_core::PrimitiveType::Bool => Value::Scalar(ScalarValue::Bool(false)),
-            casa_core::PrimitiveType::String => Value::Scalar(ScalarValue::String(String::new())),
-            _ => Value::Scalar(ScalarValue::Float64(0.0)),
-        },
-        ColumnKind::FixedArray { shape } => {
-            let total: usize = shape.iter().product();
-            Value::Array(ArrayValue::Float64(
-                ArrayD::from_shape_vec(shape.to_vec(), vec![0.0; total]).unwrap(),
-            ))
-        }
-        ColumnKind::VariableArray { ndim } => {
-            let shape: Vec<usize> = vec![1; ndim];
-            let total: usize = shape.iter().product();
-            match c.data_type {
-                casa_core::PrimitiveType::Bool => Value::Array(ArrayValue::Bool(
-                    ArrayD::from_shape_vec(shape, vec![false; total]).unwrap(),
-                )),
-                casa_core::PrimitiveType::Float32 => Value::Array(ArrayValue::Float32(
-                    ArrayD::from_shape_vec(shape, vec![0.0; total]).unwrap(),
-                )),
-                casa_core::PrimitiveType::Complex32 => Value::Array(ArrayValue::Complex32(
-                    ArrayD::from_shape_vec(shape, vec![Complex32::new(0.0, 0.0); total]).unwrap(),
-                )),
-                casa_core::PrimitiveType::String => Value::Array(ArrayValue::String(
-                    ArrayD::from_shape_vec(shape, vec![String::new(); total]).unwrap(),
-                )),
-                _ => Value::Array(ArrayValue::Float64(
-                    ArrayD::from_shape_vec(shape, vec![0.0; total]).unwrap(),
-                )),
-            }
-        }
-    }
 }
 
 fn stokes_name(code: i32) -> &'static str {

@@ -4,15 +4,14 @@
 
 use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
 use casa_contracts::CasaValue;
-use casa_flagging::save_disk_flag_version;
 use casa_flagging::{
-    FlaggingError, delete_flag_version, flag_version_ms_path, initialize_flag_versions,
+    FlagMerge, FlaggingError, delete_flag_version, flag_version_ms_path, initialize_flag_versions,
     list_flag_versions, rename_flag_version, rename_flag_version_for_task, restore_flag_version,
+    save_disk_flag_version,
 };
 use casa_ms::MeasurementSet;
 
 use super::casa_return::flagmanager_list_record;
-use super::front_end::{ms_task_success, task_flag_merge};
 use super::task_contract::{
     FlagManagerMutationResult, FlagManagerTaskRequest, FlagManagerTaskResult,
     flagmanager_task_schema_bundle,
@@ -38,7 +37,7 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         versionname: task.text("versionname")?.filter(|name| !name.is_empty()),
         oldname: task.text("oldname")?.filter(|name| !name.is_empty()),
         comment: task.text("comment")?,
-        merge: task_flag_merge(task, "merge")?,
+        merge: parse_merge(&task.required_text("merge")?)?,
     };
     let result = execute(request)?;
     // CASA's `list` returns the versions; the other modes return None.
@@ -46,7 +45,19 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         FlagManagerTaskResult::Versions(versions) => flagmanager_list_record(versions, &vis),
         FlagManagerTaskResult::Mutation(_) => CasaValue::None,
     };
-    ms_task_success(value, &result)
+    TaskSuccess::pretty_report(value, &result)
+}
+
+fn parse_merge(text: &str) -> Result<FlagMerge, TaskFailure> {
+    match text.to_ascii_lowercase().as_str() {
+        "replace" => Ok(FlagMerge::Replace),
+        "or" => Ok(FlagMerge::Or),
+        "and" => Ok(FlagMerge::And),
+        _ => Err(TaskFailure::validation(format!(
+            "parameter \"merge\" must be replace, or or and, found {text:?}"
+        ))
+        .at("merge")),
+    }
 }
 
 fn execute(request: FlagManagerTaskRequest) -> Result<FlagManagerTaskResult, TaskFailure> {

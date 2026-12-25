@@ -13,9 +13,10 @@ use casa_ms::columns::main_ids;
 use casa_ms::columns::position_columns::AntennaPositionColumn;
 use casa_ms::columns::time_columns::TimeColumn;
 use casa_ms::columns::uvw_column::UvwColumn;
-use casa_ms::{ColumnDef, ColumnKind, build_table_schema};
+use casa_ms::subtable_rows::row_from_defs;
+use casa_ms::{ColumnDef, build_table_schema};
 use casa_ms::{
-    MeasurementSet, MeasurementSetBuilder, MeasurementSetSummary, MeasurementSetSummaryOptions,
+    ListObsOptions, ListObsSummary, MeasurementSet, MeasurementSetBuilder,
     MeasurementSetSummaryOutputFormat, MsError, OptionalMainColumn, SubTable, SubtableId,
     VisibilityDataColumn,
 };
@@ -375,16 +376,16 @@ fn generic_subtable_wrappers_cover_common_read_write_paths() {
 fn listobs_library_summary_renders_real_fixture_with_selection() {
     let (_temp, ms_path) = unpack_fixture_ms("mssel_test_small_multifield_spw.ms.tgz");
 
-    let options = MeasurementSetSummaryOptions {
+    let options = ListObsOptions {
         verbose: false,
         field: Some("NGC4826-F3".to_string()),
         spw: Some("5".to_string()),
         listunfl: true,
-        ..MeasurementSetSummaryOptions::default()
+        ..ListObsOptions::default()
     };
     assert!(options.has_selection());
 
-    let summary = MeasurementSetSummary::from_path_with_options(&ms_path, &options)
+    let summary = ListObsSummary::from_path_with_options(&ms_path, &options)
         .expect("measurement-set summary from path with options");
     assert_eq!(summary.schema_version, 1);
     assert_eq!(summary.options, options);
@@ -405,23 +406,24 @@ fn listobs_library_summary_renders_real_fixture_with_selection() {
     let text = summary
         .render(MeasurementSetSummaryOutputFormat::Text)
         .expect("render text");
-    assert!(text.contains("Fields:"));
-    assert!(text.contains("Spectral Windows:"));
-    assert!(text.contains("nUnflRows"));
+    let (_, after_fields) = text.split_once("Fields: 1").expect("selected field");
+    let (fields, _) = after_fields
+        .split_once("Spectral Windows:")
+        .expect("SPWs after fields");
+    assert!(fields.contains("nUnflRows"));
+    assert!(fields.contains("NGC4826-F3"));
     assert!(!text.contains("ObservationID ="));
 
-    let default_summary = MeasurementSet::open(&ms_path)
-        .expect("open MS")
-        .summary()
-        .expect("default summary");
-    assert!(default_summary.fields.len() >= summary.fields.len());
-    assert!(default_summary.measurement_set.row_count >= summary.measurement_set.row_count);
-    assert!(
-        default_summary
-            .render_json_pretty()
-            .expect("pretty json")
-            .contains("\"schema_version\": 1")
-    );
+    let ms = MeasurementSet::open(&ms_path).expect("open MS");
+    let default_summary = ListObsSummary::from_ms(&ms).expect("default summary");
+    assert_eq!(default_summary.measurement_set.row_count, ms.row_count());
+    assert!(default_summary.fields.len() > summary.fields.len());
+    assert!(ms.row_count() > summary.measurement_set.row_count);
+    let full: serde_json::Value =
+        serde_json::from_str(&default_summary.render_json_pretty().unwrap()).unwrap();
+    assert_eq!(full["schema_version"], 1);
+    assert_eq!(full["measurement_set"]["row_count"], ms.row_count());
+    assert!(full["fields"].as_array().unwrap().len() > 1);
 }
 
 #[test]
@@ -430,7 +432,7 @@ fn wrapper_observation_type_errors() {
         build_table_schema(casa_ms::schema::observation::REQUIRED_COLUMNS).unwrap();
     let mut observation_table = Table::with_schema(observation_schema);
     observation_table
-        .add_row(record_for_defs(
+        .add_row(row_from_defs(
             casa_ms::schema::observation::REQUIRED_COLUMNS,
             &[
                 ("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
@@ -499,7 +501,7 @@ fn wrapper_field_mutators() {
     let field_schema = build_table_schema(casa_ms::schema::field::REQUIRED_COLUMNS).unwrap();
     let mut field_table = Table::with_schema(field_schema);
     field_table
-        .add_row(record_for_defs(
+        .add_row(row_from_defs(
             casa_ms::schema::field::REQUIRED_COLUMNS,
             &[
                 ("CODE", Value::Scalar(ScalarValue::String("T".to_string()))),
@@ -563,7 +565,7 @@ fn wrapper_polarization_mutators() {
     let pol_schema = build_table_schema(casa_ms::schema::polarization::REQUIRED_COLUMNS).unwrap();
     let mut pol_table = Table::with_schema(pol_schema);
     pol_table
-        .add_row(record_for_defs(
+        .add_row(row_from_defs(
             casa_ms::schema::polarization::REQUIRED_COLUMNS,
             &[
                 (
@@ -613,7 +615,7 @@ fn wrapper_spectral_window_mutators() {
         build_table_schema(casa_ms::schema::spectral_window::REQUIRED_COLUMNS).unwrap();
     let mut spw_table = Table::with_schema(spw_schema);
     spw_table
-        .add_row(record_for_defs(
+        .add_row(row_from_defs(
             casa_ms::schema::spectral_window::REQUIRED_COLUMNS,
             &[
                 (
@@ -757,7 +759,7 @@ fn wrapper_antenna_optional_columns() {
     let antenna_schema = build_table_schema(&antenna_defs).unwrap();
     let mut optional_antenna_table = Table::with_schema(antenna_schema);
     optional_antenna_table
-        .add_row(record_for_defs(
+        .add_row(row_from_defs(
             &antenna_defs,
             &[
                 (
@@ -980,7 +982,7 @@ fn validation_and_measure_columns_cover_error_paths() {
         Err(MsError::ColumnTypeMismatch { expected, .. }) if expected == "Float64 array"
     ));
 
-    let bad_spw_table = Table::from_rows(vec![record_for_defs(
+    let bad_spw_table = Table::from_rows(vec![row_from_defs(
         casa_ms::schema::spectral_window::REQUIRED_COLUMNS,
         &[
             (
@@ -1018,96 +1020,4 @@ fn unpack_fixture_ms(archive_name: &str) -> (tempfile::TempDir, PathBuf) {
         ms_path.display()
     );
     (temp, ms_path)
-}
-
-fn record_for_defs(defs: &[ColumnDef], overrides: &[(&str, Value)]) -> RecordValue {
-    let fields = defs
-        .iter()
-        .map(|def| {
-            let value = overrides
-                .iter()
-                .find_map(|(name, value)| (*name == def.name).then(|| value.clone()))
-                .unwrap_or_else(|| default_value_for_def(def));
-            RecordField::new(def.name, value)
-        })
-        .collect();
-    RecordValue::new(fields)
-}
-
-fn default_value_for_def(def: &ColumnDef) -> Value {
-    match def.column_kind {
-        ColumnKind::Scalar => Value::Scalar(default_scalar(def.data_type)),
-        ColumnKind::FixedArray { shape } => Value::Array(default_array(def.data_type, shape)),
-        ColumnKind::VariableArray { ndim } => {
-            let shape = vec![1; ndim];
-            Value::Array(default_array(def.data_type, &shape))
-        }
-    }
-}
-
-fn default_scalar(data_type: PrimitiveType) -> ScalarValue {
-    match data_type {
-        PrimitiveType::Bool => ScalarValue::Bool(false),
-        PrimitiveType::Int16 => ScalarValue::Int16(0),
-        PrimitiveType::Int32 => ScalarValue::Int32(0),
-        PrimitiveType::Int64 => ScalarValue::Int64(0),
-        PrimitiveType::UInt16 => ScalarValue::UInt16(0),
-        PrimitiveType::UInt32 => ScalarValue::UInt32(0),
-        PrimitiveType::Float32 => ScalarValue::Float32(0.0),
-        PrimitiveType::Float64 => ScalarValue::Float64(0.0),
-        PrimitiveType::Complex32 => ScalarValue::Complex32(num_complex::Complex32::new(0.0, 0.0)),
-        PrimitiveType::Complex64 => ScalarValue::Complex64(num_complex::Complex64::new(0.0, 0.0)),
-        PrimitiveType::String => ScalarValue::String(String::new()),
-        PrimitiveType::UInt8 => ScalarValue::UInt8(0),
-    }
-}
-
-fn default_array(data_type: PrimitiveType, shape: &[usize]) -> ArrayValue {
-    let len = shape.iter().product();
-    match data_type {
-        PrimitiveType::Bool => {
-            ArrayValue::Bool(ArrayD::from_shape_vec(shape.to_vec(), vec![false; len]).unwrap())
-        }
-        PrimitiveType::Int16 => {
-            ArrayValue::Int16(ArrayD::from_shape_vec(shape.to_vec(), vec![0; len]).unwrap())
-        }
-        PrimitiveType::Int32 => {
-            ArrayValue::Int32(ArrayD::from_shape_vec(shape.to_vec(), vec![0; len]).unwrap())
-        }
-        PrimitiveType::Int64 => {
-            ArrayValue::Int64(ArrayD::from_shape_vec(shape.to_vec(), vec![0; len]).unwrap())
-        }
-        PrimitiveType::UInt16 => {
-            ArrayValue::UInt16(ArrayD::from_shape_vec(shape.to_vec(), vec![0; len]).unwrap())
-        }
-        PrimitiveType::UInt32 => {
-            ArrayValue::UInt32(ArrayD::from_shape_vec(shape.to_vec(), vec![0; len]).unwrap())
-        }
-        PrimitiveType::Float32 => {
-            ArrayValue::Float32(ArrayD::from_shape_vec(shape.to_vec(), vec![0.0; len]).unwrap())
-        }
-        PrimitiveType::Float64 => {
-            ArrayValue::Float64(ArrayD::from_shape_vec(shape.to_vec(), vec![0.0; len]).unwrap())
-        }
-        PrimitiveType::Complex32 => ArrayValue::Complex32(
-            ArrayD::from_shape_vec(
-                shape.to_vec(),
-                vec![num_complex::Complex32::new(0.0, 0.0); len],
-            )
-            .unwrap(),
-        ),
-        PrimitiveType::Complex64 => ArrayValue::Complex64(
-            ArrayD::from_shape_vec(
-                shape.to_vec(),
-                vec![num_complex::Complex64::new(0.0, 0.0); len],
-            )
-            .unwrap(),
-        ),
-        PrimitiveType::String => ArrayValue::String(
-            ArrayD::from_shape_vec(shape.to_vec(), vec![String::new(); len]).unwrap(),
-        ),
-        PrimitiveType::UInt8 => {
-            ArrayValue::UInt8(ArrayD::from_shape_vec(shape.to_vec(), vec![0; len]).unwrap())
-        }
-    }
 }

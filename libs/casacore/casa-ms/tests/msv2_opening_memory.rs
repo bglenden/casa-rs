@@ -8,9 +8,10 @@
 //! buckets a read loads go to the table layer's caches, which are charged
 //! on their own, so each is read once before it is measured.
 
-use std::alloc::{GlobalAlloc, Layout, System};
+#[path = "../../../../dev/casa-test-support/fixtures/counting_heap.rs"]
+mod heap;
+
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_ms::observation_io::{Msv2Observation, OpenOptions};
@@ -21,75 +22,6 @@ use casa_observation::{
 use casa_simulation::synthetic::{
     Field, ObservationRequest, generate_unflagged, tutorial_vla_a_antennas,
 };
-
-#[global_allocator]
-static HEAP: CountingHeap = CountingHeap;
-
-/// The system allocator, counting live bytes and their largest value.
-struct CountingHeap;
-
-static LIVE: AtomicU64 = AtomicU64::new(0);
-static PEAK: AtomicU64 = AtomicU64::new(0);
-
-fn grow(bytes: u64) {
-    let live = LIVE.fetch_add(bytes, Ordering::Relaxed) + bytes;
-    PEAK.fetch_max(live, Ordering::Relaxed);
-}
-
-// SAFETY: forwards to `System` with the caller's arguments and adds atomic
-// bookkeeping only.
-unsafe impl GlobalAlloc for CountingHeap {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: the caller's contract for `alloc`.
-        let pointer = unsafe { System.alloc(layout) };
-        if !pointer.is_null() {
-            grow(layout.size() as u64);
-        }
-        pointer
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: the caller's contract for `alloc_zeroed`.
-        let pointer = unsafe { System.alloc_zeroed(layout) };
-        if !pointer.is_null() {
-            grow(layout.size() as u64);
-        }
-        pointer
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        // SAFETY: the caller's contract for `dealloc`.
-        unsafe { System.dealloc(pointer, layout) };
-        LIVE.fetch_sub(layout.size() as u64, Ordering::Relaxed);
-    }
-
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let (old, new) = (layout.size() as u64, new_size as u64);
-        // SAFETY: the caller's contract for `realloc`.
-        let moved = unsafe { System.realloc(pointer, layout, new_size) };
-        if !moved.is_null() {
-            if moved != pointer {
-                // Old and new were held at once while the block moved.
-                PEAK.fetch_max(LIVE.load(Ordering::Relaxed) + new, Ordering::Relaxed);
-            }
-            if new >= old {
-                grow(new - old);
-            } else {
-                LIVE.fetch_sub(old - new, Ordering::Relaxed);
-            }
-        }
-        moved
-    }
-}
-
-/// Run `measured`, returning its value and its peak beyond the heap live
-/// before it.
-fn peak_of<T>(measured: impl FnOnce() -> T) -> (T, u64) {
-    let baseline = LIVE.load(Ordering::Relaxed);
-    PEAK.store(baseline, Ordering::Relaxed);
-    let value = measured();
-    (value, PEAK.load(Ordering::Relaxed) - baseline)
-}
 
 /// A VLA-A track of `integrations` ten-second integrations towards one
 /// field of its own, so `POINTING` holds a row per antenna and integration:
@@ -211,7 +143,8 @@ fn spectral_mask_probe_fits_its_grant(root: &Path) {
         let table = Table::open(TableOptions::new(&path)).unwrap();
         let check = |name: &str| {
             let column = table.column_accessor(name).unwrap();
-            let (denied, before) = peak_of(|| column.probe_taql_array_content(1, &mut Err));
+            let (denied, before, _) =
+                heap::measure(|| column.probe_taql_array_content(1, &mut Err));
             let Err(casa_tables::ArrayProbeError::Refused(required)) = denied else {
                 panic!("expected a refused mask probe, got {denied:?}")
             };
@@ -220,7 +153,7 @@ fn spectral_mask_probe_fits_its_grant(root: &Path) {
                 "{manager:?} staged {before} bytes before admission"
             );
             let mut requests = 0;
-            let (accepted, peak) = peak_of(|| {
+            let (accepted, peak, _) = heap::measure(|| {
                 column.probe_taql_array_content(1, &mut |bytes| {
                     requests += 1;
                     assert_eq!(bytes, required);
@@ -285,7 +218,7 @@ fn spectral_content_checks_fit_the_opening_grant(root: &Path) {
         .expect("save both cell shapes");
     drop(ms);
 
-    let (observation, peak) = peak_of(|| {
+    let (observation, peak, _) = heap::measure(|| {
         let mut granted = 0;
         let mut refused = None;
         let opened = Msv2Observation::open_granted(
@@ -331,7 +264,7 @@ fn first_row_lookup_allocates_nothing(root: &Path) {
     let id = opened.catalogue().partition_ids()[0];
     let grid = opened.grid(id, "base").expect("grid");
     let time = grid.times_s[0];
-    let (row, held) = peak_of(|| {
+    let (row, held, _) = heap::measure(|| {
         std::hint::black_box(opened.first_main_row_at_time(id, std::hint::black_box(time)))
     });
     assert_eq!(row, Some(0));
@@ -342,7 +275,7 @@ fn first_row_lookup_allocates_nothing(root: &Path) {
 /// small roots and partially filled nodes, rather than assuming full leaves.
 fn partially_filled_tree_nodes_fit_their_bound() {
     for count in [1_u32, 2, 5, 6, 11, 12, 27, 64, 256, 1024] {
-        let before = LIVE.load(Ordering::Relaxed);
+        let before = heap::live();
         let mut map: std::collections::BTreeMap<u32, [usize; 6]> =
             (0..count).map(|key| (key, [key as usize; 6])).collect();
         for removed in [false, true] {
@@ -351,7 +284,7 @@ fn partially_filled_tree_nodes_fit_their_bound() {
                     map.remove(&key);
                 }
             }
-            let held = LIVE.load(Ordering::Relaxed).saturating_sub(before);
+            let held = heap::live().saturating_sub(before);
             let bound = casa_core::memory::btree_node_bytes::<u32, [usize; 6]>(map.len().max(1));
             assert!(
                 held <= bound as u64,
@@ -397,9 +330,9 @@ fn many_small_partitions_fit_the_retained_charge(root: &Path) {
     ms.save().expect("save partitions");
     drop(ms);
     drop(Msv2Observation::open(&path).expect("warm opening"));
-    let before = LIVE.load(Ordering::Relaxed);
+    let before = heap::live();
     let opened = Msv2Observation::open(&path).expect("measured opening");
-    let retained = LIVE.load(Ordering::Relaxed).saturating_sub(before);
+    let retained = heap::live().saturating_sub(before);
     assert_eq!(opened.catalogue().partitions.len(), 10_000);
     let charged = opened.retained_bytes();
     assert!(
@@ -440,9 +373,8 @@ fn opening_and_pointing_hold_at_most_their_bounds(root: &Path) {
     let bound = Msv2Observation::opening_bytes(rows);
     // One opening loads what the table layer caches.
     drop(Msv2Observation::open(&path).expect("open"));
-    let before = LIVE.load(Ordering::Relaxed);
-    let (opened, opening) = peak_of(|| Msv2Observation::open(&path).expect("open"));
-    let retained = LIVE.load(Ordering::Relaxed).saturating_sub(before);
+    let (opened, opening, before) = heap::measure(|| Msv2Observation::open(&path).expect("open"));
+    let retained = heap::live().saturating_sub(before);
     assert!(
         retained <= opened.retained_bytes() as u64,
         "the open observation retains {retained} bytes, beyond its {}-byte charge",
@@ -453,7 +385,7 @@ fn opening_and_pointing_hold_at_most_their_bounds(root: &Path) {
         opening <= bound as u64,
         "opening held {opening} bytes, beyond {bound}"
     );
-    let ((granted, asked), held) = peak_of(|| {
+    let ((granted, asked), held, _) = heap::measure(|| {
         let (mut asked, mut refused) = (0, None);
         let granted = Msv2Observation::open_granted(
             &path,
@@ -481,7 +413,7 @@ fn opening_and_pointing_hold_at_most_their_bounds(root: &Path) {
         budget_bytes: budget,
     };
     drop(opened.pointing(&request).expect("warm"));
-    let (series, query) = peak_of(|| opened.pointing(&request).expect("within its bound"));
+    let (series, query, _) = heap::measure(|| opened.pointing(&request).expect("within its bound"));
     eprintln!(
         "a query of every POINTING row: peak {query} bytes, bound {budget}, series {}",
         series.held_bytes()
@@ -494,7 +426,8 @@ fn opening_and_pointing_hold_at_most_their_bounds(root: &Path) {
     drop(series);
 
     drop(opened.aw_pointing(&request).expect("warm AW coverage"));
-    let (series, query) = peak_of(|| opened.aw_pointing(&request).expect("within its bound"));
+    let (series, query, _) =
+        heap::measure(|| opened.aw_pointing(&request).expect("within its bound"));
     eprintln!(
         "a query of every POINTING row with AW coverage: peak {query} bytes, bound {budget}, series {}",
         series.held_bytes()
@@ -531,7 +464,7 @@ fn adaptive_grids_fit_the_opening_grant(root: &Path) {
 
     let mut asked = 0;
     let mut refused = None;
-    let (opened, held) = peak_of(|| {
+    let (opened, held, _) = heap::measure(|| {
         Msv2Observation::open_granted(
             &path,
             &OpenOptions::default(),
@@ -619,7 +552,7 @@ fn refuse_long_observing_modes(root: &Path, split_column: &str) -> (u64, usize) 
 
     let mut accepted = 0;
     let mut refused = None;
-    let (result, peak) = peak_of(|| {
+    let (result, peak, _) = heap::measure(|| {
         Msv2Observation::open_granted(
             &path,
             &OpenOptions::default(),
@@ -683,7 +616,7 @@ fn an_opening_beyond_its_budget_is_refused_before_its_grids(root: &Path) {
     };
     drop(open(&mut 0, &mut None));
     let (mut granted, mut refused) = (0, None);
-    let (opened, held) = peak_of(|| open(&mut granted, &mut refused));
+    let (opened, held, _) = heap::measure(|| open(&mut granted, &mut refused));
     eprintln!(
         "a jittered opening: peak {held} bytes, budget {budget}, granted {granted}, refused \
          {refused:?}, grids {grids}"

@@ -107,18 +107,7 @@ pub(super) fn add_apply_fixture_row(
     ms.main_table_mut().add_row(row).expect("add MAIN row");
 }
 
-pub(super) fn add_gain_solve_row(
-    ms: &mut MeasurementSet,
-    antenna1: i32,
-    antenna2: i32,
-    time: f64,
-    kind: SyntheticGainFixtureKind,
-) {
-    let gains = gains_for_fixture_kind(kind);
-    add_custom_gain_solve_row(ms, antenna1, antenna2, 0, 1, time, &gains);
-}
-
-pub(super) fn gains_for_fixture_kind(kind: SyntheticGainFixtureKind) -> [[Complex32; 2]; 3] {
+pub(crate) fn gains_for_fixture_kind(kind: SyntheticGainFixtureKind) -> [[Complex32; 2]; 3] {
     match kind {
         SyntheticGainFixtureKind::G => [
             [Complex32::new(1.0, 0.0), Complex32::new(1.0, 0.0)],
@@ -167,42 +156,36 @@ pub(super) fn gains_for_fixture_kind(kind: SyntheticGainFixtureKind) -> [[Comple
     }
 }
 
-pub(super) fn add_custom_gain_solve_row(
+fn baseline_gains(cluster: &SyntheticGainTimeCluster, baseline: [i32; 2]) -> [Complex32; 2] {
+    let [g1, g2] = baseline.map(|ant| cluster.gains[usize::try_from(ant).expect("antenna index")]);
+    [g1[0] * g2[0].conj(), g1[1] * g2[1].conj()]
+}
+
+pub(super) fn add_weight_spectrum_solve_row(
     ms: &mut MeasurementSet,
-    antenna1: i32,
-    antenna2: i32,
-    field_id: i32,
-    scan_number: i32,
-    time: f64,
-    gains: &[[Complex32; 2]; 3],
+    baseline: [i32; 2],
+    cluster: &SyntheticGainTimeCluster,
 ) {
-    add_custom_gain_solve_row_with_model(
+    let [rr, ll] = baseline_gains(cluster, baseline);
+    add_solve_row(
         ms,
-        antenna1,
-        antenna2,
-        field_id,
-        scan_number,
-        time,
-        gains,
-        [Complex32::new(1.0, 0.0); 4],
+        baseline,
+        0,
+        cluster.scan_number,
+        cluster.time_seconds,
+        [rr, ll, -rr, -ll],
+        None,
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn add_custom_gain_solve_row_with_model(
+pub(super) fn add_gain_solve_row(
     ms: &mut MeasurementSet,
-    antenna1: i32,
-    antenna2: i32,
+    baseline: [i32; 2],
     field_id: i32,
-    scan_number: i32,
-    time: f64,
-    gains: &[[Complex32; 2]; 3],
+    cluster: &SyntheticGainTimeCluster,
     model_values: [Complex32; 4],
 ) {
-    let g1 = gains[usize::try_from(antenna1).expect("antenna1 index")];
-    let g2 = gains[usize::try_from(antenna2).expect("antenna2 index")];
-    let rr = g1[0] * g2[0].conj();
-    let ll = g1[1] * g2[1].conj();
+    let [rr, ll] = baseline_gains(cluster, baseline);
     let data_values = [
         rr * model_values[0],
         ll * model_values[1],
@@ -210,198 +193,101 @@ pub(super) fn add_custom_gain_solve_row_with_model(
         ll * model_values[3],
     ];
 
-    let row = RecordValue::new(
-        ms.main_table()
-            .schema()
-            .expect("main schema")
-            .columns()
-            .iter()
-            .map(|column| match column.name() {
-                "ANTENNA1" => {
-                    RecordField::new("ANTENNA1", Value::Scalar(ScalarValue::Int32(antenna1)))
-                }
-                "ANTENNA2" => {
-                    RecordField::new("ANTENNA2", Value::Scalar(ScalarValue::Int32(antenna2)))
-                }
-                "ARRAY_ID" => RecordField::new("ARRAY_ID", Value::Scalar(ScalarValue::Int32(0))),
-                "DATA_DESC_ID" => {
-                    RecordField::new("DATA_DESC_ID", Value::Scalar(ScalarValue::Int32(0)))
-                }
-                "EXPOSURE" => {
-                    RecordField::new("EXPOSURE", Value::Scalar(ScalarValue::Float64(10.0)))
-                }
-                "FIELD_ID" => {
-                    RecordField::new("FIELD_ID", Value::Scalar(ScalarValue::Int32(field_id)))
-                }
-                "FLAG" => RecordField::new(
-                    "FLAG",
-                    Value::Array(ArrayValue::Bool(
-                        ArrayD::from_shape_vec(IxDyn(&[2, 2]).f(), vec![false; 4]).unwrap(),
-                    )),
-                ),
-                "FLAG_ROW" => RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
-                "INTERVAL" => {
-                    RecordField::new("INTERVAL", Value::Scalar(ScalarValue::Float64(10.0)))
-                }
-                "OBSERVATION_ID" => {
-                    RecordField::new("OBSERVATION_ID", Value::Scalar(ScalarValue::Int32(0)))
-                }
-                "SCAN_NUMBER" => RecordField::new(
-                    "SCAN_NUMBER",
-                    Value::Scalar(ScalarValue::Int32(scan_number)),
-                ),
-                "SIGMA" => RecordField::new(
-                    "SIGMA",
-                    Value::Array(ArrayValue::Float32(
-                        ArrayD::from_shape_vec(vec![2], vec![1.0, 1.0]).unwrap(),
-                    )),
-                ),
-                "TIME" => RecordField::new("TIME", Value::Scalar(ScalarValue::Float64(time))),
-                "TIME_CENTROID" => {
-                    RecordField::new("TIME_CENTROID", Value::Scalar(ScalarValue::Float64(time)))
-                }
-                "UVW" => RecordField::new(
-                    "UVW",
-                    Value::Array(ArrayValue::Float64(
-                        ArrayD::from_shape_vec(vec![3], vec![0.0, 1.0, 2.0]).unwrap(),
-                    )),
-                ),
-                "WEIGHT" => RecordField::new(
-                    "WEIGHT",
-                    Value::Array(ArrayValue::Float32(
-                        ArrayD::from_shape_vec(vec![2], vec![1.0, 1.0]).unwrap(),
-                    )),
-                ),
-                "DATA" => RecordField::new(
-                    "DATA",
-                    Value::Array(ArrayValue::Complex32(
-                        ArrayD::from_shape_vec(IxDyn(&[2, 2]).f(), data_values.to_vec()).unwrap(),
-                    )),
-                ),
-                "MODEL_DATA" => RecordField::new(
-                    "MODEL_DATA",
-                    Value::Array(ArrayValue::Complex32(
-                        ArrayD::from_shape_vec(IxDyn(&[2, 2]).f(), model_values.to_vec()).unwrap(),
-                    )),
-                ),
-                name => RecordField::new(
-                    name,
-                    default_value_for_column_name(
-                        name,
-                        ms.main_table().schema().expect("main schema").columns(),
-                    ),
-                ),
-            })
-            .collect(),
+    add_solve_row(
+        ms,
+        baseline,
+        field_id,
+        cluster.scan_number,
+        cluster.time_seconds,
+        data_values,
+        Some(model_values),
     );
-    ms.main_table_mut()
-        .add_row(row)
-        .expect("add gain solve row");
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn add_custom_bandpass_solve_row(
+pub(super) fn add_bandpass_solve_row(
     ms: &mut MeasurementSet,
-    field_id: i32,
-    antenna1: i32,
-    antenna2: i32,
-    scan_number: i32,
-    time: f64,
-    prior_gains: &[[Complex32; 2]; 3],
-    bandpass_gains: &[[[Complex32; 2]; 2]; 3],
+    baseline: [i32; 2],
+    cluster: &SyntheticBandpassTimeCluster,
 ) {
-    let g1 = prior_gains[usize::try_from(antenna1).expect("antenna1 index")];
-    let g2 = prior_gains[usize::try_from(antenna2).expect("antenna2 index")];
-    let b1 = bandpass_gains[usize::try_from(antenna1).expect("antenna1 index")];
-    let b2 = bandpass_gains[usize::try_from(antenna2).expect("antenna2 index")];
+    let antennas = baseline.map(|ant| usize::try_from(ant).expect("antenna index"));
+    let [g1, g2] = antennas.map(|ant| cluster.prior_gains[ant]);
+    let [b1, b2] = antennas.map(|ant| cluster.bandpass_gains[ant]);
 
     let rr0 = (g1[0] * b1[0][0]) * (g2[0] * b2[0][0]).conj();
     let ll0 = (g1[1] * b1[1][0]) * (g2[1] * b2[1][0]).conj();
     let rr1 = (g1[0] * b1[0][1]) * (g2[0] * b2[0][1]).conj();
     let ll1 = (g1[1] * b1[1][1]) * (g2[1] * b2[1][1]).conj();
 
+    add_solve_row(
+        ms,
+        baseline,
+        cluster.field_id,
+        cluster.scan_number,
+        cluster.time_seconds,
+        [rr0, ll0, rr1, ll1],
+        None,
+    );
+}
+
+fn add_solve_row(
+    ms: &mut MeasurementSet,
+    [antenna1, antenna2]: [i32; 2],
+    field_id: i32,
+    scan_number: i32,
+    time: f64,
+    data_values: [Complex32; 4],
+    model_values: Option<[Complex32; 4]>,
+) {
+    let columns = ms.main_table().schema().expect("main schema").columns();
+    let complex_cell = |values: [Complex32; 4]| {
+        Value::Array(ArrayValue::Complex32(
+            ArrayD::from_shape_vec(IxDyn(&[2, 2]).f(), values.to_vec()).unwrap(),
+        ))
+    };
     let row = RecordValue::new(
-        ms.main_table()
-            .schema()
-            .expect("main schema")
-            .columns()
+        columns
             .iter()
-            .map(|column| match column.name() {
-                "ANTENNA1" => {
-                    RecordField::new("ANTENNA1", Value::Scalar(ScalarValue::Int32(antenna1)))
-                }
-                "ANTENNA2" => {
-                    RecordField::new("ANTENNA2", Value::Scalar(ScalarValue::Int32(antenna2)))
-                }
-                "ARRAY_ID" => RecordField::new("ARRAY_ID", Value::Scalar(ScalarValue::Int32(0))),
-                "DATA_DESC_ID" => {
-                    RecordField::new("DATA_DESC_ID", Value::Scalar(ScalarValue::Int32(0)))
-                }
-                "EXPOSURE" => {
-                    RecordField::new("EXPOSURE", Value::Scalar(ScalarValue::Float64(10.0)))
-                }
-                "FIELD_ID" => {
-                    RecordField::new("FIELD_ID", Value::Scalar(ScalarValue::Int32(field_id)))
-                }
-                "FLAG" => RecordField::new(
-                    "FLAG",
-                    Value::Array(ArrayValue::Bool(
-                        ArrayD::from_shape_vec(IxDyn(&[2, 2]).f(), vec![false; 4]).unwrap(),
-                    )),
-                ),
-                "FLAG_ROW" => RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
-                "INTERVAL" => {
-                    RecordField::new("INTERVAL", Value::Scalar(ScalarValue::Float64(10.0)))
-                }
-                "OBSERVATION_ID" => {
-                    RecordField::new("OBSERVATION_ID", Value::Scalar(ScalarValue::Int32(0)))
-                }
-                "SCAN_NUMBER" => RecordField::new(
-                    "SCAN_NUMBER",
-                    Value::Scalar(ScalarValue::Int32(scan_number)),
-                ),
-                "SIGMA" => RecordField::new(
-                    "SIGMA",
-                    Value::Array(ArrayValue::Float32(
-                        ArrayD::from_shape_vec(vec![2], vec![1.0, 1.0]).unwrap(),
-                    )),
-                ),
-                "TIME" => RecordField::new("TIME", Value::Scalar(ScalarValue::Float64(time))),
-                "TIME_CENTROID" => {
-                    RecordField::new("TIME_CENTROID", Value::Scalar(ScalarValue::Float64(time)))
-                }
-                "UVW" => RecordField::new(
-                    "UVW",
-                    Value::Array(ArrayValue::Float64(
-                        ArrayD::from_shape_vec(vec![3], vec![0.0, 1.0, 2.0]).unwrap(),
-                    )),
-                ),
-                "WEIGHT" => RecordField::new(
-                    "WEIGHT",
-                    Value::Array(ArrayValue::Float32(
-                        ArrayD::from_shape_vec(vec![2], vec![1.0, 1.0]).unwrap(),
-                    )),
-                ),
-                "DATA" => RecordField::new(
-                    "DATA",
-                    Value::Array(ArrayValue::Complex32(
-                        ArrayD::from_shape_vec(IxDyn(&[2, 2]).f(), vec![rr0, ll0, rr1, ll1])
+            .map(|column| {
+                let name = column.name();
+                let value = match name {
+                    "ANTENNA1" => Value::Scalar(ScalarValue::Int32(antenna1)),
+                    "ANTENNA2" => Value::Scalar(ScalarValue::Int32(antenna2)),
+                    "ARRAY_ID" | "DATA_DESC_ID" | "OBSERVATION_ID" => {
+                        Value::Scalar(ScalarValue::Int32(0))
+                    }
+                    "FIELD_ID" => Value::Scalar(ScalarValue::Int32(field_id)),
+                    "SCAN_NUMBER" => Value::Scalar(ScalarValue::Int32(scan_number)),
+                    "EXPOSURE" | "INTERVAL" => Value::Scalar(ScalarValue::Float64(10.0)),
+                    "TIME" | "TIME_CENTROID" => Value::Scalar(ScalarValue::Float64(time)),
+                    "FLAG" => Value::Array(ArrayValue::Bool(ArrayD::from_elem(
+                        IxDyn(&[2, 2]).f(),
+                        false,
+                    ))),
+                    "FLAG_ROW" => Value::Scalar(ScalarValue::Bool(false)),
+                    "SIGMA" | "WEIGHT" => {
+                        Value::Array(ArrayValue::Float32(ArrayD::from_elem(vec![2], 1.0)))
+                    }
+                    // CASA's solver reads SIGMA_SPECTRUM when both spectra exist.
+                    // A zero sigma excludes the inverted second channel.
+                    "SIGMA_SPECTRUM" | "WEIGHT_SPECTRUM" => Value::Array(ArrayValue::Float32(
+                        ArrayD::from_shape_vec(IxDyn(&[2, 2]).f(), vec![1.0, 1.0, 0.0, 0.0])
                             .unwrap(),
                     )),
-                ),
-                name => RecordField::new(
-                    name,
-                    default_value_for_column_name(
-                        name,
-                        ms.main_table().schema().expect("main schema").columns(),
+                    "UVW" => Value::Array(ArrayValue::Float64(
+                        ArrayD::from_shape_vec(vec![3], vec![0.0, 1.0, 2.0]).unwrap(),
+                    )),
+                    "DATA" => complex_cell(data_values),
+                    "MODEL_DATA" => model_values.map_or_else(
+                        || default_value_for_column_name(name, columns),
+                        complex_cell,
                     ),
-                ),
+                    _ => default_value_for_column_name(name, columns),
+                };
+                RecordField::new(name, value)
             })
             .collect(),
     );
-    ms.main_table_mut()
-        .add_row(row)
-        .expect("add bandpass solve row");
+    ms.main_table_mut().add_row(row).expect("add solve row");
 }
 
 pub(super) fn set_field_directions_in_table(path: &Path, directions: &[(usize, f64, f64)]) {

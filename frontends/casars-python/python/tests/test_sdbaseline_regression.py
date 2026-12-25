@@ -1,38 +1,20 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Check single-dish baseline subtraction against measured CASA outcomes."""
 
-from contextlib import contextmanager
 import csv
 import json
-from pathlib import Path
 from shutil import copytree
-import sys
-import tarfile
 
 import numpy as np
 import pytest
 
-from casars import tasks, tools
+from casars import tasks
+from _ms_fixtures import opened, unpack_reference
 
 
 @pytest.fixture(scope="module")
 def baseline_reference(tmp_path_factory):
-    root = tmp_path_factory.mktemp("casa-sdbaseline")
-    fixture = Path(__file__).parent / "data/casa_sdbaseline.tar.xz"
-    with tarfile.open(fixture) as archive:
-        options = {"filter": "data"} if sys.version_info >= (3, 12) else {}
-        archive.extractall(root, **options)
-    return root
-
-
-@contextmanager
-def opened(path):
-    table = tools.table()
-    assert table.open(str(path))
-    try:
-        yield table
-    finally:
-        assert table.close()
+    return unpack_reference(tmp_path_factory.mktemp("casa-sdbaseline"), "casa_sdbaseline.tar.xz")
 
 
 def assert_model(baseline, reference):

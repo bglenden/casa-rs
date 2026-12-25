@@ -22,7 +22,7 @@ use casa_simulation::{
     },
 };
 
-use crate::plot_document::{PlotDocument, PlotFigure, PlotPayloadWriter};
+use crate::{PlotDocument, PlotFigure, PlotPayloadWriter};
 
 pub use simutil::{
     EphemerisPlotRequest, ImagePlotOptions, antenna_plot, ephemeris_plot, image_plot,

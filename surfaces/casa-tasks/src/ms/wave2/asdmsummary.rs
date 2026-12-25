@@ -4,17 +4,11 @@
 use casa_contracts::CasaValue;
 use casa_ms::asdm_import::asdm_summary;
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::contract::{MsWave2TaskResult, map_ms_err, ms_wave2_front_end, ms_wave2_success};
+use super::contract::{MsWave2TaskResult, map_ms_err, ms_wave2_success};
 
-/// The front end of the `asdmsummary` binary.
-pub fn asdmsummary_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    ms_wave2_front_end("asdmsummary", &["asdmsummary"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let asdm = task.input_path("asdm")?;
     let lines = asdm_summary(&asdm).map_err(|err| map_ms_err(err).at("asdm"))?;
     let nlines = lines.len();

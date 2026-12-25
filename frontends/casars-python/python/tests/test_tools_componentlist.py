@@ -57,13 +57,31 @@ LOGGER = "casars.tools.componentlist"
 CASA = casa_signatures("componentlist")
 TOOL = json.loads((DATA / "casa_componentlist_tool.json").read_text(encoding="utf-8"))
 
-IMPLEMENTED = {
-    "add", "fromrecord", "sort", "summarize", "addcomponent", "asciitocomponentlist", "close", "concatenate", "done", "getcomponent", "getfluxunit", "getfluxvalue", "getlabel",
-    "getfluxerror", "getfluxpol", "getfreq", "getfreqframe", "getfrequnit", "getfreqvalue",
-    "indices", "getkeyword", "haskeyword", "getrefdir", "getrefdirra", "getrefdirdec", "getrefdirframe", "getshape", "getspectrum", "length", "open", "rename", "shapetype", "spectrumtype",
-    "select", "deselect", "selected", "setlabel", "setflux", "setfreq", "setfreqframe", "setrefdir", "setrefdirframe", "setshape", "setspectrum", "setstokesspectrum", "simulate", "remove", "recover", "purge", "putkeyword", "sample", "convertfluxpol", "convertfluxunit", "convertfrequnit", "convertrefdir", "convertshape", "edit", "replace", "torecord", "isphysical", "iscomponentlist",
-}
-NOT_YET_IMPLEMENTED = set(CASA["methods"]) - IMPLEMENTED
+
+@pytest.mark.parametrize(
+    "method,args,name,default",
+    [
+        ("convertfluxpol", (), "polarization", "Stokes"),
+        ("convertfluxunit", (), "unit", "Jy"),
+        ("convertfrequnit", (), "unit", "GHz"),
+        ("setflux", (2,), "unit", "Jy"),
+        ("setflux", (2,), "polarization", "Stokes"),
+        ("setfreq", (2,), "unit", "GHz"),
+        ("setfreqframe", (), "frame", "LSRK"),
+    ],
+)
+def test_componentlist_text_arguments(method, args, name, default):
+    cl = componentlist()
+    assert cl.addcomponent(flux=1, freq="1.4GHz")
+    call = getattr(cl, method)
+    assert call(0, *args)
+    for value in (default, default.encode(), default + "\0ignored", default.encode() + b"\0\xff"):
+        assert call(0, *args, **{name: value})
+    with pytest.raises(UnicodeDecodeError):
+        call(0, *args, **{name: b"\xff\0"})
+    for wrong in (None, 42):
+        with pytest.raises(TypeError, match=rf"^argument _{name} must be a string$"):
+            call(0, *args, **{name: wrong})
 
 
 @pytest.mark.parametrize("fixture_name", ["casa_componentlist_frequency.json", "casa_componentlist_fluxpol.json"])
@@ -158,7 +176,7 @@ def test_the_bundle_describes_the_class() -> None:
     assert_bundle_describes(
         componentlist,
         "componentlist",
-        {"implemented": IMPLEMENTED, "not_yet_implemented": NOT_YET_IMPLEMENTED},
+        {"implemented": set(CASA["methods"])},
     )
 
 

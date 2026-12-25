@@ -3,9 +3,8 @@
 //!
 //! CASA's `imstat` returns its statistics record and `imhead` its header
 //! record, dictionaries whose entries are NumPy arrays with CASA's dtypes
-//! and shapes, their keys in alphabetical order. These functions build the
-//! entries casa-rs computes. The keys CASA returns that casa-rs does not
-//! compute yet are listed with each function and tracked in #977.
+//! and shapes, their keys in alphabetical order. Biweight reports only
+//! location, scale, count and extrema alongside the selection corners.
 
 use casa_contracts::{CasaEntry, CasaFloat, CasaKey, CasaValue, FloatDtype};
 
@@ -20,13 +19,10 @@ pub use imhead_get::{ImheadGetError, imhead_get_value};
 
 /// `imstat`'s statistics record over the whole selection, as CASA returns
 /// it with `axes=[]`: each statistic a one-element `float64` array, and the
-/// corners and extremum positions `int64` pixel arrays. A selection with no
-/// valid pixel has each statistic, `flux` among them, as an empty `float64`
-/// array and no extremum positions, as CASA 6.7.6.14 returns it.
-///
-/// Not computed yet (#977): `blcf`, `trcf`, `minposf` and `maxposf` (the
-/// formatted world coordinates) and the robust statistics `medabsdevmed`,
-/// `q1`, `q3` and `quartile`.
+/// corners and extremum positions as `int64` pixel arrays. The classic
+/// record includes robust statistics, flux when available, and formatted
+/// world coordinates for available positions. Empty selections have empty
+/// statistic vectors and omit extremum positions.
 pub fn imstat_record(summary: &ImageStatisticsSummary, kind: StatisticsAlgorithmKind) -> CasaValue {
     let empty = summary.npts == 0.0;
     let statistic = |value: f64| {
@@ -36,41 +32,30 @@ pub fn imstat_record(summary: &ImageStatisticsSummary, kind: StatisticsAlgorithm
             CasaValue::float64_vector([value])
         }
     };
-    if kind == StatisticsAlgorithmKind::Biweight {
-        // The biweight reports only its location and scale, with the
-        // sample's count and extrema; no flux, positions or order
-        // statistics.
-        return sorted(vec![
-            ("blc", pixels(&summary.blc)),
-            ("blcf", CasaValue::string(summary.blcf.clone())),
-            ("max", statistic(summary.max)),
-            ("mean", statistic(summary.mean)),
-            ("min", statistic(summary.min)),
-            ("npts", statistic(summary.npts)),
-            ("sigma", statistic(summary.sigma)),
-            ("trc", pixels(&summary.trc)),
-            ("trcf", CasaValue::string(summary.trcf.clone())),
-        ]);
-    }
     let mut entries = vec![
         ("blc", pixels(&summary.blc)),
         ("blcf", CasaValue::string(summary.blcf.clone())),
         ("max", statistic(summary.max)),
         ("mean", statistic(summary.mean)),
-        ("medabsdevmed", statistic(summary.medabsdevmed)),
-        ("median", statistic(summary.median)),
         ("min", statistic(summary.min)),
         ("npts", statistic(summary.npts)),
+        ("sigma", statistic(summary.sigma)),
+        ("trc", pixels(&summary.trc)),
+        ("trcf", CasaValue::string(summary.trcf.clone())),
+    ];
+    if kind == StatisticsAlgorithmKind::Biweight {
+        return sorted(entries);
+    }
+    entries.extend([
+        ("medabsdevmed", statistic(summary.medabsdevmed)),
+        ("median", statistic(summary.median)),
         ("q1", statistic(summary.q1)),
         ("q3", statistic(summary.q3)),
         ("quartile", statistic(summary.quartile)),
         ("rms", statistic(summary.rms)),
-        ("sigma", statistic(summary.sigma)),
         ("sum", statistic(summary.sum)),
         ("sumsq", statistic(summary.sumsq)),
-        ("trc", pixels(&summary.trc)),
-        ("trcf", CasaValue::string(summary.trcf.clone())),
-    ];
+    ]);
     if let Some(flux) = summary.flux {
         entries.push(("flux", statistic(flux)));
     }
@@ -107,41 +92,30 @@ pub fn imstat_planes_record(summary: &ImstatPlanesSummary) -> CasaValue {
             }
         }
     };
-    if summary.biweight {
-        // The biweight reports only its location and scale, with each
-        // plane's count and extrema; no flux, positions or order
-        // statistics.
-        return sorted(vec![
-            ("blc", pixels(&summary.blc)),
-            ("blcf", CasaValue::string(summary.blcf.clone())),
-            ("max", planes(&summary.max)),
-            ("mean", planes(&summary.mean)),
-            ("min", planes(&summary.min)),
-            ("npts", planes(&summary.npts)),
-            ("sigma", planes(&summary.sigma)),
-            ("trc", pixels(&summary.trc)),
-            ("trcf", CasaValue::string(summary.trcf.clone())),
-        ]);
-    }
     let mut entries = vec![
         ("blc", pixels(&summary.blc)),
         ("blcf", CasaValue::string(summary.blcf.clone())),
         ("max", planes(&summary.max)),
         ("mean", planes(&summary.mean)),
-        ("medabsdevmed", planes(&summary.medabsdevmed)),
-        ("median", planes(&summary.median)),
         ("min", planes(&summary.min)),
         ("npts", planes(&summary.npts)),
+        ("sigma", planes(&summary.sigma)),
+        ("trc", pixels(&summary.trc)),
+        ("trcf", CasaValue::string(summary.trcf.clone())),
+    ];
+    if summary.biweight {
+        return sorted(entries);
+    }
+    entries.extend([
+        ("medabsdevmed", planes(&summary.medabsdevmed)),
+        ("median", planes(&summary.median)),
         ("q1", planes(&summary.q1)),
         ("q3", planes(&summary.q3)),
         ("quartile", planes(&summary.quartile)),
         ("rms", planes(&summary.rms)),
-        ("sigma", planes(&summary.sigma)),
         ("sum", planes(&summary.sum)),
         ("sumsq", planes(&summary.sumsq)),
-        ("trc", pixels(&summary.trc)),
-        ("trcf", CasaValue::string(summary.trcf.clone())),
-    ];
+    ]);
     if let Some(flux) = &summary.flux {
         entries.push(("flux", planes(flux)));
     }
@@ -433,6 +407,17 @@ mod tests {
             .collect()
     }
 
+    fn entry<'a>(record: &'a CasaValue, name: &str) -> &'a CasaValue {
+        let CasaValue::Dict { entries } = record else {
+            panic!("expected record");
+        };
+        &entries
+            .iter()
+            .find(|entry| matches!(&entry.key, CasaKey::String(key) if key == name))
+            .unwrap_or_else(|| panic!("missing {name}"))
+            .value
+    }
+
     fn header() -> ImageHeaderSummary {
         let axis = |axis: usize, name: &str, unit: &str| ImageAxisSummary {
             axis,
@@ -525,36 +510,39 @@ mod tests {
         }
     }
 
+    const CLASSIC_KEYS: &str = "blc blcf flux max maxpos maxposf mean medabsdevmed median min
+        minpos minposf npts q1 q3 quartile rms sigma sum sumsq trc trcf";
+    const BIWEIGHT_KEYS: [&str; 9] = [
+        "blc", "blcf", "max", "mean", "min", "npts", "sigma", "trc", "trcf",
+    ];
+
+    fn assert_statistic(record: &CasaValue, key: &str, shape: &[usize], values: &[f64]) {
+        assert_eq!(
+            entry(record, key),
+            &CasaValue::FloatArray {
+                dtype: FloatDtype::Float64,
+                shape: shape.to_vec(),
+                data: values.iter().copied().map(CasaFloat).collect(),
+            },
+            "{key}"
+        );
+    }
+
     #[test]
     fn imstat_returns_casas_keys_in_casas_order_with_its_dtypes() {
         let summary = classic_summary();
         let record = imstat_record(&summary, StatisticsAlgorithmKind::Classic);
+        let mut expected = CLASSIC_KEYS.split_whitespace().collect::<Vec<_>>();
+        assert_eq!(keys(&record), expected);
+        assert_statistic(&record, "npts", &[1], &[2048.0]);
         assert_eq!(
-            keys(&record),
-            [
-                "blc",
-                "blcf",
-                "flux",
-                "max",
-                "maxpos",
-                "maxposf",
-                "mean",
-                "medabsdevmed",
-                "median",
-                "min",
-                "minpos",
-                "minposf",
-                "npts",
-                "q1",
-                "q3",
-                "quartile",
-                "rms",
-                "sigma",
-                "sum",
-                "sumsq",
-                "trc",
-                "trcf"
-            ]
+            entry(&record, "trc"),
+            &CasaValue::IntArray {
+                dtype: casa_contracts::IntDtype::Int64,
+                shape: vec![4],
+                data: vec![15, 15, 0, 7],
+            },
+            "trc"
         );
         let plain = record.to_plain_json();
         assert_eq!(plain["npts"], serde_json::json!([2048.0]));
@@ -567,29 +555,71 @@ mod tests {
             flux: None,
             ..summary
         };
-        assert!(
-            !keys(&imstat_record(&unbeamed, StatisticsAlgorithmKind::Classic))
-                .contains(&"flux".to_string())
+        let record = imstat_record(&unbeamed, StatisticsAlgorithmKind::Classic);
+        expected.retain(|&key| key != "flux");
+        assert_eq!(keys(&record), expected, "unbeamed");
+    }
+
+    #[test]
+    fn imstat_keeps_empty_vectors_and_display_plane_shapes() {
+        let empty = imstat_record(
+            &ImageStatisticsSummary {
+                npts: 0.,
+                ..classic_summary()
+            },
+            StatisticsAlgorithmKind::Classic,
         );
+        for key in ["npts", "q1", "flux"] {
+            assert_statistic(&empty, key, &[0], &[]);
+        }
+        let mut expected = CLASSIC_KEYS
+            .split_whitespace()
+            .filter(|key| !key.contains("pos"))
+            .collect::<Vec<_>>();
+        assert_eq!(keys(&empty), expected, "empty selection");
+
+        let npts = [4., 2., 3., 1., 4., 3.];
+        let quartile = [0.5, 1., 0.25, 0., 1.25, 0.75];
+        let planes = ImstatPlanesSummary {
+            imagename: "planes.im".into(),
+            blc: vec![0, 0, 0],
+            trc: vec![3, 1, 2],
+            blcf: String::new(),
+            trcf: String::new(),
+            display_shape: vec![2, 3],
+            plane_log: String::new(),
+            npts: npts.to_vec(),
+            min: vec![1.; 6],
+            max: vec![1.; 6],
+            sum: vec![4.; 6],
+            sumsq: vec![4.; 6],
+            mean: vec![1.; 6],
+            rms: vec![1.; 6],
+            sigma: vec![0.; 6],
+            median: vec![1.; 6],
+            medabsdevmed: vec![0.; 6],
+            q1: vec![1.; 6],
+            q3: vec![1.; 6],
+            quartile: quartile.to_vec(),
+            flux: None,
+            biweight: false,
+        };
+        let record = imstat_planes_record(&planes);
+        expected.retain(|&key| key != "flux");
+        assert_eq!(keys(&record), expected, "display planes");
+        assert_statistic(&record, "npts", &[2, 3], &npts);
+        assert_statistic(&record, "quartile", &[2, 3], &quartile);
+        let reduced = imstat_planes_record(&ImstatPlanesSummary {
+            biweight: true,
+            ..planes
+        });
+        assert_eq!(keys(&reduced), BIWEIGHT_KEYS);
     }
 
     #[test]
     fn imstat_returns_the_biweights_reduced_record() {
-        let summary = ImageStatisticsSummary {
-            npts: 2048.0,
-            min: 0.0,
-            max: 20.47,
-            mean: 10.235,
-            sigma: 6.3021,
-            ..classic_summary()
-        };
-        let record = imstat_record(&summary, StatisticsAlgorithmKind::Biweight);
-        assert_eq!(
-            keys(&record),
-            [
-                "blc", "blcf", "max", "mean", "min", "npts", "sigma", "trc", "trcf"
-            ]
-        );
+        let record = imstat_record(&classic_summary(), StatisticsAlgorithmKind::Biweight);
+        assert_eq!(keys(&record), BIWEIGHT_KEYS);
     }
 
     #[test]

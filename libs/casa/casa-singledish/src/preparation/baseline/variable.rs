@@ -6,7 +6,9 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
-use super::{FitSettings, SingleDishBaselineBasis, SingleDishSinusoid, sinusoid};
+use casa_numerics::baseline::validate_sinusoid_context;
+
+use super::{FitSettings, SingleDishBaselineBasis, SingleDishSinusoid};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct StoredLineFinder {
@@ -85,7 +87,7 @@ impl VariableParameters {
             return Err("sakura_CreateLSQFitContextFloat() failed -- InvalidArgument".into());
         }
         if let Some(wave) = wave {
-            sinusoid::validate_context(wave, channels)?;
+            validate_sinusoid_context(wave, channels)?;
         }
         Ok(())
     }

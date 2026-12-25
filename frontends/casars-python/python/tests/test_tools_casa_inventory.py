@@ -5,13 +5,11 @@ signature (`data/casa_<tool>_signatures.json`, written by
 `tools/simulation/dump_casa_tool_signatures.py`, and a live CASA when one is
 importable), and the object-surface bundle describes the same methods. A
 method casa-rs does not implement yet raises `NotImplementedError` naming the
-issue that records it. `IMPLEMENTED` grows as #1025's parts land; each
-tool's own test file checks what an implemented method does.
+issue that records it. The recorded methods are implemented unless listed
+as partial or refused. Each tool's own tests check its behavior.
 """
 
 from __future__ import annotations
-
-import inspect
 
 import casars
 import pytest
@@ -23,101 +21,33 @@ from _casa_tools import (
 )
 from casars import tools
 
-#: Each tool, and the issue its refused methods name.
-ISSUES = {"image": 1027, "coordsys": 1027, "table": 1028, "msmetadata": 1029, "ms": 1030,
-          "calibrater": 1528, "calanalysis": 1529, "agentflagger": 1527, "wvr": 1531, "singledishms": 1532, "atmosphere": 1533,
-          "regionmanager": 2699, "imagemetadata": 2699, "imagepol": 2699, "linearmosaic": 2699,
-          "vpmanager": 2699, "mstransformer": 2699, "synthesismaskhandler": 2754, "iterbotsink": 2757, "synthesisutils": 2752, "synthesisimstore": 2753, "synthesisnormalizer": 2756, "synthesisdeconvolver": 2755, "synthesisimager": 2751}
+# Counts pin the full CASA recordings. Imager exposes only a subset, checked separately below.
+METHOD_COUNTS = {
+    "agentflagger": 19, "atmosphere": 69, "calanalysis": 25, "calibrater": 37,
+    "coordsys": 69, "image": 103, "imagemetadata": 8, "imagepol": 34,
+    "iterbotsink": 12, "linearmosaic": 5, "ms": 77, "msmetadata": 103,
+    "mstransformer": 5, "regionmanager": 23, "singledishms": 15,
+    "synthesisdeconvolver": 10, "synthesisimager": 31, "synthesisimstore": 1,
+    "synthesismaskhandler": 2, "synthesisnormalizer": 17, "synthesisutils": 16,
+    "table": 83, "vpmanager": 21, "wvr": 1,
+}
 
-#: The methods each tool implements.
-IMPLEMENTED: dict[str, set[str]] = {tool: set() for tool in ISSUES}
-for _wave1_tool in (
-    "regionmanager",
-    "imagemetadata",
-    "imagepol",
-    "linearmosaic",
-    "vpmanager",
-    "mstransformer",
-    "synthesismaskhandler",
-    "iterbotsink",
-    "synthesisutils",
-    "synthesisimstore",
-    "synthesisnormalizer",
-    "synthesisdeconvolver",
-    "synthesisimager",
-):
-    IMPLEMENTED[_wave1_tool] = set(casa_signatures(_wave1_tool)["methods"])
-IMPLEMENTED["calanalysis"] = {
-    "antenna", "antenna1", "antenna2", "calname", "close", "feed", "field", "fit", "freq", "get",
-    "msname", "numantenna", "numantenna1", "numantenna2", "numchannel", "numfeed",
-    "numfield", "numspw", "numtime", "open", "partype", "polbasis", "spw", "time", "viscal",
-}
-IMPLEMENTED["msmetadata"] = {
-    "open", "close", "done", "name", "nantennas", "nfields", "nobservations",
-    "nstates", "fieldnames", "observatorynames", "observers", "projects",
-    "nchan", "chanfreqs", "chanwidths", "meanfreq", "sideband", "reffreq",
-    "datadescids", "spwfordatadesc", "polidfordatadesc", "corrtypesforpol",
-    "corrprodsforpol", "ncorrforpol", "wvrspws", "nspw",
-    "antennanames", "namesforfields", "namesforspws", "bandwidths", "sourceidforfield",
-    "sourceidsfromsourcetable", "sourcenames", "nsources",
-    "almaspws", "baseband", "chanavgspws", "chaneffbws", "chanres", "corrbit", "fdmspws",
-    "rxbands", "spwsforbaseband", "subwindows", "tdmspws",
-    "narrays", "nscans", "scannumbers", "fieldsforname", "fieldsforscan", "fieldsforscans",
-    "scansforfield", "scansforfields", "antennasforscan", "nbaselines", "baselines",
-    "fieldsforspw", "spwsforfield", "spwsforfields", "spwsfornames", "spwsforscan",
-    "spwsforscans", "scansforspw", "scansforspws", "fieldsfortimes", "scansfortimes",
-    "timesforfield", "timesforscan", "timesforscans", "timesforspws", "scansforstate",
-    "statesforscan", "statesforscans",
-    "intents", "intentsforfield", "intentsforscan", "intentsforspw",
-    "fieldsforintent", "scansforintent", "spwsforintent", "timesforintent",
-    "fieldsforsource", "fieldsforsources", "sourcedirs", "sourcetimes",
-    "propermotions", "restfreqs", "transitions",
-    "antennadiameter", "antennaids", "antennaoffset", "antennaposition",
-    "antennastations", "observatoryposition", "schedule", "timerangeforobs",
-    "phasecenter", "refdir", "pointingdirection",
-    "nrows", "effexposuretime", "exposuretime", "summary",
-}
-IMPLEMENTED["atmosphere"] = set(casa_signatures("atmosphere")["methods"])
-IMPLEMENTED["wvr"] = {"gcal"}
-IMPLEMENTED["singledishms"] = {
-    "importasap", "importnro", "atmcor", "fit_line",
-    "open", "close", "done", "name", "set_selection", "smooth",
-    "subtract_baseline", "subtract_baseline_cspline", "subtract_baseline_sinusoid",
-    "subtract_baseline_variable", "apply_baseline_table",
-}
-IMPLEMENTED["ms"] = {
-    "addephemeris", "asdmref", "close", "concatenate", "continuumsub", "continuumsubold", "contsub", "createmultims", "cvel", "cvelfreqs", "done", "fromfits", "fromfitsidi", "getdata", "getdataold", "getfielddirmeas", "getreferencedtables", "getspectralwindowinfo",
-    "getscansummary", "hanningsmooth", "ismultims", "iswritable",
-    "iterend", "iterendold", "iterinit", "iterinitold", "iternext", "iternextold",
-    "iterorigin", "iteroriginold", "listfits", "listhistory", "lister",
-    "metadata", "msselect", "msselectedindices", "msseltoindex", "name",
-    "ngetdata", "niterend", "niterinit", "niternext", "niterorigin", "nrow", "nrowold", "oldstatwt",
-    "open", "partition", "putdata", "putdataold", "range", "rangeold", "regridspw", "reset", "select", "selectinit", "selectinitold", "selectold",
-    "selectchannel", "selectchannelold", "selectpolarization", "selectpolarizationold", "selecttaql", "selecttaqlold", "sort", "split",
-    "statistics", "statisticsold", "statwt", "summary", "testconcatenate", "timesort", "tofits", "uvsub", "virtconcatenate",
-    "writehistory", "writehistory_batch",
-}
-IMPLEMENTED["agentflagger"] = {
-    "open", "done", "selectdata", "init", "run", "printflagselection", "parseagentparameters",
-    "parsemanualparameters", "parseclipparameters", "parsequackparameters", "parseelevationparameters",
-    "parsetfcropparameters", "parseantintparameters", "parseextendparameters", "parsesummaryparameters",
-    "getflagversionlist", "saveflagversion", "restoreflagversion", "deleteflagversion",
-}
-IMPLEMENTED["calibrater"] = {
-    "setsolvebandpoly", "setsolvegainspline",
-    "open", "close", "done", "setvi", "selectvis", "reset",
-    "initcalset", "delmod", "setptmodel", "modelfit", "initweights",
-    "accumulate", "createcaltable", "updatecaltable", "smooth", "rerefant", "listcal", "plotcal",
-    "linpolcor", "parsecallibfile", "validatecallib", "setcorrdepflags", "fluxscale", "specifycal", "state",
-}
-IMPLEMENTED["iterbotsink"].remove("pauseforinteraction")
-IMPLEMENTED["synthesisutils"] = {"getOptimumSize", "done"}
-IMPLEMENTED["synthesisnormalizer"] = set(casa_signatures("synthesisnormalizer")["methods"])
-IMPLEMENTED["synthesisdeconvolver"] = {"done"}
-IMPLEMENTED["synthesisimager"] = {"done", "hpg_enabled"}
+REFUSALS = [
+    ("synthesisdeconvolver", "interactivegui", "requires a viewer (#2755)"),
+    ("synthesisimager", "inithpg", "is not supported (#2751)"),
+    ("synthesisimager", "initmpi", "is not supported (#2751)"),
+    ("synthesisimager", "releasempi", "is not supported (#2751)"),
+]
+
 PARTIAL = {
-    "synthesisimager": {"selectdata", "setdata", "defineimage", "setimage", "tuneselectdata", "estimatememory", "drygridding", "fillcfcache", "reloadcfcache", "getcsys", "updatenchan", "getimstore", "unlockimages", "getImageName", "apparentsens", "getweightdensity", "setweightdensity", "setweighting", "normalizerinfo", "predictmodel", "makepsf", "makepb", "executemajorcycle", "makeimage", "makesdimage", "makesdpsf"},
-    "synthesisdeconvolver": set(casa_signatures("synthesisdeconvolver")["methods"]) - {"done","interactivegui"},
+    "synthesisimager": {
+        "selectdata", "setdata", "defineimage", "setimage", "tuneselectdata", "estimatememory",
+        "drygridding", "fillcfcache", "reloadcfcache", "getcsys", "updatenchan", "getimstore",
+        "unlockimages", "getImageName", "apparentsens", "getweightdensity", "setweightdensity",
+        "setweighting", "normalizerinfo", "predictmodel", "makepsf", "makepb", "executemajorcycle",
+        "makeimage", "makesdimage", "makesdpsf",
+    },
+    "synthesisdeconvolver": set(casa_signatures("synthesisdeconvolver")["methods"]) - {"done", "interactivegui"},
     "iterbotsink": {"pauseforinteraction"},
     "synthesisutils": {"fitPsfBeam", "advisechansel", "checkselectionparams", "checkgridparams", "checkimageparams", "updateimpars",
                        "contdatapartition", "cubedatapartition", "cubedataimagepartition", "cubeimagepartition",
@@ -126,113 +56,52 @@ PARTIAL = {
                    "correct", "corrupt", "activityrec", "solve"},
 }
 
-IMPLEMENTED["coordsys"] = {
-    "convert", "convertdirection", "convertmany", "reorder", "replace",
-    "setconversiontype", "setdirection", "setprojection",
-    "setreferencecode", "setspectral", "settabular", "subimage", "transpose",
-    "setlineartransform",
-    "frequencytofrequency", "frequencytovelocity", "velocitytofrequency",
-    "increment", "referencevalue",
-    "addcoordinate", "axesmap", "axiscoordinatetypes", "conversiontype", "coordinatetype", "copy", "done", "epoch",
-    "findaxis", "findaxisbyname", "findcoordinate", "fromrecord", "getconversiontype", "lineartransform",
-    "names", "naxes", "ncoordinates", "newcoordsys",
-    "observer", "parentname", "projection", "referencecode", "referencepixel", "restfrequency",
-    "setepoch", "setincrement", "setreferencevalue",
-    "setnames", "setobserver", "setparentname", "setstokes", "setunits",
-    "setreferencelocation", "setreferencepixel", "setrestfrequency", "settelescope",
-    "stokes", "summary", "telescope", "toabs", "toabsmany", "topixel", "topixelmany", "torecord", "torel",
-    "torelmany", "toworld", "toworldmany", "type", "units",
-}
-IMPLEMENTED["image"] = {
-    "fromimage", "imageconcat", "newimage", "newimagefromfile", "newimagefromimage", "open",
-    "boxcar", "collapse", "continuumsub", "convolve", "convolve2d", "decompose", "deviation", "fft", "findsources", "fitcomponents", "fitprofile", "hanning", "histograms",
-    "maxfit",
-    "moments",
-    "pad", "pbcor", "pv", "regrid", "rotate", "sepconvolve", "transpose", "twopointcorrelation",
-    "getprofile", "getslice",
-    "crop",
-    "decimate",
-    "rebin",
-    "boundingbox",
-    "insert",
-    "addnoise",
-    "coordmeasures", "topixel", "toworld",
-    "adddegaxes",
-    "statistics",
-    "beamarea", "beamforconvolvedsize", "brightnessunit", "calc", "calcmask", "close", "commonbeam", "convertflux", "coordsys", "deconvolvefrombeam", "dohistory", "done", "fitsheader", "fromarray", "fromcomplist", "fromfits", "fromshape",
-    "getchunk", "getregion", "haslock", "history", "imagecalc", "isconform", "isopen", "ispersistent", "lock", "name", "pixeltype", "putchunk", "remove", "removefile", "rename", "restoringbeam", "unlock",
-    "newimagefromarray", "newimagefromfits", "newimagefromshape",
-    "deconvolvecomponentlist", "fromrecord", "makecomplex", "modify", "replacemaskedpixels", "torecord",
-    "makearray", "maketestimage", "maskhandler", "miscinfo", "pixelvalue", "rotatebeam", "setbrightnessunit", "setcoordsys", "sethistory", "setmiscinfo", "setrestoringbeam", "shape", "subimage", "type",
-    "summary", "set", "tofits", "putregion",
-}
-IMPLEMENTED["table"] = {
-    "fromASDM", "fromascii", "fromfits", "toasciifmt",
-    "open", "close", "done", "ok", "name", "nrows", "ncols", "colnames", "iswritable", "info",
-    "lockoptions", "haslock", "lock", "unlock", "isscalarcol", "isvarcol", "coldatatype",
-    "colarraytype", "getcell", "getcol", "getvarcol", "getcolshapestring", "iscelldefined",
-    "keywordnames", "getkeywords", "getkeyword", "fieldnames", "colkeywordnames",
-    "getcolkeywords", "getcolkeyword", "colfieldnames",
-    "putkeyword", "putkeywords", "removekeyword", "putcolkeyword", "putcolkeywords",
-    "removecolkeyword", "putinfo", "addreadmeline", "putcell", "putcol", "putvarcol",
-    "getcellslice", "getcolslice", "putcellslice", "putcolslice", "getcoldesc",
-    "addrows", "removerows", "renamecol", "removecols", "addcols", "getdminfo",
-    "endianformat", "flush", "resync", "datachanged", "ismultiused", "setmaxcachesize",
-    "clearlocks", "copyrows", "copy", "create", "createmultitable", "rownumbers", "getdesc",
-    "isopened", "showcache", "listlocks", "testincrstman", "statistics", "selectrows",
-    "summary", "browse", "getcoliter", "row", "query", "taql", "calc",
-}  # fmt: skip
 
-
-@pytest.mark.parametrize("tool", sorted(ISSUES))
+@pytest.mark.parametrize("tool", METHOD_COUNTS)
 def test_the_class_is_casas(tool: str) -> None:
     cls = getattr(tools, tool)
     assert cls is getattr(casars._core, tool)
     assert cls.__name__ == tool
     assert cls.__module__ == "casars.tools"
     assert tool in tools.__all__
+    assert type(cls()) is cls
 
 
-@pytest.mark.parametrize("tool", sorted(ISSUES))
+@pytest.mark.parametrize("tool", METHOD_COUNTS)
 def test_every_casa_method_exists_with_casas_signature(tool: str) -> None:
-    assert_casa_signatures(getattr(tools, tool), casa_signatures(tool))
+    recorded = casa_signatures(tool)
+    assert len(recorded["methods"]) == METHOD_COUNTS[tool]
+    assert_casa_signatures(getattr(tools, tool), recorded)
 
 
-@pytest.mark.parametrize("tool", sorted(ISSUES))
+@pytest.mark.parametrize("tool", METHOD_COUNTS)
 def test_signatures_match_a_live_casa(tool: str) -> None:
     casatools = pytest.importorskip("casatools")
     assert_live_signatures(getattr(tools, tool), getattr(casatools, tool))
 
 
-@pytest.mark.parametrize("tool", sorted(ISSUES))
+@pytest.mark.parametrize("tool", METHOD_COUNTS)
 def test_the_bundle_describes_each_method_and_what_casa_rs_does_with_it(tool: str) -> None:
     methods = set(casa_signatures(tool)["methods"])
     partial = PARTIAL.get(tool, set())
+    missing = {name for owner, name, _ in REFUSALS if owner == tool}
     assert_bundle_describes(
         getattr(tools, tool),
         tool,
         {
-            "implemented": IMPLEMENTED[tool],
+            "implemented": methods - partial - missing,
             "partial": partial,
-            "not_yet_implemented": methods - IMPLEMENTED[tool] - partial,
+            "not_yet_implemented": missing,
         },
     )
 
 
-@pytest.mark.parametrize("tool", sorted(ISSUES))
-def test_a_method_casa_rs_lacks_names_its_issue(tool: str) -> None:
-    cls = getattr(tools, tool)
-    instance = cls()
-    missing = set(casa_signatures(tool)["methods"]) - IMPLEMENTED[tool] - PARTIAL.get(tool, set())
-    for name in sorted(missing):
-        required = [
-            parameter.name
-            for parameter in inspect.signature(getattr(cls, name)).parameters.values()
-            if parameter.name != "self" and parameter.default is inspect.Parameter.empty
-        ]
-        issue = ISSUES[tool]
-        with pytest.raises(NotImplementedError, match=rf"^{tool}\.{name} .*\(#{issue}\)$"):
-            getattr(instance, name)(**{parameter: None for parameter in required})
+@pytest.mark.parametrize(("tool", "method", "reason"), REFUSALS)
+def test_a_method_casa_rs_lacks_names_its_issue(tool: str, method: str, reason: str) -> None:
+    instance = getattr(tools, tool)()
+    with pytest.raises(NotImplementedError) as raised:
+        getattr(instance, method)()
+    assert str(raised.value) == f"{tool}.{method} {reason}"
 
 
 def test_calibrater_method_returns_before_open() -> None:

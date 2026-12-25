@@ -1366,8 +1366,7 @@ fn finish_raw_scatter<'a>(
             scatter_started,
         );
     }
-    RawScatterOutput {
-        spec,
+    ScatterLayout::Raw {
         metadata_axes: metadata_pair.is_some() || antenna_horizontal,
         pointing,
         project_plotms_columns,
@@ -1380,11 +1379,9 @@ fn finish_raw_scatter<'a>(
             .and_then(|_| visibility_columns.column(1))
             .unwrap_or(spec.data_column),
         paged_iteration,
-        contributing_rows,
-        contributing_points,
-        row_sampling_summary,
+        row_sampling_summary: &row_sampling_summary,
     }
-    .finish(panels)
+    .build(spec, panels, contributing_rows, contributing_points)
 }
 #[allow(clippy::too_many_arguments)]
 fn raw_point_series(

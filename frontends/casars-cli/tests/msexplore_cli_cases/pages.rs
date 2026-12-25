@@ -566,11 +566,11 @@ fn msexplore_export_api_writes_uv_coverage_manifest() {
     let temp = tempdir().expect("tempdir");
     let ms_path = create_msexplore_geometry_fixture_ms(temp.path());
     let ms = MeasurementSet::open(&ms_path).expect("open geometry fixture");
-    let coverage = MeasurementSetUvCoverage::from_ms(&ms).expect("build uv coverage");
+    let coverage = ListObsUvCoverage::from_ms(&ms).expect("build uv coverage");
     let payload = MsPlotPayload::ListObs(
-        build_measurement_set_uv_plot_payload(
+        build_listobs_uv_plot_payload(
             &coverage,
-            &MeasurementSetPlotSpec::new(MeasurementSetPlotKind::UvCoverage),
+            &ListObsPlotSpec::new(ListObsPlotKind::UvCoverage),
         )
         .expect("build listobs uv coverage payload"),
     );

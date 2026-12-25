@@ -11,7 +11,8 @@ use casa_aipsio::{
 };
 #[cfg(has_casacore_cpp)]
 use casa_aipsio::{PrimitiveType, ValueRank};
-use ndarray::{ArrayD, IxDyn};
+use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+use std::borrow::Cow;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -45,36 +46,14 @@ pub enum AipsIoCrossError {
     },
 }
 
-pub trait AipsIoBackend {
-    fn name(&self) -> &'static str;
-
-    fn encode_value(&self, value: &Value, byte_order: ByteOrder) -> Result<Vec<u8>, String>;
-
-    fn decode_value(
-        &self,
-        bytes: &[u8],
-        type_tag: TypeTag,
-        byte_order: ByteOrder,
-    ) -> Result<Value, String>;
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct RustBackend;
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct CppBackend;
-
 /// Typed Rust-facing access to casacore's AIPSIO oracle.
-pub struct AipsIoOracle;
+pub(crate) struct AipsIoOracle;
 
 #[cfg_attr(not(has_casacore_cpp), allow(unused_variables))]
 impl AipsIoOracle {
     pub fn encode_value(value: &Value, byte_order: ByteOrder) -> Result<Vec<u8>, OracleError> {
-        oracle_operation!("aipsio.encode_value", {
-            cpp_encode_value(value, byte_order).map_err(|message| OracleError::CppFailure {
-                operation: "aipsio.encode_value",
-                message,
-            })
+        oracle_operation!("aipsio.encode_value", cpp {
+            cpp_encode_value(value, byte_order)
         })
     }
 
@@ -83,75 +62,24 @@ impl AipsIoOracle {
         type_tag: TypeTag,
         byte_order: ByteOrder,
     ) -> Result<Value, OracleError> {
-        oracle_operation!("aipsio.decode_value", {
-            cpp_decode_value(bytes, type_tag, byte_order).map_err(|message| {
-                OracleError::CppFailure {
-                    operation: "aipsio.decode_value",
-                    message,
-                }
-            })
+        oracle_operation!("aipsio.decode_value", cpp {
+            cpp_decode_value(bytes, type_tag, byte_order)
         })
     }
 }
 
-impl RustBackend {
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl CppBackend {
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl AipsIoBackend for RustBackend {
-    fn name(&self) -> &'static str {
-        "rust"
-    }
-
-    fn encode_value(&self, value: &Value, byte_order: ByteOrder) -> Result<Vec<u8>, String> {
-        encode_value(value, byte_order).map_err(|err| format!("write_value failed: {err}"))
-    }
-
-    fn decode_value(
-        &self,
-        bytes: &[u8],
-        type_tag: TypeTag,
-        byte_order: ByteOrder,
-    ) -> Result<Value, String> {
-        decode_value(bytes, type_tag, byte_order).map_err(|err| format!("read_value failed: {err}"))
-    }
-}
-
-#[cfg_attr(not(has_casacore_cpp), allow(unused_variables))]
-impl AipsIoBackend for CppBackend {
-    fn name(&self) -> &'static str {
-        "cpp"
-    }
-
-    fn encode_value(&self, value: &Value, byte_order: ByteOrder) -> Result<Vec<u8>, String> {
-        AipsIoOracle::encode_value(value, byte_order).map_err(|error| error.to_string())
-    }
-
-    fn decode_value(
-        &self,
-        bytes: &[u8],
-        type_tag: TypeTag,
-        byte_order: ByteOrder,
-    ) -> Result<Value, String> {
-        AipsIoOracle::decode_value(bytes, type_tag, byte_order).map_err(|error| error.to_string())
-    }
-}
-
+/// Whether the test support library was built with casacore C++ support.
 pub fn casacore_oracle_available() -> bool {
     CasacoreOracleRuntime::available()
 }
 
+/// Primitive values and array layouts used by the AipsIO interoperability matrix.
 pub fn primitive_cross_check_values() -> Vec<Value> {
     vec![
         Value::Scalar(ScalarValue::Bool(true)),
+        Value::Scalar(ScalarValue::UInt8(0x89)),
+        Value::Scalar(ScalarValue::UInt16(0x89ab)),
+        Value::Scalar(ScalarValue::UInt32(0x89ab_cdef)),
         Value::Scalar(ScalarValue::Int16(-1234)),
         Value::Scalar(ScalarValue::Int32(-1_234_567)),
         Value::Scalar(ScalarValue::Int64(-9_876_543_210)),
@@ -161,6 +89,9 @@ pub fn primitive_cross_check_values() -> Vec<Value> {
         Value::Scalar(ScalarValue::Complex64(Complex64 { re: 0.5, im: -0.75 })),
         Value::Scalar(ScalarValue::String("alpha".to_string())),
         Value::Array(ArrayValue::from_bool_vec(vec![true, false, true])),
+        Value::Array(ArrayValue::from_u8_vec(vec![0, 128, u8::MAX])),
+        Value::Array(ArrayValue::from_u16_vec(vec![0, 0x8001, u16::MAX])),
+        Value::Array(ArrayValue::from_u32_vec(vec![0, 0x8000_0001, u32::MAX])),
         Value::Array(ArrayValue::from_i16_vec(vec![1, -2, 3])),
         Value::Array(ArrayValue::from_i32_vec(vec![10, -20, 30, -40])),
         Value::Array(ArrayValue::from_i64_vec(vec![100, -200, 300, -400])),
@@ -205,37 +136,23 @@ pub fn primitive_cross_check_values() -> Vec<Value> {
     ]
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct PreparedPrimitiveCase {
-    pub(crate) wire_value: Value,
-    pub(crate) expected_value: Value,
-    pub(crate) original_shape: Option<Vec<usize>>,
+pub(crate) struct PreparedPrimitiveCase<'a> {
+    pub(crate) wire_value: Cow<'a, Value>,
+    pub(crate) original_shape: Option<&'a [usize]>,
 }
 
 pub(crate) fn prepare_primitive_case(
     value: &Value,
-) -> Result<PreparedPrimitiveCase, AipsIoCrossError> {
+) -> Result<PreparedPrimitiveCase<'_>, AipsIoCrossError> {
     match value {
-        Value::Scalar(_) => Ok(PreparedPrimitiveCase {
-            wire_value: value.clone(),
-            expected_value: value.clone(),
+        Value::Array(array) if array.ndim() > 1 => Ok(PreparedPrimitiveCase {
+            wire_value: Cow::Owned(Value::Array(flatten_array_value_fortran(array))),
+            original_shape: Some(array.shape()),
+        }),
+        Value::Scalar(_) | Value::Array(_) => Ok(PreparedPrimitiveCase {
+            wire_value: Cow::Borrowed(value),
             original_shape: None,
         }),
-        Value::Array(array) => {
-            if array.ndim() <= 1 {
-                Ok(PreparedPrimitiveCase {
-                    wire_value: value.clone(),
-                    expected_value: value.clone(),
-                    original_shape: None,
-                })
-            } else {
-                Ok(PreparedPrimitiveCase {
-                    wire_value: Value::Array(flatten_array_value_fortran(array)),
-                    expected_value: value.clone(),
-                    original_shape: Some(array.shape().to_vec()),
-                })
-            }
-        }
         Value::Record(_) => Err(AipsIoCrossError::UnsupportedValue(
             "record values are not part of primitive AipsIO cross-checks",
         )),
@@ -263,23 +180,25 @@ pub(crate) fn restore_decoded_shape(
 }
 
 pub(crate) fn flatten_array_value_fortran(array: &ArrayValue) -> ArrayValue {
+    fn flatten<T: Clone>(array: &ArrayD<T>) -> Vec<T> {
+        // Reversing axes makes logical iteration visit the first axis fastest,
+        // independently of the original array's memory layout and strides.
+        array.t().iter().cloned().collect()
+    }
+
     match array {
-        ArrayValue::Bool(values) => ArrayValue::from_bool_vec(flatten_ndarray_fortran(values)),
-        ArrayValue::UInt8(values) => ArrayValue::from_u8_vec(flatten_ndarray_fortran(values)),
-        ArrayValue::UInt16(values) => ArrayValue::from_u16_vec(flatten_ndarray_fortran(values)),
-        ArrayValue::UInt32(values) => ArrayValue::from_u32_vec(flatten_ndarray_fortran(values)),
-        ArrayValue::Int16(values) => ArrayValue::from_i16_vec(flatten_ndarray_fortran(values)),
-        ArrayValue::Int32(values) => ArrayValue::from_i32_vec(flatten_ndarray_fortran(values)),
-        ArrayValue::Int64(values) => ArrayValue::from_i64_vec(flatten_ndarray_fortran(values)),
-        ArrayValue::Float32(values) => ArrayValue::from_f32_vec(flatten_ndarray_fortran(values)),
-        ArrayValue::Float64(values) => ArrayValue::from_f64_vec(flatten_ndarray_fortran(values)),
-        ArrayValue::Complex32(values) => {
-            ArrayValue::from_complex32_vec(flatten_ndarray_fortran(values))
-        }
-        ArrayValue::Complex64(values) => {
-            ArrayValue::from_complex64_vec(flatten_ndarray_fortran(values))
-        }
-        ArrayValue::String(values) => ArrayValue::from_string_vec(flatten_ndarray_fortran(values)),
+        ArrayValue::Bool(values) => ArrayValue::from_bool_vec(flatten(values)),
+        ArrayValue::UInt8(values) => ArrayValue::from_u8_vec(flatten(values)),
+        ArrayValue::UInt16(values) => ArrayValue::from_u16_vec(flatten(values)),
+        ArrayValue::UInt32(values) => ArrayValue::from_u32_vec(flatten(values)),
+        ArrayValue::Int16(values) => ArrayValue::from_i16_vec(flatten(values)),
+        ArrayValue::Int32(values) => ArrayValue::from_i32_vec(flatten(values)),
+        ArrayValue::Int64(values) => ArrayValue::from_i64_vec(flatten(values)),
+        ArrayValue::Float32(values) => ArrayValue::from_f32_vec(flatten(values)),
+        ArrayValue::Float64(values) => ArrayValue::from_f64_vec(flatten(values)),
+        ArrayValue::Complex32(values) => ArrayValue::from_complex32_vec(flatten(values)),
+        ArrayValue::Complex64(values) => ArrayValue::from_complex64_vec(flatten(values)),
+        ArrayValue::String(values) => ArrayValue::from_string_vec(flatten(values)),
     }
 }
 
@@ -287,220 +206,115 @@ pub(crate) fn reshape_array_value_from_fortran(
     array: ArrayValue,
     shape: &[usize],
 ) -> Result<ArrayValue, AipsIoCrossError> {
-    match array {
-        ArrayValue::Bool(values) => Ok(ArrayValue::Bool(reshape_from_fortran(
-            &values.iter().copied().collect::<Vec<_>>(),
-            shape,
-        )?)),
-        ArrayValue::UInt8(values) => Ok(ArrayValue::UInt8(reshape_from_fortran(
-            &values.iter().copied().collect::<Vec<_>>(),
-            shape,
-        )?)),
-        ArrayValue::UInt16(values) => Ok(ArrayValue::UInt16(reshape_from_fortran(
-            &values.iter().copied().collect::<Vec<_>>(),
-            shape,
-        )?)),
-        ArrayValue::UInt32(values) => Ok(ArrayValue::UInt32(reshape_from_fortran(
-            &values.iter().copied().collect::<Vec<_>>(),
-            shape,
-        )?)),
-        ArrayValue::Int16(values) => Ok(ArrayValue::Int16(reshape_from_fortran(
-            &values.iter().copied().collect::<Vec<_>>(),
-            shape,
-        )?)),
-        ArrayValue::Int32(values) => Ok(ArrayValue::Int32(reshape_from_fortran(
-            &values.iter().copied().collect::<Vec<_>>(),
-            shape,
-        )?)),
-        ArrayValue::Int64(values) => Ok(ArrayValue::Int64(reshape_from_fortran(
-            &values.iter().copied().collect::<Vec<_>>(),
-            shape,
-        )?)),
-        ArrayValue::Float32(values) => Ok(ArrayValue::Float32(reshape_from_fortran(
-            &values.iter().copied().collect::<Vec<_>>(),
-            shape,
-        )?)),
-        ArrayValue::Float64(values) => Ok(ArrayValue::Float64(reshape_from_fortran(
-            &values.iter().copied().collect::<Vec<_>>(),
-            shape,
-        )?)),
-        ArrayValue::Complex32(values) => Ok(ArrayValue::Complex32(reshape_from_fortran(
-            &values.iter().copied().collect::<Vec<_>>(),
-            shape,
-        )?)),
-        ArrayValue::Complex64(values) => Ok(ArrayValue::Complex64(reshape_from_fortran(
-            &values.iter().copied().collect::<Vec<_>>(),
-            shape,
-        )?)),
-        ArrayValue::String(values) => Ok(ArrayValue::String(reshape_from_fortran(
-            &values.iter().cloned().collect::<Vec<_>>(),
-            shape,
-        )?)),
-    }
-}
-
-pub(crate) fn flatten_ndarray_fortran<T: Clone>(array: &ArrayD<T>) -> Vec<T> {
-    let shape = array.shape();
-    let mut out = Vec::with_capacity(array.len());
-    for linear in 0..array.len() {
-        let idx = unravel_fortran_index(linear, shape);
-        out.push(array[IxDyn(&idx)].clone());
-    }
-    out
-}
-
-pub(crate) fn reshape_from_fortran<T: Clone>(
-    fortran_values: &[T],
-    shape: &[usize],
-) -> Result<ArrayD<T>, AipsIoCrossError> {
     let expected_len = shape.iter().try_fold(1usize, |acc, &dim| {
         acc.checked_mul(dim)
             .ok_or(AipsIoCrossError::UnsupportedValue("array shape overflow"))
     })?;
-
-    if expected_len != fortran_values.len() {
+    if expected_len != array.len() {
         return Err(AipsIoCrossError::UnsupportedValue(
             "decoded array length does not match expected shape",
         ));
     }
 
-    let mut c_values = Vec::with_capacity(expected_len);
-    for c_linear in 0..expected_len {
-        let idx = unravel_c_index(c_linear, shape);
-        let f_linear = ravel_fortran_index(&idx, shape);
-        c_values.push(fortran_values[f_linear].clone());
+    fn reshape<T>(values: ArrayD<T>, shape: &[usize]) -> Result<ArrayD<T>, AipsIoCrossError> {
+        let invalid = |_| AipsIoCrossError::UnsupportedValue("failed to reshape decoded array");
+        let fortran = ArrayD::from_shape_vec(IxDyn(shape).f(), values.into_iter().collect())
+            .map_err(invalid)?;
+        ArrayD::from_shape_vec(IxDyn(shape), fortran.into_iter().collect()).map_err(invalid)
     }
 
-    ArrayD::from_shape_vec(IxDyn(shape), c_values)
-        .map_err(|_| AipsIoCrossError::UnsupportedValue("failed to reshape decoded array"))
+    Ok(match array {
+        ArrayValue::Bool(values) => ArrayValue::Bool(reshape(values, shape)?),
+        ArrayValue::UInt8(values) => ArrayValue::UInt8(reshape(values, shape)?),
+        ArrayValue::UInt16(values) => ArrayValue::UInt16(reshape(values, shape)?),
+        ArrayValue::UInt32(values) => ArrayValue::UInt32(reshape(values, shape)?),
+        ArrayValue::Int16(values) => ArrayValue::Int16(reshape(values, shape)?),
+        ArrayValue::Int32(values) => ArrayValue::Int32(reshape(values, shape)?),
+        ArrayValue::Int64(values) => ArrayValue::Int64(reshape(values, shape)?),
+        ArrayValue::Float32(values) => ArrayValue::Float32(reshape(values, shape)?),
+        ArrayValue::Float64(values) => ArrayValue::Float64(reshape(values, shape)?),
+        ArrayValue::Complex32(values) => ArrayValue::Complex32(reshape(values, shape)?),
+        ArrayValue::Complex64(values) => ArrayValue::Complex64(reshape(values, shape)?),
+        ArrayValue::String(values) => ArrayValue::String(reshape(values, shape)?),
+    })
 }
 
-pub(crate) fn unravel_fortran_index(mut linear: usize, shape: &[usize]) -> Vec<usize> {
-    let mut idx = Vec::with_capacity(shape.len());
-    for &dim in shape {
-        idx.push(linear % dim);
-        linear /= dim;
-    }
-    idx
-}
-
-pub(crate) fn unravel_c_index(mut linear: usize, shape: &[usize]) -> Vec<usize> {
-    let mut idx = vec![0usize; shape.len()];
-    for axis in (0..shape.len()).rev() {
-        let dim = shape[axis];
-        idx[axis] = linear % dim;
-        linear /= dim;
-    }
-    idx
-}
-
-pub(crate) fn ravel_fortran_index(idx: &[usize], shape: &[usize]) -> usize {
-    let mut stride = 1usize;
-    let mut linear = 0usize;
-    for (axis, &value) in idx.iter().enumerate() {
-        linear += value * stride;
-        stride *= shape[axis];
-    }
-    linear
-}
-
+/// Compare both encoders byte for byte and check all four decoder paths in each byte order.
 pub fn run_aipsio_cross_matrix(values: &[Value]) -> Result<(), AipsIoCrossError> {
-    run_aipsio_cross_matrix_with_orders(values, &[ByteOrder::BigEndian, ByteOrder::LittleEndian])
-}
-
-pub fn run_aipsio_cross_matrix_with_orders(
-    values: &[Value],
-    byte_orders: &[ByteOrder],
-) -> Result<(), AipsIoCrossError> {
     if !casacore_oracle_available() {
         return Err(AipsIoCrossError::CppUnavailable);
     }
 
-    let rust = RustBackend::new();
-    let cpp = CppBackend::new();
-
     for value in values {
         let case = prepare_primitive_case(value)?;
-        let label = format!("{value:?}");
+        let label = || format!("{value:?}");
         let type_tag = case
             .wire_value
             .type_tag()
             .ok_or(AipsIoCrossError::MissingTypeTag)?;
 
-        for &byte_order in byte_orders {
-            let rust_wire = rust
-                .encode_value(&case.wire_value, byte_order)
-                .map_err(|message| AipsIoCrossError::RustBackend {
+        for byte_order in [ByteOrder::BigEndian, ByteOrder::LittleEndian] {
+            let rust_wire = encode_value(&case.wire_value, byte_order).map_err(|err| {
+                AipsIoCrossError::RustBackend {
                     stage: "encode",
-                    message,
-                })?;
-            let cpp_wire = cpp
-                .encode_value(&case.wire_value, byte_order)
-                .map_err(|message| AipsIoCrossError::CppBackend {
-                    stage: "encode",
-                    message,
+                    message: err.to_string(),
+                }
+            })?;
+            let cpp_wire =
+                AipsIoOracle::encode_value(&case.wire_value, byte_order).map_err(|err| {
+                    AipsIoCrossError::CppBackend {
+                        stage: "encode",
+                        message: err.to_string(),
+                    }
                 })?;
 
             if rust_wire != cpp_wire {
-                return Err(AipsIoCrossError::WireMismatch { label, byte_order });
+                return Err(AipsIoCrossError::WireMismatch {
+                    label: label(),
+                    byte_order,
+                });
             }
 
-            let rr = rust
-                .decode_value(&rust_wire, type_tag, byte_order)
-                .map_err(|message| AipsIoCrossError::RustBackend {
+            let rr = decode_value(&rust_wire, type_tag, byte_order).map_err(|err| {
+                AipsIoCrossError::RustBackend {
                     stage: "decode rust->rust",
-                    message,
-                })
-                .and_then(|value| restore_decoded_shape(value, case.original_shape.as_deref()))?;
-            let rc = cpp
-                .decode_value(&rust_wire, type_tag, byte_order)
-                .map_err(|message| AipsIoCrossError::CppBackend {
-                    stage: "decode rust->cpp",
-                    message,
-                })
-                .and_then(|value| restore_decoded_shape(value, case.original_shape.as_deref()))?;
-            let cr = rust
-                .decode_value(&cpp_wire, type_tag, byte_order)
-                .map_err(|message| AipsIoCrossError::RustBackend {
+                    message: err.to_string(),
+                }
+            })?;
+            let rc =
+                AipsIoOracle::decode_value(&rust_wire, type_tag, byte_order).map_err(|err| {
+                    AipsIoCrossError::CppBackend {
+                        stage: "decode rust->cpp",
+                        message: err.to_string(),
+                    }
+                })?;
+            let cr = decode_value(&cpp_wire, type_tag, byte_order).map_err(|err| {
+                AipsIoCrossError::RustBackend {
                     stage: "decode cpp->rust",
-                    message,
-                })
-                .and_then(|value| restore_decoded_shape(value, case.original_shape.as_deref()))?;
-            let cc = cpp
-                .decode_value(&cpp_wire, type_tag, byte_order)
-                .map_err(|message| AipsIoCrossError::CppBackend {
-                    stage: "decode cpp->cpp",
-                    message,
-                })
-                .and_then(|value| restore_decoded_shape(value, case.original_shape.as_deref()))?;
+                    message: err.to_string(),
+                }
+            })?;
+            let cc =
+                AipsIoOracle::decode_value(&cpp_wire, type_tag, byte_order).map_err(|err| {
+                    AipsIoCrossError::CppBackend {
+                        stage: "decode cpp->cpp",
+                        message: err.to_string(),
+                    }
+                })?;
 
-            if rr != case.expected_value {
-                return Err(AipsIoCrossError::DecodeMismatch {
-                    path: "rust->rust",
-                    label: format!("{value:?}"),
-                    byte_order,
-                });
-            }
-            if rc != case.expected_value {
-                return Err(AipsIoCrossError::DecodeMismatch {
-                    path: "rust->cpp",
-                    label: format!("{value:?}"),
-                    byte_order,
-                });
-            }
-            if cr != case.expected_value {
-                return Err(AipsIoCrossError::DecodeMismatch {
-                    path: "cpp->rust",
-                    label: format!("{value:?}"),
-                    byte_order,
-                });
-            }
-            if cc != case.expected_value {
-                return Err(AipsIoCrossError::DecodeMismatch {
-                    path: "cpp->cpp",
-                    label: format!("{value:?}"),
-                    byte_order,
-                });
+            for (path, decoded) in [
+                ("rust->rust", rr),
+                ("rust->cpp", rc),
+                ("cpp->rust", cr),
+                ("cpp->cpp", cc),
+            ] {
+                if restore_decoded_shape(decoded, case.original_shape)? != *value {
+                    return Err(AipsIoCrossError::DecodeMismatch {
+                        path,
+                        label: label(),
+                        byte_order,
+                    });
+                }
             }
         }
     }

@@ -3515,6 +3515,15 @@ project whose path contains "pa" gets a fidelity labelled deg, and
 difference and fidelity images whose Stokes plane is a position angle. casa-rs
 computes those images directly and keeps the Stokes axis.
 
+The same case-sensitive search misses an uppercase `PA("u.im","q.im")`.
+With U = 4, Q = 3 and `imagemd="md.im"` supplying K and Stokes I, CASA
+6.7.6.14 computes 26.565052 degrees but retains the copied K and I.
+Lowercase `pa` yields the same pixels with deg and `Pangle`. The Rust
+calculator recognizes function names case-insensitively and uses deg and
+`Pangle` for both spellings. Both preserve the copied miscellaneous fields.
+See `test_imagecalc_applies_position_angle_metadata_after_copy` for the
+temporary and on-disk cases.
+
 ## Simulated MeasurementSets name a processor that does not exist
 
 - Observed in CASA 6.7.6-14's public `sim_multi_arrays_and_TP` m51c 12 m

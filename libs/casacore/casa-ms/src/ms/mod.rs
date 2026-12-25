@@ -32,7 +32,7 @@ use crate::subtables::{
     MsHistory, MsHistoryMut, MsObservation, MsObservationMut, MsPointing, MsPointingMut,
     MsPolarization, MsPolarizationMut, MsProcessor, MsProcessorMut, MsSource, MsSourceMut,
     MsSpectralWindow, MsSpectralWindowMut, MsState, MsStateMut, MsSysCal, MsSysCalMut, MsWeather,
-    MsWeatherMut,
+    MsWeatherMut, SubTable,
 };
 use crate::validate::{self, ValidationIssue};
 
@@ -62,6 +62,9 @@ pub(crate) const CASACORE_MS_TABLE_TYPE: &str = "Measurement Set";
 /// When saved to disk, subtable links are emitted as true casacore `TpTable`
 /// keywords, using the same relative-path encoding that C++ `MeasurementSet`
 /// writes for sibling subtables.
+///
+/// Use [`crate::ListObsSummary::from_ms`] for text or JSON reports and
+/// [`crate::ListObsUvCoverage::from_ms`] to load UV samples separately.
 ///
 /// # Example
 ///
@@ -679,37 +682,6 @@ impl MeasurementSet {
         validate::check_referential_integrity(self)
     }
 
-    /// Build a structured MeasurementSet summary for this MeasurementSet.
-    ///
-    /// The returned summary is richer than CASA's returned `listobs` Python
-    /// dictionary and is intended to drive both human-readable text output and
-    /// machine-readable JSON without reparsing formatted text.
-    pub fn summary(&self) -> MsResult<crate::MeasurementSetSummary> {
-        crate::MeasurementSetSummary::from_ms(self)
-    }
-
-    /// Build a structured MeasurementSet summary using explicit task-style
-    /// options.
-    pub fn summary_with_options(
-        &self,
-        options: &crate::MeasurementSetSummaryOptions,
-    ) -> MsResult<crate::MeasurementSetSummary> {
-        crate::MeasurementSetSummary::from_ms_with_options(self, options)
-    }
-
-    /// Build lazy-load UV coverage for the current MeasurementSet selection.
-    pub fn uv_coverage(&self) -> MsResult<crate::MeasurementSetUvCoverage> {
-        crate::MeasurementSetUvCoverage::from_ms(self)
-    }
-
-    /// Build lazy-load UV coverage using explicit task-style options.
-    pub fn uv_coverage_with_options(
-        &self,
-        options: &crate::MeasurementSetSummaryOptions,
-    ) -> MsResult<crate::MeasurementSetUvCoverage> {
-        crate::MeasurementSetUvCoverage::from_ms_with_options(self, options)
-    }
-
     /// Number of rows in the main table.
     pub fn row_count(&self) -> usize {
         self.main.row_count()
@@ -766,278 +738,191 @@ impl MeasurementSet {
         self.path.as_deref()
     }
 
-    // ---- Typed subtable accessors ----
+    fn typed_subtable<'a, S: SubTable>(&'a self, wrap: impl FnOnce(&'a Table) -> S) -> MsResult<S> {
+        let id = S::id();
+        self.subtable(id)
+            .map(wrap)
+            .ok_or_else(|| MsError::MissingSubtable(id.name().into()))
+    }
+
+    fn typed_subtable_mut<'a, S: SubTable>(
+        &'a mut self,
+        wrap: impl FnOnce(&'a mut Table) -> S,
+    ) -> MsResult<S> {
+        let id = S::id();
+        self.subtable_mut(id)
+            .map(wrap)
+            .ok_or_else(|| MsError::MissingSubtable(id.name().into()))
+    }
 
     /// Typed read-only accessor for the ANTENNA subtable.
     pub fn antenna(&self) -> MsResult<MsAntenna<'_>> {
-        let table = self
-            .subtable(SubtableId::Antenna)
-            .ok_or_else(|| MsError::MissingSubtable("ANTENNA".to_string()))?;
-        Ok(MsAntenna::new(table))
+        self.typed_subtable(MsAntenna::new)
     }
 
     /// Typed mutable accessor for the ANTENNA subtable.
     pub fn antenna_mut(&mut self) -> MsResult<MsAntennaMut<'_>> {
-        let table = self
-            .subtable_mut(SubtableId::Antenna)
-            .ok_or_else(|| MsError::MissingSubtable("ANTENNA".to_string()))?;
-        Ok(MsAntennaMut::new(table))
+        self.typed_subtable_mut(MsAntennaMut::new)
     }
 
     /// Typed read-only accessor for the FIELD subtable.
     pub fn field(&self) -> MsResult<MsField<'_>> {
-        let table = self
-            .subtable(SubtableId::Field)
-            .ok_or_else(|| MsError::MissingSubtable("FIELD".to_string()))?;
-        Ok(MsField::new(table))
+        self.typed_subtable(MsField::new)
     }
 
     /// Typed read-only accessor for the SPECTRAL_WINDOW subtable.
     pub fn spectral_window(&self) -> MsResult<MsSpectralWindow<'_>> {
-        let table = self
-            .subtable(SubtableId::SpectralWindow)
-            .ok_or_else(|| MsError::MissingSubtable("SPECTRAL_WINDOW".to_string()))?;
-        Ok(MsSpectralWindow::new(table))
+        self.typed_subtable(MsSpectralWindow::new)
     }
 
     /// Typed read-only accessor for the POLARIZATION subtable.
     pub fn polarization(&self) -> MsResult<MsPolarization<'_>> {
-        let table = self
-            .subtable(SubtableId::Polarization)
-            .ok_or_else(|| MsError::MissingSubtable("POLARIZATION".to_string()))?;
-        Ok(MsPolarization::new(table))
+        self.typed_subtable(MsPolarization::new)
     }
 
     /// Typed read-only accessor for the DATA_DESCRIPTION subtable.
     pub fn data_description(&self) -> MsResult<MsDataDescription<'_>> {
-        let table = self
-            .subtable(SubtableId::DataDescription)
-            .ok_or_else(|| MsError::MissingSubtable("DATA_DESCRIPTION".to_string()))?;
-        Ok(MsDataDescription::new(table))
+        self.typed_subtable(MsDataDescription::new)
     }
 
     /// Typed mutable accessor for the DATA_DESCRIPTION subtable.
     pub fn data_description_mut(&mut self) -> MsResult<MsDataDescriptionMut<'_>> {
-        let table = self
-            .subtable_mut(SubtableId::DataDescription)
-            .ok_or_else(|| MsError::MissingSubtable("DATA_DESCRIPTION".to_string()))?;
-        Ok(MsDataDescriptionMut::new(table))
+        self.typed_subtable_mut(MsDataDescriptionMut::new)
     }
 
     /// Typed read-only accessor for the FEED subtable.
     pub fn feed(&self) -> MsResult<MsFeed<'_>> {
-        let table = self
-            .subtable(SubtableId::Feed)
-            .ok_or_else(|| MsError::MissingSubtable("FEED".to_string()))?;
-        Ok(MsFeed::new(table))
+        self.typed_subtable(MsFeed::new)
     }
 
     /// Typed mutable accessor for the FEED subtable.
     pub fn feed_mut(&mut self) -> MsResult<MsFeedMut<'_>> {
-        let table = self
-            .subtable_mut(SubtableId::Feed)
-            .ok_or_else(|| MsError::MissingSubtable("FEED".to_string()))?;
-        Ok(MsFeedMut::new(table))
+        self.typed_subtable_mut(MsFeedMut::new)
     }
 
     /// Typed read-only accessor for the FLAG_CMD subtable.
     pub fn flag_cmd(&self) -> MsResult<MsFlagCmd<'_>> {
-        let table = self
-            .subtable(SubtableId::FlagCmd)
-            .ok_or_else(|| MsError::MissingSubtable("FLAG_CMD".to_string()))?;
-        Ok(MsFlagCmd::new(table))
+        self.typed_subtable(MsFlagCmd::new)
     }
 
     /// Typed mutable accessor for the FLAG_CMD subtable.
     pub fn flag_cmd_mut(&mut self) -> MsResult<MsFlagCmdMut<'_>> {
-        let table = self
-            .subtable_mut(SubtableId::FlagCmd)
-            .ok_or_else(|| MsError::MissingSubtable("FLAG_CMD".to_string()))?;
-        Ok(MsFlagCmdMut::new(table))
+        self.typed_subtable_mut(MsFlagCmdMut::new)
     }
 
     /// Typed mutable accessor for the FIELD subtable.
     pub fn field_mut(&mut self) -> MsResult<MsFieldMut<'_>> {
-        let table = self
-            .subtable_mut(SubtableId::Field)
-            .ok_or_else(|| MsError::MissingSubtable("FIELD".to_string()))?;
-        Ok(MsFieldMut::new(table))
+        self.typed_subtable_mut(MsFieldMut::new)
     }
 
     /// Typed read-only accessor for the HISTORY subtable.
     pub fn history(&self) -> MsResult<MsHistory<'_>> {
-        let table = self
-            .subtable(SubtableId::History)
-            .ok_or_else(|| MsError::MissingSubtable("HISTORY".to_string()))?;
-        Ok(MsHistory::new(table))
+        self.typed_subtable(MsHistory::new)
     }
 
     /// Typed mutable accessor for the HISTORY subtable.
     pub fn history_mut(&mut self) -> MsResult<MsHistoryMut<'_>> {
-        let table = self
-            .subtable_mut(SubtableId::History)
-            .ok_or_else(|| MsError::MissingSubtable("HISTORY".to_string()))?;
-        Ok(MsHistoryMut::new(table))
+        self.typed_subtable_mut(MsHistoryMut::new)
     }
 
     /// Typed read-only accessor for the OBSERVATION subtable.
     pub fn observation(&self) -> MsResult<MsObservation<'_>> {
-        let table = self
-            .subtable(SubtableId::Observation)
-            .ok_or_else(|| MsError::MissingSubtable("OBSERVATION".to_string()))?;
-        Ok(MsObservation::new(table))
+        self.typed_subtable(MsObservation::new)
     }
 
     /// Typed mutable accessor for the OBSERVATION subtable.
     pub fn observation_mut(&mut self) -> MsResult<MsObservationMut<'_>> {
-        let table = self
-            .subtable_mut(SubtableId::Observation)
-            .ok_or_else(|| MsError::MissingSubtable("OBSERVATION".to_string()))?;
-        Ok(MsObservationMut::new(table))
+        self.typed_subtable_mut(MsObservationMut::new)
     }
 
     /// Typed read-only accessor for the POINTING subtable.
     pub fn pointing(&self) -> MsResult<MsPointing<'_>> {
-        let table = self
-            .subtable(SubtableId::Pointing)
-            .ok_or_else(|| MsError::MissingSubtable("POINTING".to_string()))?;
-        Ok(MsPointing::new(table))
+        self.typed_subtable(MsPointing::new)
     }
 
     /// Typed mutable accessor for the POINTING subtable.
     pub fn pointing_mut(&mut self) -> MsResult<MsPointingMut<'_>> {
-        let table = self
-            .subtable_mut(SubtableId::Pointing)
-            .ok_or_else(|| MsError::MissingSubtable("POINTING".to_string()))?;
-        Ok(MsPointingMut::new(table))
+        self.typed_subtable_mut(MsPointingMut::new)
     }
 
     /// Typed mutable accessor for the POLARIZATION subtable.
     pub fn polarization_mut(&mut self) -> MsResult<MsPolarizationMut<'_>> {
-        let table = self
-            .subtable_mut(SubtableId::Polarization)
-            .ok_or_else(|| MsError::MissingSubtable("POLARIZATION".to_string()))?;
-        Ok(MsPolarizationMut::new(table))
+        self.typed_subtable_mut(MsPolarizationMut::new)
     }
 
     /// Typed read-only accessor for the PROCESSOR subtable.
     pub fn processor(&self) -> MsResult<MsProcessor<'_>> {
-        let table = self
-            .subtable(SubtableId::Processor)
-            .ok_or_else(|| MsError::MissingSubtable("PROCESSOR".to_string()))?;
-        Ok(MsProcessor::new(table))
+        self.typed_subtable(MsProcessor::new)
     }
 
     /// Typed mutable accessor for the PROCESSOR subtable.
     pub fn processor_mut(&mut self) -> MsResult<MsProcessorMut<'_>> {
-        let table = self
-            .subtable_mut(SubtableId::Processor)
-            .ok_or_else(|| MsError::MissingSubtable("PROCESSOR".to_string()))?;
-        Ok(MsProcessorMut::new(table))
+        self.typed_subtable_mut(MsProcessorMut::new)
     }
 
     /// Typed mutable accessor for the SPECTRAL_WINDOW subtable.
     pub fn spectral_window_mut(&mut self) -> MsResult<MsSpectralWindowMut<'_>> {
-        let table = self
-            .subtable_mut(SubtableId::SpectralWindow)
-            .ok_or_else(|| MsError::MissingSubtable("SPECTRAL_WINDOW".to_string()))?;
-        Ok(MsSpectralWindowMut::new(table))
+        self.typed_subtable_mut(MsSpectralWindowMut::new)
     }
 
     /// Typed read-only accessor for the STATE subtable.
     pub fn state(&self) -> MsResult<MsState<'_>> {
-        let table = self
-            .subtable(SubtableId::State)
-            .ok_or_else(|| MsError::MissingSubtable("STATE".to_string()))?;
-        Ok(MsState::new(table))
+        self.typed_subtable(MsState::new)
     }
 
     /// Typed mutable accessor for the STATE subtable.
     pub fn state_mut(&mut self) -> MsResult<MsStateMut<'_>> {
-        let table = self
-            .subtable_mut(SubtableId::State)
-            .ok_or_else(|| MsError::MissingSubtable("STATE".to_string()))?;
-        Ok(MsStateMut::new(table))
+        self.typed_subtable_mut(MsStateMut::new)
     }
 
     /// Typed read-only accessor for the DOPPLER subtable.
     pub fn doppler(&self) -> MsResult<MsDoppler<'_>> {
-        let table = self
-            .subtable(SubtableId::Doppler)
-            .ok_or_else(|| MsError::MissingSubtable("DOPPLER".to_string()))?;
-        Ok(MsDoppler::new(table))
+        self.typed_subtable(MsDoppler::new)
     }
 
     /// Typed mutable accessor for the DOPPLER subtable.
     pub fn doppler_mut(&mut self) -> MsResult<MsDopplerMut<'_>> {
-        let table = self
-            .subtable_mut(SubtableId::Doppler)
-            .ok_or_else(|| MsError::MissingSubtable("DOPPLER".to_string()))?;
-        Ok(MsDopplerMut::new(table))
+        self.typed_subtable_mut(MsDopplerMut::new)
     }
 
     /// Typed read-only accessor for the FREQ_OFFSET subtable.
     pub fn freq_offset(&self) -> MsResult<MsFreqOffset<'_>> {
-        let table = self
-            .subtable(SubtableId::FreqOffset)
-            .ok_or_else(|| MsError::MissingSubtable("FREQ_OFFSET".to_string()))?;
-        Ok(MsFreqOffset::new(table))
+        self.typed_subtable(MsFreqOffset::new)
     }
 
     /// Typed mutable accessor for the FREQ_OFFSET subtable.
     pub fn freq_offset_mut(&mut self) -> MsResult<MsFreqOffsetMut<'_>> {
-        let table = self
-            .subtable_mut(SubtableId::FreqOffset)
-            .ok_or_else(|| MsError::MissingSubtable("FREQ_OFFSET".to_string()))?;
-        Ok(MsFreqOffsetMut::new(table))
+        self.typed_subtable_mut(MsFreqOffsetMut::new)
     }
 
     /// Typed read-only accessor for the SOURCE subtable.
     pub fn source(&self) -> MsResult<MsSource<'_>> {
-        let table = self
-            .subtable(SubtableId::Source)
-            .ok_or_else(|| MsError::MissingSubtable("SOURCE".to_string()))?;
-        Ok(MsSource::new(table))
+        self.typed_subtable(MsSource::new)
     }
 
     /// Typed mutable accessor for the SOURCE subtable.
     pub fn source_mut(&mut self) -> MsResult<MsSourceMut<'_>> {
-        let table = self
-            .subtable_mut(SubtableId::Source)
-            .ok_or_else(|| MsError::MissingSubtable("SOURCE".to_string()))?;
-        Ok(MsSourceMut::new(table))
+        self.typed_subtable_mut(MsSourceMut::new)
     }
 
     /// Typed read-only accessor for the SYSCAL subtable.
     pub fn syscal(&self) -> MsResult<MsSysCal<'_>> {
-        let table = self
-            .subtable(SubtableId::SysCal)
-            .ok_or_else(|| MsError::MissingSubtable("SYSCAL".to_string()))?;
-        Ok(MsSysCal::new(table))
+        self.typed_subtable(MsSysCal::new)
     }
 
     /// Typed mutable accessor for the SYSCAL subtable.
     pub fn syscal_mut(&mut self) -> MsResult<MsSysCalMut<'_>> {
-        let table = self
-            .subtable_mut(SubtableId::SysCal)
-            .ok_or_else(|| MsError::MissingSubtable("SYSCAL".to_string()))?;
-        Ok(MsSysCalMut::new(table))
+        self.typed_subtable_mut(MsSysCalMut::new)
     }
 
     /// Typed read-only accessor for the WEATHER subtable.
     pub fn weather(&self) -> MsResult<MsWeather<'_>> {
-        let table = self
-            .subtable(SubtableId::Weather)
-            .ok_or_else(|| MsError::MissingSubtable("WEATHER".to_string()))?;
-        Ok(MsWeather::new(table))
+        self.typed_subtable(MsWeather::new)
     }
 
     /// Typed mutable accessor for the WEATHER subtable.
     pub fn weather_mut(&mut self) -> MsResult<MsWeatherMut<'_>> {
-        let table = self
-            .subtable_mut(SubtableId::Weather)
-            .ok_or_else(|| MsError::MissingSubtable("WEATHER".to_string()))?;
-        Ok(MsWeatherMut::new(table))
+        self.typed_subtable_mut(MsWeatherMut::new)
     }
 
     // ---- Main-table column accessors ----

@@ -67,7 +67,7 @@ static HEAP: counting_heap::CountingHeap = counting_heap::CountingHeap;
 
 pub use apparentsens::{
     ApparentSensError, ApparentSensOutcome, ApparentSensRequest, apparent_sensitivity,
-    apparent_sensitivity_with_context, default_apparentsens_parameters,
+    default_apparentsens_parameters,
 };
 pub use casa_imaging_deconvolution::iteration;
 pub use casa_imaging_deconvolution::{CleanStop, ResidualStatistics};
@@ -95,7 +95,7 @@ pub use request::{
 pub use tclean::{TcleanRefusal, default_tclean_parameters};
 pub use widebandpbcor::{
     WidebandPbcorAction, WidebandPbcorError, WidebandPbcorOutcome, WidebandPbcorRequest,
-    default_widebandpbcor_parameters, wideband_pbcor, wideband_pbcor_with_context,
+    default_widebandpbcor_parameters, wideband_pbcor,
 };
 
 use std::{error::Error, fmt, path::PathBuf};

@@ -1,18 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! `importfits` - FITS to CASA image import, on the shared task front end.
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 use casa_contracts::ParameterValue;
 use casa_imageanalysis::{ImportFitsRequest, ImportFitsValue, importfits};
 
-use super::front_end::{image_task_front_end, image_task_success};
+use super::front_end::image_task_success;
 use super::task_contract::ImageAnalysisTaskResult;
-
-/// The front end of the `importfits` binary.
-pub fn importfits_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    image_task_front_end("importfits", &["importfits"], run)
-}
 
 fn to_importfits_values(items: &[ParameterValue]) -> Vec<ImportFitsValue> {
     items
@@ -27,7 +21,7 @@ fn to_importfits_values(items: &[ParameterValue]) -> Vec<ImportFitsValue> {
         .collect()
 }
 
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let items = |name| match task.value(name) {
         Some(ParameterValue::Array(items)) => Ok(to_importfits_values(items)),
         _ => Err(TaskFailure::validation("expected a list").at(name)),

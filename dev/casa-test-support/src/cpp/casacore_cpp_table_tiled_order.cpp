@@ -40,7 +40,7 @@
 
 #include <functional>
 
-using casacore_shim::make_error;
+using casacore_shim::run_fixture;
 
 namespace {
 
@@ -246,20 +246,6 @@ void verify_column_nodef_empty_impl(const std::string& path) {
     check_cell<Bool>(table, "flag", 0, shape, [](uInt i) { return nodef_flag(0, i); });
     check_cell<Double>(table, "value", 0, shape, [](uInt i) { return nodef_value(0, i); });
     check_cell<Float>(table, "amp", 0, shape, [](uInt i) { return nodef_amp(0, i); });
-}
-
-int32_t guarded(const char* operation, char** out_error,
-                const std::function<void(const std::string&)>& body, const char* path) {
-    try {
-        body(path);
-        return 0;
-    } catch (const std::exception& e) {
-        *out_error = make_error(e.what());
-        return -1;
-    } catch (...) {
-        *out_error = make_error(std::string("unknown exception in ") + operation);
-        return -1;
-    }
 }
 
 void verify_mixed_definition_impl(const std::string& path, MixedManager manager) {
@@ -487,156 +473,177 @@ void verify_coord_impl(const std::string& path, CoordManager mgr) {
 extern "C" {
 
 int32_t cpp_table_write_tiled_shape_mixed(const char* path, char** out_error) {
-    return guarded("write_tiled_shape_mixed", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         write_mixed_impl(p, casacore::Table::LittleEndian, MixedManager::Shape);
-    }, path);
+    },
+                       "unknown exception in write_tiled_shape_mixed");
 }
 
 int32_t cpp_table_write_tiled_shape_mixed_big_endian(const char* path, char** out_error) {
-    return guarded("write_tiled_shape_mixed_big_endian", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         write_mixed_impl(p, casacore::Table::BigEndian, MixedManager::Shape);
-    }, path);
+    },
+                       "unknown exception in write_tiled_shape_mixed_big_endian");
 }
 
 int32_t cpp_table_write_tiled_cell_mixed(const char* path, char** out_error) {
-    return guarded("write_tiled_cell_mixed", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         write_mixed_impl(p, casacore::Table::LittleEndian, MixedManager::Cell);
-    }, path);
+    },
+                       "unknown exception in write_tiled_cell_mixed");
 }
 
 int32_t cpp_table_write_tiled_cell_mixed_big_endian(const char* path, char** out_error) {
-    return guarded("write_tiled_cell_mixed_big_endian", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         write_mixed_impl(p, casacore::Table::BigEndian, MixedManager::Cell);
-    }, path);
+    },
+                       "unknown exception in write_tiled_cell_mixed_big_endian");
 }
 
 int32_t cpp_table_verify_tiled_shape_mixed(const char* path, char** out_error) {
-    return guarded("verify_tiled_shape_mixed", out_error,
-                   [](const std::string& p) { verify_shape_mixed_impl(p, false); }, path);
+    return run_fixture(path, out_error, [](const std::string& p) { verify_shape_mixed_impl(p, false); },
+                       "unknown exception in verify_tiled_shape_mixed");
 }
 
 int32_t cpp_table_verify_tiled_shape_mixed_patched(const char* path, char** out_error) {
-    return guarded("verify_tiled_shape_mixed_patched", out_error,
-                   [](const std::string& p) { verify_shape_mixed_impl(p, true); }, path);
+    return run_fixture(path, out_error, [](const std::string& p) { verify_shape_mixed_impl(p, true); },
+                       "unknown exception in verify_tiled_shape_mixed_patched");
 }
 
 int32_t cpp_table_verify_tiled_shape_mixed_definition(const char* path, char** out_error) {
-    return guarded("verify_tiled_shape_mixed_definition", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         verify_mixed_definition_impl(p, MixedManager::Shape);
-    }, path);
+    },
+                       "unknown exception in verify_tiled_shape_mixed_definition");
 }
 
 int32_t cpp_table_verify_tiled_cell_mixed_definition(const char* path, char** out_error) {
-    return guarded("verify_tiled_cell_mixed_definition", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         verify_mixed_definition_impl(p, MixedManager::Cell);
-    }, path);
+    },
+                       "unknown exception in verify_tiled_cell_mixed_definition");
 }
 
 int32_t cpp_table_write_tiled_column_coord(const char* path, char** out_error) {
-    return guarded("write_tiled_column_coord", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         write_coord_impl(p, casacore::Table::LittleEndian, CoordManager::Column);
-    }, path);
+    },
+                       "unknown exception in write_tiled_column_coord");
 }
 
 int32_t cpp_table_write_tiled_column_coord_big_endian(const char* path, char** out_error) {
-    return guarded("write_tiled_column_coord_big_endian", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         write_coord_impl(p, casacore::Table::BigEndian, CoordManager::Column);
-    }, path);
+    },
+                       "unknown exception in write_tiled_column_coord_big_endian");
 }
 
 int32_t cpp_table_verify_tiled_column_coord(const char* path, char** out_error) {
-    return guarded("verify_tiled_column_coord", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         verify_coord_impl(p, CoordManager::Column);
-    }, path);
+    },
+                       "unknown exception in verify_tiled_column_coord");
 }
 
 int32_t cpp_table_write_tiled_shape_coord(const char* path, char** out_error) {
-    return guarded("write_tiled_shape_coord", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         write_coord_impl(p, casacore::Table::LittleEndian, CoordManager::Shape);
-    }, path);
+    },
+                       "unknown exception in write_tiled_shape_coord");
 }
 
 int32_t cpp_table_write_tiled_shape_coord_big_endian(const char* path, char** out_error) {
-    return guarded("write_tiled_shape_coord_big_endian", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         write_coord_impl(p, casacore::Table::BigEndian, CoordManager::Shape);
-    }, path);
+    },
+                       "unknown exception in write_tiled_shape_coord_big_endian");
 }
 
 int32_t cpp_table_verify_tiled_shape_coord(const char* path, char** out_error) {
-    return guarded("verify_tiled_shape_coord", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         verify_coord_impl(p, CoordManager::Shape);
-    }, path);
+    },
+                       "unknown exception in verify_tiled_shape_coord");
 }
 
 int32_t cpp_table_write_tiled_cell_coord(const char* path, char** out_error) {
-    return guarded("write_tiled_cell_coord", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         write_coord_impl(p, casacore::Table::LittleEndian, CoordManager::Cell);
-    }, path);
+    },
+                       "unknown exception in write_tiled_cell_coord");
 }
 
 int32_t cpp_table_write_tiled_cell_coord_big_endian(const char* path, char** out_error) {
-    return guarded("write_tiled_cell_coord_big_endian", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         write_coord_impl(p, casacore::Table::BigEndian, CoordManager::Cell);
-    }, path);
+    },
+                       "unknown exception in write_tiled_cell_coord_big_endian");
 }
 
 int32_t cpp_table_verify_tiled_cell_coord(const char* path, char** out_error) {
-    return guarded("verify_tiled_cell_coord", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         verify_coord_impl(p, CoordManager::Cell);
-    }, path);
+    },
+                       "unknown exception in verify_tiled_cell_coord");
 }
 
 int32_t cpp_table_write_tiled_data_coord(const char* path, char** out_error) {
-    return guarded("write_tiled_data_coord", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         write_coord_impl(p, casacore::Table::LittleEndian, CoordManager::Data);
-    }, path);
+    },
+                       "unknown exception in write_tiled_data_coord");
 }
 
 int32_t cpp_table_write_tiled_data_coord_big_endian(const char* path, char** out_error) {
-    return guarded("write_tiled_data_coord_big_endian", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         write_coord_impl(p, casacore::Table::BigEndian, CoordManager::Data);
-    }, path);
+    },
+                       "unknown exception in write_tiled_data_coord_big_endian");
 }
 
 int32_t cpp_table_verify_tiled_data_coord(const char* path, char** out_error) {
-    return guarded("verify_tiled_data_coord", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         verify_coord_impl(p, CoordManager::Data);
-    }, path);
+    },
+                       "unknown exception in verify_tiled_data_coord");
 }
 
 int32_t cpp_table_write_tiled_column_nodef(const char* path, char** out_error) {
-    return guarded("write_tiled_column_nodef", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         write_column_nodef_impl(p, casacore::Table::LittleEndian, kNoDefRows);
-    }, path);
+    },
+                       "unknown exception in write_tiled_column_nodef");
 }
 
 int32_t cpp_table_write_tiled_column_nodef_big_endian(const char* path, char** out_error) {
-    return guarded("write_tiled_column_nodef_big_endian", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         write_column_nodef_impl(p, casacore::Table::BigEndian, kNoDefRows);
-    }, path);
+    },
+                       "unknown exception in write_tiled_column_nodef_big_endian");
 }
 
 int32_t cpp_table_verify_tiled_column_nodef(const char* path, char** out_error) {
-    return guarded("verify_tiled_column_nodef", out_error, verify_column_nodef_impl, path);
+    return run_fixture(path, out_error, verify_column_nodef_impl,
+                       "unknown exception in verify_tiled_column_nodef");
 }
 
 int32_t cpp_table_write_tiled_column_nodef_empty(const char* path, char** out_error) {
-    return guarded("write_tiled_column_nodef_empty", out_error, [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
         write_column_nodef_impl(p, casacore::Table::LittleEndian, 0);
-    }, path);
+    },
+                       "unknown exception in write_tiled_column_nodef_empty");
 }
 
 int32_t cpp_table_write_tiled_column_nodef_empty_big_endian(const char* path, char** out_error) {
-    return guarded("write_tiled_column_nodef_empty_big_endian", out_error,
-                   [](const std::string& p) {
+    return run_fixture(path, out_error, [](const std::string& p) {
                        write_column_nodef_impl(p, casacore::Table::BigEndian, 0);
                    },
-                   path);
+                       "unknown exception in write_tiled_column_nodef_empty_big_endian");
 }
 
 int32_t cpp_table_verify_tiled_column_nodef_empty(const char* path, char** out_error) {
-    return guarded("verify_tiled_column_nodef_empty", out_error, verify_column_nodef_empty_impl,
-                   path);
+    return run_fixture(path, out_error, verify_column_nodef_empty_impl,
+                       "unknown exception in verify_tiled_column_nodef_empty");
 }
 
 }  // extern "C"

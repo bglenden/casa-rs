@@ -4,19 +4,11 @@
 use casa_contracts::CasaValue;
 use casa_ms::{DefintentMode, DefintentRequest, apply_defintent};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::contract::{
-    MsWave2TaskResult, map_ms_err, ms_wave2_front_end, ms_wave2_success, wave2_opt_selector,
-};
+use super::contract::{MsWave2TaskResult, map_ms_err, ms_wave2_success, wave2_opt_selector};
 
-/// The front end of the `defintent` binary.
-pub fn defintent_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    ms_wave2_front_end("defintent", &["defintent"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let vis = task.input_path("vis")?;
     let intent = task.text("intent")?.unwrap_or_default();
     if intent.is_empty() {

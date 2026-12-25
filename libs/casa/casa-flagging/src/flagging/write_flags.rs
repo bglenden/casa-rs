@@ -525,123 +525,149 @@ fn write_whole_rows_direct_bool_grid(
         None
     };
 
-    let mut columns = vec![MeasurementSetWriteColumnPlan {
-        name: FLAG_COLUMN.to_string(),
-        bytes_per_row: max_flag_bytes,
-        mode: MeasurementSetColumnWriteMode::Replace,
-        storage_manager: MeasurementSetColumnStorage::Persisted,
-        tile_shape: None,
-        create_source_column: None,
-    }];
-    if flag_row_info.is_some() {
-        columns.push(MeasurementSetWriteColumnPlan {
-            name: FLAG_ROW_COLUMN.to_string(),
-            bytes_per_row: 1,
+    DirectFlagPlan {
+        ms_path,
+        plan_rows,
+        max_flag_bytes,
+        flag_row_info,
+    }
+    .write(ms, changed, cancellation, |range| {
+        whole_row_batch(&changed_rows[range])
+    })
+}
+
+fn whole_row_batch(chunk: &[ChangedWholeRow]) -> (usize, MeasurementSetMutationColumnValues) {
+    let shape = chunk[0].cell_shape;
+    let first_flag = chunk[0].flag;
+    let run = chunk
+        .iter()
+        .position(|e| e.cell_shape != shape)
+        .unwrap_or(chunk.len());
+    let batch_slice = &chunk[..run];
+    let uniform_shape = shape[0] > 0 && shape[1] > 0;
+    let flag_values = if uniform_shape {
+        let all_same_flag = batch_slice.iter().all(|e| e.flag == first_flag);
+        if all_same_flag {
+            MeasurementSetMutationColumnValues::BoolConstant {
+                cell_shape: shape,
+                value: first_flag,
+                row_count: batch_slice.len(),
+            }
+        } else {
+            let row_values = Arc::new(batch_slice.iter().map(|entry| entry.flag).collect());
+            MeasurementSetMutationColumnValues::BoolRowConstants {
+                cell_shape: shape,
+                row_values,
+            }
+        }
+    } else {
+        let arrays = batch_slice
+            .iter()
+            .map(|entry| ArrayValue::Bool(ArrayD::from_elem(IxDyn(&entry.cell_shape), entry.flag)))
+            .collect();
+        MeasurementSetMutationColumnValues::Arrays(arrays)
+    };
+    (run, flag_values)
+}
+
+pub(super) struct DirectFlagPlan {
+    pub(super) ms_path: String,
+    pub(super) plan_rows: Vec<usize>,
+    pub(super) max_flag_bytes: usize,
+    pub(super) flag_row_info: Option<(Vec<bool>, usize)>,
+}
+
+impl DirectFlagPlan {
+    /// The encoder consumes a nonempty prefix of each budgeted range.
+    pub(super) fn write(
+        self,
+        ms: &mut MeasurementSet,
+        changed: &mut ChangeSet,
+        cancellation: Option<&Cancellation>,
+        encode: impl Fn(std::ops::Range<usize>) -> (usize, MeasurementSetMutationColumnValues),
+    ) -> Result<(), FlaggingError> {
+        let Self {
+            ms_path,
+            plan_rows,
+            max_flag_bytes,
+            flag_row_info,
+        } = self;
+        let column = |name: &str, bytes_per_row| MeasurementSetWriteColumnPlan {
+            name: name.to_string(),
+            bytes_per_row,
             mode: MeasurementSetColumnWriteMode::Replace,
             storage_manager: MeasurementSetColumnStorage::Persisted,
             tile_shape: None,
             create_source_column: None,
-        });
-    }
-    let resources = MeasurementSetWriteResources::from_system_memory(2).map_err(|error| {
-        FlaggingError::MutateFlags {
+        };
+        let mut columns = vec![column(FLAG_COLUMN, max_flag_bytes)];
+        if flag_row_info.is_some() {
+            columns.push(column(FLAG_ROW_COLUMN, 1));
+        }
+        let plan_error = |error| FlaggingError::MutateFlags {
             path: ms_path.clone(),
             reason: format!("plan direct FLAG mutation: {error}"),
-        }
-    })?;
-    let write_plan =
-        MeasurementSetWritePlan::selected_row_mutation(plan_rows.clone(), columns, resources)
-            .map_err(|error| FlaggingError::MutateFlags {
-                path: ms_path.clone(),
-                reason: format!("plan direct FLAG mutation: {error}"),
-            })?;
-    let batch_rows = write_plan.batch_rows();
-    #[cfg(feature = "flagdata-test-hooks")]
-    test_hooks::observe(test_hooks::Checkpoint::BeforeCommit);
-    check_cancelled(cancellation)?;
-    let mut write_session = start_flag_mutation(ms, write_plan, &ms_path, cancellation)?;
-    let flag_row_vals = flag_row_info.as_ref().map(|(vals, _)| vals.as_slice());
-    let mut offset = 0usize;
-    while offset < changed_rows.len() {
-        check_cancelled(cancellation)?;
-        let chunk_end = (offset + batch_rows).min(changed_rows.len());
-        let chunk = &changed_rows[offset..chunk_end];
-        let shape = chunk[0].cell_shape;
-        let first_flag = chunk[0].flag;
-        let uniform_run_end = offset
-            + chunk
-                .iter()
-                .position(|e| e.cell_shape != shape)
-                .unwrap_or(chunk.len());
-        let batch_slice = &changed_rows[offset..uniform_run_end];
-        let batch_range = offset..uniform_run_end;
-        let uniform_shape = shape[0] > 0 && shape[1] > 0;
-        let flag_values = if uniform_shape {
-            let all_same_flag = batch_slice.iter().all(|e| e.flag == first_flag);
-            if all_same_flag {
-                MeasurementSetMutationColumnValues::BoolConstant {
-                    cell_shape: shape,
-                    value: first_flag,
-                    row_count: batch_slice.len(),
-                }
-            } else {
-                let row_values = Arc::new(batch_slice.iter().map(|entry| entry.flag).collect());
-                MeasurementSetMutationColumnValues::BoolRowConstants {
-                    cell_shape: shape,
-                    row_values,
-                }
-            }
-        } else {
-            let arrays = batch_slice
-                .iter()
-                .map(|entry| {
-                    ArrayValue::Bool(ArrayD::from_elem(IxDyn(&entry.cell_shape), entry.flag))
-                })
-                .collect();
-            MeasurementSetMutationColumnValues::Arrays(arrays)
         };
-        let mut batch_columns = vec![MeasurementSetMutationColumnBatch {
-            name: FLAG_COLUMN.to_string(),
-            values: flag_values,
-        }];
-        if let Some(vals) = flag_row_vals {
-            let scalars = vals[batch_range.clone()]
-                .iter()
-                .copied()
-                .map(ScalarValue::Bool)
-                .collect();
-            batch_columns.push(MeasurementSetMutationColumnBatch {
-                name: FLAG_ROW_COLUMN.to_string(),
-                values: MeasurementSetMutationColumnValues::Scalars(scalars),
-            });
+        let resources = MeasurementSetWriteResources::from_system_memory(2).map_err(plan_error)?;
+        let write_plan =
+            MeasurementSetWritePlan::selected_row_mutation(plan_rows.clone(), columns, resources)
+                .map_err(plan_error)?;
+        let batch_rows = write_plan.batch_rows();
+        #[cfg(feature = "flagdata-test-hooks")]
+        test_hooks::observe(test_hooks::Checkpoint::BeforeCommit);
+        check_cancelled(cancellation)?;
+        let mut write_session = start_flag_mutation(ms, write_plan, &ms_path, cancellation)?;
+        let flag_row_vals = flag_row_info.as_ref().map(|(vals, _)| vals.as_slice());
+        let mut offset = 0usize;
+        while offset < plan_rows.len() {
+            check_cancelled(cancellation)?;
+            let chunk_end = (offset + batch_rows).min(plan_rows.len());
+            let (count, flag_values) = encode(offset..chunk_end);
+            debug_assert!(count > 0 && count <= chunk_end - offset);
+            let batch_range = offset..offset + count;
+            let mut batch_columns = vec![MeasurementSetMutationColumnBatch {
+                name: FLAG_COLUMN.to_string(),
+                values: flag_values,
+            }];
+            if let Some(vals) = flag_row_vals {
+                let scalars = vals[batch_range.clone()]
+                    .iter()
+                    .copied()
+                    .map(ScalarValue::Bool)
+                    .collect();
+                batch_columns.push(MeasurementSetMutationColumnBatch {
+                    name: FLAG_ROW_COLUMN.to_string(),
+                    values: MeasurementSetMutationColumnValues::Scalars(scalars),
+                });
+            }
+            write_session
+                .write_mutation_batch(
+                    ms,
+                    MeasurementSetMutationBatch {
+                        row_indices: plan_rows[batch_range].to_vec(),
+                        columns: batch_columns,
+                    },
+                )
+                .map_err(|error| FlaggingError::MutateFlags {
+                    path: ms_path.clone(),
+                    reason: format!("write direct FLAG batch: {error}"),
+                })?;
+            offset += count;
         }
         write_session
-            .write_mutation_batch(
-                ms,
-                MeasurementSetMutationBatch {
-                    row_indices: plan_rows[batch_range].to_vec(),
-                    columns: batch_columns,
-                },
-            )
+            .finish_mutation()
             .map_err(|error| FlaggingError::MutateFlags {
                 path: ms_path.clone(),
-                reason: format!("write direct FLAG batch: {error}"),
+                reason: format!("save direct FLAG rows: {error}"),
             })?;
-        offset = uniform_run_end;
+        #[cfg(feature = "flagdata-test-hooks")]
+        test_hooks::observe(test_hooks::Checkpoint::MainCommitted);
+        changed.already_persisted = true;
+        changed.changed_rows = plan_rows.len();
+        changed.changed_row_indices = plan_rows;
+        changed.changed_flag_row_rows = flag_row_info.map_or(0, |(_, count)| count);
+        Ok(())
     }
-    write_session
-        .finish_mutation()
-        .map_err(|error| FlaggingError::MutateFlags {
-            path: ms_path.clone(),
-            reason: format!("save direct FLAG rows: {error}"),
-        })?;
-    #[cfg(feature = "flagdata-test-hooks")]
-    test_hooks::observe(test_hooks::Checkpoint::MainCommitted);
-    changed.already_persisted = true;
-    changed.changed_rows = plan_rows.len();
-    changed.changed_row_indices = plan_rows;
-    changed.changed_flag_row_rows = flag_row_info.map_or(0, |(_, count)| count);
-    Ok(())
 }
 
 fn set_whole_row_flags_direct(

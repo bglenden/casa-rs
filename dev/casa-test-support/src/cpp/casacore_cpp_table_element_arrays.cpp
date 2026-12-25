@@ -21,7 +21,7 @@
 #include <utility>
 #include <vector>
 
-using casacore_shim::make_error;
+using casacore_shim::guarded;
 
 namespace {
 
@@ -196,46 +196,30 @@ const std::vector<ElementStorage> kIsmStorages{kDirect};
 const std::vector<ElementStorage> kIsmIndirectStorages{kIndirect, kVariable, kUndefined};
 const std::vector<ElementStorage> kSsmStorages{kDirect, kIndirect, kVariable, kUndefined};
 
-// Run `body`, reporting an exception as `out_error`.
-template <class F> int32_t guarded(const char* what, char** out_error, F&& body) {
-    try {
-        body();
-        return 0;
-    } catch (const std::exception& e) {
-        *out_error = make_error(e.what());
-        return -1;
-    } catch (...) {
-        *out_error = make_error(std::string("unknown exception in ") + what);
-        return -1;
-    }
-}
-
 } // namespace
 
 extern "C" {
 
 int32_t cpp_table_write_ism_element_arrays(const char* path, char** out_error) {
-    return guarded("write_ism_element_arrays", out_error, [&] {
+    return guarded(out_error, [&] {
         casacore::IncrementalStMan stman;
         writeElementArrays(path, stman, kIsmStorages);
-    });
+    }, "unknown exception in write_ism_element_arrays");
 }
 
 int32_t cpp_table_verify_ism_element_arrays(const char* path, char** out_error) {
-    return guarded("verify_ism_element_arrays", out_error,
-                   [&] { verifyElementArrays(path, kIsmStorages); });
+    return guarded(out_error, [&] { verifyElementArrays(path, kIsmStorages); }, "unknown exception in verify_ism_element_arrays");
 }
 
 int32_t cpp_table_write_ssm_element_arrays(const char* path, char** out_error) {
-    return guarded("write_ssm_element_arrays", out_error, [&] {
+    return guarded(out_error, [&] {
         casacore::StandardStMan stman;
         writeElementArrays(path, stman, kSsmStorages);
-    });
+    }, "unknown exception in write_ssm_element_arrays");
 }
 
 int32_t cpp_table_verify_ssm_element_arrays(const char* path, char** out_error) {
-    return guarded("verify_ssm_element_arrays", out_error,
-                   [&] { verifyElementArrays(path, kSsmStorages); });
+    return guarded(out_error, [&] { verifyElementArrays(path, kSsmStorages); }, "unknown exception in verify_ssm_element_arrays");
 }
 
 // The ism_indirect_arrays tables are checked in to casa-tables'
@@ -245,22 +229,21 @@ int32_t cpp_table_verify_ssm_element_arrays(const char* path, char** out_error) 
 const casacore::uInt kIsmIndirectBucketBytes = 4096;
 
 int32_t cpp_table_write_ism_indirect_arrays(const char* path, char** out_error) {
-    return guarded("write_ism_indirect_arrays", out_error, [&] {
+    return guarded(out_error, [&] {
         casacore::IncrementalStMan stman("ISM", kIsmIndirectBucketBytes, casacore::False);
         writeElementArrays(path, stman, kIsmIndirectStorages, casacore::Table::LittleEndian);
-    });
+    }, "unknown exception in write_ism_indirect_arrays");
 }
 
 int32_t cpp_table_write_ism_indirect_arrays_big_endian(const char* path, char** out_error) {
-    return guarded("write_ism_indirect_arrays_big_endian", out_error, [&] {
+    return guarded(out_error, [&] {
         casacore::IncrementalStMan stman("ISM", kIsmIndirectBucketBytes, casacore::False);
         writeElementArrays(path, stman, kIsmIndirectStorages, casacore::Table::BigEndian);
-    });
+    }, "unknown exception in write_ism_indirect_arrays_big_endian");
 }
 
 int32_t cpp_table_verify_ism_indirect_arrays(const char* path, char** out_error) {
-    return guarded("verify_ism_indirect_arrays", out_error,
-                   [&] { verifyElementArrays(path, kIsmIndirectStorages); });
+    return guarded(out_error, [&] { verifyElementArrays(path, kIsmIndirectStorages); }, "unknown exception in verify_ism_indirect_arrays");
 }
 
 } // extern "C"

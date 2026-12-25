@@ -12,9 +12,8 @@ import pytest
 
 from casars import tasks
 from casars.tools import ms, msmetadata, table
+from _ms_fixtures import read_columns, trial_store
 
-from test_msconvert_formats import read_columns
-from test_msexplore_formats import trial_store
 
 
 FIRST_TIME = 4_895_231_290.733246

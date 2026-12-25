@@ -315,13 +315,33 @@ fn calc_empty_table() {
 // ── ALTER TABLE tests ──
 
 #[test]
-fn alter_add_column_exec() {
-    let mut table = test_table();
-    let orig_cols = table.schema().unwrap().columns().len();
-    let stmt = crate::taql::parse("ALTER TABLE ADD COLUMN new_col FLOAT64").unwrap();
-    let result = execute(&stmt, &mut table).unwrap();
-    assert!(matches!(result, TaqlResult::Update { rows_affected: 0 }));
-    assert_eq!(table.schema().unwrap().columns().len(), orig_cols + 1);
+fn alter_add_column_initializes_existing_rows_for_each_alias() {
+    use ScalarValue::*;
+    for (alias, expected) in [
+        ("BOOLEAN", Bool(false)),
+        ("short", Int16(0)),
+        ("integer", Int32(0)),
+        ("long", Int64(0)),
+        ("float", Float32(0.0)),
+        ("double", Float64(0.0)),
+        ("FLOAT64", Float64(0.0)),
+        ("complex", Complex32(Default::default())),
+        ("dcomplex", Complex64(Default::default())),
+        ("text", String(Default::default())),
+    ] {
+        let mut table = test_table();
+        let stmt = crate::taql::parse(&format!("ALTER TABLE ADD COLUMN new_col {alias}")).unwrap();
+        let result = execute(&stmt, &mut table).unwrap();
+        assert!(matches!(result, TaqlResult::Update { rows_affected: 0 }));
+        assert_eq!(table.schema().unwrap().columns().len(), 4);
+        for row in 0..10 {
+            assert_eq!(
+                table.row_accessor().scalar_cell(row, "new_col").unwrap(),
+                &expected,
+                "{alias} row {row}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -357,13 +377,19 @@ fn alter_rename_column_exec() {
 }
 
 #[test]
-fn alter_add_row_exec() {
-    let mut table = test_table();
-    assert_eq!(table.row_count(), 10);
-    let stmt = crate::taql::parse("ALTER TABLE ADD ROW").unwrap();
-    let result = execute(&stmt, &mut table).unwrap();
-    assert!(matches!(result, TaqlResult::Insert { rows_inserted: 1 }));
-    assert_eq!(table.row_count(), 11);
+fn alter_rejects_negative_row_counts_before_insertion() {
+    let stmt = crate::taql::parse("ALTER TABLE ADD ROW -1").unwrap();
+    let Statement::AlterTable(AlterTableStatement {
+        operation: AlterOperation::AddRow { count },
+        ..
+    }) = stmt
+    else {
+        panic!("expected ADD ROW");
+    };
+    // A wrapping cast would try to append usize::MAX rows if executed.
+    assert!(
+        matches!(added_row_count(count.as_ref()), Err(TaqlError::TypeError { message }) if message.contains("-1"))
+    );
 }
 
 #[test]
@@ -372,39 +398,73 @@ fn alter_set_keyword_exec() {
     let stmt = crate::taql::parse("ALTER TABLE SET KEYWORD mykey = 42").unwrap();
     let result = execute(&stmt, &mut table).unwrap();
     assert!(matches!(result, TaqlResult::Update { rows_affected: 0 }));
-    assert!(table.keywords().get("mykey").is_some());
+    assert_eq!(
+        table.keywords().get("mykey"),
+        Some(&Value::Scalar(ScalarValue::Int64(42)))
+    );
 }
 
 #[test]
 fn alter_add_column_bad_type() {
     let mut table = test_table();
     let stmt = crate::taql::parse("ALTER TABLE ADD COLUMN bad_col FOOBAR").unwrap();
-    let result = execute(&stmt, &mut table);
-    assert!(result.is_err());
+    assert!(
+        matches!(execute(&stmt, &mut table), Err(TaqlError::TypeError { message }) if message.contains("foobar"))
+    );
+    assert_eq!(table.schema().unwrap().columns().len(), 3);
 }
 
-// ── default_value_for_type tests ──
-
 #[test]
-fn default_values_all_types() {
-    use casa_core::PrimitiveType as PT;
-    for pt in [
-        PT::Bool,
-        PT::UInt8,
-        PT::UInt16,
-        PT::UInt32,
-        PT::Int16,
-        PT::Int32,
-        PT::Int64,
-        PT::Float32,
-        PT::Float64,
-        PT::Complex32,
-        PT::Complex64,
-        PT::String,
+fn alter_add_rows_and_insert_share_omitted_cell_defaults() {
+    use casa_core::ArrayValue;
+
+    let schema = TableSchema::new(vec![
+        ColumnSchema::scalar("id", PrimitiveType::Int32),
+        ColumnSchema::scalar("u8", PrimitiveType::UInt8),
+        ColumnSchema::scalar("u16", PrimitiveType::UInt16),
+        ColumnSchema::scalar("u32", PrimitiveType::UInt32),
+        ColumnSchema::array_fixed("fixed", PrimitiveType::Float32, vec![2, 3]),
+        ColumnSchema::array_variable("variable", PrimitiveType::Float32, Some(2)),
+        ColumnSchema::record("meta"),
+    ])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    for (sql, count) in [
+        ("ALTER TABLE ADD ROW 2", 2),
+        ("ALTER TABLE ADD ROW 0", 0),
+        ("INSERT INTO t (id) VALUES (42)", 1),
+        ("ALTER TABLE ADD ROW", 1),
     ] {
-        let val = default_value_for_type(pt);
-        // Just verify it produces a valid Value without panicking
-        assert!(matches!(val, Value::Scalar(_)));
+        let result = execute(&crate::taql::parse(sql).unwrap(), &mut table).unwrap();
+        assert!(matches!(result, TaqlResult::Insert { rows_inserted } if rows_inserted == count));
+    }
+    assert_eq!(table.row_count(), 4);
+    let rows = table.row_accessor();
+    for (row, id) in [0, 0, 42, 0].into_iter().enumerate() {
+        assert_eq!(
+            rows.scalar_cell(row, "id").unwrap(),
+            &ScalarValue::Int32(id)
+        );
+        assert_eq!(rows.scalar_cell(row, "u8").unwrap(), &ScalarValue::UInt8(0));
+        assert_eq!(
+            rows.scalar_cell(row, "u16").unwrap(),
+            &ScalarValue::UInt16(0)
+        );
+        assert_eq!(
+            rows.scalar_cell(row, "u32").unwrap(),
+            &ScalarValue::UInt32(0)
+        );
+        let ArrayValue::Float32(array) = rows.array_cell(row, "fixed").unwrap() else {
+            panic!("expected Float32 fixed array in row {row}");
+        };
+        assert_eq!(array.shape(), &[2, 3]);
+        assert_eq!(array.strides(), &[1, 2]);
+        assert!(array.iter().all(|&value| value == 0.0));
+        assert!(!table.is_cell_defined(row, "variable").unwrap());
+        assert_eq!(
+            rows.row(row).unwrap().get("meta"),
+            Some(&Value::Record(RecordValue::default()))
+        );
     }
 }
 
@@ -710,23 +770,4 @@ fn expr_value_materialization_handles_quantities() {
         expr_value_to_value_untyped(&quantity),
         Value::Scalar(ScalarValue::Float64(2.5))
     );
-}
-
-#[test]
-fn parse_data_type_accepts_aliases() {
-    assert_eq!(parse_data_type("BOOLEAN").unwrap(), PrimitiveType::Bool);
-    assert_eq!(parse_data_type("short").unwrap(), PrimitiveType::Int16);
-    assert_eq!(parse_data_type("integer").unwrap(), PrimitiveType::Int32);
-    assert_eq!(parse_data_type("long").unwrap(), PrimitiveType::Int64);
-    assert_eq!(parse_data_type("float").unwrap(), PrimitiveType::Float32);
-    assert_eq!(parse_data_type("double").unwrap(), PrimitiveType::Float64);
-    assert_eq!(
-        parse_data_type("complex").unwrap(),
-        PrimitiveType::Complex32
-    );
-    assert_eq!(
-        parse_data_type("dcomplex").unwrap(),
-        PrimitiveType::Complex64
-    );
-    assert_eq!(parse_data_type("text").unwrap(), PrimitiveType::String);
 }

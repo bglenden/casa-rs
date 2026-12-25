@@ -4,21 +4,14 @@
 use casa_contracts::{CasaValue, ParameterValue};
 use casa_imageanalysis::spatial::{ImdevAnchor, ImdevLength, ImdevRequest, imdev};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::front_end::image_task_front_end;
 use super::task_contract::ImageAnalysisTaskResult;
 use super::task_parse::{
     image_outcome_success, int_list, optional_io_path, parse_task_region, value_as_quantity_string,
 };
 
-/// The front end of the `imdev` binary.
-pub fn imdev_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    image_task_front_end("imdev", &["imdev"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let outfile = optional_io_path(task, "outfile")?;
     let request = ImdevRequest {
         imagename: task.input_path("imagename")?,

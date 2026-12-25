@@ -11,7 +11,7 @@ use casa_ms::observation_io::is_msv4_store;
 #[cfg(unix)]
 use casa_ms::observation_io::{Msv4SummarySource, PlainSummaryError};
 use casa_ms::subtables::MetadataDirection;
-use casa_ms::{ListObsOptions, MeasurementSet, MeasurementSetScanSummary, MeasurementSetSummary};
+use casa_ms::{ListObsOptions, ListObsSummary, MeasurementSet, MeasurementSetScanSummary};
 
 use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
@@ -62,7 +62,7 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
 fn read_summary(
     path: &Path,
     options: &ListObsOptions,
-) -> Result<(MeasurementSetSummary, Vec<MetadataDirection>), TaskFailure> {
+) -> Result<(ListObsSummary, Vec<MetadataDirection>), TaskFailure> {
     if is_msv4_store(path) {
         #[cfg(unix)]
         return Msv4SummarySource::open(path)
@@ -81,7 +81,7 @@ fn read_summary(
     }
     let ms = MeasurementSet::open(path)
         .map_err(|error| TaskFailure::execution(error.to_string()).at("vis"))?;
-    MeasurementSetSummary::from_casa_task(&ms, options)
+    ListObsSummary::from_casa_task(&ms, options)
         .map_err(|error| TaskFailure::execution(error.to_string()))
 }
 
@@ -163,10 +163,7 @@ pub fn existing_report(path: &Path) -> String {
 
 /// Project a CASA summary into its Python record shape. Field directions
 /// retain their measures and spectral-window IDs retain NumPy's int64 dtype.
-pub fn summary_record(
-    summary: &MeasurementSetSummary,
-    directions: Vec<MetadataDirection>,
-) -> CasaValue {
+pub fn summary_record(summary: &ListObsSummary, directions: Vec<MetadataDirection>) -> CasaValue {
     let info = &summary.measurement_set;
     let Some((begin, end)) = info.start_mjd_seconds.zip(info.end_mjd_seconds) else {
         return empty_record();

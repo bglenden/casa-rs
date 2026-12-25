@@ -59,4 +59,24 @@ inline char* make_error(const std::string& msg) {
     return result;
 }
 
+// Table shims return a status and transfer malloc-owned error text to Rust.
+template <class F>
+int32_t guarded(char** out_error, F&& body, const char* fallback = "unknown exception") {
+    try {
+        body();
+        return 0;
+    } catch (const std::exception& e) {
+        *out_error = make_error(e.what());
+    } catch (...) {
+        *out_error = make_error(fallback);
+    }
+    return -1;
+}
+
+template <class F>
+int32_t run_fixture(const char* path, char** out_error, F&& operation,
+                    const char* fallback = "unknown exception") {
+    return guarded(out_error, [&] { operation(path); }, fallback);
+}
+
 } // namespace casacore_shim

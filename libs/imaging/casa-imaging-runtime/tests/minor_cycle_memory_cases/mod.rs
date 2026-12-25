@@ -317,9 +317,13 @@ fn masked_multiscale_and_mtmfs_fit_tight_admission() {
 }
 
 #[test]
-fn lone_plane_multiscale_and_mtmfs_on_four_workers_fit_admission() {
+fn multiscale_and_mtmfs_on_four_workers_fit_admission() {
     let _measurement = MEASUREMENT.lock().expect("measurement lock");
     let width = 128;
+    let six_scales = ReconstructionAlgorithm::Multiscale {
+        scales_px: vec![0.0, 2.0, 4.0, 8.0, 16.0, 32.0],
+        small_scale_bias: 0.6,
+    };
     for (label, basis, algorithm, fluxes) in [
         (
             "lone multiscale",
@@ -331,10 +335,22 @@ fn lone_plane_multiscale_and_mtmfs_on_four_workers_fit_admission() {
             vec![1.0],
         ),
         (
-            "lone mtmfs",
+            "six-scale multiscale",
+            ReconstructionBasis::ChannelLocal { channels: 1 },
+            six_scales.clone(),
+            vec![1.0],
+        ),
+        (
+            "four-plane multiscale",
+            ReconstructionBasis::ChannelLocal { channels: 4 },
+            six_scales,
+            vec![1.0, 0.8, 0.6, 0.4],
+        ),
+        (
+            "two-term mtmfs",
             ReconstructionBasis::Taylor { terms: 2 },
             ReconstructionAlgorithm::Mtmfs {
-                scales_px: vec![0.0, 4.0, 8.0],
+                scales_px: vec![0.0, 5.0, 12.0],
                 small_scale_bias: 0.6,
             },
             vec![1.0, -0.4],
@@ -347,10 +363,14 @@ fn lone_plane_multiscale_and_mtmfs_on_four_workers_fit_admission() {
             gain: 0.1,
             nsigma: 0.0,
         };
+        let channels = match basis {
+            ReconstructionBasis::ChannelLocal { channels } => channels,
+            _ => 1,
+        };
         let problem = reconstruction_problem(
             31,
             width,
-            1,
+            channels,
             basis,
             algorithm.clone(),
             ReconstructionControls::new(controls.iterations, 0.0, 0.0),
@@ -385,7 +405,6 @@ fn lone_plane_multiscale_and_mtmfs_on_four_workers_fit_admission() {
         )
         .expect("run 1");
 
-        // Build 4-worker team before enabling heap measurement.
         let parallel_team = WorkerTeam::new(4).expect("4-worker team");
         let mut parallel_cache = PsfCache::default();
         for cycle_idx in 0..2 {
@@ -400,9 +419,10 @@ fn lone_plane_multiscale_and_mtmfs_on_four_workers_fit_admission() {
             let cached_before = parallel_cache.solver_cache_bytes();
             let admitted_bytes =
                 run_bytes(&completion, &full, &setup, &controls, &parallel_cache, 4);
-            assert!(
-                cached_before == 0 || cycle_idx > 0,
-                "{label}: first cycle has empty solver cache"
+            assert_eq!(
+                cached_before > 0,
+                cycle_idx > 0 && channels == 1,
+                "{label} cycle {cycle_idx}: unexpected cache state"
             );
             ADMITTED.store(held(), Ordering::Relaxed);
             let solving = admit(
@@ -425,32 +445,32 @@ fn lone_plane_multiscale_and_mtmfs_on_four_workers_fit_admission() {
                 &mut parallel_cache,
                 &parallel_team,
                 (&HOST, &POLICY),
-            )
-            .expect("run 4");
+            );
             MEASURING.store(false, Ordering::Relaxed);
             drop(solving);
+            let measured = outcome.expect("run 4").summary;
             let excess = EXCESS.load(Ordering::Relaxed);
+            eprintln!(
+                "{label} cycle {cycle_idx}: admitted={admitted_bytes} B, peak excess={excess} B, iterations={}, components={}",
+                measured.iterations, measured.components
+            );
+            assert_ne!(excess, i64::MIN, "{label}: no measured allocations");
             assert!(
                 excess <= 0,
                 "{label} cycle {cycle_idx}: exceeded 4-worker admission by {excess} bytes"
             );
-            if cycle_idx == 0 {
-                assert_eq!(
-                    outcome.summary.iterations,
-                    serial_outcome.summary.iterations
-                );
-                assert_eq!(
-                    outcome.summary.components,
-                    serial_outcome.summary.components
-                );
-                assert!(
-                    (outcome.summary.peak - serial_outcome.summary.peak).abs() <= 1e-10,
-                    "{label}: peak {} vs {}",
-                    outcome.summary.peak,
-                    serial_outcome.summary.peak
-                );
-            }
-            drop(outcome.results);
+            assert_eq!(measured.planes.len(), channels, "{label}");
+            assert!(measured.planes.iter().all(|p| p.iterations > 0), "{label}");
+            assert!(measured.components > 0, "{label}");
+            let reference = &serial_outcome.summary;
+            assert_eq!(measured.iterations, reference.iterations, "{label}");
+            assert_eq!(measured.components, reference.components, "{label}");
+            assert!(
+                (measured.peak - reference.peak).abs() <= 1e-10,
+                "{label}: peak {} vs {}",
+                measured.peak,
+                reference.peak
+            );
         }
     }
 }

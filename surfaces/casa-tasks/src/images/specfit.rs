@@ -7,22 +7,15 @@ use casa_contracts::ParameterValue;
 use casa_imageanalysis::spectral::{ProfileSigmaSource, SpecfitRequest, specfit};
 use ndarray::{ArrayD, IxDyn};
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
-use super::front_end::image_task_front_end;
 use super::task_contract::ImageAnalysisTaskResult;
 use super::task_parse::{
     float_list, image_outcome_success, int_list, optional_io_path, optional_record_to_casa,
     parse_task_region, string_or_scalar_list,
 };
 
-/// The front end of the `specfit` binary.
-pub fn specfit_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    image_task_front_end("specfit", &["specfit"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let wantreturn = task.flag("wantreturn")?;
     let mask = string_or_scalar_list(task, "mask")?.join(",");
     let request = SpecfitRequest {

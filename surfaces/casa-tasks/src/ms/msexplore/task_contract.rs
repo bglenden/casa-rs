@@ -4,18 +4,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use casa_contracts::{
-    ProviderCliMachineActions, ProviderCliProjection, ProviderProjectionMetadata,
-    ProviderProtocolDescriptor, ProviderSurfaceKind, TaskOperationDescriptor, TaskProviderContract,
-    TaskProviderSchemas, TaskSemanticContract, builtin_surface_bundle, merged_components,
-};
-use schemars::{JsonSchema, schema_for};
+use crate::provider;
+use casa_contracts::{ProviderProtocolDescriptor, TaskProviderContract};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[cfg(unix)]
 use casa_ms::observation_io::UvCoverageSource;
 use casa_ms::observation_io::{PlainSummaryError, is_msv4_store, summarize_plain};
-use casa_ms::{ListObsOptions, MeasurementSet, MeasurementSetSummary, MsSelection};
+use casa_ms::{ListObsOptions, ListObsSummary, MeasurementSet, MsSelection};
 use casa_plot_data::msexplore::{
     MsExploreSpec, MsExportFormat, MsFlagEditPreview, MsFlagEditSpec, build_msexplore_payload,
     export_msexplore_plot, preview_msexplore_flag_edit_for_request,
@@ -36,11 +33,9 @@ pub const MSEXPLORE_TASK_PROTOCOL_VERSION: u32 = 2;
 
 /// Build the current shared `msexplore` protocol descriptor.
 pub fn msexplore_protocol_descriptor() -> ProviderProtocolDescriptor {
-    ProviderProtocolDescriptor::new(
+    provider::protocol(
         MSEXPLORE_TASK_PROTOCOL_NAME,
         MSEXPLORE_TASK_PROTOCOL_VERSION,
-        ProviderSurfaceKind::Task,
-        env!("CARGO_PKG_VERSION"),
     )
 }
 
@@ -165,7 +160,7 @@ impl MsExploreRunTaskRequest {
         let mut ms = MeasurementSet::open(&self.spec.ms_path)
             .map_err(|error| open_error_message(&self.spec.ms_path, error))?;
 
-        let summary = MeasurementSetSummary::from_ms_with_options(&ms, &options)
+        let summary = ListObsSummary::from_ms_with_options(&ms, &options)
             .map_err(|error| error.to_string())?;
         #[cfg(unix)]
         if let Some(plot) = uv_output
@@ -182,13 +177,13 @@ impl MsExploreRunTaskRequest {
             return Ok(result);
         }
         let flag_edit_preview = match &self.flag_edit {
-            Some(flag_edit) if flag_edit.apply => {
-                Some(casa_plot_data::apply_msexplore_flag_edit_for_request(
+            Some(flag_edit) if flag_edit.apply => Some(
+                casa_plot_data::msexplore::apply_msexplore_flag_edit_for_request(
                     &mut ms,
                     &self.spec,
                     &flag_edit.edit,
-                )?)
-            }
+                )?,
+            ),
             Some(flag_edit) => Some(preview_msexplore_flag_edit_for_request(
                 &ms,
                 &self.spec,
@@ -363,7 +358,7 @@ pub struct MsExplorePlotArtifact {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MsExploreRunTaskResult {
     /// Structured MeasurementSet summary.
-    pub summary: MeasurementSetSummary,
+    pub summary: ListObsSummary,
     /// Summary artifact path when one was written.
     pub summary_output_path: Option<PathBuf>,
     /// Structured staged-flag preview when requested.
@@ -375,7 +370,7 @@ pub struct MsExploreRunTaskResult {
 }
 
 impl MsExploreRunTaskResult {
-    pub(super) fn plain(summary: MeasurementSetSummary) -> Self {
+    pub(super) fn plain(summary: ListObsSummary) -> Self {
         Self {
             summary,
             summary_output_path: None,
@@ -424,45 +419,10 @@ pub enum MsExploreTaskResult {
 
 /// Build the current `msexplore` schema bundle with the shared envelope.
 pub fn msexplore_task_schema_bundle() -> TaskProviderContract {
-    let request_schema = schema_for!(MsExploreTaskRequest);
-    let result_schema = schema_for!(MsExploreTaskResult);
-    TaskProviderContract {
-        protocol: msexplore_protocol_descriptor(),
-        semantic: TaskSemanticContract {
-            request_schema: request_schema.clone(),
-            result_schema: result_schema.clone(),
-            operations: vec![TaskOperationDescriptor {
-                name: "run".to_string(),
-                request_kind: "run".to_string(),
-                result_kind: Some("run".to_string()),
-            }],
-            front_end: None,
-        },
-        components: merged_components([&request_schema, &result_schema]),
-        annotations: serde_json::json!({}),
-        projections: ProviderProjectionMetadata {
-            cli: Some(ProviderCliProjection {
-                machine_actions: ProviderCliMachineActions {
-                    json_schema: Some("--json-schema".to_string()),
-                    protocol_info: Some("--protocol-info".to_string()),
-                    json_run: Some("--json-run <SOURCE>".to_string()),
-                },
-            }),
-            python: None,
-        },
-        parameter_surfaces: ["msexplore", "plotms", "listobs"]
-            .into_iter()
-            .map(|surface| {
-                builtin_surface_bundle(surface).unwrap_or_else(|error| {
-                    panic!("built-in MS explorer parameter surface {surface:?}: {error}")
-                })
-            })
-            .collect(),
-        domain_schemas: TaskProviderSchemas {
-            request_schema,
-            result_schema,
-        },
-    }
+    provider::one_shot::<MsExploreTaskRequest, MsExploreTaskResult>(
+        msexplore_protocol_descriptor(),
+        &["msexplore", "plotms", "listobs"],
+    )
 }
 
 /// Refuse a run, before it writes or flags anything, whose named outputs
@@ -523,7 +483,7 @@ mod tests {
         write_output,
     };
     use casa_ms::{MeasurementSetSummaryOutputFormat, MsSelection};
-    use casa_plot_data::{MsExploreSpec, MsPageExportRange, MsPlotPreset, MsPlotSpec};
+    use casa_plot_data::msexplore::{MsExploreSpec, MsPageExportRange, MsPlotPreset, MsPlotSpec};
 
     fn test_spec(ms_path: &str) -> MsExploreSpec {
         MsExploreSpec {

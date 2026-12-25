@@ -48,6 +48,27 @@ pub(super) fn apply_slice(
     Ok(())
 }
 
+// PJones rounds each feed angle to Float before taking its phasor.
+// JonesDiag then multiplies the model by the left matrix and the
+// conjugate right matrix separately, rounding at each antenna.
+fn circular_factors(
+    correlations: &[i32],
+    first_angle: f64,
+    second_angle: f64,
+) -> impl Iterator<Item = (Complex32, Complex32)> {
+    let [left, right] =
+        [first_angle, second_angle].map(|angle| circular_parang_gain(f64::from(angle as f32)));
+    correlations
+        .iter()
+        .map(move |correlation| match correlation {
+            5 => (left.conj(), right),
+            6 => (left.conj(), right.conj()),
+            7 => (left, right),
+            8 => (left, right.conj()),
+            _ => unreachable!("circular correlations"),
+        })
+}
+
 pub(super) fn corrupt_slice(
     data_desc_id: i32,
     correlations: &[i32],
@@ -64,8 +85,6 @@ pub(super) fn corrupt_slice(
             slice,
         );
     }
-    let [left, right] =
-        [first_angle, second_angle].map(|angle| circular_parang_gain(f64::from(angle as f32)));
     let ncorr = correlations.len();
     let mut stack_factors = [(Complex32::ONE, Complex32::ONE); 4];
     let mut heap_factors = Vec::new();
@@ -75,14 +94,9 @@ pub(super) fn corrupt_slice(
         heap_factors.resize(ncorr, (Complex32::ONE, Complex32::ONE));
         &mut heap_factors
     };
-    for (dst, &correlation) in factors.iter_mut().zip(correlations) {
-        *dst = match correlation {
-            5 => (left.conj(), right),
-            6 => (left.conj(), right.conj()),
-            7 => (left, right),
-            8 => (left, right.conj()),
-            _ => unreachable!("circular correlations"),
-        };
+    let pairs = circular_factors(correlations, first_angle, second_angle);
+    for (dst, pair) in factors.iter_mut().zip(pairs) {
+        *dst = pair;
     }
     for chunk in slice.chunks_exact_mut(ncorr) {
         for (value, &(first, second)) in chunk.iter_mut().zip(factors.iter()) {
@@ -156,24 +170,14 @@ pub(crate) fn apply(
         return apply_slice(data_desc_id, correlations, first_angle, second_angle, slice);
     }
     if correlations.iter().all(|code| matches!(code, 5..=8)) {
-        let mut stack_gains = [Complex32::ONE; 4];
-        let mut heap_gains = Vec::new();
-        let gains: &mut [Complex32] = if ncorr <= stack_gains.len() {
-            &mut stack_gains[..ncorr]
-        } else {
-            heap_gains.resize(ncorr, Complex32::ONE);
-            &mut heap_gains
-        };
-        for (dst, &code) in gains.iter_mut().zip(correlations) {
-            *dst = parallactic_angle_gain(
+        for (corr, &code) in correlations.iter().enumerate() {
+            let gain = parallactic_angle_gain(
                 code,
                 data_desc_id,
                 correlations,
                 first_angle,
                 second_angle,
             )?;
-        }
-        for (corr, &gain) in gains.iter().enumerate() {
             corrected
                 .index_axis_mut(ndarray::Axis(0), corr)
                 .mapv_inplace(|value| value / gain);
@@ -216,19 +220,9 @@ pub(crate) fn corrupt(
     {
         return corrupt_slice(data_desc_id, correlations, first_angle, second_angle, slice);
     }
-    // PJones rounds each feed angle to Float before taking its phasor.
-    // JonesDiag then multiplies the model by the left matrix and the
-    // conjugate right matrix separately, rounding at each antenna.
-    let [left, right] =
-        [first_angle, second_angle].map(|angle| circular_parang_gain(f64::from(angle as f32)));
-    for (index, correlation) in correlations.iter().enumerate() {
-        let (first, second) = match correlation {
-            5 => (left.conj(), right),
-            6 => (left.conj(), right.conj()),
-            7 => (left, right),
-            8 => (left, right.conj()),
-            _ => unreachable!("circular correlations"),
-        };
+    for (index, (first, second)) in
+        circular_factors(correlations, first_angle, second_angle).enumerate()
+    {
         model
             .index_axis_mut(ndarray::Axis(0), index)
             .mapv_inplace(|value| (value * first) * second);

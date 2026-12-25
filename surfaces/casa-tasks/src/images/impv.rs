@@ -2,23 +2,15 @@
 //! `impv` - CASA-style position-velocity images, on the shared task front
 //! end.
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 use casa_contracts::ParameterValue;
 use casa_imageanalysis::{ImpvRequest, PvAmount, impv_with_cancellation};
 use serde::de::DeserializeOwned;
 
-use super::front_end::{
-    image_task_front_end, image_task_success, parse_region_parameter, table_fields_to_record,
-};
+use super::front_end::{image_task_success, parse_region_parameter, table_fields_to_record};
 use super::task_contract::{ImageAnalysisTaskResult, PvTaskAmount};
 
-/// The front end of the `impv` binary.
-pub fn impv_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    image_task_front_end("impv", &["impv"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let request = ImpvRequest {
         imagename: task.input_path("imagename")?,
         outfile: task.path("outfile")?,

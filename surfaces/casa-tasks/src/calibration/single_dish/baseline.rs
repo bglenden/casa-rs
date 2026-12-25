@@ -9,10 +9,10 @@ use casa_contracts::{CasaValue, ParameterValue};
 use casa_ms::MsSelection;
 use casa_mstransform::TransformTaskHistory;
 
-use casa_singledish::preparation::baseline::sinusoid::{FftThreshold, INVALID_WAVE, WaveSelection};
+use casa_numerics::baseline::basis::{FftThreshold, INVALID_WAVE_SPEC, WaveSelection};
 use casa_singledish::{
-    SingleDishBaseline, SingleDishBaselineBasis, SingleDishBaselineDiagnostics,
-    SingleDishBaselineMode, SingleDishLineFinder, SingleDishSession, SingleDishSinusoid,
+    MadLineFinder, SingleDishBaseline, SingleDishBaselineBasis, SingleDishBaselineDiagnostics,
+    SingleDishBaselineMode, SingleDishSession, SingleDishSinusoid,
 };
 
 use super::selector;
@@ -89,7 +89,7 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
                 _ => return Err(unsupported(&family, "blfunc")),
             };
             let line_finder = if maskmode == "auto" {
-                Some(SingleDishLineFinder::new(
+                Some(MadLineFinder::from_params(
                     task.number("thresh")?,
                     task.integer("avg_limit")?,
                     task.integer("minwidth")?,
@@ -197,7 +197,7 @@ fn wave_selection(task: &TaskInvocation<'_>, name: &str) -> Result<WaveSelection
         Some(ParameterValue::String(text)) => WaveSelection::from_task_text(text),
         Some(ParameterValue::Integer(value)) => WaveSelection::explicit([*value]),
         Some(ParameterValue::Array(values)) => wave_list(values),
-        _ => Err(INVALID_WAVE.into()),
+        _ => Err(INVALID_WAVE_SPEC.into()),
     };
     selection.map_err(|message| TaskFailure::validation(message).at(name))
 }
@@ -218,7 +218,7 @@ fn wave_list(values: &[ParameterValue]) -> Result<WaveSelection, String> {
         text.dedup();
         let indexes = text
             .into_iter()
-            .map(|value| value.trim().parse::<i64>().map_err(|_| INVALID_WAVE))
+            .map(|value| value.trim().parse::<i64>().map_err(|_| INVALID_WAVE_SPEC))
             .collect::<Result<Vec<_>, _>>()?;
         return WaveSelection::explicit(indexes);
     }
@@ -231,10 +231,10 @@ fn wave_list(values: &[ParameterValue]) -> Result<WaveSelection, String> {
             ParameterValue::Float(value) if value.is_finite() => (*value, *value as i64),
             ParameterValue::Integer(value) => (*value as f64, *value),
             ParameterValue::Bool(value) => (f64::from(u8::from(*value)), 0),
-            _ => return Err(INVALID_WAVE.into()),
+            _ => return Err(INVALID_WAVE_SPEC.into()),
         };
         if number.1 < 0 {
-            return Err(INVALID_WAVE.into());
+            return Err(INVALID_WAVE_SPEC.into());
         }
         numbers.push(number);
     }

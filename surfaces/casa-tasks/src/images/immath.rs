@@ -3,20 +3,14 @@
 
 use std::path::PathBuf;
 
-use crate::{CasaValue, TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{CasaValue, TaskFailure, TaskInvocation, TaskSuccess};
 use casa_imageanalysis::{ImmathRequest, immath_with_cancellation};
 use casa_images::ImageError;
 
-use super::front_end::{image_task_front_end, image_task_returning};
+use super::front_end::image_task_returning;
 use super::task_contract::ImageAnalysisTaskResult;
 
-/// The front end of the `immath` binary.
-pub fn immath_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    image_task_front_end("immath", &["immath"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let imagename: Vec<PathBuf> = task
         .paths("imagename")?
         .into_iter()

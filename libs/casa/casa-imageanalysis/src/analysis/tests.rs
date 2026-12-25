@@ -347,7 +347,11 @@ fn image_analysis_task_dispatch_roundtrips_real_image_products() {
     let factor = 1.222e6 / 1.579_f64.powi(2) / (29.30 * 29.03);
     let expected = f64::from(subimage_input[[0, 0, 0]]) * factor;
     assert!((f64::from(scaled_data[[0, 0, 0]]) - expected).abs() < 1.0e-3);
-    let put_header = imhead_put(&scaled_path, "bunit", "K").unwrap();
+    let (put_header, write_history) = ImheadEdit::parse("put", "bunit")
+        .unwrap()
+        .apply(&scaled_path, &ImheadValue::String("K".into()))
+        .unwrap();
+    assert!(write_history);
     assert_eq!(put_header.units, "K");
     assert_eq!(PagedImage::<f32>::open(&scaled_path).unwrap().units(), "K");
 

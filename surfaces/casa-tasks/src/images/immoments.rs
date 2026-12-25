@@ -2,21 +2,15 @@
 //! `immoments` - CASA-style spectral moment maps, on the shared task front
 //! end.
 
-use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 use casa_contracts::ParameterValue;
 use casa_imageanalysis::{ImmomentsRequest, MomentAxis, immoments_with_cancellation};
 use casa_images::ImageError;
 
-use super::front_end::{image_task_front_end, image_task_success};
+use super::front_end::image_task_success;
 use super::task_contract::ImageAnalysisTaskResult;
 
-/// The front end of the `immoments` binary.
-pub fn immoments_front_end()
--> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    image_task_front_end("immoments", &["immoments"], run)
-}
-
-pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let axis = match task.value("axis") {
         None => None,
         Some(ParameterValue::Integer(index)) => Some(MomentAxis::Index(*index)),

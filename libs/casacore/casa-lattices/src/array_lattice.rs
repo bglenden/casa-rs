@@ -43,12 +43,10 @@ impl<T: LatticeElement> ArrayLattice<T> {
         Self { data }
     }
 
-    /// Creates an `ArrayLattice` filled with the default value for `T`.
-    ///
-    /// The default value is determined by [`LatticeElement::default_value`].
+    /// Creates an `ArrayLattice` filled with `T::default()`.
     pub fn zeros(shape: Vec<usize>) -> Self {
         Self {
-            data: ArrayD::from_elem(IxDyn(&shape), T::default_value()),
+            data: ArrayD::from_elem(IxDyn(&shape), T::default()),
         }
     }
 
@@ -227,8 +225,9 @@ impl<T: LatticeElement> LatticeMut<T> for ArrayLattice<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use casa_core::PrimitiveType;
     use ndarray::Array;
-    use num_complex::Complex64;
+    use num_complex::{Complex32, Complex64};
 
     #[test]
     fn zeros_shape() {
@@ -368,21 +367,29 @@ mod tests {
         assert_eq!(lat.array(), &data);
     }
 
-    // Test all 12 element types compile and work.
     #[test]
     fn all_element_types() {
-        let _ = ArrayLattice::<bool>::zeros(vec![2]);
-        let _ = ArrayLattice::<u8>::zeros(vec![2]);
-        let _ = ArrayLattice::<i16>::zeros(vec![2]);
-        let _ = ArrayLattice::<u16>::zeros(vec![2]);
-        let _ = ArrayLattice::<i32>::zeros(vec![2]);
-        let _ = ArrayLattice::<u32>::zeros(vec![2]);
-        let _ = ArrayLattice::<i64>::zeros(vec![2]);
-        let _ = ArrayLattice::<f32>::zeros(vec![2]);
-        let _ = ArrayLattice::<f64>::zeros(vec![2]);
-        let _ = ArrayLattice::<num_complex::Complex32>::zeros(vec![2]);
-        let _ = ArrayLattice::<Complex64>::zeros(vec![2]);
-        let _ = ArrayLattice::<String>::zeros(vec![2]);
+        fn check<T: LatticeElement + PartialEq>(expected: T, tag: PrimitiveType) {
+            let lattice = ArrayLattice::<T>::zeros(vec![2]);
+            assert_eq!(T::PRIMITIVE_TYPE, tag);
+            assert_eq!(lattice.shape(), &[2]);
+            for value in lattice.array() {
+                assert_eq!(value, &expected, "{tag:?}");
+            }
+        }
+
+        check(false, PrimitiveType::Bool);
+        check(0u8, PrimitiveType::UInt8);
+        check(0i16, PrimitiveType::Int16);
+        check(0u16, PrimitiveType::UInt16);
+        check(0i32, PrimitiveType::Int32);
+        check(0u32, PrimitiveType::UInt32);
+        check(0i64, PrimitiveType::Int64);
+        check(0.0f32, PrimitiveType::Float32);
+        check(0.0f64, PrimitiveType::Float64);
+        check(Complex32::new(0.0, 0.0), PrimitiveType::Complex32);
+        check(Complex64::new(0.0, 0.0), PrimitiveType::Complex64);
+        check(String::new(), PrimitiveType::String);
     }
 
     #[test]

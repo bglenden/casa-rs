@@ -554,7 +554,7 @@ impl<T: LatticeElement> PagedArray<T> {
 
         let mut table = Table::with_schema_memory(schema);
 
-        let data = ArrayD::from_elem(IxDyn(&shape), T::default_value());
+        let data = ArrayD::from_elem(IxDyn(&shape), T::default());
         let array_value = value_bridge::to_array_value(&data);
         let row = RecordValue::new(vec![RecordField::new(
             COLUMN_NAME,

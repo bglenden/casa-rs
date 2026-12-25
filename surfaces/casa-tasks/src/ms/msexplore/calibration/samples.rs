@@ -3,7 +3,7 @@
 
 use num_complex::Complex64;
 
-use casa_plot_data::MsAverageSpec;
+use casa_plot_data::msexplore::MsAverageSpec;
 
 use super::averaging;
 use super::axis::{Axis, SampleCoordinates, baseline_index};

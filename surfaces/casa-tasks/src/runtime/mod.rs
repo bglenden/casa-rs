@@ -28,8 +28,7 @@ mod unimplemented;
 pub use casa_contracts::CasaValue;
 pub use cli::{TaskCliError, parse_parameter_cli_overrides, read_task_request};
 pub use completion::{
-    RunProductReference, TaskCompletion, TaskCompletionError, TaskOutputValue,
-    decode_task_completion,
+    RunProductReference, TaskCompletion, TaskCompletionError, decode_task_completion,
 };
 pub use diagnostic::{Diagnostic, DiagnosticCode, DiagnosticLevel, SourceLocation};
 pub use front_end::{

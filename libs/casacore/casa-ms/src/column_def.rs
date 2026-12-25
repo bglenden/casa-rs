@@ -66,6 +66,64 @@ pub struct ColumnDef {
     pub comment: &'static str,
 }
 
+impl ColumnDef {
+    pub(crate) const fn scalar(
+        name: &'static str,
+        data_type: PrimitiveType,
+        comment: &'static str,
+    ) -> Self {
+        Self {
+            name,
+            data_type,
+            column_kind: ColumnKind::Scalar,
+            unit: "",
+            measure_type: None,
+            measure_ref: "",
+            comment,
+        }
+    }
+
+    pub(crate) const fn fixed(
+        name: &'static str,
+        data_type: PrimitiveType,
+        shape: &'static [usize],
+        comment: &'static str,
+    ) -> Self {
+        Self {
+            column_kind: ColumnKind::FixedArray { shape },
+            ..Self::scalar(name, data_type, comment)
+        }
+    }
+
+    pub(crate) const fn variable(
+        name: &'static str,
+        data_type: PrimitiveType,
+        ndim: usize,
+        comment: &'static str,
+    ) -> Self {
+        Self {
+            column_kind: ColumnKind::VariableArray { ndim },
+            ..Self::scalar(name, data_type, comment)
+        }
+    }
+
+    pub(crate) const fn with_unit(self, unit: &'static str) -> Self {
+        Self { unit, ..self }
+    }
+
+    pub(crate) const fn with_measure(
+        self,
+        measure_type: Option<MeasureType>,
+        measure_ref: &'static str,
+    ) -> Self {
+        Self {
+            measure_type,
+            measure_ref,
+            ..self
+        }
+    }
+}
+
 /// Compile-time metadata for a table-level keyword.
 ///
 /// Used for the MS main table keywords (subtable references, MS_VERSION, etc.)

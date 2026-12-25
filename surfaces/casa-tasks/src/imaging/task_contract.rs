@@ -5,15 +5,12 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use casa_contracts::{
-    ProviderCliMachineActions, ProviderCliProjection, ProviderProjectionMetadata,
-    ProviderProtocolDescriptor, ProviderSurfaceKind, TaskOperationDescriptor, TaskProviderContract,
-    TaskProviderSchemas, TaskSemanticContract, builtin_surface_bundle, merged_components,
-};
+use crate::provider;
+use casa_contracts::{ProviderProtocolDescriptor, TaskProviderContract};
 use casa_imaging::{
     CleanStop, ImagingOutcome, ImagingRequest, NativeMinorCycleOutcome, NativeMinorCycleStopReason,
 };
-use schemars::{JsonSchema, schema_for};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Stable protocol name advertised by `casars-imager --protocol-info`.
@@ -23,56 +20,16 @@ pub const IMAGER_TASK_PROTOCOL_VERSION: u32 = 13;
 
 /// The imager's protocol descriptor.
 pub fn imager_protocol_descriptor() -> ProviderProtocolDescriptor {
-    ProviderProtocolDescriptor::new(
-        IMAGER_TASK_PROTOCOL_NAME,
-        IMAGER_TASK_PROTOCOL_VERSION,
-        ProviderSurfaceKind::Task,
-        env!("CARGO_PKG_VERSION"),
-    )
+    provider::protocol(IMAGER_TASK_PROTOCOL_NAME, IMAGER_TASK_PROTOCOL_VERSION)
 }
 
 /// The imager's schema bundle in the shared envelope; the catalog's
 /// `tclean` surface defines the request's parameters.
 pub fn imager_task_schema_bundle() -> TaskProviderContract {
-    let request_schema = schema_for!(ImagerTaskRequest);
-    let result_schema = schema_for!(ImagerTaskResult);
-    TaskProviderContract {
-        protocol: imager_protocol_descriptor(),
-        semantic: TaskSemanticContract {
-            request_schema: request_schema.clone(),
-            result_schema: result_schema.clone(),
-            operations: vec![TaskOperationDescriptor {
-                name: "run".to_string(),
-                request_kind: "run".to_string(),
-                result_kind: Some("run".to_string()),
-            }],
-            front_end: None,
-        },
-        components: merged_components([&request_schema, &result_schema]),
-        annotations: serde_json::json!({}),
-        projections: ProviderProjectionMetadata {
-            cli: Some(ProviderCliProjection {
-                machine_actions: ProviderCliMachineActions {
-                    json_schema: Some("--json-schema".to_string()),
-                    protocol_info: Some("--protocol-info".to_string()),
-                    json_run: Some("--json-run <SOURCE>".to_string()),
-                },
-            }),
-            python: None,
-        },
-        parameter_surfaces: vec![
-            builtin_surface_bundle("tclean")
-                .expect("built-in tclean parameter surface must remain valid"),
-            builtin_surface_bundle("sdintimaging")
-                .expect("built-in sdintimaging parameter surface must remain valid"),
-            builtin_surface_bundle("deconvolve")
-                .expect("built-in deconvolve parameter surface must remain valid"),
-        ],
-        domain_schemas: TaskProviderSchemas {
-            request_schema,
-            result_schema,
-        },
-    }
+    provider::one_shot::<ImagerTaskRequest, ImagerTaskResult>(
+        imager_protocol_descriptor(),
+        &["tclean", "sdintimaging", "deconvolve"],
+    )
 }
 
 /// Catalog-named `tclean` parameters as plain JSON: sparse in a request,

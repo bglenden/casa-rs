@@ -12,8 +12,8 @@ use casa_contracts::ParameterValue;
 #[cfg(feature = "imstat-test-hooks")]
 use casa_imageanalysis::imstat_test_hooks::{Checkpoint, observe};
 use casa_imageanalysis::{
-    ImageHeaderSummary, ImageStatisticsSummary, ImheadValue, ImstatOutcome, ImstatPlanesSummary,
-    ImstatRequest, imhead, imhead_add_delete, imhead_extrema, imhead_put, imstat_with_cancellation,
+    ImageHeaderSummary, ImageStatisticsSummary, ImheadEdit, ImheadValue, ImstatOutcome,
+    ImstatPlanesSummary, ImstatRequest, imhead, imhead_extrema, imstat_with_cancellation,
     parse_imstat_algorithm,
 };
 use casa_images::{ImageError, StatisticsAlgorithmKind};
@@ -22,15 +22,18 @@ use super::casa_return::{
     ImheadGetError, imhead_get_value, imhead_list_record, imhead_summary_record,
     imstat_planes_record, imstat_record,
 };
-use super::front_end::image_task_front_end;
 
 /// The front end of the `imexplore` binary (`imhead` and `imstat` surfaces).
 pub fn imexplore_front_end(
     default_logging: bool,
 ) -> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
-    image_task_front_end("imexplore", &["imhead", "imstat"], move |task| {
-        run(task, default_logging)
-    })
+    TaskFrontEnd::new_with_deferred_schema(
+        "imexplore",
+        super::image_analysis_task_schema_bundle(),
+        &super::IMEXPLORE_SURFACES,
+        move |task| run(task, default_logging),
+    )
+    .expect("the image contract contains both imexplore surfaces")
 }
 
 pub(crate) fn run(
@@ -51,6 +54,7 @@ fn run_imhead(
 ) -> Result<TaskSuccess, TaskFailure> {
     let operation_value = task
         .value("hdvalue")
+        .filter(|value| matches!(value, ParameterValue::NumpyScalar { .. }))
         .map(casa_contracts::casa_numpy_scalar_root)
         .transpose()
         .map_err(|error| TaskFailure::validation(error).at("hdvalue"))?;
@@ -139,108 +143,37 @@ fn imhead_mutate(
     let hdkey = task
         .text("hdkey")?
         .ok_or_else(|| TaskFailure::validation("imhead mode put requires hdkey").at("hdkey"))?;
-    let key = hdkey.to_ascii_lowercase();
-    let reference_pixel = mode == "put" && key.starts_with("crpix");
-    let axis_name = mode == "put" && key.starts_with("ctype");
-    let axis_unit = mode == "put" && key.starts_with("cunit");
-    let rest_frequency = (mode == "put" || mode == "add") && key == "restfreq";
-    let observation_date = mode == "put" && ["date-obs", "epoch"].contains(&key.as_str());
-    let spectral_reference = mode == "put" && key == "reffreqtype";
-    let direction_reference = mode == "put" && key == "equinox";
-    let projection = mode == "put" && key == "projection";
-    let remove_masks = mode == "del" && hdkey == "masks";
-    let beam_key =
-        ["beammajor", "beamminor", "beampa", "bmaj", "bmin", "bpa"].contains(&key.as_str());
-    let axis_quantity = mode == "put" && (key.starts_with("cdelt") || key.starts_with("crval"));
-    if !["bunit", "object", "observer", "telescope"].contains(&key.as_str())
-        && !(mode == "put" && key == "imtype")
-        && !reference_pixel
-        && !axis_name
-        && !axis_unit
-        && !rest_frequency
-        && !observation_date
-        && !spectral_reference
-        && !direction_reference
-        && !projection
-        && !remove_masks
-        && !beam_key
-        && !axis_quantity
-        && !casa_imageanalysis::analysis::imhead_is_custom_key(&hdkey)
-    {
-        return Err(TaskFailure::validation(format!(
+    let edit = ImheadEdit::parse(mode, &hdkey).ok_or_else(|| {
+        TaskFailure::validation(format!(
             "imhead {mode} of hdkey {hdkey:?} is not implemented by casa-rs yet (#977)"
         ))
-        .at("hdkey"));
-    }
-    // CASA's default '' is a value here: it clears the key, as
-    // `hdkey='bunit', hdvalue=''` clears the brightness unit.
-    let hdvalue = task
-        .value("hdvalue")
-        .cloned()
-        .unwrap_or_else(|| ParameterValue::String(String::new()));
-    let value = operation_value.unwrap_or(&hdvalue);
-    let is_custom = casa_imageanalysis::analysis::imhead_is_custom_key(&hdkey);
-    let domain_value = if mode == "del" {
-        ImheadValue::Unsupported
-    } else {
-        to_imhead_value(value, is_custom).map_err(|error| image_error("imhead", path, error))?
+        .at("hdkey")
+    })?;
+    // CASA's default empty string is a value: it clears fields such as bunit.
+    let empty = ParameterValue::String(String::new());
+    let hdvalue = task.value("hdvalue").unwrap_or(&empty);
+    let value = operation_value.unwrap_or(hdvalue);
+    let domain_value = match (mode, hdkey.as_str(), value) {
+        ("del", "masks", ParameterValue::String(name)) => ImheadValue::String(name.clone()),
+        ("del", "masks", other) => ImheadValue::String(history_value(other)),
+        ("del", _, _) => ImheadValue::String(String::new()),
+        _ => to_imhead_value(value, edit.is_custom())
+            .map_err(|error| image_error("imhead", path, error))?,
     };
-    let mut write_task_history = true;
-    let summary = if beam_key {
-        casa_imageanalysis::analysis::imhead_change_beam(path, mode, &hdkey, &domain_value).map(
-            |(summary, write_history)| {
-                write_task_history = write_history;
-                summary
-            },
-        )
-    } else if reference_pixel {
-        casa_imageanalysis::analysis::imhead_put_reference_pixel(path, &hdkey, &domain_value)
-    } else if axis_name {
-        casa_imageanalysis::analysis::imhead_put_axis_name(path, &hdkey, &domain_value)
-    } else if axis_unit {
-        casa_imageanalysis::analysis::imhead_put_axis_unit(path, &hdkey, &domain_value)
-    } else if rest_frequency {
-        if mode == "add" {
-            casa_imageanalysis::analysis::imhead_add_rest_frequency(path, &domain_value)
-        } else {
-            casa_imageanalysis::analysis::imhead_put_rest_frequency(path, &domain_value)
-        }
-    } else if observation_date {
-        casa_imageanalysis::analysis::imhead_put_observation_date(path, &hdkey, &domain_value)
-    } else if spectral_reference {
-        casa_imageanalysis::analysis::imhead_put_spectral_reference(path, &hdkey, &domain_value)
-    } else if direction_reference {
-        casa_imageanalysis::analysis::imhead_put_direction_reference(path, &hdkey, &domain_value)
-    } else if projection {
-        casa_imageanalysis::analysis::imhead_put_projection(path, &hdkey, &domain_value)
-    } else if axis_quantity {
-        casa_imageanalysis::analysis::imhead_put_axis_quantity(path, &hdkey, &domain_value)
-    } else if is_custom {
-        casa_imageanalysis::analysis::imhead_custom_value_change(path, mode, &hdkey, &domain_value)
-    } else if mode == "del" {
-        let name = match (remove_masks, value) {
-            (true, ParameterValue::String(name)) => name.clone(),
-            (true, value) => history_value(value),
-            (false, _) => String::new(),
-        };
-        imhead_add_delete(path, mode, &hdkey, &name)
-    } else if let ParameterValue::String(value) = value {
-        if mode == "put" {
-            imhead_put(path, &hdkey, value)
-        } else {
-            imhead_add_delete(path, mode, &hdkey, value)
-        }
-    } else {
-        return Err(TaskFailure::execution(format!(
-            "{hdkey} value must be a string"
-        )));
-    }
-    .map_err(|error| image_error("imhead", path, error))?;
+    let (summary, write_task_history) =
+        edit.apply(path, &domain_value)
+            .map_err(|error| match error {
+                ImageError::TaskArgumentType { message, .. } => TaskFailure::execution(message),
+                error => image_error("imhead", path, error),
+            })?;
     let verbose = if task.flag("verbose")? {
         "True"
     } else {
         "False"
     };
+    if !write_task_history {
+        return Ok(summary);
+    }
     let given_path = task
         .session()
         .given("imagename")
@@ -256,12 +189,10 @@ fn imhead_mutate(
             history_string(imagename),
             history_string(mode),
             history_string(&hdkey),
-            history_value(&hdvalue)
+            history_value(hdvalue)
         ),
     ];
-    if write_task_history
-        && let Err(error) = casa_images::add_image_history(path, "imhead", &history)
-    {
+    if let Err(error) = casa_images::add_image_history(path, "imhead", &history) {
         tracing::warn!("imhead could not write task history: {error}");
     }
     Ok(summary)
@@ -353,14 +284,7 @@ fn history_string(value: &str) -> String {
 fn history_value(value: &ParameterValue) -> String {
     match value {
         ParameterValue::String(value) => history_string(value),
-        ParameterValue::Bool(value) => if *value { "True" } else { "False" }.to_string(),
-        ParameterValue::Integer(value) => value.to_string(),
-        ParameterValue::Float(value) => casa_contracts::python_float(*value),
-        ParameterValue::Complex(_)
-        | ParameterValue::EmptyArray { .. }
-        | ParameterValue::ScalarArray(_)
-        | ParameterValue::NumpyScalar { .. } => casa_contracts::python_repr(value),
-        ParameterValue::Array(_) | ParameterValue::Table(_) => casa_contracts::python_repr(value),
+        _ => casa_contracts::python_repr(value),
     }
 }
 

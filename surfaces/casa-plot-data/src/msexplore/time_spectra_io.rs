@@ -191,6 +191,7 @@ pub(super) fn read_block_uvw_into(
 }
 
 /// Summary and binary payload descriptor for one finalized streamed series.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct SeriesStats {
     pub(super) label: String,
     pub(super) color_group: String,
@@ -370,16 +371,6 @@ impl PagedSeriesStore {
         Self(PagedPanelSeriesStore::with_mem_limit(mem_limit_bytes))
     }
 
-    #[cfg(test)]
-    fn resident_bytes(&self) -> usize {
-        self.0.resident_bytes()
-    }
-
-    #[cfg(test)]
-    fn total_tail_capacity_bytes(&self) -> usize {
-        self.0.total_tail_capacity_bytes()
-    }
-
     pub(super) fn push(
         &mut self,
         key: &str,
@@ -454,16 +445,6 @@ impl<P: Ord + Copy> PagedPanelSeriesStore<P> {
         self.tail_capacity_bytes
             .saturating_add(self.pool.bytes)
             .saturating_add(self.descriptor_bytes)
-    }
-
-    #[cfg(test)]
-    fn total_tail_capacity_bytes(&self) -> usize {
-        self.panels
-            .values()
-            .flat_map(|series| series.values())
-            .map(|entry| entry.tail.capacity())
-            .sum::<usize>()
-            .saturating_add(self.pool.bytes)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1029,6 +1010,80 @@ pub(super) fn push_direct_derived_identity_row(
 mod tests {
     use super::*;
 
+    fn assert_capacity<P: Ord + Copy>(store: &PagedPanelSeriesStore<P>) -> usize {
+        let mut tails = 0;
+        let mut pages = 0;
+        for entry in store.panels.values().flat_map(|series| series.values()) {
+            if entry.tail.is_empty() {
+                assert_eq!(entry.tail.capacity(), 0, "retained empty tail");
+            }
+            tails += entry.tail.capacity();
+            pages += entry.spilled_pages.capacity() * size_of::<(u64, usize)>();
+        }
+        let pool = store.pool.buffers.iter().map(Vec::capacity).sum::<usize>();
+        assert_eq!(store.tail_capacity_bytes, tails);
+        assert_eq!(store.pool.bytes, pool);
+        assert_eq!(store.descriptor_bytes, pages);
+        assert_eq!(store.resident_bytes(), tails + pool + pages);
+        tails + pool
+    }
+
+    fn finish<T>(write: impl FnOnce(&mut PlotPayloadWriter) -> Result<T, String>) -> (T, Vec<u8>) {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut writer = PlotPayloadWriter::open(file.path()).unwrap();
+        let stats = write(&mut writer).unwrap();
+        writer.finish().unwrap();
+        (stats, std::fs::read(file.path()).unwrap())
+    }
+
+    fn assert_output<T: std::fmt::Debug + PartialEq>(
+        spilled: impl FnOnce(&mut PlotPayloadWriter) -> Result<T, String>,
+        unspilled: impl FnOnce(&mut PlotPayloadWriter) -> Result<T, String>,
+    ) -> (T, Vec<u8>) {
+        let (stats, bytes) = finish(spilled);
+        let (reference, reference_bytes) = finish(unspilled);
+        assert_eq!(stats, reference);
+        assert!(bytes == reference_bytes, "spilling changed payload bytes");
+        (stats, bytes)
+    }
+
+    fn assert_point_layers<'a>(
+        series: impl IntoIterator<Item = &'a SeriesStats>,
+        bytes: &[u8],
+        expected_points: usize,
+    ) {
+        assert_eq!(bytes.len(), 16 * expected_points);
+        let mut start = 0;
+        for stats in series {
+            let PlotLayerData::Points { x, y } = &stats.layer else {
+                panic!("expected paired coordinates");
+            };
+            for (view, offset) in [(x, start), (y, start + 8)] {
+                assert_eq!(view.offset_bytes, offset);
+                assert_eq!(view.dtype, PlotArrayDtype::F64Le);
+                assert_eq!(view.shape, [stats.points as u64]);
+                assert_eq!(view.strides_bytes, [16]);
+            }
+            start += 16 * stats.points as u64;
+        }
+        assert_eq!(start, bytes.len() as u64);
+    }
+
+    #[test]
+    fn spill_moves_tail_capacity_to_the_pool_until_reused() {
+        let mut store = PagedSeriesStore::with_mem_limit(64 * 1024);
+        for i in 0..256 {
+            store.push("a", "a", "a", i as f64, i as f64, 0.0).unwrap();
+        }
+        let before = assert_capacity(&store.0);
+        store.0.spill_tails().unwrap();
+        assert!(!store.0.pool.buffers.is_empty());
+        assert_eq!(assert_capacity(&store.0), before);
+        store.push("b", "b", "b", 1.0, 1.0, 0.0).unwrap();
+        assert!(store.0.pool.buffers.is_empty());
+        assert_eq!(assert_capacity(&store.0), before);
+    }
+
     #[test]
     fn rotating_panels_with_spills_keep_capacity_bounded_and_match_no_spill() {
         let mem_limit = 64 * 1024;
@@ -1054,76 +1109,20 @@ mod tests {
                 unspilled
                     .push(panel, key, key, key, x_raw, x_scaled, y)
                     .expect("unspilled push");
-                let cap = spilled.total_tail_capacity_bytes();
-                assert_eq!(
-                    cap,
-                    spilled.tail_capacity_bytes + spilled.pool.bytes,
-                    "incremental tail capacity tracking must be exact"
-                );
-                peak_tail_cap = peak_tail_cap.max(cap);
+                peak_tail_cap = peak_tail_cap.max(assert_capacity(&spilled));
             }
         }
-
-        // Confirm spills happened, page descriptors are accounted for in resident_bytes,
-        // and total retained tail + pool capacity stayed tightly bounded near mem_limit.
-        assert!(spilled.spill.is_some(), "expected spills to occur");
-        assert!(
-            spilled.descriptor_bytes > 0,
-            "page descriptors must be tracked"
+        assert!(spilled.spill.is_some());
+        assert!(spilled.descriptor_bytes > 0);
+        assert!(peak_tail_cap <= mem_limit * 2, "peak={peak_tail_cap}");
+        let (panels, bytes) = assert_output(
+            |writer| spilled.finish_into(writer, true),
+            |writer| unspilled.finish_into(writer, true),
         );
-        assert_eq!(
-            spilled.resident_bytes(),
-            spilled.total_tail_capacity_bytes() + spilled.descriptor_bytes
-        );
-        assert!(
-            peak_tail_cap <= mem_limit * 2,
-            "peak tail capacity {peak_tail_cap} leaked far above budget {mem_limit}"
-        );
-        // Empty spilled panels must retain 0 tail capacity.
-        let empty_retained: usize = spilled
-            .panels
-            .values()
-            .flat_map(|s| s.values())
-            .filter(|e| e.tail.is_empty())
-            .map(|e| e.tail.capacity())
-            .sum();
-        assert_eq!(
-            empty_retained, 0,
-            "empty spilled panels must drop tail buffers"
-        );
-
-        // Compare emitted payload bytes, bounds, point counts, and layer views identically.
-        let file_spilled = tempfile::NamedTempFile::new().expect("temp spilled");
-        let file_unspilled = tempfile::NamedTempFile::new().expect("temp unspilled");
-        let stats_spilled = {
-            let mut w = PlotPayloadWriter::open(file_spilled.path()).expect("writer spilled");
-            let stats = spilled.finish_into(&mut w, true).expect("finish spilled");
-            w.finish().expect("flush spilled");
-            stats
-        };
-        let stats_unspilled = {
-            let mut w = PlotPayloadWriter::open(file_unspilled.path()).expect("writer unspilled");
-            let stats = unspilled
-                .finish_into(&mut w, true)
-                .expect("finish unspilled");
-            w.finish().expect("flush unspilled");
-            stats
-        };
-        assert_eq!(stats_spilled.len(), stats_unspilled.len());
-        for ((p1, s1), (p2, s2)) in stats_spilled.iter().zip(stats_unspilled.iter()) {
-            assert_eq!(p1, p2);
-            assert_eq!(s1.len(), s2.len());
-            for (a, b) in s1.iter().zip(s2.iter()) {
-                assert_eq!(a.label, b.label);
-                assert_eq!(a.color_group, b.color_group);
-                assert_eq!(a.points, b.points);
-                assert_eq!(a.bounds, b.bounds);
-            }
-        }
-        assert_eq!(
-            std::fs::read(file_spilled.path()).expect("read spilled"),
-            std::fs::read(file_unspilled.path()).expect("read unspilled"),
-            "spilled coordinate payload bytes must match no-spill run bit-for-bit"
+        assert_point_layers(
+            panels.values().flatten(),
+            &bytes,
+            2 * num_panels * points_per_panel,
         );
     }
 
@@ -1133,52 +1132,25 @@ mod tests {
         let mut spilled = PagedSeriesStore::with_mem_limit(mem_limit);
         let mut unspilled = PagedSeriesStore::with_mem_limit(usize::MAX);
         let mut peak_tail_cap = 0usize;
-        for s in 0..400usize {
+        let (series, points) = (400usize, 200usize);
+        for s in 0..series {
             let key = format!("series-{s:04}");
-            for pt in 0..200usize {
-                let x = (s * 200 + pt) as f64;
+            for pt in 0..points {
+                let x = (s * points + pt) as f64;
                 let y = (pt as f64).sin();
                 spilled.push(&key, &key, &key, x, x, y).unwrap();
                 unspilled.push(&key, &key, &key, x, x, y).unwrap();
-                peak_tail_cap = peak_tail_cap.max(spilled.total_tail_capacity_bytes());
+                peak_tail_cap = peak_tail_cap.max(assert_capacity(&spilled.0));
             }
         }
         assert!(spilled.0.spill.is_some());
         assert!(spilled.0.descriptor_bytes > 0);
-        assert_eq!(
-            spilled.resident_bytes(),
-            spilled.total_tail_capacity_bytes() + spilled.0.descriptor_bytes
-        );
         assert!(peak_tail_cap <= mem_limit * 2, "peak={peak_tail_cap}");
-        let empty_retained: usize = spilled
-            .0
-            .panels
-            .values()
-            .flat_map(|s| s.values())
-            .filter(|e| e.tail.is_empty())
-            .map(|e| e.tail.capacity())
-            .sum();
-        assert_eq!(empty_retained, 0);
-
-        let f1 = tempfile::NamedTempFile::new().unwrap();
-        let f2 = tempfile::NamedTempFile::new().unwrap();
-        {
-            let mut w1 = PlotPayloadWriter::open(f1.path()).unwrap();
-            let mut w2 = PlotPayloadWriter::open(f2.path()).unwrap();
-            let r1 = spilled.finish_into(&mut w1, false).unwrap();
-            let r2 = unspilled.finish_into(&mut w2, false).unwrap();
-            w1.finish().unwrap();
-            w2.finish().unwrap();
-            assert_eq!(r1.len(), r2.len());
-            for (a, b) in r1.iter().zip(r2.iter()) {
-                assert_eq!(a.points, b.points);
-                assert_eq!(a.bounds, b.bounds);
-            }
-        }
-        assert_eq!(
-            std::fs::read(f1.path()).unwrap(),
-            std::fs::read(f2.path()).unwrap()
+        let (stats, bytes) = assert_output(
+            |writer| spilled.finish_into(writer, false),
+            |writer| unspilled.finish_into(writer, false),
         );
+        assert_point_layers(&stats, &bytes, series * points);
     }
 
     #[test]
@@ -1188,7 +1160,8 @@ mod tests {
         let mut unspilled = PagedSeriesStore::with_mem_limit(usize::MAX);
 
         // Mix normal buffered chunks and an oversized chunk (> mem_limit) across series.
-        for (idx, chunk_points) in [120usize, 700, 90, 640, 150].into_iter().enumerate() {
+        let chunks = [120usize, 700, 90, 640, 150];
+        for (idx, chunk_points) in chunks.into_iter().enumerate() {
             let key = if idx % 2 == 0 { "s0" } else { "s1" };
             let mut bytes = Vec::with_capacity(chunk_points * PAIR_BYTES);
             let mut bounds = None;
@@ -1205,33 +1178,21 @@ mod tests {
             unspilled
                 .push_bytes_with_bounds(key, key, key, &bytes, bounds, chunk_points)
                 .unwrap();
+            assert_capacity(&spilled.0);
         }
         assert!(spilled.0.spill.is_some());
         assert!(spilled.0.descriptor_bytes > 0);
-
-        let f1 = tempfile::NamedTempFile::new().unwrap();
-        let f2 = tempfile::NamedTempFile::new().unwrap();
-        let r1 = {
-            let mut w1 = PlotPayloadWriter::open(f1.path()).unwrap();
-            let stats = spilled.finish_into(&mut w1, true).unwrap();
-            w1.finish().unwrap();
-            stats
-        };
-        let r2 = {
-            let mut w2 = PlotPayloadWriter::open(f2.path()).unwrap();
-            let stats = unspilled.finish_into(&mut w2, true).unwrap();
-            w2.finish().unwrap();
-            stats
-        };
-        assert_eq!(r1.len(), r2.len());
-        for (a, b) in r1.iter().zip(r2.iter()) {
-            assert_eq!(a.label, b.label);
-            assert_eq!(a.points, b.points);
-            assert_eq!(a.bounds, b.bounds);
-        }
-        assert_eq!(
-            std::fs::read(f1.path()).unwrap(),
-            std::fs::read(f2.path()).unwrap()
+        let (stats, bytes) = assert_output(
+            |writer| spilled.finish_into(writer, true),
+            |writer| unspilled.finish_into(writer, true),
         );
+        assert_point_layers(&stats, &bytes, 2 * chunks.iter().sum::<usize>());
+        // Series s0 holds the even chunks, followed by their conjugates.
+        let s0 = chunks.iter().step_by(2).sum::<usize>();
+        let (pairs, _) = bytes.as_chunks::<16>();
+        for (index, x, y) in [(1, 0.5_f64, 0.25_f64), (s0 + 1, -0.5, -0.25)] {
+            assert_eq!(pairs[index][..8], x.to_le_bytes());
+            assert_eq!(pairs[index][8..], y.to_le_bytes());
+        }
     }
 }

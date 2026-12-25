@@ -2,7 +2,7 @@
 #include "casacore_cpp_common.h"
 #include <casacore/tables/DataMan/StandardStMan.h>
 
-using casacore_shim::make_error;
+using casacore_shim::run_fixture;
 
 namespace {
 
@@ -348,34 +348,22 @@ void verify_ssm_empty_table_impl(const std::string& path) {
 extern "C" {
 
 int32_t cpp_table_write_ssm_scalar_primitives(const char* path, char** out_error) {
-    try { write_ssm_scalar_primitives_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_ssm_scalar_primitives_impl);
 }
 int32_t cpp_table_verify_ssm_scalar_primitives(const char* path, char** out_error) {
-    try { verify_ssm_scalar_primitives_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_ssm_scalar_primitives_impl);
 }
 int32_t cpp_table_write_ssm_fixed_array(const char* path, char** out_error) {
-    try { write_ssm_fixed_array_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_ssm_fixed_array_impl);
 }
 int32_t cpp_table_verify_ssm_fixed_array(const char* path, char** out_error) {
-    try { verify_ssm_fixed_array_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_ssm_fixed_array_impl);
 }
 int32_t cpp_table_write_ssm_keywords(const char* path, char** out_error) {
-    try { write_ssm_keywords_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_ssm_keywords_impl);
 }
 int32_t cpp_table_verify_ssm_keywords(const char* path, char** out_error) {
-    try { verify_ssm_keywords_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_ssm_keywords_impl);
 }
 
 // ===== AllNumericScalars: 3 rows × 6 cols (uChar, Short, uShort, uInt, Float, Int64) =====
@@ -618,75 +606,47 @@ void verify_ssm_typed_arrays_impl(const std::string& path) {
 }
 
 int32_t cpp_table_write_ssm_all_numeric_scalars(const char* path, char** out_error) {
-    try { write_ssm_all_numeric_scalars_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_ssm_all_numeric_scalars_impl);
 }
 int32_t cpp_table_verify_ssm_all_numeric_scalars(const char* path, char** out_error) {
-    try { verify_ssm_all_numeric_scalars_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_ssm_all_numeric_scalars_impl);
 }
 int32_t cpp_table_write_ssm_complex_scalars(const char* path, char** out_error) {
-    try { write_ssm_complex_scalars_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_ssm_complex_scalars_impl);
 }
 int32_t cpp_table_verify_ssm_complex_scalars(const char* path, char** out_error) {
-    try { verify_ssm_complex_scalars_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_ssm_complex_scalars_impl);
 }
 int32_t cpp_table_write_ssm_typed_arrays(const char* path, char** out_error) {
-    try { write_ssm_typed_arrays_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_ssm_typed_arrays_impl);
 }
 int32_t cpp_table_verify_ssm_typed_arrays(const char* path, char** out_error) {
-    try { verify_ssm_typed_arrays_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_ssm_typed_arrays_impl);
 }
 
 int32_t cpp_table_write_ssm_unsigned_arrays(const char* path, char** out_error) {
-    try { write_ssm_unsigned_arrays_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_ssm_unsigned_arrays_impl);
 }
 int32_t cpp_table_verify_ssm_unsigned_arrays(const char* path, char** out_error) {
-    try { verify_ssm_unsigned_arrays_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_ssm_unsigned_arrays_impl);
 }
 int32_t cpp_table_write_ssm_string_array(const char* path, char** out_error) {
-    try { write_ssm_string_array_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_ssm_string_array_impl);
 }
 int32_t cpp_table_verify_ssm_string_array(const char* path, char** out_error) {
-    try { verify_ssm_string_array_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_ssm_string_array_impl);
 }
 int32_t cpp_table_write_ssm_complex64_2d_array(const char* path, char** out_error) {
-    try { write_ssm_complex64_2d_array_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_ssm_complex64_2d_array_impl);
 }
 int32_t cpp_table_verify_ssm_complex64_2d_array(const char* path, char** out_error) {
-    try { verify_ssm_complex64_2d_array_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_ssm_complex64_2d_array_impl);
 }
 int32_t cpp_table_write_ssm_empty_table(const char* path, char** out_error) {
-    try { write_ssm_empty_table_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, write_ssm_empty_table_impl);
 }
 int32_t cpp_table_verify_ssm_empty_table(const char* path, char** out_error) {
-    try { verify_ssm_empty_table_impl(path); return 0;
-    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
-    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+    return run_fixture(path, out_error, verify_ssm_empty_table_impl);
 }
 
 } // extern "C"

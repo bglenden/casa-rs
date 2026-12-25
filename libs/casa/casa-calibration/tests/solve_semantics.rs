@@ -11,16 +11,15 @@
 
 use crate::common;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use crate::solve_support::{
+    apply_cal_only, bandpass_cluster, bandpass_request, phase_gain_request, prior_row,
+    run_bandpass_solve, run_gain_solve,
+};
 use casa_calibration::{
-    apply::{ApplyCalibrationTableSpec, ApplyMode, ApplyPlanRequest, execute_apply_from_path},
-    bandpass::{BandpassSolveCombine, BandpassSolveReport, BandpassSolveRequest, BandpassType},
-    solve::{
-        CalibrationDataset, CalibrationError, CalibrationSolveRequest, CalibrationSolveResult,
-        GainSolveCombine, GainSolveInterval, GainSolveMode, GainSolveModelSource, GainSolveReport,
-        GainSolveRequest, GainType, RefAntSelector, solve_calibration,
-    },
+    apply::ApplyCalibrationTableSpec,
+    solve::{GainSolveInterval, GainSolveMode, GainSolveRequest, GainType},
 };
 use casa_core::{ArrayValue, Complex32, ScalarValue, Value};
 use casa_ms::MeasurementSet;
@@ -37,88 +36,6 @@ use tempfile::TempDir;
 /// baselines 0-1, 0-2, 1-2.
 const BASELINES: [(i32, i32); 3] = [(0, 1), (0, 2), (1, 2)];
 
-fn run_gain_solve(
-    path: &Path,
-    request: &GainSolveRequest,
-) -> Result<GainSolveReport, CalibrationError> {
-    match solve_calibration(
-        CalibrationDataset::path(path),
-        CalibrationSolveRequest::Gain(request.clone()),
-    )? {
-        CalibrationSolveResult::Gain(report) => Ok(report),
-        CalibrationSolveResult::Bandpass(_) | CalibrationSolveResult::LegacyEp { .. } => {
-            unreachable!("gain request result")
-        }
-    }
-}
-
-fn run_bandpass_solve(
-    path: &Path,
-    request: &BandpassSolveRequest,
-) -> Result<BandpassSolveReport, CalibrationError> {
-    match solve_calibration(
-        CalibrationDataset::path(path),
-        CalibrationSolveRequest::Bandpass(request.clone()),
-    )? {
-        CalibrationSolveResult::Bandpass(report) => Ok(report),
-        CalibrationSolveResult::Gain(_) | CalibrationSolveResult::LegacyEp { .. } => {
-            unreachable!("bandpass request result")
-        }
-    }
-}
-
-fn gain_request(
-    output_table: PathBuf,
-    gain_type: GainType,
-    solve_mode: GainSolveMode,
-    solve_interval: GainSolveInterval,
-) -> GainSolveRequest {
-    GainSolveRequest {
-        selection: MsSelection::new(),
-        output_table,
-        gain_type,
-        solve_mode,
-        solve_interval,
-        combine: GainSolveCombine::default(),
-        refant: RefAntSelector::AntennaId(0),
-        prior_calibration_tables: Vec::new(),
-        parang: false,
-        model_source: GainSolveModelSource::PointSource,
-        normalize_average_amplitude: false,
-        preaverage_seconds: 0.0,
-        correlation_dependent_flags: false,
-        normalization_type: Default::default(),
-        robustness: Default::default(),
-        min_snr: 0.0,
-        min_baselines_per_antenna: 0,
-        smodel: [1.0, 0.0, 0.0, 0.0],
-    }
-}
-
-fn bandpass_request(
-    output_table: PathBuf,
-    prior_calibration_tables: Vec<ApplyCalibrationTableSpec>,
-) -> BandpassSolveRequest {
-    BandpassSolveRequest {
-        model_source: Default::default(),
-        solve_interval: Default::default(),
-        frequency_interval: None,
-        correlation_dependent_flags: false,
-        selection: MsSelection::new().field(&[0]).spw(&[0]),
-        output_table,
-        refant: RefAntSelector::AntennaId(0),
-        prior_calibration_tables,
-        parang: false,
-        combine: BandpassSolveCombine::default(),
-        band_type: BandpassType::B,
-        normalize_average_amplitude: false,
-        amplitude_degree: 3,
-        phase_degree: 3,
-        smodel: [1.0, 0.0, 0.0, 0.0],
-        cuts: None,
-    }
-}
-
 /// A prior gain table pre-applied the way CASA's gaincal and bandpass tasks
 /// pre-apply `gaintable`, with `calwt=True`.
 fn calwt_prior(path: &Path, rows: &[SyntheticGainSolutionRow]) -> ApplyCalibrationTableSpec {
@@ -128,24 +45,9 @@ fn calwt_prior(path: &Path, rows: &[SyntheticGainSolutionRow]) -> ApplyCalibrati
     spec
 }
 
-fn prior_row(
-    time_seconds: f64,
-    antenna_id: i32,
-    gains: [Complex32; 2],
-) -> SyntheticGainSolutionRow {
-    SyntheticGainSolutionRow {
-        time_seconds,
-        field_id: 0,
-        spectral_window_id: 0,
-        antenna_id,
-        gains: gains.to_vec(),
-        flags: vec![false, false],
-    }
-}
-
 fn unit_prior_rows(time_seconds: f64) -> Vec<SyntheticGainSolutionRow> {
     (0..3)
-        .map(|antenna_id| prior_row(time_seconds, antenna_id, [Complex32::new(1.0, 0.0); 2]))
+        .map(|antenna_id| prior_row(time_seconds, 0, antenna_id, [Complex32::new(1.0, 0.0); 2]))
         .collect()
 }
 
@@ -170,22 +72,11 @@ struct CalRow {
     flags: Vec<bool>,
 }
 
-fn read_cal_rows(path: &Path) -> Vec<CalRow> {
+fn read_cal_rows(path: &Path, shape: [usize; 2]) -> Vec<CalRow> {
     let table = Table::open(TableOptions::new(path)).expect("open caltable");
-    let scalar = |row, column| {
-        table
-            .cell_accessor(row, column)
-            .and_then(|cell| cell.scalar())
-            .expect("caltable scalar cell")
-            .clone()
-    };
-    let array = |row, column| {
-        table
-            .cell_accessor(row, column)
-            .and_then(|cell| cell.array())
-            .expect("caltable array cell")
-            .clone()
-    };
+    let rows = table.row_accessor();
+    let scalar = |row, column| rows.scalar_cell(row, column).expect("caltable scalar cell");
+    let array = |row, column| rows.array_cell(row, column).expect("caltable array cell");
     (0..table.row_count())
         .map(|row| {
             let (ScalarValue::Float64(time), ScalarValue::Float64(interval)) =
@@ -203,16 +94,27 @@ fn read_cal_rows(path: &Path) -> Vec<CalRow> {
             else {
                 panic!("CPARAM is Complex32 and FLAG is Bool");
             };
+            assert_eq!(gains.shape(), shape, "CPARAM row {row}");
+            assert_eq!(flags.shape(), shape, "FLAG row {row}");
             CalRow {
-                time,
-                interval,
-                antenna,
-                refant,
+                time: *time,
+                interval: *interval,
+                antenna: *antenna,
+                refant: *refant,
                 gains: gains.iter().copied().collect(),
                 flags: flags.iter().copied().collect(),
             }
         })
         .collect()
+}
+
+fn read_single_interval(path: &Path, shape: [usize; 2]) -> [CalRow; 3] {
+    let mut rows: [CalRow; 3] = read_cal_rows(path, shape)
+        .try_into()
+        .expect("three antennas");
+    rows.sort_by_key(|row| row.antenna);
+    assert_eq!(rows.each_ref().map(|row| row.antenna), [0, 1, 2]);
+    rows
 }
 
 fn solution_times(rows: &[CalRow]) -> Vec<f64> {
@@ -271,19 +173,6 @@ fn assert_gain_close(actual: Complex32, expected: Complex32, what: &str) {
     );
 }
 
-fn apply(ms_path: &Path, calibration_tables: Vec<ApplyCalibrationTableSpec>) {
-    execute_apply_from_path(
-        ms_path,
-        &ApplyPlanRequest {
-            selection: MsSelection::new(),
-            apply_mode: ApplyMode::CalOnly,
-            parang: false,
-            calibration_tables,
-        },
-    )
-    .expect("apply solved tables");
-}
-
 // ---------------------------------------------------------------------------
 // Which intervals a solve keeps (#903)
 
@@ -296,17 +185,15 @@ fn an_interval_with_no_unflagged_data_is_omitted_rather_than_given_a_unit_refant
 
     let report = run_gain_solve(
         &ms_path,
-        &gain_request(
-            caltable.clone(),
-            GainType::G,
-            GainSolveMode::Phase,
-            GainSolveInterval::Integration,
-        ),
+        &GainSolveRequest {
+            solve_interval: GainSolveInterval::Integration,
+            ..phase_gain_request(caltable.clone())
+        },
     )
     .expect("solve the two integrations that have data");
 
     assert_eq!(report.solution_row_count, 6);
-    let rows = read_cal_rows(&caltable);
+    let rows = read_cal_rows(&caltable, [2, 1]);
     assert_eq!(solution_times(&rows), vec![100.0, 102.0]);
     assert!(rows.iter().all(|row| row.flags.iter().all(|flag| !flag)));
 }
@@ -321,18 +208,16 @@ fn an_interval_whose_antennas_cascade_below_minblperant_is_omitted() {
     let ms_path = common::create_gain_solve_fixture_ms(dir.path(), SyntheticGainFixtureKind::G);
     set_main_cells(&ms_path, "FLAG", &[5], |_| flag_cells(true));
     let caltable = dir.path().join("minblperant.gcal");
-    let mut request = gain_request(
-        caltable.clone(),
-        GainType::G,
-        GainSolveMode::Phase,
-        GainSolveInterval::Integration,
-    );
+    let mut request = GainSolveRequest {
+        solve_interval: GainSolveInterval::Integration,
+        ..phase_gain_request(caltable.clone())
+    };
     request.min_baselines_per_antenna = 2;
 
     let report = run_gain_solve(&ms_path, &request).expect("solve the boundary integrations");
 
     assert_eq!(report.solution_row_count, 6);
-    let rows = read_cal_rows(&caltable);
+    let rows = read_cal_rows(&caltable, [2, 1]);
     assert_eq!(solution_times(&rows), vec![100.0, 102.0]);
     assert!(rows.iter().all(|row| row.flags.iter().all(|flag| !flag)));
 }
@@ -348,27 +233,16 @@ fn an_antenna_whose_prior_solution_is_flagged_is_flagged_inside_a_kept_interval(
     prior_rows[2].flags = vec![true, true];
     let prior = calwt_prior(&dir.path().join("prior.gcal"), &prior_rows);
     let caltable = dir.path().join("partial.gcal");
-    let mut request = gain_request(
-        caltable.clone(),
-        GainType::G,
-        GainSolveMode::Phase,
-        GainSolveInterval::Infinite,
-    );
+    let mut request = phase_gain_request(caltable.clone());
     request.prior_calibration_tables = vec![prior.clone()];
 
     let report = run_gain_solve(&ms_path, &request).expect("solve without antenna 2");
 
     assert_eq!(report.solution_row_count, 3);
-    for row in read_cal_rows(&caltable) {
-        let flagged = row.antenna == 2;
-        assert!(
-            row.flags.iter().all(|flag| *flag == flagged),
-            "antenna {} flags {:?}",
-            row.antenna,
-            row.flags
-        );
+    for row in read_single_interval(&caltable, [2, 1]) {
+        assert_eq!(row.flags, [row.antenna == 2; 2], "antenna {}", row.antenna);
     }
-    apply(
+    apply_cal_only(
         &ms_path,
         vec![prior, ApplyCalibrationTableSpec::new(&caltable)],
     );
@@ -400,20 +274,15 @@ fn solutions_flagged_by_minsnr_keep_their_interval() {
         Value::Array(ArrayValue::Complex32(rotated.clone()))
     });
     let caltable = dir.path().join("minsnr.gcal");
-    let mut request = gain_request(
-        caltable.clone(),
-        GainType::G,
-        GainSolveMode::Phase,
-        GainSolveInterval::Infinite,
-    );
+    let mut request = phase_gain_request(caltable.clone());
     request.min_snr = 1.0e9;
 
     let report = run_gain_solve(&ms_path, &request).expect("solve and flag by SNR");
 
     assert_eq!(report.solution_row_count, 3);
-    let rows = read_cal_rows(&caltable);
-    assert_eq!(rows.len(), 3);
-    assert!(rows.iter().all(|row| row.flags.iter().all(|flag| *flag)));
+    for row in read_single_interval(&caltable, [2, 1]) {
+        assert_eq!(row.flags, [true; 2], "antenna {}", row.antenna);
+    }
 }
 
 #[test]
@@ -443,7 +312,34 @@ fn bandpass_with_no_unflagged_data_writes_no_table() {
 }
 
 // ---------------------------------------------------------------------------
-// Solution TIME and INTERVAL (#904)
+// Solution weights, TIME and INTERVAL (#904)
+
+#[test]
+fn channel_average_prefers_sigma_spectrum_over_a_conflicting_weight_spectrum() {
+    let dir = TempDir::new().expect("tempdir");
+    let ms_path = common::create_gain_solve_weight_spectrum_fixture_ms(dir.path());
+    // SIGMA_SPECTRUM selects channel 0. WEIGHT_SPECTRUM now selects only its negation.
+    set_main_cells(
+        &ms_path,
+        "WEIGHT_SPECTRUM",
+        &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+        |_| {
+            Value::Array(ArrayValue::Float32(ArrayD::from_shape_fn(
+                vec![2, 2],
+                |index| index[1] as f32,
+            )))
+        },
+    );
+    let request = phase_gain_request(dir.path().join("conflicting-spectra.gcal"));
+    run_gain_solve(&ms_path, &request).expect("solve G");
+    let injected = common::gains_for_fixture_kind(SyntheticGainFixtureKind::G);
+    for row in read_single_interval(&request.output_table, [2, 1]) {
+        assert_eq!(row.flags, [false; 2]);
+        for (gain, expected) in row.gains.into_iter().zip(injected[row.antenna as usize]) {
+            assert_gain_close(gain, expected, "channel 0 phase");
+        }
+    }
+}
 
 #[test]
 fn solution_time_is_the_sigma_weighted_centroid_and_interval_is_zero() {
@@ -456,18 +352,9 @@ fn solution_time_is_the_sigma_weighted_centroid_and_interval_is_zero() {
     set_main_cells(&ms_path, "WEIGHT", &[0, 1, 2], |_| per_correlation(100.0));
     let caltable = dir.path().join("centroid.gcal");
 
-    run_gain_solve(
-        &ms_path,
-        &gain_request(
-            caltable.clone(),
-            GainType::G,
-            GainSolveMode::Phase,
-            GainSolveInterval::Infinite,
-        ),
-    )
-    .expect("solve G");
+    run_gain_solve(&ms_path, &phase_gain_request(caltable.clone())).expect("solve G");
 
-    for row in read_cal_rows(&caltable) {
+    for row in read_single_interval(&caltable, [2, 1]) {
         assert_close(row.time, 101.5, "TIME");
         assert_close(row.interval, 0.0, "INTERVAL");
     }
@@ -515,16 +402,16 @@ fn phase_only_solution_time_weights_each_baseline_by_its_squared_amplitude() {
 
         run_gain_solve(
             &ms_path,
-            &gain_request(
-                caltable.clone(),
+            &GainSolveRequest {
                 gain_type,
                 solve_mode,
-                GainSolveInterval::Infinite,
-            ),
+                ..phase_gain_request(caltable.clone())
+            },
         )
         .unwrap_or_else(|error| panic!("{gain_type:?} {solve_mode:?}: {error}"));
 
-        for row in read_cal_rows(&caltable) {
+        let receptors = if gain_type == GainType::G { 2 } else { 1 };
+        for row in read_single_interval(&caltable, [receptors, 1]) {
             assert_close(
                 row.time,
                 expected,
@@ -557,35 +444,40 @@ fn prior_solve_weights_follow_the_measurement_equation_order() {
             101.0
         };
         let dir = TempDir::new().expect("tempdir");
-        let clusters = [(100.0, 1.0), (101.0, 1.0), (102.0, 2.0)]
-            .map(|(time, scale)| cluster(time, base.map(|gain| gain * scale)));
+        let scales = [(100.0, 1.0), (101.0, 1.0), (102.0, 2.0)];
+        let clusters = scales.map(|(time, scale)| cluster(time, base.map(|gain| gain * scale)));
         let ms_path = common::create_gain_solve_fixture_ms_from_clusters(dir.path(), &clusters);
-        let prior_rows = [(100.0, 1.0), (101.0, 1.0), (102.0, 2.0)]
+        let prior_rows = scales
             .into_iter()
             .flat_map(|(time, scale)| {
-                (0..3).map(move |antenna| prior_row(time, antenna, [Complex32::new(scale, 0.0); 2]))
+                (0..3).map(move |antenna| {
+                    prior_row(time, 0, antenna, [Complex32::new(scale, 0.0); 2])
+                })
             })
             .collect::<Vec<_>>();
         let mut prior = calwt_prior(&dir.path().join("prior.gcal"), &prior_rows);
         prior.calwt = calwt;
         let caltable = dir.path().join("calwt.gcal");
-        let mut request = gain_request(
-            caltable.clone(),
+        let mut request = GainSolveRequest {
             gain_type,
-            GainSolveMode::AmplitudePhase,
-            GainSolveInterval::Infinite,
-        );
+            solve_mode: GainSolveMode::AmplitudePhase,
+            ..phase_gain_request(caltable.clone())
+        };
         request.prior_calibration_tables = vec![prior];
 
         run_gain_solve(&ms_path, &request).expect("solve G through the prior");
 
-        for row in read_cal_rows(&caltable) {
+        let receptors = if gain_type == GainType::G { 2 } else { 1 };
+        for row in read_single_interval(&caltable, [receptors, 1]) {
             assert_close(
                 row.time,
                 expected,
                 &format!("{gain_type:?} calwt={calwt} TIME"),
             );
-            assert_gain_close(row.gains[0], base[row.antenna as usize], "solved gain");
+            assert!(!row.flags.iter().any(|flag| *flag));
+            for gain in row.gains {
+                assert_gain_close(gain, base[row.antenna as usize], "solved gain");
+            }
         }
     }
 }
@@ -625,43 +517,33 @@ fn an_interval_without_the_refant_is_referred_through_the_nearest_antenna() {
 
     run_gain_solve(
         &ms_path,
-        &gain_request(
-            caltable.clone(),
-            GainType::G,
-            GainSolveMode::Phase,
-            GainSolveInterval::Integration,
-        ),
+        &GainSolveRequest {
+            solve_interval: GainSolveInterval::Integration,
+            ..phase_gain_request(caltable.clone())
+        },
     )
     .expect("solve G per integration");
 
-    let rows = read_cal_rows(&caltable);
+    let injected = common::gains_for_fixture_kind(SyntheticGainFixtureKind::G);
+    let rows = read_cal_rows(&caltable, [2, 1]);
     assert_eq!(rows.len(), 9);
-    let first = rows
-        .iter()
-        .filter(|row| row.time == 100.0)
-        .collect::<Vec<_>>();
-    for row in &rows {
-        let refant_absent = row.time == 101.0 && row.antenna == 0;
-        assert!(
-            row.flags.iter().all(|flag| *flag == refant_absent),
-            "t={} antenna {} flags {:?}",
-            row.time,
-            row.antenna,
-            row.flags
-        );
-        let expected_refant = if row.time == 100.0 { 0 } else { 2 };
-        assert_eq!(row.refant, expected_refant, "t={} refant", row.time);
-        if !refant_absent {
-            let reference = first
+    for (time, refant) in [(100.0, 0), (101.0, 2), (102.0, 2)] {
+        for (antenna, expected) in injected.iter().enumerate() {
+            let row = rows
                 .iter()
-                .find(|candidate| candidate.antenna == row.antenna)
-                .expect("t=100 row");
-            for (gain, expected) in row.gains.iter().zip(&reference.gains) {
-                assert_gain_close(
-                    *gain,
-                    *expected,
-                    &format!("t={} antenna {}", row.time, row.antenna),
-                );
+                .find(|row| row.time == time && row.antenna == antenna as i32)
+                .unwrap_or_else(|| panic!("missing t={time} antenna {antenna}"));
+            let absent = time == 101.0 && antenna == 0;
+            assert_eq!(row.refant, refant, "t={time} antenna {antenna} refant");
+            assert_eq!(row.flags, [absent; 2], "t={time} antenna {antenna} flags");
+            if !absent {
+                for (receptor, &gain) in expected.iter().enumerate() {
+                    assert_gain_close(
+                        row.gains[receptor],
+                        gain,
+                        &format!("t={time} antenna {antenna} receptor {receptor}"),
+                    );
+                }
             }
         }
     }
@@ -695,7 +577,12 @@ fn assert_flag_row_outlier_is_excluded(
         Vec::new()
     };
     let caltable = dir.path().join("row-flagged.gcal");
-    let mut request = gain_request(caltable.clone(), gain_type, solve_mode, solve_interval);
+    let mut request = GainSolveRequest {
+        gain_type,
+        solve_mode,
+        solve_interval,
+        ..phase_gain_request(caltable.clone())
+    };
     request.prior_calibration_tables = prior_tables.clone();
 
     let report = run_gain_solve(&ms_path, &request).expect("solve around a FLAG_ROW outlier");
@@ -707,7 +594,7 @@ fn assert_flag_row_outlier_is_excluded(
     assert_eq!(report.solution_row_count, 3 * intervals);
     let mut calibration_tables = prior_tables;
     calibration_tables.push(ApplyCalibrationTableSpec::new(&caltable));
-    apply(&ms_path, calibration_tables);
+    apply_cal_only(&ms_path, calibration_tables);
     common::assert_corrected_rows_are_unit_model_except(&ms_path, &[0]);
 }
 
@@ -776,31 +663,17 @@ fn flag_row_outlier_is_excluded_from_bandpass_with_a_prior_table() {
         Complex32::from_polar(1.0, 0.3),
         Complex32::from_polar(1.0, -0.4),
     ];
-    let bandpass_gains = [
-        [[Complex32::new(1.0, 0.0); 2]; 2],
-        [
-            [Complex32::new(1.1, 0.15), Complex32::new(0.8, -0.2)],
-            [Complex32::new(0.95, -0.1), Complex32::new(1.2, 0.25)],
-        ],
-        [
-            [Complex32::new(0.9, -0.05), Complex32::new(1.15, 0.18)],
-            [Complex32::new(1.05, 0.12), Complex32::new(0.88, -0.14)],
-        ],
-    ];
     let clusters =
         [100.0, 101.0].map(
-            |time_seconds| common::synthetic_tables::SyntheticBandpassTimeCluster {
-                field_id: 0,
-                time_seconds,
-                scan_number: 1,
+            |time| common::synthetic_tables::SyntheticBandpassTimeCluster {
                 prior_gains: prior_gains.map(|gain| [gain; 2]),
-                bandpass_gains,
+                ..bandpass_cluster(time)
             },
         );
     let ms_path = common::create_bandpass_solve_fixture_ms(dir.path(), &clusters);
     common::make_row_flag_only_outlier(&ms_path, 0, Complex32::from_polar(3.0, 0.6));
     let prior_rows = (0..3)
-        .map(|antenna| prior_row(100.0, antenna, [prior_gains[antenna as usize]; 2]))
+        .map(|antenna| prior_row(100.0, 0, antenna, [prior_gains[antenna as usize]; 2]))
         .collect::<Vec<_>>();
     let prior = calwt_prior(&dir.path().join("prior.gcal"), &prior_rows);
     let caltable = dir.path().join("row-flagged.bcal");
@@ -812,11 +685,11 @@ fn flag_row_outlier_is_excluded_from_bandpass_with_a_prior_table() {
     .expect("solve bandpass around a FLAG_ROW outlier");
 
     assert_eq!(report.solution_row_count, 3);
-    for row in read_cal_rows(&caltable) {
+    for row in read_single_interval(&caltable, [2, 2]) {
         assert_close(row.time, (101.0 + 4.0 * 100.5) / 5.0, "B TIME");
         assert_close(row.interval, 0.0, "B INTERVAL");
     }
-    apply(
+    apply_cal_only(
         &ms_path,
         vec![prior, ApplyCalibrationTableSpec::new(&caltable)],
     );
@@ -951,31 +824,19 @@ fn linear_feed_parang_propagates_prior_flags_in_viscal_order() {
 
     let solve_with_parang = |parang: bool, name: &str| {
         let out = dir.path().join(name);
-        let mut request = gain_request(
-            out.clone(),
-            GainType::G,
-            GainSolveMode::AmplitudePhase,
-            GainSolveInterval::Infinite,
-        );
+        let mut request = GainSolveRequest {
+            solve_mode: GainSolveMode::AmplitudePhase,
+            ..phase_gain_request(out.clone())
+        };
         request.prior_calibration_tables = vec![ApplyCalibrationTableSpec::new(&prior_k)];
         request.parang = parang;
         run_gain_solve(&ms_path, &request).expect("solve G");
-        read_cal_rows(&out)
+        read_single_interval(&out, [2, 1])
     };
-
     let without_parang = solve_with_parang(false, "no_parang.gcal");
-    let ant2_no_parang = without_parang
-        .iter()
-        .find(|row| row.antenna == 2)
-        .expect("ant 2 row");
-    assert_eq!(ant2_no_parang.flags, vec![false, true]);
-
     let with_parang = solve_with_parang(true, "with_parang.gcal");
-    let ant2_parang = with_parang
-        .iter()
-        .find(|row| row.antenna == 2)
-        .expect("ant 2 row");
-    assert_eq!(ant2_parang.flags, vec![true, true]);
+    assert_eq!(without_parang[2].flags, [false, true]);
+    assert_eq!(with_parang[2].flags, [true, true]);
 }
 
 #[test]
@@ -1024,23 +885,24 @@ fn parallel_streaming_priors_separate_data_and_model_caches() {
         &k_rows,
     );
     let g_rows: Vec<_> = (0..3)
-        .map(|antenna| prior_row(100.0, antenna, [g_prior[antenna as usize]; 2]))
+        .map(|antenna| prior_row(100.0, 0, antenna, [g_prior[antenna as usize]; 2]))
         .collect();
     let prior_g = calwt_prior(&dir.path().join("prior.gcal"), &g_rows);
 
     let caltable = dir.path().join("solved.gcal");
-    let mut request = gain_request(
-        caltable.clone(),
-        GainType::G,
-        GainSolveMode::AmplitudePhase,
-        GainSolveInterval::Infinite,
-    );
+    let mut request = GainSolveRequest {
+        solve_mode: GainSolveMode::AmplitudePhase,
+        ..phase_gain_request(caltable.clone())
+    };
     request.prior_calibration_tables = vec![ApplyCalibrationTableSpec::new(&prior_k), prior_g];
 
     run_gain_solve(&ms_path, &request).expect("solve G with K data prior + G model prior");
 
-    for row in read_cal_rows(&caltable) {
-        assert_gain_close(row.gains[0], base[row.antenna as usize], "solved gain");
+    for row in read_single_interval(&caltable, [2, 1]) {
+        assert_eq!(row.flags, [false; 2]);
+        for gain in row.gains {
+            assert_gain_close(gain, base[row.antenna as usize], "solved gain");
+        }
     }
 }
 
@@ -1064,26 +926,24 @@ fn channel_selected_solve_prior_with_calwt_uses_unit_weight_factors() {
     let prior_rows = [(100.0, 1.0), (101.0, 1.0), (102.0, 2.0)]
         .into_iter()
         .flat_map(|(time, scale)| {
-            (0..3).map(move |antenna| prior_row(time, antenna, [Complex32::new(scale, 0.0); 2]))
+            (0..3).map(move |antenna| prior_row(time, 0, antenna, [Complex32::new(scale, 0.0); 2]))
         })
         .collect::<Vec<_>>();
     let prior_g = calwt_prior(&dir.path().join("prior.gcal"), &prior_rows);
 
     let caltable = dir.path().join("solved_chan_subset.tcal");
-    let mut request = gain_request(
-        caltable.clone(),
-        GainType::T,
-        GainSolveMode::AmplitudePhase,
-        GainSolveInterval::Infinite,
-    );
+    let mut request = GainSolveRequest {
+        gain_type: GainType::T,
+        solve_mode: GainSolveMode::AmplitudePhase,
+        ..phase_gain_request(caltable.clone())
+    };
     request.selection = MsSelection::new().spw_selector("0:0").expect("spw 0:0");
     request.prior_calibration_tables = vec![prior_g];
 
     run_gain_solve(&ms_path, &request).expect("solve T with channel subset and G calwt prior");
 
-    let rows = read_cal_rows(&caltable);
-    assert_eq!(rows.len(), 3);
-    for row in rows {
+    for row in read_single_interval(&caltable, [1, 1]) {
+        assert_eq!(row.flags, [false], "antenna {}", row.antenna);
         assert_close(row.time, expected_time, "channel-selected calwt TIME");
         assert_gain_close(row.gains[0], base[row.antenna as usize], "solved gain");
     }

@@ -3,32 +3,17 @@
 
 import json
 from pathlib import Path
-import sys
-import tarfile
 
 import numpy as np
 import pytest
 
 from casars import tasks
-from casars.tools import table
+from _ms_fixtures import read_columns, trial_store
 
 
-TRIAL = (
-    Path(__file__).resolve().parents[4]
-    / "libs/casacore/casa-ms/tests/fixtures/ms_trial"
-)
 TRIAL_STORES = {"msv2": "ms_trial.ms", "msv4": "ms_trial.ps.zarr"}
 MAIN_COLUMNS = ("TIME", "ANTENNA1", "ANTENNA2", "DATA", "FLAG", "WEIGHT")
 WINDOW_COLUMNS = ("CHAN_FREQ", "REF_FREQUENCY")
-
-
-def read_columns(path, names):
-    reader = table()
-    assert reader.open(str(path))
-    try:
-        return {name: reader.getcol(name) for name in names}
-    finally:
-        reader.close()
 
 
 def sorted_main_columns(path):
@@ -77,9 +62,7 @@ def assert_msv4(path, main, window):
 def test_msconvert_selects_new_store_format(tmp_path, monkeypatch, informat, outformat):
     # The MSv4 input was produced by XRADIO from this same MSv2 fixture.
     for name in {TRIAL_STORES[informat], TRIAL_STORES["msv2"]}:
-        with tarfile.open(TRIAL / f"{name}.tgz") as archive:
-            options = {"filter": "data"} if sys.version_info >= (3, 12) else {}
-            archive.extractall(tmp_path, **options)
+        trial_store(tmp_path, name)
     monkeypatch.chdir(tmp_path)
     reference = Path(TRIAL_STORES["msv2"])
     main = sorted_main_columns(reference)

@@ -7,265 +7,106 @@
 use casa_core::{ArrayValue, Complex32, PrimitiveType, RecordField, RecordValue, Value};
 use casa_tables::{ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema};
 use casa_test_support::CppTableFixture;
-use casa_test_support::table_interop::{
-    ManagerKind, TableFixture, run_endian_cross_matrix, run_full_cross_matrix,
-};
+use casa_test_support::table_interop::TableFixture;
 use casa_test_support::{TableOracle, casacore_oracle_available};
 use ndarray::ShapeBuilder;
 
-/// Build the standard 4-row Float32 variable-shape fixture.
-///
-/// Row 0: shape [2,3], values 1.0..6.0
-/// Row 1: shape [3,2], values 7.0..12.0
-/// Row 2: shape [3,2], values 13.0..18.0
-/// Row 3: shape [2,3], values 19.0..24.0
-fn variable_array_rows() -> Vec<RecordValue> {
-    vec![
-        RecordValue::new(vec![RecordField::new(
-            "data",
-            Value::Array(ArrayValue::Float32(
-                ndarray::Array::from_shape_vec(
-                    ndarray::IxDyn(&[2, 3]).f(),
-                    vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
-                )
-                .unwrap(),
-            )),
-        )]),
-        RecordValue::new(vec![RecordField::new(
-            "data",
-            Value::Array(ArrayValue::Float32(
-                ndarray::Array::from_shape_vec(
-                    ndarray::IxDyn(&[3, 2]).f(),
-                    vec![7.0, 8.0, 9.0, 10.0, 11.0, 12.0],
-                )
-                .unwrap(),
-            )),
-        )]),
-        RecordValue::new(vec![RecordField::new(
-            "data",
-            Value::Array(ArrayValue::Float32(
-                ndarray::Array::from_shape_vec(
-                    ndarray::IxDyn(&[3, 2]).f(),
-                    vec![13.0, 14.0, 15.0, 16.0, 17.0, 18.0],
-                )
-                .unwrap(),
-            )),
-        )]),
-        RecordValue::new(vec![RecordField::new(
-            "data",
-            Value::Array(ArrayValue::Float32(
-                ndarray::Array::from_shape_vec(
-                    ndarray::IxDyn(&[2, 3]).f(),
-                    vec![19.0, 20.0, 21.0, 22.0, 23.0, 24.0],
-                )
-                .unwrap(),
-            )),
-        )]),
-    ]
-}
+/// Both storage managers write the same four rows.
+/// The middle pair repeats the transposed shape, including for MS-style complex DATA.
+fn variable_array_fixture(cpp_fixture: CppTableFixture) -> TableFixture {
+    use CppTableFixture::{
+        AipsIOComplexVariableArray, AipsIOVariableArray, SsmComplexVariableArray, SsmVariableArray,
+    };
 
-fn aipsio_variable_array_fixture() -> TableFixture {
-    let schema = TableSchema::new(vec![ColumnSchema::array_variable(
-        "data",
-        PrimitiveType::Float32,
-        Some(2),
-    )])
-    .expect("schema");
-
+    let (element, width) = match cpp_fixture {
+        AipsIOVariableArray | SsmVariableArray => (PrimitiveType::Float32, 3),
+        AipsIOComplexVariableArray | SsmComplexVariableArray => (PrimitiveType::Complex32, 4),
+        _ => panic!("unexpected variable array fixture: {cpp_fixture:?}"),
+    };
+    let schema = TableSchema::new(vec![ColumnSchema::array_variable("data", element, Some(2))])
+        .expect("schema");
+    let rows = [[2, width], [width, 2], [width, 2], [2, width]]
+        .into_iter()
+        .enumerate()
+        .map(|(row, axes)| {
+            let shape = ndarray::IxDyn(&axes).f();
+            let count = 2 * width;
+            let values = (1..=count).map(|i| (row * count + i) as f32);
+            let array = if element == PrimitiveType::Complex32 {
+                let values = values.map(|re| Complex32::new(re, re * 0.5)).collect();
+                ArrayValue::Complex32(ndarray::Array::from_shape_vec(shape, values).unwrap())
+            } else {
+                ArrayValue::Float32(
+                    ndarray::Array::from_shape_vec(shape, values.collect()).unwrap(),
+                )
+            };
+            RecordValue::new(vec![RecordField::new("data", Value::Array(array))])
+        })
+        .collect();
     TableFixture {
         schema,
-        rows: variable_array_rows(),
+        rows,
         table_keywords: RecordValue::default(),
         column_keywords: vec![],
-        cpp_fixture: Some(CppTableFixture::AipsIOVariableArray),
+        cpp_fixture: Some(cpp_fixture),
         tile_shape: None,
         column_bindings: Vec::new(),
     }
 }
-
-fn ssm_variable_array_fixture() -> TableFixture {
-    let schema = TableSchema::new(vec![ColumnSchema::array_variable(
-        "data",
-        PrimitiveType::Float32,
-        Some(2),
-    )])
-    .expect("schema");
-
-    TableFixture {
-        schema,
-        rows: variable_array_rows(),
-        table_keywords: RecordValue::default(),
-        column_keywords: vec![],
-        cpp_fixture: Some(CppTableFixture::SsmVariableArray),
-        tile_shape: None,
-        column_bindings: Vec::new(),
-    }
-}
-
-fn assert_matrix_results(
-    label: &str,
-    results: &[casa_test_support::table_interop::MatrixCellResult],
-) {
-    for result in results {
-        assert!(
-            result.passed,
-            "[{label}] {}: {}",
-            result.label,
-            result.error.as_deref().unwrap_or("unknown error")
-        );
-    }
-}
-
-// ---- StManAipsIO variable-shape array tests ----
 
 #[test]
 fn aipsio_variable_array_cross_matrix() {
-    let fixture = aipsio_variable_array_fixture();
-    assert_matrix_results(
-        "AipsIO-vararray",
-        &run_full_cross_matrix(&fixture, ManagerKind::StManAipsIO),
-    );
+    variable_array_fixture(CppTableFixture::AipsIOVariableArray)
+        .check_all_orders(DataManagerKind::StManAipsIO);
 }
-
-#[test]
-fn aipsio_variable_array_endian_cross_matrix() {
-    let fixture = aipsio_variable_array_fixture();
-    assert_matrix_results(
-        "AipsIO-vararray-endian",
-        &run_endian_cross_matrix(&fixture, ManagerKind::StManAipsIO),
-    );
-}
-
-// ---- StandardStMan variable-shape array tests ----
 
 #[test]
 fn ssm_variable_array_cross_matrix() {
-    let fixture = ssm_variable_array_fixture();
-    assert_matrix_results(
-        "SSM-vararray",
-        &run_full_cross_matrix(&fixture, ManagerKind::StandardStMan),
-    );
-}
-
-#[test]
-fn ssm_variable_array_endian_cross_matrix() {
-    let fixture = ssm_variable_array_fixture();
-    assert_matrix_results(
-        "SSM-vararray-endian",
-        &run_endian_cross_matrix(&fixture, ManagerKind::StandardStMan),
-    );
-}
-
-// ---- Complex32 variable-shape array tests (MS DATA column pattern) ----
-
-/// Build 4-row Complex32 variable-shape fixture matching MS DATA column pattern.
-///
-/// Row 0: shape [2,4], values (1,0.5), (2,1.0), ..., (8,4.0)
-/// Row 1: shape [4,2], values (9,4.5), ..., (16,8.0)
-/// Row 2: shape [4,2], values (17,8.5), ..., (24,12.0)
-/// Row 3: shape [2,4], values (25,12.5), ..., (32,16.0)
-fn complex_variable_array_rows() -> Vec<RecordValue> {
-    let mut re = 1.0f32;
-    let mut im = 0.5f32;
-    let shapes: &[(usize, usize)] = &[(2, 4), (4, 2), (4, 2), (2, 4)];
-
-    shapes
-        .iter()
-        .map(|&(d0, d1)| {
-            let count = d0 * d1;
-            let vals: Vec<Complex32> = (0..count)
-                .map(|_| {
-                    let c = Complex32::new(re, im);
-                    re += 1.0;
-                    im += 0.5;
-                    c
-                })
-                .collect();
-            RecordValue::new(vec![RecordField::new(
-                "data",
-                Value::Array(ArrayValue::Complex32(
-                    ndarray::Array::from_shape_vec(ndarray::IxDyn(&[d0, d1]).f(), vals).unwrap(),
-                )),
-            )])
-        })
-        .collect()
-}
-
-fn aipsio_complex_variable_array_fixture() -> TableFixture {
-    let schema = TableSchema::new(vec![ColumnSchema::array_variable(
-        "data",
-        PrimitiveType::Complex32,
-        Some(2),
-    )])
-    .expect("schema");
-
-    TableFixture {
-        schema,
-        rows: complex_variable_array_rows(),
-        table_keywords: RecordValue::default(),
-        column_keywords: vec![],
-        cpp_fixture: Some(CppTableFixture::AipsIOComplexVariableArray),
-        tile_shape: None,
-        column_bindings: Vec::new(),
-    }
-}
-
-fn ssm_complex_variable_array_fixture() -> TableFixture {
-    let schema = TableSchema::new(vec![ColumnSchema::array_variable(
-        "data",
-        PrimitiveType::Complex32,
-        Some(2),
-    )])
-    .expect("schema");
-
-    TableFixture {
-        schema,
-        rows: complex_variable_array_rows(),
-        table_keywords: RecordValue::default(),
-        column_keywords: vec![],
-        cpp_fixture: Some(CppTableFixture::SsmComplexVariableArray),
-        tile_shape: None,
-        column_bindings: Vec::new(),
-    }
+    variable_array_fixture(CppTableFixture::SsmVariableArray)
+        .check_all_orders(DataManagerKind::StandardStMan);
 }
 
 #[test]
 fn aipsio_complex_variable_array_cross_matrix() {
-    let fixture = aipsio_complex_variable_array_fixture();
-    assert_matrix_results(
-        "AipsIO-complex-vararray",
-        &run_full_cross_matrix(&fixture, ManagerKind::StManAipsIO),
-    );
-}
-
-#[test]
-fn aipsio_complex_variable_array_endian_cross_matrix() {
-    let fixture = aipsio_complex_variable_array_fixture();
-    assert_matrix_results(
-        "AipsIO-complex-vararray-endian",
-        &run_endian_cross_matrix(&fixture, ManagerKind::StManAipsIO),
-    );
+    variable_array_fixture(CppTableFixture::AipsIOComplexVariableArray)
+        .check_all_orders(DataManagerKind::StManAipsIO);
 }
 
 #[test]
 fn ssm_complex_variable_array_cross_matrix() {
-    let fixture = ssm_complex_variable_array_fixture();
-    assert_matrix_results(
-        "SSM-complex-vararray",
-        &run_full_cross_matrix(&fixture, ManagerKind::StandardStMan),
-    );
+    variable_array_fixture(CppTableFixture::SsmComplexVariableArray)
+        .check_all_orders(DataManagerKind::StandardStMan);
 }
 
 #[test]
-fn ssm_complex_variable_array_endian_cross_matrix() {
-    let fixture = ssm_complex_variable_array_fixture();
-    assert_matrix_results(
-        "SSM-complex-vararray-endian",
-        &run_endian_cross_matrix(&fixture, ManagerKind::StandardStMan),
-    );
+fn complex_variable_array_oracle_rejects_nan_in_either_component() {
+    if !casacore_oracle_available() {
+        return;
+    }
+    let id = CppTableFixture::SsmComplexVariableArray;
+    for invalid in [
+        Complex32::new(f32::NAN, 8.0),
+        Complex32::new(16.0, f32::NAN),
+    ] {
+        let mut fixture = variable_array_fixture(id);
+        let Some(Value::Array(ArrayValue::Complex32(data))) = fixture.rows[1].get_mut("data")
+        else {
+            panic!("expected complex DATA");
+        };
+        data[[3, 1]] = invalid;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corrupt.tbl");
+        Table::from_rows_with_schema(fixture.rows, fixture.schema)
+            .unwrap()
+            .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+        let error = TableOracle::table_verify(id, &path).unwrap_err();
+        assert!(
+            error.to_string().contains("row 1 [3,1] mismatch"),
+            "{error}"
+        );
+    }
 }
-
-// ---- Performance benchmark: 10k variable-shape cells ----
 
 /// Generate `nrows` variable-shape Float32 rows alternating [2,3] and [3,2],
 /// with ascending values starting at 1.0.
@@ -310,7 +151,6 @@ fn vararray_perf_10k_vs_cpp() {
 
     let dir = tempfile::tempdir().expect("create temp dir");
 
-    // ── Rust write ──────────────────────────────────────────────────────────
     let rust_table_path = dir.path().join("rust_bench.tbl");
     let schema = TableSchema::new(vec![ColumnSchema::array_variable(
         "data",
@@ -327,7 +167,6 @@ fn vararray_perf_10k_vs_cpp() {
         .unwrap();
     let rust_write_ns = rust_write_t0.elapsed().as_nanos() as u64;
 
-    // ── Rust read ───────────────────────────────────────────────────────────
     let rust_read_t0 = std::time::Instant::now();
     let table = Table::open(TableOptions::new(&rust_table_path)).unwrap();
     let mut rust_total_elems: u64 = 0;
@@ -344,7 +183,6 @@ fn vararray_perf_10k_vs_cpp() {
         "Rust element count mismatch"
     );
 
-    // ── C++ write + read ────────────────────────────────────────────────────
     let cpp_table_path = dir.path().join("cpp_bench.tbl");
     let (cpp_write_ns, cpp_read_ns, cpp_total_elems) =
         TableOracle::vararray_bench(&cpp_table_path, NROWS as u64)
@@ -354,7 +192,6 @@ fn vararray_perf_10k_vs_cpp() {
         "C++ element count mismatch"
     );
 
-    // ── Report ──────────────────────────────────────────────────────────────
     let write_ratio = rust_write_ns as f64 / cpp_write_ns.max(1) as f64;
     let read_ratio = rust_read_ns as f64 / cpp_read_ns.max(1) as f64;
 

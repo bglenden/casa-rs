@@ -9,21 +9,22 @@
 
 use std::collections::BTreeMap;
 
-use super::{
-    POINT_PROVENANCE_LIMIT, PlotAxisMetadata, PlotAxisScale, PlotDocument, PlotDocumentAnnotation,
-    PlotDocumentAxis, PlotDocumentLayer, PlotDocumentPanel, PlotLayerKind, PlotPayloadStrategy,
-    PlotPointProvenance, PlotSamplingDiagnostics, PlotSeriesMetadata,
-};
+use super::POINT_PROVENANCE_LIMIT;
 use crate::msexplore::{
     MsPlotPayload, MsPlotPreset, MsScatterGridPayload, MsScatterPagePayload, MsScatterPlotPayload,
     MsScatterSeries,
 };
 use crate::plot::{
-    AntennaLayoutPlotPayload, ListObsPlotPayload as MeasurementSetPlotPayload,
-    ScanTimelinePlotPayload, SpectralWindowCoveragePlotPayload, UvCoveragePlotPayload,
-    UvCoverageSeries, VisibilityScatterPlotPayload,
+    AntennaLayoutPlotPayload, ListObsPlotPayload, ScanTimelinePlotPayload,
+    SpectralWindowCoveragePlotPayload, UvCoveragePlotPayload, UvCoverageSeries,
+    VisibilityScatterPlotPayload,
 };
 use crate::plot_data::{MsPlotData, MsPlotDataPanel};
+use crate::{
+    PlotAxisMetadata, PlotAxisScale, PlotDocument, PlotDocumentAnnotation, PlotDocumentAxis,
+    PlotDocumentLayer, PlotDocumentPanel, PlotLayerKind, PlotPayloadStrategy, PlotPointProvenance,
+    PlotSamplingDiagnostics, PlotSeriesMetadata,
+};
 
 /// A plot's title, summary, primary axes, series and sampling.
 pub(super) struct PayloadMetadata {
@@ -70,16 +71,16 @@ pub(super) fn plot_document(
 }
 
 fn listobs_plot_document(
-    payload: &MeasurementSetPlotPayload,
+    payload: &ListObsPlotPayload,
     metadata: &PayloadMetadata,
     preset: MsPlotPreset,
 ) -> PlotDocument {
     let (axes, layers) = match payload {
-        MeasurementSetPlotPayload::UvCoverage(payload) => uv_coverage_layers(payload),
-        MeasurementSetPlotPayload::VisibilityScatter(payload) => visibility_scatter_layers(payload),
-        MeasurementSetPlotPayload::AntennaLayout(payload) => antenna_layout_layers(payload),
-        MeasurementSetPlotPayload::ScanTimeline(payload) => scan_timeline_layers(payload),
-        MeasurementSetPlotPayload::SpectralWindowCoverage(payload) => {
+        ListObsPlotPayload::UvCoverage(payload) => uv_coverage_layers(payload),
+        ListObsPlotPayload::VisibilityScatter(payload) => visibility_scatter_layers(payload),
+        ListObsPlotPayload::AntennaLayout(payload) => antenna_layout_layers(payload),
+        ListObsPlotPayload::ScanTimeline(payload) => scan_timeline_layers(payload),
+        ListObsPlotPayload::SpectralWindowCoverage(payload) => {
             spectral_window_coverage_layers(payload)
         }
     };
@@ -759,12 +760,12 @@ fn expanded_bounds((lower, upper): (f64, f64)) -> (f64, f64) {
 }
 
 fn listobs_metadata(
-    payload: &MeasurementSetPlotPayload,
+    payload: &ListObsPlotPayload,
     preset: MsPlotPreset,
     requested_max_points: u64,
 ) -> PayloadMetadata {
     match payload {
-        MeasurementSetPlotPayload::UvCoverage(payload) => {
+        ListObsPlotPayload::UvCoverage(payload) => {
             let rendered_point_count = payload
                 .tracks
                 .iter()

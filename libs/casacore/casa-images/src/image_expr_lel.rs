@@ -375,7 +375,7 @@ pub(crate) fn eval_spectral_index<T: ImageExprValue>(
                 }
             })
             .collect();
-        let mut out = ArrayD::from_elem(IxDyn(lhs.shape()).f(), T::default_value());
+        let mut out = ArrayD::from_elem(IxDyn(lhs.shape()).f(), T::default());
         let ax = Axis(spec_axis_a);
         for (((lhs_c, rhs_c), mut out_c), &scale) in lhs
             .axis_iter(ax)
@@ -385,7 +385,7 @@ pub(crate) fn eval_spectral_index<T: ImageExprValue>(
         {
             if scale != 0.0 {
                 let t_scale = T::from_f64_lossy(scale);
-                let zero = T::default_value();
+                let zero = T::default();
                 if lhs_c.strides() == out_c.strides()
                     && rhs_c.strides() == out_c.strides()
                     && let (Some(dst_s), Some(lhs_s), Some(rhs_s)) = (
@@ -419,7 +419,7 @@ pub(crate) fn eval_spectral_index<T: ImageExprValue>(
     }
 
     let shape = lhs.shape().to_vec();
-    let mut out = ArrayD::from_elem(IxDyn(&shape), T::default_value());
+    let mut out = ArrayD::from_elem(IxDyn(&shape), T::default());
     for (((idx, &a), &b), dst) in lhs.indexed_iter().zip(rhs.iter()).zip(out.iter_mut()) {
         let idx_slice = idx.as_array_view();
         let f1 = if freqs_a.len() <= 1 {
@@ -726,7 +726,7 @@ pub fn rebin_reduce_slice<T: ImageExprValue>(
             los[axis] = block_idx * f;
             his[axis] = ((block_idx + 1) * f).min(in_shape[axis]);
         }
-        let mut sum = T::default_value();
+        let mut sum = T::default();
         let mut count = 0usize;
         accumulate_rebin_block(
             ndim,
@@ -745,7 +745,7 @@ pub fn rebin_reduce_slice<T: ImageExprValue>(
                 m.push(true);
             }
         } else {
-            out_vals.push(T::default_value());
+            out_vals.push(T::default());
             if let Some(ref mut m) = out_mask {
                 m.push(false);
             }

@@ -133,7 +133,7 @@ fn intent_selection_filters_matching_state_rows() {
 #[test]
 fn uvrange_selection_filters_rows_in_meters() {
     let ms = make_selection_fixture();
-    let summary = ListObsSummary::from_ms_with_options(
+    let selected = ListObsSummary::from_ms_with_options(
         &ms,
         &ListObsOptions {
             uvrange: Some("0~100m".to_string()),
@@ -142,8 +142,26 @@ fn uvrange_selection_filters_rows_in_meters() {
     )
     .expect("build selected summary");
 
-    assert_eq!(summary.measurement_set.row_count, 2);
-    assert_eq!(summary.scans.len(), 2);
+    // Scans 1, 2 and 3 have projected baselines of 50, 500 and 13 metres.
+    let full = ListObsSummary::from_ms(&ms).expect("build full summary");
+    for (summary, expected) in [(full, &[1, 2, 3][..]), (selected, &[1, 3])] {
+        assert_eq!(summary.measurement_set.row_count, expected.len());
+        assert_eq!(summary.scans.len(), expected.len());
+        let text = summary.render_text();
+        let scans = text.split_once("Fields:").expect("fields after scans").0;
+        let text_ids = scans
+            .lines()
+            .filter_map(|line| line.split_once(" - "))
+            .map(|(_, tail)| tail.split_whitespace().nth(1).expect("scan after end time"));
+        assert!(text_ids.eq(expected.iter().map(i32::to_string)), "{text}");
+        let json: serde_json::Value =
+            serde_json::from_str(&summary.render_json_pretty().unwrap()).unwrap();
+        let rows = json["scans"].as_array().expect("JSON scan rows");
+        assert!(
+            rows.iter().map(|row| &row["scan_number"]).eq(expected),
+            "{rows:?}"
+        );
+    }
 }
 
 #[test]
@@ -337,30 +355,31 @@ fn uv_coverage_groups_tracks_and_scales_by_spw_center_frequency() {
     let ms = make_selection_fixture();
     let coverage = ListObsUvCoverage::from_ms(&ms).expect("build uv coverage");
 
-    assert_eq!(coverage.schema_version, LISTOBS_UV_SCHEMA_VERSION);
+    assert_eq!(coverage.schema_version, 1);
     assert_eq!(coverage.axis_unit, "lambda");
     assert!(coverage.mirrored_display);
     assert_eq!(coverage.sample_count, 3);
-    assert_eq!(coverage.tracks.len(), 2);
-
-    let spw0 = coverage
-        .tracks
-        .iter()
-        .find(|track| track.spectral_window_id == 0)
-        .expect("spw0 track");
+    let [spw0, spw1] = coverage.tracks.as_slice() else {
+        panic!("expected two UV tracks");
+    };
+    assert_eq!((spw0.spectral_window_id, spw1.spectral_window_id), (0, 1));
     assert_eq!(spw0.samples.len(), 2);
     assert_eq!(spw0.samples[0].row, 0);
     assert_eq!(spw0.samples[1].row, 2);
 
-    let spw1 = coverage
-        .tracks
-        .iter()
-        .find(|track| track.spectral_window_id == 1)
-        .expect("spw1 track");
     assert_eq!(spw1.samples.len(), 1);
-    assert!(spw1.center_frequency_hz > spw0.center_frequency_hz);
-    assert!(spw1.samples[0].u_lambda > spw0.samples[0].u_lambda);
-    assert!(coverage.max_abs_uv_lambda >= spw1.samples[0].v_lambda.abs());
+    assert_eq!(spw1.samples[0].row, 1);
+    // The first channel is at the reference frequency, the second 1 MHz above.
+    for (track, u_m, center_hz) in [
+        (spw0, 30.0, 1_400_500_000.0),
+        (spw1, 300.0, 2_800_500_000.0),
+    ] {
+        assert_eq!(track.center_frequency_hz, center_hz);
+        assert!((track.samples[0].u_lambda - u_m * center_hz / SPEED_OF_LIGHT_M_S).abs() < 1e-9);
+    }
+    let expected_max = 400.0 * 2_800_500_000.0 / SPEED_OF_LIGHT_M_S;
+    assert!((spw1.samples[0].v_lambda - expected_max).abs() < 1e-9);
+    assert!((coverage.max_abs_uv_lambda - expected_max).abs() < 1e-9);
 }
 
 #[test]
@@ -377,12 +396,12 @@ fn uv_coverage_respects_uvrange_selection() {
 
     assert_eq!(coverage.sample_count, 2);
     assert_eq!(coverage.tracks.len(), 1);
-    assert!(
-        coverage.tracks[0]
-            .samples
-            .iter()
-            .all(|sample| sample.row != 1)
-    );
+    assert_eq!(coverage.tracks[0].samples.len(), 2);
+    let json: serde_json::Value =
+        serde_json::from_str(&coverage.render_json_pretty().unwrap()).unwrap();
+    let samples = &json["tracks"][0]["samples"];
+    assert_eq!(samples[0]["row"], 0);
+    assert_eq!(samples[1]["row"], 2);
 }
 
 fn assert_selection_error_contains(ms: &MeasurementSet, options: ListObsOptions, expected: &str) {

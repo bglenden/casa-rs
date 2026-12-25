@@ -15,7 +15,7 @@ use casa_simulation::{
 use super::document::document;
 use super::failure;
 use super::simanalyze::{identify, statim};
-use crate::plot_document::{PlotFigure, PlotPayloadWriter};
+use crate::{PlotFigure, PlotPayloadWriter};
 
 pub(super) fn finish(
     input: &SimalmaFinishInput<'_>,

@@ -263,6 +263,21 @@ impl ColumnSchema {
         self.data_type
     }
 
+    /// Initial cell contents for a new row. Scalars and fixed arrays start
+    /// with zero, `false`, or empty strings. Records and variable arrays
+    /// have no initial value.
+    pub fn initial_value(&self) -> Option<Value> {
+        let ty = self.data_type()?;
+        match self.column_type() {
+            ColumnType::Scalar => Some(Value::Scalar(zero(ty))),
+            ColumnType::Array(ArrayShapeContract::Fixed { shape }) => Some(make_empty_array(
+                CasacoreDataType::from_primitive_type(ty, false),
+                shape,
+            )),
+            ColumnType::Array(ArrayShapeContract::Variable { .. }) | ColumnType::Record => None,
+        }
+    }
+
     /// Return the storage and behaviour flags for this column.
     pub fn options(&self) -> ColumnOptions {
         self.options
@@ -358,23 +373,12 @@ pub struct TableDescHeader {
 }
 
 impl TableSchema {
-    /// A new table row with scalar and fixed-array defaults. Variable-shape
-    /// array cells are absent until their shapes are supplied by a write.
-    ///
-    /// Mirrors the default scalar and fixed-shape initialization performed
-    /// by casacore when new rows are added to a table.
+    /// Collect [`ColumnSchema::initial_value`] cells in schema order.
     pub fn default_row(&self) -> RecordValue {
-        let value = |column: &ColumnSchema| match (column.column_type(), column.data_type()) {
-            (ColumnType::Scalar, Some(ty)) => Some(Value::Scalar(zero(ty))),
-            (ColumnType::Array(ArrayShapeContract::Fixed { shape }), Some(ty)) => Some(
-                make_empty_array(CasacoreDataType::from_primitive_type(ty, false), shape),
-            ),
-            _ => None,
-        };
         RecordValue::new(
             self.columns()
                 .iter()
-                .filter_map(|col| value(col).map(|value| RecordField::new(col.name(), value)))
+                .filter_map(|col| Some(RecordField::new(col.name(), col.initial_value()?)))
                 .collect(),
         )
     }
@@ -598,9 +602,47 @@ fn zero(ty: PrimitiveType) -> ScalarValue {
 
 #[cfg(test)]
 mod tests {
-    use casa_core::PrimitiveType;
+    use casa_core::{
+        ArrayD, ArrayValue, Complex32, Complex64, PrimitiveType, RecordField, ScalarValue,
+    };
 
     use super::{ColumnOptions, ColumnSchema, SchemaError, TableSchema};
+
+    #[test]
+    fn default_row_keeps_only_initialized_cells_in_schema_order() {
+        macro_rules! check {
+            ($kind:ident, $zero:expr) => {{
+                let ty = PrimitiveType::$kind;
+                let schema = TableSchema::new(vec![
+                    ColumnSchema::scalar("s", ty),
+                    ColumnSchema::array_variable("v", ty, Some(2)),
+                    ColumnSchema::record("r"),
+                    ColumnSchema::array_fixed("a", ty, vec![2, 3]),
+                ])
+                .unwrap();
+                let array = ArrayValue::$kind(ArrayD::from_elem(vec![2, 3], $zero));
+                assert_eq!(
+                    schema.default_row().fields(),
+                    [
+                        RecordField::new("s", ScalarValue::$kind($zero).into()),
+                        RecordField::new("a", array.into()),
+                    ]
+                );
+            }};
+        }
+        check!(Bool, false);
+        check!(UInt8, 0);
+        check!(UInt16, 0);
+        check!(UInt32, 0);
+        check!(Int16, 0);
+        check!(Int32, 0);
+        check!(Int64, 0);
+        check!(Float32, 0.0);
+        check!(Float64, 0.0);
+        check!(Complex32, Complex32::new(0.0, 0.0));
+        check!(Complex64, Complex64::new(0.0, 0.0));
+        check!(String, String::new());
+    }
 
     #[test]
     fn schema_rejects_duplicate_columns() {

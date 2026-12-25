@@ -96,18 +96,43 @@ impl CasaLoggingConfig {
         })
     }
 
-    /// Apply the shared logging flags in `args` to this configuration and
-    /// return the other arguments. Reads no environment: the caller chose the
-    /// configuration the flags refine.
-    ///
-    /// # Errors
-    /// Returns [`CliLoggingError`] if a logging flag lacks a value or specifies
-    /// an invalid priority.
-    pub fn with_cli_args(
-        self,
+    fn apply_cli_args(
+        &mut self,
         args: impl IntoIterator<Item = OsString>,
-    ) -> Result<(Vec<OsString>, Self), CliLoggingError> {
-        apply_cli_logging_args(args, self)
+    ) -> Result<Vec<OsString>, CliLoggingError> {
+        let mut filtered = Vec::new();
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            if let Some(value) = split_option_value(&arg, LOG_TABLE_FLAG) {
+                self.table_path = Some(PathBuf::from(value));
+                continue;
+            }
+            if arg == LOG_TABLE_FLAG {
+                let value = next_option_value(&mut args, LOG_TABLE_FLAG)?;
+                self.table_path = Some(PathBuf::from(value));
+                continue;
+            }
+            if let Some(value) = split_option_value(&arg, LOG_TABLE_PRIORITY_FLAG) {
+                self.table_priority = CasaPriority::from_str(&value)?;
+                continue;
+            }
+            if arg == LOG_TABLE_PRIORITY_FLAG {
+                let value = next_option_value(&mut args, LOG_TABLE_PRIORITY_FLAG)?;
+                self.table_priority = parse_priority_option(&value, LOG_TABLE_PRIORITY_FLAG)?;
+                continue;
+            }
+            if let Some(value) = split_option_value(&arg, LOG_STDERR_PRIORITY_FLAG) {
+                self.stderr_priority = parse_optional_priority_str(&value)?;
+                continue;
+            }
+            if arg == LOG_STDERR_PRIORITY_FLAG {
+                let value = next_option_value(&mut args, LOG_STDERR_PRIORITY_FLAG)?;
+                self.stderr_priority = parse_optional_priority(&value)?;
+                continue;
+            }
+            filtered.push(arg);
+        }
+        Ok(filtered)
     }
 
     fn fallback() -> Self {
@@ -161,57 +186,6 @@ fn priority_is_off(value: &str) -> bool {
     )
 }
 
-/// Remove shared CASA logging flags without reading environment or initializing logging.
-///
-/// # Errors
-/// Returns [`CliLoggingError`] if a logging flag lacks a value or specifies an
-/// invalid priority.
-pub fn strip_cli_logging_args(
-    args: impl IntoIterator<Item = OsString>,
-) -> Result<Vec<OsString>, CliLoggingError> {
-    let (filtered, _) = apply_cli_logging_args(args, CasaLoggingConfig::fallback())?;
-    Ok(filtered)
-}
-
-fn apply_cli_logging_args(
-    args: impl IntoIterator<Item = OsString>,
-    mut config: CasaLoggingConfig,
-) -> Result<(Vec<OsString>, CasaLoggingConfig), CliLoggingError> {
-    let mut filtered = Vec::new();
-    let mut args = args.into_iter().peekable();
-    while let Some(arg) = args.next() {
-        if let Some(value) = split_option_value(&arg, LOG_TABLE_FLAG) {
-            config.table_path = Some(PathBuf::from(value));
-            continue;
-        }
-        if arg == LOG_TABLE_FLAG {
-            let value = next_option_value(&mut args, LOG_TABLE_FLAG)?;
-            config.table_path = Some(PathBuf::from(value));
-            continue;
-        }
-        if let Some(value) = split_option_value(&arg, LOG_TABLE_PRIORITY_FLAG) {
-            config.table_priority = CasaPriority::from_str(&value)?;
-            continue;
-        }
-        if arg == LOG_TABLE_PRIORITY_FLAG {
-            let value = next_option_value(&mut args, LOG_TABLE_PRIORITY_FLAG)?;
-            config.table_priority = parse_priority_option(&value, LOG_TABLE_PRIORITY_FLAG)?;
-            continue;
-        }
-        if let Some(value) = split_option_value(&arg, LOG_STDERR_PRIORITY_FLAG) {
-            config.stderr_priority = parse_optional_priority_str(&value)?;
-            continue;
-        }
-        if arg == LOG_STDERR_PRIORITY_FLAG {
-            let value = next_option_value(&mut args, LOG_STDERR_PRIORITY_FLAG)?;
-            config.stderr_priority = parse_optional_priority(&value)?;
-            continue;
-        }
-        filtered.push(arg);
-    }
-    Ok((filtered, config))
-}
-
 fn split_option_value(arg: &OsString, flag: &'static str) -> Option<String> {
     let arg = arg.to_str()?;
     let rest = arg.strip_prefix(flag)?;
@@ -251,17 +225,12 @@ fn parse_priority_option(
 }
 
 /// Guard holding sink state for explicit flush at task exit.
-#[derive(Clone)]
-pub struct CasaLoggingGuard {
+struct CasaLoggingGuard {
     sink: Arc<dyn CasaLogSink>,
 }
 
 impl CasaLoggingGuard {
-    /// Flush the configured logging sinks.
-    ///
-    /// # Errors
-    /// Returns [`CasaLoggingError`] if flushing any sink fails.
-    pub fn flush(&self) -> Result<(), CasaLoggingError> {
+    fn flush(&self) -> Result<(), CasaLoggingError> {
         self.sink.flush()
     }
 }
@@ -270,17 +239,6 @@ impl Drop for CasaLoggingGuard {
     fn drop(&mut self) {
         let _ = self.flush();
     }
-}
-
-/// Initialize global logging once with stderr records written to `stderr`.
-///
-/// # Errors
-/// Returns [`CliLoggingError`] if installing the global `tracing` subscriber fails.
-pub fn init_global_with_stderr<W: Write + Send + 'static>(
-    config: CasaLoggingConfig,
-    stderr: Arc<Mutex<W>>,
-) -> Result<CasaLoggingGuard, CliLoggingError> {
-    init_global_with_timing(config, stderr, false)
 }
 
 fn init_global_with_timing<W: Write + Send + 'static>(
@@ -324,13 +282,28 @@ fn calibration_timing_filter() -> Targets {
         .with_target("casa_calibration::timing", tracing::Level::DEBUG)
 }
 
+/// Run a task binary with process arguments, environment, workspace and standard streams.
+pub fn run_binary<F>(front_end: &TaskFrontEnd<F>) -> ExitCode
+where
+    F: Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>,
+{
+    run_front_end(
+        front_end,
+        std::env::args_os().skip(1),
+        CasaLoggingConfig::from_env(),
+        std::env::set_current_dir,
+        &mut std::io::stdout(),
+        std::io::stderr(),
+    )
+}
+
 /// Run a [`TaskFrontEnd`] as a binary `main`: strip CLI logging flags,
 /// install process-global logging only for an executing action (`Run` / `JsonRun`),
 /// enter the workspace when running on the command line, and write stdout/stderr.
 pub fn run_front_end<F, W: Write + Send + 'static>(
     front_end: &TaskFrontEnd<F>,
     args: impl IntoIterator<Item = OsString>,
-    logging: Result<CasaLoggingConfig, CliLoggingError>,
+    mut logging: Result<CasaLoggingConfig, CliLoggingError>,
     enter_workspace: EnterWorkspace,
     stdout: &mut dyn Write,
     stderr: W,
@@ -343,7 +316,12 @@ where
     let stderr = Arc::new(Mutex::new(stderr));
     let mut guard: Option<CasaLoggingGuard> = None;
 
-    let output = match strip_cli_logging_args(raw_args.clone()) {
+    // Invalid flags refuse any action. Environment errors apply only to runs.
+    let parsed = match &mut logging {
+        Ok(config) => config.apply_cli_args(raw_args),
+        Err(_) => CasaLoggingConfig::fallback().apply_cli_args(raw_args),
+    };
+    let output = match parsed {
         Err(error) => casa_tasks::FrontEndOutput {
             stdout: String::new(),
             stderr: vec![format!("Error: {error}")],
@@ -351,7 +329,7 @@ where
         },
         Ok(stripped) => {
             front_end.dispatch_for_cli(&stripped, enter_workspace, default_stderr_logs, || {
-                let (_, mut config) = logging?.with_cli_args(raw_args)?;
+                let mut config = logging?;
                 let timing =
                     default_stderr_logs && std::env::var_os("CASA_RS_CALIBRATION_TIMING").is_some();
                 // Named from where the command was run, before a run enters its workspace.
@@ -434,17 +412,13 @@ mod tests {
             std::env::set_var("CASA_RS_LOG_TABLE_PRIORITY", "INVALID");
             std::env::set_var("CASA_RS_LOG_TABLE", "/from/the/environment");
         }
-        let chosen = CasaLoggingConfig {
+        let mut config = CasaLoggingConfig {
             table_path: None,
             table_priority: CasaPriority::Info,
             stderr_priority: Some(CasaPriority::Warn),
         };
-        let (rest, config) = chosen
-            .with_cli_args(
-                ["--log-stderr-priority", "off", "x.image"]
-                    .into_iter()
-                    .map(OsString::from),
-            )
+        let rest = config
+            .apply_cli_args(args(&["--log-stderr-priority", "off", "x.image"]))
             .unwrap();
         clear_log_env();
         assert_eq!(rest, [OsString::from("x.image")]);
@@ -457,22 +431,19 @@ mod tests {
     fn cli_logging_args_are_stripped_and_applied() {
         let _guard = global_state_lock();
         clear_log_env();
-        let config = CasaLoggingConfig::from_env().expect("env config");
-        let (filtered, config) = config
-            .with_cli_args([
-                OsString::from("--vis"),
-                OsString::from("input.ms"),
-                OsString::from("--log-table"),
-                OsString::from("run.log"),
-                OsString::from("--log-table-priority=DEBUG1"),
-                OsString::from("--log-stderr-priority"),
-                OsString::from("off"),
-            ])
+        let mut config = CasaLoggingConfig::from_env().expect("env config");
+        let filtered = config
+            .apply_cli_args(args(&[
+                "--vis",
+                "input.ms",
+                "--log-table",
+                "run.log",
+                "--log-table-priority=DEBUG1",
+                "--log-stderr-priority",
+                "off",
+            ]))
             .expect("parse logging args");
-        assert_eq!(
-            filtered,
-            vec![OsString::from("--vis"), OsString::from("input.ms")]
-        );
+        assert_eq!(filtered, args(&["--vis", "input.ms"]));
         assert_eq!(config.table_path, Some(PathBuf::from("run.log")));
         assert_eq!(config.table_priority, CasaPriority::Debug1);
         assert_eq!(config.stderr_priority, None);
@@ -486,21 +457,33 @@ mod tests {
         unsafe {
             std::env::set_var("CASA_RS_LOG_TABLE_PRIORITY", "invalid");
         }
-        let filtered = strip_cli_logging_args([
-            OsString::from("--log-table"),
-            OsString::from("run.log"),
-            OsString::from("--log-table-priority"),
-            OsString::from("DEBUG1"),
-            OsString::from("--log-stderr-priority=off"),
-            OsString::from("--vis"),
-            OsString::from("input.ms"),
-        ])
-        .expect("strip logging args without reading env");
-        assert_eq!(
-            filtered,
-            vec![OsString::from("--vis"), OsString::from("input.ms")]
-        );
+        let filtered = CasaLoggingConfig::fallback()
+            .apply_cli_args(args(&[
+                "--log-table",
+                "run.log",
+                "--log-table-priority",
+                "DEBUG1",
+                "--log-stderr-priority=off",
+                "--vis",
+                "input.ms",
+            ]))
+            .expect("strip logging args without reading env");
+        assert_eq!(filtered, args(&["--vis", "input.ms"]));
         clear_log_env();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn logging_flags_preserve_raw_paths() {
+        use std::os::unix::ffi::OsStringExt;
+        let log = OsString::from_vec(b"log-\xff".to_vec());
+        let input = OsString::from_vec(b"input-\xfe".to_vec());
+        let mut config = CasaLoggingConfig::fallback();
+        let rest = config
+            .apply_cli_args(["--log-table".into(), log.clone(), input.clone()])
+            .unwrap();
+        assert_eq!(rest, [input]);
+        assert_eq!(config.table_path, Some(PathBuf::from(log)));
     }
 
     #[test]
@@ -759,10 +742,12 @@ mod tests {
             "{reply:?}"
         );
 
-        // A malformed logging flag is refused on every action.
-        let (code, _, stderr) = run(args(&["--template", "--log-table"]));
-        assert_eq!(code, ExitCode::from(2));
-        assert!(stderr.contains("missing value for --log-table"), "{stderr}");
+        for action in ["--template", "x.image"] {
+            let (code, stdout, stderr) = run(args(&[action, "--log-table"]));
+            assert_eq!(code, ExitCode::from(2));
+            assert!(stdout.is_empty());
+            assert_eq!(stderr, "Error: missing value for --log-table\n");
+        }
 
         assert!(calls.borrow().is_empty());
     }

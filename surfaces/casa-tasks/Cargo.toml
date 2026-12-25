@@ -101,4 +101,5 @@ ureq = { version = "3", optional = true }
 
 [dev-dependencies]
 casa-imaging-deconvolution.workspace = true
+casa-test-support = { path = "../../dev/casa-test-support" }
 tempfile = "3"

@@ -3,13 +3,10 @@
 
 use std::path::PathBuf;
 
-use casa_contracts::{
-    ProviderCliMachineActions, ProviderCliProjection, ProviderProjectionMetadata,
-    ProviderProtocolDescriptor, ProviderSurfaceKind, TaskOperationDescriptor, TaskProviderContract,
-    TaskProviderSchemas, TaskSemanticContract, builtin_surface_bundle, merged_components,
-};
+use crate::provider;
+use casa_contracts::{ProviderProtocolDescriptor, TaskOperationDescriptor, TaskProviderContract};
 use casa_ms::MsSelection;
-use schemars::{JsonSchema, schema_for};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::TaskFailure;
@@ -86,101 +83,34 @@ pub const CALIBRATION_SURFACES: [&str; 41] = [
 
 /// Build the current shared calibration protocol descriptor.
 pub fn calibration_protocol_descriptor() -> ProviderProtocolDescriptor {
-    ProviderProtocolDescriptor::new(
+    provider::protocol(
         CALIBRATION_TASK_PROTOCOL_NAME,
         CALIBRATION_TASK_PROTOCOL_VERSION,
-        ProviderSurfaceKind::Task,
-        env!("CARGO_PKG_VERSION"),
     )
 }
 
 /// Build the current calibration schema bundle with the shared envelope.
 pub fn calibration_task_schema_bundle() -> TaskProviderContract {
-    let request_schema = schema_for!(CalibrationTaskRequest);
-    let result_schema = schema_for!(CalibrationTaskResult);
-    TaskProviderContract {
-        protocol: calibration_protocol_descriptor(),
-        semantic: TaskSemanticContract {
-            request_schema: request_schema.clone(),
-            result_schema: result_schema.clone(),
-            operations: calibration_task_operations(),
-            front_end: None,
-        },
-        components: merged_components([&request_schema, &result_schema]),
-        annotations: serde_json::json!({}),
-        projections: ProviderProjectionMetadata {
-            cli: Some(ProviderCliProjection {
-                machine_actions: ProviderCliMachineActions {
-                    json_schema: Some("--json-schema".to_string()),
-                    protocol_info: Some("--protocol-info".to_string()),
-                    json_run: Some("--json-run <SOURCE>".to_string()),
-                },
-            }),
-            python: None,
-        },
-        parameter_surfaces: CALIBRATION_SURFACES
-            .into_iter()
-            .map(|surface| {
-                builtin_surface_bundle(surface).unwrap_or_else(|error| {
-                    panic!("built-in calibration parameter surface {surface:?}: {error}")
-                })
-            })
-            .collect(),
-        domain_schemas: TaskProviderSchemas {
-            request_schema,
-            result_schema,
-        },
-    }
-}
+    use provider::operation;
 
-fn calibration_task_operations() -> Vec<TaskOperationDescriptor> {
-    vec![
-        TaskOperationDescriptor {
-            name: "summary".to_string(),
-            request_kind: "summary".to_string(),
-            result_kind: Some("summary".to_string()),
-        },
-        TaskOperationDescriptor {
-            name: "stats".to_string(),
-            request_kind: "stats".to_string(),
-            result_kind: Some("stats".to_string()),
-        },
-        TaskOperationDescriptor {
-            name: "plan_apply".to_string(),
-            request_kind: "plan_apply".to_string(),
-            result_kind: Some("plan_apply".to_string()),
-        },
-        TaskOperationDescriptor {
-            name: "execute_apply".to_string(),
-            request_kind: "execute_apply".to_string(),
-            result_kind: Some("apply".to_string()),
-        },
-        TaskOperationDescriptor {
-            name: "export_corrected_data".to_string(),
-            request_kind: "export_corrected_data".to_string(),
-            result_kind: Some("export_corrected_data".to_string()),
-        },
-        TaskOperationDescriptor {
-            name: "solve_gain".to_string(),
-            request_kind: "solve_gain".to_string(),
-            result_kind: Some("solve_gain".to_string()),
-        },
-        TaskOperationDescriptor {
-            name: "solve_bandpass".to_string(),
-            request_kind: "solve_bandpass".to_string(),
-            result_kind: Some("solve_bandpass".to_string()),
-        },
-        TaskOperationDescriptor {
-            name: "flux_scale".to_string(),
-            request_kind: "flux_scale".to_string(),
-            result_kind: Some("flux_scale".to_string()),
-        },
-        TaskOperationDescriptor {
-            name: "gencal".to_string(),
-            request_kind: "gencal".to_string(),
-            result_kind: Some("gencal".to_string()),
-        },
-    ]
+    provider::contract::<CalibrationTaskRequest, CalibrationTaskResult>(
+        calibration_protocol_descriptor(),
+        &CALIBRATION_SURFACES,
+        vec![
+            operation("summary"),
+            operation("stats"),
+            operation("plan_apply"),
+            TaskOperationDescriptor {
+                result_kind: Some("apply".into()),
+                ..operation("execute_apply")
+            },
+            operation("export_corrected_data"),
+            operation("solve_gain"),
+            operation("solve_bandpass"),
+            operation("flux_scale"),
+            operation("gencal"),
+        ],
+    )
 }
 
 /// Request for summarizing one or more calibration tables.
@@ -948,20 +878,24 @@ mod tests {
             CALIBRATION_TASK_PROTOCOL_VERSION
         );
         assert_eq!(bundle.protocol.surface_kind, ProviderSurfaceKind::Task);
-        assert_eq!(bundle.semantic.operations.len(), 9);
-        assert!(
+        assert_eq!(
             bundle
                 .semantic
                 .operations
                 .iter()
-                .any(|operation| operation.request_kind == "flux_scale")
-        );
-        assert!(
-            bundle
-                .semantic
-                .operations
-                .iter()
-                .any(|operation| operation.request_kind == "gencal")
+                .map(|op| op.request_kind.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "summary",
+                "stats",
+                "plan_apply",
+                "execute_apply",
+                "export_corrected_data",
+                "solve_gain",
+                "solve_bandpass",
+                "flux_scale",
+                "gencal",
+            ]
         );
         assert!(bundle.components.contains_key("SummaryTaskRequest"));
         assert!(bundle.projections.cli.is_some());

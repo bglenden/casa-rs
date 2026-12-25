@@ -3,12 +3,9 @@
 
 use std::path::PathBuf;
 
-use casa_contracts::{
-    ProviderCliMachineActions, ProviderCliProjection, ProviderProjectionMetadata,
-    ProviderProtocolDescriptor, ProviderSurfaceKind, TaskOperationDescriptor, TaskProviderContract,
-    TaskProviderSchemas, TaskSemanticContract, builtin_surface_bundle, merged_components,
-};
-use schemars::{JsonSchema, schema_for};
+use crate::provider;
+use casa_contracts::TaskProviderContract;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use casa_flagging::{FlagMerge, FlagVersionEntry};
@@ -268,8 +265,8 @@ pub struct FlagManagerMutationResult {
 
 /// Canonical provider bundle for transforms and eager ASDM import.
 pub fn mstransform_task_schema_bundle() -> TaskProviderContract {
-    one_shot_contract::<MsTransformProviderRequest, MsTransformProviderResult>(
-        "casa_ms_transform_task",
+    provider::one_shot::<MsTransformProviderRequest, MsTransformProviderResult>(
+        provider::protocol("casa_ms_transform_task", 1),
         &["mstransform", "split", "hanningsmooth", "importasdm"],
     )
 }
@@ -277,67 +274,18 @@ pub fn mstransform_task_schema_bundle() -> TaskProviderContract {
 /// Canonical provider bundle for `flagdata`; its result is `null` when
 /// `action` runs nothing.
 pub fn flagdata_task_schema_bundle() -> TaskProviderContract {
-    one_shot_contract::<FlagDataTaskRequest, Option<casa_flagging::FlagDataReport>>(
-        "casa_ms_flagdata_task",
+    provider::one_shot::<FlagDataTaskRequest, Option<casa_flagging::FlagDataReport>>(
+        provider::protocol("casa_ms_flagdata_task", 1),
         &["flagdata"],
     )
 }
 
 /// Canonical provider bundle for `flagmanager`.
 pub fn flagmanager_task_schema_bundle() -> TaskProviderContract {
-    one_shot_contract::<FlagManagerTaskRequest, FlagManagerTaskResult>(
-        "casa_ms_flagmanager_task",
+    provider::one_shot::<FlagManagerTaskRequest, FlagManagerTaskResult>(
+        provider::protocol("casa_ms_flagmanager_task", 1),
         &["flagmanager"],
     )
-}
-
-pub(crate) fn one_shot_contract<R: JsonSchema, O: JsonSchema>(
-    protocol_name: &str,
-    surface_ids: &[&str],
-) -> TaskProviderContract {
-    let request_schema = schema_for!(R);
-    let result_schema = schema_for!(O);
-    TaskProviderContract {
-        protocol: ProviderProtocolDescriptor::new(
-            protocol_name,
-            1,
-            ProviderSurfaceKind::Task,
-            env!("CARGO_PKG_VERSION"),
-        ),
-        semantic: TaskSemanticContract {
-            request_schema: request_schema.clone(),
-            result_schema: result_schema.clone(),
-            operations: vec![TaskOperationDescriptor {
-                name: "run".to_string(),
-                request_kind: "run".to_string(),
-                result_kind: Some("run".to_string()),
-            }],
-            front_end: None,
-        },
-        components: merged_components([&request_schema, &result_schema]),
-        annotations: serde_json::json!({}),
-        projections: ProviderProjectionMetadata {
-            cli: Some(ProviderCliProjection {
-                machine_actions: ProviderCliMachineActions {
-                    json_schema: Some("--json-schema".to_string()),
-                    protocol_info: Some("--protocol-info".to_string()),
-                    json_run: Some("--json-run <SOURCE>".to_string()),
-                },
-            }),
-            python: None,
-        },
-        parameter_surfaces: surface_ids
-            .iter()
-            .map(|surface| {
-                builtin_surface_bundle(surface)
-                    .unwrap_or_else(|error| panic!("built-in task surface {surface:?}: {error}"))
-            })
-            .collect(),
-        domain_schemas: TaskProviderSchemas {
-            request_schema,
-            result_schema,
-        },
-    }
 }
 
 const fn default_width() -> usize {

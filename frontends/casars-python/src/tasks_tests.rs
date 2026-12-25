@@ -15,7 +15,7 @@ fn an_orphan_pending_figure_cannot_report_an_old_png_as_new_output() {
             "exists":false,"render_pending":true,"resource_kind":"file"
         }]
     });
-    let error = decode_plot_documents("simobserve", reply, 0).expect_err("orphan figure");
+    let error = decode_plot_documents("simobserve", &reply, 0).expect_err("orphan figure");
     assert!(
         error.contains("pending") && error.contains("figure"),
         "{error}"
@@ -25,9 +25,9 @@ fn an_orphan_pending_figure_cannot_report_an_old_png_as_new_output() {
 
 #[test]
 fn simulation_figures_validate_payload_bounds_and_declared_destinations() {
-    use casa_plot_data::plot_document::{
-        PlotArrayDtype, PlotBinaryArray, PlotDocument, PlotDocumentLayer, PlotFigure,
-        PlotLayerData, PlotLayerKind, PlotPayloadStrategy,
+    use casa_plot_data::{
+        PlotArrayDtype, PlotBinaryArray, PlotDocument, PlotDocumentLayer, PlotLayerData,
+        PlotLayerKind, PlotPayloadStrategy,
     };
     let array = PlotBinaryArray {
         offset_bytes: 0,
@@ -84,19 +84,19 @@ fn simulation_figures_validate_payload_bounds_and_declared_destinations() {
         "plots":[plot],"artifacts":[{"kind":"skymodel.png","label":"Model","path":"plot.png","exists":false,"render_pending":true,"resource_kind":"file"}]
     });
     assert_eq!(
-        decode_plot_documents("simobserve", reply.clone(), 16)
+        decode_plot_documents("simobserve", &reply, 16)
             .expect("valid transport")
             .len(),
         1
     );
     assert!(
-        decode_plot_documents("simobserve", reply.clone(), 15)
+        decode_plot_documents("simobserve", &reply, 15)
             .unwrap_err()
             .contains("beyond")
     );
     reply["artifacts"] = serde_json::json!([]);
     assert!(
-        decode_plot_documents("simobserve", reply.clone(), 16)
+        decode_plot_documents("simobserve", &reply, 16)
             .unwrap_err()
             .contains("declared")
     );
@@ -109,9 +109,9 @@ fn a_completion_reports_the_declared_product() {
     fs::create_dir(&table_path).expect("product directory");
     let completion = completion(
         "gaincal",
-        r#"{"kind":"solve_gain","report":{}}"#,
+        &serde_json::json!({"kind":"solve_gain","report":{}}),
         dir.path(),
-        vec![("output".to_string(), "gain.cal".to_string())],
+        &[("output".to_string(), "gain.cal".to_string())],
     )
     .expect("typed completion");
 
@@ -127,8 +127,13 @@ fn a_completion_reports_the_declared_product() {
 #[test]
 fn a_malformed_result_names_the_surface() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let error = completion("tclean", "runner stdout", dir.path(), Vec::new())
-        .expect_err("malformed result");
+    let error = completion(
+        "tclean",
+        &serde_json::json!({"artifacts":[]}),
+        dir.path(),
+        &[],
+    )
+    .expect_err("malformed result");
     assert!(
         error.starts_with("unknown managed result for \"tclean\""),
         "{error}"

@@ -9,102 +9,46 @@
 #[path = "../../../libs/casacore/casa-ms/tests/common/mod.rs"]
 mod common;
 
-use std::io::Write;
-use std::path::Path;
-use std::process::{Command, Stdio};
+#[path = "support/task_routes.rs"]
+mod task_routes;
 
-use casa_contracts::{CasaKey, CasaValue, TaskReply};
+#[path = "support/casa_returns.rs"]
+mod recording;
+
+use recording::{casa, describe, entry, succeeded};
+use std::path::Path;
+use std::process::Command;
+use task_routes::{json_run, read_both};
+
+use casa_contracts::CasaValue;
 use common::{create_msexplore_fixture_ms, create_msexplore_fixture_ms_with_flags};
 use serde_json::{Value, json};
 
 const FLAGMANAGER: &str = env!("CARGO_BIN_EXE_flagmanager");
 
-/// `binary`'s reply to a `--json-run` request of `values` on `surface`.
-fn json_run(binary: &str, surface: &str, values: Value, workspace: &Path) -> TaskReply {
-    let mut child = Command::new(binary)
-        .args(["--json-run", "-"])
-        .current_dir(workspace)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start task binary");
-    let request = json!({"surface": surface, "values": values}).to_string();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(request.as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().expect("run task binary");
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-        panic!(
-            "{surface}: {error}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        )
-    })
+fn flagmanager(workspace: &Path, vis: &Path, mut values: Value) -> CasaValue {
+    values["vis"] = json!(vis);
+    succeeded(json_run(FLAGMANAGER, "flagmanager", values, workspace))
 }
 
-/// What `binary` returns for `values` on `surface`, which must succeed.
-fn returned(binary: &str, surface: &str, values: Value, workspace: &Path) -> CasaValue {
-    match json_run(binary, surface, values, workspace) {
-        TaskReply::Succeeded { value, .. } => value,
-        other => panic!("{surface}: {other:?}"),
+#[test]
+fn vishead_reads_the_fixture_field_via_cli_and_native() {
+    let workspace = tempfile::tempdir().unwrap();
+    let vis = create_msexplore_fixture_ms(workspace.path());
+    for entry in read_both(
+        env!("CARGO_BIN_EXE_vishead"),
+        "vishead",
+        json!({"vis": vis, "mode": "get", "hdkey": "field", "hdindex": "0"}),
+        workspace.path(),
+    ) {
+        assert_eq!(entry[0], "TEST_FIELD");
     }
-}
-
-/// `value`'s structure, as the CASA recording describes Python values.
-fn describe(value: &CasaValue) -> Value {
-    match value {
-        CasaValue::None => json!({"type": "None"}),
-        CasaValue::Bool { .. } => json!({"type": "bool"}),
-        CasaValue::Int { .. } => json!({"type": "int"}),
-        CasaValue::Float { .. } => json!({"type": "float"}),
-        CasaValue::String { .. } => json!({"type": "str"}),
-        CasaValue::Dict { entries } => json!({
-            "type": "dict",
-            "items": entries
-                .iter()
-                .map(|entry| match &entry.key {
-                    CasaKey::String(key) => json!([key, "str", describe(&entry.value)]),
-                    CasaKey::Int(key) => json!([key, "int", describe(&entry.value)]),
-                })
-                .collect::<Vec<_>>(),
-        }),
-        other => panic!("no MeasurementSet task returns {other:?}"),
-    }
-}
-
-/// CASA's recorded return value for `case`.
-fn casa(case: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../resources/casa-compat/casa-6.7.6.14/returns.json");
-    let document: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert_eq!(document["casa_version"], "6.7.6.14");
-    document["cases"][case]["returns"].clone()
-}
-
-/// The entry `key` of the dictionary `value`.
-fn entry<'a>(value: &'a CasaValue, key: &str) -> &'a CasaValue {
-    let CasaValue::Dict { entries } = value else {
-        panic!("{value:?}");
-    };
-    &entries
-        .iter()
-        .find(|entry| entry.key == CasaKey::String(key.to_string()))
-        .unwrap_or_else(|| panic!("no {key:?} in {value:?}"))
-        .value
 }
 
 #[test]
 fn flagmanager_returns_casas_version_list() {
     let workspace = tempfile::tempdir().unwrap();
     let vis = create_msexplore_fixture_ms_with_flags(workspace.path(), &[]);
-    let run = |binary, surface, values: Value| {
-        let mut values = values;
-        values["vis"] = json!(vis);
-        returned(binary, surface, values, workspace.path())
-    };
     // The recording's sequence: two flagdata backups, then a saved version.
     for action in [
         casa_flagging::FlagDataAction::Flag,
@@ -120,14 +64,14 @@ fn flagmanager_returns_casas_version_list() {
         )
         .unwrap();
     }
-    let saved = run(
-        FLAGMANAGER,
-        "flagmanager",
+    let saved = flagmanager(
+        workspace.path(),
+        &vis,
         json!({"mode": "save", "versionname": "v1"}),
     );
     assert_eq!(describe(&saved), casa("flagmanager save"));
 
-    let listed = run(FLAGMANAGER, "flagmanager", json!({"mode": "list"}));
+    let listed = flagmanager(workspace.path(), &vis, json!({"mode": "list"}));
     assert_eq!(describe(&listed), casa("flagmanager list"));
     let CasaValue::Dict { entries } = &listed else {
         unreachable!()
@@ -152,11 +96,6 @@ fn saving_a_version_name_again_keeps_the_old_version() {
     // to `<name>.old.<seconds>`, so both generations stay restorable.
     let workspace = tempfile::tempdir().unwrap();
     let vis = create_msexplore_fixture_ms_with_flags(workspace.path(), &[]);
-    let run = |binary, surface, values: Value| {
-        let mut values = values;
-        values["vis"] = json!(vis);
-        returned(binary, surface, values, workspace.path())
-    };
     let flagged = || {
         let summary = casa_flagging::flagdata_path(
             &vis,
@@ -169,9 +108,9 @@ fn saving_a_version_name_again_keeps_the_old_version() {
         CasaValue::float(summary.flagged_samples as f64)
     };
     let save = |comment| {
-        run(
-            FLAGMANAGER,
-            "flagmanager",
+        flagmanager(
+            workspace.path(),
+            &vis,
             json!({"mode": "save", "versionname": "v1", "comment": comment}),
         )
     };
@@ -188,7 +127,7 @@ fn saving_a_version_name_again_keeps_the_old_version() {
     assert_ne!(after_manual, CasaValue::float(0.0));
     save("second");
 
-    let listed = run(FLAGMANAGER, "flagmanager", json!({"mode": "list"}));
+    let listed = flagmanager(workspace.path(), &vis, json!({"mode": "list"}));
     let CasaValue::Dict { entries } = &listed else {
         unreachable!()
     };
@@ -210,9 +149,9 @@ fn saving_a_version_name_again_keeps_the_old_version() {
     );
 
     let restore = |name: &str| {
-        run(
-            FLAGMANAGER,
-            "flagmanager",
+        flagmanager(
+            workspace.path(),
+            &vis,
             json!({"mode": "restore", "versionname": name}),
         )
     };

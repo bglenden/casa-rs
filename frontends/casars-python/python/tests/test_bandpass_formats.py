@@ -8,8 +8,14 @@ import numpy as np
 import pytest
 
 from casars import tasks, tools
-from test_gaincal_formats import TRIAL, prepare_multi_spw_stores, prepare_store
-from test_msexplore_formats import put_zarr_metadata, uncompressed_trial_msv4, zarr_metadata
+from _ms_fixtures import (
+    TRIAL,
+    prepare_multi_spw_stores,
+    prepare_store,
+    put_zarr_metadata,
+    uncompressed_trial_msv4,
+    zarr_metadata,
+)
 
 
 POINT_SOURCE = dict(

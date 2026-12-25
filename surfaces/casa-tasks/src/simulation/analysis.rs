@@ -1,33 +1,23 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Host projection for the native simanalyze application.
-use super::{
-    SimobserveRunReport, SimobserveRunTaskResult, SimobserveTaskParameters, artifact,
-    simobserve_task_schema_bundle,
-};
+use super::{SimobserveTaskParameters, SimobserveTaskRequest, SimobserveTaskResult, run_report};
+use crate::provider;
 use crate::{CasaValue, TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
-use casa_contracts::{
-    ProviderProtocolDescriptor, ProviderSurfaceKind, TaskProviderContract, builtin_surface_bundle,
-};
+use casa_contracts::{ProviderProtocolDescriptor, TaskProviderContract};
 use casa_simulation::simanalyze::{SimanalyzeRequest, simanalyze_with_controls};
 use casa_simulation::{ExecutionControls, SessionResources};
 use std::time::Instant;
 
 /// simanalyze's native task protocol.
 pub fn simanalyze_protocol_descriptor() -> ProviderProtocolDescriptor {
-    ProviderProtocolDescriptor::new(
-        "casa_simanalyze_task",
-        1,
-        ProviderSurfaceKind::Task,
-        env!("CARGO_PKG_VERSION"),
-    )
+    provider::protocol("casa_simanalyze_task", 1)
 }
 /// simanalyze uses the shared simulation request, report and artifact shapes.
 pub fn simanalyze_task_schema_bundle() -> TaskProviderContract {
-    let mut bundle = simobserve_task_schema_bundle();
-    bundle.protocol = simanalyze_protocol_descriptor();
-    bundle.parameter_surfaces =
-        vec![builtin_surface_bundle("simanalyze").expect("built-in simanalyze surface")];
-    bundle
+    provider::one_shot::<SimobserveTaskRequest, SimobserveTaskResult>(
+        simanalyze_protocol_descriptor(),
+        &["simanalyze"],
+    )
 }
 /// The simanalyze command-line and Python task host.
 pub fn simanalyze_front_end()
@@ -42,12 +32,11 @@ pub fn simanalyze_front_end()
 }
 pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let started = Instant::now();
-    let parameters = task.plain_values();
     let resources = SessionResources::from_controls(&ExecutionControls::default())
         .map_err(|error| TaskFailure::execution(error.to_string()))?;
     let request = SimanalyzeRequest {
         workspace: Some(task.workspace().to_path_buf()),
-        parameters: parameters.clone(),
+        parameters: task.plain_values(),
         resources,
     };
     let payload = super::plot_payload(task);
@@ -56,29 +45,17 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         simanalyze_with_controls(&request, sink, &cancel)
     })
     .map_err(|error| super::simulation_failure(&cancel, error))?;
-    let mut artifacts: Vec<_> = outcome
-        .products
-        .iter()
-        .map(|path| artifact(&outcome.stem, path))
-        .collect();
-    for plot in &plots {
-        if let Some(path) = &plot.output_file {
-            let mut product = artifact(&outcome.stem, path);
-            product.exists = false;
-            product.render_pending = true;
-            artifacts.push(product);
-        }
-    }
-    let report = SimobserveRunTaskResult {
-        request: SimobserveTaskParameters(parameters),
-        run: SimobserveRunReport {
-            stem: outcome.stem,
-            directory: outcome.directory.display().to_string(),
-            warnings: outcome.warnings,
-            elapsed_ns: started.elapsed().as_nanos().try_into().unwrap_or(u64::MAX),
-        },
-        artifacts,
-        plots,
+    let products = casa_simulation::simobserve::SimobserveOutcome {
+        stem: outcome.stem,
+        directory: outcome.directory,
+        products: outcome.products,
+        warnings: outcome.warnings,
     };
+    let report = run_report(
+        SimobserveTaskParameters(request.parameters),
+        products,
+        plots,
+        started,
+    );
     TaskSuccess::new(CasaValue::None, &report)
 }

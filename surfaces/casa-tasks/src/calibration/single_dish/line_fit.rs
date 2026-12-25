@@ -9,7 +9,7 @@ use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 use casa_contracts::CasaValue;
 use casa_ms::MsSelection;
 
-use casa_singledish::{SingleDishLineFinder, SingleDishLineFit, SingleDishSession};
+use casa_singledish::{MadLineFinder, SingleDishLineFit, SingleDishSession};
 
 use super::{baseline::selected_windows, selector};
 
@@ -76,7 +76,7 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         .join(",");
     let fitfunc = task.required_text("fitfunc")?;
     let finder = if automatic {
-        Some(SingleDishLineFinder::new(
+        Some(MadLineFinder::from_params(
             task.number("thresh")?,
             task.integer("avg_limit")?,
             task.integer("minwidth")?,

@@ -5,12 +5,12 @@
 
 use std::{io::ErrorKind, num::NonZeroUsize};
 
-use crate::ms::{ms_task_success, mstransform_task_schema_bundle, task_selection_text};
+use crate::ms::{history, mstransform_task_schema_bundle};
 use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
 use casa_calibration::{
     callib::CallibError, models::transform_model_input, transform_calibration::transform_callibrary,
 };
-use casa_contracts::{CasaValue, DefaultSpec, NumpyScalarType, ParameterValue, python_repr};
+use casa_contracts::{CasaValue, NumpyScalarType, ParameterValue, python_repr};
 use casa_core::quanta::{Quantity, Unit};
 use casa_ms::selection::MsSelection;
 use casa_mstransform::{
@@ -101,7 +101,7 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
             .retained_mms
             .map_or(CasaValue::None, |value| CasaValue::Bool { value })
     };
-    ms_task_success(result, &report)
+    TaskSuccess::pretty_report(result, &report)
 }
 
 fn transform_request(
@@ -411,87 +411,46 @@ fn regrid_options(task: &TaskInvocation<'_>) -> Result<Option<MsRegridOptions>, 
 }
 
 fn task_history(task: &TaskInvocation<'_>) -> TransformTaskHistory {
-    let mut bindings = task
-        .session()
-        .bundle()
-        .surface
-        .bindings()
-        .iter()
-        .filter(|binding| {
-            binding
-                .projections
-                .python
-                .as_ref()
-                .is_some_and(|python| !python.keyword_only)
-        })
-        .collect::<Vec<_>>();
-    bindings.sort_by_key(|binding| binding.order);
-    let parameters = bindings
-        .into_iter()
-        .filter_map(|binding| {
-            let value = task
-                .session()
-                .states()
-                .get(&binding.name)
-                .and_then(|state| state.value.as_ref())
-                .or(match &binding.default {
-                    DefaultSpec::Literal { value } => Some(value),
-                    DefaultSpec::Conditional { fallback, .. } => Some(fallback),
-                    DefaultSpec::Required => None,
-                })?;
-            let value = if matches!(binding.name.as_str(), "vis" | "outputvis")
-                && let ParameterValue::Array(paths) = value
-                && let [path] = paths.as_slice()
+    history::build(task, history::positional, |name, value| {
+        let value = if matches!(name, "vis" | "outputvis")
+            && let ParameterValue::Array(paths) = value
+            && let [path] = paths.as_slice()
+        {
+            path
+        } else {
+            value
+        };
+        match value {
+            ParameterValue::String(value)
+                if value == "none"
+                    && matches!(name, "field" | "spw" | "scan" | "antenna" | "timerange") =>
             {
-                path
-            } else {
-                value
-            };
-            let printable = match value {
-                ParameterValue::String(value)
-                    if value == "none"
-                        && matches!(
-                            binding.name.as_str(),
-                            "field" | "spw" | "scan" | "antenna" | "timerange"
-                        ) =>
-                {
-                    r#""""#.into()
+                r#""""#.into()
+            }
+            ParameterValue::String(value) => format!("\"{value}\""),
+            ParameterValue::Array(values) if task.surface() == "split" && name == "correlation" => {
+                let labels = values
+                    .iter()
+                    .filter_map(|label| match label {
+                        ParameterValue::String(text) => Some(text.to_uppercase()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                format!("\"{}\"", labels.join(", "))
+            }
+            ParameterValue::ScalarArray(value)
+                if matches!(name, "field" | "spw" | "scan" | "antenna" | "timerange") =>
+            {
+                match value.as_ref() {
+                    ParameterValue::String(text) => text.clone(),
+                    value => python_repr(value),
                 }
-                ParameterValue::String(value) => format!("\"{value}\""),
-                ParameterValue::Array(values)
-                    if task.surface() == "split" && binding.name == "correlation" =>
-                {
-                    let labels = values
-                        .iter()
-                        .filter_map(|label| match label {
-                            ParameterValue::String(text) => Some(text.to_uppercase()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>();
-                    format!("\"{}\"", labels.join(", "))
-                }
-                ParameterValue::ScalarArray(value)
-                    if matches!(
-                        binding.name.as_str(),
-                        "field" | "spw" | "scan" | "antenna" | "timerange"
-                    ) =>
-                {
-                    match value.as_ref() {
-                        ParameterValue::String(text) => text.clone(),
-                        value => python_repr(value),
-                    }
-                }
-                ParameterValue::NumpyScalar { value, .. } => python_repr(value),
-                ParameterValue::EmptyArray { .. } => "[]".into(),
-                value => python_repr(value),
-            };
-            Some((binding.name.clone(), printable))
-        })
-        .collect();
-    TransformTaskHistory {
-        task: task.surface().to_string(),
-        parameters,
-    }
+            }
+            ParameterValue::NumpyScalar { value, .. } => python_repr(value),
+            ParameterValue::EmptyArray { .. } => "[]".into(),
+            value => python_repr(value),
+        }
+    })
 }
 
 fn time_average_options(
@@ -652,7 +611,7 @@ fn channel_integer(value: &ParameterValue) -> Option<i64> {
 /// casa-rs control, and mstransform's `taql`.
 fn selection(task: &TaskInvocation<'_>) -> Result<MsSelection, TaskFailure> {
     let selector = |name: &str| -> Result<Option<String>, TaskFailure> {
-        let text = task_selection_text(task, name)?;
+        let text = task.text(name)?.unwrap_or_default();
         Ok((!text.trim().is_empty()).then_some(text))
     };
     let msselect = match task.surface() {
@@ -694,7 +653,7 @@ fn variant_selector(task: &TaskInvocation<'_>, name: &str) -> Result<Option<Stri
     };
     if let ParameterValue::String(raw) = value {
         if matches!(name, "field" | "spw" | "scan" | "antenna" | "timerange") {
-            let text = task_selection_text(task, name)?;
+            let text = task.text(name)?.unwrap_or_default();
             let present = if name == "spw" {
                 !text.is_empty()
             } else {
@@ -798,7 +757,10 @@ mod tests {
     use super::*;
 
     /// The request a `surface` command line resolves to.
-    fn request_for(surface: &str, args: &[&str]) -> Result<MsTransformRequest, TaskFailure> {
+    fn request_for(
+        surface: &str,
+        args: &[&str],
+    ) -> Result<(MsTransformRequest, MsTransformTaskOptions), TaskFailure> {
         let args = ["--vis", "in.ms", "--outputvis", "out.ms"]
             .iter()
             .chain(args)
@@ -810,12 +772,29 @@ mod tests {
             .open_session(line.open_session_request(bundle))
             .unwrap();
         transform_request(&TaskInvocation::new(&session, std::path::Path::new(".")))
-            .map(|(request, _)| request)
+    }
+
+    #[test]
+    fn split_history_keeps_positional_defaults_and_excludes_keyword_only_arguments() {
+        let (_, options) = request_for("split", &["--width", "8"]).unwrap();
+        let history = options.history.unwrap();
+        assert_eq!(history.task, "split");
+        let parameters = history.parameters;
+        assert_eq!(parameters.len(), 19);
+        assert_eq!(parameters[0], ("vis".into(), "\"in.ms\"".into()));
+        assert_eq!(parameters[2], ("keepmms".into(), "True".into()));
+        assert_eq!(parameters[16], ("width".into(), "\"8\"".into()));
+        assert_eq!(parameters.last().unwrap().0, "combine");
+        assert!(
+            !parameters
+                .iter()
+                .any(|(name, _)| matches!(name.as_str(), "msselect" | "outformat"))
+        );
     }
 
     #[test]
     fn each_task_averages_channels_by_its_own_casa_parameters() {
-        let width = |surface, args| request_for(surface, args).unwrap().width;
+        let width = |surface, args| request_for(surface, args).unwrap().0.width;
         assert_eq!(width("split", &["--width", "8"]), 8);
         assert_eq!(width("mstransform", &["--chanbin", "4"]), 1);
         assert_eq!(
@@ -835,11 +814,11 @@ mod tests {
     #[test]
     fn datacolumn_takes_casas_values_and_default() {
         for surface in ["split", "mstransform"] {
-            let request = request_for(surface, &[]).unwrap();
+            let (request, _) = request_for(surface, &[]).unwrap();
             assert_eq!(request.data_column, TransformDataColumn::CorrectedData);
-            let data = request_for(surface, &["--datacolumn", "data"]).unwrap();
+            let (data, _) = request_for(surface, &["--datacolumn", "data"]).unwrap();
             assert_eq!(data.data_column, TransformDataColumn::Data);
-            let model = request_for(surface, &["--datacolumn", "model"]).unwrap();
+            let (model, _) = request_for(surface, &["--datacolumn", "model"]).unwrap();
             assert_eq!(model.data_column, TransformDataColumn::ModelData);
         }
     }

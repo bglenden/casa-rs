@@ -16,7 +16,7 @@ impl PyComponentList {
         #[pyo3(from_py_with=supplied)] criteria: Option<Bound<'_, PyAny>>,
         #[pyo3(from_py_with=supplied)] log: Option<Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
-        let criteria = super::setspectrum::text(criteria, "Flux", "criteria")?;
+        let criteria = super::text(criteria.as_ref(), "Flux", "criteria")?;
         if log.is_some_and(|v| !v.is_instance_of::<PyBool>()) {
             return Err(PyTypeError::new_err(
                 "in method 'componentlist_sort', argument 3 of type 'bool'",

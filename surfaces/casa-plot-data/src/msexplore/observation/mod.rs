@@ -10,7 +10,7 @@
 mod average;
 mod helpers;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use casa_core::measures::MjdHighPrec;
@@ -37,9 +37,8 @@ use super::spectral::parse_velocity_definition;
 use super::{
     ChannelBin, MsAxis, MsColorAxis, MsDataColumn, MsExploreSpec, MsIterationAxis, MsPlotPayload,
     MsPlotPreset, MsPlotSpec, MsScatterPageItemPayload, MsScatterPagePayload,
-    MsScatterPlotMsMetadata, MsScatterPlotPayload, MsScatterPointRef, PointBudget,
-    apply_page_header_lines, compact_payload_to_budget, resolve_page_header_lines_from_summary,
-    uses_extended_averaging, validate_page_overplots,
+    MsScatterPlotMsMetadata, MsScatterPlotPayload, MsScatterPointRef, PointBudget, build_plot_page,
+    resolve_page_header_lines_from_summary, uses_extended_averaging,
 };
 use crate::plot::{ListObsPlotKind, ListObsPlotSpec, build_listobs_plot_payload_from_summary};
 
@@ -158,40 +157,20 @@ pub fn build_observation_msexplore_output(
         min_time_mjd_s: None,
     };
 
-    let mut payload = if spec.plots.len() == 1 {
+    let payload = build_plot_page(spec, header_lines, |plot| {
         build_single_plot(
             observation,
-            &spec.plots[0],
+            plot,
             &resolved_selection,
             summary_ref,
             &mut opts,
-        )?
-    } else {
-        build_multi_plot_page(
-            observation,
-            spec,
-            &resolved_selection,
-            summary_ref,
-            &mut opts,
-        )?
-    };
-
-    apply_page_header_lines(&mut payload, header_lines);
-    let payload = if allow_decimation {
-        compact_payload_to_budget(payload, opts.point_budget)?
-    } else if opts.point_budget.rendered_points > spec.max_plot_points {
-        return Err(format!(
-            "{} would render more than {}; narrow the selection, add averaging, or raise --max-points",
-            spec.plots[0]
-                .preset
-                .map(MsPlotPreset::display_name)
-                .unwrap_or("Requested plot"),
-            spec.max_plot_points
-        ));
-    } else {
-        payload
-    };
-
+        )
+    })?;
+    let context = spec.plots[0]
+        .preset
+        .map(MsPlotPreset::display_name)
+        .unwrap_or("Requested plot");
+    let payload = opts.point_budget.finish(payload, context)?;
     let min_time_mjd_s = opts.min_time_mjd_s;
     Ok(ObservationPlotOutput {
         payload,
@@ -213,75 +192,6 @@ fn load_observation_summary(
     options: &ListObsOptions,
 ) -> Result<ListObsSummary, String> {
     summarize_plain(&spec.ms_path, options).map_err(|error| error.to_string())
-}
-
-fn build_multi_plot_page(
-    observation: &dyn Observation,
-    spec: &MsExploreSpec,
-    selection: &ObservationSelection,
-    summary: Option<&ListObsSummary>,
-    opts: &mut BuildOptions<'_>,
-) -> Result<MsPlotPayload, String> {
-    let gridrows = spec.plots[0].layout.gridrows;
-    let gridcols = spec.plots[0].layout.gridcols;
-    let mut items = Vec::with_capacity(spec.plots.len());
-    for plot in &spec.plots {
-        let child = build_single_plot(observation, plot, selection, summary, opts)?;
-        let scatter = match child {
-            MsPlotPayload::Scatter(payload) => payload,
-            MsPlotPayload::ListObs(_) => {
-                return Err(
-                    "msexplore multi-plot pages currently support raw-visibility scatter plots only"
-                        .to_string(),
-                );
-            }
-            MsPlotPayload::ScatterGrid(_) => {
-                return Err(
-                    "msexplore multi-plot pages do not yet support iterated child grids"
-                        .to_string(),
-                );
-            }
-            MsPlotPayload::ScatterPage(_) => {
-                return Err(
-                    "msexplore multi-plot pages do not yet support nested page payloads"
-                        .to_string(),
-                );
-            }
-        };
-        items.push(MsScatterPageItemPayload {
-            plotindex: plot.layout.plotindex,
-            rowindex: plot.layout.rowindex,
-            colindex: plot.layout.colindex,
-            plot: scatter,
-        });
-    }
-    items.sort_by_key(|item| item.plotindex);
-    validate_page_overplots(&items)?;
-    let title = spec
-        .page_title
-        .clone()
-        .unwrap_or_else(|| "MeasurementSet Multi-Plot Page".to_string());
-    let occupied_cells = items
-        .iter()
-        .map(|item| (item.rowindex, item.colindex))
-        .collect::<BTreeSet<_>>()
-        .len();
-    Ok(MsPlotPayload::ScatterPage(MsScatterPagePayload {
-        title,
-        exprange: spec.exprange,
-        gridrows,
-        gridcols,
-        header_lines: Vec::new(),
-        items,
-        summary: format!(
-            "MeasurementSet multi-plot page. Plots={} Occupied cells={} Grid={}x{} Exprange={}",
-            spec.plots.len(),
-            occupied_cells,
-            gridrows,
-            gridcols,
-            spec.exprange
-        ),
-    }))
 }
 
 fn build_single_plot(

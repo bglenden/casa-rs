@@ -3,157 +3,82 @@
 //!
 //! Cf. C++ `MSFeedEnums.h`.
 
-use casa_core::PrimitiveType;
+use casa_core::PrimitiveType::{Complex32, Float64, Int32, String};
 use casa_measures::table_measures::MeasureType;
 
-use crate::column_def::{ColumnDef, ColumnKind};
+use crate::column_def::ColumnDef;
 
 /// Required columns of the FEED subtable (12 columns).
 pub const REQUIRED_COLUMNS: &[ColumnDef] = &[
-    ColumnDef {
-        name: "ANTENNA_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "ID of antenna in this array",
-    },
-    ColumnDef {
-        name: "BEAM_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Id for BEAM model",
-    },
-    ColumnDef {
-        name: "BEAM_OFFSET",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "rad",
-        measure_type: Some(MeasureType::Direction),
-        measure_ref: "J2000",
-        comment: "Beam position offset (on sky but in antenna reference frame)",
-    },
-    ColumnDef {
-        name: "FEED_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Feed id",
-    },
-    ColumnDef {
-        name: "INTERVAL",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "s",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Interval for which this set of parameters is accurate",
-    },
-    ColumnDef {
-        name: "NUM_RECEPTORS",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Number of receptors on this feed (probably 1 or 2)",
-    },
-    ColumnDef {
-        name: "POL_RESPONSE",
-        data_type: PrimitiveType::Complex32,
-        column_kind: ColumnKind::VariableArray { ndim: 2 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "D-matrix i.e. leakage between two receptors",
-    },
-    ColumnDef {
-        name: "POLARIZATION_TYPE",
-        data_type: PrimitiveType::String,
-        column_kind: ColumnKind::VariableArray { ndim: 1 },
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Type of polarization to which a given RECEPTOR responds",
-    },
-    ColumnDef {
-        name: "POSITION",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::FixedArray { shape: &[3] },
-        unit: "m",
-        measure_type: Some(MeasureType::Position),
-        measure_ref: "ITRF",
-        comment: "Position of feed relative to feed reference position",
-    },
-    ColumnDef {
-        name: "RECEPTOR_ANGLE",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::VariableArray { ndim: 1 },
-        unit: "rad",
-        measure_type: None,
-        measure_ref: "",
-        comment: "The reference angle for polarization",
-    },
-    ColumnDef {
-        name: "SPECTRAL_WINDOW_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "ID for this spectral window setup",
-    },
-    ColumnDef {
-        name: "TIME",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "s",
-        measure_type: Some(MeasureType::Epoch),
-        measure_ref: "UTC",
-        comment: "Midpoint of time for which this set of parameters is accurate",
-    },
+    ColumnDef::scalar("ANTENNA_ID", Int32, "ID of antenna in this array"),
+    ColumnDef::scalar("BEAM_ID", Int32, "Id for BEAM model"),
+    ColumnDef::variable(
+        "BEAM_OFFSET",
+        Float64,
+        2,
+        "Beam position offset (on sky but in antenna reference frame)",
+    )
+    .with_unit("rad")
+    .with_measure(Some(MeasureType::Direction), "J2000"),
+    ColumnDef::scalar("FEED_ID", Int32, "Feed id"),
+    ColumnDef::scalar(
+        "INTERVAL",
+        Float64,
+        "Interval for which this set of parameters is accurate",
+    )
+    .with_unit("s"),
+    ColumnDef::scalar(
+        "NUM_RECEPTORS",
+        Int32,
+        "Number of receptors on this feed (probably 1 or 2)",
+    ),
+    ColumnDef::variable(
+        "POL_RESPONSE",
+        Complex32,
+        2,
+        "D-matrix i.e. leakage between two receptors",
+    ),
+    ColumnDef::variable(
+        "POLARIZATION_TYPE",
+        String,
+        1,
+        "Type of polarization to which a given RECEPTOR responds",
+    ),
+    ColumnDef::fixed(
+        "POSITION",
+        Float64,
+        &[3],
+        "Position of feed relative to feed reference position",
+    )
+    .with_unit("m")
+    .with_measure(Some(MeasureType::Position), "ITRF"),
+    ColumnDef::variable(
+        "RECEPTOR_ANGLE",
+        Float64,
+        1,
+        "The reference angle for polarization",
+    )
+    .with_unit("rad"),
+    ColumnDef::scalar(
+        "SPECTRAL_WINDOW_ID",
+        Int32,
+        "ID for this spectral window setup",
+    ),
+    ColumnDef::scalar(
+        "TIME",
+        Float64,
+        "Midpoint of time for which this set of parameters is accurate",
+    )
+    .with_unit("s")
+    .with_measure(Some(MeasureType::Epoch), "UTC"),
 ];
 
 /// Optional columns of the FEED subtable.
 pub const OPTIONAL_COLUMNS: &[ColumnDef] = &[
-    ColumnDef {
-        name: "FOCUS_LENGTH",
-        data_type: PrimitiveType::Float64,
-        column_kind: ColumnKind::Scalar,
-        unit: "m",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Focus length",
-    },
-    ColumnDef {
-        name: "PHASED_FEED_ID",
-        data_type: PrimitiveType::Int32,
-        column_kind: ColumnKind::Scalar,
-        unit: "",
-        measure_type: None,
-        measure_ref: "",
-        comment: "Index into optional PHASED_FEED table",
-    },
+    ColumnDef::scalar("FOCUS_LENGTH", Float64, "Focus length").with_unit("m"),
+    ColumnDef::scalar(
+        "PHASED_FEED_ID",
+        Int32,
+        "Index into optional PHASED_FEED table",
+    ),
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::column_def::build_table_schema;
-
-    #[test]
-    fn required_column_count() {
-        assert_eq!(REQUIRED_COLUMNS.len(), 12);
-    }
-
-    #[test]
-    fn build_schema_succeeds() {
-        build_table_schema(REQUIRED_COLUMNS).expect("schema should build");
-    }
-}

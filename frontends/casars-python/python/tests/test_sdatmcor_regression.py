@@ -3,35 +3,18 @@
 
 from contextlib import contextmanager
 import json
-from pathlib import Path
 from shutil import copytree
-import sys
-import tarfile
 
 import numpy as np
 import pytest
 
-from casars import tasks, tools
+from casars import tasks
+from _ms_fixtures import opened, unpack_reference
 
 
 @pytest.fixture(scope="module")
 def atmosphere_reference(tmp_path_factory):
-    root = tmp_path_factory.mktemp("casa-sdatmcor")
-    fixture = Path(__file__).parent / "data/casa_sdatmcor.tar.xz"
-    with tarfile.open(fixture) as archive:
-        options = {"filter": "data"} if sys.version_info >= (3, 12) else {}
-        archive.extractall(root, **options)
-    return root
-
-
-@contextmanager
-def opened(path):
-    table = tools.table()
-    assert table.open(str(path))
-    try:
-        yield table
-    finally:
-        assert table.close()
+    return unpack_reference(tmp_path_factory.mktemp("casa-sdatmcor"), "casa_sdatmcor.tar.xz")
 
 
 @contextmanager

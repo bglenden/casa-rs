@@ -32,7 +32,6 @@ fn imhead_deletes_one_named_mask_or_all_masks() {
             json!({"imagename": path, "mode": mode, "hdkey": "masks", "hdvalue": value}),
         )
         .1
-        .unwrap()
     };
     let masks = || {
         let TaskReply::Succeeded { value, .. } = run("get", "") else {

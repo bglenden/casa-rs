@@ -8,9 +8,14 @@
 //! `float64` is Python's `float`. A value casa-rs cannot honour is refused
 //! at its parameter.
 
-use std::io::Write as _;
+#[path = "../support/casa_returns.rs"]
+mod recording;
+#[path = "../support/json_run.rs"]
+mod task_process;
+
+use recording::{entry, succeeded};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use casa_contracts::{CasaKey, CasaValue, IntDtype, TaskReply};
 use casa_core::{ScalarValue, Value as CellValue};
@@ -40,65 +45,13 @@ pub(super) fn json_run_with(directory: &Path, values: Value, summary: bool) -> T
     } else {
         command.env_remove(casa_tasks::imaging::RUN_SUMMARY_VARIABLE);
     }
-    let mut child = command
-        .args(["--json-run", "-"])
-        .current_dir(directory)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start casars-imager");
-    let request = json!({"surface": "tclean", "values": values}).to_string();
-    child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(request.as_bytes())
-        .expect("write the request");
-    let output = child.wait_with_output().expect("casars-imager output");
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-        panic!(
-            "reply: {error}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        )
-    })
+    task_process::run(&mut command, directory, "tclean", values).1
 }
 
-/// `value`'s structure as the CASA recording describes Python values, with
-/// a list's items as its first item's.
 fn describe(value: &CasaValue) -> Value {
-    match value {
-        CasaValue::None => json!({"type": "None"}),
-        CasaValue::Bool { .. } => json!({"type": "bool"}),
-        CasaValue::Int { .. } => json!({"type": "int"}),
-        CasaValue::Float { .. } => json!({"type": "float"}),
-        CasaValue::String { .. } => json!({"type": "str"}),
-        CasaValue::List { items } => {
-            json!({"type": "list", "items": items.first().map(describe).into_iter().collect::<Vec<_>>()})
-        }
-        CasaValue::Dict { entries } => json!({
-            "type": "dict",
-            "items": entries
-                .iter()
-                .map(|entry| match &entry.key {
-                    CasaKey::String(key) => json!([key, "str", describe(&entry.value)]),
-                    CasaKey::Int(key) => json!([key, "int", describe(&entry.value)]),
-                })
-                .collect::<Vec<_>>(),
-        }),
-        CasaValue::IntArray { dtype, shape, .. } => json!({
-            "type": "ndarray",
-            "dtype": match dtype {
-                IntDtype::Int32 => "int32",
-                IntDtype::Int64 => "int64",
-            },
-            "ndim": shape.len(),
-        }),
-        other => panic!("tclean returns no {other:?}"),
-    }
+    comparable(&recording::describe(value))
 }
 
-/// A recorded CASA structure as [`describe`] gives it.
 fn comparable(value: &Value) -> Value {
     match value {
         Value::Object(fields) if fields.get("type") == Some(&json!("ndarray")) => json!({
@@ -109,16 +62,14 @@ fn comparable(value: &Value) -> Value {
         Value::Object(fields) if fields.get("type") == Some(&json!("numpy.float64")) => {
             json!({"type": "float"})
         }
-        Value::Object(fields) if fields.get("type") == Some(&json!("list")) => json!({
-            "type": "list",
-            "items": fields["items"]
-                .as_array()
-                .expect("items")
-                .first()
-                .map(comparable)
-                .into_iter()
-                .collect::<Vec<_>>(),
-        }),
+        Value::Object(fields) if fields.get("type") == Some(&json!("list")) => {
+            let mut items = fields["items"].as_array().unwrap().iter().map(comparable);
+            let first = items.next();
+            for item in items {
+                assert_eq!(Some(&item), first.as_ref(), "mixed cycle summary types");
+            }
+            json!({"type": "list", "items": first.into_iter().collect::<Vec<_>>()})
+        }
         Value::Object(fields) => Value::Object(
             fields
                 .iter()
@@ -130,28 +81,8 @@ fn comparable(value: &Value) -> Value {
     }
 }
 
-/// CASA's recorded return for `case`, comparable with [`describe`].
 fn casa(case: &str) -> Value {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../resources/casa-compat/casa-6.7.6.14/returns.json"
-    );
-    let document: Value =
-        serde_json::from_str(&std::fs::read_to_string(path).expect("returns")).expect("JSON");
-    let recorded = &document["cases"][case]["returns"];
-    assert!(!recorded.is_null(), "no recorded return for {case}");
-    comparable(recorded)
-}
-
-fn entry<'a>(value: &'a CasaValue, key: &str) -> &'a CasaValue {
-    let CasaValue::Dict { entries } = value else {
-        panic!("not a dictionary: {value:?}");
-    };
-    &entries
-        .iter()
-        .find(|entry| entry.key == CasaKey::String(key.to_string()))
-        .unwrap_or_else(|| panic!("no {key}"))
-        .value
+    comparable(&recording::casa(case))
 }
 
 pub(super) fn scalar(value: &CasaValue, key: &str) -> f64 {
@@ -196,10 +127,7 @@ fn tclean_returns_casas_summary_record() {
         for (key, value) in controls.as_object().expect("controls") {
             values[key] = value.clone();
         }
-        match json_run(&directory, values) {
-            TaskReply::Succeeded { value, .. } => value,
-            other => panic!("{name}: {other:?}"),
-        }
+        succeeded(json_run(&directory, values))
     };
 
     let dirty = run("dirty", json!({}));
@@ -224,9 +152,15 @@ fn tclean_returns_casas_summary_record() {
     assert_eq!(describe(&clean), casa("tclean niter100"));
     assert_eq!(entry(&clean, "niter"), &CasaValue::Int { value: 40 });
     assert_eq!(entry(&clean, "cycleniter"), &CasaValue::Int { value: 40 });
-    let CasaValue::IntArray { data: major, .. } = entry(&clean, "summarymajor") else {
+    let CasaValue::IntArray {
+        dtype: IntDtype::Int64,
+        data: major,
+        shape,
+    } = entry(&clean, "summarymajor")
+    else {
         panic!("summarymajor is an int64 array");
     };
+    assert_eq!(shape, &[major.len()]);
     assert_eq!(major.first(), Some(&0));
     let CasaValue::Int { value: iterations } = entry(&clean, "iterdone") else {
         panic!("iterdone is an int");

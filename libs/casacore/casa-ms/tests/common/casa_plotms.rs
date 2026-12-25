@@ -2,9 +2,15 @@
 #![allow(dead_code)]
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
-use casa_test_support::casatestdata_path;
-pub use casa_test_support::discover_casa_python;
+use casa_test_support::{CasaPython, casatestdata_path, discover_casa_python};
+
+/// The opt-in PlotMS suite uses one interpreter for all exports and flag edits.
+pub fn casa_python() -> Option<&'static CasaPython> {
+    static PYTHON: OnceLock<Option<CasaPython>> = OnceLock::new();
+    PYTHON.get_or_init(discover_casa_python).as_ref()
+}
 
 /// Resolve the shared `ngc5921.ms` MeasurementSet fixture.
 pub fn ngc5921_ms_path() -> Option<PathBuf> {
@@ -13,7 +19,7 @@ pub fn ngc5921_ms_path() -> Option<PathBuf> {
 
 /// Return a human-readable skip reason for CASA parity tests.
 pub fn skip_reason(require_plotms: bool) -> String {
-    let python = discover_casa_python();
+    let python = casa_python();
     match (python, ngc5921_ms_path()) {
         (None, _) => {
             "CASA parity skipped: no CASA-capable python found via CASA_RS_CASA_PYTHON, CASA_PYTHON, python3, or python".to_string()

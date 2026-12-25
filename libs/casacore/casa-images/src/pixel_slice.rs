@@ -180,7 +180,7 @@ pub fn get_slice<T: RegridPixel>(
     let mut valid = Vec::with_capacity(positions.len());
     for &position in &positions {
         let at = position.map(f64::from);
-        let mut pixel = T::default_value();
+        let mut pixel = T::default();
         let mut good = true;
         for (component, plane) in planes.iter().enumerate() {
             let Some(value) = plane.sample(method, at) else {

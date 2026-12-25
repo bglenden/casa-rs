@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use casa_contracts::CasaValue;
 
-use casa_ms::MeasurementSetSummary;
+use casa_ms::ListObsSummary;
 #[cfg(unix)]
 use casa_ms::observation_io::PlainSummaryError;
 use casa_ms::subtables::MetadataDirection;
@@ -65,7 +65,7 @@ impl PyMsTool {
             let link = attachment.working_metadata_link();
             let (snapshot, rows) = link.source_and_rows().map_err(runtime_error)?;
             let ms = &snapshot.ms;
-            let (mut summary, directions) = MeasurementSetSummary::from_tool_view(
+            let (mut summary, directions) = ListObsSummary::from_tool_view(
                 ms,
                 rows.as_deref(),
                 verbose,
@@ -101,7 +101,7 @@ impl PyMsTool {
 }
 
 fn render_summary(
-    summary: &MeasurementSetSummary,
+    summary: &ListObsSummary,
     directions: Vec<MetadataDirection>,
     wantreturn: bool,
 ) -> (CasaValue, String) {

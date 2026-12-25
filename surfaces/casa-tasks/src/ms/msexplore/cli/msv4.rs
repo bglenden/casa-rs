@@ -158,7 +158,7 @@ pub(super) fn run_msv4_explore(
 
 pub(super) struct Msv4VisibilityPlotConfig<'a> {
     pub(super) array_payload: Option<&'a Path>,
-    pub(super) static_grid: Option<casa_plot_data::plot_document::PlotLayout>,
+    pub(super) static_grid: Option<casa_plot_data::PlotLayout>,
     pub(super) is_text: bool,
     pub(super) has_calibration: bool,
     pub(super) has_atmosphere: bool,

@@ -29,13 +29,12 @@ import numpy as np
 import pytest
 
 import casars
-from casars.data import schema_bundle
+from _casa_tools import assert_bundle_describes, casa_signatures, describe, public_methods
 from _table_readback import open_table, read_column
 from casars.tools import simulator
 
-DATA = Path(__file__).parent / "data"
 LOGGER = "casars.tools.simulator"
-CASA = json.loads((DATA / "casa_simulator_signatures.json").read_text(encoding="utf-8"))
+CASA = casa_signatures("simulator")
 
 # Four VLA pads, ITRF metres.
 X = [-1601185.4, -1601155.4, -1601125.4, -1601095.4]
@@ -45,13 +44,6 @@ Z = [3554875.9, 3554875.9, 3554875.9, 3554875.9]
 DIRECTION = "J2000 23h30m00 34d00m00"
 REFERENCE = "UTC 2020/01/01/00:00:00"
 
-IMPLEMENTED = {
-    "open", "openfromms", "close", "done", "name", "type", "summary", "setconfig",
-    "setfeed", "setspwindow", "setfield", "setmosaicfield", "settimes", "setlimits",
-    "setauto", "observe", "observemany", "setdata", "setseed", "setnoise", "corrupt",
-    "reset", "predict", "setoptions", "setvp", "setgain", "setleakage", "setapply", "settrop",
-}
-NOT_YET_IMPLEMENTED: set[str] = set()
 DISABLED_IN_CASA = {"setbandpass", "setpa", "setpointingerror"}
 OPEN_EXTENSION = {"name": "outformat", "kind": "KEYWORD_ONLY", "default": "'msv2'"}
 
@@ -75,21 +67,6 @@ def measures(tmp_path_factory: pytest.TempPathFactory) -> None:
 needs_measures = pytest.mark.usefixtures("measures")
 
 
-def public_methods(cls: type) -> set[str]:
-    return {name for name in dir(cls) if not name.startswith("_") and callable(getattr(cls, name))}
-
-
-def describe(function: Any) -> list[dict[str, str | None]]:
-    """Parameters without `self`, as the dump script records them."""
-    described = []
-    for parameter in inspect.signature(function).parameters.values():
-        if parameter.name == "self":
-            continue
-        default = None if parameter.default is inspect.Parameter.empty else repr(parameter.default)
-        described.append({"name": parameter.name, "kind": parameter.kind.name, "default": default})
-    return described
-
-
 def test_the_tool_is_importable_from_casars_tools() -> None:
     assert casars.tools.simulator is simulator
     assert simulator.__module__ == "casars.tools"
@@ -98,9 +75,7 @@ def test_the_tool_is_importable_from_casars_tools() -> None:
 
 def test_every_casa_method_exists_with_casas_signature() -> None:
     assert public_methods(simulator) == set(CASA["methods"])
-    assert IMPLEMENTED | NOT_YET_IMPLEMENTED | DISABLED_IN_CASA | {"oldsetnoise"} == set(
-        CASA["methods"]
-    )
+    assert len(CASA["methods"]) == 33
     for name, parameters in CASA["methods"].items():
         expected = parameters + [OPEN_EXTENSION] if name == "open" else parameters
         assert describe(getattr(simulator, name)) == expected, name
@@ -163,42 +138,16 @@ def test_the_constructor_takes_each_backend() -> None:
 
 
 def test_the_bundle_describes_the_class_signatures() -> None:
-    bundle = schema_bundle()
-    objects = {entry["name"]: entry for entry in bundle["semantic"]["objects"]}
-    contract = objects["simulator"]
-    projection = next(
-        entry for entry in bundle["projections"]["python"]["objects"] if entry["name"] == "simulator"
-    )
-    assert (projection["module"], projection["class_name"]) == ("casars.tools", "simulator")
-    methods = {method["name"]: method for method in contract["methods"]}
-    assert set(methods) == public_methods(simulator)
-    assert set(projection["method_parameters"]) == set(methods)
-    assert projection["method_keyword_only"] == {"open": ["outformat"]}
-    for name, method in methods.items():
-        properties = method["parameters_schema"].get("properties", {})
-        order = projection["method_parameters"][name]
-        assert set(order) == set(properties), name
-        signature = inspect.signature(getattr(simulator, name)).parameters
-        found = [p for p in signature.values() if p.name != "self"]
-        assert [p.name for p in found] == order, name
-        for parameter in found:
-            default = properties[parameter.name]["default"]
-            keyword_only = projection["method_keyword_only"].get(name, [])
-            expected_kind = (inspect.Parameter.KEYWORD_ONLY if parameter.name in keyword_only
-                             else inspect.Parameter.POSITIONAL_OR_KEYWORD)
-            assert parameter.kind is expected_kind
-            assert parameter.default == default, (name, parameter.name)
-            assert type(parameter.default) is type(default), (name, parameter.name)
-    constructor = contract["constructors"][0]["parameters_schema"]["properties"]
-    # The schema's properties are unordered; the projection carries the order.
-    assert projection["constructor_keyword_only"] == [name for name, _ in CONSTRUCTOR]
-    assert set(constructor) == {name for name, _ in CONSTRUCTOR}
-    for name, default in CONSTRUCTOR:
-        assert constructor[name]["default"] == default, name
-    status = bundle["annotations"]["python"]["objects"]["simulator"]["method_status"]
-    assert {name for name, value in status.items() if value == "implemented"} == IMPLEMENTED
-    assert {name for name, value in status.items() if value == "not_yet_implemented"} == (
-        NOT_YET_IMPLEMENTED
+    assert_bundle_describes(
+        simulator,
+        "simulator",
+        {
+            "implemented": set(CASA["methods"]) - DISABLED_IN_CASA - {"oldsetnoise"},
+            "disabled_in_casa": DISABLED_IN_CASA,
+            "deprecated_in_casa": {"oldsetnoise"},
+        },
+        constructor=dict(CONSTRUCTOR),
+        keyword_only={"open": ["outformat"]},
     )
 
 
@@ -1725,12 +1674,6 @@ def test_casa_exceptions_raise_runtime_error(tmp_path: Path, call: Any, message:
     with pytest.raises(RuntimeError, match=message):
         call(sm)
     sm.close()
-
-
-@pytest.mark.parametrize("method", sorted(NOT_YET_IMPLEMENTED))
-def test_unimplemented_methods_raise_not_implemented(method: str) -> None:
-    with pytest.raises(NotImplementedError, match=f"{method} is not yet implemented in casa-rs"):
-        getattr(simulator(), method)()
 
 
 @needs_measures

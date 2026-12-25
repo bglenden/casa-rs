@@ -6,13 +6,16 @@
 
 #![cfg(feature = "cpp-interop-tests")]
 
-use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
-use casa_tables::{Table, TableInfo, TableOptions};
-use casa_test_support::table_interop::{ManagerKind, TableFixture};
-use casa_test_support::{CppTableFixture, TableOracle};
+use std::path::Path;
 
-use casa_tables::ColumnSchema;
-use casa_tables::TableSchema;
+use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue};
+use casa_tables::{ColumnSchema, DataManagerKind, Table, TableInfo, TableOptions, TableSchema};
+use casa_test_support::table_interop::{
+    TableFixture, assert_matrix_results, read_and_verify, run_cc_only,
+};
+use casa_test_support::{CppTableFixture, TableOracle, casacore_oracle_available};
+
+const CPP_FIXTURE: CppTableFixture = CppTableFixture::TableInfoMetadata;
 
 fn table_info_fixture() -> TableFixture {
     let schema =
@@ -20,7 +23,7 @@ fn table_info_fixture() -> TableFixture {
 
     let rows = vec![RecordValue::new(vec![RecordField::new(
         "id",
-        Value::Scalar(ScalarValue::Int32(1)),
+        ScalarValue::Int32(1).into(),
     )])];
 
     TableFixture {
@@ -28,7 +31,7 @@ fn table_info_fixture() -> TableFixture {
         rows,
         table_keywords: RecordValue::default(),
         column_keywords: vec![],
-        cpp_fixture: Some(CppTableFixture::TableInfoMetadata),
+        cpp_fixture: Some(CPP_FIXTURE),
         tile_shape: None,
         column_bindings: Vec::new(),
     }
@@ -42,99 +45,61 @@ fn expected_info() -> TableInfo {
     }
 }
 
-fn assert_matrix_results(results: &[casa_test_support::table_interop::MatrixCellResult]) {
-    for result in results {
-        assert!(
-            result.passed,
-            "[TableInfo] {}: {}",
-            result.label,
-            result.error.as_deref().unwrap_or("unknown error")
-        );
-    }
+fn write_with_info(fixture: &TableFixture, path: &Path) {
+    let mut table = Table::from_rows_with_schema(fixture.rows.clone(), fixture.schema.clone())
+        .expect("build TableInfo fixture");
+    table.set_info(expected_info());
+    table
+        .save(TableOptions::new(path).with_data_manager(DataManagerKind::StManAipsIO))
+        .expect("Rust save with TableInfo");
 }
 
-/// RR: Rust write → Rust read. Verify row data AND TableInfo.
+#[track_caller]
+fn verify_with_info(fixture: &TableFixture, path: &Path) {
+    read_and_verify(fixture, path).expect("TableInfo row verification");
+    let table = Table::open(TableOptions::new(path)).expect("reopen TableInfo");
+    assert_eq!(table.info(), &expected_info());
+}
+
 #[test]
 fn table_info_rr() {
     let fixture = table_info_fixture();
-    let results = casa_test_support::table_interop::run_table_cross_matrix(
-        &fixture,
-        ManagerKind::StManAipsIO,
-    );
-    assert_matrix_results(&results);
-
-    // Additionally verify TableInfo round-trip
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rr_info");
-
-    let mut table =
-        Table::from_rows_with_schema(fixture.rows.clone(), fixture.schema.clone()).unwrap();
-    table.set_info(expected_info());
-    table
-        .save(TableOptions::new(&path).with_data_manager(casa_tables::DataManagerKind::StManAipsIO))
-        .unwrap();
-
-    let reopened = Table::open(TableOptions::new(&path)).unwrap();
-    assert_eq!(reopened.info(), &expected_info(), "RR: TableInfo mismatch");
+    write_with_info(&fixture, &path);
+    verify_with_info(&fixture, &path);
 }
 
-/// CC: C++ write → C++ verify. Skipped if C++ unavailable.
 #[test]
 fn table_info_cc() {
-    let fixture = table_info_fixture();
-    if let Some(result) = casa_test_support::table_interop::run_cc_only(&fixture) {
-        assert!(
-            result.passed,
-            "[TableInfo] CC: {}",
-            result.error.as_deref().unwrap_or("unknown error")
-        );
+    if let Some(result) = run_cc_only(&table_info_fixture()) {
+        assert_matrix_results("TableInfo", &[result]);
     } else {
         eprintln!("skipping: C++ casacore unavailable");
     }
 }
 
-/// CR: C++ write → Rust read. Verify row data AND TableInfo.
-#[test]
-fn table_info_cr() {
-    if !casa_test_support::casacore_oracle_available() {
+fn with_cpp_path(name: &str, run: impl FnOnce(&Path)) {
+    if casacore_oracle_available() {
+        let dir = tempfile::tempdir().unwrap();
+        run(&dir.path().join(name));
+    } else {
         eprintln!("skipping: C++ casacore unavailable");
-        return;
     }
-
-    let fixture = table_info_fixture();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("cr_info");
-
-    TableOracle::table_write(CppTableFixture::TableInfoMetadata, &path).expect("C++ write");
-
-    // Verify row data via standard fixture comparison
-    casa_test_support::table_interop::read_and_verify(&fixture, ManagerKind::StManAipsIO, &path)
-        .expect("CR row data verification failed");
-
-    // Verify TableInfo
-    let table = Table::open(TableOptions::new(&path)).unwrap();
-    assert_eq!(table.info(), &expected_info(), "CR: TableInfo mismatch");
 }
 
-/// RC: Rust write → C++ verify. Verify row data AND TableInfo.
+#[test]
+fn table_info_cr() {
+    with_cpp_path("cr_info", |path| {
+        TableOracle::table_write(CPP_FIXTURE, path).expect("CR: C++ write");
+        verify_with_info(&table_info_fixture(), path);
+    });
+}
+
 #[test]
 fn table_info_rc() {
-    if !casa_test_support::casacore_oracle_available() {
-        eprintln!("skipping: C++ casacore unavailable");
-        return;
-    }
-
-    let fixture = table_info_fixture();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("rc_info");
-
-    let mut table =
-        Table::from_rows_with_schema(fixture.rows.clone(), fixture.schema.clone()).unwrap();
-    table.set_info(expected_info());
-    table
-        .save(TableOptions::new(&path).with_data_manager(casa_tables::DataManagerKind::StManAipsIO))
-        .unwrap();
-
-    TableOracle::table_verify(CppTableFixture::TableInfoMetadata, &path)
-        .expect("RC: C++ verify failed");
+    with_cpp_path("rc_info", |path| {
+        write_with_info(&table_info_fixture(), path);
+        TableOracle::table_verify(CPP_FIXTURE, path).expect("RC: C++ verify");
+    });
 }

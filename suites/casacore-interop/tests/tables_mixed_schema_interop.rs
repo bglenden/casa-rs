@@ -5,11 +5,9 @@
 #![cfg(feature = "cpp-interop-tests")]
 
 use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
-use casa_tables::{ColumnOptions, ColumnSchema};
+use casa_tables::{ColumnOptions, ColumnSchema, DataManagerKind};
 use casa_test_support::CppTableFixture;
-use casa_test_support::table_interop::{
-    ManagerKind, MatrixCellResult, TableFixture, run_full_cross_matrix,
-};
+use casa_test_support::table_interop::TableFixture;
 use ndarray::ShapeBuilder;
 
 /// 2-row table with:
@@ -128,19 +126,7 @@ fn mixed_schema_fixture() -> TableFixture {
     }
 }
 
-fn assert_matrix_results(results: &[MatrixCellResult]) {
-    for result in results {
-        assert!(
-            result.passed,
-            "[MixedSchema] {}: {}",
-            result.label,
-            result.error.as_deref().unwrap_or("unknown error")
-        );
-    }
-}
-
 #[test]
 fn mixed_schema_cross_matrix() {
-    let fixture = mixed_schema_fixture();
-    assert_matrix_results(&run_full_cross_matrix(&fixture, ManagerKind::StManAipsIO));
+    mixed_schema_fixture().check_default_order(DataManagerKind::StManAipsIO);
 }

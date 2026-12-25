@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from casars import _core, tasks, tools
-from test_gaincal_formats import prepare_store
+from _ms_fixtures import prepare_store
 from test_tools_simulator import configure, measures, needs_measures
 from test_native_imstat_interrupt import image_contents
 from test_native_transform_interrupt import messages

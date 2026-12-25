@@ -7,6 +7,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use casa_ms::MeasurementSet;
+use casa_plot_data::msexplore::{MsExploreSpec, PlotMsColumnSelection};
+use casa_plot_data::{PlotArrayDtype, PlotBinaryArray, PlotLayerData};
 use flate2::read::GzDecoder;
 use tar::Archive;
 use tempfile::tempdir;
@@ -39,6 +41,25 @@ pub fn unpack_fixture_ms(archive_name: &str) -> (tempfile::TempDir, PathBuf) {
     (temp, ms_path)
 }
 
+pub const DEFAULT_COLUMNS: PlotMsColumnSelection<'static> = PlotMsColumnSelection {
+    x: None,
+    secondary_y: None,
+    additional_y: &[],
+    weights: [None; 3],
+    raw_symbols: None,
+    pointing: None,
+    phasecenter: None,
+    extended_derived: false,
+    implicit_derived_model: false,
+};
+
+#[derive(Clone, Copy)]
+pub enum PointComparison {
+    Direct,
+    QuantizedX(f64),
+    ConjugateUv,
+}
+
 pub struct StreamedPlotCase<'a> {
     pub name: &'a str,
     pub data_column: casa_plot_data::msexplore::MsDataColumn,
@@ -60,6 +81,7 @@ pub struct StreamedPlotCase<'a> {
     pub header_items: &'a [casa_plot_data::msexplore::MsPageHeaderItem],
     pub clock_labels: bool,
     pub x_scale: f64,
+    pub comparison: PointComparison,
     pub tol: f64,
     pub check_stream_bounds: bool,
 }
@@ -87,13 +109,18 @@ impl Default for StreamedPlotCase<'_> {
             header_items: &[],
             clock_labels: false,
             x_scale: 1.0,
+            comparison: PointComparison::Direct,
             tol: 1e-11,
             check_stream_bounds: false,
         }
     }
 }
 
-type PanelView<'a> = (&'a str, &'a [casa_plot_data::msexplore::MsScatterSeries]);
+struct PanelView<'a> {
+    iteration: Option<(&'a str, &'a str)>,
+    summary: &'a str,
+    series: &'a [casa_plot_data::msexplore::MsScatterSeries],
+}
 
 struct ExtractedPayload<'a> {
     headers: &'a [String],
@@ -116,7 +143,11 @@ fn extract_panels<'a>(
             y_label: &plot.y_label,
             fixed_x: plot.fixed_x_bounds,
             fixed_y: plot.fixed_y_bounds,
-            panels: vec![(plot.summary.as_str(), plot.series.as_slice())],
+            panels: vec![PanelView {
+                iteration: None,
+                summary: &plot.summary,
+                series: &plot.series,
+            }],
         },
         MsPlotPayload::ScatterGrid(grid) => ExtractedPayload {
             headers: &grid.header_lines,
@@ -127,42 +158,103 @@ fn extract_panels<'a>(
             panels: grid
                 .panels
                 .iter()
-                .map(|p| (p.summary.as_str(), p.series.as_slice()))
+                .map(|p| PanelView {
+                    iteration: Some((&p.key, &p.label)),
+                    summary: &p.summary,
+                    series: &p.series,
+                })
                 .collect(),
         },
         _ => panic!("{name}: expected Scatter or ScatterGrid"),
     }
 }
 
-fn rel_diff(g: f64, e: f64) -> f64 {
-    if (g.is_nan() && e.is_nan())
-        || (g.is_infinite() && e.is_infinite() && g.is_sign_positive() == e.is_sign_positive())
-    {
+pub fn rel_diff(g: f64, e: f64) -> f64 {
+    if g == e || (g.is_nan() && e.is_nan()) {
         0.0
-    } else {
+    } else if g.is_finite() && e.is_finite() {
         (g - e).abs() / e.abs().max(1.0)
+    } else {
+        f64::INFINITY
     }
 }
 
+pub fn assert_streamed_points(
+    layer: &PlotLayerData,
+    bytes: &[u8],
+    inline: &[(f64, f64)],
+    case: &StreamedPlotCase<'_>,
+    context: &str,
+) {
+    let PlotLayerData::Points { x, y } = layer else {
+        panic!("{context}: expected Points layer");
+    };
+    let mut expected = inline.to_vec();
+    if matches!(case.comparison, PointComparison::ConjugateUv) {
+        expected.extend(inline.iter().map(|&(x, y)| (-x, -y)));
+    }
+    for (axis, view) in [("x", x), ("y", y)] {
+        assert_eq!(
+            view.shape,
+            [expected.len() as u64],
+            "{context}: {axis} shape"
+        );
+        assert_eq!(view.dtype, PlotArrayDtype::F64Le, "{context}: {axis} dtype");
+        view.validate(bytes.len() as u64)
+            .unwrap_or_else(|error| panic!("{context}: {axis} {error}"));
+    }
+    let read = |view: &PlotBinaryArray, i: usize| {
+        let stride = view.strides_bytes.first().copied().unwrap_or(8);
+        let offset = (view.offset_bytes + (i as u64) * stride) as usize;
+        f64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
+    };
+    let mut got: Vec<_> = (0..expected.len())
+        .map(|i| (read(x, i) * case.x_scale, read(y, i)))
+        .collect();
+    let sort_x = |x: f64| match case.comparison {
+        PointComparison::QuantizedX(scale) => (x * scale).round(),
+        _ => x,
+    };
+    // Signed zeros and different NaN encodings compare equal under rel_diff.
+    // They must also tie when sorting paired samples.
+    let key = |v: f64| {
+        if v.is_nan() {
+            f64::NAN
+        } else if v == 0.0 {
+            0.0
+        } else {
+            v
+        }
+    };
+    let order = |a: &(f64, f64), b: &(f64, f64)| {
+        key(sort_x(a.0))
+            .total_cmp(&key(sort_x(b.0)))
+            .then_with(|| key(a.1).total_cmp(&key(b.1)))
+    };
+    got.sort_by(order);
+    expected.sort_by(order);
+    for (i, (g, e)) in got.iter().zip(&expected).enumerate() {
+        assert!(
+            rel_diff(g.0, e.0).max(rel_diff(g.1, e.1)) <= case.tol,
+            "{context}: point {i}: streamed {g:?}, inline {e:?}, tolerance {}",
+            case.tol
+        );
+    }
+}
+
+/// Return the exact figure request for tests that also compare text output.
 pub fn assert_streamed_plotms_case(
     ms: &MeasurementSet,
     path: &std::path::Path,
     temp_dir: &std::path::Path,
     case: StreamedPlotCase<'_>,
-) {
+) -> MsExploreSpec {
     use casa_ms::{MeasurementSetSummaryOutputFormat, MsSelection};
-    use casa_plot_data::{PlotLayerData, msexplore::*};
+    use casa_plot_data::msexplore::*;
 
     let columns = || PlotMsColumnSelection {
-        x: None,
-        secondary_y: None,
-        additional_y: &[],
-        weights: [None; 3],
-        raw_symbols: None,
-        pointing: None,
-        phasecenter: None,
         extended_derived: case.extended_derived,
-        implicit_derived_model: false,
+        ..DEFAULT_COLUMNS
     };
 
     let name = case.name;
@@ -228,45 +320,63 @@ pub fn assert_streamed_plotms_case(
         inline_panels.len(),
         "{name}: panel count"
     );
-    if case.check_stream_bounds {
+    if matches!(case.comparison, PointComparison::ConjugateUv) {
         assert!(
-            !figure.spectra.is_empty(),
-            "{name}: must hit streaming path"
+            matches!(inline, MsPlotPayload::Scatter(_)),
+            "{name}: expected inline scatter"
+        );
+        assert!(
+            matches!(figure.layout, MsPlotPayload::Scatter(_)),
+            "{name}: expected streamed scatter"
         );
     }
+    assert!(
+        inline_panels
+            .iter()
+            .flat_map(|p| p.series)
+            .any(|s| !s.points.is_empty()),
+        "{name}: expected at least one reference point"
+    );
     assert_eq!(
         figure.spectra.len(),
         stream_panels.len(),
         "{name}: spectra panel count"
     );
     let bytes = std::fs::read(&dest).unwrap();
-    for (p_idx, ((i_sum, i_series), (s_sum, s_series))) in
-        inline_panels.iter().zip(&stream_panels).enumerate()
-    {
-        assert_eq!(s_sum, i_sum, "{name} panel {p_idx}: summary");
+    for (p_idx, (i, s)) in inline_panels.iter().zip(&stream_panels).enumerate() {
+        assert_eq!(s.iteration, i.iteration, "{name} panel {p_idx}: iteration");
+        assert_eq!(s.summary, i.summary, "{name} panel {p_idx}: summary");
         assert_eq!(
-            s_series.len(),
-            i_series.len(),
+            s.series.len(),
+            i.series.len(),
             "{name} panel {p_idx}: series len"
         );
-        for (s_idx, (is_, ss)) in i_series.iter().zip(*s_series).enumerate() {
+        assert_eq!(
+            figure.spectra[p_idx].len(),
+            i.series.len(),
+            "{name} panel {p_idx}: layer count"
+        );
+        for (s_idx, (is_, ss)) in i.series.iter().zip(s.series).enumerate() {
+            let context = format!("{name} panel {p_idx} series {s_idx}");
+            assert_eq!(ss.label, is_.label, "{context}: label");
+            assert_eq!(ss.color_group, is_.color_group, "{context}: color group");
             assert_eq!(
-                ss.label, is_.label,
-                "{name} panel {p_idx} series {s_idx}: label"
+                (ss.y_axis, ss.y_index),
+                (is_.y_axis, is_.y_index),
+                "{context}: ordinate"
             );
             if case.check_stream_bounds {
                 assert_eq!(
                     ss.points.len(),
                     2,
-                    "{name}: streamed layout must keep 2 extrema"
+                    "{context}: streamed layout must keep 2 extrema"
                 );
-                assert!(ss.provenance.is_empty() && ss.plotms_metadata.is_empty());
-                let (mut xmin, mut xmax, mut ymin, mut ymax) = (
-                    f64::INFINITY,
-                    f64::NEG_INFINITY,
-                    f64::INFINITY,
-                    f64::NEG_INFINITY,
+                assert!(
+                    ss.provenance.is_empty() && ss.plotms_metadata.is_empty(),
+                    "{context}: streamed layout retained point metadata"
                 );
+                // A series without finite ordinates has NaN bounds.
+                let [mut xmin, mut xmax, mut ymin, mut ymax] = [f64::NAN; 4];
                 for &(px, py) in &is_.points {
                     xmin = xmin.min(px);
                     xmax = xmax.max(px);
@@ -279,38 +389,18 @@ pub fn assert_streamed_plotms_case(
                     .max(rel_diff(ss.points[1].0, xmax))
                     .max(rel_diff(ss.points[0].1, ymin))
                     .max(rel_diff(ss.points[1].1, ymax));
-                assert!(
-                    e_max <= case.tol,
-                    "{name} panel {p_idx} series {s_idx}: extrema diff {e_max}"
-                );
+                assert!(e_max <= case.tol, "{context}: extrema diff {e_max}");
             }
-            let PlotLayerData::Points { x, y } = &figure.spectra[p_idx][s_idx] else {
-                panic!("{name}: expected Points layer");
-            };
-            assert_eq!(x.shape[0] as usize, is_.points.len(), "{name} point count");
-            let mut got = Vec::with_capacity(is_.points.len());
-            for i in 0..is_.points.len() {
-                let xo = (x.offset_bytes + (i as u64) * x.strides_bytes[0]) as usize;
-                let yo = (y.offset_bytes + (i as u64) * y.strides_bytes[0]) as usize;
-                got.push((
-                    f64::from_le_bytes(bytes[xo..xo + 8].try_into().unwrap()) * case.x_scale,
-                    f64::from_le_bytes(bytes[yo..yo + 8].try_into().unwrap()),
-                ));
-            }
-            let mut exp = is_.points.clone();
-            let cmp =
-                |a: &(f64, f64), b: &(f64, f64)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1));
-            got.sort_by(cmp);
-            exp.sort_by(cmp);
-            let max_diff = got.iter().zip(&exp).fold(0.0_f64, |acc, (g, e)| {
-                acc.max(rel_diff(g.0, e.0)).max(rel_diff(g.1, e.1))
-            });
-            assert!(
-                max_diff <= case.tol,
-                "{name} panel {p_idx} series {s_idx}: max rel diff {max_diff}"
+            assert_streamed_points(
+                &figure.spectra[p_idx][s_idx],
+                &bytes,
+                &is_.points,
+                &case,
+                &context,
             );
         }
     }
+    spec
 }
 
 pub fn prepare_derived_fixture_ms(

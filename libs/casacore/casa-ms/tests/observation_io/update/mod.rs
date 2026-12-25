@@ -258,13 +258,21 @@ fn a_model_pass_reads_one_group_and_writes_another() {
     }
 }
 
-/// A whole-cell visibility patch need not be contiguous in memory. Writing
-/// a reversed-channel view preserves that view's values at every row.
 #[test]
 fn msv2_whole_visibility_update_accepts_strided_values() {
+    check_strided_update("ms_trial.ms");
+}
+
+#[test]
+fn msv4_whole_visibility_update_accepts_strided_values() {
+    check_strided_update("ms_trial.ps.zarr");
+}
+
+fn check_strided_update(store: &str) {
     let root = tempfile::tempdir().expect("root");
-    let path = fixture(root.path(), "ms_trial.ms");
+    let path = fixture(root.path(), store);
     let before = read(&path, "base", 0..8);
+    assert!(!before.is_empty(), "{store} has no samples");
     let session = open_update(
         &path,
         &OpenOptions::default(),
@@ -292,6 +300,7 @@ fn msv2_whole_visibility_update_accepts_strided_values() {
     drop(traversal);
     drop(session);
     let after = read(&path, "base", 0..8);
+    assert_eq!(after.len(), before.len(), "{store} sample count");
     for (key, sample) in &before {
         let expected: Vec<_> = sample
             .values
@@ -1287,52 +1296,6 @@ fn writing_an_existing_model_clears_the_virtual_model() {
     }
     for key in ["definedmodel_field_0", "model_0"] {
         assert!(keywords.get(key).is_none(), "{key}");
-    }
-}
-
-/// A whole-cell visibility patch need not be contiguous in memory. Writing
-/// a reversed-channel view preserves that view's values at every row.
-#[test]
-fn msv4_whole_visibility_update_accepts_strided_values() {
-    let root = tempfile::tempdir().expect("root");
-    let path = fixture(root.path(), "ms_trial.ps.zarr");
-    let before = read(&path, "base", 0..8);
-    let session = open_update(
-        &path,
-        &OpenOptions::default(),
-        &[UpdateTarget::new("base", WritableRole::Visibilities)],
-    )
-    .expect("session");
-    let correlations = session.observation().catalogue().partitions[0]
-        .correlations
-        .len();
-    let request = per_times(session.observation(), request(0..8, 0), 4);
-    let mut traversal = session.observation().bind_read(&request).expect("bind");
-    let mut updater = session.updater(&request, &[0]).expect("updater");
-    let mut buffers = BatchBuffers::default();
-    while let Some(event) = traversal.next(&mut buffers).expect("read") {
-        let ReadEvent::Batch(batch) = event else {
-            continue;
-        };
-        let values = batch.group.values.expect("values");
-        let reversed = values.slice(ndarray::s![.., ..;-1, ..]);
-        updater
-            .write(&batch, &[PatchValues::visibilities(reversed)])
-            .expect("write strided values");
-    }
-    updater.finish().expect("finish");
-    drop(traversal);
-    drop(session);
-    let after = read(&path, "base", 0..8);
-    for (key, sample) in &before {
-        let expected: Vec<_> = sample
-            .values
-            .chunks_exact(correlations)
-            .rev()
-            .flatten()
-            .copied()
-            .collect();
-        assert_eq!(after[key].values, expected, "{key:?}");
     }
 }
 

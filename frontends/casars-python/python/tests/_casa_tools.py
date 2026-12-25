@@ -57,16 +57,30 @@ def assert_live_signatures(cls: type, live: type, methods: set[str] | None = Non
         assert describe(getattr(cls, name)) == describe(getattr(live, name)), name
 
 
-def assert_bundle_describes(cls: type, name: str, statuses: dict[str, set[str]]) -> None:
-    """The bundle's entry for tool `name` matches the class's signatures, and
-    records which methods casa-rs implements."""
+def assert_bundle_describes(
+    cls: type,
+    name: str,
+    statuses: dict[str, set[str]],
+    *,
+    constructor: dict[str, Any] | None = None,
+    keyword_only: dict[str, list[str]] | None = None,
+) -> None:
+    """Match native metadata against the Python class and pinned implementation status."""
     bundle = schema_bundle()
-    contract = {entry["name"]: entry for entry in bundle["semantic"]["objects"]}[name]
-    projection = next(
+    contract, = (entry for entry in bundle["semantic"]["objects"] if entry["name"] == name)
+    projection, = (
         entry for entry in bundle["projections"]["python"]["objects"] if entry["name"] == name
     )
     assert (projection["module"], projection["class_name"]) == ("casars.tools", name)
+    constructor = constructor or {}
+    assert projection["constructor_keyword_only"] == list(constructor)
+    init, = contract["constructors"]
+    properties = init["parameters_schema"].get("properties", {})
+    assert {key: spec["default"] for key, spec in properties.items()} == constructor
+    keyword_only = keyword_only or {}
+    assert projection.get("method_keyword_only", {}) == keyword_only
     methods = {method["name"]: method for method in contract["methods"]}
+    assert len(methods) == len(contract["methods"])
     assert set(methods) == public_methods(cls)
     assert set(projection["method_parameters"]) == set(methods)
     for method_name, method in methods.items():
@@ -76,18 +90,22 @@ def assert_bundle_describes(cls: type, name: str, statuses: dict[str, set[str]])
         assert set(order) == set(properties), method_name
         found = [p for p in inspect.signature(getattr(cls, method_name)).parameters.values() if p.name != "self"]
         assert [p.name for p in found] == order, method_name
+        required = [p.name for p in found if p.default is inspect.Parameter.empty]
+        assert sorted(schema.get("required", [])) == sorted(required), method_name
         for parameter in found:
-            assert parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+            expected_kind = (inspect.Parameter.KEYWORD_ONLY if parameter.name in keyword_only.get(method_name, [])
+                             else inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            assert parameter.kind is expected_kind, (method_name, parameter.name)
             if parameter.default is inspect.Parameter.empty:
-                assert parameter.name in schema.get("required", []), (method_name, parameter.name)
                 assert "default" not in properties[parameter.name], (method_name, parameter.name)
                 continue
             default = properties[parameter.name]["default"]
             assert parameter.default == default, (method_name, parameter.name)
             assert type(parameter.default) is type(default), (method_name, parameter.name)
-    status = bundle["annotations"]["python"]["objects"][name]["method_status"]
-    for value, expected in statuses.items():
-        assert {method for method, found in status.items() if found == value} == expected, value
+    expected = {method: status for status, names in statuses.items() for method in names}
+    assert len(expected) == sum(map(len, statuses.values()))
+    assert expected.keys() == methods.keys()
+    assert bundle["annotations"]["python"]["objects"][name]["method_status"] == expected
 
 
 def close(found: Any, expected: Any, rel: float = 0.0, abs_: float = 0.0, path: str = "") -> None:

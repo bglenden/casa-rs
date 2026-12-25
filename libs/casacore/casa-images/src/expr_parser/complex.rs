@@ -143,9 +143,7 @@ pub(super) fn complex_function<'a, T: ImageExprValue + PartialOrd + ExprValueCon
             return Ok(ExprNode::Mask(real.isnan()));
         }
         "mask" => {
-            let validity = expr
-                .map_pixel_type(|_| T::default_value())
-                .map_err(error(pos))?;
+            let validity = expr.map_pixel_type(|_| T::default()).map_err(error(pos))?;
             return Ok(ExprNode::Mask(validity.validity()));
         }
         _ => {

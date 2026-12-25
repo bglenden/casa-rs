@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! `casars.data.measurement_set_plot`: one msexplore preset plot of a
-//! MeasurementSet, built by `casa-ms` with the GIL released.
+//! MeasurementSet, built by `casa-plot-data` with the GIL released.
 //!
 //! The arguments are checked in the order Python has always checked them:
 //! the preset name, the selector names, then each request option. A plot
@@ -8,11 +8,9 @@
 //! layer's coordinates as owned `float64` NumPy arrays and its provenance as
 //! one dictionary per point.
 
-use casa_plot_data::plot_document::{PlotDocumentAxis, PlotDocumentLayer};
-use casa_plot_data::{
-    MeasurementSetPlot, MeasurementSetPlotRequest, MsPlotPreset,
-    build_measurement_set_plot as build_plot,
-};
+use casa_plot_data::msexplore::MsPlotPreset;
+use casa_plot_data::plot_document::{self, MeasurementSetPlot, MeasurementSetPlotRequest};
+use casa_plot_data::{PlotDocumentAxis, PlotDocumentLayer};
 use numpy::IntoPyArray;
 use pyo3::exceptions::{PyKeyError, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -337,7 +335,7 @@ pub(crate) fn build_measurement_set_plot<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let request = plot_request(measurement_set, preset, selection, options)?;
     let plot = py
-        .detach(|| build_plot(&request))
+        .detach(|| plot_document::build_measurement_set_plot(&request))
         .map_err(|error| reason_error(py, error.to_string()))?;
     plot_dict(py, plot)
 }

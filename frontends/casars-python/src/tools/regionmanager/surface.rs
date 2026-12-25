@@ -2,231 +2,163 @@
 //! Installed CASA 6.7.6.14 `regionmanager` signatures.
 
 use crate::tools::surface::{
-    CasaDefault as D, Kind as K, Method, Returns as R, Status as S, ToolSurface, method, param,
+    Argument::{Bool, Empty, EmptyRecord, Floats, Int, Ints, Text},
+    Kind as K, Method, Returns as R, ToolSurface, method,
 };
 
 const METHODS: &[Method] = &[
-    method(
-        "absreltype",
-        &[param("absrelvalue", K::Int, D::Int(0))],
-        R::Text,
-        S::Implemented,
-    ),
+    method("absreltype", &[("absrelvalue", Int(0))], R::Text),
     method(
         "box",
         &[
-            param("blc", K::Floats, D::Floats(&[0.0])),
-            param("trc", K::Floats, D::Floats(&[-1.0])),
-            param("inc", K::Floats, D::Floats(&[1.0])),
-            param("absrel", K::Text, D::Text("abs")),
-            param("frac", K::Bool, D::Bool(false)),
-            param("comment", K::Text, D::Text("")),
+            ("blc", Floats(&[0.0])),
+            ("trc", Floats(&[-1.0])),
+            ("inc", Floats(&[1.0])),
+            ("absrel", Text("abs")),
+            ("frac", Bool(false)),
+            ("comment", Text("")),
         ],
         R::Record,
-        S::Implemented,
     ),
     method(
         "complement",
-        &[
-            param("region", K::Any, D::Empty),
-            param("comment", K::Text, D::Text("")),
-        ],
+        &[("region", Empty(K::Any)), ("comment", Text(""))],
         R::Record,
-        S::Implemented,
     ),
     method(
         "concatenation",
         &[
-            param("box", K::Any, D::Empty),
-            param("regions", K::Any, D::Empty),
-            param("comment", K::Text, D::Text("")),
+            ("box", Empty(K::Any)),
+            ("regions", Empty(K::Any)),
+            ("comment", Text("")),
         ],
         R::Record,
-        S::Implemented,
     ),
-    Method {
-        mutating: true,
-        ..method(
-            "deletefromtable",
-            &[
-                param("tablename", K::Text, D::Text("")),
-                param("regionname", K::Text, D::Text("")),
-            ],
-            R::Bool,
-            S::Implemented,
-        )
-    },
+    method(
+        "deletefromtable",
+        &[("tablename", Text("")), ("regionname", Text(""))],
+        R::Bool,
+    )
+    .mutating(),
     method(
         "difference",
         &[
-            param("region1", K::Record, D::EmptyRecord),
-            param("region2", K::Record, D::EmptyRecord),
-            param("comment", K::Text, D::Text("")),
+            ("region1", EmptyRecord),
+            ("region2", EmptyRecord),
+            ("comment", Text("")),
         ],
         R::Record,
-        S::Implemented,
     ),
-    method("done", &[], R::Bool, S::Implemented),
+    method("done", &[], R::Bool),
     method(
         "frombcs",
         &[
-            param("csys", K::Record, D::EmptyRecord),
-            param("shape", K::Ints, D::Ints(&[0])),
-            param("box", K::Text, D::Text("")),
-            param("chans", K::Text, D::Text("")),
-            param("stokes", K::Text, D::Text("")),
-            param("stokescontrol", K::Text, D::Text("a")),
-            param("region", K::Any, D::Empty),
+            ("csys", EmptyRecord),
+            ("shape", Ints(&[0])),
+            ("box", Text("")),
+            ("chans", Text("")),
+            ("stokes", Text("")),
+            ("stokescontrol", Text("a")),
+            ("region", Empty(K::Any)),
         ],
         R::Record,
-        S::Implemented,
     ),
     method(
         "fromfiletorecord",
         &[
-            param("filename", K::Text, D::Text("")),
-            param("verbose", K::Bool, D::Bool(true)),
-            param("regionname", K::Text, D::Text("")),
+            ("filename", Text("")),
+            ("verbose", Bool(true)),
+            ("regionname", Text("")),
         ],
         R::Record,
-        S::Implemented,
     ),
-    Method {
-        mutating: true,
-        ..method(
-            "fromrecordtotable",
-            &[
-                param("tablename", K::Text, D::Text("")),
-                param("regionname", K::Any, D::Empty),
-                param("regionrec", K::Record, D::EmptyRecord),
-                param("asmask", K::Bool, D::Bool(false)),
-                param("verbose", K::Bool, D::Bool(true)),
-            ],
-            R::Text,
-            S::Implemented,
-        )
-    },
+    method(
+        "fromrecordtotable",
+        &[
+            ("tablename", Text("")),
+            ("regionname", Empty(K::Any)),
+            ("regionrec", EmptyRecord),
+            ("asmask", Bool(false)),
+            ("verbose", Bool(true)),
+        ],
+        R::Text,
+    )
+    .mutating(),
     method(
         "fromtabletorecord",
         &[
-            param("tablename", K::Text, D::Text("")),
-            param("regionname", K::Any, D::Empty),
-            param("verbose", K::Bool, D::Bool(true)),
+            ("tablename", Text("")),
+            ("regionname", Empty(K::Any)),
+            ("verbose", Bool(true)),
         ],
         R::Record,
-        S::Implemented,
     ),
     method(
         "fromtext",
         &[
-            param("text", K::Text, D::Text("")),
-            param("shape", K::Ints, D::Ints(&[1])),
-            param("csys", K::Record, D::EmptyRecord),
+            ("text", Text("")),
+            ("shape", Ints(&[1])),
+            ("csys", EmptyRecord),
         ],
         R::Record,
-        S::Implemented,
     ),
     method(
         "fromtextfile",
         &[
-            param("filename", K::Text, D::Text("")),
-            param("shape", K::Ints, D::Ints(&[0])),
-            param("csys", K::Record, D::EmptyRecord),
+            ("filename", Text("")),
+            ("shape", Ints(&[0])),
+            ("csys", EmptyRecord),
         ],
         R::Record,
-        S::Implemented,
     ),
     method(
         "intersection",
-        &[
-            param("regions", K::Any, D::Empty),
-            param("comment", K::Text, D::Text("")),
-        ],
+        &[("regions", Empty(K::Any)), ("comment", Text(""))],
         R::Record,
-        S::Implemented,
     ),
-    method(
-        "ispixelregion",
-        &[param("region", K::Record, D::EmptyRecord)],
-        R::Bool,
-        S::Implemented,
-    ),
-    method(
-        "isworldregion",
-        &[param("region", K::Record, D::EmptyRecord)],
-        R::Bool,
-        S::Implemented,
-    ),
+    method("ispixelregion", &[("region", EmptyRecord)], R::Bool),
+    method("isworldregion", &[("region", EmptyRecord)], R::Bool),
     method(
         "makeunion",
-        &[
-            param("regions", K::Any, D::Empty),
-            param("comment", K::Text, D::Text("")),
-        ],
+        &[("regions", Empty(K::Any)), ("comment", Text(""))],
         R::Record,
-        S::Implemented,
     ),
-    method(
-        "namesintable",
-        &[param("tablename", K::Text, D::Text(""))],
-        R::Texts,
-        S::Implemented,
-    ),
+    method("namesintable", &[("tablename", Text(""))], R::Texts),
     method(
         "selectedchannels",
-        &[
-            param("specification", K::Text, D::Text("")),
-            param("shape", K::Ints, D::Ints(&[0])),
-        ],
+        &[("specification", Text("")), ("shape", Ints(&[0]))],
         R::Any,
-        S::Implemented,
     ),
-    Method {
-        mutating: true,
-        ..method(
-            "setcoordinates",
-            &[param("csys", K::Record, D::EmptyRecord)],
-            R::Bool,
-            S::Implemented,
-        )
-    },
-    Method {
-        mutating: true,
-        ..method(
-            "tofile",
-            &[
-                param("filename", K::Text, D::Text("")),
-                param("region", K::Record, D::EmptyRecord),
-            ],
-            R::Bool,
-            S::Implemented,
-        )
-    },
+    method("setcoordinates", &[("csys", EmptyRecord)], R::Bool).mutating(),
+    method(
+        "tofile",
+        &[("filename", Text("")), ("region", EmptyRecord)],
+        R::Bool,
+    )
+    .mutating(),
     method(
         "wbox",
         &[
-            param("blc", K::Any, D::Empty),
-            param("trc", K::Any, D::Empty),
-            param("pixelaxes", K::Ints, D::Ints(&[-1])),
-            param("csys", K::Record, D::EmptyRecord),
-            param("absrel", K::Text, D::Text("abs")),
-            param("comment", K::Text, D::Text("")),
+            ("blc", Empty(K::Any)),
+            ("trc", Empty(K::Any)),
+            ("pixelaxes", Ints(&[-1])),
+            ("csys", EmptyRecord),
+            ("absrel", Text("abs")),
+            ("comment", Text("")),
         ],
         R::Record,
-        S::Implemented,
     ),
     method(
         "wpolygon",
         &[
-            param("x", K::Any, D::Empty),
-            param("y", K::Any, D::Empty),
-            param("pixelaxes", K::Ints, D::Ints(&[-1])),
-            param("csys", K::Record, D::EmptyRecord),
-            param("absrel", K::Text, D::Text("abs")),
-            param("comment", K::Text, D::Text("")),
+            ("x", Empty(K::Any)),
+            ("y", Empty(K::Any)),
+            ("pixelaxes", Ints(&[-1])),
+            ("csys", EmptyRecord),
+            ("absrel", Text("abs")),
+            ("comment", Text("")),
         ],
         R::Record,
-        S::Implemented,
     ),
 ];
 

@@ -10,9 +10,7 @@ use casa_imaging_operator::{CfKey, DensityUv, Placement};
 use casa_imaging_runtime::pass::{
     BackendChoice, BoundedSource, NativeBlock, PassError, SampleContent, WorkerTeams,
 };
-use casa_imaging_runtime::{
-    Admission, Cancelled, HostResources, ResourcePolicy, charge_process_caches,
-};
+use casa_imaging_runtime::{Admission, Cancelled, charge_process_caches};
 use thiserror::Error;
 
 use crate::imaging::{
@@ -101,38 +99,17 @@ pub struct ApparentSensOutcome {
     pub accepted_samples: u64,
 }
 
-/// Compute CASA-compatible apparent point-source sensitivity using default host
-/// resources and one worker.
+/// Compute CASA-compatible apparent point-source sensitivity.
 ///
-/// # Errors
-///
-/// Returns [`ApparentSensError`] if parameters are invalid, MeasurementSet
-/// selection/opening fails, density weighting fails, or no unflagged
-/// cross-correlation samples with positive weights exist.
-pub fn apparent_sensitivity(
-    request: &ApparentSensRequest,
-) -> Result<ApparentSensOutcome, ApparentSensError> {
-    let host = HostResources::detect().map_err(|e| ApparentSensError::Native(e.to_string()))?;
-    let context = RunContext {
-        host,
-        policy: ResourcePolicy::Explicit {
-            workers: 1,
-            memory: u64::MAX,
-        },
-        cancel: crate::Cancel::new(),
-        summary: None,
-    };
-    apparent_sensitivity_with_context(request, &context)
-}
-
-/// Compute CASA-compatible apparent point-source sensitivity with an explicit
-/// [`RunContext`].
+/// Supply the host, resource policy and cancellation token in [`RunContext`].
+/// A pre-cancelled run returns [`ApparentSensError::Cancelled`] before opening
+/// the MeasurementSet.
 ///
 /// # Errors
 ///
 /// Returns [`ApparentSensError`] on invalid parameters, preparation or
 /// admission failure, cancellation, or empty accepted samples.
-pub fn apparent_sensitivity_with_context(
+pub fn apparent_sensitivity(
     request: &ApparentSensRequest,
     context: &RunContext,
 ) -> Result<ApparentSensOutcome, ApparentSensError> {

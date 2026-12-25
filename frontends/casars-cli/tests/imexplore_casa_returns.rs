@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-//! `imhead` and `imstat` return what CASA 6.7.6.14's return (#931): each
-//! key casa-rs computes, in CASA's order, with CASA's type, dtype and shape,
-//! as `tools/casa-compat/record_casa_returns.py` recorded them in
-//! `resources/casa-compat/casa-6.7.6.14/returns.json`. The keys CASA
-//! returns that casa-rs does not compute yet are listed here; the lists
-//! only shrink (#977). A CASA parameter casa-rs takes only at its default
-//! is refused at any other value, naming its issue.
+//! Compare imhead and imstat keys, Python types, dtypes and shapes with
+//! CASA 6.7.6.14, including key order and exact values on the recorded images.
 
+#[path = "casa_returns/recorded_edits.rs"]
+mod recorded_edits;
+#[path = "support/casa_returns.rs"]
+mod recording;
+#[path = "support/json_run.rs"]
+mod task_process;
+
+use recorded_edits::{check_recorded_edit, edit_oracle};
+use recording::{casa, describe, entry, succeeded};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -112,22 +116,14 @@ fn write_fromshape(path: &Path, units: &str, masked: bool) {
     image.save().expect("save image");
 }
 
-/// The entry `key` of `record`.
-fn entry<'a>(record: &'a CasaValue, key: &str) -> &'a CasaValue {
-    let CasaValue::Dict { entries } = record else {
-        panic!("not a record: {record:?}");
-    };
-    &entries
-        .iter()
-        .find(|entry| entry.key == CasaKey::String(key.to_string()))
-        .unwrap_or_else(|| panic!("no {key}"))
-        .value
-}
-
 /// The one value of the one-element `float64` array `key` of `record`.
 fn statistic(record: &CasaValue, key: &str) -> f64 {
     match entry(record, key) {
-        CasaValue::FloatArray { data, shape, .. } if shape == &[1] => data[0].0,
+        CasaValue::FloatArray {
+            data,
+            shape,
+            dtype: FloatDtype::Float64,
+        } if shape == &[1] && data.len() == 1 => data[0].0,
         other => panic!("{key}: {other:?}"),
     }
 }
@@ -135,7 +131,11 @@ fn statistic(record: &CasaValue, key: &str) -> f64 {
 /// The `float64` array `key` of `record`.
 fn floats(record: &CasaValue, key: &str) -> Vec<f64> {
     match entry(record, key) {
-        CasaValue::FloatArray { data, .. } => data.iter().map(|value| value.0).collect(),
+        CasaValue::FloatArray {
+            data,
+            shape,
+            dtype: FloatDtype::Float64,
+        } if shape == &[data.len()] => data.iter().map(|value| value.0).collect(),
         other => panic!("{key}: {other:?}"),
     }
 }
@@ -149,118 +149,19 @@ fn texts<'a>(record: &'a CasaValue, key: &str) -> &'a [String] {
 }
 
 /// `imexplore SURFACE --json-run -` with `values`, in `workspace`.
-fn json_run(workspace: &Path, surface: &str, values: Value) -> (Output, Option<TaskReply>) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_imexplore"))
-        .args([surface, "--json-run", "-"])
-        .current_dir(workspace)
-        .env_remove("CASA_RS_STATE_DIR")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start imexplore");
-    let request = json!({"surface": surface, "values": values}).to_string();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(request.as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().expect("run imexplore");
-    let reply = serde_json::from_slice(&output.stdout).ok();
-    (output, reply)
+fn json_run(workspace: &Path, surface: &str, values: Value) -> (Output, TaskReply) {
+    task_process::run(
+        Command::new(env!("CARGO_BIN_EXE_imexplore"))
+            .arg(surface)
+            .env_remove("CASA_RS_STATE_DIR"),
+        workspace,
+        surface,
+        values,
+    )
 }
 
 fn returned(workspace: &Path, surface: &str, values: Value) -> CasaValue {
-    let (output, reply) = json_run(workspace, surface, values);
-    match reply {
-        Some(TaskReply::Succeeded { value, .. }) => value,
-        other => panic!(
-            "{surface}: {other:?}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        ),
-    }
-}
-
-/// `value`'s structure, as the CASA recording describes Python values.
-fn describe(value: &CasaValue) -> Value {
-    let array =
-        |dtype: &str, shape: &[usize]| json!({"type": "ndarray", "dtype": dtype, "shape": shape});
-    match value {
-        CasaValue::None => json!({"type": "None"}),
-        CasaValue::Bool { .. } => json!({"type": "bool"}),
-        CasaValue::Int { .. } => json!({"type": "int"}),
-        CasaValue::Float { .. } => json!({"type": "float"}),
-        CasaValue::Complex { .. } => json!({"type": "complex"}),
-        CasaValue::String { .. } => json!({"type": "str"}),
-        CasaValue::List { items } => {
-            json!({"type": "list", "items": items.iter().map(describe).collect::<Vec<_>>()})
-        }
-        CasaValue::Dict { entries } => json!({
-            "type": "dict",
-            "items": entries
-                .iter()
-                .map(|entry| match &entry.key {
-                    CasaKey::String(key) => json!([key, "str", describe(&entry.value)]),
-                    CasaKey::Int(key) => json!([key, "int", describe(&entry.value)]),
-                })
-                .collect::<Vec<_>>(),
-        }),
-        CasaValue::BoolArray { shape, .. } => array("bool", shape),
-        CasaValue::IntArray { dtype, shape, .. } => array(
-            match dtype {
-                IntDtype::Int32 => "int32",
-                IntDtype::Int64 => "int64",
-            },
-            shape,
-        ),
-        CasaValue::FloatArray { dtype, shape, .. } => array(
-            match dtype {
-                FloatDtype::Float32 => "float32",
-                FloatDtype::Float64 => "float64",
-            },
-            shape,
-        ),
-        CasaValue::ComplexArray { shape, .. } => array("complex", shape),
-        CasaValue::UInt64Array { shape, .. } => array("uint64", shape),
-        // The width Python decodes it with, casatools' (`<U15`).
-        CasaValue::StrArray { shape, data } => array(&CasaValue::str_dtype(data), shape),
-    }
-}
-
-/// CASA's recorded return value for `case`.
-fn casa(case: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../resources/casa-compat/casa-6.7.6.14/returns.json");
-    let document: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert_eq!(document["casa_version"], "6.7.6.14");
-    document["cases"][case]["returns"].clone()
-}
-
-/// `ours` holds CASA's dictionary less exactly the keys `not_yet` names:
-/// the same keys in the same order, each with CASA's structure.
-fn assert_casa_dict(ours: &CasaValue, case: &str, not_yet: &[&str]) {
-    let theirs = casa(case);
-    let ours = describe(ours);
-    assert_eq!(ours["type"], "dict", "{case}: {ours}");
-    let expected = theirs["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|item| !not_yet.contains(&item[0].as_str().unwrap()))
-        .cloned()
-        .collect::<Vec<_>>();
-    assert_eq!(ours["items"].as_array().unwrap(), &expected, "{case}");
-    for key in not_yet {
-        assert!(
-            theirs["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| item[0] == *key),
-            "{case}: CASA returns no {key:?}; drop it from the list"
-        );
-    }
+    succeeded(json_run(workspace, surface, values).1)
 }
 
 #[test]
@@ -273,7 +174,7 @@ fn imstat_returns_casas_statistics_record() {
         "imstat",
         json!({"imagename": image, "box": "0,0,3,3"}),
     );
-    assert_casa_dict(&value, "imstat no beam", &[]);
+    assert_eq!(describe(&value), casa("imstat no beam"));
 }
 
 /// `flux` is CASA's: integrated over the selected channels when there are
@@ -318,10 +219,7 @@ fn imstat_of_no_pixels_returns_empty_statistics() {
     let workspace = tempfile::tempdir().unwrap();
     let image = workspace.path().join("masked.im");
     write_fromshape(&image, "Jy/beam", true);
-    let (output, reply) = json_run(workspace.path(), "imstat", json!({"imagename": image}));
-    let Some(TaskReply::Succeeded { value, .. }) = reply else {
-        panic!("{reply:?}\n{}", String::from_utf8_lossy(&output.stderr));
-    };
+    let value = returned(workspace.path(), "imstat", json!({"imagename": image}));
     let CasaValue::Dict { entries } = &value else {
         panic!("{value:?}");
     };
@@ -441,7 +339,7 @@ fn imhead_returns_casas_summary_and_list_records_and_none_for_put() {
     let image = workspace.path().join("fromshape.im");
     write_fromshape(&image, "Jy/beam", false);
     let summary = returned(workspace.path(), "imhead", json!({"imagename": image}));
-    assert_casa_dict(&summary, "imhead summary", &[]);
+    assert_eq!(describe(&summary), casa("imhead summary"));
     let fixture: Value = serde_json::from_str(include_str!("data/imhead_casa.json")).unwrap();
     assert_eq!(texts(&summary, "messages"), [] as [&str; 0]);
     assert_eq!(
@@ -461,7 +359,7 @@ fn imhead_returns_casas_summary_and_list_records_and_none_for_put() {
         "imhead",
         json!({"imagename": image, "mode": "list"}),
     );
-    assert_casa_dict(&list, "imhead list", &[]);
+    assert_eq!(describe(&list), casa("imhead list"));
     let put = returned(
         workspace.path(),
         "imhead",
@@ -545,7 +443,7 @@ fn imhead_get_returns_casa_header_values() {
         "imhead",
         json!({"imagename": image, "mode": "get", "hdkey": "unimplemented-user-key"}),
     );
-    let Some(TaskReply::Failed { message, .. }) = reply else {
+    let TaskReply::Failed { message, .. } = reply else {
         panic!("expected a refusal: {reply:?}");
     };
     assert!(
@@ -682,7 +580,7 @@ fn imhead_beam_records_preserve_casas_units_and_angle_convention() {
                 "imagename": path, "mode": "get", "hdkey": "beammajor"
             }),
         );
-        let Some(TaskReply::Failed { message, .. }) = reply else {
+        let TaskReply::Failed { message, .. } = reply else {
             panic!("{name}: expected a CASA error, got {reply:?}");
         };
         assert!(
@@ -757,7 +655,7 @@ fn imhead_reports_casas_per_plane_beams_and_median() {
                 json!({"imagename": path, "mode": mode, "hdkey": "bunit"}),
             );
             assert!(
-                matches!(reply, Some(TaskReply::Failed { .. })),
+                matches!(reply, TaskReply::Failed { .. }),
                 "{name} {mode}: {reply:?}"
             );
         }
@@ -769,7 +667,7 @@ fn imhead_reports_casas_per_plane_beams_and_median() {
                 json!({"imagename": path, "mode": "put", "hdkey": key, "hdvalue": "must not be written"}),
             );
             assert!(
-                matches!(reply, Some(TaskReply::Failed { .. })),
+                matches!(reply, TaskReply::Failed { .. }),
                 "{name} put {key}: {reply:?}"
             );
             assert_eq!(
@@ -937,7 +835,7 @@ fn imhead_extrema_match_casa_with_masks_ties_and_complex_pixels() {
                     "imhead",
                     json!({"imagename": path, "mode": "get", "hdkey": key}),
                 );
-                let Some(TaskReply::Failed { message, .. }) = reply else {
+                let TaskReply::Failed { message, .. } = reply else {
                     panic!("{name} {key}: {reply:?}")
                 };
                 assert!(
@@ -1041,7 +939,7 @@ fn imhead_verbose_summary_returns_casas_record() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let Some(TaskReply::Succeeded { value, .. }) = reply else {
+        let TaskReply::Succeeded { value, .. } = reply else {
             panic!("{reply:?}")
         };
         assert_eq!(
@@ -1116,9 +1014,9 @@ fn imhead_put_of_an_empty_bunit_clears_it() {
         json!({"imagename": image, "mode": "put", "hdkey": "shape", "hdvalue": "M31"}),
     );
     assert_eq!(output.status.code(), Some(2));
-    let Some(TaskReply::Failed {
+    let TaskReply::Failed {
         message, parameter, ..
-    }) = reply
+    } = reply
     else {
         panic!("{reply:?}");
     };
@@ -1227,7 +1125,7 @@ fn imagename_is_checked_when_the_task_runs() {
     ] {
         let (output, reply) = json_run(workspace.path(), surface, values.clone());
         assert_eq!(output.status.code(), Some(2), "{surface} {values}");
-        let Some(TaskReply::Failed { parameter, .. }) = reply else {
+        let TaskReply::Failed { parameter, .. } = reply else {
             panic!("{reply:?}");
         };
         assert_eq!(

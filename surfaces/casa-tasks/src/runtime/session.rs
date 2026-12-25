@@ -61,26 +61,20 @@ pub struct ParameterSession {
     base_overrides: BTreeMap<String, ParameterValue>,
     context_patch: ResolutionPatch,
     override_patch: ResolutionPatch,
+    draft: ResolvedDraft,
+    dirty: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ResolvedDraft {
     states: BTreeMap<String, ParameterState>,
     diagnostics: Vec<Diagnostic>,
-    dirty: bool,
 }
 
 impl ParameterSession {
     /// Start from current defaults.
     pub fn defaults(bundle: SurfaceContractBundle) -> Result<Self, ParameterSessionError> {
-        let mut session = Self {
-            bundle,
-            base_source: BaseSource::Defaults,
-            base_overrides: BTreeMap::new(),
-            context_patch: ResolutionPatch::default(),
-            override_patch: ResolutionPatch::default(),
-            states: BTreeMap::new(),
-            diagnostics: Vec::new(),
-            dirty: false,
-        };
-        session.recompute()?;
-        Ok(session)
+        Self::new(bundle, BaseSource::Defaults, BTreeMap::new())
     }
 
     /// Start from exactly one parsed base profile.
@@ -95,17 +89,26 @@ impl ParameterSession {
             ));
         }
         let resolved = resolve_profile(profile, &bundle)?;
+        // A profile can mask a malformed default. Validate it before any edits.
+        resolve_defaults(&bundle)?;
+        Self::new(bundle, source, resolved.explicit_overrides)
+    }
+
+    fn new(
+        bundle: SurfaceContractBundle,
+        base_source: BaseSource,
+        base_overrides: BTreeMap<String, ParameterValue>,
+    ) -> Result<Self, ParameterSessionError> {
         let mut session = Self {
             bundle,
-            base_source: source,
-            base_overrides: resolved.explicit_overrides,
+            base_source,
+            base_overrides,
             context_patch: ResolutionPatch::default(),
             override_patch: ResolutionPatch::default(),
-            states: BTreeMap::new(),
-            diagnostics: Vec::new(),
+            draft: ResolvedDraft::default(),
             dirty: false,
         };
-        session.recompute()?;
+        session.draft = session.resolve(&session.context_patch, &session.override_patch)?;
         Ok(session)
     }
 
@@ -118,7 +121,7 @@ impl ParameterSession {
     }
 
     pub fn states(&self) -> &BTreeMap<String, ParameterState> {
-        &self.states
+        &self.draft.states
     }
 
     /// The value `name` was set to as it was given, before normalization:
@@ -127,7 +130,7 @@ impl ParameterSession {
     /// echoes a parameter, as tclean's record echoes `threshold`, reads the
     /// caller's form here (`0.001` rather than `'0.001Jy'`).
     pub fn given(&self, name: &str) -> Option<&ParameterValue> {
-        match self.states.get(name)?.origin {
+        match self.states().get(name)?.origin {
             ParameterOrigin::Override => self.override_patch.values.get(name),
             ParameterOrigin::Context => self.context_patch.values.get(name),
             ParameterOrigin::BaseProfile => self.base_overrides.get(name),
@@ -136,7 +139,7 @@ impl ParameterSession {
     }
 
     pub fn diagnostics(&self) -> &[Diagnostic] {
-        &self.diagnostics
+        &self.draft.diagnostics
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -144,7 +147,7 @@ impl ParameterSession {
     }
 
     pub fn values(&self) -> BTreeMap<String, ParameterValue> {
-        self.states
+        self.states()
             .iter()
             .filter_map(|(name, state)| state.value.clone().map(|value| (name.clone(), value)))
             .collect()
@@ -155,11 +158,9 @@ impl ParameterSession {
         &mut self,
         patch: ResolutionPatch,
     ) -> Result<(), ParameterSessionError> {
-        let mut candidate = self.clone();
-        candidate.context_patch = patch;
-        candidate.recompute()?;
-        candidate.dirty = true;
-        *self = candidate;
+        self.draft = self.resolve(&patch, &self.override_patch)?;
+        self.context_patch = patch;
+        self.dirty = true;
         Ok(())
     }
 
@@ -168,11 +169,9 @@ impl ParameterSession {
         &mut self,
         patch: ResolutionPatch,
     ) -> Result<(), ParameterSessionError> {
-        let mut candidate = self.clone();
-        candidate.override_patch = patch;
-        candidate.recompute()?;
-        candidate.dirty = true;
-        *self = candidate;
+        self.draft = self.resolve(&self.context_patch, &patch)?;
+        self.override_patch = patch;
+        self.dirty = true;
         Ok(())
     }
 
@@ -183,36 +182,27 @@ impl ParameterSession {
     ) -> Result<(), ParameterSessionError> {
         let name = name.into();
         self.ensure_parameter(&name)?;
-        let mut candidate = self.clone();
-        candidate.override_patch.unset.remove(&name);
-        candidate.override_patch.values.insert(name, value);
-        candidate.recompute()?;
-        candidate.dirty = true;
-        *self = candidate;
-        Ok(())
+        let mut patch = self.override_patch.clone();
+        patch.unset.remove(&name);
+        patch.values.insert(name, value);
+        self.apply_override_patch(patch)
     }
 
     /// Remove every lower-precedence override for a field and expose its
     /// current contract default.
     pub fn reset(&mut self, name: &str) -> Result<(), ParameterSessionError> {
         self.ensure_parameter(name)?;
-        let mut candidate = self.clone();
-        candidate.override_patch.values.remove(name);
-        candidate.override_patch.unset.insert(name.to_string());
-        candidate.recompute()?;
-        candidate.dirty = true;
-        *self = candidate;
-        Ok(())
+        let mut patch = self.override_patch.clone();
+        patch.values.remove(name);
+        patch.unset.insert(name.to_string());
+        self.apply_override_patch(patch)
     }
 
     /// Discard explicit edits while retaining the selected base and accepted
     /// context patch.
     pub fn revert(&mut self) -> Result<(), ParameterSessionError> {
-        let mut candidate = self.clone();
-        candidate.override_patch = ResolutionPatch::default();
-        candidate.recompute()?;
-        candidate.dirty = false;
-        *self = candidate;
+        self.apply_override_patch(ResolutionPatch::default())?;
+        self.dirty = false;
         Ok(())
     }
 
@@ -222,44 +212,34 @@ impl ParameterSession {
     }
 
     fn ensure_parameter(&self, name: &str) -> Result<(), ParameterSessionError> {
-        if self
-            .bundle
-            .surface
-            .bindings()
-            .iter()
-            .any(|binding| binding.name == name)
-        {
+        if self.states().contains_key(name) {
             Ok(())
         } else {
             Err(ParameterSessionError::UnknownParameter(name.to_string()))
         }
     }
 
-    fn recompute(&mut self) -> Result<(), ParameterSessionError> {
-        let defaults = resolve_defaults(&self.bundle)?;
+    // Resolve both layers before replacing either one, so a refusal cannot
+    // leave the displayed state out of step with the original inputs.
+    fn resolve(
+        &self,
+        context: &ResolutionPatch,
+        overrides: &ResolutionPatch,
+    ) -> Result<ResolvedDraft, ParameterSessionError> {
         let mut combined = self.base_overrides.clone();
-        apply_patch(&mut combined, &self.context_patch);
-        apply_patch(&mut combined, &self.override_patch);
-        let (values, missing_required) = resolve_draft_with_overrides(&self.bundle, &combined)?;
-        self.diagnostics.retain(|diagnostic| {
-            !matches!(
-                diagnostic.code,
-                crate::runtime::DiagnosticCode::MissingRequired
-                    | crate::runtime::DiagnosticCode::InactiveParameter
-            )
-        });
-        self.diagnostics.extend(missing_required);
-
-        self.states.clear();
+        apply_patch(&mut combined, context);
+        apply_patch(&mut combined, overrides);
+        let (values, diagnostics) = resolve_draft_with_overrides(&self.bundle, &combined)?;
+        let mut states = BTreeMap::new();
         for binding in self.bundle.surface.bindings() {
-            let explicitly_reset = self.override_patch.unset.contains(&binding.name);
-            let origin = if self.override_patch.values.contains_key(&binding.name) {
+            let explicitly_reset = overrides.unset.contains(&binding.name);
+            let origin = if overrides.values.contains_key(&binding.name) {
                 ParameterOrigin::Override
-            } else if !explicitly_reset && self.context_patch.values.contains_key(&binding.name) {
+            } else if !explicitly_reset && context.values.contains_key(&binding.name) {
                 ParameterOrigin::Context
             } else if !explicitly_reset
                 && self.base_overrides.contains_key(&binding.name)
-                && !self.context_patch.unset.contains(&binding.name)
+                && !context.unset.contains(&binding.name)
             {
                 ParameterOrigin::BaseProfile
             } else {
@@ -271,13 +251,10 @@ impl ParameterSession {
                 && evaluate_predicate(&binding.required_when, &values, &self.bundle)
                     .unwrap_or(false);
             let explicit = origin != ParameterOrigin::Default;
-            self.states.insert(
+            states.insert(
                 binding.name.clone(),
                 ParameterState {
-                    value: values
-                        .get(&binding.name)
-                        .cloned()
-                        .or_else(|| defaults.get(&binding.name).cloned()),
+                    value: values.get(&binding.name).cloned(),
                     origin,
                     active,
                     required,
@@ -285,7 +262,10 @@ impl ParameterSession {
                 },
             );
         }
-        Ok(())
+        Ok(ResolvedDraft {
+            states,
+            diagnostics,
+        })
     }
 }
 

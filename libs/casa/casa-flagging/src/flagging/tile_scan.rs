@@ -5,13 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use casa_core::cancellation::Cancellation;
-use casa_core::{ArrayValue, Complex32, ScalarValue};
-use casa_ms::{
-    MeasurementSet, MeasurementSetColumnStorage, MeasurementSetColumnWriteMode,
-    MeasurementSetMutationBatch, MeasurementSetMutationColumnBatch,
-    MeasurementSetMutationColumnValues, MeasurementSetWriteColumnPlan, MeasurementSetWritePlan,
-    MeasurementSetWriteResources,
-};
+use casa_core::{ArrayValue, Complex32};
+use casa_ms::{MeasurementSet, MeasurementSetMutationColumnValues};
 use casa_tables::{PackedBoolBits2D, Table, TileReadSession};
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 use rayon::prelude::*;
@@ -19,8 +14,8 @@ use rayon::prelude::*;
 use super::autoflag_stream::{WRITE_FLAG_BATCH_ROWS, merge_autoflag_changes};
 use super::clip_columns::PackedVisColumns;
 use super::{
-    ChangeSet, ChannelSelection, FLAG_COLUMN, FLAG_ROW_COLUMN, FlaggingError, check_cancelled,
-    display_ms_path, load_bool_cells, start_flag_mutation, write_touched_flag_updates,
+    ChangeSet, ChannelSelection, DirectFlagPlan, FLAG_COLUMN, FLAG_ROW_COLUMN, FlaggingError,
+    check_cancelled, display_ms_path, load_bool_cells, write_touched_flag_updates,
 };
 
 /// Contiguous ascending row block size floor for sequential packed tile scans.
@@ -799,7 +794,7 @@ pub(super) struct CompactFlagUpdate {
 }
 
 impl CompactFlagUpdate {
-    pub(super) fn into_array(self) -> ArrayD<bool> {
+    fn to_array(&self) -> ArrayD<bool> {
         let mut data = vec![false; self.n_corr * self.n_chan];
         self.unpack_fortran_into(&mut data);
         ArrayD::from_shape_vec(IxDyn(&[self.n_corr, self.n_chan]).f(), data)
@@ -1130,136 +1125,52 @@ fn write_compact_updates_direct(
     } else {
         None
     };
-    let mut columns = vec![MeasurementSetWriteColumnPlan {
-        name: FLAG_COLUMN.to_string(),
-        bytes_per_row: max_flag_bytes,
-        mode: MeasurementSetColumnWriteMode::Replace,
-        storage_manager: MeasurementSetColumnStorage::Persisted,
-        tile_shape: None,
-        create_source_column: None,
-    }];
-    if new_flag_rows.is_some() {
-        columns.push(MeasurementSetWriteColumnPlan {
-            name: FLAG_ROW_COLUMN.to_string(),
-            bytes_per_row: 1,
-            mode: MeasurementSetColumnWriteMode::Replace,
-            storage_manager: MeasurementSetColumnStorage::Persisted,
-            tile_shape: None,
-            create_source_column: None,
-        });
+    DirectFlagPlan {
+        ms_path,
+        plan_rows,
+        max_flag_bytes,
+        flag_row_info: new_flag_rows,
     }
-    let resources = MeasurementSetWriteResources::from_system_memory(2).map_err(|error| {
-        FlaggingError::MutateFlags {
-            path: ms_path.clone(),
-            reason: format!("plan direct FLAG mutation: {error}"),
-        }
+    .write(ms, &mut total, cancellation, |range| {
+        compact_batch(&updates[range])
     })?;
-    let write_plan =
-        MeasurementSetWritePlan::selected_row_mutation(plan_rows.clone(), columns, resources)
-            .map_err(|error| FlaggingError::MutateFlags {
-                path: ms_path.clone(),
-                reason: format!("plan direct FLAG mutation: {error}"),
-            })?;
-    let batch_rows = write_plan.batch_rows();
-    #[cfg(feature = "flagdata-test-hooks")]
-    super::test_hooks::observe(super::test_hooks::Checkpoint::BeforeCommit);
-    check_cancelled(cancellation)?;
-    let mut write_session = start_flag_mutation(ms, write_plan, &ms_path, cancellation)?;
-    let mut offset = 0usize;
-    let flag_row_vals = new_flag_rows.as_ref().map(|(vals, _)| vals.as_slice());
-    while offset < updates.len() {
-        check_cancelled(cancellation)?;
-        let chunk_end = (offset + batch_rows).min(updates.len());
-        let chunk = &updates[offset..chunk_end];
-        let shape = (chunk[0].n_corr, chunk[0].n_chan);
-        let run_end = offset
-            + chunk
-                .iter()
-                .position(|u| (u.n_corr, u.n_chan) != shape)
-                .unwrap_or(chunk.len());
-        let (batch_slice, batch_range) = if run_end - offset >= 64 || run_end == chunk_end {
-            (&updates[offset..run_end], offset..run_end)
-        } else {
-            (chunk, offset..chunk_end)
-        };
-        let uniform =
-            batch_slice.iter().all(|u| (u.n_corr, u.n_chan) == shape) && shape.0 > 0 && shape.1 > 0;
-        let flag_values = if uniform {
-            let cell_len = shape.0 * shape.1;
-            let mut packed = vec![false; batch_slice.len() * cell_len];
-            if batch_slice.len() >= 1_024 {
-                packed
-                    .par_chunks_mut(cell_len)
-                    .zip(batch_slice.par_iter())
-                    .for_each(|(dst, u)| u.unpack_fortran_into(dst));
-            } else {
-                for (i, u) in batch_slice.iter().enumerate() {
-                    u.unpack_fortran_into(&mut packed[i * cell_len..(i + 1) * cell_len]);
-                }
-            }
-            MeasurementSetMutationColumnValues::BoolGrid {
-                cell_shape: [shape.0, shape.1],
-                values: Arc::new(packed),
-            }
-        } else {
-            let arrays = batch_slice
-                .iter()
-                .map(|u| {
-                    let mut buf = vec![false; u.n_corr * u.n_chan];
-                    u.unpack_fortran_into(&mut buf);
-                    ArrayValue::Bool(
-                        ArrayD::from_shape_vec(IxDyn(&[u.n_corr, u.n_chan]).f(), buf)
-                            .expect("exact CompactFlagUpdate shape"),
-                    )
-                })
-                .collect();
-            MeasurementSetMutationColumnValues::Arrays(arrays)
-        };
-        let mut batch_columns = vec![MeasurementSetMutationColumnBatch {
-            name: FLAG_COLUMN.to_string(),
-            values: flag_values,
-        }];
-        if let Some(vals) = flag_row_vals {
-            let scalars = vals[batch_range.clone()]
-                .iter()
-                .copied()
-                .map(ScalarValue::Bool)
-                .collect();
-            batch_columns.push(MeasurementSetMutationColumnBatch {
-                name: FLAG_ROW_COLUMN.to_string(),
-                values: MeasurementSetMutationColumnValues::Scalars(scalars),
-            });
-        }
-        write_session
-            .write_mutation_batch(
-                ms,
-                MeasurementSetMutationBatch {
-                    row_indices: plan_rows[batch_range].to_vec(),
-                    columns: batch_columns,
-                },
-            )
-            .map_err(|error| FlaggingError::MutateFlags {
-                path: ms_path.clone(),
-                reason: format!("write direct FLAG batch: {error}"),
-            })?;
-        offset = if run_end - offset >= 64 || run_end == chunk_end {
-            run_end
-        } else {
-            chunk_end
-        };
-    }
-    write_session
-        .finish_mutation()
-        .map_err(|error| FlaggingError::MutateFlags {
-            path: ms_path.clone(),
-            reason: format!("save direct FLAG rows: {error}"),
-        })?;
-    #[cfg(feature = "flagdata-test-hooks")]
-    super::test_hooks::observe(super::test_hooks::Checkpoint::MainCommitted);
-    total.changed_rows = plan_rows.len();
-    total.changed_row_indices = plan_rows;
-    total.changed_flag_row_rows = new_flag_rows.map_or(0, |(_, count)| count);
     Ok(total)
+}
+
+fn compact_batch(chunk: &[CompactFlagUpdate]) -> (usize, MeasurementSetMutationColumnValues) {
+    let shape = (chunk[0].n_corr, chunk[0].n_chan);
+    let run = chunk
+        .iter()
+        .position(|u| (u.n_corr, u.n_chan) != shape)
+        .unwrap_or(chunk.len());
+    // Short runs of different shapes share one array batch.
+    let batch_slice = if run >= 64 { &chunk[..run] } else { chunk };
+    let uniform = run == batch_slice.len() && shape.0 > 0 && shape.1 > 0;
+    let flag_values = if uniform {
+        let cell_len = shape.0 * shape.1;
+        let mut packed = vec![false; batch_slice.len() * cell_len];
+        if batch_slice.len() >= 1_024 {
+            packed
+                .par_chunks_mut(cell_len)
+                .zip(batch_slice.par_iter())
+                .for_each(|(dst, u)| u.unpack_fortran_into(dst));
+        } else {
+            for (i, u) in batch_slice.iter().enumerate() {
+                u.unpack_fortran_into(&mut packed[i * cell_len..(i + 1) * cell_len]);
+            }
+        }
+        MeasurementSetMutationColumnValues::BoolGrid {
+            cell_shape: [shape.0, shape.1],
+            values: Arc::new(packed),
+        }
+    } else {
+        let arrays = batch_slice
+            .iter()
+            .map(|u| ArrayValue::Bool(u.to_array()))
+            .collect();
+        MeasurementSetMutationColumnValues::Arrays(arrays)
+    };
+    (batch_slice.len(), flag_values)
 }
 
 /// Write compact bitpacked flag updates in ascending `WRITE_FLAG_BATCH_ROWS` batches.
@@ -1289,7 +1200,7 @@ pub(super) fn write_compact_updates_batched(
             };
             let row = update.ms_row;
             touched.insert(row);
-            map.insert(row, update.into_array());
+            map.insert(row, update.to_array());
         }
         let mut part = ChangeSet::default();
         write_touched_flag_updates(ms, map, touched, |_| update_flag_row, &mut part)?;

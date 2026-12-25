@@ -23,3 +23,5 @@ mod summary;
 mod table_lookup;
 
 mod common;
+#[path = "common/solve_support.rs"]
+mod solve_support;

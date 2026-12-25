@@ -837,6 +837,134 @@ fn typed_scalar_reads_match_slices_across_tiles_endian_and_cache_modes() {
 }
 
 #[test]
+fn aligned_tile_writes_check_geometry_before_length() {
+    let shape = [4, 6, 1, 2];
+    let aligned = [2, 3, 1, 1];
+    for tile in [aligned, [3, 3, 1, 1], [2, 4, 1, 1], [2, 3, 1, 2]] {
+        let dir = tempdir().unwrap();
+        let mut io = TiledFileIO::create_with_cache_limit(
+            dir.path(),
+            &shape,
+            &tile,
+            PrimitiveType::Float32,
+            false,
+            0,
+            "pixels",
+            1,
+        )
+        .unwrap();
+        for put in [
+            TiledFileIO::put_aligned_c_order_tiles::<f32>,
+            TiledFileIO::put_aligned_fortran_order_tiles::<f32>,
+        ] {
+            if tile != aligned {
+                assert!(
+                    !put(&mut io, &[], &[0; 4], &shape).unwrap(),
+                    "tile {tile:?}"
+                );
+                continue;
+            }
+            assert!(!put(&mut io, &[], &[0; 3], &shape).unwrap());
+            assert!(!put(&mut io, &[], &[0; 4], &shape[..3]).unwrap());
+            assert!(!put(&mut io, &[], &[0; 4], &[4, 6, 1, 0]).unwrap());
+            for width in [2, 3] {
+                assert!(!put(&mut io, &[], &[0; 4], &[width, 6, 1, 2]).unwrap());
+            }
+            assert!(!put(&mut io, &[], &[0, 0, 0, 1], &shape).unwrap());
+            let mut flat = TiledFileIO::open(dir.path(), 0).unwrap();
+            assert!(!put(&mut flat, &[1.0; 48], &[0; 4], &shape).unwrap());
+            // Length is checked after geometry, but before the LRU restriction.
+            for handle in [&mut io, &mut flat] {
+                for len in [0, 47, 49] {
+                    assert!(matches!(
+                        put(handle, &[1.0; 49][..len], &[0; 4], &shape),
+                        Err(StorageError::FormatMismatch(_))
+                    ));
+                }
+            }
+        }
+        assert_eq!(io.io_stats().direct_tile_write_calls, 0);
+        assert_eq!(io.direct_write_buffer.capacity(), 0);
+    }
+}
+
+#[test]
+fn aligned_tile_writes_replace_cached_planes_in_both_byte_orders() {
+    let start = [0, 0, 0, 1];
+    let shape = [4, 6, 1, 2];
+    for big_endian in [false, true] {
+        for [x, y] in [[2, 3], [4, 6]] {
+            let dir = tempdir().unwrap();
+            let mut io = TiledFileIO::create_with_cache_limit(
+                dir.path(),
+                &[4, 6, 1, 4],
+                &[x, y, 1, 1],
+                PrimitiveType::Complex32,
+                big_endian,
+                0,
+                "pixels",
+                2 * x * y * size_of::<Complex32>(),
+            )
+            .unwrap();
+            for (round, fortran) in [true, false, true, false].into_iter().enumerate() {
+                let put = if fortran {
+                    TiledFileIO::put_aligned_fortran_order_tiles::<Complex32>
+                } else {
+                    TiledFileIO::put_aligned_c_order_tiles::<Complex32>
+                };
+                let first = (1 + 1000 * round) as f32;
+                let data = ArrayD::from_shape_fn(IxDyn(&shape).set_f(fortran), |index| {
+                    let re = first + (index[0] + 10 * index[1] + 100 * index[3]) as f32;
+                    Complex32::new(re, -re)
+                });
+                // Dirty a neighbor and the first overwritten tile before every write.
+                let dirty = Complex32::new(first + 0.5, 8.0);
+                for origin in [[0; 4], start] {
+                    io.put_slice_fortran(&[dirty], &origin, &[1; 4]).unwrap();
+                }
+                let before = io.io_stats();
+                let capacity = io.direct_write_buffer.capacity();
+                let values = data.as_slice_memory_order().unwrap();
+                assert!(put(&mut io, values, &start, &shape).unwrap());
+                let stats = io.io_stats().delta_since(before);
+                assert_eq!(stats.lru_flush_calls, 1);
+                assert_eq!(stats.direct_tile_write_calls, 1);
+                if fortran && x == 4 && big_endian == cfg!(target_endian = "big") {
+                    assert_eq!(io.direct_write_buffer.capacity(), capacity);
+                    if round == 0 {
+                        assert_eq!(capacity, 0);
+                    }
+                    assert_eq!(stats.direct_tile_pack_ns, 0);
+                }
+                assert_eq!(io.get_slice::<Complex32>(&start, &shape).unwrap(), data);
+                assert_eq!(
+                    io.get_slice::<Complex32>(&[0; 4], &[1; 4]).unwrap()[[0; 4]],
+                    dirty
+                );
+
+                // The tile starts with interleaved real and imaginary parts, x fastest.
+                let bytes = std::fs::read(&io.tsm_path).unwrap();
+                let offset = 4 * 6 * size_of::<Complex32>();
+                for (word, value) in [
+                    (0, first),
+                    (1, -first),
+                    (2, first + 1.0),
+                    (2 * x, first + 10.0),
+                ] {
+                    let at = offset + 4 * word;
+                    let expected = if big_endian {
+                        value.to_be_bytes()
+                    } else {
+                        value.to_le_bytes()
+                    };
+                    assert_eq!(bytes[at..at + 4], expected);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn bool_lru_eviction_round_trips_after_reopen() {
     let dir = tempdir().unwrap();
     let table_path = dir.path().join("bool_eviction.table");

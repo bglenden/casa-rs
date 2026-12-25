@@ -29,7 +29,8 @@ fn fixture(root: &Path) -> PathBuf {
     ))
     .unpack(root)
     .unwrap();
-    let path = root.join("mssel_test_small.ms");
+    // StatWtMs identifies write locks by canonical table path, including under symlinked TMPDIR.
+    let path = root.join("mssel_test_small.ms").canonicalize().unwrap();
     let mut ms = MeasurementSet::open(&path).unwrap();
     let rows = (0..ms.main_table().row_count()).collect::<Vec<_>>();
     let flags = ms
@@ -97,17 +98,17 @@ fn options() -> StatWtOptions {
 }
 
 type CellBits = (Vec<usize>, Vec<u32>);
-type ColumnSnapshot = (String, Vec<Option<CellBits>>);
+type Columns = BTreeMap<&'static str, Vec<Option<CellBits>>>;
 
 /// Every output cell as exact bits, plus the summary bits.
 #[derive(Debug, PartialEq)]
 struct Snapshot {
     summary: [u64; 2],
-    cells: Vec<ColumnSnapshot>,
+    cells: Columns,
     flag_row: Vec<Option<ScalarValue>>,
 }
 
-fn snapshot(path: &Path, summary: StatWtSummary) -> Snapshot {
+fn output_cells(path: &Path) -> (Columns, Vec<Option<ScalarValue>>) {
     let ms = MeasurementSet::open(path).unwrap();
     let table = ms.main_table();
     let rows = (0..table.row_count()).collect::<Vec<_>>();
@@ -135,7 +136,7 @@ fn snapshot(path: &Path, summary: StatWtSummary) -> Snapshot {
                     })
                 })
                 .collect();
-            (name.to_owned(), values)
+            (name, values)
         })
         .collect();
     let flag_row = table
@@ -143,24 +144,18 @@ fn snapshot(path: &Path, summary: StatWtSummary) -> Snapshot {
         .unwrap()
         .scalar_cells_owned_for_rows(&rows)
         .unwrap();
-    Snapshot {
-        summary: [summary.mean.to_bits(), summary.variance.to_bits()],
-        cells,
-        flag_row,
-    }
+    (cells, flag_row)
 }
 
-/// Run on a fresh copy of the fixture with `threads` workers and read
-/// batches of `batch_bytes`; `write = false` previews without writing.
 fn run(
     source: &Path,
-    scratch: &Path,
+    spw: Option<&str>,
     options: &StatWtOptions,
     threads: usize,
     batch_bytes: usize,
     write: bool,
 ) -> Snapshot {
-    let path = scratch.join(format!("run-{threads}-{batch_bytes}-{write}.ms"));
+    let path = source.with_file_name("run.ms");
     copy_dir(source, &path);
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
@@ -169,7 +164,12 @@ fn run(
     let summary = pool.install(|| {
         let mut locks = write.then(|| StatWtMs::write_locks(std::slice::from_ref(&path)).unwrap());
         let mut ms = StatWtMs::open(&path, false).unwrap();
-        let selection = ms.select(&MsSelection::default()).unwrap();
+        let selection = ms
+            .select(&MsSelection {
+                spw: spw.map(str::to_owned),
+                ..Default::default()
+            })
+            .unwrap();
         let summary =
             estimate_in_batches(&mut ms, &selection, options, locks.as_mut(), batch_bytes).unwrap();
         drop(ms);
@@ -178,41 +178,13 @@ fn run(
         }
         summary
     });
-    let result = snapshot(&path, summary);
+    let (cells, flag_row) = output_cells(&path);
     std::fs::remove_dir_all(&path).unwrap();
-    result
-}
-
-fn run_with_selection(
-    source: &Path,
-    scratch: &Path,
-    selection_spec: &MsSelection,
-    options: &StatWtOptions,
-    threads: usize,
-    batch_bytes: usize,
-) -> Snapshot {
-    let path = scratch.join(format!("sel-{threads}-{batch_bytes}.ms"));
-    copy_dir(source, &path);
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build()
-        .unwrap();
-    let summary = pool.install(|| {
-        let mut locks = StatWtMs::write_locks(std::slice::from_ref(&path)).unwrap();
-        let mut ms = StatWtMs::open(&path, false).unwrap();
-        let selection = ms.select(selection_spec).unwrap();
-        let summary =
-            estimate_in_batches(&mut ms, &selection, options, Some(&mut locks), batch_bytes)
-                .unwrap();
-        drop(ms);
-        for lock in locks.into_values() {
-            lock.release().unwrap();
-        }
-        summary
-    });
-    let result = snapshot(&path, summary);
-    std::fs::remove_dir_all(&path).unwrap();
-    result
+    Snapshot {
+        summary: [summary.mean.to_bits(), summary.variance.to_bits()],
+        cells,
+        flag_row,
+    }
 }
 
 fn copy_dir(source: &Path, target: &Path) {
@@ -233,23 +205,37 @@ fn copy_dir(source: &Path, target: &Path) {
 fn assert_invariant(name: &str, options: StatWtOptions) {
     let scratch = tempfile::tempdir().unwrap();
     let source = fixture(&scratch.path().join("source"));
-    let serial = run(&source, scratch.path(), &options, 1, usize::MAX, true);
+    let pass = |threads, bytes, write| run(&source, None, &options, threads, bytes, write);
+    let serial = pass(1, usize::MAX, true);
     for (threads, batch_bytes) in [(4, usize::MAX), (4, 64 << 10), (3, 1)] {
-        let parallel = run(
-            &source,
-            scratch.path(),
-            &options,
-            threads,
-            batch_bytes,
-            true,
-        );
+        let parallel = pass(threads, batch_bytes, true);
         assert!(
             parallel == serial,
             "{name}: {threads} threads with {batch_bytes}-byte batches differ from serial"
         );
     }
-    let preview = run(&source, scratch.path(), &options, 4, 64 << 10, false);
+    let preview = pass(4, 64 << 10, false);
     assert_eq!(preview.summary, serial.summary, "{name}: preview summary");
+    let (before, flag_row) = output_cells(&source);
+    assert_eq!(preview.flag_row, flag_row, "{name}: preview wrote FLAG_ROW");
+    for column in OUTPUT_ARRAYS {
+        assert!(
+            preview.cells[column] == before[column],
+            "{name}: preview wrote {column}"
+        );
+    }
+    let spectral = !matches!(options.channel_bin, StatWtChannelBin::Window);
+    for column in OUTPUT_ARRAYS {
+        if column == "FLAG" || (!spectral && column.ends_with("_SPECTRUM")) {
+            continue;
+        }
+        let written = &serial.cells[column];
+        assert!(written != &before[column], "{name}: unchanged {column}");
+        assert!(
+            written.iter().all(Option::is_some),
+            "{name}: undefined {column}"
+        );
+    }
     assert!(
         serial.summary[0] != 0 && f64::from_bits(serial.summary[0]).is_finite(),
         "{name}: degenerate summary"
@@ -343,74 +329,68 @@ fn exclude_channels_with_fit_spw_is_invariant() {
 fn single_spw_packed_reads_and_flag_row_reconciliation_are_invariant() {
     let scratch = tempfile::tempdir().unwrap();
     let source = fixture(&scratch.path().join("source"));
-    let selection = MsSelection {
-        spw: Some("1".into()),
-        ..MsSelection::default()
+    // SPW 1 is the only 64-channel window. Do not reuse the selector under test.
+    let (before, expected_rows) = output_cells(&source);
+    let flags = &before["FLAG"];
+    let selected = |row: usize| flags[row].as_ref().unwrap().0 == [4, 64];
+    let find_row = |all_flagged: bool| {
+        (0..flags.len())
+            .find(|&row| {
+                selected(row)
+                    && flags[row].as_ref().unwrap().1.iter().all(|&b| b == 1) == all_flagged
+            })
+            .unwrap()
     };
-    let (all_flagged_row, partial_row) = {
+    let stale = [find_row(true), find_row(false)];
+    {
         let mut ms = MeasurementSet::open(&source).unwrap();
-        let selected = crate::session::resolve_casa_calibration_selection(&ms, &selection)
-            .unwrap()
-            .selected_rows;
-        let rows: Vec<usize> = selected.iter().map(|row| row.row_index).collect();
-        let flags = ms
-            .main_table()
-            .column_accessor("FLAG")
-            .unwrap()
-            .array_cells_owned_uncached(&rows)
-            .unwrap();
-        let all_flagged = rows
-            .iter()
-            .zip(&flags)
-            .find_map(|(&row, cell)| match cell {
-                Some(ArrayValue::Bool(arr)) if arr.iter().all(|&f| f) => Some(row),
-                _ => None,
-            })
-            .expect("fixture has an all-flagged spw 1 row");
-        let partial = rows
-            .iter()
-            .zip(&flags)
-            .find_map(|(&row, cell)| match cell {
-                Some(ArrayValue::Bool(arr)) if arr.iter().any(|&f| !f) => Some(row),
-                _ => None,
-            })
-            .expect("fixture has an unflagged spw 1 row");
-        // Corrupt FLAG_ROW on both rows so statwt must reconcile them.
         let table = ms.main_table_mut();
-        table
-            .column_accessor_mut("FLAG_ROW")
-            .unwrap()
-            .set(all_flagged, Value::Scalar(ScalarValue::Bool(false)))
-            .unwrap();
-        table
-            .column_accessor_mut("FLAG_ROW")
-            .unwrap()
-            .set(partial, Value::Scalar(ScalarValue::Bool(true)))
-            .unwrap();
+        for (row, correct) in stale.into_iter().zip([true, false]) {
+            assert_eq!(expected_rows[row], Some(ScalarValue::Bool(correct)));
+            table
+                .column_accessor_mut("FLAG_ROW")
+                .unwrap()
+                .set(row, Value::Scalar(ScalarValue::Bool(!correct)))
+                .unwrap();
+        }
         table
             .prepare_patch()
             .unwrap()
-            .save_selected_rows(&["FLAG_ROW"], &[all_flagged, partial])
+            .save_selected_rows(&["FLAG_ROW"], &stale)
             .unwrap();
-        (all_flagged, partial)
-    };
-    let opts = options();
-    let serial = run_with_selection(&source, scratch.path(), &selection, &opts, 1, usize::MAX);
-    assert_eq!(
-        serial.flag_row[all_flagged_row],
-        Some(ScalarValue::Bool(true))
-    );
-    assert_eq!(serial.flag_row[partial_row], Some(ScalarValue::Bool(false)));
-    for (threads, batch_bytes) in [(4, usize::MAX), (4, 64 << 10)] {
-        let parallel = run_with_selection(
-            &source,
-            scratch.path(),
-            &selection,
-            &opts,
-            threads,
-            batch_bytes,
+    }
+    let (_, corrupted) = output_cells(&source);
+    for row in stale {
+        assert_ne!(
+            corrupted[row], expected_rows[row],
+            "fixture FLAG_ROW at row {row} is not stale"
         );
-        assert_eq!(parallel, serial, "spw 1 packed {threads}T/{batch_bytes}B");
+    }
+    let pass = |threads, bytes| run(&source, Some("1"), &options(), threads, bytes, true);
+    let serial = pass(1, usize::MAX);
+    assert_eq!(
+        serial.flag_row, expected_rows,
+        "only the stale row flags should change"
+    );
+    assert!(
+        &serial.cells["FLAG"] == flags,
+        "SPW 1 reconciliation changed sample flags"
+    );
+    for column in ["WEIGHT", "SIGMA"] {
+        assert!(
+            serial.cells[column] != before[column],
+            "no {column} updates"
+        );
+        for row in (0..flags.len()).filter(|&row| !selected(row)) {
+            assert_eq!(
+                serial.cells[column][row], before[column][row],
+                "unselected {column} row {row}"
+            );
+        }
+    }
+    for (threads, batch_bytes) in [(4, usize::MAX), (4, 64 << 10)] {
+        let parallel = pass(threads, batch_bytes);
+        assert!(parallel == serial, "spw 1 packed {threads}T/{batch_bytes}B");
     }
 }
 
@@ -433,6 +413,7 @@ fn preexisting_weight_spectrum_whole_window_is_invariant() {
     for lock in locks.into_values() {
         lock.release().unwrap();
     }
+    let (initialized, _) = output_cells(&source);
     for combine in [false, true] {
         let opts = StatWtOptions {
             combine: StatWtCombine {
@@ -442,9 +423,19 @@ fn preexisting_weight_spectrum_whole_window_is_invariant() {
             weight_range: Some([0.5, 50.0]),
             ..options()
         };
-        let serial = run(&source, scratch.path(), &opts, 1, usize::MAX, true);
-        let parallel = run(&source, scratch.path(), &opts, 4, 64 << 10, true);
-        assert_eq!(parallel, serial, "preexisting spectrum combine={combine}");
+        let serial = run(&source, None, &opts, 1, usize::MAX, true);
+        let parallel = run(&source, None, &opts, 4, 64 << 10, true);
+        assert!(parallel == serial, "preexisting spectrum combine={combine}");
+        for column in ["WEIGHT_SPECTRUM", "SIGMA_SPECTRUM"] {
+            assert!(
+                initialized[column].iter().all(Option::is_some),
+                "uninitialized {column}"
+            );
+            assert!(
+                serial.cells[column] != initialized[column],
+                "unchanged {column} combine={combine}"
+            );
+        }
     }
 }
 
@@ -464,7 +455,7 @@ fn residual_data_packed_model_subtraction_is_invariant() {
     opened.lock.release().unwrap();
     drop(opened.measurement_set);
 
-    let manual = scratch.path().join("manual.ms");
+    let manual = source.with_file_name("manual.ms");
     copy_dir(&source, &manual);
     {
         let mut ms = MeasurementSet::open(&source).unwrap();
@@ -510,42 +501,25 @@ fn residual_data_packed_model_subtraction_is_invariant() {
             .unwrap();
     }
 
-    let selection = MsSelection {
-        spw: Some("1".into()),
-        ..MsSelection::default()
-    };
     let residual_opts = StatWtOptions {
         data_column: StatWtDataColumn::ResidualData,
         ..options()
     };
-    let expected = run_with_selection(
-        &manual,
-        scratch.path(),
-        &selection,
-        &options(),
-        1,
-        usize::MAX,
+    let pass = |source: &Path, opts: &StatWtOptions, threads, bytes| {
+        run(source, Some("1"), opts, threads, bytes, true)
+    };
+    let expected = pass(&manual, &options(), 1, usize::MAX);
+    let serial = pass(&source, &residual_opts, 1, usize::MAX);
+    assert!(serial == expected, "residual serial vs manual subtraction");
+    let raw = pass(&source, &options(), 1, usize::MAX);
+    assert!(
+        raw.cells["WEIGHT"] != serial.cells["WEIGHT"],
+        "model subtraction had no effect"
     );
-    let serial = run_with_selection(
-        &source,
-        scratch.path(),
-        &selection,
-        &residual_opts,
-        1,
-        usize::MAX,
-    );
-    assert_eq!(serial, expected, "residual serial vs manual subtraction");
     for (threads, batch_bytes) in [(4, usize::MAX), (4, 64 << 10)] {
-        let parallel = run_with_selection(
-            &source,
-            scratch.path(),
-            &selection,
-            &residual_opts,
-            threads,
-            batch_bytes,
-        );
-        assert_eq!(
-            parallel, serial,
+        let parallel = pass(&source, &residual_opts, threads, batch_bytes);
+        assert!(
+            parallel == serial,
             "residual packed {threads}T/{batch_bytes}B"
         );
     }
@@ -573,9 +547,9 @@ fn default_weights_match_independent_moments() {
         .unwrap()
         .scalar_cells_owned_for_rows(&rows)
         .unwrap();
-    let result = run(&source, scratch.path(), &options(), 4, 64 << 10, true);
-    let weights = &result.cells[0].1;
-    let output_flags = &result.cells[4].1;
+    let result = run(&source, None, &options(), 4, 64 << 10, true);
+    let weights = &result.cells["WEIGHT"];
+    let output_flags = &result.cells["FLAG"];
     let mut checked = 0;
     for row in rows {
         let (Some(ArrayValue::Complex32(data)), Some(ArrayValue::Bool(flags))) =

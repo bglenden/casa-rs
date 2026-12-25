@@ -20,7 +20,6 @@ pub(super) struct AveragedScatterOutput<'a> {
     pub(super) panels: BTreeMap<String, AveragedPanelAccumulator>,
     pub(super) contributing_rows: std::collections::BTreeSet<usize>,
     pub(super) symbols: Option<RawSymbolVisibility>,
-    pub(super) iteraxis: Option<MsIterationAxis>,
     pub(super) extended_derived: bool,
     pub(super) direct_time_projection: bool,
     pub(super) time_antenna: bool,
@@ -265,12 +264,6 @@ impl AveragedScatterOutput<'_> {
     }
 
     pub(super) fn build(mut self, point_budget: &mut PointBudget) -> Result<MsPlotPayload, String> {
-        let labels = scatter_labels(
-            self.inputs.spec,
-            self.inputs.calibration,
-            self.scalar_average,
-            self.extended_derived,
-        );
         let groups = self.prepare_groups()?;
         let AveragedGroups {
             time_baseline_plan,
@@ -291,7 +284,7 @@ impl AveragedScatterOutput<'_> {
             sort_series,
             retain_empty_panel,
             combined_vector_average,
-            iteraxis,
+            extended_derived,
             contributing_rows,
             time_antenna,
             spw_average,
@@ -413,16 +406,21 @@ impl AveragedScatterOutput<'_> {
             });
         }
 
-        AveragedScatterPayload {
-            labels,
-            iteraxis,
+        ScatterLayout::Averaged {
+            x_column: calibration
+                .and_then(|input| input.x_data_column)
+                .unwrap_or(spec.data_column),
+            scalar_average,
+            extended_derived,
             paged_iteration,
             combined_vector_average,
-            finalized_panels,
-            rows: contributing_rows.len(),
-            contributing_points,
         }
-        .build(spec)
+        .build(
+            spec,
+            finalized_panels,
+            contributing_rows.len(),
+            contributing_points,
+        )
     }
 }
 
@@ -590,208 +588,19 @@ impl AveragedSeriesFormatter<'_> {
     }
 }
 
-struct ScatterLabels {
-    title: String,
-    x_label: String,
-    y_label: String,
-    secondary_y_label: Option<String>,
-    fixed_x_bounds: Option<(f64, f64)>,
-    fixed_y_bounds: Option<(f64, f64)>,
-    secondary_fixed_y_bounds: Option<(f64, f64)>,
-}
-
-fn scatter_labels(
-    spec: &MsPlotSpec,
-    calibration: Option<&PlotMsInput<'_>>,
-    scalar_average: bool,
-    extended_derived: bool,
-) -> ScatterLabels {
-    let title = spec
-        .style
-        .title
-        .clone()
-        .or_else(|| spec.preset.map(|preset| preset.display_name().to_string()))
-        .unwrap_or_else(|| {
-            format!(
-                "{} vs {}",
-                spec.y_axis().display_name(),
-                spec.x_axis.display_name()
-            )
-        });
-    let x_label = spec
-        .style
-        .xlabel
-        .clone()
-        .unwrap_or_else(|| axis_label(spec.x_axis));
-    let y_label = spec
-        .style
-        .ylabel
-        .clone()
-        .unwrap_or_else(|| axis_label(spec.y_axis()));
-    let secondary_y_label = spec.secondary_y_axis().map(axis_label);
-    let bounds_for_column = |axis, column: MsDataColumn| {
-        let unbounded_phase =
-            column.has_unbounded_phase() || (scalar_average && column.is_derived());
-        fixed_bounds(axis).filter(|_| !(extended_derived && unbounded_phase))
-    };
-    let x_column = calibration
-        .and_then(|input| input.x_data_column)
-        .unwrap_or(spec.data_column);
-    let fixed_x_bounds = bounds_for_column(spec.x_axis, x_column);
-    let fixed_y_bounds = bounds_for_column(spec.y_axis(), spec.data_column);
-    let secondary_fixed_y_bounds = spec.secondary_y_axis().and_then(fixed_bounds);
-    ScatterLabels {
-        title,
-        x_label,
-        y_label,
-        secondary_y_label,
-        fixed_x_bounds,
-        fixed_y_bounds,
-        secondary_fixed_y_bounds,
-    }
-}
-
 pub(super) fn spectral_layout(
     spec: &MsPlotSpec,
     input: &PlotMsInput<'_>,
-    finalized_panels: Vec<MsScatterPanelPayload>,
+    panels: Vec<MsScatterPanelPayload>,
     rows: usize,
-    contributing_points: usize,
+    points: usize,
 ) -> Result<MsPlotPayload, String> {
-    AveragedScatterPayload {
-        labels: scatter_labels(spec, Some(input), false, input.extended_derived),
-        iteraxis: spec.iteration.iteraxis,
+    ScatterLayout::Averaged {
+        x_column: input.x_data_column.unwrap_or(spec.data_column),
+        scalar_average: false,
+        extended_derived: input.extended_derived,
         paged_iteration: true,
         combined_vector_average: false,
-        finalized_panels,
-        rows,
-        contributing_points,
     }
-    .build(spec)
-}
-
-struct AveragedScatterPayload {
-    labels: ScatterLabels,
-    iteraxis: Option<MsIterationAxis>,
-    paged_iteration: bool,
-    combined_vector_average: bool,
-    finalized_panels: Vec<MsScatterPanelPayload>,
-    rows: usize,
-    contributing_points: usize,
-}
-
-impl AveragedScatterPayload {
-    fn build(self, spec: &MsPlotSpec) -> Result<MsPlotPayload, String> {
-        let Self {
-            labels,
-            iteraxis,
-            paged_iteration,
-            combined_vector_average,
-            mut finalized_panels,
-            rows,
-            contributing_points,
-        } = self;
-        let ScatterLabels {
-            title,
-            x_label,
-            y_label,
-            secondary_y_label,
-            fixed_x_bounds,
-            fixed_y_bounds,
-            secondary_fixed_y_bounds,
-        } = labels;
-        if finalized_panels.is_empty() {
-            if combined_vector_average {
-                return Err(
-                    "empty MeasurementSet plots after channel and time averaging are pending #1032"
-                        .into(),
-                );
-            }
-            return Err(format!(
-                "{} produced no unflagged visibility points for the current selection",
-                spec.preset
-                    .map(MsPlotPreset::display_name)
-                    .unwrap_or("Requested plot")
-            ));
-        }
-
-        if let Some(iteraxis) = iteraxis {
-            let (gridrows, gridcols) = if paged_iteration {
-                (spec.layout.gridrows, spec.layout.gridcols)
-            } else {
-                resolve_iterated_grid(
-                    finalized_panels.len(),
-                    spec.layout.gridrows,
-                    spec.layout.gridcols,
-                )?
-            };
-            let share_x_bounds =
-                share_axis_bounds(spec.iteration.xselfscale, spec.iteration.xsharedaxis);
-            let share_y_bounds =
-                share_axis_bounds(spec.iteration.yselfscale, spec.iteration.ysharedaxis);
-            return Ok(MsPlotPayload::ScatterGrid(MsScatterGridPayload {
-                title,
-                x_axis: spec.x_axis,
-                y_axis: spec.y_axis(),
-                x_label,
-                y_label,
-                fixed_x_bounds,
-                fixed_y_bounds,
-                showlegend: spec.style.showlegend,
-                legend_position: spec.style.legendposition,
-                showmajorgrid: spec.style.showmajorgrid,
-                showminorgrid: spec.style.showminorgrid,
-                symbol_size_px: spec.style.symbol_size,
-                iteraxis,
-                gridrows,
-                gridcols,
-                share_x_bounds,
-                share_y_bounds,
-                header_lines: Vec::new(),
-                summary: format!(
-                    "{}. Panels={} Rows={} Points={} Data column={}",
-                    spec.preset
-                        .map(MsPlotPreset::display_name)
-                        .unwrap_or("MeasurementSet iterated plot"),
-                    finalized_panels.len(),
-                    rows,
-                    contributing_points,
-                    spec.data_column
-                ),
-                panels: finalized_panels,
-            }));
-        }
-
-        let panel = finalized_panels
-            .pop()
-            .ok_or_else(|| "msexplore scatter payload lost its only panel".to_string())?;
-        Ok(MsPlotPayload::Scatter(MsScatterPlotPayload {
-            title,
-            x_axis: spec.x_axis,
-            y_axis: spec.y_axis(),
-            secondary_y_axis: spec.secondary_y_axis(),
-            x_label,
-            y_label,
-            secondary_y_label,
-            fixed_x_bounds,
-            fixed_y_bounds,
-            secondary_fixed_y_bounds,
-            showlegend: spec.style.showlegend,
-            legend_position: spec.style.legendposition,
-            showmajorgrid: spec.style.showmajorgrid,
-            showminorgrid: spec.style.showminorgrid,
-            symbol_size_px: spec.style.symbol_size,
-            header_lines: Vec::new(),
-            summary: format!(
-                "{}. Rows={} Points={} Data column={}",
-                spec.preset
-                    .map(MsPlotPreset::display_name)
-                    .unwrap_or("MeasurementSet plot"),
-                rows,
-                contributing_points,
-                spec.data_column
-            ),
-            series: panel.series,
-        }))
-    }
+    .build(spec, panels, rows, points)
 }

@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 
 from casars import tasks, tools
+from _ms_fixtures import TRIAL, prepare_multi_spw_stores
 from test_fluxscale_formats import read_caltable_columns, snapshot_tree
-from test_gaincal_formats import TRIAL, prepare_multi_spw_stores
 from test_smoothcal_formats import extract_fixture, set_zarr_direction
 
 

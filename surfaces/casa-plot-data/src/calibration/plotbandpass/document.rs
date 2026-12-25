@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use crate::plot_document::{
+use crate::{
     PlotAxisScale, PlotDocument, PlotDocumentAnnotation, PlotDocumentAxis, PlotDocumentLayer,
     PlotDocumentPanel, PlotFigure, PlotLayerKind, PlotLayerStyle, PlotLayout, PlotPayloadStrategy,
     PlotTextStyle,
