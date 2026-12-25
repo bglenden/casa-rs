@@ -70,6 +70,7 @@ mod time_spectra_columns;
 mod time_spectra_direct;
 mod time_spectra_io;
 mod time_spectra_spectral;
+mod time_spectra_text;
 mod time_spectra_wave;
 mod visibility;
 
@@ -129,7 +130,9 @@ pub use plot_requests::build_msexplore_plot_payload_from_path;
 pub use plot_requests::build_uncalibrated_plotms_figure;
 pub use plot_requests::build_uncalibrated_plotms_payload;
 pub use plot_requests::export_msexplore_plot;
+pub use plot_requests::try_stream_uncalibrated_plotms_text;
 pub use time_spectra::PlotMsFigureData;
+pub use time_spectra_text::{PlotMsTextPoint, PlotMsTextSink};
 #[cfg(unix)]
 pub use uv_coverage::{build_observation_uv_coverage, uses_observation_uv_coverage};
 #[cfg(unix)]

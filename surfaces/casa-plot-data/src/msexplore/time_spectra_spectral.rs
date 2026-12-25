@@ -692,6 +692,14 @@ impl<'a> BufferTimeTracker<'a> {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn from_buffers(buffers: &'a [Range<usize>]) -> Self {
+        Self {
+            buffers,
+            bounds: HashMap::new(),
+        }
+    }
+
     #[inline]
     pub(super) fn is_buffer_start(&self, time_group: usize) -> bool {
         self.buffers
@@ -713,6 +721,25 @@ impl<'a> BufferTimeTracker<'a> {
             .entry(time_group)
             .or_insert_with(|| VisibilityTimeBounds::new(integration))
             .observe(integration, unflagged);
+    }
+
+    pub(super) fn merge(&mut self, other: Self) {
+        self.bounds.extend(other.bounds);
+    }
+
+    pub(super) fn prune_ended_before(&mut self, next_group: usize) {
+        let buffers = self.buffers;
+        self.bounds.retain(|&start, _| {
+            buffers
+                .binary_search_by_key(&start, |r| r.start)
+                .ok()
+                .is_none_or(|idx| buffers[idx].end > next_group)
+        });
+    }
+
+    #[cfg(test)]
+    pub(super) fn retained_buffers(&self) -> usize {
+        self.bounds.len()
     }
 
     pub(super) fn buffer_time(&self, time_group: usize, fallback_time: f64) -> f64 {
@@ -898,18 +925,33 @@ impl WeightedSum {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct BatchSumsConfig {
     pub(super) use_time_channel: bool,
     pub(super) use_time_projection: bool,
     pub(super) projection: Option<VisibilityColumnProjection>,
     pub(super) observed_operands: [bool; 2],
     pub(super) primary_is_observed: bool,
+    pub(super) single_primary_weight: bool,
     pub(super) equal_channel_means: bool,
+}
+
+impl BatchSumsConfig {
+    #[inline]
+    pub(super) fn uses_time_channel_single(self) -> bool {
+        self.use_time_channel && self.projection.is_none() && self.single_primary_weight
+    }
 }
 
 pub(super) enum BatchSums {
     DirectSingle(TimeSumSoa32),
     Direct(Vec<Option<TimeProjection>>),
+    TimeChannelSingle {
+        slots: TimeSumSoa32,
+        n_sel_corr: usize,
+        observed: bool,
+        equal_channel_means: bool,
+    },
     TimeChannel {
         slots: Vec<TimeChannelSlot>,
         total_bin_channels: usize,
@@ -933,31 +975,38 @@ pub(super) struct MetaColumns {
 }
 
 impl MetaColumns {
-    pub(super) fn load(
+    pub(super) fn load_with_verbose(
         ms: &MeasurementSet,
         plot: &MsPlotSpec,
         input: &PlotMsInput<'_>,
         spectral: &SpectralConfig,
+        verbose_text: bool,
     ) -> Result<Self, String> {
         let table = ms.main_table();
         let rows = input.row_order;
         let bucketed = input.time_bins.is_none();
-        let need_buffer_times = !bucketed && spectral.need_freq_transform;
+        let need_buffer_times = !bucketed && (spectral.need_freq_transform || verbose_text);
         let inf_avgtime = plot
             .averaging
             .avgtime
             .is_some_and(|t| t.is_infinite() && t.is_sign_positive());
-        let need_field = (bucketed && !plot.averaging.avgfield)
+        let need_field = verbose_text
+            || (bucketed && !plot.averaging.avgfield)
             || plot.averaging.avgbaseline
             || plot.color_by == MsColorAxis::Field
             || spectral.need_freq_transform;
-        let need_scan = (bucketed && !plot.averaging.avgscan)
+        let need_scan = verbose_text
+            || (bucketed && !plot.averaging.avgscan)
             || plot.averaging.avgbaseline
             || plot.color_by == MsColorAxis::Scan;
-        let need_ant1 = matches!(plot.color_by, MsColorAxis::Antenna1 | MsColorAxis::Baseline);
-        let need_ant2 = matches!(plot.color_by, MsColorAxis::Antenna2 | MsColorAxis::Baseline);
+        let need_ant1 =
+            verbose_text || matches!(plot.color_by, MsColorAxis::Antenna1 | MsColorAxis::Baseline);
+        let need_ant2 =
+            verbose_text || matches!(plot.color_by, MsColorAxis::Antenna2 | MsColorAxis::Baseline);
         let need_baseline = plot.averaging.avgbaseline && !bucketed;
-        let need_time = (bucketed && (!inf_avgtime || spectral.need_freq_transform))
+        let need_obs = verbose_text || need_baseline;
+        let need_time = verbose_text
+            || (bucketed && (!inf_avgtime || spectral.need_freq_transform))
             || need_baseline
             || need_buffer_times;
         let need_intervals = need_baseline || need_buffer_times;
@@ -974,7 +1023,7 @@ impl MetaColumns {
             ant2: need_ant2
                 .then(|| selected_i32_values(table, "ANTENNA2", rows))
                 .transpose()?,
-            observations: need_baseline
+            observations: need_obs
                 .then(|| selected_i32_values(table, "OBSERVATION_ID", rows))
                 .transpose()?,
             times: need_time
@@ -1016,7 +1065,14 @@ impl BatchSums {
         n_sel_corr: usize,
         groups: usize,
     ) -> Self {
-        if cfg.use_time_channel {
+        if cfg.uses_time_channel_single() {
+            Self::TimeChannelSingle {
+                slots: TimeSumSoa32::new(groups, shape.total_bin_channels() * n_sel_corr),
+                n_sel_corr,
+                observed: cfg.observed_operands[0],
+                equal_channel_means: cfg.equal_channel_means,
+            }
+        } else if cfg.use_time_channel {
             let total_bin_channels = shape.total_bin_channels();
             Self::TimeChannel {
                 slots: vec![TimeChannelSlot::default(); groups * total_bin_channels * n_sel_corr],
@@ -1049,6 +1105,13 @@ impl BatchSums {
     pub(super) fn direct_single_mut(&mut self) -> Option<TimeSumSoa32Mut<'_>> {
         match self {
             Self::DirectSingle(slots) => Some(slots.as_mut_view()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn time_channel_single_mut(&mut self) -> Option<TimeSumSoa32Mut<'_>> {
+        match self {
+            Self::TimeChannelSingle { slots, .. } => Some(slots.as_mut_view()),
             _ => None,
         }
     }
@@ -1086,6 +1149,23 @@ impl BatchSums {
         unit_data: bool,
     ) {
         match self {
+            Self::TimeChannelSingle {
+                slots,
+                n_sel_corr: sc,
+                ..
+            } => {
+                let sample = match derived {
+                    Some(op) => op.combine_pre_average(obs, model.expect("derived cell has model")),
+                    None => obs,
+                };
+                let cell = flat_ch * *sc + corr_idx;
+                slots.push_cell(
+                    group,
+                    cell,
+                    Complex32::new(sample.re as f32, sample.im as f32),
+                    w_data,
+                );
+            }
             Self::TimeChannel {
                 slots,
                 total_bin_channels,
@@ -1189,6 +1269,31 @@ impl BatchSums {
             }
             Self::Direct(sums) => sums[offset].as_ref().and_then(|s| s.project(axis)),
             Self::Weighted(sums) => sums[offset].project(axis, zero_invalid_weight),
+            Self::TimeChannelSingle {
+                slots,
+                n_sel_corr,
+                observed,
+                equal_channel_means,
+            } => {
+                let start = shape.bin_offsets[bin_idx];
+                let end = shape.bin_offsets[bin_idx + 1];
+                let bin_len = end - start;
+                if shape.bins[bin_idx].averaged {
+                    super::time_spectra_text::project_time_channel_single_bin(
+                        slots,
+                        group,
+                        start,
+                        bin_len,
+                        corr_idx,
+                        *n_sel_corr,
+                        *observed,
+                        *equal_channel_means,
+                        axis,
+                    )
+                } else {
+                    slots.project_cell(group, start * *n_sel_corr + corr_idx, axis)
+                }
+            }
             Self::TimeChannel {
                 slots,
                 total_bin_channels,

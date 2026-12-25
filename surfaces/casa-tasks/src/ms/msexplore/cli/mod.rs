@@ -22,12 +22,13 @@ use casa_plot_data::msexplore::{
     MsAxis, MsColorAxis, MsDataColumn, MsExploreSpec, MsExportFormat, MsFlagAction,
     MsFlagEditPreview, MsFlagEditSpec, MsFlagRegion, MsFlagRowEdit, MsFlagSampleEdit,
     MsIterationAxis, MsLegendPosition, MsPageExportRange, MsPageHeaderItem, MsPlotPreset,
-    MsPlotSpec, MsPlotStyleSpec, PlotMsCalibration, PlotMsColumnSelection, PlotMsFigureData,
+    MsPlotSpec, MsPlotStyleSpec, PlotMsCalibration, PlotMsFigureData,
     apply_msexplore_flag_edit_for_request, build_calibrated_plotms_payload,
     build_msexplore_payload, build_uncalibrated_plotms_figure, clone_flag_matrix,
     export_msexplore_plot, preview_msexplore_flag_edit_for_request,
     resolve_selected_rows_with_msselect,
 };
+use plotms_options::{count, flag_action, number};
 use serde::Deserialize;
 
 use super::plotms_columns;
@@ -494,6 +495,33 @@ fn run_visibility_plot(
         let spec = build_explore_spec(&options, pointing.is_some(), true)
             .map_err(TaskFailure::validation)?;
         let plot = &spec.plots[0];
+        let columns = options.column_selection(
+            raw_symbols,
+            pointing.as_ref(),
+            phasecenter,
+            extended_derived,
+            implicit_derived_model,
+        );
+        if let Some(output) =
+            text_file.filter(|_| calibrated.is_none() && atmosphere.is_none() && !show)
+            && super::plotms_text::try_write_streamed_export(
+                task,
+                super::plotms_text::StreamedTextExport {
+                    ms: &ms,
+                    spec: &spec,
+                    columns: &columns,
+                    prefer_float_data,
+                    load_models,
+                    output,
+                    library,
+                },
+            )?
+        {
+            return TaskSuccess::new(
+                CasaValue::None,
+                &serde_json::json!({"text_file": text_file, "plots": plots}),
+            );
+        }
         let clock_labels = (show || figure_file.is_some())
             && (plot.x_axis == MsAxis::Time || plot.y_axes.contains(&MsAxis::Time));
         let PlotMsFigureData {
@@ -508,17 +536,7 @@ fn run_visibility_plot(
             None => build_uncalibrated_plotms_figure(
                 &ms,
                 &spec,
-                PlotMsColumnSelection {
-                    x: options.x_data_column,
-                    secondary_y: options.secondary_y_data_column,
-                    additional_y: &options.additional_ordinates,
-                    weights: options.weight_axis_columns,
-                    raw_symbols,
-                    pointing: pointing.as_ref(),
-                    phasecenter,
-                    extended_derived,
-                    implicit_derived_model,
-                },
+                columns,
                 prefer_float_data,
                 load_models,
                 clock_labels,
@@ -526,54 +544,25 @@ fn run_visibility_plot(
             ),
         }
         .map_err(TaskFailure::execution)?;
-        let overlays = match atmosphere {
-            Some(atm) => {
-                super::plotms_atmosphere::build(&ms, &options.selection, &payload, atm, plot)?
-            }
-            None => Vec::new(),
-        };
-        if show || figure_file.is_some() {
-            let arrays = array_payload.ok_or_else(|| {
-                TaskFailure::validation("use casars.tasks.plotms for rendered figures")
-            })?;
-            plots = super::plotms_figure::prepare(
-                task,
-                &payload,
-                arrays,
-                figure_file,
-                show,
-                &overlays,
-                super::plotms_figure::AxisPresentation {
-                    spectra: &spectra,
-                    columns: options.figure_axis_columns(
-                        axis_columns,
-                        calibrated.is_some(),
-                        pointing.as_ref(),
-                    ),
-                    spec: plot,
-                    clock_reference,
-                    frequency_frame: super::plotms_figure::reporting_frame(&ms, plot, &payload),
-                },
-            )?;
-            if let Some(layout) = static_grid {
-                plots[0].document.layout = Some(layout);
-            }
-        }
-        if let Some(path) = text_file {
-            super::plotms_text::write_export(
-                task,
-                super::plotms_text::MetadataSource::Native(&ms),
-                &payload,
-                path,
-                library,
-                &overlays,
-                super::plotms_text::ExportAxes {
-                    ordinates: &spec.plots[0].y_axes,
-                    channel_major: calibrated.is_none()
-                        || options.secondary_y_data_column.is_some(),
-                },
-            )?;
-        }
+        plots = plotms_options::emit_visibility_outputs(
+            task,
+            &ms,
+            &options,
+            &spec,
+            &payload,
+            clock_reference,
+            &spectra,
+            atmosphere,
+            array_payload,
+            figure_file,
+            text_file,
+            show,
+            axis_columns,
+            calibrated.is_some(),
+            pointing.as_ref(),
+            static_grid,
+            library,
+        )?;
     } else {
         plotms_options::validate_no_output_selection(&ms, &options, pointing.is_some())?;
     }
@@ -1452,30 +1441,6 @@ fn required<T>(
 ) -> Result<T, TaskFailure> {
     parsed(task, name, parse)?
         .ok_or_else(|| TaskFailure::validation(format!("parameter {name:?} is required")).at(name))
-}
-
-fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
-    text.trim()
-        .parse()
-        .map_err(|_| format!("invalid numeric value {text:?}"))
-}
-
-/// `name`, a count, which cannot be negative.
-fn count(task: &TaskInvocation<'_>, name: &str) -> Result<usize, TaskFailure> {
-    let value = task.integer(name)?;
-    usize::try_from(value).map_err(|_| {
-        TaskFailure::validation(format!("{name} cannot be negative, found {value}")).at(name)
-    })
-}
-
-fn flag_action(text: &str) -> Result<MsFlagAction, String> {
-    match text.to_ascii_lowercase().as_str() {
-        "flag" => Ok(MsFlagAction::Flag),
-        "unflag" => Ok(MsFlagAction::Unflag),
-        other => Err(format!(
-            "unsupported value for --flag-action {other:?}; expected flag or unflag"
-        )),
-    }
 }
 
 fn write_output(path: &std::path::Path, overwrite: bool, text: &str) -> Result<(), String> {

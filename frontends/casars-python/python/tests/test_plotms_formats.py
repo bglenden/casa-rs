@@ -207,3 +207,107 @@ def test_plotms_native_pointing_honors_degree_direction_units(tmp_path):
     assert tasks.plotms(**pointing_arguments(source, "W08", output)) is None
     rows = [line.split() for line in output.read_text().splitlines() if not line.startswith("#")]
     assert [float(row[1]) for row in rows] == [-28] * 3 + [-25] * 3 + [-32] * 5
+
+
+def test_plotms_multi_window_velocity_lsrk_preserves_observations_in_txt_and_png(tmp_path):
+    """Multi-SPW velocity LSRK average with avgscan=True preserves observations in TXT & PNG."""
+    import pathlib
+    import tarfile
+
+    fixture_tgz = (
+        pathlib.Path(__file__).resolve().parents[4]
+        / "libs/casacore/casa-ms/tests/fixtures/mssel_test_small_multifield_spw.ms.tgz"
+    )
+    with tarfile.open(fixture_tgz) as archive:
+        archive.extractall(tmp_path, filter="data")
+    source = tmp_path / "mssel_test_small_multifield_spw.ms"
+    tb = table()
+    assert tb.open(str(source / "DATA_DESCRIPTION"))
+    dd_spw = tb.getcol("SPECTRAL_WINDOW_ID")
+    tb.close()
+    assert tb.open(str(source / "SPECTRAL_WINDOW"), nomodify=False)
+    try:
+        num_chan = tb.getcol("NUM_CHAN")
+        # Casacore MFrequency::TOPO = 5 so the 30-day gap exercises TOPO->LSRK Doppler shift.
+        assert tb.putcol("MEAS_FREQ_REF", np.full(len(num_chan), 5, dtype=np.int32))
+    finally:
+        tb.close()
+
+    assert tb.open(str(source), nomodify=False)
+    try:
+        ddid = tb.getcol("DATA_DESC_ID")
+        fld = tb.getcol("FIELD_ID")
+        a1 = tb.getcol("ANTENNA1")
+        a2 = tb.getcol("ANTENNA2")
+        obs = tb.getcol("OBSERVATION_ID").copy()
+        scan = tb.getcol("SCAN_NUMBER").copy()
+        times = tb.getcol("TIME").copy()
+        tcent = tb.getcol("TIME_CENTROID").copy()
+        by_key: dict[tuple[int, int, int, int], list[int]] = {}
+        for row in range(len(ddid)):
+            spw = int(dd_spw[int(ddid[row])])
+            if int(num_chan[spw]) >= 5:
+                by_key.setdefault((spw, int(fld[row]), int(a1[row]), int(a2[row])), []).append(row)
+        chosen = sorted({k[0] for k, rows in by_key.items() if len(rows) >= 2})[:3]
+        assert len(chosen) == 3
+        thirty_days = 30.0 * 86_400.0
+        for (spw, _, _, _), rows in by_key.items():
+            if spw in chosen and len(rows) >= 2:
+                split = len(rows) // 2
+                for row in rows[:split]:
+                    obs[row] = 0
+                for row in rows[split:]:
+                    obs[row] = 1
+                    scan[row] += 100
+                    times[row] += thirty_days
+                    tcent[row] += thirty_days
+        assert tb.putcol("OBSERVATION_ID", obs)
+        assert tb.putcol("SCAN_NUMBER", scan)
+        assert tb.putcol("TIME", times)
+        assert tb.putcol("TIME_CENTROID", tcent)
+    finally:
+        tb.close()
+
+    spw_expr = ",".join(str(s) for s in chosen)
+    common = {
+        "vis": str(source),
+        "xaxis": "velocity",
+        "yaxis": "amp",
+        "spw": spw_expr,
+        "avgtime": "1e8",
+        "avgscan": True,
+        "avgchannel": "5",
+        "coloraxis": "spw",
+        "transform": True,
+        "freqframe": "LSRK",
+        "restfreq": "115.271201800GHz",
+        "showgui": False,
+        "overwrite": True,
+    }
+    txt_verbose = tmp_path / "vel_lsrk_verbose.txt"
+    txt_compact = tmp_path / "vel_lsrk_compact.txt"
+    png_out = tmp_path / "vel_lsrk.png"
+    assert tasks.plotms(**common, plotfile=str(txt_verbose), expformat="txt", verbose=True) is None
+    assert tasks.plotms(**common, plotfile=str(txt_compact), expformat="txt", verbose=False) is None
+    assert tasks.plotms(**common, plotfile=str(png_out), expformat="png") is None
+    assert png_out.read_bytes().startswith(b"\x89PNG")
+
+    v_rows = [ln.split() for ln in txt_verbose.read_text().splitlines() if ln and not ln.startswith("#")]
+    c_rows = [ln.split() for ln in txt_compact.read_text().splitlines() if ln and not ln.startswith("#")]
+    assert len(v_rows) == len(c_rows) > 0
+    assert all(len(r) == 14 for r in v_rows)
+    assert all(len(r) == 2 for r in c_rows)
+    assert [r[:2] for r in v_rows] == c_rows
+
+    obs_by_spw: dict[int, set[int]] = {}
+    vel_by_key: dict[tuple[int, int, int, int, int, str], dict[int, float]] = {}
+    for r in v_rows:
+        spw_id = int(r[11])
+        obs_id = int(r[13])
+        obs_by_spw.setdefault(spw_id, set()).add(obs_id)
+        key = (spw_id, int(r[4]), int(r[5]), int(r[6]), int(r[2]), r[12])
+        vel_by_key.setdefault(key, {})[obs_id] = float(r[0])
+    assert sorted(obs_by_spw) == chosen
+    for spw_id in chosen:
+        assert obs_by_spw[spw_id] == {0, 1}
+    assert any(abs(m[1] - m[0]) > 1.0 for m in vel_by_key.values() if 0 in m and 1 in m)

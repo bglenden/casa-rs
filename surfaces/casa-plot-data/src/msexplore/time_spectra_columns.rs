@@ -664,6 +664,7 @@ pub(super) struct Shape {
     pub(super) correlations: Vec<usize>,
     pub(super) corr_labels: Vec<String>,
     pub(super) is_identity_layout: bool,
+    pub(super) is_identity_channels: bool,
 }
 
 impl Shape {
@@ -768,8 +769,7 @@ impl<'a> ShapeLoader<'a> {
                     freq_col.as_ref(),
                     self.use_time_plot_ref,
                 )?;
-                let is_identity_layout = spectral.bins.len() == nchan
-                    && spectral.bin_channels.len() == nchan
+                let is_identity_channels = !spectral.bin_channels.is_empty()
                     && correlations.len() == ncorr
                     && spectral
                         .bin_channels
@@ -777,6 +777,9 @@ impl<'a> ShapeLoader<'a> {
                         .enumerate()
                         .all(|(i, &c)| i == c)
                     && correlations.iter().enumerate().all(|(i, &c)| i == c);
+                let is_identity_layout = is_identity_channels
+                    && spectral.bins.len() == nchan
+                    && spectral.bin_channels.len() == nchan;
                 e.insert(Shape {
                     window,
                     nchan,
@@ -785,6 +788,7 @@ impl<'a> ShapeLoader<'a> {
                     correlations,
                     corr_labels,
                     is_identity_layout,
+                    is_identity_channels,
                 })
             }
         };

@@ -178,7 +178,10 @@ impl AveragedScatterOutput<'_> {
         } else if *direct_time_projection
             && *spans_scan_or_field
             && !*vector_span_models
-            && matches!(spec.x_axis, MsAxis::Channel | MsAxis::Frequency)
+            && matches!(
+                spec.x_axis,
+                MsAxis::Channel | MsAxis::Frequency | MsAxis::Velocity
+            )
             && let Some(groups) = *time_bins
         {
             // PlotMS labels the whole output buffer with its first scan,

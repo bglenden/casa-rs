@@ -20,8 +20,9 @@ use casa_ms::columns::main_ids;
 use casa_ms::columns::time_columns::TimeColumn;
 
 use casa_plot_data::msexplore::{
-    MsAxis, MsPlotPayload, MsScatterPlotMsAverageIds, MsScatterPlotMsMetadata, MsScatterPointRef,
-    MsScatterSeries, axis_name as name,
+    MsAxis, MsExploreSpec, MsPlotPayload, MsScatterPlotMsAverageIds, MsScatterPlotMsMetadata,
+    MsScatterPointRef, MsScatterSeries, PlotMsColumnSelection, PlotMsModelLoader, PlotMsTextPoint,
+    PlotMsTextSink, axis_name as name, try_stream_uncalibrated_plotms_text,
 };
 
 pub(super) struct ExportAxes<'a> {
@@ -56,6 +57,158 @@ pub(super) enum MetadataSource<'a> {
     Native(&'a MeasurementSet),
     #[cfg(unix)]
     Observation(&'a [casa_plot_data::msexplore::ObservationPlotRowMeta]),
+}
+
+struct StreamingTextSink<'w> {
+    writer: &'w mut dyn Write,
+    plot_index: i64,
+    verbose: bool,
+    antennas: Vec<String>,
+    x_axis: MsAxis,
+    y_axis: MsAxis,
+}
+
+impl PlotMsTextSink for StreamingTextSink<'_> {
+    fn begin_panel(
+        &mut self,
+        panel_index: usize,
+        x_axis: MsAxis,
+        y_axis: MsAxis,
+    ) -> Result<(), String> {
+        self.x_axis = x_axis;
+        self.y_axis = y_axis;
+        if panel_index == 0 {
+            writeln!(self.writer, "# From plot {}", self.plot_index)
+        } else {
+            writeln!(
+                self.writer,
+                "# From plot {panel_index} iteration {}",
+                panel_index + 1
+            )
+        }
+        .and_then(|()| write_section(self.writer, name(x_axis), name(y_axis), self.verbose))
+        .map_err(|e| e.to_string())
+    }
+
+    fn write_point(&mut self, point: PlotMsTextPoint<'_>) -> Result<(), String> {
+        let x = coordinate(self.x_axis, point.x);
+        let y = coordinate(self.y_axis, point.y);
+        if !self.verbose {
+            return writeln!(self.writer, "{x} {y}").map_err(|e| e.to_string());
+        }
+        let name_of = |id: i32| {
+            usize::try_from(id)
+                .ok()
+                .and_then(|idx| self.antennas.get(idx))
+                .map_or("*", String::as_str)
+        };
+        write_verbose_point(
+            self.writer,
+            (x, y),
+            VerbosePoint {
+                channel: point.channel,
+                scan: point.scan,
+                field: point.field,
+                antennas: [point.ant1, point.ant2],
+                labels: [name_of(point.ant1), name_of(point.ant2)],
+                time_s: point.time_s,
+                frequency_ghz: point.frequency_ghz,
+                window: point.window,
+                pol: point.pol,
+                observation: point.observation,
+            },
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+pub(super) struct StreamedTextExport<'a> {
+    pub(super) ms: &'a MeasurementSet,
+    pub(super) spec: &'a MsExploreSpec,
+    pub(super) columns: &'a PlotMsColumnSelection<'a>,
+    pub(super) prefer_float_data: bool,
+    pub(super) load_models: Option<PlotMsModelLoader>,
+    pub(super) output: &'a Path,
+    pub(super) library: &'a [String],
+}
+
+pub(super) fn try_write_streamed_export(
+    task: &TaskInvocation<'_>,
+    req: StreamedTextExport<'_>,
+) -> Result<bool, TaskFailure> {
+    let StreamedTextExport {
+        ms,
+        spec,
+        columns,
+        prefer_float_data,
+        load_models,
+        output,
+        library,
+    } = req;
+    let [plot] = spec.plots.as_slice() else {
+        return Ok(false);
+    };
+    let index = task.integer("plotindex")?;
+    let verbose = task.flag("verbose")?;
+    let panel_limit = if plot.iteration.iteraxis.is_some() {
+        let [rows, cols] = super::plotms_figure::requested_grid(task)?;
+        (rows as usize).saturating_mul(cols as usize)
+    } else {
+        1
+    };
+    let antennas = if verbose {
+        let antenna = ms
+            .antenna()
+            .map_err(|error| TaskFailure::execution(error.to_string()))?;
+        (0..antenna.row_count())
+            .map(|row| Ok(format!("{}@{}", antenna.name(row)?, antenna.station(row)?)))
+            .collect::<casa_ms::MsResult<Vec<_>>>()
+            .map_err(|error| TaskFailure::execution(error.to_string()))?
+    } else {
+        Vec::new()
+    };
+    let parent = output_parent(output);
+    let io = |error: std::io::Error| {
+        TaskFailure::execution(format!("write PlotMS export {}: {error}", output.display()))
+    };
+    let file = tempfile::NamedTempFile::new_in(parent).map_err(io)?;
+    let mut writer = BufWriter::with_capacity(256 * 1024, file.as_file());
+    write_header(&mut writer, task, &task.path("vis")?, library)?;
+    if let Some(iteraxis) = plot.iteration.iteraxis {
+        let axis = super::plotms_figure::iteration_name(iteraxis);
+        writeln!(writer, "# iteraxis: {axis}").map_err(io)?;
+    }
+    let mut sink = StreamingTextSink {
+        writer: &mut writer,
+        plot_index: index,
+        verbose,
+        antennas,
+        x_axis: plot.x_axis,
+        y_axis: plot.y_axis(),
+    };
+    let streamed = try_stream_uncalibrated_plotms_text(
+        ms,
+        spec,
+        columns,
+        prefer_float_data,
+        load_models,
+        verbose,
+        panel_limit,
+        &mut sink,
+    )
+    .map_err(TaskFailure::execution)?;
+    if streamed.is_none() {
+        return Ok(false);
+    }
+    writer.flush().map_err(io)?;
+    drop(writer);
+    if task.flag("overwrite")? {
+        file.persist(output).map_err(|error| io(error.error))?;
+    } else {
+        file.persist_noclobber(output)
+            .map_err(|error| io(error.error))?;
+    }
+    Ok(true)
 }
 
 pub(super) fn write_export(
