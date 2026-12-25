@@ -14138,3 +14138,59 @@ partition `.gridwt` directories exist and the full store is absent,
 leaving stray empty `full.psf` and `part0.sumwt` directories on disk alongside
 `full.gridwt`. `casa-rs` validates and gathers/scatters `.gridwt` directly
 without requiring or creating unrelated `.psf`/`.sumwt` products.
+
+## `synthesisimager.makeimage` silently falls back to `observed` on invalid `type` (#2792)
+
+- Status: CASA 6.7.6.14 bug; `casa-rs` rejects unknown `type` values with a `RuntimeError`
+- Affected code:
+  - `casatools/src/code/synthesis/ImagerObjects/SynthesisImagerVi2.cc`
+    (`SynthesisImagerVi2::makeImage`, lines 2085–2145)
+
+With CASA 6.7.6.14 on `unittest/vishead/ngc5921.ms` (`field="0"`, `spw="0:3~6"`,
+`imsize=[32, 32]`, `cell=["10arcsec", "10arcsec"]`, `stokes="I"`, `specmode="mfs"` or
+`"cube"`), calling `si.makeimage(type="bogus_type", image=out)` or
+`si.makeimage(type="pb", image=out)` returns `True` and writes an image bit-identical to
+`type="observed"` (continuum natural `norm=8.0573e-01`, `max=9.1532e-02`; 4-channel
+Briggs cube `norm=2.5964e+00`, `max=1.6400e-01`) with no error or warning.
+
+In `SynthesisImagerVi2::makeImage`, `seType` is initialized to
+`refim::FTMachine::OBSERVED` and checked against an `if / else if` chain for
+`"observed"`, `"model"`, `"corrected"`, `"psf"`, `"residual"`, `"singledish-observed"`,
+`"singledish"`, `"coverage"`, `"holography"`, and `"holography-observed"` with no final
+`else` branch. Any misspelled or unsupported `type` silently falls through to `OBSERVED`.
+`casa-rs` validates `type` strictly against CASA's documented choices and raises
+`RuntimeError` on unknown values (and `NotImplementedError` referencing `#2792` for
+unsupported `"holography"` / `"holography-observed"`).
+
+## `synthesisimager.makeimage` fails with `UserLocking` error and aborts on multi-channel single-dish cubes (#2792)
+
+- Status: CASA 6.7.6.14 bug; `casa-rs` forms both single-channel and multi-channel single-dish images cleanly
+- Affected code:
+  - `casatools/src/code/synthesis/ImagerObjects/CubeMakeImageAlgorithm.cc`
+    (`CubeMakeImageAlgorithm::task`, lines 118–145)
+  - `casatools/src/code/synthesis/TransformMachines2/SDGrid.cc`
+    (`SDGrid::getImage`, lines 1620–1670)
+
+With CASA 6.7.6.14 on `map.ms` (`state="OBSERVE_TARGET#ON_SOURCE"`,
+`gridder="singledish"`, `convfunc="BOX"`, `imsize=[40, 40]`, `cell=["3arcsec", "3arcsec"]`,
+`phasecenter="J2000 18h00m00s -23d00m00s"`, `specmode="cube"`, `nchan=3`, `start=0`,
+`width=1`), calling `si.makeimage(type="singledish", image=out)` throws:
+
+```text
+RuntimeError: ColumnSet::doLock: table .../sd.compleximage should be locked when using UserLocking
+```
+
+Calling `si.makeimage` a second time on the same tool then aborts the process with
+`**** inconsistency in SerialTransport::getFromQueue` (exit 245 / SIGSEGV). For
+`nchan=1`, `SynthesisImagerVi2::makeImage` bypasses `CubeMakeImageAlgorithm`, calls
+`SDGrid::makeImage` directly, and succeeds for `singledish`, `singledish-observed`,
+`coverage`, `psf`, `observed`, and `corrected`.
+
+When `nchan > 1`, `CubeMakeImageAlgorithm::task` opens the scratch complex image with
+`TableLock::UserNoReadLocking` without acquiring a write lock. Unlike `GridFT::getImage`
+(which acquires `LatticeLocker lock1(*image, FileLocker::Write)`), `SDGrid::getImage`
+copies directly into `*image` without locking, throwing out of `task()` before queue
+handshake completion and leaving `SerialTransport` corrupted. `casa-rs` grids single-dish
+cubes natively without `UserLocking` scratch tables, so both single-channel and
+multi-channel single-dish `makeimage` calls succeed and agree with CASA's `nchan=1`
+`makeimage` and `makesdimage`/`makesdpsf` outputs.

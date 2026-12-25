@@ -144,10 +144,24 @@ For continuum or cube prediction, select a writable copy with
 `readonly=False, usescratch=True` and provide a matching, unmasked
 `.model`. Both `predictmodel()` and a final major cycle can update the
 selected `MODEL_DATA` cells. Cubes share a single density plane across
-channels. Per-channel density, virtual models, cube sensitivity and
-additional gridders are outside the supported profile. On this local
-backend `hpg_enabled()` returns false. The method inventory lists
-`inithpg`, `initmpi` and `releasempi` as unsupported. See [#2751](https://github.com/bglenden/casa-rs/issues/2751).
+channels. Per-channel density, virtual models and cube sensitivity are
+outside the supported profile.
+
+For standalone image formation without modular CLEAN side products,
+`makeimage(type=..., image=...)` supports `observed`, `corrected`,
+`model`, `residual` and `psf` across `standard`, `wproject` and `mosaic`
+Stokes I grids (continuum and spectral cubes). Single-dish grids
+(`gridder="singledish"` / `"sd"` with `BOX`, `SF`, `GAUSS`, `GJINC` or
+`PB` kernels) support `makesdimage()` (unnormalized `.image`, `.weight`
+and `.sumwt`), `makesdpsf()` (`.psf`, `.weight` and `.sumwt`) and
+`makeimage()` (`singledish`, `singledish-observed`, `coverage`, `psf`,
+`observed`, `corrected`, `model` and `residual`). Persisted `compleximage`
+output, `holography`, `clipminmax=True` and pointing columns other than
+`DIRECTION`/`TARGET` are refused explicitly ([#2792](https://github.com/bglenden/casa-rs/issues/2792)).
+On this local backend `hpg_enabled()` returns false. The method inventory
+lists `inithpg`, `initmpi` and `releasempi` as unsupported. See
+[#2751](https://github.com/bglenden/casa-rs/issues/2751) and
+[#2792](https://github.com/bglenden/casa-rs/issues/2792).
 
 [Run a modular CLEAN cycle](examples/synthesis_cycle.py) with the
 `unittest/vishead/ngc5921.ms` CASA test fixture. The example creates a

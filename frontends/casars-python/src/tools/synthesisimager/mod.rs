@@ -4,12 +4,19 @@ mod parse;
 pub(crate) mod surface;
 use super::{synthesisimstore::PySynthesisImStore, table::casa_record};
 use crate::convert::{Variant, value::CasaValue};
-use casa_imaging::synthesis_imager::{Imager, Product, SetDataInput, SetImageInput};
+use casa_imaging::synthesis_imager::{Imager, ImagerError, Product, SetDataInput, SetImageInput};
 use pyo3::{
     exceptions::{PyNotImplementedError, PyRuntimeError},
     prelude::*,
     types::{PyDict, PyTuple},
 };
+
+fn map_imager_err(error: ImagerError) -> PyErr {
+    match error {
+        ImagerError::Runtime(msg) => PyRuntimeError::new_err(msg),
+        ImagerError::Unsupported(msg) => PyNotImplementedError::new_err(msg),
+    }
+}
 
 #[pyclass(name = "synthesisimager", module = "casars.tools")]
 pub(crate) struct PySynthesisImager(Imager);
@@ -210,38 +217,23 @@ impl PySynthesisImager {
             "synthesisimager.initmpi is not supported (#2751)",
         ))
     }
-    #[pyo3(name="makeimage", signature=(*args,**kwargs),text_signature="($self, type='observed', image='', compleximage='', model=0)")]
+    #[pyo3(signature=(r#type="observed", image="", compleximage="", model=0), text_signature="($self, type='observed', image='', compleximage='', model=0)")]
     fn makeimage(
         &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.makeimage is not supported (#2751)",
-        ))
+        py: Python<'_>,
+        r#type: &str,
+        image: &str,
+        compleximage: &str,
+        model: i32,
+    ) -> PyResult<bool> {
+        py.detach(|| self.0.make_image(r#type, image, compleximage, model))
+            .map_err(map_imager_err)
     }
-    #[pyo3(name="makesdimage", signature=(*args,**kwargs),text_signature="($self)")]
-    fn makesdimage(
-        &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.makesdimage is not supported (#2751)",
-        ))
+    fn makesdimage(&self, py: Python<'_>) -> PyResult<bool> {
+        py.detach(|| self.0.make_sd_image()).map_err(map_imager_err)
     }
-    #[pyo3(name="makesdpsf", signature=(*args,**kwargs),text_signature="($self)")]
-    fn makesdpsf(
-        &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.makesdpsf is not supported (#2751)",
-        ))
+    fn makesdpsf(&self, py: Python<'_>) -> PyResult<bool> {
+        py.detach(|| self.0.make_sd_psf()).map_err(map_imager_err)
     }
     #[pyo3(signature=(normpars=None),text_signature="($self, normpars={})")]
     fn normalizerinfo(

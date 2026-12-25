@@ -309,17 +309,44 @@ impl TotalPowerGrid {
     /// ([`Reservation::none`]) hands nothing on.
     #[must_use]
     pub fn finish(self) -> Admitted<TotalPowerImage> {
+        self.finish_with_min_weight(0.0)
+    }
+
+    /// Normalize the gridded data by weight where `weight > min_weight` and
+    /// zero elsewhere, matching CASA's `SDGrid::getImage(weights, true)`.
+    #[must_use]
+    pub fn finish_with_min_weight(self, min_weight: f32) -> Admitted<TotalPowerImage> {
+        let mut raw = self.finish_raw();
+        let data = raw
+            .value
+            .image
+            .as_slice_memory_order_mut()
+            .expect("contiguous grid");
+        let weight = raw
+            .value
+            .weight
+            .as_slice_memory_order()
+            .expect("contiguous grid");
+        for (value, &w) in data.iter_mut().zip(weight) {
+            *value = if w > min_weight { *value / w } else { 0.0 };
+        }
+        raw
+    }
+
+    /// Return the unnormalized data grid `Σ(w · value · k)` and weight grid
+    /// `Σ(w · k)` directly, matching CASA's `SDGrid::getImage(weights, false)`
+    /// and `SDGrid::getWeightImage` as used by `synthesisimager.makesdimage`
+    /// and `synthesisimager.makesdpsf`.
+    #[must_use]
+    pub fn finish_raw(self) -> Admitted<TotalPowerImage> {
         let Self {
             shape,
-            mut data,
+            data,
             weight,
             _reservation: mut reservation,
             ..
         } = self;
         reservation.retain(reservation.memory().min(TotalPowerImage::bytes(shape)));
-        for (value, &weight) in data.iter_mut().zip(&weight) {
-            *value = if weight > 0.0 { *value / weight } else { 0.0 };
-        }
         let dims = IxDyn(&[shape.nx, shape.ny, shape.planes, shape.channels]).f();
         let array = |values| ArrayD::from_shape_vec(dims.clone(), values).expect("grid shape");
         Admitted {

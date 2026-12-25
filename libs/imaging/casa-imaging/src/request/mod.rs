@@ -74,6 +74,10 @@ pub struct ImagingRequest {
     /// One immutable snapshot from synthesisimager.setweightdensity.
     #[serde(skip)]
     pub(crate) saved_density: Option<std::sync::Arc<crate::synthesis_imager::SavedDensity>>,
+    /// Strict visibility column override for standalone `synthesisimager.makeimage`
+    /// (`DATA`, `CORRECTED_DATA`, or `MODEL_DATA` without fallback).
+    #[serde(skip)]
+    pub(crate) strict_visibility_column: Option<casa_imaging_model::VisibilityColumn>,
     /// The MeasurementSets of tclean's `vis`, in the order it names them,
     /// each with the selection tclean applies to it: its own selectors, or
     /// the one each selector gives every MeasurementSet. Compile images them

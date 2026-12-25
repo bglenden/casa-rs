@@ -1038,6 +1038,8 @@ pub enum VisibilityColumn {
     Data,
     /// MAIN `CORRECTED_DATA`.
     CorrectedData,
+    /// MAIN `MODEL_DATA`.
+    ModelData,
     /// MAIN `FLOAT_DATA`.
     FloatData,
 }

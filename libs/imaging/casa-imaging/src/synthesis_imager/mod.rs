@@ -1,21 +1,34 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Modular synthesis major cycles over the shared imaging request pipeline.
+//! Modular and standalone `synthesisimager` state over the compiled Rust imaging runtime.
 //!
-//! State between calls holds validated selection/image parameters, resolved
-//! coordinates, scalar frame anchors, and at most one optional saved continuum
-//! weight-density snapshot (`O(nx * ny)` floats). No visibility buffers or
-//! complex FFT grids are retained between calls; major-cycle passes use the
-//! normal admission policy and publication streams one Float plane at a time
-//! from a temporary family, plus input and output tile caches.
+//! # Memory Counting Law
+//!
+//! - Between calls, [`Imager`] holds no open MeasurementSet or image locks.
+//!   Retained memory is bounded by validated selection/image parameters, the
+//!   resolved [`CoordinateSystem`], scalar frame anchors, an optional global
+//!   weighting density snapshot (`4 * nx * ny` bytes plus two `f64` scalars),
+//!   and for single-dish fields a small [`SingleDishField`] holding scalar
+//!   kernel/spectral parameters and selected IDs.
+//! - Interferometric [`Imager::form`] and [`Imager::make_image`] run through
+//!   the admitted native imaging pipeline (`casa-imaging-runtime`). Publication
+//!   holds at most one `4 * nx * ny` `f32` plane (two for
+//!   `residual = corrected - model`) plus image tile caches.
+//! - Single-dish [`Imager::make_sd_image`], [`Imager::make_sd_psf`], and
+//!   [`Imager::make_image`] run through the admitted `TotalPowerGrid`
+//!   (`2 * 4 * nx * ny * npol * nchan` bytes plus kernel and tap scratch),
+//!   staging outputs in a sibling temporary directory and publishing atomically.
 
+mod make_image;
 mod memory;
 mod setup;
+mod single_dish;
 #[cfg(test)]
 mod tests;
 mod tune;
 
 pub use memory::MemoryEstimate;
 pub use setup::{PhaseCenterInput, SetDataInput, SetImageInput, SpectralAxisInput};
+pub(crate) use single_dish::SingleDishField;
 
 use crate::compile::domains::direction_model_spec;
 use crate::normalizer::Store;
@@ -29,6 +42,7 @@ use casa_core::measures::direction::MDirection;
 use casa_core::{ArrayValue, RecordValue as Record, ScalarValue as S, Value as V};
 use casa_imaging_model::SpectralFrameAnchor;
 use casa_imaging_operator::PaddingFactor;
+use casa_imaging_runtime::ResourcePolicy;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,8 +51,31 @@ use setup::{ModelMode, SelectionState};
 
 type Options = Map<String, Value>;
 
-fn err(error: impl std::fmt::Display) -> String {
+pub(crate) fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
+}
+
+/// Failure from a `synthesisimager` standalone operation.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ImagerError {
+    /// Invalid input, call order, conflicting product, or I/O error.
+    #[error("{0}")]
+    Runtime(String),
+    /// Requested option or mode is outside the supported profile, naming its issue.
+    #[error("{0}")]
+    Unsupported(String),
+}
+
+impl From<String> for ImagerError {
+    fn from(message: String) -> Self {
+        Self::Runtime(message)
+    }
+}
+
+impl From<&str> for ImagerError {
+    fn from(message: &str) -> Self {
+        Self::Runtime(message.to_owned())
+    }
 }
 
 /// One global VisImagingWeight plane, with u contiguous.
@@ -64,6 +101,13 @@ pub enum Product {
     Predict,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InterferometerGridder {
+    Standard,
+    Wproject,
+    Mosaic,
+}
+
 pub(crate) struct Field {
     store: Arc<Store>,
     pub(crate) options: Options,
@@ -73,23 +117,61 @@ pub(crate) struct Field {
     pub(crate) shape: [usize; 4],
     pub(crate) specmode: String,
     cube: bool,
+    pub(crate) gridder: InterferometerGridder,
     normalized: bool,
     pub(crate) facets: usize,
     pub(crate) chanchunks: usize,
-    padding: Option<PaddingFactor>,
+    pub(crate) padding: Option<PaddingFactor>,
     pub(crate) anchor_epoch_mjd_s: f64,
     pub(crate) anchor_direction: MDirection,
     pub(crate) density: Option<Arc<SavedDensity>>,
 }
 
-/// Configuration for a single-field modular `synthesisimager` session.
+pub(crate) enum ActiveField {
+    Interferometer(Box<Field>),
+    SingleDish(Box<SingleDishField>),
+}
+
+impl ActiveField {
+    fn store(&self) -> &Arc<Store> {
+        match self {
+            Self::Interferometer(f) => &f.store,
+            Self::SingleDish(f) => &f.store,
+        }
+    }
+
+    fn coordinates(&self) -> &CoordinateSystem {
+        match self {
+            Self::Interferometer(f) => &f.coordinates,
+            Self::SingleDish(f) => &f.coordinates,
+        }
+    }
+
+    fn channels(&self) -> i32 {
+        match self {
+            Self::Interferometer(f) => f.channels,
+            Self::SingleDish(f) => f.shape.channels as i32,
+        }
+    }
+}
+
+/// Single-field `synthesisimager` session. Holds no open MS or image locks between calls.
 #[derive(Default)]
 pub struct Imager {
     pub(crate) selection: Option<SelectionState>,
-    pub(crate) field: Option<Field>,
+    pub(crate) field: Option<ActiveField>,
 }
 
-fn request_with_padding(
+pub(crate) fn run_context() -> Result<RunContext, String> {
+    Ok(RunContext {
+        host: detect_host().map_err(err)?,
+        policy: ResourcePolicy::Balanced,
+        cancel: Cancel::new(),
+        summary: None,
+    })
+}
+
+pub(crate) fn request_with_padding(
     options: &Options,
     padding: Option<PaddingFactor>,
 ) -> Result<(ImagingRequest, RunContext), String> {
@@ -151,8 +233,27 @@ impl Imager {
             .selection
             .as_ref()
             .ok_or_else(|| "SelectData has to be run before defineImage".to_string())?;
-        let field = build_field(selection, image, grid)?;
-        self.field = Some(field);
+        if image.get("phasecenter").is_none() {
+            return Err("Missing phasecenter".into());
+        }
+        let image = params::image(image)?;
+        let grid = params::grid(grid)?;
+        let gridder_name = Input(&grid).text("gridder", "gridft")?.to_ascii_lowercase();
+        if matches!(gridder_name.as_str(), "singledish" | "sd") {
+            let sd = single_dish::define_single_dish(
+                &selection.options,
+                self.field_id(),
+                &image,
+                &grid,
+            )?;
+            self.field = Some(ActiveField::SingleDish(Box::new(sd)));
+            return Ok(());
+        }
+        if selection.multi_field {
+            return Err("Overlapping field beams require #2751".into());
+        }
+        let field = build_field(selection, &image, &grid, &gridder_name)?;
+        self.field = Some(ActiveField::Interferometer(Box::new(field)));
         Ok(())
     }
 
@@ -195,10 +296,41 @@ impl Imager {
         memory::estimate_memory(self)
     }
 
-    fn field(&self) -> Result<&Field, String> {
+    fn active_field(&self) -> Result<&ActiveField, String> {
         self.field
             .as_ref()
             .ok_or_else(|| "Call defineimage first".into())
+    }
+
+    fn interferometer_field(&self) -> Result<&Field, String> {
+        match self.active_field()? {
+            ActiveField::Interferometer(field) => Ok(field),
+            ActiveField::SingleDish(_) => Err(
+                "This operation is not supported for single-dish gridders; use makesdimage, makesdpsf, or makeimage"
+                    .into(),
+            ),
+        }
+    }
+
+    fn modular_interferometer_field(&self) -> Result<&Field, String> {
+        let field = self.interferometer_field()?;
+        if field.gridder == InterferometerGridder::Mosaic {
+            return Err(
+                "Modular CLEAN with mosaic gridder requires #2751; use makeimage for standalone mosaic imaging"
+                    .into(),
+            );
+        }
+        Ok(field)
+    }
+
+    fn single_dish_field(&self) -> Result<&SingleDishField, ImagerError> {
+        match self.active_field().map_err(ImagerError::Runtime)? {
+            ActiveField::SingleDish(field) => Ok(field),
+            ActiveField::Interferometer(_) => Err(ImagerError::Runtime(
+                "makesdimage and makesdpsf require a single-dish gridder (gridder='singledish')"
+                    .into(),
+            )),
+        }
     }
 
     fn field_id(&self) -> i32 {
@@ -210,14 +342,17 @@ impl Imager {
     /// CASA's wrapped coordinate system.
     pub fn coordinates(&self) -> Result<Record, String> {
         let mut out = Record::default();
-        out.upsert("coordsys", self.field()?.coordinates.to_record().into());
+        out.upsert(
+            "coordsys",
+            self.active_field()?.coordinates().to_record().into(),
+        );
         Ok(out)
     }
 
     /// Current output channel depth (`updatenchan`), or `-1` before image
     /// definition.
     pub fn channels(&self) -> Result<i32, String> {
-        Ok(self.field.as_ref().map_or(-1, |f| f.channels))
+        Ok(self.field.as_ref().map_or(-1, ActiveField::channels))
     }
 
     /// Share the field prefix without extending lock lifetimes.
@@ -225,15 +360,17 @@ impl Imager {
         if id != 0 {
             return Err("No such image field".into());
         }
-        Ok(self.field()?.store.clone())
+        Ok(self.active_field()?.store().clone())
     }
 
     /// Path to an existing product of the current field.
     pub fn name(&self, id: i32, kind: &str, term: i32) -> Result<String, String> {
         let store = self.store(id)?;
-        let suffix = match kind {
-            "IMAGEPBCOR" => "image.pbcor".to_string(),
-            "MASK" | "PSF" | "MODEL" | "RESIDUAL" | "WEIGHT" | "IMAGE" | "SUMWT" | "PB" => {
+        let is_sd = matches!(self.active_field()?, ActiveField::SingleDish(_));
+        let suffix = match (is_sd, kind) {
+            (true, "RESIDUAL") => "image".to_string(),
+            (_, "IMAGEPBCOR") => "image.pbcor".to_string(),
+            (_, "MASK" | "PSF" | "MODEL" | "RESIDUAL" | "WEIGHT" | "IMAGE" | "SUMWT" | "PB") => {
                 kind.to_lowercase()
             }
             _ => return Err(format!("Unsupported image id {kind} (#2751)")),
@@ -253,18 +390,29 @@ impl Imager {
         if !matches!(mode, "natural" | "uniform" | "briggs") || !robust.is_finite() {
             return Err("Unsupported weighting (#2751)".into());
         }
-        let field = self.field.as_mut().ok_or("Call defineimage first")?;
-        field.options.insert("weighting".into(), json!(mode));
-        field.density = None;
-        field.options.insert("robust".into(), json!(robust));
-        Ok(())
+        let active = self.field.as_mut().ok_or("Call defineimage first")?;
+        match active {
+            ActiveField::SingleDish(_) => {
+                if mode == "natural" {
+                    Ok(())
+                } else {
+                    Err("Single-dish gridding only supports natural weighting (#2792)".into())
+                }
+            }
+            ActiveField::Interferometer(field) => {
+                field.options.insert("weighting".into(), json!(mode));
+                field.density = None;
+                field.options.insert("robust".into(), json!(robust));
+                Ok(())
+            }
+        }
     }
 
     /// Configure local cube normalization for one full-size store.
     pub fn normalizer(&mut self, record: Record) -> Result<(), String> {
-        let f = self.field.as_mut().ok_or("Call defineimage first")?;
+        let active = self.field.as_mut().ok_or("Call defineimage first")?;
         let p = Input(&record);
-        if std::path::absolute(p.text("imagename", "")?).map_err(err)? != f.store.prefix
+        if std::path::absolute(p.text("imagename", "")?).map_err(err)? != active.store().prefix
             || p.text("normtype", "flatnoise")? != "flatnoise"
             || record.get("partimagenames").is_some()
         {
@@ -274,14 +422,16 @@ impl Imager {
         if !limit.is_finite() || limit == 0. || limit.abs() >= 1. {
             return Err("Invalid pblimit".into());
         }
-        f.options.insert("pblimit".into(), json!(limit));
-        f.normalized = true;
+        if let ActiveField::Interferometer(f) = active {
+            f.options.insert("pblimit".into(), json!(limit));
+            f.normalized = true;
+        }
         Ok(())
     }
 
     /// Form the requested members through the shared dirty pass.
     pub fn form(&self, product: Product) -> Result<(), String> {
-        let field = self.field()?;
+        let field = self.modular_interferometer_field()?;
         if field.shape[2] != 1 || field.facets != 1 {
             return Err("Polarized or faceted modular major cycles require #2751".into());
         }
@@ -359,9 +509,45 @@ impl Imager {
         field.publish(&tmp, targets)
     }
 
+    /// Form a standalone image of `image_type` at `image` without creating
+    /// modular CLEAN side products (CASA `SynthesisImagerVi2::makeImage`).
+    ///
+    /// Returns `Ok(true)` on success, matching CASA 6.7.6.14.
+    pub fn make_image(
+        &self,
+        image_type: &str,
+        image: &str,
+        complex_image: &str,
+        model: i32,
+    ) -> Result<bool, ImagerError> {
+        let active = self.active_field().map_err(ImagerError::Runtime)?;
+        make_image::make_image(active, image_type, image, complex_image, model)?;
+        Ok(true)
+    }
+
+    /// Grid a single-dish image into `<imagename>.image`, `.weight`, and `.sumwt`
+    /// (CASA `SynthesisImagerVi2::makeSdImage(false)`).
+    ///
+    /// Returns `Ok(false)` on success, matching CASA 6.7.6.14.
+    pub fn make_sd_image(&self) -> Result<bool, ImagerError> {
+        let sd = self.single_dish_field()?;
+        single_dish::make_sd_products(sd, false)?;
+        Ok(false)
+    }
+
+    /// Grid a single-dish PSF into `<imagename>.psf`, `.weight`, and `.sumwt`
+    /// (CASA `SynthesisImagerVi2::makeSdImage(true)`).
+    ///
+    /// Returns `Ok(false)` on success, matching CASA 6.7.6.14.
+    pub fn make_sd_psf(&self) -> Result<bool, ImagerError> {
+        let sd = self.single_dish_field()?;
+        single_dish::make_sd_products(sd, true)?;
+        Ok(false)
+    }
+
     /// CASA's standard-grid apparent sensitivity, measured using the selected weights.
     pub fn apparent_sensitivity(&self) -> Result<Record, String> {
-        let field = self.field()?;
+        let field = self.modular_interferometer_field()?;
         if field.cube {
             return Err("Cube sensitivity requires #2751".into());
         }
@@ -378,7 +564,7 @@ impl Imager {
     /// Write the global density and its denominator coefficients to a CASA gridwt image.
     pub fn get_density(&self) -> Result<String, String> {
         use casa_imaging_operator::WeightingGeneration;
-        let field = self.field()?;
+        let field = self.modular_interferometer_field()?;
         if field.options["weighting"] == "natural" {
             return Ok(String::new());
         }
@@ -414,7 +600,13 @@ impl Imager {
     /// Snapshot a single-field gridwt. Subsequent edits to the image do not affect this imager.
     pub fn set_density(&mut self, path: &str) -> Result<(), String> {
         let field_id = self.field_id();
-        let field = self.field.as_mut().ok_or("Call defineimage first")?;
+        let active = self.field.as_mut().ok_or("Call defineimage first")?;
+        let ActiveField::Interferometer(field) = active else {
+            return Err("setweightdensity is not supported for single-dish gridders".into());
+        };
+        if field.gridder == InterferometerGridder::Mosaic {
+            return Err("Density exchange with mosaic gridder requires #2751".into());
+        }
         let path = if path.is_empty() {
             product_path(&field.store.prefix, "gridwt")
         } else {
@@ -588,50 +780,42 @@ impl Field {
     }
 }
 
-fn build_field(selection: &SelectionState, image: Record, grid: Record) -> Result<Field, String> {
-    let image = params::image(image)?;
-    let grid = params::grid(grid)?;
-    let (p, g) = (Input(&image), Input(&grid));
-    let name = p.text("imagename", "")?;
-    let gridder = g.text("gridder", "gridft")?.to_ascii_lowercase();
-    let facets = g.integer("facets", 1)?;
-    let chanchunks = g.integer("chanchunks", 1)?;
-    let padding_val = g.float("padding", 1.2)?;
-    if !padding_val.is_finite() || padding_val < 1.0 {
-        return Err("padding must be finite and at least 1.0".into());
+fn parse_interferometer_gridder(
+    gridder_name: &str,
+    wprojplanes: i32,
+) -> Result<(InterferometerGridder, &'static str), String> {
+    match gridder_name {
+        "standard" | "gridft" | "ft" => Ok((InterferometerGridder::Standard, "standard")),
+        "widefield" | "wproject" | "wprojectft" if wprojplanes == 1 => {
+            Ok((InterferometerGridder::Standard, "standard"))
+        }
+        "widefield" | "wproject" | "wprojectft" => {
+            Ok((InterferometerGridder::Wproject, "wproject"))
+        }
+        "mosaic" | "mosaicft" | "ftmosaic" => Ok((InterferometerGridder::Mosaic, "mosaic")),
+        _ => Err("Expected matching standard single-term grid parameters (#2751)".into()),
     }
-    let padding = PaddingFactor::new(padding_val).map_err(err)?;
-    let specmode = p.text("specmode", "mfs")?;
-    let nterms = p.integer("nterms", 1)?;
-    let stokes = p.text("stokes", "I")?;
-    if g.text("imagename", "")? != name
-        || !matches!(gridder.as_str(), "standard" | "gridft" | "ft")
-        || facets < 1
-        || chanchunks < 1
-        || (facets > 1 && chanchunks > 1)
-        || g.text("convfunc", "SF")? != "SF"
-        || g.flag("useautocorr", false)?
-        || g.flag("tracksource", false)?
-        || !g.text("vptable", "")?.is_empty()
-        || nterms != 1
-        || !matches!(specmode.as_str(), "mfs" | "cube" | "cubedata")
-    {
-        return Err("Expected matching standard single-term grid parameters (#2751)".into());
-    }
-    let nchan = p.integer("nchan", 1)?;
-    if nchan != -1 && nchan < 1 {
-        return Err("Specify -1 or a positive channel count (#2751)".into());
-    }
-    let usedoubleprec = g.flag("usedoubleprec", true)?;
-    let prefix = std::path::absolute(&name).map_err(err)?;
+}
 
+fn populate_field_options(
+    selection: &SelectionState,
+    prefix: &Path,
+    image: &Record,
+    grid: &Record,
+    gridder: InterferometerGridder,
+    tclean_gridder: &str,
+    wprojplanes: i32,
+) -> Result<Options, String> {
+    let (p, g) = (Input(image), Input(grid));
+    let facets = g.integer("facets", 1)?;
+    let usedoubleprec = g.flag("usedoubleprec", true)?;
     let mut options = selection.options.clone();
     options.insert("imagename".into(), json!(prefix));
-    options.insert("gridder".into(), json!("standard"));
+    options.insert("gridder".into(), json!(tclean_gridder));
     options.insert("facets".into(), json!(facets));
-    options.insert("stokes".into(), json!(stokes));
-    options.insert("specmode".into(), json!(specmode));
-    options.insert("nchan".into(), json!(nchan));
+    options.insert("stokes".into(), json!(p.text("stokes", "I")?));
+    options.insert("specmode".into(), json!(p.text("specmode", "mfs")?));
+    options.insert("nchan".into(), json!(p.integer("nchan", 1)?));
     options.insert(
         "gridprecision".into(),
         json!(if usedoubleprec { "f64" } else { "f32" }),
@@ -651,17 +835,17 @@ fn build_field(selection: &SelectionState, image: Record, grid: Record) -> Resul
         json!(g.text("interpolation", "nearest")?),
     );
     options.insert("projection".into(), json!(p.text("projection", "SIN")?));
-    options.insert("imsize".into(), json!(imsize(&image)?));
-    options.insert("cell".into(), json!(strings(&image, "cell")?));
-    let rest = strings(&image, "restfreq")?;
+    options.insert("imsize".into(), json!(imsize(image)?));
+    options.insert("cell".into(), json!(strings(image, "cell")?));
+    let rest = strings(image, "restfreq")?;
     if !rest.is_empty() {
         options.insert("restfreq".into(), json!(rest));
     }
-    if let Some(reffreq) = reffreq_text(&image)? {
+    if let Some(reffreq) = reffreq_text(image)? {
         options.insert("reffreq".into(), json!(reffreq));
     }
     for key in ["start", "width"] {
-        if let Some(value) = scalar_text(&image, key)? {
+        if let Some(value) = scalar_text(image, key)? {
             options.insert(key.into(), json!(value));
         }
     }
@@ -672,10 +856,69 @@ fn build_field(selection: &SelectionState, image: Record, grid: Record) -> Resul
         id => id.to_string(),
     };
     options.insert("phasecenter".into(), json!(center));
-    let startmodel = strings(&image, "startmodel")?;
+    let startmodel = strings(image, "startmodel")?;
     if let [first] = startmodel.as_slice() {
         options.insert("startmodel".into(), json!(first));
     }
+    if gridder == InterferometerGridder::Wproject {
+        options.insert("wprojplanes".into(), json!(wprojplanes));
+    }
+    if gridder == InterferometerGridder::Mosaic {
+        options.insert("usepointing".into(), json!(g.flag("usepointing", false)?));
+        options.insert("conjbeams".into(), json!(g.flag("conjbeams", false)?));
+    }
+    options.insert("perchanweightdensity".into(), json!(false));
+    options.insert("weighting".into(), json!("natural"));
+    options.insert("restoration".into(), json!(false));
+    Ok(options)
+}
+
+fn build_field(
+    selection: &SelectionState,
+    image: &Record,
+    grid: &Record,
+    gridder_name: &str,
+) -> Result<Field, String> {
+    let (p, g) = (Input(image), Input(grid));
+    let name = p.text("imagename", "")?;
+    let wprojplanes = g.integer("wprojplanes", 1)?;
+    let (gridder, tclean_gridder) = parse_interferometer_gridder(gridder_name, wprojplanes)?;
+    let facets = g.integer("facets", 1)?;
+    let chanchunks = g.integer("chanchunks", 1)?;
+    let padding_val = g.float("padding", 1.2)?;
+    if !padding_val.is_finite() || padding_val < 1.0 {
+        return Err("padding must be finite and at least 1.0".into());
+    }
+    let padding = PaddingFactor::new(padding_val).map_err(err)?;
+    let specmode = p.text("specmode", "mfs")?;
+    let nterms = p.integer("nterms", 1)?;
+    if g.text("imagename", "")? != name
+        || facets < 1
+        || chanchunks < 1
+        || (facets > 1 && chanchunks > 1)
+        || g.text("convfunc", "SF")? != "SF"
+        || g.flag("useautocorr", false)?
+        || g.flag("tracksource", false)?
+        || !g.text("vptable", "")?.is_empty()
+        || nterms != 1
+        || !matches!(specmode.as_str(), "mfs" | "cube" | "cubedata")
+    {
+        return Err("Expected matching standard single-term grid parameters (#2751)".into());
+    }
+    let nchan = p.integer("nchan", 1)?;
+    if nchan != -1 && nchan < 1 {
+        return Err("Specify -1 or a positive channel count (#2751)".into());
+    }
+    let prefix = std::path::absolute(&name).map_err(err)?;
+    let options = populate_field_options(
+        selection,
+        &prefix,
+        image,
+        grid,
+        gridder,
+        tclean_gridder,
+        wprojplanes,
+    )?;
 
     let (req, ctx) = request_with_padding(&options, Some(padding))?;
     let prepared = crate::compile::prepare(&req, &ctx).map_err(err)?;
@@ -695,6 +938,7 @@ fn build_field(selection: &SelectionState, image: Record, grid: Record) -> Resul
         shape: [nx, ny, npol, resolved_nchan],
         cube: specmode != "mfs",
         specmode,
+        gridder,
         normalized: false,
         facets: facets as usize,
         chanchunks: chanchunks as usize,

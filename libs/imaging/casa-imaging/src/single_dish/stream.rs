@@ -29,7 +29,10 @@ use ndarray::{ArrayView1, ArrayView2, ArrayView3};
 use super::spectral::{
     ResampleTap, ResolvedSpectralAxis, StokesSelection, TimestampResampler, row_doppler_scale,
 };
-use super::{MovingSource, TotalPowerError, TotalPowerRequest, failure, pointing};
+use super::{
+    MovingSource, TotalPowerDataColumn, TotalPowerError, TotalPowerGridOptions, TotalPowerRequest,
+    failure, pointing,
+};
 use crate::RunContext;
 
 const BATCH_BYTES: usize = 4 << 20;
@@ -140,6 +143,7 @@ impl StreamContext {
         direction: &DirectionCoordinate,
         moving_source: Option<MovingSource>,
         stokes: &StokesSelection,
+        options: TotalPowerGridOptions,
         measures: &Arc<dyn MeasuresProvider>,
         grid: &mut TotalPowerGrid,
         collect_sampling: bool,
@@ -184,13 +188,10 @@ impl StreamContext {
             ) else {
                 continue;
             };
-            let group = ["corrected", "float", "base"]
-                .into_iter()
-                .find_map(|name| current.data_group(name).map(|(_, group)| group))
-                .ok_or_else(|| failure("no total-power data group"))?;
+            let group_name = select_data_group(current, options.data_column)?;
             let access = AccessRequest {
                 partitions: vec![partition],
-                data_group: group.name.clone(),
+                data_group: group_name.to_owned(),
                 roles: Roles {
                     values: true,
                     flags: true,
@@ -235,6 +236,7 @@ impl StreamContext {
                     observation,
                     &batch,
                     direction,
+                    options.pointing_direction,
                     measures,
                     slice.antennas,
                     slice.fields,
@@ -252,6 +254,7 @@ impl StreamContext {
                     &batch,
                     slice.scans,
                     channel_mask.as_deref(),
+                    options.dopsf,
                     &self.team,
                     &mut self.values_buf,
                     &mut self.flags_buf,
@@ -623,12 +626,37 @@ impl StreamContext {
     }
 }
 
+fn select_data_group(
+    partition: &casa_observation::PartitionEntry,
+    column: TotalPowerDataColumn,
+) -> Result<&str, TotalPowerError> {
+    let candidates: &[&str] = match column {
+        TotalPowerDataColumn::Auto => &["corrected", "float", "base"],
+        TotalPowerDataColumn::Observed => &["float", "base"],
+        TotalPowerDataColumn::CorrectedStrict => &["corrected"],
+        TotalPowerDataColumn::ModelStrict => &["model"],
+    };
+    candidates
+        .iter()
+        .find_map(|name| partition.data_group(name).map(|(_, g)| g.name.as_str()))
+        .ok_or_else(|| match column {
+            TotalPowerDataColumn::CorrectedStrict => {
+                failure("requested visibility column CORRECTED_DATA does not exist")
+            }
+            TotalPowerDataColumn::ModelStrict => {
+                failure("requested visibility column MODEL_DATA does not exist")
+            }
+            _ => failure("no total-power data group"),
+        })
+}
+
 /// Convenience wrapper for single-observation gridding.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn grid(
     observation: &dyn Observation,
     request: &TotalPowerRequest,
     axis: &ResolvedSpectralAxis,
+    options: TotalPowerGridOptions,
     context: &RunContext,
     partitions: &[PartitionId],
     measures: &Arc<dyn MeasuresProvider>,
@@ -650,6 +678,7 @@ pub(super) fn grid(
         &request.direction,
         request.moving_source,
         &request.stokes,
+        options,
         measures,
         grid,
         true,
@@ -1000,6 +1029,7 @@ fn extract_batch_buffers(
     batch: &VisibilityBatch<'_>,
     selected_scans: &[ScanId],
     channel_mask: Option<&[bool]>,
+    dopsf: bool,
     team: &WorkerTeam,
     values_out: &mut Vec<f32>,
     flags_out: &mut Vec<bool>,
@@ -1053,8 +1083,8 @@ fn extract_batch_buffers(
                     let masked = channel_mask.is_some_and(|m| !m[first_ch + ch]);
                     let v = v_src[ch];
                     let w = w_src[ch];
-                    v_dst[ch] = v.re;
-                    f_dst[ch] = masked || f_src[ch] || !v.is_finite() || !w.is_finite();
+                    v_dst[ch] = if dopsf { 1.0 } else { v.re };
+                    f_dst[ch] = masked || f_src[ch] || (!dopsf && !v.is_finite()) || !w.is_finite();
                     w_dst[ch] = w;
                 }
             } else {
@@ -1064,10 +1094,12 @@ fn extract_batch_buffers(
                     let i1 = i0 + 1;
                     let (v0, v1) = (v_src[i0], v_src[i1]);
                     let (w0, w1) = (w_src[i0], w_src[i1]);
-                    v_dst[i0] = v0.re;
-                    v_dst[i1] = v1.re;
-                    f_dst[i0] = masked || f_src[i0] || !v0.is_finite() || !w0.is_finite();
-                    f_dst[i1] = masked || f_src[i1] || !v1.is_finite() || !w1.is_finite();
+                    v_dst[i0] = if dopsf { 1.0 } else { v0.re };
+                    v_dst[i1] = if dopsf { 1.0 } else { v1.re };
+                    f_dst[i0] =
+                        masked || f_src[i0] || (!dopsf && !v0.is_finite()) || !w0.is_finite();
+                    f_dst[i1] =
+                        masked || f_src[i1] || (!dopsf && !v1.is_finite()) || !w1.is_finite();
                     *w_slot = combine_stokes_weight(w0, w1);
                 }
             }
@@ -1085,8 +1117,8 @@ fn extract_batch_buffers(
                 for ch in 0..channels {
                     let masked = channel_mask.is_some_and(|m| !m[first_ch + ch]);
                     let v = v_src[ch];
-                    v_dst[ch] = v.re;
-                    f_dst[ch] = masked || f_src[ch] || !v.is_finite() || w_bad;
+                    v_dst[ch] = if dopsf { 1.0 } else { v.re };
+                    f_dst[ch] = masked || f_src[ch] || (!dopsf && !v.is_finite()) || w_bad;
                     w_dst[ch] = w;
                 }
             } else {
@@ -1098,10 +1130,10 @@ fn extract_batch_buffers(
                     let i0 = ch * 2;
                     let i1 = i0 + 1;
                     let (v0, v1) = (v_src[i0], v_src[i1]);
-                    v_dst[i0] = v0.re;
-                    v_dst[i1] = v1.re;
-                    f_dst[i0] = masked || f_src[i0] || !v0.is_finite() || w0_bad;
-                    f_dst[i1] = masked || f_src[i1] || !v1.is_finite() || w1_bad;
+                    v_dst[i0] = if dopsf { 1.0 } else { v0.re };
+                    v_dst[i1] = if dopsf { 1.0 } else { v1.re };
+                    f_dst[i0] = masked || f_src[i0] || (!dopsf && !v0.is_finite()) || w0_bad;
+                    f_dst[i1] = masked || f_src[i1] || (!dopsf && !v1.is_finite()) || w1_bad;
                     *w_slot = combined_w;
                 }
             }
@@ -1113,8 +1145,8 @@ fn extract_batch_buffers(
                 let v = values[[sample, ch, 0]];
                 let w = raw_weights[[sample, ch, 0]];
                 let f = raw_flags.is_some_and(|flags| flags[[sample, ch, 0]]);
-                v_dst[ch] = v.re;
-                f_dst[ch] = masked || f || !v.is_finite() || !w.is_finite();
+                v_dst[ch] = if dopsf { 1.0 } else { v.re };
+                f_dst[ch] = masked || f || (!dopsf && !v.is_finite()) || !w.is_finite();
                 *w_slot = w;
             } else {
                 let i0 = ch * 2;
@@ -1123,10 +1155,10 @@ fn extract_batch_buffers(
                 let (w0, w1) = (raw_weights[[sample, ch, 0]], raw_weights[[sample, ch, 1]]);
                 let f0 = raw_flags.is_some_and(|flags| flags[[sample, ch, 0]]);
                 let f1 = raw_flags.is_some_and(|flags| flags[[sample, ch, 1]]);
-                v_dst[i0] = v0.re;
-                v_dst[i1] = v1.re;
-                f_dst[i0] = masked || f0 || !v0.is_finite() || !w0.is_finite();
-                f_dst[i1] = masked || f1 || !v1.is_finite() || !w1.is_finite();
+                v_dst[i0] = if dopsf { 1.0 } else { v0.re };
+                v_dst[i1] = if dopsf { 1.0 } else { v1.re };
+                f_dst[i0] = masked || f0 || (!dopsf && !v0.is_finite()) || !w0.is_finite();
+                f_dst[i1] = masked || f1 || (!dopsf && !v1.is_finite()) || !w1.is_finite();
                 *w_slot = combine_stokes_weight(w0, w1);
             }
         }

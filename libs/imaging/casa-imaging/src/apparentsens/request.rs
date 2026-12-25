@@ -375,6 +375,7 @@ impl ApparentSensRequest {
             explicit_mvc_grid: false,
             single_dish: None,
             saved_density: None,
+            strict_visibility_column: None,
             vis: self.vis.clone(),
             imagename: PathBuf::from("__apparentsens__"),
             imsize: self.imsize,

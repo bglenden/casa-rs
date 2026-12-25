@@ -116,7 +116,7 @@ const METHODS: &[Method] = &[
                 param("model", K::Int, D::Int(0)),
             ],
             R::Bool,
-            S::NotYetImplemented,
+            S::Partial,
         )
     },
     Method {
@@ -129,11 +129,11 @@ const METHODS: &[Method] = &[
     },
     Method {
         mutating: true,
-        ..method("makesdimage", &[], R::Bool, S::NotYetImplemented)
+        ..method("makesdimage", &[], R::Bool, S::Partial)
     },
     Method {
         mutating: true,
-        ..method("makesdpsf", &[], R::Bool, S::NotYetImplemented)
+        ..method("makesdpsf", &[], R::Bool, S::Partial)
     },
     Method {
         mutating: true,

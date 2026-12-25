@@ -13,4 +13,5 @@ mod availability;
 mod continuum_application;
 mod ms_trial_imaging;
 mod single_dish_task_casa;
+mod synthesis_imager_standalone;
 mod w_facets_memory;

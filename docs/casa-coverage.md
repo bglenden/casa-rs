@@ -179,7 +179,7 @@ Select a class to see every public method grouped by status. Counts exclude Pyth
 | [singledishms](#singledishms) | 15 | 15 | 0 | 0 | 0 | 0 |
 | [spectralline](#spectralline) | 10 | 0 | 0 | 10 | 0 | 0 |
 | [synthesisdeconvolver](#synthesisdeconvolver) | 10 | 1 | 8 | 1 | 0 | 0 |
-| [synthesisimager](#synthesisimager) | 31 | 2 | 20 | 9 | 0 | 0 |
+| [synthesisimager](#synthesisimager) | 31 | 2 | 23 | 6 | 0 | 0 |
 | [synthesisimstore](#synthesisimstore) | 1 | 1 | 0 | 0 | 0 | 0 |
 | [synthesismaskhandler](#synthesismaskhandler) | 2 | 2 | 0 | 0 | 0 | 0 |
 | [synthesisnormalizer](#synthesisnormalizer) | 17 | 17 | 0 | 0 | 0 | 0 |
@@ -495,14 +495,15 @@ Högbom, Clark and two-term point-scale MT-MFS. No interactive viewer.
 
 ### synthesisimager
 
-Single field, standard grid (`selectdata`/`setdata`, `defineimage`/`setimage`, `tuneselectdata`, `estimatememory`), natural, uniform or Briggs weighting. Continuum density exchange uses one untapered grid. See [standalone imaging](https://github.com/bglenden/casa-rs/issues/2792) and [convolution functions](https://github.com/bglenden/casa-rs/issues/2793).
+Single field, standard, W-projection, mosaic and single-dish gridders (`selectdata`/`setdata`, `defineimage`/`setimage`, `tuneselectdata`, `estimatememory`). Natural, uniform or Briggs weighting. Standalone `makeimage`, `makesdimage` and `makesdpsf`. Continuum density exchange uses one untapered grid. See [convolution functions](https://github.com/bglenden/casa-rs/issues/2793).
 
 | Status | Methods |
 | --- | --- |
 | Implemented | `done`, `hpg_enabled` |
-| Partial | `apparentsens`, `defineimage`, `estimatememory`, `executemajorcycle`, `getImageName`, `getcsys`, `getimstore`, `getweightdensity`, `makepb`, `makepsf` |
-| Partial | `normalizerinfo`, `predictmodel`, `selectdata`, `setdata`, `setimage`, `setweightdensity`, `setweighting`, `tuneselectdata`, `unlockimages`, `updatenchan` |
-| Not implemented | `drygridding`, `fillcfcache`, `inithpg`, `initmpi`, `makeimage`, `makesdimage`, `makesdpsf`, `releasempi`, `reloadcfcache` |
+| Partial | `apparentsens`, `defineimage`, `estimatememory`, `executemajorcycle`, `getImageName`, `getcsys`, `getimstore`, `getweightdensity`, `makeimage`, `makepb` |
+| Partial | `makepsf`, `makesdimage`, `makesdpsf`, `normalizerinfo`, `predictmodel`, `selectdata`, `setdata`, `setimage`, `setweightdensity`, `setweighting` |
+| Partial | `tuneselectdata`, `unlockimages`, `updatenchan` |
+| Not implemented | `drygridding`, `fillcfcache`, `inithpg`, `initmpi`, `releasempi`, `reloadcfcache` |
 
 ### synthesisimstore
 

@@ -3,7 +3,7 @@
 //! CASA's `SynthesisImagerVi2::tuneSelectData` and `SynthesisImager::tuneSelectData`.
 
 use super::setup::{ModelMode, SelectionState, intersect_frequency_band, parse_freq_hz};
-use super::{Field, Imager};
+use super::{ActiveField, Field, Imager};
 use casa_coordinates::{CoordinateModel, CoordinateType};
 use casa_core::measures::PreparedFrequencyConversion;
 use casa_core::measures::direction::MDirection;
@@ -139,10 +139,13 @@ pub(crate) fn tune_select_data(imager: &mut Imager) -> Result<Record, String> {
     let selection = imager.selection.as_ref().ok_or_else(|| {
         "You have to run selectdata and defineimage before tuneselectdata".to_string()
     })?;
-    let field = imager
-        .field
-        .as_ref()
-        .ok_or_else(|| "defineimage has to be run before tuneSelectData".to_string())?;
+    let field = match imager.field.as_ref() {
+        Some(ActiveField::Interferometer(field)) => field.as_ref(),
+        Some(ActiveField::SingleDish(_)) => {
+            return Err("tuneselectdata is not supported for single-dish gridders (#2792)".into());
+        }
+        None => return Err("defineimage has to be run before tuneSelectData".into()),
+    };
 
     // SynthesisImagerVi2::tuneSelectData bypass for small SPWs unless writing
     // MODEL_DATA, and SynthesisImager::tuneSelectData bypass for cubedata/cubesource.
@@ -197,8 +200,9 @@ pub(crate) fn tune_select_data(imager: &mut Imager) -> Result<Record, String> {
     selection.effective_spw = effective_spw.clone();
     selection.options.insert("spw".into(), json!(effective_spw));
 
-    let field = imager.field.as_mut().expect("checked field");
-    field.options.insert("spw".into(), json!(effective_spw));
+    if let Some(ActiveField::Interferometer(field)) = imager.field.as_mut() {
+        field.options.insert("spw".into(), json!(effective_spw));
+    }
 
     Ok(selection_map(selection))
 }

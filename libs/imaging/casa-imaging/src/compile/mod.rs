@@ -477,7 +477,11 @@ fn survey_observation(
     let selected = partitions::selected(store, &windows, (&row_selection, &states))?;
     let holds = |column| selection::holds(store, &selected, column);
     let columns = Columns {
-        visibility: selection::visibility_column(holds, request.datacolumn)?,
+        visibility: selection::resolve_visibility_column(
+            holds,
+            request.datacolumn,
+            request.strict_visibility_column,
+        )?,
         corrected_data_present: holds(casa_imaging_model::VisibilityColumn::CorrectedData),
     };
     let candidates = partitions::candidates(store, &selected, &row_selection, columns.visibility)?;

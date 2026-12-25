@@ -8,11 +8,14 @@ mod pointing;
 mod products;
 mod spectral;
 mod stream;
+pub(crate) use parameters::{MsSelectorStrings, resolve_ms_selection};
 pub use parameters::{TotalPowerParameters, default_parameters};
+pub(crate) use plan::selected_partitions;
 pub use products::{
     PublishedTotalPower, TotalPowerProducts, image_observation, publish_total_power,
 };
 pub use spectral::{SpectralGridSpec, SpectralMode, StokesSelection};
+pub(crate) use spectral::{parse_axis_value, parse_interpolation, parse_outframe, parse_veltype};
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -26,7 +29,43 @@ use casa_core::measures::frequency::FrequencyRef;
 use casa_imaging_runtime::{Admitted, Demand, admit, charge_process_caches};
 use casa_imaging_singledish::{GridFunction, GridShape, Pointing, TotalPowerImage};
 use casa_ms::CubeSpecMode;
-use casa_observation::{FieldId, Observation, PartitionId, ScanId, WindowId};
+use casa_observation::{FieldId, Observation, PartitionId, PointingDirection, ScanId, WindowId};
+
+/// Which visibility/spectrum column a total-power gridding pass reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum TotalPowerDataColumn {
+    /// CASA `tsdimaging` / `SDGrid` corrected fallback: `CORRECTED_DATA`, then `FLOAT_DATA`, then `DATA`.
+    #[default]
+    Auto,
+    /// Observed spectra: `FLOAT_DATA` or `DATA` (never `CORRECTED_DATA`).
+    Observed,
+    /// Strict `CORRECTED_DATA` (error if absent).
+    CorrectedStrict,
+    /// Strict `MODEL_DATA` (error if absent).
+    ModelStrict,
+}
+
+/// Internal options distinguishing `tsdimaging` from standalone `synthesisimager` SD passes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TotalPowerGridOptions {
+    pub data_column: TotalPowerDataColumn,
+    pub pointing_direction: PointingDirection,
+    pub dopsf: bool,
+    /// `Some(min_weight)` divides data by weight where `weight > min_weight`;
+    /// `None` preserves raw unnormalized `Σ(w · value · k)` and `Σ(w · k)`.
+    pub normalize_min_weight: Option<f32>,
+}
+
+impl Default for TotalPowerGridOptions {
+    fn default() -> Self {
+        Self {
+            data_column: TotalPowerDataColumn::Auto,
+            pointing_direction: PointingDirection::Beam,
+            dopsf: false,
+            normalize_min_weight: Some(0.0),
+        }
+    }
+}
 
 /// Moving-source tracking mode requested via `phasecenter`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +77,7 @@ pub enum MovingSource {
 }
 
 /// Explicit geometry and spectral/polarization gridding requested by `tsdimaging`.
+#[derive(Clone)]
 pub struct TotalPowerRequest {
     /// Direction coordinate, including phase centre, signed cells and reference pixels.
     pub direction: DirectionCoordinate,
@@ -172,6 +212,73 @@ pub fn image_from_sparse_parameters(
     image_from_parameters(&merged, context)
 }
 
+/// Resolve total-power coordinates, shape, and telescope metadata without gridding.
+pub(crate) fn plan_observation(
+    observation: &dyn Observation,
+    request: &TotalPowerRequest,
+    context: &RunContext,
+) -> Result<(CoordinateSystem, GridShape, String), TotalPowerError> {
+    charge_process_caches(&context.host, &context.policy).map_err(failure)?;
+    let _metadata = admit(
+        &context.host,
+        &context.policy,
+        &Demand {
+            phase: "total-power planning and coordinates",
+            memory: (16 << 10) + (8 * observation.catalogue().partitions.len()) as u64,
+        },
+    )
+    .map_err(failure)?;
+    let _measures_memory = admit(
+        &context.host,
+        &context.policy,
+        &Demand {
+            phase: "total-power measures",
+            memory: casa_ms::MEASURES_RUNTIME_BYTES as u64,
+        },
+    )
+    .map_err(failure)?;
+    let measures = casa_ms::open_measures_runtime().map_err(failure)?;
+    let partitions = plan::selected_partitions(
+        observation.catalogue(),
+        &request.intent,
+        &request.windows,
+        &request.fields,
+        &request.scans,
+    )?;
+    let earliest = stream::earliest_selected_epoch(
+        observation,
+        &partitions,
+        &request.fields,
+        &request.antennas,
+        &request.scans,
+        context,
+    )?;
+    let anchor = if needs_anchor_epoch(observation, request)? {
+        earliest.as_ref()
+    } else {
+        None
+    };
+    let plan = plan::Plan::new(observation, request, anchor, &measures)?;
+    let mut coordinates = plan.coordinates;
+    let catalogue = observation.catalogue();
+    let source = catalogue.observation(catalogue.partition(plan.partitions[0]).observation);
+    if request.spectral.is_none() {
+        coordinates::set_single_channel_frame(
+            &mut coordinates,
+            catalogue,
+            plan.partitions[0],
+            &request.direction,
+            earliest.as_ref(),
+            &measures,
+        )?;
+    }
+    let information = coordinates.obs_info_mut();
+    information.telescope = source.telescope.clone();
+    information.observer = source.observers.first().cloned().unwrap_or_default();
+    information.date = earliest;
+    Ok((coordinates, plan.shape, source.telescope.clone()))
+}
+
 /// Grid an observation's selected autocorrelations in the image plane.
 ///
 /// The numerical core reads MSv2 and MSv4 through `casa-observation`.
@@ -183,6 +290,21 @@ pub fn image_from_sparse_parameters(
 pub fn grid_observation(
     observation: &dyn Observation,
     request: &TotalPowerRequest,
+    context: &RunContext,
+) -> Result<TotalPowerOutcome, TotalPowerError> {
+    grid_observation_with_options(
+        observation,
+        request,
+        TotalPowerGridOptions::default(),
+        context,
+    )
+}
+
+/// Grid an observation with explicit column, pointing, PSF, and normalization policy.
+pub(crate) fn grid_observation_with_options(
+    observation: &dyn Observation,
+    request: &TotalPowerRequest,
+    options: TotalPowerGridOptions,
     context: &RunContext,
 ) -> Result<TotalPowerOutcome, TotalPowerError> {
     if context.cancel.is_cancelled() {
@@ -233,12 +355,16 @@ pub fn grid_observation(
         observation,
         request,
         &plan.axis,
+        options,
         context,
         &plan.partitions,
         &measures,
         &mut grid,
     )?;
-    let mut arrays = grid.finish();
+    let mut arrays = match options.normalize_min_weight {
+        Some(min_weight) => grid.finish_with_min_weight(min_weight),
+        None => grid.finish_raw(),
+    };
     arrays.reservation.join(sampling_memory);
     metadata.retain(16 << 10);
     arrays.reservation.join(metadata);
@@ -431,6 +557,7 @@ fn image_multi_ms(
             &direction,
             moving_source,
             &stokes,
+            TotalPowerGridOptions::default(),
             &measures,
             &mut grid,
             collect,

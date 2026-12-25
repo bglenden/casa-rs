@@ -173,6 +173,8 @@ pub(crate) struct SelectionState {
     pub(crate) effective_spw: String,
     /// Representative field ID for frequency-to-channel conversion.
     pub(crate) first_field: usize,
+    /// Whether the selection spans more than one field ID.
+    pub(crate) multi_field: bool,
     /// Total number of channels in the first selected spectral window.
     pub(crate) first_spw_channels: usize,
     /// Model persistence mode.
@@ -424,6 +426,17 @@ pub(crate) fn resolve_selection(record: Record) -> Result<SelectionState, String
     else {
         return Err("Data selection ended with 0 rows".into());
     };
+    let multi_field = resolved
+        .selected_rows
+        .iter()
+        .any(|r| r.field_id != first_row.field_id);
+    let all_autocorr = resolved
+        .selected_rows
+        .iter()
+        .all(|r| r.antenna1_id == r.antenna2_id);
+    if multi_field && !all_autocorr {
+        return Err("Overlapping field beams require #2751".into());
+    }
     let first_field =
         usize::try_from(first_row.field_id).map_err(|_| "Invalid selected field id".to_string())?;
     let first_spw = usize::try_from(first_row.spectral_window_id)
@@ -463,8 +476,9 @@ pub(crate) fn resolve_selection(record: Record) -> Result<SelectionState, String
         base_spw.clone()
     };
 
+    let abs_ms = std::path::absolute(&msname).map_err(|e| e.to_string())?;
     let mut options = Map::new();
-    options.insert("vis".into(), json!(msname));
+    options.insert("vis".into(), json!(abs_ms));
     options.insert("spw".into(), json!(effective_spw));
     for (src, dst) in [
         ("field", "field"),
@@ -485,6 +499,7 @@ pub(crate) fn resolve_selection(record: Record) -> Result<SelectionState, String
         base_spw,
         effective_spw,
         first_field,
+        multi_field,
         first_spw_channels,
         model_mode,
         options,

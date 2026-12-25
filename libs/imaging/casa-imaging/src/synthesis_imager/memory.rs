@@ -12,7 +12,7 @@
 //! - `peak_bytes = max(pass_stage, product_stage)`
 //! - `estimatememory() = ceil(peak_bytes / 1024)` (KiB).
 
-use super::Imager;
+use super::{ActiveField, Imager};
 use crate::detect_host;
 use serde_json::json;
 
@@ -59,10 +59,13 @@ pub(crate) fn estimate_memory(imager: &Imager) -> Result<MemoryEstimate, String>
     if imager.selection.is_none() {
         return Err("cannot estimate memory without setup".into());
     }
-    let field = imager
-        .field
-        .as_ref()
-        .ok_or_else(|| "cannot estimate memory before defineimage".to_string())?;
+    let field = match imager.field.as_ref() {
+        Some(ActiveField::Interferometer(field)) => field.as_ref(),
+        Some(ActiveField::SingleDish(_)) => {
+            return Err("estimatememory is not supported for single-dish gridders (#2792)".into());
+        }
+        None => return Err("cannot estimate memory before defineimage".into()),
+    };
     let mut options = field.options.clone();
     // When channel chunking is configured on a cube, size the cube state and
     // per-chunk products for one chunk of `ceil(nchan / chanchunks)` planes.
