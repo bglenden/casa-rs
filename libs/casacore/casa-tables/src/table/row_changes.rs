@@ -397,7 +397,14 @@ impl Table {
             column.keywords.upsert(key, value.clone());
         }
         let rows = Rows::ReplaceColumns(columns);
-        let edit = StagedEdit::stage(path, dat, old, rows)?.prepare_publication(true)?;
+        let edit = StagedEdit::stage_with_descriptor_dirty(
+            path,
+            dat,
+            old,
+            rows,
+            column_keyword.is_some(),
+        )?
+        .prepare_publication(true)?;
         let original_sync = lock.checkpoint_sync()?;
         Ok(PreparedTableEdit {
             edit,
@@ -405,6 +412,19 @@ impl Table {
             original_sync,
             attempted_sync: false,
         })
+    }
+
+    pub(crate) fn stamp_write_lock(&mut self, lock_id: u64, write_epoch: u64) {
+        self.inner.stamp_write_lock(lock_id, write_epoch);
+    }
+
+    pub(crate) fn retained_plain_descriptor_shape(&self) -> Option<(u64, u32, usize)> {
+        let dat = self.inner.retained_plain_table_dat()?;
+        Some((
+            dat.nrrow,
+            dat.table_desc.columns.len() as u32,
+            dat.column_set.data_managers.len(),
+        ))
     }
 
     fn staged_edit_snapshot(
@@ -419,6 +439,14 @@ impl Table {
             return Err(TableError::Storage(
                 "preparing an edit requires a clean, locked plain table".into(),
             ));
+        }
+        if self.inner.opened_under_write_lock() == Some((lock.lock_id(), lock.write_epoch()))
+            && let Some(retained) = self.inner.retained_plain_table_dat()
+        {
+            let dat = retained.clone();
+            dat.require_separate_storage_for_write()?;
+            let old = self.row_count() as u64;
+            return Ok((path, dat, old));
         }
         let dat = crate::storage::table_control::read_table_dat(
             &path.join(crate::storage::TABLE_CONTROL_FILE),
@@ -865,6 +893,204 @@ mod prepared_append_tests {
             lock.release().unwrap();
             let reopened = Table::open(TableOptions::new(path)).unwrap();
             assert_eq!(reopened.rows().unwrap(), &[record(4)]);
+        }
+    }
+
+    #[test]
+    fn mixed_ssm_scalar_and_string_replacement_preserves_descriptor_indirect_arrays_and_rolls_back()
+    {
+        use std::collections::BTreeMap;
+
+        use crate::storage::table_control::CONTROL_FILE_READS;
+        use casa_core::ArrayValue;
+
+        let root = tempfile::tempdir().unwrap();
+        for endian in [
+            crate::EndianFormat::LittleEndian,
+            crate::EndianFormat::BigEndian,
+        ] {
+            let path = root.path().join(format!("mixed-ssm-{endian:?}"));
+            let schema = TableSchema::new(vec![
+                ColumnSchema::scalar("NAME", PrimitiveType::String),
+                ColumnSchema::scalar("CODE", PrimitiveType::String),
+                ColumnSchema::scalar("SCORE", PrimitiveType::Float64),
+                ColumnSchema::array_variable("DIR", PrimitiveType::Float64, Some(1)),
+            ])
+            .unwrap();
+            let mut table = Table::with_schema(schema);
+            let initial_names = [
+                "short",
+                "a_longer_initial_name_in_bucket",
+                "tiny",
+                "another_long_string_value_here",
+            ];
+            for (row, name) in initial_names.iter().enumerate() {
+                table
+                    .add_row(RecordValue::new(vec![
+                        RecordField::new(
+                            "NAME",
+                            Value::Scalar(ScalarValue::String((*name).into())),
+                        ),
+                        RecordField::new(
+                            "CODE",
+                            Value::Scalar(ScalarValue::String(format!("c{row}"))),
+                        ),
+                        RecordField::new(
+                            "SCORE",
+                            Value::Scalar(ScalarValue::Float64(10.0 + row as f64)),
+                        ),
+                        RecordField::new(
+                            "DIR",
+                            Value::Array(ArrayValue::from_f64_vec(vec![
+                                row as f64,
+                                row as f64 + 0.5,
+                            ])),
+                        ),
+                    ]))
+                    .unwrap();
+            }
+            table
+                .save(
+                    TableOptions::new(&path)
+                        .with_data_manager(DataManagerKind::StandardStMan)
+                        .with_endian_format(endian),
+                )
+                .unwrap();
+
+            let table_dat_path = path.join("table.dat");
+            let indirect_path = path.join("table.f0i");
+            let orig_dat = std::fs::read(&table_dat_path).unwrap();
+            let orig_indirect = std::fs::read(&indirect_path).unwrap();
+            let orig_f0 = std::fs::read(path.join("table.f0")).unwrap();
+
+            let mut lock = TableWriteLock::acquire_to_reread(&path, 1).unwrap();
+            let opened = lock.open_table(TableOptions::new(&path)).unwrap();
+            let reads_after_open = CONTROL_FILE_READS.get();
+            let _ = opened
+                .column_accessor("NAME")
+                .unwrap()
+                .scalar_cells_owned()
+                .unwrap();
+            let updated_names = [
+                "now_promoted_from_inline_to_string_bucket",
+                "shrunk",
+                "tiny",
+                "replaced_in_place_shorter",
+            ];
+            let replacement = BTreeMap::from([
+                (
+                    "NAME".to_owned(),
+                    updated_names
+                        .iter()
+                        .map(|s| Some(Value::Scalar(ScalarValue::String((*s).into()))))
+                        .collect(),
+                ),
+                (
+                    "SCORE".to_owned(),
+                    (0..4)
+                        .map(|r| Some(Value::Scalar(ScalarValue::Float64(100.0 + r as f64))))
+                        .collect(),
+                ),
+            ]);
+            let mut staged = opened
+                .prepare_column_replacement(&replacement, None, &mut lock)
+                .unwrap();
+            staged.publish().unwrap();
+            staged.synchronize().unwrap();
+            assert_eq!(
+                CONTROL_FILE_READS.get(),
+                reads_after_open,
+                "locked open + scalar read + SSM scalar/string replacement + sync should not re-parse table.dat"
+            );
+            assert_eq!(
+                std::fs::read(&table_dat_path).unwrap(),
+                orig_dat,
+                "unchanged descriptor should not be rewritten"
+            );
+            assert_eq!(
+                std::fs::read(&indirect_path).unwrap(),
+                orig_indirect,
+                "indirect array file should stay untouched during scalar/string replacement"
+            );
+
+            let reopened = Table::open(TableOptions::new(&path)).unwrap();
+            assert_eq!(
+                reopened
+                    .column_accessor("NAME")
+                    .unwrap()
+                    .scalar_cells_owned()
+                    .unwrap(),
+                updated_names
+                    .iter()
+                    .map(|s| Some(ScalarValue::String((*s).into())))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                reopened
+                    .column_accessor("SCORE")
+                    .unwrap()
+                    .scalar_cells_owned()
+                    .unwrap(),
+                (0..4)
+                    .map(|r| Some(ScalarValue::Float64(100.0 + r as f64)))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                reopened
+                    .column_accessor("CODE")
+                    .unwrap()
+                    .scalar_cells_owned()
+                    .unwrap(),
+                (0..4)
+                    .map(|r| Some(ScalarValue::String(format!("c{r}"))))
+                    .collect::<Vec<_>>()
+            );
+            for row in 0..4 {
+                assert_eq!(
+                    reopened
+                        .column_accessor("DIR")
+                        .unwrap()
+                        .array_cell(row)
+                        .unwrap(),
+                    &ArrayValue::from_f64_vec(vec![row as f64, row as f64 + 0.5])
+                );
+            }
+
+            // Rollback must restore table.f0 and all values cleanly.
+            staged.restore().unwrap();
+            assert_eq!(std::fs::read(path.join("table.f0")).unwrap(), orig_f0);
+            let restored = Table::open(TableOptions::new(&path)).unwrap();
+            assert_eq!(
+                restored
+                    .column_accessor("NAME")
+                    .unwrap()
+                    .scalar_cells_owned()
+                    .unwrap(),
+                initial_names
+                    .iter()
+                    .map(|s| Some(ScalarValue::String((*s).into())))
+                    .collect::<Vec<_>>()
+            );
+
+            // Column keyword updates must still rewrite table.dat.
+            let kw_value = Value::Scalar(ScalarValue::String("updated".into()));
+            let mut kw_staged = opened
+                .prepare_column_replacement(
+                    &replacement,
+                    Some(("NAME", "UNIT_TEST_KW", &kw_value)),
+                    &mut lock,
+                )
+                .unwrap();
+            kw_staged.publish().unwrap();
+            kw_staged.synchronize().unwrap();
+            lock.release().unwrap();
+            let with_kw = Table::open(TableOptions::new(&path)).unwrap();
+            assert_eq!(
+                with_kw
+                    .column_keywords("NAME")
+                    .and_then(|kw| kw.get("UNIT_TEST_KW")),
+                Some(&kw_value)
+            );
         }
     }
 }

@@ -39,19 +39,27 @@ impl TableImpl {
             .iter()
             .copied()
             .collect::<std::collections::HashSet<_>>();
-        let snapshot = CompositeStorage
-            .load_named_scalar_columns_with_row_hint(
+        let row_hint = Some(source.row_count_hint as u64);
+        let snapshot = match source.read_metadata.get() {
+            Some(metadata) => CompositeStorage.load_plain_scalar_columns_filtered(
+                &source.path,
+                &metadata.table_dat,
+                row_hint,
+                Some(&requested),
+            ),
+            None => CompositeStorage.load_named_scalar_columns_with_row_hint(
                 &source.path,
                 &requested,
-                Some(source.row_count_hint as u64),
-            )
-            .map_err(|err| {
-                TableError::Storage(format!(
-                    "failed to load scalar columns {:?} for table {}: {err}",
-                    columns,
-                    source.path.display()
-                ))
-            })?;
+                row_hint,
+            ),
+        }
+        .map_err(|err| {
+            TableError::Storage(format!(
+                "failed to load scalar columns {:?} for table {}: {err}",
+                columns,
+                source.path.display()
+            ))
+        })?;
         if let Some(profiler) = profiler.as_mut() {
             profiler.mark_with_detail(
                 "storage_load_complete",
@@ -126,19 +134,27 @@ impl TableImpl {
             .iter()
             .copied()
             .collect::<std::collections::HashSet<_>>();
-        let snapshot = CompositeStorage
-            .load_named_required_scalar_columns_with_row_hint(
+        let row_hint = Some(source.row_count_hint as u64);
+        let snapshot = match source.read_metadata.get() {
+            Some(metadata) => CompositeStorage.load_plain_required_scalar_columns_filtered(
+                &source.path,
+                &metadata.table_dat,
+                row_hint,
+                &requested,
+            ),
+            None => CompositeStorage.load_named_required_scalar_columns_with_row_hint(
                 &source.path,
                 &requested,
-                Some(source.row_count_hint as u64),
-            )
-            .map_err(|err| {
-                TableError::Storage(format!(
-                    "failed to load required scalar columns {:?} for table {}: {err}",
-                    columns,
-                    source.path.display()
-                ))
-            })?;
+                row_hint,
+            ),
+        }
+        .map_err(|err| {
+            TableError::Storage(format!(
+                "failed to load required scalar columns {:?} for table {}: {err}",
+                columns,
+                source.path.display()
+            ))
+        })?;
         if let Some(profiler) = profiler.as_mut() {
             profiler.mark_with_detail(
                 "storage_load_complete",

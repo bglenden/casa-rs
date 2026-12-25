@@ -123,6 +123,7 @@ pub(super) fn affected_rows(
         .main_table()
         .column_accessor(FLAG_COLUMN)
         .map_err(|error| fail(error.to_string()))?;
+    let mut tile_session = casa_tables::TileReadSession::new();
     let mut affected = IntegrationScan {
         rows: &timed,
         reference,
@@ -132,8 +133,16 @@ pub(super) fn affected_rows(
     }
     .affected_rows(plan.rows_per_block.max(1), fail, |indices| {
         check_cancelled(cancellation)?;
+        if !indices.is_empty()
+            && let Some(bits) = column
+                .read_packed_bool_bits_uncached_with_session(indices, &mut tile_session)
+                .map_err(|error| fail(error.to_string()))?
+        {
+            return Ok(AntintFlagBatch::Packed(bits));
+        }
         column
             .array_cells_owned_uncached(indices)
+            .map(AntintFlagBatch::Cells)
             .map_err(|error| fail(error.to_string()))
     })?;
     affected.sort_unstable();
@@ -175,13 +184,20 @@ pub(super) fn affected_average_rows<'a>(
         options,
     }
     .affected_rows(timed.len(), fail, |indices| {
-        Ok(indices
-            .iter()
-            .map(|&index| Some(ArrayValue::Bool(flags(index).clone())))
-            .collect())
+        Ok(AntintFlagBatch::Cells(
+            indices
+                .iter()
+                .map(|&index| Some(ArrayValue::Bool(flags(index).clone())))
+                .collect(),
+        ))
     })?;
     affected.sort_unstable();
     Ok(Some(affected))
+}
+
+enum AntintFlagBatch {
+    Packed(casa_tables::PackedBoolBits2D),
+    Cells(Vec<Option<ArrayValue>>),
 }
 
 struct IntegrationScan<'a> {
@@ -197,18 +213,24 @@ impl IntegrationScan<'_> {
         &self,
         batch_rows: usize,
         fail: impl Fn(String) -> FlaggingError,
-        mut read_flags: impl FnMut(&[usize]) -> Result<Vec<Option<ArrayValue>>, FlaggingError>,
+        mut read_flags: impl FnMut(&[usize]) -> Result<AntintFlagBatch, FlaggingError>,
     ) -> Result<Vec<usize>, FlaggingError> {
         let mut affected = Vec::new();
         let mut start = 0;
         let mut flags = BTreeMap::new();
+        let mut row_scratch = Vec::new();
         for (batch_index, batch) in self.rows.chunks(batch_rows).enumerate() {
             let indices: Vec<_> = batch
                 .iter()
                 .filter(|row| reference_baseline(row, self.reference).is_some())
                 .map(|row| row.row)
                 .collect();
-            let mut cells = read_flags(&indices)?.into_iter();
+            let batch_flags = read_flags(&indices)?;
+            let mut slot = 0usize;
+            let mut owned_cells = match batch_flags {
+                AntintFlagBatch::Packed(bits) => (Some(bits), Vec::new().into_iter()),
+                AntintFlagBatch::Cells(vec) => (None, vec.into_iter()),
+            };
             for (offset, row) in batch.iter().enumerate() {
                 if !self.rows[start].shares_integration(row) {
                     let end = batch_index * batch_rows + offset;
@@ -218,8 +240,28 @@ impl IntegrationScan<'_> {
                 }
                 if let Some(other) = reference_baseline(row, self.reference) {
                     let count = self.channels_by_description[&row.description()];
-                    add_baseline_flags(&mut flags, row.row, other, count, cells.next().flatten())
+                    if let Some(bits) = owned_cells.0.as_ref() {
+                        add_packed_baseline_flags(
+                            &mut flags,
+                            row.row,
+                            other,
+                            count,
+                            bits,
+                            slot,
+                            &mut row_scratch,
+                        )
                         .map_err(&fail)?;
+                        slot += 1;
+                    } else {
+                        add_baseline_flags(
+                            &mut flags,
+                            row.row,
+                            other,
+                            count,
+                            owned_cells.1.next().flatten(),
+                        )
+                        .map_err(&fail)?;
+                    }
                 }
             }
         }
@@ -282,6 +324,36 @@ fn reference_baseline(row: &ClipTimedRow, reference: i32) -> Option<i32> {
         (false, true) => Some(first),
         _ => None,
     }
+}
+
+fn add_packed_baseline_flags(
+    flags_by_antenna: &mut BTreeMap<i32, Vec<bool>>,
+    row: usize,
+    other: i32,
+    channel_count: usize,
+    bits: &casa_tables::PackedBoolBits2D,
+    slot: usize,
+    scratch: &mut Vec<bool>,
+) -> Result<(), String> {
+    if bits.channel_count() != channel_count {
+        return Err(format!("FLAG row {row} has an inconsistent channel count"));
+    }
+    let n_corr = bits.axis0_count();
+    let row_len = n_corr * channel_count;
+    scratch.resize(row_len, false);
+    bits.unpack_row_into(slot, &mut scratch[..row_len]);
+    let baseline = flags_by_antenna
+        .entry(other)
+        .or_insert_with(|| vec![false; channel_count]);
+    for (channel, flagged) in baseline.iter_mut().enumerate() {
+        if !*flagged {
+            let base = channel * n_corr;
+            if scratch[base..base + n_corr].iter().any(|&f| f) {
+                *flagged = true;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn add_baseline_flags(
@@ -359,18 +431,20 @@ mod tests {
                     },
                     |indices| {
                         assert!(indices.len() <= batch_size);
-                        Ok(indices
-                            .iter()
-                            .map(|row| {
-                                let values = match row {
-                                    0 => [[true, true, false], [false, false, false]],
-                                    1 | 3 => [[false, false, false], [true, true, false]],
-                                    4 => [[true, false, false], [false, false, false]],
-                                    _ => panic!("read a non-reference FLAG row"),
-                                };
-                                Some(ArrayValue::Bool(ndarray::arr2(&values).into_dyn()))
-                            })
-                            .collect())
+                        Ok(AntintFlagBatch::Cells(
+                            indices
+                                .iter()
+                                .map(|row| {
+                                    let values = match row {
+                                        0 => [[true, true, false], [false, false, false]],
+                                        1 | 3 => [[false, false, false], [true, true, false]],
+                                        4 => [[true, false, false], [false, false, false]],
+                                        _ => panic!("read a non-reference FLAG row"),
+                                    };
+                                    Some(ArrayValue::Bool(ndarray::arr2(&values).into_dyn()))
+                                })
+                                .collect(),
+                        ))
                     },
                 )
                 .expect("reduce flag batches");

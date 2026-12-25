@@ -34,6 +34,44 @@ pub(super) fn flagging_channels(
     Ok(Some(ranges))
 }
 
+/// Returns `true` when `channel_selections` is `None`, empty (SPW-only
+/// selectors with no channel slice), or every specified SPW selector covers
+/// all channels of that SPW. Unlisted SPWs default to all channels in
+/// `samples::load_samples`, so whole-row packed flag reads/writes match
+/// sample-level updates bit-for-bit.
+pub(super) fn is_whole_row_channel_selection(
+    ms: &MeasurementSet,
+    channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
+) -> bool {
+    let Some(selections) = channel_selections else {
+        return true;
+    };
+    if selections.is_empty() {
+        return true;
+    }
+    let Ok(spw_table) = ms.spectral_window() else {
+        return false;
+    };
+    for (&spw, selection) in selections {
+        let Ok(row) = usize::try_from(spw) else {
+            return false;
+        };
+        let Ok(count_i32) = spw_table.num_chan(row) else {
+            return false;
+        };
+        let Ok(num_chan) = usize::try_from(count_i32) else {
+            return false;
+        };
+        let Ok(indices) = selection.indices(num_chan) else {
+            return false;
+        };
+        if indices.len() != num_chan {
+            return false;
+        }
+    }
+    true
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FlagTimeSelection {
     Global,

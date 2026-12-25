@@ -47,7 +47,9 @@ pub(crate) use array_updates::{
 };
 mod index;
 mod replace_ints;
-pub(in crate::storage) use replace_ints::{replace_int32_columns, stage_int32_replacement};
+pub(in crate::storage) use replace_ints::replace_int32_columns;
+mod replace_scalars;
+pub(in crate::storage) use replace_scalars::stage_scalar_replacement;
 mod string_arrays;
 mod string_buckets;
 mod string_read;

@@ -107,7 +107,7 @@ pub(super) fn set_selected_flags_with_summary(
     } else {
         row_policy
     };
-    if channel_selections.is_none() && correlations.is_none() {
+    if correlations.is_none() && selection::is_whole_row_channel_selection(ms, channel_selections) {
         return set_whole_row_flags(
             ms,
             selected_rows,
@@ -661,7 +661,10 @@ fn set_whole_row_flags_direct(
         Cow::Owned(copy)
     };
     let rows_slice = sorted_rows.to_mut();
-    let check_all_row_flags = row_policy == SelectedFlagRowPolicy::AllSelectedRows;
+    let check_all_row_flags = matches!(
+        row_policy,
+        SelectedFlagRowPolicy::AllSelectedRows | SelectedFlagRowPolicy::FullySelectedRows
+    );
     let update_flag_row = row_policy != SelectedFlagRowPolicy::Preserve;
     let mut changed = ChangeSet::default();
     let mut changed_rows = Vec::new();
@@ -1062,7 +1065,10 @@ fn set_whole_row_flags_batch(
     let path = display_ms_path(ms);
     let table = ms.main_table();
     let flag_cells = load_sample_flags(table, selected_rows, &path, cancellation)?;
-    let check_all_row_flags = row_policy == SelectedFlagRowPolicy::AllSelectedRows;
+    let check_all_row_flags = matches!(
+        row_policy,
+        SelectedFlagRowPolicy::AllSelectedRows | SelectedFlagRowPolicy::FullySelectedRows
+    );
     let preloaded_flag_rows = if check_all_row_flags {
         let row_flags = load_bool_cells(table, selected_rows, FLAG_ROW_COLUMN, &path)?;
         Some(

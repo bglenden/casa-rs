@@ -80,6 +80,20 @@ pub(super) fn reference_lock_path(path: &Path) -> Result<PathBuf, TableError> {
     reference_chain(path.to_path_buf(), ReferenceRoot::LockPath).map(|(root, _)| root)
 }
 
+/// Resolve the lock directory and whether the pre-lock probe already observed
+/// a direct plain table (so `open_automatic_parts` can defer to the locked
+/// descriptor check).
+pub(super) fn reference_lock_target(path: &Path) -> Result<(PathBuf, bool), TableError> {
+    let control = path.join(TABLE_CONTROL_FILE);
+    if control.is_file()
+        && let Ok(crate::storage::table_control::TableLink::Plain) =
+            crate::storage::table_control::read_table_link(&control)
+    {
+        return Ok((path.to_path_buf(), true));
+    }
+    reference_lock_path(path).map(|root| (root, false))
+}
+
 fn base_name<'a>(chain: &'a [RefTableDatContents], mut name: &'a str) -> &'a str {
     for view in chain {
         name = view.parent_column(name);

@@ -6,41 +6,6 @@ use std::fs;
 use super::*;
 use crate::storage::table_control::DataManagerEntry;
 
-pub(in crate::storage) fn stage_int32_replacement(
-    original: &Path,
-    staged: &Path,
-    manager: &DataManagerEntry,
-    columns: &[ColumnDescContents],
-    replacements: &BTreeMap<String, Vec<Option<Value>>>,
-    rows: u64,
-) -> Result<bool, StorageError> {
-    let mut selected = Vec::new();
-    for (index, column) in columns.iter().enumerate() {
-        let Some(values) = replacements.get(&column.col_name) else {
-            continue;
-        };
-        if column.data_type != CasacoreDataType::TpInt {
-            return Ok(false);
-        }
-        let Some(values) = values
-            .iter()
-            .map(|value| match value {
-                Some(Value::Scalar(ScalarValue::Int32(value))) => Some(*value),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Ok(false);
-        };
-        selected.push((index, values));
-    }
-    let selected = selected
-        .iter()
-        .map(|(column, values)| (*column, values.as_slice()))
-        .collect::<Vec<_>>();
-    replace_int32_columns(original, staged, manager, &selected, rows)
-}
-
 pub(in crate::storage) fn replace_int32_columns(
     original: &Path,
     target: &Path,

@@ -252,6 +252,14 @@ pub(crate) fn invalidate_shared_tile_cache_for_table(table_path: &Path) {
 
 /// A new handle reads current tile bytes without advancing the native write generation.
 pub(crate) fn evict_shared_tile_cache_for_table(table_path: &Path) {
+    {
+        let cache = SHARED_TILE_CACHE
+            .lock()
+            .expect("shared tile cache lock poisoned");
+        if cache.manager_ids.is_empty() {
+            return;
+        }
+    }
     let table_path = tile_cache_table_path(table_path);
     let mut cache = SHARED_TILE_CACHE
         .lock()
@@ -265,6 +273,14 @@ pub(crate) fn evict_shared_tile_cache_for_table(table_path: &Path) {
 /// Retire a single manager's generation so a reader already decoding an
 /// old tile cannot publish it under the key used by a fresh reader.
 pub(crate) fn invalidate_shared_tile_cache_for_manager(table_path: &Path, sequence: u32) {
+    {
+        let cache = SHARED_TILE_CACHE
+            .lock()
+            .expect("shared tile cache lock poisoned");
+        if cache.manager_ids.is_empty() {
+            return;
+        }
+    }
     let table_path = tile_cache_table_path(table_path);
     let mut cache = SHARED_TILE_CACHE
         .lock()

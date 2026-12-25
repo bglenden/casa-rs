@@ -8,11 +8,15 @@ use super::lock_file::path_key;
 #[cfg(unix)]
 use super::{DelegatedTableWrite, LockFile, LockOptions, LockOutcome, LockType, SyncData};
 use crate::TableError;
+#[cfg(not(unix))]
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(unix)]
 use std::sync::{
     Arc, Mutex, Weak,
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicU32, AtomicU64, Ordering},
 };
+
+static NEXT_WRITE_LOCK_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Casacore's in-use marker for an open table that acquires access locks
 /// separately for its I/O.
@@ -244,6 +248,8 @@ impl TableUseLock {
 /// table opened with `TableLock::UserLocking`.
 pub struct TableWriteLock {
     path: PathBuf,
+    lock_id: u64,
+    write_epoch: u64,
     #[cfg(unix)]
     directory_key: (u64, u64),
     #[cfg(unix)]
@@ -261,6 +267,8 @@ pub struct TableWriteLock {
 struct WritePublication {
     /// A descriptor baseline for the current unpublished write period.
     descriptor_before_write: Option<Vec<u8>>,
+    /// Parsed shape of `descriptor_before_write`, when known.
+    cached_shape: Mutex<Option<PersistedShape>>,
     observer: Mutex<PublicationObserver>,
 }
 
@@ -279,6 +287,8 @@ pub(crate) struct WriteSyncCheckpoint {
     sync: Option<SyncData>,
     #[cfg(unix)]
     descriptor_before_write: Option<Vec<u8>>,
+    #[cfg(unix)]
+    cached_shape: Option<PersistedShape>,
 }
 
 impl TableWriteLock {
@@ -544,14 +554,18 @@ impl TableWriteLock {
             }
             let descriptor_before_write =
                 std::fs::read(path.join(crate::storage::TABLE_CONTROL_FILE)).ok();
+            let lock_id = NEXT_WRITE_LOCK_ID.fetch_add(1, Ordering::Relaxed);
             Ok(Self {
                 path,
+                lock_id,
+                write_epoch: 0,
                 directory_key,
                 lock_file: Some(lock_file),
                 reservations,
                 written: false,
                 publication: Box::new(WritePublication {
                     descriptor_before_write,
+                    cached_shape: Mutex::new(None),
                     observer: Mutex::default(),
                 }),
             })
@@ -559,11 +573,22 @@ impl TableWriteLock {
         #[cfg(not(unix))]
         {
             let _ = (nattempts, refuse_stale);
+            let lock_id = NEXT_WRITE_LOCK_ID.fetch_add(1, Ordering::Relaxed);
             Ok(Self {
                 path,
+                lock_id,
+                write_epoch: 0,
                 written: false,
             })
         }
+    }
+
+    pub(crate) fn lock_id(&self) -> u64 {
+        self.lock_id
+    }
+
+    pub(crate) fn write_epoch(&self) -> u64 {
+        self.write_epoch
     }
 
     /// The locked table directory.
@@ -599,14 +624,48 @@ impl TableWriteLock {
     /// or a related table cannot obtain its data lock.
     pub fn open_table(&self, options: crate::TableOptions) -> Result<crate::Table, TableError> {
         #[cfg(unix)]
-        self.sync_file()?;
-        if self.matches_table_path(options.path()) {
-            return crate::Table::open_without_lock(options);
+        {
+            let lock_file = self.sync_file()?;
+            let is_guarded = options.path() == self.path || self.matches_table_path(options.path());
+            if is_guarded {
+                let row_hint = lock_file
+                    .read_sync_data()
+                    .map_err(|error| self.sync_error(error))?
+                    .map_or(0, |sync| sync.nrrow);
+                let mut table = crate::Table::open_with_sync_row_hint(options, Some(row_hint))?;
+                if !self.written {
+                    table.stamp_write_lock(self.lock_id, self.write_epoch);
+                    if let Some((rows, columns, data_managers)) =
+                        table.retained_plain_descriptor_shape()
+                    {
+                        let shape = PersistedShape {
+                            rows,
+                            columns,
+                            data_managers,
+                        };
+                        let mut cached = self
+                            .publication
+                            .cached_shape
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        *cached = Some(shape);
+                    }
+                }
+                return Ok(table);
+            }
+            crate::Table::open_automatic(options, self.reservations.as_deref())
         }
-        #[cfg(unix)]
-        return crate::Table::open_automatic(options, self.reservations.as_deref());
         #[cfg(not(unix))]
-        crate::Table::open(options)
+        {
+            if self.matches_table_path(options.path()) {
+                let mut table = crate::Table::open_without_lock(options)?;
+                if !self.written {
+                    table.stamp_write_lock(self.lock_id, self.write_epoch);
+                }
+                return Ok(table);
+            }
+            crate::Table::open(options)
+        }
     }
 
     /// Follow a directory rename while retaining this table's write lock.
@@ -666,6 +725,7 @@ impl TableWriteLock {
     /// reached is left unrecorded and publishes nothing.
     pub fn record_write(&mut self) {
         self.written = true;
+        self.write_epoch = self.write_epoch.wrapping_add(1);
     }
 
     #[cfg(unix)]
@@ -707,6 +767,12 @@ impl TableWriteLock {
             #[cfg(unix)]
             descriptor_before_write: self.publication.descriptor_before_write.clone(),
             #[cfg(unix)]
+            cached_shape: *self
+                .publication
+                .cached_shape
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            #[cfg(unix)]
             sync: self
                 .sync_file()?
                 .read_sync_data()
@@ -721,15 +787,25 @@ impl TableWriteLock {
         #[cfg(unix)]
         {
             let lock = self.sync_file()?;
-            let sync = publish_persisted_write(
+            let cached_shape = *self
+                .publication
+                .cached_shape
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (sync, now_bytes, shape) = publish_persisted_write_with_cache(
                 lock,
                 &self.path,
                 self.publication.descriptor_before_write.as_deref(),
+                cached_shape,
             )
             .map_err(|error| self.sync_error(error))?;
             self.update_observer(sync.modify_counter);
-            self.publication.descriptor_before_write =
-                std::fs::read(self.path.join(crate::storage::TABLE_CONTROL_FILE)).ok();
+            self.publication.descriptor_before_write = Some(now_bytes);
+            *self
+                .publication
+                .cached_shape
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(shape);
         }
         self.written = false;
         Ok(())
@@ -752,10 +828,16 @@ impl TableWriteLock {
                 self.update_observer(previous.sync.as_ref().map_or(0, |sync| sync.modify_counter));
             }
             self.publication.descriptor_before_write = previous.descriptor_before_write;
+            *self
+                .publication
+                .cached_shape
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = previous.cached_shape;
         }
         #[cfg(not(unix))]
         let _ = attempted_sync;
         self.written = previous.written;
+        self.write_epoch = self.write_epoch.wrapping_add(1);
         Ok(())
     }
 
@@ -805,12 +887,18 @@ impl TableWriteLock {
             };
             let published = if self.written {
                 if matches_table_identity(&self.path, self.directory_key, &lock_file) {
-                    publish_persisted_write(
+                    let cached_shape = *self
+                        .publication
+                        .cached_shape
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    publish_persisted_write_with_cache(
                         &lock_file,
                         &self.path,
                         self.publication.descriptor_before_write.as_deref(),
+                        cached_shape,
                     )
-                    .map(|sync| self.update_observer(sync.modify_counter))
+                    .map(|(sync, _, _)| self.update_observer(sync.modify_counter))
                 } else {
                     Err(std::io::Error::other(
                         "table directory or lock was replaced",
@@ -837,6 +925,7 @@ fn matches_table_identity(path: &Path, directory_key: (u64, u64), lock: &LockFil
 /// The shape of a table as persisted in its `table.dat`, which the sync data
 /// published for it must describe.
 #[cfg(unix)]
+#[derive(Clone, Copy)]
 struct PersistedShape {
     rows: u64,
     columns: u32,
@@ -846,25 +935,50 @@ struct PersistedShape {
 #[cfg(unix)]
 impl PersistedShape {
     fn read(table_dir: &Path) -> std::io::Result<Self> {
-        let contents = crate::storage::table_control::read_table_dat(&table_dir.join("table.dat"))
-            .map_err(|error| {
-                std::io::Error::other(format!(
-                    "read the persisted table {} to publish its write: {error}",
-                    table_dir.display()
-                ))
-            })?;
+        let bytes = std::fs::read(table_dir.join(crate::storage::TABLE_CONTROL_FILE))?;
+        Self::from_bytes(table_dir, &bytes)
+    }
+
+    fn from_bytes(table_dir: &Path, bytes: &[u8]) -> std::io::Result<Self> {
+        let (rows, columns, data_managers) =
+            crate::storage::table_control::read_plain_table_shape_from_bytes(bytes).map_err(
+                |error| {
+                    std::io::Error::other(format!(
+                        "read the persisted table {} to publish its write: {error}",
+                        table_dir.display()
+                    ))
+                },
+            )?;
         Ok(Self {
-            rows: contents.nrrow,
-            columns: contents.table_desc.columns.len() as u32,
-            data_managers: contents.column_set.data_managers.len(),
+            rows,
+            columns,
+            data_managers,
         })
     }
 }
 
-/// Whether `table_dir`'s `table.dat` still holds `before`, byte for byte.
 #[cfg(unix)]
-fn table_dat_unchanged(table_dir: &Path, before: &[u8]) -> bool {
-    std::fs::read(table_dir.join(crate::storage::TABLE_CONTROL_FILE)).is_ok_and(|now| now == before)
+fn publish_persisted_write_with_cache(
+    lock_file: &LockFile,
+    table_dir: &Path,
+    table_dat_before: Option<&[u8]>,
+    cached_shape: Option<PersistedShape>,
+) -> std::io::Result<(SyncData, Vec<u8>, PersistedShape)> {
+    let now_bytes = std::fs::read(table_dir.join(crate::storage::TABLE_CONTROL_FILE))?;
+    let unchanged = table_dat_before.is_some_and(|before| before == now_bytes.as_slice());
+    let shape = match cached_shape {
+        Some(shape) if unchanged => shape,
+        _ => PersistedShape::from_bytes(table_dir, &now_bytes)?,
+    };
+    let published = lock_file.read_sync_data()?;
+    let rows = match &published {
+        Some(published) if unchanged => published.nrrow,
+        _ => shape.rows,
+    };
+    let mut sync = published.unwrap_or_else(SyncData::new);
+    sync.record_write(rows, shape.columns, true, &vec![true; shape.data_managers]);
+    lock_file.write_sync_data(&sync)?;
+    Ok((sync, now_bytes, shape))
 }
 
 /// Publish a write to the table at `table_dir` in its lock file's sync data,
@@ -890,20 +1004,8 @@ pub(crate) fn publish_persisted_write(
     table_dir: &Path,
     table_dat_before: Option<&[u8]>,
 ) -> std::io::Result<SyncData> {
-    let shape = PersistedShape::read(table_dir)?;
-    let published = lock_file.read_sync_data()?;
-    let rows = match &published {
-        Some(published)
-            if table_dat_before.is_some_and(|before| table_dat_unchanged(table_dir, before)) =>
-        {
-            published.nrrow
-        }
-        _ => shape.rows,
-    };
-    let mut sync = published.unwrap_or_else(SyncData::new);
-    sync.record_write(rows, shape.columns, true, &vec![true; shape.data_managers]);
-    lock_file.write_sync_data(&sync)?;
-    Ok(sync)
+    publish_persisted_write_with_cache(lock_file, table_dir, table_dat_before, None)
+        .map(|(sync, _, _)| sync)
 }
 
 /// Brings the row count the lock file's sync data publishes to the rows

@@ -289,7 +289,9 @@ pub(crate) use decode_records::read_table_dat_dispatch;
 pub use decode_records::read_table_record_file;
 pub(crate) use decode_records::write_record;
 use decode_records::*;
-pub(crate) use decode_records::{TableLink, read_table_link};
+pub(crate) use decode_records::{
+    TableLink, read_plain_table_keywords, read_plain_table_shape_from_bytes, read_table_link,
+};
 pub(crate) use decode_records::{read_ref_table_file, read_selected_ref_rows};
 pub(crate) use encode_records::deserialize_record_from_uchar;
 pub(crate) use encode_records::serialize_record_to_uchar;

@@ -133,6 +133,135 @@ fn tfcrop_and_rflag_unflag_clear_flag_row_even_when_all_flagged() {
 }
 
 #[test]
+fn tfcrop_unflag_clears_partial_preserves_full_and_unsets_flag_row() {
+    let dir = tempdir().expect("tempdir");
+    let ms_path = create_msexplore_fixture_ms(dir.path());
+
+    // Flag all channels on scan 1 via manual (fully flagged, FLAG_ROW=true),
+    // and only channel 0 on scan 2 (partially flagged, FLAG_ROW=false).
+    flagdata_path(
+        &ms_path,
+        &FlagDataRequest {
+            mode: FlagDataMode::Manual,
+            selection: MsSelection::new().scan(&[1]),
+            flagbackup: false,
+            ..FlagDataRequest::default()
+        },
+    )
+    .expect("manual flag scan 1");
+    flagdata_path(
+        &ms_path,
+        &FlagDataRequest {
+            mode: FlagDataMode::Manual,
+            selection: MsSelection::new().scan(&[2]),
+            spw: Some("0:0".to_owned()),
+            flagbackup: false,
+            ..FlagDataRequest::default()
+        },
+    )
+    .expect("partial flag scan 2");
+
+    flagdata_path(
+        &ms_path,
+        &FlagDataRequest {
+            mode: FlagDataMode::Tfcrop,
+            action: FlagDataAction::Unflag,
+            flagbackup: false,
+            casa_row_selection: true,
+            extendflags: false,
+            ..FlagDataRequest::default()
+        },
+    )
+    .expect("tfcrop unflag");
+
+    let ms = MeasurementSet::open(&ms_path).expect("reopen MS");
+    let scans = ms
+        .main_table()
+        .column_accessor("SCAN_NUMBER")
+        .unwrap()
+        .scalar_cells_owned()
+        .unwrap();
+    let flag_rows = ms
+        .main_table()
+        .column_accessor("FLAG_ROW")
+        .unwrap()
+        .scalar_cells_owned()
+        .unwrap();
+    let flag_col = ms.main_table().column_accessor("FLAG").unwrap();
+    for (row, (scan, flag_row)) in scans.into_iter().zip(flag_rows).enumerate() {
+        assert_eq!(
+            flag_row,
+            Some(ScalarValue::Bool(false)),
+            "row {row} FLAG_ROW"
+        );
+        let ArrayValue::Bool(arr) = flag_col.array_cell(row).unwrap() else {
+            panic!("FLAG must be Bool array");
+        };
+        if scan == Some(ScalarValue::Int32(1)) {
+            assert!(
+                arr.iter().all(|&f| f),
+                "fully flagged scan 1 row {row} must stay flagged under tfcrop unflag"
+            );
+        } else {
+            assert!(
+                !arr.iter().any(|&f| f),
+                "partially/unflagged row {row} must be unflagged under tfcrop unflag"
+            );
+        }
+    }
+}
+
+#[test]
+fn spw_whole_channel_manual_flag_and_unflag_roundtrip() {
+    let dir = tempdir().expect("tempdir");
+    let ms_path = create_msexplore_fixture_ms(dir.path());
+
+    let flagged = flagdata_path(
+        &ms_path,
+        &FlagDataRequest {
+            mode: FlagDataMode::Manual,
+            spw: Some("0".to_owned()),
+            selection: MsSelection::new().spw(&[0]),
+            flagbackup: false,
+            casa_row_selection: true,
+            ..FlagDataRequest::default()
+        },
+    )
+    .expect("spw='0' manual flag");
+    assert!(flagged.changed_samples > 0);
+    assert_eq!(flagged.flagged_samples, flagged.total_samples);
+
+    let unflagged = flagdata_path(
+        &ms_path,
+        &FlagDataRequest {
+            mode: FlagDataMode::Manual,
+            action: FlagDataAction::Unflag,
+            spw: Some("0".to_owned()),
+            selection: MsSelection::new().spw(&[0]),
+            flagbackup: false,
+            casa_row_selection: true,
+            ..FlagDataRequest::default()
+        },
+    )
+    .expect("spw='0' manual unflag");
+    assert_eq!(unflagged.flagged_samples, 0);
+    assert_eq!(unflagged.changed_samples, flagged.changed_samples);
+
+    let ms = MeasurementSet::open(&ms_path).expect("reopen MS");
+    let flag_rows = ms
+        .main_table()
+        .column_accessor("FLAG_ROW")
+        .unwrap()
+        .scalar_cells_owned()
+        .unwrap();
+    assert!(
+        flag_rows
+            .into_iter()
+            .all(|v| v == Some(ScalarValue::Bool(false)))
+    );
+}
+
+#[test]
 fn flagcmd_list_apply_unapply_clear_roundtrip() {
     let dir = tempdir().expect("tempdir");
     let ms_path = create_msexplore_fixture_ms(dir.path());
