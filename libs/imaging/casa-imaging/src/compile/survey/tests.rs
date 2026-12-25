@@ -428,18 +428,28 @@ fn surveyed(
 /// rows the MeasurementSet holds (Astra's review of #1013).
 #[test]
 fn an_msv4_survey_counts_its_acquisitions_not_its_padding() {
-    check_grid(true, false);
+    check_grid(true, false, 2);
 }
 
 /// A single finite weight outside the first physical block still counts.
 /// Check both the shortcut and its fallback on the same time/baseline grid.
 #[test]
 fn an_msv4_survey_only_skips_later_weight_blocks_on_a_proven_dense_grid() {
-    check_grid(false, false);
-    check_grid(false, true);
+    check_grid(false, false, 2);
+    check_grid(false, true, 2);
 }
 
-fn check_grid(remove_row: bool, late_weight: bool) {
+/// Full-width MSv4 weight chunks (natural channel width == full spectrum)
+/// probe one channel first on dense grids and fall back to all channels when
+/// padding or a late finite weight requires the full spectrum (#2790).
+#[test]
+fn a_full_width_msv4_survey_probes_one_channel_and_falls_back_when_needed() {
+    check_grid(false, false, 0);
+    check_grid(true, false, 0);
+    check_grid(false, true, 0);
+}
+
+fn check_grid(remove_row: bool, late_weight: bool, chunk_channels: u64) {
     use casa_ms::observation_io::Msv4Observation;
     use casa_mstransform::convert::{ConversionOptions, LossKind, PaddingRows, to_msv4};
     let root = tempfile::tempdir().expect("a temporary directory");
@@ -494,7 +504,7 @@ fn check_grid(remove_row: bool, late_weight: bool) {
             accept: vec![LossKind::Sigma, LossKind::Tables, LossKind::Columns],
             batch_bytes: 1 << 20,
             workers: 1,
-            chunks: [5, 0, 2, 0],
+            chunks: [5, 0, chunk_channels, 0],
             codec: casa_ms::observation_io::Msv4Codec::BloscLz4,
             padding: PaddingRows::Flagged,
             creator: "survey law".into(),

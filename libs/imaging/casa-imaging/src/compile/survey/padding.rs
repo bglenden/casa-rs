@@ -25,9 +25,16 @@ pub(super) fn bind<'a>(
     if roles.weights && !roles.flags && !roles.uvw {
         let estimate = observation.estimate(request)?;
         let width = estimate.partitions[0].natural_blocks.channels;
-        if width > 0 && width < request.channels.len() {
+        let probe_width = if width > 0 && width < request.channels.len() {
+            width
+        } else if request.channels.len() > 1 {
+            1
+        } else {
+            0
+        };
+        if probe_width > 0 {
             let mut probe = request.clone();
-            probe.channels.end = probe.channels.start + width;
+            probe.channels.end = probe.channels.start + probe_width;
             if all_acquired(observation, &probe, buffers, executor)? {
                 probe.roles.weights = false;
                 probe.channels.end = probe.channels.start + 1;

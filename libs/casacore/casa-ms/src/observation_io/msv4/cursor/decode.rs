@@ -15,6 +15,7 @@ use super::super::metadata::{invalid, storage};
 use super::super::read_store::ReadStore;
 #[cfg(unix)]
 use super::super::store::ReplacingStore;
+use super::stream_decode::{DecodeScratch, ScratchPool, try_stream_decode_chunk};
 use super::{Extent, subset};
 
 /// Backing Zarr array handle decoded by a scheduled slab job.
@@ -90,11 +91,13 @@ pub(super) fn run_decode_jobs(
 ) -> Result<(), ObservationError> {
     let concurrency = executor.map_or(1, ReadExecutor::concurrency);
     if jobs.len() <= 1 || concurrency <= 1 {
+        let mut scratch = DecodeScratch::new();
         for job in jobs {
-            decode_single_time_slab(job, options)?;
+            decode_single_time_slab(job, options, &mut scratch)?;
         }
         return Ok(());
     }
+    let pool = ScratchPool::new(concurrency);
     let slots: Vec<Mutex<Option<ChunkSliceJob<'_>>>> =
         jobs.into_iter().map(|job| Mutex::new(Some(job))).collect();
     executor
@@ -105,7 +108,8 @@ pub(super) fn run_decode_jobs(
                 .expect("decode slot lock")
                 .take()
                 .expect("each decode slot runs once");
-            decode_single_time_slab(job, options)
+            let mut scratch = pool.checkout();
+            decode_single_time_slab(job, options, &mut scratch)
         })
 }
 
@@ -209,24 +213,29 @@ fn validate_array_metadata<S: ?Sized>(
 fn decode_single_time_slab(
     job: ChunkSliceJob<'_>,
     options: &CodecOptions,
+    scratch: &mut DecodeScratch,
 ) -> Result<(), ObservationError> {
     match job.array {
         DecodeArray::Read(inner) => decode_single_time_slab_inner(
             inner,
+            |key| inner.storage().open_object(key),
             job.data_type,
             job.element_bytes,
             &job.subset,
             job.destination,
             options,
+            scratch,
         ),
         #[cfg(unix)]
         DecodeArray::Held(inner) => decode_single_time_slab_inner(
             inner,
+            |key| inner.storage().open_object(key).map_err(storage),
             job.data_type,
             job.element_bytes,
             &job.subset,
             job.destination,
             options,
+            scratch,
         ),
     }
 }
@@ -272,13 +281,18 @@ fn decode_into_direct<S: ReadableStorageTraits + ?Sized + 'static>(
         .map_err(storage)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn decode_single_time_slab_inner<S: ReadableStorageTraits + ?Sized + 'static>(
     array: &Array<S>,
+    open_object: impl Fn(
+        &zarrs::storage::StoreKey,
+    ) -> Result<Option<(std::fs::File, u64)>, ObservationError>,
     data_type: &str,
     element_bytes: usize,
     job_subset: &ArraySubset,
     destination: &mut [u8],
     options: &CodecOptions,
+    scratch: &mut DecodeScratch,
 ) -> Result<(), ObservationError> {
     validate_array_metadata(
         array,
@@ -294,45 +308,79 @@ fn decode_single_time_slab_inner<S: ReadableStorageTraits + ?Sized + 'static>(
         .chunks_in_array_subset(job_subset)
         .map_err(storage)?
         .ok_or_else(|| invalid("the chunk grid cannot be indexed"))?;
+    let dst_shape = usize_vec(job_subset.shape());
     if chunks.num_elements_usize() == 1 {
         let chunk_indices = chunks.start();
         let chunk_subset = array.chunk_subset(chunk_indices).map_err(storage)?;
-        let phys_shape: Vec<u64> = array
-            .chunk_shape(chunk_indices)
-            .map_err(storage)?
-            .iter()
-            .map(|d| d.get())
-            .collect();
+        let phys_shape_usize = array.chunk_shape_usize(chunk_indices).map_err(storage)?;
         let overlap = chunk_subset.overlap(job_subset).map_err(storage)?;
         let rel = overlap.relative_to(chunk_subset.start()).map_err(storage)?;
-        if is_single_contiguous_range(rel.start(), rel.shape(), &phys_shape) {
+        let dst_origin = overlap.relative_to(job_subset.start()).map_err(storage)?;
+        let rel_start = usize_vec(rel.start());
+        let copy_shape = usize_vec(rel.shape());
+        let dst_off = usize_vec(dst_origin.start());
+        if try_stream_decode_chunk(
+            array,
+            &open_object,
+            chunk_indices,
+            &phys_shape_usize,
+            &rel_start,
+            &copy_shape,
+            destination,
+            &dst_shape,
+            &dst_off,
+            element_bytes,
+            scratch,
+        )? {
+            return Ok(());
+        }
+        let phys_shape_u64: Vec<u64> = phys_shape_usize.iter().map(|&d| d as u64).collect();
+        if is_single_contiguous_range(rel.start(), rel.shape(), &phys_shape_u64) {
             return decode_into_direct(array, job_subset, element_bytes, destination, options);
         }
+        return decode_chunk_into_slice_zarrs(
+            array,
+            chunk_indices,
+            &phys_shape_usize,
+            &rel,
+            &copy_shape,
+            destination,
+            &dst_shape,
+            &dst_off,
+            element_bytes,
+            options,
+        );
     }
 
-    let dst_shape = usize_vec(job_subset.shape());
     for chunk_indices in &chunks.indices() {
         decode_chunk_into_slice(
             array,
+            &open_object,
             &chunk_indices,
             job_subset,
             element_bytes,
             destination,
             &dst_shape,
             options,
+            scratch,
         )?;
     }
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn decode_chunk_into_slice<S: ReadableStorageTraits + ?Sized + 'static>(
     array: &Array<S>,
+    open_object: impl Fn(
+        &zarrs::storage::StoreKey,
+    ) -> Result<Option<(std::fs::File, u64)>, ObservationError>,
     chunk_indices: &[u64],
     job_subset: &ArraySubset,
     element_bytes: usize,
     destination: &mut [u8],
     dst_shape: &[usize],
     options: &CodecOptions,
+    scratch: &mut DecodeScratch,
 ) -> Result<(), ObservationError> {
     let chunk_subset = array.chunk_subset(chunk_indices).map_err(storage)?;
     let phys_shape = array.chunk_shape_usize(chunk_indices).map_err(storage)?;
@@ -342,8 +390,51 @@ fn decode_chunk_into_slice<S: ReadableStorageTraits + ?Sized + 'static>(
     }
     let rel = overlap.relative_to(chunk_subset.start()).map_err(storage)?;
     let dst_origin = overlap.relative_to(job_subset.start()).map_err(storage)?;
+    let rel_start = usize_vec(rel.start());
     let copy_shape = usize_vec(rel.shape());
     let dst_off = usize_vec(dst_origin.start());
+    if try_stream_decode_chunk(
+        array,
+        open_object,
+        chunk_indices,
+        &phys_shape,
+        &rel_start,
+        &copy_shape,
+        destination,
+        dst_shape,
+        &dst_off,
+        element_bytes,
+        scratch,
+    )? {
+        return Ok(());
+    }
+    decode_chunk_into_slice_zarrs(
+        array,
+        chunk_indices,
+        &phys_shape,
+        &rel,
+        &copy_shape,
+        destination,
+        dst_shape,
+        &dst_off,
+        element_bytes,
+        options,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_chunk_into_slice_zarrs<S: ReadableStorageTraits + ?Sized + 'static>(
+    array: &Array<S>,
+    chunk_indices: &[u64],
+    phys_shape: &[usize],
+    rel: &ArraySubset,
+    copy_shape: &[usize],
+    destination: &mut [u8],
+    dst_shape: &[usize],
+    dst_off: &[usize],
+    element_bytes: usize,
+    options: &CodecOptions,
+) -> Result<(), ObservationError> {
     let rt0 = rel.start()[0];
     let rt_len = rel.shape()[0];
     if rt0 == 0 && rt_len as usize == phys_shape[0] {
@@ -354,16 +445,16 @@ fn decode_chunk_into_slice<S: ReadableStorageTraits + ?Sized + 'static>(
             let raw = bytes.into_fixed().map_err(storage)?;
             let src_off = usize_vec(rel.start());
             copy_nd_slice(
-                (&raw, &phys_shape, &src_off),
-                (destination, dst_shape, &dst_off),
-                &copy_shape,
+                (&raw, phys_shape, &src_off),
+                (destination, dst_shape, dst_off),
+                copy_shape,
                 element_bytes,
             );
         } else if !array.data_type().is_optional() && array.fill_value().size() == element_bytes {
             fill_nd_slice(
                 array.fill_value().as_ne_bytes(),
-                (destination, dst_shape, &dst_off),
-                &copy_shape,
+                (destination, dst_shape, dst_off),
+                copy_shape,
             );
         } else {
             let bytes = array
@@ -372,9 +463,9 @@ fn decode_chunk_into_slice<S: ReadableStorageTraits + ?Sized + 'static>(
             let raw = bytes.into_fixed().map_err(storage)?;
             let src_off = usize_vec(rel.start());
             copy_nd_slice(
-                (&raw, &phys_shape, &src_off),
-                (destination, dst_shape, &dst_off),
-                &copy_shape,
+                (&raw, phys_shape, &src_off),
+                (destination, dst_shape, dst_off),
+                copy_shape,
                 element_bytes,
             );
         }
@@ -391,14 +482,14 @@ fn decode_chunk_into_slice<S: ReadableStorageTraits + ?Sized + 'static>(
         .retrieve_chunk_subset_opt::<ArrayBytes<'static>>(chunk_indices, &slab_subset, options)
         .map_err(storage)?;
     let raw = bytes.into_fixed().map_err(storage)?;
-    let mut src_shape = phys_shape;
+    let mut src_shape = phys_shape.to_vec();
     src_shape[0] = rt_len as usize;
     let mut src_off = usize_vec(rel.start());
     src_off[0] = 0;
     copy_nd_slice(
         (&raw, &src_shape, &src_off),
-        (destination, dst_shape, &dst_off),
-        &copy_shape,
+        (destination, dst_shape, dst_off),
+        copy_shape,
         element_bytes,
     );
     Ok(())
@@ -503,7 +594,7 @@ fn copy_outer_recursive(
     }
 }
 
-fn fill_nd_slice(
+pub(super) fn fill_nd_slice(
     elem: &[u8],
     (dst, dst_shape, dst_off): (&mut [u8], &[usize], &[usize]),
     copy_shape: &[usize],

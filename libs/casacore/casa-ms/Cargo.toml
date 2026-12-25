@@ -20,7 +20,7 @@ targets = ["x86_64-unknown-linux-gnu"]
 default = []
 slow-tests = []
 # The MSv4 (XRADIO VisibilityXds 4.0.1, local Zarr v3) adapter.
-msv4 = ["dep:zarrs", "dep:zarrs_filesystem", "dep:bytemuck", "dep:unsafe_cell_slice", "dep:errno"]
+msv4 = ["dep:zarrs", "dep:zarrs_filesystem", "dep:bytemuck", "dep:unsafe_cell_slice", "dep:errno", "dep:blosc-src", "dep:lz4-sys", "dep:zstd-safe"]
 
 [dependencies]
 casa-coordinates.workspace = true
@@ -46,6 +46,11 @@ tracing.workspace = true
 bytemuck = { version = "1.25", optional = true }
 unsafe_cell_slice = { version = "=0.2.2", optional = true }
 zarrs = { version = "=0.23.14", default-features = false, features = ["filesystem", "blosc", "zstd"], optional = true }
+# Direct bindings to the same C codecs zarrs already links under `msv4`,
+# used for streaming block-by-block extraction without full-chunk heap copies.
+blosc-src = { version = "0.3.8", default-features = false, optional = true }
+lz4-sys = { version = "1.11", optional = true }
+zstd-safe = { version = "7.3", default-features = false, features = ["std"], optional = true }
 # The store zarrs re-exports as `zarrs::filesystem`, pinned beside it: its
 # per-key lock registry and file handling were audited at this version (one
 # lock per key touched, never removed, so it grows with the distinct keys a

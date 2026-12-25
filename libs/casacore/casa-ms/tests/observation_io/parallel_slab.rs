@@ -318,3 +318,60 @@ fn inner_axis_chunked_array_matches_msv2_serial_and_parallel() {
     assert_eq!(parallel_counters, serial_counters);
     assert!(exec.saw_parallel.load(Ordering::Acquire));
 }
+
+#[test]
+fn streaming_codecs_partial_time_and_update_store_match_msv2() {
+    let root = tempfile::tempdir().expect("root");
+    let v2 = Msv2Observation::open(fixture(root.path(), "ms_trial.ms")).expect("v2");
+    let narrow = request(2..6, usize::MAX);
+    let full = request(0..8, usize::MAX);
+    let single_ch = request(0..1, usize::MAX);
+    let (exp_narrow, _) = read_samples_with(&v2, &narrow, None);
+    let (exp_full, _) = read_samples_with(&v2, &full, None);
+    let (exp_single, _) = read_samples_with(&v2, &single_ch, None);
+
+    for (idx, codec) in [Msv4Codec::None, Msv4Codec::BloscLz4, Msv4Codec::Zstd]
+        .into_iter()
+        .enumerate()
+    {
+        // Full-width channel chunks (8 of 8), 5-time chunks (12 times => 5, 5, 2 trailing).
+        let path = write_custom_msv4(
+            root.path(),
+            &format!("stream_{idx}.ps.zarr"),
+            &v2,
+            [5, 10, 8, 4],
+            codec,
+        );
+        let v4 = Msv4Observation::open(&path).expect("v4");
+        let exec = ScopedTestExecutor::new(4);
+
+        // Unaligned 2-time batches exercise partial-time-slab reading across chunk boundaries
+        // (both Blosc partial bstarts reads and Zstd early-stop streaming).
+        for (req, expected) in [
+            (&narrow, &exp_narrow),
+            (&full, &exp_full),
+            (&single_ch, &exp_single),
+        ] {
+            let unaligned = per_times(&v4, req.clone(), 2);
+            let (serial, _) = read_samples_with(&v4, &unaligned, None);
+            assert_eq!(&serial, expected, "serial unaligned {codec:?}");
+            let (parallel, _) = read_samples_with(&v4, &unaligned, Some(&exec));
+            assert_eq!(&parallel, expected, "parallel unaligned {codec:?}");
+        }
+
+        // Verify ReplacingStore (held open_update) matches bit-for-bit on narrow & full reads.
+        let session = casa_ms::observation_io::open_update(
+            &path,
+            &casa_ms::observation_io::OpenOptions::default(),
+            &[casa_observation::UpdateTarget::new(
+                "base",
+                casa_observation::WritableRole::Visibilities,
+            )],
+        )
+        .expect("open update");
+        let (held_narrow, _) = read_samples_with(session.observation(), &narrow, Some(&exec));
+        assert_eq!(held_narrow, exp_narrow, "held narrow {codec:?}");
+        let (held_full, _) = read_samples_with(session.observation(), &full, Some(&exec));
+        assert_eq!(held_full, exp_full, "held full {codec:?}");
+    }
+}
