@@ -13736,6 +13736,26 @@ replay (`imsize=480`, `cell='3.4arcsec'`, `weighting='briggs'`, `robust=0.5`,
   Hessian (`3C75_initial.model.tt0` NRMS `9.34e-3`, while restored `image.tt0`
   agrees to `2.00e-4`).
 
+The same mechanism accounts for the `-5.6304e-5` combined `sumwt` difference
+on the reweighted, CASA-concatenated `ABCD-W49A.ms` (`3,165,318` rows,
+`4 × 64` TOPO channels converted to LSRK, post-`statwt` median weights `102.5`
+for B, `217.9` for A, `34.2` for D, and `31.6` for C; see
+[W49A combined-image causal analysis](tutorial-parity/w49a.md#causal-decomposition-of-the-combined-image-difference-2770)):
+
+- Central density cells `(639, 639)` and `(640, 640)` receive `4,336,741` and
+  `4,336,165` visibility hits (including conjugates) and cross `2^28 = 268,435,456`
+  where the IEEE-754 `f32` ULP reaches `32.0`, comparable to D- and C-array
+  sample weights. CASA's `f32` `a_gwt_p` drifts by `+222,336` at `(639, 639)`
+  (`268,727,136` vs exact `f64` `268,504,800`, `3.114e-4` NRMS across `51,361`
+  nonzero cells), shifting `sum(gridwt^2)` by `+1.3653e-4`, Briggs `f2` by
+  `-1.3652e-4` (`8.973104e-7` vs `8.974329e-7`), and combined `sumwt` by
+  `+5.6304e-5` (`1.44404828e10` vs `1.44396698e10`).
+- Loading CASA's dumped `.gridwt` into `casa-rs` via
+  `synthesisimager.setweightdensity` eliminates the `sumwt` difference
+  bit-for-bit (`0.0` relative error) and drops dirty PSF and residual NRMS to
+  `2.670e-6` and `2.628e-6` (matching the `weighting='natural'` control at
+  `sumwt` error `0.0`, PSF `2.864e-6`, residual `2.180e-6`).
+
 `casa-rs` (`casa-imaging-operator::weighting::DensityGrid`) accumulates the
 Briggs density grid in double precision (`f64`) so density sums and derived
 Briggs weights are exact and deterministic across parallel chunk orderings
