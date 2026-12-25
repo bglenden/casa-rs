@@ -138,10 +138,11 @@ pub(super) fn run(request: &super::ExportFitsRequest) -> Result<FitsExportSummar
     validate_output_target(request)?;
 
     let imported = import_fits_for_reading(&request.imagename)?;
-    let open_path = imported.as_ref().map_or_else(
-        || request.imagename.as_path(),
-        |(_, converted)| converted.as_path(),
-    );
+    let open_path = imported
+        .as_ref()
+        .map_or(request.imagename.as_path(), |(_, converted)| {
+            converted.as_path()
+        });
     let image = AnyPagedImage::open(open_path)?;
     match &image {
         AnyPagedImage::Float32(image) => export_paged(request, image),

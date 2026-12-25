@@ -100,7 +100,7 @@ impl SplineScratch {
         let npol = output.len();
         let position = axis
             .tabular_pixel(frequency)
-            .unwrap_or_else(|| (frequency - axis.first_hz) / axis.increment_hz);
+            .unwrap_or((frequency - axis.first_hz) / axis.increment_hz);
         let right = (position.ceil() as usize).clamp(1, axis.channels as usize - 1);
         let left = right - 1;
         let left_hz = axis.centre_hz(left as u32);

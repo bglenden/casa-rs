@@ -75,8 +75,8 @@ pub(crate) struct ComponentWindow {
 
 impl ComponentWindow {
     fn frequency_hz(&self, channel: usize) -> f64 {
-        self.stored_frequencies.as_ref().map_or_else(
-            || self.first_hz + channel as f64 * self.step_hz,
+        self.stored_frequencies.as_ref().map_or(
+            self.first_hz + channel as f64 * self.step_hz,
             |frequencies| frequencies.value[channel],
         )
     }
@@ -516,8 +516,8 @@ impl ComponentPrediction {
                         squint.directions(direction, terms.beam_centre, &self.frame, beam_time)?;
                     let workspace = workspace.as_mut().expect("squint has a workspace");
                     for channel in range.clone() {
-                        let frequency = prepared.stored_frequencies.as_ref().map_or_else(
-                            || prepared.first_hz + channel as f64 * prepared.step_hz,
+                        let frequency = prepared.stored_frequencies.as_ref().map_or(
+                            prepared.first_hz + channel as f64 * prepared.step_hz,
                             |values| values.value[channel],
                         );
                         let circular = std::array::from_fn(|product| fluxes[channel * 4 + product]);
@@ -534,8 +534,8 @@ impl ComponentPrediction {
                     flux_state = Some((angle, beam_time));
                 }
                 for (local, channel) in range.clone().enumerate() {
-                    let frequency_hz = prepared.stored_frequencies.as_ref().map_or_else(
-                        || prepared.first_hz + channel as f64 * prepared.step_hz,
+                    let frequency_hz = prepared.stored_frequencies.as_ref().map_or(
+                        prepared.first_hz + channel as f64 * prepared.step_hz,
                         |frequencies| frequencies.value[channel],
                     );
                     let channel_phasor = if prepared.stored_frequencies.is_some() {

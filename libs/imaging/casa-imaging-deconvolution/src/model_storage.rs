@@ -384,6 +384,85 @@ impl ModelSamples {
     }
 }
 
+#[derive(Debug)]
+struct ResidentModelStorage;
+
+impl ModelStorageFactory for ResidentModelStorage {
+    fn create(
+        &self,
+        sample_count: usize,
+    ) -> Result<Box<dyn ModelSampleStorage>, ModelLifecycleError> {
+        Ok(Box::new(RwLock::new(
+            vec![ModelSample::invalid(); sample_count].into_boxed_slice(),
+        )))
+    }
+
+    fn resident_bytes(&self, sample_count: usize) -> u64 {
+        (sample_count * size_of::<ModelSample>()) as u64
+    }
+}
+
+impl ModelSampleStorage for RwLock<Box<[ModelSample]>> {
+    fn sample_count(&self) -> usize {
+        self.read().expect("model storage poisoned").len()
+    }
+
+    fn resident_bytes(&self) -> u64 {
+        size_of_val(&**self.read().expect("model storage poisoned")) as u64
+    }
+
+    fn read(
+        &self,
+        start: usize,
+        destination: &mut [ModelSample],
+    ) -> Result<(), ModelLifecycleError> {
+        let end = start
+            .checked_add(destination.len())
+            .ok_or(ModelLifecycleError::CellOutsideShape)?;
+        let samples = self
+            .read()
+            .map_err(|e| ModelLifecycleError::Storage(e.to_string()))?;
+        let source = samples
+            .get(start..end)
+            .ok_or(ModelLifecycleError::CellOutsideShape)?;
+        destination.copy_from_slice(source);
+        Ok(())
+    }
+
+    fn write(&mut self, start: usize, samples: &[ModelSample]) -> Result<(), ModelLifecycleError> {
+        let end = start
+            .checked_add(samples.len())
+            .ok_or(ModelLifecycleError::CellOutsideShape)?;
+        let destination = self
+            .get_mut()
+            .map_err(|e| ModelLifecycleError::Storage(e.to_string()))?
+            .get_mut(start..end)
+            .ok_or(ModelLifecycleError::CellOutsideShape)?;
+        destination.copy_from_slice(samples);
+        Ok(())
+    }
+
+    fn apply_updates(
+        &self,
+        updates: &[ModelSampleUpdate],
+        precision: NumericPrecision,
+        bound: f64,
+    ) -> Result<f64, ModelLifecycleError> {
+        let mut samples = self
+            .write()
+            .map_err(|e| ModelLifecycleError::Storage(e.to_string()))?;
+        let mut maximum: f64 = 0.0;
+        for update in updates {
+            let sample = samples
+                .get_mut(update.index)
+                .ok_or(ModelLifecycleError::CellOutsideShape)?;
+            *sample = update.apply(*sample, precision, bound)?;
+            maximum = maximum.max(sample.value().value().abs());
+        }
+        Ok(maximum)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -588,84 +667,5 @@ mod tests {
             ModelStoragePlan::pending_update_bytes(usize::MAX, usize::MAX, 1),
             None
         );
-    }
-}
-
-#[derive(Debug)]
-struct ResidentModelStorage;
-
-impl ModelStorageFactory for ResidentModelStorage {
-    fn create(
-        &self,
-        sample_count: usize,
-    ) -> Result<Box<dyn ModelSampleStorage>, ModelLifecycleError> {
-        Ok(Box::new(RwLock::new(
-            vec![ModelSample::invalid(); sample_count].into_boxed_slice(),
-        )))
-    }
-
-    fn resident_bytes(&self, sample_count: usize) -> u64 {
-        (sample_count * size_of::<ModelSample>()) as u64
-    }
-}
-
-impl ModelSampleStorage for RwLock<Box<[ModelSample]>> {
-    fn sample_count(&self) -> usize {
-        self.read().expect("model storage poisoned").len()
-    }
-
-    fn resident_bytes(&self) -> u64 {
-        size_of_val(&**self.read().expect("model storage poisoned")) as u64
-    }
-
-    fn read(
-        &self,
-        start: usize,
-        destination: &mut [ModelSample],
-    ) -> Result<(), ModelLifecycleError> {
-        let end = start
-            .checked_add(destination.len())
-            .ok_or(ModelLifecycleError::CellOutsideShape)?;
-        let samples = self
-            .read()
-            .map_err(|e| ModelLifecycleError::Storage(e.to_string()))?;
-        let source = samples
-            .get(start..end)
-            .ok_or(ModelLifecycleError::CellOutsideShape)?;
-        destination.copy_from_slice(source);
-        Ok(())
-    }
-
-    fn write(&mut self, start: usize, samples: &[ModelSample]) -> Result<(), ModelLifecycleError> {
-        let end = start
-            .checked_add(samples.len())
-            .ok_or(ModelLifecycleError::CellOutsideShape)?;
-        let destination = self
-            .get_mut()
-            .map_err(|e| ModelLifecycleError::Storage(e.to_string()))?
-            .get_mut(start..end)
-            .ok_or(ModelLifecycleError::CellOutsideShape)?;
-        destination.copy_from_slice(samples);
-        Ok(())
-    }
-
-    fn apply_updates(
-        &self,
-        updates: &[ModelSampleUpdate],
-        precision: NumericPrecision,
-        bound: f64,
-    ) -> Result<f64, ModelLifecycleError> {
-        let mut samples = self
-            .write()
-            .map_err(|e| ModelLifecycleError::Storage(e.to_string()))?;
-        let mut maximum: f64 = 0.0;
-        for update in updates {
-            let sample = samples
-                .get_mut(update.index)
-                .ok_or(ModelLifecycleError::CellOutsideShape)?;
-            *sample = update.apply(*sample, precision, bound)?;
-            maximum = maximum.max(sample.value().value().abs());
-        }
-        Ok(maximum)
     }
 }

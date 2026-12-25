@@ -425,7 +425,7 @@ fn translate_escape(
         b'f' => push_byte(out, 0x0c),
         b'v' => push_byte(out, 0x0b),
         b'0' if !ecma.get(i + 1).is_some_and(u8::is_ascii_digit) => push_byte(out, 0),
-        b'1'..=b'9' | b'0' => return Err("backreferences are not supported"),
+        b'0'..=b'9' => return Err("backreferences are not supported"),
         b'x' => {
             let value = hex_value(ecma.get(i + 1..i + 3)).ok_or("invalid \\x escape")?;
             push_byte(out, value);
