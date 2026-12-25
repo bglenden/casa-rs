@@ -42,7 +42,7 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         return format_report(fitted.parameters, fitted.formal_errors);
     }
     let root = OpenedMs::open(&path).map_err(execution)?;
-    let parts = partition_paths(&path)?
+    let parts = partition_paths(task, &path)?
         .unwrap_or_default()
         .iter()
         .map(|path| OpenedMs::open(path)?.initialize_calibrater(false, true, true))
