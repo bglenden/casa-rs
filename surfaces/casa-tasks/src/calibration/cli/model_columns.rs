@@ -30,7 +30,7 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         run_msv4(task, &path)?;
         return TaskSuccess::new(CasaValue::None, &());
     }
-    if let Some(parts) = super::multi_ms::partition_paths(&path)? {
+    if let Some(parts) = super::multi_ms::partition_paths(task, &path)? {
         let mut session = task.session().clone();
         for part in parts {
             session
