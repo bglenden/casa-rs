@@ -188,7 +188,7 @@
 <a href=#188 id=188 data-nosnippet>188</a>    }
 <a href=#189 id=189 data-nosnippet>189</a>
 <a href=#190 id=190 data-nosnippet>190</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>mean(<span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;f64&gt; {
-<a href=#191 id=191 data-nosnippet>191</a>        (<span class="self">self</span>.weight &gt; <span class="number">0.0</span>).then(|| <span class="self">self</span>.origin + <span class="self">self</span>.weighted_offset / <span class="self">self</span>.weight)
+<a href=#191 id=191 data-nosnippet>191</a>        (<span class="self">self</span>.weight &gt; <span class="number">0.0</span>).then_some(<span class="self">self</span>.origin + <span class="self">self</span>.weighted_offset / <span class="self">self</span>.weight)
 <a href=#192 id=192 data-nosnippet>192</a>    }
 <a href=#193 id=193 data-nosnippet>193</a>
 <a href=#194 id=194 data-nosnippet>194</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>merge(<span class="kw-2">&amp;mut </span><span class="self">self</span>, other: <span class="self">Self</span>) {

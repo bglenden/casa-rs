@@ -768,7 +768,7 @@
 
 <h1 id="milestone-12-tutorial-qualification-record">Milestone 1.2 Tutorial Qualification Record<a class="headerlink" href="#milestone-12-tutorial-qualification-record" title="Permanent link">&para;</a></h1>
 <p>Truth class: current descriptive
-Last reality check: 2026-12-23
+Last reality check: 2026-12-24
 Verification: just docs-check</p>
 <p><a href="comparison/">Comparison Report</a> · <a href="guides.json">Measurements JSON</a> · <a href="../../1.2/">1.2 Parity Overview</a> · <a href="../../">Tutorial Parity Index</a></p>
 <h2 id="candidate-build-identity">Candidate &amp; Build Identity<a class="headerlink" href="#candidate-build-identity" title="Permanent link">&para;</a></h2>
@@ -781,28 +781,24 @@ Verification: just docs-check</p>
 </thead>
 <tbody>
 <tr>
-<td>Release candidate commit</td>
-<td><code>356dd88cd5</code> (PR <code>#2866</code>, including all Milestone 1.2 PRs <code>#2848</code>–<code>#2866</code>)</td>
+<td>Same-host M2 sweep commit &amp; wheel</td>
+<td><code>6becb7cca6</code> (<code>casa_rs_python-1.2.0rc1-cp312-cp312-macosx_11_0_arm64.whl</code>, <code>sha256: 790c70a9…</code>, Python <code>3.12.12</code>, <code>n1fv_ = 80</code>; reusing <code>356dd88cd5</code> idle M2 runs for <code>3C129</code> and <code>3C75</code>)</td>
 </tr>
 <tr>
-<td>Unaffected Batch 1–2 standard-gridder guides commit</td>
-<td><code>db6548dd21</code> (12 guides with zero code changes between <code>db6548dd21</code> and <code>356dd88cd5</code>; recorded per guide in <a href="guides.json">guides.json</a>)</td>
+<td>Same-host M4 sweep commit</td>
+<td><code>356dd88cd5</code> (PR <code>#2866</code>, including all Milestone 1.2 PRs <code>#2848</code>–<code>#2866</code>; 12 unaffected Batch 1–2 standard-gridder guides timed on <code>db6548dd21</code>, Python <code>3.13.5</code>, <code>n1fv_ = 80</code>)</td>
 </tr>
 <tr>
 <td>Registry SHA-256 (<code>tools/tutorial-parity/registry.json</code>)</td>
 <td><code>442583ac9bd3…</code> (full digest recorded in <a href="guides.json">guides.json</a>)</td>
 </tr>
 <tr>
-<td>Primary sweep host</td>
+<td>Primary same-host comparison host (26 paired guides)</td>
+<td>macOS arm64 (<code>Apple M2 Mac mini</code>, 24 GB unified memory — matches archived CASA 6.7.6-14 &amp; <code>casa-rs</code> 1.1 host)</td>
+</tr>
+<tr>
+<td>Apple M4 host (8 M4 CASA oracles + 27-guide M4 sweep)</td>
 <td>macOS 27.2.1 arm64 (<code>Apple M4</code>, 10 cores <code>4P+6E</code>, 32 GB unified memory)</td>
-</tr>
-<tr>
-<td>Secondary constrained-RAM validation host</td>
-<td>macOS arm64 (<code>Apple M2 Mac mini</code>, 24 GB unified memory — <code>3C75</code> <code>m2_11</code> and <code>3C129</code> <code>m2_12b</code>)</td>
-</tr>
-<tr>
-<td>Native Python &amp; FFTW SIMD build</td>
-<td>Python <code>3.13.5</code>, release <code>casars-python</code> wheel linked against NEON SIMD FFTW (<code>nm _core.cpython-313-darwin.so \| grep -c n1fv_ == 80</code>)</td>
 </tr>
 <tr>
 <td>Reference oracle</td>
@@ -810,7 +806,7 @@ Verification: just docs-check</p>
 </tr>
 <tr>
 <td>Execution mode</td>
-<td>100% serial (one guide at a time), APFS-cloned inputs, standard headless release mode (<code>CASA_RS_TUTORIAL_PLOTS</code> unset, matching <code>tools/tutorial-parity/run_tutorial_parity.py</code>)</td>
+<td>100% serial (one guide at a time, zero contention), APFS-cloned inputs, standard headless release mode (<code>CASA_RS_TUTORIAL_PLOTS</code> unset, matching <code>tools/tutorial-parity/run_tutorial_parity.py</code>)</td>
 </tr>
 <tr>
 <td>Offline VLA antenna positions</td>
@@ -822,17 +818,15 @@ Verification: just docs-check</p>
 <ul>
 <li><strong>Guide #27 unblocked (<code>#2841</code>, <code>#2861</code>):</strong> Full 9-EB <code>alma_m100_band3_singledish</code> execution (<code>importasdm</code> timestamp precision fix matching CASA's <code>(time_ns / 86_400e9) * 86_400.0</code>, <code>sdcal</code>/<code>sdbaseline</code>/<code>tsdimaging</code> optimizations), reducing cube NRMS from <code>2.15e-3</code> to <code>1.03e-5..2.00e-5</code> (<code>0</code> mask diffs, <code>10/10</code> MSs, <code>19/19</code> caltables, <code>7/7</code> PNGs; <a href="../../alma-m100-singledish/">alma-m100-singledish.md</a>).</li>
 <li><strong>Zero-atomic Metal <code>bin_tile</code> kernels (<code>#2837</code>, <code>#2863</code>) &amp; deterministic <code>svd_hi</code> (<code>#2862</code>):</strong> Active across <code>vla_3c75_polarization</code> (<code>6</code> <code>bin_tile=true</code> dispatches on <code>#39</code>, <code>#54</code>, <code>#60</code>; <code>844.57 s</code> on M4 and <code>1,562.73 s</code> on 24 GB M2, <code>sw=0</code>, <code>0.0</code> <code>summary.json</code> diff).</li>
-<li><strong>Improved W-stacking (<code>wgridder</code>) widefield engine (<code>#2838</code>, <code>#2864</code>, <code>#2866</code>):</strong> Active on <code>vla_3c129_pband_continuum</code> (<code>#44 217.32 s</code>, <code>#48 204.80 s</code>, <code>749.65 s</code> total on M4 = <code>40.43×</code> vs CASA; <code>1,764.36 s</code> on 24 GB M2 with fused single-traversal <code>StreamingChunks + savemodel</code>, <code>sw=0</code>, <code>spills=0</code>). <code>WSTACK_MIN_FRESNEL_TURNS = 4.0</code> (<code>#2866</code>) preserves <code>WPlanes</code> parity on moderate widefield grids (<code>vla_g55_imaging</code> improved to <code>100/121</code> passing images!).</li>
+<li><strong>Improved W-stacking (<code>wgridder</code>) widefield engine (<code>#2838</code>, <code>#2864</code>, <code>#2866</code>):</strong> Active on <code>vla_3c129_pband_continuum</code> (<code>1,764.36 s</code> on 24 GB M2 = <code>8.41×</code> vs 1.1 / <code>17.18×</code> vs CASA, fused single-traversal <code>StreamingChunks + savemodel</code>, <code>sw=0</code>, <code>spills=0</code>; <code>749.65 s</code> on M4 with <code>#44 217.32 s</code>, <code>#48 204.80 s</code>). <code>WSTACK_MIN_FRESNEL_TURNS = 4.0</code> (<code>#2866</code>) preserves <code>WPlanes</code> parity on moderate widefield grids (<code>vla_g55_imaging</code> improved to <code>100/121</code> passing images).</li>
 <li><strong>Exact Parseval mosaic CF support bound (<code>#2865</code>):</strong> Caught during this release sweep on preserved Phase-1.1 CASA oracles (<code>alma_iras16293_band9_imaging</code> and <code>alma_antennae_band7_imaging</code>), replacing M14's lossy <code>1e-3</code> mosaic CF trim with an exact <code>1e-6</code> Parseval/L1 spillover bound while keeping zero-loss Lanczos-3 border trimming.</li>
 <li><strong>MT-MFS residual refresh (<code>#2858</code>) &amp; offline VLA antpos (<code>#2855</code>) &amp; consolidated replay harness (<code>#2860</code>):</strong> Improved <code>vla_g55_imaging</code> (<code>93/121 → 100/121</code>) and <code>vla_irc10216_spectral_line</code> (<code>15/45 → 25/45</code>), enabled fully offline VLA runs, and unified replay tooling.</li>
 </ul>
 <h2 id="qualification-summary">Qualification Summary<a class="headerlink" href="#qualification-summary" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>27/27 executable CASA Guides passed</strong> (<code>rc=0</code>, <code>0</code> task gaps, <code>0</code> PlotMS errors, <code>0</code> swaps, <code>282/282</code> non-blank native PNGs): <strong>9 <code>Pass</code>, 9 <code>CASA bug</code>, 9 <code>Accepted diff</code>, 0 <code>Deferred</code>, 0 <code>Fail</code></strong>.</li>
-<li><strong>All 27 paired guides aggregate runtime:</strong> CASA 6.7.6-14 <strong><code>79,519.55 s</code></strong> (<code>22.09 h</code>) vs <code>casa-rs</code> 1.2 <strong><code>3,584.41 s</code></strong> (<code>59m 44s</code>) — <strong><code>22.18×</code> aggregate speedup</strong>, <strong><code>16.19×</code> median per-guide speedup</strong>.</li>
-<li><strong>26 guides paired with 1.1 RC1:</strong> <code>casa-rs</code> 1.1 RC1 <code>38,286.38 s</code> (<code>10.64 h</code>) → <code>casa-rs</code> 1.2 <strong><code>3,392.53 s</code></strong> (<code>56m 33s</code>) — <strong><code>11.29×</code> aggregate speedup vs 1.1 RC1</strong> (<strong><code>6.94×</code> median</strong>), <strong><code>23.11×</code> aggregate vs CASA</strong> (<strong><code>16.35×</code> median</strong>).</li>
-<li><strong>7 Phase-1.1 guides (same-host Apple M4 CASA oracles):</strong> CASA M4 <code>4,826.71 s</code> vs <code>casa-rs</code> 1.2 M4 <strong><code>550.38 s</code></strong> — <strong><code>8.77×</code> aggregate speedup</strong> (<strong><code>6.52×</code> median</strong>), <strong><code>288/399</code> images passing</strong> (<code>+9</code> net vs 1.1 RC1).</li>
-<li><strong>Peak memory:</strong> <code>14.70 GB</code> RSS / <code>19.50 GB</code> memory footprint (<code>vla_3c129_pband_continuum</code>), <code>0</code> swaps across all 27 runs.</li>
+<li><strong>27/27 executable CASA Guides passed on both M2 and M4</strong> (<code>rc=0</code>, <code>0</code> task gaps, <code>0</code> PlotMS errors, <code>0</code> process swaps, <code>282/282</code> non-blank native PNGs): <strong>9 <code>Pass</code>, 9 <code>CASA bug</code>, 9 <code>Accepted diff</code>, 0 <code>Deferred</code>, 0 <code>Fail</code></strong>.</li>
+<li><strong>Same-host Apple M2 Mac mini (26 paired guides):</strong> CASA 6.7.6-14 <strong><code>78,390.62 s</code></strong> (<code>21.78 h</code>) → <code>casa-rs</code> 1.1 <strong><code>38,286.38 s</code></strong> (<code>10.64 h</code>) → <code>casa-rs</code> 1.2 <strong><code>6,916.06 s</code></strong> (<code>1h 55m 16s</code>) — <strong><code>5.54×</code> aggregate</strong> (<strong><code>3.33×</code> median</strong>) faster than 1.1, and <strong><code>11.33×</code> aggregate</strong> (<strong><code>9.05×</code> median</strong>) faster than CASA 6.7.6-14. All 27 guides on M2 (including <code>alma_m100_band3_singledish</code> at <code>452.96 s</code>): <strong><code>7,369.02 s</code></strong> (<code>2h 02m 49s</code>, peak RSS <code>18.33 GB</code>, <code>0</code> process swaps).</li>
+<li><strong>Same-host Apple M4 (8 guides with M4 CASA oracles — 7 Phase-1.1 + <code>alma_m100_band3_singledish</code>):</strong> M4 CASA <strong><code>5,955.65 s</code></strong> (<code>1.65 h</code>) → M4 <code>casa-rs</code> 1.2 <strong><code>742.26 s</code></strong> (<code>12m 22s</code>) — <strong><code>8.02×</code> aggregate</strong> (<strong><code>6.49×</code> median</strong>) vs CASA (7 Phase-1.1 subset: <code>4,826.71 s → 550.38 s</code>, <strong><code>8.77×</code></strong> agg / <strong><code>6.52×</code></strong> med, <strong><code>288/399</code> images passing</strong>, <code>+9</code> net vs 1.1). All 27 guides on M4: <strong><code>3,584.41 s</code></strong> (<code>59m 44s</code>, peak RSS <code>14.70 GB</code> / footprint <code>19.50 GB</code>, <code>0</code> swaps; full M4 CASA baseline tracked in <a href="https://github.com/bglenden/casa-rs/issues/2871">#2871</a>).</li>
 </ul>
 <h2 id="reproduction-commands">Reproduction Commands<a class="headerlink" href="#reproduction-commands" title="Permanent link">&para;</a></h2>
 <h3 id="1-verify-environment-simd-fftw-linkage">1. Verify environment &amp; SIMD FFTW linkage<a class="headerlink" href="#1-verify-environment-simd-fftw-linkage" title="Permanent link">&para;</a></h3>

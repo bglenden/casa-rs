@@ -5,7 +5,7 @@ shape, what <code>imregrid(template='get')</code> returns and what <code>simanal
 <code>simutil.convimage</code> build from one image to regrid another onto. Each
 output pixel of the direction axes is converted to world coordinates on
 the template and back to an input pixel, and the input plane is sampled
-there by casacore’s <code>Interpolate2D</code> rules ([<code>RegridMethod</code>]):</p>
+there by casacore’s <code>Interpolate2D</code> rules (<a href="../../casa_images/resample/enum.RegridMethod.html" title="enum casa_images::resample::RegridMethod"><code>RegridMethod</code></a>):</p>
 <ul>
 <li>nearest: the nearest pixel within half a pixel (0.5001) of the image;</li>
 <li>linear: the 2 × 2 pixels from the position truncated toward zero, moved

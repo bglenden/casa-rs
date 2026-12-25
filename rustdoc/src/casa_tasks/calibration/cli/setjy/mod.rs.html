@@ -83,7 +83,7 @@
 <a href=#83 id=83 data-nosnippet>83</a>        <span class="kw">let </span>value = run_msv4(task, <span class="kw-2">&amp;</span>path, scratch)<span class="question-mark">?</span>;
 <a href=#84 id=84 data-nosnippet>84</a>        <span class="kw">return </span>TaskSuccess::new(value, <span class="kw-2">&amp;</span>());
 <a href=#85 id=85 data-nosnippet>85</a>    }
-<a href=#86 id=86 data-nosnippet>86</a>    <span class="kw">let </span>value = <span class="kw">if let </span><span class="prelude-val">Some</span>(paths) = <span class="kw">super</span>::multi_ms::partition_paths(<span class="kw-2">&amp;</span>path)<span class="question-mark">? </span>{
+<a href=#86 id=86 data-nosnippet>86</a>    <span class="kw">let </span>value = <span class="kw">if let </span><span class="prelude-val">Some</span>(paths) = <span class="kw">super</span>::multi_ms::partition_paths(task, <span class="kw-2">&amp;</span>path)<span class="question-mark">? </span>{
 <a href=#87 id=87 data-nosnippet>87</a>        run_multi(task, <span class="kw-2">&amp;</span>path, <span class="kw-2">&amp;</span>paths, scratch)<span class="question-mark">?
 <a href=#88 id=88 data-nosnippet>88</a>    </span>} <span class="kw">else </span>{
 <a href=#89 id=89 data-nosnippet>89</a>        <span class="kw">let </span>opened = OpenedMs::open(<span class="kw-2">&amp;</span>path).map_err(execution)<span class="question-mark">?</span>;

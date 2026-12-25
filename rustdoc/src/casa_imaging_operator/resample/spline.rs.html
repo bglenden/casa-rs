@@ -100,7 +100,7 @@
 <a href=#100 id=100 data-nosnippet>100</a>        <span class="kw">let </span>npol = output.len();
 <a href=#101 id=101 data-nosnippet>101</a>        <span class="kw">let </span>position = axis
 <a href=#102 id=102 data-nosnippet>102</a>            .tabular_pixel(frequency)
-<a href=#103 id=103 data-nosnippet>103</a>            .unwrap_or_else(|| (frequency - axis.first_hz) / axis.increment_hz);
+<a href=#103 id=103 data-nosnippet>103</a>            .unwrap_or((frequency - axis.first_hz) / axis.increment_hz);
 <a href=#104 id=104 data-nosnippet>104</a>        <span class="kw">let </span>right = (position.ceil() <span class="kw">as </span>usize).clamp(<span class="number">1</span>, axis.channels <span class="kw">as </span>usize - <span class="number">1</span>);
 <a href=#105 id=105 data-nosnippet>105</a>        <span class="kw">let </span>left = right - <span class="number">1</span>;
 <a href=#106 id=106 data-nosnippet>106</a>        <span class="kw">let </span>left_hz = axis.centre_hz(left <span class="kw">as </span>u32);

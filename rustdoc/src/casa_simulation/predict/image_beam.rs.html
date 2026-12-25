@@ -51,80 +51,79 @@
 <a href=#51 id=51 data-nosnippet>51</a>                <span class="kw">let </span>frequency = model.plane_frequency_hz(plane);
 <a href=#52 id=52 data-nosnippet>52</a>                <span class="comment">// PBMath1D converts POINTING before applying the squint;
 <a href=#53 id=53 data-nosnippet>53</a>                // displacement axes belong to the image's native frame.
-<a href=#54 id=54 data-nosnippet>54</a>                </span><span class="kw">let </span>centre = frame.map_or_else(
-<a href=#55 id=55 data-nosnippet>55</a>                    || <span class="prelude-val">Ok</span>(pointing),
-<a href=#56 id=56 data-nosnippet>56</a>                    |frame| model.native_pointing_with_frame(pointing, frame),
-<a href=#57 id=57 data-nosnippet>57</a>                )<span class="question-mark">?</span>;
-<a href=#58 id=58 data-nosnippet>58</a>                <span class="kw">let </span>[right, left] = [<span class="number">1.</span>, -<span class="number">1.</span>].map(|sign| {
-<a href=#59 id=59 data-nosnippet>59</a>                    <span class="comment">// BeamSquint::getPointingDirection quantizes the
-<a href=#60 id=60 data-nosnippet>60</a>                    // frequency scale before rotating the saved AZEL offset.
-<a href=#61 id=61 data-nosnippet>61</a>                    </span><span class="kw">let </span>scale = f64::from((-reference_hz / frequency) <span class="kw">as </span>f32) * sign;
-<a href=#62 id=62 data-nosnippet>62</a>                    <span class="kw">let </span>[sx, sy] = offset.map(|v| v * scale);
-<a href=#63 id=63 data-nosnippet>63</a>                    <span class="kw">let </span>(sin, cos) = (-angle).sin_cos();
-<a href=#64 id=64 data-nosnippet>64</a>                    <span class="kw">let </span>(dx, dy) = (-(sx * cos + sy * sin), -sx * sin + sy * cos);
-<a href=#65 id=65 data-nosnippet>65</a>                    <span class="kw">let </span>[ra, dec] = centre;
-<a href=#66 id=66 data-nosnippet>66</a>                    <span class="kw">let </span>direction = [
-<a href=#67 id=67 data-nosnippet>67</a>                        ra + dx.sin().atan2(dx.cos() * (dec + dy).cos()),
-<a href=#68 id=68 data-nosnippet>68</a>                        (dx.cos() * (dec + dy).sin()).asin(),
-<a href=#69 id=69 data-nosnippet>69</a>                    ];
-<a href=#70 id=70 data-nosnippet>70</a>                    <span class="kw">if </span>frame.is_some() {
-<a href=#71 id=71 data-nosnippet>71</a>                        model.pixel_of_native(direction)
-<a href=#72 id=72 data-nosnippet>72</a>                    } <span class="kw">else </span>{
-<a href=#73 id=73 data-nosnippet>73</a>                        model.pixel_of(direction)
-<a href=#74 id=74 data-nosnippet>74</a>                    }
-<a href=#75 id=75 data-nosnippet>75</a>                });
-<a href=#76 id=76 data-nosnippet>76</a>                <span class="kw">let </span>centres = [right<span class="question-mark">?</span>, left<span class="question-mark">?</span>, pixel_of(pointing)<span class="question-mark">?</span>];
-<a href=#77 id=77 data-nosnippet>77</a>                <span class="prelude-val">Ok</span>(radial_plane(model, plane, images, <span class="kw-2">&amp;</span>pattern.value, centres))
-<a href=#78 id=78 data-nosnippet>78</a>            }
-<a href=#79 id=79 data-nosnippet>79</a>        }
-<a href=#80 id=80 data-nosnippet>80</a>    }
-<a href=#81 id=81 data-nosnippet>81</a>}
-<a href=#82 id=82 data-nosnippet>82</a>
-<a href=#83 id=83 data-nosnippet>83</a><span class="kw">fn </span>radial_plane(
-<a href=#84 id=84 data-nosnippet>84</a>    model: <span class="kw-2">&amp;</span>SkyModel,
-<a href=#85 id=85 data-nosnippet>85</a>    plane: usize,
-<a href=#86 id=86 data-nosnippet>86</a>    images: Vec&lt;Array2&lt;f32&gt;&gt;,
-<a href=#87 id=87 data-nosnippet>87</a>    pattern: <span class="kw-2">&amp;</span>BeamPattern,
-<a href=#88 id=88 data-nosnippet>88</a>    centres: [[f64; <span class="number">2</span>]; <span class="number">3</span>],
-<a href=#89 id=89 data-nosnippet>89</a>) -&gt; Vec&lt;Array2&lt;f32&gt;&gt; {
-<a href=#90 id=90 data-nosnippet>90</a>    <span class="kw">use </span>casa_imaging_model::PolarizationCoordinate::{StokesI, StokesQ, StokesU, StokesV};
-<a href=#91 id=91 data-nosnippet>91</a>    <span class="kw">let </span>frequency = model.plane_frequency_hz(plane);
-<a href=#92 id=92 data-nosnippet>92</a>    <span class="kw">let </span>at = pattern.at_frequency(frequency);
-<a href=#93 id=93 data-nosnippet>93</a>    <span class="kw">let </span>increments = model.increment_rad.map(f64::to_degrees);
-<a href=#94 id=94 data-nosnippet>94</a>    <span class="kw">let </span>[nx, ny] = model.shape();
-<a href=#95 id=95 data-nosnippet>95</a>    <span class="kw">let </span><span class="kw-2">mut </span>out: Vec&lt;<span class="kw">_</span>&gt; = (<span class="number">0</span>..<span class="number">4</span>).map(|<span class="kw">_</span>| Array2::zeros((ny, nx))).collect();
-<a href=#96 id=96 data-nosnippet>96</a>    <span class="kw">for </span>y <span class="kw">in </span><span class="number">0</span>..ny {
-<a href=#97 id=97 data-nosnippet>97</a>        <span class="kw">for </span>x <span class="kw">in </span><span class="number">0</span>..nx {
-<a href=#98 id=98 data-nosnippet>98</a>            <span class="kw">let </span>powers = centres.map(|centre| {
-<a href=#99 id=99 data-nosnippet>99</a>                <span class="kw">let </span>rx = ((x <span class="kw">as </span>f64 - centre[<span class="number">0</span>]) * increments[<span class="number">0</span>]).powi(<span class="number">2</span>) <span class="kw">as </span>f32;
-<a href=#100 id=100 data-nosnippet>100</a>                <span class="kw">let </span>ry = ((y <span class="kw">as </span>f64 - centre[<span class="number">1</span>]) * increments[<span class="number">1</span>]).powi(<span class="number">2</span>) <span class="kw">as </span>f32;
-<a href=#101 id=101 data-nosnippet>101</a>                <span class="kw">let </span>radius = (f64::from((rx + ry).sqrt()) * <span class="number">60. </span>* frequency / <span class="number">1e9</span>) <span class="kw">as </span>f32;
-<a href=#102 id=102 data-nosnippet>102</a>                at.power(f64::from(radius))
-<a href=#103 id=103 data-nosnippet>103</a>            });
-<a href=#104 id=104 data-nosnippet>104</a>            <span class="kw">let </span><span class="kw-2">mut </span>stokes = [<span class="number">0.</span>; <span class="number">4</span>];
-<a href=#105 id=105 data-nosnippet>105</a>            <span class="kw">for </span>(pol, image) <span class="kw">in </span>model.polarizations().iter().zip(<span class="kw-2">&amp;</span>images) {
-<a href=#106 id=106 data-nosnippet>106</a>                <span class="kw">let </span>slot = <span class="kw">match </span>pol {
-<a href=#107 id=107 data-nosnippet>107</a>                    StokesI =&gt; <span class="number">0</span>,
-<a href=#108 id=108 data-nosnippet>108</a>                    StokesQ =&gt; <span class="number">1</span>,
-<a href=#109 id=109 data-nosnippet>109</a>                    StokesU =&gt; <span class="number">2</span>,
-<a href=#110 id=110 data-nosnippet>110</a>                    StokesV =&gt; <span class="number">3</span>,
-<a href=#111 id=111 data-nosnippet>111</a>                    <span class="kw">_ </span>=&gt; <span class="macro">unreachable!</span>(<span class="string">"sky models contain Stokes planes"</span>),
-<a href=#112 id=112 data-nosnippet>112</a>                };
-<a href=#113 id=113 data-nosnippet>113</a>                stokes[slot] = image[[y, x]];
-<a href=#114 id=114 data-nosnippet>114</a>            }
-<a href=#115 id=115 data-nosnippet>115</a>            <span class="kw">let </span>[i, q, u, v] = stokes;
-<a href=#116 id=116 data-nosnippet>116</a>            <span class="kw">let </span>rr = (i + v) * powers[<span class="number">0</span>];
-<a href=#117 id=117 data-nosnippet>117</a>            <span class="kw">let </span>ll = (i - v) * powers[<span class="number">1</span>];
-<a href=#118 id=118 data-nosnippet>118</a>            <span class="comment">// PBMath1D applies the central beam to RL/LR rather than
-<a href=#119 id=119 data-nosnippet>119</a>            // the product of displaced voltage patterns.
-<a href=#120 id=120 data-nosnippet>120</a>            </span><span class="kw">for </span>(output, value) <span class="kw">in
-<a href=#121 id=121 data-nosnippet>121</a>                </span>out.iter_mut()
-<a href=#122 id=122 data-nosnippet>122</a>                    .zip([(rr + ll) / <span class="number">2.</span>, q * powers[<span class="number">2</span>], u * powers[<span class="number">2</span>], (rr - ll) / <span class="number">2.</span>])
-<a href=#123 id=123 data-nosnippet>123</a>            {
-<a href=#124 id=124 data-nosnippet>124</a>                output[[y, x]] = value;
-<a href=#125 id=125 data-nosnippet>125</a>            }
-<a href=#126 id=126 data-nosnippet>126</a>        }
-<a href=#127 id=127 data-nosnippet>127</a>    }
-<a href=#128 id=128 data-nosnippet>128</a>    out
-<a href=#129 id=129 data-nosnippet>129</a>}
+<a href=#54 id=54 data-nosnippet>54</a>                </span><span class="kw">let </span>centre = frame.map_or(<span class="prelude-val">Ok</span>(pointing), |frame| {
+<a href=#55 id=55 data-nosnippet>55</a>                    model.native_pointing_with_frame(pointing, frame)
+<a href=#56 id=56 data-nosnippet>56</a>                })<span class="question-mark">?</span>;
+<a href=#57 id=57 data-nosnippet>57</a>                <span class="kw">let </span>[right, left] = [<span class="number">1.</span>, -<span class="number">1.</span>].map(|sign| {
+<a href=#58 id=58 data-nosnippet>58</a>                    <span class="comment">// BeamSquint::getPointingDirection quantizes the
+<a href=#59 id=59 data-nosnippet>59</a>                    // frequency scale before rotating the saved AZEL offset.
+<a href=#60 id=60 data-nosnippet>60</a>                    </span><span class="kw">let </span>scale = f64::from((-reference_hz / frequency) <span class="kw">as </span>f32) * sign;
+<a href=#61 id=61 data-nosnippet>61</a>                    <span class="kw">let </span>[sx, sy] = offset.map(|v| v * scale);
+<a href=#62 id=62 data-nosnippet>62</a>                    <span class="kw">let </span>(sin, cos) = (-angle).sin_cos();
+<a href=#63 id=63 data-nosnippet>63</a>                    <span class="kw">let </span>(dx, dy) = (-(sx * cos + sy * sin), -sx * sin + sy * cos);
+<a href=#64 id=64 data-nosnippet>64</a>                    <span class="kw">let </span>[ra, dec] = centre;
+<a href=#65 id=65 data-nosnippet>65</a>                    <span class="kw">let </span>direction = [
+<a href=#66 id=66 data-nosnippet>66</a>                        ra + dx.sin().atan2(dx.cos() * (dec + dy).cos()),
+<a href=#67 id=67 data-nosnippet>67</a>                        (dx.cos() * (dec + dy).sin()).asin(),
+<a href=#68 id=68 data-nosnippet>68</a>                    ];
+<a href=#69 id=69 data-nosnippet>69</a>                    <span class="kw">if </span>frame.is_some() {
+<a href=#70 id=70 data-nosnippet>70</a>                        model.pixel_of_native(direction)
+<a href=#71 id=71 data-nosnippet>71</a>                    } <span class="kw">else </span>{
+<a href=#72 id=72 data-nosnippet>72</a>                        model.pixel_of(direction)
+<a href=#73 id=73 data-nosnippet>73</a>                    }
+<a href=#74 id=74 data-nosnippet>74</a>                });
+<a href=#75 id=75 data-nosnippet>75</a>                <span class="kw">let </span>centres = [right<span class="question-mark">?</span>, left<span class="question-mark">?</span>, pixel_of(pointing)<span class="question-mark">?</span>];
+<a href=#76 id=76 data-nosnippet>76</a>                <span class="prelude-val">Ok</span>(radial_plane(model, plane, images, <span class="kw-2">&amp;</span>pattern.value, centres))
+<a href=#77 id=77 data-nosnippet>77</a>            }
+<a href=#78 id=78 data-nosnippet>78</a>        }
+<a href=#79 id=79 data-nosnippet>79</a>    }
+<a href=#80 id=80 data-nosnippet>80</a>}
+<a href=#81 id=81 data-nosnippet>81</a>
+<a href=#82 id=82 data-nosnippet>82</a><span class="kw">fn </span>radial_plane(
+<a href=#83 id=83 data-nosnippet>83</a>    model: <span class="kw-2">&amp;</span>SkyModel,
+<a href=#84 id=84 data-nosnippet>84</a>    plane: usize,
+<a href=#85 id=85 data-nosnippet>85</a>    images: Vec&lt;Array2&lt;f32&gt;&gt;,
+<a href=#86 id=86 data-nosnippet>86</a>    pattern: <span class="kw-2">&amp;</span>BeamPattern,
+<a href=#87 id=87 data-nosnippet>87</a>    centres: [[f64; <span class="number">2</span>]; <span class="number">3</span>],
+<a href=#88 id=88 data-nosnippet>88</a>) -&gt; Vec&lt;Array2&lt;f32&gt;&gt; {
+<a href=#89 id=89 data-nosnippet>89</a>    <span class="kw">use </span>casa_imaging_model::PolarizationCoordinate::{StokesI, StokesQ, StokesU, StokesV};
+<a href=#90 id=90 data-nosnippet>90</a>    <span class="kw">let </span>frequency = model.plane_frequency_hz(plane);
+<a href=#91 id=91 data-nosnippet>91</a>    <span class="kw">let </span>at = pattern.at_frequency(frequency);
+<a href=#92 id=92 data-nosnippet>92</a>    <span class="kw">let </span>increments = model.increment_rad.map(f64::to_degrees);
+<a href=#93 id=93 data-nosnippet>93</a>    <span class="kw">let </span>[nx, ny] = model.shape();
+<a href=#94 id=94 data-nosnippet>94</a>    <span class="kw">let </span><span class="kw-2">mut </span>out: Vec&lt;<span class="kw">_</span>&gt; = (<span class="number">0</span>..<span class="number">4</span>).map(|<span class="kw">_</span>| Array2::zeros((ny, nx))).collect();
+<a href=#95 id=95 data-nosnippet>95</a>    <span class="kw">for </span>y <span class="kw">in </span><span class="number">0</span>..ny {
+<a href=#96 id=96 data-nosnippet>96</a>        <span class="kw">for </span>x <span class="kw">in </span><span class="number">0</span>..nx {
+<a href=#97 id=97 data-nosnippet>97</a>            <span class="kw">let </span>powers = centres.map(|centre| {
+<a href=#98 id=98 data-nosnippet>98</a>                <span class="kw">let </span>rx = ((x <span class="kw">as </span>f64 - centre[<span class="number">0</span>]) * increments[<span class="number">0</span>]).powi(<span class="number">2</span>) <span class="kw">as </span>f32;
+<a href=#99 id=99 data-nosnippet>99</a>                <span class="kw">let </span>ry = ((y <span class="kw">as </span>f64 - centre[<span class="number">1</span>]) * increments[<span class="number">1</span>]).powi(<span class="number">2</span>) <span class="kw">as </span>f32;
+<a href=#100 id=100 data-nosnippet>100</a>                <span class="kw">let </span>radius = (f64::from((rx + ry).sqrt()) * <span class="number">60. </span>* frequency / <span class="number">1e9</span>) <span class="kw">as </span>f32;
+<a href=#101 id=101 data-nosnippet>101</a>                at.power(f64::from(radius))
+<a href=#102 id=102 data-nosnippet>102</a>            });
+<a href=#103 id=103 data-nosnippet>103</a>            <span class="kw">let </span><span class="kw-2">mut </span>stokes = [<span class="number">0.</span>; <span class="number">4</span>];
+<a href=#104 id=104 data-nosnippet>104</a>            <span class="kw">for </span>(pol, image) <span class="kw">in </span>model.polarizations().iter().zip(<span class="kw-2">&amp;</span>images) {
+<a href=#105 id=105 data-nosnippet>105</a>                <span class="kw">let </span>slot = <span class="kw">match </span>pol {
+<a href=#106 id=106 data-nosnippet>106</a>                    StokesI =&gt; <span class="number">0</span>,
+<a href=#107 id=107 data-nosnippet>107</a>                    StokesQ =&gt; <span class="number">1</span>,
+<a href=#108 id=108 data-nosnippet>108</a>                    StokesU =&gt; <span class="number">2</span>,
+<a href=#109 id=109 data-nosnippet>109</a>                    StokesV =&gt; <span class="number">3</span>,
+<a href=#110 id=110 data-nosnippet>110</a>                    <span class="kw">_ </span>=&gt; <span class="macro">unreachable!</span>(<span class="string">"sky models contain Stokes planes"</span>),
+<a href=#111 id=111 data-nosnippet>111</a>                };
+<a href=#112 id=112 data-nosnippet>112</a>                stokes[slot] = image[[y, x]];
+<a href=#113 id=113 data-nosnippet>113</a>            }
+<a href=#114 id=114 data-nosnippet>114</a>            <span class="kw">let </span>[i, q, u, v] = stokes;
+<a href=#115 id=115 data-nosnippet>115</a>            <span class="kw">let </span>rr = (i + v) * powers[<span class="number">0</span>];
+<a href=#116 id=116 data-nosnippet>116</a>            <span class="kw">let </span>ll = (i - v) * powers[<span class="number">1</span>];
+<a href=#117 id=117 data-nosnippet>117</a>            <span class="comment">// PBMath1D applies the central beam to RL/LR rather than
+<a href=#118 id=118 data-nosnippet>118</a>            // the product of displaced voltage patterns.
+<a href=#119 id=119 data-nosnippet>119</a>            </span><span class="kw">for </span>(output, value) <span class="kw">in
+<a href=#120 id=120 data-nosnippet>120</a>                </span>out.iter_mut()
+<a href=#121 id=121 data-nosnippet>121</a>                    .zip([(rr + ll) / <span class="number">2.</span>, q * powers[<span class="number">2</span>], u * powers[<span class="number">2</span>], (rr - ll) / <span class="number">2.</span>])
+<a href=#122 id=122 data-nosnippet>122</a>            {
+<a href=#123 id=123 data-nosnippet>123</a>                output[[y, x]] = value;
+<a href=#124 id=124 data-nosnippet>124</a>            }
+<a href=#125 id=125 data-nosnippet>125</a>        }
+<a href=#126 id=126 data-nosnippet>126</a>    }
+<a href=#127 id=127 data-nosnippet>127</a>    out
+<a href=#128 id=128 data-nosnippet>128</a>}
 </code></pre></div></section></main></body></html>

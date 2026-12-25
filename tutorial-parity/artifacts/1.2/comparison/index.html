@@ -668,10 +668,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#headline-performance-resource-summary" class="md-nav__link">
+  <a href="#headline-same-host-performance-resource-summary" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Headline Performance &amp; Resource Summary
+        Headline Same-Host Performance &amp; Resource Summary
       
     </span>
   </a>
@@ -684,10 +684,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#summary-timing-all-2727-guides" class="md-nav__link">
+  <a href="#summary-timing-all-2727-guides-pure-single-host-ratios" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Summary &amp; Timing (All 27/27 Guides)
+        Summary &amp; Timing (All 27/27 Guides — Pure Single-Host Ratios)
       
     </span>
   </a>
@@ -707,10 +707,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#1-live-phase-11-preserved-casa-oracle-verification-7-guides-same-host-apple-m4" class="md-nav__link">
+  <a href="#1-live-preserved-casa-oracle-verification-8-guides-same-host-apple-m4" class="md-nav__link">
     <span class="md-ellipsis">
       
-        1. Live Phase-1.1 Preserved CASA Oracle Verification (7 Guides, Same-Host Apple M4)
+        1. Live Preserved CASA Oracle Verification (8 Guides, Same-Host Apple M4)
       
     </span>
   </a>
@@ -1088,14 +1088,18 @@
 
 <h1 id="casa-vs-casa-rs-12-tutorial-performance-parity-comparison">CASA vs. casa-rs 1.2 Tutorial Performance &amp; Parity Comparison<a class="headerlink" href="#casa-vs-casa-rs-12-tutorial-performance-parity-comparison" title="Permanent link">&para;</a></h1>
 <p>Truth class: current descriptive
-Last reality check: 2026-12-23
+Last reality check: 2026-12-24
 Verification: just docs-check</p>
 <p><a href="../">1.2 Qualification Record</a> · <a href="../guides.json">Measurements JSON</a> · <a href="../../../1.2/">1.2 Parity Overview</a> · <a href="../../../">Tutorial Parity Index</a></p>
 <h2 id="overview-verdict-key">Overview &amp; Verdict Key<a class="headerlink" href="#overview-verdict-key" title="Permanent link">&para;</a></h2>
-<p>This report covers <strong>all 27/27 executable CASA Guides</strong> on macOS 27.2.1 arm64 (<code>Apple M4</code>, 10 cores <code>4P+6E</code>, 32 GB RAM) comparing CASA 6.7.6-14, <code>casa-rs</code> 1.1 RC1 (<code>8f60772129</code>), and <strong><code>casa-rs</code> 1.2</strong> (<code>356dd88cd5</code>, with 12 unaffected standard-gridder guides timed on <code>db6548dd21</code> prior to <code>#2865</code>/<code>#2866</code> mosaic and W-stacking fixes; release SIMD FFTW wheel with <code>n1fv_ = 80</code>, Python 3.13.5). The registry SHA-256 starts with <code>442583ac9bd3</code>.</p>
-<p>All 27 guides were executed <strong>serially, one guide at a time</strong> in standard headless release mode (<code>CASA_RS_TUTORIAL_PLOTS</code> unset, matching <code>tools/tutorial-parity/run_tutorial_parity.py</code>, generating and verifying all <strong>282/282 native PNG plots</strong> non-blank with <code>0</code> swaps, <code>0</code> task gaps, <code>0</code> PlotMS errors, and <code>27/27</code> exit code <code>0</code>). Milestone 1.2 unblocks Guide #27 (<code>alma_m100_band3_singledish</code>, previously <code>Deferred</code> in 1.1 RC1) so <strong>zero guides remain deferred</strong>.</p>
+<p>This report covers <strong>all 27/27 executable CASA Guides</strong> across two Apple silicon hosts so that <strong>every speedup ratio compares runs measured on the same machine</strong> (never mixing M2 and M4 timings):</p>
+<ul>
+<li><strong>Primary same-host comparison — Apple M2 Mac mini (24 GB RAM):</strong> All <strong>26 paired guides</strong> comparing archived CASA 6.7.6-14, <code>casa-rs</code> 1.1 (<code>1.1 RC1</code> build, code-identical to <code>1.1.0</code>), and <code>casa-rs</code> 1.2 (<code>1.2.0rc1</code> <code>cp312</code> NEON FFTW wheel at <code>6becb7cca6</code>, reusing final idle M2 runs on <code>356dd88cd5</code> for <code>3C129</code> and <code>3C75</code>), plus Guide #8 (<code>alma_m100_band3_singledish</code>, newly unblocked in 1.2).</li>
+<li><strong>Secondary same-host comparison — Apple M4 (32 GB RAM):</strong> All <strong>8 guides with same-host M4 CASA 6.7.6-14 oracles</strong> (the 7 Phase-1.1 guides plus newly unblocked <code>alma_m100_band3_singledish</code>), alongside full standalone 27-guide M4 <code>casa-rs</code> 1.2 timings (<code>356dd88cd5</code>, with 12 unaffected standard-gridder guides timed on <code>db6548dd21</code>). Generating full M4 CASA baselines for the remaining 19 Phase-1.0 guides is tracked in <a href="https://github.com/bglenden/casa-rs/issues/2871">#2871</a>.</li>
+</ul>
+<p>On both hosts, all 27 guides executed <strong>serially, one guide at a time</strong> in standard headless release mode (<code>CASA_RS_TUTORIAL_PLOTS</code> unset, matching <code>tools/tutorial-parity/run_tutorial_parity.py</code>, generating and verifying all <strong>282/282 native PNG plots</strong> non-blank with <code>0</code> process swaps, <code>0</code> task gaps, <code>0</code> PlotMS errors, and <code>27/27</code> exit code <code>0</code>). Milestone 1.2 unblocks Guide #8 (<code>alma_m100_band3_singledish</code>, previously <code>Deferred</code> in 1.1) so <strong>zero guides remain deferred</strong>. The registry SHA-256 starts with <code>442583ac9bd3</code>.</p>
 <blockquote>
-<p><strong>Timing methodology &amp; host note:</strong> <code>Speedup vs CASA</code> divides CASA 6.7.6-14 wall time by <code>casa-rs</code> 1.2 M4 wall time; <code>Speedup vs 1.1 RC1</code> divides archived 1.1 RC1 wall time by <code>casa-rs</code> 1.2 M4 wall time. For continuity with the 1.1 RC1 release table, CASA 6.7.6-14 wall times for the 26 previously paired guides are carried directly from the archived 1.1 RC1 qualification record (<code>78,390.62 s</code>, primarily Mac mini arm64), plus the verified 1.2 M4 CASA 6.7.6-14 run (<code>1,128.93 s</code>) for <code>alma_m100_band3_singledish</code> (<code>79,519.55 s</code> total). Because <code>casa-rs</code> 1.2 ran on Apple M4 while 1.1 RC1 ran on Apple M2 Mac mini (and earlier shared hosts for RC3 rows), the <strong>Phase-1.1 same-host M4 table</strong> below also reports pure Apple M4 vs. Apple M4 speedups against the preserved M4 CASA 6.7.6-14 oracles (<code>oracle_manifest.json</code>), alongside independent 24 GB Apple M2 Mac mini validation of <code>3C75</code> and <code>3C129</code>.</p>
+<p><strong>Same-host methodology note:</strong> <code>vs 1.1</code> divides same-host M2 <code>casa-rs</code> 1.1 wall time by M2 <code>casa-rs</code> 1.2 wall time; <code>vs CASA</code> divides same-host M2 CASA 6.7.6-14 wall time by M2 <code>casa-rs</code> 1.2 wall time (or M4 CASA by M4 <code>casa-rs</code> 1.2 for <code>alma_m100_band3_singledish</code>, marked <code>M4</code>). <code>casa-rs</code> 1.1.0 was a version-only promotion of <code>1.1 RC1</code> with identical code and dependencies; 15 carried-forward 1.0 RC3 rows reflect earlier runs on the same Mac mini host, while the 12 newly timed 1.1 rows and all 27 <code>casa-rs</code> 1.2 rows ran serially on an idle M2.</p>
 </blockquote>
 <table>
 <thead>
@@ -1124,7 +1128,7 @@ Verification: just docs-check</p>
 <tr>
 <td><code>Deferred</code></td>
 <td style="text-align: right;">0</td>
-<td>Deliberately unsupported option — <strong>none remaining in 1.2</strong> (down from 1 in 1.1 RC1).</td>
+<td>Deliberately unsupported option — <strong>none remaining in 1.2</strong> (down from 1 in 1.1).</td>
 </tr>
 <tr>
 <td><code>Fail</code></td>
@@ -1133,74 +1137,89 @@ Verification: just docs-check</p>
 </tr>
 </tbody>
 </table>
-<h3 id="headline-performance-resource-summary">Headline Performance &amp; Resource Summary<a class="headerlink" href="#headline-performance-resource-summary" title="Permanent link">&para;</a></h3>
+<h3 id="headline-same-host-performance-resource-summary">Headline Same-Host Performance &amp; Resource Summary<a class="headerlink" href="#headline-same-host-performance-resource-summary" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
 <tr>
-<th>Scope</th>
+<th>Same-Host Scope</th>
 <th style="text-align: right;">CASA 6.7.6-14</th>
-<th style="text-align: right;"><code>casa-rs</code> 1.1 RC1</th>
-<th style="text-align: right;"><code>casa-rs</code> 1.2 (M4)</th>
-<th style="text-align: right;">Aggregate Speedup vs CASA</th>
-<th style="text-align: right;">Median Speedup vs CASA</th>
-<th style="text-align: right;">Aggregate Speedup vs 1.1 RC1</th>
-<th style="text-align: right;">Median Speedup vs 1.1 RC1</th>
+<th style="text-align: right;"><code>casa-rs</code> 1.1</th>
+<th style="text-align: right;"><code>casa-rs</code> 1.2</th>
+<th style="text-align: right;">vs 1.1 (agg / med)</th>
+<th style="text-align: right;">vs CASA (agg / med)</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><strong>All 27/27 paired guides</strong></td>
-<td style="text-align: right;"><strong>79,519.55 s</strong> (<code>22.09 h</code>)</td>
-<td style="text-align: right;">– (<code>#8</code> deferred)</td>
-<td style="text-align: right;"><strong>3,584.41 s</strong> (<code>59m 44s</code>)</td>
-<td style="text-align: right;"><strong>22.18×</strong></td>
-<td style="text-align: right;"><strong>16.19×</strong></td>
-<td style="text-align: right;">–</td>
-<td style="text-align: right;">–</td>
-</tr>
-<tr>
-<td><strong>26 guides paired with 1.1 RC1</strong></td>
+<td><strong>All 26 paired guides (Apple M2 Mac mini, 24 GB)</strong></td>
 <td style="text-align: right;"><strong>78,390.62 s</strong> (<code>21.78 h</code>)</td>
 <td style="text-align: right;"><strong>38,286.38 s</strong> (<code>10.64 h</code>)</td>
-<td style="text-align: right;"><strong>3,392.53 s</strong> (<code>56m 33s</code>)</td>
-<td style="text-align: right;"><strong>23.11×</strong></td>
-<td style="text-align: right;"><strong>16.35×</strong></td>
-<td style="text-align: right;"><strong>11.29×</strong></td>
-<td style="text-align: right;"><strong>6.94×</strong></td>
+<td style="text-align: right;"><strong>6,916.06 s</strong> (<code>1h 55m 16s</code>)</td>
+<td style="text-align: right;"><strong>5.54× / 3.33×</strong> (<code>1.11×–20.82×</code>)</td>
+<td style="text-align: right;"><strong>11.33× / 9.05×</strong> (<code>2.16×–62.97×</code>)</td>
 </tr>
 <tr>
-<td><strong>7 Phase-1.1 guides (same-host M4 CASA oracles)</strong></td>
+<td><strong>7 Phase-1.1 guides (Apple M2 Mac mini, 24 GB)</strong></td>
+<td style="text-align: right;"><strong>6,194.93 s</strong> (<code>1.72 h</code>)</td>
+<td style="text-align: right;"><strong>2,595.87 s</strong> (<code>43m 16s</code>)</td>
+<td style="text-align: right;"><strong>826.93 s</strong> (<code>13m 47s</code>)</td>
+<td style="text-align: right;"><strong>3.14× / 2.22×</strong></td>
+<td style="text-align: right;"><strong>7.49× / 4.75×</strong></td>
+</tr>
+<tr>
+<td><strong>All 27 guides total (Apple M2 Mac mini, 24 GB)</strong></td>
+<td style="text-align: right;">– (<code>#8</code> CASA on M4)</td>
+<td style="text-align: right;">– (<code>#8</code> deferred)</td>
+<td style="text-align: right;"><strong>7,369.02 s</strong> (<code>2h 02m 49s</code>)</td>
+<td style="text-align: right;">–</td>
+<td style="text-align: right;">–</td>
+</tr>
+<tr>
+<td><strong>8 guides with M4 CASA oracles (Apple M4, 32 GB)</strong></td>
+<td style="text-align: right;"><strong>5,955.65 s</strong> (<code>1.65 h</code>)</td>
+<td style="text-align: right;">–</td>
+<td style="text-align: right;"><strong>742.26 s</strong> (<code>12m 22s</code>)</td>
+<td style="text-align: right;">–</td>
+<td style="text-align: right;"><strong>8.02× / 6.49×</strong></td>
+</tr>
+<tr>
+<td><strong>7 Phase-1.1 guides (Apple M4, 32 GB)</strong></td>
 <td style="text-align: right;"><strong>4,826.71 s</strong> (<code>1.34 h</code>)</td>
-<td style="text-align: right;">2,596.48 s</td>
+<td style="text-align: right;">–</td>
 <td style="text-align: right;"><strong>550.38 s</strong> (<code>9m 10s</code>)</td>
-<td style="text-align: right;"><strong>8.77×</strong></td>
-<td style="text-align: right;"><strong>6.52×</strong></td>
-<td style="text-align: right;"><strong>4.72×</strong></td>
-<td style="text-align: right;"><strong>5.10×</strong></td>
+<td style="text-align: right;">–</td>
+<td style="text-align: right;"><strong>8.77× / 6.52×</strong></td>
+</tr>
+<tr>
+<td><strong>All 27 guides total (Apple M4, 32 GB)</strong></td>
+<td style="text-align: right;">– (tracked in <a href="https://github.com/bglenden/casa-rs/issues/2871">#2871</a>)</td>
+<td style="text-align: right;">–</td>
+<td style="text-align: right;"><strong>3,584.41 s</strong> (<code>59m 44s</code>)</td>
+<td style="text-align: right;">–</td>
+<td style="text-align: right;">–</td>
 </tr>
 </tbody>
 </table>
 <ul>
-<li><strong>Peak memory &amp; stability across all 27 runs:</strong> peak RSS <strong><code>14.70 GB</code></strong> (<code>vla_3c129_pband_continuum</code>), peak memory footprint <strong><code>19.50 GB</code></strong>, total swaps <strong><code>0</code></strong>, total instructions retired <strong><code>86.71T</code></strong>, verified non-blank native PNGs <strong><code>282/282</code></strong> (<code>0</code> bad).</li>
+<li><strong>Peak memory &amp; stability across all 27 runs:</strong> M2 peak RSS <strong><code>18.33 GB</code></strong> (<code>vla_3c129_pband_continuum</code>, <code>0</code> process swaps, <code>0</code> spills); M4 peak RSS <strong><code>14.70 GB</code></strong> / footprint <strong><code>19.50 GB</code></strong> (<code>0</code> swaps, <code>86.71T</code> instructions); verified non-blank native PNGs <strong><code>282/282</code></strong> (<code>0</code> bad) on both hosts.</li>
 <li><strong>Parity gains in 1.2 (live CASA 6.7.6-14 oracle checks):</strong> <code>alma_m100_band3_singledish</code> unblocked (<code>10/10</code> MSs, <code>19/19</code> caltables, <code>4/4</code> images <code>1.03e-5..2.00e-5</code> NRMS, <code>7/7</code> PNGs), <code>vla_g55_imaging</code> improved <strong><code>93/121 → 100/121</code> images</strong> (<code>+7</code> via <code>#2858</code> + <code>#2866</code>), <code>vla_irc10216_spectral_line</code> improved <strong><code>15/45 → 25/45</code> images</strong> (<code>+10</code> PSF/sumwt fixes), and <code>#2865</code> restored <code>alma_antennae_band7_imaging</code> (<code>32/61</code>, <code>2/10</code> FITS) and <code>alma_iras16293_band9_imaging</code> (<code>3/3</code> caltables, continuum NRMS <code>9.67e-8..1.04e-6</code>).</li>
 </ul>
 <p><a id="summary--timing"></a></p>
-<h2 id="summary-timing-all-2727-guides">Summary &amp; Timing (All 27/27 Guides)<a class="headerlink" href="#summary-timing-all-2727-guides" title="Permanent link">&para;</a></h2>
+<h2 id="summary-timing-all-2727-guides-pure-single-host-ratios">Summary &amp; Timing (All 27/27 Guides — Pure Single-Host Ratios)<a class="headerlink" href="#summary-timing-all-2727-guides-pure-single-host-ratios" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
 <tr>
 <th style="text-align: right;">#</th>
 <th>Guide</th>
 <th>Phase</th>
-<th>Native build</th>
 <th>Verdict</th>
-<th style="text-align: right;">CASA s</th>
-<th style="text-align: right;">1.1 RC1 s</th>
-<th style="text-align: right;">1.2 s</th>
-<th style="text-align: right;">Speedup vs CASA</th>
-<th style="text-align: right;">Speedup vs 1.1 RC1</th>
-<th>Peak RSS / FP (GB)</th>
-<th style="text-align: right;">Swaps</th>
+<th style="text-align: right;">CASA (M2) s</th>
+<th style="text-align: right;">1.1 (M2) s</th>
+<th style="text-align: right;">1.2 (M2) s</th>
+<th style="text-align: right;">vs 1.1</th>
+<th style="text-align: right;">vs CASA</th>
+<th style="text-align: right;">1.2 (M4) s</th>
+<th style="text-align: right;">Peak RSS M2 / M4 (GB)</th>
 <th>MS</th>
 <th>CalTables</th>
 <th>Images</th>
@@ -1213,15 +1232,14 @@ Verification: just docs-check</p>
 <td style="text-align: right;">1</td>
 <td><a href="#alma_first_look_image_analysis"><code>alma_first_look_image_analysis</code></a></td>
 <td>1.0</td>
-<td><code>db6548dd21</code></td>
 <td><code>Pass</code></td>
 <td style="text-align: right;">8.91</td>
 <td style="text-align: right;">0.32</td>
-<td style="text-align: right;"><strong>0.13</strong></td>
-<td style="text-align: right;"><strong>68.51×</strong></td>
-<td style="text-align: right;"><strong>2.48×</strong></td>
-<td>0.07 / 0.04</td>
-<td style="text-align: right;">0</td>
+<td style="text-align: right;"><strong>0.29</strong></td>
+<td style="text-align: right;"><strong>1.11×</strong></td>
+<td style="text-align: right;"><strong>30.71×</strong></td>
+<td style="text-align: right;">0.13</td>
+<td style="text-align: right;">0.07 / 0.07</td>
 <td>–</td>
 <td>–</td>
 <td>2/2</td>
@@ -1232,16 +1250,15 @@ Verification: just docs-check</p>
 <td style="text-align: right;">2</td>
 <td><a href="#alma_first_look_imaging"><code>alma_first_look_imaging</code></a></td>
 <td>1.0</td>
-<td><code>db6548dd21</code></td>
 <td><code>Pass</code></td>
 <td style="text-align: right;">50.39</td>
 <td style="text-align: right;">25.20</td>
-<td style="text-align: right;"><strong>3.73</strong></td>
-<td style="text-align: right;"><strong>13.51×</strong></td>
-<td style="text-align: right;"><strong>6.76×</strong></td>
-<td>0.56 / 0.55</td>
-<td style="text-align: right;">0</td>
-<td>1/1</td>
+<td style="text-align: right;"><strong>5.50</strong></td>
+<td style="text-align: right;"><strong>4.58×</strong></td>
+<td style="text-align: right;"><strong>9.16×</strong></td>
+<td style="text-align: right;">3.73</td>
+<td style="text-align: right;">0.56 / 0.56</td>
+<td>–</td>
 <td>–</td>
 <td>19/19</td>
 <td>2/2</td>
@@ -1251,54 +1268,51 @@ Verification: just docs-check</p>
 <td style="text-align: right;">3</td>
 <td><a href="#alma_first_look_selfcal"><code>alma_first_look_selfcal</code></a></td>
 <td>1.0</td>
-<td><code>db6548dd21</code></td>
 <td><code>Pass</code></td>
 <td style="text-align: right;">490.97</td>
 <td style="text-align: right;">771.41</td>
-<td style="text-align: right;"><strong>13.51</strong></td>
-<td style="text-align: right;"><strong>36.34×</strong></td>
-<td style="text-align: right;"><strong>57.10×</strong></td>
-<td>1.31 / 1.26</td>
-<td style="text-align: right;">0</td>
-<td>4/4</td>
+<td style="text-align: right;"><strong>37.06</strong></td>
+<td style="text-align: right;"><strong>20.82×</strong></td>
+<td style="text-align: right;"><strong>13.25×</strong></td>
+<td style="text-align: right;">13.51</td>
+<td style="text-align: right;">1.30 / 1.31</td>
+<td>–</td>
 <td>4/4</td>
 <td>30/30</td>
 <td>4/4</td>
-<td>All 4 MSs, 4 caltables, 30 images, and 4 plots pass; <strong>57.1× faster than 1.1 RC1</strong> (<code>0.0</code> diff).</td>
+<td>All 4 MSs, 4 caltables, 30 images, and 4 plots pass; <strong>20.8× faster than 1.1</strong> (<code>0.0</code> diff).</td>
 </tr>
 <tr>
 <td style="text-align: right;">4</td>
 <td><a href="#alma_automasking_twhya"><code>alma_automasking_twhya</code></a></td>
 <td>1.0</td>
-<td><code>db6548dd21</code></td>
 <td><code>Pass</code></td>
 <td style="text-align: right;">527.70</td>
 <td style="text-align: right;">22.94</td>
-<td style="text-align: right;"><strong>4.74</strong></td>
-<td style="text-align: right;"><strong>111.33×</strong></td>
-<td style="text-align: right;"><strong>4.84×</strong></td>
-<td>0.34 / 0.34</td>
-<td style="text-align: right;">0</td>
+<td style="text-align: right;"><strong>8.38</strong></td>
+<td style="text-align: right;"><strong>2.74×</strong></td>
+<td style="text-align: right;"><strong>62.97×</strong></td>
+<td style="text-align: right;">4.74</td>
+<td style="text-align: right;">0.33 / 0.34</td>
 <td>–</td>
 <td>–</td>
 <td>62/62</td>
 <td>–</td>
-<td>All 62 image checks pass including restart; <strong>111.3× faster than CASA</strong> (<code>0.0</code> diff).</td>
+<td>All 62 image checks pass including restart; <strong>63.0× faster than CASA</strong> (<code>0.0</code> diff).</td>
 </tr>
 <tr>
 <td style="text-align: right;">5</td>
 <td><a href="#alma_sunspot_band6_feathering"><code>alma_sunspot_band6_feathering</code></a></td>
 <td>1.0</td>
-<td><code>356dd88cd5</code></td>
 <td><code>Accepted diff</code></td>
 <td style="text-align: right;">1,907.06</td>
 <td style="text-align: right;">390.76</td>
-<td style="text-align: right;"><strong>163.98</strong></td>
-<td style="text-align: right;"><strong>11.63×</strong></td>
-<td style="text-align: right;"><strong>2.38×</strong></td>
-<td>3.72 / 3.40</td>
-<td style="text-align: right;">0</td>
-<td>1/1</td>
+<td style="text-align: right;"><strong>199.02</strong></td>
+<td style="text-align: right;"><strong>1.96×</strong></td>
+<td style="text-align: right;"><strong>9.58×</strong></td>
+<td style="text-align: right;">163.98</td>
+<td style="text-align: right;">3.71 / 3.72</td>
+<td>–</td>
 <td>–</td>
 <td>9/20</td>
 <td>1/1</td>
@@ -1308,35 +1322,33 @@ Verification: just docs-check</p>
 <td style="text-align: right;">6</td>
 <td><a href="#alma_m100_data_weights"><code>alma_m100_data_weights</code></a></td>
 <td>1.0</td>
-<td><code>356dd88cd5</code></td>
 <td><code>Pass</code></td>
 <td style="text-align: right;">5,620.51</td>
 <td style="text-align: right;">2,613.57</td>
-<td style="text-align: right;"><strong>119.76</strong></td>
-<td style="text-align: right;"><strong>46.93×</strong></td>
-<td style="text-align: right;"><strong>21.82×</strong></td>
-<td>8.00 / 5.38</td>
-<td style="text-align: right;">0</td>
-<td>7/7</td>
+<td style="text-align: right;"><strong>527.83</strong></td>
+<td style="text-align: right;"><strong>4.95×</strong></td>
+<td style="text-align: right;"><strong>10.65×</strong></td>
+<td style="text-align: right;">119.76</td>
+<td style="text-align: right;">8.91 / 8.00</td>
+<td>–</td>
 <td>–</td>
 <td>–</td>
 <td>25/25</td>
-<td>All 7 keyed MSs, 491,674 overlay points, and 25 plots pass; <strong>46.9× faster than CASA</strong> (<code>0.0</code> diff).</td>
+<td>All 7 keyed MSs, 491,674 overlay points, and 25 plots pass; <strong>10.6× faster than CASA</strong> (<code>0.0</code> diff).</td>
 </tr>
 <tr>
 <td style="text-align: right;">7</td>
 <td><a href="#alma_m100_band3_combine"><code>alma_m100_band3_combine</code></a></td>
 <td>1.0</td>
-<td><code>356dd88cd5</code></td>
 <td><code>CASA bug</code></td>
 <td style="text-align: right;">1,045.16</td>
 <td style="text-align: right;">1,320.38</td>
-<td style="text-align: right;"><strong>57.44</strong></td>
-<td style="text-align: right;"><strong>18.20×</strong></td>
-<td style="text-align: right;"><strong>22.99×</strong></td>
-<td>4.10 / 4.63</td>
-<td style="text-align: right;">0</td>
-<td>2/2</td>
+<td style="text-align: right;"><strong>122.41</strong></td>
+<td style="text-align: right;"><strong>10.79×</strong></td>
+<td style="text-align: right;"><strong>8.54×</strong></td>
+<td style="text-align: right;">57.44</td>
+<td style="text-align: right;">4.32 / 4.10</td>
+<td>–</td>
 <td>–</td>
 <td>5/33</td>
 <td>–</td>
@@ -1346,16 +1358,15 @@ Verification: just docs-check</p>
 <td style="text-align: right;">8</td>
 <td><a href="#alma_m100_band3_singledish"><code>alma_m100_band3_singledish</code></a></td>
 <td>1.0</td>
-<td><code>356dd88cd5</code></td>
 <td><code>Accepted diff</code></td>
-<td style="text-align: right;">1,128.93</td>
+<td style="text-align: right;">1,128.93 (M4)</td>
 <td style="text-align: right;">Deferred</td>
-<td style="text-align: right;"><strong>191.88</strong></td>
-<td style="text-align: right;"><strong>5.88×</strong></td>
+<td style="text-align: right;"><strong>452.96</strong></td>
 <td style="text-align: right;">–</td>
-<td>6.25 / 6.05</td>
-<td style="text-align: right;">0</td>
-<td>10/10</td>
+<td style="text-align: right;"><strong>5.88×</strong> (M4)</td>
+<td style="text-align: right;">191.88</td>
+<td style="text-align: right;">5.98 / 6.25</td>
+<td>–</td>
 <td>19/19</td>
 <td>4/4</td>
 <td>7/7</td>
@@ -1365,16 +1376,15 @@ Verification: just docs-check</p>
 <td style="text-align: right;">9</td>
 <td><a href="#alma_first_look_line_imaging"><code>alma_first_look_line_imaging</code></a></td>
 <td>1.1</td>
-<td><code>db6548dd21</code></td>
 <td><code>Pass</code></td>
 <td style="text-align: right;">24.28</td>
 <td style="text-align: right;">18.92</td>
-<td style="text-align: right;"><strong>2.67</strong></td>
-<td style="text-align: right;"><strong>9.09×</strong></td>
-<td style="text-align: right;"><strong>7.09×</strong></td>
-<td>0.72 / 0.59</td>
-<td style="text-align: right;">0</td>
-<td>1/1</td>
+<td style="text-align: right;"><strong>9.64</strong></td>
+<td style="text-align: right;"><strong>1.96×</strong></td>
+<td style="text-align: right;"><strong>2.52×</strong></td>
+<td style="text-align: right;">2.67</td>
+<td style="text-align: right;">0.71 / 0.72</td>
+<td>–</td>
 <td>–</td>
 <td>13/13</td>
 <td>2/2</td>
@@ -1384,16 +1394,15 @@ Verification: just docs-check</p>
 <td style="text-align: right;">10</td>
 <td><a href="#alma_antennae_band7_imaging"><code>alma_antennae_band7_imaging</code></a></td>
 <td>1.1</td>
-<td><code>356dd88cd5</code></td>
 <td><code>CASA bug</code></td>
 <td style="text-align: right;">668.64</td>
 <td style="text-align: right;">467.40</td>
-<td style="text-align: right;"><strong>91.57</strong></td>
-<td style="text-align: right;"><strong>7.30×</strong></td>
-<td style="text-align: right;"><strong>5.10×</strong></td>
-<td>5.01 / 4.23</td>
-<td style="text-align: right;">0</td>
-<td>0/2</td>
+<td style="text-align: right;"><strong>147.71</strong></td>
+<td style="text-align: right;"><strong>3.16×</strong></td>
+<td style="text-align: right;"><strong>4.53×</strong></td>
+<td style="text-align: right;">91.57</td>
+<td style="text-align: right;">4.74 / 5.01</td>
+<td>–</td>
 <td>0/2</td>
 <td>32/61</td>
 <td>10/10</td>
@@ -1403,16 +1412,15 @@ Verification: just docs-check</p>
 <td style="text-align: right;">11</td>
 <td><a href="#alma_iras16293_band9_imaging"><code>alma_iras16293_band9_imaging</code></a></td>
 <td>1.1</td>
-<td><code>356dd88cd5</code></td>
 <td><code>CASA bug</code></td>
 <td style="text-align: right;">206.59</td>
 <td style="text-align: right;">162.72</td>
-<td style="text-align: right;"><strong>42.26</strong></td>
-<td style="text-align: right;"><strong>4.89×</strong></td>
-<td style="text-align: right;"><strong>3.85×</strong></td>
-<td>7.35 / 7.74</td>
-<td style="text-align: right;">0</td>
-<td>0/2</td>
+<td style="text-align: right;"><strong>95.43</strong></td>
+<td style="text-align: right;"><strong>1.71×</strong></td>
+<td style="text-align: right;"><strong>2.16×</strong></td>
+<td style="text-align: right;">42.26</td>
+<td style="text-align: right;">7.83 / 7.35</td>
+<td>–</td>
 <td>3/3</td>
 <td>21/50</td>
 <td>8/8</td>
@@ -1422,16 +1430,15 @@ Verification: just docs-check</p>
 <td style="text-align: right;">12</td>
 <td><a href="#alma_3c286_band6_polarization"><code>alma_3c286_band6_polarization</code></a></td>
 <td>1.1</td>
-<td><code>db6548dd21</code></td>
 <td><code>Accepted diff</code></td>
 <td style="text-align: right;">2,046.20</td>
 <td style="text-align: right;">695.41</td>
-<td style="text-align: right;"><strong>102.39</strong></td>
-<td style="text-align: right;"><strong>19.98×</strong></td>
-<td style="text-align: right;"><strong>6.79×</strong></td>
-<td>4.49 / 3.89</td>
-<td style="text-align: right;">0</td>
-<td>1/1</td>
+<td style="text-align: right;"><strong>139.53</strong></td>
+<td style="text-align: right;"><strong>4.98×</strong></td>
+<td style="text-align: right;"><strong>14.66×</strong></td>
+<td style="text-align: right;">102.39</td>
+<td style="text-align: right;">3.80 / 4.49</td>
+<td>–</td>
 <td>3/3</td>
 <td>44/46</td>
 <td>5/5</td>
@@ -1441,16 +1448,15 @@ Verification: just docs-check</p>
 <td style="text-align: right;">13</td>
 <td><a href="#vla_3c391_continuum_mosaic"><code>vla_3c391_continuum_mosaic</code></a></td>
 <td>1.0</td>
-<td><code>356dd88cd5</code></td>
 <td><code>Accepted diff</code></td>
 <td style="text-align: right;">1,043.56</td>
 <td style="text-align: right;">816.00</td>
-<td style="text-align: right;"><strong>63.21</strong></td>
-<td style="text-align: right;"><strong>16.51×</strong></td>
-<td style="text-align: right;"><strong>12.91×</strong></td>
-<td>4.24 / 3.46</td>
-<td style="text-align: right;">0</td>
-<td>2/2</td>
+<td style="text-align: right;"><strong>125.06</strong></td>
+<td style="text-align: right;"><strong>6.52×</strong></td>
+<td style="text-align: right;"><strong>8.34×</strong></td>
+<td style="text-align: right;">63.21</td>
+<td style="text-align: right;">3.96 / 4.24</td>
+<td>–</td>
 <td>–</td>
 <td>3/6</td>
 <td>–</td>
@@ -1460,16 +1466,15 @@ Verification: just docs-check</p>
 <td style="text-align: right;">14</td>
 <td><a href="#vla_self_calibration"><code>vla_self_calibration</code></a></td>
 <td>1.0</td>
-<td><code>356dd88cd5</code></td>
 <td><code>Accepted diff</code></td>
 <td style="text-align: right;">1,882.59</td>
 <td style="text-align: right;">669.56</td>
-<td style="text-align: right;"><strong>170.97</strong></td>
-<td style="text-align: right;"><strong>11.01×</strong></td>
-<td style="text-align: right;"><strong>3.92×</strong></td>
-<td>13.16 / 16.21</td>
-<td style="text-align: right;">0</td>
-<td>2/2</td>
+<td style="text-align: right;"><strong>201.96</strong></td>
+<td style="text-align: right;"><strong>3.32×</strong></td>
+<td style="text-align: right;"><strong>9.32×</strong></td>
+<td style="text-align: right;">170.97</td>
+<td style="text-align: right;">14.21 / 13.16</td>
+<td>–</td>
 <td>8/8</td>
 <td>34/38</td>
 <td>24/24</td>
@@ -1479,16 +1484,15 @@ Verification: just docs-check</p>
 <td style="text-align: right;">15</td>
 <td><a href="#vla_3c75_polarization"><code>vla_3c75_polarization</code></a></td>
 <td>1.0</td>
-<td><code>356dd88cd5</code></td>
 <td><code>CASA bug</code></td>
 <td style="text-align: right;">21,029.61</td>
 <td style="text-align: right;">8,017.54</td>
-<td style="text-align: right;"><strong>844.57</strong></td>
-<td style="text-align: right;"><strong>24.90×</strong></td>
-<td style="text-align: right;"><strong>9.49×</strong></td>
-<td>12.98 / 13.58</td>
-<td style="text-align: right;">0</td>
-<td>1/2</td>
+<td style="text-align: right;"><strong>1,562.73</strong></td>
+<td style="text-align: right;"><strong>5.13×</strong></td>
+<td style="text-align: right;"><strong>13.46×</strong></td>
+<td style="text-align: right;">844.57</td>
+<td style="text-align: right;">12.66 / 12.98</td>
+<td>–</td>
 <td>7/7</td>
 <td>34/66</td>
 <td>31/31</td>
@@ -1498,16 +1502,15 @@ Verification: just docs-check</p>
 <td style="text-align: right;">16</td>
 <td><a href="#vla_w49a_data_combination"><code>vla_w49a_data_combination</code></a></td>
 <td>1.0</td>
-<td><code>356dd88cd5</code></td>
 <td><code>CASA bug</code></td>
 <td style="text-align: right;">558.56</td>
 <td style="text-align: right;">416.15</td>
-<td style="text-align: right;"><strong>56.21</strong></td>
-<td style="text-align: right;"><strong>9.94×</strong></td>
-<td style="text-align: right;"><strong>7.40×</strong></td>
-<td>6.37 / 5.90</td>
-<td style="text-align: right;">0</td>
-<td>5/5</td>
+<td style="text-align: right;"><strong>62.60</strong></td>
+<td style="text-align: right;"><strong>6.65×</strong></td>
+<td style="text-align: right;"><strong>8.92×</strong></td>
+<td style="text-align: right;">56.21</td>
+<td style="text-align: right;">6.24 / 6.37</td>
+<td>–</td>
 <td>–</td>
 <td>20/30</td>
 <td>13/13</td>
@@ -1517,92 +1520,87 @@ Verification: just docs-check</p>
 <td style="text-align: right;">17</td>
 <td><a href="#vla_g55_flagging"><code>vla_g55_flagging</code></a></td>
 <td>1.0</td>
-<td><code>db6548dd21</code></td>
 <td><code>Accepted diff</code></td>
 <td style="text-align: right;">794.84</td>
 <td style="text-align: right;">770.46</td>
-<td style="text-align: right;"><strong>39.56</strong></td>
-<td style="text-align: right;"><strong>20.09×</strong></td>
-<td style="text-align: right;"><strong>19.48×</strong></td>
-<td>11.83 / 7.36</td>
-<td style="text-align: right;">0</td>
-<td>1/2</td>
+<td style="text-align: right;"><strong>95.24</strong></td>
+<td style="text-align: right;"><strong>8.09×</strong></td>
+<td style="text-align: right;"><strong>8.35×</strong></td>
+<td style="text-align: right;">39.56</td>
+<td style="text-align: right;">9.64 / 11.83</td>
+<td>–</td>
 <td>2/2</td>
 <td>–</td>
 <td>10/10</td>
-<td>2/2 caltables, 10/10 plots, exact row flags (<code>0.0</code> diff vs prior); <strong>20.1× faster than CASA</strong>.</td>
+<td>2/2 caltables, 10/10 plots, exact row flags (<code>0.0</code> diff vs prior); <strong>8.3× faster than CASA</strong>.</td>
 </tr>
 <tr>
 <td style="text-align: right;">18</td>
 <td><a href="#vla_g192_bandpass_slope"><code>vla_g192_bandpass_slope</code></a></td>
 <td>1.0</td>
-<td><code>db6548dd21</code></td>
 <td><code>Pass</code></td>
 <td style="text-align: right;">625.24</td>
 <td style="text-align: right;">623.70</td>
-<td style="text-align: right;"><strong>38.63</strong></td>
-<td style="text-align: right;"><strong>16.19×</strong></td>
-<td style="text-align: right;"><strong>16.15×</strong></td>
-<td>7.16 / 3.69</td>
-<td style="text-align: right;">0</td>
-<td>1/1</td>
+<td style="text-align: right;"><strong>69.90</strong></td>
+<td style="text-align: right;"><strong>8.92×</strong></td>
+<td style="text-align: right;"><strong>8.94×</strong></td>
+<td style="text-align: right;">38.63</td>
+<td style="text-align: right;">7.70 / 7.16</td>
+<td>–</td>
 <td>9/9</td>
 <td>–</td>
 <td>22/22</td>
-<td>1/1 MS, 9/9 caltables, 22/22 plots pass (<code>5.37e-6</code> max rel vs prior); <strong>16.2× faster than CASA</strong>.</td>
+<td>1/1 MS, 9/9 caltables, 22/22 plots pass (<code>5.37e-6</code> max rel vs prior); <strong>8.9× faster than CASA</strong>.</td>
 </tr>
 <tr>
 <td style="text-align: right;">19</td>
 <td><a href="#vla_3c129_pband_continuum"><code>vla_3c129_pband_continuum</code></a></td>
 <td>1.0</td>
-<td><code>356dd88cd5</code></td>
 <td><code>CASA bug</code></td>
 <td style="text-align: right;">30,305.57</td>
 <td style="text-align: right;">14,844.00</td>
-<td style="text-align: right;"><strong>749.65</strong></td>
-<td style="text-align: right;"><strong>40.43×</strong></td>
-<td style="text-align: right;"><strong>19.80×</strong></td>
-<td>14.70 / 19.50</td>
-<td style="text-align: right;">0</td>
-<td>1/3</td>
+<td style="text-align: right;"><strong>1,764.36</strong></td>
+<td style="text-align: right;"><strong>8.41×</strong></td>
+<td style="text-align: right;"><strong>17.18×</strong></td>
+<td style="text-align: right;">749.65</td>
+<td style="text-align: right;">18.33 / 14.70</td>
+<td>–</td>
 <td>2/12</td>
 <td>6/32</td>
 <td>22/23</td>
-<td>22/22 native PNGs (<code>+1</code> deferred <code>plotants</code>), <code>2.55e-16</code> <code>summary.json</code> diff; <code>#2864</code>/<code>#2866</code> W-stacking (<code>#44 217.3s</code>, <code>#48 204.8s</code>, fused streaming savemodel, <code>sw=0</code>); <strong>40.4× faster than CASA</strong>; CASA TFCrop bug.</td>
+<td>22/22 native PNGs (<code>+1</code> deferred <code>plotants</code>), <code>2.55e-16</code> <code>summary.json</code> diff; <code>#2864</code>/<code>#2866</code> W-stacking (<code>#44 217.3s</code>, <code>#48 204.8s</code> M4; <code>1,764.4s</code> M2, <code>sw=0</code>, <code>spills=0</code>); <strong>17.2× faster than CASA</strong> on M2; CASA TFCrop bug.</td>
 </tr>
 <tr>
 <td style="text-align: right;">20</td>
 <td><a href="#vla_mg0414_pband_line"><code>vla_mg0414_pband_line</code></a></td>
 <td>1.0</td>
-<td><code>356dd88cd5</code></td>
 <td><code>CASA bug</code></td>
 <td style="text-align: right;">5,211.41</td>
 <td style="text-align: right;">4,051.32</td>
-<td style="text-align: right;"><strong>457.20</strong></td>
-<td style="text-align: right;"><strong>11.40×</strong></td>
-<td style="text-align: right;"><strong>8.86×</strong></td>
-<td>12.35 / 14.07</td>
-<td style="text-align: right;">0</td>
-<td>1/5</td>
+<td style="text-align: right;"><strong>1,211.97</strong></td>
+<td style="text-align: right;"><strong>3.34×</strong></td>
+<td style="text-align: right;"><strong>4.30×</strong></td>
+<td style="text-align: right;">457.20</td>
+<td style="text-align: right;">12.05 / 12.35</td>
+<td>–</td>
 <td>10/12</td>
 <td>15/36</td>
 <td>14/14</td>
-<td>Full 466-channel line cube &amp; 14/14 plots (<code>0.0</code> diff vs prior); <strong>11.4× faster than CASA</strong>; CASA <code>CTTimeInterp1</code>/TFCrop diffs.</td>
+<td>Full 466-channel line cube &amp; 14/14 plots (<code>0.0</code> diff vs prior); <strong>4.3× faster than CASA</strong> on M2; CASA <code>CTTimeInterp1</code>/TFCrop diffs.</td>
 </tr>
 <tr>
 <td style="text-align: right;">21</td>
 <td><a href="#vla_irc10216_spectral_line"><code>vla_irc10216_spectral_line</code></a></td>
 <td>1.1</td>
-<td><code>db6548dd21</code></td>
 <td><code>Accepted diff</code></td>
 <td style="text-align: right;">553.21</td>
 <td style="text-align: right;">158.41</td>
-<td style="text-align: right;"><strong>29.71</strong></td>
-<td style="text-align: right;"><strong>18.62×</strong></td>
-<td style="text-align: right;"><strong>5.33×</strong></td>
-<td>3.62 / 2.65</td>
-<td style="text-align: right;">0</td>
-<td>0/4</td>
+<td style="text-align: right;"><strong>71.59</strong></td>
+<td style="text-align: right;"><strong>2.21×</strong></td>
+<td style="text-align: right;"><strong>7.73×</strong></td>
+<td style="text-align: right;">29.71</td>
+<td style="text-align: right;">3.27 / 3.62</td>
+<td>–</td>
 <td>8/10</td>
 <td>25/45</td>
 <td>22/22</td>
@@ -1612,16 +1610,15 @@ Verification: just docs-check</p>
 <td style="text-align: right;">22</td>
 <td><a href="#vla_g55_imaging"><code>vla_g55_imaging</code></a></td>
 <td>1.1</td>
-<td><code>356dd88cd5</code></td>
 <td><code>CASA bug</code></td>
 <td style="text-align: right;">2,241.72</td>
 <td style="text-align: right;">880.64</td>
-<td style="text-align: right;"><strong>231.56</strong></td>
-<td style="text-align: right;"><strong>9.68×</strong></td>
-<td style="text-align: right;"><strong>3.80×</strong></td>
-<td>3.83 / 3.84</td>
-<td style="text-align: right;">0</td>
-<td>0/1</td>
+<td style="text-align: right;"><strong>267.39</strong></td>
+<td style="text-align: right;"><strong>3.29×</strong></td>
+<td style="text-align: right;"><strong>8.38×</strong></td>
+<td style="text-align: right;">231.56</td>
+<td style="text-align: right;">3.81 / 3.83</td>
+<td>–</td>
 <td>–</td>
 <td>100/121</td>
 <td>–</td>
@@ -1631,16 +1628,15 @@ Verification: just docs-check</p>
 <td style="text-align: right;">23</td>
 <td><a href="#vla_sgra_source_subtraction"><code>vla_sgra_source_subtraction</code></a></td>
 <td>1.1</td>
-<td><code>db6548dd21</code></td>
 <td><code>Accepted diff</code></td>
 <td style="text-align: right;">454.29</td>
 <td style="text-align: right;">212.38</td>
-<td style="text-align: right;"><strong>50.22</strong></td>
-<td style="text-align: right;"><strong>9.05×</strong></td>
-<td style="text-align: right;"><strong>4.23×</strong></td>
-<td>7.03 / 1.83</td>
-<td style="text-align: right;">0</td>
-<td>6/6</td>
+<td style="text-align: right;"><strong>95.64</strong></td>
+<td style="text-align: right;"><strong>2.22×</strong></td>
+<td style="text-align: right;"><strong>4.75×</strong></td>
+<td style="text-align: right;">50.22</td>
+<td style="text-align: right;">6.92 / 7.03</td>
+<td>–</td>
 <td>–</td>
 <td>53/63</td>
 <td>3/3</td>
@@ -1650,15 +1646,14 @@ Verification: just docs-check</p>
 <td style="text-align: right;">24</td>
 <td><a href="#sim_alma_ppdisk"><code>sim_alma_ppdisk</code></a></td>
 <td>1.0</td>
-<td><code>db6548dd21</code></td>
 <td><code>Accepted diff</code></td>
 <td style="text-align: right;">14.88</td>
 <td style="text-align: right;">10.66</td>
-<td style="text-align: right;"><strong>1.24</strong></td>
-<td style="text-align: right;"><strong>12.00×</strong></td>
-<td style="text-align: right;"><strong>8.60×</strong></td>
-<td>0.26 / 0.25</td>
-<td style="text-align: right;">0</td>
+<td style="text-align: right;"><strong>4.22</strong></td>
+<td style="text-align: right;"><strong>2.53×</strong></td>
+<td style="text-align: right;"><strong>3.53×</strong></td>
+<td style="text-align: right;">1.24</td>
+<td style="text-align: right;">0.27 / 0.26</td>
 <td>1 checked*</td>
 <td>–</td>
 <td>11/15</td>
@@ -1669,35 +1664,33 @@ Verification: just docs-check</p>
 <td style="text-align: right;">25</td>
 <td><a href="#sim_vla_ppdisk"><code>sim_vla_ppdisk</code></a></td>
 <td>1.0</td>
-<td><code>db6548dd21</code></td>
 <td><code>Pass</code></td>
 <td style="text-align: right;">612.20</td>
 <td style="text-align: right;">248.22</td>
-<td style="text-align: right;"><strong>30.45</strong></td>
-<td style="text-align: right;"><strong>20.11×</strong></td>
-<td style="text-align: right;"><strong>8.15×</strong></td>
-<td>3.42 / 2.00</td>
-<td style="text-align: right;">0</td>
-<td>14/14</td>
+<td style="text-align: right;"><strong>55.83</strong></td>
+<td style="text-align: right;"><strong>4.45×</strong></td>
+<td style="text-align: right;"><strong>10.97×</strong></td>
+<td style="text-align: right;">30.45</td>
+<td style="text-align: right;">3.48 / 3.42</td>
+<td>–</td>
 <td>–</td>
 <td>134/134</td>
 <td>29/29</td>
-<td>All 14/14 MSs, 134/134 images, and 29/29 plots pass (<code>0.0</code> diff vs prior); <strong>20.1× faster than CASA</strong>.</td>
+<td>All 14/14 MSs, 134/134 images, and 29/29 plots pass (<code>0.0</code> diff vs prior); <strong>11.0× faster than CASA</strong>.</td>
 </tr>
 <tr>
 <td style="text-align: right;">26</td>
 <td><a href="#sim_alma_simalma"><code>sim_alma_simalma</code></a></td>
 <td>1.0</td>
-<td><code>356dd88cd5</code></td>
 <td><code>Pass</code></td>
 <td style="text-align: right;">215.94</td>
 <td style="text-align: right;">40.08</td>
-<td style="text-align: right;"><strong>14.71</strong></td>
-<td style="text-align: right;"><strong>14.68×</strong></td>
-<td style="text-align: right;"><strong>2.72×</strong></td>
-<td>1.69 / 1.70</td>
-<td style="text-align: right;">0</td>
-<td>5/5</td>
+<td style="text-align: right;"><strong>19.60</strong></td>
+<td style="text-align: right;"><strong>2.04×</strong></td>
+<td style="text-align: right;"><strong>11.02×</strong></td>
+<td style="text-align: right;">14.71</td>
+<td style="text-align: right;">1.68 / 1.69</td>
+<td>–</td>
 <td>–</td>
 <td>55/55</td>
 <td>14/14</td>
@@ -1707,16 +1700,15 @@ Verification: just docs-check</p>
 <td style="text-align: right;">27</td>
 <td><a href="#sim_aca"><code>sim_aca</code></a></td>
 <td>1.0</td>
-<td><code>356dd88cd5</code></td>
 <td><code>CASA bug</code></td>
 <td style="text-align: right;">250.60</td>
 <td style="text-align: right;">38.24</td>
-<td style="text-align: right;"><strong>12.46</strong></td>
-<td style="text-align: right;"><strong>20.11×</strong></td>
-<td style="text-align: right;"><strong>3.07×</strong></td>
-<td>1.43 / 1.44</td>
-<td style="text-align: right;">0</td>
-<td>6/6</td>
+<td style="text-align: right;"><strong>15.17</strong></td>
+<td style="text-align: right;"><strong>2.52×</strong></td>
+<td style="text-align: right;"><strong>16.52×</strong></td>
+<td style="text-align: right;">12.46</td>
+<td style="text-align: right;">1.42 / 1.43</td>
+<td>–</td>
 <td>–</td>
 <td>34/38</td>
 <td>8/8</td>
@@ -1724,60 +1716,57 @@ Verification: just docs-check</p>
 </tr>
 <tr>
 <td style="text-align: right;"></td>
-<td><strong>All 27 paired runs (Aggregate)</strong></td>
+<td><strong>26 paired guides (Pure M2 Aggregate)</strong></td>
 <td></td>
-<td><code>356dd88</code> / <code>db6548d</code></td>
+<td><strong>0 Fail</strong></td>
+<td style="text-align: right;"><strong>78,390.62</strong></td>
+<td style="text-align: right;"><strong>38,286.38</strong></td>
+<td style="text-align: right;"><strong>6,916.06</strong></td>
+<td style="text-align: right;"><strong>5.54×</strong></td>
+<td style="text-align: right;"><strong>11.33×</strong></td>
+<td style="text-align: right;">3,392.53</td>
+<td style="text-align: right;">max 18.33 / 14.70</td>
+<td>–</td>
+<td>–</td>
+<td>–</td>
+<td>–</td>
+<td>Pure M2 range vs 1.1: <code>1.11×–20.82×</code>; vs CASA: <code>2.16×–62.97×</code></td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td><strong>26 paired guides (Pure M2 Median)</strong></td>
+<td></td>
+<td></td>
+<td style="text-align: right;">–</td>
+<td style="text-align: right;">–</td>
+<td style="text-align: right;">–</td>
+<td style="text-align: right;"><strong>3.33×</strong></td>
+<td style="text-align: right;"><strong>9.05×</strong></td>
+<td style="text-align: right;">–</td>
+<td style="text-align: right;">–</td>
+<td>–</td>
+<td>–</td>
+<td>–</td>
+<td>–</td>
+<td>Per-guide median on Apple M2 Mac mini (24 GB)</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td><strong>All 27 executable guides (Total)</strong></td>
+<td></td>
 <td><strong>0 Fail, 0 Deferred</strong></td>
-<td style="text-align: right;"><strong>79,519.55</strong></td>
+<td style="text-align: right;">–</td>
+<td style="text-align: right;">–</td>
+<td style="text-align: right;"><strong>7,369.02</strong></td>
+<td style="text-align: right;">–</td>
 <td style="text-align: right;">–</td>
 <td style="text-align: right;"><strong>3,584.41</strong></td>
-<td style="text-align: right;"><strong>22.18×</strong></td>
-<td style="text-align: right;">–</td>
-<td>max 14.70 / 19.50</td>
-<td style="text-align: right;"><strong>0</strong></td>
+<td style="text-align: right;">max 18.33 / 14.70</td>
 <td><strong>72/89</strong></td>
 <td><strong>75/91</strong></td>
 <td><strong>765/1019</strong></td>
 <td><strong>280/281</strong></td>
-<td><strong>9 Pass, 9 CASA bug, 9 Accepted diff, 0 Deferred, 0 Fail</strong></td>
-</tr>
-<tr>
-<td style="text-align: right;"></td>
-<td><strong>26 runs paired with 1.1 RC1 (Aggregate)</strong></td>
-<td></td>
-<td><code>356dd88</code> / <code>db6548d</code></td>
-<td><strong>0 Fail</strong></td>
-<td style="text-align: right;"><strong>78,390.62</strong></td>
-<td style="text-align: right;"><strong>38,286.38</strong></td>
-<td style="text-align: right;"><strong>3,392.53</strong></td>
-<td style="text-align: right;"><strong>23.11×</strong></td>
-<td style="text-align: right;"><strong>11.29×</strong></td>
-<td>max 14.70 / 19.50</td>
-<td style="text-align: right;"><strong>0</strong></td>
-<td>–</td>
-<td>–</td>
-<td>–</td>
-<td>–</td>
-<td>Range vs CASA: <code>4.89×–111.33×</code>; vs 1.1 RC1: <code>2.38×–57.10×</code></td>
-</tr>
-<tr>
-<td style="text-align: right;"></td>
-<td><strong>Median per-guide speedup</strong></td>
-<td></td>
-<td></td>
-<td></td>
-<td style="text-align: right;">–</td>
-<td style="text-align: right;">–</td>
-<td style="text-align: right;">–</td>
-<td style="text-align: right;"><strong>16.19×</strong> (27) / <strong>16.35×</strong> (26)</td>
-<td style="text-align: right;"><strong>6.94×</strong> (26)</td>
-<td>–</td>
-<td style="text-align: right;">–</td>
-<td>–</td>
-<td>–</td>
-<td>–</td>
-<td>–</td>
-<td>Per-guide median across all executable guides</td>
+<td><strong>9 Pass, 9 CASA bug, 9 Accepted diff, 0 Deferred, 0 Fail</strong> (<code>282/282</code> PNGs)</td>
 </tr>
 </tbody>
 </table>
@@ -1791,16 +1780,16 @@ Verification: just docs-check</p>
 <li>During pre-sweep validation, testing interactive mode (<code>CASA_RS_TUTORIAL_PLOTS=1</code>) on <code>vla_3c391_continuum_mosaic</code> surfaced an unrelated interactive-only <code>plotms</code> parameter gap (<code>coloraxis='baseline'</code> on K-table <code>3c391_ctm_mosaic_10s_spw0.K0</code> refused with <code>unknown calibration plot axis "baseline"</code>), tracked for Milestone 1.3 follow-up. Standard headless release execution (<code>CASA_RS_TUTORIAL_PLOTS</code> unset, matching <code>run_tutorial_parity.py</code>) is unaffected and verifies all 282/282 standard release PNGs.</li>
 </ul>
 <h2 id="milestone-12-technical-spotlights">Milestone 1.2 Technical Spotlights<a class="headerlink" href="#milestone-12-technical-spotlights" title="Permanent link">&para;</a></h2>
-<h3 id="1-live-phase-11-preserved-casa-oracle-verification-7-guides-same-host-apple-m4">1. Live Phase-1.1 Preserved CASA Oracle Verification (7 Guides, Same-Host Apple M4)<a class="headerlink" href="#1-live-phase-11-preserved-casa-oracle-verification-7-guides-same-host-apple-m4" title="Permanent link">&para;</a></h3>
-<p>All 7 Phase-1.1 guides were compared live with C++ <code>casatools</code> (<code>tools/tutorial-parity/compare_products.py</code>) against the preserved read-only Apple M4 CASA 6.7.6-14 oracles (<code>oracle_manifest.json</code>). Two P0 parity regressions discovered during the initial <code>db6548dd21</code> sweep were fixed before release in <strong>PR <code>#2865</code></strong> (exact <code>1e-6</code> Parseval mosaic CF support bound replacing M14's lossy <code>1e-3</code> trim) and <strong>PR <code>#2866</code></strong> (<code>WSTACK_MIN_FRESNEL_TURNS = 4.0</code> crossover restoring G55 <code>WPlanes</code> parity + fused single-traversal <code>StreamingChunks + savemodel</code>).</p>
+<h3 id="1-live-preserved-casa-oracle-verification-8-guides-same-host-apple-m4">1. Live Preserved CASA Oracle Verification (8 Guides, Same-Host Apple M4)<a class="headerlink" href="#1-live-preserved-casa-oracle-verification-8-guides-same-host-apple-m4" title="Permanent link">&para;</a></h3>
+<p>All 7 Phase-1.1 guides plus newly unblocked <code>alma_m100_band3_singledish</code> were compared live with C++ <code>casatools</code> (<code>tools/tutorial-parity/compare_products.py</code>) against preserved read-only Apple M4 CASA 6.7.6-14 oracles (<code>oracle_manifest.json</code>). Two P0 parity regressions discovered during the initial <code>db6548dd21</code> sweep were fixed before release in <strong>PR <code>#2865</code></strong> (exact <code>1e-6</code> Parseval mosaic CF support bound replacing M14's lossy <code>1e-3</code> trim) and <strong>PR <code>#2866</code></strong> (<code>WSTACK_MIN_FRESNEL_TURNS = 4.0</code> crossover restoring G55 <code>WPlanes</code> parity + fused single-traversal <code>StreamingChunks + savemodel</code>).</p>
 <table>
 <thead>
 <tr>
 <th>Guide</th>
 <th style="text-align: right;">M4 CASA s</th>
 <th style="text-align: right;">1.2 M4 s</th>
-<th style="text-align: right;">Same-Host M4 Speedup</th>
-<th>1.1 RC1 Images</th>
+<th style="text-align: right;">vs CASA (M4)</th>
+<th>1.1 Images</th>
 <th>1.2 Live Images</th>
 <th>Notes</th>
 </tr>
@@ -1870,21 +1859,39 @@ Verification: just docs-check</p>
 <td>Exact parity match (<code>6/6</code> MSs, <code>53/63</code> images, <code>3/3</code> PNGs; <code>#178</code> Högbom tie-breaks).</td>
 </tr>
 <tr>
-<td><strong>7 Phase-1.1 guides total</strong></td>
+<td><strong>7 Phase-1.1 guides total (M4)</strong></td>
 <td style="text-align: right;"><strong>4,826.71</strong></td>
 <td style="text-align: right;"><strong>550.38</strong></td>
-<td style="text-align: right;"><strong>8.77×</strong> (median <strong>6.52×</strong>)</td>
+<td style="text-align: right;"><strong>8.77×</strong> (med <strong>6.52×</strong>)</td>
 <td><strong>279/399</strong></td>
 <td><strong>288/399</strong> (<strong>+9 net</strong>)</td>
 <td>Zero regressions; +17 real fixes across G55 &amp; IRC+10216</td>
+</tr>
+<tr>
+<td><code>alma_m100_band3_singledish</code></td>
+<td style="text-align: right;">1,128.93</td>
+<td style="text-align: right;"><strong>191.88</strong></td>
+<td style="text-align: right;"><strong>5.88×</strong> (<code>7.20×</code> quiet)</td>
+<td>Deferred</td>
+<td><strong>4/4</strong></td>
+<td>Unblocked (<code>#2841</code>/<code>#2861</code>): <code>1.03e-5..2.00e-5</code> NRMS, <code>10/10</code> MSs, <code>19/19</code> caltables, <code>7/7</code> PNGs</td>
+</tr>
+<tr>
+<td><strong>All 8 M4-oracle guides total</strong></td>
+<td style="text-align: right;"><strong>5,955.65</strong></td>
+<td style="text-align: right;"><strong>742.26</strong></td>
+<td style="text-align: right;"><strong>8.02×</strong> (med <strong>6.49×</strong>)</td>
+<td>–</td>
+<td><strong>292/403</strong></td>
+<td>Complete same-host M4 CASA subset (remaining 19 guides tracked in <a href="https://github.com/bglenden/casa-rs/issues/2871">#2871</a>)</td>
 </tr>
 </tbody>
 </table>
 <h3 id="2-vla-3c75-polarization-2837-bin_tile-2862-deterministic-svd_hi">2. VLA 3C75 Polarization (<code>#2837</code> <code>bin_tile</code> + <code>#2862</code> Deterministic <code>svd_hi</code>)<a class="headerlink" href="#2-vla-3c75-polarization-2837-bin_tile-2862-deterministic-svd_hi" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong>End-to-end M4 (<code>356dd88cd5</code>):</strong> <strong><code>844.57 s</code></strong> (<strong>24.90×</strong> vs CASA <code>21,029.61 s</code>, <strong>9.49×</strong> vs 1.1 RC1 <code>8,017.54 s</code>), <code>user=2244.89 s</code>, <code>sys=193.88 s</code>, <code>GHz=2.27</code>, <code>IPC=4.75</code>, <code>ins=24.21T</code>, <code>RSS=12.98 GB</code>, <code>FP=13.58 GB</code>, <strong><code>sw=0</code></strong>, <code>31/31</code> non-blank PNGs, <strong><code>0.0</code> <code>summary.json</code> diff</strong> vs prior verified run (<code>272_r12w2e</code>).</li>
+<li><strong>Same-host M2 (<code>m2_11</code>, 24 GB):</strong> <strong><code>1,562.73 s</code></strong> (<strong>5.13×</strong> vs 1.1 <code>8,017.54 s</code>, <strong>13.46×</strong> vs CASA <code>21,029.61 s</code>; <code>1.29×</code> vs <code>m2_07</code>, <code>RSS=12.66 GB</code>, <code>FP=12.64 GB</code>, <strong><code>sw=0</code></strong>, byte-identical <code>summary.json</code>).</li>
+<li><strong>End-to-end M4 (<code>356dd88cd5</code>, 32 GB):</strong> <strong><code>844.57 s</code></strong>, <code>user=2244.89 s</code>, <code>sys=193.88 s</code>, <code>GHz=2.27</code>, <code>IPC=4.75</code>, <code>ins=24.21T</code>, <code>RSS=12.98 GB</code>, <code>FP=13.58 GB</code>, <strong><code>sw=0</code></strong>, <code>31/31</code> non-blank PNGs, <strong><code>0.0</code> <code>summary.json</code> diff</strong> vs prior verified run (<code>272_r12w2e</code>).</li>
 <li><strong>Metal <code>bin_tile</code> dispatch counts (<code>CASA_RS_LOG_STDERR_PRIORITY=INFO</code>):</strong> <strong><code>6</code></strong> <code>bin_tile=true</code> dispatches (<code>#39</code> <code>[292,577]</code> <code>spread_data_psf</code> + <code>residual</code>, <code>#54</code> <code>[484,961]</code> <code>spread_data_psf</code> + <code>residual</code>, <code>#60</code> <code>[484,961]</code> <code>spread_data_psf</code> + <code>linear_cube_residual</code>) and <strong><code>8</code></strong> <code>bin_tile=false</code> dispatches (<code>#48</code>/<code>#52</code> Stokes-I <code>ilv46=true</code> and <code>predict_and_grid_residual</code> <code>svd22=true, svd22_model=true</code>; <code>5</code> deterministic <code>svd_hi</code> drain events).</li>
-<li><strong>Independent 24 GB Apple M2 Mac mini validation (<code>m2_11</code>, <code>db6548dd21</code>):</strong> <code>2,016.65 s → 1,562.73 s</code> (<strong><code>1.29×</code></strong>, <code>-453.92 s</code>, <code>RSS 12.66 GB</code>, <code>FP 12.64 GB</code>, <code>sw=0</code>, byte-identical <code>summary.json</code>).</li>
 </ul>
 <table>
 <thead>
@@ -1996,11 +2003,11 @@ Verification: just docs-check</p>
 </table>
 <h3 id="3-vla-3c129-p-band-continuum-2838-2864-w-stacking-2866-fused-streaming-savemodel">3. VLA 3C129 P-band Continuum (<code>#2838</code> / <code>#2864</code> W-Stacking + <code>#2866</code> Fused Streaming Savemodel)<a class="headerlink" href="#3-vla-3c129-p-band-continuum-2838-2864-w-stacking-2866-fused-streaming-savemodel" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong>End-to-end M4 (<code>356dd88cd5</code>):</strong> <strong><code>749.65 s</code></strong> (<strong>40.43×</strong> vs CASA <code>30,305.57 s</code>, <strong>19.80×</strong> vs 1.1 RC1 <code>14,844.00 s</code>), <code>user=1126.42 s</code>, <code>sys=209.10 s</code>, <code>GHz=3.19</code>, <code>IPC=3.20</code>, <code>ins=11.49T</code>, <code>RSS=14.70 GB</code>, <code>FP=19.50 GB</code>, <strong><code>sw=0</code></strong>, <code>22/22</code> native PNGs (<code>+1</code> deferred <code>plotants</code>), <strong><code>2.55e-16</code> <code>summary.json</code> diff</strong> vs M4 <code>278_r12w2</code>.</li>
+<li><strong>Same-host M2 (<code>m2_12b</code>, 24 GB):</strong> <strong><code>1,764.36 s</code></strong> (<strong>8.41×</strong> vs 1.1 <code>14,844.00 s</code>, <strong>17.18×</strong> vs CASA <code>30,305.57 s</code>; <code>1.38×</code> vs <code>m2_09</code>, <code>#44 309.97 s</code> [<code>1.96×</code>], <code>#48 248.65 s</code> [<code>2.14×</code>], <code>RSS=18.33 GB</code>, <code>FP=18.94 GB</code>, <strong><code>sw=0</code></strong>, <code>spills=0</code>, <code>3C129_clean_sc0.image.tt0</code> peak <code>1.530915</code> vs M4 <code>1.530947</code> = <strong><code>2.1e-5</code></strong>).</li>
+<li><strong>End-to-end M4 (<code>356dd88cd5</code>, 32 GB):</strong> <strong><code>749.65 s</code></strong>, <code>user=1126.42 s</code>, <code>sys=209.10 s</code>, <code>GHz=3.19</code>, <code>IPC=3.20</code>, <code>ins=11.49T</code>, <code>RSS=14.70 GB</code>, <code>FP=19.50 GB</code>, <strong><code>sw=0</code></strong>, <code>22/22</code> native PNGs (<code>+1</code> deferred <code>plotants</code>), <strong><code>2.55e-16</code> <code>summary.json</code> diff</strong> vs M4 <code>278_r12w2</code>.</li>
 <li><strong>W-stacking execution (<code>5832 × 5832</code>, <code>wprojplanes=128</code>, <code>n_w=34</code>, <code>29</code> buckets, <code>w_uv=8</code>, <code>w_w=6</code>):</strong></li>
 <li><code>#44</code> (<code>3C129_initial_clean</code>, <code>76.22M</code> samples): <strong><code>217.32 s</code></strong> (MC1 <code>Resident</code> <code>2,439.8 MB</code>, MC6 fused streaming savemodel <code>chunk_cap=46,040,476</code>, <code>pending_cap=27</code>, <code>spills=0</code>).</li>
 <li><code>#48</code> (<code>3C129_clean_sc0</code>, <code>73.43M</code> samples): <strong><code>204.80 s</code></strong> (MC1 <code>Resident</code> <code>2,350.5 MB</code>, MC6 fused streaming savemodel <code>chunk_cap=43,576,694</code>, <code>pending_cap=26</code>, <code>spills=0</code>).</li>
-<li><strong>Independent 24 GB Apple M2 Mac mini validation (<code>m2_12b</code>, <code>356dd88cd5</code>):</strong> <code>2,427.90 s → 1,764.36 s</code> (<strong><code>1.38×</code></strong>, <code>-663.54 s</code>; <code>#44 309.97 s</code> [<code>1.96×</code>], <code>#48 248.65 s</code> [<code>2.14×</code>], <code>RSS 18.33 GB</code>, <code>FP 18.94 GB</code>, <strong><code>sw=0</code></strong>, <code>spills=0</code>, <code>3C129_clean_sc0.image.tt0</code> peak <code>1.530915</code> vs M4 <code>1.530947</code> = <strong><code>2.1e-5</code></strong> relative agreement!).</li>
 </ul>
 <table>
 <thead>
@@ -2104,7 +2111,7 @@ Verification: just docs-check</p>
 <h3 id="1-alma_first_look_image_analysis-pass">1. <code>alma_first_look_image_analysis</code> — Pass<a class="headerlink" href="#1-alma_first_look_image_analysis-pass" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/First_Look_at_Image_Analysis">CASA Guide (<code>oldid=41803</code>)</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>db6548dd21</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>8.91 s</code> vs 1.2 <code>0.13 s</code> (<strong>68.51×</strong>) · 1.1 RC1 <code>0.32 s</code> (<strong>2.48×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>8.91 s</code> · 1.1 <code>0.32 s</code> · 1.2 <code>0.29 s</code> (<strong>1.11×</strong> vs 1.1, <strong>30.71×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>0.13 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=0.09 s</code>, <code>sys=0.03 s</code>, <code>GHz=6.23</code>, <code>IPC=2.91</code>, <code>ins=0.00T</code>, <code>cyc=0.6G</code>, <code>RSS=0.07 GB</code>, <code>FP=0.04 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>–</code> · CalTables <code>–</code> · Images <code>2/2</code> · Paired Plots <code>–</code> · Native PNGs verified <code>0</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=0.000e+00</code>, <code>struct_diffs=0</code> vs <code>253_m16w1_alma_first_look_image_analysis</code></li>
 <li><strong>Top tasks:</strong> <code>#3 imstat</code> 0.01s, <code>#7 immoments</code> 0.01s, <code>#8 immoments</code> 0.01s</li>
@@ -2114,7 +2121,7 @@ Verification: just docs-check</p>
 <h3 id="2-alma_first_look_imaging-pass">2. <code>alma_first_look_imaging</code> — Pass<a class="headerlink" href="#2-alma_first_look_imaging-pass" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/First_Look_at_Imaging">CASA Guide (<code>oldid=42657</code>)</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>db6548dd21</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>50.39 s</code> vs 1.2 <code>3.73 s</code> (<strong>13.51×</strong>) · 1.1 RC1 <code>25.20 s</code> (<strong>6.76×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>50.39 s</code> · 1.1 <code>25.20 s</code> · 1.2 <code>5.50 s</code> (<strong>4.58×</strong> vs 1.1, <strong>9.16×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>3.73 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=5.23 s</code>, <code>sys=0.62 s</code>, <code>GHz=4.35</code>, <code>IPC=5.40</code>, <code>ins=0.12T</code>, <code>cyc=22.8G</code>, <code>RSS=0.56 GB</code>, <code>FP=0.55 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>1/1</code> · CalTables <code>–</code> · Images <code>19/19</code> · Paired Plots <code>2/2</code> · Native PNGs verified <code>2</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=0.000e+00</code>, <code>struct_diffs=0</code> vs <code>251_m16w1_alma_first_look_imaging</code></li>
 <li><strong>Top tasks:</strong> <code>#5 tclean</code> 0.65s, <code>#7 tclean</code> 0.64s, <code>#6 tclean</code> 0.64s</li>
@@ -2124,27 +2131,27 @@ Verification: just docs-check</p>
 <h3 id="3-alma_first_look_selfcal-pass">3. <code>alma_first_look_selfcal</code> — Pass<a class="headerlink" href="#3-alma_first_look_selfcal-pass" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/First_Look_at_Self_Calibration">CASA Guide (<code>oldid=41720</code>)</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>db6548dd21</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>490.97 s</code> vs 1.2 <code>13.51 s</code> (<strong>36.34×</strong>) · 1.1 RC1 <code>771.41 s</code> (<strong>57.10×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>490.97 s</code> · 1.1 <code>771.41 s</code> · 1.2 <code>37.06 s</code> (<strong>20.82×</strong> vs 1.1, <strong>13.25×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>13.51 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=20.96 s</code>, <code>sys=3.32 s</code>, <code>GHz=4.38</code>, <code>IPC=4.93</code>, <code>ins=0.45T</code>, <code>cyc=91.8G</code>, <code>RSS=1.31 GB</code>, <code>FP=1.26 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>4/4</code> · CalTables <code>4/4</code> · Images <code>30/30</code> · Paired Plots <code>4/4</code> · Native PNGs verified <code>4</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=0.000e+00</code>, <code>struct_diffs=0</code> vs <code>243_m16w1_alma_first_look_selfcal</code></li>
 <li><strong>Top tasks:</strong> <code>#7 tclean</code> 2.33s, <code>#2 tclean</code> 1.91s, <code>#12 tclean</code> 1.83s</li>
-<li><strong>Summary:</strong> All 4 MSs, 4 caltables, 30 images, and 4 plots pass; <strong>57.1× faster than 1.1 RC1</strong> (<code>0.0</code> diff).
+<li><strong>Summary:</strong> All 4 MSs, 4 caltables, 30 images, and 4 plots pass; <strong>20.8× faster than 1.1</strong> (<code>0.0</code> diff).
 <a id="alma_automasking_twhya"></a></li>
 </ul>
 <h3 id="4-alma_automasking_twhya-pass">4. <code>alma_automasking_twhya</code> — Pass<a class="headerlink" href="#4-alma_automasking_twhya-pass" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php?title=Automasking_Guide_CASA_6.5.4">CASA Guide (<code>oldid=37429</code>)</a> · <a href="../../../twhya-product-validity/">TW Hya product validity</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>db6548dd21</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>527.70 s</code> vs 1.2 <code>4.74 s</code> (<strong>111.33×</strong>) · 1.1 RC1 <code>22.94 s</code> (<strong>4.84×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>527.70 s</code> · 1.1 <code>22.94 s</code> · 1.2 <code>8.38 s</code> (<strong>2.74×</strong> vs 1.1, <strong>62.97×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>4.74 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=6.03 s</code>, <code>sys=1.28 s</code>, <code>GHz=4.66</code>, <code>IPC=4.63</code>, <code>ins=0.13T</code>, <code>cyc=28.1G</code>, <code>RSS=0.34 GB</code>, <code>FP=0.34 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>–</code> · CalTables <code>–</code> · Images <code>62/62</code> · Paired Plots <code>–</code> · Native PNGs verified <code>0</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=0.000e+00</code>, <code>struct_diffs=0</code> vs <code>250_m16w1_alma_automasking_twhya</code></li>
 <li><strong>Top tasks:</strong> <code>#4 tclean</code> 0.78s, <code>#6 tclean</code> 0.65s, <code>#11 tclean</code> 0.53s</li>
-<li><strong>Summary:</strong> All 62 image checks pass including restart; <strong>111.3× faster than CASA</strong> (<code>0.0</code> diff).
+<li><strong>Summary:</strong> All 62 image checks pass including restart; <strong>63.0× faster than CASA</strong> (<code>0.0</code> diff).
 <a id="alma_sunspot_band6_feathering"></a></li>
 </ul>
 <h3 id="5-alma_sunspot_band6_feathering-accepted-diff">5. <code>alma_sunspot_band6_feathering</code> — Accepted diff<a class="headerlink" href="#5-alma_sunspot_band6_feathering-accepted-diff" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/Sunspot_Band6_Feathering">CASA Guide (<code>oldid=41508</code>)</a> · <a href="../../../sunspot-band6/">Sunspot Band 6 note</a> · <a href="../../../sunspot-band6-images/">Sunspot images note</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>356dd88cd5</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>1,907.06 s</code> vs 1.2 <code>163.98 s</code> (<strong>11.63×</strong>) · 1.1 RC1 <code>390.76 s</code> (<strong>2.38×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>1,907.06 s</code> · 1.1 <code>390.76 s</code> · 1.2 <code>199.02 s</code> (<strong>1.96×</strong> vs 1.1, <strong>9.58×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>163.98 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=132.38 s</code>, <code>sys=10.32 s</code>, <code>GHz=2.33</code>, <code>IPC=4.16</code>, <code>ins=1.29T</code>, <code>cyc=308.9G</code>, <code>RSS=3.72 GB</code>, <code>FP=3.40 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>1/1</code> · CalTables <code>–</code> · Images <code>9/20</code> · Paired Plots <code>1/1</code> · Native PNGs verified <code>1</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=1.170e-01</code>, <code>struct_diffs=0</code> vs <code>271_r12w2e_alma_sunspot_band6_feathering</code></li>
 <li><strong>Top tasks:</strong> <code>#4 tclean</code> 150.36s, <code>#5 tsdimaging</code> 12.30s, <code>#1 plotms</code> 0.64s</li>
@@ -2154,17 +2161,17 @@ Verification: just docs-check</p>
 <h3 id="6-alma_m100_data_weights-pass">6. <code>alma_m100_data_weights</code> — Pass<a class="headerlink" href="#6-alma_m100_data_weights-pass" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/DataWeightsAndCombination">CASA Guide (<code>oldid=42056</code>)</a> · <a href="../../../m100-data-weights/">M100 data weights writeup</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>356dd88cd5</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>5,620.51 s</code> vs 1.2 <code>119.76 s</code> (<strong>46.93×</strong>) · 1.1 RC1 <code>2,613.57 s</code> (<strong>21.82×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>5,620.51 s</code> · 1.1 <code>2,613.57 s</code> · 1.2 <code>527.83 s</code> (<strong>4.95×</strong> vs 1.1, <strong>10.65×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>119.76 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=64.63 s</code>, <code>sys=52.44 s</code>, <code>GHz=6.03</code>, <code>IPC=2.27</code>, <code>ins=0.88T</code>, <code>cyc=389.7G</code>, <code>RSS=8.00 GB</code>, <code>FP=5.38 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>7/7</code> · CalTables <code>–</code> · Images <code>–</code> · Paired Plots <code>25/25</code> · Native PNGs verified <code>25</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=0.000e+00</code>, <code>struct_diffs=0</code> vs <code>267_r12_alma_m100_data_weights</code></li>
 <li><strong>Top tasks:</strong> <code>#19 plotms</code> 24.33s, <code>#25 concat</code> 21.64s, <code>#16 concat</code> 21.20s</li>
-<li><strong>Summary:</strong> All 7 keyed MSs, 491,674 overlay points, and 25 plots pass; <strong>46.9× faster than CASA</strong> (<code>0.0</code> diff).
+<li><strong>Summary:</strong> All 7 keyed MSs, 491,674 overlay points, and 25 plots pass; <strong>10.6× faster than CASA</strong> (<code>0.0</code> diff).
 <a id="alma_m100_band3_combine"></a></li>
 </ul>
 <h3 id="7-alma_m100_band3_combine-casa-bug">7. <code>alma_m100_band3_combine</code> — CASA bug<a class="headerlink" href="#7-alma_m100_band3_combine-casa-bug" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/M100_Band3_Combine">CASA Guide (<code>oldid=42118</code>)</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>356dd88cd5</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>1,045.16 s</code> vs 1.2 <code>57.44 s</code> (<strong>18.20×</strong>) · 1.1 RC1 <code>1,320.38 s</code> (<strong>22.99×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>1,045.16 s</code> · 1.1 <code>1,320.38 s</code> · 1.2 <code>122.41 s</code> (<strong>10.79×</strong> vs 1.1, <strong>8.54×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>57.44 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=75.41 s</code>, <code>sys=11.77 s</code>, <code>GHz=3.11</code>, <code>IPC=4.07</code>, <code>ins=0.96T</code>, <code>cyc=234.8G</code>, <code>RSS=4.10 GB</code>, <code>FP=4.63 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>2/2</code> · CalTables <code>–</code> · Images <code>5/33</code> · Paired Plots <code>–</code> · Native PNGs verified <code>0</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=1.712e-03</code>, <code>struct_diffs=0</code> vs <code>266_r12_alma_m100_band3_combine</code></li>
 <li><strong>Top tasks:</strong> <code>#9 tclean</code> 36.87s, <code>#5 tclean</code> 11.61s, <code>#3 split</code> 3.40s</li>
@@ -2174,7 +2181,7 @@ Verification: just docs-check</p>
 <h3 id="8-alma_m100_band3_singledish-accepted-diff">8. <code>alma_m100_band3_singledish</code> — Accepted diff<a class="headerlink" href="#8-alma_m100_band3_singledish-accepted-diff" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/M100_Band3_SingleDish">CASA Guide (<code>oldid=42088</code>)</a> · <a href="../../../alma-m100-singledish/">M100 single-dish parity report</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>356dd88cd5</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>1,128.93 s</code> vs 1.2 <code>191.88 s</code> (<strong>5.88×</strong>) · 1.1 RC1 <code>Deferred</code></li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M4:</strong> CASA <code>1,128.93 s</code> → 1.2 <code>191.88 s</code> (<strong>5.88×</strong> vs CASA; 1.1 deferred) | <strong>M2 1.2:</strong> <code>452.96 s</code> (<code>RSS=5.98 GB</code>, <code>sw=0</code>)</li>
 <li><strong>M4 Resources:</strong> <code>user=441.04 s</code>, <code>sys=71.05 s</code>, <code>GHz=2.91</code>, <code>IPC=3.18</code>, <code>ins=4.09T</code>, <code>cyc=1285.1G</code>, <code>RSS=6.25 GB</code>, <code>FP=6.05 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>10/10</code> · CalTables <code>19/19</code> · Images <code>4/4</code> · Paired Plots <code>7/7</code> · Native PNGs verified <code>7</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=5.350e-03</code>, <code>struct_diffs=0</code> vs <code>273_r12w3_alma_m100_band3_singledish</code></li>
 <li><strong>Top tasks:</strong> <code>#7 plotms</code> 11.67s, <code>#12 plotms</code> 11.07s, <code>#64 sdcal</code> 9.52s</li>
@@ -2184,7 +2191,7 @@ Verification: just docs-check</p>
 <h3 id="9-alma_first_look_line_imaging-pass">9. <code>alma_first_look_line_imaging</code> — Pass<a class="headerlink" href="#9-alma_first_look_line_imaging-pass" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/First_Look_at_Line_Imaging">CASA Guide (<code>oldid=41726</code>)</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.1 | <strong>Native build:</strong> <code>db6548dd21</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>24.28 s</code> vs 1.2 <code>2.67 s</code> (<strong>9.09×</strong>) · M4 CASA <code>17.41 s</code> (<strong>6.52×</strong>) · 1.1 RC1 <code>18.92 s</code> (<strong>7.09×</strong>)</li>
+<li><strong>Phase:</strong> 1.1 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>24.28 s</code> · 1.1 <code>18.92 s</code> · 1.2 <code>9.64 s</code> (<strong>1.96×</strong> vs 1.1, <strong>2.52×</strong> vs CASA) | <strong>Same-host M4:</strong> CASA <code>17.41 s</code> → 1.2 <code>2.67 s</code> (<strong>6.52×</strong>)</li>
 <li><strong>M4 Resources:</strong> <code>user=2.45 s</code>, <code>sys=0.50 s</code>, <code>GHz=4.72</code>, <code>IPC=4.63</code>, <code>ins=0.05T</code>, <code>cyc=11.6G</code>, <code>RSS=0.72 GB</code>, <code>FP=0.59 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>1/1</code> · CalTables <code>–</code> · Images <code>13/13</code> · Paired Plots <code>2/2</code> · Native PNGs verified <code>2</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=0.000e+00</code>, <code>struct_diffs=0</code> vs <code>248_m16w1_alma_first_look_line_imaging</code></li>
 <li><strong>Top tasks:</strong> <code>#3 uvcontsub</code> 0.98s, <code>#7 tclean</code> 0.64s, <code>#2 plotms</code> 0.41s</li>
@@ -2194,7 +2201,7 @@ Verification: just docs-check</p>
 <h3 id="10-alma_antennae_band7_imaging-casa-bug">10. <code>alma_antennae_band7_imaging</code> — CASA bug<a class="headerlink" href="#10-alma_antennae_band7_imaging-casa-bug" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php?title=AntennaeBand7_Imaging_6.6.6">CASA Guide (<code>oldid=41615</code>)</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.1 | <strong>Native build:</strong> <code>356dd88cd5</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>668.64 s</code> vs 1.2 <code>91.57 s</code> (<strong>7.30×</strong>) · M4 CASA <code>498.42 s</code> (<strong>5.44×</strong>) · 1.1 RC1 <code>467.40 s</code> (<strong>5.10×</strong>)</li>
+<li><strong>Phase:</strong> 1.1 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>668.64 s</code> · 1.1 <code>467.40 s</code> · 1.2 <code>147.71 s</code> (<strong>3.16×</strong> vs 1.1, <strong>4.53×</strong> vs CASA) | <strong>Same-host M4:</strong> CASA <code>498.42 s</code> → 1.2 <code>91.57 s</code> (<strong>5.44×</strong>)</li>
 <li><strong>M4 Resources:</strong> <code>user=240.13 s</code>, <code>sys=15.71 s</code>, <code>GHz=3.23</code>, <code>IPC=3.17</code>, <code>ins=2.46T</code>, <code>cyc=776.6G</code>, <code>RSS=5.01 GB</code>, <code>FP=4.23 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>0/2</code> · CalTables <code>0/2</code> · Images <code>32/61</code> · Paired Plots <code>10/10</code> · Native PNGs verified <code>10</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=6.001e-02</code>, <code>struct_diffs=0</code> vs <code>270_r12w2e_alma_antennae_band7_imaging</code></li>
 <li><strong>Top tasks:</strong> <code>#15 tclean</code> 32.79s, <code>#27 tclean</code> 28.13s, <code>#14 tclean</code> 9.80s</li>
@@ -2204,7 +2211,7 @@ Verification: just docs-check</p>
 <h3 id="11-alma_iras16293_band9_imaging-casa-bug">11. <code>alma_iras16293_band9_imaging</code> — CASA bug<a class="headerlink" href="#11-alma_iras16293_band9_imaging-casa-bug" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php?title=IRAS16293_Band9_-_Imaging_for_CASA_6.6.6">CASA Guide (<code>oldid=41617</code>)</a> · <a href="../../../alma-iras16293/">ALMA IRAS 16293 note</a> · <a href="../../../iras16293-band9/">Band 9 frozen moments</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.1 | <strong>Native build:</strong> <code>356dd88cd5</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>206.59 s</code> vs 1.2 <code>42.26 s</code> (<strong>4.89×</strong>) · M4 CASA <code>135.63 s</code> (<strong>3.21×</strong>) · 1.1 RC1 <code>162.72 s</code> (<strong>3.85×</strong>)</li>
+<li><strong>Phase:</strong> 1.1 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>206.59 s</code> · 1.1 <code>162.72 s</code> · 1.2 <code>95.43 s</code> (<strong>1.71×</strong> vs 1.1, <strong>2.16×</strong> vs CASA) | <strong>Same-host M4:</strong> CASA <code>135.63 s</code> → 1.2 <code>42.26 s</code> (<strong>3.21×</strong>)</li>
 <li><strong>M4 Resources:</strong> <code>user=42.73 s</code>, <code>sys=9.47 s</code>, <code>GHz=4.30</code>, <code>IPC=4.58</code>, <code>ins=0.84T</code>, <code>cyc=184.0G</code>, <code>RSS=7.35 GB</code>, <code>FP=7.74 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>0/2</code> · CalTables <code>3/3</code> · Images <code>21/50</code> · Paired Plots <code>8/8</code> · Native PNGs verified <code>8</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=2.209e-02</code>, <code>struct_diffs=0</code> vs <code>246_m16w1_alma_iras16293_band9_imaging</code></li>
 <li><strong>Top tasks:</strong> <code>#27 uvcontsub</code> 10.53s, <code>#30 tclean</code> 6.92s, <code>#6 flagdata</code> 6.49s</li>
@@ -2214,7 +2221,7 @@ Verification: just docs-check</p>
 <h3 id="12-alma_3c286_band6_polarization-accepted-diff">12. <code>alma_3c286_band6_polarization</code> — Accepted diff<a class="headerlink" href="#12-alma_3c286_band6_polarization-accepted-diff" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/3C286_Band6Pol_Imaging">CASA Guide (<code>oldid=41655</code>)</a> · <a href="../../../alma-3c286/">ALMA 3C286 polarization note</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.1 | <strong>Native build:</strong> <code>db6548dd21</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>2,046.20 s</code> vs 1.2 <code>102.39 s</code> (<strong>19.98×</strong>) · M4 CASA <code>1,516.29 s</code> (<strong>14.81×</strong>) · 1.1 RC1 <code>695.41 s</code> (<strong>6.79×</strong>)</li>
+<li><strong>Phase:</strong> 1.1 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>2,046.20 s</code> · 1.1 <code>695.41 s</code> · 1.2 <code>139.53 s</code> (<strong>4.98×</strong> vs 1.1, <strong>14.66×</strong> vs CASA) | <strong>Same-host M4:</strong> CASA <code>1,516.29 s</code> → 1.2 <code>102.39 s</code> (<strong>14.81×</strong>)</li>
 <li><strong>M4 Resources:</strong> <code>user=202.57 s</code>, <code>sys=13.50 s</code>, <code>GHz=3.72</code>, <code>IPC=5.04</code>, <code>ins=3.79T</code>, <code>cyc=752.9G</code>, <code>RSS=4.49 GB</code>, <code>FP=3.89 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>1/1</code> · CalTables <code>3/3</code> · Images <code>44/46</code> · Paired Plots <code>5/5</code> · Native PNGs verified <code>5</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=2.812e-04</code>, <code>struct_diffs=0</code> vs <code>262_r12_alma_3c286_band6_polarization</code></li>
 <li><strong>Top tasks:</strong> <code>#9 tclean</code> 33.40s, <code>#18 tclean</code> 23.48s, <code>#4 tclean</code> 6.72s</li>
@@ -2224,7 +2231,7 @@ Verification: just docs-check</p>
 <h3 id="13-vla_3c391_continuum_mosaic-accepted-diff">13. <code>vla_3c391_continuum_mosaic</code> — Accepted diff<a class="headerlink" href="#13-vla_3c391_continuum_mosaic-accepted-diff" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/VLA_Continuum_Tutorial_3C391-CASA6.7.2">CASA Guide (<code>oldid=42338</code>)</a> · <a href="../../../vla-3c391/">VLA 3C391 note</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>356dd88cd5</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>1,043.56 s</code> vs 1.2 <code>63.21 s</code> (<strong>16.51×</strong>) · 1.1 RC1 <code>816.00 s</code> (<strong>12.91×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>1,043.56 s</code> · 1.1 <code>816.00 s</code> · 1.2 <code>125.06 s</code> (<strong>6.52×</strong> vs 1.1, <strong>8.34×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>63.21 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=127.32 s</code>, <code>sys=9.48 s</code>, <code>GHz=3.11</code>, <code>IPC=5.51</code>, <code>ins=2.18T</code>, <code>cyc=395.4G</code>, <code>RSS=4.24 GB</code>, <code>FP=3.46 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>2/2</code> · CalTables <code>–</code> · Images <code>3/6</code> · Paired Plots <code>–</code> · Native PNGs verified <code>0</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=7.189e-03</code>, <code>struct_diffs=0</code> vs <code>275_r12_vla_3c391_continuum_mosaic</code></li>
 <li><strong>Top tasks:</strong> <code>#28 tclean</code> 25.72s, <code>#21 tclean</code> 22.46s, <code>#25 tclean</code> 5.58s</li>
@@ -2234,7 +2241,7 @@ Verification: just docs-check</p>
 <h3 id="14-vla_self_calibration-accepted-diff">14. <code>vla_self_calibration</code> — Accepted diff<a class="headerlink" href="#14-vla_self_calibration-accepted-diff" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/VLA_Self-calibration_Tutorial">CASA Guide (<code>oldid=42559</code>)</a> · <a href="../../../vla-self-calibration/">VLA self-calibration note</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>356dd88cd5</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>1,882.59 s</code> vs 1.2 <code>170.97 s</code> (<strong>11.01×</strong>) · 1.1 RC1 <code>669.56 s</code> (<strong>3.92×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>1,882.59 s</code> · 1.1 <code>669.56 s</code> · 1.2 <code>201.96 s</code> (<strong>3.32×</strong> vs 1.1, <strong>9.32×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>170.97 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=352.48 s</code>, <code>sys=38.92 s</code>, <code>GHz=2.48</code>, <code>IPC=4.06</code>, <code>ins=3.54T</code>, <code>cyc=872.4G</code>, <code>RSS=13.16 GB</code>, <code>FP=16.21 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>2/2</code> · CalTables <code>8/8</code> · Images <code>34/38</code> · Paired Plots <code>24/24</code> · Native PNGs verified <code>24</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=8.501e-08</code>, <code>struct_diffs=0</code> vs <code>265_r12_vla_self_calibration</code></li>
 <li><strong>Top tasks:</strong> <code>#5 tclean</code> 43.20s, <code>#4 tclean</code> 41.08s, <code>#27 tclean</code> 26.75s</li>
@@ -2244,7 +2251,7 @@ Verification: just docs-check</p>
 <h3 id="15-vla_3c75_polarization-casa-bug">15. <code>vla_3c75_polarization</code> — CASA bug<a class="headerlink" href="#15-vla_3c75_polarization-casa-bug" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/Polarization_Calibration_based_on_CASA_pipeline_standard_reduction:_The_radio_galaxy_3C75">CASA Guide (<code>oldid=42490</code>)</a> · <a href="../../../vla-3c75-polarization/">VLA 3C75 polarization note</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>356dd88cd5</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>21,029.61 s</code> vs 1.2 <code>844.57 s</code> (<strong>24.90×</strong>) · 1.1 RC1 <code>8,017.54 s</code> (<strong>9.49×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>21,029.61 s</code> · 1.1 <code>8,017.54 s</code> · 1.2 <code>1,562.73 s</code> (<strong>5.13×</strong> vs 1.1, <strong>13.46×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>844.57 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=2244.89 s</code>, <code>sys=193.88 s</code>, <code>GHz=2.27</code>, <code>IPC=4.75</code>, <code>ins=24.21T</code>, <code>cyc=5097.0G</code>, <code>RSS=12.98 GB</code>, <code>FP=13.58 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>1/2</code> · CalTables <code>7/7</code> · Images <code>34/66</code> · Paired Plots <code>31/31</code> · Native PNGs verified <code>31</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=0.000e+00</code>, <code>struct_diffs=0</code> vs <code>272_r12w2e_vla_3c75_polarization</code></li>
 <li><strong>Top tasks:</strong> <code>#60 tclean</code> 232.34s, <code>#54 tclean</code> 121.24s, <code>#39 tclean</code> 114.53s</li>
@@ -2254,7 +2261,7 @@ Verification: just docs-check</p>
 <h3 id="16-vla_w49a_data_combination-casa-bug">16. <code>vla_w49a_data_combination</code> — CASA bug<a class="headerlink" href="#16-vla_w49a_data_combination-casa-bug" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/VLA_Data_Combination">CASA Guide (<code>oldid=42192</code>)</a> · <a href="../../../w49a/">W49A note</a> · <a href="../../../w49a-plotms/">W49A PlotMS controls</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>356dd88cd5</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>558.56 s</code> vs 1.2 <code>56.21 s</code> (<strong>9.94×</strong>) · 1.1 RC1 <code>416.15 s</code> (<strong>7.40×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>558.56 s</code> · 1.1 <code>416.15 s</code> · 1.2 <code>62.60 s</code> (<strong>6.65×</strong> vs 1.1, <strong>8.92×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>56.21 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=128.23 s</code>, <code>sys=9.11 s</code>, <code>GHz=2.66</code>, <code>IPC=5.25</code>, <code>ins=1.79T</code>, <code>cyc=341.3G</code>, <code>RSS=6.37 GB</code>, <code>FP=5.90 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>5/5</code> · CalTables <code>–</code> · Images <code>20/30</code> · Paired Plots <code>13/13</code> · Native PNGs verified <code>13</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=3.744e-03</code>, <code>struct_diffs=0</code> vs <code>264_r12_vla_w49a_data_combination</code></li>
 <li><strong>Top tasks:</strong> <code>#24 tclean</code> 33.05s, <code>#22 concat</code> 5.93s, <code>#8 tclean</code> 3.20s</li>
@@ -2264,47 +2271,47 @@ Verification: just docs-check</p>
 <h3 id="17-vla_g55_flagging-accepted-diff">17. <code>vla_g55_flagging</code> — Accepted diff<a class="headerlink" href="#17-vla_g55_flagging-accepted-diff" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/VLA_CASA_Flagging">CASA Guide (<code>oldid=42307</code>)</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>db6548dd21</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>794.84 s</code> vs 1.2 <code>39.56 s</code> (<strong>20.09×</strong>) · 1.1 RC1 <code>770.46 s</code> (<strong>19.48×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>794.84 s</code> · 1.1 <code>770.46 s</code> · 1.2 <code>95.24 s</code> (<strong>8.09×</strong> vs 1.1, <strong>8.35×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>39.56 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=114.00 s</code>, <code>sys=13.31 s</code>, <code>GHz=3.72</code>, <code>IPC=4.02</code>, <code>ins=1.70T</code>, <code>cyc=423.6G</code>, <code>RSS=11.83 GB</code>, <code>FP=7.36 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>1/2</code> · CalTables <code>2/2</code> · Images <code>–</code> · Paired Plots <code>10/10</code> · Native PNGs verified <code>10</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=0.000e+00</code>, <code>struct_diffs=0</code> vs <code>269_r12_vla_g55_flagging</code></li>
 <li><strong>Top tasks:</strong> <code>#5 flagdata</code> 5.10s, <code>#35 plotms</code> 3.70s, <code>#37 plotms</code> 3.64s</li>
-<li><strong>Summary:</strong> 2/2 caltables, 10/10 plots, exact row flags (<code>0.0</code> diff vs prior); <strong>20.1× faster than CASA</strong>.
+<li><strong>Summary:</strong> 2/2 caltables, 10/10 plots, exact row flags (<code>0.0</code> diff vs prior); <strong>8.3× faster than CASA</strong>.
 <a id="vla_g192_bandpass_slope"></a></li>
 </ul>
 <h3 id="18-vla_g192_bandpass_slope-pass">18. <code>vla_g192_bandpass_slope</code> — Pass<a class="headerlink" href="#18-vla_g192_bandpass_slope-pass" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/VLA_CASA_Bandpass_Slope">CASA Guide (<code>oldid=42408</code>)</a> · <a href="../../../vla-bandpass-slope/">G192 bandpass note</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>db6548dd21</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>625.24 s</code> vs 1.2 <code>38.63 s</code> (<strong>16.19×</strong>) · 1.1 RC1 <code>623.70 s</code> (<strong>16.15×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>625.24 s</code> · 1.1 <code>623.70 s</code> · 1.2 <code>69.90 s</code> (<strong>8.92×</strong> vs 1.1, <strong>8.94×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>38.63 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=143.75 s</code>, <code>sys=10.72 s</code>, <code>GHz=3.51</code>, <code>IPC=3.60</code>, <code>ins=1.82T</code>, <code>cyc=505.1G</code>, <code>RSS=7.16 GB</code>, <code>FP=3.69 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>1/1</code> · CalTables <code>9/9</code> · Images <code>–</code> · Paired Plots <code>22/22</code> · Native PNGs verified <code>22</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=5.375e-06</code>, <code>struct_diffs=0</code> vs <code>242_m16w1_vla_g192_bandpass_slope</code></li>
 <li><strong>Top tasks:</strong> <code>#2 setjy</code> 8.73s, <code>#15 gaincal</code> 4.92s, <code>#16 gaincal</code> 3.93s</li>
-<li><strong>Summary:</strong> 1/1 MS, 9/9 caltables, 22/22 plots pass (<code>5.37e-6</code> max rel vs prior); <strong>16.2× faster than CASA</strong>.
+<li><strong>Summary:</strong> 1/1 MS, 9/9 caltables, 22/22 plots pass (<code>5.37e-6</code> max rel vs prior); <strong>8.9× faster than CASA</strong>.
 <a id="vla_3c129_pband_continuum"></a></li>
 </ul>
 <h3 id="19-vla_3c129_pband_continuum-casa-bug">19. <code>vla_3c129_pband_continuum</code> — CASA bug<a class="headerlink" href="#19-vla_3c129_pband_continuum-casa-bug" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/VLA_Radio_galaxy_3C_129:_P-band_continuum_tutorial">CASA Guide (<code>oldid=41952</code>)</a> · <a href="../../../vla-3c129-pband/">VLA 3C129 P-band note</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>356dd88cd5</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>30,305.57 s</code> vs 1.2 <code>749.65 s</code> (<strong>40.43×</strong>) · 1.1 RC1 <code>14,844.00 s</code> (<strong>19.80×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>30,305.57 s</code> · 1.1 <code>14,844.00 s</code> · 1.2 <code>1,764.36 s</code> (<strong>8.41×</strong> vs 1.1, <strong>17.18×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>749.65 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=1126.42 s</code>, <code>sys=209.10 s</code>, <code>GHz=3.19</code>, <code>IPC=3.20</code>, <code>ins=11.49T</code>, <code>cyc=3591.1G</code>, <code>RSS=14.70 GB</code>, <code>FP=19.50 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>1/3</code> · CalTables <code>2/12</code> · Images <code>6/32</code> · Paired Plots <code>22/23</code> · Native PNGs verified <code>22</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=2.549e-16</code>, <code>struct_diffs=0</code> vs <code>278_r12w2_wstack_vla_3c129_pband_continuum</code></li>
 <li><strong>Top tasks:</strong> <code>#44 tclean</code> 217.32s, <code>#48 tclean</code> 204.80s, <code>#39 applycal</code> 43.63s</li>
-<li><strong>Summary:</strong> 22/22 native PNGs (<code>+1</code> deferred <code>plotants</code>), <code>2.55e-16</code> <code>summary.json</code> diff; <code>#2864</code>/<code>#2866</code> W-stacking (<code>#44 217.3s</code>, <code>#48 204.8s</code>, fused streaming savemodel, <code>sw=0</code>); <strong>40.4× faster than CASA</strong>; CASA TFCrop bug.
+<li><strong>Summary:</strong> 22/22 native PNGs (<code>+1</code> deferred <code>plotants</code>), <code>2.55e-16</code> <code>summary.json</code> diff; <code>#2864</code>/<code>#2866</code> W-stacking (<code>#44 217.3s</code>, <code>#48 204.8s</code> M4; <code>1,764.4s</code> M2, <code>sw=0</code>, <code>spills=0</code>); <strong>17.2× faster than CASA</strong> on M2; CASA TFCrop bug.
 <a id="vla_mg0414_pband_line"></a></li>
 </ul>
 <h3 id="20-vla_mg0414_pband_line-casa-bug">20. <code>vla_mg0414_pband_line</code> — CASA bug<a class="headerlink" href="#20-vla_mg0414_pband_line-casa-bug" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php?title=MG0414%2B0534_P-band_Spectral_Line_Tutorial">CASA Guide (<code>oldid=42234</code>)</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>356dd88cd5</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>5,211.41 s</code> vs 1.2 <code>457.20 s</code> (<strong>11.40×</strong>) · 1.1 RC1 <code>4,051.32 s</code> (<strong>8.86×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>5,211.41 s</code> · 1.1 <code>4,051.32 s</code> · 1.2 <code>1,211.97 s</code> (<strong>3.34×</strong> vs 1.1, <strong>4.30×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>457.20 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=1035.86 s</code>, <code>sys=121.19 s</code>, <code>GHz=2.91</code>, <code>IPC=4.82</code>, <code>ins=14.56T</code>, <code>cyc=3017.7G</code>, <code>RSS=12.35 GB</code>, <code>FP=14.07 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>1/5</code> · CalTables <code>10/12</code> · Images <code>15/36</code> · Paired Plots <code>14/14</code> · Native PNGs verified <code>14</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=0.000e+00</code>, <code>struct_diffs=0</code> vs <code>276_r12_vla_mg0414_pband_line</code></li>
 <li><strong>Top tasks:</strong> <code>#55 tclean</code> 89.40s, <code>#47 tclean</code> 58.97s, <code>#51 tclean</code> 56.32s</li>
-<li><strong>Summary:</strong> Full 466-channel line cube &amp; 14/14 plots (<code>0.0</code> diff vs prior); <strong>11.4× faster than CASA</strong>; CASA <code>CTTimeInterp1</code>/TFCrop diffs.
+<li><strong>Summary:</strong> Full 466-channel line cube &amp; 14/14 plots (<code>0.0</code> diff vs prior); <strong>4.3× faster than CASA</strong> on M2; CASA <code>CTTimeInterp1</code>/TFCrop diffs.
 <a id="vla_irc10216_spectral_line"></a></li>
 </ul>
 <h3 id="21-vla_irc10216_spectral_line-accepted-diff">21. <code>vla_irc10216_spectral_line</code> — Accepted diff<a class="headerlink" href="#21-vla_irc10216_spectral_line-accepted-diff" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php?title=VLA_high_frequency_Spectral_Line_tutorial_-_IRC%2B10216-CASA6.7.2">CASA Guide (<code>oldid=42680</code>)</a> · <a href="../../../irc10216-calibration-transform/">VLA IRC+10216 note</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.1 | <strong>Native build:</strong> <code>db6548dd21</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>553.21 s</code> vs 1.2 <code>29.71 s</code> (<strong>18.62×</strong>) · M4 CASA <code>450.90 s</code> (<strong>15.18×</strong>) · 1.1 RC1 <code>158.41 s</code> (<strong>5.33×</strong>)</li>
+<li><strong>Phase:</strong> 1.1 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>553.21 s</code> · 1.1 <code>158.41 s</code> · 1.2 <code>71.59 s</code> (<strong>2.21×</strong> vs 1.1, <strong>7.73×</strong> vs CASA) | <strong>Same-host M4:</strong> CASA <code>450.90 s</code> → 1.2 <code>29.71 s</code> (<strong>15.18×</strong>)</li>
 <li><strong>M4 Resources:</strong> <code>user=58.53 s</code>, <code>sys=7.26 s</code>, <code>GHz=3.85</code>, <code>IPC=4.92</code>, <code>ins=1.11T</code>, <code>cyc=225.3G</code>, <code>RSS=3.62 GB</code>, <code>FP=2.65 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>0/4</code> · CalTables <code>8/10</code> · Images <code>25/45</code> · Paired Plots <code>22/22</code> · Native PNGs verified <code>22</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=3.139e-02</code>, <code>struct_diffs=0</code> vs <code>274_r12_vla_irc10216_spectral_line</code></li>
 <li><strong>Top tasks:</strong> <code>#53 tclean</code> 11.16s, <code>#46 cvel2</code> 2.89s, <code>#52 tclean</code> 1.08s</li>
@@ -2314,7 +2321,7 @@ Verification: just docs-check</p>
 <h3 id="22-vla_g55_imaging-casa-bug">22. <code>vla_g55_imaging</code> — CASA bug<a class="headerlink" href="#22-vla_g55_imaging-casa-bug" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php?title=VLA_CASA_Imaging-CASA6.5.4">CASA Guide (<code>oldid=36701</code>)</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.1 | <strong>Native build:</strong> <code>356dd88cd5</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>2,241.72 s</code> vs 1.2 <code>231.56 s</code> (<strong>9.68×</strong>) · M4 CASA <code>1,883.50 s</code> (<strong>8.13×</strong>) · 1.1 RC1 <code>880.64 s</code> (<strong>3.80×</strong>)</li>
+<li><strong>Phase:</strong> 1.1 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>2,241.72 s</code> · 1.1 <code>880.64 s</code> · 1.2 <code>267.39 s</code> (<strong>3.29×</strong> vs 1.1, <strong>8.38×</strong> vs CASA) | <strong>Same-host M4:</strong> CASA <code>1,883.50 s</code> → 1.2 <code>231.56 s</code> (<strong>8.13×</strong>)</li>
 <li><strong>M4 Resources:</strong> <code>user=543.84 s</code>, <code>sys=27.62 s</code>, <code>GHz=2.41</code>, <code>IPC=4.83</code>, <code>ins=6.33T</code>, <code>cyc=1309.5G</code>, <code>RSS=3.83 GB</code>, <code>FP=3.84 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>0/1</code> · CalTables <code>–</code> · Images <code>100/121</code> · Paired Plots <code>–</code> · Native PNGs verified <code>0</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=8.477e-07</code>, <code>struct_diffs=0</code> vs <code>260_r12_vla_g55_imaging</code></li>
 <li><strong>Top tasks:</strong> <code>#13 tclean</code> 55.96s, <code>#10 tclean</code> 27.96s, <code>#12 tclean</code> 27.66s</li>
@@ -2324,7 +2331,7 @@ Verification: just docs-check</p>
 <h3 id="23-vla_sgra_source_subtraction-accepted-diff">23. <code>vla_sgra_source_subtraction</code> — Accepted diff<a class="headerlink" href="#23-vla_sgra_source_subtraction-accepted-diff" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/VLA_Source_Subtraction_Topical_Guide">CASA Guide (<code>oldid=42447</code>)</a> · <a href="../../../vla-source-subtraction/">VLA Sgr A note</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.1 | <strong>Native build:</strong> <code>db6548dd21</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>454.29 s</code> vs 1.2 <code>50.22 s</code> (<strong>9.05×</strong>) · M4 CASA <code>324.57 s</code> (<strong>6.46×</strong>) · 1.1 RC1 <code>212.38 s</code> (<strong>4.23×</strong>)</li>
+<li><strong>Phase:</strong> 1.1 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>454.29 s</code> · 1.1 <code>212.38 s</code> · 1.2 <code>95.64 s</code> (<strong>2.22×</strong> vs 1.1, <strong>4.75×</strong> vs CASA) | <strong>Same-host M4:</strong> CASA <code>324.57 s</code> → 1.2 <code>50.22 s</code> (<strong>6.46×</strong>)</li>
 <li><strong>M4 Resources:</strong> <code>user=95.39 s</code>, <code>sys=7.75 s</code>, <code>GHz=3.87</code>, <code>IPC=4.69</code>, <code>ins=1.73T</code>, <code>cyc=369.3G</code>, <code>RSS=7.03 GB</code>, <code>FP=1.83 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>6/6</code> · CalTables <code>–</code> · Images <code>53/63</code> · Paired Plots <code>3/3</code> · Native PNGs verified <code>3</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=6.185e-09</code>, <code>struct_diffs=0</code> vs <code>244_m16w1_vla_sgra_source_subtraction</code></li>
 <li><strong>Top tasks:</strong> <code>#28 tclean</code> 4.72s, <code>#31 tclean</code> 4.32s, <code>#9 tclean</code> 3.77s</li>
@@ -2334,7 +2341,7 @@ Verification: just docs-check</p>
 <h3 id="24-sim_alma_ppdisk-accepted-diff">24. <code>sim_alma_ppdisk</code> — Accepted diff<a class="headerlink" href="#24-sim_alma_ppdisk-accepted-diff" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/Protoplanetary_Disk_Simulation_CASA_6.6.6">CASA Guide (<code>oldid=41893</code>)</a> · <a href="../../../ppdisk-alma/">ALMA disk simulation note</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>db6548dd21</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>14.88 s</code> vs 1.2 <code>1.24 s</code> (<strong>12.00×</strong>) · 1.1 RC1 <code>10.66 s</code> (<strong>8.60×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>14.88 s</code> · 1.1 <code>10.66 s</code> · 1.2 <code>4.22 s</code> (<strong>2.53×</strong> vs 1.1, <strong>3.53×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>1.24 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=1.06 s</code>, <code>sys=0.20 s</code>, <code>GHz=4.72</code>, <code>IPC=3.79</code>, <code>ins=0.02T</code>, <code>cyc=5.0G</code>, <code>RSS=0.26 GB</code>, <code>FP=0.25 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>–</code> · CalTables <code>–</code> · Images <code>11/15</code> · Paired Plots <code>4/4</code> · Native PNGs verified <code>4</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=0.000e+00</code>, <code>struct_diffs=0</code> vs <code>252_m16w1_sim_alma_ppdisk</code></li>
 <li><strong>Top tasks:</strong> <code>#4 simanalyze</code> 0.58s, <code>#2 simobserve</code> 0.55s, <code>#3 importfits</code> 0.01s</li>
@@ -2344,17 +2351,17 @@ Verification: just docs-check</p>
 <h3 id="25-sim_vla_ppdisk-pass">25. <code>sim_vla_ppdisk</code> — Pass<a class="headerlink" href="#25-sim_vla_ppdisk-pass" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php?title=Protoplanetary_Disk_Simulation_-_VLA-CASA6.7.2">CASA Guide (<code>oldid=41904</code>)</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>db6548dd21</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>612.20 s</code> vs 1.2 <code>30.45 s</code> (<strong>20.11×</strong>) · 1.1 RC1 <code>248.22 s</code> (<strong>8.15×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>612.20 s</code> · 1.1 <code>248.22 s</code> · 1.2 <code>55.83 s</code> (<strong>4.45×</strong> vs 1.1, <strong>10.97×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>30.45 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=40.69 s</code>, <code>sys=5.63 s</code>, <code>GHz=4.29</code>, <code>IPC=4.37</code>, <code>ins=0.76T</code>, <code>cyc=174.5G</code>, <code>RSS=3.42 GB</code>, <code>FP=2.00 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>14/14</code> · CalTables <code>–</code> · Images <code>134/134</code> · Paired Plots <code>29/29</code> · Native PNGs verified <code>29</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=0.000e+00</code>, <code>struct_diffs=0</code> vs <code>240_m16w1_sim_vla_ppdisk</code></li>
 <li><strong>Top tasks:</strong> <code>#205 plotms</code> 4.27s, <code>#211 simanalyze</code> 4.10s, <code>#206 tclean</code> 3.57s</li>
-<li><strong>Summary:</strong> All 14/14 MSs, 134/134 images, and 29/29 plots pass (<code>0.0</code> diff vs prior); <strong>20.1× faster than CASA</strong>.
+<li><strong>Summary:</strong> All 14/14 MSs, 134/134 images, and 29/29 plots pass (<code>0.0</code> diff vs prior); <strong>11.0× faster than CASA</strong>.
 <a id="sim_alma_simalma"></a></li>
 </ul>
 <h3 id="26-sim_alma_simalma-pass">26. <code>sim_alma_simalma</code> — Pass<a class="headerlink" href="#26-sim_alma_simalma-pass" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/Simalma">CASA Guide (<code>oldid=41638</code>)</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>356dd88cd5</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>215.94 s</code> vs 1.2 <code>14.71 s</code> (<strong>14.68×</strong>) · 1.1 RC1 <code>40.08 s</code> (<strong>2.72×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>215.94 s</code> · 1.1 <code>40.08 s</code> · 1.2 <code>19.60 s</code> (<strong>2.04×</strong> vs 1.1, <strong>11.02×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>14.71 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=5.82 s</code>, <code>sys=7.48 s</code>, <code>GHz=9.06</code>, <code>IPC=4.00</code>, <code>ins=0.21T</code>, <code>cyc=52.7G</code>, <code>RSS=1.69 GB</code>, <code>FP=1.70 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>5/5</code> · CalTables <code>–</code> · Images <code>55/55</code> · Paired Plots <code>14/14</code> · Native PNGs verified <code>14</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=0.000e+00</code>, <code>struct_diffs=0</code> vs <code>247_m16w1_sim_alma_simalma</code></li>
 <li><strong>Top tasks:</strong> <code>#1 simalma</code> 14.60s</li>
@@ -2364,7 +2371,7 @@ Verification: just docs-check</p>
 <h3 id="27-sim_aca-casa-bug">27. <code>sim_aca</code> — CASA bug<a class="headerlink" href="#27-sim_aca-casa-bug" title="Permanent link">&para;</a></h3>
 <p><a href="https://casaguides.nrao.edu/index.php/ACA_Simulation">CASA Guide (<code>oldid=36834</code>)</a> · <a href="#summary--timing">Back to summary</a></p>
 <ul>
-<li><strong>Phase:</strong> 1.0 | <strong>Native build:</strong> <code>356dd88cd5</code> | <strong>Exit:</strong> <code>0</code> | <strong>Elapsed:</strong> CASA <code>250.60 s</code> vs 1.2 <code>12.46 s</code> (<strong>20.11×</strong>) · 1.1 RC1 <code>38.24 s</code> (<strong>3.07×</strong>)</li>
+<li><strong>Phase:</strong> 1.0 | <strong>Exit:</strong> <code>0</code> | <strong>Same-host M2:</strong> CASA <code>250.60 s</code> · 1.1 <code>38.24 s</code> · 1.2 <code>15.17 s</code> (<strong>2.52×</strong> vs 1.1, <strong>16.52×</strong> vs CASA) | <strong>M4 1.2:</strong> <code>12.46 s</code></li>
 <li><strong>M4 Resources:</strong> <code>user=5.39 s</code>, <code>sys=5.75 s</code>, <code>GHz=8.21</code>, <code>IPC=4.15</code>, <code>ins=0.18T</code>, <code>cyc=44.2G</code>, <code>RSS=1.43 GB</code>, <code>FP=1.44 GB</code>, <code>sw=0</code></li>
 <li><strong>Products &amp; Plots:</strong> MS <code>6/6</code> · CalTables <code>–</code> · Images <code>34/38</code> · Paired Plots <code>8/8</code> · Native PNGs verified <code>10</code> (<code>0</code> bad) · Prior summary check: <code>max_rel=0.000e+00</code>, <code>struct_diffs=0</code> vs <code>249_m16w1_sim_aca</code></li>
 <li><strong>Top tasks:</strong> <code>#5 simanalyze</code> 6.03s, <code>#1 simobserve</code> 4.15s, <code>#4 simanalyze</code> 1.00s</li>

@@ -1023,7 +1023,7 @@
 <a href=#1023 id=1023 data-nosnippet>1023</a>        |[x, y]: [f64; <span class="number">2</span>], [u, v]: [f64; <span class="number">2</span>]| (x * v - y * u).abs() &gt; <span class="number">16.0 </span>* f64::EPSILON;
 <a href=#1024 id=1024 data-nosnippet>1024</a>    <span class="kw">let </span><span class="kw-2">mut </span>directions = samples.iter().filter_map(|sample| {
 <a href=#1025 id=1025 data-nosnippet>1025</a>        <span class="kw">let </span>length = sample.x_rad.hypot(sample.y_rad);
-<a href=#1026 id=1026 data-nosnippet>1026</a>        (length &gt; <span class="number">0.0</span>).then(|| [sample.x_rad / length, sample.y_rad / length])
+<a href=#1026 id=1026 data-nosnippet>1026</a>        (length &gt; <span class="number">0.0</span>).then_some([sample.x_rad / length, sample.y_rad / length])
 <a href=#1027 id=1027 data-nosnippet>1027</a>    });
 <a href=#1028 id=1028 data-nosnippet>1028</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(first) = directions.next() <span class="kw">else </span>{
 <a href=#1029 id=1029 data-nosnippet>1029</a>        <span class="kw">return </span><span class="bool-val">false</span>;

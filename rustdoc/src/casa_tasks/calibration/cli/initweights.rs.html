@@ -53,7 +53,7 @@
 <a href=#53 id=53 data-nosnippet>53</a>        }
 <a href=#54 id=54 data-nosnippet>54</a>        <span class="kw">return </span>TaskSuccess::new(CasaValue::None, <span class="kw-2">&amp;</span>());
 <a href=#55 id=55 data-nosnippet>55</a>    }
-<a href=#56 id=56 data-nosnippet>56</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(parts) = partition_paths(<span class="kw-2">&amp;</span>path)<span class="question-mark">? </span>{
+<a href=#56 id=56 data-nosnippet>56</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(parts) = partition_paths(task, <span class="kw-2">&amp;</span>path)<span class="question-mark">? </span>{
 <a href=#57 id=57 data-nosnippet>57</a>        <span class="kw">for </span>part <span class="kw">in </span>parts {
 <a href=#58 id=58 data-nosnippet>58</a>            run_one(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>mode, spectrum)<span class="question-mark">?</span>;
 <a href=#59 id=59 data-nosnippet>59</a>        }

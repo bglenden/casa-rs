@@ -296,8 +296,8 @@
 <a href=#296 id=296 data-nosnippet>296</a>        <span class="kw">if </span>bucket.flags.is_empty() || bucket.time_count == <span class="number">0 </span>{
 <a href=#297 id=297 data-nosnippet>297</a>            <span class="kw">continue</span>;
 <a href=#298 id=298 data-nosnippet>298</a>        }
-<a href=#299 id=299 data-nosnippet>299</a>        <span class="kw">let </span>interval =
-<a href=#300 id=300 data-nosnippet>300</a>            (bucket.interval_count &gt; <span class="number">0</span>).then(|| bucket.interval_sum / bucket.interval_count <span class="kw">as </span>f64);
+<a href=#299 id=299 data-nosnippet>299</a>        <span class="kw">let </span>interval = (bucket.interval_count &gt; <span class="number">0</span>)
+<a href=#300 id=300 data-nosnippet>300</a>            .then_some(bucket.interval_sum / bucket.interval_count <span class="kw">as </span>f64);
 <a href=#301 id=301 data-nosnippet>301</a>        <span class="kw">let </span>time_mjd_s = <span class="kw">if </span>avgtime_enabled {
 <a href=#302 id=302 data-nosnippet>302</a>            <span class="kw">let </span>min_time = bucket.time_min_mjd_s.unwrap_or(bucket.time_sum);
 <a href=#303 id=303 data-nosnippet>303</a>            <span class="kw">let </span>max_time = bucket.time_max_mjd_s.unwrap_or(min_time);
@@ -317,7 +317,7 @@
 <a href=#317 id=317 data-nosnippet>317</a>            bucket.uvw_sum[<span class="number">2</span>] / bucket.uvw_weight.max(<span class="number">1e-30</span>),
 <a href=#318 id=318 data-nosnippet>318</a>        ];
 <a href=#319 id=319 data-nosnippet>319</a>        <span class="kw">let </span>mean_freq_hz =
-<a href=#320 id=320 data-nosnippet>320</a>            (bucket.freq_count &gt; <span class="number">0</span>).then(|| bucket.freq_sum / bucket.freq_count <span class="kw">as </span>f64);
+<a href=#320 id=320 data-nosnippet>320</a>            (bucket.freq_count &gt; <span class="number">0</span>).then_some(bucket.freq_sum / bucket.freq_count <span class="kw">as </span>f64);
 <a href=#321 id=321 data-nosnippet>321</a>        <span class="kw">let </span>mean_weight = <span class="kw">if </span>bucket.weights.is_empty() {
 <a href=#322 id=322 data-nosnippet>322</a>            <span class="number">1.0
 <a href=#323 id=323 data-nosnippet>323</a>        </span>} <span class="kw">else </span>{

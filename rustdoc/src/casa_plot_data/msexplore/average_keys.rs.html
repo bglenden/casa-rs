@@ -102,7 +102,7 @@
 <a href=#102 id=102 data-nosnippet>102</a>    }
 <a href=#103 id=103 data-nosnippet>103</a>
 <a href=#104 id=104 data-nosnippet>104</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>mean(<span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;f64&gt; {
-<a href=#105 id=105 data-nosnippet>105</a>        (<span class="self">self</span>.count &gt; <span class="number">0</span>).then(|| <span class="self">self</span>.sum / <span class="self">self</span>.count <span class="kw">as </span>f64)
+<a href=#105 id=105 data-nosnippet>105</a>        (<span class="self">self</span>.count &gt; <span class="number">0</span>).then_some(<span class="self">self</span>.sum / <span class="self">self</span>.count <span class="kw">as </span>f64)
 <a href=#106 id=106 data-nosnippet>106</a>    }
 <a href=#107 id=107 data-nosnippet>107</a>}
 <a href=#108 id=108 data-nosnippet>108</a>

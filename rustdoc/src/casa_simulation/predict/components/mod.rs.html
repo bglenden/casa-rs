@@ -75,8 +75,8 @@
 <a href=#75 id=75 data-nosnippet>75</a>
 <a href=#76 id=76 data-nosnippet>76</a><span class="kw">impl </span>ComponentWindow {
 <a href=#77 id=77 data-nosnippet>77</a>    <span class="kw">fn </span>frequency_hz(<span class="kw-2">&amp;</span><span class="self">self</span>, channel: usize) -&gt; f64 {
-<a href=#78 id=78 data-nosnippet>78</a>        <span class="self">self</span>.stored_frequencies.as_ref().map_or_else(
-<a href=#79 id=79 data-nosnippet>79</a>            || <span class="self">self</span>.first_hz + channel <span class="kw">as </span>f64 * <span class="self">self</span>.step_hz,
+<a href=#78 id=78 data-nosnippet>78</a>        <span class="self">self</span>.stored_frequencies.as_ref().map_or(
+<a href=#79 id=79 data-nosnippet>79</a>            <span class="self">self</span>.first_hz + channel <span class="kw">as </span>f64 * <span class="self">self</span>.step_hz,
 <a href=#80 id=80 data-nosnippet>80</a>            |frequencies| frequencies.value[channel],
 <a href=#81 id=81 data-nosnippet>81</a>        )
 <a href=#82 id=82 data-nosnippet>82</a>    }
@@ -516,8 +516,8 @@
 <a href=#516 id=516 data-nosnippet>516</a>                        squint.directions(direction, terms.beam_centre, <span class="kw-2">&amp;</span><span class="self">self</span>.frame, beam_time)<span class="question-mark">?</span>;
 <a href=#517 id=517 data-nosnippet>517</a>                    <span class="kw">let </span>workspace = workspace.as_mut().expect(<span class="string">"squint has a workspace"</span>);
 <a href=#518 id=518 data-nosnippet>518</a>                    <span class="kw">for </span>channel <span class="kw">in </span>range.clone() {
-<a href=#519 id=519 data-nosnippet>519</a>                        <span class="kw">let </span>frequency = prepared.stored_frequencies.as_ref().map_or_else(
-<a href=#520 id=520 data-nosnippet>520</a>                            || prepared.first_hz + channel <span class="kw">as </span>f64 * prepared.step_hz,
+<a href=#519 id=519 data-nosnippet>519</a>                        <span class="kw">let </span>frequency = prepared.stored_frequencies.as_ref().map_or(
+<a href=#520 id=520 data-nosnippet>520</a>                            prepared.first_hz + channel <span class="kw">as </span>f64 * prepared.step_hz,
 <a href=#521 id=521 data-nosnippet>521</a>                            |values| values.value[channel],
 <a href=#522 id=522 data-nosnippet>522</a>                        );
 <a href=#523 id=523 data-nosnippet>523</a>                        <span class="kw">let </span>circular = std::array::from_fn(|product| fluxes[channel * <span class="number">4 </span>+ product]);
@@ -534,8 +534,8 @@
 <a href=#534 id=534 data-nosnippet>534</a>                    flux_state = <span class="prelude-val">Some</span>((angle, beam_time));
 <a href=#535 id=535 data-nosnippet>535</a>                }
 <a href=#536 id=536 data-nosnippet>536</a>                <span class="kw">for </span>(local, channel) <span class="kw">in </span>range.clone().enumerate() {
-<a href=#537 id=537 data-nosnippet>537</a>                    <span class="kw">let </span>frequency_hz = prepared.stored_frequencies.as_ref().map_or_else(
-<a href=#538 id=538 data-nosnippet>538</a>                        || prepared.first_hz + channel <span class="kw">as </span>f64 * prepared.step_hz,
+<a href=#537 id=537 data-nosnippet>537</a>                    <span class="kw">let </span>frequency_hz = prepared.stored_frequencies.as_ref().map_or(
+<a href=#538 id=538 data-nosnippet>538</a>                        prepared.first_hz + channel <span class="kw">as </span>f64 * prepared.step_hz,
 <a href=#539 id=539 data-nosnippet>539</a>                        |frequencies| frequencies.value[channel],
 <a href=#540 id=540 data-nosnippet>540</a>                    );
 <a href=#541 id=541 data-nosnippet>541</a>                    <span class="kw">let </span>channel_phasor = <span class="kw">if </span>prepared.stored_frequencies.is_some() {

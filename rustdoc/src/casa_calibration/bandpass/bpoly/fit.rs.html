@@ -211,7 +211,7 @@
 <a href=#211 id=211 data-nosnippet>211</a>            .flat_map(|(channels, <span class="kw">_</span>)| channels.iter().copied());
 <a href=#212 id=212 data-nosnippet>212</a>        <span class="kw">let </span>first = values.clone().reduce(f64::min)<span class="question-mark">?</span>;
 <a href=#213 id=213 data-nosnippet>213</a>        <span class="kw">let </span>last = values.reduce(f64::max)<span class="question-mark">?</span>;
-<a href=#214 id=214 data-nosnippet>214</a>        (step.is_finite() &amp;&amp; step &gt; <span class="number">0.0 </span>&amp;&amp; first.is_finite() &amp;&amp; last.is_finite()).then(|| <span class="self">Self </span>{
+<a href=#214 id=214 data-nosnippet>214</a>        (step.is_finite() &amp;&amp; step &gt; <span class="number">0.0 </span>&amp;&amp; first.is_finite() &amp;&amp; last.is_finite()).then_some(<span class="self">Self </span>{
 <a href=#215 id=215 data-nosnippet>215</a>            first,
 <a href=#216 id=216 data-nosnippet>216</a>            step,
 <a href=#217 id=217 data-nosnippet>217</a>            count: ((last - first) / step + <span class="number">1.5</span>) <span class="kw">as </span>usize,

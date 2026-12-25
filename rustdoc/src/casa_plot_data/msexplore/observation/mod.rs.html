@@ -1250,7 +1250,7 @@
 <a href=#1250 id=1250 data-nosnippet>1250</a>                interval: info.interval,
 <a href=#1251 id=1251 data-nosnippet>1251</a>                uvw_m: info.uvw_m,
 <a href=#1252 id=1252 data-nosnippet>1252</a>                display_channel: bin.display_channel(),
-<a href=#1253 id=1253 data-nosnippet>1253</a>                mean_freq_hz: (freq_n &gt; <span class="number">0</span>).then(|| freq_sum / freq_n <span class="kw">as </span>f64),
+<a href=#1253 id=1253 data-nosnippet>1253</a>                mean_freq_hz: (freq_n &gt; <span class="number">0</span>).then_some(freq_sum / freq_n <span class="kw">as </span>f64),
 <a href=#1254 id=1254 data-nosnippet>1254</a>                rest_freq_hz: info.rest_freq_hz,
 <a href=#1255 id=1255 data-nosnippet>1255</a>                doppler_ref: ctx.doppler_ref,
 <a href=#1256 id=1256 data-nosnippet>1256</a>                scalar_average: ctx.plot.averaging.scalar,

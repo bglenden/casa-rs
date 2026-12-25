@@ -425,7 +425,7 @@
 <a href=#425 id=425 data-nosnippet>425</a>        <span class="string">b'f' </span>=&gt; push_byte(out, <span class="number">0x0c</span>),
 <a href=#426 id=426 data-nosnippet>426</a>        <span class="string">b'v' </span>=&gt; push_byte(out, <span class="number">0x0b</span>),
 <a href=#427 id=427 data-nosnippet>427</a>        <span class="string">b'0' </span><span class="kw">if </span>!ecma.get(i + <span class="number">1</span>).is_some_and(u8::is_ascii_digit) =&gt; push_byte(out, <span class="number">0</span>),
-<a href=#428 id=428 data-nosnippet>428</a>        <span class="string">b'1'</span>..=<span class="string">b'9' </span>| <span class="string">b'0' </span>=&gt; <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="string">"backreferences are not supported"</span>),
+<a href=#428 id=428 data-nosnippet>428</a>        <span class="string">b'0'</span>..=<span class="string">b'9' </span>=&gt; <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="string">"backreferences are not supported"</span>),
 <a href=#429 id=429 data-nosnippet>429</a>        <span class="string">b'x' </span>=&gt; {
 <a href=#430 id=430 data-nosnippet>430</a>            <span class="kw">let </span>value = hex_value(ecma.get(i + <span class="number">1</span>..i + <span class="number">3</span>)).ok_or(<span class="string">"invalid \\x escape"</span>)<span class="question-mark">?</span>;
 <a href=#431 id=431 data-nosnippet>431</a>            push_byte(out, value);

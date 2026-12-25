@@ -411,7 +411,7 @@
 <a href=#411 id=411 data-nosnippet>411</a>                        bandwidth_sum_hz += channel_widths
 <a href=#412 id=412 data-nosnippet>412</a>                            .get(channel_index)
 <a href=#413 id=413 data-nosnippet>413</a>                            .copied()
-<a href=#414 id=414 data-nosnippet>414</a>                            .unwrap_or_else(|| bandwidth_hz / n_chan <span class="kw">as </span>f64);
+<a href=#414 id=414 data-nosnippet>414</a>                            .unwrap_or(bandwidth_hz / n_chan <span class="kw">as </span>f64);
 <a href=#415 id=415 data-nosnippet>415</a>                    }
 <a href=#416 id=416 data-nosnippet>416</a>                }
 <a href=#417 id=417 data-nosnippet>417</a>            }
