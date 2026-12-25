@@ -14194,3 +14194,20 @@ handshake completion and leaving `SerialTransport` corrupted. `casa-rs` grids si
 cubes natively without `UserLocking` scratch tables, so both single-channel and
 multi-channel single-dish `makeimage` calls succeed and agree with CASA's `nchan=1`
 `makeimage` and `makesdimage`/`makesdpsf` outputs.
+
+## `synthesisimager` CF-cache reload crash, empty-list and unvalidated blank stubs (#2793)
+
+- Status: CASA 6.7.6.14 bugs; `casa-rs` avoids the crash, treats `cflist=[]` as a no-op, and strictly rejects incomplete/blank/corrupt caches on `reloadcfcache()`
+- Affected code:
+  - `casatools/src/code/synthesis/ImagerObjects/SynthesisImagerVi2.cc` (`dryGridding`, lines 3130–3220; `fillCFCache`, lines 3223–3265; `reloadCFCache`, lines 3268–3310)
+  - `casatools/src/code/synthesis/TransformMachines2/AWProjectFT.cc` (`findConvFunction`, lines 1009–1140)
+  - `casatools/src/code/synthesis/TransformMachines2/CFCache.cc` (`initCache2`, `fillCFListFromDisk`)
+
+Three distinct CASA 6.7.6.14 defects appear in low-level `synthesisimager` AW CF-cache workflows (verified on `refim_point.ms`, `imsize=[64, 64]`, `cell='10arcsec'`, `gridder='awproject'`, `wprojplanes=1..2`):
+
+1. **SIGSEGV / SIGBUS when imaging on the same `synthesisimager` after `drygridding()` → `fillcfcache()` → `reloadcfcache()`:**
+   `dryGridding()` runs `findConvFunction()`, which latches `paChangeDetector` to the first parallactic angle and binds blank `[2, 2, 1, 1]` `CFCell` stubs (whose pixel storage was released by `initCache(isDryRun=true)`). Calling `reloadCFCache()` on the same imager reloads `cfCache_p` with `setLazyFill(True)` without resetting `paChangeDetector` or invalidating `vb2CFBMap_p`; the subsequent `makepsf()` short-circuits `findConvFunction()` and crashes inside the resampler with `SIGSEGV` (`rc=-11`) or `SIGBUS` (`rc=-10`) for both `aterm=True, psterm=False` and `aterm=False, psterm=True`. Loading the same filled cache into a fresh `synthesisimager` (or calling `reloadcfcache()` on an imager that did not run `drygridding()`) succeeds (`rc=0`). `casa-rs` holds no stale resampler pointers across calls, so both the same imager and a fresh imager reload and image identically.
+2. **`fillcfcache([], "awproject", cfcpath, ...)` fails instead of acting as a no-op:**
+   Although `SynthesisImagerVi2::fillCFCache` guards `if (cfList.nelements() > 0)`, CASA's SWIG `stringvec` wrapper turns an empty Python list `[]` into `[""]`, causing `CFCache::fillCFListFromDisk` to raise `RuntimeError: Table <cfcpath>/ does not exist`. `casa-rs` treats an empty list `[]` as a clean no-op while still rejecting an explicit empty filename `[""]` (`RuntimeError`).
+3. **`reloadcfcache()` silently accepts unfilled `[2, 2, 1, 1]` blank dry-grid stubs:**
+   Calling `reloadcfcache()` on an unfilled dry-grid cache returns `False` without checking that `Xsupport`/`Ysupport` fit the cell image shape or that cell pixels are valid. `casa-rs` strictly validates every paired `CFS_`/`WTCFS_` header, support-within-shape bound, optional `uvgrid.im` geometry, PA coverage, and pixel finiteness in `reloadcfcache()`, rejecting incomplete, blank, corrupt, or incompatible caches before imaging.

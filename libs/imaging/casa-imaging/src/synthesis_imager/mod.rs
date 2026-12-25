@@ -7,8 +7,9 @@
 //!   Retained memory is bounded by validated selection/image parameters, the
 //!   resolved [`CoordinateSystem`], scalar frame anchors, an optional global
 //!   weighting density snapshot (`4 * nx * ny` bytes plus two `f64` scalars),
-//!   and for single-dish fields a small [`SingleDishField`] holding scalar
-//!   kernel/spectral parameters and selected IDs.
+//!   an optional O(1) reloaded AW [`CfCacheSummary`] (zero pixel buffers or
+//!   file locks), and for single-dish fields a small [`SingleDishField`]
+//!   holding scalar kernel/spectral parameters and selected IDs.
 //! - Interferometric [`Imager::form`] and [`Imager::make_image`] run through
 //!   the admitted native imaging pipeline (`casa-imaging-runtime`). Publication
 //!   holds at most one `4 * nx * ny` `f32` plane (two for
@@ -33,6 +34,7 @@ pub(crate) use single_dish::SingleDishField;
 use crate::compile::domains::direction_model_spec;
 use crate::normalizer::Store;
 use crate::restart::product_path;
+use crate::synthesis_cfcache::{self, CfCacheSummary};
 use crate::synthesis_density::{self, Density};
 use crate::synthesis_params::{self as params, Input};
 use crate::synthesis_store::{dimensions, finite, open_product, plane};
@@ -106,6 +108,18 @@ pub(crate) enum InterferometerGridder {
     Standard,
     Wproject,
     Mosaic,
+    AwProject,
+}
+
+impl InterferometerGridder {
+    fn tclean_name(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Wproject => "wproject",
+            Self::Mosaic => "mosaic",
+            Self::AwProject => "awproject",
+        }
+    }
 }
 
 pub(crate) struct Field {
@@ -118,6 +132,8 @@ pub(crate) struct Field {
     pub(crate) specmode: String,
     cube: bool,
     pub(crate) gridder: InterferometerGridder,
+    cfcache_needs_reload: bool,
+    cfcache_summary: Option<CfCacheSummary>,
     normalized: bool,
     pub(crate) facets: usize,
     pub(crate) chanchunks: usize,
@@ -236,6 +252,11 @@ impl Imager {
         if image.get("phasecenter").is_none() {
             return Err("Missing phasecenter".into());
         }
+        let raw_gridder = Input(&grid).text("gridder", "standard")?;
+        if raw_gridder.eq_ignore_ascii_case("awphpg") {
+            return Err("HPG gridding is not supported (#2793)".into());
+        }
+        let explicit_rotate_pa_step = grid.get("rotatepastep").is_some();
         let image = params::image(image)?;
         let grid = params::grid(grid)?;
         let gridder_name = Input(&grid).text("gridder", "gridft")?.to_ascii_lowercase();
@@ -252,7 +273,13 @@ impl Imager {
         if selection.multi_field {
             return Err("Overlapping field beams require #2751".into());
         }
-        let field = build_field(selection, &image, &grid, &gridder_name)?;
+        let field = build_field(
+            selection,
+            &image,
+            &grid,
+            &gridder_name,
+            explicit_rotate_pa_step,
+        )?;
         self.field = Some(ActiveField::Interferometer(Box::new(field)));
         Ok(())
     }
@@ -429,9 +456,89 @@ impl Imager {
         Ok(())
     }
 
+    /// Populate blank dry-grid convolution functions (`SynthesisImagerVi2::dryGridding`).
+    /// NoOp for gridders that do not use a CF cache (such as `standard`).
+    pub fn dry_gridding(&mut self, _cflist: &[String]) -> Result<(), String> {
+        let active = self
+            .field
+            .as_mut()
+            .ok_or_else(|| "Call defineimage first".to_string())?;
+        let ActiveField::Interferometer(field) = active else {
+            return Ok(());
+        };
+        if !field.uses_cf_cache() {
+            return Ok(());
+        }
+        let (req, context) = request_with_padding(&field.options, field.padding)?;
+        synthesis_cfcache::dry_gridding(&req, &context)?;
+        field.cfcache_needs_reload = true;
+        field.cfcache_summary = None;
+        Ok(())
+    }
+
+    /// Fill the listed blank CF cache entries (`SynthesisImagerVi2::fillCFCache`).
+    /// Does not require `selectdata` or `defineimage`.
+    pub fn fill_cf_cache(
+        cflist: &[String],
+        ftmname: &str,
+        cfcpath: &str,
+        pstermon: bool,
+        atermon: bool,
+        conjbeams: bool,
+        surface_path: Option<&Path>,
+    ) -> Result<(), String> {
+        synthesis_cfcache::fill_cf_cache(
+            cflist,
+            ftmname,
+            cfcpath,
+            pstermon,
+            atermon,
+            conjbeams,
+            surface_path,
+        )
+    }
+
+    /// Reload and strictly validate the CF cache from disk (`SynthesisImagerVi2::reloadCFCache`).
+    /// NoOp for gridders that do not use a CF cache (such as `standard`).
+    pub fn reload_cf_cache(&mut self) -> Result<(), String> {
+        let active = self
+            .field
+            .as_mut()
+            .ok_or_else(|| "Call defineimage first".to_string())?;
+        let ActiveField::Interferometer(field) = active else {
+            return Ok(());
+        };
+        if !field.uses_cf_cache() {
+            return Ok(());
+        }
+        let (req, context) = request_with_padding(&field.options, field.padding)?;
+        let summary = synthesis_cfcache::reload_cf_cache(&req, &context)?;
+        field.cfcache_needs_reload = false;
+        field.cfcache_summary = Some(summary);
+        Ok(())
+    }
+
+    /// Last verified CF-cache summary retained on this imager after `reloadcfcache`.
+    #[must_use]
+    pub fn cfcache_summary(&self) -> Option<&CfCacheSummary> {
+        match self.field.as_ref() {
+            Some(ActiveField::Interferometer(field)) => field.cfcache_summary.as_ref(),
+            _ => None,
+        }
+    }
+
     /// Form the requested members through the shared dirty pass.
     pub fn form(&self, product: Product) -> Result<(), String> {
         let field = self.modular_interferometer_field()?;
+        if product == Product::Pb && field.uses_cf_cache() {
+            // Matches CASA `SynthesisImagerVi2::makePB` when `itsMakeVP == False`:
+            // AW gridders write `.weight` during `makepsf`, and `.pb` is computed
+            // from it by `synthesisnormalizer.normalizeprimarybeam`.
+            return Ok(());
+        }
+        if field.uses_cf_cache() && field.cfcache_needs_reload {
+            return Err("Call reloadcfcache after drygridding and fillcfcache".into());
+        }
         if field.shape[2] != 1 || field.facets != 1 {
             return Err("Polarized or faceted modular major cycles require #2751".into());
         }
@@ -495,6 +602,10 @@ impl Imager {
             options.insert("savemodel".into(), json!("modelcolumn"));
         }
         let members: &[&'static str] = match product {
+            Product::Psf if field.uses_cf_cache() && field.cube => {
+                &["pb", "psf", "weight", "sumwt"]
+            }
+            Product::Psf if field.uses_cf_cache() => &["psf", "weight", "sumwt"],
             // Validate and acquire the only generated mask before replacing siblings.
             Product::Psf if field.cube => &["pb", "psf", "sumwt"],
             Product::Psf => &["psf", "sumwt"],
@@ -640,6 +751,10 @@ struct Target {
 }
 
 impl Field {
+    pub(crate) fn uses_cf_cache(&self) -> bool {
+        self.gridder == InterferometerGridder::AwProject
+    }
+
     pub(crate) fn request_from(&self, options: Options) -> Result<ImagingRequest, String> {
         let mut req = ImagingRequest::from_tclean_with_defaults(&options).map_err(err)?;
         req.synthesis_padding = self.padding;
@@ -708,7 +823,7 @@ impl Field {
             }
             if member == "sumwt" {
                 let mut info = staged.misc_info();
-                info.upsert("useweightimage", S::Bool(false).into());
+                info.upsert("useweightimage", S::Bool(self.uses_cf_cache()).into());
                 staged.set_misc_info(info).map_err(err)?;
             }
             if !self.cube {
@@ -783,17 +898,19 @@ impl Field {
 fn parse_interferometer_gridder(
     gridder_name: &str,
     wprojplanes: i32,
-) -> Result<(InterferometerGridder, &'static str), String> {
+) -> Result<InterferometerGridder, String> {
     match gridder_name {
-        "standard" | "gridft" | "ft" => Ok((InterferometerGridder::Standard, "standard")),
+        "standard" | "gridft" | "ft" => Ok(InterferometerGridder::Standard),
         "widefield" | "wproject" | "wprojectft" if wprojplanes == 1 => {
-            Ok((InterferometerGridder::Standard, "standard"))
+            Ok(InterferometerGridder::Standard)
         }
-        "widefield" | "wproject" | "wprojectft" => {
-            Ok((InterferometerGridder::Wproject, "wproject"))
-        }
-        "mosaic" | "mosaicft" | "ftmosaic" => Ok((InterferometerGridder::Mosaic, "mosaic")),
-        _ => Err("Expected matching standard single-term grid parameters (#2751)".into()),
+        "widefield" | "wproject" | "wprojectft" => Ok(InterferometerGridder::Wproject),
+        "mosaic" | "mosaicft" | "ftmosaic" => Ok(InterferometerGridder::Mosaic),
+        "awproject" | "awprojectft" | "awp" => Ok(InterferometerGridder::AwProject),
+        _ => Err(
+            "Expected matching standard Stokes I or AW-projection (I/RR/LL/V) single-term grids (#2751, #2793)"
+                .into(),
+        ),
     }
 }
 
@@ -803,7 +920,6 @@ fn populate_field_options(
     image: &Record,
     grid: &Record,
     gridder: InterferometerGridder,
-    tclean_gridder: &str,
     wprojplanes: i32,
 ) -> Result<Options, String> {
     let (p, g) = (Input(image), Input(grid));
@@ -811,7 +927,7 @@ fn populate_field_options(
     let usedoubleprec = g.flag("usedoubleprec", true)?;
     let mut options = selection.options.clone();
     options.insert("imagename".into(), json!(prefix));
-    options.insert("gridder".into(), json!(tclean_gridder));
+    options.insert("gridder".into(), json!(gridder.tclean_name()));
     options.insert("facets".into(), json!(facets));
     options.insert("stokes".into(), json!(p.text("stokes", "I")?));
     options.insert("specmode".into(), json!(p.text("specmode", "mfs")?));
@@ -873,16 +989,85 @@ fn populate_field_options(
     Ok(options)
 }
 
+fn configure_aw_options(
+    options: &mut Options,
+    g: &Input<'_>,
+    grid: &Record,
+    explicit_rotate_pa_step: bool,
+) -> Result<(), String> {
+    if g.flag("mterm", false)? {
+        return Err("mterm is not supported (#2793)".into());
+    }
+    let wprojplanes = g.integer("wprojplanes", 1)?;
+    if wprojplanes < 1 {
+        return Err("awproject requires wprojplanes >= 1 (#2793)".into());
+    }
+    let aterm = g.flag("aterm", true)?;
+    let psterm = g.flag("psterm", true)?;
+    if !aterm && !psterm {
+        return Err("both psterm and aterm cannot be off, as CASA's AWConvFunc refuses".into());
+    }
+    let wbawp = g.flag("wbawp", true)?;
+    let conjbeams = g.flag("conjbeams", true)?;
+    let usepointing = g.flag("usepointing", false)?;
+    let computepastep = g.float("computepastep", 360.0)?;
+    let rotatepastep = if !aterm || !explicit_rotate_pa_step {
+        360.0
+    } else {
+        g.float("rotatepastep", 360.0)?
+    };
+    let sigdev = float_vec(grid.get("pointingoffsetsigdev"))?;
+    let cfcache_raw = g.text("cfcache", "")?;
+    if cfcache_raw.is_empty() {
+        return Err("awproject requires a cfcache path".into());
+    }
+    let cfcache = std::path::absolute(&cfcache_raw).map_err(err)?;
+    if cfcache.is_file() {
+        return Err(format!(
+            "cfcache path {} is a file, expected a directory",
+            cfcache.display()
+        ));
+    }
+    std::fs::create_dir_all(&cfcache).map_err(err)?;
+    options.insert("gridder".into(), json!("awproject"));
+    options.insert("aw_cf_source".into(), json!("casa-import"));
+    options.insert("cfcache".into(), json!(cfcache));
+    options.insert("wprojplanes".into(), json!(wprojplanes));
+    options.insert("aterm".into(), json!(aterm));
+    options.insert("psterm".into(), json!(psterm));
+    options.insert("wbawp".into(), json!(wbawp));
+    options.insert("conjbeams".into(), json!(conjbeams));
+    options.insert("usepointing".into(), json!(usepointing));
+    options.insert("pointingoffsetsigdev".into(), json!(sigdev));
+    options.insert("computepastep".into(), json!(computepastep));
+    options.insert("rotatepastep".into(), json!(rotatepastep));
+    options.insert("normtype".into(), json!("flatnoise"));
+    Ok(())
+}
+
+fn float_vec(value: Option<&V>) -> Result<Vec<f64>, String> {
+    Ok(match value {
+        None => vec![],
+        Some(V::Array(ArrayValue::Float32(a))) => a.iter().map(|&v| f64::from(v)).collect(),
+        Some(V::Array(ArrayValue::Float64(a))) => a.iter().copied().collect(),
+        Some(V::Array(ArrayValue::Int32(a))) => a.iter().map(|&v| f64::from(v)).collect(),
+        Some(V::Array(ArrayValue::Int64(a))) => a.iter().map(|&v| v as f64).collect(),
+        Some(V::Array(ArrayValue::Bool(a))) if a.is_empty() => vec![],
+        _ => return Err("Expected numeric list for pointingoffsetsigdev".into()),
+    })
+}
+
 fn build_field(
     selection: &SelectionState,
     image: &Record,
     grid: &Record,
     gridder_name: &str,
+    explicit_rotate_pa_step: bool,
 ) -> Result<Field, String> {
     let (p, g) = (Input(image), Input(grid));
     let name = p.text("imagename", "")?;
     let wprojplanes = g.integer("wprojplanes", 1)?;
-    let (gridder, tclean_gridder) = parse_interferometer_gridder(gridder_name, wprojplanes)?;
+    let gridder = parse_interferometer_gridder(gridder_name, wprojplanes)?;
     let facets = g.integer("facets", 1)?;
     let chanchunks = g.integer("chanchunks", 1)?;
     let padding_val = g.float("padding", 1.2)?;
@@ -891,7 +1076,16 @@ fn build_field(
     }
     let padding = PaddingFactor::new(padding_val).map_err(err)?;
     let specmode = p.text("specmode", "mfs")?;
+    let stokes = p.text("stokes", "I")?;
     let nterms = p.integer("nterms", 1)?;
+    if gridder == InterferometerGridder::AwProject
+        && !matches!(stokes.as_str(), "I" | "RR" | "LL" | "V")
+    {
+        return Err(
+            "Expected matching standard Stokes I or AW-projection (I/RR/LL/V) single-term grids (#2751, #2793)"
+                .into(),
+        );
+    }
     if g.text("imagename", "")? != name
         || facets < 1
         || chanchunks < 1
@@ -910,15 +1104,11 @@ fn build_field(
         return Err("Specify -1 or a positive channel count (#2751)".into());
     }
     let prefix = std::path::absolute(&name).map_err(err)?;
-    let options = populate_field_options(
-        selection,
-        &prefix,
-        image,
-        grid,
-        gridder,
-        tclean_gridder,
-        wprojplanes,
-    )?;
+    let mut options =
+        populate_field_options(selection, &prefix, image, grid, gridder, wprojplanes)?;
+    if gridder == InterferometerGridder::AwProject {
+        configure_aw_options(&mut options, &g, grid, explicit_rotate_pa_step)?;
+    }
 
     let (req, ctx) = request_with_padding(&options, Some(padding))?;
     let prepared = crate::compile::prepare(&req, &ctx).map_err(err)?;
@@ -939,6 +1129,8 @@ fn build_field(
         cube: specmode != "mfs",
         specmode,
         gridder,
+        cfcache_needs_reload: false,
+        cfcache_summary: None,
         normalized: false,
         facets: facets as usize,
         chanchunks: chanchunks as usize,

@@ -110,13 +110,25 @@ See [#2755](https://github.com/bglenden/casa-rs/issues/2755).
 ### Modular imaging
 
 `synthesisimager` currently accepts a single selected MS field with a
-standard Stokes I grid, natural, uniform or Briggs weighting, and an
-explicit output channel count. Set `phasecenter=""` to use the selected
-field. For continuum imaging, normalize the raw PSF and residual with
-`synthesisnormalizer`. Cubes require `normalizerinfo` and are normalized
-during the major pass. Each operation runs the shared imaging application
-in a private temporary directory and publishes only the requested products.
-This recomputes the gridding pass for separate PSF, PB and residual calls.
+standard Stokes I grid or an AW-projection (`awproject`, `awprojectft`, `awp`;
+Stokes `I`, `RR`, `LL` or `V`) grid, natural, uniform or Briggs weighting, and
+an explicit output channel count. Set `phasecenter=""` to use the selected
+field. For continuum imaging, normalize the raw PSF, weight (for AW) and
+residual with `synthesisnormalizer`. Cubes require `normalizerinfo` and are
+normalized during the major pass. Each operation runs the shared imaging
+application in a private temporary directory and publishes only the requested
+products. This recomputes the gridding pass for separate PSF, PB and residual
+calls.
+
+For AW-projection grids, `drygridding()` writes CASA-compatible `uvgrid.im`
+and blank `[2, 2, 1, 1]` `CFS_*`/`WTCFS_*` stubs into `cfcache`; `fillcfcache()`
+fills only the requested entries atomically while preserving unrelated entries;
+and `reloadcfcache()` validates every paired cell, coordinate geometry, PA
+coverage and pixel finiteness before retaining only an O(1) summary
+(zero pixel buffers or file locks between calls). For standard grids,
+`drygridding()`, `fillcfcache(..., ftmname='standard', ...)` and
+`reloadcfcache()` are no-ops. HPG (`awphpg`) and MPI are unsupported.
+See [#2793](https://github.com/bglenden/casa-rs/issues/2793).
 
 For continuum imaging, `apparentsens()` makes the PSF and returns the
 effective and relative sensitivity. Uniform and Briggs weighting can

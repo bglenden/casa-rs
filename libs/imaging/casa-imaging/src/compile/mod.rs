@@ -9,6 +9,7 @@
 //! directories, the AW cache) wait for [`Deployment::deploy`], after the
 //! availability check.
 
+pub(crate) mod aw_cfcache;
 #[cfg(test)]
 mod aw_plan_tests;
 mod awp2;
@@ -31,7 +32,7 @@ pub(crate) use domains::ChannelMaskBox;
 pub(crate) use mask_image::{
     MaskImage, open_onto_itself as open_mask_image_onto_itself, read_aligned_list,
 };
-mod native_aw;
+pub(crate) mod native_aw;
 pub(crate) mod opening;
 mod outliers;
 mod partitions;
@@ -510,15 +511,11 @@ fn survey_observation(
             && matches!(request.gridder, Gridder::Standard { .. })
             && (request.write_pb || request.pbcor)
             && instrument::mixed_alma_dish_classes(catalogue),
-        track_aw_pa_epochs: matches!(&request.gridder, Gridder::Awproject(aw)
-            if aw.rotatepastep != 360.0 || (aw.computepastep != 360.0
-                && matches!(aw.cf_source, AwCfSource::NativeEvla { .. })))
-            || matches!(request.gridder, Gridder::Awp2 { computepastep, .. }
-                if computepastep < 180.0),
-        first_cross: matches!(
+        track_aw_pa_epochs: matches!(
             &request.gridder,
-            Gridder::Awproject(aw) if matches!(aw.cf_source, AwCfSource::NativeEvla { .. })
-        ),
+            Gridder::Awproject(aw) if aw.rotatepastep != 360.0 || aw.computepastep != 360.0
+        ) || matches!(request.gridder, Gridder::Awp2 { computepastep, .. } if computepastep < 180.0),
+        first_cross: matches!(&request.gridder, Gridder::Awproject(_)),
     };
     let virtual_model = match (request.savemodel, store.msv2()) {
         (SaveModel::Virtual, Some(observation)) => Some(virtual_selection::resolve(

@@ -516,6 +516,8 @@ fn an_odd_sampled_aw_cell_imports_both_endpoint_tap_rows() {
         sky_increment_rad: 1e-4,
         working_size: 32,
         telescope: "EVLA",
+        band_name: "EVLA_L",
+        rotationally_symmetric: false,
         legacy_coordinates: None,
     };
     write_cell(&path, &plane, 1.5e9, grid, &misc).unwrap();

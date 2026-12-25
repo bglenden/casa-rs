@@ -163,16 +163,12 @@ impl PySynthesisImager {
             .map_err(PyRuntimeError::new_err)?;
         CasaValue::parameter_record(&result).into_python(py)
     }
-    #[pyo3(name="drygridding", signature=(*args,**kwargs),text_signature="($self, cflist=[''])")]
-    fn drygridding(
-        &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.drygridding is not supported (#2751)",
-        ))
+    #[pyo3(signature=(cflist=None),text_signature="($self, cflist=[''])")]
+    fn drygridding(&mut self, py: Python<'_>, cflist: Option<&Bound<'_, PyAny>>) -> PyResult<bool> {
+        let list = string_list(cflist)?;
+        py.detach(|| self.0.dry_gridding(&list))
+            .map_err(PyRuntimeError::new_err)?;
+        Ok(false)
     }
     fn estimatememory(&self, py: Python<'_>) -> PyResult<i64> {
         let estimate = py
@@ -180,16 +176,40 @@ impl PySynthesisImager {
             .map_err(PyRuntimeError::new_err)?;
         Ok(estimate.kib())
     }
-    #[pyo3(name="fillcfcache", signature=(*args,**kwargs),text_signature="($self, cflist=[''], ftmname='', cfcpath='', pstermon=False, atermon=True, conjbeams=False)")]
+    #[pyo3(
+        signature=(cflist=None, ftmname="", cfcpath="", pstermon=false, atermon=true, conjbeams=false),
+        text_signature="($self, cflist=[''], ftmname='', cfcpath='', pstermon=False, atermon=True, conjbeams=False)"
+    )]
+    #[allow(clippy::too_many_arguments)]
     fn fillcfcache(
         &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.fillcfcache is not supported (#2751)",
-        ))
+        py: Python<'_>,
+        cflist: Option<&Bound<'_, PyAny>>,
+        ftmname: &str,
+        cfcpath: &str,
+        pstermon: bool,
+        atermon: bool,
+        conjbeams: bool,
+    ) -> PyResult<bool> {
+        let list = string_list(cflist)?;
+        let surface = if atermon {
+            casa_measures::discover_vla_surface_file()
+        } else {
+            None
+        };
+        py.detach(|| {
+            Imager::fill_cf_cache(
+                &list,
+                ftmname,
+                cfcpath,
+                pstermon,
+                atermon,
+                conjbeams,
+                surface.as_deref(),
+            )
+        })
+        .map_err(PyRuntimeError::new_err)?;
+        Ok(false)
     }
     fn getweightdensity(&self, py: Python<'_>) -> PyResult<String> {
         py.detach(|| self.0.get_density())
@@ -262,16 +282,11 @@ impl PySynthesisImager {
             "synthesisimager.releasempi is not supported (#2751)",
         ))
     }
-    #[pyo3(name="reloadcfcache", signature=(*args,**kwargs),text_signature="($self)")]
-    fn reloadcfcache(
-        &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.reloadcfcache is not supported (#2751)",
-        ))
+    #[pyo3(signature=(),text_signature="($self)")]
+    fn reloadcfcache(&mut self, py: Python<'_>) -> PyResult<bool> {
+        py.detach(|| self.0.reload_cf_cache())
+            .map_err(PyRuntimeError::new_err)?;
+        Ok(false)
     }
     #[allow(clippy::too_many_arguments)]
     #[pyo3(
@@ -426,4 +441,19 @@ impl PySynthesisImager {
             .map_err(PyRuntimeError::new_err)?;
         CasaValue::parameter_record(&record).into_python(py)
     }
+}
+
+fn string_list(value: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<String>> {
+    let Some(value) = value else {
+        return Ok(vec![String::new()]);
+    };
+    if let Ok(single) = value.extract::<String>() {
+        return Ok(vec![single]);
+    }
+    let iter = value.try_iter()?;
+    let mut out = Vec::new();
+    for item in iter {
+        out.push(item?.extract::<String>()?);
+    }
+    Ok(out)
 }

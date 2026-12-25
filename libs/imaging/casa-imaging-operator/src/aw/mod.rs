@@ -9,6 +9,7 @@
 mod awp2;
 mod cache;
 mod cell_image;
+mod cfcache;
 mod evla;
 mod generation;
 mod native;
@@ -24,6 +25,10 @@ use thiserror::Error;
 
 pub use awp2::{Awp2, Awp2Sampling, Awp2Screens};
 pub use cache::{CacheBound, CacheCharge};
+pub use cfcache::{
+    CASA_AW_ATERM_OVERSAMPLING, CASA_AW_CONV_SIZE, CASA_AW_NO_ATERM_OVERSAMPLING,
+    CfCacheValidation, CfFillPlan, DryGridSpec, UVGRID_IMAGE_NAME,
+};
 pub use evla::{EvlaApertureGrid, EvlaApertureModel};
 pub use legacy_ep::{LegacyEpConvolution, LegacyEpWPlanePlan};
 pub use legacy_pbw::LegacyPbWConvolution;
@@ -36,6 +41,7 @@ use rotation::PaSchedule;
 #[cfg(test)]
 use cell_image::{convolution_origin, dense_cell_padded};
 use cell_image::{load_group, read_header};
+use cfcache::{conjugate_frequency, nearest};
 use native_cache::STAGING_PREFIX;
 
 mod legacy_ep;
@@ -1181,7 +1187,6 @@ impl ConvolutionFunctionSet for AwCatalog {
         }
     }
 
-    /// Keep the magnitude of the polarization-combined sensitivity.
     fn weight_image_magnitude(&self) -> bool {
         true
     }
@@ -1394,24 +1399,6 @@ fn mueller_element(correlation: Correlation) -> Option<u32> {
         Correlation::LL | Correlation::YY => 15,
         _ => return None,
     })
-}
-
-/// `SynthesisUtils::conjFreq`: `√(2f₀² − f²)`.
-fn conjugate_frequency(frequency_hz: f64, reference_hz: f64) -> f64 {
-    (2.0 * reference_hz * reference_hz - frequency_hz * frequency_hz).sqrt()
-}
-
-/// `SynthesisUtils::nearestValue`: the first listed value at the smallest
-/// distance.
-fn nearest(values: &[f64], target: f64) -> (usize, f64) {
-    let mut best = (0, f64::INFINITY);
-    for (index, value) in values.iter().enumerate() {
-        let distance = (value - target).abs();
-        if distance < best.1 {
-            best = (index, distance);
-        }
-    }
-    (best.0, values[best.0])
 }
 
 #[cfg(test)]

@@ -31,7 +31,7 @@ const METHODS: &[Method] = &[
             "drygridding",
             &[param("cflist", K::Texts, D::Texts(&[""]))],
             R::Bool,
-            S::NotYetImplemented,
+            S::Partial,
         )
     },
     Method {
@@ -60,7 +60,7 @@ const METHODS: &[Method] = &[
                 param("conjbeams", K::Bool, D::Bool(false)),
             ],
             R::Bool,
-            S::NotYetImplemented,
+            S::Partial,
         )
     },
     Method {
@@ -154,7 +154,7 @@ const METHODS: &[Method] = &[
     },
     Method {
         mutating: true,
-        ..method("reloadcfcache", &[], R::Bool, S::NotYetImplemented)
+        ..method("reloadcfcache", &[], R::Bool, S::Partial)
     },
     Method {
         mutating: true,

@@ -573,6 +573,11 @@ impl<'a, 'inputs> MemberWindows<'a, 'inputs> {
             (ProductRole::Residual(ProductTerm::Single), true) => {
                 crate::plane::residual_real_plane(&plane)?
             }
+            (ProductRole::Weight(ProductTerm::Single), true) => plane
+                .read_sensitivity()?
+                .iter()
+                .map(|value| *value as f32)
+                .collect(),
             _ => produce_plane_member(
                 &PlaneMemberRequest {
                     member: self.member,

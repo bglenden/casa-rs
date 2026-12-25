@@ -132,7 +132,7 @@ pub(super) fn feed_pa(
 /// `AWProjectFT::findConvFunction` fills a cache miss with that angle.
 /// Check the persisted Float-degree centres so native cold and warm
 /// lookups have the same coverage and first-candidate order.
-fn planned_pa_centres(
+pub(super) fn planned_pa_centres(
     samples: impl IntoIterator<Item = Result<f32, PrepareError>>,
     step_rad: f32,
     limit: usize,
@@ -205,7 +205,7 @@ fn evla_dish(
     read_dish_surface(evla_surface)
 }
 
-pub(super) fn read_dish_surface(
+pub(crate) fn read_dish_surface(
     evla_surface: &std::path::Path,
 ) -> Result<EvlaDishSurface, PrepareError> {
     // Acquire the reference data through a bounded read.
@@ -227,7 +227,7 @@ pub(super) fn read_dish_surface(
 
 /// One frequency group per selected SPW of the store `store` surveyed
 /// (`survey`), in increasing CF frequency.
-fn frequency_groups(
+pub(super) fn frequency_groups(
     (store, survey): (usize, &Survey),
     spectral: &PreparedSpectralAxis<'_>,
 ) -> Vec<NativeAwFrequencyGroup> {
@@ -268,7 +268,7 @@ fn frequency_groups(
 /// reference frequency alone, whatever the windows. The group names the
 /// lowest window id and holds every selected channel, which the cache's
 /// manifest records.
-fn reference_group(
+pub(super) fn reference_group(
     groups: Vec<NativeAwFrequencyGroup>,
     reference_frequency_hz: f64,
 ) -> Vec<NativeAwFrequencyGroup> {
@@ -293,7 +293,7 @@ fn reference_group(
 /// derives its W grid from the requested field of view, not the observed W
 /// envelope: maxUVW=1/(4*sky_increment), w=i²/wScale. One plane is the
 /// co-planar w = 0 with no scale (`wScale` stays zero, `makeWValList`).
-fn w_grid(planes: usize, sky_cell: f64) -> (Vec<f64>, f64) {
+pub(super) fn w_grid(planes: usize, sky_cell: f64) -> (Vec<f64>, f64) {
     if planes <= 1 {
         return (vec![0.0], 0.0);
     }
