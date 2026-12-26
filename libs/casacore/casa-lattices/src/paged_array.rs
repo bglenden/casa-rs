@@ -723,22 +723,14 @@ impl<T: LatticeElement> PagedArray<T> {
             self.explicitly_temp_closed.set(false);
             return Ok(());
         }
-        let needs_tiled_io = self.path.is_some() && Self::supports_tiled_io();
-        if self.table.borrow().is_none() || (needs_tiled_io && self.tiled_io.borrow().is_none()) {
+        if self.table.borrow().is_none() {
             let Some(path) = &self.path else {
                 return Err(LatticeError::Table(
                     "cannot reopen scratch PagedArray after temp_close".to_string(),
                 ));
             };
-            if self.table.borrow().is_none() {
-                let table =
-                    Table::open_metadata_only(TableOptions::new(path)).map_err(table_err)?;
-                *self.table.borrow_mut() = Some(table);
-            }
-            if needs_tiled_io && self.tiled_io.borrow().is_none() {
-                let tiled_io = Self::open_tiled_io(path, self.max_cache_bytes.get())?;
-                *self.tiled_io.borrow_mut() = Some(tiled_io);
-            }
+            let table = Table::open_metadata_only(TableOptions::new(path)).map_err(table_err)?;
+            *self.table.borrow_mut() = Some(table);
         }
         Ok(())
     }
