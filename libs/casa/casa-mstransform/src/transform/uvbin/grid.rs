@@ -7,10 +7,9 @@ use casa_core::cancellation::Cancellation;
 use casa_core::{ArrayValue, Complex64, ScalarValue};
 use casa_ms::derived::engine::UvwRotation;
 use casa_ms::{
-    MeasurementSet, MeasurementSetColumnStorage, MeasurementSetColumnWriteMode,
-    MeasurementSetMutationBatch, MeasurementSetMutationColumnBatch, MeasurementSetWriteColumnPlan,
-    MeasurementSetWritePlan, MeasurementSetWriteResources, MeasurementSetWriteSession, MsError,
-    VisibilityWriteDestination, maximum_visibility_cell_elements,
+    MeasurementSet, MeasurementSetMutationBatch, MeasurementSetWritePlan,
+    MeasurementSetWriteResources, MeasurementSetWriteSession, MsError, VisibilityWriteDestination,
+    maximum_visibility_cell_elements,
 };
 use casa_tables::Table;
 use ndarray::{ArrayD, ArrayView2, Ix2};
@@ -413,15 +412,9 @@ pub(super) fn run_write_flags_back(
         .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
     let flag_dest = VisibilityWriteDestination::new(input.main_table(), "FLAG")
         .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
-    let mut col_plans = flag_dest.plans(elements, false);
-    col_plans.push(MeasurementSetWriteColumnPlan {
-        name: "FLAG_ROW".to_owned(),
-        bytes_per_row: size_of::<bool>(),
-        mode: MeasurementSetColumnWriteMode::Replace,
-        storage_manager: MeasurementSetColumnStorage::Persisted,
-        tile_shape: None,
-        create_source_column: None,
-    });
+    // MSUVBin::locateFlagFromGrid skips flagged rows and writes only FLAG.
+    // A row flag is independent of whether all its cells are flagged.
+    let col_plans = flag_dest.plans(elements, false);
     let resources = MeasurementSetWriteResources::from_system_memory(1)
         .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
     let plan = MeasurementSetWritePlan::selected_row_mutation(
@@ -438,6 +431,11 @@ pub(super) fn run_write_flags_back(
         None,
         as_ms_err,
         |session, ms| {
+            use casa_tables::{
+                RequiredScalarColumnDestination as Destination,
+                RequiredScalarColumnValuesMut as Values,
+            };
+            let (mut fields, mut ddids, mut flag_rows) = (Vec::new(), Vec::new(), Vec::new());
             loop {
                 if options
                     .cancel
@@ -452,15 +450,23 @@ pub(super) fn run_write_flags_back(
                 }
                 let table = ms.main_table();
                 let times = read_scalars(table, "TIME", &rows, scalar_f64).map_err(as_ms_err)?;
-                let fields =
-                    read_scalars(table, "FIELD_ID", &rows, scalar_i32).map_err(as_ms_err)?;
-                let ddids =
-                    read_scalars(table, "DATA_DESC_ID", &rows, scalar_i32).map_err(as_ms_err)?;
+                table
+                    .required_scalar_columns_for_rows_into(
+                        &rows,
+                        &mut [
+                            Destination::new("FIELD_ID", Values::Int32(&mut fields)),
+                            Destination::new("DATA_DESC_ID", Values::Int32(&mut ddids)),
+                            Destination::new("FLAG_ROW", Values::Bool(&mut flag_rows)),
+                        ],
+                    )
+                    .map_err(as_ms_err)?;
                 let uvws = read_array_cells(table, "UVW", &rows).map_err(as_ms_err)?;
                 let mut flag_cells = read_array_cells(table, "FLAG", &rows).map_err(as_ms_err)?;
-                let mut flag_row_vals = Vec::with_capacity(rows.len());
 
                 for slot in 0..rows.len() {
+                    if flag_rows[slot] {
+                        continue;
+                    }
                     let t = times[slot];
                     let fid = fields[slot];
                     let ddid = ddids[slot];
@@ -485,7 +491,6 @@ pub(super) fn run_write_flags_back(
                         uvw = [-ru, -rv, rw];
                     }
                     let ArrayValue::Bool(ref mut flag_arr) = flag_cells[slot] else {
-                        flag_row_vals.push(ScalarValue::Bool(false));
                         continue;
                     };
                     let mut view = flag_arr
@@ -519,15 +524,8 @@ pub(super) fn run_write_flags_back(
                             }
                         }
                     }
-                    let all_flagged = view.iter().all(|&f| f);
-                    flag_row_vals.push(ScalarValue::Bool(all_flagged));
                 }
-
-                let mut columns = flag_dest.batch(table, &rows, flag_cells, None)?;
-                columns.push(MeasurementSetMutationColumnBatch {
-                    name: "FLAG_ROW".to_owned(),
-                    values: casa_ms::MeasurementSetMutationColumnValues::Scalars(flag_row_vals),
-                });
+                let columns = flag_dest.batch(table, &rows, flag_cells, None)?;
                 session
                     .write_mutation_batch(
                         ms,
