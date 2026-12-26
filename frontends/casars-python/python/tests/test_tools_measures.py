@@ -4,9 +4,9 @@ Signatures are compared with CASA 6.7.6's installed binding
 (`data/casa_measures_signatures.json`, and a live CASA when importable) and
 with the object-surface bundle. Expected values are CASA 6.7.6's, probed
 2026-10-21 with the same calls (`me.direction('J2000', '12h00m00',
-'45d00m00')` and so on). Measures built from their arguments, and
-conversions that need no Earth orientation (TAI, TDB, ITRF<->WGS84 of a given
-position) match CASA to the last bit or within the stated tolerances; those
+'45d00m00')` and so on), except for heights at the poles, which follow
+the WGS84 ellipsoid. Other conversions that need no Earth orientation
+(TAI, TDB, ITRF<->WGS84) match CASA within the stated tolerances. Those
 that need Earth orientation (UT1, AZEL, HADEC) depend on the measures data
 and are checked loosely.
 """
@@ -366,6 +366,16 @@ def test_conversions_without_earth_orientation_match_casa() -> None:
     assert me.measure(j2000, "J2000") == j2000
     close(me.measure(j2000, "ICRS"),
           direction("ICRS", 0.17453284765818966, 0.34906593547799764), abs_=1e-11)
+
+
+@needs_measures_data
+@pytest.mark.parametrize(("sign", "height"), [(1, 1000.0), (-1, 2835.0)])
+def test_itrf_height_at_the_poles(sign: int, height: float) -> None:
+    me = measures()
+    # On the WGS84 axis, |z| is the semi-minor axis plus the ellipsoidal height.
+    polar_radius = 6_378_137 * (1 - 1 / 298.257223563)
+    site = me.position("ITRF", "0m", "0m", q(sign * (polar_radius + height), "m"))
+    close(me.measure(site, "WGS84"), position("WGS84", 0.0, sign * np.pi / 2, height), abs_=1e-8)
 
 
 @needs_measures_data
