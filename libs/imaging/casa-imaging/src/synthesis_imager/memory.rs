@@ -2,7 +2,7 @@
 //! Native memory estimation for `synthesisimager.estimatememory`.
 //!
 //! Computes peak RAM in KiB from the same compiled imaging plan and
-//! [`SetupDemand`](crate::imaging::setup) admission model used for native
+//! `SetupDemand` admission model used for native
 //! execution, without creating output directories or reading visibility arrays.
 //!
 //! Counting law:

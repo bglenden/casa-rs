@@ -8,7 +8,7 @@
 //!   resolved [`CoordinateSystem`], scalar frame anchors, an optional global
 //!   weighting density snapshot (`4 * nx * ny` bytes plus two `f64` scalars),
 //!   an optional O(1) reloaded AW [`CfCacheSummary`] (zero pixel buffers or
-//!   file locks), and for single-dish fields a small [`SingleDishField`]
+//!   file locks), and for single-dish fields a small `SingleDishField`
 //!   holding scalar kernel/spectral parameters and selected IDs.
 //! - Interferometric [`Imager::form`] and [`Imager::make_image`] run through
 //!   the admitted native imaging pipeline (`casa-imaging-runtime`). Publication
