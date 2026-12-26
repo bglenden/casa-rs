@@ -64,7 +64,12 @@ enum ProductMemory {
     Inherited(Option<[f32; 2]>),
 }
 
-fn saved_memory(path: &Path) -> Result<Option<[f32; 2]>, ProductsError> {
+struct MemberMetadata {
+    memory: Option<[f32; 2]>,
+    units: String,
+}
+
+fn saved_metadata(path: &Path) -> Result<MemberMetadata, ProductsError> {
     let header =
         PagedImage::<f32>::read_header(path, 64 * 1024).map_err(|source| ProductsError::Image {
             path: path.to_path_buf(),
@@ -74,9 +79,12 @@ fn saved_memory(path: &Path) -> Result<Option<[f32; 2]>, ProductsError> {
         Some(Value::Scalar(ScalarValue::Float32(v))) => Some(*v),
         _ => None,
     };
-    Ok(value("memreq")
-        .zip(value("memavail"))
-        .map(|(required, available)| [required, available]))
+    Ok(MemberMetadata {
+        memory: value("memreq")
+            .zip(value("memavail"))
+            .map(|(required, available)| [required, available]),
+        units: header.units,
+    })
 }
 
 /// Where one compiled image domain's members are written, and their
@@ -236,21 +244,38 @@ impl CasaImageWriter {
 
     /// In standalone deconvolution, preserve the gridding memory metadata of
     /// replaced images. New members inherit the reference image's pair in GiB.
+    /// Each replaced residual also keeps its own brightness unit.
     ///
     /// # Errors
     /// Returns an image error if the reference header cannot be read.
     pub fn inherit_product_memory(&mut self, reference: &Path) -> Result<(), ProductsError> {
-        self.product_memory_gib = Some(ProductMemory::Inherited(saved_memory(reference)?));
+        self.product_memory_gib = Some(ProductMemory::Inherited(saved_metadata(reference)?.memory));
         Ok(())
     }
 
-    fn member_memory(&self, target: &Path) -> Result<Option<[f32; 2]>, ProductsError> {
-        match self.product_memory_gib {
-            Some(ProductMemory::Admitted(pair)) => Ok(Some(pair)),
-            Some(ProductMemory::Inherited(_)) if target.is_dir() => saved_memory(target),
-            Some(ProductMemory::Inherited(pair)) => Ok(pair),
-            None => Ok(None),
-        }
+    fn member_metadata(
+        &self,
+        target: &Path,
+        member: &PlannedMember,
+    ) -> Result<MemberMetadata, ProductsError> {
+        let memory = match self.product_memory_gib {
+            Some(ProductMemory::Admitted(pair)) => Some(pair),
+            Some(ProductMemory::Inherited(_)) if target.is_dir() => {
+                let saved = saved_metadata(target)?;
+                // Standalone CASA updates each residual in place, keeping
+                // its own brightness unit even across different Taylor terms.
+                if matches!(member.role(), ProductRole::Residual(_)) {
+                    return Ok(saved);
+                }
+                saved.memory
+            }
+            Some(ProductMemory::Inherited(pair)) => pair,
+            None => None,
+        };
+        Ok(MemberMetadata {
+            memory,
+            units: member.storage().unit().map_or("", unit_label).to_owned(),
+        })
     }
 
     /// Use the separately gridded main PSF's coordinates for its image.
@@ -702,7 +727,7 @@ impl CasaImageWriter {
             path: target.to_path_buf(),
             source,
         };
-        let memory = self.member_memory(target)?;
+        let MemberMetadata { memory, units } = self.member_metadata(target, member)?;
         let mut tile = layout.shape();
         tile[layout.spectral_axis()] = 1;
         let mut image = PagedImage::<f32>::create_with_tile_shape_and_cache(
@@ -714,9 +739,7 @@ impl CasaImageWriter {
         )
         .map_err(image_error)?;
         let storage = member.storage();
-        image
-            .set_units(storage.unit().map_or("", unit_label))
-            .map_err(image_error)?;
+        image.set_units(units).map_err(image_error)?;
         let role = role_label(member.role());
         image
             .set_image_info(&ImageInfo {

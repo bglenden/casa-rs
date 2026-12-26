@@ -385,7 +385,8 @@ fn mtmfs_two_terms_produces_taylor_and_spectral_index_products() {
         )
         .unwrap();
         img.put_slice(&data, &[0; 4]).unwrap();
-        img.set_units("Jy/beam").unwrap();
+        img.set_units(if term == 0 { "Jy/beam" } else { "K" })
+            .unwrap();
         img.save().unwrap();
     }
     let req = DeconvolveRequest::from_parameters(&params_with(json!({
@@ -398,13 +399,15 @@ fn mtmfs_two_terms_produces_taylor_and_spectral_index_products() {
     .unwrap();
     let out = execute_deconvolve(req, test_context()).unwrap();
     assert_eq!(out.total_minor_iterations, 15);
+    for (term, unit) in [(0, "Jy/beam"), (1, "K")] {
+        let path = dir.path().join(format!("mfs.residual.tt{term}"));
+        assert_eq!(PagedImage::<f32>::read_header(path, 0).unwrap().units, unit);
+    }
     for suffix in [
         "model.tt0",
         "model.tt1",
         "image.tt0",
         "image.tt1",
-        "residual.tt0",
-        "residual.tt1",
         "alpha",
         "alpha.error",
         "mask",
@@ -770,6 +773,7 @@ fn standalone_products_inherit_gridding_memory_without_relabeling_the_residual()
                 } else {
                     PagedImage::<f32>::open(image(name)).unwrap()
                 };
+                table.set_units("").unwrap();
                 table.set_misc_info(pair(value)).unwrap();
                 table.save().unwrap();
             }
@@ -779,10 +783,15 @@ fn standalone_products_inherit_gridding_memory_without_relabeling_the_residual()
         })))
         .unwrap();
         execute_deconvolve(req, test_context()).unwrap();
-        for name in ["image", "model", "residual"] {
-            let actual = PagedImage::<f32>::read_header(image(name), 0)
-                .unwrap()
-                .misc_info;
+        let unit = if residual.is_some() { "" } else { "Jy/beam" };
+        for (name, expected_unit) in [
+            ("image", "Jy/beam"),
+            ("model", "Jy/pixel"),
+            ("residual", unit),
+        ] {
+            let header = PagedImage::<f32>::read_header(image(name), 0).unwrap();
+            assert_eq!(header.units, expected_unit, "{name}");
+            let actual = header.misc_info;
             let source = if name == "residual" {
                 residual
             } else {
