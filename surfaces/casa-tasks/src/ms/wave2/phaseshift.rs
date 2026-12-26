@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! `phaseshift` - CASA visibility phase center shifting task.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 
 use casa_contracts::{CasaValue, ParameterValue};
 use casa_mstransform::{PhaseCenterTarget, PhaseShiftOptions, phase_shift};
@@ -61,7 +61,19 @@ fn parse_phase_center(value: Option<&ParameterValue>) -> Result<PhaseCenterTarge
                     TaskFailure::execution(format!("Invalid field key {k:?} in phasecenter"))
                         .at("phasecenter")
                 })?;
-                per_field.insert(fid, param_value_to_string("phasecenter", v)?);
+                let Entry::Vacant(entry) = per_field.entry(fid) else {
+                    return Err(TaskFailure::execution(format!(
+                        "Field {fid} is given multiple times"
+                    ))
+                    .at("phasecenter"));
+                };
+                let ParameterValue::String(center) = v else {
+                    return Err(TaskFailure::execution(format!(
+                        "For field {fid}, cannot interpret phasecenter value as a string"
+                    ))
+                    .at("phasecenter"));
+                };
+                entry.insert(center.clone());
             }
             Ok(PhaseCenterTarget::PerField(per_field))
         }

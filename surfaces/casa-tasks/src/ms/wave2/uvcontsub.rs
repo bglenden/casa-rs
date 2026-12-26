@@ -80,7 +80,12 @@ fn parse_fitspec(value: Option<&ParameterValue>) -> Result<FitSpec, TaskFailure>
                                 ))
                                 .at("fitspec"));
                             };
-                            let chan = param_value_to_string("fitspec", chan_val)?;
+                            let ParameterValue::String(chan) = chan_val else {
+                                return Err(TaskFailure::execution(format!(
+                                    "fitspec for field {field_key} spw {spw_key} 'chan' must be a string"
+                                ))
+                                .at("fitspec"));
+                            };
                             let fit_order = match entry.get("fitorder") {
                                 Some(ParameterValue::Integer(n)) => {
                                     usize::try_from(*n).map_err(|_| {
@@ -105,7 +110,7 @@ fn parse_fitspec(value: Option<&ParameterValue>) -> Result<FitSpec, TaskFailure>
                             };
                             spw_rules.push(SpwFitRule {
                                 spw: spw_key.clone(),
-                                chan,
+                                chan: chan.clone(),
                                 fit_order,
                             });
                         }
