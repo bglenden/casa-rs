@@ -158,7 +158,7 @@ impl<T: LatticeElement> PagedArray<T> {
             .zip(shape.iter())
             .zip(stride.iter())
             .map(|((&s, &n), &st)| {
-                let end = if n == 0 { s } else { s + n * st };
+                let end = if n == 0 { s } else { s + (n - 1) * st + 1 };
                 ndarray::SliceInfoElem::Slice {
                     start: s as isize,
                     end: Some(end as isize),
@@ -1130,6 +1130,12 @@ mod tests {
         assert_eq!(slice.shape(), &[2, 2]);
         assert_eq!(slice[IxDyn(&[0, 0])], 5.0);
         assert_eq!(slice[IxDyn(&[1, 1])], 10.0);
+
+        // Both axes select pixels 1 and 3, reaching the last pixel.
+        assert_eq!(
+            pa.get_slice(&[1, 1], &[2, 2], &[2, 2]).unwrap(),
+            ndarray::array![[5.0, 7.0], [13.0, 15.0]].into_dyn()
+        );
     }
 
     #[test]
