@@ -273,6 +273,17 @@ fn normalize_domain(
             max_items,
             allow_scalar,
         } => {
+            let check_len = |actual: usize| {
+                if actual < *min_items || max_items.is_some_and(|max| actual > max) {
+                    Err(NormalizationError::Cardinality {
+                        actual,
+                        min: *min_items,
+                        max: *max_items,
+                    })
+                } else {
+                    Ok(())
+                }
+            };
             // A fixed pair whose scalar is one value for every item (`imsize`,
             // `cell`) takes a one-element list the same way, as CASA does.
             let pair = match max_items {
@@ -303,20 +314,18 @@ fn normalize_domain(
                         && matches!(**element, ParameterType::Path { .. })
                         && text.contains(',') =>
                 {
-                    super::runtime::comma_items(text, element, *min_items)
-                        .map(|item| ParameterValue::String(item.to_string()))
-                        .collect()
+                    // Every split item is already a string in the path domain.
+                    // The concept's path rule still runs on the complete array.
+                    let paths = super::runtime::comma_items(text, element, *min_items)
+                        .map(ParameterValue::from)
+                        .collect::<Vec<_>>();
+                    check_len(paths.len())?;
+                    return Ok(ParameterValue::Array(paths));
                 }
                 _ if *allow_scalar => vec![value.clone(); pair.max(1)],
                 _ => return type_error(value, domain),
             };
-            if source.len() < *min_items || max_items.is_some_and(|max| source.len() > max) {
-                return Err(NormalizationError::Cardinality {
-                    actual: source.len(),
-                    min: *min_items,
-                    max: *max_items,
-                });
-            }
+            check_len(source.len())?;
             source
                 .iter()
                 .map(|value| normalize_domain(value, element))
@@ -1087,7 +1096,7 @@ mod tests {
                     resource_kind: None,
                 }),
                 min_items: 1,
-                max_items: None,
+                max_items: Some(2),
                 allow_scalar: true,
             },
             NormalizationRule::Path,
@@ -1111,6 +1120,12 @@ mod tests {
                 both,
                 "{given:?}"
             );
+        }
+        for (input, count) in [(", ,", 0), ("a.exp,b.exp,c.exp", 3)] {
+            assert!(matches!(
+                normalize_value(&ParameterValue::from(input), &concept),
+                Err(NormalizationError::Cardinality { actual, .. }) if actual == count
+            ));
         }
         // A string without a comma is one path.
         assert_eq!(
