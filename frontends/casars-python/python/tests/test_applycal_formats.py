@@ -235,7 +235,7 @@ def test_applycal_msv4_refusals(tmp_path, monkeypatch):
     finally:
         assert table.close()
 
-    with pytest.raises((AssertionError, ValueError, RuntimeError)):
+    with pytest.raises(AssertionError, match="spectral-window identity"):
         tasks.applycal(
             vis="ms_trial.ps.zarr",
             gaintable=["g_ref.cal"],
@@ -259,7 +259,7 @@ def test_applycal_msv4_refusals(tmp_path, monkeypatch):
         assert table.putcell("PHASE_DIR", 0, orig_dir + np.array([[0.25], [0.0]]))
     finally:
         assert table.close()
-    with pytest.raises((AssertionError, ValueError, RuntimeError), match="field"):
+    with pytest.raises(AssertionError, match="field identity"):
         tasks.applycal(
             vis="ms_trial.ps.zarr",
             gaintable=["g_ref.cal"],
@@ -280,7 +280,7 @@ def test_applycal_msv4_refusals(tmp_path, monkeypatch):
         assert table.putcell("POSITION", 0, pos + np.array([100.0, 0.0, 0.0]))
     finally:
         assert table.close()
-    with pytest.raises((AssertionError, ValueError, RuntimeError), match="antenna"):
+    with pytest.raises(AssertionError, match="antenna identity"):
         tasks.applycal(
             vis="ms_trial.ps.zarr",
             gaintable=["g_ref.cal"],
