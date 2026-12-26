@@ -994,7 +994,7 @@ fn mosaic_kernels_are_exactly_adjoint_with_pointing_ramps() {
             f64::from(*image) * f64::from(model.planes[0].images[0][(y, x)]) * factor
         })
         .sum::<f64>();
-    let scale = visibility_side.abs().max(image_side.abs());
+    let scale = common::adjoint_scale(visibility_side, image_side);
     assert!(
         (visibility_side - image_side).abs() <= 1.0e-5 * scale,
         "{visibility_side} vs {image_side}"

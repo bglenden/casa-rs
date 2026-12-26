@@ -9,10 +9,11 @@ use crate::common;
 use casa_core::Correlation;
 use casa_imaging_model::{EvlaDishSurface, PolarizationCoordinate};
 use casa_imaging_operator::{
-    AiryDish, Awp2Sampling, Basis, ConvolutionFunctionSet, CpuBackend, GridBackend, GridGeometry,
-    GridPadding, GridPrecision, ImageExtent, MeasurementOperator, Mode, ModeSet, ModelImages,
-    ModelPlane, ModelPrescale, MosaicPb, MosaicRules, MosaicWindow, NormalImages, Placement,
-    PlaneRange, PolarizationRouting, RowContext, SampleBuffer, Tile, WPlaneCount, WPlanes, Work,
+    AiryDish, Awp2Sampling, Basis, CellHold, ConvolutionFunctionSet, CpuBackend, GridBackend,
+    GridGeometry, GridPadding, GridPrecision, ImageExtent, MeasurementOperator, Mode, ModeSet,
+    ModelImages, ModelPlane, ModelPrescale, MosaicPb, MosaicRules, MosaicWindow, NormalImages,
+    Placement, PlaneRange, PolarizationRouting, RowContext, SampleBuffer, Tile, WPlaneCount,
+    WPlanes, Work,
 };
 use casa_numerics::PrimaryBeam;
 use common::{IMAGE, Rng, geometry, geometry_of, placements};
@@ -476,8 +477,8 @@ fn iquv_half_plane_wplanes_and_mosaic_pb_match_full_plane() {
             Box::new(cf),
             GridPrecision::F64,
         );
-        let block =
-            partial_flag_buffer_with(&m_geom, 180, 1, corrs.len(), &mut rng, |idx, p, rng| {
+        let (block, values, weights) =
+            partial_flag_samples_with(&m_geom, 180, 1, corrs.len(), &mut rng, |idx, p, rng| {
                 let mctx = RowContext {
                     antenna_types: [
                         if idx.is_multiple_of(2) { 0 } else { 1 },
@@ -491,87 +492,113 @@ fn iquv_half_plane_wplanes_and_mosaic_pb_match_full_plane() {
             });
         let model = random_model(m_geom.image().shape, 1, req.len(), &mut rng);
         verify_full_vs_half(name, &op, &block, ModeSet::ALL, &model, 1.0e-6);
+
+        // Mosaic gridding clips at the edge, but prediction skips a kernel
+        // that overhangs. Keep the original placements above and move a
+        // copy toward the centre for the whole-support adjoint law.
+        let samples = block.block();
+        let mut interior = SampleBuffer::with_capacity(samples.npol, samples.len());
+        let mut hold = CellHold::new();
+        for (i, mut p) in samples.placements.iter().copied().enumerate() {
+            p.u *= 0.45;
+            p.v *= 0.45;
+            let taps = op.cf().taps(p.cf, &mut hold);
+            let location = m_geom.locate(p.u, p.v, taps.oversampling());
+            assert!(m_geom.fits(location, taps.half_support()));
+            interior.push(p, samples.values_of(i), samples.weights_of(i));
+        }
+        check_adjoint(
+            name,
+            &op,
+            &interior,
+            &values,
+            &weights,
+            2.0,
+            &mut Rng::new(283_705),
+        );
     }
+}
+
+fn check_adjoint(
+    label: &str,
+    op: &MeasurementOperator,
+    block: &SampleBuffer,
+    raw_values: &[Complex64],
+    raw_weights: &[f64],
+    basis_factor: f64,
+    rng: &mut Rng,
+) {
+    assert!(op.supports_half_plane(ModeSet::DATA));
+    let pols = op.polarization().requested().len();
+    let shape = op.geometry().image().shape;
+    let x = random_model(shape, 1, pols, rng);
+    let half_model = op
+        .prepare_model_half_plane(&x, ModelPrescale::Unit)
+        .expect("half model");
+    let nvis = block.len() * block.npol();
+    let mut ax = vec![Complex32::default(); nvis];
+    let mut backend = CpuBackend::new();
+    backend
+        .apply(
+            &block.block(),
+            op.cf(),
+            Work::Predict {
+                model: &half_model,
+                out: &mut ax,
+            },
+        )
+        .expect("predict");
+
+    // Adjoint: grid `y` (pre-multiplied visibilities in `block`).
+    let mut acc = op.accumulator_half_plane(PlaneRange::single(0), None, ModeSet::DATA);
+    backend
+        .apply(
+            &block.block(),
+            op.cf(),
+            Work::Grid {
+                mode: Mode::Data,
+                acc: &mut acc,
+            },
+        )
+        .expect("grid");
+    let a_star_y = op.finish(acc).expect("finish");
+
+    // Match `t0_laws::adjoint_operator_law`:
+    // `Re<Ax, d*w> == basis_factor * <x, A* d>` where `basis_factor == 2.0`
+    // for Stokes I/Q/U/V (`to_requested == (1/2) * from_requested^H`).
+    let visibility_side: f64 = ax
+        .iter()
+        .zip(raw_values)
+        .zip(raw_weights)
+        .map(|((a, d), w)| (Complex64::new(f64::from(a.re), f64::from(a.im)).conj() * d * w).re)
+        .sum();
+    let correction = op.cf().image_correction();
+    let offset = op.geometry().image_origin();
+    let mut image_side = 0.0_f64;
+    for (p, xp) in x.planes[0].images.iter().enumerate() {
+        let hp = a_star_y.data(0, 0, p);
+        for ((y, x_col), &hv) in hp.indexed_iter() {
+            let (gx, gy) = (x_col + offset[0], y + offset[1]);
+            let factor = correction.model_at(gx, gy) / correction.at(gx, gy);
+            image_side += f64::from(xp[(y, x_col)]) * f64::from(hv) * factor;
+        }
+    }
+    let rhs = basis_factor * image_side;
+    let scale = common::adjoint_scale(visibility_side, rhs).max(1.0);
+    assert!(
+        (visibility_side - rhs).abs() <= 1.0e-5 * scale,
+        "{label}: adjoint mismatch <Ax,d>={visibility_side:.9e} vs {basis_factor}*<x,A*d>={rhs:.9e} (rel={:.3e})",
+        (visibility_side - rhs).abs() / scale
+    );
 }
 
 /// Exact adjointness law `<A x, y> == <x, A* y>` on the half-plane path for
 /// circular/linear `IQUV`, `QU`, and `UV` with unequal weights & partial flags
-/// across `Spheroidal`, `WPlanes`, and `MosaicPb`.
+/// across `Spheroidal` and `WPlanes`. The mosaic fixture checks the same law above.
 #[test]
 fn iquv_qu_uv_half_plane_satisfies_adjoint_identity() {
     let mut rng = Rng::new(283_703);
     let geom = geometry();
-
-    let check_adjoint = |label: &str,
-                         op: &MeasurementOperator,
-                         block: &SampleBuffer,
-                         raw_values: &[Complex64],
-                         raw_weights: &[f64],
-                         basis_factor: f64,
-                         rng: &mut Rng| {
-        assert!(op.supports_half_plane(ModeSet::DATA));
-        let pols = op.polarization().requested().len();
-        let shape = op.geometry().image().shape;
-        let x = random_model(shape, 1, pols, rng);
-        let half_model = op
-            .prepare_model_half_plane(&x, ModelPrescale::Unit)
-            .expect("half model");
-        let nvis = block.len() * block.npol();
-        let mut ax = vec![Complex32::default(); nvis];
-        let mut backend = CpuBackend::new();
-        backend
-            .apply(
-                &block.block(),
-                op.cf(),
-                Work::Predict {
-                    model: &half_model,
-                    out: &mut ax,
-                },
-            )
-            .expect("predict");
-
-        // Adjoint: grid `y` (pre-multiplied visibilities in `block`).
-        let mut acc = op.accumulator_half_plane(PlaneRange::single(0), None, ModeSet::DATA);
-        backend
-            .apply(
-                &block.block(),
-                op.cf(),
-                Work::Grid {
-                    mode: Mode::Data,
-                    acc: &mut acc,
-                },
-            )
-            .expect("grid");
-        let a_star_y = op.finish(acc).expect("finish");
-
-        // Match `t0_laws::adjoint_operator_law`:
-        // `Re<Ax, d*w> == basis_factor * <x, A* d>` where `basis_factor == 2.0`
-        // for Stokes I/Q/U/V (`to_requested == (1/2) * from_requested^H`).
-        let visibility_side: f64 = ax
-            .iter()
-            .zip(raw_values)
-            .zip(raw_weights)
-            .map(|((a, d), w)| (Complex64::new(f64::from(a.re), f64::from(a.im)).conj() * d * w).re)
-            .sum();
-        let correction = op.cf().image_correction();
-        let offset = op.geometry().image_origin();
-        let mut image_side = 0.0_f64;
-        for (p, xp) in x.planes[0].images.iter().enumerate() {
-            let hp = a_star_y.data(0, 0, p);
-            for ((y, x_col), &hv) in hp.indexed_iter() {
-                let (gx, gy) = (x_col + offset[0], y + offset[1]);
-                let factor = correction.model_at(gx, gy) / correction.at(gx, gy);
-                image_side += f64::from(xp[(y, x_col)]) * f64::from(hv) * factor;
-            }
-        }
-        let rhs = basis_factor * image_side;
-        let scale = visibility_side.abs().max(rhs.abs()).max(1.0);
-        assert!(
-            (visibility_side - rhs).abs() <= 1.0e-5 * scale,
-            "{label}: adjoint mismatch <Ax,d>={visibility_side:.9e} vs {basis_factor}*<x,A*d>={rhs:.9e} (rel={:.3e})",
-            (visibility_side - rhs).abs() / scale
-        );
-    };
 
     for (name, corrs, req) in [
         (

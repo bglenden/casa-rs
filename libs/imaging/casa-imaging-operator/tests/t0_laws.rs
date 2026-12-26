@@ -122,7 +122,7 @@ fn adjoint_operator_law(
         })
         .sum::<f64>();
 
-    let scale = visibility_side.abs().max(image_side.abs());
+    let scale = common::adjoint_scale(visibility_side, image_side);
     assert!(
         (visibility_side - basis_factor * image_side).abs() <= tolerance(precision) * scale,
         "⟨Ax,d⟩ = {visibility_side}, ⟨x,A*d⟩ = {image_side}"
