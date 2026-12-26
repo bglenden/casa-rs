@@ -16,8 +16,7 @@ use casa_ms::observation_io::{Msv4Codec, Msv4ProcessingSetWriter, Msv4StorageOpt
 
 use super::super::{MsTransformError, TimeAverageOptions, TimeUvwAverage};
 use super::process::{
-    ActiveBinMeta, ContinuumPartitionSpec, PartitionPlan, RowFlags, TimeSchedule, bin_exceeded,
-    sample_kept,
+    ActiveBinMeta, ContinuumPartitionSpec, PartitionPlan, TimeSchedule, bin_exceeded, sample_kept,
 };
 use super::write::{TransformedTimeChunk, map_obs_err, write_chunk};
 use crate::convert::resolved_xradio_chunks;
@@ -136,7 +135,6 @@ pub(super) fn write_partition(
 
     let _ = pointing_plan::PointingPlan::default();
     let chunk_times = writer.chunk_times().max(1);
-    let frame_change = entry.frequency_frame != in_cat.partition(plan.input_pid).frequency_frame;
     let written = match &plan.schedule {
         TimeSchedule::Direct { kept_times, .. } => stream_direct_batches(
             &mut writer,
@@ -144,7 +142,7 @@ pub(super) fn write_partition(
             out_cat,
             plan,
             selection,
-            RowFlags::new(keep_flags, frame_change),
+            keep_flags,
             hanning,
             collapse_scalar_weights,
             smoothing,
@@ -187,7 +185,7 @@ fn stream_direct_batches(
     out_cat: &Arc<Catalogue>,
     plan: &PartitionPlan,
     selection: &ObservationSelection,
-    row_flags: RowFlags,
+    keep_flags: bool,
     hanning: bool,
     collapse_scalar_weights: bool,
     smoothing: &mut Option<super::super::convolution::SpectrumOperator<'_>>,
@@ -264,8 +262,10 @@ fn stream_direct_batches(
                         &plan.sel_channels,
                         &plan.corr_indices,
                         selection,
-                        row_flags,
+                        keep_flags,
                     ) {
+                        // The writer requires a missing interval for padding.
+                        interval_s[os] = f64::NAN;
                         continue;
                     }
                     for k in 0..3 {
@@ -454,8 +454,6 @@ fn stream_averaged_batches(
         f64::INFINITY
     };
 
-    let row_flags = RowFlags::new(keep_flags, false);
-
     lockstep::read(
         obs,
         plan.input_pid,
@@ -492,7 +490,7 @@ fn stream_averaged_batches(
                         &plan.sel_channels,
                         &plan.corr_indices,
                         selection,
-                        row_flags,
+                        keep_flags,
                     ) {
                         continue;
                     }

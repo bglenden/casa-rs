@@ -873,9 +873,8 @@ fn scan_direct_grid(
     let mut out_fields = Vec::new();
     let mut out_scans = Vec::new();
     let mjd0 = MjdHighPrec::new(0.0, 0.0);
-    let row_flags = RowFlags::new(keep_flags, changes_frame);
     let roles = Roles {
-        values: !keep_flags,
+        values: false,
         flags: !keep_flags,
         weights: true,
         uvw: selection.uv_intervals.is_some(),
@@ -907,7 +906,7 @@ fn scan_direct_grid(
                     let find_anchor = changes_frame && (msv2.is_some() || frame_anchor.is_none());
                     for &bl in kept_baselines {
                         let s = t * in_b + bl;
-                        if !sample_kept(b, s, sel_channels, corr_indices, selection, row_flags) {
+                        if !sample_kept(b, s, sel_channels, corr_indices, selection, keep_flags) {
                             continue;
                         }
                         has_sample = true;
@@ -994,7 +993,6 @@ fn scan_averaged_grid(
     ta: TimeAverageOptions,
     batch_bytes: usize,
 ) -> Result<(TimeBaselineGrid, TimeSchedule), MsTransformError> {
-    let row_flags = RowFlags::new(keep_flags, false);
     let mut active: Vec<Option<ActiveBinMeta>> = vec![None; kept_baselines.len()];
     let mut finished: Vec<ActiveBinMeta> = Vec::new();
     let max_time = 0.999 * ta.interval_seconds;
@@ -1006,7 +1004,7 @@ fn scan_averaged_grid(
     let mjd0 = MjdHighPrec::new(0.0, 0.0);
     let mut in_t_cursor = 0usize;
     let roles = Roles {
-        values: !keep_flags,
+        values: false,
         flags: true,
         weights: true,
         uvw: true,
@@ -1042,7 +1040,7 @@ fn scan_averaged_grid(
                 }
                 for (bl_out, &bl_in) in kept_baselines.iter().enumerate() {
                     let s = t * in_b + bl_in;
-                    if !sample_kept(b, s, sel_channels, corr_indices, selection, row_flags) {
+                    if !sample_kept(b, s, sel_channels, corr_indices, selection, keep_flags) {
                         continue;
                     }
                     let uvw_s = [uvw[[s, 0]], uvw[[s, 1]], uvw[[s, 2]]];
@@ -1052,7 +1050,11 @@ fn scan_averaged_grid(
                             bin_exceeded(prev, time_s, field, scan, uvw_s, max_time, max_uvw_sq, ta)
                         }
                     };
-                    let row_all_flagged = sample_row_all_flagged(b, s, chan_bins, corr_indices);
+                    // With keepflags=false every retained input row contributes
+                    // to TIME, even when projection flags every selected cell.
+                    // The weighted centroid is computed separately at emission.
+                    let row_all_flagged =
+                        keep_flags && sample_row_all_flagged(b, s, chan_bins, corr_indices);
                     if starts_new {
                         if let Some(prev) = active[bl_out].take() {
                             finished.push(prev);
@@ -1188,30 +1190,13 @@ pub(super) fn bin_exceeded(
     false
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum RowFlags {
-    Keep,
-    FullRow,
-    SelectedCells,
-}
-
-impl RowFlags {
-    pub(super) fn new(keep_flags: bool, frame_change: bool) -> Self {
-        match (keep_flags, frame_change) {
-            (true, _) => Self::Keep,
-            (false, true) => Self::FullRow,
-            (false, false) => Self::SelectedCells,
-        }
-    }
-}
-
 pub(super) fn sample_kept(
     batch: &VisibilityBatch<'_>,
     sample: usize,
     sel_channels: &[usize],
     corr_indices: &[usize],
     selection: &ObservationSelection,
-    row_flags: RowFlags,
+    keep_flags: bool,
 ) -> bool {
     let weights = batch.group.weights.expect("requested weights role");
     let has_finite = corr_indices.iter().any(|&p| {
@@ -1230,26 +1215,16 @@ pub(super) fn sample_kept(
             return false;
         }
     }
-    match row_flags {
-        RowFlags::Keep => true,
-        // CASA applies FLAG_ROW and ALL(FLAG) before selecting channels
-        // or correlations. The observation cursor folds FLAG_ROW into FLAG.
-        RowFlags::FullRow => batch
+    // CASA applies FLAG_ROW and ALL(FLAG) before selecting channels or
+    // correlations. The observation cursor folds FLAG_ROW into FLAG.
+    keep_flags
+        || batch
             .group
             .flags
             .expect("requested flags role")
             .index_axis(ndarray::Axis(0), sample)
             .iter()
-            .any(|&flag| !flag),
-        RowFlags::SelectedCells => {
-            let validity = batch.validity();
-            sel_channels.iter().any(|&c| {
-                corr_indices
-                    .iter()
-                    .any(|&p| !validity.excluded(sample, c, p))
-            })
-        }
-    }
+            .any(|&flag| !flag)
 }
 
 fn sample_row_all_flagged(
@@ -1260,14 +1235,10 @@ fn sample_row_all_flagged(
 ) -> bool {
     let flags = batch.group.flags.expect("requested flags role");
     let weights = batch.group.weights.expect("requested weights role");
-    let values = batch.group.values;
     !corr_indices.iter().any(|&corr| {
         chan_bins.iter().any(|bin| {
-            bin.iter().any(|&ch| {
-                !flags[[sample, ch, corr]]
-                    && weights[[sample, ch, corr]].is_finite()
-                    && values.is_none_or(|v| v[[sample, ch, corr]].is_finite())
-            })
+            bin.iter()
+                .any(|&ch| !flags[[sample, ch, corr]] && weights[[sample, ch, corr]].is_finite())
         })
     })
 }
