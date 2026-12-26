@@ -4,6 +4,7 @@
 mod product;
 
 use std::collections::BTreeMap;
+use std::f64::consts::{LN_2, PI};
 use std::fs;
 use std::io::{BufWriter, Write};
 use std::ops::RangeInclusive;
@@ -532,7 +533,7 @@ fn fit_range(
             } else {
                 from + width
             };
-            initial_estimate(spectrum, from, to)
+            initial_estimate(spectrum, included, from, to, shape)
         })
         .collect::<Vec<_>>();
     let mask = included
@@ -555,18 +556,49 @@ fn fit_range(
         .collect())
 }
 
-fn initial_estimate(spectrum: &[f32], start: usize, end: usize) -> [f64; 3] {
-    let mut peak = spectrum[start].abs();
+fn initial_estimate(
+    spectrum: &[f32],
+    included: &[bool],
+    start: usize,
+    end: usize,
+    shape: ChannelLineShape,
+) -> [f64; 3] {
+    // Preserve CASA's initial estimate for a completely masked component.
+    let has_samples = included[start..end].contains(&true);
+    let usable = |channel: usize| !has_samples || included[channel];
+    let mut peak = if usable(start) {
+        spectrum[start].abs()
+    } else {
+        0.
+    };
     let mut center = start;
-    let values = &spectrum[start..end];
-    for (index, &value) in values.iter().enumerate() {
+    let mut sum = 0.;
+    let mut previous = None;
+    let mut interpolated = false;
+    for channel in (start..end).filter(|&channel| usable(channel)) {
+        let value = spectrum[channel];
         if value.abs() > peak.abs() {
             peak = value;
-            center = start + index;
+            center = channel;
         }
+        // Integrate across gaps so a strided selection keeps the width in channel units.
+        if let Some(left) = previous
+            && left + 1 < channel
+        {
+            sum += 0.5 * (spectrum[left] + value) * (channel - left - 1) as f32;
+            interpolated = true;
+        }
+        sum += value;
+        previous = Some(channel);
     }
-    let sum = values.iter().sum::<f32>();
-    let width = (f64::from(sum / peak) * 0.7).abs() as f32;
+    // Convert interpolated area / peak to FWHM using the unit profile's
+    // integral. Retain SingleDishMS::fitLine's seed on uninterrupted data.
+    let scale = match (interpolated, shape) {
+        (true, ChannelLineShape::Gaussian) => (4. * LN_2 / PI).sqrt(),
+        (true, ChannelLineShape::Lorentzian) => 2. / PI,
+        (false, _) => 0.7,
+    };
+    let width = (f64::from(sum / peak) * scale).abs() as f32;
     [f64::from(peak), center as f64, f64::from(width)]
 }
 

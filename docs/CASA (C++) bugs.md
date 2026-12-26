@@ -10477,6 +10477,24 @@ Its wing extension can also decrement an unsigned index at channel zero.
 Casa-rs stops an averaging level when it has fewer than two eligible bins
 and stops the wing at the start of the spectrum.
 
+## Excluded channels can dominate a single-dish line fit
+
+CASA 6.7.6.14's `SingleDishMS::fitLine` masks the solver samples but
+estimates the peak, center and width from every channel in the range.
+On the four-row `time-polarization.ms` regression fixture, negate YY,
+set XX channel 45 and YY channel 70 to 50, and flag XX channel 45.
+With `sdfit(spw='1:9~85^4', nfit=[1])`, neither spike is a fit sample.
+The first XX center returned by CASA is about `-4.95e19` and the first
+YY center is 2118. Both input Gaussians are centered at channel 43
+with FWHM 8.
+
+For each component with usable samples, casa-rs seeds the fit from
+those samples. It integrates across internal gaps by linear interpolation
+and converts the resulting area divided by peak to a starting FWHM
+using the Gaussian or Lorentzian profile integral. Only measured,
+selected channels enter the solver. The fully masked case retains
+CASA's initial estimate.
+
 ## Single-dish line fitting can exceed its time bin on descending rows
 
 CASA 6.7.6.14 iterates `fit_line` by data description and the uncombined
