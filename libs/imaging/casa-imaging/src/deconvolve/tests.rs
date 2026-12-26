@@ -799,3 +799,50 @@ fn standalone_products_inherit_gridding_memory_without_relabeling_the_residual()
         }
     }
 }
+
+#[test]
+fn hogbom_publishes_the_off_axis_point_source_and_its_remaining_flux() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("point");
+    write_gaussian_psf_and_residual(&prefix, 64, 64, 1, 1, &[(35, 29, 2.0)]);
+    let request = DeconvolveRequest::from_parameters(&params_with(json!({
+        "imagename": prefix, "deconvolver": "hogbom", "niter": 25, "gain": 0.2,
+    })))
+    .unwrap();
+    let outcome = execute_deconvolve(request, test_context()).unwrap();
+    assert_eq!(outcome.total_minor_iterations, 25);
+
+    let [model, residual, restored, mask] = ["model", "residual", "image", "mask"].map(|ext| {
+        let image = PagedImage::<f32>::open(prefix.with_extension(ext)).unwrap();
+        assert_eq!(image.shape(), &[64, 64, 1, 1], "{ext}");
+        image.get().unwrap()
+    });
+    assert!(mask.iter().all(|&pixel| pixel == 1.0));
+
+    // CASA 6.7.6.14 Högbom applies updates 0 through 25 inclusive. Each
+    // removes one fifth of the remaining point source. With the restoring
+    // beam equal to the PSF, adding the residual recovers the dirty image.
+    let remaining = 2.0 * 0.8_f64.powi(26);
+    for x in 0..64 {
+        for y in 0..64 {
+            let index = [x, y, 0, 0];
+            let r2 = (x as f64 - 35.0).powi(2) + (y as f64 - 29.0).powi(2);
+            let beam = (-r2 / 8.0).exp();
+            let component = if (x, y) == (35, 29) {
+                2.0 - remaining
+            } else {
+                0.0
+            };
+            for (name, actual, expected) in [
+                ("model", model[index], component),
+                ("residual", residual[index], remaining * beam),
+                ("image", restored[index], 2.0 * beam),
+            ] {
+                assert!(
+                    (f64::from(actual) - expected).abs() < 1e-6,
+                    "{name} at {index:?}: {actual} != {expected}"
+                );
+            }
+        }
+    }
+}
