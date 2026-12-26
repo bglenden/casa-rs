@@ -8,6 +8,22 @@ if [[ $# -ne 2 ]]; then
 fi
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+
+# pip rebuilds metadata when it turns an sdist into a wheel. Check the
+# published PKG-INFO as well as the installed version below.
+if [[ "$1" == *.tar.gz ]]; then
+  python3.12 -I - "$1" "$2" <<'PY'
+from email.parser import BytesHeaderParser
+import sys
+import tarfile
+
+with tarfile.open(sys.argv[1]) as archive:
+    info = archive.extractfile(f"casa_rs_python-{sys.argv[2]}/PKG-INFO")
+    versions = BytesHeaderParser().parse(info).get_all("Version")
+    assert versions == [sys.argv[2]], ("PKG-INFO", versions, sys.argv[2])
+PY
+fi
+
 tmp_root="$(mktemp -d)"
 trap 'rm -rf "$tmp_root"' EXIT
 python_bin="$tmp_root/venv/bin/python"
@@ -26,7 +42,8 @@ cd "$tmp_root/work"
 # Run the packaged task from an empty workspace apart from the fixture, with
 # its own measures runtime and no CLI or Cargo commands available.
 PATH="$tmp_root/no-commands" CARGO_TARGET_DIR="$tmp_root/no-commands" \
-  CASA_RS_MEASURESPATH="$measures_root" "$python_bin" -I - "$2" <<'PY'
+  CASA_RS_MEASURESPATH="$measures_root" "$python_bin" -I - "$2" "$repo_root" <<'PY'
+from importlib.metadata import distribution
 import inspect
 from pathlib import Path
 import re
@@ -44,6 +61,13 @@ assert casars.__version__ == sys.argv[1], (casars.__version__, sys.argv[1])
 rust_version = re.sub(r"rc(\d+)$", r"-rc\1", sys.argv[1])
 binding_version = data.protocol_info().binding_version
 assert binding_version == rust_version, (binding_version, rust_version)
+
+# Verify what users receive, including the wheel pip builds from the sdist.
+files = distribution("casa-rs-python").files or ()
+for name in ("LICENSE", "COPYING", "COPYING.LESSER", "THIRD_PARTY_NOTICES.md"):
+    expected = (Path(sys.argv[2]) / name).read_bytes()
+    copies = [path for path in files if path.name == name]
+    assert copies and all(path.read_binary() == expected for path in copies), f"missing or stale {name}"
 
 for name in ("calibrate", "deconvolve", "importvla", "msexplore", "tclean", "immoments", "impbcor", "exportfits", "importfits"):
     assert callable(getattr(tasks, name)), name
