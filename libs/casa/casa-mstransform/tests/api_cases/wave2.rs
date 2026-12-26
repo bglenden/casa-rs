@@ -402,19 +402,19 @@ fn phaseshift_updates_uvw_and_rotates_visibilities() {
 }
 
 #[test]
-fn msuvbin_and_mstransformer_session_roundtrip() {
+fn msuvbin_writes_only_mapped_cells_on_unflagged_rows() {
     let dir = tempdir().expect("tempdir");
     let input = create_msexplore_fixture_ms(dir.path());
     let grid = dir.path().join("grid.ms");
 
-    // Test MsUvBinner stateful flow + additive binning.
-    let mut binner = MsUvBinner::new(MsUvBinOptions {
+    let grid_options = MsUvBinOptions {
         imsize: [16, 16],
         cell: ["10arcsec".to_owned(), "10arcsec".to_owned()],
         ncorr: 2,
         nchan: 4,
         ..MsUvBinOptions::default()
-    });
+    };
+    let mut binner = MsUvBinner::new(grid_options.clone());
     binner.select_data(input.clone(), String::new(), String::new(), String::new());
     binner.set_output_ms(grid.clone());
     let r1 = binner.fill_output_ms().expect("initial uvbin");
@@ -425,31 +425,82 @@ fn msuvbin_and_mstransformer_session_roundtrip() {
     let r2 = binner.fill_output_ms().expect("additive uvbin");
     assert_eq!(r2.affected_cells, r1.affected_cells);
 
-    // Flag one cell in grid and write_flags_back to input MS.
-    let grid_ms = MeasurementSet::open(&grid).unwrap();
-    let flag_cells = grid_ms
+    // Each fixture baseline lands in (8, 8). The second parallel hand
+    // maps to LL and bin 2 covers input channels 8 through 11.
+    let mut grid_ms = MeasurementSet::open(&grid).unwrap();
+    assert_eq!(grid_ms.row_count(), 16 * 16);
+    let centre = 8 * 16 + 8;
+    let mut flags = grid_ms
         .main_table()
-        .column_accessor("FLAG")
+        .row_accessor()
+        .array_cell(centre, "FLAG")
         .unwrap()
-        .array_cells_owned(&(0..grid_ms.row_count()).collect::<Vec<_>>())
+        .clone();
+    let ArrayValue::Bool(mask) = &mut flags else {
+        panic!("expected FLAG");
+    };
+    assert!(!mask[[1, 2]]);
+    mask[[1, 2]] = true;
+    grid_ms
+        .main_table_mut()
+        .row_accessor_mut()
+        .set_cell(centre, "FLAG", Value::Array(flags))
         .unwrap();
-    assert_eq!(flag_cells.len(), 16 * 16);
+    grid_ms.save().unwrap();
     drop(grid_ms);
 
+    // CASA 6.7.6 skips a row marked FLAG_ROW. Completing a cell mask
+    // on another row does not set its independent FLAG_ROW marker.
+    let mapped = |p, c| p == 3 && (8..12).contains(&c);
+    let mut ms = MeasurementSet::open(&input).unwrap();
+    let mut rows = ms.main_table_mut().row_accessor_mut();
+    rows.set_cell(0, "FLAG_ROW", Value::Scalar(ScalarValue::Bool(true)))
+        .unwrap();
+    let partial = ndarray::Array::from_shape_fn((NUM_CORR, NUM_CHAN).f(), |(p, c)| !mapped(p, c));
+    rows.set_cell(
+        1,
+        "FLAG",
+        Value::Array(ArrayValue::Bool(partial.into_dyn())),
+    )
+    .unwrap();
+    ms.save().unwrap();
+    drop(ms);
     let wf = msuvbin(&MsUvBinOptions {
         input_ms: input.clone(),
         output_ms: grid,
-        imsize: [16, 16],
-        cell: ["10arcsec".to_owned(), "10arcsec".to_owned()],
-        ncorr: 2,
-        nchan: 4,
         mode: MsUvBinMode::WriteFlagsBack,
-        ..MsUvBinOptions::default()
+        ..grid_options
     })
     .expect("write_flags_back");
     assert_eq!(wf.processed_rows, 4);
+    let ms = MeasurementSet::open(&input).unwrap();
+    let rows = ms.main_table().row_accessor();
+    for row in 0..4 {
+        assert_eq!(
+            rows.scalar_cell(row, "FLAG_ROW").unwrap(),
+            &ScalarValue::Bool(row == 0)
+        );
+        let ArrayValue::Bool(mask) = rows.array_cell(row, "FLAG").unwrap() else {
+            panic!("expected FLAG")
+        };
+        assert_eq!(mask.shape(), [NUM_CORR, NUM_CHAN]);
+        for p in 0..NUM_CORR {
+            for c in 0..NUM_CHAN {
+                assert_eq!(
+                    mask[[p, c]],
+                    row == 1 || (row >= 2 && mapped(p, c)),
+                    "{row} {p} {c}"
+                );
+            }
+        }
+    }
+    assert_eq!(wf.affected_cells, 12);
+}
 
-    // Test MsTransformerSession config -> open -> run -> done + mergespwtables.
+#[test]
+fn mstransformer_session_roundtrip() {
+    let dir = tempdir().expect("tempdir");
+    let input = create_msexplore_fixture_ms(dir.path());
     let mt_out = dir.path().join("mt_out.ms");
     let mt_out2 = dir.path().join("mt_out2.ms");
     let mut session = MsTransformerSession::new();
