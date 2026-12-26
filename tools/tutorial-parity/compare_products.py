@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
-import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -39,6 +38,8 @@ from compare_helpers import (  # noqa: E402
     discover_image_relpaths,
     discover_ms_relpaths,
     inspect_native_only_image,
+    is_casa_image_dir,
+    nrms,
     read_casa_image,
     task_errors,
 )
@@ -83,45 +84,6 @@ def _load_module(name: str, path: Path) -> Any:
     return module
 
 
-def _nrms(actual: Any, expected: Any) -> float:
-    import numpy as np
-
-    a = np.asarray(actual, dtype=np.complex128)
-    e = np.asarray(expected, dtype=np.complex128)
-    if a.shape != e.shape:
-        raise AssertionError(f"shape mismatch: {a.shape} != {e.shape}")
-    if not np.all(np.isfinite(a)) or not np.all(np.isfinite(e)):
-        raise AssertionError("non-finite values in array")
-    denom = float(np.linalg.norm(e))
-    diff = float(np.linalg.norm(a - e))
-    return diff / denom if denom > 0 else (0.0 if diff == 0 else math.inf)
-
-
-def _compare_dict_numbers(actual: Any, expected: Any, *, rtol: float = 1e-4, atol: float = 1e-8) -> list[str]:
-    import numpy as np
-
-    errors: list[str] = []
-    if isinstance(expected, dict):
-        for k, ev in expected.items():
-            if k not in actual:
-                errors.append(f"missing key {k}")
-            else:
-                errors.extend(f"{k}.{e}" for e in _compare_dict_numbers(actual[k], ev, rtol=rtol, atol=atol))
-    elif isinstance(expected, (list, tuple)):
-        if len(actual) != len(expected):
-            errors.append(f"length {len(actual)} != {len(expected)}")
-        else:
-            for idx, (av, ev) in enumerate(zip(actual, expected, strict=True)):
-                errors.extend(f"[{idx}].{e}" for e in _compare_dict_numbers(av, ev, rtol=rtol, atol=atol))
-    elif isinstance(expected, (int, float)) and not isinstance(expected, bool):
-        if not np.isclose(float(actual), float(expected), rtol=rtol, atol=atol):
-            errors.append(f"{actual} != {expected}")
-    elif isinstance(expected, str):
-        if actual != expected:
-            errors.append(f"{actual!r} != {expected!r}")
-    return errors
-
-
 def compare_sim_alma_ppdisk(
     casa_dir: Path,
     native_dir: Path,
@@ -160,7 +122,7 @@ def compare_sim_alma_ppdisk(
         compare_metadata(actual["beam"], truth["beam"])
         compare_coordinates(actual, truth)
         if suffix != "fidelity":
-            err = _nrms(actual["pixels"], truth["pixels"])
+            err = nrms(actual["pixels"], truth["pixels"])
             unit_ok = actual["unit"] == truth["unit"]
             ok = mask_diff == 0 and unit_ok and err <= NRMS_LIMIT
         else:
@@ -174,7 +136,7 @@ def compare_sim_alma_ppdisk(
             mad = float(np.median(np.abs(valid_diff - med)))
             floor = np.float32(mad / np.sqrt(2.0))
             full_prec_fid = np.abs(conv["pixels"]) / np.maximum(np.abs(diff["pixels"]), floor)
-            err = _nrms(actual["pixels"], full_prec_fid)
+            err = nrms(actual["pixels"], full_prec_fid)
             unit_ok = actual["unit"] == ""
             ok = mask_diff == 0 and unit_ok and err <= NRMS_LIMIT
         all_passed &= ok
@@ -264,7 +226,7 @@ def compare_alma_first_look_image_analysis(
         ia.done()
         mask_diff = int(np.count_nonzero(cm != nm))
         valid = cm & nm
-        err = _nrms(na[valid], ca[valid])
+        err = nrms(na[valid], ca[valid])
         header_rep = compare_fits_headers(casa_dir / fname, native_dir / fname)
         ok = ca.shape == na.shape and mask_diff == 0 and cu == nu and err <= NRMS_LIMIT and header_rep["passed"]
         fits_checks[fname] = {
@@ -534,12 +496,13 @@ def _compare_sim_suite(
     import casatools
     import numpy as np
 
-    all_passed = True
+    missing: list[str] = []
     images: dict[str, Any] = {}
     ms_reports: dict[str, Any] = {}
 
     for proj_name, is_stochastic in projects:
         proj_rel = Path(proj_name)
+        previous_images = len(images)
         for rel in discover_image_relpaths(casa_dir, native_dir, proj_rel):
             c_path, n_path = casa_dir / rel, native_dir / rel
             if not (c_path.is_dir() and n_path.is_dir()):
@@ -555,7 +518,6 @@ def _compare_sim_suite(
                 else:
                     res = {"casa_exists": c_path.is_dir(), "native_exists": n_path.is_dir(), "passed": False}
                 images[rel] = res
-                all_passed &= bool(res["passed"])
                 continue
             if rel.endswith(".fidelity") and not is_stochastic:
                 conv_rel = rel[: -len(".fidelity")] + ".skymodel.flat.regrid.conv"
@@ -568,45 +530,44 @@ def _compare_sim_suite(
                     mad = float(np.median(np.abs(valid_diff - float(np.median(valid_diff)))))
                     floor = np.float32(mad / np.sqrt(2.0))
                     full_prec = np.abs(conv["pixels"]) / np.maximum(np.abs(diff["pixels"]), floor)
-                    err = _nrms(actual["pixels"], full_prec)
+                    err = nrms(actual["pixels"], full_prec)
                     res = {"nrms": err, "unit_ok": actual["unit"] == "", "passed": bool(err <= NRMS_LIMIT and actual["unit"] == "")}
                 else:
                     res = compare_sim_deterministic_image(c_path, n_path, casatools, np)
-            elif not is_stochastic or any(rel.endswith(suf) for suf in _DET_SIM_SUFFIXES):
+            elif not is_stochastic or rel.endswith(_DET_SIM_SUFFIXES):
                 res = compare_sim_deterministic_image(c_path, n_path, casatools, np)
             else:
                 res = compare_stochastic_image(c_path, n_path, casatools, np)
             images[rel] = res
-            all_passed &= bool(res["passed"])
 
-        for ms_rel in discover_ms_relpaths(casa_dir, native_dir, proj_rel):
+        if len(images) == previous_images:
+            missing.append(f"{proj_name} images")
+        ms_paths = discover_ms_relpaths(casa_dir, native_dir, proj_rel)
+        if not ms_paths:
+            missing.append(f"{proj_name} measurement sets")
+        for ms_rel in ms_paths:
             c_ms, n_ms = casa_dir / ms_rel, native_dir / ms_rel
             if not (c_ms.is_dir() and n_ms.is_dir()):
                 ms_reports[ms_rel] = {"casa_exists": c_ms.is_dir(), "native_exists": n_ms.is_dir(), "passed": False}
-                all_passed = False
                 continue
             if not is_stochastic or (".noisy." not in ms_rel and ".concat." not in ms_rel):
                 ms_rep = compare_deterministic_ms(c_ms, n_ms, casatools, np)
             else:
                 ms_rep = compare_stochastic_ms(c_ms, n_ms, casatools, np)
             ms_reports[ms_rel] = ms_rep
-            all_passed &= bool(ms_rep["passed"])
 
     for prefix in extra_image_prefixes or []:
-        for base in (casa_dir, native_dir):
-            for child in sorted(base.glob(f"{prefix}.*")):
-                rel = child.relative_to(base).as_posix()
-                if rel in images:
-                    continue
-                c_path, n_path = casa_dir / rel, native_dir / rel
-                if c_path.is_dir() and n_path.is_dir():
-                    res = (
-                        compare_sim_deterministic_image(c_path, n_path, casatools, np)
-                        if any(rel.endswith(suf) for suf in _DET_SIM_SUFFIXES)
-                        else compare_stochastic_image(c_path, n_path, casatools, np)
-                    )
-                    images[rel] = res
-                    all_passed &= bool(res["passed"])
+        names = {p.name for root in (casa_dir, native_dir) for p in root.glob(f"{prefix}.*") if is_casa_image_dir(p)}
+        if not names:
+            missing.append(f"{prefix} images")
+        for rel in sorted(names):
+            c_path, n_path = casa_dir / rel, native_dir / rel
+            if not (c_path.is_dir() and n_path.is_dir()):
+                images[rel] = {"casa_exists": c_path.is_dir(), "native_exists": n_path.is_dir(), "passed": False}
+            elif rel.endswith(_DET_SIM_SUFFIXES):
+                images[rel] = compare_sim_deterministic_image(c_path, n_path, casatools, np)
+            else:
+                images[rel] = compare_stochastic_image(c_path, n_path, casatools, np)
 
     resolved_plots_dir = plots_dir if plots_dir is not None else native_dir.parent / "plots"
     resolved_rel_root = rel_root if rel_root is not None else native_dir.parent
@@ -616,14 +577,16 @@ def _compare_sim_suite(
         pngs = compare_png_pairs(casa_dir, native_dir, resolved_plots_dir, rel_paths=png_targets, rel_root=resolved_rel_root)
     else:
         pngs = compare_png_pairs(casa_dir, native_dir, resolved_plots_dir, rel_paths=None, rel_root=resolved_rel_root)
-    all_passed &= all(entry["passed"] for entry in pngs.values())
-    return {
+    result = {
         "oracle": f"CASA {casatools.version_string()}",
-        "passed": bool(all_passed),
+        "passed": not missing and all(item["passed"] for group in (images, ms_reports, pngs) for item in group.values()),
         "measurement_sets": ms_reports,
         "images": images,
         "pngs": pngs,
     }
+    if missing:
+        result["error"] = "No products to compare for " + ", ".join(missing)
+    return result
 
 
 def compare_sim_alma_simalma(
