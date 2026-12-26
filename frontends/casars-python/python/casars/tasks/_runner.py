@@ -786,7 +786,7 @@ def _call_plotms(values, arguments):
         return execute_plotms_call(
             values,
             arguments,
-            run_single=run,
+            run_single=_execute,
             resolve_surface=_resolve_plotms_surface,
             native_module=_native,
             render_plots=_render_task_plots,
@@ -802,8 +802,8 @@ def _call_plotms(values, arguments):
         raise
 
 
-def _resolve_plotms_surface(task: str, *, workspace: Path, **values: Any) -> SurfaceParameters:
-    resolved = TaskParameters.defaults(task, workspace=workspace)
+def _resolve_plotms_surface(workspace: Path, values: dict[str, Any]) -> SurfaceParameters:
+    resolved = TaskParameters.defaults("plotms", workspace=workspace)
     if values:
         resolved.set_many(values)
     return resolved
