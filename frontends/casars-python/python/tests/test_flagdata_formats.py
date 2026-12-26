@@ -126,7 +126,8 @@ def test_flagdata_summary_intersects_field_scan_and_whole_window(
         assert digests(source) == before
 
 
-def test_flagdata_msv4_mutating_modes_list_and_calculate(tmp_path):
+def test_flagdata_msv4_mutating_modes_list_and_calculate(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     native = trial_store(tmp_path, "ms_trial.ms")
     msv4 = tmp_path / "flags_target.ps.zarr"
     converted = tasks.msconvert(vis=native, outputvis=msv4)
@@ -141,6 +142,8 @@ def test_flagdata_msv4_mutating_modes_list_and_calculate(tmp_path):
     )
     assert calc["nreport"] == 1
     assert "timedev" in calc["report0"] and "freqdev" in calc["report0"]
+    for name in ("timedev", "freqdev"):
+        assert f"'{name}'" in (tmp_path / f"rflag_output_thresholds_{name}0.txt").read_text()
 
     tasks.flagdata(vis=str(msv4), mode="manual", spw="0:0", action="apply", flagbackup=False)
     after_manual = tasks.flagdata(vis=str(msv4), mode="summary")
