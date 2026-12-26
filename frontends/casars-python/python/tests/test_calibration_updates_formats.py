@@ -109,6 +109,42 @@ def test_clearcal_delmod_uvsub_formats(tmp_path, monkeypatch):
     assert not (part / "VISIBILITY_MODEL").exists()
 
 
+@pytest.mark.parametrize("calwt,scale", [([True, False], 16), ([False, True], 1 / 256), (False, 1)])
+def test_uvsub_uses_calibrated_visibilities_and_preserves_table_weights(tmp_path, calwt, scale):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    store = tmp_path / "model.ps.zarr"
+    tasks.clearcal(vis=source, addmodel=True)
+    with opened(source, writable=True) as table:
+        corr, chan, row = np.indices(table.getcol("DATA").shape)
+        # Binary fractions give an exact residual and an exact reverse addition.
+        data = 3 + row + (chan + 1) * 1j
+        model = (corr + 1) * (chan - 1j * row) / 8
+        assert table.putcol("DATA", data)
+        assert table.putcol("MODEL_DATA", model)
+        flags = table.getcol("FLAG")
+        weights = table.getcol("WEIGHT")
+    tasks.msconvert(vis=source, outputvis=store, outformat="msv4")
+
+    # Each antenna gain g divides the baseline by g**2. Only tables
+    # selected by calwt multiply its inverse variance by g**4.
+    gains = [str(tmp_path / name) for name in ("first.cal", "second.cal")]
+    for path, amplitude in zip(gains, [2.0, 0.25], strict=True):
+        tasks.gencal(vis=source, caltable=path, caltype="amp", parameter=[amplitude])
+
+    for path in (source, store):
+        tasks.applycal(vis=path, gaintable=gains, calwt=calwt, applymode="calonly")
+        for reverse, expected in ((False, 4 * data - model), (True, 4 * data)):
+            tasks.uvsub(vis=path, reverse=reverse)
+            with closing(tools.ms()) as ms:
+                assert ms.open(str(path))
+                result = ms.getdata(["data", "corrected_data", "model_data", "weight", "flag"])
+            np.testing.assert_array_equal(result["corrected_data"], expected)
+            np.testing.assert_array_equal(result["data"], data)
+            np.testing.assert_array_equal(result["model_data"], model)
+            np.testing.assert_array_equal(result["flag"], flags)
+            np.testing.assert_allclose(result["weight"], weights * scale, rtol=3e-7)
+
+
 @pytest.mark.parametrize("group", ["base", "raw"])
 def test_uvsub_initializes_a_fresh_msv4_corrected_group(tmp_path, monkeypatch, group):
     prepare_store(tmp_path, monkeypatch, "ms_trial.ms")
