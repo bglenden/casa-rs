@@ -409,22 +409,29 @@ def test_rerun_does_not_reuse_passing_result(tmp_path: Path, monkeypatch: pytest
         runner.run_tutorial(entry, data_root=work, **args)
 
 
-def test_interrupted_guide_preserves_partial_log_and_runs_next_engine(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_interrupted_guide_preserves_partial_log_and_runs_next_engine(tmp_path: Path) -> None:
     import run_tutorial_parity as runner
 
-    entry = {"id": "example", "phase": "1.0", "script": "unused", "datasets": []}
-
-    def run(command, **kwargs):
-        if command[0] == "casa":
-            raise subprocess.TimeoutExpired(command, 2, output=b"last image", stderr=b"in progress")
-        return subprocess.CompletedProcess(command, 0, "native completed", "")
-
-    monkeypatch.setattr(subprocess, "run", run)
+    # A PlotMS helper that outlives CASA would keep the next engine waiting on the lock.
+    script = tmp_path / "guide.py"
+    script.write_text("""
+import os, subprocess, sys, time
+casa = os.environ["CASA_RS_TUTORIAL_ENGINE"] == "casa"
+if os.name == "posix":
+    import fcntl
+    lock = open("../plot.lock", "a")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    if casa:
+        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"], pass_fds=(lock.fileno(),))
+if casa:
+    print("last image", flush=True)
+    print("in progress", file=sys.stderr, flush=True)
+    time.sleep(10)
+""")
+    entry = {"id": "example", "phase": "1.0", "script": str(script), "datasets": []}
     result = runner.run_tutorial(
-        entry, data_root=tmp_path / "data", work_root=tmp_path / "work", casa_python=Path("casa"),
-        native_python=Path("native"), measures_path=tmp_path, allow_download=False, timeout=2,
+        entry, data_root=tmp_path / "data", work_root=tmp_path / "work", casa_python=Path(sys.executable),
+        native_python=Path(sys.executable), measures_path=tmp_path, allow_download=False, timeout=2,
     )
     assert not result["passed"] and (result["casa_rc"], result["native_rc"]) == (124, 0)
     assert result["timing_source"] == "paired"
