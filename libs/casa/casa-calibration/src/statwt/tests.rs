@@ -55,6 +55,96 @@ fn msv4_selector_error_names_only_supported_filters() {
     }
 }
 
+/// The groups share the time axis and field names, but their different
+/// phase centres give A and B distinct catalogue IDs in the model group.
+#[test]
+fn msv4_residual_refuses_misaligned_model_before_backup() {
+    use casa_ms::observation_io::Msv4FlagVersions;
+    use serde_json::{Value, json};
+    use std::fs;
+
+    let root = tempfile::tempdir().unwrap();
+    unpack(root.path(), "ms_trial/ms_trial.ps.zarr.tgz");
+    let path = root.path().join("ms_trial.ps.zarr");
+    let dataset = path.join("ms_trial_0");
+    let base = dataset.join("field_and_source_base_xds");
+    let model = dataset.join("field_and_source_model_xds");
+    let metadata = |dir: &Path| -> Value {
+        serde_json::from_slice(&fs::read(dir.join("zarr.json")).unwrap()).unwrap()
+    };
+    let publish = |dir: &Path, mut meta: Value| {
+        meta.as_object_mut()
+            .unwrap()
+            .remove("consolidated_metadata");
+        fs::write(dir.join("zarr.json"), meta.to_string()).unwrap();
+    };
+    let names = |dir: &Path, count: usize| {
+        let mut meta = metadata(dir);
+        meta["shape"] = json!([count]);
+        meta["chunk_grid"]["configuration"]["chunk_shape"] = json!([count]);
+        meta["data_type"]["configuration"]["length_bytes"] = json!(4);
+        meta["codecs"] = json!([meta["codecs"][0]]);
+        publish(dir, meta);
+        let data: Vec<_> = [u32::from(b'A'), u32::from(b'B')]
+            .into_iter()
+            .cycle()
+            .take(count)
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        fs::write(dir.join("c/0"), data).unwrap();
+    };
+    names(&dataset.join("field_name"), 12);
+    names(&base.join("field_name"), 2);
+    names(&base.join("source_name"), 2);
+    let directions = base.join("FIELD_PHASE_CENTER_DIRECTION");
+    let mut meta = metadata(&directions);
+    meta["shape"] = json!([2, 2]);
+    meta["chunk_grid"]["configuration"]["chunk_shape"] = json!([2, 2]);
+    meta["codecs"] = json!([meta["codecs"][0]]);
+    publish(&directions, meta);
+    publish(&base, metadata(&base));
+    copy_dir(&base, &model);
+    for (dir, longitude) in [(&base, 0.1f64), (&model, 0.2)] {
+        let bytes: Vec<_> = [longitude, 0.5, longitude + 0.01, 0.5]
+            .into_iter()
+            .flat_map(f64::to_le_bytes)
+            .collect();
+        fs::write(dir.join("FIELD_PHASE_CENTER_DIRECTION/c/0/0"), bytes).unwrap();
+    }
+    let mut meta = metadata(&dataset);
+    let groups = &mut meta["attributes"]["data_groups"];
+    groups["model"] = groups["base"].clone();
+    groups["model"]["field_and_source"] = json!("field_and_source_model_xds");
+    publish(&dataset, meta);
+    let opts = StatWtOptions {
+        data_column: StatWtDataColumn::ResidualData,
+        ..options()
+    };
+    let run = |field: &str, preview| {
+        let selection = MsSelection {
+            field: Some(field.into()),
+            ..MsSelection::new()
+        };
+        estimate_statwt_msv4(&path, &selection, &opts, preview, true)
+    };
+    // 0 and 2 both select A, hence identical non-contiguous grid runs.
+    run("0,2", true).unwrap();
+    for field in ["0,3", "0,1,2", "0,2,3"] {
+        let err = run(field, false).unwrap_err();
+        assert!(
+            matches!(err, casa_observation::ObservationError::InvalidBatch { ref reason } if reason.contains("model") && reason.contains("time")),
+            "{err}"
+        );
+        assert!(
+            Msv4FlagVersions::open(&path)
+                .unwrap()
+                .list()
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
 /// Unpack the 1,058-row casacore fixture (spectral windows of 64 and 1
 /// channels, four correlations, partial flags) and replace its visibilities
 /// and exposures with reproducible noise so every bin has a finite variance.
