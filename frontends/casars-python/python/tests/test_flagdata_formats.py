@@ -162,6 +162,59 @@ def test_flagdata_list_allows_only_a_leading_incremental_quack(list_stores, firs
     np.testing.assert_array_equal(rows["FLAG_ROW"], expected.all(axis=(0, 1)))
 
 
+@pytest.mark.parametrize(("action", "error"), [
+    ("apply", RuntimeError), ("calculate", RuntimeError), ("none", ValueError),
+])
+def test_flagdata_command_overwrite_failure_keeps_input_name_and_write_order(
+    list_stores, tmp_path, monkeypatch, action, error,
+):
+    native, store, times = list_stores
+    monkeypatch.chdir(tmp_path)
+    directory = tmp_path / "out"
+    directory.mkdir()
+    target = directory / "saved.txt"
+    target.write_text("occupied")
+    expected = np.zeros((4, 8, times.size), dtype=bool)
+    # CASA applies flags before publishing commands. A refused save does not undo them.
+    if action == "apply":
+        expected[:, 3, :] = True
+    for path in (native, store):
+        with pytest.raises(error) as failure:
+            tasks.flagdata(
+                vis=path, mode="list", inpfile=["mode='manual' spw='0:3'"],
+                action=action, flagbackup=False, savepars=True,
+                outfile="./out/saved.txt", overwrite=False,
+            )
+        assert str(failure.value) == (
+            "You have set overwrite to False. Remove ./out/saved.txt before saving the flag commands"
+        )
+        assert target.read_text() == "occupied"
+        with closing(ms()) as reader:
+            assert reader.open(str(path))
+            np.testing.assert_array_equal(reader.getdata(["flag"])["flag"], expected)
+
+
+def test_flagdata_command_file_uses_task_workspace(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = trial_store(workspace, "ms_trial.ms")
+    monkeypatch.chdir(tmp_path)
+    decoy = tmp_path / "saved.txt"
+    decoy.write_text("unrelated file")
+    options = {
+        "workspace": workspace, "vis": source.name, "mode": "manual", "action": "none",
+        "spw": "0:3", "savepars": True, "outfile": "saved.txt", "overwrite": False,
+    }
+    tasks.run("flagdata", **options)
+    with pytest.raises(tasks.TaskParameterError) as failure:
+        tasks.run("flagdata", **options)
+    assert failure.value.completion.message == (
+        "You have set overwrite to False. Remove saved.txt before saving the flag commands"
+    )
+    assert (workspace / "saved.txt").read_text() == "spw='0:3' autocorr=False mode='manual'\n"
+    assert decoy.read_text() == "unrelated file"
+
+
 def test_flagdata_list_preview_with_no_runnable_agent(list_stores):
     native, store, _ = list_stores
     # Neither store has CORRECTED_DATA. CASA skips the clip agent, then

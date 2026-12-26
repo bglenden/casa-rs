@@ -183,7 +183,7 @@ fn run_msv4_list(
     let save = task.flag("savepars")?;
     if matches!(action, "" | "none") {
         if save {
-            if task.required_file_text("outfile")?.is_empty() {
+            if task.required_text("outfile")?.is_empty() {
                 return Err(TaskFailure::validation(
                     "savepars to MSv2 FLAG_CMD table requires an MSv2 MeasurementSet or explicit outfile on MSv4 (#1055)",
                 )
@@ -206,7 +206,7 @@ fn run_msv4_list(
     if save && !display_option.is_empty() {
         tracing::warn!("Disabling savepars for the display");
     }
-    if save && display_option.is_empty() && task.required_file_text("outfile")?.is_empty() {
+    if save && display_option.is_empty() && task.required_text("outfile")?.is_empty() {
         return Err(TaskFailure::validation(
             "savepars to MSv2 FLAG_CMD table requires an MSv2 MeasurementSet or explicit outfile on MSv4 (#1055)",
         )
@@ -646,7 +646,7 @@ fn save_commands(
     save_only: bool,
     calibration: bool,
 ) -> Result<(), TaskFailure> {
-    let outfile = task.required_file_text("outfile")?;
+    let outfile = task.required_text("outfile")?;
     let reason = task.required_text("cmdreason")?;
     if outfile.is_empty() {
         if calibration {
@@ -688,12 +688,7 @@ fn save_commands(
         .iter()
         .map(|values| input::command_line(values, &reason))
         .collect::<Vec<_>>();
-    command::write_file(
-        &outfile,
-        &lines.join("\n"),
-        task.flag("overwrite")?,
-        save_only,
-    )
+    command::write_file(task, &outfile, &lines.join("\n"), save_only)
 }
 
 #[cfg(test)]

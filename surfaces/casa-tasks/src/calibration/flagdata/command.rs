@@ -4,15 +4,18 @@
 use std::io::{ErrorKind, Write};
 use std::path::Path;
 
-use crate::TaskFailure;
+use crate::{TaskFailure, TaskInvocation};
 
 pub(super) fn write_file(
+    task: &TaskInvocation<'_>,
     outfile: &str,
     content: &str,
-    overwrite: bool,
     save_only: bool,
 ) -> Result<(), TaskFailure> {
-    let path = Path::new(outfile);
+    let overwrite = task.flag("overwrite")?;
+    // CASA quotes the supplied name on an overwrite refusal, even when
+    // the native task writes relative to a separate workspace.
+    let path = task.io_path(outfile);
     let parent = path
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -27,9 +30,9 @@ pub(super) fn write_file(
         let mut pending = builder.tempfile_in(parent)?;
         writeln!(pending, "{content}")?;
         if overwrite {
-            pending.persist(path)?;
+            pending.persist(&path)?;
         } else {
-            pending.persist_noclobber(path)?;
+            pending.persist_noclobber(&path)?;
         }
         Ok(())
     };
@@ -48,7 +51,10 @@ pub(super) fn write_file(
         } else {
             "outfile"
         };
-        TaskFailure::execution(format!("Error writing flag commands to {outfile}: {error}"))
-            .at(parameter)
+        TaskFailure::execution(format!(
+            "Error writing flag commands to {}: {error}",
+            path.display()
+        ))
+        .at(parameter)
     })
 }
