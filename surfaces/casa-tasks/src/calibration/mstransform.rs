@@ -37,9 +37,25 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
     if task.surface() == "importasdm" {
         return crate::ms::importasdm::run(task);
     }
-    let (request, mut options) = transform_request(task)?;
-    let is_obs = casa_ms::observation_io::is_msv4_store(&request.input_ms)
-        || options.output_format == TransformOutputFormat::Msv4;
+    let (mut request, mut options) = transform_request(task)?;
+    let is_obs = options.output_format == TransformOutputFormat::Msv4
+        || casa_ms::observation_io::is_msv4_store(&request.input_ms);
+    let is_hanning = task.surface() == "hanningsmooth";
+    if is_hanning {
+        options.preserve_ids = !is_obs;
+    }
+    // The MSv2 route also accepts absolute MJD seconds. CASA reads bare
+    // numbers in its clock grammar as seconds within the minute.
+    if !is_obs
+        && let Some((start, end)) = request
+            .selection
+            .timerange
+            .as_deref()
+            .and_then(absolute_time_range)
+    {
+        request.selection.timerange = None;
+        request.selection = request.selection.time_range(start, end);
+    }
     if is_obs && task.surface() == "mstransform" && task.flag("docallib")? {
         return Err(TaskFailure::validation(
             "docallib is unsupported on MSv4 or MSv4 output (#1055)",
@@ -94,7 +110,7 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         }
         other => TaskFailure::execution(other.to_string()),
     })?;
-    let result = if task.surface() == "hanningsmooth" {
+    let result = if is_hanning {
         CasaValue::None
     } else {
         report
@@ -184,8 +200,6 @@ fn hanning_request(
 ) -> Result<(MsTransformRequest, MsTransformTaskOptions), TaskFailure> {
     let input_ms = task.path("vis")?;
     let output_format = output_format(task)?;
-    let preserve_ids = output_format == TransformOutputFormat::Msv2
-        && !casa_ms::observation_io::is_msv4_store(&input_ms);
     Ok((
         MsTransformRequest {
             input_ms,
@@ -201,7 +215,6 @@ fn hanning_request(
             hanning: true,
             hanning_windows: hanning_windows(task.value("smooth_spw"))?,
             corrected_or_data: true,
-            preserve_ids,
             history: Some(task_history(task)),
             keep_mms: Some(task.flag("keepmms")?),
             output_format,
@@ -619,7 +632,7 @@ fn selection(task: &TaskInvocation<'_>) -> Result<MsSelection, TaskFailure> {
         "split" => selector("msselect")?,
         _ => selector("taql")?,
     };
-    let mut selection = MsSelection {
+    Ok(MsSelection {
         field: variant_selector(task, "field")?,
         scan: variant_selector(task, "scan")?,
         antenna: variant_selector(task, "antenna")?,
@@ -632,19 +645,7 @@ fn selection(task: &TaskInvocation<'_>) -> Result<MsSelection, TaskFailure> {
         feed: variant_selector(task, "feed")?,
         msselect,
         ..MsSelection::default()
-    };
-    // Earlier releases accepted absolute MJD seconds as a numeric pair.
-    // CASA reads bare numbers in its clock grammar as seconds within the minute.
-    let vis = task.path("vis")?;
-    let outformat = task.required_text("outformat")?;
-    if !casa_ms::observation_io::is_msv4_store(&vis)
-        && outformat.trim().eq_ignore_ascii_case("msv2")
-        && let Some((start, end)) = selection.timerange.as_deref().and_then(absolute_time_range)
-    {
-        selection.timerange = None;
-        selection = selection.time_range(start, end);
-    }
-    Ok(selection)
+    })
 }
 
 fn variant_selector(task: &TaskInvocation<'_>, name: &str) -> Result<Option<String>, TaskFailure> {
