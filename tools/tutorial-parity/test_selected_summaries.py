@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import compare_tranche3
 import compare_tranche5
 import pytest
 from compare_r11 import compare_vla_sgra_source_subtraction
@@ -46,3 +47,32 @@ def test_selected_fit_requires_evidence(tmp_path: Path, monkeypatch: pytest.Monk
     ):
         result = compare(reference, candidate)
         assert not result["passed"] and "imfit_sgra" in result["summary_diffs"][0]
+
+
+def test_flag_summary_keeps_zero_counts_and_rejects_empty_reference_buckets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "casatools", SimpleNamespace(version_string=lambda: "test"))
+    monkeypatch.setattr(compare_tranche3, "compare_deterministic_ms", lambda *a, **kw: {"passed": True})
+    monkeypatch.setattr(compare_tranche3, "compare_caltable", lambda *a, **kw: {"passed": True})
+    casa, native = tmp_path / "casa", tmp_path / "native"
+    for root in (casa, native):
+        for suffix in (".ms", "-hanning.ms", "-hanning.initPh", "-hanning.initBP"):
+            (root / f"SNR_G55_10s{suffix}").mkdir(parents=True)
+
+    stage = {"total": 12000, "flagged": 0, "field": {"a": {"flagged": 0}}, "spw": {"0": {"flagged": 0}}}
+
+    def compare(final: dict) -> dict:
+        for root, last in ((casa, final), (native, stage)):
+            summary = {
+                "listobs": {"nfields": 1, "numrecords": 2, "scan_1": {}},
+                "flag_summaries": {"after_tfcrop": stage, "final": last},
+            }
+            (root / "summary.json").write_text(json.dumps(summary))
+        return compare_tranche3.compare_vla_g55_flagging(casa, native)
+
+    assert compare({**stage, "total": 12001})["passed"]
+    assert not compare({**stage, "total": 12002})["passed"]
+    result = compare({**stage, "field": {}, "spw": {}})
+    assert not result["passed"]
+    assert set(result["imstat"]["flag_summary_final"]["diffs"]) == {"field", "spw"}

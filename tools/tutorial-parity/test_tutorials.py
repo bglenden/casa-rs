@@ -1077,6 +1077,16 @@ def test_m100_singledish_comparator_partitions_raw_ms_and_checks_weight(
     ]
     assert len(result["caltables"]) == 19
 
+    for missing in ({}, {"imstat": {"M100_TP_CO_cube.spw3.image.image": {}}}):
+        (casa / "summary.json").write_text(json.dumps({"listobs": obs, **missing}))
+        result = tranche4.compare_alma_m100_band3_singledish(casa, native)
+        assert not result["passed"]
+        assert not result["imstat"]["M100_TP_CO_cube.spw3.image.image"]["passed"]
+
+    (native / "summary.json").write_text(json.dumps({"listobs": obs}))
+    (casa / "summary.json").write_text(json.dumps({"listobs": obs}))
+    assert not tranche4.compare_alma_m100_band3_singledish(casa, native)["passed"]
+
 
 def test_migrated_ppdisk_coordinate_and_utc_helpers() -> None:
     import numpy as np
