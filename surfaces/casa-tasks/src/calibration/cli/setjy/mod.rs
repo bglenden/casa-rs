@@ -13,7 +13,7 @@ use casa_core::measures::epoch::MEpoch;
 use casa_core::measures::frame::MeasFrame;
 use casa_core::measures::frequency::{CasaFrequencyFrame, FrequencyRef, MFrequency};
 use casa_core::quanta::casacore::stream_double_precision;
-use casa_core::quanta::{Quantity, Unit};
+use casa_core::quanta::{Quantity, casacore::frequency_hz};
 use casa_ms::derived::engine::MsCalEngine;
 use casa_ms::schema::main_table::VisibilityDataColumn;
 use casa_ms::{
@@ -526,8 +526,7 @@ fn reference_frequency(text: &str) -> Option<MFrequency> {
         quantity = rest.trim();
     }
     let quantity = quantity.parse::<Quantity>().ok()?;
-    let hz = quantity.get_value_in(&Unit::new("Hz").expect("Hz")).ok()?;
-    Some(MFrequency::new(hz, frame))
+    Some(MFrequency::new(frequency_hz(&quantity)?, frame))
 }
 
 fn selection(task: &TaskInvocation<'_>) -> Result<MsSelection, TaskFailure> {
