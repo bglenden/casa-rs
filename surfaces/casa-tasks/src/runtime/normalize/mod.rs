@@ -1088,8 +1088,7 @@ mod tests {
 
     #[test]
     fn a_path_list_string_is_split_before_its_paths_are_normalized() {
-        // Astra's #962 F2: `a.exp,sub/../b.exp` was normalized as one path,
-        // which collapsed to b.exp, before importvla split it.
+        // #962: Normalizing a.exp,sub/../b.exp before splitting lost the first archive.
         let concept = concept(
             ParameterType::Array {
                 element: Box::new(ParameterType::Path {
@@ -1101,37 +1100,25 @@ mod tests {
             },
             NormalizationRule::Path,
         );
+        let normalize = |value: ParameterValue| normalize_value(&value, &concept);
         let paths = |items: &[&str]| {
-            ParameterValue::Array(
-                items
-                    .iter()
-                    .map(|item| ParameterValue::String((*item).into()))
-                    .collect(),
-            )
+            ParameterValue::Array(items.iter().copied().map(ParameterValue::from).collect())
         };
         let both = paths(&["a.exp", "b.exp"]);
         for given in [
-            ParameterValue::String("a.exp,sub/../b.exp".into()),
-            ParameterValue::String(" a.exp , ,sub/../b.exp".into()),
+            "a.exp,sub/../b.exp".into(),
+            " a.exp , ,sub/../b.exp".into(),
             paths(&["a.exp", "sub/../b.exp"]),
         ] {
-            assert_eq!(
-                normalize_value(&given, &concept).unwrap(),
-                both,
-                "{given:?}"
-            );
+            assert_eq!(normalize(given).unwrap(), both);
         }
+        assert_eq!(normalize("sub/../a.exp".into()).unwrap(), paths(&["a.exp"]));
         for (input, count) in [(", ,", 0), ("a.exp,b.exp,c.exp", 3)] {
             assert!(matches!(
-                normalize_value(&ParameterValue::from(input), &concept),
+                normalize(input.into()),
                 Err(NormalizationError::Cardinality { actual, .. }) if actual == count
             ));
         }
-        // A string without a comma is one path.
-        assert_eq!(
-            normalize_value(&ParameterValue::String("sub/../a.exp".into()), &concept).unwrap(),
-            paths(&["a.exp"])
-        );
     }
 
     /// `value` normalized and validated as `concept` with no refinements.
