@@ -125,14 +125,14 @@ def _render_site_plot(
     site_lat: float,
     plot_name: str,
 ) -> None:
-    import matplotlib
-
-    matplotlib.use("Agg", force=True)
-    import matplotlib.pyplot as plt
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
 
     num_maps = len(site_tec)
     plot_times = [x * incr_time_min for x in range(num_maps)]
-    fig, ax = plt.subplots()
+    fig = Figure()
+    FigureCanvasAgg(fig)
+    ax = fig.subplots()
     ax.errorbar(plot_times, site_tec, yerr=site_rms)
     ax.axvspan(ref_start_s / 60.0, ref_end_s / 60.0, facecolor="r", alpha=0.5)
     ax.set_xlabel("Time (minutes)", fontsize=10)
@@ -143,7 +143,6 @@ def _render_site_plot(
     ax.set_ylim(0.0, ymax)
     ax.tick_params(labelsize=8)
     fig.savefig(plot_name)
-    plt.close(fig)
 
 
 def get_IGS_TEC(ymd_date: str) -> tuple[Any, ...]:
@@ -152,7 +151,7 @@ def get_IGS_TEC(ymd_date: str) -> tuple[Any, ...]:
     if path is None or not tec_type:
         return 0, 0, 0, 0, 0, 0, 0, 0, [0], ""
     parsed = _core._tec_maps_parse_ionex(path)
-    tec_array = np.stack([parsed["tec"], parsed["rms"]], axis=0).astype(np.float64)
+    tec_array = np.stack([parsed["tec"], parsed["rms"]], axis=0, dtype=np.float64)
     return (
         int(parsed["points_long"]),
         int(parsed["points_lat"]),
