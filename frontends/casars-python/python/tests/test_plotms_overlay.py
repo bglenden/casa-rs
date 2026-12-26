@@ -248,6 +248,36 @@ def test_plotindex_refusals_preserve_the_previous_slot(tmp_path):
             assert session.slots == before
 
 
+def test_empty_plotms_checks_session_controls_before_reset(tmp_path):
+    ms = trial_store(tmp_path, "ms_trial.ms")
+    with plotms_session() as session:
+        tasks.plotms(vis=str(ms), xaxis="uvdist", yaxis="wt", gridcols=2, showgui=False)
+        before = session.slots
+        for index, clear, error, message in (
+            (1, True, ValueError, "nonzero plotindex"),
+            (True, True, ValueError, "nonzero plotindex"),
+            (np.int64(1), True, ValueError, "nonzero plotindex"),
+            (np.array(1), np.bool_(True), ValueError, "nonzero plotindex"),
+            (np.int32(-1), False, ValueError, "negative plotindex"),
+            (np.bool_(False), True, TypeError, "cInt"),
+            (np.array([0]), True, TypeError, "cInt"),
+            (0.0, True, TypeError, "cInt"),
+            (2**64, False, ValueError, "i64"),
+            (0, 1, TypeError, "cBool"),
+            (0, np.array([True]), TypeError, "cBool"),
+        ):
+            with pytest.raises(error, match=message):
+                tasks.plotms(plotindex=index, clearplots=clear, showgui=False)
+            assert session.slots == before
+            assert session.grid == (1, 2)
+
+        tasks.plotms(plotindex=np.uint64(1), clearplots=np.array(False), showgui=False)
+        assert session.slots == before
+        tasks.plotms(plotindex=np.array(0), clearplots=np.bool_(True), showgui=False)
+        assert session.num_plots == 0
+        assert session.grid == (1, 1)
+
+
 def test_replace_slot_zero_clamping_and_multi_cell_grid(tmp_path):
     ms_a, coords_a = _make_uv_weight_ms(tmp_path, "slot_a", (10.0, 40.0), (1.0, 2.0))
     ms_b, coords_b = _make_uv_weight_ms(tmp_path, "slot_b", (50.0, 90.0), (3.0, 4.0))

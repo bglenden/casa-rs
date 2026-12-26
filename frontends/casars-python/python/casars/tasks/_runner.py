@@ -732,8 +732,16 @@ def _call_plotms(values, arguments):
              if isinstance(arguments[name], str) and arguments[name].strip()}
     if len(paths) > 1:
         raise RuntimeError("Cannot set both vis and caltable parameters")
-    if not paths and arguments["plotfile"]:
-        raise RuntimeError("vis and caltable not set, cannot export empty plot")
+    if not paths:
+        if arguments["plotfile"]:
+            raise RuntimeError("vis and caltable not set, cannot export empty plot")
+        # Empty plots return before task execution. Validate session controls
+        # before clearing, keeping the ordinary zero-index reset local.
+        index, clear = arguments["plotindex"], arguments["clearplots"]
+        if type(index) is not int or index != 0 or type(clear) is not bool:
+            controls = {"plotindex": index, "clearplots": clear}
+            resolved = _resolve_plotms_surface(Path.cwd(), controls)
+            arguments.update(resolved._snapshot_values(controls))
     for name, path in paths.items():
         absolute = os.path.abspath(path)
         if not os.path.exists(absolute):
