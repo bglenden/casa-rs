@@ -646,10 +646,11 @@ fn grid_one(
     (acc.block::<f64>(0, 0, 0).to_vec(), acc.sumwt_at(0, 0, 0))
 }
 
-/// `Re Σ` of the taps of the dense W cell `taps` at `location`'s fine
-/// offset that land on the sectors of an `n`-cell grid, every column and
-/// row from the first to the last but one.
-fn kept_kernel_sum(taps: &TapLayout<'_>, location: CellLocation, n: [i64; 2]) -> f64 {
+/// Scalar W cell at one fine offset, in full-grid coordinates.
+fn w_cell<'a>(
+    taps: &TapLayout<'a>,
+    location: CellLocation,
+) -> impl Iterator<Item = ([i64; 2], Complex32)> + 'a {
     let TapLayout::Dense {
         data,
         support,
@@ -660,23 +661,141 @@ fn kept_kernel_sum(taps: &TapLayout<'_>, location: CellLocation, n: [i64; 2]) ->
     else {
         panic!("W planes are dense");
     };
+    assert_eq!(mueller_planes, 1);
     let [width, height] = support.map(usize::from);
-    let tile = (usize::from(location.oy) * (usize::from(oversampling) + 1)
-        + usize::from(location.ox))
-        * usize::from(mueller_planes);
+    let tile =
+        usize::from(location.oy) * (usize::from(oversampling) + 1) + usize::from(location.ox);
     let half = taps.half_support().map(i64::from);
     let first = [location.x - half[0], location.y - half[1]];
     data[tile * width * height..][..width * height]
         .chunks_exact(width)
         .enumerate()
-        .flat_map(|(iy, row)| {
-            row.iter().enumerate().filter_map(move |(ix, tap)| {
-                let [x, y] = [first[0] + ix as i64, first[1] + iy as i64];
-                ((0..n[0] - 1).contains(&x) && (0..n[1] - 1).contains(&y))
-                    .then_some(f64::from(tap.re))
-            })
+        .flat_map(move |(iy, row)| {
+            row.iter()
+                .enumerate()
+                .map(move |(ix, &tap)| ([first[0] + ix as i64, first[1] + iy as i64], tap))
+        })
+}
+
+/// `Re Σ` of the taps of the dense W cell `taps` at `location`'s fine
+/// offset that land on the sectors of an `n`-cell grid, every column and
+/// row from the first to the last but one.
+fn kept_kernel_sum(taps: &TapLayout<'_>, location: CellLocation, n: [i64; 2]) -> f64 {
+    w_cell(taps, location)
+        .filter_map(|([x, y], tap)| {
+            ((0..n[0] - 1).contains(&x) && (0..n[1] - 1).contains(&y)).then_some(f64::from(tap.re))
         })
         .sum()
+}
+
+/// The discrete forward transform of a unit point through the exposed W
+/// cell. Use the full padded grid and stored complex taps, independently of
+/// the FFT, Taylor/polarization packing, Hermitian folding and CPU gather.
+fn w_point_response(op: &MeasurementOperator, p: &Placement, pixel: [usize; 2]) -> Complex64 {
+    let geom = op.geometry();
+    let [nx, ny] = geom.grid_shape();
+    let [ox, oy] = geom.image_origin();
+    let [x, y] = [pixel[0] + ox, pixel[1] + oy];
+    let dx = (x as f64 - (nx / 2) as f64) / nx as f64;
+    let dy = (y as f64 - (ny / 2) as f64) / ny as f64;
+    let mut hold = CellHold::new();
+    let taps = op.cf().taps(p.cf, &mut hold);
+    let at = geom.locate(p.u, p.v, taps.oversampling());
+    assert!(fits(op, p));
+    let mut sum = Complex64::default();
+    for ([gx, gy], tap) in w_cell(&taps, at) {
+        let gx = gx - (nx / 2) as i64;
+        let gy = gy - (ny / 2) as i64;
+        let phase = -std::f64::consts::TAU * (gx as f64 * dx + gy as f64 * dy) - p.phase;
+        // wprojgrid.f conjugates a positive-w gridding tap. Prediction
+        // takes its adjoint and applies no division by the kernel sum.
+        let z = Complex64::new(f64::from(tap.re), f64::from(tap.im));
+        sum += (if p.w > 0.0 { z } else { z.conj() }) * Complex64::from_polar(1.0, phase);
+    }
+    sum * op.cf().image_correction().model_at(x, y)
+}
+
+#[test]
+fn polarized_taylor_w_predictions_follow_the_discrete_cell_on_both_grid_halves() {
+    use Correlation::{XX, XY, YX, YY};
+    use PolarizationCoordinate::{StokesI, StokesQ, StokesU, StokesV};
+    for precision in [GridPrecision::F32, GridPrecision::F64] {
+        let geom = geometry();
+        let pol =
+            PolarizationRouting::compile(&[YX, XX, YY, XY], &[StokesI, StokesQ, StokesU, StokesV])
+                .expect("routing");
+        let basis = Basis::Taylor {
+            terms: 2,
+            reference_hz: 1.0e9,
+        };
+        let cf = WPlanes::new(&geom, &pol, WPlaneCount::Fixed(8)).expect("wplanes");
+        let op = MeasurementOperator::new(geom, basis, pol, Box::new(cf), precision);
+        let [cx, cy] = op.geometry().grid_shape().map(|n| (n / 2) as i64);
+        let pixel = [IMAGE / 2 - 17, IMAGE / 2 + 14];
+        let tt0 = [1.25_f64, 0.25, -0.125, 0.375];
+        let tt1 = [-0.625, 0.75, 0.5, -0.25];
+        let images = tt0
+            .into_iter()
+            .chain(tt1)
+            .map(|v| {
+                let mut a = Array2::<f32>::zeros((IMAGE, IMAGE));
+                a[(pixel[1], pixel[0])] = v as f32;
+                a
+            })
+            .collect();
+        let model = ModelImages {
+            first_plane: 0,
+            planes: vec![ModelPlane { images }],
+        };
+        let mut samples = SampleBuffer::new(4);
+        let mut expected = Vec::new();
+        for w in [-123.0, 123.0] {
+            for x in [cx - 11, cx + 7] {
+                let key = op.cf().key(&context(), 1.0e9, w);
+                let mut p = at_cell(&op, key, w, [x, cy + 4]);
+                p.phase = 0.47;
+                p.spectral = if x < cx { -0.25 } else { 0.125 };
+                samples.push(p, &[Complex32::default(); 4], &[1.0; 4]);
+                let point = w_point_response(&op, &p, pixel);
+                assert!(point.norm() > 0.5);
+                let [i, q, u, v] = std::array::from_fn(|j| tt0[j] + f64::from(p.spectral) * tt1[j]);
+                let pols = [
+                    Complex64::new(u, -v),
+                    Complex64::new(i + q, 0.0),
+                    Complex64::new(i - q, 0.0),
+                    Complex64::new(u, v),
+                ];
+                expected.extend(pols.map(|v| v * point));
+            }
+        }
+        for half in [false, true] {
+            let prepared = if half {
+                op.prepare_model_half_plane(&model, ModelPrescale::Unit)
+            } else {
+                op.prepare_model(&model, ModelPrescale::Unit)
+            }
+            .expect("model grids");
+            let mut got = vec![Complex32::default(); expected.len()];
+            CpuBackend::new()
+                .apply(
+                    &samples.block(),
+                    op.cf(),
+                    Work::Predict {
+                        model: &prepared,
+                        out: &mut got,
+                    },
+                )
+                .expect("predict");
+            for (cell, (value, reference)) in got.iter().zip(&expected).enumerate() {
+                let value = Complex64::new(f64::from(value.re), f64::from(value.im));
+                let error = (value - reference).norm();
+                assert!(
+                    error < 2.0e-6,
+                    "{precision:?} half={half} cell={cell} got {value} expected {reference}"
+                );
+            }
+        }
+    }
 }
 
 /// The predictions of `model` for every sample of `block`, `[sample][pol]`.
