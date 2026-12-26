@@ -18,17 +18,48 @@ const OUTPUT_ARRAYS: [&str; 5] = [
     "FLAG",
 ];
 
-/// Unpack the 1,058-row casacore fixture (spectral windows of 64 and 1
-/// channels, four correlations, partial flags) and replace its visibilities
-/// and exposures with reproducible noise so every bin has a finite variance.
-fn fixture(root: &Path) -> PathBuf {
+fn unpack(root: &Path, name: &str) {
     let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../casacore/casa-ms/tests/fixtures/mssel_test_small.ms.tgz");
+        .join("../../casacore/casa-ms/tests/fixtures")
+        .join(name);
     tar::Archive::new(flate2::read::GzDecoder::new(
         std::fs::File::open(archive).unwrap(),
     ))
     .unpack(root)
     .unwrap();
+}
+
+#[test]
+fn msv4_selector_error_names_only_supported_filters() {
+    let root = tempfile::tempdir().unwrap();
+    unpack(root.path(), "ms_trial/ms_trial.ps.zarr.tgz");
+    let path = root.path().join("ms_trial.ps.zarr");
+    for selection in [
+        MsSelection {
+            array: Some("0".into()),
+            ..MsSelection::new()
+        },
+        MsSelection {
+            observation: Some("0".into()),
+            ..MsSelection::new()
+        },
+    ] {
+        let error = estimate_statwt_msv4(&path, &selection, &options(), true, false).unwrap_err();
+        let casa_observation::ObservationError::Unsupported { what } = error else {
+            panic!("unexpected error: {error}");
+        };
+        assert!(
+            !what.contains("array") && !what.contains("observation"),
+            "{what}"
+        );
+    }
+}
+
+/// Unpack the 1,058-row casacore fixture (spectral windows of 64 and 1
+/// channels, four correlations, partial flags) and replace its visibilities
+/// and exposures with reproducible noise so every bin has a finite variance.
+fn fixture(root: &Path) -> PathBuf {
+    unpack(root, "mssel_test_small.ms.tgz");
     // StatWtMs identifies write locks by canonical table path, including under symlinked TMPDIR.
     let path = root.join("mssel_test_small.ms").canonicalize().unwrap();
     let mut ms = MeasurementSet::open(&path).unwrap();
