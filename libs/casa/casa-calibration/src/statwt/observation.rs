@@ -27,14 +27,17 @@ use crate::solve::observation_selection::GainObservationSelection;
 
 struct SampleRecord {
     row: ResolvedMsSelectionRow,
-    boundary: Boundary,
+    scan: i32,
+    partition: PartitionId,
+    slot: usize,
     exposure: f64,
     sample: Samples,
 }
 
 struct ComputedRow {
     spw_id: i32,
-    n_corr: usize,
+    partition: PartitionId,
+    slot: usize,
     weights: Vec<f32>,
 }
 
@@ -58,12 +61,27 @@ pub fn estimate_statwt_msv4(
         collect_records_and_channels(path, selection, options)?;
 
     let mut grouped: super::grouping::GroupedRows<'_> = BTreeMap::new();
+    let mut computed = Vec::with_capacity(records.len());
     for rec in &records {
         grouped.entry((0, rec.row.data_desc_id)).or_default().push((
             &rec.row,
-            rec.boundary,
+            Boundary {
+                scan: rec.scan,
+                state: 0,
+                field: if options.combine.fields {
+                    0
+                } else {
+                    rec.row.field_id
+                },
+            },
             rec.exposure,
         ));
+        computed.push(ComputedRow {
+            spw_id: rec.row.spectral_window_id,
+            partition: rec.partition,
+            slot: rec.slot,
+            weights: Vec::new(),
+        });
     }
     let groups = super::grouping::split_groups(grouped, options.time_bin, options.sliding)
         .map_err(|err| ObservationError::InvalidRequest {
@@ -71,8 +89,7 @@ pub fn estimate_statwt_msv4(
         })?;
 
     let mut summary = Moments::default();
-    let mut computed: Vec<Option<ComputedRow>> = (0..records.len()).map(|_| None).collect();
-    for group in &groups {
+    for group in groups {
         let channel_plan = &channels[&group.rows[0].spectral_window_id];
         let group_samples: Vec<Samples> = group
             .rows
@@ -89,7 +106,6 @@ pub fn estimate_statwt_msv4(
         }
         let mut previous_window = 0..0;
         let mut variances = Vec::new();
-        let mut weights = Vec::new();
         for (index, (&row, sample)) in group.rows.iter().zip(&group_samples).enumerate() {
             let window = group.window(index, options.time_bin, options.sliding);
             if window != previous_window {
@@ -102,14 +118,16 @@ pub fn estimate_statwt_msv4(
                 previous_window = window;
             }
             let exposure = group.exposures[index];
-            weights.clear();
-            weights.extend(variances.iter().map(|&variance| {
-                if variance == 0.0 {
-                    0.0
-                } else {
-                    (exposure / variance) as f32
-                }
-            }));
+            let weights: Vec<_> = variances
+                .iter()
+                .map(|&variance| {
+                    if variance == 0.0 {
+                        0.0
+                    } else {
+                        (exposure / variance) as f32
+                    }
+                })
+                .collect();
             add_summary(
                 &mut |weight, count| summary.add_repeated(f64::from(weight), count),
                 sample.as_ref(),
@@ -118,13 +136,11 @@ pub fn estimate_statwt_msv4(
                 true,
                 options.combine.correlations,
             );
-            computed[row.row_index] = Some(ComputedRow {
-                spw_id: row.spectral_window_id,
-                n_corr,
-                weights: weights.clone(),
-            });
+            computed[row.row_index].weights = weights;
         }
     }
+
+    drop(records);
 
     if !preview {
         let mut session = open_statwt_update(path)?;
@@ -294,13 +310,14 @@ fn collect_partition_records(
         batch_bytes: input.available_bytes / if has_model { 2 } else { 1 },
     };
     let mut trav = input.observation.bind_read(&req)?;
+    let data_plan = trav.estimate.partitions.pop().expect("one partition");
+    let mut blocks = data_plan.time_runs.blocks(data_plan.times_per_batch);
     let mut model_trav = if has_model {
         let mut mreq = req.clone();
         mreq.data_group = "model".to_owned();
         let model = input.observation.bind_read(&mreq)?;
         // Local sample indices agree only for identical blocks of grid times.
         // Field IDs can select different runs in each group of this partition.
-        let data_plan = &trav.estimate.partitions[0];
         let model_plan = &model.estimate.partitions[0];
         if !data_plan
             .time_runs
@@ -338,6 +355,7 @@ fn collect_partition_records(
         let weights = batch.group.weights.expect("weights requested");
         let m_vals = m_batch.as_ref().map(|mb| mb.group.values.expect("model"));
         let per_time = batch.samples_per_time().max(1);
+        let first_slot = blocks.next().expect("one block per batch").start * per_time;
         let n_chan = partition.frequencies_hz.len();
         let n_corr = partition.correlations.len();
         for time_index in 0..batch.times() {
@@ -350,14 +368,10 @@ fn collect_partition_records(
                 .unwrap_or(-1);
             let field_id = batch.field[time_index].0 as i32;
             let time_mjd = batch.time.seconds_since(time_index, zero);
-            let boundary = Boundary {
-                scan: if options.combine.scans {
-                    0
-                } else {
-                    scan_number
-                },
-                state: 0,
-                field: if options.combine.fields { 0 } else { field_id },
+            let scan = if options.combine.scans {
+                0
+            } else {
+                scan_number
             };
             for (baseline_offset, baseline) in batch.baselines.iter().enumerate() {
                 let sample = time_index * per_time + baseline_offset;
@@ -396,7 +410,9 @@ fn collect_partition_records(
                 };
                 records.push(SampleRecord {
                     row,
-                    boundary,
+                    scan,
+                    partition: id,
+                    slot: first_slot + sample,
                     exposure,
                     sample: Samples::from_cell_order([n_corr, n_chan], v_buf, f_buf),
                 });
@@ -428,13 +444,12 @@ fn persist_msv4_updates(
     selected_partitions: &[PartitionId],
     resolved: &GainObservationSelection,
     channels: &BTreeMap<i32, Channels>,
-    computed: &[Option<ComputedRow>],
+    computed: &[ComputedRow],
     batch_bytes: usize,
     options: &StatWtOptions,
 ) -> Result<(), ObservationError> {
     let obs = session.observation();
     let catalogue = obs.catalogue();
-    let mut row_cursor = 0usize;
     for &id in selected_partitions {
         let partition = catalogue.partition(id);
         let req = AccessRequest {
@@ -448,7 +463,7 @@ fn persist_msv4_updates(
                 time_centroid: false,
                 interval: false,
                 exposure: false,
-                scan: true,
+                scan: false,
             },
             channels: 0..partition.frequencies_hz.len(),
             correlations: CorrelationRequest::ALL,
@@ -459,49 +474,49 @@ fn persist_msv4_updates(
             batch_bytes,
         };
         let mut trav = obs.bind_read(&req)?;
+        let plan = trav.estimate.partitions.pop().expect("one partition");
+        let mut blocks = plan.time_runs.blocks(plan.times_per_batch);
         let mut updater = session.updater(&req, &[STATWT_WEIGHT_TARGET, STATWT_FLAG_TARGET])?;
         let mut bufs = BatchBuffers::default();
         while let Some(ReadEvent::Batch(batch)) = trav.next(&mut bufs)? {
+            // Grouping reorders row references only. Results remain in grid order,
+            // even when the groups select different times or pad different baselines.
+            let block = blocks.next().expect("one block per batch");
+            let first = block.start * batch.samples_per_time();
+            let end = block.end * batch.samples_per_time();
+            let start = computed.partition_point(|row| (row.partition, row.slot) < (id, first));
+            let stop = computed.partition_point(|row| (row.partition, row.slot) < (id, end));
+            let rows = &computed[start..stop];
+            let Some(head) = rows.first() else { continue };
+            let ch_plan = &channels[&head.spw_id];
             let flags = batch.group.flags.expect("flags requested");
             let weights = batch.group.weights.expect("weights requested");
             let shape = batch.shape();
+            let n_corr = shape[2];
             let mut out_weights: Array3<f32> = weights.to_owned();
             let mut set_flags = Array3::<bool>::from_elem(shape, false);
-            let per_time = batch.samples_per_time().max(1);
             let mut any_written = false;
-            for time_index in 0..batch.times() {
-                let scan_id = batch.scan.map(|scans| scans[time_index]);
-                if !resolved.holds_scan(scan_id) {
+            for row in rows {
+                let sample = row.slot - first;
+                if !weights
+                    .slice(s![sample, .., ..])
+                    .iter()
+                    .any(|w| w.is_finite())
+                {
                     continue;
                 }
-                for baseline_offset in 0..batch.baselines.len() {
-                    let sample = time_index * per_time + baseline_offset;
-                    if !weights
-                        .slice(s![sample, .., ..])
-                        .iter()
-                        .any(|w| w.is_finite())
-                    {
-                        continue;
-                    }
-                    any_written = true;
-                    let computed_row = computed[row_cursor]
-                        .as_ref()
-                        .expect("matching selected statwt row");
-                    row_cursor += 1;
-                    let ch_plan = &channels[&computed_row.spw_id];
-                    for (bin, bounds) in ch_plan.bins.iter().enumerate() {
-                        for corr in 0..computed_row.n_corr {
-                            let weight = computed_row.weights[bin * computed_row.n_corr + corr];
-                            let rejected = weight == 0.0
-                                || options.weight_range.is_some_and(|[low, high]| {
-                                    f64::from(weight) < low || f64::from(weight) > high
-                                });
-                            for chan in bounds.clone() {
-                                out_weights[[sample, chan, corr]] =
-                                    if rejected { 0.0 } else { weight };
-                                if rejected && !flags[[sample, chan, corr]] {
-                                    set_flags[[sample, chan, corr]] = true;
-                                }
+                any_written = true;
+                for (bin, bounds) in ch_plan.bins.iter().enumerate() {
+                    for corr in 0..n_corr {
+                        let weight = row.weights[bin * n_corr + corr];
+                        let rejected = weight == 0.0
+                            || options.weight_range.is_some_and(|[low, high]| {
+                                f64::from(weight) < low || f64::from(weight) > high
+                            });
+                        for chan in bounds.clone() {
+                            out_weights[[sample, chan, corr]] = if rejected { 0.0 } else { weight };
+                            if rejected && !flags[[sample, chan, corr]] {
+                                set_flags[[sample, chan, corr]] = true;
                             }
                         }
                     }
