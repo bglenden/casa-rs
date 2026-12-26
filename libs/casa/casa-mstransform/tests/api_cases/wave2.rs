@@ -402,6 +402,53 @@ fn phaseshift_updates_uvw_and_rotates_visibilities() {
 }
 
 #[test]
+fn msuvbin_saves_restorable_direction_stokes_and_spectral_axes() {
+    let dir = tempdir().unwrap();
+    let options = MsUvBinOptions {
+        input_ms: create_msexplore_fixture_ms(dir.path()),
+        output_ms: dir.path().join("axes.ms"),
+        imsize: [16, 12],
+        cell: ["10arcsec".into(), "20arcsec".into()],
+        ncorr: 2,
+        nchan: 4,
+        start: "999.5MHz".into(),
+        width: "4MHz".into(),
+        ..Default::default()
+    };
+    msuvbin(&options).unwrap();
+    let grid = MeasurementSet::open(&options.output_ms).unwrap();
+    let Some(Value::Record(bin)) = grid.main_table().keywords().get("MSUVBIN") else {
+        panic!("missing MSUVBIN")
+    };
+    let Some(Value::Record(csys)) = bin.get("csys") else {
+        panic!("missing grid coordinates")
+    };
+    // CASA's CoordinateSystem::restore requires explicit maps, even
+    // for axes in their original order.
+    for (i, axes) in [vec![0, 1], vec![2], vec![3]].into_iter().enumerate() {
+        for prefix in ["pixelmap", "worldmap"] {
+            assert_eq!(
+                csys.get(&format!("{prefix}{i}")),
+                Some(&Value::Array(ArrayValue::from_i32_vec(axes.clone())))
+            );
+        }
+    }
+    let Some(Value::Record(direction)) = csys.get("direction0") else {
+        panic!("missing direction0")
+    };
+    assert_eq!(
+        direction.get("projection_parameters"),
+        Some(&Value::Array(ArrayValue::from_f64_vec(vec![0., 0.])))
+    );
+    let axes = casa_coordinates::CoordinateSystem::from_record(csys).unwrap();
+    // Fixture phase center in radians, LL, center of channel 2 in Hz.
+    let world = axes.to_world(&[8., 6., 1., 2.]).unwrap();
+    assert!((world[0] - 1.).abs() < 1e-12);
+    assert!((world[1] - 0.5).abs() < 1e-12);
+    assert_eq!(&world[2..], &[8., 1_009_500_000.]);
+}
+
+#[test]
 fn msuvbin_writes_only_mapped_cells_on_unflagged_rows() {
     let dir = tempdir().expect("tempdir");
     let input = create_msexplore_fixture_ms(dir.path());
