@@ -664,7 +664,7 @@ fn batch_capacities(spec: &InputSpec<'_>, budget: usize) -> (usize, usize, usize
     let desired_slots = if spec.has_initial_model {
         1
     } else {
-        spec.distinct_compat_count.clamp(1, MAX_MULTI_SHAPE_SLOTS)
+        spec.distinct_compat_count
     };
     let max_slots = if desired_slots > 1 {
         let min_multi = spec

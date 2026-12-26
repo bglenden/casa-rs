@@ -16,7 +16,7 @@ use casa_observation::{AntennaId, Correlation, ObservationError, OrderedBaseline
 use casa_tables::{RequiredScalarColumnDestination, RequiredScalarColumnValuesMut, Table};
 
 use super::super::msv2_rows::{BaselineOrder, ColumnSource, MainRows, RowMap, StateIds};
-use super::{DirectBatch, ShapeRun};
+use super::{DirectBatch, MAX_MULTI_SHAPE_SLOTS, ShapeRun};
 use crate::observation_io::msv2::{Msv2Observation, RowClassifier, RowKey};
 use crate::observation_io::update::{request_error, storage};
 
@@ -75,6 +75,7 @@ pub(super) struct InputSpec<'a> {
     pub(super) min_cell: usize,
     pub(super) max_cell: usize,
     pub(super) total_cells: usize,
+    /// Number of different layouts, capped by the number a batch can use.
     pub(super) distinct_compat_count: usize,
 }
 
@@ -104,7 +105,10 @@ impl<'a> InputSpec<'a> {
         let mut min_cell = usize::MAX;
         let mut max_cell = 0usize;
         let mut total_cells = 0usize;
-        let mut distinct_compats: Vec<RunCompatKey> = Vec::new();
+        // Cap the slot count here. Each partition still keeps its own
+        // layout for row routing.
+        let mut slot_keys = [RunCompatKey::default(); MAX_MULTI_SHAPE_SLOTS];
+        let mut distinct_compat_count = 0;
 
         for id in catalogue.partition_ids() {
             let entry = catalogue.partition(id);
@@ -209,8 +213,11 @@ impl<'a> InputSpec<'a> {
                 spectra_mask,
                 feeds,
             };
-            if !distinct_compats.contains(&compat) {
-                distinct_compats.push(compat);
+            if distinct_compat_count < MAX_MULTI_SHAPE_SLOTS
+                && !slot_keys[..distinct_compat_count].contains(&compat)
+            {
+                slot_keys[distinct_compat_count] = compat;
+                distinct_compat_count += 1;
             }
             partitions.push(PartitionMeta {
                 compat,
@@ -256,7 +263,7 @@ impl<'a> InputSpec<'a> {
             min_cell,
             max_cell,
             total_cells,
-            distinct_compat_count: distinct_compats.len().max(1),
+            distinct_compat_count,
         })
     }
 
