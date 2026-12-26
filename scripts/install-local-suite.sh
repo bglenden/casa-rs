@@ -101,9 +101,23 @@ cleanup() {
 trap cleanup EXIT
 
 echo "==> Building release binaries for local suite install"
-while read -r package binary; do
-  cargo build --release -p "$package" --bin "$binary"
-done < <("$repo_root/scripts/list-suite-binaries.py" --package-binary)
+entries="$("$repo_root/scripts/list-suite-binaries.py" --package-binary)"
+# Use the executables Cargo just built. Its target directory and target
+# triple can both be configured, leaving stale binaries in target/release.
+built_bin_dir="$(
+  while read -r package binary; do
+    cargo build --release -p "$package" --bin "$binary" --message-format=json-render-diagnostics || exit 1
+  done <<< "$entries" | "$python_bin" -c '
+import json
+from pathlib import Path
+import sys
+
+dirs = {Path(path).parent for event in map(json.loads, sys.stdin) if (path := event.get("executable"))}
+if len(dirs) != 1:
+    raise SystemExit(f"expected one directory for the suite executables, got {dirs}")
+print(dirs.pop())
+'
+)"
 
 echo "==> Building Python distribution artifacts"
 PYTHON_BIN="$python_bin" "$repo_root/scripts/build-python-dist.sh" "$dist_root"
@@ -112,7 +126,7 @@ echo "==> Packaging local suite bundle"
 "$repo_root/scripts/package-suite-bundle.sh" \
   --version "$version" \
   --platform "$platform" \
-  --bin-dir "$repo_root/target/release" \
+  --bin-dir "$built_bin_dir" \
   --wheel-dir "$dist_root" \
   --out-dir "$dist_root"
 
