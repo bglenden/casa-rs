@@ -360,3 +360,104 @@ fn mstransform_observation_fitspw_none_leaves_visibilities_untouched() {
     };
     assert!((d0[[0, 3]] - orig_d0).norm() < 1e-6);
 }
+
+#[test]
+fn keepflags_false_selects_whole_rows_before_projecting_channels() {
+    use super::trial::acquisitions;
+    use casa_observation::PartitionId;
+
+    let root = tempfile::tempdir().unwrap();
+    let input = fixture(root.path(), "ms_trial.ms");
+    let mut ms = MeasurementSet::open(&input).unwrap();
+    let main = ms.main_table_mut();
+    // Twelve integrations of ten baselines. Only the projected channels
+    // are flagged at the first time. One baseline at the second time and
+    // all baselines at the last two times are excluded before projection.
+    let flags = |selected: bool, other: bool| {
+        Value::Array(ArrayValue::Bool(
+            ndarray::Array::from_shape_fn((4, 8), |(_, ch)| {
+                if (2..6).contains(&ch) {
+                    selected
+                } else {
+                    other
+                }
+            })
+            .into_dyn(),
+        ))
+    };
+    for (start, end, value) in [
+        (0, 10, flags(true, false)),
+        (10, 11, flags(true, true)),
+        (11, 100, flags(false, false)),
+        (100, 110, flags(true, true)),
+        (110, 120, flags(false, false)),
+    ] {
+        main.fill_column_range("FLAG", RowRange::new(start, end), value)
+            .unwrap();
+    }
+    for (start, end, flag) in [(0, 110, false), (110, 120, true)] {
+        main.fill_column_range(
+            "FLAG_ROW",
+            RowRange::new(start, end),
+            Value::Scalar(ScalarValue::Bool(flag)),
+        )
+        .unwrap();
+    }
+    ms.save().unwrap();
+    drop(ms);
+
+    for (name, interval, frame, count, flagged) in [
+        ("direct", None, false, 99, 10),
+        ("short", Some(1.), false, 99, 10),
+        ("average", Some(20.), false, 50, 1),
+        ("frame", None, true, 99, 10),
+    ] {
+        let out = root.path().join(format!("{name}.ps.zarr"));
+        let mut req = base_transform_request(&input, &out);
+        req.keep_flags = false;
+        req.spw = "0:2~5".into();
+        let opts = MsTransformTaskOptions {
+            output_format: TransformOutputFormat::Msv4,
+            time_averaging: interval.map(|interval_seconds| TimeAverageOptions {
+                interval_seconds,
+                span_scans: false,
+                span_states: false,
+                span_fields: false,
+                max_uvw_distance: 0.,
+            }),
+            regrid: frame.then(|| casa_mstransform::MsRegridOptions {
+                mode: "channel".into(),
+                nchan: 4,
+                start: "0".into(),
+                width: "1".into(),
+                nspw: 1,
+                interpolation: "linear".into(),
+                phasecenter: String::new(),
+                restfreq: String::new(),
+                outframe: "BARY".into(),
+                veltype: "radio".into(),
+                preaverage: true,
+            }),
+            ..Default::default()
+        };
+        let report = mstransform_task(&req, &opts).unwrap();
+        let samples = acquisitions(&out, PartitionId(0), "base");
+        let all_flags = samples
+            .values()
+            .filter(|s| s.flags.iter().all(|&f| f))
+            .count();
+        assert_eq!((samples.len(), all_flags), (count, flagged), "{name}");
+        if interval == Some(20.) {
+            // CASA 6.7.6: one baseline has no partner at 10 s. The other
+            // nine have a 5 s midpoint but only the second row has weight.
+            let start = f64::from_bits(samples.first_key_value().unwrap().0.0);
+            let mut paired = samples
+                .iter()
+                .filter(|((t, _, _), _)| f64::from_bits(*t) == start + 5.);
+            assert_eq!(paired.clone().count(), 9);
+            assert!(paired.all(|(_, sample)| sample.centroid == start + 10.));
+        } else {
+            assert_eq!(report.row_count, 100);
+        }
+    }
+}
