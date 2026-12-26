@@ -15,7 +15,7 @@ from compare_helpers import (
     compare_sim_deterministic_image,
     discover_image_relpaths,
 )
-from compare_tranche3 import _compare_dict_numbers, _compare_plots, _read_json
+from compare_tranche3 import _compare_plots, _compare_summary_fields, _read_json
 
 NRMS_LIMIT = 1e-3
 OPTIONAL_3C129_PLOTS = ("3C129_pband_plotants.png",)
@@ -211,12 +211,7 @@ def compare_vla_self_calibration(
 
     c_sum = _read_json(casa_dir / "summary.json")
     n_sum = _read_json(native_dir / "summary.json")
-    snr_errs = _compare_dict_numbers(
-        n_sum.get("snr_stats", {}),
-        c_sum.get("snr_stats", {}),
-        rtol=1e-2,
-        atol=0.25,
-    )
+    snr_errs = _compare_summary_fields(n_sum, c_sum, ("snr_stats",), rtol=1e-2, atol=0.25)
     snr_rep = {"errors": snr_errs, "passed": len(snr_errs) == 0}
     all_passed &= bool(snr_rep["passed"])
 
