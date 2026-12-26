@@ -1393,6 +1393,14 @@ fn mstransform_fast_paths_handle_keepflags_hanning_and_correlation() {
     {
         let mut table = Table::open(TableOptions::new(&input_ms)).expect("open fixture");
         let base_row = table.rows().expect("rows")[0].clone();
+        // A linear ramp survives Hanning unchanged. An impulse exposes all three taps.
+        let mut rows = table.row_accessor_mut();
+        let Value::Array(ArrayValue::Complex32(data)) =
+            rows.row_mut(0).unwrap().get_mut("DATA").unwrap()
+        else {
+            panic!("expected Complex32");
+        };
+        data[[0, 2]] += casa_core::Complex32::new(8.0, 12.0);
         for i in 4..72usize {
             let mut row = base_row.clone();
             let flag_row = i % 10 == 0;
@@ -1414,41 +1422,32 @@ fn mstransform_fast_paths_handle_keepflags_hanning_and_correlation() {
             .expect("save fixture");
     }
 
-    let kept_ms = dir.path().join("kept.ms");
-    let kept = mstransform(&MsTransformRequest {
-        input_ms: input_ms.clone(),
-        output_ms: kept_ms.clone(),
+    let request = MsTransformRequest {
+        input_ms,
+        output_ms: dir.path().join("kept.ms"),
         spw: "0".to_string(),
         width: 1,
         data_column: TransformDataColumn::Data,
         selection: MsSelection::new(),
         keep_flags: false,
-    })
-    .expect("keepflags false on 72 rows");
+    };
+    let kept = mstransform(&request).expect("keepflags false on 72 rows");
     // Rows 4..72 have FLAG_ROW=true at 10,20..70 (7 rows) and all-flagged at 5,15..65 (7 rows).
     assert_eq!(kept.row_count, 58);
 
-    let han_ms = dir.path().join("hanning.ms");
+    let hanning = MsTransformRequest {
+        output_ms: dir.path().join("hanning.ms"),
+        keep_flags: true,
+        ..request
+    };
     let han_opts = casa_mstransform::MsTransformTaskOptions {
         hanning: true,
         ..Default::default()
     };
-    let han = casa_mstransform::mstransform_task(
-        &MsTransformRequest {
-            input_ms: input_ms.clone(),
-            output_ms: han_ms.clone(),
-            spw: "0".to_string(),
-            width: 1,
-            data_column: TransformDataColumn::Data,
-            selection: MsSelection::new(),
-            keep_flags: true,
-        },
-        &han_opts,
-    )
-    .expect("hanning on 72 rows");
+    let han = casa_mstransform::mstransform_task(&hanning, &han_opts).expect("hanning on 72 rows");
     assert_eq!(han.row_count, 72);
-    let in_t = Table::open(TableOptions::new(&input_ms)).expect("open input");
-    let out_t = Table::open(TableOptions::new(&han_ms)).expect("open hanning");
+    let in_t = Table::open(TableOptions::new(&hanning.input_ms)).expect("open input");
+    let out_t = Table::open(TableOptions::new(&hanning.output_ms)).expect("open hanning");
     let ArrayValue::Complex32(d_in) = in_t.cell_accessor(0, "DATA").unwrap().array().unwrap()
     else {
         panic!("expected Complex32");
@@ -1462,28 +1461,21 @@ fn mstransform_fast_paths_handle_keepflags_hanning_and_correlation() {
     };
     let nchan = f_out.shape()[1];
     assert!(f_out[[0, 0]] && f_out[[0, nchan - 1]] && !f_out[[0, 1]]);
-    let expected = d_in[[0, 0]] * 0.25 + d_in[[0, 1]] * 0.5 + d_in[[0, 2]] * 0.25;
-    assert_eq!(d_out[[0, 1]].re.to_bits(), expected.re.to_bits());
-    assert_eq!(d_out[[0, 1]].im.to_bits(), expected.im.to_bits());
+    for ch in 1..=3 {
+        let expected = d_in[[0, ch - 1]] * 0.25 + d_in[[0, ch]] * 0.5 + d_in[[0, ch + 1]] * 0.25;
+        assert_eq!(d_out[[0, ch]].re.to_bits(), expected.re.to_bits());
+        assert_eq!(d_out[[0, ch]].im.to_bits(), expected.im.to_bits());
+    }
 
-    let corr_ms = dir.path().join("corr.ms");
-    let mut sel = MsSelection::new();
-    sel.correlation = Some("RR".to_string());
-    let corr_rep = casa_mstransform::mstransform_task(
-        &MsTransformRequest {
-            input_ms: input_ms.clone(),
-            output_ms: corr_ms.clone(),
-            spw: "0".to_string(),
-            width: 1,
-            data_column: TransformDataColumn::Data,
-            selection: sel,
-            keep_flags: true,
-        },
-        &Default::default(),
-    )
-    .expect("correlation split on 72 rows");
+    let mut corr = MsTransformRequest {
+        output_ms: dir.path().join("corr.ms"),
+        ..hanning
+    };
+    corr.selection.correlation = Some("RR".to_string());
+    let corr_rep = casa_mstransform::mstransform_task(&corr, &Default::default())
+        .expect("correlation split on 72 rows");
     assert_eq!(corr_rep.row_count, 72);
-    let corr_t = Table::open(TableOptions::new(&corr_ms)).expect("open corr");
+    let corr_t = Table::open(TableOptions::new(&corr.output_ms)).expect("open corr");
     let ArrayValue::Complex32(d_c) = corr_t.cell_accessor(0, "DATA").unwrap().array().unwrap()
     else {
         panic!("expected Complex32");
