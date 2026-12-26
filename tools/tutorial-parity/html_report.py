@@ -19,7 +19,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 ISSUE_URL_BASE = "https://github.com/bglenden/casa-rs/issues/"
 NRMS_LIMIT = 1e-3
 
-_LOG_HEADER_RE = re.compile(r"rc=(-?\d+),\s*elapsed=([0-9.]+)s")
+_LOG_HEADER_RE = re.compile(
+    r"\(engine=(casa|native), rc=(-?\d+), elapsed=(?:(\d+(?:\.\d+)?)s|unavailable)\)"
+    r"(?: pair=(reference|[0-9a-f]{32}))?$"
+)
 _ISSUE_REF_RE = re.compile(r"(?<!&)#(\d+)")
 
 REPORT_CSS = """
@@ -366,18 +369,16 @@ REPORT_JS = """
 """
 
 
-def parse_engine_log_header(log_path: Path) -> tuple[int | None, float | None]:
-    """Extract (rc, elapsed_seconds) from the first line of an engine run log."""
-    if not log_path.is_file():
-        return None, None
+def parse_engine_log_header(log_path: Path) -> tuple[int | None, float | None, str | None]:
+    """Read only the runner header. A copied reference log keeps its original pair ID."""
     try:
-        first_line = log_path.open("r", encoding="utf-8", errors="replace").readline()
+        with log_path.open(encoding="utf-8", errors="replace") as log:
+            match = _LOG_HEADER_RE.search(log.readline())
     except OSError:
-        return None, None
-    match = _LOG_HEADER_RE.search(first_line)
-    if not match:
-        return None, None
-    return int(match.group(1)), float(match.group(2))
+        return None, None, None
+    if not match or match[1] != log_path.stem:
+        return None, None, None
+    return int(match[2]), float(match[3]) if match[3] else None, match[4]
 
 
 def collect_results_from_work_root(work_root: Path, registry: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -392,8 +393,13 @@ def collect_results_from_work_root(work_root: Path, registry: list[dict[str, Any
         if not comp_path.is_file() and not casa_log.is_file() and not native_log.is_file():
             continue
 
-        casa_rc, casa_sec = parse_engine_log_header(casa_log)
-        native_rc, native_sec = parse_engine_log_header(native_log)
+        casa_rc, casa_sec, casa_pair = parse_engine_log_header(casa_log)
+        native_rc, native_sec, native_pair = parse_engine_log_header(native_log)
+        timing_source = "unverified"
+        if native_pair == "reference":
+            timing_source = "reference"
+        elif native_pair and native_pair == casa_pair:
+            timing_source = "paired"
         if comp_path.is_file():
             comparison = json.loads(comp_path.read_text(encoding="utf-8"))
         else:
@@ -413,6 +419,7 @@ def collect_results_from_work_root(work_root: Path, registry: list[dict[str, Any
                 "tasks": list(entry.get("tasks", [])),
                 "casa_rc": effective_casa_rc,
                 "native_rc": effective_native_rc,
+                "timing_source": timing_source,
                 "casa_seconds": round(casa_sec or 0.0, 3),
                 "native_seconds": round(native_sec or 0.0, 3),
                 "passed": bool(
@@ -606,6 +613,29 @@ def _fmt_nrms(val: Any) -> str:
     return "-"
 
 
+def format_seconds(seconds: float, suffix: str = "") -> str:
+    """Keep the existing zero sentinel in JSON but label missing measurements in reports."""
+    return f"{seconds:.2f}{suffix}" if seconds > 0 else "-"
+
+
+def _paired_timing(r: dict[str, Any]) -> bool:
+    return (
+        r.get("timing_source") == "paired"
+        and r.get("passed") is True
+        and r["casa_seconds"] > 0
+        and r["native_seconds"] > 0
+    )
+
+
+def _row_speedup(r: dict[str, Any]) -> str:
+    return _fmt_speedup(r["casa_seconds"], r["native_seconds"]) if _paired_timing(r) else "-"
+
+
+def _paired_total(results: list[dict[str, Any]]) -> tuple[int, float, float]:
+    paired = [r for r in results if _paired_timing(r)]
+    return len(paired), sum(r["casa_seconds"] for r in paired), sum(r["native_seconds"] for r in paired)
+
+
 def _fmt_speedup(casa_s: float, native_s: float) -> str:
     if casa_s <= 0 or native_s <= 0:
         return "-"
@@ -644,8 +674,7 @@ def _render_overview(
     pass_cnt = sum(1 for st, _ in classified if st == "PASS")
     known_cnt = sum(1 for st, _ in classified if st == "KNOWN_DISPOSITION")
     fail_cnt = sum(1 for st, _ in classified if st == "FAIL")
-    total_casa = sum(float(r.get("casa_seconds", 0.0)) for r in results)
-    total_native = sum(float(r.get("native_seconds", 0.0)) for r in results)
+    pair_count, total_casa, total_native = _paired_total(results)
     total_products = sum(
         len((r.get("comparison") or {}).get("images") or {})
         + len(_extract_ms_map(r.get("comparison") or {}))
@@ -673,9 +702,9 @@ def _render_overview(
         <div class="kpi-sub">Unexplained regressions</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Aggregate Runtime</div>
+        <div class="kpi-label">Paired Runtime ({pair_count} strict passes)</div>
         <div class="kpi-value">{_esc(_fmt_speedup(total_casa, total_native))}</div>
-        <div class="kpi-sub">CASA {total_casa:.2f}s vs. casa-rs {total_native:.2f}s</div>
+        <div class="kpi-sub">CASA {format_seconds(total_casa, "s")} vs. casa-rs {format_seconds(total_native, "s")}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Artifacts Verified</div>
@@ -697,15 +726,16 @@ def _render_overview(
         if optional_pngs:
             opt_suffix = f"+{len(optional_pngs)} opt"
             plot_summary = f"{plot_summary} ({opt_suffix})" if pngs else opt_suffix
+        c_s, n_s = r.get("casa_seconds", 0.0), r.get("native_seconds", 0.0)
         note_text = "; ".join(dict.fromkeys(d["reason"] for d in diffs[:2])) or "All products within NRMS limit"
         rows.append(
             f"<tr>"
             f'<th scope="row"><a href="#tutorial-{_esc(r["id"])}"><code>{_esc(r["id"])}</code></a></th>'
             f"<td>{_esc(r.get('phase', ''))}</td>"
             f"<td>{_status_badge(status)}</td>"
-            f'<td class="num">{float(r.get("casa_seconds", 0.0)):.2f}</td>'
-            f'<td class="num">{float(r.get("native_seconds", 0.0)):.2f}</td>'
-            f"<td>{_esc(_fmt_speedup(float(r.get('casa_seconds', 0.0)), float(r.get('native_seconds', 0.0))))}</td>"
+            f'<td class="num">{format_seconds(c_s)}</td>'
+            f'<td class="num">{format_seconds(n_s)}</td>'
+            f"<td>{_row_speedup(r)}</td>"
             f'<td class="num"><code>{_esc(_fmt_nrms(_max_image_nrms(comp)))}</code></td>'
             f'<td class="num"><code>{_esc(_fmt_nrms(_max_ms_nrms(comp)))}</code></td>'
             f'<td class="num">{_esc(plot_summary)}</td>'
@@ -743,8 +773,7 @@ def _render_timings(results: list[dict[str, Any]]) -> str:
         [max(float(r.get("casa_seconds", 0.0)), float(r.get("native_seconds", 0.0))) for r in results]
         + [0.001]
     )
-    total_casa = sum(float(r.get("casa_seconds", 0.0)) for r in results)
-    total_native = sum(float(r.get("native_seconds", 0.0)) for r in results)
+    pair_count, total_casa, total_native = _paired_total(results)
 
     rows: list[str] = []
     for r in results:
@@ -752,26 +781,29 @@ def _render_timings(results: list[dict[str, Any]]) -> str:
         n_s = float(r.get("native_seconds", 0.0))
         c_pct = min(100.0, max(1.0, (c_s / max_s) * 100.0)) if c_s > 0 else 0.0
         n_pct = min(100.0, max(1.0, (n_s / max_s) * 100.0)) if n_s > 0 else 0.0
-        delta = n_s - c_s
+        delta = f"{n_s - c_s:+.2f}" if _paired_timing(r) else "-"
         rows.append(
             f"<tr>"
             f'<th scope="row"><a href="#tutorial-{_esc(r["id"])}"><code>{_esc(r["id"])}</code></a></th>'
-            f'<td class="num">{c_s:.2f}</td>'
-            f'<td class="num">{n_s:.2f}</td>'
-            f'<td class="num">{delta:+.2f}</td>'
-            f"<td>{_esc(_fmt_speedup(c_s, n_s))}</td>"
+            f'<td class="num">{format_seconds(c_s)}</td>'
+            f'<td class="num">{format_seconds(n_s)}</td>'
+            f"<td>{_esc(r.get('timing_source', 'unverified'))}</td>"
+            f'<td class="num">{delta}</td>'
+            f"<td>{_row_speedup(r)}</td>"
             f'<td><div class="bar-group">'
-            f'<div class="bar-row"><span>CASA</span><div class="bar-track"><div class="bar-fill bar-casa" style="width:{c_pct:.1f}%"></div></div><span>{c_s:.2f}s</span></div>'
-            f'<div class="bar-row"><span>casa-rs</span><div class="bar-track"><div class="bar-fill bar-native" style="width:{n_pct:.1f}%"></div></div><span>{n_s:.2f}s</span></div>'
+            f'<div class="bar-row"><span>CASA</span><div class="bar-track"><div class="bar-fill bar-casa" style="width:{c_pct:.1f}%"></div></div><span>{format_seconds(c_s, "s")}</span></div>'
+            f'<div class="bar-row"><span>casa-rs</span><div class="bar-track"><div class="bar-fill bar-native" style="width:{n_pct:.1f}%"></div></div><span>{format_seconds(n_s, "s")}</span></div>'
             f"</div></td>"
             f"</tr>"
         )
+    total_delta = f"{total_native - total_casa:+.2f}" if pair_count else "-"
     rows.append(
         f"<tr>"
-        f'<th scope="row">Total ({len(results)} tutorials)</th>'
-        f'<td class="num"><strong>{total_casa:.2f}</strong></td>'
-        f'<td class="num"><strong>{total_native:.2f}</strong></td>'
-        f'<td class="num"><strong>{total_native - total_casa:+.2f}</strong></td>'
+        f'<th scope="row">Paired total ({pair_count} strict passes)</th>'
+        f'<td class="num"><strong>{format_seconds(total_casa)}</strong></td>'
+        f'<td class="num"><strong>{format_seconds(total_native)}</strong></td>'
+        "<td>paired</td>"
+        f'<td class="num"><strong>{total_delta}</strong></td>'
         f"<td><strong>{_esc(_fmt_speedup(total_casa, total_native))}</strong></td>"
         f"<td>-</td>"
         f"</tr>"
@@ -782,12 +814,13 @@ def _render_timings(results: list[dict[str, Any]]) -> str:
       <h2>Timing Comparison</h2>
       <div tabindex="0" role="region" aria-labelledby="cap-timings" class="table-wrapper">
         <table>
-          <caption id="cap-timings">Wall-clock execution time for identical tutorial scripts under CASA 6.7.6.14 and casa-rs</caption>
+          <caption id="cap-timings">Wall time per engine. Speedups and totals include only strict passes with matched live runs.</caption>
           <thead>
             <tr>
               <th scope="col">Tutorial</th>
               <th scope="col" class="num">CASA (s)</th>
               <th scope="col" class="num">casa-rs (s)</th>
+              <th scope="col">Timing source</th>
               <th scope="col" class="num">Delta (s)</th>
               <th scope="col">Relative Speed</th>
               <th scope="col">Visual Bar</th>
@@ -1187,9 +1220,9 @@ def _render_tutorial_section(
           </div>
         </div>
         <div class="meta-row">
-          <span>CASA: <strong>{c_s:.2f}s</strong></span>
-          <span>casa-rs: <strong>{n_s:.2f}s</strong></span>
-          <span><strong>{_esc(_fmt_speedup(c_s, n_s))}</strong></span>
+          <span>CASA: <strong>{format_seconds(c_s, "s")}</strong></span>
+          <span>casa-rs: <strong>{format_seconds(n_s, "s")}</strong></span>
+          <span><strong>{_row_speedup(r)}</strong></span>
         </div>
       </div>
       <div class="task-list">{tasks_html}</div>
@@ -1225,7 +1258,7 @@ def render_html_report(
         }
         - {""}
     )
-    oracle_str = ", ".join(oracles) if oracles else "CASA 6.7.6.14"
+    oracle_str = ", ".join(oracles) if oracles else "unrecorded"
     reg_txt = f"{len(results)} / {total_registered}" if total_registered else str(len(results))
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 

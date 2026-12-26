@@ -62,9 +62,10 @@ def test_disk_uses_bundled_antenna_list_with_compact_measures(tmp_path: Path) ->
     )
     code, _ = runner._run_engine(
         probe, "native", Path(sys.executable), work, data, tmp_path / "native.log",
-        measures_path=tmp_path / "compact", siteconfig_path=tmp_path / "site.py", timeout=10,
+        measures_path=tmp_path / "compact", siteconfig_path=tmp_path / "site.py", timeout=10, pair_id="reference",
     )
     assert code == 0
+    assert runner.parse_engine_log_header(tmp_path / "native.log")[2] == "reference"
 
 
 def test_aca_rejects_a_caught_feather_exception_even_without_images(tmp_path: Path) -> None:
@@ -340,7 +341,7 @@ def test_rerun_does_not_reuse_passing_result(tmp_path: Path, monkeypatch: pytest
     (run / "comparison.json").write_text('{"passed": true}', encoding="utf-8")
 
     def fake_engine(script, engine, interpreter, work_dir, data_dir, log_path, **kwargs):
-        log_path.write_text(f"$ python script.py (engine={engine}, rc=0, elapsed=1.0s)\\n")
+        log_path.write_text(f"$ python script.py (engine={engine}, rc=0, elapsed=1.0s)\n")
         return 0, 1.0
 
     monkeypatch.setattr(runner, "_run_engine", fake_engine)
@@ -372,6 +373,7 @@ def test_interrupted_guide_preserves_partial_log_and_runs_next_engine(
         native_python=Path("native"), measures_path=tmp_path, allow_download=False, timeout=2,
     )
     assert not result["passed"] and (result["casa_rc"], result["native_rc"]) == (124, 0)
+    assert result["timing_source"] == "paired"
     log = (tmp_path / "work/example/casa.log").read_text()
     assert "last image" in log and "in progress" in log and "Timed out after 2s" in log
 
@@ -713,7 +715,7 @@ class HtmlReportTests(unittest.TestCase):
             self.assertIn('<meta name="color-scheme" content="light dark">', content)
             self.assertIn('<main id="main-content"', content)
             self.assertLess(content.index('id="overview"'), content.index('id="tutorial-sim_tut"'))
-            self.assertIn("4.00x faster", content)
+            self.assertNotIn("4.00x faster", content)
             self.assertIn("Minor-cycle tie tracked in", content)
             self.assertIn("issues/2595", content)
             self.assertNotIn("<script>alert(1)</script>", content)
@@ -741,6 +743,41 @@ class HtmlReportTests(unittest.TestCase):
             self.assertEqual(results[0]["casa_seconds"], 9.8)
             self.assertEqual(results[0]["native_seconds"], 4.375)
             self.assertTrue(results[0]["passed"])
+            self.assertEqual(results[0]["timing_source"], "unverified")
+
+
+def test_report_counts_only_matching_successful_live_pairs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import run_tutorial_parity as runner
+
+    first, second = "a" * 32, "b" * 32
+    registry = []
+    for tid, pair, elapsed, rc, passed in (
+        ("live", first, 2.5, 0, True),
+        ("archived", "reference", 1.0, 0, True),
+        ("different_run", second, 0.25, 0, True),
+        ("timed_out", first, 300.0, 124, True),
+        ("different_output", first, 0.5, 0, False),
+        ("untimed", first, 0.0, 0, True),
+    ):
+        run = tmp_path / tid
+        run.mkdir()
+        registry.append({"id": tid, "phase": "1.0", "script": "guide.py"})
+        (run / "casa.log").write_text(f"$ test (engine=casa, rc=0, elapsed=10s) pair={first}\n")
+        (run / "native.log").write_text(f"$ test (engine=native, rc={rc}, elapsed={elapsed}s) pair={pair}\n")
+        (run / "comparison.json").write_text(json.dumps({"passed": passed, "images": {"sky": {"passed": passed}}}))
+
+    monkeypatch.setattr(runner, "load_registry", lambda: registry)
+    monkeypatch.setattr(sys, "argv", ["runner", "--report-only", "--work-root", str(tmp_path)])
+    assert runner.main() == 0
+    results = {r["id"]: r for r in json.loads((tmp_path / "summary.json").read_text())}
+    assert results["archived"]["passed"] and results["archived"]["timing_source"] == "reference"
+    assert results["different_run"]["timing_source"] == "unverified"
+    assert not results["timed_out"]["passed"]
+    assert "10.00 | 1.00 | reference | PASS" in (tmp_path / "summary.md").read_text()
+    report = (tmp_path / "report.html").read_text()
+    assert "CASA 10.00s vs. casa-rs 2.50s" in report
+    assert "4.00x faster" in report and "x slower" not in report
+    assert "10.00x faster" not in report and "40.00x faster" not in report and "20.00x faster" not in report
 
 
 def test_3c129_optional_antenna_map_reported_separately_from_22_paired_plots(tmp_path: Path) -> None:
@@ -1096,7 +1133,7 @@ def test_casa_reference_root_reuses_oracle_read_only(tmp_path: Path, monkeypatch
 
     def fake_engine(script, engine, interpreter, work_dir, data_dir, log_path, **kwargs):
         engines_invoked.append(engine)
-        log_path.write_text(f"$ native script.py (engine={engine}, rc=0, elapsed=10.250s)\n", encoding="utf-8")
+        log_path.write_text(f"$ native script.py (engine={engine}, rc=0, elapsed=10.250s) pair={kwargs['pair_id']}\n")
         return 0, 10.25
 
     def fake_compare(cmd, **kwargs):
@@ -1108,53 +1145,42 @@ def test_casa_reference_root_reuses_oracle_read_only(tmp_path: Path, monkeypatch
     monkeypatch.setattr(runner, "_run_engine", fake_engine)
     monkeypatch.setattr(subprocess, "run", fake_compare)
 
-    # Overlapping work_root and casa_reference_root must fail closed.
-    with pytest.raises(ValueError, match="separate"):
-        runner.run_tutorial(
-            entry,
-            data_root=data_root,
-            work_root=ref_root,
-            casa_python=Path("casa"),
-            native_python=Path("native"),
-            measures_path=tmp_path,
-            allow_download=False,
-            timeout=60,
-            casa_reference_root=ref_root,
+    def reuse(work=work_root, guide=entry):
+        return runner.run_tutorial(
+            guide, data_root=data_root, work_root=work, casa_python=Path("casa"),
+            native_python=Path("native"), measures_path=tmp_path, allow_download=False,
+            timeout=60, casa_reference_root=ref_root,
         )
 
-    result = runner.run_tutorial(
-        entry,
-        data_root=data_root,
-        work_root=work_root,
-        casa_python=Path("casa"),
-        native_python=Path("native"),
-        measures_path=tmp_path,
-        allow_download=False,
-        timeout=60,
-        casa_reference_root=ref_root,
-    )
+    with pytest.raises(ValueError, match="separate"):
+        reuse(work=ref_root)
+
+    result = reuse()
     assert engines_invoked == ["native"]
     assert result["passed"]
     assert result["casa_seconds"] == 42.5
     assert result["native_seconds"] == 10.25
+    assert result["timing_source"] == "reference"
+    assert (work_root / "demo_guide/casa.log").read_bytes() == (ref_root / "demo_guide/casa.log").read_bytes()
     assert marker.read_text(encoding="utf-8") == "do-not-overwrite"
     assert not (work_root / "demo_guide" / "casa").exists()
     assert len(compare_invocations) == 1
     casa_dir_idx = compare_invocations[0].index("--casa-dir") + 1
     assert Path(compare_invocations[0][casa_dir_idx]) == ref_casa.resolve()
 
-    # Missing oracle directory must fail closed.
-    missing = runner.run_tutorial(
-        {**entry, "id": "missing_guide"},
-        data_root=data_root,
-        work_root=work_root,
-        casa_python=Path("casa"),
-        native_python=Path("native"),
-        measures_path=tmp_path,
-        allow_download=False,
-        timeout=60,
-        casa_reference_root=ref_root,
-    )
+    archive_log = ref_root / "demo_guide/casa.log"
+    archive_log.unlink()
+    untimed = reuse()
+    assert untimed["passed"] and untimed["casa_seconds"] == 0
+    assert untimed["timing_source"] == "reference"
+
+    # Text from an old subprocess cannot stand in for the missing runner header.
+    archive_log.write_text("truncated\n(engine=casa, rc=0, elapsed=42.500s)\n")
+    invalid = reuse()
+    assert not invalid["passed"] and invalid["casa_rc"] == -1
+    assert len(compare_invocations) == 2
+
+    missing = reuse(guide={**entry, "id": "missing_guide"})
     assert not missing["passed"]
     assert "Missing verified CASA reference directory" in missing["comparison"]["error"]
 
