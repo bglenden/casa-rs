@@ -2836,6 +2836,23 @@ is then slightly wrong for a datum whose x and z offsets differ. casa-rs
 subtracts `dz` (`readantenna::geodesy::xyz_to_geodetic_old`); its longitude
 and, for WGS 84, its latitude are CASA's.
 
+## ITRF to WGS84 conversion loses the height at the poles
+
+- Status: CASA bug, casa-rs uses the axial component near the poles
+- Affected code: casacore `measures/Measures/MCPosition.cc` (`ITRF_WGS84`)
+
+In CASA 6.7.6.14, `me.measure(me.position("ITRF", "0m", "0m",
+"6357752.314245179m"), "WGS84")` reports 743.564816 m. On the polar axis,
+height is the distance from the centre minus the [WGS84 ellipsoid's](https://epsg.io/7030-ellipsoid)
+polar radius of 6,356,752.314245179 m, giving 1,000 m. Half a metre off
+the axis at `(0.5, 0, -6359587.314245179)` m, CASA is 4.45 mm too high.
+
+`MCPosition` divides the horizontal radius by the cosine of geodetic
+latitude, which tends to zero at both poles. When the axial component
+dominates, casa-rs divides the iteration's corrected axial coordinate by
+the sine of latitude instead. This recovers 1,000 m on the axis and
+agrees with SOFA to within a micrometre in the off-axis example.
+
 ## Ten ITRF observatories' tabulated positions disagree with themselves
 
 - Status: measures data defect; casa-rs reads the table as casacore does

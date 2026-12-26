@@ -428,6 +428,16 @@ fn north_pole() {
     );
 }
 
+#[test]
+fn itrf_height_near_the_polar_axis() {
+    // Half a metre off the axis still exercises a nonzero horizontal component.
+    let xyz = [0.5, 0.0, -6_359_587.314_245_179];
+    let (_, _, expected) = sofars::coords::gc2gd(1, xyz).unwrap();
+    let position = MPosition::new_itrf(xyz[0], xyz[1], xyz[2]);
+    let height = position.convert_to(PositionRef::WGS84).unwrap().values()[2];
+    assert!(close(height, expected, 1e-6), "{height} m vs {expected} m");
+}
+
 // ==========================================================================
 // Record serialization
 // ==========================================================================

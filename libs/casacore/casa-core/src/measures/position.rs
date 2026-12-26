@@ -322,7 +322,13 @@ fn casacore_itrf_to_wgs84([x, y, z]: [f64; 3]) -> Result<[f64; 3], MeasureError>
             (axial / planar_radius).atan()
         };
         if (latitude - previous).abs() <= 1.0e-10 {
-            let height = planar_radius / latitude.cos() - normal_radius;
+            // Both ratios give the normal radius plus height. Near the poles,
+            // use the axial component to avoid dividing by a vanishing cosine.
+            let height = if z.abs() > planar_radius {
+                axial / latitude.sin()
+            } else {
+                planar_radius / latitude.cos()
+            } - normal_radius;
             return Ok([longitude, latitude, height]);
         }
     }
