@@ -2,14 +2,14 @@
 """The installed flag summary counts acquired cells in both observation formats."""
 
 import hashlib
+from ast import literal_eval
+from contextlib import closing
 
 import numpy as np
 import pytest
-
+from _ms_fixtures import FIXTURES, TRIAL, opened, read_columns, trial_store
 from casars import tasks
-from casars.tools import table
-from _ms_fixtures import FIXTURES, TRIAL, trial_store
-
+from casars.tools import ms, table
 
 
 def digests(root):
@@ -124,6 +124,87 @@ def test_flagdata_summary_intersects_field_scan_and_whole_window(
             tasks.run("flagdata", vis=str(source), mode="manual", savepars=True, flagbackup=False)
         assert refusal.value.completion.parameter == "savepars"
         assert digests(source) == before
+
+
+@pytest.fixture
+def list_stores(tmp_path):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    with opened(source, writable=True) as main:
+        times = main.getcol("TIME")
+        assert main.putcol("FLAG", np.zeros((4, 8, times.size), dtype=bool))
+        assert main.putcol("FLAG_ROW", np.zeros(times.size, dtype=bool))
+    store = tmp_path / "commands.ps.zarr"
+    tasks.msconvert(vis=source, outputvis=store, outformat="msv4")
+    return source, store, times
+
+
+QUACK = "mode='quack' quackinterval=1.0 quackincrement=True"
+
+
+@pytest.mark.parametrize("first", [False, True])
+def test_flagdata_list_allows_only_a_leading_incremental_quack(list_stores, first):
+    native, store, times = list_stores
+    commands = ["mode='manual' spw='0:3'", QUACK, "mode='summary'"]
+    expected = np.zeros((4, 8, times.size), dtype=bool)
+    expected[:, 3, :] = True
+    if first:
+        commands.insert(0, QUACK)
+        # Integrations are 10 seconds apart. Only the first one should be flagged.
+        expected[:, :, times == times.min()] = True
+    for path in (native, store):
+        summary = tasks.flagdata(vis=path, mode="list", inpfile=commands, flagbackup=False)
+        assert summary["name"] == f"Summary_{len(commands) - 1}"
+        assert summary["flagged"] == expected.sum()
+        with closing(ms()) as reader:
+            assert reader.open(str(path))
+            np.testing.assert_array_equal(reader.getdata(["flag"])["flag"], expected)
+    rows = read_columns(native, ["FLAG_ROW"])
+    np.testing.assert_array_equal(rows["FLAG_ROW"], expected.all(axis=(0, 1)))
+
+
+def test_flagdata_list_preview_with_no_runnable_agent(list_stores):
+    native, store, _ = list_stores
+    # Neither store has CORRECTED_DATA. CASA skips the clip agent, then
+    # reports the missing nreport key instead of returning an empty summary.
+    for path in (native, store):
+        before = digests(path)
+        with pytest.raises(KeyError) as missing:
+            tasks.flagdata(
+                vis=path,
+                mode="list",
+                inpfile=["mode='clip' datacolumn='CORRECTED'"],
+                action="calculate",
+                flagbackup=False,
+            )
+        assert missing.value.args == ("nreport",)
+        assert digests(path) == before
+
+
+def test_flagdata_list_thresholds_keep_original_command_index(list_stores, tmp_path, monkeypatch):
+    native, store, _ = list_stores
+    commands = [
+        "mode='summary'",
+        QUACK,
+        "mode='rflag' winsize=3 timedev=[] freqdev='freq_named.txt'",
+    ]
+    for path in (native, store):
+        work = tmp_path / path.suffix[1:]
+        work.mkdir()
+        monkeypatch.chdir(work)
+        report = tasks.flagdata(vis=path, mode="list", inpfile=commands, action="calculate")
+        assert report["name"] == "Summary_0" and report["flagged"] == 0
+        # CASA 6.7.6.14 on ms_trial.ms with cleared flags. The skipped quack
+        # leaves RFlag at index 2, including in the default time file name.
+        for file, axis, threshold in (
+            ("rflag_output_thresholds_timedev2.txt", "timedev", 0.041315926277124895),
+            ("freq_named.txt", "freqdev", 0.014708785269804858),
+        ):
+            record = literal_eval((work / file).read_text())
+            assert record["name"] == "Rflag_2"
+            np.testing.assert_allclose(record[axis], [[0, 0, threshold]], rtol=1e-6)
+        with closing(ms()) as reader:
+            assert reader.open(str(path))
+            assert not reader.getdata(["flag"])["flag"].any()
 
 
 def test_flagdata_msv4_mutating_modes_list_and_calculate(tmp_path, monkeypatch):
