@@ -229,14 +229,14 @@ pub fn execute_deconvolve(
             tracing::warn!("failed to write deconvolve run summary: {write_err}");
         }
     }
-    result
+    result.map(|outcome| outcome(summary))
 }
 
-fn run_inner(
-    request: &mut DeconvolveRequest,
+fn run_inner<'a>(
+    request: &'a mut DeconvolveRequest,
     context: &RunContext,
     summary: &mut RunSummary,
-) -> Result<DeconvolveOutcome, DeconvolveError> {
+) -> Result<impl FnOnce(RunSummary) -> DeconvolveOutcome + use<'a>, DeconvolveError> {
     let cancel = context.cancel.clone();
     let inspected = inspect_images(&request.imaging)?;
     configure_imaging_from_disk(&mut request.imaging, &inspected);
@@ -339,15 +339,10 @@ fn run_inner(
 
     summary.minor_cycles = usize::from(!minor_phase.minor_cycles.is_empty());
     summary.minor_iterations = minor_phase.total_minor_iterations;
+    summary.stop = minor_phase.stop;
     summary.products = published_products.clone();
 
-    let mut summary_out = RunSummary::begin(
-        summary.request.clone(),
-        summary.capacity_bytes,
-        summary.backend,
-    );
-    std::mem::swap(&mut summary_out, summary);
-    Ok(DeconvolveOutcome {
+    Ok(move |summary| DeconvolveOutcome {
         problem,
         minor_cycles: minor_phase.minor_cycles,
         plane_rows: minor_phase.plane_rows,
@@ -365,7 +360,7 @@ fn run_inner(
         min_psf_fraction: request.imaging.minpsffraction as f32,
         fullsummary: request.fullsummary,
         published_products,
-        summary: summary_out,
+        summary,
     })
 }
 

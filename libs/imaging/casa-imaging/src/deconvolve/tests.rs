@@ -235,14 +235,27 @@ fn niter_zero_and_hogbom_produce_expected_products() {
         "gain": 0.2,
     })))
     .unwrap();
-    let out1 = execute_deconvolve(req1, test_context()).unwrap();
+    let path = dir.path().join("clean.summary.json");
+    let mut context = test_context();
+    context.summary = Some(crate::SummaryTarget {
+        path: path.clone(),
+        request: json!({"imagename": p1, "niter": 25}),
+    });
+    let out1 = execute_deconvolve(req1, context).unwrap();
     assert!(!out1.zero_iterations_stop);
     assert_eq!(out1.total_minor_iterations, 25);
     assert!(out1.minor_cycles[0].final_peak_flux < out1.minor_cycles[0].initial_peak_flux);
-    assert!(dir.path().join("clean.model").exists());
-    assert!(dir.path().join("clean.image").exists());
-    assert!(dir.path().join("clean.residual").exists());
-    assert!(dir.path().join("clean.mask").exists());
+    let products = ["residual", "model", "image", "mask"].map(|ext| p1.with_extension(ext));
+    for product in &products {
+        assert!(product.exists(), "missing {}", product.display());
+    }
+    let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["status"], "completed");
+    assert_eq!(saved["minor_cycles"], 1);
+    assert_eq!(saved["minor_iterations"], 25);
+    assert_eq!(saved["stop"]["stopcode"], 1);
+    assert_eq!(saved["phases"][1]["name"], "minor cycle");
+    assert_eq!(saved["products"], json!(products));
 }
 
 #[test]
