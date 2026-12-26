@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use casa_core::measures::MjdHighPrec;
 use casa_numerics::continuum::{RowWeights, fit_polynomial_row};
-use casa_observation::{Catalogue, FieldId, Observation, Roles, ScanId};
+use casa_observation::{Catalogue, Observation, Roles};
 use ndarray::{Array2, Array3};
 use num_complex::Complex32;
 
@@ -14,10 +14,8 @@ use casa_ms::observation_io::creation::{lockstep, pointing_plan};
 use casa_ms::observation_io::selection::ObservationSelection;
 use casa_ms::observation_io::{Msv4Codec, Msv4ProcessingSetWriter, Msv4StorageOptions};
 
-use super::super::{MsTransformError, TimeAverageOptions, TimeUvwAverage};
-use super::process::{
-    ActiveBinMeta, ContinuumPartitionSpec, PartitionPlan, TimeSchedule, bin_exceeded, sample_kept,
-};
+use super::super::{MsTransformError, TimeUvwAverage};
+use super::process::{ContinuumPartitionSpec, PartitionPlan, TimeSchedule, sample_kept};
 use super::write::{TransformedTimeChunk, map_obs_err, write_chunk};
 use crate::convert::resolved_xradio_chunks;
 
@@ -151,7 +149,6 @@ pub(super) fn write_partition(
             chunk_times,
         )?,
         TimeSchedule::Averaged {
-            options: ta,
             bin_map,
             expected_baselines,
         } => stream_averaged_batches(
@@ -164,7 +161,6 @@ pub(super) fn write_partition(
             keep_flags,
             hanning,
             collapse_scalar_weights,
-            *ta,
             bin_map,
             expected_baselines,
             batch_bytes,
@@ -381,18 +377,11 @@ fn stream_direct_batches(
 }
 
 struct ActiveSampleBin {
-    first_in_t: usize,
     last_in_t: usize,
     out_slot: usize,
-    bin_start_time_s: f64,
     first_time_s: f64,
-    last_time_s: f64,
-    first_field: FieldId,
-    first_scan: ScanId,
-    first_uvw: [f64; 3],
     uvw_avg: TimeUvwAverage,
     uvw_weight_sum: f64,
-    uvw_has_unflagged: bool,
     uvw_count: usize,
     exposure: f64,
     centroid_offset_s: f64,
@@ -429,7 +418,6 @@ fn stream_averaged_batches(
     keep_flags: bool,
     hanning: bool,
     collapse_scalar_weights: bool,
-    ta: TimeAverageOptions,
     bin_map: &BTreeMap<(usize, usize), (usize, usize)>,
     expected_baselines: &[usize],
     batch_bytes: usize,
@@ -446,13 +434,6 @@ fn stream_averaged_batches(
     let mut next_flush_slot = 0usize;
     let mut written_samples = 0usize;
     let mut in_t_cursor = 0usize;
-
-    let max_time = 0.999 * ta.interval_seconds;
-    let max_uvw_sq = if ta.max_uvw_distance > 0.0 {
-        ta.max_uvw_distance.powi(2)
-    } else {
-        f64::INFINITY
-    };
 
     lockstep::read(
         obs,
@@ -495,48 +476,17 @@ fn stream_averaged_batches(
                         continue;
                     }
                     let uvw_s = [in_uvw[[s, 0]], in_uvw[[s, 1]], in_uvw[[s, 2]]];
-                    let starts_new = match &active[ob] {
-                        None => true,
-                        Some(prev) => bin_exceeded(
-                            ActiveBinMeta {
-                                bl_out: ob,
-                                first_in_t: prev.first_in_t,
-                                last_in_t: prev.last_in_t,
-                                bin_start_time_s: prev.bin_start_time_s,
-                                first_time_s: prev.first_time_s,
-                                last_time_s: prev.last_time_s,
-                                first_field: prev.first_field,
-                                first_scan: prev.first_scan,
-                                first_uvw: prev.first_uvw,
-                                has_unflagged: prev.uvw_has_unflagged,
-                            },
-                            time_s,
-                            field,
-                            scan,
-                            uvw_s,
-                            max_time,
-                            max_uvw_sq,
-                            ta,
-                        ),
-                    };
-                    if starts_new {
-                        if let Some(prev) = active[ob].take() {
-                            commit_bin(prev, ob, plan, n_groups, hanning, &mut ready_slots);
-                        }
+                    // The planning pass recorded the last retained input
+                    // time per baseline. We commit at that time below,
+                    // even if the next retained sample follows a gap.
+                    let bin = active[ob].get_or_insert_with(|| {
                         let (out_slot, last_in_t) = bin_map[&(ob, in_t)];
-                        active[ob] = Some(ActiveSampleBin {
-                            first_in_t: in_t,
+                        ActiveSampleBin {
                             last_in_t,
                             out_slot,
-                            bin_start_time_s: time_s,
                             first_time_s: time_s,
-                            last_time_s: time_s,
-                            first_field: field,
-                            first_scan: scan,
-                            first_uvw: uvw_s,
                             uvw_avg: TimeUvwAverage::default(),
                             uvw_weight_sum: 0.0,
-                            uvw_has_unflagged: false,
                             uvw_count: 0,
                             exposure: 0.0,
                             centroid_offset_s: 0.0,
@@ -549,9 +499,8 @@ fn stream_averaged_batches(
                             flags: Array2::from_elem((n_corr, n_chan), true),
                             sum_weights: Array2::zeros((n_corr, n_chan)),
                             has_unflagged: Array2::from_elem((n_corr, n_chan), false),
-                        });
-                    }
-                    let bin = active[ob].as_mut().expect("active bin");
+                        }
+                    });
                     accumulate_bin_sample(
                         bin, b0, batches, plan, t, s, uvw_s, centroids, n_groups, n_chan, n_corr,
                     );
@@ -1075,7 +1024,6 @@ fn accumulate_bin_sample(
             bin.exposure = 0.0;
             bin.centroid_offset_s = 0.0;
             bin.uvw_weight_sum = 0.0;
-            bin.uvw_has_unflagged = true;
             bin.uvw_count = 0;
             bin.first_time_s = time_s;
         }
@@ -1083,6 +1031,5 @@ fn accumulate_bin_sample(
         bin.uvw_weight_sum += eff_w;
         bin.exposure += exposure_here;
         bin.centroid_offset_s += (centroid_here - bin.first_time_s) * eff_w;
-        bin.last_time_s = time_s;
     }
 }
