@@ -40,6 +40,7 @@ from compare_helpers import (  # noqa: E402
     discover_ms_relpaths,
     inspect_native_only_image,
     read_casa_image,
+    product_report,
     task_errors,
 )
 from compare_tranche3 import (  # noqa: E402
@@ -242,13 +243,11 @@ def compare_alma_first_look_image_analysis(
         imhead_checks[key] = check
         all_passed &= bool(check["passed"])
 
-    # Compare moment images
-    images: dict[str, Any] = {}
-    for name in ("twhya_n2hp.mom0", "twhya_n2hp.mom1"):
-        if (casa_dir / name).is_dir() or (native_dir / name).is_dir():
-            res = tc.compare_product(native_dir / name, casa_dir / name, name, reader, casatools, np)
-            images[name] = res
-            all_passed &= bool(res["passed"])
+    images = {
+        name: product_report(tc.compare_product, native_dir / name, casa_dir / name, name, reader, casatools, np)
+        for name in ("twhya_n2hp.mom0", "twhya_n2hp.mom1")
+    }
+    all_passed &= all(image["passed"] for image in images.values())
 
     # Compare exported FITS via casatools.image pixels/masks/units plus primary FITS header cards
     fits_checks: dict[str, Any] = {}
