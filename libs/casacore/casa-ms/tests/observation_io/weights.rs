@@ -47,7 +47,7 @@ fn sigma_beside(weight: f32, product: usize) -> f32 {
 /// Rewrite every MAIN row's weights and sigmas of the MSv2 at `path`
 /// (`channels` per row when spectral, else one), then remove row 7 so its
 /// cell is padding.
-fn rewrite_weights(path: &std::path::Path, spectral: bool) {
+pub(super) fn rewrite_weights(path: &std::path::Path, spectral: bool) {
     let mut ms = casa_ms::MeasurementSet::open(path).expect("ms");
     let channels = if spectral { 8 } else { 1 };
     let (weights, sigmas) = if spectral {
