@@ -19,6 +19,24 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 NRMS_LIMIT = 1e-3
 
 
+def _compare_summary_fields(
+    native: dict[str, Any], casa: dict[str, Any], keys: tuple[str, ...], *, atol: float
+) -> list[str]:
+    """Require the selected task outputs before comparing their nested values."""
+    differences = []
+    for key in keys:
+        missing = [
+            engine for engine, summary in (("CASA", casa), ("native", native))
+            if summary.get(key) in (None, {}, [])
+        ]
+        if missing:
+            differences.append(f"{key}: missing or empty in {', '.join(missing)}")
+            continue
+        errors = _compare_dict_numbers(native[key], casa[key], rtol=1e-3, atol=atol)
+        differences.extend(f"{key}.{error}" for error in errors)
+    return differences
+
+
 def _load_tclean_compare() -> Any:
     import importlib.util
 
@@ -167,19 +185,8 @@ def compare_alma_3c286_band6_polarization(
 
     casa_summary = _read_json(casa_dir / "summary.json")
     native_summary = _read_json(native_dir / "summary.json")
-    imstat_diffs = _compare_dict_numbers(
-        native_summary.get("imstat"),
-        casa_summary.get("imstat"),
-        rtol=1e-3,
-        atol=1e-5,
-    )
-    imfit_diffs = _compare_dict_numbers(
-        native_summary.get("imfit"),
-        casa_summary.get("imfit"),
-        rtol=1e-3,
-        atol=1e-7,
-    )
-    summary_diffs = imstat_diffs + imfit_diffs
+    summary_diffs = _compare_summary_fields(native_summary, casa_summary, ("imstat",), atol=1e-5)
+    summary_diffs += _compare_summary_fields(native_summary, casa_summary, ("imfit",), atol=1e-7)
     all_passed &= not summary_diffs
 
     pngs = _compare_plots(casa_dir, native_dir, plots_dir=plots_dir, rel_root=rel_root)
@@ -239,12 +246,7 @@ def compare_vla_sgra_source_subtraction(
 
     casa_summary = _read_json(casa_dir / "summary.json")
     native_summary = _read_json(native_dir / "summary.json")
-    imfit_diffs = _compare_dict_numbers(
-        native_summary.get("imfit_sgra"),
-        casa_summary.get("imfit_sgra"),
-        rtol=1e-3,
-        atol=1e-7,
-    )
+    imfit_diffs = _compare_summary_fields(native_summary, casa_summary, ("imfit_sgra",), atol=1e-7)
     all_passed &= not imfit_diffs
 
     pngs = _compare_plots(casa_dir, native_dir, plots_dir=plots_dir, rel_root=rel_root)
@@ -299,17 +301,8 @@ def compare_vla_g55_imaging(
 
     casa_summary = _read_json(casa_dir / "summary.json")
     native_summary = _read_json(native_dir / "summary.json")
-    summary_diffs = _compare_dict_numbers(
-        {
-            "imstat_tb": native_summary.get("imstat_tb"),
-            "imstat_pbcorr": native_summary.get("imstat_pbcorr"),
-        },
-        {
-            "imstat_tb": casa_summary.get("imstat_tb"),
-            "imstat_pbcorr": casa_summary.get("imstat_pbcorr"),
-        },
-        rtol=1e-3,
-        atol=1e-5,
+    summary_diffs = _compare_summary_fields(
+        native_summary, casa_summary, ("imstat_tb", "imstat_pbcorr"), atol=1e-5
     )
     all_passed &= not summary_diffs
 
@@ -380,16 +373,10 @@ def compare_alma_antennae_band7_imaging(
 
     casa_summary = _read_json(casa_dir / "summary.json")
     native_summary = _read_json(native_dir / "summary.json")
-    summary_diffs = _compare_dict_numbers(
-        {
-            k: native_summary.get(k)
-            for k in ("imstat_north_cont", "imstat_south_cont", "imstat_north_mom0", "imstat_south_mom0")
-        },
-        {
-            k: casa_summary.get(k)
-            for k in ("imstat_north_cont", "imstat_south_cont", "imstat_north_mom0", "imstat_south_mom0")
-        },
-        rtol=1e-3,
+    summary_diffs = _compare_summary_fields(
+        native_summary,
+        casa_summary,
+        ("imstat_north_cont", "imstat_south_cont", "imstat_north_mom0", "imstat_south_mom0"),
         atol=1e-5,
     )
     all_passed &= not summary_diffs
@@ -475,11 +462,8 @@ def compare_alma_iras16293_band9_imaging(
 
     casa_summary = _read_json(casa_dir / "summary.json")
     native_summary = _read_json(native_dir / "summary.json")
-    summary_diffs = _compare_dict_numbers(
-        {k: native_summary.get(k) for k in ("imstat_cont_subim", "imstat_h13cn_mom0")},
-        {k: casa_summary.get(k) for k in ("imstat_cont_subim", "imstat_h13cn_mom0")},
-        rtol=1e-3,
-        atol=1e-5,
+    summary_diffs = _compare_summary_fields(
+        native_summary, casa_summary, ("imstat_cont_subim", "imstat_h13cn_mom0"), atol=1e-5
     )
     all_passed &= not summary_diffs
 
@@ -569,12 +553,7 @@ def compare_vla_irc10216_spectral_line(
         "imstat_mom0",
         "specfit_results",
     )
-    summary_diffs = _compare_dict_numbers(
-        {k: native_summary.get(k) for k in summary_keys},
-        {k: casa_summary.get(k) for k in summary_keys},
-        rtol=1e-3,
-        atol=1e-5,
-    )
+    summary_diffs = _compare_summary_fields(native_summary, casa_summary, summary_keys, atol=1e-5)
     all_passed &= not summary_diffs
 
     return {
