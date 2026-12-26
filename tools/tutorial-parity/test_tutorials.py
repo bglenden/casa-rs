@@ -79,6 +79,58 @@ def test_aca_rejects_a_caught_feather_exception_even_without_images(tmp_path: Pa
     assert classify_result({"passed": True, "comparison": {"task_errors": errors}})[0] == "FAIL"
 
 
+def test_simulation_requires_products_per_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    import compare_products as products
+
+    monkeypatch.setitem(sys.modules, "casatools", SimpleNamespace(version_string=lambda: "fixture"))
+    monkeypatch.setattr(products, "compare_deterministic_ms", lambda *args: {"passed": True})
+    monkeypatch.setattr(products, "compare_sim_deterministic_image", lambda *args: {"passed": True})
+    casa, native = tmp_path / "casa", tmp_path / "native"
+
+    def image(root: Path, name: str) -> None:
+        path = root / name
+        path.mkdir(parents=True)
+        (path / "table.dat").touch()
+        (path / "table.info").write_text("Type = Image")
+
+    def compare() -> dict:
+        return products._compare_sim_suite(
+            casa, native, projects=[("first", False), ("second", False)], extra_image_prefixes=["large"],
+        )
+
+    for root in (casa, native):
+        image(root, "first/sky.image")
+        (root / "first/sky.ms").mkdir()
+    missing = compare()
+    assert not missing["passed"]
+    assert "second measurement sets" in missing["error"]
+    assert "large images" in missing["error"]
+    assert missing["images"]["first/sky.image"]["passed"]
+
+    image(casa, "large.psf")
+    image(native, "large.psf")
+    (casa / "large.workdirectory").mkdir()
+    image(casa, "second/sky.diff")  # An optional one-sided diagnostic is not an image comparison.
+    for root in (casa, native):
+        (root / "second/sky.ms").mkdir(parents=True)
+    assert "second images" in compare()["error"]
+    for root in (casa, native):
+        image(root, "second/sky.image")
+    assert compare()["passed"]
+
+    image(casa, "large.pb")
+    missing = compare()
+    assert not missing["passed"]
+    assert missing["images"]["large.pb"] == {"casa_exists": True, "native_exists": False, "passed": False}
+    image(native, "large.pb")
+    for root in (casa, native):
+        (root / "second/sky.ms").rmdir()
+    missing = compare()
+    assert not missing["passed"] and "second measurement sets" in missing["error"]
+
+
 def test_native_only_feather_image_has_no_comparison(tmp_path: Path) -> None:
     from unittest.mock import Mock
 
