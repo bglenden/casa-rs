@@ -871,16 +871,16 @@ def compare_imhead_summary(
     spectral_tolerance_hz: float = 10.0,
 ) -> dict[str, Any]:
     """Compare imhead(mode='summary') dictionaries: shape, unit, masks, restoring beam, and axes."""
-    shape_ok = list(casa_head.get("shape", [])) == list(native_head.get("shape", []))
-    unit_ok = casa_head.get("unit") == native_head.get("unit")
+    shape = list(casa_head.get("shape", []))
+    shape_ok = bool(shape) and shape == list(native_head.get("shape", []))
+    unit_ok = isinstance(casa_head.get("unit"), str) and casa_head["unit"] == native_head.get("unit")
     diffs: dict[str, Any] = {}
-
-    if "defaultmask" in casa_head or "defaultmask" in native_head:
-        if casa_head.get("defaultmask") != native_head.get("defaultmask"):
-            diffs["defaultmask"] = {"casa": casa_head.get("defaultmask"), "native": native_head.get("defaultmask")}
-    if "masks" in casa_head or "masks" in native_head:
-        if list(casa_head.get("masks", [])) != list(native_head.get("masks", [])):
-            diffs["masks"] = {"casa": list(casa_head.get("masks", [])), "native": list(native_head.get("masks", []))}
+    if casa_head.get("defaultmask") != native_head.get("defaultmask"):
+        diffs["defaultmask"] = {"casa": casa_head.get("defaultmask"), "native": native_head.get("defaultmask")}
+    for key in ("masks", "axisnames", "axisunits"):
+        cv, nv = list(casa_head.get(key, [])), list(native_head.get(key, []))
+        if cv != nv:
+            diffs[key] = {"casa": cv, "native": nv}
 
     c_beam = casa_head.get("restoringbeam")
     n_beam = native_head.get("restoringbeam")
@@ -895,11 +895,6 @@ def compare_imhead_summary(
                     diffs[f"restoringbeam.{field}"] = {"casa": cv, "native": nv}
             elif cv != nv:
                 diffs[f"restoringbeam.{field}"] = {"casa": cv, "native": nv}
-
-    for key in ("axisnames", "axisunits"):
-        if key in casa_head or key in native_head:
-            if list(casa_head.get(key, [])) != list(native_head.get(key, [])):
-                diffs[key] = {"casa": list(casa_head.get(key, [])), "native": list(native_head.get(key, []))}
 
     axisunits = list(casa_head.get("axisunits", []))
     for key in ("refpix", "refval", "incr"):
@@ -937,22 +932,21 @@ def compare_imstat_summary(
     import numpy as np
 
     diffs: dict[str, Any] = {}
-    ok = True
-    for field in fields:
-        if field in casa_stat and field in native_stat:
-            cv = float(np.asarray(casa_stat[field]).ravel()[0])
-            nv = float(np.asarray(native_stat[field]).ravel()[0])
-            if not np.isclose(nv, cv, rtol=rtol, atol=atol):
-                diffs[field] = {"casa": cv, "native": nv}
-                ok = False
-    for field in position_fields:
-        if field in casa_stat and field in native_stat:
-            c_pos = [int(v) for v in np.asarray(casa_stat[field]).ravel().tolist()]
-            n_pos = [int(v) for v in np.asarray(native_stat[field]).ravel().tolist()]
-            if c_pos != n_pos:
-                diffs[field] = {"casa": c_pos, "native": n_pos}
-                ok = False
-    return {"passed": ok, "diffs": diffs}
+    for field in (*fields, *position_fields):
+        if field not in casa_stat and field not in native_stat:
+            continue
+        cv, nv = (np.asarray(stat.get(field, [])).ravel() for stat in (casa_stat, native_stat))
+        if not cv.size or not nv.size:
+            diffs[field] = "missing or empty statistic"
+        elif not all(v.dtype.kind in "iuf" and np.isfinite(v).all() for v in (cv, nv)):
+            diffs[field] = "non-numeric or non-finite statistic"
+        elif cv.shape != nv.shape or not (
+            np.array_equal(cv, nv) if field in position_fields else np.allclose(nv, cv, rtol=rtol, atol=atol)
+        ):
+            diffs[field] = {"casa": cv.tolist(), "native": nv.tolist()}
+    if not any(field in casa_stat for field in fields):
+        diffs["summary"] = "no reference statistics"
+    return {"passed": not diffs, "diffs": diffs}
 
 
 def _parse_fits_card_value(raw: str) -> Any:
@@ -962,7 +956,9 @@ def _parse_fits_card_value(raw: str) -> Any:
     if raw.startswith("'"):
         end = raw.find("'", 1)
         return raw[1:end].strip() if end >= 0 else raw.strip("' ")
-    token = raw.split()[0]
+    token = raw.partition("/")[0].strip()
+    if not token:
+        return None
     if token in {"T", "F"}:
         return token == "T"
     try:
@@ -981,11 +977,11 @@ def read_fits_primary_header(path: Path) -> dict[str, Any]:
                 raise ValueError(f"{path} ended before FITS END card")
             for offset in range(0, 2880, 80):
                 card = block[offset : offset + 80].decode("ascii", "replace")
-                if card.startswith("END"):
-                    return header
                 key = card[:8].strip()
+                if key == "END":
+                    return header
                 if key and key not in {"COMMENT", "HISTORY"} and card[8:10] == "= ":
-                    header[key] = _parse_fits_card_value(card[10:].split("/", 1)[0])
+                    header[key] = _parse_fits_card_value(card[10:])
 
 
 def compare_fits_headers(
@@ -1002,7 +998,7 @@ def compare_fits_headers(
     for key in fields:
         cv = c_header.get(key)
         nv = n_header.get(key)
-        matched = cv == nv
+        matched = cv is not None and cv == nv
         details[key] = {"casa": cv, "native": nv, "matched": matched}
         all_matched &= matched
     return {"passed": all_matched, "headers": details}

@@ -1067,9 +1067,7 @@ def test_migrated_ppdisk_coordinate_and_utc_helpers() -> None:
         compare_utc_seconds(times - 35.0, times, utc, utc)
 
 
-def test_migrated_first_look_imhead_imstat_and_fits_header_helpers(tmp_path: Path) -> None:
-    import struct
-
+def test_first_look_imhead_requires_an_image_summary() -> None:
     casa_head = {
         "shape": [250, 250, 1, 1],
         "unit": "Jy/beam",
@@ -1087,6 +1085,8 @@ def test_migrated_first_look_imhead_imstat_and_fits_header_helpers(tmp_path: Pat
         "incr": [-4.848e-7, 4.848e-7, 1.0, 2.34445e8],
     }
     assert compare_imhead_summary(casa_head, dict(casa_head))["passed"]
+    assert not compare_imhead_summary({}, {})["passed"]
+    assert not compare_imhead_summary({"shape": [2]}, {"shape": [2]})["passed"]
     shifted_beam = {
         **casa_head,
         "restoringbeam": {**casa_head["restoringbeam"], "major": {"unit": "arcsec", "value": 0.61}},
@@ -1097,9 +1097,26 @@ def test_migrated_first_look_imhead_imstat_and_fits_header_helpers(tmp_path: Pat
     shifted_freq_too_far = {**casa_head, "refval": [2.8879, -0.6057, 1.0, 3.72637e11 + 50.0]}
     assert not compare_imhead_summary(casa_head, shifted_freq_too_far)["passed"]
 
+
+def test_first_look_imstat_checks_each_reported_value() -> None:
     stat = {"npts": [62500.0], "max": [0.619], "rms": [0.017], "flux": [2.0], "maxpos": [125, 126, 0, 0], "minpos": [1, 2, 0, 0]}
     assert compare_imstat_summary(stat, dict(stat))["passed"]
     assert not compare_imstat_summary(stat, {**stat, "maxpos": [124, 126, 0, 0]})["passed"]
+    assert not compare_imstat_summary({}, {})["passed"]
+    assert not compare_imstat_summary(stat, {})["passed"]
+    for key in ("flux", "minpos"):
+        incomplete = {k: v for k, v in stat.items() if k != key}
+        check = compare_imstat_summary(stat, incomplete)
+        assert not check["passed"] and key in check["diffs"]
+    assert not compare_imstat_summary({"rms": [1, 2]}, {"rms": [1, 3]})["passed"]
+    assert not compare_imstat_summary({"rms": []}, {"rms": []})["passed"]
+    assert not compare_imstat_summary({"rms": [1]}, {"rms": [1, 1]})["passed"]
+    assert not compare_imstat_summary({"rms": [1]}, {"rms": None})["passed"]
+    assert not compare_imstat_summary({"rms": [float("inf")]}, {"rms": [float("inf")]})["passed"]
+
+
+def test_first_look_fits_headers_preserve_units_and_require_selected_cards(tmp_path: Path) -> None:
+    import struct
 
     def write_fits(path: Path, *, bunit: str) -> None:
         cards = [
@@ -1108,7 +1125,8 @@ def test_migrated_first_look_imhead_imstat_and_fits_header_helpers(tmp_path: Pat
             "NAXIS   =                    2",
             "NAXIS1  =                    2",
             "NAXIS2  =                    2",
-            f"BUNIT   = '{bunit}'",
+            "ENDTIME = '12:00:00'",
+            f"BUNIT   = '{bunit}' / units",
             "CTYPE1  = 'RA---SIN'",
             "CTYPE2  = 'DEC--SIN'",
             "END",
@@ -1122,10 +1140,12 @@ def test_migrated_first_look_imhead_imstat_and_fits_header_helpers(tmp_path: Pat
     casa_fits, native_fits, wrong_fits = tmp_path / "c.fits", tmp_path / "n.fits", tmp_path / "bad.fits"
     write_fits(casa_fits, bunit="Jy/beam")
     write_fits(native_fits, bunit="Jy/beam")
-    write_fits(wrong_fits, bunit="K")
+    write_fits(wrong_fits, bunit="Jy/pixel")
+    assert read_fits_primary_header(casa_fits)["BUNIT"] == "Jy/beam"
     assert read_fits_primary_header(casa_fits)["CTYPE1"] == "RA---SIN"
     assert compare_fits_headers(casa_fits, native_fits)["passed"]
     assert not compare_fits_headers(casa_fits, wrong_fits)["passed"]
+    assert not compare_fits_headers(casa_fits, native_fits, fields=("CRVAL1",))["passed"]
 
 
 def test_casa_reference_root_reuses_oracle_read_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
