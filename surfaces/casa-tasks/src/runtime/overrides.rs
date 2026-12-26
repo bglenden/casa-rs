@@ -33,7 +33,7 @@ pub(crate) fn normalize_overrides(
             .catalog
             .concept(&binding.concept)
             .ok_or_else(|| ProfileError::Contract(format!("missing concept for {name}")))?;
-        if let Some(message) = crate::runtime::casa_type_diagnostics::original_union_refusal(
+        if let Some(message) = crate::runtime::casa_type_diagnostics::original_type_refusal(
             bundle.surface.id(),
             name,
             value,

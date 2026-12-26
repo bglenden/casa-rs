@@ -392,7 +392,7 @@ pub(crate) fn checked_value(
     binding: &SurfaceParameterBinding,
     value: &ParameterValue,
 ) -> Result<ParameterValue, String> {
-    if let Some(message) = crate::runtime::casa_type_diagnostics::original_union_refusal(
+    if let Some(message) = crate::runtime::casa_type_diagnostics::original_type_refusal(
         bundle.surface.id(),
         &binding.name,
         value,

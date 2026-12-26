@@ -157,6 +157,22 @@ def test_applycal_msv2_msv4_parity_modes(tmp_path, monkeypatch):
     assert not (_msv4_partition_dir("v4_flagonly.ps.zarr") / "VISIBILITY_CORRECTED").exists()
 
 
+def test_applycal_refuses_zero_dimensional_table_before_backup(tmp_path, monkeypatch):
+    vis = "ms_trial.ms"
+    prepare_store(tmp_path, monkeypatch, vis)
+    tasks.gencal(vis=vis, caltable="gain.cal", caltype="amp", parameter=[2.0])
+    before = snapshot_tree(vis)
+    with pytest.raises(AssertionError) as exc:
+        tasks.applycal(vis=vis, gaintable=np.array("gain.cal"))
+    assert str(exc.value) == "{'gaintable': ['must be of cPathVec type']}"
+    assert snapshot_tree(vis) == before
+    assert not Path(f"{vis}.flagversions").exists()
+
+    tasks.applycal(vis=vis, gaintable=np.array(["gain.cal"]), applymode="calonly", calwt=False)
+    with opened(vis) as table:
+        np.testing.assert_array_equal(table.getcol("CORRECTED_DATA"), table.getcol("DATA") / 4)
+
+
 @pytest.mark.parametrize(("spwmap", "divisors"), [
     ([1, 0], [64, 256]),
     ([[1, 0], [0, 0], "unused"], [64, 16]),
