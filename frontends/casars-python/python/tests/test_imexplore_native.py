@@ -105,8 +105,21 @@ def test_a_direction_plane_after_a_stokes_axis_finds_the_direction(fixtures: Pat
     assert "DATE-OBS" not in header
     # Drawn as an array is: its first axis across.
     drawn = imexplore._display_values(plane)
+    assert drawn.mask.shape == drawn.shape
+    assert not drawn.mask.any()
+    assert np.shares_memory(drawn, plane.values)
     assert drawn.shape == (5, 6)
     assert drawn[2, 3] == plane.values[3, 2]
+    drawn.mask[2, 3] = True
+    assert np.ma.is_masked(drawn[2, 3])
+
+
+def test_display_hides_invalid_pixels_after_transposing_the_plane(fixtures: Path) -> None:
+    # The quality mask accepts even pixels, all in the first of the two channels.
+    plane = imexplore.data(fixtures / "python_fixture.image", axis=1, index=0)
+    drawn = imexplore._display_values(plane)
+    np.testing.assert_array_equal(drawn[0], [0, 6, 12, 18])
+    np.testing.assert_array_equal(drawn.mask, [[False] * 4, [True] * 4])
 
 
 def test_a_plane_through_one_direction_axis_has_no_wcs(fixtures: Path) -> None:
