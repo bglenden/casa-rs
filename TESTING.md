@@ -321,6 +321,15 @@ python3 tools/tutorial-parity/run_tutorial_parity.py \
   --report-only --work-root "$work" --embed-images
 ```
 
+The runner times each engine subprocess with a monotonic clock. Input staging,
+comparison and report generation fall outside those times. The JSON and
+Markdown summaries distinguish matching live runs (`paired`), cached CASA
+outputs (`reference`) and older or unmatched logs (`unverified`). A zero in
+the JSON seconds fields means no positive time was recorded. The HTML report
+computes speedups and totals only for strict passes with positive timings
+and matching pair IDs in the two engine logs. Keep reference times for review
+and verify the host and inputs before using them in a release comparison.
+
 Original acceptance thresholds apply throughout: normalized RMS `<= 0.001` on
 deterministic arrays, relative peak error `<= 5e-5` on `.sumwt`, `0` discrete
 flag and image-mask differences, and separate statistical checks for stochastic

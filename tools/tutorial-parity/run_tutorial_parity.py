@@ -16,6 +16,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urljoin
@@ -25,7 +26,13 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
-from html_report import classify_result, collect_results_from_work_root, write_html_report  # noqa: E402
+from html_report import (  # noqa: E402
+    classify_result,
+    collect_results_from_work_root,
+    format_seconds,
+    parse_engine_log_header,
+    write_html_report,
+)
 
 REPO_ROOT = _THIS_DIR.parents[1]
 REGISTRY_PATH = _THIS_DIR / "registry.json"
@@ -266,6 +273,7 @@ def _run_engine(
     measures_path: Path,
     siteconfig_path: Path,
     timeout: int,
+    pair_id: str,
 ) -> tuple[int, float]:
     env = os.environ.copy()
     env["CASA_RS_TUTORIAL_ENGINE"] = engine
@@ -300,16 +308,11 @@ def _run_engine(
         )
     elapsed = time.monotonic() - started
     log_path.write_text(
-        f"$ {interpreter} {script} (engine={engine}, rc={completed.returncode}, elapsed={elapsed:.3f}s)\n"
+        f"$ {interpreter} {script} (engine={engine}, rc={completed.returncode}, elapsed={elapsed:.3f}s) pair={pair_id}\n"
         f"--- STDOUT ---\n{completed.stdout}\n--- STDERR ---\n{completed.stderr}\n",
         encoding="utf-8",
     )
     return completed.returncode, elapsed
-
-
-def _parse_log_rc(log_text: str) -> int:
-    match = re.search(r"rc=(-?\d+),\s*elapsed=([0-9.]+)s", log_text)
-    return int(match.group(1)) if match else 0
 
 
 def run_tutorial(
@@ -391,6 +394,7 @@ def _execute_pair(
     siteconfig = run_dir / "casasiteconfig.py"
     _write_casa_siteconfig(siteconfig, measures_path)
 
+    pair_id = uuid.uuid4().hex if casa_reference_dir is None else "reference"
     if casa_reference_dir is None:
         casa_rc, _ = _run_engine(
             script,
@@ -402,18 +406,17 @@ def _execute_pair(
             measures_path=measures_path,
             siteconfig_path=siteconfig,
             timeout=timeout,
+            pair_id=pair_id,
         )
+    elif casa_reference_log is not None and casa_reference_log.is_file():
+        shutil.copyfile(casa_reference_log, run_dir / "casa.log")
+        casa_rc, _, _ = parse_engine_log_header(run_dir / "casa.log")
     else:
-        if casa_reference_log is not None and casa_reference_log.is_file():
-            log_text = casa_reference_log.read_text(encoding="utf-8", errors="replace")
-            (run_dir / "casa.log").write_text(log_text, encoding="utf-8")
-            casa_rc = _parse_log_rc(log_text)
-        else:
-            (run_dir / "casa.log").write_text(
-                f"# Reused verified CASA reference {casa_reference_dir} (engine=casa, rc=0, elapsed=0.000s)\n",
-                encoding="utf-8",
-            )
-            casa_rc = 0
+        (run_dir / "casa.log").write_text(
+            f"# Reused verified CASA reference {casa_reference_dir} (engine=casa, rc=0, elapsed=unavailable)\n",
+            encoding="utf-8",
+        )
+        casa_rc = 0
     native_rc, _ = _run_engine(
         script,
         "native",
@@ -424,6 +427,7 @@ def _execute_pair(
         measures_path=measures_path,
         siteconfig_path=siteconfig,
         timeout=timeout,
+        pair_id=pair_id,
     )
 
     comp_path = run_dir / "comparison.json"
@@ -476,8 +480,8 @@ def write_summary(results: list[dict[str, Any]], report_dir: Path, *, embed_imag
         "",
         "Full interactive HTML report: [report.html](report.html)",
         "",
-        "| Tutorial | Phase | CASA (s) | casa-rs (s) | Status | Notes |",
-        "| --- | --- | ---: | ---: | --- | --- |",
+        "| Tutorial | Phase | CASA (s) | casa-rs (s) | Timing source | Status | Notes |",
+        "| --- | --- | ---: | ---: | --- | --- | --- |",
     ]
     for r in results:
         raw_status, _ = classify_result(r)
@@ -485,7 +489,8 @@ def write_summary(results: list[dict[str, Any]], report_dir: Path, *, embed_imag
         notes = r.get("comparison", {}).get("error") or "; ".join(r.get("known_dispositions") or []) or "-"
         notes = notes.replace("|", r"\|").replace("\n", " ")
         lines.append(
-            f"| `{r['id']}` | {r['phase']} | {r['casa_seconds']:.2f} | {r['native_seconds']:.2f} | {status} | {notes} |"
+            f"| `{r['id']}` | {r['phase']} | {format_seconds(r['casa_seconds'])} | {format_seconds(r['native_seconds'])} | "
+            f"{r.get('timing_source', 'unverified')} | {status} | {notes} |"
         )
 
     plot_sections: list[str] = []
@@ -627,7 +632,7 @@ def main() -> int:
         checkpoint.replace(report_dir / "summary.json")
         print(
             f"==> {tid}: {'PASS' if res['passed'] else 'FAIL'} "
-            f"(CASA {res['casa_seconds']:.2f}s, native {res['native_seconds']:.2f}s)",
+            f"(CASA {format_seconds(res['casa_seconds'], 's')}, native {format_seconds(res['native_seconds'], 's')}, {res['timing_source']})",
             flush=True,
         )
 
