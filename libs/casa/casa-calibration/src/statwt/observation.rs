@@ -22,10 +22,7 @@ use super::channels::Channels;
 use super::classic::Moments;
 use super::compute::GroupSamples;
 use super::grouping::Boundary;
-use super::{
-    Samples, StatWtChannelBin, StatWtOptions, StatWtSummary, StatWtTimeBin, add_summary,
-    estimate_variances,
-};
+use super::{Samples, StatWtOptions, StatWtSummary, add_summary, estimate_variances};
 use crate::solve::observation_selection::GainObservationSelection;
 
 struct SampleRecord {
@@ -51,7 +48,11 @@ pub fn estimate_statwt_msv4(
     preview: bool,
     flag_backup: bool,
 ) -> Result<StatWtSummary, ObservationError> {
-    validate_options(options)?;
+    options
+        .validate()
+        .map_err(|reason| ObservationError::InvalidRequest {
+            reason: reason.into(),
+        })?;
 
     let (selected_partitions, resolved, records, channels, batch_bytes) =
         collect_records_and_channels(path, selection, options)?;
@@ -154,29 +155,6 @@ pub fn estimate_statwt_msv4(
     })
 }
 
-fn validate_options(options: &StatWtOptions) -> Result<(), ObservationError> {
-    if options.minimum_samples < 2 {
-        return Err(ObservationError::InvalidRequest {
-            reason: "minsamp must be at least 2".into(),
-        });
-    }
-    if matches!(options.time_bin, StatWtTimeBin::Timestamps(0))
-        || matches!(options.time_bin, StatWtTimeBin::Seconds(v) if v <= 0.0 || !v.is_finite())
-    {
-        return Err(ObservationError::InvalidRequest {
-            reason: "statwt time bin must be positive".into(),
-        });
-    }
-    if matches!(options.channel_bin, StatWtChannelBin::Channels(0))
-        || matches!(options.channel_bin, StatWtChannelBin::Hertz(v) if v <= 0.0 || !v.is_finite())
-    {
-        return Err(ObservationError::InvalidRequest {
-            reason: "statwt channel bin must be positive".into(),
-        });
-    }
-    Ok(())
-}
-
 type CollectedStatWt = (
     Vec<PartitionId>,
     GainObservationSelection,
@@ -197,7 +175,7 @@ fn collect_records_and_channels(
             let resolved = GainObservationSelection::resolve_msv4_field_scan_spw(
                 &input,
                 selection,
-                "MSv4 statwt only supports field, scan, array, observation, and whole-window spw via field/scan/spw",
+                "MSv4 statwt only supports field, scan, and whole-window spw selection",
             )?;
             let catalogue = input.observation.catalogue();
             let read_group = if options.data_column.raw() {

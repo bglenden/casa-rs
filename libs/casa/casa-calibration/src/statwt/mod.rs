@@ -187,6 +187,25 @@ pub struct StatWtOptions {
     pub weight_range: Option<[f64; 2]>,
 }
 
+impl StatWtOptions {
+    fn validate(&self) -> Result<(), &'static str> {
+        if self.minimum_samples < 2 {
+            return Err("minsamp must be at least 2");
+        }
+        if matches!(self.time_bin, StatWtTimeBin::Timestamps(0))
+            || matches!(self.time_bin, StatWtTimeBin::Seconds(value) if value <= 0.0 || !value.is_finite())
+        {
+            return Err("statwt time bin must be positive");
+        }
+        if matches!(self.channel_bin, StatWtChannelBin::Channels(0))
+            || matches!(self.channel_bin, StatWtChannelBin::Hertz(value) if value <= 0.0 || !value.is_finite())
+        {
+            return Err("statwt channel bin must be positive");
+        }
+        Ok(())
+    }
+}
+
 /// Interpret CASA's optional inclusive `wtrange`.
 pub fn statwt_weight_range(bounds: &[f64]) -> MsResult<Option<[f64; 2]>> {
     match bounds {
@@ -271,24 +290,9 @@ fn validate_statwt_options(
             "MeasurementSet has zero selected rows".into(),
         ));
     }
-    if options.minimum_samples < 2 {
-        return Err(MsError::InvalidInput("minsamp must be at least 2".into()));
-    }
-    if matches!(options.time_bin, StatWtTimeBin::Timestamps(0))
-        || matches!(options.time_bin, StatWtTimeBin::Seconds(value) if value <= 0.0 || !value.is_finite())
-    {
-        return Err(MsError::InvalidInput(
-            "statwt time bin must be positive".into(),
-        ));
-    }
-    if matches!(options.channel_bin, StatWtChannelBin::Channels(0))
-        || matches!(options.channel_bin, StatWtChannelBin::Hertz(value) if value <= 0.0 || !value.is_finite())
-    {
-        return Err(MsError::InvalidInput(
-            "statwt channel bin must be positive".into(),
-        ));
-    }
-    Ok(())
+    options
+        .validate()
+        .map_err(|reason| MsError::InvalidInput(reason.into()))
 }
 
 /// Run [`estimate_statwt`] with read batches of at most `batch_bytes`
