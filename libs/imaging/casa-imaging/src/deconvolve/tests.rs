@@ -30,6 +30,16 @@ fn test_context() -> RunContext {
     }
 }
 
+fn summary_context(prefix: &Path, niter: usize) -> (RunContext, std::path::PathBuf) {
+    let path = prefix.with_extension("summary.json");
+    let mut context = test_context();
+    context.summary = Some(crate::SummaryTarget {
+        path: path.clone(),
+        request: json!({"imagename": prefix, "niter": niter}),
+    });
+    (context, path)
+}
+
 fn test_coordinates(channels: usize, stokes: Vec<StokesType>) -> CoordinateSystem {
     let mut coords = CoordinateSystem::new();
     coords.add_coordinate(DirectionCoordinate::new(
@@ -235,12 +245,7 @@ fn niter_zero_and_hogbom_produce_expected_products() {
         "gain": 0.2,
     })))
     .unwrap();
-    let path = dir.path().join("clean.summary.json");
-    let mut context = test_context();
-    context.summary = Some(crate::SummaryTarget {
-        path: path.clone(),
-        request: json!({"imagename": p1, "niter": 25}),
-    });
+    let (context, path) = summary_context(&p1, 25);
     let out1 = execute_deconvolve(req1, context).unwrap();
     assert!(!out1.zero_iterations_stop);
     assert_eq!(out1.total_minor_iterations, 25);
@@ -278,18 +283,59 @@ fn cancellation_after_staging_preserves_the_previous_clean() {
         std::fs::write(&marker, []).unwrap();
         marker
     });
+    let (context, path) = summary_context(&prefix, 2);
     CANCEL_AFTER_STAGING.set(true);
     assert!(matches!(
-        execute_deconvolve(request, test_context()),
+        execute_deconvolve(request, context),
         Err(DeconvolveError::Cancelled)
     ));
+    let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["status"], "cancelled");
+    assert_eq!(saved["minor_cycles"], 1);
+    assert_eq!(saved["minor_iterations"], 2);
+    assert_eq!(saved["stop"]["stopcode"], 1);
+    assert_eq!(saved["products"], json!([]));
     for marker in &markers {
         assert!(marker.exists(), "replaced {}", marker.display());
     }
     assert_eq!(
         std::fs::read_dir(dir.path()).unwrap().count(),
-        markers.len()
+        markers.len() + 1
     );
+}
+
+#[test]
+fn failed_publication_reports_only_the_members_already_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("clean");
+    write_gaussian_psf_and_residual(&prefix, 32, 32, 1, 1, &[(16, 16, 2.0)]);
+    let request = DeconvolveRequest::from_parameters(&params_with(json!({
+        "imagename": prefix, "niter": 2,
+    })))
+    .unwrap();
+    let (context, path) = summary_context(&prefix, 2);
+
+    // A plain file blocks the third member after the residual and model.
+    let image = prefix.with_extension("image");
+    std::fs::write(&image, b"keep").unwrap();
+    let residual = prefix.with_extension("residual");
+    let marker = residual.join("original");
+    std::fs::write(&marker, []).unwrap();
+    assert!(matches!(
+        execute_deconvolve(request, context),
+        Err(DeconvolveError::Products(_))
+    ));
+    let model = prefix.with_extension("model");
+    assert!(!marker.exists() && residual.is_dir() && model.is_dir());
+    assert_eq!(std::fs::read(image).unwrap(), b"keep");
+    assert!(!prefix.with_extension("mask").exists());
+
+    let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["status"], "failed");
+    assert_eq!(saved["minor_cycles"], 1);
+    assert_eq!(saved["minor_iterations"], 2);
+    assert_eq!(saved["stop"]["stopcode"], 1);
+    assert_eq!(saved["products"], json!([residual, model]));
 }
 
 #[test]
