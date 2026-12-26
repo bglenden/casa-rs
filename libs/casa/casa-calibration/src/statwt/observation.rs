@@ -297,7 +297,21 @@ fn collect_partition_records(
     let mut model_trav = if has_model {
         let mut mreq = req.clone();
         mreq.data_group = "model".to_owned();
-        Some(input.observation.bind_read(&mreq)?)
+        let model = input.observation.bind_read(&mreq)?;
+        // Local sample indices agree only for identical blocks of grid times.
+        // Field IDs can select different runs in each group of this partition.
+        let data_plan = &trav.estimate.partitions[0];
+        let model_plan = &model.estimate.partitions[0];
+        if !data_plan
+            .time_runs
+            .blocks(data_plan.times_per_batch)
+            .eq(model_plan.time_runs.blocks(model_plan.times_per_batch))
+        {
+            return Err(ObservationError::InvalidBatch {
+                reason: "statwt data and model batches cover different grid times".into(),
+            });
+        }
+        Some(model)
     } else {
         None
     };
