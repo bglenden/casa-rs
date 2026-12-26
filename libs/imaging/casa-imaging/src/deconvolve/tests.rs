@@ -846,3 +846,50 @@ fn hogbom_publishes_the_off_axis_point_source_and_its_remaining_flux() {
         }
     }
 }
+
+#[test]
+fn hogbom_restores_with_the_image_reference_pixel_and_fft_origin() {
+    for ([nx, ny], [rx, ry]) in [
+        ([32_usize, 32_usize], [17.25, 15.25]),
+        ([33, 32], [16.5, 16.0]),
+        ([32, 33], [16.0, 16.5]),
+        ([35, 37], [17.0, 18.0]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = dir.path().join("point");
+        // A source near the left edge also tests the circular wrap.
+        write_gaussian_psf_and_residual(&prefix, nx, ny, 1, 1, &[(2, 16, 2.0)]);
+        for ext in ["psf", "residual"] {
+            let mut image = PagedImage::<f32>::open(prefix.with_extension(ext)).unwrap();
+            image.set_reference_pixel(0, rx).unwrap();
+            image.set_reference_pixel(1, ry).unwrap();
+            image.save().unwrap();
+        }
+        let request = DeconvolveRequest::from_parameters(&params_with(json!({
+            "imagename": prefix, "deconvolver": "hogbom", "niter": 25, "gain": 0.2,
+        })))
+        .unwrap();
+        execute_deconvolve(request, test_context()).unwrap();
+        let image = PagedImage::<f32>::open(prefix.with_extension("image")).unwrap();
+        assert_eq!(image.shape(), &[nx, ny, 1, 1]);
+        let restored = image.get().unwrap();
+
+        // Direct circular convolution of one component. CASA samples the
+        // unnormalised Gaussian at CRPIX and flips only the FFT result.
+        let remaining = 2.0 * 0.8_f64.powi(26);
+        let gaussian = |dx: f64, dy: f64| (-(dx * dx + dy * dy) / 8.0).exp();
+        for x in 0..nx {
+            for y in 0..ny {
+                let kx = (x + nx.div_ceil(2) - 2) % nx;
+                let ky = (y + ny.div_ceil(2) - 16) % ny;
+                let expected = (2.0 - remaining) * gaussian(kx as f64 - rx, ky as f64 - ry)
+                    + remaining * gaussian(x as f64 - 2.0, y as f64 - 16.0);
+                let actual = restored[[x, y, 0, 0]];
+                assert!(
+                    (f64::from(actual) - expected).abs() < 1e-6,
+                    "{nx}x{ny} at {x},{y}: {actual} != {expected}"
+                );
+            }
+        }
+    }
+}

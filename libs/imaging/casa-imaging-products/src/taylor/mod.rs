@@ -325,7 +325,7 @@ fn restored_terms(
     (fitted, beam): (RestoringBeam, RestoringBeam),
     shape: [usize; 2],
     cell_size_rad: [f64; 2],
-    fft_threads: usize,
+    make_fft: impl Fn() -> RestorationFft,
     restore_fft: &mut Option<RestorationFft>,
 ) -> Result<Vec<Vec<f32>>, ProductsError> {
     model
@@ -335,8 +335,7 @@ fn restored_terms(
             let residual = if beam == fitted {
                 residual.clone()
             } else {
-                let fft = restore_fft
-                    .get_or_insert_with(|| RestorationFft::for_taylor(shape, fft_threads));
+                let fft = restore_fft.get_or_insert_with(&make_fft);
                 rescale_residual_to_beam_with_fft(
                     residual,
                     shape,
@@ -350,8 +349,7 @@ fn restored_terms(
             if can_skip_model_convolution(model, &residual) {
                 return Ok(residual);
             }
-            let fft =
-                restore_fft.get_or_insert_with(|| RestorationFft::for_taylor(shape, fft_threads));
+            let fft = restore_fft.get_or_insert_with(&make_fft);
             Ok(restore_model_plane(
                 model,
                 residual,
@@ -823,7 +821,8 @@ impl TaylorProducts {
         let shape = domain.shape();
         let cells = shape[0] * shape[1];
         let terms = state.coefficient_term_count();
-        let cell_size = inputs.cell_size_rad_for_domain(domain.role());
+        let direction = inputs.problem().geometry().domains()[domain_ordinal].direction();
+        let cell_size = direction.increment_rad().map(f64::abs);
         let mut restoration_fft = None;
         let restored_by_polarization = solved
             .iter()
@@ -837,7 +836,7 @@ impl TaylorProducts {
                         beams,
                         shape,
                         cell_size,
-                        fft_threads,
+                        || RestorationFft::new(shape, direction.reference_pixel(), 1, fft_threads),
                         &mut restoration_fft,
                     ),
                     None => Ok(vec![vec![0.0; cells]; terms]),
@@ -1139,7 +1138,15 @@ pub fn restore_taylor_pair(
     }
     let (_, principal) =
         principal_residuals(psf, residual, None, psf_peak(psf[0].iter().copied())?)?;
-    let images = restored_terms(model, &principal, (beam, beam), shape, cell, 1, &mut None)?;
+    let images = restored_terms(
+        model,
+        &principal,
+        (beam, beam),
+        shape,
+        cell,
+        || RestorationFft::new(shape, shape.map(|n| n as f64 / 2.0), 1, 1),
+        &mut None,
+    )?;
     let (alpha, error, valid) = taylor_alpha_products(
         &principal[0],
         &principal[1],
