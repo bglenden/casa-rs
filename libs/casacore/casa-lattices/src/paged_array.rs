@@ -10,7 +10,7 @@ use casa_tables::{
     ColumnSchema, DEFAULT_TILED_ARRAY_CACHE_BYTES, DataManagerKind, Table, TableOptions,
     TableSchema, TilePixel, TiledArrayStorage, TiledArrayStorageLayout, TiledFileIoStats,
 };
-use ndarray::{ArrayD, IxDyn};
+use ndarray::{ArrayD, Dimension, IxDyn};
 
 use crate::element::LatticeElement;
 use crate::error::LatticeError;
@@ -292,47 +292,6 @@ impl<T: LatticeElement> PagedArray<T> {
                 tio.get_slice::<Complex64>(start, shape)
                     .map_err(tiled_io_err)?,
             ),
-            _ => Err(LatticeError::Table(
-                "tiled I/O is not supported for this PagedArray element type".to_string(),
-            )),
-        }
-    }
-
-    fn tiled_get_all(tio: &mut TiledArrayStorage) -> Result<ArrayD<T>, LatticeError> {
-        match T::PRIMITIVE_TYPE {
-            PrimitiveType::Bool => {
-                Self::cast_tiled_array(tio.get_all::<bool>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::UInt8 => {
-                Self::cast_tiled_array(tio.get_all::<u8>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Int16 => {
-                Self::cast_tiled_array(tio.get_all::<i16>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::UInt16 => {
-                Self::cast_tiled_array(tio.get_all::<u16>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Int32 => {
-                Self::cast_tiled_array(tio.get_all::<i32>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::UInt32 => {
-                Self::cast_tiled_array(tio.get_all::<u32>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Int64 => {
-                Self::cast_tiled_array(tio.get_all::<i64>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Float32 => {
-                Self::cast_tiled_array(tio.get_all::<f32>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Float64 => {
-                Self::cast_tiled_array(tio.get_all::<f64>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Complex32 => {
-                Self::cast_tiled_array(tio.get_all::<Complex32>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Complex64 => {
-                Self::cast_tiled_array(tio.get_all::<Complex64>().map_err(tiled_io_err)?)
-            }
             _ => Err(LatticeError::Table(
                 "tiled I/O is not supported for this PagedArray element type".to_string(),
             )),
@@ -930,7 +889,14 @@ impl<T: LatticeElement> Lattice<T> for PagedArray<T> {
         if self.path.is_some() {
             self.auto_reopen_tiled_io()?;
             if let Some(ref mut tio) = *self.tiled_io.borrow_mut() {
-                return Self::tiled_get_all(tio);
+                // Keep packed masks on the full-read specialization. Routing them
+                // through the slice callback slowed repeated mask reads on Linux.
+                if matches!(T::PRIMITIVE_TYPE, PrimitiveType::Bool) {
+                    return Self::cast_tiled_array(tio.get_all::<bool>().map_err(tiled_io_err)?);
+                }
+                let shape = IxDyn(tio.cube_shape());
+                let start = IxDyn::zeros(shape.ndim());
+                return Self::tiled_get_slice(tio, start.slice(), shape.slice(), || false);
             }
         }
         self.read_full_array()
@@ -1419,6 +1385,12 @@ mod tests {
                 .read_slice_into(&[0, 0, 0], &[2, 3, 2], &mut actual)
                 .unwrap();
             assert_eq!(actual, values);
+            let cube = array.get().unwrap();
+            assert_eq!(cube.shape(), &[2, 3, 2]);
+            assert_eq!(cube.strides(), &[1, 2, 6]);
+            for (at, value) in cube.indexed_iter() {
+                assert_eq!(*value, values[at[0] + 2 * at[1] + 6 * at[2]]);
+            }
             assert!(
                 array
                     .read_slice_into(&[0, 0, 1], &[2, 3, 2], &mut actual)
