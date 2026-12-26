@@ -201,3 +201,88 @@ fn writeback_requires_positive_weight_on_each_input_correlation() {
     }
     assert_eq!(report.affected_cells, 16);
 }
+
+#[test]
+fn writeback_uses_the_same_grid_edge_as_binning() {
+    // For a narrow bin only the reference frequency decides whether
+    // a baseline is in the grid. For a broad bin every input channel
+    // maps independently, including when the reference falls outside.
+    for (nchan, width, reference_hz) in [(4, "4MHz", 1_009_500_000.), (1, "200MHz", 1_099_500_000.)]
+    {
+        let dir = tempdir().unwrap();
+        let mut options = MsUvBinOptions {
+            input_ms: create_msexplore_fixture_ms(dir.path()),
+            output_ms: dir.path().join("grid.ms"),
+            imsize: [16, 16],
+            cell: ["10arcsec".into(), "10arcsec".into()],
+            ncorr: 2,
+            nchan,
+            start: "999.5MHz".into(),
+            width: width.into(),
+            ..Default::default()
+        };
+        let mut input = MeasurementSet::open(&options.input_ms).unwrap();
+        let pixel_m = 299_792_458. / (16. * (10_f64 / 3600.).to_radians() * reference_hz);
+        // The last pixel is centred 7 pixels above the origin. The
+        // lowest input channel still fits at both offsets.
+        for (row, (u, v)) in [(7.45, 0.), (7.53, 0.), (0., 7.45), (0., 7.53)]
+            .into_iter()
+            .enumerate()
+        {
+            let uvw = ArrayValue::from_f64_vec(vec![u * pixel_m, v * pixel_m, 0.]);
+            input
+                .main_table_mut()
+                .row_accessor_mut()
+                .set_cell(row, "UVW", Value::Array(uvw))
+                .unwrap();
+        }
+        input.save().unwrap();
+        drop(input);
+        msuvbin(&options).unwrap();
+
+        let mut grid = MeasurementSet::open(&options.output_ms).unwrap();
+        for edge in [8 * 16 + 15, 15 * 16 + 8] {
+            let mut flags = grid
+                .main_table()
+                .row_accessor()
+                .array_cell(edge, "FLAG")
+                .unwrap()
+                .clone();
+            let ArrayValue::Bool(mask) = &mut flags else {
+                panic!("expected FLAG")
+            };
+            assert!(!mask[[1, 0]]);
+            mask[[1, 0]] = true;
+            grid.main_table_mut()
+                .row_accessor_mut()
+                .set_cell(edge, "FLAG", Value::Array(flags))
+                .unwrap();
+        }
+        grid.save().unwrap();
+        drop(grid);
+
+        options.mode = casa_mstransform::MsUvBinMode::WriteFlagsBack;
+        msuvbin(&options).unwrap();
+        let input = MeasurementSet::open(&options.input_ms).unwrap();
+        for row in 0..4 {
+            let ArrayValue::Bool(flags) = input
+                .main_table()
+                .row_accessor()
+                .array_cell(row, "FLAG")
+                .unwrap()
+            else {
+                panic!("expected FLAG");
+            };
+            for p in 0..NUM_CORR {
+                for c in 0..NUM_CHAN {
+                    let mapped = nchan == 1 || (row % 2 == 0 && c < 4);
+                    assert_eq!(
+                        flags[[p, c]],
+                        p == 3 && mapped,
+                        "{width}, row {row}, corr {p}, chan {c}"
+                    );
+                }
+            }
+        }
+    }
+}

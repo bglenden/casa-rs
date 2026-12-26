@@ -536,7 +536,11 @@ pub(super) fn run_write_flags_back(
                         let ref_uv = if frac_bw > 0.05 {
                             None
                         } else {
-                            spec.map_uv_at_freq(uvw[0], uvw[1], spec.f_ref_hz())
+                            let Some(uv) = spec.map_uv_at_freq(uvw[0], uvw[1], spec.f_ref_hz())
+                            else {
+                                continue;
+                            };
+                            Some(uv)
                         };
                         for &(in_ch, out_ch, freq_hz) in &mapped_chans {
                             let Some((iu, iv)) =
