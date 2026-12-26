@@ -620,6 +620,19 @@ mod tests {
                         panic!("{}: {flag} names nothing", surface.id());
                     };
                     assert_eq!(found.name, binding.name, "{}: {flag}", surface.id());
+                    // Parse bare switch pairs, including variants such as
+                    // flagdata.channelavg. The catalog also lists the inline
+                    // --extendflags=false, which the Boolean parser rejects.
+                    if !cli.false_flags.is_empty() && !flag.contains('=') {
+                        let patch = parse_parameter_cli_overrides(&bundle, &[flag.into()])
+                            .unwrap_or_else(|error| panic!("{}: {flag}: {error}", surface.id()));
+                        assert_eq!(
+                            patch.values.get(&binding.name),
+                            Some(&ParameterValue::Bool(cli.flags.contains(flag))),
+                            "{}: {flag}",
+                            surface.id()
+                        );
+                    }
                     if !flag.starts_with("--") {
                         short += 1;
                     }
