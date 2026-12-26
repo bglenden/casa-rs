@@ -320,11 +320,15 @@ fn run_inner<'a>(
     let _ = setup.saved_primary_beam.take();
     drop(cache);
 
+    summary.minor_cycles = usize::from(!minor_phase.minor_cycles.is_empty());
+    summary.minor_iterations = minor_phase.total_minor_iterations;
+    summary.stop = minor_phase.stop;
+
     if cancel.is_cancelled() {
         return Err(DeconvolveError::Cancelled);
     }
 
-    let published_products = publish_deconvolve_products(
+    publish_deconvolve_products(
         &request.imaging,
         &problem,
         &scientific,
@@ -335,14 +339,10 @@ fn run_inner<'a>(
         context,
         minor_phase.mem_alpha,
         minor_phase.total_actual_minor_iterations,
+        &mut summary.products,
     )?;
 
-    summary.minor_cycles = usize::from(!minor_phase.minor_cycles.is_empty());
-    summary.minor_iterations = minor_phase.total_minor_iterations;
-    summary.stop = minor_phase.stop;
-    summary.products = published_products.clone();
-
-    Ok(move |summary| DeconvolveOutcome {
+    Ok(move |summary: RunSummary| DeconvolveOutcome {
         problem,
         minor_cycles: minor_phase.minor_cycles,
         plane_rows: minor_phase.plane_rows,
@@ -359,7 +359,7 @@ fn run_inner<'a>(
         max_psf_fraction: request.imaging.maxpsffraction as f32,
         min_psf_fraction: request.imaging.minpsffraction as f32,
         fullsummary: request.fullsummary,
-        published_products,
+        published_products: summary.products.clone(),
         summary,
     })
 }
@@ -1294,7 +1294,8 @@ fn publish_deconvolve_products(
     context: &RunContext,
     mem_alpha: Option<f32>,
     actual_iterations: usize,
-) -> Result<Vec<String>, DeconvolveError> {
+    published: &mut Vec<String>,
+) -> Result<(), DeconvolveError> {
     let mut controls = ContinuumProductControls::default()
         .preserving_saved_psfs(false, false)
         .with_reused_single_psf();
@@ -1372,7 +1373,6 @@ fn publish_deconvolve_products(
     if context.cancel.is_cancelled() {
         return Err(DeconvolveError::Cancelled);
     }
-    let mut published = Vec::new();
     writer.publish(|image: &Path| published.push(image.to_string_lossy().into_owned()))?;
-    Ok(published)
+    Ok(())
 }
