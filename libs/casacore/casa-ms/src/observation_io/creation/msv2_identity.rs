@@ -6,6 +6,7 @@
 //! scale than UTC, a field direction in another frame than J2000) is
 //! refused.
 
+use casa_core::ArrayValue;
 use casa_core::measures::direction::{DirectionRef, MDirection};
 use casa_core::measures::{EpochRef, MEpoch};
 use casa_measures::table_measures::{MeasureType, TableMeasDesc, default_frequency_ref_map};
@@ -260,8 +261,8 @@ pub(super) fn spectral_windows(
                     f64_array(&first.frequencies_hz, vec![channels]),
                 ),
                 ("CHAN_WIDTH", f64_array(widths, vec![channels])),
-                ("EFFECTIVE_BW", f64_array(&effective, vec![channels])),
-                ("RESOLUTION", f64_array(&resolution, vec![channels])),
+                ("EFFECTIVE_BW", ArrayValue::from_f64_vec(effective).into()),
+                ("RESOLUTION", ArrayValue::from_f64_vec(resolution).into()),
                 ("MEAS_FREQ_REF", i(first.frequency_frame.casacore_code())),
                 (
                     "NET_SIDEBAND",
