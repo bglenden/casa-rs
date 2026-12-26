@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use casa_observation::{
-    BatchBuffers, BatchHeader, Catalogue, Correlation, CorrelationAxis, FieldId, ObservationError,
-    PartitionId, Roles, ScanId, Sharing, VisibilityBatch, WeightRule,
+    BatchBuffers, BatchHeader, Catalogue, CorrelationAxis, FieldId, ObservationError, PartitionId,
+    Roles, ScanId, Sharing, VisibilityBatch, WeightRule,
 };
 use ndarray::Array3;
 use num_complex::Complex32;
@@ -117,19 +117,12 @@ pub(super) fn write_chunk(
     out_groups: &[String],
     chunk: TransformedTimeChunk,
     collapse_scalar_weights: bool,
-    correlations: &[Correlation],
 ) -> Result<usize, MsTransformError> {
     let times = chunk.times_s.len();
-    let (samples, channels, corrs) = chunk.flags.dim();
+    let (samples, channels, _) = chunk.flags.dim();
     if times == 0 || samples == 0 {
         return Ok(0);
     }
-    let _ = correlations;
-    let weights_3d = if collapse_scalar_weights {
-        collapse_weights_per_sample(&chunk.flags, &chunk.weights)
-    } else {
-        chunk.weights
-    };
     let mut buffers = Vec::with_capacity(out_groups.len());
     for (dg_idx, _name) in out_groups.iter().enumerate() {
         let mut buf = BatchBuffers::default();
@@ -173,13 +166,9 @@ pub(super) fn write_chunk(
             arrays.flags.extend(chunk.flags.iter().copied());
             arrays.weights.clear();
             if collapse_scalar_weights {
-                for s in 0..samples {
-                    for c in 0..corrs {
-                        arrays.weights.push(weights_3d[[s, 0, c]]);
-                    }
-                }
+                append_scalar_weights(&chunk.flags, &chunk.weights, &mut arrays.weights);
             } else {
-                arrays.weights.extend(weights_3d.iter().copied());
+                arrays.weights.extend(chunk.weights.iter().copied());
             }
             arrays.uvw.clear();
             arrays.uvw.extend(chunk.uvw.iter().copied());
@@ -201,13 +190,13 @@ pub(super) fn write_chunk(
     Ok(samples)
 }
 
-fn collapse_weights_per_sample(flags: &Array3<bool>, weights: &Array3<f32>) -> Array3<f32> {
+fn append_scalar_weights(flags: &Array3<bool>, weights: &Array3<f32>, out: &mut Vec<f32>) {
     let (samples, channels, corrs) = weights.dim();
-    let mut out = Array3::from_elem((samples, channels, corrs), f32::NAN);
     for s in 0..samples {
         for p in 0..corrs {
             let finite = (0..channels).any(|c| weights[[s, c, p]].is_finite());
             if !finite {
+                out.push(f32::NAN);
                 continue;
             }
             let scalar = mean_weight_preferring_unflagged((0..channels).map(|c| {
@@ -215,12 +204,9 @@ fn collapse_weights_per_sample(flags: &Array3<bool>, weights: &Array3<f32>) -> A
                 let val = if w.is_finite() { w } else { 0.0 };
                 (flags[[s, c, p]], val)
             }));
-            for c in 0..channels {
-                out[[s, c, p]] = scalar;
-            }
+            out.push(scalar);
         }
     }
-    out
 }
 
 pub(super) fn unused_sibling_stage(output: &Path) -> Result<PathBuf, MsTransformError> {
@@ -260,5 +246,30 @@ fn map_creation_err(path: &Path, err: ObservationError) -> MsTransformError {
     MsTransformError::WriteMeasurementSet {
         path: path.display().to_string(),
         reason: err.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scalar_weights_keep_sample_and_correlation_order() {
+        let flags = ndarray::array![
+            [[false, true], [true, true], [false, true]],
+            [[false, false], [false, true], [false, false]],
+        ];
+        let weights = ndarray::array![
+            [[2., 3.], [90., 6.], [6., 9.]],
+            [[f32::NAN, 10.], [f32::INFINITY, 80.], [f32::NAN, f32::NAN]],
+        ];
+        let mut out = Vec::new();
+        append_scalar_weights(&flags, &weights, &mut out);
+        // Prefer unflagged channels, falling back to all when fully flagged.
+        // Missing samples stay NaN. A missing channel in a present sample counts as zero.
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[..2], [4., 6.]);
+        assert!(out[2].is_nan());
+        assert_eq!(out[3], 5.);
     }
 }

@@ -199,7 +199,6 @@ fn stream_direct_batches(
     let n_bl = plan.kept_baselines.len();
     let n_chan = plan.output_channels();
     let n_corr = plan.corr_indices.len();
-    let out_corrs = &out_cat.partition(plan.out_pid).correlations;
     let mut in_time_cursor = 0usize;
     let mut written_samples = 0usize;
 
@@ -370,7 +369,6 @@ fn stream_direct_batches(
                     exposure_s,
                 },
                 collapse_scalar_weights,
-                out_corrs,
             )
             .map_err(|e| casa_observation::ObservationError::InvalidRequest {
                 reason: e.to_string(),
@@ -441,7 +439,6 @@ fn stream_averaged_batches(
     let n_bl = plan.kept_baselines.len();
     let n_chan = plan.chan_bins.len();
     let n_corr = plan.corr_indices.len();
-    let out_corrs = &out_cat.partition(plan.out_pid).correlations;
     let mjd0 = MjdHighPrec::new(0.0, 0.0);
 
     let mut active: Vec<Option<ActiveSampleBin>> = (0..n_bl).map(|_| None).collect();
@@ -606,7 +603,6 @@ fn stream_averaged_batches(
         collapse_scalar_weights,
         &mut written_samples,
     )?;
-    let _ = out_corrs;
     Ok(written_samples)
 }
 
@@ -712,7 +708,6 @@ fn flush_ready_slots(
     let n_bl = plan.kept_baselines.len();
     let n_chan = plan.chan_bins.len();
     let n_corr = plan.corr_indices.len();
-    let out_corrs = &out_cat.partition(plan.out_pid).correlations;
     let out_s = complete_count * n_bl;
     let mut times_s = Vec::with_capacity(complete_count);
     let mut field_per_time = Vec::with_capacity(complete_count);
@@ -770,7 +765,6 @@ fn flush_ready_slots(
             exposure_s,
         },
         collapse_scalar_weights,
-        out_corrs,
     )?;
     Ok(())
 }
