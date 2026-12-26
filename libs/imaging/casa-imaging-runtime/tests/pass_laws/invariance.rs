@@ -1124,6 +1124,52 @@ fn a_cancelled_pass_stops_with_a_typed_error() {
         None,
     );
     assert!(matches!(result, Err(PassError::Cancelled)), "{result:?}");
+
+    // Cancel inside the first fill. The consumer must discard that block
+    // before the writer sees it, even though the stream would also report
+    // cancellation at EOF. A retry must deliver it and complete the cache.
+    let cancel = Cancel::new();
+    let cache = WeightCache::new(CHANNELS);
+    let pass = MajorCyclePass {
+        weights: Some(&cache),
+        ..pass
+    };
+    let mut source = CancellingRows {
+        rows: Rows::random(1, 41, operator.geometry()),
+        cancel: cancel.clone(),
+        after: 1,
+        filled: 0,
+    };
+    let attempt = |rows: &mut dyn BoundedSource, cancel: &Cancel| {
+        let mut writes = 0;
+        let mut images = 0;
+        let result = run_major_cycle(
+            &pass,
+            rows,
+            &team,
+            cancel,
+            &mut |_, _| {
+                images += 1;
+                Ok(())
+            },
+            Some(&mut VisibilitySink {
+                predictions: false,
+                write: &mut |_, _| {
+                    writes += 1;
+                    Ok(())
+                },
+            }),
+        );
+        (result, writes, images)
+    };
+    let (result, writes, images) = attempt(&mut source, &cancel);
+    assert!(matches!(result, Err(PassError::Cancelled)), "{result:?}");
+    assert_eq!(source.filled, 1);
+    assert_eq!((writes, images, cache.filled()), (0, 0, false));
+
+    let (result, writes, images) = attempt(&mut source.rows, &Cancel::new());
+    result.expect("retry");
+    assert_eq!((writes, images, cache.filled()), (1, 1, true));
 }
 
 /// Rows whose source cancels the pass once it has filled `after` blocks.

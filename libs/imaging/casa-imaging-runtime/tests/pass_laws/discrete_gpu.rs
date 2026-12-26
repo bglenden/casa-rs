@@ -49,6 +49,7 @@ struct DiscreteTelemetry {
     d2h_grid_downloads: AtomicU64,
     d2h_native_reads: AtomicU64,
     native_zeros: AtomicU64,
+    completions: AtomicU64,
     device_noise_calls: AtomicU64,
     deferred_waits: AtomicU64,
 }
@@ -563,6 +564,7 @@ impl DeviceGridBackend for MockDiscreteBackend {
     }
 
     fn complete(&mut self) -> Result<(), OperatorError> {
+        self.telemetry.completions.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -1171,8 +1173,10 @@ fn discrete_gpu_direct_fill_staged_dma_and_pass_cache_match_cpu() {
 }
 
 #[test]
-fn discrete_gpu_direct_savemodel_and_multi_domain_native_residuals_match_cpu() {
+fn discrete_gpu_direct_savemodel_matches_cpu_and_drains_after_write_failure() {
+    const REFUSAL: &str = "second block refused";
     let driver = MockDiscreteDriver::new();
+    let zeros = || driver.telemetry.native_zeros.load(Ordering::Relaxed);
     let op = operator(GridPrecision::F32, Basis::Constant);
     let direct = SpectralResampler::direct(Basis::Constant).expect("direct");
     let model = sparse_model(IMAGE, 1, 541);
@@ -1197,7 +1201,7 @@ fn discrete_gpu_direct_savemodel_and_multi_domain_native_residuals_match_cpu() {
     };
     let weighting = WeightingGeneration::Natural { taper: None };
     let team = WorkerTeam::new(2).expect("team");
-    let mut run_direct_save = |backend| {
+    let mut save = |backend, fail_second: bool| {
         let pass = MajorCyclePass {
             domains: std::slice::from_ref(&domain),
             weighting: &weighting,
@@ -1215,7 +1219,12 @@ fn discrete_gpu_direct_savemodel_and_multi_domain_native_residuals_match_cpu() {
             chunk_sets: 1,
         };
         let mut preds = Vec::new();
+        let mut completions_at_error = None;
         let mut write = |_b: &NativeBlock, p: &[Complex32]| {
+            if fail_second && !preds.is_empty() {
+                completions_at_error = Some(driver.telemetry.completions.load(Ordering::Relaxed));
+                return Err(REFUSAL.into());
+            }
             preds.extend_from_slice(p);
             Ok::<_, SourceError>(())
         };
@@ -1225,7 +1234,7 @@ fn discrete_gpu_direct_savemodel_and_multi_domain_native_residuals_match_cpu() {
         };
         let mut imgs = Vec::new();
         let drv = (backend == BackendChoice::Metal).then_some(&driver);
-        run_major_cycle_with_device(
+        let result = run_major_cycle_with_device(
             &pass,
             &mut rows,
             &team,
@@ -1237,13 +1246,16 @@ fn discrete_gpu_direct_savemodel_and_multi_domain_native_residuals_match_cpu() {
             Some(&mut sink),
             drv,
             None,
-        )
-        .expect("direct savemodel");
-        (imgs.pop().expect("img"), preds)
+        );
+        if let Some(before) = completions_at_error {
+            assert!(imgs.is_empty());
+            assert!(driver.telemetry.completions.load(Ordering::Relaxed) > before);
+        }
+        result.map(|_| (imgs.pop().expect("img"), preds))
     };
-    let (cpu_img, cpu_preds) = run_direct_save(BackendChoice::Cpu);
-    let (gpu_img, gpu_preds) = run_direct_save(BackendChoice::Metal);
-    assert!(driver.telemetry.native_zeros.load(Ordering::Relaxed) >= 3);
+    let (cpu_img, cpu_preds) = save(BackendChoice::Cpu, false).expect("CPU savemodel");
+    let (gpu_img, gpu_preds) = save(BackendChoice::Metal, false).expect("device savemodel");
+    assert!(zeros() >= 3);
     assert!(driver.telemetry.d2h_native_reads.load(Ordering::Relaxed) >= 3);
     assert_eq!(gpu_preds.len(), cpu_preds.len());
     let peak = cpu_preds.iter().map(|c| c.norm()).fold(0.0_f32, f32::max);
@@ -1254,6 +1266,23 @@ fn discrete_gpu_direct_savemodel_and_multi_domain_native_residuals_match_cpu() {
         .fold(0.0_f32, f32::max);
     assert!(peak > 0.0 && f64::from(worst_pred / peak) <= PARITY_TOLERANCE);
     assert!(worst_relative(&gpu_img, &cpu_img) <= PARITY_TOLERANCE);
+
+    // The third block is submitted before the second write fails. Require
+    // the owner to drain after that failure, even though no images return.
+    let before = zeros();
+    let failed = save(BackendChoice::Metal, true);
+    assert!(matches!(failed, Err(PassError::VisibilityWrite(e)) if e.to_string() == REFUSAL));
+    assert_eq!(zeros() - before, 3);
+}
+
+#[test]
+fn discrete_gpu_multi_domain_native_residuals_match_cpu() {
+    let driver = MockDiscreteDriver::new();
+    let op = operator(GridPrecision::F32, Basis::Constant);
+    let direct = SpectralResampler::direct(Basis::Constant).expect("direct");
+    let model = sparse_model(IMAGE, 1, 541);
+    let weighting = WeightingGeneration::Natural { taper: None };
+    let team = WorkerTeam::new(2).expect("team");
 
     // Multi-domain `PredictNative` + `NativeResidualGrid` + `PendingSinkPredictions`
     // through staged D2H readback.
