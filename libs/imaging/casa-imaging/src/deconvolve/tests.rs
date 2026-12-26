@@ -258,6 +258,40 @@ fn niter_zero_and_hogbom_produce_expected_products() {
     assert_eq!(saved["products"], json!(products));
 }
 
+thread_local! {
+    pub(super) static CANCEL_AFTER_STAGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[test]
+fn cancellation_after_staging_preserves_the_previous_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("clean");
+    write_gaussian_psf_and_residual(&prefix, 32, 32, 1, 1, &[(16, 16, 2.0)]);
+    let request = DeconvolveRequest::from_parameters(&params_with(json!({
+        "imagename": prefix, "niter": 2,
+    })))
+    .unwrap();
+    execute_deconvolve(request.clone(), test_context()).unwrap();
+    // Even replacing an unchanged mask would lose its marker.
+    let markers = ["psf", "residual", "model", "image", "mask"].map(|ext| {
+        let marker = prefix.with_extension(ext).join("original");
+        std::fs::write(&marker, []).unwrap();
+        marker
+    });
+    CANCEL_AFTER_STAGING.set(true);
+    assert!(matches!(
+        execute_deconvolve(request, test_context()),
+        Err(DeconvolveError::Cancelled)
+    ));
+    for marker in &markers {
+        assert!(marker.exists(), "replaced {}", marker.display());
+    }
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        markers.len()
+    );
+}
+
 #[test]
 fn multiscale_cube_and_startmodel_execute_cleanly() {
     let dir = tempfile::tempdir().unwrap();
