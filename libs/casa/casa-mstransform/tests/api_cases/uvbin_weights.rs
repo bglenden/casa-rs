@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Integration tests for `msuvbin` `WEIGHT_SPECTRUM` undefined-cell fallback to `WEIGHT`.
+//! Integration tests for weight handling in `msuvbin` and flag writeback.
 
 use casa_core::{ArrayValue, Complex32, PrimitiveType, ScalarValue, Value};
 use casa_ms::MeasurementSet;
@@ -129,4 +129,75 @@ fn msuvbin_falls_back_to_weight_when_weight_spectrum_is_undefined() {
         (vis_re - expected_re).abs() < 1e-5,
         "got vis_re={vis_re} expected {expected_re}"
     );
+}
+
+#[test]
+fn writeback_requires_positive_weight_on_each_input_correlation() {
+    let dir = tempdir().unwrap();
+    let mut options = MsUvBinOptions {
+        input_ms: create_msexplore_fixture_ms(dir.path()),
+        output_ms: dir.path().join("grid.ms"),
+        imsize: [16, 16],
+        cell: ["10arcsec".into(), "10arcsec".into()],
+        ncorr: 2,
+        nchan: 4,
+        ..Default::default()
+    };
+    msuvbin(&options).unwrap();
+
+    // CASA maps these four baselines to (8, 8) and every four channels
+    // to one bin. Test the two parallel hands independently.
+    let mut grid = MeasurementSet::open(&options.output_ms).unwrap();
+    let mut centre = grid.main_table_mut().row_accessor_mut();
+    let mut flags = ArrayD::from_elem(IxDyn(&[2, 4]).f(), false);
+    flags[[0, 1]] = true;
+    flags[[1, 2]] = true;
+    centre
+        .set_cell(8 * 16 + 8, "FLAG", Value::Array(ArrayValue::Bool(flags)))
+        .unwrap();
+    grid.save().unwrap();
+    drop(grid);
+
+    let mut input = MeasurementSet::open(&options.input_ms).unwrap();
+    // A conflicting input spectrum does not override per-correlation WEIGHT.
+    let spectrum = ArrayD::zeros(IxDyn(&[NUM_CORR, NUM_CHAN]).f());
+    input
+        .main_table_mut()
+        .add_column(
+            ColumnSchema::array_variable("WEIGHT_SPECTRUM", PrimitiveType::Float32, Some(2)),
+            Some(Value::Array(ArrayValue::Float32(spectrum))),
+        )
+        .unwrap();
+    for (row, rr, ll) in [(0, 1., 0.), (1, 0., 1.), (2, f32::NAN, -1.)] {
+        let weights = ndarray::arr1(&[rr, 1., 1., ll]).into_dyn();
+        input
+            .main_table_mut()
+            .row_accessor_mut()
+            .set_cell(row, "WEIGHT", Value::Array(ArrayValue::Float32(weights)))
+            .unwrap();
+    }
+    input.save().unwrap();
+    drop(input);
+
+    options.mode = casa_mstransform::MsUvBinMode::WriteFlagsBack;
+    let report = msuvbin(&options).unwrap();
+    let input = MeasurementSet::open(&options.input_ms).unwrap();
+    for row in 0..4 {
+        let ArrayValue::Bool(flags) = input
+            .main_table()
+            .row_accessor()
+            .array_cell(row, "FLAG")
+            .unwrap()
+        else {
+            panic!("expected FLAG")
+        };
+        for p in 0..NUM_CORR {
+            for c in 0..NUM_CHAN {
+                let rr = matches!(row, 0 | 3) && p == 0 && (4..8).contains(&c);
+                let ll = matches!(row, 1 | 3) && p == 3 && (8..12).contains(&c);
+                assert_eq!(flags[[p, c]], rr || ll, "row {row}, corr {p}, channel {c}");
+            }
+        }
+    }
+    assert_eq!(report.affected_cells, 16);
 }

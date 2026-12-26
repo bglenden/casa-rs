@@ -347,11 +347,51 @@ fn accumulate_vis_cell(
     Ok(())
 }
 
+fn read_writeback_mask(
+    grid_ms: MeasurementSet,
+    spec: &GridSpec,
+) -> Result<Vec<bool>, MsTransformError> {
+    let grid_rows = grid_ms.row_count();
+    let expected_rows = spec.nx * spec.ny;
+    if grid_rows != expected_rows {
+        return Err(MsTransformError::Spectrum(format!(
+            "Expected {expected_rows} rows in binned MS, found {grid_rows}"
+        )));
+    }
+    let col = grid_ms
+        .main_table()
+        .column_accessor("FLAG")
+        .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
+    let mut flat = vec![false; expected_rows * spec.ncorr * spec.nchan];
+    for start in (0..expected_rows).step_by(4096) {
+        let rows: Vec<usize> = (start..(start + 4096).min(expected_rows)).collect();
+        let cells = col
+            .array_cells_owned_uncached(&rows)
+            .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
+        for (slot, &r) in rows.iter().enumerate() {
+            if let Some(ArrayValue::Bool(arr)) = &cells[slot] {
+                let view = arr
+                    .view()
+                    .into_dimensionality::<Ix2>()
+                    .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
+                for p in 0..spec.ncorr {
+                    for c in 0..spec.nchan {
+                        flat[(r * spec.ncorr + p) * spec.nchan + c] = view[[p, c]];
+                    }
+                }
+            }
+        }
+    }
+    Ok(flat)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_write_flags_back(
+    mut input: MeasurementSet,
+    grid: MeasurementSet,
     options: &MsUvBinOptions,
     spec: &GridSpec,
-    selected_rows: &[usize],
+    selected_rows: Vec<usize>,
     ddid_to_spw: &BTreeMap<i32, i32>,
     ddid_to_pol: &BTreeMap<i32, i32>,
     spw_freqs: &BTreeMap<i32, (Vec<f64>, Vec<f64>)>,
@@ -360,54 +400,8 @@ pub(super) fn run_write_flags_back(
     field_rotations: &BTreeMap<i32, Option<UvwRotation>>,
     freq_converter: &mut super::LsrkFreqConverter,
 ) -> Result<MsUvBinReport, MsTransformError> {
-    // Read grid FLAG column from output_ms.
-    let grid_flags = {
-        let grid_ms = MeasurementSet::open(&options.output_ms).map_err(|source| {
-            MsTransformError::OpenMeasurementSet {
-                path: options.output_ms.display().to_string(),
-                source,
-            }
-        })?;
-        let grid_rows = grid_ms.row_count();
-        let expected_rows = spec.nx * spec.ny;
-        if grid_rows != expected_rows {
-            return Err(MsTransformError::Spectrum(format!(
-                "Expected {expected_rows} rows in binned MS, found {grid_rows}"
-            )));
-        }
-        let col = grid_ms
-            .main_table()
-            .column_accessor("FLAG")
-            .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
-        let mut flat = vec![false; expected_rows * spec.ncorr * spec.nchan];
-        for start in (0..expected_rows).step_by(4096) {
-            let rows: Vec<usize> = (start..(start + 4096).min(expected_rows)).collect();
-            let cells = col
-                .array_cells_owned_uncached(&rows)
-                .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
-            for (slot, &r) in rows.iter().enumerate() {
-                if let Some(ArrayValue::Bool(arr)) = &cells[slot] {
-                    let view = arr
-                        .view()
-                        .into_dimensionality::<Ix2>()
-                        .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
-                    for p in 0..spec.ncorr {
-                        for c in 0..spec.nchan {
-                            flat[(r * spec.ncorr + p) * spec.nchan + c] = view[[p, c]];
-                        }
-                    }
-                }
-            }
-        }
-        flat
-    };
-
-    let mut input = MeasurementSet::open(&options.input_ms).map_err(|source| {
-        MsTransformError::OpenMeasurementSet {
-            path: options.input_ms.display().to_string(),
-            source,
-        }
-    })?;
+    let grid_flags = read_writeback_mask(grid, spec)?;
+    let processed_rows = selected_rows.len();
     let elements = maximum_visibility_cell_elements(&input)
         .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
     let flag_dest = VisibilityWriteDestination::new(input.main_table(), "FLAG")
@@ -417,12 +411,8 @@ pub(super) fn run_write_flags_back(
     let col_plans = flag_dest.plans(elements, false);
     let resources = MeasurementSetWriteResources::from_system_memory(1)
         .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
-    let plan = MeasurementSetWritePlan::selected_row_mutation(
-        selected_rows.to_vec(),
-        col_plans,
-        resources,
-    )
-    .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
+    let plan = MeasurementSetWritePlan::selected_row_mutation(selected_rows, col_plans, resources)
+        .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
 
     let mut flagged_samples = 0usize;
     MeasurementSetWriteSession::mutate_selected_rows(
@@ -436,6 +426,18 @@ pub(super) fn run_write_flags_back(
                 RequiredScalarColumnValuesMut as Values,
             };
             let (mut fields, mut ddids, mut flag_rows) = (Vec::new(), Vec::new(), Vec::new());
+            let by_pol: BTreeMap<_, _> = pol_corr_types
+                .iter()
+                .map(|(&id, types)| (id, (types.len(), map_correlations(spec.ncorr, types))))
+                .collect();
+            let default_pol = (2, map_correlations(spec.ncorr, &[5, 8]));
+            let mut pol_map = Vec::new();
+            let mut uvws = Vec::new();
+            let virtual_columns = ms.main_table().schema().is_some_and(|s| {
+                s.columns()
+                    .iter()
+                    .any(|c| ms.main_table().is_virtual_column(c.name()))
+            });
             loop {
                 if options
                     .cancel
@@ -460,7 +462,28 @@ pub(super) fn run_write_flags_back(
                         ],
                     )
                     .map_err(as_ms_err)?;
-                let uvws = read_array_cells(table, "UVW", &rows).map_err(as_ms_err)?;
+                // Keep UVW packed while reading per-row WEIGHT cells, which
+                // can have different correlation counts in a single batch.
+                if virtual_columns {
+                    uvws.clear();
+                    for cell in read_array_cells(table, "UVW", &rows).map_err(as_ms_err)? {
+                        uvws.extend(extract_uvw(&cell).map_err(as_ms_err)?);
+                    }
+                } else {
+                    let shape = table
+                        .column_accessor("UVW")
+                        .and_then(|c| {
+                            c.fill_array_cells_1d_typed_uncached(
+                                &rows,
+                                casa_tables::SelectedArray1DCellsMut::Float64(&mut uvws),
+                            )
+                        })
+                        .map_err(as_ms_err)?;
+                    if shape.axis0_count != 3 {
+                        return Err(as_ms_err("UVW must have 3 elements"));
+                    }
+                }
+                let weight_cells = read_array_cells(table, "WEIGHT", &rows).map_err(as_ms_err)?;
                 let mut flag_cells = read_array_cells(table, "FLAG", &rows).map_err(as_ms_err)?;
 
                 for slot in 0..rows.len() {
@@ -479,13 +502,21 @@ pub(super) fn run_write_flags_back(
                     let freqs = freq_converter
                         .lsrk_channels(t, fid, spw_id, raw_freqs)
                         .map_err(as_ms_err)?;
-                    let in_corrs = pol_corr_types
-                        .get(&pol_id)
-                        .map(Vec::as_slice)
-                        .unwrap_or(&[5, 8]);
-                    let pol_map = map_correlations(spec.ncorr, in_corrs);
+                    let ArrayValue::Float32(weights) = &weight_cells[slot] else {
+                        return Err(as_ms_err("WEIGHT must be Float32"));
+                    };
+                    let (ncorr, mapped) = by_pol.get(&pol_id).unwrap_or(&default_pol);
+                    if weights.shape() != [*ncorr] {
+                        return Err(as_ms_err("WEIGHT must have one value per correlation"));
+                    }
+                    // Use per-correlation WEIGHT even when a spectrum is present.
+                    pol_map.clear();
+                    pol_map.extend(mapped.iter().copied().filter(|&(i, _)| weights[i] > 0.0));
+                    if pol_map.is_empty() {
+                        continue;
+                    }
 
-                    let mut uvw = extract_uvw(&uvws[slot]).map_err(as_ms_err)?;
+                    let mut uvw = [uvws[3 * slot], uvws[3 * slot + 1], uvws[3 * slot + 2]];
                     if let Some(Some(rot)) = field_rotations.get(&fid) {
                         let ([ru, rv, rw], _) = rot.apply([-uvw[0], -uvw[1], uvw[2]]);
                         uvw = [-ru, -rv, rw];
@@ -546,7 +577,7 @@ pub(super) fn run_write_flags_back(
         imsize: [spec.nx, spec.ny],
         nchan: spec.nchan,
         ncorr: spec.ncorr,
-        processed_rows: selected_rows.len(),
+        processed_rows,
         affected_cells: flagged_samples,
     })
 }

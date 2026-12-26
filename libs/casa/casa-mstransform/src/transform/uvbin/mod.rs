@@ -274,10 +274,25 @@ pub fn msuvbin(options: &MsUvBinOptions) -> Result<MsUvBinReport, MsTransformErr
     let mut freq_converter = LsrkFreqConverter::from_ms(&input)?;
 
     let spec = if options.output_ms.exists() {
-        let existing = read_existing_grid_spec(&options.output_ms)?;
-        if options.mode == MsUvBinMode::Bin {
-            validate_compatible_existing(&existing, options)?;
+        let (existing, grid) = read_existing_grid_spec(&options.output_ms)?;
+        if options.mode == MsUvBinMode::WriteFlagsBack {
+            let rotations = build_field_rotations(&input, &existing.phasecenter, &selected_rows)?;
+            return grid::run_write_flags_back(
+                input,
+                grid,
+                options,
+                &existing,
+                selected_rows,
+                &ddid_to_spw,
+                &ddid_to_pol,
+                &spw_freqs,
+                &spw_chans,
+                &pol_corr_types,
+                &rotations,
+                &mut freq_converter,
+            );
         }
+        validate_compatible_existing(&existing, options)?;
         existing
     } else {
         if options.mode == MsUvBinMode::WriteFlagsBack {
@@ -301,33 +316,18 @@ pub fn msuvbin(options: &MsUvBinOptions) -> Result<MsUvBinReport, MsTransformErr
 
     let field_rotations = build_field_rotations(&input, &spec.phasecenter, &selected_rows)?;
     drop(input);
-
-    match options.mode {
-        MsUvBinMode::Bin => grid::run_binning(
-            options,
-            &spec,
-            &selected_rows,
-            &ddid_to_spw,
-            &ddid_to_pol,
-            &spw_freqs,
-            &spw_chans,
-            &pol_corr_types,
-            &field_rotations,
-            &mut freq_converter,
-        ),
-        MsUvBinMode::WriteFlagsBack => grid::run_write_flags_back(
-            options,
-            &spec,
-            &selected_rows,
-            &ddid_to_spw,
-            &ddid_to_pol,
-            &spw_freqs,
-            &spw_chans,
-            &pol_corr_types,
-            &field_rotations,
-            &mut freq_converter,
-        ),
-    }
+    grid::run_binning(
+        options,
+        &spec,
+        &selected_rows,
+        &ddid_to_spw,
+        &ddid_to_pol,
+        &spw_freqs,
+        &spw_chans,
+        &pol_corr_types,
+        &field_rotations,
+        &mut freq_converter,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -579,7 +579,9 @@ fn resolve_output_stokes(ncorr: usize, input_corrs: &[i32]) -> (Vec<i32>, Vec<St
     (codes, names)
 }
 
-fn read_existing_grid_spec(output_ms: &Path) -> Result<GridSpec, MsTransformError> {
+fn read_existing_grid_spec(
+    output_ms: &Path,
+) -> Result<(GridSpec, MeasurementSet), MsTransformError> {
     let table = Table::open(TableOptions::new(output_ms)).map_err(|e| {
         MsTransformError::OpenMeasurementSet {
             path: output_ms.display().to_string(),
@@ -696,21 +698,24 @@ fn read_existing_grid_spec(output_ms: &Path) -> Result<GridSpec, MsTransformErro
     let du_m = (1.0 / (nx as f64 * cellx_rad)) * SPEED_OF_LIGHT_M_S / f_ref;
     let dv_m = (1.0 / (ny as f64 * celly_rad)) * SPEED_OF_LIGHT_M_S / f_ref;
 
-    Ok(GridSpec {
-        nx,
-        ny,
-        cellx_rad,
-        celly_rad,
-        du_m,
-        dv_m,
-        ncorr: npol,
-        nchan,
-        fstart_hz,
-        fstep_hz,
-        phasecenter,
-        corr_types,
-        stokes_names,
-    })
+    Ok((
+        GridSpec {
+            nx,
+            ny,
+            cellx_rad,
+            celly_rad,
+            du_m,
+            dv_m,
+            ncorr: npol,
+            nchan,
+            fstart_hz,
+            fstep_hz,
+            phasecenter,
+            corr_types,
+            stokes_names,
+        },
+        ms,
+    ))
 }
 
 fn validate_compatible_existing(
