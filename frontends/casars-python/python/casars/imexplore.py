@@ -117,7 +117,8 @@ def _display_values(plane: ImagePlaneData) -> np.ma.MaskedArray:
     """`plane`'s values with masked pixels hidden, as Matplotlib and astropy
     draw an array (`data[y, x]`): the plane's first axis across."""
 
-    values = np.ma.array(plane.values, mask=None if plane.mask is None else ~plane.mask)
+    # False keeps the per-pixel mask editable even for an unmasked plane.
+    values = np.ma.array(plane.values, mask=False if plane.mask is None else ~plane.mask)
     return values.T
 
 

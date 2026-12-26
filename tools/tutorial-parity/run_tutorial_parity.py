@@ -11,11 +11,14 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+import uuid
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urljoin
@@ -25,7 +28,13 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
-from html_report import classify_result, collect_results_from_work_root, write_html_report  # noqa: E402
+from html_report import (  # noqa: E402
+    classify_result,
+    collect_results_from_work_root,
+    format_seconds,
+    parse_engine_log_header,
+    write_html_report,
+)
 
 REPO_ROOT = _THIS_DIR.parents[1]
 REGISTRY_PATH = _THIS_DIR / "registry.json"
@@ -36,6 +45,28 @@ SPDX_HEADER = "# SPDX-License-Identifier: LGPL-3.0-or-later"
 def load_registry(path: Path = REGISTRY_PATH) -> list[dict[str, Any]]:
     data = json.loads(path.read_text(encoding="utf-8"))
     return list(data["tutorials"])
+
+
+def _notebook_error(script: ast.Module | None, before: list[Any], after: list[Any]) -> str | None:
+    """Check cell fidelity and the Python a reader can run one cell at a time."""
+    if not after or len(before) != len(after):
+        return "Jupytext conversion produced an empty notebook or changed the cell count"
+
+    statements: list[ast.stmt] = []
+    for number, (original, cell) in enumerate(zip(before, after, strict=True), 1):
+        if original.cell_type != cell.cell_type or original.source != cell.source:
+            return f"Jupytext conversion changed notebook cell {number}"
+        if cell.cell_type == "code":
+            try:
+                statements.extend(ast.parse(cell.source).body)
+            except SyntaxError as exc:
+                return f"syntax error in notebook cell {number} at line {exc.lineno}: {exc.msg}"
+
+    # Jupytext can uncomment an IPython command while reading the original
+    # script, before either side of the .ipynb round trip sees it.
+    if script is not None and ast.dump(script) != ast.dump(ast.Module(body=statements, type_ignores=[])):
+        return "Jupytext conversion changed executable Python"
+    return None
 
 
 def validate_tutorial_file(path: Path, entry: dict[str, Any], *, require_jupytext: bool = False) -> list[str]:
@@ -58,8 +89,9 @@ def validate_tutorial_file(path: Path, entry: dict[str, Any], *, require_jupytex
         errors.append(f"{path.name}: contains machine-local 'file://' link; use relative repo or web URLs")
 
     try:
-        ast.parse(text, filename=str(path))
+        script = ast.parse(text, filename=str(path))
     except SyntaxError as exc:
+        script = None
         errors.append(f"{path.name}: Python syntax error at line {exc.lineno}: {exc.msg}")
 
     md_cells = re.findall(r"^# %% \[markdown\]\s*$", text, flags=re.MULTILINE)
@@ -84,11 +116,9 @@ def validate_tutorial_file(path: Path, entry: dict[str, Any], *, require_jupytex
             errors.append(f"{path.name}: jupytext is required (--require-jupytext) but not installed")
     else:
         nb = jupytext.read(path)
-        ipynb_text = jupytext.writes(nb, fmt="ipynb")
-        parsed_nb = json.loads(ipynb_text)
-        if not parsed_nb.get("cells"):
-            errors.append(f"{path.name}: jupytext conversion produced empty notebook")
-        jupytext.reads(ipynb_text, fmt="ipynb")
+        restored = jupytext.reads(jupytext.writes(nb, fmt="ipynb"), fmt="ipynb")
+        if error := _notebook_error(script, nb.cells, restored.cells):
+            errors.append(f"{path.name}: {error}")
 
     return errors
 
@@ -219,6 +249,12 @@ def _copy_inputs(data_dir: Path, work_dir: Path, entry: dict[str, Any]) -> None:
                 shutil.copytree(src, dst) if src.is_dir() else shutil.copy2(src, dst)
 
 
+def _check_reference_outputs(reference: Path, *outputs: Path) -> None:
+    for output in outputs:
+        if output.resolve().is_relative_to(reference):
+            raise ValueError(f"Choose an output separate from --casa-reference-root: {output}")
+
+
 def _write_casa_siteconfig(path: Path, measures_path: Path) -> None:
     path.write_text(
         "\n".join(
@@ -245,6 +281,7 @@ def _run_engine(
     measures_path: Path,
     siteconfig_path: Path,
     timeout: int,
+    pair_id: str,
 ) -> tuple[int, float]:
     env = os.environ.copy()
     env["CASA_RS_TUTORIAL_ENGINE"] = engine
@@ -266,29 +303,33 @@ def _run_engine(
 
     started = time.monotonic()
     command = [str(interpreter), str(script)]
-    try:
-        completed = subprocess.run(
-            command, cwd=work_dir, env=env, capture_output=True, text=True, errors="replace", timeout=timeout,
-        )
-    except subprocess.TimeoutExpired as exc:
-        # TimeoutExpired carries byte strings even when text=True. Keep the
-        # partial diagnostics and give the other interpreter its own attempt.
-        completed = subprocess.CompletedProcess(
-            command, 124, (exc.stdout or b"").decode(errors="replace"),
-            (exc.stderr or b"").decode(errors="replace") + f"\nTimed out after {timeout}s",
-        )
+    with subprocess.Popen(
+        command, cwd=work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, errors="replace", start_new_session=os.name == "posix",
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+            code = process.returncode
+        except subprocess.TimeoutExpired as exc:
+            # TimeoutExpired carries byte strings even when text=True.
+            code = 124
+            stdout = (exc.stdout or b"").decode(errors="replace")
+            stderr = (exc.stderr or b"").decode(errors="replace") + f"\nTimed out after {timeout}s"
+        finally:
+            # On timeout or interruption, stop PlotMS helpers with their interpreter.
+            if process.returncode is None:
+                if os.name == "posix":
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
     elapsed = time.monotonic() - started
     log_path.write_text(
-        f"$ {interpreter} {script} (engine={engine}, rc={completed.returncode}, elapsed={elapsed:.3f}s)\n"
-        f"--- STDOUT ---\n{completed.stdout}\n--- STDERR ---\n{completed.stderr}\n",
+        f"$ {interpreter} {script} (engine={engine}, rc={code}, elapsed={elapsed:.3f}s) pair={pair_id}\n"
+        f"--- STDOUT ---\n{stdout}\n--- STDERR ---\n{stderr}\n",
         encoding="utf-8",
     )
-    return completed.returncode, elapsed
-
-
-def _parse_log_rc(log_text: str) -> int:
-    match = re.search(r"rc=(-?\d+),\s*elapsed=([0-9.]+)s", log_text)
-    return int(match.group(1)) if match else 0
+    return code, elapsed
 
 
 def run_tutorial(
@@ -315,12 +356,18 @@ def run_tutorial(
     if casa_reference_root is not None:
         resolved_ref = casa_reference_root.expanduser().resolve()
         resolved_work = work_root.expanduser().resolve()
-        if resolved_ref.is_relative_to(resolved_work) or resolved_work.is_relative_to(resolved_ref):
+        if resolved_ref.is_relative_to(resolved_work):
             raise ValueError(
                 "Choose a --work-root separate from --casa-reference-root so verified CASA references are never overwritten"
             )
         ref_casa_dir = resolved_ref / tid / "casa"
         ref_casa_log = resolved_ref / tid / "casa.log"
+        # A per-guide directory may itself be a link into an otherwise separate archive.
+        _check_reference_outputs(
+            resolved_ref, resolved_work, run_dir, data_dir, run_dir / "plots", run_dir / "casasiteconfig.py"
+        )
+        if ref_casa_dir.resolve().is_relative_to((run_dir / "native").resolve()):
+            raise ValueError("Choose a native work directory separate from the archived CASA products")
     # A failed rerun must never reuse an earlier engine log or successful comparison.
     for filename in ("casa.log", "native.log", "comparison.json", "compare.log"):
         (run_dir / filename).unlink(missing_ok=True)
@@ -370,6 +417,7 @@ def _execute_pair(
     siteconfig = run_dir / "casasiteconfig.py"
     _write_casa_siteconfig(siteconfig, measures_path)
 
+    pair_id = uuid.uuid4().hex if casa_reference_dir is None else "reference"
     if casa_reference_dir is None:
         casa_rc, _ = _run_engine(
             script,
@@ -381,18 +429,17 @@ def _execute_pair(
             measures_path=measures_path,
             siteconfig_path=siteconfig,
             timeout=timeout,
+            pair_id=pair_id,
         )
+    elif casa_reference_log is not None and casa_reference_log.is_file():
+        shutil.copyfile(casa_reference_log, run_dir / "casa.log")
+        casa_rc, _, _ = parse_engine_log_header(run_dir / "casa.log")
     else:
-        if casa_reference_log is not None and casa_reference_log.is_file():
-            log_text = casa_reference_log.read_text(encoding="utf-8", errors="replace")
-            (run_dir / "casa.log").write_text(log_text, encoding="utf-8")
-            casa_rc = _parse_log_rc(log_text)
-        else:
-            (run_dir / "casa.log").write_text(
-                f"# Reused verified CASA reference {casa_reference_dir} (engine=casa, rc=0, elapsed=0.000s)\n",
-                encoding="utf-8",
-            )
-            casa_rc = 0
+        (run_dir / "casa.log").write_text(
+            f"# Reused verified CASA reference {casa_reference_dir} (engine=casa, rc=0, elapsed=unavailable)\n",
+            encoding="utf-8",
+        )
+        casa_rc = 0
     native_rc, _ = _run_engine(
         script,
         "native",
@@ -403,6 +450,7 @@ def _execute_pair(
         measures_path=measures_path,
         siteconfig_path=siteconfig,
         timeout=timeout,
+        pair_id=pair_id,
     )
 
     comp_path = run_dir / "comparison.json"
@@ -455,16 +503,20 @@ def write_summary(results: list[dict[str, Any]], report_dir: Path, *, embed_imag
         "",
         "Full interactive HTML report: [report.html](report.html)",
         "",
-        "| Tutorial | Phase | CASA (s) | casa-rs (s) | Status | Notes |",
-        "| --- | --- | ---: | ---: | --- | --- |",
+        "| Tutorial | Phase | CASA (s) | casa-rs (s) | Timing source | Status | Notes |",
+        "| --- | --- | ---: | ---: | --- | --- | --- |",
     ]
     for r in results:
-        raw_status, _ = classify_result(r)
+        raw_status, differences = classify_result(r)
         status = "KNOWN DISPOSITION" if raw_status == "KNOWN_DISPOSITION" else raw_status
-        notes = r.get("comparison", {}).get("error") or "; ".join(r.get("known_dispositions") or []) or "-"
+        unexpected = [
+            f"{d['product']}: {d['metric']}" for d in differences if d["category"] == "Unexpected Failure"
+        ]
+        notes = "; ".join(unexpected[:2] or r.get("known_dispositions") or []) or "-"
         notes = notes.replace("|", r"\|").replace("\n", " ")
         lines.append(
-            f"| `{r['id']}` | {r['phase']} | {r['casa_seconds']:.2f} | {r['native_seconds']:.2f} | {status} | {notes} |"
+            f"| `{r['id']}` | {r['phase']} | {format_seconds(r['casa_seconds'])} | {format_seconds(r['native_seconds'])} | "
+            f"{r.get('timing_source', 'unverified')} | {status} | {notes} |"
         )
 
     plot_sections: list[str] = []
@@ -553,9 +605,18 @@ def main() -> int:
     if args.check:
         return check_all(require_jupytext=args.require_jupytext)
 
+    report_dir = (args.report or args.work_root).expanduser().resolve()
+    if args.casa_reference_root is not None:
+        reports = ("summary.json", "summary.json.tmp", "summary.md", "report.html")
+        try:
+            _check_reference_outputs(
+                args.casa_reference_root.expanduser().resolve(), report_dir, *(report_dir / name for name in reports)
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
+
     if args.report_only:
         work_root = args.work_root.expanduser().absolute()
-        report_dir = (args.report or args.work_root).expanduser().resolve()
         results = collect_results_from_work_root(work_root, load_registry())
         if not results:
             print(f"No existing tutorial runs found under {work_root}", file=sys.stderr)
@@ -578,7 +639,6 @@ def main() -> int:
             parser.error(f"Unknown tutorial ID: {tid}")
         if tutorials[tid]["status"] != "implemented":
             parser.error(f"{tid} has no executable tutorial in this release")
-    report_dir = (args.report or args.work_root).expanduser().resolve()
     report_dir.mkdir(parents=True, exist_ok=True)
     results: list[dict[str, Any]] = []
     for tid in selected_ids:
@@ -606,7 +666,7 @@ def main() -> int:
         checkpoint.replace(report_dir / "summary.json")
         print(
             f"==> {tid}: {'PASS' if res['passed'] else 'FAIL'} "
-            f"(CASA {res['casa_seconds']:.2f}s, native {res['native_seconds']:.2f}s)",
+            f"(CASA {format_seconds(res['casa_seconds'], 's')}, native {format_seconds(res['native_seconds'], 's')}, {res['timing_source']})",
             flush=True,
         )
 

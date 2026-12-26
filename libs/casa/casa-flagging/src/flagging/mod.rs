@@ -630,6 +630,12 @@ pub enum FlaggingError {
 }
 
 impl FlagDataRequest {
+    // CASA's FlagAgentClipping stores both bounds as single-precision values.
+    pub(crate) fn clip_bounds(&self) -> Option<[f64; 2]> {
+        self.clipminmax
+            .map(|bounds| bounds.map(|limit| f64::from(limit as f32)))
+    }
+
     pub(crate) fn check_cancelled(&self) -> Result<(), FlaggingError> {
         check_cancelled(self.cancellation.as_ref())
     }

@@ -76,14 +76,15 @@ done
 [[ -d "$wheel_dir" ]] || die "wheel directory does not exist: $wheel_dir"
 
 repo_root="$(git rev-parse --show-toplevel)"
+# A failing catalog reader can still have printed a partial list. Capture its
+# exit status before copying any executables into either archive.
+catalog="$("$repo_root/scripts/list-suite-binaries.py")"
+[[ -n "$catalog" ]] || die "the application catalog selected no suite binaries"
 binaries=()
 while IFS= read -r binary; do
-  [[ -n "$binary" ]] && binaries+=( "$binary" )
-done < <("$repo_root/scripts/list-suite-binaries.py")
-
-for binary in "${binaries[@]}"; do
   [[ -x "$bin_dir/$binary" ]] || die "missing executable $bin_dir/$binary"
-done
+  binaries+=( "$binary" )
+done <<< "$catalog"
 
 shopt -s nullglob
 wheels=( "$wheel_dir"/*.whl )

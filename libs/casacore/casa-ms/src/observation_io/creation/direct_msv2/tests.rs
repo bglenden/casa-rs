@@ -10,6 +10,13 @@ use crate::observation_io::creation::msv2_rows::{
 
 #[test]
 fn batch_capacities_never_exceeds_budget_across_mixed_shapes() {
+    check_shape_slots(&[64, 4], 2);
+    check_shape_slots(&[64, 4, 64], 2);
+    check_shape_slots(&[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], 8);
+}
+
+fn check_shape_slots(channels: &[usize], expected_slots: usize) {
+    let windows = channels.len();
     let root = tempfile::tempdir().expect("tempdir");
     let base_ms = root.path().join("mixed.ms");
     let mut request = casa_simulation::synthetic::ObservationRequest::vla_ppdisk(
@@ -26,24 +33,22 @@ fn batch_capacities_never_exceeds_budget_across_mixed_shapes() {
         4,
     )
     .expect("pol");
-    request.spectral_windows = vec![
-        casa_simulation::synthetic::SpectralSetup {
-            name: "wide".into(),
-            start_frequency_hz: 100.0e9,
-            channel_width_hz: 1.0e6,
-            channel_count: 64,
-        },
-        casa_simulation::synthetic::SpectralSetup {
-            name: "narrow".into(),
-            start_frequency_hz: 102.0e9,
-            channel_width_hz: 1.0e6,
-            channel_count: 4,
-        },
-    ];
+    request.spectral_windows = channels
+        .iter()
+        .enumerate()
+        .map(
+            |(i, &channel_count)| casa_simulation::synthetic::SpectralSetup {
+                name: format!("SPW{i}"),
+                start_frequency_hz: 100.0e9 + i as f64 * 2.0e9,
+                channel_width_hz: 1.0e6,
+                channel_count,
+            },
+        )
+        .collect();
     casa_simulation::synthetic::generate_unflagged(&request).expect("generate ms");
 
     let source = Msv2Observation::open(&base_ms).expect("open source");
-    assert_eq!(source.catalogue().partitions.len(), 2);
+    assert_eq!(source.catalogue().partitions.len(), windows);
     assert!(source.partition_runs() >= 2);
     let map = RowMap {
         antennas: (0..source.catalogue().antennas.len() as i32).collect(),
@@ -55,7 +60,7 @@ fn batch_capacities_never_exceeds_budget_across_mixed_shapes() {
             .map(|scan| scan.number.unwrap_or(0))
             .collect(),
         states: (0..source.catalogue().states.len() as i32).collect(),
-        partitions: (0..2)
+        partitions: (0..windows)
             .map(|output| Placement {
                 output,
                 state: StateIds::One(-1),
@@ -86,7 +91,7 @@ fn batch_capacities_never_exceeds_budget_across_mixed_shapes() {
     let columns = super::super::msv2_array_columns(&by_shape, &["DATA"], "VLA", 1).expect("cols");
     let occupancy = super::super::msv2_rows::Occupancy {
         rows: occ_rows,
-        intervals: vec![10.0, 10.0],
+        intervals: vec![10.0; windows],
         spans: super::super::msv2_rows::Spans {
             time_range: [0.0, 0.0],
             observation_ranges: vec![[0.0, 0.0]],
@@ -96,9 +101,9 @@ fn batch_capacities_never_exceeds_budget_across_mixed_shapes() {
     let wp = super::super::msv2_rows::write_plan(columns, &occupancy, 1 << 20).expect("wp");
     let writer = super::super::Msv2MainWriter::start(&out, wp).expect("writer");
     let layout = super::super::msv2_tables::Layout {
-        data_description: vec![0, 1],
-        spectral_window: vec![0, 1],
-        intent_states: vec![None, None],
+        data_description: (0..windows as i32).collect(),
+        spectral_window: (0..windows as i32).collect(),
+        intent_states: vec![None; windows],
     };
     let main = MainRows::start(
         writer,
@@ -128,9 +133,10 @@ fn batch_capacities_never_exceeds_budget_across_mixed_shapes() {
         );
         assert!(e_cap >= spec.max_cell, "must fit at least one widest cell");
     }
-    // Generous budget enables multi-slot grouped shape reads (2 slots for 2 shapes).
+    // With a generous budget, repeated shapes share slots and the batch limit still applies.
     let (_, _, slots) = batch_capacities(&spec, 1 << 20);
-    assert_eq!(slots, 2);
+    assert_eq!(slots, expected_slots);
+    assert_eq!(spec.distinct_compat_count, expected_slots);
 }
 
 #[test]

@@ -30,6 +30,16 @@ fn test_context() -> RunContext {
     }
 }
 
+fn summary_context(prefix: &Path, niter: usize) -> (RunContext, std::path::PathBuf) {
+    let path = prefix.with_extension("summary.json");
+    let mut context = test_context();
+    context.summary = Some(crate::SummaryTarget {
+        path: path.clone(),
+        request: json!({"imagename": prefix, "niter": niter}),
+    });
+    (context, path)
+}
+
 fn test_coordinates(channels: usize, stokes: Vec<StokesType>) -> CoordinateSystem {
     let mut coords = CoordinateSystem::new();
     coords.add_coordinate(DirectionCoordinate::new(
@@ -235,12 +245,7 @@ fn niter_zero_and_hogbom_produce_expected_products() {
         "gain": 0.2,
     })))
     .unwrap();
-    let path = dir.path().join("clean.summary.json");
-    let mut context = test_context();
-    context.summary = Some(crate::SummaryTarget {
-        path: path.clone(),
-        request: json!({"imagename": p1, "niter": 25}),
-    });
+    let (context, path) = summary_context(&p1, 25);
     let out1 = execute_deconvolve(req1, context).unwrap();
     assert!(!out1.zero_iterations_stop);
     assert_eq!(out1.total_minor_iterations, 25);
@@ -278,18 +283,59 @@ fn cancellation_after_staging_preserves_the_previous_clean() {
         std::fs::write(&marker, []).unwrap();
         marker
     });
+    let (context, path) = summary_context(&prefix, 2);
     CANCEL_AFTER_STAGING.set(true);
     assert!(matches!(
-        execute_deconvolve(request, test_context()),
+        execute_deconvolve(request, context),
         Err(DeconvolveError::Cancelled)
     ));
+    let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["status"], "cancelled");
+    assert_eq!(saved["minor_cycles"], 1);
+    assert_eq!(saved["minor_iterations"], 2);
+    assert_eq!(saved["stop"]["stopcode"], 1);
+    assert_eq!(saved["products"], json!([]));
     for marker in &markers {
         assert!(marker.exists(), "replaced {}", marker.display());
     }
     assert_eq!(
         std::fs::read_dir(dir.path()).unwrap().count(),
-        markers.len()
+        markers.len() + 1
     );
+}
+
+#[test]
+fn failed_publication_reports_only_the_members_already_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("clean");
+    write_gaussian_psf_and_residual(&prefix, 32, 32, 1, 1, &[(16, 16, 2.0)]);
+    let request = DeconvolveRequest::from_parameters(&params_with(json!({
+        "imagename": prefix, "niter": 2,
+    })))
+    .unwrap();
+    let (context, path) = summary_context(&prefix, 2);
+
+    // A plain file blocks the third member after the residual and model.
+    let image = prefix.with_extension("image");
+    std::fs::write(&image, b"keep").unwrap();
+    let residual = prefix.with_extension("residual");
+    let marker = residual.join("original");
+    std::fs::write(&marker, []).unwrap();
+    assert!(matches!(
+        execute_deconvolve(request, context),
+        Err(DeconvolveError::Products(_))
+    ));
+    let model = prefix.with_extension("model");
+    assert!(!marker.exists() && residual.is_dir() && model.is_dir());
+    assert_eq!(std::fs::read(image).unwrap(), b"keep");
+    assert!(!prefix.with_extension("mask").exists());
+
+    let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["status"], "failed");
+    assert_eq!(saved["minor_cycles"], 1);
+    assert_eq!(saved["minor_iterations"], 2);
+    assert_eq!(saved["stop"]["stopcode"], 1);
+    assert_eq!(saved["products"], json!([residual, model]));
 }
 
 #[test]
@@ -385,7 +431,8 @@ fn mtmfs_two_terms_produces_taylor_and_spectral_index_products() {
         )
         .unwrap();
         img.put_slice(&data, &[0; 4]).unwrap();
-        img.set_units("Jy/beam").unwrap();
+        img.set_units(if term == 0 { "Jy/beam" } else { "K" })
+            .unwrap();
         img.save().unwrap();
     }
     let req = DeconvolveRequest::from_parameters(&params_with(json!({
@@ -398,13 +445,15 @@ fn mtmfs_two_terms_produces_taylor_and_spectral_index_products() {
     .unwrap();
     let out = execute_deconvolve(req, test_context()).unwrap();
     assert_eq!(out.total_minor_iterations, 15);
+    for (term, unit) in [(0, "Jy/beam"), (1, "K")] {
+        let path = dir.path().join(format!("mfs.residual.tt{term}"));
+        assert_eq!(PagedImage::<f32>::read_header(path, 0).unwrap().units, unit);
+    }
     for suffix in [
         "model.tt0",
         "model.tt1",
         "image.tt0",
         "image.tt1",
-        "residual.tt0",
-        "residual.tt1",
         "alpha",
         "alpha.error",
         "mask",
@@ -770,6 +819,7 @@ fn standalone_products_inherit_gridding_memory_without_relabeling_the_residual()
                 } else {
                     PagedImage::<f32>::open(image(name)).unwrap()
                 };
+                table.set_units("").unwrap();
                 table.set_misc_info(pair(value)).unwrap();
                 table.save().unwrap();
             }
@@ -779,10 +829,15 @@ fn standalone_products_inherit_gridding_memory_without_relabeling_the_residual()
         })))
         .unwrap();
         execute_deconvolve(req, test_context()).unwrap();
-        for name in ["image", "model", "residual"] {
-            let actual = PagedImage::<f32>::read_header(image(name), 0)
-                .unwrap()
-                .misc_info;
+        let unit = if residual.is_some() { "" } else { "Jy/beam" };
+        for (name, expected_unit) in [
+            ("image", "Jy/beam"),
+            ("model", "Jy/pixel"),
+            ("residual", unit),
+        ] {
+            let header = PagedImage::<f32>::read_header(image(name), 0).unwrap();
+            assert_eq!(header.units, expected_unit, "{name}");
+            let actual = header.misc_info;
             let source = if name == "residual" {
                 residual
             } else {

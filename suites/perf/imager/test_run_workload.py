@@ -643,6 +643,36 @@ class CompletedRecipeReceiptRecoveryTests(unittest.TestCase):
 
 
 class RetainedProductBindingTests(unittest.TestCase):
+    def test_reused_casa_products_cannot_alias_native_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ("rust.image", "rust.sumwt", "casa.image"):
+                (root / name).mkdir()
+            (root / "casa.sumwt").symlink_to(root / "rust.sumwt", target_is_directory=True)
+            plan = {
+                "environment": {"executables": {"casa_python": {"path": sys.executable}}},
+                "comparison": {
+                    "products": [".image", ".sumwt"],
+                    "max_elements_per_product": 100,
+                    "mode": "full",
+                    "full_chunk_elements": 50,
+                    "require_exact_product_inventory": True,
+                    "require_metadata_parity": True,
+                },
+            }
+            for reference, suffix in (("rust", ".image"), ("casa", ".sumwt")):
+                with self.subTest(reference=reference):
+                    paths = {"rust_prefix": str(root / "rust"), "casa_prefix": str(root / reference)}
+                    with mock.patch.object(run_workload, "compare_image_products") as comparator:
+                        result = run_workload.compare_products(
+                            plan, {"product_paths": paths}, root / "run.log"
+                        )
+                    comparator.assert_not_called()
+                    self.assertIn(suffix, result["reason"])
+                    self.assertEqual(
+                        "failed_comparison", run_workload.comparison_evidence_status(result)[0]
+                    )
+
     def test_shell_reports_explicit_prefix_without_keep_root(self) -> None:
         script = (
             run_workload.REPO_ROOT / "scripts/bench-imager-vs-casa.sh"

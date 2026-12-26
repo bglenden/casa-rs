@@ -855,6 +855,43 @@ fn paged_image_mask_slice_write_creates_persistent_mask_without_full_input() {
 }
 
 #[test]
+fn replacing_a_mask_refreshes_other_names_bound_to_its_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared_mask.image");
+    let shape = vec![7, 5];
+    let mut image = PagedImage::<f32>::create(shape.clone(), make_coords(), &path).unwrap();
+    image.make_mask("quality", false, false).unwrap();
+    image.make_mask("independent", false, true).unwrap();
+    let Some(Value::Record(masks)) = image.table.keywords_mut().get_mut(MASKS_KEYWORD) else {
+        panic!("missing masks");
+    };
+    masks.upsert("alternate", masks.get("quality").unwrap().clone());
+    image.set_default_mask("alternate").unwrap();
+    image.save().unwrap();
+    drop(image);
+
+    let mut image = PagedImage::<f32>::open(&path).unwrap();
+    assert!(image.get_mask().unwrap().unwrap().iter().all(|&v| !v));
+    assert!(
+        image
+            .get_named_mask("independent")
+            .unwrap()
+            .iter()
+            .all(|&v| v)
+    );
+    let replacement = ArrayD::from_shape_fn(IxDyn(&shape), |i| (i[0] + 3 * i[1]) % 5 == 2);
+    image.put_mask("quality", &replacement).unwrap();
+    assert_eq!(image.get_mask().unwrap().unwrap(), replacement);
+    assert!(image.persistent_masks.borrow().contains_key("independent"));
+    image.save().unwrap();
+    drop(image);
+
+    let image = PagedImage::<f32>::open(&path).unwrap();
+    assert_eq!(image.default_mask_name().as_deref(), Some("alternate"));
+    assert_eq!(image.get_mask().unwrap().unwrap(), replacement);
+}
+
+#[test]
 fn paged_image_mask_slice_preserves_existing_storage_and_pixels() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("existing_masks.image");

@@ -15,7 +15,7 @@ from compare_helpers import (
     compare_sim_deterministic_image,
     discover_image_relpaths,
 )
-from compare_tranche3 import _compare_dict_numbers, _compare_fits, _compare_plots, _load_tclean_compare, _read_json
+from compare_tranche3 import _compare_fits, _compare_image_summaries, _compare_plots, _load_tclean_compare, _read_json
 
 NRMS_LIMIT = 1e-3
 
@@ -124,11 +124,8 @@ def compare_alma_m100_band3_singledish(
         all_passed &= bool(rep["passed"])
 
     c_sum, n_sum = _read_json(casa_dir / "summary.json"), _read_json(native_dir / "summary.json")
-    imstat_checks: dict[str, Any] = {}
-    for key in set(c_sum.get("imstat", {})) | set(n_sum.get("imstat", {})):
-        diffs = _compare_dict_numbers(n_sum.get("imstat", {}).get(key, {}), c_sum.get("imstat", {}).get(key, {}))
-        imstat_checks[key] = {"passed": not diffs, "diffs": diffs}
-        all_passed &= not diffs
+    imstat_checks = _compare_image_summaries(n_sum, c_sum, "imstat")
+    all_passed &= all(check["passed"] for check in imstat_checks.values())
 
     pngs = _compare_plots(casa_dir, native_dir, plots_dir, rel_root)
     all_passed &= all(entry["passed"] for entry in pngs.values())
@@ -250,17 +247,11 @@ def compare_alma_m100_band3_combine(
         all_passed &= bool(rep["passed"])
 
     c_sum, n_sum = _read_json(casa_dir / "summary.json"), _read_json(native_dir / "summary.json")
-    imstat_checks: dict[str, Any] = {}
-    for key in set(c_sum.get("imstat", {})) | set(n_sum.get("imstat", {})):
-        diffs = _compare_dict_numbers(n_sum.get("imstat", {}).get(key, {}), c_sum.get("imstat", {}).get(key, {}))
-        imstat_checks[key] = {"passed": not diffs, "diffs": diffs}
-        all_passed &= not diffs
+    imstat_checks = _compare_image_summaries(n_sum, c_sum, "imstat")
+    all_passed &= all(check["passed"] for check in imstat_checks.values())
 
-    imhead_checks: dict[str, Any] = {}
-    for key in set(c_sum.get("imhead", {})) | set(n_sum.get("imhead", {})):
-        diffs = _compare_dict_numbers(n_sum.get("imhead", {}).get(key, {}), c_sum.get("imhead", {}).get(key, {}))
-        imhead_checks[key] = {"passed": not diffs, "diffs": diffs}
-        all_passed &= not diffs
+    imhead_checks = _compare_image_summaries(n_sum, c_sum, "imhead")
+    all_passed &= all(check["passed"] for check in imhead_checks.values())
 
     pngs = _compare_plots(casa_dir, native_dir, plots_dir, rel_root)
     all_passed &= all(entry["passed"] for entry in pngs.values())

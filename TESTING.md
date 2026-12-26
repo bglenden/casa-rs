@@ -321,6 +321,15 @@ python3 tools/tutorial-parity/run_tutorial_parity.py \
   --report-only --work-root "$work" --embed-images
 ```
 
+The runner times each engine subprocess with a monotonic clock. Input staging,
+comparison and report generation fall outside those times. The JSON and
+Markdown summaries distinguish matching live runs (`paired`), cached CASA
+outputs (`reference`) and older or unmatched logs (`unverified`). A zero in
+the JSON seconds fields means no positive time was recorded. The HTML report
+computes speedups and totals only for strict passes with positive timings
+and matching pair IDs in the two engine logs. Keep reference times for review
+and verify the host and inputs before using them in a release comparison.
+
 Original acceptance thresholds apply throughout: normalized RMS `<= 0.001` on
 deterministic arrays, relative peak error `<= 5e-5` on `.sumwt`, `0` discrete
 flag and image-mask differences, and separate statistical checks for stochastic
@@ -345,13 +354,16 @@ python3 tools/tutorial-parity/run_tutorial_parity.py \
   --work-root "$work"
 ```
 
-The runner refuses overlapping `--casa-reference-root` and `--work-root` paths,
-leaves the preserved CASA directory untouched, runs only `casa-rs` into
+Keep `--work-root` separate from `--casa-reference-root`. The runner also
+rejects guide staging and report destinations inside the reference tree.
+When rebuilding reports, supply the same `--casa-reference-root` so this
+check protects the archived summaries. A replay runs only `casa-rs` into
 `$work/<id>/native/`, copies any archived `casa.log` for provenance/timings,
 and runs `tools/tutorial-parity/compare_products.py` against the preserved
 reference. To re-compare existing CASA and native directories without rerunning
 either engine, invoke `compare_products.py --tutorial <id> --casa-dir <ref>/<id>/casa --native-dir <work>/<id>/native --out <work>/<id>/comparison.json`
-directly under `$CASA_RS_CASA_PYTHON`.
+directly under `$CASA_RS_CASA_PYTHON`. Use distinct directories and keep
+comparison JSON and plots outside the CASA directory.
 
 **Offline VLA antenna-position baseline archive.** VLA guides calling
 `gencal(caltype="antpos")` (`vla_3c391_continuum_mosaic`,

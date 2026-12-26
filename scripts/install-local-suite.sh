@@ -106,7 +106,7 @@ while read -r package binary; do
 done < <("$repo_root/scripts/list-suite-binaries.py" --package-binary)
 
 echo "==> Building Python distribution artifacts"
-"$repo_root/scripts/build-python-dist.sh" "$dist_root"
+PYTHON_BIN="$python_bin" "$repo_root/scripts/build-python-dist.sh" "$dist_root"
 
 echo "==> Packaging local suite bundle"
 "$repo_root/scripts/package-suite-bundle.sh" \

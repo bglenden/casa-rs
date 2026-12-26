@@ -13,8 +13,9 @@ def render_bandpass(reply, workspace):
         return 0, False
     from matplotlib import pyplot as plt
 
-    options = {"axes.formatter.useoffset": False, "axes.grid": True}
-    with plt.style.context("classic"), plt.rc_context(options):
+    with plt.style.context("classic"), plt.rc_context(
+        {"axes.formatter.useoffset": False, "axes.grid": True}
+    ):
         products, completed, immediate = browse_pages(plt, reply, workspace)
     if immediate:
         return completed, True

@@ -41,8 +41,15 @@ def check_archive(path, version):
 
 def main():
     version, suite, standalone = sys.argv[1:]
-    if check_archive(Path(suite), version) != check_archive(Path(standalone), version):
-        raise RuntimeError("suite and standalone archives contain different executables")
+    # Both archives are built from the same list and can have the same omissions.
+    catalog = Path(__file__).with_name("list-suite-binaries.py")
+    expected = set(subprocess.check_output([sys.executable, catalog], text=True).splitlines())
+    for path in (Path(suite), Path(standalone)):
+        actual = check_archive(path, version)
+        if actual != expected:
+            raise RuntimeError(
+                f"{path.name}: missing {sorted(expected - actual)}, unexpected {sorted(actual - expected)}"
+            )
 
 
 if __name__ == "__main__":

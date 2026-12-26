@@ -8,10 +8,8 @@ from typing import Any
 
 
 def render_flagcmd(plot: Mapping[str, Any], workspace: Path) -> None:
-    import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
 
     plotfiles = [str(p) for p in plot.get("plotfiles", [])]
     if not plotfiles:
@@ -33,7 +31,9 @@ def render_flagcmd(plot: Mapping[str, Any], workspace: Path) -> None:
 
         chunk = antennas[page_idx * per_page : (page_idx + 1) * per_page] or ["ALL"]
         ant_index = {name: idx for idx, name in enumerate(chunk)}
-        fig, ax = plt.subplots(figsize=(10, max(4, 0.35 * len(chunk) + 1.5)))
+        fig = Figure(figsize=(10, max(4, 0.35 * len(chunk) + 1.5)))
+        FigureCanvasAgg(fig)
+        ax = fig.subplots()
         for entry in entries:
             reason = str(entry.get("reason", "") or "")
             t0 = float(entry.get("time", start))
@@ -56,4 +56,3 @@ def render_flagcmd(plot: Mapping[str, Any], workspace: Path) -> None:
         ax.set_title("Flag Commands")
         fig.tight_layout()
         fig.savefig(target, dpi=100)
-        plt.close(fig)

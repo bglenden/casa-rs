@@ -450,11 +450,15 @@ impl<T: ImagePixel> PagedImage<T> {
             .upsert(MASKS_KEYWORD, Value::Record(masks));
 
         if let Some(path) = &self.path {
-            Self::write_mask_table(path, name, data)?;
+            let mask_path = path.join(name);
+            Self::write_mask_table(&mask_path, data)?;
+            // Other region names may still have the replaced table open.
+            self.persistent_masks.get_mut().retain(|region, cached| {
+                region != name && cached.path() != Some(mask_path.as_path())
+            });
         } else {
             self.temp_masks.insert(name.to_string(), data.clone());
         }
-        self.persistent_masks.borrow_mut().remove(name);
         Ok(())
     }
 
@@ -622,23 +626,18 @@ impl<T: ImagePixel> PagedImage<T> {
     pub(super) fn write_all_masks(&mut self, path: &Path) -> Result<(), ImageError> {
         let pending = std::mem::take(&mut self.temp_masks);
         for (name, mask) in pending {
-            Self::write_mask_table(path, &name, &mask)?;
+            Self::write_mask_table(&path.join(name), &mask)?;
         }
         Ok(())
     }
 
-    /// Writes mask `name` as the image's `<name>` subtable.
-    pub(super) fn write_mask_table(
-        image_path: &Path,
-        name: &str,
-        data: &ArrayD<bool>,
-    ) -> Result<(), ImageError> {
-        let mask_path = image_path.join(name);
+    /// Replaces the paged mask subtable at `mask_path`.
+    fn write_mask_table(mask_path: &Path, data: &ArrayD<bool>) -> Result<(), ImageError> {
         if mask_path.exists() {
-            std::fs::remove_dir_all(&mask_path).map_err(|e| ImageError::Io(e.to_string()))?;
+            std::fs::remove_dir_all(mask_path).map_err(|e| ImageError::Io(e.to_string()))?;
         }
         let mut mask =
-            PagedArray::<bool>::create(TiledShape::new(data.shape().to_vec(), 1)?, &mask_path)
+            PagedArray::<bool>::create(TiledShape::new(data.shape().to_vec(), 1)?, mask_path)
                 .map_err(ImageError::from)?;
         mask.put_slice(data, &vec![0; data.ndim()])?;
         mask.flush().map_err(ImageError::from)

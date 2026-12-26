@@ -1,14 +1,12 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 
-import json
-from pathlib import Path
 import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
-
+from _ms_fixtures import opened, prepare_multi_spw_stores, prepare_store
 from casars import tasks, tools
-from _ms_fixtures import prepare_multi_spw_stores, prepare_store
 from test_fluxscale_formats import snapshot_tree
 
 
@@ -157,6 +155,34 @@ def test_applycal_msv2_msv4_parity_modes(tmp_path, monkeypatch):
         flagbackup=False,
     )
     assert not (_msv4_partition_dir("v4_flagonly.ps.zarr") / "VISIBILITY_CORRECTED").exists()
+
+
+@pytest.mark.parametrize(("spwmap", "divisors"), [
+    ([1, 0], [64, 256]),
+    ([[1, 0], [0, 0], "unused"], [64, 16]),
+])
+def test_applycal_maps_each_active_table_by_spectral_window(tmp_path, monkeypatch, spwmap, divisors):
+    native, store = prepare_multi_spw_stores(tmp_path, monkeypatch)
+    gains = ["first.cal", "second.cal"]
+    for path, amplitudes in zip(gains, ([2, 4], [2, 8]), strict=True):
+        tasks.gencal(vis=native, caltable=path, caltype="amp", parameter=[1.0])
+        with opened(path, writable=True) as table:
+            values = table.getcol("CPARAM")
+            values[:] = np.array(amplitudes)[table.getcol("SPECTRAL_WINDOW_ID")]
+            assert table.putcol("CPARAM", values)
+
+    for path in (native, store):
+        tasks.applycal(vis=path, gaintable=gains, spwmap=spwmap, calwt=False,
+                       applymode="calonly", flagbackup=False)
+    tasks.msconvert(vis=store, outputvis="mapped.ms", outformat="msv2")
+    # Both antennas see the same amplitude, so each table contributes its square.
+    # A flat map applies only to table 0. The third nested entry is never used.
+    for path in (native, "mapped.ms"):
+        with opened(path) as table:
+            windows = table.getcol("DATA_DESC_ID")
+            assert set(windows) == {0, 1}
+            expected = table.getcol("DATA") / np.array(divisors)[windows]
+            np.testing.assert_array_equal(table.getcol("CORRECTED_DATA"), expected)
 
 
 def test_applycal_msv4_selection_and_strict_parity(tmp_path, monkeypatch):

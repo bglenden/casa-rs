@@ -12,8 +12,8 @@ use casa_ms::observation_io::{
     Msv2Observation, Msv4Codec, Msv4Observation, Msv4ProcessingSetWriter, Msv4StorageOptions,
 };
 use casa_observation::{
-    AccessRequest, BatchBuffers, Catalogue, CorrelationRequest, Grouping, Observation,
-    ObservationError, PartitionId, ReadEvent, ReadExecutor, Roles, TimeSelection, WeightRequest,
+    AccessRequest, BatchBuffers, Catalogue, CorrelationRequest, FieldSelection, Observation,
+    ObservationError, PartitionId, ReadEvent, ReadExecutor,
 };
 
 use super::{fixture, per_times, request, stations, writer};
@@ -266,16 +266,17 @@ fn parallel_read_executor_matches_serial_and_uses_multiple_lanes() {
     assert_eq!(parallel, serial);
     assert_eq!(parallel_counters, serial_counters);
 
-    // Cached chunk-row path (`FieldSelection::Only` with multi-run sharing + partial correlations).
-    let field_id = v4.catalogue().partitions[0].fields[0];
-    let cached_req = AccessRequest {
-        partitions: vec![PartitionId(0)],
-        data_group: "base".to_string(),
-        roles: Roles::ALL,
-        channels: 1..5,
-        times: TimeSelection::All,
-        fields: casa_observation::FieldSelection::Only(vec![field_id]),
-        weights: WeightRequest::Stored,
+    let subset = parallel_hands(&v4, 0);
+    let (serial_subset, serial_counts) = read_samples_with(&v4, &subset, None);
+    let (parallel_subset, parallel_counts) = read_samples_with(&v4, &subset, Some(&exec));
+    assert_eq!(parallel_subset, serial_subset);
+    assert_eq!(parallel_counts, serial_counts);
+}
+
+fn parallel_hands(observation: &dyn Observation, time: usize) -> AccessRequest {
+    let grid = observation.grid(PartitionId(0), "base").unwrap();
+    AccessRequest {
+        fields: FieldSelection::Only(vec![grid.field_per_time[time]]),
         correlations: CorrelationRequest {
             deliver: casa_observation::Deliver::These(vec![
                 casa_core::Correlation::XX,
@@ -283,15 +284,67 @@ fn parallel_read_executor_matches_serial_and_uses_multiple_lanes() {
             ]),
             flags_from: casa_observation::FlagsFrom::All,
         },
-        grouping: Grouping::None,
-        batch_bytes: usize::MAX,
-    };
-    let (cached_serial, cached_serial_counters) = read_samples_with(&v4, &cached_req, None);
-    let exec_cached = ScopedTestExecutor::new(4);
-    let (cached_parallel, cached_parallel_counters) =
-        read_samples_with(&v4, &cached_req, Some(&exec_cached));
-    assert_eq!(cached_parallel, cached_serial);
-    assert_eq!(cached_parallel_counters, cached_serial_counters);
+        ..request(1..5, usize::MAX)
+    }
+}
+
+/// Times 1 and 3 share the first four-time chunk. The run 3..10 must
+/// consume its cached prefix, then decode two more chunks in parallel.
+#[test]
+fn separated_field_runs_reuse_chunk_rows_with_spectral_weights() {
+    use casa_core::{ScalarValue, Value};
+    use casa_ms::{MeasurementSet, SubtableId};
+    use casa_tables::RowRange;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = fixture(root.path(), "ms_trial.ms");
+    let mut ms = MeasurementSet::open(&path).unwrap();
+    let fields = ms.subtable_mut(SubtableId::Field).unwrap();
+    let second = fields.row_accessor().row(0).unwrap().clone();
+    fields.add_row(second).unwrap();
+    // Ten baselines per time, before rewrite_weights removes a row at time 0.
+    for (start, end) in [(10, 20), (30, 100)] {
+        ms.main_table_mut()
+            .fill_column_range(
+                "FIELD_ID",
+                RowRange::new(start, end),
+                Value::Scalar(ScalarValue::Int32(1)),
+            )
+            .unwrap();
+    }
+    ms.save().unwrap();
+    drop(ms);
+    super::weights::rewrite_weights(&path, true);
+    let v2 = Msv2Observation::open(&path).unwrap();
+    let (expected, _) = read_samples_with(&v2, &parallel_hands(&v2, 1), None);
+    assert_eq!(expected.len(), 80);
+
+    let path = write_custom_msv4(
+        root.path(),
+        "alternating.ps.zarr",
+        &v2,
+        [4, 10, 8, 4],
+        Msv4Codec::BloscLz4,
+    );
+    let v4 = Msv4Observation::open(&path).unwrap();
+    let access = parallel_hands(&v4, 1);
+    let (serial, counts) = read_samples_with(&v4, &access, None);
+    let exec = ScopedTestExecutor::new(4);
+    let (parallel, parallel_counts) = read_samples_with(&v4, &access, Some(&exec));
+    assert_eq!(serial, expected);
+    assert_eq!(parallel, expected);
+    assert_eq!(counts, parallel_counts);
+    assert!(exec.saw_parallel.load(Ordering::Acquire));
+    assert_eq!(counts.batches, 2);
+    assert!(counts.peak_chunk_row_cache_bytes > 0);
+    // Six arrays per time chunk versus six per selected time without cache.
+    assert_eq!(counts.decode_units, 3 * 6);
+
+    let one_time = per_times(&v4, access, 1);
+    let (uncached, uncached_counts) = read_samples_with(&v4, &one_time, None);
+    assert_eq!(uncached, expected);
+    assert_eq!(uncached_counts.peak_chunk_row_cache_bytes, 0);
+    assert_eq!(uncached_counts.decode_units, 8 * 6);
 }
 
 #[test]

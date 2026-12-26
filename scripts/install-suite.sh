@@ -20,7 +20,7 @@ Options:
   --repo <owner/name>       GitHub repository to download from
                             (default: bglenden/casa-rs)
   --python <python>         Python interpreter to use
-                            (default: repo resolver for Python >=3.10)
+                            (default: CPython 3.10–3.12 from PATH)
   --install-root <dir>      Suite install root (default: ~/.local/opt/casa-rs)
   --bin-dir <dir>           PATH-facing symlink directory (default: ~/.local/bin)
   --activate                Update the generic current/bin links to this install
@@ -52,20 +52,6 @@ detect_platform() {
       die "unsupported platform $os/$arch"
       ;;
   esac
-}
-
-is_url() {
-  [[ "$1" =~ ^https?:// ]]
-}
-
-download_or_copy() {
-  local source="$1"
-  local dest="$2"
-  if is_url "$source"; then
-    curl -fsSL "$source" -o "$dest"
-  else
-    cp "$source" "$dest"
-  fi
 }
 
 bundle_url_for() {
@@ -134,7 +120,7 @@ select_wheel() {
   shopt -u nullglob
 
   if (( ${#matches[@]} == 1 )); then
-    printf '%s\n' "${matches[0]}"
+    printf '%s\n' "${matches[0]##*/}"
     return 0
   fi
 
@@ -225,25 +211,31 @@ else
   command -v "$python_bin" >/dev/null 2>&1 || die "python interpreter not found: $python_bin"
 fi
 
-command -v curl >/dev/null 2>&1 || die "curl is required"
 command -v tar >/dev/null 2>&1 || die "tar is required"
 
 if [[ -z "$bundle_source" ]]; then
   bundle_source="$(bundle_url_for "$repo" "$version" "$platform")"
 fi
 
-tmp_root="$(mktemp -d)"
+# Extract on the install filesystem so both the payload and any previous
+# installation can be moved by rename without copying the binaries again.
+mkdir -p "$install_root"
+install_root="$(CDPATH='' cd -- "$install_root" && pwd)"
+stage="$(mktemp -d "$install_root/.install.XXXXXXXX")"
 cleanup() {
-  rm -rf "$tmp_root"
+  rm -rf "$stage"
 }
 trap cleanup EXIT
 
-bundle_archive="$tmp_root/bundle.tar.gz"
-download_or_copy "$bundle_source" "$bundle_archive"
+if [[ "$bundle_source" =~ ^https?:// ]]; then
+  command -v curl >/dev/null 2>&1 || die "curl is required"
+  curl -fsSL "$bundle_source" -o "$stage/bundle.tar.gz"
+  bundle_source="$stage/bundle.tar.gz"
+fi
 
-extract_root="$tmp_root/extracted"
-mkdir -p "$extract_root"
-tar -xzf "$bundle_archive" -C "$extract_root"
+extract_root="$stage/extracted"
+mkdir "$extract_root"
+tar -xzf - -C "$extract_root" < "$bundle_source"
 
 bundle_root="$(find "$extract_root" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
 [[ -n "$bundle_root" ]] || die "bundle did not contain a top-level directory"
@@ -260,27 +252,43 @@ if [[ -n "$version" && "$manifest_version" != "$version" ]]; then
 fi
 version="$manifest_version"
 
+# Check compatibility before --force moves a working installation.
+wheel_name="$(select_wheel "$bundle_root/wheels" "$python_bin")"
+mkdir -p "$bin_dir"
+bin_dir="$(CDPATH='' cd -- "$bin_dir" && pwd)"
 install_dir="$install_root/$version"
-if [[ -e "$install_dir" ]]; then
-  if [[ "$force" == "true" ]]; then
-    rm -rf "$install_dir"
-  else
-    die "install directory already exists: $install_dir (use --force to replace it)"
+
+# A venv embeds its absolute path in console scripts. Build it in place,
+# keeping the old version available for rollback until pip succeeds.
+created=false
+rollback_install() {
+  if [[ "$created" == true ]]; then
+    mv "$install_dir" "$stage/failed" || return 1
   fi
+  if [[ -e "$stage/previous" || -L "$stage/previous" ]]; then
+    if [[ -e "$install_dir" || -L "$install_dir" ]] || ! mv "$stage/previous" "$install_dir"; then
+      echo "install-suite.sh: previous installation retained at $stage/previous" >&2
+      return 1
+    fi
+  fi
+  cleanup
+}
+trap rollback_install EXIT
+if [[ -e "$install_dir" || -L "$install_dir" ]]; then
+  [[ "$force" == "true" ]] || die "install directory already exists: $install_dir (use --force to replace it)"
+  mv "$install_dir" "$stage/previous"
 fi
+mkdir "$install_dir"
+created=true
+mv "$bundle_root/bin" "$bundle_root/wheels" "$manifest_path" "$install_dir/"
 
-mkdir -p "$install_dir" "$bin_dir"
-cp -R "$bundle_root/bin" "$install_dir/"
-cp -R "$bundle_root/wheels" "$install_dir/"
-cp "$manifest_path" "$install_dir/"
-
-wheel_path="$(select_wheel "$install_dir/wheels" "$python_bin")"
 "$python_bin" -m venv "$install_dir/python"
 "$install_dir/python/bin/python" -m pip install --upgrade pip
 # An older runtime can use a compatible NumPy wheel even when the newest
 # release would require a source build and a newer toolchain.
-"$install_dir/python/bin/python" -m pip install --prefer-binary "$wheel_path"
+"$install_dir/python/bin/python" -m pip install --prefer-binary "$install_dir/wheels/$wheel_name"
 
+trap cleanup EXIT
 ln -sfn "$install_dir" "$install_root/$channel"
 
 if [[ -z "$activate" ]]; then
@@ -327,10 +335,7 @@ link_command() {
 }
 
 # The suite's commands go on PATH, as <command>-<channel> and, when active,
-# <command>. Python starts tasks from the suite's own bin/, so a command left
-# off PATH still runs there. CASA task names that are also system commands
-# or generic words stay off: split is a coreutil (mstransform hosts it), and
-# feather, immath and impv are ordinary words.
+# <command>. Keep system commands and generic words off PATH.
 path_commands=()
 for executable in "$install_dir"/bin/*; do
   command_name="$(basename "$executable")"

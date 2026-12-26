@@ -8,18 +8,22 @@ import argparse
 import base64
 import html
 import json
+import math
 import os
 import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ISSUE_URL_BASE = "https://github.com/bglenden/casa-rs/issues/"
 NRMS_LIMIT = 1e-3
 
-_LOG_HEADER_RE = re.compile(r"rc=(-?\d+),\s*elapsed=([0-9.]+)s")
+_LOG_HEADER_RE = re.compile(
+    r"\(engine=(casa|native), rc=(-?\d+), elapsed=(?:(\d+(?:\.\d+)?)s|unavailable)\)"
+    r"(?: pair=(reference|[0-9a-f]{32}))?$"
+)
 _ISSUE_REF_RE = re.compile(r"(?<!&)#(\d+)")
 
 REPORT_CSS = """
@@ -366,18 +370,16 @@ REPORT_JS = """
 """
 
 
-def parse_engine_log_header(log_path: Path) -> tuple[int | None, float | None]:
-    """Extract (rc, elapsed_seconds) from the first line of an engine run log."""
-    if not log_path.is_file():
-        return None, None
+def parse_engine_log_header(log_path: Path) -> tuple[int | None, float | None, str | None]:
+    """Read only the runner header. A copied reference log keeps its original pair ID."""
     try:
-        first_line = log_path.open("r", encoding="utf-8", errors="replace").readline()
+        with log_path.open(encoding="utf-8", errors="replace") as log:
+            match = _LOG_HEADER_RE.search(log.readline())
     except OSError:
-        return None, None
-    match = _LOG_HEADER_RE.search(first_line)
-    if not match:
-        return None, None
-    return int(match.group(1)), float(match.group(2))
+        return None, None, None
+    if not match or match[1] != log_path.stem:
+        return None, None, None
+    return int(match[2]), float(match[3]) if match[3] else None, match[4]
 
 
 def collect_results_from_work_root(work_root: Path, registry: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -392,10 +394,20 @@ def collect_results_from_work_root(work_root: Path, registry: list[dict[str, Any
         if not comp_path.is_file() and not casa_log.is_file() and not native_log.is_file():
             continue
 
-        casa_rc, casa_sec = parse_engine_log_header(casa_log)
-        native_rc, native_sec = parse_engine_log_header(native_log)
+        casa_rc, casa_sec, casa_pair = parse_engine_log_header(casa_log)
+        native_rc, native_sec, native_pair = parse_engine_log_header(native_log)
+        timing_source = "unverified"
+        if native_pair == "reference":
+            timing_source = "reference"
+        elif native_pair and native_pair == casa_pair:
+            timing_source = "paired"
         if comp_path.is_file():
-            comparison = json.loads(comp_path.read_text(encoding="utf-8"))
+            try:
+                comparison = json.loads(comp_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as error:
+                comparison = {"passed": False, "error": f"Invalid comparison.json: {error}"}
+            if not isinstance(comparison, dict) or not isinstance(comparison.get("passed"), bool):
+                comparison = {"passed": False, "error": "Invalid or missing boolean passed in comparison.json"}
         else:
             comparison = {"passed": False, "error": "missing comparison.json"}
 
@@ -413,12 +425,14 @@ def collect_results_from_work_root(work_root: Path, registry: list[dict[str, Any
                 "tasks": list(entry.get("tasks", [])),
                 "casa_rc": effective_casa_rc,
                 "native_rc": effective_native_rc,
+                "timing_source": timing_source,
                 "casa_seconds": round(casa_sec or 0.0, 3),
                 "native_seconds": round(native_sec or 0.0, 3),
                 "passed": bool(
                     effective_casa_rc == 0
                     and effective_native_rc == 0
-                    and comparison.get("passed", False)
+                    and comparison.get("passed") is True
+                    and not _find_failing_items(comparison, set())
                 ),
                 "known_dispositions": list(entry.get("known_dispositions", [])),
                 "known_disposition_products": list(entry.get("known_disposition_products", [])),
@@ -435,6 +449,13 @@ def _extract_ms_map(comp: dict[str, Any]) -> dict[str, dict[str, Any]]:
         return ms_map
     single = comp.get("measurement_set")
     if isinstance(single, dict):
+        if "passed" not in single:
+            # The original PPDISK comparison reports its two gates without a product verdict.
+            passed = all(
+                isinstance(single.get(key), (int, float)) and single[key] <= NRMS_LIMIT
+                for key in ("data_nrms", "uvw_max_m")
+            )
+            single = {**single, "passed": passed}
         return {"measurement_set": single}
     return {}
 
@@ -445,68 +466,105 @@ def _mask_mismatches(entry: dict[str, Any]) -> int:
     return int(entry.get("mask_disagreements", 0))
 
 
-def _find_failing_items(result: dict[str, Any]) -> list[tuple[str, str]]:
-    """Return [(product_name, observed_metric)] for every failed check in result."""
-    failures: list[tuple[str, str]] = []
-    comp = result.get("comparison") or {}
+class _Failure(NamedTuple):
+    product: str
+    metric: str
+    known: bool = False
+
+
+def _product_failure(name: str, info: dict[str, Any], known_products: set[str]) -> _Failure:
+    """A registered numerical discrepancy cannot explain a missing or invalid product."""
+    if info.get("error"):
+        return _Failure(name, str(info["error"]))
+    if info.get("known_casa_bug"):
+        # Native-only inspection records a peak but provides no paired NRMS.
+        reason = str(info["known_casa_bug"])
+        peak = info.get("peak_native")
+        if (info.get("casa_exists") is False and info.get("native_exists") is True
+                and info.get("finite") is True and type(peak) in (int, float) and math.isfinite(peak) and peak > 0):
+            return _Failure(name, f"{reason} (native peak {peak:.3e})", name in known_products)
+        return _Failure(name, f"{reason} (missing or invalid native evidence)")
+    for key in ("casa_exists", "native_exists", "shape_equal", "rows_equal", "finite", "unit_ok", "unit_equal"):
+        if info.get(key) is False:
+            return _Failure(name, f"{key}=false")
+    if (info.get("metadata") or {}).get("unit") is False:
+        return _Failure(name, "unit mismatch")
+    value = info.get("nrms", info.get("cparam_nrms", info.get("data_nrms")))
+    values = list(value.values()) if isinstance(value, dict) else [value]
+    if not values or not all(type(v) in (int, float) and math.isfinite(v) for v in values):
+        return _Failure(name, "No finite NRMS comparison")
+    if isinstance(value, dict):
+        metric = ", ".join(f"{col} NRMS {v:.3e}" for col, v in value.items())
+    elif "cparam_nrms" in info:
+        metric = f"CPARAM NRMS {value:.3e}, flag_diff={info.get('flag_disagreements', 0)}"
+    else:
+        metric = f"NRMS {value:.3e}, mask_diff={_mask_mismatches(info)}"
+    return _Failure(name, metric, name in known_products)
+
+
+def _product_groups(comp: dict[str, Any]) -> tuple[dict[str, Any], ...]:
+    return comp.get("images") or {}, _extract_ms_map(comp), comp.get("caltables") or {}, comp.get("fits") or {}
+
+
+# The numeric leaves written by compare_tranche3._compare_dict_numbers have
+# the form "key.[index].actual != expected". Missing keys, length/type
+# errors and convergence flags must never inherit a numeric disposition.
+_NUMBER = r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
+_NUMERIC_DIFF = re.compile(rf"(?:.*\.)?{_NUMBER} != {_NUMBER}")
+
+
+def _find_failing_items(comp: dict[str, Any], known_products: set[str]) -> list[_Failure]:
+    """Keep independent checks visible even alongside a documented product difference."""
     if comp.get("error"):
-        failures.append(("execution", str(comp["error"])))
-        return failures
-    if result.get("casa_rc", 0) != 0 or result.get("native_rc", 0) != 0:
-        failures.append(("execution", f"rc casa={result.get('casa_rc')}, casa-rs={result.get('native_rc')}"))
-        return failures
+        return [_Failure("execution", str(comp["error"]))]
 
-    failures.extend((name, str(detail)) for name, detail in (comp.get("task_errors") or {}).items())
+    failures = [_Failure(name, str(detail)) for name, detail in (comp.get("task_errors") or {}).items()]
     if comp.get("manual_automask_restarted") is False:
-        failures.append(("manual_automask_restarted", "missing successful restart"))
-    for name, info in (comp.get("images") or {}).items():
-        if isinstance(info, dict) and not info.get("passed", True):
-            if info.get("known_casa_bug"):
-                failures.append((name, str(info["known_casa_bug"])))
-                continue
-            nrms = info.get("nrms")
-            nrms_str = f"{float(nrms):.3e}" if isinstance(nrms, (int, float)) else "n/a"
-            failures.append((name, f"NRMS {nrms_str}, mask_diff={_mask_mismatches(info)}"))
+        failures.append(_Failure("manual_automask_restarted", "missing successful restart"))
+    for diff in comp.get("summary_diffs") or []:
+        known = "summary_diffs" in known_products and _NUMERIC_DIFF.fullmatch(str(diff)) is not None
+        failures.append(_Failure("summary_diffs", str(diff), known))
+    groups = _product_groups(comp)
+    if comp.get("passed") is True and not any(groups):
+        failures.append(_Failure("comparison", "No scientific products compared"))
+    for products in groups:
+        for name, info in products.items():
+            if not isinstance(info, dict) or not isinstance(info.get("passed"), bool):
+                failures.append(_Failure(name, "Missing or invalid product verdict"))
+            elif not info["passed"]:
+                failures.append(_product_failure(name, info, known_products))
 
-    for name, info in _extract_ms_map(comp).items():
-        if isinstance(info, dict) and not info.get("passed", True):
-            failures.append((name, f"data/column parity failed (rows={info.get('rows', '?')})"))
-
-    for name, info in (comp.get("caltables") or {}).items():
-        if isinstance(info, dict) and not info.get("passed", True):
-            cparam_err = info.get("cparam_nrms")
-            err_txt = f"{float(cparam_err):.3e}" if isinstance(cparam_err, (int, float)) else "n/a"
-            failures.append((name, f"CPARAM NRMS {err_txt}, flag_diff={info.get('flag_disagreements', 0)}"))
-
-    for bucket in ("fits", "imhead", "imstat"):
+    for bucket in ("imhead", "imstat", "overlay_points"):
         for name, info in (comp.get(bucket) or {}).items():
-            if isinstance(info, dict) and not info.get("passed", True):
-                failures.append((name, f"{bucket} check failed"))
+            if isinstance(info, dict) and info.get("passed") is not True:
+                failures.append(_Failure(name, str(info.get("error") or f"{bucket} check failed")))
 
     listobs = comp.get("listobs")
-    if isinstance(listobs, dict) and not listobs.get("passed", True):
-        failures.append(("listobs", "missing or different field, scan or row counts"))
+    if isinstance(listobs, dict) and listobs.get("passed") is not True:
+        failures.append(_Failure("listobs", "missing or different field, scan or row counts"))
+    snr = comp.get("snr_stats")
+    if isinstance(snr, dict) and snr.get("passed") is not True:
+        failures.append(_Failure("snr_stats", "; ".join(snr.get("errors") or ["SNR check failed"])))
 
     for name, info in (comp.get("pngs") or {}).items():
         passed = info.get("passed", True) if isinstance(info, dict) else bool(info)
         if not passed:
-            failures.append((name, "plot check failed"))
+            failures.append(_Failure(name, "plot check failed"))
 
+    if comp.get("passed") is False and not failures:
+        failures.append(_Failure("comparison", "Comparison failed without a recorded cause"))
     return failures
 
 
 def _describe_passing_product(product: str, comp: dict[str, Any]) -> str:
-    images = comp.get("images") or {}
-    if product in images and isinstance(images[product], dict):
-        nrms = images[product].get("nrms")
-        if isinstance(nrms, (int, float)):
-            return f"NRMS {float(nrms):.3e}"
-    ms_map = _extract_ms_map(comp)
-    if product in ms_map and isinstance(ms_map[product], dict):
-        info = ms_map[product]
-        if "data_nrms" in info:
-            return f"DATA NRMS {float(info['data_nrms']):.3e}"
-    return "within tolerance"
+    for products in _product_groups(comp):
+        info = products.get(product)
+        if isinstance(info, dict) and info.get("passed") is True:
+            for key in ("nrms", "data_nrms", "cparam_nrms"):
+                if isinstance(info.get(key), (int, float)):
+                    return f"{key.upper()} {info[key]:.3e}"
+            return "within tolerance"
+    return "no comparison recorded"
 
 
 def classify_result(result: dict[str, Any]) -> tuple[str, list[dict[str, str]]]:
@@ -514,28 +572,23 @@ def classify_result(result: dict[str, Any]) -> tuple[str, list[dict[str, str]]]:
     tid = str(result.get("id", ""))
     comp = result.get("comparison") or {}
     product_notes: dict[str, str] = dict(result.get("product_notes") or {})
-    known_products = set(result.get("known_disposition_products") or [])
     known_notes: list[str] = list(result.get("known_dispositions") or [])
-    failures = _find_failing_items(result)
+    failures = _find_failing_items(comp, set(result.get("known_disposition_products") or []))
+    if not comp.get("error") and (result.get("casa_rc", 0) != 0 or result.get("native_rc", 0) != 0):
+        failures.insert(0, _Failure("execution", f"rc casa={result.get('casa_rc')}, casa-rs={result.get('native_rc')}"))
 
-    if result.get("passed") and not failures:
+    if result.get("passed") is True and not failures:
         status = "PASS"
-    elif (
-        result.get("casa_rc", 0) == 0
-        and result.get("native_rc", 0) == 0
-        and failures
-        and all(name in known_products for name, _ in failures)
-    ):
+    elif failures and all(item.known for item in failures):
         status = "KNOWN_DISPOSITION"
     else:
         status = "FAIL"
 
     differences: list[dict[str, str]] = []
     seen_products: set[str] = set()
-    for name, metric in failures:
+    for name, metric, is_known in failures:
         seen_products.add(name)
-        is_known = name in known_products
-        reason = product_notes.get(name) or ("; ".join(known_notes) if is_known and known_notes else metric)
+        reason = (product_notes.get(name) or "; ".join(known_notes) or metric) if is_known else metric
         differences.append(
             {
                 "tutorial_id": tid,
@@ -606,6 +659,29 @@ def _fmt_nrms(val: Any) -> str:
     return "-"
 
 
+def format_seconds(seconds: float, suffix: str = "") -> str:
+    """Keep the existing zero sentinel in JSON but label missing measurements in reports."""
+    return f"{seconds:.2f}{suffix}" if seconds > 0 else "-"
+
+
+def _paired_timing(r: dict[str, Any]) -> bool:
+    return (
+        r.get("timing_source") == "paired"
+        and r.get("passed") is True
+        and r["casa_seconds"] > 0
+        and r["native_seconds"] > 0
+    )
+
+
+def _row_speedup(r: dict[str, Any]) -> str:
+    return _fmt_speedup(r["casa_seconds"], r["native_seconds"]) if _paired_timing(r) else "-"
+
+
+def _paired_total(results: list[dict[str, Any]]) -> tuple[int, float, float]:
+    paired = [r for r in results if _paired_timing(r)]
+    return len(paired), sum(r["casa_seconds"] for r in paired), sum(r["native_seconds"] for r in paired)
+
+
 def _fmt_speedup(casa_s: float, native_s: float) -> str:
     if casa_s <= 0 or native_s <= 0:
         return "-"
@@ -644,28 +720,23 @@ def _render_overview(
     pass_cnt = sum(1 for st, _ in classified if st == "PASS")
     known_cnt = sum(1 for st, _ in classified if st == "KNOWN_DISPOSITION")
     fail_cnt = sum(1 for st, _ in classified if st == "FAIL")
-    total_casa = sum(float(r.get("casa_seconds", 0.0)) for r in results)
-    total_native = sum(float(r.get("native_seconds", 0.0)) for r in results)
-    total_products = sum(
-        len((r.get("comparison") or {}).get("images") or {})
-        + len(_extract_ms_map(r.get("comparison") or {}))
-        + len((r.get("comparison") or {}).get("caltables") or {})
-        + len((r.get("comparison") or {}).get("fits") or {})
-        + len((r.get("comparison") or {}).get("pngs") or {})
-        for r in results
-    )
+    pair_count, total_casa, total_native = _paired_total(results)
+    total_products = 0
+    for result in results:
+        comp = result.get("comparison") or {}
+        total_products += sum(map(len, _product_groups(comp))) + len(comp.get("pngs") or {})
 
     kpis = f"""
     <div class="kpi-grid">
       <div class="kpi-card">
         <div class="kpi-label">Strict Pass</div>
         <div class="kpi-value">{pass_cnt} / {len(results)}</div>
-        <div class="kpi-sub">All products &le; {NRMS_LIMIT:.0e} NRMS</div>
+        <div class="kpi-sub">All required checks passed</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Known Dispositions</div>
         <div class="kpi-value">{known_cnt}</div>
-        <div class="kpi-sub">Pre-existing documented divergence</div>
+        <div class="kpi-sub">Check the recorded symptom and magnitude against the guide notes</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Unexpected Failures</div>
@@ -673,14 +744,14 @@ def _render_overview(
         <div class="kpi-sub">Unexplained regressions</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Aggregate Runtime</div>
+        <div class="kpi-label">Paired Runtime ({pair_count} strict {"pass" if pair_count == 1 else "passes"})</div>
         <div class="kpi-value">{_esc(_fmt_speedup(total_casa, total_native))}</div>
-        <div class="kpi-sub">CASA {total_casa:.2f}s vs. casa-rs {total_native:.2f}s</div>
+        <div class="kpi-sub">CASA {format_seconds(total_casa, "s")} vs. casa-rs {format_seconds(total_native, "s")}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Artifacts Verified</div>
+        <div class="kpi-label">Artifacts Reported</div>
         <div class="kpi-value">{total_products}</div>
-        <div class="kpi-sub">Images, MSs, FITS, side-by-side PNGs</div>
+        <div class="kpi-sub">Images, MSs, caltables, FITS and PNGs</div>
       </div>
     </div>
     """
@@ -697,15 +768,16 @@ def _render_overview(
         if optional_pngs:
             opt_suffix = f"+{len(optional_pngs)} opt"
             plot_summary = f"{plot_summary} ({opt_suffix})" if pngs else opt_suffix
-        note_text = "; ".join(dict.fromkeys(d["reason"] for d in diffs[:2])) or "All products within NRMS limit"
+        c_s, n_s = r.get("casa_seconds", 0.0), r.get("native_seconds", 0.0)
+        note_text = "; ".join(dict.fromkeys(d["reason"] for d in diffs[:2])) or "-"
         rows.append(
             f"<tr>"
             f'<th scope="row"><a href="#tutorial-{_esc(r["id"])}"><code>{_esc(r["id"])}</code></a></th>'
             f"<td>{_esc(r.get('phase', ''))}</td>"
             f"<td>{_status_badge(status)}</td>"
-            f'<td class="num">{float(r.get("casa_seconds", 0.0)):.2f}</td>'
-            f'<td class="num">{float(r.get("native_seconds", 0.0)):.2f}</td>'
-            f"<td>{_esc(_fmt_speedup(float(r.get('casa_seconds', 0.0)), float(r.get('native_seconds', 0.0))))}</td>"
+            f'<td class="num">{format_seconds(c_s)}</td>'
+            f'<td class="num">{format_seconds(n_s)}</td>'
+            f"<td>{_row_speedup(r)}</td>"
             f'<td class="num"><code>{_esc(_fmt_nrms(_max_image_nrms(comp)))}</code></td>'
             f'<td class="num"><code>{_esc(_fmt_nrms(_max_ms_nrms(comp)))}</code></td>'
             f'<td class="num">{_esc(plot_summary)}</td>'
@@ -716,7 +788,8 @@ def _render_overview(
     table = f"""
     <div tabindex="0" role="region" aria-labelledby="cap-overview" class="table-wrapper">
       <table>
-        <caption id="cap-overview">Parity overview across implemented tutorials</caption>
+        <caption id="cap-overview">Parity overview. For independently simulated noise, image NRMS is diagnostic.
+          The stochastic checks use the relative RMS differences shown in the product tables.</caption>
         <thead>
           <tr>
             <th scope="col">Tutorial</th>
@@ -743,8 +816,7 @@ def _render_timings(results: list[dict[str, Any]]) -> str:
         [max(float(r.get("casa_seconds", 0.0)), float(r.get("native_seconds", 0.0))) for r in results]
         + [0.001]
     )
-    total_casa = sum(float(r.get("casa_seconds", 0.0)) for r in results)
-    total_native = sum(float(r.get("native_seconds", 0.0)) for r in results)
+    pair_count, total_casa, total_native = _paired_total(results)
 
     rows: list[str] = []
     for r in results:
@@ -752,26 +824,29 @@ def _render_timings(results: list[dict[str, Any]]) -> str:
         n_s = float(r.get("native_seconds", 0.0))
         c_pct = min(100.0, max(1.0, (c_s / max_s) * 100.0)) if c_s > 0 else 0.0
         n_pct = min(100.0, max(1.0, (n_s / max_s) * 100.0)) if n_s > 0 else 0.0
-        delta = n_s - c_s
+        delta = f"{n_s - c_s:+.2f}" if _paired_timing(r) else "-"
         rows.append(
             f"<tr>"
             f'<th scope="row"><a href="#tutorial-{_esc(r["id"])}"><code>{_esc(r["id"])}</code></a></th>'
-            f'<td class="num">{c_s:.2f}</td>'
-            f'<td class="num">{n_s:.2f}</td>'
-            f'<td class="num">{delta:+.2f}</td>'
-            f"<td>{_esc(_fmt_speedup(c_s, n_s))}</td>"
+            f'<td class="num">{format_seconds(c_s)}</td>'
+            f'<td class="num">{format_seconds(n_s)}</td>'
+            f"<td>{_esc(r.get('timing_source', 'unverified'))}</td>"
+            f'<td class="num">{delta}</td>'
+            f"<td>{_row_speedup(r)}</td>"
             f'<td><div class="bar-group">'
-            f'<div class="bar-row"><span>CASA</span><div class="bar-track"><div class="bar-fill bar-casa" style="width:{c_pct:.1f}%"></div></div><span>{c_s:.2f}s</span></div>'
-            f'<div class="bar-row"><span>casa-rs</span><div class="bar-track"><div class="bar-fill bar-native" style="width:{n_pct:.1f}%"></div></div><span>{n_s:.2f}s</span></div>'
+            f'<div class="bar-row"><span>CASA</span><div class="bar-track"><div class="bar-fill bar-casa" style="width:{c_pct:.1f}%"></div></div><span>{format_seconds(c_s, "s")}</span></div>'
+            f'<div class="bar-row"><span>casa-rs</span><div class="bar-track"><div class="bar-fill bar-native" style="width:{n_pct:.1f}%"></div></div><span>{format_seconds(n_s, "s")}</span></div>'
             f"</div></td>"
             f"</tr>"
         )
+    total_delta = f"{total_native - total_casa:+.2f}" if pair_count else "-"
     rows.append(
         f"<tr>"
-        f'<th scope="row">Total ({len(results)} tutorials)</th>'
-        f'<td class="num"><strong>{total_casa:.2f}</strong></td>'
-        f'<td class="num"><strong>{total_native:.2f}</strong></td>'
-        f'<td class="num"><strong>{total_native - total_casa:+.2f}</strong></td>'
+        f'<th scope="row">Paired total ({pair_count} strict passes)</th>'
+        f'<td class="num"><strong>{format_seconds(total_casa)}</strong></td>'
+        f'<td class="num"><strong>{format_seconds(total_native)}</strong></td>'
+        "<td>paired</td>"
+        f'<td class="num"><strong>{total_delta}</strong></td>'
         f"<td><strong>{_esc(_fmt_speedup(total_casa, total_native))}</strong></td>"
         f"<td>-</td>"
         f"</tr>"
@@ -782,12 +857,13 @@ def _render_timings(results: list[dict[str, Any]]) -> str:
       <h2>Timing Comparison</h2>
       <div tabindex="0" role="region" aria-labelledby="cap-timings" class="table-wrapper">
         <table>
-          <caption id="cap-timings">Wall-clock execution time for identical tutorial scripts under CASA 6.7.6.14 and casa-rs</caption>
+          <caption id="cap-timings">Wall time per engine. Speedups and totals include only strict passes with matched live runs.</caption>
           <thead>
             <tr>
               <th scope="col">Tutorial</th>
               <th scope="col" class="num">CASA (s)</th>
               <th scope="col" class="num">casa-rs (s)</th>
+              <th scope="col">Timing source</th>
               <th scope="col" class="num">Delta (s)</th>
               <th scope="col">Relative Speed</th>
               <th scope="col">Visual Bar</th>
@@ -843,15 +919,13 @@ def _render_ms_table(tid: str, comp: dict[str, Any], notes: dict[str, str]) -> s
     for name, info in ms_map.items():
         if not isinstance(info, dict):
             continue
-        passed = info.get("passed")
-        if passed is None:
-            passed = info.get("data_nrms", 0.0) <= NRMS_LIMIT and info.get("uvw_max_m", 0.0) <= NRMS_LIMIT
+        passed = info.get("passed") is True
         if "nrms" in info and isinstance(info["nrms"], dict):
-            cols = ", ".join(f"{k}: {float(v):.2e}" for k, v in info["nrms"].items())
+            cols = ", ".join(f"{k}: {_fmt_nrms(v)}" for k, v in info["nrms"].items())
         elif "rel_rms_diff" in info:
             cols = f"stochastic RMS diff {float(info['rel_rms_diff']):.1%} (CASA {float(info.get('rms_casa', 0.0)):.2e} vs casa-rs {float(info.get('rms_native', 0.0)):.2e})"
         else:
-            cols = f"DATA: {float(info.get('data_nrms', 0.0)):.2e}"
+            cols = f"DATA: {_fmt_nrms(info.get('data_nrms'))}"
             if "uvw_max_m" in info:
                 cols += f", uvw_max_m: {float(info['uvw_max_m']):.2e}"
         flags = (
@@ -877,7 +951,7 @@ def _render_ms_table(tid: str, comp: dict[str, Any], notes: dict[str, str]) -> s
         <caption id="{_esc(cap_id)}">MeasurementSet comparison for {_esc(tid)}</caption>
         <thead><tr>
           <th scope="col">MS</th><th scope="col" class="num">Rows</th><th scope="col">Flags / Weights</th>
-          <th scope="col">Column NRMS</th><th scope="col">Status</th><th scope="col">Note</th>
+          <th scope="col">Comparison metrics</th><th scope="col">Status</th><th scope="col">Note</th>
         </tr></thead>
         <tbody>{''.join(rows)}</tbody>
       </table>
@@ -893,7 +967,7 @@ def _render_caltables_table(tid: str, comp: dict[str, Any], notes: dict[str, str
     for name, info in cals.items():
         if not isinstance(info, dict):
             continue
-        passed = bool(info.get("passed", False))
+        passed = info.get("passed") is True
         rows.append(
             f"<tr>"
             f'<th scope="row"><code>{_esc(name)}</code></th>'
@@ -935,10 +1009,12 @@ def _render_images_table(
     for name, info in images.items():
         if not isinstance(info, dict):
             continue
-        passed = bool(info.get("passed", False))
+        passed = info.get("passed") is True
         status = "PASS" if passed else ("KNOWN_DISPOSITION" if name in known_products else "FAIL")
         meta = info.get("metadata")
-        if "rel_rms_diff" in info:
+        if not passed and info.get("nrms") is None and not info.get("known_casa_bug"):
+            meta_txt = "-"
+        elif "rel_rms_diff" in info:
             meta_txt = f"stochastic RMS diff {float(info['rel_rms_diff']):.1%}"
         elif info.get("known_casa_bug"):
             meta_txt = "casa-rs only (upstream CASA bug)"
@@ -948,7 +1024,7 @@ def _render_images_table(
         else:
             unit_ok = info.get("unit_ok", True)
             meta_txt = "unit ok" if unit_ok else "unit mismatch"
-        note_str = notes.get(name) or str(info.get("known_casa_bug", ""))
+        note_str = notes.get(name, "") if status != "FAIL" else str(info.get("known_casa_bug", ""))
         rows.append(
             f"<tr>"
             f'<th scope="row"><code>{_esc(name)}</code></th>'
@@ -967,7 +1043,7 @@ def _render_images_table(
         <caption id="{_esc(cap_id)}">Image parity metrics for {_esc(tid)}</caption>
         <thead><tr>
           <th scope="col">Image Product</th><th scope="col" class="num">NRMS</th><th scope="col" class="num">Mask Diffs</th>
-          <th scope="col">Metadata</th><th scope="col">Status</th><th scope="col">Note</th>
+          <th scope="col">Metadata or RMS check</th><th scope="col">Status</th><th scope="col">Note</th>
         </tr></thead>
         <tbody>{''.join(rows)}</tbody>
       </table>
@@ -1143,7 +1219,7 @@ def _render_tutorial_section(
 ) -> str:
     tid = r["id"]
     comp = r.get("comparison") or {}
-    known_products = set(r.get("known_disposition_products") or [])
+    known_products = {d["product"] for d in diffs if d["category"] == "Known Disposition"}
     notes = dict(r.get("product_notes") or {})
 
     tasks_html = "".join(f'<span class="badge badge-neutral">{_esc(t)}</span>' for t in r.get("tasks", []))
@@ -1187,9 +1263,9 @@ def _render_tutorial_section(
           </div>
         </div>
         <div class="meta-row">
-          <span>CASA: <strong>{c_s:.2f}s</strong></span>
-          <span>casa-rs: <strong>{n_s:.2f}s</strong></span>
-          <span><strong>{_esc(_fmt_speedup(c_s, n_s))}</strong></span>
+          <span>CASA: <strong>{format_seconds(c_s, "s")}</strong></span>
+          <span>casa-rs: <strong>{format_seconds(n_s, "s")}</strong></span>
+          <span><strong>{_row_speedup(r)}</strong></span>
         </div>
       </div>
       <div class="task-list">{tasks_html}</div>
@@ -1225,7 +1301,7 @@ def render_html_report(
         }
         - {""}
     )
-    oracle_str = ", ".join(oracles) if oracles else "CASA 6.7.6.14"
+    oracle_str = ", ".join(oracles) if oracles else "unrecorded"
     reg_txt = f"{len(results)} / {total_registered}" if total_registered else str(len(results))
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
@@ -1254,7 +1330,7 @@ def render_html_report(
       <div class="meta-row">
         <span>Oracle: <strong>{_esc(oracle_str)}</strong></span>
         <span>Tutorials reported: <strong>{_esc(reg_txt)}</strong></span>
-        <span>NRMS threshold: <strong>{NRMS_LIMIT:.0e}</strong></span>
+        <span>Default deterministic NRMS limit <strong>{NRMS_LIMIT:.0e}</strong></span>
         <span>Generated: <strong>{_esc(generated_at)}</strong></span>
       </div>
       <nav aria-label="Report sections" class="section-nav">

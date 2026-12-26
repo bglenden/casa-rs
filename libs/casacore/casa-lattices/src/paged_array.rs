@@ -151,24 +151,23 @@ impl<T: LatticeElement> PagedArray<T> {
             }
         }
 
-        let arr = self.read_full_array()?;
+        self.with_array(|arr| {
+            let slice_info: Vec<ndarray::SliceInfoElem> = start
+                .iter()
+                .zip(shape.iter())
+                .zip(stride.iter())
+                .map(|((&s, &n), &st)| {
+                    let end = if n == 0 { s } else { s + (n - 1) * st + 1 };
+                    ndarray::SliceInfoElem::Slice {
+                        start: s as isize,
+                        end: Some(end as isize),
+                        step: st as isize,
+                    }
+                })
+                .collect();
 
-        let slice_info: Vec<ndarray::SliceInfoElem> = start
-            .iter()
-            .zip(shape.iter())
-            .zip(stride.iter())
-            .map(|((&s, &n), &st)| {
-                let end = if n == 0 { s } else { s + n * st };
-                ndarray::SliceInfoElem::Slice {
-                    start: s as isize,
-                    end: Some(end as isize),
-                    step: st as isize,
-                }
-            })
-            .collect();
-
-        let view = arr.slice(slice_info.as_slice());
-        Ok(view.to_owned())
+            arr.slice(slice_info.as_slice()).to_owned()
+        })
     }
 
     fn supports_tiled_io() -> bool {
@@ -771,8 +770,8 @@ impl<T: LatticeElement> PagedArray<T> {
         Ok(())
     }
 
-    /// Reads the full array, auto-reopening if temp-closed.
-    fn read_full_array(&self) -> Result<ArrayD<T>, LatticeError> {
+    /// Keep the table borrow local so callers can copy just the requested pixels.
+    fn with_array<R>(&self, read: impl FnOnce(&ArrayD<T>) -> R) -> Result<R, LatticeError> {
         self.auto_reopen()?;
         let table_ref = self.table.borrow();
         let table = table_ref.as_ref().unwrap();
@@ -783,7 +782,7 @@ impl<T: LatticeElement> PagedArray<T> {
             .map_err(table_err)?
             .ok_or_else(|| LatticeError::Table("PagedArray cell not found".to_string()))?;
         match cell {
-            Value::Array(av) => value_bridge::from_array_value(av.clone()),
+            Value::Array(av) => value_bridge::array_ref(av).map(read),
             _ => Err(LatticeError::Table("unexpected scalar cell".to_string())),
         }
     }
@@ -913,8 +912,7 @@ impl<T: LatticeElement> Lattice<T> for PagedArray<T> {
             }
         }
 
-        let arr = self.read_full_array()?;
-        Ok(arr[IxDyn(position)].clone())
+        self.with_array(|arr| arr[IxDyn(position)].clone())
     }
 
     fn get_slice(
@@ -933,7 +931,7 @@ impl<T: LatticeElement> Lattice<T> for PagedArray<T> {
                 return Self::tiled_get_all(tio);
             }
         }
-        self.read_full_array()
+        self.with_array(Clone::clone)
     }
 
     fn advised_max_pixels(&self) -> usize {
@@ -1036,7 +1034,7 @@ impl<T: LatticeElement> LatticeMut<T> for PagedArray<T> {
             }
         }
 
-        let mut current = self.read_full_array()?;
+        let mut current = self.with_array(Clone::clone)?;
 
         let slice_info: Vec<ndarray::SliceInfoElem> = start
             .iter()
@@ -1130,6 +1128,29 @@ mod tests {
         assert_eq!(slice.shape(), &[2, 2]);
         assert_eq!(slice[IxDyn(&[0, 0])], 5.0);
         assert_eq!(slice[IxDyn(&[1, 1])], 10.0);
+
+        // Both axes select pixels 1 and 3, reaching the last pixel.
+        assert_eq!(
+            pa.get_slice(&[1, 1], &[2, 2], &[2, 2]).unwrap(),
+            ndarray::array![[5.0, 7.0], [13.0, 15.0]].into_dyn()
+        );
+    }
+
+    #[test]
+    fn scratch_reads_own_selected_strings_after_a_write() {
+        let shape = TiledShape::new(vec![5], size_of::<String>()).unwrap();
+        let mut array = PagedArray::<String>::new_scratch(shape).unwrap();
+        let names = ndarray::array!["A", "B", "C", "D", "E"].mapv(str::to_owned);
+        array.put_slice(&names.into_dyn(), &[0]).unwrap();
+
+        let last = array.get_at(&[4]).unwrap();
+        let selected = array.get_slice(&[0], &[3], &[2]).unwrap();
+        array.put_at("new".to_owned(), &[4]).unwrap();
+        assert_eq!(array.get_at(&[4]).unwrap(), "new");
+        drop(array);
+
+        assert_eq!(last, "E");
+        assert_eq!(selected.as_slice().unwrap(), ["A", "C", "E"]);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 # CASA vs. casa-rs 1.2 Tutorial Performance & Parity Comparison
 
 Truth class: current descriptive
-Last reality check: 2026-12-24
+Last reality check: 2026-12-26
 Verification: just docs-check
 
 [1.2 Qualification Record](README.md) · [Measurements JSON](guides.json) · [1.2 Parity Overview](../../1.2.md) · [Tutorial Parity Index](../../README.md)
@@ -10,7 +10,7 @@ Verification: just docs-check
 
 This report covers **all 27/27 executable CASA Guides** across two Apple silicon hosts so that **every speedup ratio compares runs measured on the same machine** (never mixing M2 and M4 timings):
 
-- **Primary same-host comparison — Apple M2 Mac mini (24 GB RAM):** All **26 paired guides** comparing archived CASA 6.7.6-14, `casa-rs` 1.1 (`1.1 RC1` build, code-identical to `1.1.0`), and `casa-rs` 1.2 (`1.2.0rc1` `cp312` NEON FFTW wheel at `6becb7cca6`, reusing final idle M2 runs on `356dd88cd5` for `3C129` and `3C75`), plus Guide #8 (`alma_m100_band3_singledish`, newly unblocked in 1.2).
+- **Apple M2 Mac mini (24 GB RAM)** supplied the primary comparison for 26 guides. The baselines are archived CASA 6.7.6-14 and `casa-rs` 1.1 RC1 (code-identical to `1.1.0`). The 1.2 sweep used the `1.2.0rc1` `cp312` NEON FFTW wheel at `6becb7cca6` and reused idle M2 runs for 3C75 (`db6548dd21`) and 3C129 (`356dd88cd5`). Guide #8 (`alma_m100_band3_singledish`) has an M2 native timing and an M4 comparison.
 - **Secondary same-host comparison — Apple M4 (32 GB RAM):** All **8 guides with same-host M4 CASA 6.7.6-14 oracles** (the 7 Phase-1.1 guides plus newly unblocked `alma_m100_band3_singledish`), alongside full standalone 27-guide M4 `casa-rs` 1.2 timings (`356dd88cd5`, with 12 unaffected standard-gridder guides timed on `db6548dd21`). Generating full M4 CASA baselines for the remaining 19 Phase-1.0 guides is tracked in [#2871](https://github.com/bglenden/casa-rs/issues/2871).
 
 On both hosts, all 27 guides executed **serially, one guide at a time** in standard headless release mode (`CASA_RS_TUTORIAL_PLOTS` unset, matching `tools/tutorial-parity/run_tutorial_parity.py`, generating and verifying all **282/282 native PNG plots** non-blank with `0` process swaps, `0` task gaps, `0` PlotMS errors, and `27/27` exit code `0`). Milestone 1.2 unblocks Guide #8 (`alma_m100_band3_singledish`, previously `Deferred` in 1.1) so **zero guides remain deferred**. The registry SHA-256 starts with `442583ac9bd3`.
@@ -32,7 +32,7 @@ On both hosts, all 27 guides executed **serially, one guide at a time** in stand
 | **All 26 paired guides (Apple M2 Mac mini, 24 GB)** | **78,390.62 s** (`21.78 h`) | **38,286.38 s** (`10.64 h`) | **6,916.06 s** (`1h 55m 16s`) | **5.54× / 3.33×** (`1.11×–20.82×`) | **11.33× / 9.05×** (`2.16×–62.97×`) |
 | **7 Phase-1.1 guides (Apple M2 Mac mini, 24 GB)** | **6,194.93 s** (`1.72 h`) | **2,595.87 s** (`43m 16s`) | **826.93 s** (`13m 47s`) | **3.14× / 2.22×** | **7.49× / 4.75×** |
 | **All 27 guides total (Apple M2 Mac mini, 24 GB)** | – (`#8` CASA on M4) | – (`#8` deferred) | **7,369.02 s** (`2h 02m 49s`) | – | – |
-| **8 guides with M4 CASA oracles (Apple M4, 32 GB)** | **5,955.65 s** (`1.65 h`) | – | **742.26 s** (`12m 22s`) | – | **8.02× / 6.49×** |
+| **8 guides with M4 CASA oracles (Apple M4, 32 GB)** | **5,955.64 s** (`1.65 h`) | – | **742.26 s** (`12m 22s`) | – | **8.02× / 6.49×** |
 | **7 Phase-1.1 guides (Apple M4, 32 GB)** | **4,826.71 s** (`1.34 h`) | – | **550.38 s** (`9m 10s`) | – | **8.77× / 6.52×** |
 | **All 27 guides total (Apple M4, 32 GB)** | – (tracked in [#2871](https://github.com/bglenden/casa-rs/issues/2871)) | – | **3,584.41 s** (`59m 44s`) | – | – |
 
@@ -97,7 +97,7 @@ All 7 Phase-1.1 guides plus newly unblocked `alma_m100_band3_singledish` were co
 | `vla_sgra_source_subtraction` | 324.57 | **50.22** | **6.46×** | 53/63 | **53/63** | Exact parity match (`6/6` MSs, `53/63` images, `3/3` PNGs; `#178` Högbom tie-breaks). |
 | **7 Phase-1.1 guides total (M4)** | **4,826.71** | **550.38** | **8.77×** (med **6.52×**) | **279/399** | **288/399** (**+9 net**) | Zero regressions; +17 real fixes across G55 & IRC+10216 |
 | `alma_m100_band3_singledish` | 1,128.93 | **191.88** | **5.88×** (`7.20×` quiet) | Deferred | **4/4** | Unblocked (`#2841`/`#2861`): `1.03e-5..2.00e-5` NRMS, `10/10` MSs, `19/19` caltables, `7/7` PNGs |
-| **All 8 M4-oracle guides total** | **5,955.65** | **742.26** | **8.02×** (med **6.49×**) | – | **292/403** | Complete same-host M4 CASA subset (remaining 19 guides tracked in [#2871](https://github.com/bglenden/casa-rs/issues/2871)) |
+| **All 8 M4-oracle guides total** | **5,955.64** | **742.26** | **8.02×** (med **6.49×**) | – | **292/403** | Complete same-host M4 CASA subset (remaining 19 guides tracked in [#2871](https://github.com/bglenden/casa-rs/issues/2871)) |
 
 ### 2. VLA 3C75 Polarization (`#2837` `bin_tile` + `#2862` Deterministic `svd_hi`)
 
@@ -136,7 +136,7 @@ All 7 Phase-1.1 guides plus newly unblocked `alma_m100_band3_singledish` were co
 | `3C129_clean_sc0.image.tt0` | 14,864,325 | `1.530947` | `-0.028384` | `2.389888e-03` | `43.6102` |
 | `3C129_clean_sc0.residual.tt0` | 14,864,325 | `0.005142` | `-0.005379` | `1.078732e-03` | – |
 
-### 4. ALMA M100 Band 3 Single Dish (`#2841` / `#2861` — Guide #27 Unblocked)
+### 4. ALMA M100 Band 3 Single Dish (`#2841` / `#2861` — Guide #8 Unblocked)
 
 - **End-to-end 9-EB M4 (`356dd88cd5`):** **`191.88 s`** (**5.88×** vs verified 1.2 M4 CASA `1,128.93 s`; quiet pre-fix baseline `273_r12w3` was `156.76 s` / `7.20×`), `RSS=6.25 GB`, `FP=6.05 GB`, **`sw=0`**, `7/7` non-blank PNGs (`3` `plotbandpass` + `4` `plotms`). Full paired report: [alma-m100-singledish.md](../../alma-m100-singledish.md).
 - **Bit-exact live pixel verification against compact CASA 6.7.6-14 oracle (`0.0` delta vs `post_fix_detailed_summary.json` across all 4 images and all 18 `imstat` metrics):**

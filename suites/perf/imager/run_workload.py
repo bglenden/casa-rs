@@ -3361,6 +3361,21 @@ def compare_products(
             "products": {},
         }
 
+    # A retained prefix can be distinct even when one product links to its peer.
+    for suffix in plan["comparison"]["products"]:
+        rust_product = REPO_ROOT / f"{rust_prefix}{suffix}"
+        casa_product = REPO_ROOT / f"{casa_prefix}{suffix}"
+        try:
+            shared = rust_product.samefile(casa_product)
+        except OSError:
+            continue  # Preserve the comparator's missing or unreadable product diagnostics.
+        if shared:
+            return {
+                "status": "failed_validation",
+                "reason": f"CASA and casa-rs refer to the same {suffix} product: {rust_product}",
+                "products": {},
+            }
+
     comparison_root = plan.get("artifacts", {}).get("comparison_root")
     panel_dir = (
         pathlib.Path(comparison_root) / "panels"

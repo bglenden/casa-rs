@@ -8,12 +8,7 @@ export CARGO_INCREMENTAL=0
 
 python_bin="$("$repo_root/scripts/resolve-python.sh" 3.10)"
 tmp_root="$(mktemp -d)"
-cleanup() {
-  rm -rf "$tmp_root"
-  rm -rf frontends/casars-python/.pytest_cache frontends/casars-python/python/casars/__pycache__
-  find frontends/casars-python/python/casars -maxdepth 1 \( -name '_core*.so' -o -name '_core*.pyd' \) -delete
-}
-trap cleanup EXIT
+trap 'rm -rf "$tmp_root"' EXIT
 
 wheel_venv="$tmp_root/wheel-venv"
 wheelhouse="$tmp_root/wheelhouse"
@@ -32,9 +27,8 @@ wheel_path="$(find "$wheelhouse" -maxdepth 1 -name 'casa_rs_python-*.whl' | head
 
 echo "==> Installing wheel into a clean environment and running smoke checks"
 "$python_bin" -m venv "$wheel_venv"
-source "$wheel_venv/bin/activate"
-python -m pip install "$wheel_path"
-python - <<'PY'
+"$wheel_venv/bin/python" -I -m pip install "$wheel_path"
+"$wheel_venv/bin/python" -I - <<'PY'
 import inspect
 import casars
 from casars import tasks
@@ -50,7 +44,6 @@ assert callable(tasks.calibrate)
 assert "vis" in inspect.signature(tasks.calibrate).parameters
 assert TaskParameters.defaults("calibrate").surface == "calibrate"
 PY
-deactivate
 
 echo "==> Running Rust demo examples"
 cargo run -p casa-aipsio --example t_aipsio
