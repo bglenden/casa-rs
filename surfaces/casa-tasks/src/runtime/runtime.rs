@@ -141,17 +141,19 @@ pub fn parse_parameter_text(
     parse_parameter_text_inner(value, domain).map_err(ParameterTextError)
 }
 
-/// Split a list before normalizing its paths. Empty calibration table slots
-/// keep the indices of gainfield, interp, spwmap and calwt aligned.
+/// Only the zero-minimum CASA gain-table vector has blank path slots
+/// aligned with gainfield, interp, spwmap and calwt. The native calibrate
+/// lists require actual paths and skip blank items like archive lists.
 pub(super) fn comma_items<'a>(
     text: &'a str,
     element: &ParameterType,
+    min_items: usize,
 ) -> impl Iterator<Item = &'a str> {
     text.split(',').map(str::trim).filter(move |item| {
         !item.is_empty()
             || match element {
                 ParameterType::Path { resource_kind } => {
-                    *resource_kind == Some(ResourceKind::CalibrationTable)
+                    min_items == 0 && *resource_kind == Some(ResourceKind::CalibrationTable)
                 }
                 _ => true,
             }
@@ -183,7 +185,9 @@ fn parse_parameter_text_inner(
         | ParameterType::Path { .. }
         | ParameterType::Choice { .. }
         | ParameterType::Quantity { .. } => Ok(ParameterValue::String(value.to_string())),
-        ParameterType::Array { element, .. } => {
+        ParameterType::Array {
+            element, min_items, ..
+        } => {
             if value.starts_with('[') {
                 let parsed = format!("value = {value}")
                     .parse::<toml::Value>()
@@ -199,7 +203,7 @@ fn parse_parameter_text_inner(
                     .map(ParameterValue::Array);
             }
             if value.contains(',') {
-                return comma_items(value, element)
+                return comma_items(value, element, *min_items)
                     .map(|value| parse_parameter_text_inner(value, element))
                     .collect::<Result<Vec<_>, _>>()
                     .map(ParameterValue::Array);
@@ -331,28 +335,35 @@ mod tests {
     fn gain_table_slots_survive_cli_and_typed_path_list_parsing() {
         use crate::runtime::{normalize_value, parse_parameter_cli_overrides};
 
-        let bundle = builtin_surface_bundle("applycal").unwrap();
-        let binding = bundle
-            .surface
-            .bindings()
-            .iter()
-            .find(|b| b.name == "gaintable")
-            .unwrap();
-        let concept = bundle.catalog.concept(&binding.concept).unwrap();
         let text = ", first.cal, , sub/../second.cal,";
-        let expected = ParameterValue::Array(
-            ["", "first.cal", "", "second.cal", ""]
-                .into_iter()
-                .map(|s| ParameterValue::String(s.into()))
-                .collect(),
-        );
-        let patch =
-            parse_parameter_cli_overrides(&bundle, &["--gaintable".into(), text.into()]).unwrap();
-        assert_eq!(patch.values["gaintable"], expected);
-        assert_eq!(
-            normalize_value(&ParameterValue::String(text.into()), concept).unwrap(),
-            expected
-        );
+        let slots = ["", "first.cal", "", "second.cal", ""];
+        let files = ["first.cal", "second.cal"];
+        for (surface, name, items) in [
+            ("applycal", "gaintable", slots.as_slice()),
+            ("calibrate", "gaintables", files.as_slice()),
+            ("calibrate", "summary_paths", files.as_slice()),
+            ("importvla", "archivefiles", files.as_slice()),
+        ] {
+            let bundle = builtin_surface_bundle(surface).unwrap();
+            let binding = bundle
+                .surface
+                .bindings()
+                .iter()
+                .find(|b| b.name == name)
+                .unwrap();
+            let concept = bundle.catalog.concept(&binding.concept).unwrap();
+            let expected =
+                ParameterValue::Array(items.iter().copied().map(ParameterValue::from).collect());
+            let patch =
+                parse_parameter_cli_overrides(&bundle, &[format!("--{name}").into(), text.into()])
+                    .unwrap();
+            assert_eq!(patch.values[name], expected, "{surface}.{name}");
+            assert_eq!(
+                normalize_value(&ParameterValue::String(text.into()), concept).unwrap(),
+                expected,
+                "{surface}.{name}"
+            );
+        }
     }
 
     #[test]
