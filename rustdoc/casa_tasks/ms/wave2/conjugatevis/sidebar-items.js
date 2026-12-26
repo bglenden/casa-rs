@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["conjugatevis_front_end"]};

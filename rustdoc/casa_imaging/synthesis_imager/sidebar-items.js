@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["Product"],"struct":["Imager"]};
+window.SIDEBAR_ITEMS = {"enum":["ImagerError","PhaseCenterInput","Product","SpectralAxisInput"],"struct":["Imager","MemoryEstimate","SetDataInput","SetImageInput"]};

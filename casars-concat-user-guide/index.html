@@ -753,10 +753,13 @@ rows with the appropriate MJD. Fractional offsets and inconsistent
 grids are rejected. This option requires physical MSv2 input and output.</p>
 <p>The writer remaps antenna and spectral-window identifiers and streams
 POINTING, FLAG_CMD, SYSPOWER and CALDEVICE rows in blocks. Set
-<code>copypointing=False</code> to leave POINTING empty. Raw ASDM tags remain local to
-each observation. <a href="../tutorial-parity/w49a/#raw-asdm-tables">ASDM provenance</a>
-records the input and output table names and observation IDs. Further
-appends to an already separated ASDM namespace are unsupported (#2765).</p>
+<code>copypointing=False</code> to leave POINTING empty. Raw <code>ASDM_*</code> subtables are
+merged relationally into a single consistent set of conventional <code>ASDM_*</code>
+tables with colliding tags and cross-table references remapped, genuinely
+shared entities deduplicated, and row-level provenance recorded in
+<code>CASA_RS_ASDM_PROVENANCE</code> and <code>CASA_RS_ASDM_PROVENANCE_ROWS</code>. Legacy 1.1
+outputs with separated <code>CASA_RS_INPUT_*_ASDM_*</code> namespaces migrate cleanly
+on re-concatenation. See <a href="../measurement-set/asdm-merge/">Relational ASDM metadata merging</a>.</p>
 <h2 id="simulations-and-format-conversion">Simulations and format conversion<a class="headerlink" href="#simulations-and-format-conversion" title="Permanent link">&para;</a></h2>
 <p>The observation creation plan handles compatible grids and format
 conversion. For simulations it merges standard catalogues, offsets scans

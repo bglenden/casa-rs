@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["plotants_front_end"]};

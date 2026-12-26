@@ -3,7 +3,7 @@
 <a href=#3 id=3 data-nosnippet>3</a></span><span class="kw">use </span>std::path::Path;
 <a href=#4 id=4 data-nosnippet>4</a><span class="kw">use </span>std::sync::PoisonError;
 <a href=#5 id=5 data-nosnippet>5</a>
-<a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>casa_singledish::{SingleDishLineFinder, SingleDishLineFit};
+<a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>casa_singledish::{MadLineFinder, SingleDishLineFit};
 <a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span>pyo3::exceptions::PyRuntimeError;
 <a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span>pyo3::prelude::<span class="kw-2">*</span>;
 <a href=#9 id=9 data-nosnippet>9</a>
@@ -51,7 +51,7 @@
 <a href=#51 id=51 data-nosnippet>51</a>                    fitfunc,
 <a href=#52 id=52 data-nosnippet>52</a>                    nfit,
 <a href=#53 id=53 data-nosnippet>53</a>                    finder: linefinding.then(|| {
-<a href=#54 id=54 data-nosnippet>54</a>                        SingleDishLineFinder::new(
+<a href=#54 id=54 data-nosnippet>54</a>                        MadLineFinder::from_params(
 <a href=#55 id=55 data-nosnippet>55</a>                            threshold,
 <a href=#56 id=56 data-nosnippet>56</a>                            avg_limit,
 <a href=#57 id=57 data-nosnippet>57</a>                            minwidth,

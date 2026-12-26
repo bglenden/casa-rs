@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["flagcmd_front_end"]};

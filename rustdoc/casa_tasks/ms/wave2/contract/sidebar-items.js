@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"constant":["MS_WAVE2_TASK_PROTOCOL_NAME","MS_WAVE2_TASK_PROTOCOL_VERSION"],"enum":["MsWave2TaskRequest","MsWave2TaskResult"],"fn":["ms_wave2_front_end","ms_wave2_task_schema_bundle"],"struct":["MsWave2Outcome","MsWave2Parameters"]};

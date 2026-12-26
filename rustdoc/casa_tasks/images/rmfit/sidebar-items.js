@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["rmfit_front_end"]};

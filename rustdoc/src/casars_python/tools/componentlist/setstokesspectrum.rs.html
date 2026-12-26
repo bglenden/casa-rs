@@ -167,7 +167,7 @@
 <a href=#167 id=167 data-nosnippet>167</a>                <span class="prelude-val">Err</span>(<span class="kw">_</span>) =&gt; <span class="kw">return </span><span class="prelude-val">Err</span>(PyTypeError::new_err(<span class="string">"argument _which must be an integer"</span>)),
 <a href=#168 id=168 data-nosnippet>168</a>            }
 <a href=#169 id=169 data-nosnippet>169</a>        };
-<a href=#170 id=170 data-nosnippet>170</a>        <span class="kw">let </span>name = setspectrum::text(r#type, <span class="string">"spectral index"</span>, <span class="string">"type"</span>)<span class="question-mark">?</span>;
+<a href=#170 id=170 data-nosnippet>170</a>        <span class="kw">let </span>name = <span class="kw">super</span>::text(r#type.as_ref(), <span class="string">"spectral index"</span>, <span class="string">"type"</span>)<span class="question-mark">?</span>;
 <a href=#171 id=171 data-nosnippet>171</a>        <span class="kw">let </span>(index, <span class="kw-2">mut </span>pending) = setspectrum::vector(index, <span class="number">0.</span>)<span class="question-mark">?</span>;
 <a href=#172 id=172 data-nosnippet>172</a>        <span class="kw">let </span><span class="kw-2">mut </span>vectors = Vec::new();
 <a href=#173 id=173 data-nosnippet>173</a>        <span class="kw">for </span>(value, default) <span class="kw">in </span>[
@@ -183,7 +183,7 @@
 <a href=#183 id=183 data-nosnippet>183</a>        }
 <a href=#184 id=184 data-nosnippet>184</a>        <span class="kw">let </span>(reference, reference_pending) = setflux::argument(reffreq)<span class="question-mark">?</span>;
 <a href=#185 id=185 data-nosnippet>185</a>        pending |= reference_pending || index_pending;
-<a href=#186 id=186 data-nosnippet>186</a>        <span class="kw">let </span>frame = setspectrum::text(frame, <span class="string">"LSRK"</span>, <span class="string">"frame"</span>)<span class="question-mark">?</span>;
+<a href=#186 id=186 data-nosnippet>186</a>        <span class="kw">let </span>frame = <span class="kw">super</span>::text(frame.as_ref(), <span class="string">"LSRK"</span>, <span class="string">"frame"</span>)<span class="question-mark">?</span>;
 <a href=#187 id=187 data-nosnippet>187</a>        <span class="kw">let </span>request = Request {
 <a href=#188 id=188 data-nosnippet>188</a>            name,
 <a href=#189 id=189 data-nosnippet>189</a>            index,

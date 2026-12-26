@@ -2,41 +2,41 @@
 <a href=#2 id=2 data-nosnippet>2</a></span><span class="doccomment">//! Installed CASA 6.7.6.14 WVR signature.
 <a href=#3 id=3 data-nosnippet>3</a>
 <a href=#4 id=4 data-nosnippet>4</a></span><span class="kw">use </span><span class="kw">crate</span>::tools::surface::{
-<a href=#5 id=5 data-nosnippet>5</a>    CasaDefault <span class="kw">as </span>D, Kind <span class="kw">as </span>K, Method, Returns <span class="kw">as </span>R, Status <span class="kw">as </span>S, ToolSurface, method, param,
-<a href=#6 id=6 data-nosnippet>6</a>};
-<a href=#7 id=7 data-nosnippet>7</a>
-<a href=#8 id=8 data-nosnippet>8</a><span class="kw">const </span>METHODS: <span class="kw-2">&amp;</span>[Method] = <span class="kw-2">&amp;</span>[method(
-<a href=#9 id=9 data-nosnippet>9</a>    <span class="string">"gcal"</span>,
-<a href=#10 id=10 data-nosnippet>10</a>    <span class="kw-2">&amp;</span>[
-<a href=#11 id=11 data-nosnippet>11</a>        param(<span class="string">"vis"</span>, K::Text, D::Text(<span class="string">""</span>)),
-<a href=#12 id=12 data-nosnippet>12</a>        param(<span class="string">"output"</span>, K::Text, D::Text(<span class="string">""</span>)),
-<a href=#13 id=13 data-nosnippet>13</a>        param(<span class="string">"toffset"</span>, K::Float, D::Float(<span class="number">0.0</span>)),
-<a href=#14 id=14 data-nosnippet>14</a>        param(<span class="string">"nsol"</span>, K::Int, D::Int(<span class="number">1</span>)),
-<a href=#15 id=15 data-nosnippet>15</a>        param(<span class="string">"segsource"</span>, K::Bool, D::Bool(<span class="bool-val">false</span>)),
-<a href=#16 id=16 data-nosnippet>16</a>        param(<span class="string">"reverse"</span>, K::Bool, D::Bool(<span class="bool-val">false</span>)),
-<a href=#17 id=17 data-nosnippet>17</a>        param(<span class="string">"reversespw"</span>, K::Ints, D::Ints(<span class="kw-2">&amp;</span>[])),
-<a href=#18 id=18 data-nosnippet>18</a>        param(<span class="string">"disperse"</span>, K::Bool, D::Bool(<span class="bool-val">false</span>)),
-<a href=#19 id=19 data-nosnippet>19</a>        param(<span class="string">"cont"</span>, K::Bool, D::Bool(<span class="bool-val">false</span>)),
-<a href=#20 id=20 data-nosnippet>20</a>        param(<span class="string">"wvrflag"</span>, K::Text, D::Text(<span class="string">""</span>)),
-<a href=#21 id=21 data-nosnippet>21</a>        param(<span class="string">"sourceflag"</span>, K::Texts, D::Texts(<span class="kw-2">&amp;</span>[])),
-<a href=#22 id=22 data-nosnippet>22</a>        param(<span class="string">"statfield"</span>, K::Texts, D::Texts(<span class="kw-2">&amp;</span>[])),
-<a href=#23 id=23 data-nosnippet>23</a>        param(<span class="string">"statsource"</span>, K::Texts, D::Texts(<span class="kw-2">&amp;</span>[])),
-<a href=#24 id=24 data-nosnippet>24</a>        param(<span class="string">"tie"</span>, K::Texts, D::Texts(<span class="kw-2">&amp;</span>[])),
-<a href=#25 id=25 data-nosnippet>25</a>        param(<span class="string">"smooth"</span>, K::Int, D::Int(<span class="number">1</span>)),
-<a href=#26 id=26 data-nosnippet>26</a>        param(<span class="string">"scale"</span>, K::Float, D::Float(<span class="number">1.0</span>)),
-<a href=#27 id=27 data-nosnippet>27</a>        param(<span class="string">"maxdistm"</span>, K::Float, D::Float(<span class="number">500.0</span>)),
-<a href=#28 id=28 data-nosnippet>28</a>        param(<span class="string">"minnumants"</span>, K::Int, D::Int(<span class="number">2</span>)),
-<a href=#29 id=29 data-nosnippet>29</a>        param(<span class="string">"mingoodfrac"</span>, K::Float, D::Float(<span class="number">0.8</span>)),
-<a href=#30 id=30 data-nosnippet>30</a>        param(<span class="string">"usefieldtab"</span>, K::Bool, D::Bool(<span class="bool-val">false</span>)),
-<a href=#31 id=31 data-nosnippet>31</a>        param(<span class="string">"spw"</span>, K::Ints, D::Ints(<span class="kw-2">&amp;</span>[])),
-<a href=#32 id=32 data-nosnippet>32</a>        param(<span class="string">"wvrspw"</span>, K::Ints, D::Ints(<span class="kw-2">&amp;</span>[])),
-<a href=#33 id=33 data-nosnippet>33</a>        param(<span class="string">"refant"</span>, K::Text, D::Text(<span class="string">""</span>)),
-<a href=#34 id=34 data-nosnippet>34</a>        param(<span class="string">"offsets"</span>, K::Text, D::Text(<span class="string">""</span>)),
-<a href=#35 id=35 data-nosnippet>35</a>        param(<span class="string">"rseed"</span>, K::Int, D::Int(<span class="number">0</span>)),
-<a href=#36 id=36 data-nosnippet>36</a>        param(<span class="string">"logfile"</span>, K::Text, D::Text(<span class="string">"wvrgcal.log"</span>)),
-<a href=#37 id=37 data-nosnippet>37</a>    ],
-<a href=#38 id=38 data-nosnippet>38</a>    R::Int,
-<a href=#39 id=39 data-nosnippet>39</a>    S::Implemented,
+<a href=#5 id=5 data-nosnippet>5</a>    Argument::{Bool, Float, Int, Ints, Text, Texts},
+<a href=#6 id=6 data-nosnippet>6</a>    Method, Returns <span class="kw">as </span>R, ToolSurface, method,
+<a href=#7 id=7 data-nosnippet>7</a>};
+<a href=#8 id=8 data-nosnippet>8</a>
+<a href=#9 id=9 data-nosnippet>9</a><span class="kw">const </span>METHODS: <span class="kw-2">&amp;</span>[Method] = <span class="kw-2">&amp;</span>[method(
+<a href=#10 id=10 data-nosnippet>10</a>    <span class="string">"gcal"</span>,
+<a href=#11 id=11 data-nosnippet>11</a>    <span class="kw-2">&amp;</span>[
+<a href=#12 id=12 data-nosnippet>12</a>        (<span class="string">"vis"</span>, Text(<span class="string">""</span>)),
+<a href=#13 id=13 data-nosnippet>13</a>        (<span class="string">"output"</span>, Text(<span class="string">""</span>)),
+<a href=#14 id=14 data-nosnippet>14</a>        (<span class="string">"toffset"</span>, Float(<span class="number">0.0</span>)),
+<a href=#15 id=15 data-nosnippet>15</a>        (<span class="string">"nsol"</span>, Int(<span class="number">1</span>)),
+<a href=#16 id=16 data-nosnippet>16</a>        (<span class="string">"segsource"</span>, Bool(<span class="bool-val">false</span>)),
+<a href=#17 id=17 data-nosnippet>17</a>        (<span class="string">"reverse"</span>, Bool(<span class="bool-val">false</span>)),
+<a href=#18 id=18 data-nosnippet>18</a>        (<span class="string">"reversespw"</span>, Ints(<span class="kw-2">&amp;</span>[])),
+<a href=#19 id=19 data-nosnippet>19</a>        (<span class="string">"disperse"</span>, Bool(<span class="bool-val">false</span>)),
+<a href=#20 id=20 data-nosnippet>20</a>        (<span class="string">"cont"</span>, Bool(<span class="bool-val">false</span>)),
+<a href=#21 id=21 data-nosnippet>21</a>        (<span class="string">"wvrflag"</span>, Text(<span class="string">""</span>)),
+<a href=#22 id=22 data-nosnippet>22</a>        (<span class="string">"sourceflag"</span>, Texts(<span class="kw-2">&amp;</span>[])),
+<a href=#23 id=23 data-nosnippet>23</a>        (<span class="string">"statfield"</span>, Texts(<span class="kw-2">&amp;</span>[])),
+<a href=#24 id=24 data-nosnippet>24</a>        (<span class="string">"statsource"</span>, Texts(<span class="kw-2">&amp;</span>[])),
+<a href=#25 id=25 data-nosnippet>25</a>        (<span class="string">"tie"</span>, Texts(<span class="kw-2">&amp;</span>[])),
+<a href=#26 id=26 data-nosnippet>26</a>        (<span class="string">"smooth"</span>, Int(<span class="number">1</span>)),
+<a href=#27 id=27 data-nosnippet>27</a>        (<span class="string">"scale"</span>, Float(<span class="number">1.0</span>)),
+<a href=#28 id=28 data-nosnippet>28</a>        (<span class="string">"maxdistm"</span>, Float(<span class="number">500.0</span>)),
+<a href=#29 id=29 data-nosnippet>29</a>        (<span class="string">"minnumants"</span>, Int(<span class="number">2</span>)),
+<a href=#30 id=30 data-nosnippet>30</a>        (<span class="string">"mingoodfrac"</span>, Float(<span class="number">0.8</span>)),
+<a href=#31 id=31 data-nosnippet>31</a>        (<span class="string">"usefieldtab"</span>, Bool(<span class="bool-val">false</span>)),
+<a href=#32 id=32 data-nosnippet>32</a>        (<span class="string">"spw"</span>, Ints(<span class="kw-2">&amp;</span>[])),
+<a href=#33 id=33 data-nosnippet>33</a>        (<span class="string">"wvrspw"</span>, Ints(<span class="kw-2">&amp;</span>[])),
+<a href=#34 id=34 data-nosnippet>34</a>        (<span class="string">"refant"</span>, Text(<span class="string">""</span>)),
+<a href=#35 id=35 data-nosnippet>35</a>        (<span class="string">"offsets"</span>, Text(<span class="string">""</span>)),
+<a href=#36 id=36 data-nosnippet>36</a>        (<span class="string">"rseed"</span>, Int(<span class="number">0</span>)),
+<a href=#37 id=37 data-nosnippet>37</a>        (<span class="string">"logfile"</span>, Text(<span class="string">"wvrgcal.log"</span>)),
+<a href=#38 id=38 data-nosnippet>38</a>    ],
+<a href=#39 id=39 data-nosnippet>39</a>    R::Int,
 <a href=#40 id=40 data-nosnippet>40</a>)];
 <a href=#41 id=41 data-nosnippet>41</a>
 <a href=#42 id=42 data-nosnippet>42</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">const </span>SURFACE: ToolSurface = ToolSurface {

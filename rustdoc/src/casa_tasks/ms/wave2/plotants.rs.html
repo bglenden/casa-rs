@@ -2,42 +2,36 @@
 <a href=#2 id=2 data-nosnippet>2</a></span><span class="doccomment">//! `plotants` - CASA antenna layout plotting task.
 <a href=#3 id=3 data-nosnippet>3</a>
 <a href=#4 id=4 data-nosnippet>4</a></span><span class="kw">use </span>casa_contracts::CasaValue;
-<a href=#5 id=5 data-nosnippet>5</a><span class="kw">use </span>casa_plot_data::{PlotantsRequest, build_plotants_figure};
+<a href=#5 id=5 data-nosnippet>5</a><span class="kw">use </span>casa_plot_data::plotants::{PlotantsRequest, build_plotants_figure};
 <a href=#6 id=6 data-nosnippet>6</a>
-<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use crate</span>::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use crate</span>::{TaskFailure, TaskInvocation, TaskSuccess};
 <a href=#8 id=8 data-nosnippet>8</a>
-<a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span><span class="kw">super</span>::contract::{MsWave2TaskResult, ms_wave2_front_end, ms_wave2_success};
+<a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span><span class="kw">super</span>::contract::{MsWave2TaskResult, ms_wave2_success};
 <a href=#10 id=10 data-nosnippet>10</a>
-<a href=#11 id=11 data-nosnippet>11</a><span class="doccomment">/// The front end of the `plotants` binary.
-<a href=#12 id=12 data-nosnippet>12</a></span><span class="kw">pub fn </span>plotants_front_end()
-<a href=#13 id=13 data-nosnippet>13</a>-&gt; TaskFrontEnd&lt;<span class="kw">impl </span>Fn(<span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;TaskSuccess, TaskFailure&gt;&gt; {
-<a href=#14 id=14 data-nosnippet>14</a>    ms_wave2_front_end(<span class="string">"plotants"</span>, <span class="kw-2">&amp;</span>[<span class="string">"plotants"</span>], run)
-<a href=#15 id=15 data-nosnippet>15</a>}
-<a href=#16 id=16 data-nosnippet>16</a>
-<a href=#17 id=17 data-nosnippet>17</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>run(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;TaskSuccess, TaskFailure&gt; {
-<a href=#18 id=18 data-nosnippet>18</a>    <span class="kw">let </span>vis_path = task.input_path(<span class="string">"vis"</span>)<span class="question-mark">?</span>;
-<a href=#19 id=19 data-nosnippet>19</a>    <span class="kw">let </span>request = PlotantsRequest {
-<a href=#20 id=20 data-nosnippet>20</a>        vis_label: task.text(<span class="string">"vis"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
-<a href=#21 id=21 data-nosnippet>21</a>        figfile: task.text(<span class="string">"figfile"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
-<a href=#22 id=22 data-nosnippet>22</a>        antindex: task.flag(<span class="string">"antindex"</span>)<span class="question-mark">?</span>,
-<a href=#23 id=23 data-nosnippet>23</a>        logpos: task.flag(<span class="string">"logpos"</span>)<span class="question-mark">?</span>,
-<a href=#24 id=24 data-nosnippet>24</a>        exclude: task.text(<span class="string">"exclude"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
-<a href=#25 id=25 data-nosnippet>25</a>        checkbaselines: task.flag(<span class="string">"checkbaselines"</span>)<span class="question-mark">?</span>,
-<a href=#26 id=26 data-nosnippet>26</a>        title: task.text(<span class="string">"title"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
-<a href=#27 id=27 data-nosnippet>27</a>        showgui: task.flag(<span class="string">"showgui"</span>)<span class="question-mark">?</span>,
-<a href=#28 id=28 data-nosnippet>28</a>    };
-<a href=#29 id=29 data-nosnippet>29</a>    <span class="kw">let </span>figure = build_plotants_figure(<span class="kw-2">&amp;</span>vis_path, <span class="kw-2">&amp;</span>request)
-<a href=#30 id=30 data-nosnippet>30</a>        .map_err(|error| TaskFailure::execution(error.to_string()).at(<span class="string">"vis"</span>))<span class="question-mark">?</span>;
-<a href=#31 id=31 data-nosnippet>31</a>    <span class="kw">for </span>line <span class="kw">in </span><span class="kw-2">&amp;</span>figure.logs {
-<a href=#32 id=32 data-nosnippet>32</a>        <span class="macro">tracing::info!</span>(<span class="string">"{line}"</span>);
-<a href=#33 id=33 data-nosnippet>33</a>    }
-<a href=#34 id=34 data-nosnippet>34</a>    <span class="kw">for </span>warning <span class="kw">in </span><span class="kw-2">&amp;</span>figure.warnings {
-<a href=#35 id=35 data-nosnippet>35</a>        <span class="macro">tracing::warn!</span>(<span class="string">"{warning}"</span>);
-<a href=#36 id=36 data-nosnippet>36</a>    }
-<a href=#37 id=37 data-nosnippet>37</a>    ms_wave2_success(
-<a href=#38 id=38 data-nosnippet>38</a>        CasaValue::None,
-<a href=#39 id=39 data-nosnippet>39</a>        MsWave2TaskResult::Plotants,
-<a href=#40 id=40 data-nosnippet>40</a>        <span class="macro">serde_json::json!</span>({ <span class="string">"plot"</span>: figure }),
-<a href=#41 id=41 data-nosnippet>41</a>    )
-<a href=#42 id=42 data-nosnippet>42</a>}
+<a href=#11 id=11 data-nosnippet>11</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>run(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;TaskSuccess, TaskFailure&gt; {
+<a href=#12 id=12 data-nosnippet>12</a>    <span class="kw">let </span>vis_path = task.input_path(<span class="string">"vis"</span>)<span class="question-mark">?</span>;
+<a href=#13 id=13 data-nosnippet>13</a>    <span class="kw">let </span>request = PlotantsRequest {
+<a href=#14 id=14 data-nosnippet>14</a>        vis_label: task.text(<span class="string">"vis"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
+<a href=#15 id=15 data-nosnippet>15</a>        figfile: task.text(<span class="string">"figfile"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
+<a href=#16 id=16 data-nosnippet>16</a>        antindex: task.flag(<span class="string">"antindex"</span>)<span class="question-mark">?</span>,
+<a href=#17 id=17 data-nosnippet>17</a>        logpos: task.flag(<span class="string">"logpos"</span>)<span class="question-mark">?</span>,
+<a href=#18 id=18 data-nosnippet>18</a>        exclude: task.text(<span class="string">"exclude"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
+<a href=#19 id=19 data-nosnippet>19</a>        checkbaselines: task.flag(<span class="string">"checkbaselines"</span>)<span class="question-mark">?</span>,
+<a href=#20 id=20 data-nosnippet>20</a>        title: task.text(<span class="string">"title"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
+<a href=#21 id=21 data-nosnippet>21</a>        showgui: task.flag(<span class="string">"showgui"</span>)<span class="question-mark">?</span>,
+<a href=#22 id=22 data-nosnippet>22</a>    };
+<a href=#23 id=23 data-nosnippet>23</a>    <span class="kw">let </span>figure = build_plotants_figure(<span class="kw-2">&amp;</span>vis_path, <span class="kw-2">&amp;</span>request)
+<a href=#24 id=24 data-nosnippet>24</a>        .map_err(|error| TaskFailure::execution(error.to_string()).at(<span class="string">"vis"</span>))<span class="question-mark">?</span>;
+<a href=#25 id=25 data-nosnippet>25</a>    <span class="kw">for </span>line <span class="kw">in </span><span class="kw-2">&amp;</span>figure.logs {
+<a href=#26 id=26 data-nosnippet>26</a>        <span class="macro">tracing::info!</span>(<span class="string">"{line}"</span>);
+<a href=#27 id=27 data-nosnippet>27</a>    }
+<a href=#28 id=28 data-nosnippet>28</a>    <span class="kw">for </span>warning <span class="kw">in </span><span class="kw-2">&amp;</span>figure.warnings {
+<a href=#29 id=29 data-nosnippet>29</a>        <span class="macro">tracing::warn!</span>(<span class="string">"{warning}"</span>);
+<a href=#30 id=30 data-nosnippet>30</a>    }
+<a href=#31 id=31 data-nosnippet>31</a>    ms_wave2_success(
+<a href=#32 id=32 data-nosnippet>32</a>        CasaValue::None,
+<a href=#33 id=33 data-nosnippet>33</a>        MsWave2TaskResult::Plotants,
+<a href=#34 id=34 data-nosnippet>34</a>        <span class="macro">serde_json::json!</span>({ <span class="string">"plot"</span>: figure }),
+<a href=#35 id=35 data-nosnippet>35</a>    )
+<a href=#36 id=36 data-nosnippet>36</a>}
 </code></pre></div></section></main></body></html>

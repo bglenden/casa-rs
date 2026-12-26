@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["imbaseline_front_end"]};

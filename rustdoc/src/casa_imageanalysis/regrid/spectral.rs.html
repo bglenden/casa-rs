@@ -153,7 +153,7 @@
 <a href=#153 id=153 data-nosnippet>153</a>        write: <span class="kw">impl </span>Fn(V) -&gt; T,
 <a href=#154 id=154 data-nosnippet>154</a>        cancellation: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Cancellation&gt;,
 <a href=#155 id=155 data-nosnippet>155</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(ArrayD&lt;T&gt;, ArrayD&lt;bool&gt;), ImageError&gt; {
-<a href=#156 id=156 data-nosnippet>156</a>        <span class="kw">let </span><span class="kw-2">mut </span>out_data = ArrayD::&lt;T&gt;::from_elem(IxDyn(shape).f(), T::default_value());
+<a href=#156 id=156 data-nosnippet>156</a>        <span class="kw">let </span><span class="kw-2">mut </span>out_data = ArrayD::&lt;T&gt;::from_elem(IxDyn(shape).f(), T::default());
 <a href=#157 id=157 data-nosnippet>157</a>        <span class="kw">let </span><span class="kw-2">mut </span>out_mask = ArrayD::&lt;bool&gt;::from_elem(IxDyn(shape).f(), <span class="bool-val">false</span>);
 <a href=#158 id=158 data-nosnippet>158</a>        <span class="kw">let </span>axis = Axis(<span class="self">self</span>.axis);
 <a href=#159 id=159 data-nosnippet>159</a>        <span class="kw">let </span>completed = Zip::from(out_data.lanes_mut(axis))

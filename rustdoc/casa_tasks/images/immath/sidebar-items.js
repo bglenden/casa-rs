@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["immath_front_end"]};

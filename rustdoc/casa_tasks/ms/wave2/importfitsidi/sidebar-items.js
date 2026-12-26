@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["importfitsidi_front_end"]};

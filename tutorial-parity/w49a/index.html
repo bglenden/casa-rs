@@ -717,6 +717,56 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#causal-decomposition-of-the-combined-image-difference-2770" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Causal decomposition of the combined-image difference (#2770)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Causal decomposition of the combined-image difference (#2770)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#combined-briggs-density-and-sumwt-56304e-5" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Combined Briggs density and sumwt (5.6304e-5)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#major-cycle-parity-and-first-divergent-hogbom-components" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Major-cycle parity and first divergent Högbom components
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#quantitative-scientific-impact-assessment" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quantitative scientific-impact assessment
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#figure-and-table-coverage" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -785,16 +835,23 @@
 
 <h1 id="vla-data-combination-w49a-replay">VLA Data Combination W49A replay<a class="headerlink" href="#vla-data-combination-w49a-replay" title="Permanent link">&para;</a></h1>
 <p>Truth class: current descriptive
-Last reality check: 2026-12-14
+Last reality check: 2026-12-25
 Verification: just docs-check</p>
 <p>This replay for <a href="https://github.com/bglenden/casa-rs/issues/177">#177</a> verifies
 the VLA X-band analytic primary beam, reweighting, and selected MSv2
 concatenation behavior. Public concatenation passes the visibility comparison. The combined
 image exceeds the numerical tolerance.</p>
 <p>The owner accepted the documented imaging and weighting differences
-for R1.1. The combined restored image still differs by 2.8531% normalized
-RMS. <a href="https://github.com/bglenden/casa-rs/issues/2770">#2770</a> tracks
-the unresolved cause and scientific impact outside R1.1.</p>
+for R1.1. The combined restored image differs by 2.8531% normalized RMS in the
+R1.1 replay (<code>2.8661%</code> on current <code>main</code> at <code>d4b388fb9</code>), and the combined sum
+of weights differs by <code>5.6304e-5</code>. The <a href="https://github.com/bglenden/casa-rs/issues/2770">#2770</a>
+causal investigation below isolates both effects: the <code>5.6304e-5</code> <code>sumwt</code>
+difference is entirely upstream CASA's single-precision Briggs density
+summation drift (<a href="../../CASA%20%28C%2B%2B%29%20bugs/#briggs-density-grid-single-precision-summation-drift-on-oversampled-arrays-2778">#2778</a>),
+and the <code>~2.86%</code> restored-image difference (<code>2.517%</code> even with CASA's exact
+<code>.gridwt</code> loaded) is a benign nonlinear Högbom CLEAN tie-break bifurcation in
+minor cycle 2 with zero scientific bias across compact peaks, extended fluxes,
+beams, residuals, and masks.</p>
 <h2 id="source-and-procedure">Source and procedure<a class="headerlink" href="#source-and-procedure" title="Permanent link">&para;</a></h2>
 <p>The tutorial is <a href="https://casaguides.nrao.edu/index.php?title=VLA_Data_Combination-W49A-CASA6.7.2&amp;oldid=42192">CASA Guide revision 42192</a>,
 labelled CASA 6.7.2. The reference used CASA 6.7.6.14. The unmodified
@@ -1019,6 +1076,303 @@ also occur without concatenation or reweighting.</p>
 </tr>
 </tbody>
 </table>
+<h2 id="causal-decomposition-of-the-combined-image-difference-2770">Causal decomposition of the combined-image difference (#2770)<a class="headerlink" href="#causal-decomposition-of-the-combined-image-difference-2770" title="Permanent link">&para;</a></h2>
+<p>All controls below run CASA 6.7.6.14 and native <code>casa-rs</code> (<code>d4b388fb9</code>,
+release build on Apple M2) on the exact same CASA-concatenated,
+post-<code>statwt</code> <code>ABCD-W49A.ms</code> (<code>3,165,318</code> rows, <code>4 × 64</code> channels, <code>0</code>
+autocorrelations) with the guide's combined settings (<code>specmode='mfs'</code>,
+<code>cell='0.05arcsec'</code>, <code>imsize=[1280, 1280]</code>,
+<code>phasecenter='J2000 19:10:14 +09.06.13.7'</code>, <code>weighting='briggs'</code>,
+<code>robust=0</code>, <code>niter=10000</code>, <code>threshold='2mJy'</code>). Coordinates are zero-based
+<code>(x, y)</code>.</p>
+<h3 id="combined-briggs-density-and-sumwt-56304e-5">Combined Briggs density and <code>sumwt</code> (<code>5.6304e-5</code>)<a class="headerlink" href="#combined-briggs-density-and-sumwt-56304e-5" title="Permanent link">&para;</a></h3>
+<p>Dumping the <code>1280 × 1280</code> weight density plane (<code>.gridwt</code>) from both
+engines through <code>synthesisimager.getweightdensity()</code> isolates the
+<code>-5.6304e-5</code> combined <code>sumwt</code> difference to upstream CASA's single-precision
+<code>Matrix&lt;Float&gt;</code> density accumulation
+(<a href="../../CASA%20%28C%2B%2B%29%20bugs/#briggs-density-grid-single-precision-summation-drift-on-oversampled-arrays-2778">#2778</a>),
+not a weighting defect in <code>casa-rs</code>:</p>
+<ul>
+<li>In <code>ABCD-W49A.ms</code>, the four reweighted configurations appear in B, A, D, C
+  order with median <code>WEIGHT</code> values <code>102.5</code>, <code>217.9</code>, <code>34.2</code>, and <code>31.6</code>.
+  Central cells <code>(639, 639)</code> and <code>(640, 640)</code> accumulate <code>4,336,741</code> and
+  <code>4,336,165</code> hits (including conjugates) and cross <code>2^28 = 268,435,456</code>,
+  where the IEEE-754 <code>f32</code> ULP reaches <code>32.0</code>, comparable to D- and C-array
+  weights.</li>
+<li>CASA's <code>f32</code> <code>a_gwt_p</code> drifts by <code>+222,336</code> at <code>(639, 639)</code>
+  (<code>268,727,136</code> vs native <code>f64</code> <code>268,504,800</code>; <code>3.114e-4</code> NRMS across
+  <code>51,361</code> nonzero cells), raising <code>sum(gridwt)</code> from the true input weight
+  sum <code>3.94003247e10</code> to <code>3.94005689e10</code>, raising <code>sum(gridwt^2)</code> by
+  <code>+1.3653e-4</code>, and shifting Briggs <code>f2</code> by <code>-1.3652e-4</code> (<code>8.973104e-7</code> vs
+  <code>8.974329e-7</code>).</li>
+<li>An independent LSRK-frequency replay (<code>9,018</code> timestamps) reproduces both
+  engines' dumped <code>f2</code> values to <code>0.0</code> relative error and predicts a
+  <code>-5.6291e-5</code> <code>sumwt</code> difference (<code>1.44404826e10</code> vs <code>1.44396697e10</code>),
+  matching the measured <code>-5.6304e-5</code> (<code>1.44404828e10</code> vs <code>1.44396698e10</code>).</li>
+<li>Loading CASA's <code>.gridwt</code> into native <code>synthesisimager.setweightdensity()</code>
+  eliminates the <code>sumwt</code> difference bit-for-bit (<code>0.0</code>) and drops dirty
+  PSF and residual NRMS to the natural-weighting gridding floor:</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Dirty (<code>niter=0</code>) control</th>
+<th style="text-align: right;"><code>sumwt</code> rel error</th>
+<th style="text-align: right;">PSF NRMS</th>
+<th style="text-align: right;">Residual NRMS</th>
+<th style="text-align: right;">PB NRMS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Native Briggs <code>robust=0</code> (<code>f64</code> density)</td>
+<td style="text-align: right;"><code>-5.630e-5</code></td>
+<td style="text-align: right;"><code>3.437e-5</code></td>
+<td style="text-align: right;"><code>1.708e-4</code></td>
+<td style="text-align: right;"><code>0</code></td>
+</tr>
+<tr>
+<td>Native Briggs with CASA <code>.gridwt</code> (<code>setweightdensity</code>)</td>
+<td style="text-align: right;"><code>0</code></td>
+<td style="text-align: right;"><code>2.670e-6</code></td>
+<td style="text-align: right;"><code>2.628e-6</code></td>
+<td style="text-align: right;"><code>0</code></td>
+</tr>
+<tr>
+<td>Native Natural (<code>weighting='natural'</code>)</td>
+<td style="text-align: right;"><code>0</code></td>
+<td style="text-align: right;"><code>2.864e-6</code></td>
+<td style="text-align: right;"><code>2.180e-6</code></td>
+<td style="text-align: right;"><code>0</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="major-cycle-parity-and-first-divergent-hogbom-components">Major-cycle parity and first divergent Högbom components<a class="headerlink" href="#major-cycle-parity-and-first-divergent-hogbom-components" title="Permanent link">&para;</a></h3>
+<p>Both engines complete <code>10,000</code> iterations in three minor cycles (<code>nmajordone=4</code>,
+<code>stopcode=1</code>) with identical masks (<code>0</code> mismatches across all seven products).
+In minor cycle 1 (<code>829</code> iterations down to <code>cycleThresh = 13.432</code> vs
+<code>13.431 mJy/beam</code>), <strong>all 829 components select the exact same pixels</strong> in
+CASA, native Briggs, and Briggs-matched (<code>setweightdensity</code>) runs. At the
+<code>niter=829</code> checkpoint (after major cycle 1 visibility prediction and
+regridding), CASA and native agree to <code>2.767e-5</code> in <code>.model</code> (<code>0</code> support
+differences, model flux <code>2.002157</code> vs <code>2.002120 Jy</code>), <code>2.197e-4</code> in
+<code>.residual</code>, and <code>1.941e-4</code> in <code>.image</code>. With CASA's <code>.gridwt</code> loaded,
+the <code>niter=829</code> checkpoint agrees to <code>6.407e-7</code> in <code>.model</code>, <code>2.457e-6</code> in
+<code>.residual</code>, and <code>2.669e-6</code> in <code>.psf</code>.</p>
+<p>Component divergence begins in minor cycle 2 (<code>cycleThresh = 2.821 mJy/beam</code>),
+where <code>cycleniter &gt;= 5000</code> causes both engines to execute 2,000-iteration
+inclusive Högbom chunks (<code>2001 + 2001 + 2001 + rem</code>). An independent
+component tracer reproduces CASA's public <code>deconvolve</code> output bit-for-bit
+(<code>0.0</code> NRMS on <code>.model</code> and <code>.residual</code>, <code>6,538</code> charged / <code>6,541</code> physical
+updates in <code>f32</code> FMA) and matches native <code>deconvolve</code> (<code>6,541</code> charged /
+<code>6,544</code> physical updates in <code>f64</code>) to <code>1.55e-8</code> (<code>f32</code> storage rounding, <code>0</code>
+support differences). Both key bifurcation steps below were verified live
+using public <code>casatasks.deconvolve</code> and <code>casars.tasks.deconvolve</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Comparison (starting from <code>niter=829</code> checkpoint)</th>
+<th>First divergent step (global iter)</th>
+<th>CASA pixel and peak (gap to 2nd)</th>
+<th>Native / variant pixel and peak (gap to 2nd)</th>
+<th style="text-align: right;">Cycle 2 model NRMS</th>
+<th style="text-align: right;">Cycle 2 residual NRMS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Independent <code>tclean</code> (<code>casa_c1</code> <code>f32</code> vs <code>native_c1</code> <code>f64</code>)</td>
+<td>C2 step 194 (<code>1,023</code>)</td>
+<td><code>(472, 726)</code>, <code>11.539794 mJy/bm</code> (<code>3.44e-7</code>, <code>29.8 ppm</code>)</td>
+<td><code>(760, 607)</code>, <code>11.539852 mJy/bm</code> (<code>1.69e-7</code>, <code>14.7 ppm</code>)</td>
+<td style="text-align: right;"><code>0.4211</code></td>
+<td style="text-align: right;"><code>0.03004</code></td>
+</tr>
+<tr>
+<td>Shared <code>casa_c1</code> arrays (<code>deconvolve</code> <code>f32</code> vs <code>f64</code>)</td>
+<td>C2 step 3,556 (<code>4,385</code>)</td>
+<td><code>(355, 770)</code>, <code>3.918038 mJy/bm</code> (<code>0.0</code>, exact <code>f32</code> tie)</td>
+<td><code>(381, 781)</code>, <code>3.918045 mJy/bm</code> (<code>1.48e-8</code>, <code>3.8 ppm</code>)</td>
+<td style="text-align: right;"><code>0.2269</code></td>
+<td style="text-align: right;"><code>0.02749</code></td>
+</tr>
+<tr>
+<td>Briggs-matched <code>casawt_c1</code> (<code>casa_c1</code> <code>f32</code> vs <code>casawt_c1</code> <code>f64</code>)</td>
+<td>C2 step 3,556 (<code>4,385</code>)</td>
+<td><code>(355, 770)</code>, <code>3.918038 mJy/bm</code> (<code>0.0</code>, exact <code>f32</code> tie)</td>
+<td><code>(381, 781)</code>, <code>3.918046 mJy/bm</code> (<code>1.61e-8</code>, <code>4.1 ppm</code>)</td>
+<td style="text-align: right;"><code>0.2275</code></td>
+<td style="text-align: right;"><code>0.02807</code></td>
+</tr>
+<tr>
+<td>Briggs-matched <code>casawt_c1</code> (<code>f32</code> FMA on both sides)</td>
+<td>C2 step 2,689 (<code>3,518</code>)</td>
+<td><code>(392, 710)</code>, <code>4.594395 mJy/bm</code> (<code>3.73e-9</code>, <code>0.8 ppm</code>)</td>
+<td><code>(959, 595)</code>, <code>4.594397 mJy/bm</code> (<code>9.31e-10</code>, <code>0.2 ppm</code>)</td>
+<td style="text-align: right;"><code>0.1690</code></td>
+<td style="text-align: right;"><code>0.02502</code></td>
+</tr>
+</tbody>
+</table>
+<p>Three controls separate Briggs density rounding from minor-cycle Högbom
+sensitivity:</p>
+<ol>
+<li><strong>Swap controls at iteration <code>1,023</code>:</strong> Replacing only <code>casa_c1.residual</code>
+   with <code>native_c1.residual</code> under <code>f64</code> reproduces the exact <code>(472, 726)</code> →
+   <code>(760, 607)</code> flip at step 194, whereas replacing only the PSF stays locked
+   until step 633 (iteration <code>1,462</code>). The <code>2.20e-4</code> Cycle-1 residual shift
+   from Briggs <code>f32</code> drift therefore moves the first near-tie flip earlier,
+   from iteration <code>4,385</code> to <code>1,023</code>.</li>
+<li><strong>Briggs-matched full <code>10,000</code>-iteration control:</strong> Running native modular
+   CLEAN (<code>synthesisimager.setweightdensity</code> + <code>synthesisdeconvolver</code>) with
+   CASA's exact <code>.gridwt</code> matches <code>sumwt</code> to <code>0.0</code> and <code>.psf</code> to <code>2.669e-6</code>,
+   and stays pixel-identical to CASA for the first <code>4,384</code> iterations (<code>829</code>
+   in Cycle 1 + <code>3,555</code> in Cycle 2), yet the full <code>10,000</code>-iteration restored
+   image still diverges by <strong><code>2.517%</code> NRMS</strong> (<code>0.2833</code> model, <code>0.03083</code>
+   residual) versus <strong><code>2.866%</code> NRMS</strong> (<code>0.4511</code> model, <code>0.03195</code> residual)
+   with native <code>f64</code> Briggs density. On identical <code>casa_c1</code> arrays alone,
+   Cycle 2 <code>f32</code>-vs-<code>f64</code> subtraction produces <code>2.202%</code> restored-image NRMS.</li>
+<li><strong>CASA self-sensitivity perturbation control:</strong> Adding zero-mean Gaussian
+   noise to <code>casa_c1.residual</code> (<code>RMS = 2.064 mJy/beam</code>) and running CASA's
+   own <code>deconvolve</code> through Cycle 2 produces comparable divergence even at
+   nanojansky perturbations: <code>1e-6</code> relative (<code>2.06 nJy/beam</code>, <code>4.2 × 10^5</code>
+   below thermal noise) gives <code>0.2286</code> model, <code>0.02800</code> residual, and
+   <code>0.02244</code> (<code>2.244%</code>) restored NRMS; <code>1e-5</code> gives <code>0.3752</code>, <code>0.02969</code>, and
+   <code>0.02577</code> (<code>2.577%</code>); <code>1e-4</code> gives <code>0.5100</code>, <code>0.03042</code>, and <code>0.02771</code>
+   (<code>2.771%</code>).</li>
+</ol>
+<p>Removing CASA's <code>f32</code> Briggs density drift accounts for only the <code>2.866%</code> →
+<code>2.517%</code> increment; over 85% of the restored-image NRMS is intrinsic to
+unmasked point-source Högbom CLEAN resolving thousands of sub-ppm near-ties
+across W49A's extended <code>2–5 mJy/beam</code> nebula.</p>
+<h3 id="quantitative-scientific-impact-assessment">Quantitative scientific-impact assessment<a class="headerlink" href="#quantitative-scientific-impact-assessment" title="Permanent link">&para;</a></h3>
+<p>On the full <code>10,000</code>-iteration combined products (<code>casa_full</code> vs
+<code>native_full</code> on the common <code>ABCD-W49A.ms</code>), the nonlinear component
+shuffling introduces <strong>no measurable scientific bias</strong>:</p>
+<ul>
+<li><strong>Beams and masks:</strong> All seven product masks match with <code>0</code> pixel
+  mismatches. Restoring beams are <code>0.257952″ × 0.238566″, PA = 15.1665°</code>
+  (CASA, <code>27.8915 px/beam</code>) vs <code>0.257948″ × 0.238564″, PA = 15.1671°</code>
+  (native, <code>27.8909 px/beam</code>) — relative differences of <code>-1.50e-5</code> (major),
+  <code>-9.06e-6</code> (minor), <code>+0.0006°</code> (PA), and <code>-2.41e-5</code> (beam area).</li>
+<li><strong>Noise, residuals, and difference distribution:</strong> Full-field residual RMS
+  is <code>1.112737</code> (CASA) vs <code>1.112670 mJy/beam</code> (native, <code>-0.0061%</code>), and
+  off-source noise RMS across the four <code>200 × 200</code> corner boxes is
+  <code>0.8706</code> vs <code>0.8698 mJy/beam</code> (<code>-0.093%</code>). Across all <code>1,638,400</code> pixels,
+  <code>native - casa</code> has Pearson <code>r = 0.999534</code>, mean <code>+0.19 μJy/beam</code>
+  (<code>0.00022σ</code>), median <code>+0.22 μJy/beam</code>, standard deviation <code>0.0441 mJy/beam</code>
+  (<code>0.051σ</code>, one-twentieth of thermal noise), and symmetric <code>[1%, 99%]</code>
+  percentiles of <code>[-0.119, +0.117] mJy/beam</code> (<code>±0.14σ</code>). The single largest
+  pixel difference (<code>0.675 mJy/beam</code> at <code>(373, 704)</code>, <code>3.02</code> vs
+  <code>3.70 mJy/beam</code>) is <code>0.77σ</code> (<code>&lt; 1σ</code>) in low-SNR extended emission near the
+  <code>2 mJy/beam</code> CLEAN threshold.</li>
+<li><strong>Compact HII peaks:</strong> All 10 brightest distinct local maxima (strict <code>3 × 3</code>
+  peaks separated by <code>&gt;= 0.5″</code>) occur at the exact same pixel (<code>0.00″</code>
+  offset) in both engines. Peak brightness agrees within <code>[-0.90%, +0.77%]</code>
+  (global peak <code>(967, 602)</code>: <code>31.604</code> vs <code>31.601 mJy/beam</code>, <code>-0.010%</code>), and
+  <code>0.55″</code> (<code>11 × 11</code> pixel) aperture fluxes agree within <code>[-0.20%, +0.19%]</code>
+  (global peak aperture: <code>100.598</code> vs <code>100.608 mJy</code>, <code>+0.010%</code>).</li>
+<li><strong>Integrated fluxes (bright and extended regions):</strong> Total CLEAN model flux
+  is <code>5.83618</code> vs <code>5.83552 Jy</code> (<code>-0.0114%</code>), and integrated restored fluxes
+  agree within <code>0.30%</code> across every brightness regime:</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Region (defined on CASA restored intensity <code>I</code>)</th>
+<th style="text-align: right;">Pixels</th>
+<th style="text-align: right;">CASA flux (Jy)</th>
+<th style="text-align: right;">Native flux (Jy)</th>
+<th style="text-align: right;">Rel diff</th>
+<th style="text-align: right;">Local NRMS</th>
+<th style="text-align: right;">Diff RMS (mJy/bm)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Full <code>1280 × 1280</code> image</td>
+<td style="text-align: right;"><code>1,638,400</code></td>
+<td style="text-align: right;"><code>31.1532</code></td>
+<td style="text-align: right;"><code>31.1653</code></td>
+<td style="text-align: right;"><code>+0.039%</code></td>
+<td style="text-align: right;"><code>0.02866</code></td>
+<td style="text-align: right;"><code>0.0441</code></td>
+</tr>
+<tr>
+<td>Core W49A box <code>[300:1050, 480:900]</code></td>
+<td style="text-align: right;"><code>315,000</code></td>
+<td style="text-align: right;"><code>15.7097</code></td>
+<td style="text-align: right;"><code>15.7157</code></td>
+<td style="text-align: right;"><code>+0.038%</code></td>
+<td style="text-align: right;"><code>0.02767</code></td>
+<td style="text-align: right;"><code>0.0779</code></td>
+</tr>
+<tr>
+<td>Bright emission (<code>I &gt;= 10 mJy/bm</code>)</td>
+<td style="text-align: right;"><code>4,823</code></td>
+<td style="text-align: right;"><code>2.5880</code></td>
+<td style="text-align: right;"><code>2.5899</code></td>
+<td style="text-align: right;"><code>+0.071%</code></td>
+<td style="text-align: right;"><code>0.00628</code></td>
+<td style="text-align: right;"><code>0.0976</code></td>
+</tr>
+<tr>
+<td>Moderate + bright (<code>I &gt;= 5 mJy/bm</code>)</td>
+<td style="text-align: right;"><code>12,275</code></td>
+<td style="text-align: right;"><code>4.4038</code></td>
+<td style="text-align: right;"><code>4.4042</code></td>
+<td style="text-align: right;"><code>+0.009%</code></td>
+<td style="text-align: right;"><code>0.01084</code></td>
+<td style="text-align: right;"><code>0.1208</code></td>
+</tr>
+<tr>
+<td>All <code>&gt;= 3 mJy/bm</code> (<code>~3.4σ</code>)</td>
+<td style="text-align: right;"><code>42,785</code></td>
+<td style="text-align: right;"><code>8.3475</code></td>
+<td style="text-align: right;"><code>8.3322</code></td>
+<td style="text-align: right;"><code>-0.184%</code></td>
+<td style="text-align: right;"><code>0.02188</code></td>
+<td style="text-align: right;"><code>0.1469</code></td>
+</tr>
+<tr>
+<td>Extended halo (<code>3 &lt;= I &lt; 10 mJy/bm</code>)</td>
+<td style="text-align: right;"><code>37,962</code></td>
+<td style="text-align: right;"><code>5.7595</code></td>
+<td style="text-align: right;"><code>5.7423</code></td>
+<td style="text-align: right;"><code>-0.299%</code></td>
+<td style="text-align: right;"><code>0.03390</code></td>
+<td style="text-align: right;"><code>0.1521</code></td>
+</tr>
+<tr>
+<td>Extended diffuse (<code>2 &lt;= I &lt; 5 mJy/bm</code>)</td>
+<td style="text-align: right;"><code>145,115</code></td>
+<td style="text-align: right;"><code>13.6541</code></td>
+<td style="text-align: right;"><code>13.6479</code></td>
+<td style="text-align: right;"><code>-0.046%</code></td>
+<td style="text-align: right;"><code>0.03818</code></td>
+<td style="text-align: right;"><code>0.1029</code></td>
+</tr>
+<tr>
+<td>Off-source corners (<code>4 × 200 × 200</code>)</td>
+<td style="text-align: right;"><code>160,000</code></td>
+<td style="text-align: right;"><code>0.6843</code></td>
+<td style="text-align: right;"><code>0.6846</code></td>
+<td style="text-align: right;"><code>+0.038%</code></td>
+<td style="text-align: right;"><code>0.02292</code></td>
+<td style="text-align: right;"><code>0.0200</code></td>
+</tr>
+</tbody>
+</table>
+<p>Self-thresholded integrated fluxes (each engine evaluated on its own mask)
+likewise agree to <code>+0.008%</code> (<code>&gt;= 10 mJy/beam</code>), <code>+0.255%</code> (<code>&gt;= 5 mJy/beam</code>),
+and <code>-0.231%</code> (<code>&gt;= 3 mJy/beam</code>). In the brightest core pixels
+(<code>I &gt;= 20 mJy/beam</code>, <code>652</code> pixels), local NRMS is <code>0.00406</code> (<code>0.41%</code>,
+<code>rms_diff = 0.0944 mJy/beam</code>, <code>mean_diff = +14.15 μJy/beam</code>). Because bright
+emission (<code>&gt;= 10 mJy/beam</code>) matches to <code>0.63%</code> NRMS while <code>99.7%</code> of image
+pixels sit below <code>10 mJy/beam</code> (full-image RMS <code>1.539 mJy/beam</code>), the
+<code>2.866%</code> full-image NRMS is dominated by sub-<code>0.15σ</code> component-placement
+jitter in the low-SNR extended envelope and is scientifically equivalent to
+CASA 6.7.6.14.</p>
 <h2 id="figure-and-table-coverage">Figure and table coverage<a class="headerlink" href="#figure-and-table-coverage" title="Permanent link">&para;</a></h2>
 <p>The <a href="../artifacts/w49a-guide-review.pdf">19-page comparison</a> opens with
 the A-configuration observation and scan summary, followed by all
@@ -1100,29 +1454,22 @@ only B's rows in those tables. See the
 <a href="../../CASA%20%28C%2B%2B%29%20bugs/#w49a-concat-keeps-only-the-first-syspower-and-caldevice-tables-177">CASA metadata comparison</a>.
 This is a writer comparison. It does not establish full public guide parity.</p>
 <h3 id="raw-asdm-tables">Raw ASDM tables<a class="headerlink" href="#raw-asdm-tables" title="Permanent link">&para;</a></h3>
-<p>The MSv2 writer preserves the first input's conventional ASDM keywords.
-For subsequent inputs, look up the table through the MAIN record
-<code>CASA_RS_ASDM_PROVENANCE</code>. Its keys start at <code>INPUT_1</code> in writer order.
-For public concat this is chronological order for new outputs. Each input
-with raw tables has three fields.</p>
-<ul>
-<li><code>MS</code> gives the input basename. Use the input number to distinguish
-  repeated basenames.</li>
-<li><code>OBSERVATIONS</code> maps each contributing <code>OBSERVATION_&lt;source ID&gt;</code> to the
-  output MAIN observation ID. Both IDs are zero based.</li>
-<li><code>TABLES</code> maps original keywords to output MAIN keywords. For example,
-  <code>INPUT_2.TABLES.ASDM_RECEIVER</code> names <code>CASA_RS_INPUT_2_ASDM_RECEIVER</code>.
-  Follow that table keyword to read A's receiver records. Interpret raw
-  tags only within that input.</li>
-</ul>
-<p>CASA 6.7.6.14 reopened all eight tables from the four-input writer
-comparison. The observation IDs for B, A, D and C were 0, 1, 2 and 3.
-All table files except the independent lock files matched their input
-bytes. Readers using conventional ASDM keywords alone see only B.</p>
-<p>This supports standalone local tables. Nonlocal links, nested tables and
-further concatenation of an already separated output are refused pending
-<a href="https://github.com/bglenden/casa-rs/issues/2765">#2765</a>. Supply all
-original inputs in one call.</p>
+<p>The 1.1 replay preserved the first input's conventional ASDM keywords and
+wrote subsequent inputs under <code>CASA_RS_INPUT_&lt;n&gt;_ASDM_*</code>, indexed by the
+v1 MAIN record <code>CASA_RS_ASDM_PROVENANCE</code> (<code>INPUT_1</code>, <code>INPUT_2</code>, … with
+<code>MS</code>, <code>OBSERVATIONS</code>, and <code>TABLES</code>). CASA 6.7.6.14 reopened all eight
+tables from the four-input writer comparison (observation IDs 0, 1, 2, 3
+for B, A, D, C).</p>
+<p>With <a href="https://github.com/bglenden/casa-rs/issues/2765">#2765</a>, MSv2
+concatenation now merges raw <code>ASDM_*</code> subtables relationally into a single
+consistent set of conventional <code>ASDM_*</code> tables, remapping colliding tags
+and integer IDs across scalar and array reference columns and retaining
+row-level provenance in <code>CASA_RS_ASDM_PROVENANCE</code> (version 2) and
+<code>CASA_RS_ASDM_PROVENANCE_ROWS</code>. Already-separated 1.1 outputs migrate
+cleanly when passed to <code>concat</code> alone or with additional inputs. See
+<a href="../../measurement-set/asdm-merge/">Relational ASDM metadata merging</a> for
+the full 74-table inventory, identity/deduplication rules, and migration
+contract.</p>
 
 
 

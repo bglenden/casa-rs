@@ -24060,7 +24060,7 @@ Sources: <code>resources/casa-compat/casa-6.7.6.14/</code> (<code>inventory.json
 <td style="text-align: right;">102</td>
 <td style="text-align: right;">102</td>
 <td style="text-align: right;">0</td>
-<td style="text-align: right;">5</td>
+<td style="text-align: right;">3</td>
 <td style="text-align: right;">0</td>
 <td style="text-align: right;">0</td>
 </tr>
@@ -27760,14 +27760,14 @@ Sources: <code>resources/casa-compat/casa-6.7.6.14/</code> (<code>inventory.json
 <li>Called with its defaults in an empty directory, CASA raises <code>RuntimeError</code>: ERROR: DISPLAY environment variable is not set! Cannot run plotms.</li>
 <li>CASA's signature: yes</li>
 <li>CASA parameters casa-rs lacks: none</li>
-<li>Accepted only at CASA's default until #1032: <code>plotindex</code>, <code>extendflag</code>, <code>extcorr</code>, <code>extchannel</code>, <code>clearplots</code></li>
+<li>Accepted only at CASA's default until #1032: <code>extendflag</code>, <code>extcorr</code>, <code>extchannel</code></li>
 <li>casa-rs parameters CASA lacks: none</li>
 <li>Shared parameters: 102, in CASA's order: yes</li>
 <li>Defaults that differ: none</li>
 </ul>
 <h4 id="plotms-parameter-implementation">plotms parameter implementation<a class="headerlink" href="#plotms-parameter-implementation" title="Permanent link">&para;</a></h4>
 <p>Implementation status is <strong>not behavioral verification</strong>. Implemented means the stated scope has a native code path; Partial has known missing forms or combinations; Default only is derived from the runtime refusal contract; Not implemented has no implementation; Unassessed has not been reviewed. Evidence states are listed separately below. No signature or return-structure result establishes scientific equivalence.</p>
-<p>Audit baseline: <code>b60d8a6a140bd6f0a29177584db5ff91244f5d12</code>. Status counts: Default only: 5, Implemented: 27, Not implemented: 0, Partial: 70, Unassessed: 0.</p>
+<p>Audit baseline: <code>b60d8a6a140bd6f0a29177584db5ff91244f5d12</code>. Status counts: Default only: 3, Implemented: 27, Not implemented: 0, Partial: 70, Unassessed: 2.</p>
 <p>Mappings, defaults, catalog domains, constraints and conditional default-only refusals are generated from the existing task contract. The catalog may admit values that the native reader then refuses: the reviewed scope and linked combinations describe those restrictions.</p>
 <table>
 <thead>
@@ -27833,8 +27833,8 @@ Sources: <code>resources/casa-compat/casa-6.7.6.14/</code> (<code>inventory.json
 <td><code>plotindex</code></td>
 <td><code>0</code></td>
 <td><code>0</code>; <code>plotindex</code> → <code>plotindex</code></td>
-<td>Default only</td>
-<td>Use index 0 for a static plot. The public task preserves CASA’s invalid negative index and nonzero index with clearplots=True diagnostics. <a href="#plotms-behavior-pages">pages</a><br>Catalog domain: <code>integer</code>; Non-default refused when always (#1032)</td>
+<td>Unassessed</td>
+<td>Use index 0 for a static plot. The public task preserves CASA’s invalid negative index and nonzero index with clearplots=True diagnostics. <a href="#plotms-behavior-pages">pages</a><br>Catalog domain: <code>integer</code></td>
 <td><a href="#plotms-evidence-ms-static-display-and-refusals">ms-static-display-and-refusals</a></td>
 </tr>
 <tr>
@@ -28545,8 +28545,8 @@ Sources: <code>resources/casa-compat/casa-6.7.6.14/</code> (<code>inventory.json
 <td><code>clearplots</code></td>
 <td><code>True</code></td>
 <td><code>True</code>; <code>clearplots</code> → <code>clearplots</code></td>
-<td>Default only</td>
-<td>Keep clearplots=True for each one-shot static figure. <a href="#plotms-behavior-pages">pages</a><br>Catalog domain: <code>bool</code>; Non-default refused when always (#1032)</td>
+<td>Unassessed</td>
+<td>Keep clearplots=True for each one-shot static figure. <a href="#plotms-behavior-pages">pages</a><br>Catalog domain: <code>bool</code></td>
 <td><a href="#plotms-evidence-ms-static-display-and-refusals">ms-static-display-and-refusals</a></td>
 </tr>
 <tr>

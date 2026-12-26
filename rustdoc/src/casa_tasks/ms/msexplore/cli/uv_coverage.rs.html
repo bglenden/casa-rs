@@ -5,8 +5,8 @@
 <a href=#5 id=5 data-nosnippet>5</a><span class="kw">use </span>casa_ms::observation_io::UvCoverageSource;
 <a href=#6 id=6 data-nosnippet>6</a>
 <a href=#7 id=7 data-nosnippet>7</a><span class="kw">use super</span>::{
-<a href=#8 id=8 data-nosnippet>8</a>    CliOptions, MeasurementSet, MeasurementSetSummary, MsExploreSpec, MsPlotPreset, Path,
-<a href=#9 id=9 data-nosnippet>9</a>    RunOutcome, TaskFailure, build_explore_spec,
+<a href=#8 id=8 data-nosnippet>8</a>    CliOptions, ListObsSummary, MeasurementSet, MsExploreSpec, MsPlotPreset, Path, RunOutcome,
+<a href=#9 id=9 data-nosnippet>9</a>    TaskFailure, build_explore_spec,
 <a href=#10 id=10 data-nosnippet>10</a>};
 <a href=#11 id=11 data-nosnippet>11</a><span class="kw">use </span><span class="kw">crate</span>::ms::msexplore::task_contract::export_whole_window_uv;
 <a href=#12 id=12 data-nosnippet>12</a>
@@ -41,7 +41,7 @@
 <a href=#41 id=41 data-nosnippet>41</a>    spec: <span class="kw-2">&amp;</span>MsExploreSpec,
 <a href=#42 id=42 data-nosnippet>42</a>    path: <span class="kw-2">&amp;</span>Path,
 <a href=#43 id=43 data-nosnippet>43</a>    ms: <span class="kw-2">&amp;</span>MeasurementSet,
-<a href=#44 id=44 data-nosnippet>44</a>    summary: <span class="kw-2">&amp;</span>MeasurementSetSummary,
+<a href=#44 id=44 data-nosnippet>44</a>    summary: <span class="kw-2">&amp;</span>ListObsSummary,
 <a href=#45 id=45 data-nosnippet>45</a>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;RunOutcome&gt;, TaskFailure&gt; {
 <a href=#46 id=46 data-nosnippet>46</a>    export(spec, path, UvCoverageSource::Native { ms, summary })
 <a href=#47 id=47 data-nosnippet>47</a>}

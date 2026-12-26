@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"constant":["INVALID_WAVE"],"enum":["FftThreshold","WaveSelection"],"struct":["SingleDishSinusoid"]};

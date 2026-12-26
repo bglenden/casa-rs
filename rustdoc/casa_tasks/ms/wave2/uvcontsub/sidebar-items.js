@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["uvcontsub_front_end"]};

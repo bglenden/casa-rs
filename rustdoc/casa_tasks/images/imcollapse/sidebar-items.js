@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["imcollapse_front_end"]};

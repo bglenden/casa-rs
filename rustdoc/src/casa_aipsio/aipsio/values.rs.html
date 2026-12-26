@@ -825,107 +825,126 @@
 <a href=#825 id=825 data-nosnippet>825</a>        }
 <a href=#826 id=826 data-nosnippet>826</a>    }
 <a href=#827 id=827 data-nosnippet>827</a>
-<a href=#828 id=828 data-nosnippet>828</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>get_array_value(
-<a href=#829 id=829 data-nosnippet>829</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
-<a href=#830 id=830 data-nosnippet>830</a>        primitive: PrimitiveType,
-<a href=#831 id=831 data-nosnippet>831</a>    ) -&gt; AipsIoObjectResult&lt;ArrayValue&gt; {
-<a href=#832 id=832 data-nosnippet>832</a>        <span class="kw">let </span>ndim = <span class="self">self</span>.get_u32()<span class="question-mark">? </span><span class="kw">as </span>usize;
-<a href=#833 id=833 data-nosnippet>833</a>        <span class="kw">let </span><span class="kw-2">mut </span>shape = Vec::with_capacity(ndim);
-<a href=#834 id=834 data-nosnippet>834</a>        <span class="kw">let </span><span class="kw-2">mut </span>element_count = <span class="number">1_usize</span>;
-<a href=#835 id=835 data-nosnippet>835</a>        <span class="kw">for _ in </span><span class="number">0</span>..ndim {
-<a href=#836 id=836 data-nosnippet>836</a>            <span class="kw">let </span>dim_u64 = <span class="self">self</span>.get_u64()<span class="question-mark">?</span>;
-<a href=#837 id=837 data-nosnippet>837</a>            <span class="kw">let </span>dim = usize::try_from(dim_u64)
-<a href=#838 id=838 data-nosnippet>838</a>                .map_err(|<span class="kw">_</span>| AipsIoObjectError::DimensionOverflow(dim_u64))<span class="question-mark">?</span>;
-<a href=#839 id=839 data-nosnippet>839</a>            shape.push(dim);
-<a href=#840 id=840 data-nosnippet>840</a>            element_count = element_count
-<a href=#841 id=841 data-nosnippet>841</a>                .checked_mul(dim)
-<a href=#842 id=842 data-nosnippet>842</a>                .ok_or(AipsIoObjectError::LengthOverflow)<span class="question-mark">?</span>;
-<a href=#843 id=843 data-nosnippet>843</a>        }
-<a href=#844 id=844 data-nosnippet>844</a>
-<a href=#845 id=845 data-nosnippet>845</a>        <span class="kw">match </span>primitive {
-<a href=#846 id=846 data-nosnippet>846</a>            PrimitiveType::Bool =&gt; {
-<a href=#847 id=847 data-nosnippet>847</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[<span class="bool-val">false</span>; element_count];
-<a href=#848 id=848 data-nosnippet>848</a>                <span class="self">self</span>.get_bool_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
-<a href=#849 id=849 data-nosnippet>849</a>                <span class="prelude-val">Ok</span>(ArrayValue::Bool(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
-<a href=#850 id=850 data-nosnippet>850</a>            }
-<a href=#851 id=851 data-nosnippet>851</a>            PrimitiveType::UInt8 =&gt; {
-<a href=#852 id=852 data-nosnippet>852</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[<span class="number">0_u8</span>; element_count];
-<a href=#853 id=853 data-nosnippet>853</a>                <span class="self">self</span>.get_u8_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
-<a href=#854 id=854 data-nosnippet>854</a>                <span class="prelude-val">Ok</span>(ArrayValue::UInt8(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
-<a href=#855 id=855 data-nosnippet>855</a>            }
-<a href=#856 id=856 data-nosnippet>856</a>            PrimitiveType::UInt16 =&gt; {
-<a href=#857 id=857 data-nosnippet>857</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[<span class="number">0_u16</span>; element_count];
-<a href=#858 id=858 data-nosnippet>858</a>                <span class="self">self</span>.get_u16_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
-<a href=#859 id=859 data-nosnippet>859</a>                <span class="prelude-val">Ok</span>(ArrayValue::UInt16(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
-<a href=#860 id=860 data-nosnippet>860</a>            }
-<a href=#861 id=861 data-nosnippet>861</a>            PrimitiveType::UInt32 =&gt; {
-<a href=#862 id=862 data-nosnippet>862</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[<span class="number">0_u32</span>; element_count];
-<a href=#863 id=863 data-nosnippet>863</a>                <span class="self">self</span>.get_u32_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
-<a href=#864 id=864 data-nosnippet>864</a>                <span class="prelude-val">Ok</span>(ArrayValue::UInt32(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
-<a href=#865 id=865 data-nosnippet>865</a>            }
-<a href=#866 id=866 data-nosnippet>866</a>            PrimitiveType::Int16 =&gt; {
-<a href=#867 id=867 data-nosnippet>867</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[<span class="number">0_i16</span>; element_count];
-<a href=#868 id=868 data-nosnippet>868</a>                <span class="self">self</span>.get_i16_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
-<a href=#869 id=869 data-nosnippet>869</a>                <span class="prelude-val">Ok</span>(ArrayValue::Int16(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
-<a href=#870 id=870 data-nosnippet>870</a>            }
-<a href=#871 id=871 data-nosnippet>871</a>            PrimitiveType::Int32 =&gt; {
-<a href=#872 id=872 data-nosnippet>872</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[<span class="number">0_i32</span>; element_count];
-<a href=#873 id=873 data-nosnippet>873</a>                <span class="self">self</span>.get_i32_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
-<a href=#874 id=874 data-nosnippet>874</a>                <span class="prelude-val">Ok</span>(ArrayValue::Int32(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
-<a href=#875 id=875 data-nosnippet>875</a>            }
-<a href=#876 id=876 data-nosnippet>876</a>            PrimitiveType::Int64 =&gt; {
-<a href=#877 id=877 data-nosnippet>877</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[<span class="number">0_i64</span>; element_count];
-<a href=#878 id=878 data-nosnippet>878</a>                <span class="self">self</span>.get_i64_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
-<a href=#879 id=879 data-nosnippet>879</a>                <span class="prelude-val">Ok</span>(ArrayValue::Int64(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
-<a href=#880 id=880 data-nosnippet>880</a>            }
-<a href=#881 id=881 data-nosnippet>881</a>            PrimitiveType::Float32 =&gt; {
-<a href=#882 id=882 data-nosnippet>882</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[<span class="number">0_f32</span>; element_count];
-<a href=#883 id=883 data-nosnippet>883</a>                <span class="self">self</span>.get_f32_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
-<a href=#884 id=884 data-nosnippet>884</a>                <span class="prelude-val">Ok</span>(ArrayValue::Float32(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
-<a href=#885 id=885 data-nosnippet>885</a>            }
-<a href=#886 id=886 data-nosnippet>886</a>            PrimitiveType::Float64 =&gt; {
-<a href=#887 id=887 data-nosnippet>887</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[<span class="number">0_f64</span>; element_count];
-<a href=#888 id=888 data-nosnippet>888</a>                <span class="self">self</span>.get_f64_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
-<a href=#889 id=889 data-nosnippet>889</a>                <span class="prelude-val">Ok</span>(ArrayValue::Float64(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
-<a href=#890 id=890 data-nosnippet>890</a>            }
-<a href=#891 id=891 data-nosnippet>891</a>            PrimitiveType::Complex32 =&gt; {
-<a href=#892 id=892 data-nosnippet>892</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[Complex32::new(<span class="number">0.0</span>, <span class="number">0.0</span>); element_count];
-<a href=#893 id=893 data-nosnippet>893</a>                <span class="self">self</span>.get_complex32_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
-<a href=#894 id=894 data-nosnippet>894</a>                <span class="prelude-val">Ok</span>(ArrayValue::Complex32(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
-<a href=#895 id=895 data-nosnippet>895</a>            }
-<a href=#896 id=896 data-nosnippet>896</a>            PrimitiveType::Complex64 =&gt; {
-<a href=#897 id=897 data-nosnippet>897</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[Complex64::new(<span class="number">0.0</span>, <span class="number">0.0</span>); element_count];
-<a href=#898 id=898 data-nosnippet>898</a>                <span class="self">self</span>.get_complex64_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
-<a href=#899 id=899 data-nosnippet>899</a>                <span class="prelude-val">Ok</span>(ArrayValue::Complex64(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
-<a href=#900 id=900 data-nosnippet>900</a>            }
-<a href=#901 id=901 data-nosnippet>901</a>            PrimitiveType::String =&gt; {
-<a href=#902 id=902 data-nosnippet>902</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[String::new(); element_count];
-<a href=#903 id=903 data-nosnippet>903</a>                <span class="self">self</span>.get_string_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
-<a href=#904 id=904 data-nosnippet>904</a>                <span class="prelude-val">Ok</span>(ArrayValue::String(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
-<a href=#905 id=905 data-nosnippet>905</a>            }
-<a href=#906 id=906 data-nosnippet>906</a>        }
-<a href=#907 id=907 data-nosnippet>907</a>    }
-<a href=#908 id=908 data-nosnippet>908</a>
-<a href=#909 id=909 data-nosnippet>909</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>put_record_value(<span class="kw-2">&amp;mut </span><span class="self">self</span>, value: <span class="kw-2">&amp;</span>RecordValue) -&gt; AipsIoObjectResult&lt;()&gt; {
-<a href=#910 id=910 data-nosnippet>910</a>        <span class="kw">let </span>field_count =
-<a href=#911 id=911 data-nosnippet>911</a>            u32::try_from(value.len()).map_err(|<span class="kw">_</span>| AipsIoObjectError::LengthOverflow)<span class="question-mark">?</span>;
-<a href=#912 id=912 data-nosnippet>912</a>        <span class="self">self</span>.put_u32(field_count)<span class="question-mark">?</span>;
-<a href=#913 id=913 data-nosnippet>913</a>        <span class="kw">for </span>field <span class="kw">in </span>value.fields() {
-<a href=#914 id=914 data-nosnippet>914</a>            <span class="self">self</span>.put_string(<span class="kw-2">&amp;</span>field.name)<span class="question-mark">?</span>;
-<a href=#915 id=915 data-nosnippet>915</a>            <span class="self">self</span>.put_value(<span class="kw-2">&amp;</span>field.value)<span class="question-mark">?</span>;
-<a href=#916 id=916 data-nosnippet>916</a>        }
-<a href=#917 id=917 data-nosnippet>917</a>        <span class="prelude-val">Ok</span>(())
-<a href=#918 id=918 data-nosnippet>918</a>    }
-<a href=#919 id=919 data-nosnippet>919</a>
-<a href=#920 id=920 data-nosnippet>920</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>get_record_value(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; AipsIoObjectResult&lt;RecordValue&gt; {
-<a href=#921 id=921 data-nosnippet>921</a>        <span class="kw">let </span>field_count = <span class="self">self</span>.get_u32()<span class="question-mark">? </span><span class="kw">as </span>usize;
-<a href=#922 id=922 data-nosnippet>922</a>        <span class="kw">let </span><span class="kw-2">mut </span>fields = Vec::with_capacity(field_count);
-<a href=#923 id=923 data-nosnippet>923</a>        <span class="kw">for _ in </span><span class="number">0</span>..field_count {
-<a href=#924 id=924 data-nosnippet>924</a>            <span class="kw">let </span>name = <span class="self">self</span>.get_string()<span class="question-mark">?</span>;
-<a href=#925 id=925 data-nosnippet>925</a>            <span class="kw">let </span>value = <span class="self">self</span>.get_value()<span class="question-mark">?</span>;
-<a href=#926 id=926 data-nosnippet>926</a>            fields.push(RecordField::new(name, value));
-<a href=#927 id=927 data-nosnippet>927</a>        }
-<a href=#928 id=928 data-nosnippet>928</a>        <span class="prelude-val">Ok</span>(RecordValue::new(fields))
-<a href=#929 id=929 data-nosnippet>929</a>    }
-<a href=#930 id=930 data-nosnippet>930</a>}
+<a href=#828 id=828 data-nosnippet>828</a>    <span class="kw">fn </span>require_value_bytes(<span class="kw-2">&amp;</span><span class="self">self</span>, count: usize, width: usize) -&gt; AipsIoObjectResult&lt;()&gt; {
+<a href=#829 id=829 data-nosnippet>829</a>        <span class="kw">let </span>remaining = <span class="self">self</span>.remaining_object_bytes()<span class="question-mark">?</span>.unwrap_or(u32::MAX);
+<a href=#830 id=830 data-nosnippet>830</a>        <span class="kw">if </span>count &gt; remaining <span class="kw">as </span>usize / width {
+<a href=#831 id=831 data-nosnippet>831</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(AipsIoObjectError::ReadBeyondEndOfObject);
+<a href=#832 id=832 data-nosnippet>832</a>        }
+<a href=#833 id=833 data-nosnippet>833</a>        <span class="prelude-val">Ok</span>(())
+<a href=#834 id=834 data-nosnippet>834</a>    }
+<a href=#835 id=835 data-nosnippet>835</a>
+<a href=#836 id=836 data-nosnippet>836</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>get_array_value(
+<a href=#837 id=837 data-nosnippet>837</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#838 id=838 data-nosnippet>838</a>        primitive: PrimitiveType,
+<a href=#839 id=839 data-nosnippet>839</a>    ) -&gt; AipsIoObjectResult&lt;ArrayValue&gt; {
+<a href=#840 id=840 data-nosnippet>840</a>        <span class="kw">let </span>ndim = <span class="self">self</span>.get_u32()<span class="question-mark">? </span><span class="kw">as </span>usize;
+<a href=#841 id=841 data-nosnippet>841</a>        <span class="self">self</span>.require_value_bytes(ndim, size_of::&lt;u64&gt;())<span class="question-mark">?</span>;
+<a href=#842 id=842 data-nosnippet>842</a>        <span class="kw">let </span><span class="kw-2">mut </span>shape = Vec::with_capacity(ndim);
+<a href=#843 id=843 data-nosnippet>843</a>        <span class="kw">let </span><span class="kw-2">mut </span>element_count = <span class="number">1_usize</span>;
+<a href=#844 id=844 data-nosnippet>844</a>        <span class="kw">for _ in </span><span class="number">0</span>..ndim {
+<a href=#845 id=845 data-nosnippet>845</a>            <span class="kw">let </span>dim_u64 = <span class="self">self</span>.get_u64()<span class="question-mark">?</span>;
+<a href=#846 id=846 data-nosnippet>846</a>            <span class="kw">let </span>dim = usize::try_from(dim_u64)
+<a href=#847 id=847 data-nosnippet>847</a>                .map_err(|<span class="kw">_</span>| AipsIoObjectError::DimensionOverflow(dim_u64))<span class="question-mark">?</span>;
+<a href=#848 id=848 data-nosnippet>848</a>            shape.push(dim);
+<a href=#849 id=849 data-nosnippet>849</a>            element_count = element_count
+<a href=#850 id=850 data-nosnippet>850</a>                .checked_mul(dim)
+<a href=#851 id=851 data-nosnippet>851</a>                .ok_or(AipsIoObjectError::LengthOverflow)<span class="question-mark">?</span>;
+<a href=#852 id=852 data-nosnippet>852</a>        }
+<a href=#853 id=853 data-nosnippet>853</a>
+<a href=#854 id=854 data-nosnippet>854</a>        <span class="comment">// Booleans are packed. Each string needs at least its length prefix.
+<a href=#855 id=855 data-nosnippet>855</a>        </span><span class="kw">if </span>primitive == PrimitiveType::Bool {
+<a href=#856 id=856 data-nosnippet>856</a>            <span class="self">self</span>.require_value_bytes(element_count.div_ceil(<span class="number">8</span>), <span class="number">1</span>)<span class="question-mark">?</span>;
+<a href=#857 id=857 data-nosnippet>857</a>        } <span class="kw">else </span>{
+<a href=#858 id=858 data-nosnippet>858</a>            <span class="self">self</span>.require_value_bytes(
+<a href=#859 id=859 data-nosnippet>859</a>                element_count,
+<a href=#860 id=860 data-nosnippet>860</a>                primitive.fixed_width_bytes().unwrap_or(size_of::&lt;u32&gt;()),
+<a href=#861 id=861 data-nosnippet>861</a>            )<span class="question-mark">?</span>;
+<a href=#862 id=862 data-nosnippet>862</a>        }
+<a href=#863 id=863 data-nosnippet>863</a>
+<a href=#864 id=864 data-nosnippet>864</a>        <span class="kw">match </span>primitive {
+<a href=#865 id=865 data-nosnippet>865</a>            PrimitiveType::Bool =&gt; {
+<a href=#866 id=866 data-nosnippet>866</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[<span class="bool-val">false</span>; element_count];
+<a href=#867 id=867 data-nosnippet>867</a>                <span class="self">self</span>.get_bool_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
+<a href=#868 id=868 data-nosnippet>868</a>                <span class="prelude-val">Ok</span>(ArrayValue::Bool(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
+<a href=#869 id=869 data-nosnippet>869</a>            }
+<a href=#870 id=870 data-nosnippet>870</a>            PrimitiveType::UInt8 =&gt; {
+<a href=#871 id=871 data-nosnippet>871</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[<span class="number">0_u8</span>; element_count];
+<a href=#872 id=872 data-nosnippet>872</a>                <span class="self">self</span>.get_u8_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
+<a href=#873 id=873 data-nosnippet>873</a>                <span class="prelude-val">Ok</span>(ArrayValue::UInt8(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
+<a href=#874 id=874 data-nosnippet>874</a>            }
+<a href=#875 id=875 data-nosnippet>875</a>            PrimitiveType::UInt16 =&gt; {
+<a href=#876 id=876 data-nosnippet>876</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[<span class="number">0_u16</span>; element_count];
+<a href=#877 id=877 data-nosnippet>877</a>                <span class="self">self</span>.get_u16_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
+<a href=#878 id=878 data-nosnippet>878</a>                <span class="prelude-val">Ok</span>(ArrayValue::UInt16(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
+<a href=#879 id=879 data-nosnippet>879</a>            }
+<a href=#880 id=880 data-nosnippet>880</a>            PrimitiveType::UInt32 =&gt; {
+<a href=#881 id=881 data-nosnippet>881</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[<span class="number">0_u32</span>; element_count];
+<a href=#882 id=882 data-nosnippet>882</a>                <span class="self">self</span>.get_u32_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
+<a href=#883 id=883 data-nosnippet>883</a>                <span class="prelude-val">Ok</span>(ArrayValue::UInt32(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
+<a href=#884 id=884 data-nosnippet>884</a>            }
+<a href=#885 id=885 data-nosnippet>885</a>            PrimitiveType::Int16 =&gt; {
+<a href=#886 id=886 data-nosnippet>886</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[<span class="number">0_i16</span>; element_count];
+<a href=#887 id=887 data-nosnippet>887</a>                <span class="self">self</span>.get_i16_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
+<a href=#888 id=888 data-nosnippet>888</a>                <span class="prelude-val">Ok</span>(ArrayValue::Int16(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
+<a href=#889 id=889 data-nosnippet>889</a>            }
+<a href=#890 id=890 data-nosnippet>890</a>            PrimitiveType::Int32 =&gt; {
+<a href=#891 id=891 data-nosnippet>891</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[<span class="number">0_i32</span>; element_count];
+<a href=#892 id=892 data-nosnippet>892</a>                <span class="self">self</span>.get_i32_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
+<a href=#893 id=893 data-nosnippet>893</a>                <span class="prelude-val">Ok</span>(ArrayValue::Int32(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
+<a href=#894 id=894 data-nosnippet>894</a>            }
+<a href=#895 id=895 data-nosnippet>895</a>            PrimitiveType::Int64 =&gt; {
+<a href=#896 id=896 data-nosnippet>896</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[<span class="number">0_i64</span>; element_count];
+<a href=#897 id=897 data-nosnippet>897</a>                <span class="self">self</span>.get_i64_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
+<a href=#898 id=898 data-nosnippet>898</a>                <span class="prelude-val">Ok</span>(ArrayValue::Int64(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
+<a href=#899 id=899 data-nosnippet>899</a>            }
+<a href=#900 id=900 data-nosnippet>900</a>            PrimitiveType::Float32 =&gt; {
+<a href=#901 id=901 data-nosnippet>901</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[<span class="number">0_f32</span>; element_count];
+<a href=#902 id=902 data-nosnippet>902</a>                <span class="self">self</span>.get_f32_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
+<a href=#903 id=903 data-nosnippet>903</a>                <span class="prelude-val">Ok</span>(ArrayValue::Float32(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
+<a href=#904 id=904 data-nosnippet>904</a>            }
+<a href=#905 id=905 data-nosnippet>905</a>            PrimitiveType::Float64 =&gt; {
+<a href=#906 id=906 data-nosnippet>906</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[<span class="number">0_f64</span>; element_count];
+<a href=#907 id=907 data-nosnippet>907</a>                <span class="self">self</span>.get_f64_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
+<a href=#908 id=908 data-nosnippet>908</a>                <span class="prelude-val">Ok</span>(ArrayValue::Float64(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
+<a href=#909 id=909 data-nosnippet>909</a>            }
+<a href=#910 id=910 data-nosnippet>910</a>            PrimitiveType::Complex32 =&gt; {
+<a href=#911 id=911 data-nosnippet>911</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[Complex32::new(<span class="number">0.0</span>, <span class="number">0.0</span>); element_count];
+<a href=#912 id=912 data-nosnippet>912</a>                <span class="self">self</span>.get_complex32_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
+<a href=#913 id=913 data-nosnippet>913</a>                <span class="prelude-val">Ok</span>(ArrayValue::Complex32(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
+<a href=#914 id=914 data-nosnippet>914</a>            }
+<a href=#915 id=915 data-nosnippet>915</a>            PrimitiveType::Complex64 =&gt; {
+<a href=#916 id=916 data-nosnippet>916</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[Complex64::new(<span class="number">0.0</span>, <span class="number">0.0</span>); element_count];
+<a href=#917 id=917 data-nosnippet>917</a>                <span class="self">self</span>.get_complex64_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
+<a href=#918 id=918 data-nosnippet>918</a>                <span class="prelude-val">Ok</span>(ArrayValue::Complex64(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
+<a href=#919 id=919 data-nosnippet>919</a>            }
+<a href=#920 id=920 data-nosnippet>920</a>            PrimitiveType::String =&gt; {
+<a href=#921 id=921 data-nosnippet>921</a>                <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[String::new(); element_count];
+<a href=#922 id=922 data-nosnippet>922</a>                <span class="self">self</span>.get_string_into(<span class="kw-2">&amp;mut </span>values)<span class="question-mark">?</span>;
+<a href=#923 id=923 data-nosnippet>923</a>                <span class="prelude-val">Ok</span>(ArrayValue::String(array_from_shape_vec(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
+<a href=#924 id=924 data-nosnippet>924</a>            }
+<a href=#925 id=925 data-nosnippet>925</a>        }
+<a href=#926 id=926 data-nosnippet>926</a>    }
+<a href=#927 id=927 data-nosnippet>927</a>
+<a href=#928 id=928 data-nosnippet>928</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>put_record_value(<span class="kw-2">&amp;mut </span><span class="self">self</span>, value: <span class="kw-2">&amp;</span>RecordValue) -&gt; AipsIoObjectResult&lt;()&gt; {
+<a href=#929 id=929 data-nosnippet>929</a>        <span class="kw">let </span>field_count =
+<a href=#930 id=930 data-nosnippet>930</a>            u32::try_from(value.len()).map_err(|<span class="kw">_</span>| AipsIoObjectError::LengthOverflow)<span class="question-mark">?</span>;
+<a href=#931 id=931 data-nosnippet>931</a>        <span class="self">self</span>.put_u32(field_count)<span class="question-mark">?</span>;
+<a href=#932 id=932 data-nosnippet>932</a>        <span class="kw">for </span>field <span class="kw">in </span>value.fields() {
+<a href=#933 id=933 data-nosnippet>933</a>            <span class="self">self</span>.put_string(<span class="kw-2">&amp;</span>field.name)<span class="question-mark">?</span>;
+<a href=#934 id=934 data-nosnippet>934</a>            <span class="self">self</span>.put_value(<span class="kw-2">&amp;</span>field.value)<span class="question-mark">?</span>;
+<a href=#935 id=935 data-nosnippet>935</a>        }
+<a href=#936 id=936 data-nosnippet>936</a>        <span class="prelude-val">Ok</span>(())
+<a href=#937 id=937 data-nosnippet>937</a>    }
+<a href=#938 id=938 data-nosnippet>938</a>
+<a href=#939 id=939 data-nosnippet>939</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>get_record_value(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; AipsIoObjectResult&lt;RecordValue&gt; {
+<a href=#940 id=940 data-nosnippet>940</a>        <span class="kw">let </span>field_count = <span class="self">self</span>.get_u32()<span class="question-mark">? </span><span class="kw">as </span>usize;
+<a href=#941 id=941 data-nosnippet>941</a>        <span class="kw">let </span><span class="kw-2">mut </span>fields = Vec::with_capacity(field_count);
+<a href=#942 id=942 data-nosnippet>942</a>        <span class="kw">for _ in </span><span class="number">0</span>..field_count {
+<a href=#943 id=943 data-nosnippet>943</a>            <span class="kw">let </span>name = <span class="self">self</span>.get_string()<span class="question-mark">?</span>;
+<a href=#944 id=944 data-nosnippet>944</a>            <span class="kw">let </span>value = <span class="self">self</span>.get_value()<span class="question-mark">?</span>;
+<a href=#945 id=945 data-nosnippet>945</a>            fields.push(RecordField::new(name, value));
+<a href=#946 id=946 data-nosnippet>946</a>        }
+<a href=#947 id=947 data-nosnippet>947</a>        <span class="prelude-val">Ok</span>(RecordValue::new(fields))
+<a href=#948 id=948 data-nosnippet>948</a>    }
+<a href=#949 id=949 data-nosnippet>949</a>}
 </code></pre></div></section></main></body></html>

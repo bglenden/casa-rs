@@ -132,7 +132,7 @@
 <a href=#132 id=132 data-nosnippet>132</a>/// `AWProjectFT::findConvFunction` fills a cache miss with that angle.
 <a href=#133 id=133 data-nosnippet>133</a>/// Check the persisted Float-degree centres so native cold and warm
 <a href=#134 id=134 data-nosnippet>134</a>/// lookups have the same coverage and first-candidate order.
-<a href=#135 id=135 data-nosnippet>135</a></span><span class="kw">fn </span>planned_pa_centres(
+<a href=#135 id=135 data-nosnippet>135</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>planned_pa_centres(
 <a href=#136 id=136 data-nosnippet>136</a>    samples: <span class="kw">impl </span>IntoIterator&lt;Item = <span class="prelude-ty">Result</span>&lt;f32, PrepareError&gt;&gt;,
 <a href=#137 id=137 data-nosnippet>137</a>    step_rad: f32,
 <a href=#138 id=138 data-nosnippet>138</a>    limit: usize,
@@ -205,7 +205,7 @@
 <a href=#205 id=205 data-nosnippet>205</a>    read_dish_surface(evla_surface)
 <a href=#206 id=206 data-nosnippet>206</a>}
 <a href=#207 id=207 data-nosnippet>207</a>
-<a href=#208 id=208 data-nosnippet>208</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>read_dish_surface(
+<a href=#208 id=208 data-nosnippet>208</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>read_dish_surface(
 <a href=#209 id=209 data-nosnippet>209</a>    evla_surface: <span class="kw-2">&amp;</span>std::path::Path,
 <a href=#210 id=210 data-nosnippet>210</a>) -&gt; <span class="prelude-ty">Result</span>&lt;EvlaDishSurface, PrepareError&gt; {
 <a href=#211 id=211 data-nosnippet>211</a>    <span class="comment">// Acquire the reference data through a bounded read.
@@ -227,7 +227,7 @@
 <a href=#227 id=227 data-nosnippet>227</a>
 <a href=#228 id=228 data-nosnippet>228</a><span class="doccomment">/// One frequency group per selected SPW of the store `store` surveyed
 <a href=#229 id=229 data-nosnippet>229</a>/// (`survey`), in increasing CF frequency.
-<a href=#230 id=230 data-nosnippet>230</a></span><span class="kw">fn </span>frequency_groups(
+<a href=#230 id=230 data-nosnippet>230</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>frequency_groups(
 <a href=#231 id=231 data-nosnippet>231</a>    (store, survey): (usize, <span class="kw-2">&amp;</span>Survey),
 <a href=#232 id=232 data-nosnippet>232</a>    spectral: <span class="kw-2">&amp;</span>PreparedSpectralAxis&lt;<span class="lifetime">'_</span>&gt;,
 <a href=#233 id=233 data-nosnippet>233</a>) -&gt; Vec&lt;NativeAwFrequencyGroup&gt; {
@@ -268,7 +268,7 @@
 <a href=#268 id=268 data-nosnippet>268</a>/// reference frequency alone, whatever the windows. The group names the
 <a href=#269 id=269 data-nosnippet>269</a>/// lowest window id and holds every selected channel, which the cache's
 <a href=#270 id=270 data-nosnippet>270</a>/// manifest records.
-<a href=#271 id=271 data-nosnippet>271</a></span><span class="kw">fn </span>reference_group(
+<a href=#271 id=271 data-nosnippet>271</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>reference_group(
 <a href=#272 id=272 data-nosnippet>272</a>    groups: Vec&lt;NativeAwFrequencyGroup&gt;,
 <a href=#273 id=273 data-nosnippet>273</a>    reference_frequency_hz: f64,
 <a href=#274 id=274 data-nosnippet>274</a>) -&gt; Vec&lt;NativeAwFrequencyGroup&gt; {
@@ -293,7 +293,7 @@
 <a href=#293 id=293 data-nosnippet>293</a>/// derives its W grid from the requested field of view, not the observed W
 <a href=#294 id=294 data-nosnippet>294</a>/// envelope: maxUVW=1/(4*sky_increment), w=i²/wScale. One plane is the
 <a href=#295 id=295 data-nosnippet>295</a>/// co-planar w = 0 with no scale (`wScale` stays zero, `makeWValList`).
-<a href=#296 id=296 data-nosnippet>296</a></span><span class="kw">fn </span>w_grid(planes: usize, sky_cell: f64) -&gt; (Vec&lt;f64&gt;, f64) {
+<a href=#296 id=296 data-nosnippet>296</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>w_grid(planes: usize, sky_cell: f64) -&gt; (Vec&lt;f64&gt;, f64) {
 <a href=#297 id=297 data-nosnippet>297</a>    <span class="kw">if </span>planes &lt;= <span class="number">1 </span>{
 <a href=#298 id=298 data-nosnippet>298</a>        <span class="kw">return </span>(<span class="macro">vec!</span>[<span class="number">0.0</span>], <span class="number">0.0</span>);
 <a href=#299 id=299 data-nosnippet>299</a>    }

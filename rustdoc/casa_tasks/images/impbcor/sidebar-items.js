@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["impbcor_front_end"]};

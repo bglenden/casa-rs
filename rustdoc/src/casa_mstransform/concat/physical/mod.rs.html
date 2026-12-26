@@ -173,17 +173,32 @@
 <a href=#173 id=173 data-nosnippet>173</a>    <span class="kw">let </span><span class="kw-2">mut </span>lock = TableWriteLock::acquire_to_reread(destination, <span class="number">1</span>).map_err(storage)<span class="question-mark">?</span>;
 <a href=#174 id=174 data-nosnippet>174</a>    <span class="kw">let </span><span class="kw-2">mut </span>main = Table::open(TableOptions::new(destination)).map_err(storage)<span class="question-mark">?</span>;
 <a href=#175 id=175 data-nosnippet>175</a>    write_msv2_ancillary(main.keywords_mut(), tables.path(), mappings, pointing)<span class="question-mark">?</span>;
-<a href=#176 id=176 data-nosnippet>176</a>    <span class="kw">for </span>entry <span class="kw">in </span>tables.path().read_dir().map_err(storage)<span class="question-mark">? </span>{
-<a href=#177 id=177 data-nosnippet>177</a>        <span class="kw">let </span>entry = entry.map_err(storage)<span class="question-mark">?</span>;
-<a href=#178 id=178 data-nosnippet>178</a>        <span class="kw">let </span>target = destination.join(entry.file_name());
-<a href=#179 id=179 data-nosnippet>179</a>        <span class="kw">if </span>target.exists() {
-<a href=#180 id=180 data-nosnippet>180</a>            std::fs::rename(<span class="kw-2">&amp;</span>target, old.path().join(entry.file_name())).map_err(storage)<span class="question-mark">?</span>;
-<a href=#181 id=181 data-nosnippet>181</a>        }
-<a href=#182 id=182 data-nosnippet>182</a>        std::fs::rename(entry.path(), target).map_err(storage)<span class="question-mark">?</span>;
-<a href=#183 id=183 data-nosnippet>183</a>    }
-<a href=#184 id=184 data-nosnippet>184</a>    main.save_keywords_atomically(destination)
-<a href=#185 id=185 data-nosnippet>185</a>        .map_err(storage)<span class="question-mark">?</span>;
-<a href=#186 id=186 data-nosnippet>186</a>    lock.record_write();
-<a href=#187 id=187 data-nosnippet>187</a>    lock.release().map_err(storage)
-<a href=#188 id=188 data-nosnippet>188</a>}
+<a href=#176 id=176 data-nosnippet>176</a>    <span class="comment">// Remove stale legacy separated ASDM directories (and any managed ASDM
+<a href=#177 id=177 data-nosnippet>177</a>    // directories no longer referenced by MAIN) copied from the first input.
+<a href=#178 id=178 data-nosnippet>178</a>    </span><span class="kw">for </span>entry <span class="kw">in </span>destination.read_dir().map_err(storage)<span class="question-mark">? </span>{
+<a href=#179 id=179 data-nosnippet>179</a>        <span class="kw">let </span>entry = entry.map_err(storage)<span class="question-mark">?</span>;
+<a href=#180 id=180 data-nosnippet>180</a>        <span class="kw">let </span>name = entry.file_name();
+<a href=#181 id=181 data-nosnippet>181</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(name_str) = name.to_str() <span class="kw">else </span>{
+<a href=#182 id=182 data-nosnippet>182</a>            <span class="kw">continue</span>;
+<a href=#183 id=183 data-nosnippet>183</a>        };
+<a href=#184 id=184 data-nosnippet>184</a>        <span class="kw">if </span>(casa_ms::observation_io::creation::is_asdm_managed_table(name_str)
+<a href=#185 id=185 data-nosnippet>185</a>            || name_str.starts_with(<span class="string">"CASA_RS_INPUT_"</span>))
+<a href=#186 id=186 data-nosnippet>186</a>            &amp;&amp; main.keywords().get(name_str).is_none()
+<a href=#187 id=187 data-nosnippet>187</a>        {
+<a href=#188 id=188 data-nosnippet>188</a>            std::fs::rename(entry.path(), old.path().join(<span class="kw-2">&amp;</span>name)).map_err(storage)<span class="question-mark">?</span>;
+<a href=#189 id=189 data-nosnippet>189</a>        }
+<a href=#190 id=190 data-nosnippet>190</a>    }
+<a href=#191 id=191 data-nosnippet>191</a>    <span class="kw">for </span>entry <span class="kw">in </span>tables.path().read_dir().map_err(storage)<span class="question-mark">? </span>{
+<a href=#192 id=192 data-nosnippet>192</a>        <span class="kw">let </span>entry = entry.map_err(storage)<span class="question-mark">?</span>;
+<a href=#193 id=193 data-nosnippet>193</a>        <span class="kw">let </span>target = destination.join(entry.file_name());
+<a href=#194 id=194 data-nosnippet>194</a>        <span class="kw">if </span>target.exists() {
+<a href=#195 id=195 data-nosnippet>195</a>            std::fs::rename(<span class="kw-2">&amp;</span>target, old.path().join(entry.file_name())).map_err(storage)<span class="question-mark">?</span>;
+<a href=#196 id=196 data-nosnippet>196</a>        }
+<a href=#197 id=197 data-nosnippet>197</a>        std::fs::rename(entry.path(), target).map_err(storage)<span class="question-mark">?</span>;
+<a href=#198 id=198 data-nosnippet>198</a>    }
+<a href=#199 id=199 data-nosnippet>199</a>    main.save_keywords_atomically(destination)
+<a href=#200 id=200 data-nosnippet>200</a>        .map_err(storage)<span class="question-mark">?</span>;
+<a href=#201 id=201 data-nosnippet>201</a>    lock.record_write();
+<a href=#202 id=202 data-nosnippet>202</a>    lock.release().map_err(storage)
+<a href=#203 id=203 data-nosnippet>203</a>}
 </code></pre></div></section></main></body></html>

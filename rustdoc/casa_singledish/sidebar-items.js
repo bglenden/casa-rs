@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["preparation"]};
+window.SIDEBAR_ITEMS = {"mod":["preparation"],"struct":["MadLineFinder"]};

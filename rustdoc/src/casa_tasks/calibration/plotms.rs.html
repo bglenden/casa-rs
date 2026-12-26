@@ -20,7 +20,7 @@
 <a href=#20 id=20 data-nosnippet>20</a>/// pointer, so PlotMS can use its physical or default model reader.
 <a href=#21 id=21 data-nosnippet>21</a>/// When supplied, `references` identifies the input buffer recipe and chunk
 <a href=#22 id=22 data-nosnippet>22</a>/// phase reference for each selected row.
-<a href=#23 id=23 data-nosnippet>23</a></span><span class="kw">pub fn </span>load_models(
+<a href=#23 id=23 data-nosnippet>23</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>load_models(
 <a href=#24 id=24 data-nosnippet>24</a>    ms: <span class="kw-2">&amp;</span>MeasurementSet,
 <a href=#25 id=25 data-nosnippet>25</a>    rows: <span class="kw-2">&amp;</span>[ResolvedMsSelectionRow],
 <a href=#26 id=26 data-nosnippet>26</a>    references: <span class="prelude-ty">Option</span>&lt;PlotMsModelReferences&lt;<span class="lifetime">'_</span>&gt;&gt;,
@@ -51,7 +51,7 @@
 <a href=#51 id=51 data-nosnippet>51</a><span class="doccomment">/// Correct the selected plot rows through the applycal engine without saving them.
 <a href=#52 id=52 data-nosnippet>52</a>/// For channel-weighted ordinates, the calibration preview expands scalar sigma
 <a href=#53 id=53 data-nosnippet>53</a>/// to the stored weight spectrum grid when the MS has no sigma spectrum.
-<a href=#54 id=54 data-nosnippet>54</a></span><span class="kw">pub fn </span>load_calibration(
+<a href=#54 id=54 data-nosnippet>54</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>load_calibration(
 <a href=#55 id=55 data-nosnippet>55</a>    ms: <span class="kw-2">&amp;</span>MeasurementSet,
 <a href=#56 id=56 data-nosnippet>56</a>    selection: <span class="kw-2">&amp;</span>MsSelection,
 <a href=#57 id=57 data-nosnippet>57</a>    library: <span class="kw-2">&amp;</span>[String],

@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["listsdm_front_end"]};

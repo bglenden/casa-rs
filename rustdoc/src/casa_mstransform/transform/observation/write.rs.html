@@ -6,8 +6,8 @@
 <a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>std::sync::Arc;
 <a href=#7 id=7 data-nosnippet>7</a>
 <a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span>casa_observation::{
-<a href=#9 id=9 data-nosnippet>9</a>    BatchBuffers, BatchHeader, Catalogue, Correlation, CorrelationAxis, FieldId, ObservationError,
-<a href=#10 id=10 data-nosnippet>10</a>    PartitionId, Roles, ScanId, Sharing, VisibilityBatch, WeightRule,
+<a href=#9 id=9 data-nosnippet>9</a>    BatchBuffers, BatchHeader, Catalogue, CorrelationAxis, FieldId, ObservationError, PartitionId,
+<a href=#10 id=10 data-nosnippet>10</a>    Roles, ScanId, Sharing, VisibilityBatch, WeightRule,
 <a href=#11 id=11 data-nosnippet>11</a>};
 <a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span>ndarray::Array3;
 <a href=#13 id=13 data-nosnippet>13</a><span class="kw">use </span>num_complex::Complex32;
@@ -117,149 +117,160 @@
 <a href=#117 id=117 data-nosnippet>117</a>    out_groups: <span class="kw-2">&amp;</span>[String],
 <a href=#118 id=118 data-nosnippet>118</a>    chunk: TransformedTimeChunk,
 <a href=#119 id=119 data-nosnippet>119</a>    collapse_scalar_weights: bool,
-<a href=#120 id=120 data-nosnippet>120</a>    correlations: <span class="kw-2">&amp;</span>[Correlation],
-<a href=#121 id=121 data-nosnippet>121</a>) -&gt; <span class="prelude-ty">Result</span>&lt;usize, MsTransformError&gt; {
-<a href=#122 id=122 data-nosnippet>122</a>    <span class="kw">let </span>times = chunk.times_s.len();
-<a href=#123 id=123 data-nosnippet>123</a>    <span class="kw">let </span>(samples, channels, corrs) = chunk.flags.dim();
-<a href=#124 id=124 data-nosnippet>124</a>    <span class="kw">if </span>times == <span class="number">0 </span>|| samples == <span class="number">0 </span>{
-<a href=#125 id=125 data-nosnippet>125</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="number">0</span>);
-<a href=#126 id=126 data-nosnippet>126</a>    }
-<a href=#127 id=127 data-nosnippet>127</a>    <span class="kw">let _ </span>= correlations;
-<a href=#128 id=128 data-nosnippet>128</a>    <span class="kw">let </span>weights_3d = <span class="kw">if </span>collapse_scalar_weights {
-<a href=#129 id=129 data-nosnippet>129</a>        collapse_weights_per_sample(<span class="kw-2">&amp;</span>chunk.flags, <span class="kw-2">&amp;</span>chunk.weights)
-<a href=#130 id=130 data-nosnippet>130</a>    } <span class="kw">else </span>{
-<a href=#131 id=131 data-nosnippet>131</a>        chunk.weights
-<a href=#132 id=132 data-nosnippet>132</a>    };
-<a href=#133 id=133 data-nosnippet>133</a>    <span class="kw">let </span><span class="kw-2">mut </span>buffers = Vec::with_capacity(out_groups.len());
-<a href=#134 id=134 data-nosnippet>134</a>    <span class="kw">for </span>(dg_idx, _name) <span class="kw">in </span>out_groups.iter().enumerate() {
-<a href=#135 id=135 data-nosnippet>135</a>        <span class="kw">let </span><span class="kw-2">mut </span>buf = BatchBuffers::default();
-<a href=#136 id=136 data-nosnippet>136</a>        <span class="kw">let </span>roles = <span class="kw">if </span>dg_idx == <span class="number">0 </span>{
-<a href=#137 id=137 data-nosnippet>137</a>            Roles::ALL
-<a href=#138 id=138 data-nosnippet>138</a>        } <span class="kw">else </span>{
-<a href=#139 id=139 data-nosnippet>139</a>            Roles {
-<a href=#140 id=140 data-nosnippet>140</a>                values: <span class="bool-val">true</span>,
-<a href=#141 id=141 data-nosnippet>141</a>                flags: <span class="bool-val">false</span>,
-<a href=#142 id=142 data-nosnippet>142</a>                weights: <span class="bool-val">false</span>,
-<a href=#143 id=143 data-nosnippet>143</a>                uvw: <span class="bool-val">false</span>,
-<a href=#144 id=144 data-nosnippet>144</a>                time_centroid: <span class="bool-val">false</span>,
-<a href=#145 id=145 data-nosnippet>145</a>                interval: <span class="bool-val">false</span>,
-<a href=#146 id=146 data-nosnippet>146</a>                exposure: <span class="bool-val">false</span>,
-<a href=#147 id=147 data-nosnippet>147</a>                scan: <span class="bool-val">false</span>,
-<a href=#148 id=148 data-nosnippet>148</a>            }
-<a href=#149 id=149 data-nosnippet>149</a>        };
-<a href=#150 id=150 data-nosnippet>150</a>        <span class="kw">let </span>header = BatchHeader {
-<a href=#151 id=151 data-nosnippet>151</a>            partition: out_pid,
-<a href=#152 id=152 data-nosnippet>152</a>            data_group: dg_idx,
-<a href=#153 id=153 data-nosnippet>153</a>            times,
-<a href=#154 id=154 data-nosnippet>154</a>            first_channel: <span class="number">0</span>,
-<a href=#155 id=155 data-nosnippet>155</a>            channels,
-<a href=#156 id=156 data-nosnippet>156</a>            correlations: CorrelationAxis::All,
-<a href=#157 id=157 data-nosnippet>157</a>            roles,
-<a href=#158 id=158 data-nosnippet>158</a>            weights_per_channel: !collapse_scalar_weights,
-<a href=#159 id=159 data-nosnippet>159</a>            weight_rule: WeightRule::Stored,
-<a href=#160 id=160 data-nosnippet>160</a>            interval: Sharing::PerSample,
-<a href=#161 id=161 data-nosnippet>161</a>            exposure: Sharing::PerSample,
-<a href=#162 id=162 data-nosnippet>162</a>        };
-<a href=#163 id=163 data-nosnippet>163</a>        <span class="kw">let </span><span class="kw-2">mut </span>fill = buf.begin(header, out_catalogue).map_err(map_obs_err)<span class="question-mark">?</span>;
-<a href=#164 id=164 data-nosnippet>164</a>        <span class="kw">let </span>arrays = fill.arrays();
-<a href=#165 id=165 data-nosnippet>165</a>        arrays.values.clear();
-<a href=#166 id=166 data-nosnippet>166</a>        arrays
-<a href=#167 id=167 data-nosnippet>167</a>            .values
-<a href=#168 id=168 data-nosnippet>168</a>            .extend(chunk.values_by_group[dg_idx].iter().copied());
-<a href=#169 id=169 data-nosnippet>169</a>        arrays.time_offsets_s.clone_from(<span class="kw-2">&amp;</span>chunk.times_s);
-<a href=#170 id=170 data-nosnippet>170</a>        arrays.field.clone_from(<span class="kw-2">&amp;</span>chunk.field_per_time);
-<a href=#171 id=171 data-nosnippet>171</a>        <span class="kw">if </span>dg_idx == <span class="number">0 </span>{
-<a href=#172 id=172 data-nosnippet>172</a>            arrays.flags.clear();
-<a href=#173 id=173 data-nosnippet>173</a>            arrays.flags.extend(chunk.flags.iter().copied());
-<a href=#174 id=174 data-nosnippet>174</a>            arrays.weights.clear();
-<a href=#175 id=175 data-nosnippet>175</a>            <span class="kw">if </span>collapse_scalar_weights {
-<a href=#176 id=176 data-nosnippet>176</a>                <span class="kw">for </span>s <span class="kw">in </span><span class="number">0</span>..samples {
-<a href=#177 id=177 data-nosnippet>177</a>                    <span class="kw">for </span>c <span class="kw">in </span><span class="number">0</span>..corrs {
-<a href=#178 id=178 data-nosnippet>178</a>                        arrays.weights.push(weights_3d[[s, <span class="number">0</span>, c]]);
-<a href=#179 id=179 data-nosnippet>179</a>                    }
-<a href=#180 id=180 data-nosnippet>180</a>                }
-<a href=#181 id=181 data-nosnippet>181</a>            } <span class="kw">else </span>{
-<a href=#182 id=182 data-nosnippet>182</a>                arrays.weights.extend(weights_3d.iter().copied());
-<a href=#183 id=183 data-nosnippet>183</a>            }
-<a href=#184 id=184 data-nosnippet>184</a>            arrays.uvw.clear();
-<a href=#185 id=185 data-nosnippet>185</a>            arrays.uvw.extend(chunk.uvw.iter().copied());
-<a href=#186 id=186 data-nosnippet>186</a>            arrays
-<a href=#187 id=187 data-nosnippet>187</a>                .centroid_offsets_s
-<a href=#188 id=188 data-nosnippet>188</a>                .clone_from(<span class="kw-2">&amp;</span>chunk.centroid_offsets_s);
-<a href=#189 id=189 data-nosnippet>189</a>            arrays.interval_s.clone_from(<span class="kw-2">&amp;</span>chunk.interval_s);
-<a href=#190 id=190 data-nosnippet>190</a>            arrays.exposure_s.clone_from(<span class="kw-2">&amp;</span>chunk.exposure_s);
-<a href=#191 id=191 data-nosnippet>191</a>            arrays.scan.clone_from(<span class="kw-2">&amp;</span>chunk.scan_per_time);
-<a href=#192 id=192 data-nosnippet>192</a>        }
-<a href=#193 id=193 data-nosnippet>193</a>        fill.finish().map_err(map_obs_err)<span class="question-mark">?</span>;
-<a href=#194 id=194 data-nosnippet>194</a>        buffers.push(buf);
-<a href=#195 id=195 data-nosnippet>195</a>    }
-<a href=#196 id=196 data-nosnippet>196</a>    <span class="kw">let </span>refs: Vec&lt;VisibilityBatch&lt;<span class="lifetime">'_</span>&gt;&gt; = buffers
-<a href=#197 id=197 data-nosnippet>197</a>        .iter()
-<a href=#198 id=198 data-nosnippet>198</a>        .map(|b| b.batch().expect(<span class="string">"filled batch"</span>))
-<a href=#199 id=199 data-nosnippet>199</a>        .collect();
-<a href=#200 id=200 data-nosnippet>200</a>    writer.write_groups(<span class="kw-2">&amp;</span>refs).map_err(map_obs_err)<span class="question-mark">?</span>;
-<a href=#201 id=201 data-nosnippet>201</a>    <span class="prelude-val">Ok</span>(samples)
-<a href=#202 id=202 data-nosnippet>202</a>}
-<a href=#203 id=203 data-nosnippet>203</a>
-<a href=#204 id=204 data-nosnippet>204</a><span class="kw">fn </span>collapse_weights_per_sample(flags: <span class="kw-2">&amp;</span>Array3&lt;bool&gt;, weights: <span class="kw-2">&amp;</span>Array3&lt;f32&gt;) -&gt; Array3&lt;f32&gt; {
-<a href=#205 id=205 data-nosnippet>205</a>    <span class="kw">let </span>(samples, channels, corrs) = weights.dim();
-<a href=#206 id=206 data-nosnippet>206</a>    <span class="kw">let </span><span class="kw-2">mut </span>out = Array3::from_elem((samples, channels, corrs), f32::NAN);
-<a href=#207 id=207 data-nosnippet>207</a>    <span class="kw">for </span>s <span class="kw">in </span><span class="number">0</span>..samples {
-<a href=#208 id=208 data-nosnippet>208</a>        <span class="kw">for </span>p <span class="kw">in </span><span class="number">0</span>..corrs {
-<a href=#209 id=209 data-nosnippet>209</a>            <span class="kw">let </span>finite = (<span class="number">0</span>..channels).any(|c| weights[[s, c, p]].is_finite());
-<a href=#210 id=210 data-nosnippet>210</a>            <span class="kw">if </span>!finite {
-<a href=#211 id=211 data-nosnippet>211</a>                <span class="kw">continue</span>;
-<a href=#212 id=212 data-nosnippet>212</a>            }
-<a href=#213 id=213 data-nosnippet>213</a>            <span class="kw">let </span>scalar = mean_weight_preferring_unflagged((<span class="number">0</span>..channels).map(|c| {
-<a href=#214 id=214 data-nosnippet>214</a>                <span class="kw">let </span>w = weights[[s, c, p]];
-<a href=#215 id=215 data-nosnippet>215</a>                <span class="kw">let </span>val = <span class="kw">if </span>w.is_finite() { w } <span class="kw">else </span>{ <span class="number">0.0 </span>};
-<a href=#216 id=216 data-nosnippet>216</a>                (flags[[s, c, p]], val)
-<a href=#217 id=217 data-nosnippet>217</a>            }));
-<a href=#218 id=218 data-nosnippet>218</a>            <span class="kw">for </span>c <span class="kw">in </span><span class="number">0</span>..channels {
-<a href=#219 id=219 data-nosnippet>219</a>                out[[s, c, p]] = scalar;
-<a href=#220 id=220 data-nosnippet>220</a>            }
-<a href=#221 id=221 data-nosnippet>221</a>        }
-<a href=#222 id=222 data-nosnippet>222</a>    }
-<a href=#223 id=223 data-nosnippet>223</a>    out
-<a href=#224 id=224 data-nosnippet>224</a>}
-<a href=#225 id=225 data-nosnippet>225</a>
-<a href=#226 id=226 data-nosnippet>226</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>unused_sibling_stage(output: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;PathBuf, MsTransformError&gt; {
-<a href=#227 id=227 data-nosnippet>227</a>    <span class="kw">let </span>parent = output.parent().unwrap_or_else(|| Path::new(<span class="string">""</span>));
-<a href=#228 id=228 data-nosnippet>228</a>    <span class="kw">if </span>!parent.as_os_str().is_empty() {
-<a href=#229 id=229 data-nosnippet>229</a>        std::fs::create_dir_all(parent).map_err(|e| MsTransformError::PrepareOutput {
-<a href=#230 id=230 data-nosnippet>230</a>            path: output.display().to_string(),
-<a href=#231 id=231 data-nosnippet>231</a>            reason: e.to_string(),
-<a href=#232 id=232 data-nosnippet>232</a>        })<span class="question-mark">?</span>;
-<a href=#233 id=233 data-nosnippet>233</a>    }
-<a href=#234 id=234 data-nosnippet>234</a>    <span class="kw">let </span>name = output
-<a href=#235 id=235 data-nosnippet>235</a>        .file_name()
-<a href=#236 id=236 data-nosnippet>236</a>        .map(|n| n.to_string_lossy().into_owned())
-<a href=#237 id=237 data-nosnippet>237</a>        .unwrap_or_else(|| <span class="string">"transform"</span>.to_string());
-<a href=#238 id=238 data-nosnippet>238</a>    <span class="kw">let </span>pid = std::process::id();
-<a href=#239 id=239 data-nosnippet>239</a>    (<span class="number">0</span>..<span class="number">1000</span>)
-<a href=#240 id=240 data-nosnippet>240</a>        .map(|n| parent.join(<span class="macro">format!</span>(<span class="string">".{name}.transform-{pid}-{n}"</span>)))
-<a href=#241 id=241 data-nosnippet>241</a>        .find(|p| std::fs::symlink_metadata(p).is_err())
-<a href=#242 id=242 data-nosnippet>242</a>        .ok_or_else(|| MsTransformError::PrepareOutput {
-<a href=#243 id=243 data-nosnippet>243</a>            path: output.display().to_string(),
-<a href=#244 id=244 data-nosnippet>244</a>            reason: <span class="string">"no unused staging directory beside output"</span>.to_string(),
-<a href=#245 id=245 data-nosnippet>245</a>        })
-<a href=#246 id=246 data-nosnippet>246</a>}
-<a href=#247 id=247 data-nosnippet>247</a>
-<a href=#248 id=248 data-nosnippet>248</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>map_obs_err(err: ObservationError) -&gt; MsTransformError {
-<a href=#249 id=249 data-nosnippet>249</a>    <span class="kw">match </span>err {
-<a href=#250 id=250 data-nosnippet>250</a>        ObservationError::Unsupported { what } =&gt; c6_refusal(<span class="string">"vis"</span>, what),
-<a href=#251 id=251 data-nosnippet>251</a>        ObservationError::InvalidRequest { reason } =&gt; MsTransformError::Spectrum(reason),
-<a href=#252 id=252 data-nosnippet>252</a>        other =&gt; MsTransformError::WriteMeasurementSet {
-<a href=#253 id=253 data-nosnippet>253</a>            path: <span class="string">"&lt;observation&gt;"</span>.to_string(),
-<a href=#254 id=254 data-nosnippet>254</a>            reason: other.to_string(),
-<a href=#255 id=255 data-nosnippet>255</a>        },
-<a href=#256 id=256 data-nosnippet>256</a>    }
-<a href=#257 id=257 data-nosnippet>257</a>}
-<a href=#258 id=258 data-nosnippet>258</a>
-<a href=#259 id=259 data-nosnippet>259</a><span class="kw">fn </span>map_creation_err(path: <span class="kw-2">&amp;</span>Path, err: ObservationError) -&gt; MsTransformError {
-<a href=#260 id=260 data-nosnippet>260</a>    MsTransformError::WriteMeasurementSet {
-<a href=#261 id=261 data-nosnippet>261</a>        path: path.display().to_string(),
-<a href=#262 id=262 data-nosnippet>262</a>        reason: err.to_string(),
-<a href=#263 id=263 data-nosnippet>263</a>    }
-<a href=#264 id=264 data-nosnippet>264</a>}
+<a href=#120 id=120 data-nosnippet>120</a>) -&gt; <span class="prelude-ty">Result</span>&lt;usize, MsTransformError&gt; {
+<a href=#121 id=121 data-nosnippet>121</a>    <span class="kw">let </span>times = chunk.times_s.len();
+<a href=#122 id=122 data-nosnippet>122</a>    <span class="kw">let </span>(samples, channels, <span class="kw">_</span>) = chunk.flags.dim();
+<a href=#123 id=123 data-nosnippet>123</a>    <span class="kw">if </span>times == <span class="number">0 </span>|| samples == <span class="number">0 </span>{
+<a href=#124 id=124 data-nosnippet>124</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="number">0</span>);
+<a href=#125 id=125 data-nosnippet>125</a>    }
+<a href=#126 id=126 data-nosnippet>126</a>    <span class="kw">let </span><span class="kw-2">mut </span>buffers = Vec::with_capacity(out_groups.len());
+<a href=#127 id=127 data-nosnippet>127</a>    <span class="kw">for </span>(dg_idx, _name) <span class="kw">in </span>out_groups.iter().enumerate() {
+<a href=#128 id=128 data-nosnippet>128</a>        <span class="kw">let </span><span class="kw-2">mut </span>buf = BatchBuffers::default();
+<a href=#129 id=129 data-nosnippet>129</a>        <span class="kw">let </span>roles = <span class="kw">if </span>dg_idx == <span class="number">0 </span>{
+<a href=#130 id=130 data-nosnippet>130</a>            Roles::ALL
+<a href=#131 id=131 data-nosnippet>131</a>        } <span class="kw">else </span>{
+<a href=#132 id=132 data-nosnippet>132</a>            Roles {
+<a href=#133 id=133 data-nosnippet>133</a>                values: <span class="bool-val">true</span>,
+<a href=#134 id=134 data-nosnippet>134</a>                flags: <span class="bool-val">false</span>,
+<a href=#135 id=135 data-nosnippet>135</a>                weights: <span class="bool-val">false</span>,
+<a href=#136 id=136 data-nosnippet>136</a>                uvw: <span class="bool-val">false</span>,
+<a href=#137 id=137 data-nosnippet>137</a>                time_centroid: <span class="bool-val">false</span>,
+<a href=#138 id=138 data-nosnippet>138</a>                interval: <span class="bool-val">false</span>,
+<a href=#139 id=139 data-nosnippet>139</a>                exposure: <span class="bool-val">false</span>,
+<a href=#140 id=140 data-nosnippet>140</a>                scan: <span class="bool-val">false</span>,
+<a href=#141 id=141 data-nosnippet>141</a>            }
+<a href=#142 id=142 data-nosnippet>142</a>        };
+<a href=#143 id=143 data-nosnippet>143</a>        <span class="kw">let </span>header = BatchHeader {
+<a href=#144 id=144 data-nosnippet>144</a>            partition: out_pid,
+<a href=#145 id=145 data-nosnippet>145</a>            data_group: dg_idx,
+<a href=#146 id=146 data-nosnippet>146</a>            times,
+<a href=#147 id=147 data-nosnippet>147</a>            first_channel: <span class="number">0</span>,
+<a href=#148 id=148 data-nosnippet>148</a>            channels,
+<a href=#149 id=149 data-nosnippet>149</a>            correlations: CorrelationAxis::All,
+<a href=#150 id=150 data-nosnippet>150</a>            roles,
+<a href=#151 id=151 data-nosnippet>151</a>            weights_per_channel: !collapse_scalar_weights,
+<a href=#152 id=152 data-nosnippet>152</a>            weight_rule: WeightRule::Stored,
+<a href=#153 id=153 data-nosnippet>153</a>            interval: Sharing::PerSample,
+<a href=#154 id=154 data-nosnippet>154</a>            exposure: Sharing::PerSample,
+<a href=#155 id=155 data-nosnippet>155</a>        };
+<a href=#156 id=156 data-nosnippet>156</a>        <span class="kw">let </span><span class="kw-2">mut </span>fill = buf.begin(header, out_catalogue).map_err(map_obs_err)<span class="question-mark">?</span>;
+<a href=#157 id=157 data-nosnippet>157</a>        <span class="kw">let </span>arrays = fill.arrays();
+<a href=#158 id=158 data-nosnippet>158</a>        arrays.values.clear();
+<a href=#159 id=159 data-nosnippet>159</a>        arrays
+<a href=#160 id=160 data-nosnippet>160</a>            .values
+<a href=#161 id=161 data-nosnippet>161</a>            .extend(chunk.values_by_group[dg_idx].iter().copied());
+<a href=#162 id=162 data-nosnippet>162</a>        arrays.time_offsets_s.clone_from(<span class="kw-2">&amp;</span>chunk.times_s);
+<a href=#163 id=163 data-nosnippet>163</a>        arrays.field.clone_from(<span class="kw-2">&amp;</span>chunk.field_per_time);
+<a href=#164 id=164 data-nosnippet>164</a>        <span class="kw">if </span>dg_idx == <span class="number">0 </span>{
+<a href=#165 id=165 data-nosnippet>165</a>            arrays.flags.clear();
+<a href=#166 id=166 data-nosnippet>166</a>            arrays.flags.extend(chunk.flags.iter().copied());
+<a href=#167 id=167 data-nosnippet>167</a>            arrays.weights.clear();
+<a href=#168 id=168 data-nosnippet>168</a>            <span class="kw">if </span>collapse_scalar_weights {
+<a href=#169 id=169 data-nosnippet>169</a>                append_scalar_weights(<span class="kw-2">&amp;</span>chunk.flags, <span class="kw-2">&amp;</span>chunk.weights, <span class="kw-2">&amp;mut </span>arrays.weights);
+<a href=#170 id=170 data-nosnippet>170</a>            } <span class="kw">else </span>{
+<a href=#171 id=171 data-nosnippet>171</a>                arrays.weights.extend(chunk.weights.iter().copied());
+<a href=#172 id=172 data-nosnippet>172</a>            }
+<a href=#173 id=173 data-nosnippet>173</a>            arrays.uvw.clear();
+<a href=#174 id=174 data-nosnippet>174</a>            arrays.uvw.extend(chunk.uvw.iter().copied());
+<a href=#175 id=175 data-nosnippet>175</a>            arrays
+<a href=#176 id=176 data-nosnippet>176</a>                .centroid_offsets_s
+<a href=#177 id=177 data-nosnippet>177</a>                .clone_from(<span class="kw-2">&amp;</span>chunk.centroid_offsets_s);
+<a href=#178 id=178 data-nosnippet>178</a>            arrays.interval_s.clone_from(<span class="kw-2">&amp;</span>chunk.interval_s);
+<a href=#179 id=179 data-nosnippet>179</a>            arrays.exposure_s.clone_from(<span class="kw-2">&amp;</span>chunk.exposure_s);
+<a href=#180 id=180 data-nosnippet>180</a>            arrays.scan.clone_from(<span class="kw-2">&amp;</span>chunk.scan_per_time);
+<a href=#181 id=181 data-nosnippet>181</a>        }
+<a href=#182 id=182 data-nosnippet>182</a>        fill.finish().map_err(map_obs_err)<span class="question-mark">?</span>;
+<a href=#183 id=183 data-nosnippet>183</a>        buffers.push(buf);
+<a href=#184 id=184 data-nosnippet>184</a>    }
+<a href=#185 id=185 data-nosnippet>185</a>    <span class="kw">let </span>refs: Vec&lt;VisibilityBatch&lt;<span class="lifetime">'_</span>&gt;&gt; = buffers
+<a href=#186 id=186 data-nosnippet>186</a>        .iter()
+<a href=#187 id=187 data-nosnippet>187</a>        .map(|b| b.batch().expect(<span class="string">"filled batch"</span>))
+<a href=#188 id=188 data-nosnippet>188</a>        .collect();
+<a href=#189 id=189 data-nosnippet>189</a>    writer.write_groups(<span class="kw-2">&amp;</span>refs).map_err(map_obs_err)<span class="question-mark">?</span>;
+<a href=#190 id=190 data-nosnippet>190</a>    <span class="prelude-val">Ok</span>(samples)
+<a href=#191 id=191 data-nosnippet>191</a>}
+<a href=#192 id=192 data-nosnippet>192</a>
+<a href=#193 id=193 data-nosnippet>193</a><span class="kw">fn </span>append_scalar_weights(flags: <span class="kw-2">&amp;</span>Array3&lt;bool&gt;, weights: <span class="kw-2">&amp;</span>Array3&lt;f32&gt;, out: <span class="kw-2">&amp;mut </span>Vec&lt;f32&gt;) {
+<a href=#194 id=194 data-nosnippet>194</a>    <span class="kw">let </span>(samples, channels, corrs) = weights.dim();
+<a href=#195 id=195 data-nosnippet>195</a>    <span class="kw">for </span>s <span class="kw">in </span><span class="number">0</span>..samples {
+<a href=#196 id=196 data-nosnippet>196</a>        <span class="kw">for </span>p <span class="kw">in </span><span class="number">0</span>..corrs {
+<a href=#197 id=197 data-nosnippet>197</a>            <span class="kw">let </span>finite = (<span class="number">0</span>..channels).any(|c| weights[[s, c, p]].is_finite());
+<a href=#198 id=198 data-nosnippet>198</a>            <span class="kw">if </span>!finite {
+<a href=#199 id=199 data-nosnippet>199</a>                out.push(f32::NAN);
+<a href=#200 id=200 data-nosnippet>200</a>                <span class="kw">continue</span>;
+<a href=#201 id=201 data-nosnippet>201</a>            }
+<a href=#202 id=202 data-nosnippet>202</a>            <span class="kw">let </span>scalar = mean_weight_preferring_unflagged((<span class="number">0</span>..channels).map(|c| {
+<a href=#203 id=203 data-nosnippet>203</a>                <span class="kw">let </span>w = weights[[s, c, p]];
+<a href=#204 id=204 data-nosnippet>204</a>                <span class="kw">let </span>val = <span class="kw">if </span>w.is_finite() { w } <span class="kw">else </span>{ <span class="number">0.0 </span>};
+<a href=#205 id=205 data-nosnippet>205</a>                (flags[[s, c, p]], val)
+<a href=#206 id=206 data-nosnippet>206</a>            }));
+<a href=#207 id=207 data-nosnippet>207</a>            out.push(scalar);
+<a href=#208 id=208 data-nosnippet>208</a>        }
+<a href=#209 id=209 data-nosnippet>209</a>    }
+<a href=#210 id=210 data-nosnippet>210</a>}
+<a href=#211 id=211 data-nosnippet>211</a>
+<a href=#212 id=212 data-nosnippet>212</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>unused_sibling_stage(output: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;PathBuf, MsTransformError&gt; {
+<a href=#213 id=213 data-nosnippet>213</a>    <span class="kw">let </span>parent = output.parent().unwrap_or_else(|| Path::new(<span class="string">""</span>));
+<a href=#214 id=214 data-nosnippet>214</a>    <span class="kw">if </span>!parent.as_os_str().is_empty() {
+<a href=#215 id=215 data-nosnippet>215</a>        std::fs::create_dir_all(parent).map_err(|e| MsTransformError::PrepareOutput {
+<a href=#216 id=216 data-nosnippet>216</a>            path: output.display().to_string(),
+<a href=#217 id=217 data-nosnippet>217</a>            reason: e.to_string(),
+<a href=#218 id=218 data-nosnippet>218</a>        })<span class="question-mark">?</span>;
+<a href=#219 id=219 data-nosnippet>219</a>    }
+<a href=#220 id=220 data-nosnippet>220</a>    <span class="kw">let </span>name = output
+<a href=#221 id=221 data-nosnippet>221</a>        .file_name()
+<a href=#222 id=222 data-nosnippet>222</a>        .map(|n| n.to_string_lossy().into_owned())
+<a href=#223 id=223 data-nosnippet>223</a>        .unwrap_or_else(|| <span class="string">"transform"</span>.to_string());
+<a href=#224 id=224 data-nosnippet>224</a>    <span class="kw">let </span>pid = std::process::id();
+<a href=#225 id=225 data-nosnippet>225</a>    (<span class="number">0</span>..<span class="number">1000</span>)
+<a href=#226 id=226 data-nosnippet>226</a>        .map(|n| parent.join(<span class="macro">format!</span>(<span class="string">".{name}.transform-{pid}-{n}"</span>)))
+<a href=#227 id=227 data-nosnippet>227</a>        .find(|p| std::fs::symlink_metadata(p).is_err())
+<a href=#228 id=228 data-nosnippet>228</a>        .ok_or_else(|| MsTransformError::PrepareOutput {
+<a href=#229 id=229 data-nosnippet>229</a>            path: output.display().to_string(),
+<a href=#230 id=230 data-nosnippet>230</a>            reason: <span class="string">"no unused staging directory beside output"</span>.to_string(),
+<a href=#231 id=231 data-nosnippet>231</a>        })
+<a href=#232 id=232 data-nosnippet>232</a>}
+<a href=#233 id=233 data-nosnippet>233</a>
+<a href=#234 id=234 data-nosnippet>234</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>map_obs_err(err: ObservationError) -&gt; MsTransformError {
+<a href=#235 id=235 data-nosnippet>235</a>    <span class="kw">match </span>err {
+<a href=#236 id=236 data-nosnippet>236</a>        ObservationError::Unsupported { what } =&gt; c6_refusal(<span class="string">"vis"</span>, what),
+<a href=#237 id=237 data-nosnippet>237</a>        ObservationError::InvalidRequest { reason } =&gt; MsTransformError::Spectrum(reason),
+<a href=#238 id=238 data-nosnippet>238</a>        other =&gt; MsTransformError::WriteMeasurementSet {
+<a href=#239 id=239 data-nosnippet>239</a>            path: <span class="string">"&lt;observation&gt;"</span>.to_string(),
+<a href=#240 id=240 data-nosnippet>240</a>            reason: other.to_string(),
+<a href=#241 id=241 data-nosnippet>241</a>        },
+<a href=#242 id=242 data-nosnippet>242</a>    }
+<a href=#243 id=243 data-nosnippet>243</a>}
+<a href=#244 id=244 data-nosnippet>244</a>
+<a href=#245 id=245 data-nosnippet>245</a><span class="kw">fn </span>map_creation_err(path: <span class="kw-2">&amp;</span>Path, err: ObservationError) -&gt; MsTransformError {
+<a href=#246 id=246 data-nosnippet>246</a>    MsTransformError::WriteMeasurementSet {
+<a href=#247 id=247 data-nosnippet>247</a>        path: path.display().to_string(),
+<a href=#248 id=248 data-nosnippet>248</a>        reason: err.to_string(),
+<a href=#249 id=249 data-nosnippet>249</a>    }
+<a href=#250 id=250 data-nosnippet>250</a>}
+<a href=#251 id=251 data-nosnippet>251</a>
+<a href=#252 id=252 data-nosnippet>252</a><span class="attr">#[cfg(test)]
+<a href=#253 id=253 data-nosnippet>253</a></span><span class="kw">mod </span>tests {
+<a href=#254 id=254 data-nosnippet>254</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#255 id=255 data-nosnippet>255</a>
+<a href=#256 id=256 data-nosnippet>256</a>    <span class="attr">#[test]
+<a href=#257 id=257 data-nosnippet>257</a>    </span><span class="kw">fn </span>scalar_weights_keep_sample_and_correlation_order() {
+<a href=#258 id=258 data-nosnippet>258</a>        <span class="kw">let </span>flags = <span class="macro">ndarray::array!</span>[
+<a href=#259 id=259 data-nosnippet>259</a>            [[<span class="bool-val">false</span>, <span class="bool-val">true</span>], [<span class="bool-val">true</span>, <span class="bool-val">true</span>], [<span class="bool-val">false</span>, <span class="bool-val">true</span>]],
+<a href=#260 id=260 data-nosnippet>260</a>            [[<span class="bool-val">false</span>, <span class="bool-val">false</span>], [<span class="bool-val">false</span>, <span class="bool-val">true</span>], [<span class="bool-val">false</span>, <span class="bool-val">false</span>]],
+<a href=#261 id=261 data-nosnippet>261</a>        ];
+<a href=#262 id=262 data-nosnippet>262</a>        <span class="kw">let </span>weights = <span class="macro">ndarray::array!</span>[
+<a href=#263 id=263 data-nosnippet>263</a>            [[<span class="number">2.</span>, <span class="number">3.</span>], [<span class="number">90.</span>, <span class="number">6.</span>], [<span class="number">6.</span>, <span class="number">9.</span>]],
+<a href=#264 id=264 data-nosnippet>264</a>            [[f32::NAN, <span class="number">10.</span>], [f32::INFINITY, <span class="number">80.</span>], [f32::NAN, f32::NAN]],
+<a href=#265 id=265 data-nosnippet>265</a>        ];
+<a href=#266 id=266 data-nosnippet>266</a>        <span class="kw">let </span><span class="kw-2">mut </span>out = Vec::new();
+<a href=#267 id=267 data-nosnippet>267</a>        append_scalar_weights(<span class="kw-2">&amp;</span>flags, <span class="kw-2">&amp;</span>weights, <span class="kw-2">&amp;mut </span>out);
+<a href=#268 id=268 data-nosnippet>268</a>        <span class="comment">// Prefer unflagged channels, falling back to all when fully flagged.
+<a href=#269 id=269 data-nosnippet>269</a>        // Missing samples stay NaN. A missing channel in a present sample counts as zero.
+<a href=#270 id=270 data-nosnippet>270</a>        </span><span class="macro">assert_eq!</span>(out.len(), <span class="number">4</span>);
+<a href=#271 id=271 data-nosnippet>271</a>        <span class="macro">assert_eq!</span>(out[..<span class="number">2</span>], [<span class="number">4.</span>, <span class="number">6.</span>]);
+<a href=#272 id=272 data-nosnippet>272</a>        <span class="macro">assert!</span>(out[<span class="number">2</span>].is_nan());
+<a href=#273 id=273 data-nosnippet>273</a>        <span class="macro">assert_eq!</span>(out[<span class="number">3</span>], <span class="number">5.</span>);
+<a href=#274 id=274 data-nosnippet>274</a>    }
+<a href=#275 id=275 data-nosnippet>275</a>}
 </code></pre></div></section></main></body></html>

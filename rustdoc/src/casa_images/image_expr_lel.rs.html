@@ -375,7 +375,7 @@
 <a href=#375 id=375 data-nosnippet>375</a>                }
 <a href=#376 id=376 data-nosnippet>376</a>            })
 <a href=#377 id=377 data-nosnippet>377</a>            .collect();
-<a href=#378 id=378 data-nosnippet>378</a>        <span class="kw">let </span><span class="kw-2">mut </span>out = ArrayD::from_elem(IxDyn(lhs.shape()).f(), T::default_value());
+<a href=#378 id=378 data-nosnippet>378</a>        <span class="kw">let </span><span class="kw-2">mut </span>out = ArrayD::from_elem(IxDyn(lhs.shape()).f(), T::default());
 <a href=#379 id=379 data-nosnippet>379</a>        <span class="kw">let </span>ax = Axis(spec_axis_a);
 <a href=#380 id=380 data-nosnippet>380</a>        <span class="kw">for </span>(((lhs_c, rhs_c), <span class="kw-2">mut </span>out_c), <span class="kw-2">&amp;</span>scale) <span class="kw">in </span>lhs
 <a href=#381 id=381 data-nosnippet>381</a>            .axis_iter(ax)
@@ -385,7 +385,7 @@
 <a href=#385 id=385 data-nosnippet>385</a>        {
 <a href=#386 id=386 data-nosnippet>386</a>            <span class="kw">if </span>scale != <span class="number">0.0 </span>{
 <a href=#387 id=387 data-nosnippet>387</a>                <span class="kw">let </span>t_scale = T::from_f64_lossy(scale);
-<a href=#388 id=388 data-nosnippet>388</a>                <span class="kw">let </span>zero = T::default_value();
+<a href=#388 id=388 data-nosnippet>388</a>                <span class="kw">let </span>zero = T::default();
 <a href=#389 id=389 data-nosnippet>389</a>                <span class="kw">if </span>lhs_c.strides() == out_c.strides()
 <a href=#390 id=390 data-nosnippet>390</a>                    &amp;&amp; rhs_c.strides() == out_c.strides()
 <a href=#391 id=391 data-nosnippet>391</a>                    &amp;&amp; <span class="kw">let </span>(<span class="prelude-val">Some</span>(dst_s), <span class="prelude-val">Some</span>(lhs_s), <span class="prelude-val">Some</span>(rhs_s)) = (
@@ -419,7 +419,7 @@
 <a href=#419 id=419 data-nosnippet>419</a>    }
 <a href=#420 id=420 data-nosnippet>420</a>
 <a href=#421 id=421 data-nosnippet>421</a>    <span class="kw">let </span>shape = lhs.shape().to_vec();
-<a href=#422 id=422 data-nosnippet>422</a>    <span class="kw">let </span><span class="kw-2">mut </span>out = ArrayD::from_elem(IxDyn(<span class="kw-2">&amp;</span>shape), T::default_value());
+<a href=#422 id=422 data-nosnippet>422</a>    <span class="kw">let </span><span class="kw-2">mut </span>out = ArrayD::from_elem(IxDyn(<span class="kw-2">&amp;</span>shape), T::default());
 <a href=#423 id=423 data-nosnippet>423</a>    <span class="kw">for </span>(((idx, <span class="kw-2">&amp;</span>a), <span class="kw-2">&amp;</span>b), dst) <span class="kw">in </span>lhs.indexed_iter().zip(rhs.iter()).zip(out.iter_mut()) {
 <a href=#424 id=424 data-nosnippet>424</a>        <span class="kw">let </span>idx_slice = idx.as_array_view();
 <a href=#425 id=425 data-nosnippet>425</a>        <span class="kw">let </span>f1 = <span class="kw">if </span>freqs_a.len() &lt;= <span class="number">1 </span>{
@@ -726,7 +726,7 @@
 <a href=#726 id=726 data-nosnippet>726</a>            los[axis] = block_idx * f;
 <a href=#727 id=727 data-nosnippet>727</a>            his[axis] = ((block_idx + <span class="number">1</span>) * f).min(in_shape[axis]);
 <a href=#728 id=728 data-nosnippet>728</a>        }
-<a href=#729 id=729 data-nosnippet>729</a>        <span class="kw">let </span><span class="kw-2">mut </span>sum = T::default_value();
+<a href=#729 id=729 data-nosnippet>729</a>        <span class="kw">let </span><span class="kw-2">mut </span>sum = T::default();
 <a href=#730 id=730 data-nosnippet>730</a>        <span class="kw">let </span><span class="kw-2">mut </span>count = <span class="number">0usize</span>;
 <a href=#731 id=731 data-nosnippet>731</a>        accumulate_rebin_block(
 <a href=#732 id=732 data-nosnippet>732</a>            ndim,
@@ -745,7 +745,7 @@
 <a href=#745 id=745 data-nosnippet>745</a>                m.push(<span class="bool-val">true</span>);
 <a href=#746 id=746 data-nosnippet>746</a>            }
 <a href=#747 id=747 data-nosnippet>747</a>        } <span class="kw">else </span>{
-<a href=#748 id=748 data-nosnippet>748</a>            out_vals.push(T::default_value());
+<a href=#748 id=748 data-nosnippet>748</a>            out_vals.push(T::default());
 <a href=#749 id=749 data-nosnippet>749</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(<span class="kw-2">ref mut </span>m) = out_mask {
 <a href=#750 id=750 data-nosnippet>750</a>                m.push(<span class="bool-val">false</span>);
 <a href=#751 id=751 data-nosnippet>751</a>            }

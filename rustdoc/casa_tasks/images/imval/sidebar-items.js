@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["imval_front_end"]};

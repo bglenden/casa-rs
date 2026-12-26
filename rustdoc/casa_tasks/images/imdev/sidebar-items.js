@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["imdev_front_end"]};

@@ -2142,7 +2142,7 @@
 <tr>
 <td><code>plotms</code></td>
 <td>Partial</td>
-<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#plotms">Parameter review</a> Default only on <code>plotindex</code>, <code>extendflag</code>, <code>extcorr</code>, <code>extchannel</code>, <code>clearplots</code>.</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#plotms">Parameter review</a> Default only on <code>extendflag</code>, <code>extcorr</code>, <code>extchannel</code>.</td>
 </tr>
 <tr>
 <td><code>plotprofilemap</code></td>
@@ -2664,8 +2664,8 @@
 <td><a href="#synthesisimager">synthesisimager</a></td>
 <td style="text-align: right;">31</td>
 <td style="text-align: right;">2</td>
-<td style="text-align: right;">16</td>
-<td style="text-align: right;">13</td>
+<td style="text-align: right;">26</td>
+<td style="text-align: right;">3</td>
 <td style="text-align: right;">0</td>
 <td style="text-align: right;">0</td>
 </tr>
@@ -2690,8 +2690,8 @@
 <tr>
 <td><a href="#synthesisnormalizer">synthesisnormalizer</a></td>
 <td style="text-align: right;">17</td>
-<td style="text-align: right;">4</td>
-<td style="text-align: right;">13</td>
+<td style="text-align: right;">17</td>
+<td style="text-align: right;">0</td>
 <td style="text-align: right;">0</td>
 <td style="text-align: right;">0</td>
 <td style="text-align: right;">0</td>
@@ -3595,7 +3595,7 @@
 </tbody>
 </table>
 <h3 id="synthesisimager">synthesisimager<a class="headerlink" href="#synthesisimager" title="Permanent link">&para;</a></h3>
-<p>Single field, standard Stokes I grid, natural, uniform or Briggs weighting. Use <code>selectdata</code> and <code>defineimage</code> records. Continuum density exchange uses one untapered grid. See <a href="https://github.com/bglenden/casa-rs/issues/2791">setup and estimates</a>, <a href="https://github.com/bglenden/casa-rs/issues/2792">standalone imaging</a> and <a href="https://github.com/bglenden/casa-rs/issues/2793">convolution functions</a>.</p>
+<p>Single field, standard, W-projection, mosaic, single-dish and AW-projection (<code>awproject</code>, <code>I</code>/<code>RR</code>/<code>LL</code>/<code>V</code>) gridders (<code>selectdata</code>/<code>setdata</code>, <code>defineimage</code>/<code>setimage</code>, <code>tuneselectdata</code>, <code>estimatememory</code>). Natural, uniform or Briggs weighting. Standalone <code>makeimage</code>, <code>makesdimage</code> and <code>makesdpsf</code>. CASA-compatible CF caches via <code>drygridding</code>, <code>fillcfcache</code> and <code>reloadcfcache</code>. Continuum density exchange uses one untapered grid. No MPI or HPG.</p>
 <table>
 <thead>
 <tr>
@@ -3610,19 +3610,19 @@
 </tr>
 <tr>
 <td>Partial</td>
-<td><code>apparentsens</code>, <code>defineimage</code>, <code>executemajorcycle</code>, <code>getImageName</code>, <code>getcsys</code>, <code>getimstore</code>, <code>getweightdensity</code>, <code>makepb</code>, <code>makepsf</code>, <code>normalizerinfo</code></td>
+<td><code>apparentsens</code>, <code>defineimage</code>, <code>drygridding</code>, <code>estimatememory</code>, <code>executemajorcycle</code>, <code>fillcfcache</code>, <code>getImageName</code>, <code>getcsys</code>, <code>getimstore</code>, <code>getweightdensity</code></td>
 </tr>
 <tr>
 <td>Partial</td>
-<td><code>predictmodel</code>, <code>selectdata</code>, <code>setweightdensity</code>, <code>setweighting</code>, <code>unlockimages</code>, <code>updatenchan</code></td>
+<td><code>makeimage</code>, <code>makepb</code>, <code>makepsf</code>, <code>makesdimage</code>, <code>makesdpsf</code>, <code>normalizerinfo</code>, <code>predictmodel</code>, <code>reloadcfcache</code>, <code>selectdata</code>, <code>setdata</code></td>
+</tr>
+<tr>
+<td>Partial</td>
+<td><code>setimage</code>, <code>setweightdensity</code>, <code>setweighting</code>, <code>tuneselectdata</code>, <code>unlockimages</code>, <code>updatenchan</code></td>
 </tr>
 <tr>
 <td>Not implemented</td>
-<td><code>drygridding</code>, <code>estimatememory</code>, <code>fillcfcache</code>, <code>inithpg</code>, <code>initmpi</code>, <code>makeimage</code>, <code>makesdimage</code>, <code>makesdpsf</code>, <code>releasempi</code>, <code>reloadcfcache</code></td>
-</tr>
-<tr>
-<td>Not implemented</td>
-<td><code>setdata</code>, <code>setimage</code>, <code>tuneselectdata</code></td>
+<td><code>inithpg</code>, <code>initmpi</code>, <code>releasempi</code></td>
 </tr>
 </tbody>
 </table>
@@ -3657,7 +3657,7 @@
 </tbody>
 </table>
 <h3 id="synthesisnormalizer">synthesisnormalizer<a class="headerlink" href="#synthesisnormalizer" title="Permanent link">&para;</a></h3>
-<p>Single-term continuum and one untapered density map. See <a href="https://github.com/bglenden/casa-rs/issues/2794">facets, multiple Taylor terms and density maps</a>.</p>
+<p>Single-term, multi-term (<code>mtmfs</code>), faceted, cube, and multi-map/tapered/Briggs density normalization on matching grids. No MPI or automatic model regridding.</p>
 <table>
 <thead>
 <tr>
@@ -3668,15 +3668,11 @@
 <tbody>
 <tr>
 <td>Implemented</td>
-<td><code>done</code>, <code>getimstore</code>, <code>setimstore</code>, <code>unlockimages</code></td>
+<td><code>dividemodelbyweight</code>, <code>dividepsfbyweight</code>, <code>divideresidualbyweight</code>, <code>divideweightbysumwt</code>, <code>done</code>, <code>gatherpsfweight</code>, <code>gatherresidual</code>, <code>gatherweightdensity</code>, <code>getimstore</code>, <code>makepsfbeamset</code></td>
 </tr>
 <tr>
-<td>Partial</td>
-<td><code>dividemodelbyweight</code>, <code>dividepsfbyweight</code>, <code>divideresidualbyweight</code>, <code>divideweightbysumwt</code>, <code>gatherpsfweight</code>, <code>gatherresidual</code>, <code>gatherweightdensity</code>, <code>makepsfbeamset</code>, <code>multiplymodelbyweight</code>, <code>normalizeprimarybeam</code></td>
-</tr>
-<tr>
-<td>Partial</td>
-<td><code>scattermodel</code>, <code>scatterweightdensity</code>, <code>setupnormalizer</code></td>
+<td>Implemented</td>
+<td><code>multiplymodelbyweight</code>, <code>normalizeprimarybeam</code>, <code>scattermodel</code>, <code>scatterweightdensity</code>, <code>setimstore</code>, <code>setupnormalizer</code>, <code>unlockimages</code></td>
 </tr>
 </tbody>
 </table>

@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["specflux_front_end"]};

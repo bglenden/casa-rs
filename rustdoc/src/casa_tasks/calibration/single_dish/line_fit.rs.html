@@ -9,7 +9,7 @@
 <a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span>casa_contracts::CasaValue;
 <a href=#10 id=10 data-nosnippet>10</a><span class="kw">use </span>casa_ms::MsSelection;
 <a href=#11 id=11 data-nosnippet>11</a>
-<a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span>casa_singledish::{SingleDishLineFinder, SingleDishLineFit, SingleDishSession};
+<a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span>casa_singledish::{MadLineFinder, SingleDishLineFit, SingleDishSession};
 <a href=#13 id=13 data-nosnippet>13</a>
 <a href=#14 id=14 data-nosnippet>14</a><span class="kw">use super</span>::{baseline::selected_windows, selector};
 <a href=#15 id=15 data-nosnippet>15</a>
@@ -76,7 +76,7 @@
 <a href=#76 id=76 data-nosnippet>76</a>        .join(<span class="string">","</span>);
 <a href=#77 id=77 data-nosnippet>77</a>    <span class="kw">let </span>fitfunc = task.required_text(<span class="string">"fitfunc"</span>)<span class="question-mark">?</span>;
 <a href=#78 id=78 data-nosnippet>78</a>    <span class="kw">let </span>finder = <span class="kw">if </span>automatic {
-<a href=#79 id=79 data-nosnippet>79</a>        <span class="prelude-val">Some</span>(SingleDishLineFinder::new(
+<a href=#79 id=79 data-nosnippet>79</a>        <span class="prelude-val">Some</span>(MadLineFinder::from_params(
 <a href=#80 id=80 data-nosnippet>80</a>            task.number(<span class="string">"thresh"</span>)<span class="question-mark">?</span>,
 <a href=#81 id=81 data-nosnippet>81</a>            task.integer(<span class="string">"avg_limit"</span>)<span class="question-mark">?</span>,
 <a href=#82 id=82 data-nosnippet>82</a>            task.integer(<span class="string">"minwidth"</span>)<span class="question-mark">?</span>,

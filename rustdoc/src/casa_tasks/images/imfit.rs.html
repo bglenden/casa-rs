@@ -6,81 +6,74 @@
 <a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>casa_core::quanta::Quantity;
 <a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span>casa_imageanalysis::spatial::{ImfitQuantity, ImfitRequest, imfit};
 <a href=#8 id=8 data-nosnippet>8</a>
-<a href=#9 id=9 data-nosnippet>9</a><span class="kw">use crate</span>::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+<a href=#9 id=9 data-nosnippet>9</a><span class="kw">use crate</span>::{TaskFailure, TaskInvocation, TaskSuccess};
 <a href=#10 id=10 data-nosnippet>10</a>
-<a href=#11 id=11 data-nosnippet>11</a><span class="kw">use </span><span class="kw">super</span>::front_end::image_task_front_end;
-<a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span><span class="kw">super</span>::task_contract::ImageAnalysisTaskResult;
-<a href=#13 id=13 data-nosnippet>13</a><span class="kw">use </span><span class="kw">super</span>::task_parse::{
-<a href=#14 id=14 data-nosnippet>14</a>    float_list, image_outcome_success, optional_io_path, parse_chans_selection, parse_task_region,
-<a href=#15 id=15 data-nosnippet>15</a>    value_as_quantity_string,
-<a href=#16 id=16 data-nosnippet>16</a>};
-<a href=#17 id=17 data-nosnippet>17</a>
-<a href=#18 id=18 data-nosnippet>18</a><span class="doccomment">/// The front end of the `imfit` binary.
-<a href=#19 id=19 data-nosnippet>19</a></span><span class="kw">pub fn </span>imfit_front_end()
-<a href=#20 id=20 data-nosnippet>20</a>-&gt; TaskFrontEnd&lt;<span class="kw">impl </span>Fn(<span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;TaskSuccess, TaskFailure&gt;&gt; {
-<a href=#21 id=21 data-nosnippet>21</a>    image_task_front_end(<span class="string">"imfit"</span>, <span class="kw-2">&amp;</span>[<span class="string">"imfit"</span>], run)
-<a href=#22 id=22 data-nosnippet>22</a>}
-<a href=#23 id=23 data-nosnippet>23</a>
-<a href=#24 id=24 data-nosnippet>24</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>run(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;TaskSuccess, TaskFailure&gt; {
-<a href=#25 id=25 data-nosnippet>25</a>    <span class="kw">let </span>request = ImfitRequest {
-<a href=#26 id=26 data-nosnippet>26</a>        imagename: task.input_path(<span class="string">"imagename"</span>)<span class="question-mark">?</span>,
-<a href=#27 id=27 data-nosnippet>27</a>        box_selection: task.text(<span class="string">"box"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
-<a href=#28 id=28 data-nosnippet>28</a>        region: parse_task_region(task, <span class="string">"region"</span>)<span class="question-mark">?</span>,
-<a href=#29 id=29 data-nosnippet>29</a>        chans: parse_chans_selection(task, <span class="string">"chans"</span>)<span class="question-mark">?</span>,
-<a href=#30 id=30 data-nosnippet>30</a>        stokes: task.text(<span class="string">"stokes"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
-<a href=#31 id=31 data-nosnippet>31</a>        mask: task.text(<span class="string">"mask"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
-<a href=#32 id=32 data-nosnippet>32</a>        includepix: float_list(task, <span class="string">"includepix"</span>)<span class="question-mark">?</span>,
-<a href=#33 id=33 data-nosnippet>33</a>        excludepix: float_list(task, <span class="string">"excludepix"</span>)<span class="question-mark">?</span>,
-<a href=#34 id=34 data-nosnippet>34</a>        residual: optional_io_path(task, <span class="string">"residual"</span>)<span class="question-mark">?</span>,
-<a href=#35 id=35 data-nosnippet>35</a>        model: optional_io_path(task, <span class="string">"model"</span>)<span class="question-mark">?</span>,
-<a href=#36 id=36 data-nosnippet>36</a>        estimates: optional_io_path(task, <span class="string">"estimates"</span>)<span class="question-mark">?</span>,
-<a href=#37 id=37 data-nosnippet>37</a>        logfile: optional_io_path(task, <span class="string">"logfile"</span>)<span class="question-mark">?</span>,
-<a href=#38 id=38 data-nosnippet>38</a>        append: task.flag(<span class="string">"append"</span>)<span class="question-mark">?</span>,
-<a href=#39 id=39 data-nosnippet>39</a>        newestimates: optional_io_path(task, <span class="string">"newestimates"</span>)<span class="question-mark">?</span>,
-<a href=#40 id=40 data-nosnippet>40</a>        complist: optional_io_path(task, <span class="string">"complist"</span>)<span class="question-mark">?</span>,
-<a href=#41 id=41 data-nosnippet>41</a>        overwrite: task.flag(<span class="string">"overwrite"</span>)<span class="question-mark">?</span>,
-<a href=#42 id=42 data-nosnippet>42</a>        dooff: task.flag(<span class="string">"dooff"</span>)<span class="question-mark">?</span>,
-<a href=#43 id=43 data-nosnippet>43</a>        offset: task.number(<span class="string">"offset"</span>)<span class="question-mark">?</span>,
-<a href=#44 id=44 data-nosnippet>44</a>        fixoffset: task.flag(<span class="string">"fixoffset"</span>)<span class="question-mark">?</span>,
-<a href=#45 id=45 data-nosnippet>45</a>        stretch: task.flag(<span class="string">"stretch"</span>)<span class="question-mark">?</span>,
-<a href=#46 id=46 data-nosnippet>46</a>        rms: parse_imfit_quantity(task, <span class="string">"rms"</span>)<span class="question-mark">?</span>,
-<a href=#47 id=47 data-nosnippet>47</a>        noise_fwhm: parse_imfit_quantity(task, <span class="string">"noisefwhm"</span>)<span class="question-mark">?</span>,
-<a href=#48 id=48 data-nosnippet>48</a>        summary: optional_io_path(task, <span class="string">"summary"</span>)<span class="question-mark">?</span>,
-<a href=#49 id=49 data-nosnippet>49</a>    };
-<a href=#50 id=50 data-nosnippet>50</a>    <span class="kw">let </span>record = imfit(<span class="kw-2">&amp;</span>request).map_err(|e| TaskFailure::execution(e.to_string()))<span class="question-mark">?</span>;
-<a href=#51 id=51 data-nosnippet>51</a>    <span class="kw">let </span>converged = record.get(<span class="string">"converged"</span>).is_some();
-<a href=#52 id=52 data-nosnippet>52</a>    <span class="kw">let </span>value: CasaValue = casacore_value_to_casa(<span class="kw-2">&amp;</span>Value::Record(record))
-<a href=#53 id=53 data-nosnippet>53</a>        .map_err(|e| TaskFailure::execution(e.to_string()))<span class="question-mark">?</span>;
-<a href=#54 id=54 data-nosnippet>54</a>    image_outcome_success(
-<a href=#55 id=55 data-nosnippet>55</a>        value,
-<a href=#56 id=56 data-nosnippet>56</a>        ImageAnalysisTaskResult::Imfit,
-<a href=#57 id=57 data-nosnippet>57</a>        <span class="macro">serde_json::json!</span>({ <span class="string">"converged_present"</span>: converged }),
-<a href=#58 id=58 data-nosnippet>58</a>    )
-<a href=#59 id=59 data-nosnippet>59</a>}
-<a href=#60 id=60 data-nosnippet>60</a>
-<a href=#61 id=61 data-nosnippet>61</a><span class="kw">fn </span>parse_imfit_quantity(
-<a href=#62 id=62 data-nosnippet>62</a>    task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#63 id=63 data-nosnippet>63</a>    key: <span class="kw-2">&amp;</span>str,
-<a href=#64 id=64 data-nosnippet>64</a>) -&gt; <span class="prelude-ty">Result</span>&lt;ImfitQuantity, TaskFailure&gt; {
-<a href=#65 id=65 data-nosnippet>65</a>    <span class="kw">match </span>task.value(key) {
-<a href=#66 id=66 data-nosnippet>66</a>        <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(ImfitQuantity::None),
-<a href=#67 id=67 data-nosnippet>67</a>        <span class="prelude-val">Some</span>(ParameterValue::Float(v)) =&gt; <span class="prelude-val">Ok</span>(ImfitQuantity::Numeric(<span class="kw-2">*</span>v)),
-<a href=#68 id=68 data-nosnippet>68</a>        <span class="prelude-val">Some</span>(ParameterValue::Integer(v)) =&gt; <span class="prelude-val">Ok</span>(ImfitQuantity::Numeric(<span class="kw-2">*</span>v <span class="kw">as </span>f64)),
-<a href=#69 id=69 data-nosnippet>69</a>        <span class="prelude-val">Some</span>(ParameterValue::Array(items)) <span class="kw">if </span>items.is_empty() =&gt; <span class="prelude-val">Ok</span>(ImfitQuantity::None),
-<a href=#70 id=70 data-nosnippet>70</a>        <span class="prelude-val">Some</span>(ParameterValue::EmptyArray { .. }) =&gt; <span class="prelude-val">Ok</span>(ImfitQuantity::None),
-<a href=#71 id=71 data-nosnippet>71</a>        <span class="prelude-val">Some</span>(ParameterValue::String(s)) <span class="kw">if </span>s.trim().is_empty() =&gt; <span class="prelude-val">Ok</span>(ImfitQuantity::None),
-<a href=#72 id=72 data-nosnippet>72</a>        <span class="prelude-val">Some</span>(<span class="kw">_</span>) =&gt; {
-<a href=#73 id=73 data-nosnippet>73</a>            <span class="kw">let </span>text = value_as_quantity_string(task, key)<span class="question-mark">?</span>;
-<a href=#74 id=74 data-nosnippet>74</a>            <span class="kw">if </span>text.trim().is_empty() {
-<a href=#75 id=75 data-nosnippet>75</a>                <span class="prelude-val">Ok</span>(ImfitQuantity::None)
-<a href=#76 id=76 data-nosnippet>76</a>            } <span class="kw">else if let </span><span class="prelude-val">Ok</span>(v) = text.trim().parse::&lt;f64&gt;() {
-<a href=#77 id=77 data-nosnippet>77</a>                <span class="prelude-val">Ok</span>(ImfitQuantity::Numeric(v))
-<a href=#78 id=78 data-nosnippet>78</a>            } <span class="kw">else </span>{
-<a href=#79 id=79 data-nosnippet>79</a>                <span class="kw">let </span>q = Quantity::read(text.trim())
-<a href=#80 id=80 data-nosnippet>80</a>                    .map_err(|e| TaskFailure::validation(e.to_string()).at(key))<span class="question-mark">?</span>;
-<a href=#81 id=81 data-nosnippet>81</a>                <span class="prelude-val">Ok</span>(ImfitQuantity::Quantity(q))
-<a href=#82 id=82 data-nosnippet>82</a>            }
-<a href=#83 id=83 data-nosnippet>83</a>        }
-<a href=#84 id=84 data-nosnippet>84</a>    }
-<a href=#85 id=85 data-nosnippet>85</a>}
+<a href=#11 id=11 data-nosnippet>11</a><span class="kw">use </span><span class="kw">super</span>::task_contract::ImageAnalysisTaskResult;
+<a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span><span class="kw">super</span>::task_parse::{
+<a href=#13 id=13 data-nosnippet>13</a>    float_list, image_outcome_success, optional_io_path, parse_chans_selection, parse_task_region,
+<a href=#14 id=14 data-nosnippet>14</a>    value_as_quantity_string,
+<a href=#15 id=15 data-nosnippet>15</a>};
+<a href=#16 id=16 data-nosnippet>16</a>
+<a href=#17 id=17 data-nosnippet>17</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>run(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;TaskSuccess, TaskFailure&gt; {
+<a href=#18 id=18 data-nosnippet>18</a>    <span class="kw">let </span>request = ImfitRequest {
+<a href=#19 id=19 data-nosnippet>19</a>        imagename: task.input_path(<span class="string">"imagename"</span>)<span class="question-mark">?</span>,
+<a href=#20 id=20 data-nosnippet>20</a>        box_selection: task.text(<span class="string">"box"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
+<a href=#21 id=21 data-nosnippet>21</a>        region: parse_task_region(task, <span class="string">"region"</span>)<span class="question-mark">?</span>,
+<a href=#22 id=22 data-nosnippet>22</a>        chans: parse_chans_selection(task, <span class="string">"chans"</span>)<span class="question-mark">?</span>,
+<a href=#23 id=23 data-nosnippet>23</a>        stokes: task.text(<span class="string">"stokes"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
+<a href=#24 id=24 data-nosnippet>24</a>        mask: task.text(<span class="string">"mask"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
+<a href=#25 id=25 data-nosnippet>25</a>        includepix: float_list(task, <span class="string">"includepix"</span>)<span class="question-mark">?</span>,
+<a href=#26 id=26 data-nosnippet>26</a>        excludepix: float_list(task, <span class="string">"excludepix"</span>)<span class="question-mark">?</span>,
+<a href=#27 id=27 data-nosnippet>27</a>        residual: optional_io_path(task, <span class="string">"residual"</span>)<span class="question-mark">?</span>,
+<a href=#28 id=28 data-nosnippet>28</a>        model: optional_io_path(task, <span class="string">"model"</span>)<span class="question-mark">?</span>,
+<a href=#29 id=29 data-nosnippet>29</a>        estimates: optional_io_path(task, <span class="string">"estimates"</span>)<span class="question-mark">?</span>,
+<a href=#30 id=30 data-nosnippet>30</a>        logfile: optional_io_path(task, <span class="string">"logfile"</span>)<span class="question-mark">?</span>,
+<a href=#31 id=31 data-nosnippet>31</a>        append: task.flag(<span class="string">"append"</span>)<span class="question-mark">?</span>,
+<a href=#32 id=32 data-nosnippet>32</a>        newestimates: optional_io_path(task, <span class="string">"newestimates"</span>)<span class="question-mark">?</span>,
+<a href=#33 id=33 data-nosnippet>33</a>        complist: optional_io_path(task, <span class="string">"complist"</span>)<span class="question-mark">?</span>,
+<a href=#34 id=34 data-nosnippet>34</a>        overwrite: task.flag(<span class="string">"overwrite"</span>)<span class="question-mark">?</span>,
+<a href=#35 id=35 data-nosnippet>35</a>        dooff: task.flag(<span class="string">"dooff"</span>)<span class="question-mark">?</span>,
+<a href=#36 id=36 data-nosnippet>36</a>        offset: task.number(<span class="string">"offset"</span>)<span class="question-mark">?</span>,
+<a href=#37 id=37 data-nosnippet>37</a>        fixoffset: task.flag(<span class="string">"fixoffset"</span>)<span class="question-mark">?</span>,
+<a href=#38 id=38 data-nosnippet>38</a>        stretch: task.flag(<span class="string">"stretch"</span>)<span class="question-mark">?</span>,
+<a href=#39 id=39 data-nosnippet>39</a>        rms: parse_imfit_quantity(task, <span class="string">"rms"</span>)<span class="question-mark">?</span>,
+<a href=#40 id=40 data-nosnippet>40</a>        noise_fwhm: parse_imfit_quantity(task, <span class="string">"noisefwhm"</span>)<span class="question-mark">?</span>,
+<a href=#41 id=41 data-nosnippet>41</a>        summary: optional_io_path(task, <span class="string">"summary"</span>)<span class="question-mark">?</span>,
+<a href=#42 id=42 data-nosnippet>42</a>    };
+<a href=#43 id=43 data-nosnippet>43</a>    <span class="kw">let </span>record = imfit(<span class="kw-2">&amp;</span>request).map_err(|e| TaskFailure::execution(e.to_string()))<span class="question-mark">?</span>;
+<a href=#44 id=44 data-nosnippet>44</a>    <span class="kw">let </span>converged = record.get(<span class="string">"converged"</span>).is_some();
+<a href=#45 id=45 data-nosnippet>45</a>    <span class="kw">let </span>value: CasaValue = casacore_value_to_casa(<span class="kw-2">&amp;</span>Value::Record(record))
+<a href=#46 id=46 data-nosnippet>46</a>        .map_err(|e| TaskFailure::execution(e.to_string()))<span class="question-mark">?</span>;
+<a href=#47 id=47 data-nosnippet>47</a>    image_outcome_success(
+<a href=#48 id=48 data-nosnippet>48</a>        value,
+<a href=#49 id=49 data-nosnippet>49</a>        ImageAnalysisTaskResult::Imfit,
+<a href=#50 id=50 data-nosnippet>50</a>        <span class="macro">serde_json::json!</span>({ <span class="string">"converged_present"</span>: converged }),
+<a href=#51 id=51 data-nosnippet>51</a>    )
+<a href=#52 id=52 data-nosnippet>52</a>}
+<a href=#53 id=53 data-nosnippet>53</a>
+<a href=#54 id=54 data-nosnippet>54</a><span class="kw">fn </span>parse_imfit_quantity(
+<a href=#55 id=55 data-nosnippet>55</a>    task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#56 id=56 data-nosnippet>56</a>    key: <span class="kw-2">&amp;</span>str,
+<a href=#57 id=57 data-nosnippet>57</a>) -&gt; <span class="prelude-ty">Result</span>&lt;ImfitQuantity, TaskFailure&gt; {
+<a href=#58 id=58 data-nosnippet>58</a>    <span class="kw">match </span>task.value(key) {
+<a href=#59 id=59 data-nosnippet>59</a>        <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(ImfitQuantity::None),
+<a href=#60 id=60 data-nosnippet>60</a>        <span class="prelude-val">Some</span>(ParameterValue::Float(v)) =&gt; <span class="prelude-val">Ok</span>(ImfitQuantity::Numeric(<span class="kw-2">*</span>v)),
+<a href=#61 id=61 data-nosnippet>61</a>        <span class="prelude-val">Some</span>(ParameterValue::Integer(v)) =&gt; <span class="prelude-val">Ok</span>(ImfitQuantity::Numeric(<span class="kw-2">*</span>v <span class="kw">as </span>f64)),
+<a href=#62 id=62 data-nosnippet>62</a>        <span class="prelude-val">Some</span>(ParameterValue::Array(items)) <span class="kw">if </span>items.is_empty() =&gt; <span class="prelude-val">Ok</span>(ImfitQuantity::None),
+<a href=#63 id=63 data-nosnippet>63</a>        <span class="prelude-val">Some</span>(ParameterValue::EmptyArray { .. }) =&gt; <span class="prelude-val">Ok</span>(ImfitQuantity::None),
+<a href=#64 id=64 data-nosnippet>64</a>        <span class="prelude-val">Some</span>(ParameterValue::String(s)) <span class="kw">if </span>s.trim().is_empty() =&gt; <span class="prelude-val">Ok</span>(ImfitQuantity::None),
+<a href=#65 id=65 data-nosnippet>65</a>        <span class="prelude-val">Some</span>(<span class="kw">_</span>) =&gt; {
+<a href=#66 id=66 data-nosnippet>66</a>            <span class="kw">let </span>text = value_as_quantity_string(task, key)<span class="question-mark">?</span>;
+<a href=#67 id=67 data-nosnippet>67</a>            <span class="kw">if </span>text.trim().is_empty() {
+<a href=#68 id=68 data-nosnippet>68</a>                <span class="prelude-val">Ok</span>(ImfitQuantity::None)
+<a href=#69 id=69 data-nosnippet>69</a>            } <span class="kw">else if let </span><span class="prelude-val">Ok</span>(v) = text.trim().parse::&lt;f64&gt;() {
+<a href=#70 id=70 data-nosnippet>70</a>                <span class="prelude-val">Ok</span>(ImfitQuantity::Numeric(v))
+<a href=#71 id=71 data-nosnippet>71</a>            } <span class="kw">else </span>{
+<a href=#72 id=72 data-nosnippet>72</a>                <span class="kw">let </span>q = Quantity::read(text.trim())
+<a href=#73 id=73 data-nosnippet>73</a>                    .map_err(|e| TaskFailure::validation(e.to_string()).at(key))<span class="question-mark">?</span>;
+<a href=#74 id=74 data-nosnippet>74</a>                <span class="prelude-val">Ok</span>(ImfitQuantity::Quantity(q))
+<a href=#75 id=75 data-nosnippet>75</a>            }
+<a href=#76 id=76 data-nosnippet>76</a>        }
+<a href=#77 id=77 data-nosnippet>77</a>    }
+<a href=#78 id=78 data-nosnippet>78</a>}
 </code></pre></div></section></main></body></html>

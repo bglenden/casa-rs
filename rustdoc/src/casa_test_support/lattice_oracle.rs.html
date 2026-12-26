@@ -6,53 +6,38 @@
 <a href=#6 id=6 data-nosnippet>6</a></span><span class="kw">use </span><span class="kw">crate</span>::lattice_oracle_impl::<span class="kw-2">*</span>;
 <a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span><span class="kw">crate</span>::oracle_runtime::{OracleError, oracle_operation};
 <a href=#8 id=8 data-nosnippet>8</a>
-<a href=#9 id=9 data-nosnippet>9</a><span class="macro">macro_rules!</span> lattice_operation {
-<a href=#10 id=10 data-nosnippet>10</a>    (<span class="macro-nonterminal">$operation</span>:expr, <span class="macro-nonterminal">$body</span>:block) =&gt; {{ <span class="macro">oracle_operation!</span>(<span class="macro-nonterminal">$operation</span>, <span class="macro-nonterminal">$body</span>) }};
-<a href=#11 id=11 data-nosnippet>11</a>}
-<a href=#12 id=12 data-nosnippet>12</a>
-<a href=#13 id=13 data-nosnippet>13</a><span class="doccomment">/// Stable Rust-facing domain facade.
-<a href=#14 id=14 data-nosnippet>14</a></span><span class="kw">pub struct </span>LatticeOracle;
-<a href=#15 id=15 data-nosnippet>15</a>
-<a href=#16 id=16 data-nosnippet>16</a><span class="attr">#[cfg_attr(not(has_casacore_cpp), allow(unused_variables))]
-<a href=#17 id=17 data-nosnippet>17</a></span><span class="kw">impl </span>LatticeOracle {
-<a href=#18 id=18 data-nosnippet>18</a>    <span class="attr">#[allow(clippy::too_many_arguments)]
-<a href=#19 id=19 data-nosnippet>19</a>    </span><span class="kw">pub fn </span>lattice_statistics_forced_io_bench(
-<a href=#20 id=20 data-nosnippet>20</a>        path: <span class="kw-2">&amp;</span>std::path::Path,
-<a href=#21 id=21 data-nosnippet>21</a>        shape: <span class="kw-2">&amp;</span>[i32],
-<a href=#22 id=22 data-nosnippet>22</a>        tile_shape: <span class="kw-2">&amp;</span>[i32],
-<a href=#23 id=23 data-nosnippet>23</a>        cache_tiles: u64,
-<a href=#24 id=24 data-nosnippet>24</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;CppLatticeStatisticsBenchResult, OracleError&gt; {
-<a href=#25 id=25 data-nosnippet>25</a>        <span class="macro">lattice_operation!</span>(<span class="string">"lattice.lattice_statistics_forced_io_bench"</span>, {
-<a href=#26 id=26 data-nosnippet>26</a>            cpp_lattice_statistics_forced_io_bench(path, shape, tile_shape, cache_tiles).map_err(
-<a href=#27 id=27 data-nosnippet>27</a>                |message| OracleError::CppFailure {
-<a href=#28 id=28 data-nosnippet>28</a>                    operation: <span class="string">"lattice.lattice_statistics_forced_io_bench"</span>,
-<a href=#29 id=29 data-nosnippet>29</a>                    message,
-<a href=#30 id=30 data-nosnippet>30</a>                },
-<a href=#31 id=31 data-nosnippet>31</a>            )
-<a href=#32 id=32 data-nosnippet>32</a>        })
-<a href=#33 id=33 data-nosnippet>33</a>    }
-<a href=#34 id=34 data-nosnippet>34</a>
-<a href=#35 id=35 data-nosnippet>35</a>    <span class="attr">#[allow(clippy::too_many_arguments)]
-<a href=#36 id=36 data-nosnippet>36</a>    </span><span class="kw">pub fn </span>lattice_statistics_forced_io_repeated_basic(
-<a href=#37 id=37 data-nosnippet>37</a>        path: <span class="kw-2">&amp;</span>std::path::Path,
-<a href=#38 id=38 data-nosnippet>38</a>        shape: <span class="kw-2">&amp;</span>[i32],
-<a href=#39 id=39 data-nosnippet>39</a>        tile_shape: <span class="kw-2">&amp;</span>[i32],
-<a href=#40 id=40 data-nosnippet>40</a>        cache_tiles: u64,
-<a href=#41 id=41 data-nosnippet>41</a>        iterations: u32,
-<a href=#42 id=42 data-nosnippet>42</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(u64, f64), OracleError&gt; {
-<a href=#43 id=43 data-nosnippet>43</a>        <span class="macro">lattice_operation!</span>(<span class="string">"lattice.lattice_statistics_forced_io_repeated_basic"</span>, {
-<a href=#44 id=44 data-nosnippet>44</a>            cpp_lattice_statistics_forced_io_repeated_basic(
-<a href=#45 id=45 data-nosnippet>45</a>                path,
-<a href=#46 id=46 data-nosnippet>46</a>                shape,
-<a href=#47 id=47 data-nosnippet>47</a>                tile_shape,
-<a href=#48 id=48 data-nosnippet>48</a>                cache_tiles,
-<a href=#49 id=49 data-nosnippet>49</a>                iterations,
-<a href=#50 id=50 data-nosnippet>50</a>            )
-<a href=#51 id=51 data-nosnippet>51</a>            .map_err(|message| OracleError::CppFailure {
-<a href=#52 id=52 data-nosnippet>52</a>                operation: <span class="string">"lattice.lattice_statistics_forced_io_repeated_basic"</span>,
-<a href=#53 id=53 data-nosnippet>53</a>                message,
-<a href=#54 id=54 data-nosnippet>54</a>            })
-<a href=#55 id=55 data-nosnippet>55</a>        })
-<a href=#56 id=56 data-nosnippet>56</a>    }
-<a href=#57 id=57 data-nosnippet>57</a>}
+<a href=#9 id=9 data-nosnippet>9</a><span class="doccomment">/// Stable Rust-facing domain facade.
+<a href=#10 id=10 data-nosnippet>10</a></span><span class="kw">pub struct </span>LatticeOracle;
+<a href=#11 id=11 data-nosnippet>11</a>
+<a href=#12 id=12 data-nosnippet>12</a><span class="attr">#[cfg_attr(not(has_casacore_cpp), allow(unused_variables))]
+<a href=#13 id=13 data-nosnippet>13</a></span><span class="kw">impl </span>LatticeOracle {
+<a href=#14 id=14 data-nosnippet>14</a>    <span class="kw">pub fn </span>lattice_statistics_forced_io_bench(
+<a href=#15 id=15 data-nosnippet>15</a>        path: <span class="kw-2">&amp;</span>std::path::Path,
+<a href=#16 id=16 data-nosnippet>16</a>        shape: <span class="kw-2">&amp;</span>[i32],
+<a href=#17 id=17 data-nosnippet>17</a>        tile_shape: <span class="kw-2">&amp;</span>[i32],
+<a href=#18 id=18 data-nosnippet>18</a>        cache_tiles: u64,
+<a href=#19 id=19 data-nosnippet>19</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;CppLatticeStatisticsBenchResult, OracleError&gt; {
+<a href=#20 id=20 data-nosnippet>20</a>        <span class="macro">oracle_operation!</span>(<span class="string">"lattice.lattice_statistics_forced_io_bench"</span>, cpp {
+<a href=#21 id=21 data-nosnippet>21</a>            cpp_lattice_statistics_forced_io_bench(path, shape, tile_shape, cache_tiles)
+<a href=#22 id=22 data-nosnippet>22</a>        })
+<a href=#23 id=23 data-nosnippet>23</a>    }
+<a href=#24 id=24 data-nosnippet>24</a>
+<a href=#25 id=25 data-nosnippet>25</a>    <span class="kw">pub fn </span>lattice_statistics_forced_io_repeated_basic(
+<a href=#26 id=26 data-nosnippet>26</a>        path: <span class="kw-2">&amp;</span>std::path::Path,
+<a href=#27 id=27 data-nosnippet>27</a>        shape: <span class="kw-2">&amp;</span>[i32],
+<a href=#28 id=28 data-nosnippet>28</a>        tile_shape: <span class="kw-2">&amp;</span>[i32],
+<a href=#29 id=29 data-nosnippet>29</a>        cache_tiles: u64,
+<a href=#30 id=30 data-nosnippet>30</a>        iterations: u32,
+<a href=#31 id=31 data-nosnippet>31</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(u64, f64), OracleError&gt; {
+<a href=#32 id=32 data-nosnippet>32</a>        <span class="macro">oracle_operation!</span>(<span class="string">"lattice.lattice_statistics_forced_io_repeated_basic"</span>, cpp {
+<a href=#33 id=33 data-nosnippet>33</a>            cpp_lattice_statistics_forced_io_repeated_basic(
+<a href=#34 id=34 data-nosnippet>34</a>                path,
+<a href=#35 id=35 data-nosnippet>35</a>                shape,
+<a href=#36 id=36 data-nosnippet>36</a>                tile_shape,
+<a href=#37 id=37 data-nosnippet>37</a>                cache_tiles,
+<a href=#38 id=38 data-nosnippet>38</a>                iterations,
+<a href=#39 id=39 data-nosnippet>39</a>            )
+<a href=#40 id=40 data-nosnippet>40</a>        })
+<a href=#41 id=41 data-nosnippet>41</a>    }
+<a href=#42 id=42 data-nosnippet>42</a>}
 </code></pre></div></section></main></body></html>

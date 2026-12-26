@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["fixplanets_front_end"]};

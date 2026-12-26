@@ -1298,11 +1298,75 @@ axes. The high amplitude pair near 1,100 km/s and the line shape agree
 visually. On this baseline CASA's velocity TXT export stalled after the
 header, including with <code>verbose=False</code>. Its channel export with the same
 averaging completed. Comparing those amplitudes in order with the
-native velocity TXT gives 1,472 points and normalized RMS 3.13e-7.
-This checks amplitudes only. The full velocity export was stopped
-after native memory exceeded 12 GB. A full replay needs bounded
-aggregation by integration, baseline, channel bin and correlation and a
-check of the LSRK coordinates across all three windows.</p>
+native velocity TXT gives 1,472 points and normalized RMS 3.13e-7.</p>
+<p>For the full three-window replay on <code>M100_combine_CO.ms</code> (<code>spw=""</code>,
+<code>avgchannel="5"</code>, <code>avgtime="1e8"</code>, <code>avgscan=True</code>, <code>coloraxis="spw"</code>,
+<code>transform=True</code>, <code>freqframe="LSRK"</code>, <code>restfreq="115.271201800GHz"</code>),
+scan-spanning transformed spectral averages now use observation- and
+array-scoped time groups (<code>AveragingTvi2</code> followed by <code>ChannelAverageTVI</code>)
+with compact <code>TimeSumSoa32</code> (<code>12.125 B/cell</code>) accumulators, wave-budgeted
+batch execution (<code>clamp(host_ram / 16, 64 MiB, 256 MiB)</code>), constant
+active-buffer time tracking, and bounded streamed text export:</p>
+<ul>
+<li><strong>Full 3-window PNG</strong> (<code>750 × 566</code>): <code>20.09 s</code>, <code>1.50 GiB</code> peak RSS
+  (<code>1.13 GiB</code> memory footprint, including Matplotlib rendering all 19.15M
+  points), compared with <code>55.56 s</code> for CASA 6.7.6.14 (<code>751 × 567</code>).</li>
+<li><strong>Full 3-window verbose TXT</strong> (<code>1.69 GB</code> on disk): <code>15.71 s</code>, <code>824 MiB</code>
+  peak RSS (<code>805 MiB</code> footprint), replacing the previous &gt;12 GiB memory
+  failure. Compact TXT (<code>verbose=False</code>, <code>323 MB</code>): <code>11.17 s</code>, <code>822 MiB</code>
+  peak RSS (<code>0</code> coordinate mismatches against verbose TXT).</li>
+<li><strong>Point-by-point CASA 6.7.6.14 parity across all 19,152,468 points</strong>:
+  because <code>casaplotms 2.9.1</code> stalls on <code>transform=True</code> TXT exports, CASA
+  exported untransformed frequency TXT per window/observation and
+  <code>casatools.measures</code> converted each buffer's TOPO channel frequencies to
+  LSRK at CASA's exported buffer epoch. Every point matched in exact
+  PlotMS order with <code>0</code> key mismatches, <code>0</code> scan mismatches, and
+  <code>0.000 s</code> timestamp difference:</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Window</th>
+<th>Observations</th>
+<th style="text-align: right;">Matched points</th>
+<th>LSRK velocity range (km/s)</th>
+<th>LSRK freq max diff</th>
+<th>LSRK velocity NRMS (max diff)</th>
+<th>Amplitude NRMS (max diff)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SPW 0 (12 m)</td>
+<td><code>0, 1, 2</code></td>
+<td style="text-align: right;">14,184,192</td>
+<td><code>[-767.68, 3912.38]</code></td>
+<td><code>0.875 Hz</code></td>
+<td><code>1.102e-6</code> (<code>0.00500 km/s</code>)</td>
+<td><code>2.893e-7</code> (<code>1.000e-5 Jy</code>)</td>
+</tr>
+<tr>
+<td>SPW 1 (7 m)</td>
+<td><code>3, 4, 7, 8</code></td>
+<td style="text-align: right;">3,699,780</td>
+<td><code>[-914.79, 3966.26]</code></td>
+<td><code>0.875 Hz</code></td>
+<td><code>1.089e-6</code> (<code>0.00500 km/s</code>)</td>
+<td><code>3.743e-7</code> (<code>1.000e-5 Jy</code>)</td>
+</tr>
+<tr>
+<td>SPW 2 (7 m)</td>
+<td><code>5, 6</code></td>
+<td style="text-align: right;">1,268,496</td>
+<td><code>[-857.94, 3999.60]</code></td>
+<td><code>0.875 Hz</code></td>
+<td><code>1.080e-6</code> (<code>0.00500 km/s</code>)</td>
+<td><code>3.795e-7</code> (<code>1.000e-5 Jy</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>All remaining differences are at the text-export formatting floor
+(9-decimal GHz frequency and 6-significant-digit velocity/amplitude).</p>
 <table>
 <thead>
 <tr>

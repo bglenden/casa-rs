@@ -9672,6 +9672,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#synthesisimagertuneselectdata-estimatememory-and-setdatafreqbeg-defects-2791" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        synthesisimager.tuneselectdata, estimatememory, and setdata(freqbeg) defects (#2791)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#releasing-a-synthesisimager-store-handle-aborts-casa-2751-2753" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -10029,6 +10040,72 @@
     <span class="md-ellipsis">
       
         MultiTermMatrixCleaner double-subtracts earlier step models when cycleniter &gt;= 5000 (#171)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#plotms-failed-multi-plot-addition-poisons-the-active-session" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PlotMS failed multi-plot addition poisons the active session
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#siimagestoremultiterm-corrupts-zero-weight-models-with-nan-and-drops-useweightimage-on-facets-2794" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        SIImageStoreMultiTerm corrupts zero-weight models with NaN and drops useweightimage on facets (#2794)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#synthesisnormalizer-rejects-5d-gridwt-when-4d-psf-or-residual-exist-and-creates-stray-psfsumwt-when-gathering-density-alone-2794" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        SynthesisNormalizer rejects 5D .gridwt when 4D .psf or .residual exist and creates stray .psf/.sumwt when gathering density alone (#2794)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#synthesisimagermakeimage-silently-falls-back-to-observed-on-invalid-type-2792" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        synthesisimager.makeimage silently falls back to observed on invalid type (#2792)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#synthesisimagermakeimage-fails-with-userlocking-error-and-aborts-on-multi-channel-single-dish-cubes-2792" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        synthesisimager.makeimage fails with UserLocking error and aborts on multi-channel single-dish cubes (#2792)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#synthesisimager-cf-cache-reload-crash-empty-list-and-unvalidated-blank-stubs-2793" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        synthesisimager CF-cache reload crash, empty-list and unvalidated blank stubs (#2793)
       
     </span>
   </a>
@@ -13279,6 +13356,14 @@ are all image expressions over <code>&lt;project&gt;/&lt;project&gt;.&lt;configu
 project whose path contains "pa" gets a fidelity labelled deg, and
 difference and fidelity images whose Stokes plane is a position angle. casa-rs
 computes those images directly and keeps the Stokes axis.</p>
+<p>The same case-sensitive search misses an uppercase <code>PA("u.im","q.im")</code>.
+With U = 4, Q = 3 and <code>imagemd="md.im"</code> supplying K and Stokes I, CASA
+6.7.6.14 computes 26.565052 degrees but retains the copied K and I.
+Lowercase <code>pa</code> yields the same pixels with deg and <code>Pangle</code>. The Rust
+calculator recognizes function names case-insensitively and uses deg and
+<code>Pangle</code> for both spellings. Both preserve the copied miscellaneous fields.
+See <code>test_imagecalc_applies_position_angle_metadata_after_copy</code> for the
+temporary and on-disk cases.</p>
 <h2 id="simulated-measurementsets-name-a-processor-that-does-not-exist">Simulated MeasurementSets name a processor that does not exist<a class="headerlink" href="#simulated-measurementsets-name-a-processor-that-does-not-exist" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Observed in CASA 6.7.6-14's public <code>sim_multi_arrays_and_TP</code> m51c 12 m
@@ -21412,9 +21497,39 @@ not indicate a failure in deconvolution.</p>
 <p>The record form <code>defineimage</code> calls the boolean overload directly
 via <code>fromRecord</code>. With either selection API, a one-plane standard MFS
 grid and natural weights, CASA writes a PSF with peak 200928.15625
-and a weight sum of 200928. casa-rs uses <code>selectdata</code> and <code>defineimage</code>
-for this profile (PSF peak 200928.140625, weight sum 200928). It raises
-<code>NotImplementedError</code> with #2751 for <code>setdata</code> and <code>setimage</code>.</p>
+and a weight sum of 200928. On macOS ARM64 (CASA 6.7.6.14 <code>CASA.app</code>),
+the same <code>setimage</code> call traps with <code>SIGTRAP</code> (<code>rc = -5</code>) at the
+missing return. <code>casa-rs</code> routes both <code>setdata</code>/<code>selectdata</code> and
+<code>setimage</code>/<code>defineimage</code> through the shared validation and
+coordinate-compilation pipeline, succeeding on valid inputs and raising
+<code>RuntimeError</code> safely on invalid inputs without leaving partial products
+(#2751, #2791).</p>
+<h2 id="synthesisimagertuneselectdata-estimatememory-and-setdatafreqbeg-defects-2791"><code>synthesisimager.tuneselectdata</code>, <code>estimatememory</code>, and <code>setdata(freqbeg)</code> defects (#2791)<a class="headerlink" href="#synthesisimagertuneselectdata-estimatememory-and-setdatafreqbeg-defects-2791" title="Permanent link">&para;</a></h2>
+<p>With CASA 6.7.6.14 (<code>CASA.app</code> ARM64 Python 3.12):</p>
+<ul>
+<li>Calling <code>synthesisimager().tuneselectdata()</code> before <code>selectdata</code>/<code>setdata</code>
+  terminates with <code>SIGSEGV</code> (<code>rc = -11</code>): the constructor creates a
+  <code>SynthesisImagerVi2</code> whose <code>vi_p</code> is null, bypassing <code>if (!itsImager)</code> in
+  <code>synthesisimager_cmpt.cc</code> and immediately dereferencing
+  <code>vi_p-&gt;originChunks()</code> in <code>SynthesisImagerVi2::tuneSelectData</code>.</li>
+<li>Calling <code>si = synthesisimager(); si.done(); si.estimatememory()</code> terminates
+  with <code>SIGSEGV</code> (<code>rc = -11</code>): <code>done()</code> nulls <code>itsLog</code> and <code>itsImager</code>, and
+  <code>estimatememory()</code> dereferences <code>*itsLog</code> before checking <code>if (!itsImager)</code>.</li>
+<li>Calling <code>si.setdata(..., freqbeg="1412.8MHz", freqend="1413.2MHz", freqframe="LSRK")</code>
+  followed by <code>defineimage</code> leaves <code>channelSelections_p</code> empty because
+  <code>SynthesisImagerVi2::selectData</code> skips <code>andChanSelection</code> whenever
+  <code>selpars.freqbeg</code> is non-empty; <code>buildCoordinateSystem</code> then emits a corrupt
+  spectral coordinate (<code>crval = 4.99999999999995e13</code>, <code>cdelt = -1.00000000000001e14</code>).</li>
+<li><code>si.estimatememory()</code> ignores <code>usedoubleprec</code> before gridding (charging
+  8 bytes/pixel for both FT and IFT), ignores weighting density grids
+  completely, adds a fixed <code>2000</code> KiB placeholder per <code>SIImageStore</code>, and
+  clamps uninitialized <code>facets</code> / <code>chanchunks</code> sub-mapper shapes to <code>1</code>
+  kilopixel (<code>4 * 2022 = 8088</code> KiB for both 2x2 facets and 4 channel chunks).</li>
+</ul>
+<p><code>casa-rs</code> raises <code>RuntimeError</code> cleanly on invalid call order, resolves
+<code>freqbeg</code>/<code>freqend</code>/<code>freqframe</code> channel intersections during selection, and
+computes <code>estimatememory()</code> in KiB directly from the compiled native imaging
+plan (#2791).</p>
 <h2 id="releasing-a-synthesisimager-store-handle-aborts-casa-2751-2753">Releasing a synthesisimager store handle aborts CASA (#2751, #2753)<a class="headerlink" href="#releasing-a-synthesisimager-store-handle-aborts-casa-2751-2753" title="Permanent link">&para;</a></h2>
 <p>With CASA 6.7.6.14 on macOS, select field 0 and channels 3–6 of
 <code>unittest/vishead/ngc5921.ms</code>, define a 32 × 32 Stokes I continuum
@@ -21584,12 +21699,20 @@ For these tables the native comparison uses each original input as the
 reference, with antenna and spectral-window IDs translated to output rows.
 The output retains the original negative wildcard ID for weather records.
 An ID with no valid mapping must prevent publication.</p>
-<p>Raw ASDM tables require separate handling. Each W49A input contains
-16 ASDM_RECEIVER rows. CASA retains only B's 16. The MSv2 writer keeps
-all four tables intact because equal ASDM tags can identify different
-entities in separate observations. The <a href="../tutorial-parity/w49a/#raw-asdm-tables">W49A replay</a>
-describes how to locate each copy. A unified tag and reference mapping
-is tracked in <a href="https://github.com/bglenden/casa-rs/issues/2765">#2765</a>.</p>
+<p>Raw ASDM tables require relational merging. Each W49A input contains
+16 <code>ASDM_RECEIVER</code> rows (and an empty <code>ASDM_CALATMOSPHERE</code> table). CASA
+<code>concat</code> (<code>MSConcat</code>) copies only the first input's <code>ASDM_*</code> subtables and
+discards donor <code>ASDM_*</code> rows (retaining only B's 16 <code>ASDM_RECEIVER</code> rows).
+<code>casa-rs</code> merges all supported <code>ASDM_*</code> subtables into a single consistent
+set of conventional <code>ASDM_*</code> tables, remapping colliding local tags and
+integer IDs across scalar and array references, deduplicating genuinely
+shared entities, and recording row-level provenance in
+<code>CASA_RS_ASDM_PROVENANCE</code> (version 2) and <code>CASA_RS_ASDM_PROVENANCE_ROWS</code>
+(<a href="https://github.com/bglenden/casa-rs/issues/2765">#2765</a>,
+<a href="../measurement-set/asdm-merge/">Relational ASDM metadata merging</a>). On
+W49A, all 64 <code>ASDM_RECEIVER</code> rows survive with distinct remapped
+<code>receiverId</code> (<code>0..3</code>) and unbacked <code>spectralWindowId</code>
+(<code>SpectralWindow_0..63</code>) values.</p>
 <h3 id="donor-loss-in-the-upstream-concat-fixtures-2782">Donor loss in the upstream concat fixtures (#2782)<a class="headerlink" href="#donor-loss-in-the-upstream-concat-fixtures-2782" title="Permanent link">&para;</a></h3>
 <p>The same missing merge occurs in the <a href="https://github.com/bglenden/casa-rs/blob/main/resources/casa-compat/upstream-ms-tests/6.7.6.14/test_task_concat.py">CASA 6.7.6.14 concat
 tests</a>.
@@ -21632,9 +21755,10 @@ combines <code>X1127a.smaller.ms</code> and <code>Xd21.smaller.ms</code> with di
 <p>The <a href="https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/test_concat_outputs.py">independent comparison</a>
 uses the inputs as the row-count reference for these tables. Both readers
 agree on all 6,895,680 visibility samples and their flags across the two
-outputs. The native output for case 18 also keeps all 24 raw ASDM tables
-in three separate namespaces. Neither case requires discarding donor
-metadata to reproduce CASA's visibility data.</p>
+outputs. On case 18, CASA keeps only the first input's 8 raw ASDM tables,
+whereas <code>casa-rs</code> merges all three inputs' ASDM tables into a single
+consistent conventional set with v2 row-level provenance (#2765). Neither
+case requires discarding donor metadata to reproduce CASA's visibility data.</p>
 <h2 id="r11-numerical-differences-accepted-for-two-imaging-fixtures">R1.1 numerical differences accepted for two imaging fixtures<a class="headerlink" href="#r11-numerical-differences-accepted-for-two-imaging-fixtures" title="Permanent link">&para;</a></h2>
 <p>These are rounding and selection effects. Neither establishes a CASA defect.</p>
 <ul>
@@ -21955,6 +22079,26 @@ replay (<code>imsize=480</code>, <code>cell='3.4arcsec'</code>, <code>weighting=
   Hessian (<code>3C75_initial.model.tt0</code> NRMS <code>9.34e-3</code>, while restored <code>image.tt0</code>
   agrees to <code>2.00e-4</code>).</li>
 </ul>
+<p>The same mechanism accounts for the <code>-5.6304e-5</code> combined <code>sumwt</code> difference
+on the reweighted, CASA-concatenated <code>ABCD-W49A.ms</code> (<code>3,165,318</code> rows,
+<code>4 × 64</code> TOPO channels converted to LSRK, post-<code>statwt</code> median weights <code>102.5</code>
+for B, <code>217.9</code> for A, <code>34.2</code> for D, and <code>31.6</code> for C; see
+<a href="../tutorial-parity/w49a/#causal-decomposition-of-the-combined-image-difference-2770">W49A combined-image causal analysis</a>):</p>
+<ul>
+<li>Central density cells <code>(639, 639)</code> and <code>(640, 640)</code> receive <code>4,336,741</code> and
+  <code>4,336,165</code> visibility hits (including conjugates) and cross <code>2^28 = 268,435,456</code>
+  where the IEEE-754 <code>f32</code> ULP reaches <code>32.0</code>, comparable to D- and C-array
+  sample weights. CASA's <code>f32</code> <code>a_gwt_p</code> drifts by <code>+222,336</code> at <code>(639, 639)</code>
+  (<code>268,727,136</code> vs exact <code>f64</code> <code>268,504,800</code>, <code>3.114e-4</code> NRMS across <code>51,361</code>
+  nonzero cells), shifting <code>sum(gridwt^2)</code> by <code>+1.3653e-4</code>, Briggs <code>f2</code> by
+  <code>-1.3652e-4</code> (<code>8.973104e-7</code> vs <code>8.974329e-7</code>), and combined <code>sumwt</code> by
+  <code>+5.6304e-5</code> (<code>1.44404828e10</code> vs <code>1.44396698e10</code>).</li>
+<li>Loading CASA's dumped <code>.gridwt</code> into <code>casa-rs</code> via
+  <code>synthesisimager.setweightdensity</code> eliminates the <code>sumwt</code> difference
+  bit-for-bit (<code>0.0</code> relative error) and drops dirty PSF and residual NRMS to
+  <code>2.670e-6</code> and <code>2.628e-6</code> (matching the <code>weighting='natural'</code> control at
+  <code>sumwt</code> error <code>0.0</code>, PSF <code>2.864e-6</code>, residual <code>2.180e-6</code>).</li>
+</ul>
 <p><code>casa-rs</code> (<code>casa-imaging-operator::weighting::DensityGrid</code>) accumulates the
 Briggs density grid in double precision (<code>f64</code>) so density sums and derived
 Briggs weights are exact and deterministic across parallel chunk orderings
@@ -22227,6 +22371,157 @@ Cycles 5–6 and <code>3C129_clean_sc0</code> Cycles 4–6).</p>
 refresh <code>residual[t] -= sum_q (PSF_{t+q} ⊛ step_delta_q)</code> after each step and
 evaluates <code>max(|residual[0] * mask|)</code>, carrying each step's exact residual into
 the next without double-subtracting earlier steps.</p>
+<h2 id="plotms-failed-multi-plot-addition-poisons-the-active-session">PlotMS failed multi-plot addition poisons the active session<a class="headerlink" href="#plotms-failed-multi-plot-addition-poisons-the-active-session" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Status: CASA 6.7.6.14 (<code>casaplotms</code> 2.9.1) leaves a broken plot slot in the
+  daemon after a failed <code>clearplots=False</code> call, causing subsequent valid
+  <code>plotindex=1, clearplots=False</code> calls to fail until <code>clearplots=True</code>;
+  <code>casa-rs</code> stages and validates updates transactionally so prior slots stay
+  intact (#2768).</li>
+<li>Affected code: <code>casaplotms/private/task_plotms.py</code> and the <code>casaplotms</code> C++
+  gRPC server (<code>PlotMSApp::save</code>).</li>
+</ul>
+<p>In CASA 6.7.6.14 (<code>casaplotms</code> 2.9.1), after a valid <code>plotindex=0, clearplots=True</code>
+call (<code>pm.getNumPlots() == 1</code>), issuing a second call with an invalid MS selection
+such as <code>spw="999", clearplots=False, plotindex=1</code> mutates the server-side plot
+table before <code>pm.update()</code> / <code>pm.save()</code> validates the selection. The call raises
+<code>grpc._channel._InactiveRpcError: INVALID_ARGUMENT: plot parameters failed</code>, yet
+leaves <code>pm.getNumPlots() == 2</code> with an invalid slot 1. A subsequent valid call
+with <code>spw="0:1", clearplots=False, plotindex=1</code> then also fails with
+<code>INVALID_ARGUMENT: plot parameters failed</code> instead of succeeding over the intact
+<code>plotindex=0</code> layer.</p>
+<p><code>casa-rs</code> validates and builds the incoming slot and composes the overlay before
+committing the update to <code>PlotOverlaySession</code> / <code>PlotMsSession</code>. Any validation,
+selection, axis-compatibility, or output-writability failure leaves prior slots
+unmodified so subsequent <code>clearplots=False</code> calls recover cleanly without
+requiring a full <code>clearplots=True</code> reset.</p>
+<h2 id="siimagestoremultiterm-corrupts-zero-weight-models-with-nan-and-drops-useweightimage-on-facets-2794"><code>SIImageStoreMultiTerm</code> corrupts zero-weight models with NaN and drops <code>useweightimage</code> on facets (#2794)<a class="headerlink" href="#siimagestoremultiterm-corrupts-zero-weight-models-with-nan-and-drops-useweightimage-on-facets-2794" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Status: CASA 6.7.6.14 bugs; <code>casa-rs</code> guards zero-weight planes and preserves <code>useweightimage</code> on faceted multi-term stores</li>
+<li>Affected code:</li>
+<li><code>casatools/src/code/synthesis/ImagerObjects/SIImageStoreMultiTerm.cc</code>
+    (<code>getSubImageStore</code>, lines 350–435 &amp; 1359–1366; <code>divideResidualByWeight</code>,
+    lines 892–953; <code>divideModelByWeight</code>, lines 955–998;
+    <code>multiplyModelByWeight</code>, lines 1001–1045)</li>
+<li><code>casatools/src/code/synthesis/ImagerObjects/SIImageStore.cc</code>
+    (<code>accessImage</code>, line 1154)</li>
+</ul>
+<p>Two independent multi-term normalization defects reproduce on 16 × 16 <code>mtmfs</code>
+(<code>nterms = 2</code>, <code>useweightimage = true</code>) fixtures with CASA 6.7.6.14:</p>
+<ul>
+<li><strong>Zero weight divides by zero (<code>NaN</code>/<code>Inf</code>):</strong> Unlike single-term
+  <code>SIImageStore::divideModelByWeight</code>, <code>multiplyModelByWeight</code>, and
+  <code>divideResidualByWeight</code>, <code>SIImageStoreMultiTerm</code> does not check
+  <code>if (itsPBScaleFactor &lt;= 0)</code> after <code>itsPBScaleFactor = getPbMax()</code>. With
+  <code>.weight.tt0</code> identically zero (<code>itsPBScaleFactor == 0</code>), <code>dividemodelbyweight</code>
+  evaluates <code>sqrt(abs(weight(0))) / 0.0</code> (<code>NaN</code>), turning all <code>.model.tt0</code> and
+  <code>.model.tt1</code> pixels into <code>NaN</code>; <code>divideresidualbyweight</code> with
+  <code>normtype = "pbsquare"</code> divides by <code>0.0</code>. <code>casa-rs</code> skips weighted model and
+  residual scaling when the facet/plane <code>pbmax &lt;= 0</code> (matching single-term
+  <code>SIImageStore</code>) and keeps every pixel finite.</li>
+<li><strong>Faceted multi-term drops <code>useweightimage</code>:</strong> <code>SIImageStore::getSubImageStore</code>
+  forwards <code>itsUseWeight</code> to each facet sub-store, whereas
+  <code>SIImageStoreMultiTerm::getSubImageStore</code> omits <code>itsUseWeight</code>, leaving the
+  facet sub-store at the default <code>itsUseWeight = false</code>. On first access to
+  <code>sumwt()</code>, <code>SIImageStore::accessImage</code> line 1154 calls
+  <code>setUseWeightImage(*parentptr, itsUseWeight)</code>, overwriting <code>useweightimage</code>
+  on <code>.sumwt.tt0</code> on disk with <code>false</code> and skipping weight normalization in both
+  <code>divideresidualbyweight</code> and <code>dividemodelbyweight</code> (on a 16 × 16 <code>facets = 2</code>
+  store with <code>weight.tt0 = 9.0</code>, <code>sumwt.tt0 = [[2, 4], [8, 16]]</code>, and
+  <code>residual.tt0 = 32.0</code>, CASA writes <code>[16, 4, 8, 2]</code> instead of dividing by the
+  weight image, and leaves <code>.model.tt0</code> unchanged). <code>casa-rs</code> reads
+  <code>useweightimage</code> from <code>.sumwt.tt0</code> without overwriting it and applies
+  per-facet weight normalization consistently.</li>
+</ul>
+<h2 id="synthesisnormalizer-rejects-5d-gridwt-when-4d-psf-or-residual-exist-and-creates-stray-psfsumwt-when-gathering-density-alone-2794"><code>SynthesisNormalizer</code> rejects 5D <code>.gridwt</code> when 4D <code>.psf</code> or <code>.residual</code> exist and creates stray <code>.psf</code>/<code>.sumwt</code> when gathering density alone (#2794)<a class="headerlink" href="#synthesisnormalizer-rejects-5d-gridwt-when-4d-psf-or-residual-exist-and-creates-stray-psfsumwt-when-gathering-density-alone-2794" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Status: CASA 6.7.6.14 bug; <code>casa-rs</code> opens <code>.gridwt</code> directly for density gather and scatter</li>
+<li>Affected code:</li>
+<li><code>casatools/src/code/synthesis/ImagerObjects/SynthesisNormalizer.cc</code>
+    (<code>setupImagesOnDisk</code>, lines 562–735)</li>
+<li><code>casatools/src/code/synthesis/ImagerObjects/SIImageStore.cc</code>
+    (<code>openImage</code>, lines 597–602)</li>
+</ul>
+<p>On <code>unittest/vishead/ngc5921.ms</code> (<code>field = "0,1"</code>, <code>spw = "0:3~6"</code>,
+<code>imsize = [16, 16]</code>, <code>multifield = True</code>, <code>type = "briggs"</code>),
+<code>synthesisimager.getweightdensity()</code> writes a 5D <code>.gridwt</code> of shape
+<code>[16, 16, 1, 1, 2]</code>. If <code>makepsf()</code> has already written a 4D <code>[16, 16, 1, 1]</code>
+<code>.psf</code>, <code>synthesisnormalizer.gatherweightdensity()</code> fails in <code>SIImageStore::openImage</code>
+with <code>There is a shape mismatch between existing images ([16, 16, 1, 1, 2]) and current parameters ([16, 16, 1, 1])</code>
+(CASA's <code>imager_parallel_continuum.py</code> works around this by deleting <code>.psf</code>,
+<code>.residual</code>, and <code>.pb</code> before gathering density). Conversely, when only
+partition <code>.gridwt</code> directories exist and the full store is absent,
+<code>setupImagesOnDisk()</code> calls <code>itsImages-&gt;psf()</code> and <code>itsPartImages[0]-&gt;sumwt()</code>,
+leaving stray empty <code>full.psf</code> and <code>part0.sumwt</code> directories on disk alongside
+<code>full.gridwt</code>. <code>casa-rs</code> validates and gathers/scatters <code>.gridwt</code> directly
+without requiring or creating unrelated <code>.psf</code>/<code>.sumwt</code> products.</p>
+<h2 id="synthesisimagermakeimage-silently-falls-back-to-observed-on-invalid-type-2792"><code>synthesisimager.makeimage</code> silently falls back to <code>observed</code> on invalid <code>type</code> (#2792)<a class="headerlink" href="#synthesisimagermakeimage-silently-falls-back-to-observed-on-invalid-type-2792" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Status: CASA 6.7.6.14 bug; <code>casa-rs</code> rejects unknown <code>type</code> values with a <code>RuntimeError</code></li>
+<li>Affected code:</li>
+<li><code>casatools/src/code/synthesis/ImagerObjects/SynthesisImagerVi2.cc</code>
+    (<code>SynthesisImagerVi2::makeImage</code>, lines 2085–2145)</li>
+</ul>
+<p>With CASA 6.7.6.14 on <code>unittest/vishead/ngc5921.ms</code> (<code>field="0"</code>, <code>spw="0:3~6"</code>,
+<code>imsize=[32, 32]</code>, <code>cell=["10arcsec", "10arcsec"]</code>, <code>stokes="I"</code>, <code>specmode="mfs"</code> or
+<code>"cube"</code>), calling <code>si.makeimage(type="bogus_type", image=out)</code> or
+<code>si.makeimage(type="pb", image=out)</code> returns <code>True</code> and writes an image bit-identical to
+<code>type="observed"</code> (continuum natural <code>norm=8.0573e-01</code>, <code>max=9.1532e-02</code>; 4-channel
+Briggs cube <code>norm=2.5964e+00</code>, <code>max=1.6400e-01</code>) with no error or warning.</p>
+<p>In <code>SynthesisImagerVi2::makeImage</code>, <code>seType</code> is initialized to
+<code>refim::FTMachine::OBSERVED</code> and checked against an <code>if / else if</code> chain for
+<code>"observed"</code>, <code>"model"</code>, <code>"corrected"</code>, <code>"psf"</code>, <code>"residual"</code>, <code>"singledish-observed"</code>,
+<code>"singledish"</code>, <code>"coverage"</code>, <code>"holography"</code>, and <code>"holography-observed"</code> with no final
+<code>else</code> branch. Any misspelled or unsupported <code>type</code> silently falls through to <code>OBSERVED</code>.
+<code>casa-rs</code> validates <code>type</code> strictly against CASA's documented choices and raises
+<code>RuntimeError</code> on unknown values (and <code>NotImplementedError</code> referencing <code>#2792</code> for
+unsupported <code>"holography"</code> / <code>"holography-observed"</code>).</p>
+<h2 id="synthesisimagermakeimage-fails-with-userlocking-error-and-aborts-on-multi-channel-single-dish-cubes-2792"><code>synthesisimager.makeimage</code> fails with <code>UserLocking</code> error and aborts on multi-channel single-dish cubes (#2792)<a class="headerlink" href="#synthesisimagermakeimage-fails-with-userlocking-error-and-aborts-on-multi-channel-single-dish-cubes-2792" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Status: CASA 6.7.6.14 bug; <code>casa-rs</code> forms both single-channel and multi-channel single-dish images cleanly</li>
+<li>Affected code:</li>
+<li><code>casatools/src/code/synthesis/ImagerObjects/CubeMakeImageAlgorithm.cc</code>
+    (<code>CubeMakeImageAlgorithm::task</code>, lines 118–145)</li>
+<li><code>casatools/src/code/synthesis/TransformMachines2/SDGrid.cc</code>
+    (<code>SDGrid::getImage</code>, lines 1620–1670)</li>
+</ul>
+<p>With CASA 6.7.6.14 on <code>map.ms</code> (<code>state="OBSERVE_TARGET#ON_SOURCE"</code>,
+<code>gridder="singledish"</code>, <code>convfunc="BOX"</code>, <code>imsize=[40, 40]</code>, <code>cell=["3arcsec", "3arcsec"]</code>,
+<code>phasecenter="J2000 18h00m00s -23d00m00s"</code>, <code>specmode="cube"</code>, <code>nchan=3</code>, <code>start=0</code>,
+<code>width=1</code>), calling <code>si.makeimage(type="singledish", image=out)</code> throws:</p>
+<div class="codehilite"><pre><span></span><code>RuntimeError: ColumnSet::doLock: table .../sd.compleximage should be locked when using UserLocking
+</code></pre></div>
+
+<p>Calling <code>si.makeimage</code> a second time on the same tool then aborts the process with
+<code>**** inconsistency in SerialTransport::getFromQueue</code> (exit 245 / SIGSEGV). For
+<code>nchan=1</code>, <code>SynthesisImagerVi2::makeImage</code> bypasses <code>CubeMakeImageAlgorithm</code>, calls
+<code>SDGrid::makeImage</code> directly, and succeeds for <code>singledish</code>, <code>singledish-observed</code>,
+<code>coverage</code>, <code>psf</code>, <code>observed</code>, and <code>corrected</code>.</p>
+<p>When <code>nchan &gt; 1</code>, <code>CubeMakeImageAlgorithm::task</code> opens the scratch complex image with
+<code>TableLock::UserNoReadLocking</code> without acquiring a write lock. Unlike <code>GridFT::getImage</code>
+(which acquires <code>LatticeLocker lock1(*image, FileLocker::Write)</code>), <code>SDGrid::getImage</code>
+copies directly into <code>*image</code> without locking, throwing out of <code>task()</code> before queue
+handshake completion and leaving <code>SerialTransport</code> corrupted. <code>casa-rs</code> grids single-dish
+cubes natively without <code>UserLocking</code> scratch tables, so both single-channel and
+multi-channel single-dish <code>makeimage</code> calls succeed and agree with CASA's <code>nchan=1</code>
+<code>makeimage</code> and <code>makesdimage</code>/<code>makesdpsf</code> outputs.</p>
+<h2 id="synthesisimager-cf-cache-reload-crash-empty-list-and-unvalidated-blank-stubs-2793"><code>synthesisimager</code> CF-cache reload crash, empty-list and unvalidated blank stubs (#2793)<a class="headerlink" href="#synthesisimager-cf-cache-reload-crash-empty-list-and-unvalidated-blank-stubs-2793" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Status: CASA 6.7.6.14 bugs; <code>casa-rs</code> avoids the crash, treats <code>cflist=[]</code> as a no-op, and strictly rejects incomplete/blank/corrupt caches on <code>reloadcfcache()</code></li>
+<li>Affected code:</li>
+<li><code>casatools/src/code/synthesis/ImagerObjects/SynthesisImagerVi2.cc</code> (<code>dryGridding</code>, lines 3130–3220; <code>fillCFCache</code>, lines 3223–3265; <code>reloadCFCache</code>, lines 3268–3310)</li>
+<li><code>casatools/src/code/synthesis/TransformMachines2/AWProjectFT.cc</code> (<code>findConvFunction</code>, lines 1009–1140)</li>
+<li><code>casatools/src/code/synthesis/TransformMachines2/CFCache.cc</code> (<code>initCache2</code>, <code>fillCFListFromDisk</code>)</li>
+</ul>
+<p>Three distinct CASA 6.7.6.14 defects appear in low-level <code>synthesisimager</code> AW CF-cache workflows (verified on <code>refim_point.ms</code>, <code>imsize=[64, 64]</code>, <code>cell='10arcsec'</code>, <code>gridder='awproject'</code>, <code>wprojplanes=1..2</code>):</p>
+<ol>
+<li><strong>SIGSEGV / SIGBUS when imaging on the same <code>synthesisimager</code> after <code>drygridding()</code> → <code>fillcfcache()</code> → <code>reloadcfcache()</code>:</strong>
+   <code>dryGridding()</code> runs <code>findConvFunction()</code>, which latches <code>paChangeDetector</code> to the first parallactic angle and binds blank <code>[2, 2, 1, 1]</code> <code>CFCell</code> stubs (whose pixel storage was released by <code>initCache(isDryRun=true)</code>). Calling <code>reloadCFCache()</code> on the same imager reloads <code>cfCache_p</code> with <code>setLazyFill(True)</code> without resetting <code>paChangeDetector</code> or invalidating <code>vb2CFBMap_p</code>; the subsequent <code>makepsf()</code> short-circuits <code>findConvFunction()</code> and crashes inside the resampler with <code>SIGSEGV</code> (<code>rc=-11</code>) or <code>SIGBUS</code> (<code>rc=-10</code>) for both <code>aterm=True, psterm=False</code> and <code>aterm=False, psterm=True</code>. Loading the same filled cache into a fresh <code>synthesisimager</code> (or calling <code>reloadcfcache()</code> on an imager that did not run <code>drygridding()</code>) succeeds (<code>rc=0</code>). <code>casa-rs</code> holds no stale resampler pointers across calls, so both the same imager and a fresh imager reload and image identically.</li>
+<li><strong><code>fillcfcache([], "awproject", cfcpath, ...)</code> fails instead of acting as a no-op:</strong>
+   Although <code>SynthesisImagerVi2::fillCFCache</code> guards <code>if (cfList.nelements() &gt; 0)</code>, CASA's SWIG <code>stringvec</code> wrapper turns an empty Python list <code>[]</code> into <code>[""]</code>, causing <code>CFCache::fillCFListFromDisk</code> to raise <code>RuntimeError: Table &lt;cfcpath&gt;/ does not exist</code>. <code>casa-rs</code> treats an empty list <code>[]</code> as a clean no-op while still rejecting an explicit empty filename <code>[""]</code> (<code>RuntimeError</code>).</li>
+<li><strong><code>reloadcfcache()</code> silently accepts unfilled <code>[2, 2, 1, 1]</code> blank dry-grid stubs:</strong>
+   Calling <code>reloadcfcache()</code> on an unfilled dry-grid cache returns <code>False</code> without checking that <code>Xsupport</code>/<code>Ysupport</code> fit the cell image shape or that cell pixels are valid. <code>casa-rs</code> strictly validates every paired <code>CFS_</code>/<code>WTCFS_</code> header, support-within-shape bound, optional <code>uvgrid.im</code> geometry, PA coverage, and pixel finiteness in <code>reloadcfcache()</code>, rejecting incomplete, blank, corrupt, or incompatible caches before imaging.</li>
+</ol>
 
 
 

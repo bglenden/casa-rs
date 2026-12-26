@@ -6,13 +6,13 @@
 <a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>std::path::{Path, PathBuf};
 <a href=#7 id=7 data-nosnippet>7</a>
 <a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span>casa_core::{RecordValue, Value};
-<a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span>casa_tables::{Table, TableError, TableInfo, TableOptions};
+<a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span>casa_tables::{Table, TableInfo, TableOptions};
 <a href=#10 id=10 data-nosnippet>10</a>
 <a href=#11 id=11 data-nosnippet>11</a><span class="kw">use </span><span class="kw">super</span>::subtable_copy::{attached_subtable_name, copy_dir_recursive};
 <a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span><span class="kw">super</span>::time_work::METADATA_ROWS;
 <a href=#13 id=13 data-nosnippet>13</a><span class="kw">use super</span>::{
 <a href=#14 id=14 data-nosnippet>14</a>    MsTransformError, MsTransformReport, MsTransformRequest, MsTransformTaskOptions, RowGrammar,
-<a href=#15 id=15 data-nosnippet>15</a>    TimeWork, scalar_f64, scalar_i32, transform_product,
+<a href=#15 id=15 data-nosnippet>15</a>    TimeWork, scalar_f64, scalar_i32, table_error, transform_product, write_err,
 <a href=#16 id=16 data-nosnippet>16</a>};
 <a href=#17 id=17 data-nosnippet>17</a><span class="kw">use </span>casa_ms::SubtableId;
 <a href=#18 id=18 data-nosnippet>18</a><span class="kw">use </span>casa_ms::selection::syntax::parse_numeric_row_id_ranges;
@@ -264,10 +264,10 @@
 <a href=#264 id=264 data-nosnippet>264</a>        <span class="kw">if </span>!destination.exists() {
 <a href=#265 id=265 data-nosnippet>265</a>            <span class="kw">continue</span>;
 <a href=#266 id=266 data-nosnippet>266</a>        }
-<a href=#267 id=267 data-nosnippet>267</a>        fs::remove_dir_all(<span class="kw-2">&amp;</span>destination).map_err(|error| write_error(<span class="kw-2">&amp;</span>destination, error))<span class="question-mark">?</span>;
+<a href=#267 id=267 data-nosnippet>267</a>        fs::remove_dir_all(<span class="kw-2">&amp;</span>destination).map_err(|error| write_err(<span class="kw-2">&amp;</span>destination, error))<span class="question-mark">?</span>;
 <a href=#268 id=268 data-nosnippet>268</a>        <span class="kw">if </span>copy_to_members {
 <a href=#269 id=269 data-nosnippet>269</a>            copy_dir_recursive(<span class="kw-2">&amp;</span>source, <span class="kw-2">&amp;</span>destination)
-<a href=#270 id=270 data-nosnippet>270</a>                .map_err(|error| write_error(<span class="kw-2">&amp;</span>destination, error))<span class="question-mark">?</span>;
+<a href=#270 id=270 data-nosnippet>270</a>                .map_err(|error| write_err(<span class="kw-2">&amp;</span>destination, error))<span class="question-mark">?</span>;
 <a href=#271 id=271 data-nosnippet>271</a>        } <span class="kw">else </span>{
 <a href=#272 id=272 data-nosnippet>272</a>            link_directory(<span class="kw-2">&amp;</span>member_link, <span class="kw-2">&amp;</span>destination)<span class="question-mark">?</span>;
 <a href=#273 id=273 data-nosnippet>273</a>        }
@@ -280,7 +280,7 @@
 <a href=#280 id=280 data-nosnippet>280</a>    </span><span class="kw">let </span>result = std::os::unix::fs::symlink(target, destination);
 <a href=#281 id=281 data-nosnippet>281</a>    <span class="attr">#[cfg(windows)]
 <a href=#282 id=282 data-nosnippet>282</a>    </span><span class="kw">let </span>result = std::os::windows::fs::symlink_dir(target, destination);
-<a href=#283 id=283 data-nosnippet>283</a>    result.map_err(|error| write_error(destination, error))
+<a href=#283 id=283 data-nosnippet>283</a>    result.map_err(|error| write_err(destination, error))
 <a href=#284 id=284 data-nosnippet>284</a>}
 <a href=#285 id=285 data-nosnippet>285</a>
 <a href=#286 id=286 data-nosnippet>286</a><span class="kw">fn </span>accumulate(report: <span class="kw-2">&amp;mut </span><span class="prelude-ty">Option</span>&lt;MsTransformReport&gt;, <span class="kw-2">mut </span>next: MsTransformReport) {
@@ -311,18 +311,4 @@
 <a href=#311 id=311 data-nosnippet>311</a>    total.queue_wait_seconds += part.queue_wait_seconds;
 <a href=#312 id=312 data-nosnippet>312</a>    total.finalize_seconds += part.finalize_seconds;
 <a href=#313 id=313 data-nosnippet>313</a>}
-<a href=#314 id=314 data-nosnippet>314</a>
-<a href=#315 id=315 data-nosnippet>315</a><span class="kw">fn </span>table_error(path: <span class="kw-2">&amp;</span>Path, source: TableError) -&gt; MsTransformError {
-<a href=#316 id=316 data-nosnippet>316</a>    MsTransformError::MutateMeasurementSet {
-<a href=#317 id=317 data-nosnippet>317</a>        path: path.display().to_string(),
-<a href=#318 id=318 data-nosnippet>318</a>        source: Box::new(source),
-<a href=#319 id=319 data-nosnippet>319</a>    }
-<a href=#320 id=320 data-nosnippet>320</a>}
-<a href=#321 id=321 data-nosnippet>321</a>
-<a href=#322 id=322 data-nosnippet>322</a><span class="kw">fn </span>write_error(path: <span class="kw-2">&amp;</span>Path, error: std::io::Error) -&gt; MsTransformError {
-<a href=#323 id=323 data-nosnippet>323</a>    MsTransformError::WriteMeasurementSet {
-<a href=#324 id=324 data-nosnippet>324</a>        path: path.display().to_string(),
-<a href=#325 id=325 data-nosnippet>325</a>        reason: error.to_string(),
-<a href=#326 id=326 data-nosnippet>326</a>    }
-<a href=#327 id=327 data-nosnippet>327</a>}
 </code></pre></div></section></main></body></html>

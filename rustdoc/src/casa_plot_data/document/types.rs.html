@@ -176,74 +176,77 @@
 <a href=#176 id=176 data-nosnippet>176</a>    <span class="doccomment">/// Override the page's font size for this panel's title only.
 <a href=#177 id=177 data-nosnippet>177</a>    </span><span class="attr">#[serde(default, skip_serializing_if = <span class="string">"Option::is_none"</span>)]
 <a href=#178 id=178 data-nosnippet>178</a>    </span><span class="kw">pub </span>title_font_size: <span class="prelude-ty">Option</span>&lt;String&gt;,
-<a href=#179 id=179 data-nosnippet>179</a>    <span class="doccomment">/// Axes the panel's layers reference.
-<a href=#180 id=180 data-nosnippet>180</a>    </span><span class="kw">pub </span>axes: Vec&lt;PlotDocumentAxis&gt;,
-<a href=#181 id=181 data-nosnippet>181</a>    <span class="doccomment">/// Drawable layers.
-<a href=#182 id=182 data-nosnippet>182</a>    </span><span class="kw">pub </span>layers: Vec&lt;PlotDocumentLayer&gt;,
-<a href=#183 id=183 data-nosnippet>183</a>    <span class="doccomment">/// Text annotations.
-<a href=#184 id=184 data-nosnippet>184</a>    </span><span class="kw">pub </span>annotations: Vec&lt;PlotDocumentAnnotation&gt;,
-<a href=#185 id=185 data-nosnippet>185</a>    <span class="doccomment">/// Aspect of this panel.
-<a href=#186 id=186 data-nosnippet>186</a>    </span><span class="attr">#[serde(default, skip_serializing_if = <span class="string">"Option::is_none"</span>)]
-<a href=#187 id=187 data-nosnippet>187</a>    </span><span class="kw">pub </span>aspect: <span class="prelude-ty">Option</span>&lt;PlotAspect&gt;,
-<a href=#188 id=188 data-nosnippet>188</a>    <span class="doccomment">/// Draw the panel's border; absent keeps the renderer default.
+<a href=#179 id=179 data-nosnippet>179</a>    <span class="doccomment">/// Optional zero-based `[row, column]` cell placement within `PlotLayout`.
+<a href=#180 id=180 data-nosnippet>180</a>    </span><span class="attr">#[serde(default, skip_serializing_if = <span class="string">"Option::is_none"</span>)]
+<a href=#181 id=181 data-nosnippet>181</a>    </span><span class="kw">pub </span>grid_cell: <span class="prelude-ty">Option</span>&lt;[u32; <span class="number">2</span>]&gt;,
+<a href=#182 id=182 data-nosnippet>182</a>    <span class="doccomment">/// Axes the panel's layers reference.
+<a href=#183 id=183 data-nosnippet>183</a>    </span><span class="kw">pub </span>axes: Vec&lt;PlotDocumentAxis&gt;,
+<a href=#184 id=184 data-nosnippet>184</a>    <span class="doccomment">/// Drawable layers.
+<a href=#185 id=185 data-nosnippet>185</a>    </span><span class="kw">pub </span>layers: Vec&lt;PlotDocumentLayer&gt;,
+<a href=#186 id=186 data-nosnippet>186</a>    <span class="doccomment">/// Text annotations.
+<a href=#187 id=187 data-nosnippet>187</a>    </span><span class="kw">pub </span>annotations: Vec&lt;PlotDocumentAnnotation&gt;,
+<a href=#188 id=188 data-nosnippet>188</a>    <span class="doccomment">/// Aspect of this panel.
 <a href=#189 id=189 data-nosnippet>189</a>    </span><span class="attr">#[serde(default, skip_serializing_if = <span class="string">"Option::is_none"</span>)]
-<a href=#190 id=190 data-nosnippet>190</a>    </span><span class="kw">pub </span>frame_visible: <span class="prelude-ty">Option</span>&lt;bool&gt;,
-<a href=#191 id=191 data-nosnippet>191</a>}
-<a href=#192 id=192 data-nosnippet>192</a>
-<a href=#193 id=193 data-nosnippet>193</a><span class="doccomment">/// A renderer-neutral plot: one panel, or a list of panels.
-<a href=#194 id=194 data-nosnippet>194</a>///
-<a href=#195 id=195 data-nosnippet>195</a>/// A single-panel document fills `axes`, `layers` and `annotations` and
-<a href=#196 id=196 data-nosnippet>196</a>/// leaves `panels` empty; a multi-panel document does the reverse.
-<a href=#197 id=197 data-nosnippet>197</a></span><span class="attr">#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-<a href=#198 id=198 data-nosnippet>198</a></span><span class="kw">pub struct </span>PlotDocument {
-<a href=#199 id=199 data-nosnippet>199</a>    <span class="doccomment">/// Stable document identifier.
-<a href=#200 id=200 data-nosnippet>200</a>    </span><span class="kw">pub </span>id: String,
-<a href=#201 id=201 data-nosnippet>201</a>    <span class="doccomment">/// Document title.
-<a href=#202 id=202 data-nosnippet>202</a>    </span><span class="kw">pub </span>title: String,
-<a href=#203 id=203 data-nosnippet>203</a>    <span class="doccomment">/// Subtitle, usually the data-preparation summary.
-<a href=#204 id=204 data-nosnippet>204</a>    </span><span class="kw">pub </span>subtitle: String,
-<a href=#205 id=205 data-nosnippet>205</a>    <span class="doccomment">/// Page header lines.
-<a href=#206 id=206 data-nosnippet>206</a>    </span><span class="kw">pub </span>header_lines: Vec&lt;String&gt;,
-<a href=#207 id=207 data-nosnippet>207</a>    <span class="doccomment">/// Axes of a single-panel document.
-<a href=#208 id=208 data-nosnippet>208</a>    </span><span class="kw">pub </span>axes: Vec&lt;PlotDocumentAxis&gt;,
-<a href=#209 id=209 data-nosnippet>209</a>    <span class="doccomment">/// Layers of a single-panel document.
-<a href=#210 id=210 data-nosnippet>210</a>    </span><span class="kw">pub </span>layers: Vec&lt;PlotDocumentLayer&gt;,
-<a href=#211 id=211 data-nosnippet>211</a>    <span class="doccomment">/// Annotations of a single-panel document.
-<a href=#212 id=212 data-nosnippet>212</a>    </span><span class="kw">pub </span>annotations: Vec&lt;PlotDocumentAnnotation&gt;,
-<a href=#213 id=213 data-nosnippet>213</a>    <span class="doccomment">/// Panels of a multi-panel document.
-<a href=#214 id=214 data-nosnippet>214</a>    </span><span class="kw">pub </span>panels: Vec&lt;PlotDocumentPanel&gt;,
-<a href=#215 id=215 data-nosnippet>215</a>    <span class="doccomment">/// Whether renderers show a legend.
-<a href=#216 id=216 data-nosnippet>216</a>    </span><span class="kw">pub </span>show_legend: bool,
-<a href=#217 id=217 data-nosnippet>217</a>    <span class="doccomment">/// Optional explicit panel grid and margins.
-<a href=#218 id=218 data-nosnippet>218</a>    </span><span class="attr">#[serde(default, skip_serializing_if = <span class="string">"Option::is_none"</span>)]
-<a href=#219 id=219 data-nosnippet>219</a>    </span><span class="kw">pub </span>layout: <span class="prelude-ty">Option</span>&lt;PlotLayout&gt;,
-<a href=#220 id=220 data-nosnippet>220</a>}
-<a href=#221 id=221 data-nosnippet>221</a>
-<a href=#222 id=222 data-nosnippet>222</a><span class="doccomment">/// One series of a built plot and the rows it came from.
-<a href=#223 id=223 data-nosnippet>223</a></span><span class="attr">#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-<a href=#224 id=224 data-nosnippet>224</a></span><span class="kw">pub struct </span>PlotSeriesMetadata {
-<a href=#225 id=225 data-nosnippet>225</a>    <span class="doccomment">/// Series label.
-<a href=#226 id=226 data-nosnippet>226</a>    </span><span class="kw">pub </span>label: String,
-<a href=#227 id=227 data-nosnippet>227</a>    <span class="doccomment">/// Palette grouping key.
-<a href=#228 id=228 data-nosnippet>228</a>    </span><span class="kw">pub </span>color_group: String,
-<a href=#229 id=229 data-nosnippet>229</a>    <span class="doccomment">/// Number of points.
-<a href=#230 id=230 data-nosnippet>230</a>    </span><span class="kw">pub </span>point_count: u64,
-<a href=#231 id=231 data-nosnippet>231</a>    <span class="doccomment">/// MAIN-table row of the first point, when known.
-<a href=#232 id=232 data-nosnippet>232</a>    </span><span class="kw">pub </span>first_row: <span class="prelude-ty">Option</span>&lt;u64&gt;,
-<a href=#233 id=233 data-nosnippet>233</a>    <span class="doccomment">/// MAIN-table row of the last point, when known.
-<a href=#234 id=234 data-nosnippet>234</a>    </span><span class="kw">pub </span>last_row: <span class="prelude-ty">Option</span>&lt;u64&gt;,
-<a href=#235 id=235 data-nosnippet>235</a>}
-<a href=#236 id=236 data-nosnippet>236</a>
-<a href=#237 id=237 data-nosnippet>237</a><span class="doccomment">/// How many points a plot drew against its budget, and why.
-<a href=#238 id=238 data-nosnippet>238</a></span><span class="attr">#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-<a href=#239 id=239 data-nosnippet>239</a></span><span class="kw">pub struct </span>PlotSamplingDiagnostics {
-<a href=#240 id=240 data-nosnippet>240</a>    <span class="doccomment">/// Point budget the plot was built with.
-<a href=#241 id=241 data-nosnippet>241</a>    </span><span class="kw">pub </span>requested_max_points: u64,
-<a href=#242 id=242 data-nosnippet>242</a>    <span class="doccomment">/// Points drawn.
-<a href=#243 id=243 data-nosnippet>243</a>    </span><span class="kw">pub </span>rendered_point_count: u64,
-<a href=#244 id=244 data-nosnippet>244</a>    <span class="doccomment">/// Series drawn.
-<a href=#245 id=245 data-nosnippet>245</a>    </span><span class="kw">pub </span>series_count: u64,
-<a href=#246 id=246 data-nosnippet>246</a>    <span class="doccomment">/// Notes on empty plots, decimation and timing.
-<a href=#247 id=247 data-nosnippet>247</a>    </span><span class="kw">pub </span>diagnostics: Vec&lt;String&gt;,
-<a href=#248 id=248 data-nosnippet>248</a>}
+<a href=#190 id=190 data-nosnippet>190</a>    </span><span class="kw">pub </span>aspect: <span class="prelude-ty">Option</span>&lt;PlotAspect&gt;,
+<a href=#191 id=191 data-nosnippet>191</a>    <span class="doccomment">/// Draw the panel's border; absent keeps the renderer default.
+<a href=#192 id=192 data-nosnippet>192</a>    </span><span class="attr">#[serde(default, skip_serializing_if = <span class="string">"Option::is_none"</span>)]
+<a href=#193 id=193 data-nosnippet>193</a>    </span><span class="kw">pub </span>frame_visible: <span class="prelude-ty">Option</span>&lt;bool&gt;,
+<a href=#194 id=194 data-nosnippet>194</a>}
+<a href=#195 id=195 data-nosnippet>195</a>
+<a href=#196 id=196 data-nosnippet>196</a><span class="doccomment">/// A renderer-neutral plot: one panel, or a list of panels.
+<a href=#197 id=197 data-nosnippet>197</a>///
+<a href=#198 id=198 data-nosnippet>198</a>/// A single-panel document fills `axes`, `layers` and `annotations` and
+<a href=#199 id=199 data-nosnippet>199</a>/// leaves `panels` empty; a multi-panel document does the reverse.
+<a href=#200 id=200 data-nosnippet>200</a></span><span class="attr">#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+<a href=#201 id=201 data-nosnippet>201</a></span><span class="kw">pub struct </span>PlotDocument {
+<a href=#202 id=202 data-nosnippet>202</a>    <span class="doccomment">/// Stable document identifier.
+<a href=#203 id=203 data-nosnippet>203</a>    </span><span class="kw">pub </span>id: String,
+<a href=#204 id=204 data-nosnippet>204</a>    <span class="doccomment">/// Document title.
+<a href=#205 id=205 data-nosnippet>205</a>    </span><span class="kw">pub </span>title: String,
+<a href=#206 id=206 data-nosnippet>206</a>    <span class="doccomment">/// Subtitle, usually the data-preparation summary.
+<a href=#207 id=207 data-nosnippet>207</a>    </span><span class="kw">pub </span>subtitle: String,
+<a href=#208 id=208 data-nosnippet>208</a>    <span class="doccomment">/// Page header lines.
+<a href=#209 id=209 data-nosnippet>209</a>    </span><span class="kw">pub </span>header_lines: Vec&lt;String&gt;,
+<a href=#210 id=210 data-nosnippet>210</a>    <span class="doccomment">/// Axes of a single-panel document.
+<a href=#211 id=211 data-nosnippet>211</a>    </span><span class="kw">pub </span>axes: Vec&lt;PlotDocumentAxis&gt;,
+<a href=#212 id=212 data-nosnippet>212</a>    <span class="doccomment">/// Layers of a single-panel document.
+<a href=#213 id=213 data-nosnippet>213</a>    </span><span class="kw">pub </span>layers: Vec&lt;PlotDocumentLayer&gt;,
+<a href=#214 id=214 data-nosnippet>214</a>    <span class="doccomment">/// Annotations of a single-panel document.
+<a href=#215 id=215 data-nosnippet>215</a>    </span><span class="kw">pub </span>annotations: Vec&lt;PlotDocumentAnnotation&gt;,
+<a href=#216 id=216 data-nosnippet>216</a>    <span class="doccomment">/// Panels of a multi-panel document.
+<a href=#217 id=217 data-nosnippet>217</a>    </span><span class="kw">pub </span>panels: Vec&lt;PlotDocumentPanel&gt;,
+<a href=#218 id=218 data-nosnippet>218</a>    <span class="doccomment">/// Whether renderers show a legend.
+<a href=#219 id=219 data-nosnippet>219</a>    </span><span class="kw">pub </span>show_legend: bool,
+<a href=#220 id=220 data-nosnippet>220</a>    <span class="doccomment">/// Optional explicit panel grid and margins.
+<a href=#221 id=221 data-nosnippet>221</a>    </span><span class="attr">#[serde(default, skip_serializing_if = <span class="string">"Option::is_none"</span>)]
+<a href=#222 id=222 data-nosnippet>222</a>    </span><span class="kw">pub </span>layout: <span class="prelude-ty">Option</span>&lt;PlotLayout&gt;,
+<a href=#223 id=223 data-nosnippet>223</a>}
+<a href=#224 id=224 data-nosnippet>224</a>
+<a href=#225 id=225 data-nosnippet>225</a><span class="doccomment">/// One series of a built plot and the rows it came from.
+<a href=#226 id=226 data-nosnippet>226</a></span><span class="attr">#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+<a href=#227 id=227 data-nosnippet>227</a></span><span class="kw">pub struct </span>PlotSeriesMetadata {
+<a href=#228 id=228 data-nosnippet>228</a>    <span class="doccomment">/// Series label.
+<a href=#229 id=229 data-nosnippet>229</a>    </span><span class="kw">pub </span>label: String,
+<a href=#230 id=230 data-nosnippet>230</a>    <span class="doccomment">/// Palette grouping key.
+<a href=#231 id=231 data-nosnippet>231</a>    </span><span class="kw">pub </span>color_group: String,
+<a href=#232 id=232 data-nosnippet>232</a>    <span class="doccomment">/// Number of points.
+<a href=#233 id=233 data-nosnippet>233</a>    </span><span class="kw">pub </span>point_count: u64,
+<a href=#234 id=234 data-nosnippet>234</a>    <span class="doccomment">/// MAIN-table row of the first point, when known.
+<a href=#235 id=235 data-nosnippet>235</a>    </span><span class="kw">pub </span>first_row: <span class="prelude-ty">Option</span>&lt;u64&gt;,
+<a href=#236 id=236 data-nosnippet>236</a>    <span class="doccomment">/// MAIN-table row of the last point, when known.
+<a href=#237 id=237 data-nosnippet>237</a>    </span><span class="kw">pub </span>last_row: <span class="prelude-ty">Option</span>&lt;u64&gt;,
+<a href=#238 id=238 data-nosnippet>238</a>}
+<a href=#239 id=239 data-nosnippet>239</a>
+<a href=#240 id=240 data-nosnippet>240</a><span class="doccomment">/// How many points a plot drew against its budget, and why.
+<a href=#241 id=241 data-nosnippet>241</a></span><span class="attr">#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+<a href=#242 id=242 data-nosnippet>242</a></span><span class="kw">pub struct </span>PlotSamplingDiagnostics {
+<a href=#243 id=243 data-nosnippet>243</a>    <span class="doccomment">/// Point budget the plot was built with.
+<a href=#244 id=244 data-nosnippet>244</a>    </span><span class="kw">pub </span>requested_max_points: u64,
+<a href=#245 id=245 data-nosnippet>245</a>    <span class="doccomment">/// Points drawn.
+<a href=#246 id=246 data-nosnippet>246</a>    </span><span class="kw">pub </span>rendered_point_count: u64,
+<a href=#247 id=247 data-nosnippet>247</a>    <span class="doccomment">/// Series drawn.
+<a href=#248 id=248 data-nosnippet>248</a>    </span><span class="kw">pub </span>series_count: u64,
+<a href=#249 id=249 data-nosnippet>249</a>    <span class="doccomment">/// Notes on empty plots, decimation and timing.
+<a href=#250 id=250 data-nosnippet>250</a>    </span><span class="kw">pub </span>diagnostics: Vec&lt;String&gt;,
+<a href=#251 id=251 data-nosnippet>251</a>}
 </code></pre></div></section></main></body></html>

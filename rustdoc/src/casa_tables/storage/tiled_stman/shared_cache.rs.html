@@ -252,32 +252,48 @@
 <a href=#252 id=252 data-nosnippet>252</a>
 <a href=#253 id=253 data-nosnippet>253</a><span class="doccomment">/// A new handle reads current tile bytes without advancing the native write generation.
 <a href=#254 id=254 data-nosnippet>254</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>evict_shared_tile_cache_for_table(table_path: <span class="kw-2">&amp;</span>Path) {
-<a href=#255 id=255 data-nosnippet>255</a>    <span class="kw">let </span>table_path = tile_cache_table_path(table_path);
-<a href=#256 id=256 data-nosnippet>256</a>    <span class="kw">let </span><span class="kw-2">mut </span>cache = SHARED_TILE_CACHE
-<a href=#257 id=257 data-nosnippet>257</a>        .lock()
-<a href=#258 id=258 data-nosnippet>258</a>        .expect(<span class="string">"shared tile cache lock poisoned"</span>);
-<a href=#259 id=259 data-nosnippet>259</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(ids) = cache.manager_ids.remove(<span class="kw-2">&amp;</span>table_path) <span class="kw">else </span>{
-<a href=#260 id=260 data-nosnippet>260</a>        <span class="kw">return</span>;
-<a href=#261 id=261 data-nosnippet>261</a>    };
-<a href=#262 id=262 data-nosnippet>262</a>    cache.retire(|generation| ids.values().any(|id| <span class="kw-2">*</span>id == generation));
-<a href=#263 id=263 data-nosnippet>263</a>}
-<a href=#264 id=264 data-nosnippet>264</a>
-<a href=#265 id=265 data-nosnippet>265</a><span class="doccomment">/// Retire a single manager's generation so a reader already decoding an
-<a href=#266 id=266 data-nosnippet>266</a>/// old tile cannot publish it under the key used by a fresh reader.
-<a href=#267 id=267 data-nosnippet>267</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>invalidate_shared_tile_cache_for_manager(table_path: <span class="kw-2">&amp;</span>Path, sequence: u32) {
-<a href=#268 id=268 data-nosnippet>268</a>    <span class="kw">let </span>table_path = tile_cache_table_path(table_path);
-<a href=#269 id=269 data-nosnippet>269</a>    <span class="kw">let </span><span class="kw-2">mut </span>cache = SHARED_TILE_CACHE
-<a href=#270 id=270 data-nosnippet>270</a>        .lock()
-<a href=#271 id=271 data-nosnippet>271</a>        .expect(<span class="string">"shared tile cache lock poisoned"</span>);
-<a href=#272 id=272 data-nosnippet>272</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(ids) = cache.manager_ids.get_mut(<span class="kw-2">&amp;</span>table_path) <span class="kw">else </span>{
-<a href=#273 id=273 data-nosnippet>273</a>        <span class="kw">return</span>;
-<a href=#274 id=274 data-nosnippet>274</a>    };
-<a href=#275 id=275 data-nosnippet>275</a>    <span class="kw">let </span>retired = ids.remove(<span class="kw-2">&amp;</span>sequence);
-<a href=#276 id=276 data-nosnippet>276</a>    <span class="kw">if </span>ids.is_empty() {
-<a href=#277 id=277 data-nosnippet>277</a>        cache.manager_ids.remove(<span class="kw-2">&amp;</span>table_path);
-<a href=#278 id=278 data-nosnippet>278</a>    }
-<a href=#279 id=279 data-nosnippet>279</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(retired) = retired {
-<a href=#280 id=280 data-nosnippet>280</a>        cache.retire(|generation| generation == retired);
-<a href=#281 id=281 data-nosnippet>281</a>    }
-<a href=#282 id=282 data-nosnippet>282</a>}
+<a href=#255 id=255 data-nosnippet>255</a>    {
+<a href=#256 id=256 data-nosnippet>256</a>        <span class="kw">let </span>cache = SHARED_TILE_CACHE
+<a href=#257 id=257 data-nosnippet>257</a>            .lock()
+<a href=#258 id=258 data-nosnippet>258</a>            .expect(<span class="string">"shared tile cache lock poisoned"</span>);
+<a href=#259 id=259 data-nosnippet>259</a>        <span class="kw">if </span>cache.manager_ids.is_empty() {
+<a href=#260 id=260 data-nosnippet>260</a>            <span class="kw">return</span>;
+<a href=#261 id=261 data-nosnippet>261</a>        }
+<a href=#262 id=262 data-nosnippet>262</a>    }
+<a href=#263 id=263 data-nosnippet>263</a>    <span class="kw">let </span>table_path = tile_cache_table_path(table_path);
+<a href=#264 id=264 data-nosnippet>264</a>    <span class="kw">let </span><span class="kw-2">mut </span>cache = SHARED_TILE_CACHE
+<a href=#265 id=265 data-nosnippet>265</a>        .lock()
+<a href=#266 id=266 data-nosnippet>266</a>        .expect(<span class="string">"shared tile cache lock poisoned"</span>);
+<a href=#267 id=267 data-nosnippet>267</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(ids) = cache.manager_ids.remove(<span class="kw-2">&amp;</span>table_path) <span class="kw">else </span>{
+<a href=#268 id=268 data-nosnippet>268</a>        <span class="kw">return</span>;
+<a href=#269 id=269 data-nosnippet>269</a>    };
+<a href=#270 id=270 data-nosnippet>270</a>    cache.retire(|generation| ids.values().any(|id| <span class="kw-2">*</span>id == generation));
+<a href=#271 id=271 data-nosnippet>271</a>}
+<a href=#272 id=272 data-nosnippet>272</a>
+<a href=#273 id=273 data-nosnippet>273</a><span class="doccomment">/// Retire a single manager's generation so a reader already decoding an
+<a href=#274 id=274 data-nosnippet>274</a>/// old tile cannot publish it under the key used by a fresh reader.
+<a href=#275 id=275 data-nosnippet>275</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>invalidate_shared_tile_cache_for_manager(table_path: <span class="kw-2">&amp;</span>Path, sequence: u32) {
+<a href=#276 id=276 data-nosnippet>276</a>    {
+<a href=#277 id=277 data-nosnippet>277</a>        <span class="kw">let </span>cache = SHARED_TILE_CACHE
+<a href=#278 id=278 data-nosnippet>278</a>            .lock()
+<a href=#279 id=279 data-nosnippet>279</a>            .expect(<span class="string">"shared tile cache lock poisoned"</span>);
+<a href=#280 id=280 data-nosnippet>280</a>        <span class="kw">if </span>cache.manager_ids.is_empty() {
+<a href=#281 id=281 data-nosnippet>281</a>            <span class="kw">return</span>;
+<a href=#282 id=282 data-nosnippet>282</a>        }
+<a href=#283 id=283 data-nosnippet>283</a>    }
+<a href=#284 id=284 data-nosnippet>284</a>    <span class="kw">let </span>table_path = tile_cache_table_path(table_path);
+<a href=#285 id=285 data-nosnippet>285</a>    <span class="kw">let </span><span class="kw-2">mut </span>cache = SHARED_TILE_CACHE
+<a href=#286 id=286 data-nosnippet>286</a>        .lock()
+<a href=#287 id=287 data-nosnippet>287</a>        .expect(<span class="string">"shared tile cache lock poisoned"</span>);
+<a href=#288 id=288 data-nosnippet>288</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(ids) = cache.manager_ids.get_mut(<span class="kw-2">&amp;</span>table_path) <span class="kw">else </span>{
+<a href=#289 id=289 data-nosnippet>289</a>        <span class="kw">return</span>;
+<a href=#290 id=290 data-nosnippet>290</a>    };
+<a href=#291 id=291 data-nosnippet>291</a>    <span class="kw">let </span>retired = ids.remove(<span class="kw-2">&amp;</span>sequence);
+<a href=#292 id=292 data-nosnippet>292</a>    <span class="kw">if </span>ids.is_empty() {
+<a href=#293 id=293 data-nosnippet>293</a>        cache.manager_ids.remove(<span class="kw-2">&amp;</span>table_path);
+<a href=#294 id=294 data-nosnippet>294</a>    }
+<a href=#295 id=295 data-nosnippet>295</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(retired) = retired {
+<a href=#296 id=296 data-nosnippet>296</a>        cache.retire(|generation| generation == retired);
+<a href=#297 id=297 data-nosnippet>297</a>    }
+<a href=#298 id=298 data-nosnippet>298</a>}
 </code></pre></div></section></main></body></html>

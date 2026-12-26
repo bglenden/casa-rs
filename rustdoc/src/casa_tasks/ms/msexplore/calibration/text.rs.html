@@ -156,7 +156,7 @@
 <a href=#156 id=156 data-nosnippet>156</a>
 <a href=#157 id=157 data-nosnippet>157</a><span class="kw">pub</span>(<span class="kw">in </span><span class="kw">crate</span>::ms::msexplore) <span class="kw">fn </span>write_averaging_header(
 <a href=#158 id=158 data-nosnippet>158</a>    output: <span class="kw-2">&amp;mut </span><span class="kw">dyn </span>Write,
-<a href=#159 id=159 data-nosnippet>159</a>    average: <span class="kw-2">&amp;</span>casa_plot_data::MsAverageSpec,
+<a href=#159 id=159 data-nosnippet>159</a>    average: <span class="kw-2">&amp;</span>casa_plot_data::msexplore::MsAverageSpec,
 <a href=#160 id=160 data-nosnippet>160</a>    requested_channels: <span class="prelude-ty">Option</span>&lt;f64&gt;,
 <a href=#161 id=161 data-nosnippet>161</a>) -&gt; io::Result&lt;()&gt; {
 <a href=#162 id=162 data-nosnippet>162</a>    <span class="kw">if </span>requested_channels.is_some() || <span class="kw">super</span>::averaging::active(average) {

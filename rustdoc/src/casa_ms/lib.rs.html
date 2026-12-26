@@ -106,152 +106,149 @@
 <a href=#106 id=106 data-nosnippet>106</a><span class="kw">pub use </span>intents::{DefintentMode, DefintentReport, DefintentRequest, apply_defintent};
 <a href=#107 id=107 data-nosnippet>107</a><span class="kw">pub use </span>listobs::{
 <a href=#108 id=108 data-nosnippet>108</a>    AntennaSummary, DataDescriptionSummary, FieldSummary, ListObsOptions,
-<a href=#109 id=109 data-nosnippet>109</a>    ListObsOptions <span class="kw">as </span>MeasurementSetSummaryOptions,
-<a href=#110 id=110 data-nosnippet>110</a>    ListObsOutputFormat <span class="kw">as </span>MeasurementSetSummaryOutputFormat, ListObsSummary,
-<a href=#111 id=111 data-nosnippet>111</a>    ListObsSummary <span class="kw">as </span>MeasurementSetSummary, ListObsUvCoverage,
-<a href=#112 id=112 data-nosnippet>112</a>    ListObsUvCoverage <span class="kw">as </span>MeasurementSetUvCoverage, ListObsUvPoint <span class="kw">as </span>MeasurementSetUvPoint,
-<a href=#113 id=113 data-nosnippet>113</a>    ListObsUvTrack <span class="kw">as </span>MeasurementSetUvTrack, MeasurementSetInfo, ObservationSummary,
-<a href=#114 id=114 data-nosnippet>114</a>    PolarizationSummary, ScanSummary <span class="kw">as </span>MeasurementSetScanSummary, SourceSummary,
-<a href=#115 id=115 data-nosnippet>115</a>    SpectralWindowSummary, stokes_name,
-<a href=#116 id=116 data-nosnippet>116</a>};
-<a href=#117 id=117 data-nosnippet>117</a><span class="kw">pub use </span>ms::linked_subtables::strict_subtable_path;
-<a href=#118 id=118 data-nosnippet>118</a><span class="kw">pub use </span>ms::{
-<a href=#119 id=119 data-nosnippet>119</a>    MeasurementSet, casa_interferometer_count, casa_uvw_tile_shape, casa_visibility_tile_shape,
-<a href=#120 id=120 data-nosnippet>120</a>    casa_weight_tile_shape, held_subtable_reader, measurement_set_main_table_bindings,
-<a href=#121 id=121 data-nosnippet>121</a>    measurement_set_table_options, subtable_path_from_main,
-<a href=#122 id=122 data-nosnippet>122</a>};
-<a href=#123 id=123 data-nosnippet>123</a><span class="kw">pub use </span>probes::{
-<a href=#124 id=124 data-nosnippet>124</a>    MeasurementSetContext, MeasurementSetNamedContext, MeasurementSetObservationContext,
-<a href=#125 id=125 data-nosnippet>125</a>    MeasurementSetSpectralWindowContext, MeasurementSetSubtableContext, MeasurementSetTimeRange,
-<a href=#126 id=126 data-nosnippet>126</a>    MeasurementSetUvRange,
-<a href=#127 id=127 data-nosnippet>127</a>};
-<a href=#128 id=128 data-nosnippet>128</a><span class="kw">pub use </span>schema::SubtableId;
-<a href=#129 id=129 data-nosnippet>129</a><span class="kw">pub use </span>schema::main_table::{OptionalMainColumn, VisibilityDataColumn, initial_model_visibility};
-<a href=#130 id=130 data-nosnippet>130</a><span class="kw">pub use </span>scratch_columns::{
-<a href=#131 id=131 data-nosnippet>131</a>    prepare_write, prepare_write_holding, remove_scratch_model_holding, virtual_model_fields,
+<a href=#109 id=109 data-nosnippet>109</a>    ListObsOutputFormat <span class="kw">as </span>MeasurementSetSummaryOutputFormat, ListObsSummary, ListObsUvCoverage,
+<a href=#110 id=110 data-nosnippet>110</a>    ListObsUvPoint <span class="kw">as </span>MeasurementSetUvPoint, ListObsUvTrack <span class="kw">as </span>MeasurementSetUvTrack,
+<a href=#111 id=111 data-nosnippet>111</a>    MeasurementSetInfo, ObservationSummary, PolarizationSummary,
+<a href=#112 id=112 data-nosnippet>112</a>    ScanSummary <span class="kw">as </span>MeasurementSetScanSummary, SourceSummary, SpectralWindowSummary, stokes_name,
+<a href=#113 id=113 data-nosnippet>113</a>};
+<a href=#114 id=114 data-nosnippet>114</a><span class="kw">pub use </span>ms::linked_subtables::strict_subtable_path;
+<a href=#115 id=115 data-nosnippet>115</a><span class="kw">pub use </span>ms::{
+<a href=#116 id=116 data-nosnippet>116</a>    MeasurementSet, casa_interferometer_count, casa_uvw_tile_shape, casa_visibility_tile_shape,
+<a href=#117 id=117 data-nosnippet>117</a>    casa_weight_tile_shape, held_subtable_reader, measurement_set_main_table_bindings,
+<a href=#118 id=118 data-nosnippet>118</a>    measurement_set_table_options, subtable_path_from_main,
+<a href=#119 id=119 data-nosnippet>119</a>};
+<a href=#120 id=120 data-nosnippet>120</a><span class="kw">pub use </span>probes::{
+<a href=#121 id=121 data-nosnippet>121</a>    MeasurementSetContext, MeasurementSetNamedContext, MeasurementSetObservationContext,
+<a href=#122 id=122 data-nosnippet>122</a>    MeasurementSetSpectralWindowContext, MeasurementSetSubtableContext, MeasurementSetTimeRange,
+<a href=#123 id=123 data-nosnippet>123</a>    MeasurementSetUvRange,
+<a href=#124 id=124 data-nosnippet>124</a>};
+<a href=#125 id=125 data-nosnippet>125</a><span class="kw">pub use </span>schema::SubtableId;
+<a href=#126 id=126 data-nosnippet>126</a><span class="kw">pub use </span>schema::main_table::{OptionalMainColumn, VisibilityDataColumn, initial_model_visibility};
+<a href=#127 id=127 data-nosnippet>127</a><span class="kw">pub use </span>scratch_columns::{
+<a href=#128 id=128 data-nosnippet>128</a>    prepare_write, prepare_write_holding, remove_scratch_model_holding, virtual_model_fields,
+<a href=#129 id=129 data-nosnippet>129</a>};
+<a href=#130 id=130 data-nosnippet>130</a><span class="kw">pub use </span>selected_pointing::{
+<a href=#131 id=131 data-nosnippet>131</a>    PointingDirectionColumn, PointingReadPlan, SelectedPointingQueryDomain,
 <a href=#132 id=132 data-nosnippet>132</a>};
-<a href=#133 id=133 data-nosnippet>133</a><span class="kw">pub use </span>selected_pointing::{
-<a href=#134 id=134 data-nosnippet>134</a>    PointingDirectionColumn, PointingReadPlan, SelectedPointingQueryDomain,
-<a href=#135 id=135 data-nosnippet>135</a>};
-<a href=#136 id=136 data-nosnippet>136</a><span class="kw">pub use </span>selection::syntax::{
-<a href=#137 id=137 data-nosnippet>137</a>    ChannelSelection, ChannelSelectionSegment, IntentSelector, SpwSelector, parse_intent_selector,
-<a href=#138 id=138 data-nosnippet>138</a>    parse_numeric_id_selector, parse_numeric_row_id_ranges, parse_spw_selector,
-<a href=#139 id=139 data-nosnippet>139</a>};
-<a href=#140 id=140 data-nosnippet>140</a><span class="kw">pub use </span>selection::{
-<a href=#141 id=141 data-nosnippet>141</a>    AntennaRow, BaselineSelection, ChannelFrequencyRange, ChannelRange, DataDescriptionRow,
-<a href=#142 id=142 data-nosnippet>142</a>    FieldSelectorRow, LogicalRowFilter, MsReadPlan, MsSelection, MsSelectionError,
-<a href=#143 id=143 data-nosnippet>143</a>    MsSelectionIoBudget, MsSelectionRowBlock, MsSelectorEditContext, MsSelectorKind,
-<a href=#144 id=144 data-nosnippet>144</a>    ResolvedMsSelection, ResolvedMsSelectionRow, SpectralWindowRow, SpwSelection, TimeCondition,
-<a href=#145 id=145 data-nosnippet>145</a>    TimeDefaults, TimeListEntry, TimeSelection, TimeSelector, TimeSelectorDefaults, TimeTerm,
-<a href=#146 id=146 data-nosnippet>146</a>    UvDistanceInterval, UvDistanceLimit, msselection_first_logical_row,
-<a href=#147 id=147 data-nosnippet>147</a>    parse_uv_distance_intervals, resolve_antenna_selector, resolve_field_selector_rows,
-<a href=#148 id=148 data-nosnippet>148</a>    resolve_spw_selector, resolve_time_selector, validate_ms_selector_edit,
-<a href=#149 id=149 data-nosnippet>149</a>};
-<a href=#150 id=150 data-nosnippet>150</a><span class="kw">pub use </span>spectral_selection::{
-<a href=#151 id=151 data-nosnippet>151</a>    CasaChannelFrequencies, CombinedChannel, CubeAxisConfig, CubeAxisValue,
-<a href=#152 id=152 data-nosnippet>152</a>    CubeChannelContribution, CubeInterpolation, CubeSpecMode, CubeSpectralSetup,
-<a href=#153 id=153 data-nosnippet>153</a>    LegacyRegridQuantity, RegridQuantity, RegridRequest, ResolvedChannelSelection,
-<a href=#154 id=154 data-nosnippet>154</a>    casa_data_channel_frequencies, casa_default_start_channels, casa_selected_band_hz,
-<a href=#155 id=155 data-nosnippet>155</a>    centered_numeric_frequencies, combine_spectral_windows, combine_windows,
-<a href=#156 id=156 data-nosnippet>156</a>    convert_frequency_to_frame, convert_frequency_to_frame_with_frame, parse_rest_frequency_hz,
-<a href=#157 id=157 data-nosnippet>157</a>    resolve_channel_selector_selection, resolve_contiguous_channel_selection,
-<a href=#158 id=158 data-nosnippet>158</a>    velocity_ms_from_frequency_hz,
-<a href=#159 id=159 data-nosnippet>159</a>};
-<a href=#160 id=160 data-nosnippet>160</a><span class="kw">pub use </span>subtable_overrides::SubtableColumnOverrides;
-<a href=#161 id=161 data-nosnippet>161</a><span class="kw">pub use </span>subtables::{
-<a href=#162 id=162 data-nosnippet>162</a>    MsAntenna, MsAntennaMut, MsDataDescription, MsDataDescriptionMut, MsDoppler, MsDopplerMut,
-<a href=#163 id=163 data-nosnippet>163</a>    MsFeed, MsFeedMut, MsField, MsFieldMut, MsFlagCmd, MsFlagCmdMut, MsFreqOffset, MsFreqOffsetMut,
-<a href=#164 id=164 data-nosnippet>164</a>    MsHistory, MsHistoryMut, MsObservation, MsObservationMut, MsPointing, MsPointingMut,
-<a href=#165 id=165 data-nosnippet>165</a>    MsPolarization, MsPolarizationMut, MsProcessor, MsProcessorMut, MsSource, MsSourceMut,
-<a href=#166 id=166 data-nosnippet>166</a>    MsSpectralWindow, MsSpectralWindowMut, MsState, MsStateMut, MsSysCal, MsSysCalMut, MsWeather,
-<a href=#167 id=167 data-nosnippet>167</a>    MsWeatherMut, SubTable,
-<a href=#168 id=168 data-nosnippet>168</a>};
-<a href=#169 id=169 data-nosnippet>169</a><span class="kw">pub use </span>tool_ephemeris::{ToolEphemeris, add_tool_ephemeris};
-<a href=#170 id=170 data-nosnippet>170</a><span class="kw">pub use </span>tool_history::{
-<a href=#171 id=171 data-nosnippet>171</a>    ToolHistoryEntry, ToolHistoryLine, ToolHistoryLogLevel, append_tool_history,
-<a href=#172 id=172 data-nosnippet>172</a>    format_tool_history_lines, history_rows, list_tool_history, plain_history_path,
-<a href=#173 id=173 data-nosnippet>173</a>    read_tool_history,
-<a href=#174 id=174 data-nosnippet>174</a>};
-<a href=#175 id=175 data-nosnippet>175</a><span class="kw">pub use </span>tool_scan_summary::{ToolScanSummary, tool_scan_summary};
-<a href=#176 id=176 data-nosnippet>176</a><span class="kw">pub use </span>validate::ValidationIssue;
-<a href=#177 id=177 data-nosnippet>177</a><span class="kw">pub use </span>virtual_model::{
-<a href=#178 id=178 data-nosnippet>178</a>    VirtualModelCombinations, VirtualModelEntry, VirtualModelKind, VirtualModelPublication,
-<a href=#179 id=179 data-nosnippet>179</a>    VirtualModelRecord, VirtualModelRow, VirtualModelSelection, clear_virtual_model,
-<a href=#180 id=180 data-nosnippet>180</a>    clear_virtual_model_holding, put_virtual_model, put_virtual_model_holding,
-<a href=#181 id=181 data-nosnippet>181</a>    selected_model_combinations, verify_virtual_model_target_holding, virtual_model,
-<a href=#182 id=182 data-nosnippet>182</a>    virtual_model_clear_ids, virtual_model_image_path, virtual_model_index_combination,
-<a href=#183 id=183 data-nosnippet>183</a>    virtual_model_target_for_field,
-<a href=#184 id=184 data-nosnippet>184</a>};
-<a href=#185 id=185 data-nosnippet>185</a><span class="kw">pub use </span>visibility_buffer::{
-<a href=#186 id=186 data-nosnippet>186</a>    SourcePartition, SourcePartitionId, VisibilityBuffer, VisibilityBufferAllocationReport,
-<a href=#187 id=187 data-nosnippet>187</a>    VisibilityBufferColumnReport, VisibilityBufferFillReport, VisibilityBufferRequest,
-<a href=#188 id=188 data-nosnippet>188</a>    VisibilityBufferTimings, VisibilityChannelReadGranularity, VisibilityChannelReadRange,
-<a href=#189 id=189 data-nosnippet>189</a>    VisibilityComplexSamples, VisibilityFloatSamples, VisibilityReadBlockPlan, VisibilityShape,
-<a href=#190 id=190 data-nosnippet>190</a>};
-<a href=#191 id=191 data-nosnippet>191</a><span class="kw">pub use </span>voltage_pattern::{
-<a href=#192 id=192 data-nosnippet>192</a>    AntennaFunctionType, AntennaResponseRow, VoltagePatternError, VoltagePatternTable, VpManager,
-<a href=#193 id=193 data-nosnippet>193</a>    VpRadialOptions, create_antenna_responses, lookup_response_image,
-<a href=#194 id=194 data-nosnippet>194</a>    observatory_antenna_responses_path, radial_curve_storage, radial_lookup, radial_pattern,
-<a href=#195 id=195 data-nosnippet>195</a>    radial_squint, read_antenna_responses,
-<a href=#196 id=196 data-nosnippet>196</a>};
-<a href=#197 id=197 data-nosnippet>197</a><span class="kw">pub use </span>write_session::{
-<a href=#198 id=198 data-nosnippet>198</a>    ArrayColumnId, MeasurementSetArrayColumnPlan, MeasurementSetArrayShapePlan,
-<a href=#199 id=199 data-nosnippet>199</a>    MeasurementSetColumnStorage, MeasurementSetColumnWriteMode, MeasurementSetColumnWriteTelemetry,
-<a href=#200 id=200 data-nosnippet>200</a>    MeasurementSetCreateTarget, MeasurementSetMutationBatch, MeasurementSetMutationColumnBatch,
-<a href=#201 id=201 data-nosnippet>201</a>    MeasurementSetMutationColumnValues, MeasurementSetScalarColumnPlan,
-<a href=#202 id=202 data-nosnippet>202</a>    MeasurementSetWriteColumnPlan, MeasurementSetWriteError, MeasurementSetWriteOperation,
-<a href=#203 id=203 data-nosnippet>203</a>    MeasurementSetWritePlan, MeasurementSetWriteResources, MeasurementSetWriteSession,
-<a href=#204 id=204 data-nosnippet>204</a>    MeasurementSetWriteTelemetry, ScalarColumnId, TARGET_BATCH_BYTES, VisibilityColumns,
-<a href=#205 id=205 data-nosnippet>205</a>    VisibilityWriteDestination, maximum_visibility_cell_elements,
-<a href=#206 id=206 data-nosnippet>206</a>    standard_main_scalar_column_plans,
-<a href=#207 id=207 data-nosnippet>207</a>};
-<a href=#208 id=208 data-nosnippet>208</a>
-<a href=#209 id=209 data-nosnippet>209</a><span class="doccomment">/// The most heap the provider [`open_measures_runtime`] returns holds while
-<a href=#210 id=210 data-nosnippet>210</a>/// it loads its catalogs and after
-<a href=#211 id=211 data-nosnippet>211</a>/// ([`casa_measures::MeasuresRuntime::LOAD_BYTES`]), for an application
-<a href=#212 id=212 data-nosnippet>212</a>/// that admits it before its first lookup.
-<a href=#213 id=213 data-nosnippet>213</a></span><span class="kw">pub const </span>MEASURES_RUNTIME_BYTES: usize = casa_measures::MeasuresRuntime::LOAD_BYTES;
-<a href=#214 id=214 data-nosnippet>214</a>
-<a href=#215 id=215 data-nosnippet>215</a><span class="doccomment">/// The budget of the process-wide table-read cache every table read in the
-<a href=#216 id=216 data-nosnippet>216</a>/// process shares ([`casa_tables::table_cache_budget_bytes`]); it fills as
-<a href=#217 id=217 data-nosnippet>217</a>/// MeasurementSets are read and keeps what it holds.
-<a href=#218 id=218 data-nosnippet>218</a></span><span class="attr">#[must_use]
-<a href=#219 id=219 data-nosnippet>219</a></span><span class="kw">pub fn </span>table_read_cache_bytes() -&gt; usize {
-<a href=#220 id=220 data-nosnippet>220</a>    casa_tables::table_cache_budget_bytes()
-<a href=#221 id=221 data-nosnippet>221</a>}
-<a href=#222 id=222 data-nosnippet>222</a>
-<a href=#223 id=223 data-nosnippet>223</a><span class="doccomment">/// Open the production Measures provider used by MeasurementSet-backed applications.
-<a href=#224 id=224 data-nosnippet>224</a>///
-<a href=#225 id=225 data-nosnippet>225</a>/// Keeping discovery here ensures frontends use the same reference-data authority
-<a href=#226 id=226 data-nosnippet>226</a>/// as selected-observation resolution and derived-column evaluation.
-<a href=#227 id=227 data-nosnippet>227</a></span><span class="kw">pub fn </span>open_measures_runtime() -&gt; MsResult&lt;std::sync::Arc&lt;<span class="kw">dyn </span>casa_core::measures::MeasuresProvider&gt;&gt;
-<a href=#228 id=228 data-nosnippet>228</a>{
-<a href=#229 id=229 data-nosnippet>229</a>    casa_measures::MeasuresRuntime::open_discovered(Default::default())
-<a href=#230 id=230 data-nosnippet>230</a>        .map(|runtime| {
-<a href=#231 id=231 data-nosnippet>231</a>            <span class="kw">let </span>runtime: std::sync::Arc&lt;<span class="kw">dyn </span>casa_core::measures::MeasuresProvider&gt; =
-<a href=#232 id=232 data-nosnippet>232</a>                std::sync::Arc::new(runtime);
-<a href=#233 id=233 data-nosnippet>233</a>            runtime
-<a href=#234 id=234 data-nosnippet>234</a>        })
-<a href=#235 id=235 data-nosnippet>235</a>        .map_err(|error| MsError::MeasuresRuntime(error.to_string()))
-<a href=#236 id=236 data-nosnippet>236</a>}
-<a href=#237 id=237 data-nosnippet>237</a>
-<a href=#238 id=238 data-nosnippet>238</a><span class="doccomment">/// Open a staged subtable for persisted in-place edits.
-<a href=#239 id=239 data-nosnippet>239</a></span><span class="kw">pub fn </span>open_staged_subtable_for_write(
-<a href=#240 id=240 data-nosnippet>240</a>    path: <span class="kw-2">&amp;</span>std::path::Path,
-<a href=#241 id=241 data-nosnippet>241</a>) -&gt; <span class="prelude-ty">Result</span>&lt;casa_tables::Table, casa_tables::TableError&gt; {
-<a href=#242 id=242 data-nosnippet>242</a>    <span class="kw">let </span>options = casa_tables::TableOptions::new(path);
-<a href=#243 id=243 data-nosnippet>243</a>    <span class="attr">#[cfg(unix)]
-<a href=#244 id=244 data-nosnippet>244</a>    </span><span class="kw">return </span>casa_tables::Table::open_with_lock(
-<a href=#245 id=245 data-nosnippet>245</a>        options,
-<a href=#246 id=246 data-nosnippet>246</a>        casa_tables::LockOptions::new(casa_tables::LockMode::PermanentLockingWait),
-<a href=#247 id=247 data-nosnippet>247</a>    );
-<a href=#248 id=248 data-nosnippet>248</a>    <span class="attr">#[cfg(not(unix))]
-<a href=#249 id=249 data-nosnippet>249</a>    </span>casa_tables::Table::open(options)
-<a href=#250 id=250 data-nosnippet>250</a>}
-<a href=#251 id=251 data-nosnippet>251</a><span class="doccomment">/// Return the sibling directory holding the flag snapshots for an MS.
-<a href=#252 id=252 data-nosnippet>252</a></span><span class="kw">pub fn </span>flagversions_dir(path: <span class="kw-2">&amp;</span>std::path::Path) -&gt; std::path::PathBuf {
-<a href=#253 id=253 data-nosnippet>253</a>    <span class="kw">let </span><span class="kw-2">mut </span>os = std::ffi::OsString::from(path.as_os_str());
-<a href=#254 id=254 data-nosnippet>254</a>    os.push(<span class="string">".flagversions"</span>);
-<a href=#255 id=255 data-nosnippet>255</a>    std::path::PathBuf::from(os)
-<a href=#256 id=256 data-nosnippet>256</a>}
+<a href=#133 id=133 data-nosnippet>133</a><span class="kw">pub use </span>selection::syntax::{
+<a href=#134 id=134 data-nosnippet>134</a>    ChannelSelection, ChannelSelectionSegment, IntentSelector, SpwSelector, parse_intent_selector,
+<a href=#135 id=135 data-nosnippet>135</a>    parse_numeric_id_selector, parse_numeric_row_id_ranges, parse_spw_selector,
+<a href=#136 id=136 data-nosnippet>136</a>};
+<a href=#137 id=137 data-nosnippet>137</a><span class="kw">pub use </span>selection::{
+<a href=#138 id=138 data-nosnippet>138</a>    AntennaRow, BaselineSelection, ChannelFrequencyRange, ChannelRange, DataDescriptionRow,
+<a href=#139 id=139 data-nosnippet>139</a>    FieldSelectorRow, LogicalRowFilter, MsReadPlan, MsSelection, MsSelectionError,
+<a href=#140 id=140 data-nosnippet>140</a>    MsSelectionIoBudget, MsSelectionRowBlock, MsSelectorEditContext, MsSelectorKind,
+<a href=#141 id=141 data-nosnippet>141</a>    ResolvedMsSelection, ResolvedMsSelectionRow, SpectralWindowRow, SpwSelection, TimeCondition,
+<a href=#142 id=142 data-nosnippet>142</a>    TimeDefaults, TimeListEntry, TimeSelection, TimeSelector, TimeSelectorDefaults, TimeTerm,
+<a href=#143 id=143 data-nosnippet>143</a>    UvDistanceInterval, UvDistanceLimit, msselection_first_logical_row,
+<a href=#144 id=144 data-nosnippet>144</a>    parse_uv_distance_intervals, resolve_antenna_selector, resolve_field_selector_rows,
+<a href=#145 id=145 data-nosnippet>145</a>    resolve_spw_selector, resolve_time_selector, validate_ms_selector_edit,
+<a href=#146 id=146 data-nosnippet>146</a>};
+<a href=#147 id=147 data-nosnippet>147</a><span class="kw">pub use </span>spectral_selection::{
+<a href=#148 id=148 data-nosnippet>148</a>    CasaChannelFrequencies, CombinedChannel, CubeAxisConfig, CubeAxisValue,
+<a href=#149 id=149 data-nosnippet>149</a>    CubeChannelContribution, CubeInterpolation, CubeSpecMode, CubeSpectralSetup,
+<a href=#150 id=150 data-nosnippet>150</a>    LegacyRegridQuantity, RegridQuantity, RegridRequest, ResolvedChannelSelection,
+<a href=#151 id=151 data-nosnippet>151</a>    casa_data_channel_frequencies, casa_default_start_channels, casa_selected_band_hz,
+<a href=#152 id=152 data-nosnippet>152</a>    centered_numeric_frequencies, combine_spectral_windows, combine_windows,
+<a href=#153 id=153 data-nosnippet>153</a>    convert_frequency_to_frame, convert_frequency_to_frame_with_frame, parse_rest_frequency_hz,
+<a href=#154 id=154 data-nosnippet>154</a>    resolve_channel_selector_selection, resolve_contiguous_channel_selection,
+<a href=#155 id=155 data-nosnippet>155</a>    velocity_ms_from_frequency_hz,
+<a href=#156 id=156 data-nosnippet>156</a>};
+<a href=#157 id=157 data-nosnippet>157</a><span class="kw">pub use </span>subtable_overrides::SubtableColumnOverrides;
+<a href=#158 id=158 data-nosnippet>158</a><span class="kw">pub use </span>subtables::{
+<a href=#159 id=159 data-nosnippet>159</a>    MsAntenna, MsAntennaMut, MsDataDescription, MsDataDescriptionMut, MsDoppler, MsDopplerMut,
+<a href=#160 id=160 data-nosnippet>160</a>    MsFeed, MsFeedMut, MsField, MsFieldMut, MsFlagCmd, MsFlagCmdMut, MsFreqOffset, MsFreqOffsetMut,
+<a href=#161 id=161 data-nosnippet>161</a>    MsHistory, MsHistoryMut, MsObservation, MsObservationMut, MsPointing, MsPointingMut,
+<a href=#162 id=162 data-nosnippet>162</a>    MsPolarization, MsPolarizationMut, MsProcessor, MsProcessorMut, MsSource, MsSourceMut,
+<a href=#163 id=163 data-nosnippet>163</a>    MsSpectralWindow, MsSpectralWindowMut, MsState, MsStateMut, MsSysCal, MsSysCalMut, MsWeather,
+<a href=#164 id=164 data-nosnippet>164</a>    MsWeatherMut, SubTable,
+<a href=#165 id=165 data-nosnippet>165</a>};
+<a href=#166 id=166 data-nosnippet>166</a><span class="kw">pub use </span>tool_ephemeris::{ToolEphemeris, add_tool_ephemeris};
+<a href=#167 id=167 data-nosnippet>167</a><span class="kw">pub use </span>tool_history::{
+<a href=#168 id=168 data-nosnippet>168</a>    ToolHistoryEntry, ToolHistoryLine, ToolHistoryLogLevel, append_tool_history,
+<a href=#169 id=169 data-nosnippet>169</a>    format_tool_history_lines, history_rows, list_tool_history, plain_history_path,
+<a href=#170 id=170 data-nosnippet>170</a>    read_tool_history,
+<a href=#171 id=171 data-nosnippet>171</a>};
+<a href=#172 id=172 data-nosnippet>172</a><span class="kw">pub use </span>tool_scan_summary::{ToolScanSummary, tool_scan_summary};
+<a href=#173 id=173 data-nosnippet>173</a><span class="kw">pub use </span>validate::ValidationIssue;
+<a href=#174 id=174 data-nosnippet>174</a><span class="kw">pub use </span>virtual_model::{
+<a href=#175 id=175 data-nosnippet>175</a>    VirtualModelCombinations, VirtualModelEntry, VirtualModelKind, VirtualModelPublication,
+<a href=#176 id=176 data-nosnippet>176</a>    VirtualModelRecord, VirtualModelRow, VirtualModelSelection, clear_virtual_model,
+<a href=#177 id=177 data-nosnippet>177</a>    clear_virtual_model_holding, put_virtual_model, put_virtual_model_holding,
+<a href=#178 id=178 data-nosnippet>178</a>    selected_model_combinations, verify_virtual_model_target_holding, virtual_model,
+<a href=#179 id=179 data-nosnippet>179</a>    virtual_model_clear_ids, virtual_model_image_path, virtual_model_index_combination,
+<a href=#180 id=180 data-nosnippet>180</a>    virtual_model_target_for_field,
+<a href=#181 id=181 data-nosnippet>181</a>};
+<a href=#182 id=182 data-nosnippet>182</a><span class="kw">pub use </span>visibility_buffer::{
+<a href=#183 id=183 data-nosnippet>183</a>    SourcePartition, SourcePartitionId, VisibilityBuffer, VisibilityBufferAllocationReport,
+<a href=#184 id=184 data-nosnippet>184</a>    VisibilityBufferColumnReport, VisibilityBufferFillReport, VisibilityBufferRequest,
+<a href=#185 id=185 data-nosnippet>185</a>    VisibilityBufferTimings, VisibilityChannelReadGranularity, VisibilityChannelReadRange,
+<a href=#186 id=186 data-nosnippet>186</a>    VisibilityComplexSamples, VisibilityFloatSamples, VisibilityReadBlockPlan, VisibilityShape,
+<a href=#187 id=187 data-nosnippet>187</a>};
+<a href=#188 id=188 data-nosnippet>188</a><span class="kw">pub use </span>voltage_pattern::{
+<a href=#189 id=189 data-nosnippet>189</a>    AntennaFunctionType, AntennaResponseRow, VoltagePatternError, VoltagePatternTable, VpManager,
+<a href=#190 id=190 data-nosnippet>190</a>    VpRadialOptions, create_antenna_responses, lookup_response_image,
+<a href=#191 id=191 data-nosnippet>191</a>    observatory_antenna_responses_path, radial_curve_storage, radial_lookup, radial_pattern,
+<a href=#192 id=192 data-nosnippet>192</a>    radial_squint, read_antenna_responses,
+<a href=#193 id=193 data-nosnippet>193</a>};
+<a href=#194 id=194 data-nosnippet>194</a><span class="kw">pub use </span>write_session::{
+<a href=#195 id=195 data-nosnippet>195</a>    ArrayColumnId, MeasurementSetArrayColumnPlan, MeasurementSetArrayShapePlan,
+<a href=#196 id=196 data-nosnippet>196</a>    MeasurementSetColumnStorage, MeasurementSetColumnWriteMode, MeasurementSetColumnWriteTelemetry,
+<a href=#197 id=197 data-nosnippet>197</a>    MeasurementSetCreateTarget, MeasurementSetMutationBatch, MeasurementSetMutationColumnBatch,
+<a href=#198 id=198 data-nosnippet>198</a>    MeasurementSetMutationColumnValues, MeasurementSetScalarColumnPlan,
+<a href=#199 id=199 data-nosnippet>199</a>    MeasurementSetWriteColumnPlan, MeasurementSetWriteError, MeasurementSetWriteOperation,
+<a href=#200 id=200 data-nosnippet>200</a>    MeasurementSetWritePlan, MeasurementSetWriteResources, MeasurementSetWriteSession,
+<a href=#201 id=201 data-nosnippet>201</a>    MeasurementSetWriteTelemetry, ScalarColumnId, TARGET_BATCH_BYTES, VisibilityColumns,
+<a href=#202 id=202 data-nosnippet>202</a>    VisibilityWriteDestination, maximum_visibility_cell_elements,
+<a href=#203 id=203 data-nosnippet>203</a>    standard_main_scalar_column_plans,
+<a href=#204 id=204 data-nosnippet>204</a>};
+<a href=#205 id=205 data-nosnippet>205</a>
+<a href=#206 id=206 data-nosnippet>206</a><span class="doccomment">/// The most heap the provider [`open_measures_runtime`] returns holds while
+<a href=#207 id=207 data-nosnippet>207</a>/// it loads its catalogs and after
+<a href=#208 id=208 data-nosnippet>208</a>/// ([`casa_measures::MeasuresRuntime::LOAD_BYTES`]), for an application
+<a href=#209 id=209 data-nosnippet>209</a>/// that admits it before its first lookup.
+<a href=#210 id=210 data-nosnippet>210</a></span><span class="kw">pub const </span>MEASURES_RUNTIME_BYTES: usize = casa_measures::MeasuresRuntime::LOAD_BYTES;
+<a href=#211 id=211 data-nosnippet>211</a>
+<a href=#212 id=212 data-nosnippet>212</a><span class="doccomment">/// The budget of the process-wide table-read cache every table read in the
+<a href=#213 id=213 data-nosnippet>213</a>/// process shares ([`casa_tables::table_cache_budget_bytes`]); it fills as
+<a href=#214 id=214 data-nosnippet>214</a>/// MeasurementSets are read and keeps what it holds.
+<a href=#215 id=215 data-nosnippet>215</a></span><span class="attr">#[must_use]
+<a href=#216 id=216 data-nosnippet>216</a></span><span class="kw">pub fn </span>table_read_cache_bytes() -&gt; usize {
+<a href=#217 id=217 data-nosnippet>217</a>    casa_tables::table_cache_budget_bytes()
+<a href=#218 id=218 data-nosnippet>218</a>}
+<a href=#219 id=219 data-nosnippet>219</a>
+<a href=#220 id=220 data-nosnippet>220</a><span class="doccomment">/// Open the production Measures provider used by MeasurementSet-backed applications.
+<a href=#221 id=221 data-nosnippet>221</a>///
+<a href=#222 id=222 data-nosnippet>222</a>/// Keeping discovery here ensures frontends use the same reference-data authority
+<a href=#223 id=223 data-nosnippet>223</a>/// as selected-observation resolution and derived-column evaluation.
+<a href=#224 id=224 data-nosnippet>224</a></span><span class="kw">pub fn </span>open_measures_runtime() -&gt; MsResult&lt;std::sync::Arc&lt;<span class="kw">dyn </span>casa_core::measures::MeasuresProvider&gt;&gt;
+<a href=#225 id=225 data-nosnippet>225</a>{
+<a href=#226 id=226 data-nosnippet>226</a>    casa_measures::MeasuresRuntime::open_discovered(Default::default())
+<a href=#227 id=227 data-nosnippet>227</a>        .map(|runtime| {
+<a href=#228 id=228 data-nosnippet>228</a>            <span class="kw">let </span>runtime: std::sync::Arc&lt;<span class="kw">dyn </span>casa_core::measures::MeasuresProvider&gt; =
+<a href=#229 id=229 data-nosnippet>229</a>                std::sync::Arc::new(runtime);
+<a href=#230 id=230 data-nosnippet>230</a>            runtime
+<a href=#231 id=231 data-nosnippet>231</a>        })
+<a href=#232 id=232 data-nosnippet>232</a>        .map_err(|error| MsError::MeasuresRuntime(error.to_string()))
+<a href=#233 id=233 data-nosnippet>233</a>}
+<a href=#234 id=234 data-nosnippet>234</a>
+<a href=#235 id=235 data-nosnippet>235</a><span class="doccomment">/// Open a staged subtable for persisted in-place edits.
+<a href=#236 id=236 data-nosnippet>236</a></span><span class="kw">pub fn </span>open_staged_subtable_for_write(
+<a href=#237 id=237 data-nosnippet>237</a>    path: <span class="kw-2">&amp;</span>std::path::Path,
+<a href=#238 id=238 data-nosnippet>238</a>) -&gt; <span class="prelude-ty">Result</span>&lt;casa_tables::Table, casa_tables::TableError&gt; {
+<a href=#239 id=239 data-nosnippet>239</a>    <span class="kw">let </span>options = casa_tables::TableOptions::new(path);
+<a href=#240 id=240 data-nosnippet>240</a>    <span class="attr">#[cfg(unix)]
+<a href=#241 id=241 data-nosnippet>241</a>    </span><span class="kw">return </span>casa_tables::Table::open_with_lock(
+<a href=#242 id=242 data-nosnippet>242</a>        options,
+<a href=#243 id=243 data-nosnippet>243</a>        casa_tables::LockOptions::new(casa_tables::LockMode::PermanentLockingWait),
+<a href=#244 id=244 data-nosnippet>244</a>    );
+<a href=#245 id=245 data-nosnippet>245</a>    <span class="attr">#[cfg(not(unix))]
+<a href=#246 id=246 data-nosnippet>246</a>    </span>casa_tables::Table::open(options)
+<a href=#247 id=247 data-nosnippet>247</a>}
+<a href=#248 id=248 data-nosnippet>248</a><span class="doccomment">/// Return the sibling directory holding the flag snapshots for an MS.
+<a href=#249 id=249 data-nosnippet>249</a></span><span class="kw">pub fn </span>flagversions_dir(path: <span class="kw-2">&amp;</span>std::path::Path) -&gt; std::path::PathBuf {
+<a href=#250 id=250 data-nosnippet>250</a>    <span class="kw">let </span><span class="kw-2">mut </span>os = std::ffi::OsString::from(path.as_os_str());
+<a href=#251 id=251 data-nosnippet>251</a>    os.push(<span class="string">".flagversions"</span>);
+<a href=#252 id=252 data-nosnippet>252</a>    std::path::PathBuf::from(os)
+<a href=#253 id=253 data-nosnippet>253</a>}
 </code></pre></div></section></main></body></html>

@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["listfits_front_end"]};

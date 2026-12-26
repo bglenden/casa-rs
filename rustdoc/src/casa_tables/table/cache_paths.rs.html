@@ -167,10 +167,10 @@
 <a href=#167 id=167 data-nosnippet>167</a>                <span class="string">"table directory changed while acquiring the read lock"</span>.into(),
 <a href=#168 id=168 data-nosnippet>168</a>            ));
 <a href=#169 id=169 data-nosnippet>169</a>        }
-<a href=#170 id=170 data-nosnippet>170</a>        <span class="kw">match </span>read_table_dat_dispatch(<span class="kw-2">&amp;</span>control)<span class="question-mark">? </span>{
-<a href=#171 id=171 data-nosnippet>171</a>            TableDatResult::Plain(dat) =&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(read(<span class="kw-2">&amp;</span>dat.table_desc.table_keywords))),
-<a href=#172 id=172 data-nosnippet>172</a>            <span class="kw">_ </span>=&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>),
-<a href=#173 id=173 data-nosnippet>173</a>        }
+<a href=#170 id=170 data-nosnippet>170</a>        <span class="prelude-val">Ok</span>(
+<a href=#171 id=171 data-nosnippet>171</a>            <span class="kw">crate</span>::storage::table_control::read_plain_table_keywords(<span class="kw-2">&amp;</span>control)<span class="question-mark">?
+<a href=#172 id=172 data-nosnippet>172</a>                </span>.map(|keywords| read(<span class="kw-2">&amp;</span>keywords)),
+<a href=#173 id=173 data-nosnippet>173</a>        )
 <a href=#174 id=174 data-nosnippet>174</a>    }
 <a href=#175 id=175 data-nosnippet>175</a>
 <a href=#176 id=176 data-nosnippet>176</a>    <span class="doccomment">/// Repoint the immediate member links of a privately staged RefTable or

@@ -1,0 +1,1250 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Rust and Python APIs for CASA-compatible data and tasks">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Relational ASDM Metadata Merging in MSv2 Concatenation - casa-rs</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#relational-asdm-metadata-merging-in-msv2-concatenation" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="casa-rs" class="md-header__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            casa-rs
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Relational ASDM Metadata Merging in MSv2 Concatenation
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="casa-rs" class="md-nav__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    casa-rs
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task Parameters
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Task Parameters
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Generated Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/casa-compatibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../rust-api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Python
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/measurement-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MeasurementSet Formats
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casars-calibrate-user-guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibration Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1-upstream-asdm-table-and-identifier-inventory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Upstream ASDM Table and Identifier Inventory
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="1. Upstream ASDM Table and Identifier Inventory">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#11-identifier-domains-36-total" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1.1 Identifier Domains (36 Total)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="1.1 Identifier Domains (36 Total)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#tag-keyed-entity-tables-28-domains-1-row-per-local-tag" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tag-keyed Entity Tables (28 domains, 1 row per local tag)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#multi-row-integer-legacy-string-id-entity-tables-8-domains" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Multi-row Integer / Legacy-String ID Entity Tables (8 domains)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#leaf-calibration-observation-and-event-tables-38-tables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Leaf Calibration, Observation, and Event Tables (38 tables)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-identity-deduplication-and-remapping-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Identity, Deduplication, and Remapping Rules
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-provenance-format-version-2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Provenance Format (Version 2)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-migration-and-repeated-concatenation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Migration and Repeated Concatenation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-failure-atomicity-and-performance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Failure Atomicity and Performance
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="relational-asdm-metadata-merging-in-msv2-concatenation">Relational ASDM Metadata Merging in MSv2 Concatenation<a class="headerlink" href="#relational-asdm-metadata-merging-in-msv2-concatenation" title="Permanent link">&para;</a></h1>
+<p>Truth class: current descriptive
+Last reality check: 2026-12-24
+Verification: just docs-check</p>
+<p>This document specifies how <code>casa-rs</code> merges raw <code>ASDM_*</code> MeasurementSet v2
+subtables across inputs during concatenation (<code>casars.tasks.concat</code>,
+<code>casa_mstransform::concat</code>, and <code>casa_ms::observation_io::creation::CreationPlan</code>),
+superseding the per-input separated namespace strategy from 1.1
+(<a href="https://github.com/bglenden/casa-rs/issues/2765">#2765</a>).</p>
+<h2 id="1-upstream-asdm-table-and-identifier-inventory">1. Upstream ASDM Table and Identifier Inventory<a class="headerlink" href="#1-upstream-asdm-table-and-identifier-inventory" title="Permanent link">&para;</a></h2>
+<p>The relational merger supports all <strong>74</strong> upstream CASA ASDM tables derived
+from CASA 6.7.x (<code>casatools/src/tools/sdm/Name2Table.cc</code>, <code>ASDMTables.cc</code>,
+<code>casatools/src/code/alma/ASDM/TagType.cc</code>, <code>*Table.h</code> / <code>*Row.h</code>, and
+<code>casatools/src/tools/table/asdmCasaSaxHandler.cc</code>):</p>
+<ul>
+<li><strong>71</strong> verbatim <code>importasdm(asis=...)</code> tables (<code>ASDM_ALMARADIOMETER</code> through
+  <code>ASDM_WVMCAL</code>).</li>
+<li><strong>3</strong> legacy <code>table.fromASDM</code> tables (<code>ASDM_ALMACORRELATORMODE</code>,
+  <code>ASDM_BEAM</code>, <code>ASDM_SOURCEPARAMETER</code>) plus legacy column-name and column-type
+  variants on overlapping tables.</li>
+</ul>
+<p>Any <code>ASDM_*</code> keyword outside this 74-table inventory, or any table containing
+an unrecognized local-identifier-like column (<code>*Id</code> / <code>*ID</code> / <code>*_ID</code>, excluding
+globally unique <code>*UID</code> <code>EntityRef</code> columns and known plain strings
+<code>VLAWVR.wvrId</code>, <code>History.objectId</code>, legacy <code>projectId</code>, <code>obsUnitSetId</code>,
+<code>dataOid</code>), is rejected before publication.</p>
+<h3 id="11-identifier-domains-36-total">1.1 Identifier Domains (36 Total)<a class="headerlink" href="#11-identifier-domains-36-total" title="Permanent link">&para;</a></h3>
+<h4 id="tag-keyed-entity-tables-28-domains-1-row-per-local-tag">Tag-keyed Entity Tables (28 domains, 1 row per local tag)<a class="headerlink" href="#tag-keyed-entity-tables-28-domains-1-row-per-local-tag" title="Permanent link">&para;</a></h4>
+<table>
+<thead>
+<tr>
+<th>Table</th>
+<th>Domain / <code>TagType</code></th>
+<th>Primary key column (aliases)</th>
+<th>Cross-table / self-reference columns</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ASDM_ALMACORRELATORMODE</code></td>
+<td><code>AlmaCorrelatorMode</code></td>
+<td><code>AlmaCorrelatorModeId</code></td>
+<td>— (legacy)</td>
+</tr>
+<tr>
+<td><code>ASDM_ALMARADIOMETER</code></td>
+<td><code>AlmaRadiometer</code></td>
+<td><code>almaRadiometerId</code>, legacy <code>modeId</code></td>
+<td><code>spectralWindowId</code> (<code>Array&lt;Tag&gt;?</code>)</td>
+</tr>
+<tr>
+<td><code>ASDM_ANNOTATION</code></td>
+<td><code>Annotation</code></td>
+<td><code>annotationId</code></td>
+<td><code>antennaId</code> (<code>Array&lt;Tag&gt;?</code>)</td>
+</tr>
+<tr>
+<td><code>ASDM_ANTENNA</code></td>
+<td><code>Antenna</code></td>
+<td><code>antennaId</code></td>
+<td><code>stationId</code> (<code>Tag</code>), <code>assocAntennaId</code> (<code>Tag?</code>, self)</td>
+</tr>
+<tr>
+<td><code>ASDM_BEAM</code></td>
+<td><code>Beam</code></td>
+<td><code>beamId</code></td>
+<td>— (legacy, opaque zero-payload)</td>
+</tr>
+<tr>
+<td><code>ASDM_CALDATA</code></td>
+<td><code>CalData</code></td>
+<td><code>calDataId</code></td>
+<td><code>assocCalDataId</code> (<code>Tag?</code>, self)</td>
+</tr>
+<tr>
+<td><code>ASDM_CALREDUCTION</code></td>
+<td><code>CalReduction</code></td>
+<td><code>calReductionId</code></td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>ASDM_CONFIGDESCRIPTION</code></td>
+<td><code>ConfigDescription</code></td>
+<td><code>configDescriptionId</code></td>
+<td><code>antennaId</code> (<code>Array&lt;Tag&gt;</code>), <code>dataDescriptionId</code> (<code>Array&lt;Tag&gt;</code>), <code>switchCycleId</code> (<code>Array&lt;Tag&gt;</code>), <code>processorId</code> (<code>Tag</code>), <code>feedId</code> (<code>Array&lt;Int&gt;</code>), <code>assocConfigDescriptionId</code> (<code>Array&lt;Tag&gt;?</code>, self)</td>
+</tr>
+<tr>
+<td><code>ASDM_CORRELATORMODE</code></td>
+<td><code>CorrelatorMode</code></td>
+<td><code>correlatorModeId</code></td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>ASDM_DATADESCRIPTION</code></td>
+<td><code>DataDescription</code></td>
+<td><code>dataDescriptionId</code></td>
+<td><code>polOrHoloId</code> (<code>Tag</code> → <code>Polarization \| Holography</code>), <code>spectralWindowId</code> (<code>Tag</code>), <code>pulsarId</code> (<code>Tag?</code>)</td>
+</tr>
+<tr>
+<td><code>ASDM_DELAYMODELFIXEDPARAMETERS</code></td>
+<td><code>DelayModelFixedParameters</code></td>
+<td><code>delayModelFixedParametersId</code></td>
+<td><code>execBlockId</code> (<code>Tag</code>)</td>
+</tr>
+<tr>
+<td><code>ASDM_DELAYMODELVARIABLEPARAMETERS</code></td>
+<td><code>DelayModelVariableParameters</code></td>
+<td><code>delayModelVariableParametersId</code></td>
+<td><code>delayModelFixedParametersId</code> (<code>Tag</code>)</td>
+</tr>
+<tr>
+<td><code>ASDM_EXECBLOCK</code></td>
+<td><code>ExecBlock</code></td>
+<td><code>execBlockId</code></td>
+<td><code>antennaId</code> (<code>Array&lt;Tag&gt;</code>), <code>sBSummaryId</code> (<code>Tag</code>), <code>scaleId</code> (<code>Tag?</code>)</td>
+</tr>
+<tr>
+<td><code>ASDM_FIELD</code></td>
+<td><code>Field</code></td>
+<td><code>fieldId</code></td>
+<td><code>assocFieldId</code> (<code>Tag?</code> or legacy <code>Array&lt;Tag&gt;?</code>, self), <code>ephemerisId</code> (<code>Int?</code> or legacy <code>Tag?</code>), <code>sourceId</code> (<code>Int?</code>)</td>
+</tr>
+<tr>
+<td><code>ASDM_FLAG</code></td>
+<td><code>Flag</code></td>
+<td><code>flagId</code></td>
+<td><code>antennaId</code> (<code>Array&lt;Tag&gt;</code>), <code>pairedAntennaId</code> (<code>Array&lt;Tag&gt;?</code>), <code>spectralWindowId</code> (<code>Array&lt;Tag&gt;?</code>)</td>
+</tr>
+<tr>
+<td><code>ASDM_HOLOGRAPHY</code></td>
+<td><code>Holography</code></td>
+<td><code>holographyId</code></td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>ASDM_OBSERVATION</code></td>
+<td><code>Observation</code></td>
+<td><code>observationId</code></td>
+<td>— (opaque zero-payload)</td>
+</tr>
+<tr>
+<td><code>ASDM_POLARIZATION</code></td>
+<td><code>Polarization</code></td>
+<td><code>polarizationId</code></td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>ASDM_POSTPROCESSING</code></td>
+<td><code>PostProcessing</code></td>
+<td><code>postProcessingId</code></td>
+<td><code>execBlockId</code> (<code>Array&lt;Tag&gt;?</code>), <code>spectralWindowId</code> (<code>Array&lt;Tag&gt;?</code>)</td>
+</tr>
+<tr>
+<td><code>ASDM_PROCESSOR</code></td>
+<td><code>Processor</code></td>
+<td><code>processorId</code></td>
+<td><code>modeId</code> (<code>Tag</code> → <code>CorrelatorMode \| AlmaRadiometer \| SquareLawDetector</code>), legacy <code>almaCorrelatorModeId</code> (<code>Tag</code> → <code>AlmaCorrelatorMode \| CorrelatorMode</code>)</td>
+</tr>
+<tr>
+<td><code>ASDM_PULSAR</code></td>
+<td><code>Pulsar</code></td>
+<td><code>pulsarId</code></td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>ASDM_SBSUMMARY</code></td>
+<td><code>SBSummary</code></td>
+<td><code>sBSummaryId</code>, legacy <code>sbId</code></td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>ASDM_SCALE</code></td>
+<td><code>Scale</code></td>
+<td><code>scaleId</code></td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>ASDM_SPECTRALWINDOW</code></td>
+<td><code>SpectralWindow</code></td>
+<td><code>spectralWindowId</code></td>
+<td><code>assocSpectralWindowId</code> (<code>Array&lt;Tag&gt;?</code>, self), <code>imageSpectralWindowId</code> (<code>Tag?</code>, self), <code>dopplerId</code> (<code>Int?</code>)</td>
+</tr>
+<tr>
+<td><code>ASDM_SQUARELAWDETECTOR</code></td>
+<td><code>SquareLawDetector</code></td>
+<td><code>squareLawDetectorId</code></td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>ASDM_STATE</code></td>
+<td><code>State</code></td>
+<td><code>stateId</code></td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>ASDM_STATION</code></td>
+<td><code>Station</code></td>
+<td><code>stationId</code></td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>ASDM_SWITCHCYCLE</code></td>
+<td><code>SwitchCycle</code></td>
+<td><code>switchCycleId</code></td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<h4 id="multi-row-integer-legacy-string-id-entity-tables-8-domains">Multi-row Integer / Legacy-String ID Entity Tables (8 domains)<a class="headerlink" href="#multi-row-integer-legacy-string-id-entity-tables-8-domains" title="Permanent link">&para;</a></h4>
+<table>
+<thead>
+<tr>
+<th>Table</th>
+<th>Domain</th>
+<th>Local ID column</th>
+<th>Foreign keys</th>
+<th>Composite key</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ASDM_DOPPLER</code></td>
+<td><code>Doppler</code></td>
+<td><code>dopplerId</code> (<code>Int</code>)</td>
+<td><code>sourceId</code> (<code>Int</code>)</td>
+<td><code>(dopplerId, sourceId)</code></td>
+</tr>
+<tr>
+<td><code>ASDM_EPHEMERIS</code></td>
+<td><code>Ephemeris</code></td>
+<td><code>ephemerisId</code> (<code>Int</code> or legacy <code>String</code>)</td>
+<td>—</td>
+<td><code>(timeInterval, ephemerisId)</code></td>
+</tr>
+<tr>
+<td><code>ASDM_FEED</code></td>
+<td><code>Feed</code></td>
+<td><code>feedId</code> (<code>Int</code>)</td>
+<td><code>antennaId</code>, <code>spectralWindowId</code>, <code>receiverId</code> (<code>Array&lt;Int&gt;</code>), legacy <code>beamId</code> (<code>Array&lt;Tag&gt;?</code>)</td>
+<td><code>(antennaId, spectralWindowId, timeInterval, feedId)</code></td>
+</tr>
+<tr>
+<td><code>ASDM_FOCUSMODEL</code></td>
+<td><code>FocusModel</code></td>
+<td><code>focusModelId</code> (<code>Int</code> or legacy <code>String</code>)</td>
+<td><code>antennaId</code>, <code>assocFocusModelId</code> (<code>Int?</code>, self)</td>
+<td><code>(antennaId, focusModelId)</code></td>
+</tr>
+<tr>
+<td><code>ASDM_POINTINGMODEL</code></td>
+<td><code>PointingModel</code></td>
+<td><code>pointingModelId</code> (<code>Int</code>)</td>
+<td><code>antennaId</code>, <code>assocPointingModelId</code> (<code>Int?</code>, self)</td>
+<td><code>(antennaId, pointingModelId)</code></td>
+</tr>
+<tr>
+<td><code>ASDM_RECEIVER</code></td>
+<td><code>Receiver</code></td>
+<td><code>receiverId</code> (<code>Int</code>)</td>
+<td><code>spectralWindowId</code></td>
+<td><code>(receiverId, spectralWindowId, timeInterval)</code></td>
+</tr>
+<tr>
+<td><code>ASDM_SOURCE</code></td>
+<td><code>Source</code></td>
+<td><code>sourceId</code> (<code>Int</code>)</td>
+<td><code>spectralWindowId</code>, legacy <code>sourceParameterId</code> (<code>Int?</code>)</td>
+<td><code>(sourceId, timeInterval, spectralWindowId)</code></td>
+</tr>
+<tr>
+<td><code>ASDM_SOURCEPARAMETER</code></td>
+<td><code>SourceParameter</code></td>
+<td><code>sourceParameterId</code> (<code>Int</code>)</td>
+<td><code>sourceId</code> (<code>Int</code>), <code>depSourceParameterId</code> (<code>Array&lt;Int&gt;?</code>, self)</td>
+<td><code>(sourceParameterId)</code></td>
+</tr>
+</tbody>
+</table>
+<h4 id="leaf-calibration-observation-and-event-tables-38-tables">Leaf Calibration, Observation, and Event Tables (38 tables)<a class="headerlink" href="#leaf-calibration-observation-and-event-tables-38-tables" title="Permanent link">&para;</a></h4>
+<ul>
+<li><strong>19 <code>Cal*</code> calibration tables</strong> referencing <code>calDataId</code> (<code>CalData</code>) and
+  <code>calReductionId</code> (<code>CalReduction</code>): <code>ASDM_CALAMPLI</code>, <code>ASDM_CALANTENNASOLUTIONS</code>
+  (also <code>spectralWindowId</code>), <code>ASDM_CALAPPPHASE</code>, <code>ASDM_CALATMOSPHERE</code>,
+  <code>ASDM_CALBANDPASS</code>, <code>ASDM_CALCURVE</code>, <code>ASDM_CALDELAY</code>, <code>ASDM_CALFLUX</code>,
+  <code>ASDM_CALFOCUS</code>, <code>ASDM_CALFOCUSMODEL</code>, <code>ASDM_CALGAIN</code>, <code>ASDM_CALHOLOGRAPHY</code>,
+  <code>ASDM_CALPHASE</code>, <code>ASDM_CALPOINTING</code>, <code>ASDM_CALPOINTINGMODEL</code>,
+  <code>ASDM_CALPOSITION</code>, <code>ASDM_CALPRIMARYBEAM</code>, <code>ASDM_CALSEEING</code>, <code>ASDM_CALWVR</code>.</li>
+<li><strong>19 observation/measurement/event tables</strong>: <code>ASDM_CALDEVICE</code>,
+  <code>ASDM_DELAYMODEL</code>, <code>ASDM_FLAGCMD</code>, <code>ASDM_FOCUS</code>, <code>ASDM_FREQOFFSET</code>,
+  <code>ASDM_GAINTRACKING</code>, <code>ASDM_HISTORY</code> (<code>execBlockId</code> or legacy <code>ExecBlockId</code>),
+  <code>ASDM_MAIN</code> (<code>configDescriptionId</code> or legacy typo <code>configDesciptionId</code>,
+  <code>fieldId</code>, <code>execBlockId</code>, <code>stateId</code> array), <code>ASDM_MODULATION</code>,
+  <code>ASDM_POINTING</code>, <code>ASDM_SCAN</code>, <code>ASDM_SEEING</code>, <code>ASDM_SUBSCAN</code>, <code>ASDM_SYSCAL</code>,
+  <code>ASDM_SYSPOWER</code>, <code>ASDM_TOTALPOWER</code> (<code>stateId</code> array), <code>ASDM_VLAWVR</code>,
+  <code>ASDM_WVMCAL</code> (<code>inputAntennaId</code> array), <code>ASDM_WEATHER</code>.</li>
+</ul>
+<h2 id="2-identity-deduplication-and-remapping-rules">2. Identity, Deduplication, and Remapping Rules<a class="headerlink" href="#2-identity-deduplication-and-remapping-rules" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong>Topological and SCC layering</strong>: The 36 entity domains form an acyclic
+   dependency graph except for self-references and the single 4-table strongly
+   connected component <code>{SpectralWindow, Doppler, Source, SourceParameter}</code>
+   (<code>SpectralWindow.dopplerId → Doppler.sourceId → Source.spectralWindowId</code>,
+   plus legacy <code>Source ↔ SourceParameter</code>). Layers resolve bottom-up from roots
+   to leaves.</li>
+<li><strong>Exact canonical content identity</strong>: Two entity definitions from <em>different</em>
+   input namespaces merge into one shared output identity if and only if, after
+   remapping all outside-SCC foreign keys, their non-key payload columns (and,
+   under bisimulation partition refinement, their in-SCC references) are
+   canonically equal (<code>-0.0</code> normalized to <code>+0.0</code>, NaNs canonicalized, array
+   shapes and undefined cells distinguished).</li>
+<li><strong>No intra-namespace collapse and no opaque deduplication</strong>:</li>
+<li>Entities within the <em>same</em> input namespace are never collapsed into one
+     output ID; if a single namespace holds multiple indistinguishable entities,
+     the entire equivalence class is split into singletons so cross-input
+     matching is never ambiguous.</li>
+<li>Tables with zero non-key payload columns (<code>ASDM_OBSERVATION</code>, legacy
+     <code>ASDM_BEAM</code>, legacy single-column <code>ASDM_FOCUSMODEL</code> / <code>ASDM_EPHEMERIS</code>)
+     never deduplicate across inputs.</li>
+<li><strong>Deterministic ID allocation</strong>: Each equivalence class keeps the numeric ID
+   of its first introducing input whenever unused in that domain; colliding IDs
+   allocate strictly above the current maximum in deterministic input and row
+   order.</li>
+<li><strong>Unbacked optional parent tables</strong>: Real CASA exports (<code>importasdm(asis=...)</code>)
+   commonly omit parent tables (for example, W49A has <code>ASDM_RECEIVER</code> and
+   <code>ASDM_CALATMOSPHERE</code> without <code>ASDM_SPECTRALWINDOW</code>; M100 omits
+   <code>ASDM_SPECTRALWINDOW</code>, <code>ASDM_CALDATA</code>, and <code>ASDM_CALREDUCTION</code>).</li>
+<li>When a target defining table is absent from <strong>all</strong> inputs, its domain is
+     <em>unbacked</em>: each <code>(namespace, raw_id)</code> receives a unique collision-free
+     output ID, keeping all intra-namespace cross-table joins intact without
+     fabricating absent tables or falsely merging unrelated inputs.</li>
+<li>When a target defining table is present in <strong>any</strong> input, its domain is
+     <em>backed</em>: every reference to that domain in every input must resolve to a
+     defined row in that input's defining table. Missing or dangling references
+     (including asymmetric absence where one input defines <code>ASDM_STATION</code> and
+     another references <code>Station_0</code> without defining it) are rejected.</li>
+<li><strong>Optional absent sentinels</strong>:</li>
+<li>Optional scalar tag columns preserve <code>""</code> and <code>"null_0"</code>.</li>
+<li>Optional array tag columns preserve undefined cells (<code>None</code>) and empty
+     arrays.</li>
+<li>Optional integer foreign keys (<code>Field.ephemerisId</code>, <code>Field.sourceId</code>,
+     <code>SpectralWindow.dopplerId</code>, <code>FocusModel.assocFocusModelId</code>,
+     <code>PointingModel.assocPointingModelId</code>, legacy <code>Source.sourceParameterId</code>)
+     preserve negative values (<code>-1</code>) and casacore's unwritten default <code>0</code> when
+     <code>0</code> is not defined in that input's target table. Whenever any input uses
+     <code>0</code> as an unwritten default against a backed domain, output real IDs in
+     that domain reserve <code>0</code> so real entities never alias unwritten defaults.</li>
+<li><strong>Leaf tables and composite keys</strong>: After rewriting foreign keys, exact
+   duplicate rows across distinct namespaces deduplicate. For strict
+   composite-key tables (<code>ASDM_SCAN</code>, <code>ASDM_SUBSCAN</code>, <code>ASDM_WEATHER</code>, <code>ASDM_CAL*</code>,
+   <code>ASDM_MAIN</code>, etc.), two rows sharing a remapped composite primary key with
+   conflicting payloads are rejected. Append-only event/log tables
+   (<code>ASDM_HISTORY</code>, <code>ASDM_FLAGCMD</code>, <code>ASDM_SEEING</code>) deduplicate exact cross-input
+   duplicates without rejecting distinct entries sharing a timestamp.</li>
+</ol>
+<h2 id="3-provenance-format-version-2">3. Provenance Format (Version 2)<a class="headerlink" href="#3-provenance-format-version-2" title="Permanent link">&para;</a></h2>
+<p>Every merged MSv2 containing ASDM subtables records:</p>
+<ul>
+<li>MAIN keyword <strong><code>CASA_RS_ASDM_PROVENANCE</code></strong> (<code>Record</code>):</li>
+<li><code>VERSION</code>: <code>Int32(2)</code></li>
+<li><code>MODE</code>: <code>String("merged")</code></li>
+<li><code>ROW_MAP_TABLE</code>: <code>String("CASA_RS_ASDM_PROVENANCE_ROWS")</code></li>
+<li><code>INPUTS</code>: <code>Record</code> with <code>INPUT_1</code>, <code>INPUT_2</code>, … in writer order, each holding:<ul>
+<li><code>MS</code>: source MS basename</li>
+<li><code>OBSERVATIONS</code>: <code>OBSERVATION_&lt;source_id&gt;</code> → <code>Int32(output_obs_id)</code></li>
+<li><code>TABLES</code>: original <code>ASDM_*</code> keyword → conventional merged <code>ASDM_*</code> keyword</li>
+</ul>
+</li>
+<li>Local casacore subtable <strong><code>CASA_RS_ASDM_PROVENANCE_ROWS</code></strong> (linked via MAIN
+  <code>TableRef</code> keyword <code>././CASA_RS_ASDM_PROVENANCE_ROWS</code>):</li>
+<li><code>INPUT_INDEX</code> (<code>Int32</code>, 1-based matching <code>INPUT_&lt;k&gt;</code>)</li>
+<li><code>SOURCE_MS</code> (<code>String</code>)</li>
+<li><code>TABLE_NAME</code> (<code>String</code>, conventional <code>ASDM_*</code> name)</li>
+<li><code>SOURCE_ROW</code> (<code>Int32</code>, 0-based row in original input)</li>
+<li><code>OUTPUT_ROW</code> (<code>Int32</code>, 0-based row in merged output table)</li>
+<li><code>SOURCE_ID</code> (<code>String</code>, source primary tag/ID or <code>""</code> for leaf tables)</li>
+<li><code>OUTPUT_ID</code> (<code>String</code>, remapped output primary tag/ID or <code>""</code>)</li>
+<li><code>DEDUPLICATED</code> (<code>Bool</code>, <code>true</code> when merged into an existing shared output row)</li>
+</ul>
+<p>All table references are relative (<code>././...</code>), so relocated outputs reopen
+cleanly in casacore and CASA 6.7.6.14 without touching original inputs.</p>
+<h2 id="4-migration-and-repeated-concatenation">4. Migration and Repeated Concatenation<a class="headerlink" href="#4-migration-and-repeated-concatenation" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Legacy 1.1 separated inputs</strong>: MSs produced by <code>casa-rs</code> 1.1 carry a v1
+  <code>CASA_RS_ASDM_PROVENANCE</code> record (without <code>VERSION</code>) and per-input
+  <code>CASA_RS_INPUT_&lt;k&gt;_ASDM_*</code> subtables. Passing a 1.1 MS to <code>concat</code> — either
+  alone (<code>concat(vis=[old.ms], concatvis=migrated.ms)</code>) or together with new
+  inputs (<code>concat(vis=[old.ms, extra.ms], concatvis=merged.ms)</code>), or via
+  in-place replacement — expands each <code>INPUT_k</code> into its own logical namespace,
+  merges all namespaces into conventional <code>ASDM_*</code> subtables with v2 provenance,
+  and removes all <code>CASA_RS_INPUT_*</code> subtables and keywords.</li>
+<li><strong>Repeated merges of v2 outputs</strong>: Concatenating an already-merged v2 MS with
+  additional inputs treats its conventional <code>ASDM_*</code> tables as one consistent
+  namespace and composes its <code>CASA_RS_ASDM_PROVENANCE_ROWS</code> and observation
+  maps so every original leaf input row maps directly to its final output row
+  and identity.</li>
+</ul>
+<h2 id="5-failure-atomicity-and-performance">5. Failure Atomicity and Performance<a class="headerlink" href="#5-failure-atomicity-and-performance" title="Permanent link">&para;</a></h2>
+<ul>
+<li>All validation and ASDM subtable writing occur inside a private staging
+  directory before publication (<code>publish_new</code> or <code>Replacement::publish</code>). Any
+  unsupported table, incompatible schema, unresolved reference, duplicate or
+  conflicting primary key, non-local/symlink/nested/linked table, or corrupt
+  provenance aborts cleanly with no partial output and leaves existing
+  replacement targets untouched.</li>
+<li>When no input carries ASDM tables or provenance, the ASDM merger returns
+  immediately with zero allocations and zero disk I/O, leaving MAIN visibility
+  concatenation unaffected.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": [], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

@@ -6,43 +6,36 @@
 <a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>casa_contracts::CasaValue;
 <a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span>casa_imageanalysis::{RmfitRequest, rmfit};
 <a href=#8 id=8 data-nosnippet>8</a>
-<a href=#9 id=9 data-nosnippet>9</a><span class="kw">use crate</span>::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
+<a href=#9 id=9 data-nosnippet>9</a><span class="kw">use crate</span>::{TaskFailure, TaskInvocation, TaskSuccess};
 <a href=#10 id=10 data-nosnippet>10</a>
-<a href=#11 id=11 data-nosnippet>11</a><span class="kw">use </span><span class="kw">super</span>::front_end::image_task_front_end;
-<a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span><span class="kw">super</span>::task_contract::ImageAnalysisTaskResult;
-<a href=#13 id=13 data-nosnippet>13</a><span class="kw">use </span><span class="kw">super</span>::task_parse::{image_outcome_success, optional_path_buf};
-<a href=#14 id=14 data-nosnippet>14</a>
-<a href=#15 id=15 data-nosnippet>15</a><span class="doccomment">/// The front end of the `rmfit` binary.
-<a href=#16 id=16 data-nosnippet>16</a></span><span class="kw">pub fn </span>rmfit_front_end()
-<a href=#17 id=17 data-nosnippet>17</a>-&gt; TaskFrontEnd&lt;<span class="kw">impl </span>Fn(<span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;TaskSuccess, TaskFailure&gt;&gt; {
-<a href=#18 id=18 data-nosnippet>18</a>    image_task_front_end(<span class="string">"rmfit"</span>, <span class="kw-2">&amp;</span>[<span class="string">"rmfit"</span>], run)
-<a href=#19 id=19 data-nosnippet>19</a>}
-<a href=#20 id=20 data-nosnippet>20</a>
-<a href=#21 id=21 data-nosnippet>21</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>run(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;TaskSuccess, TaskFailure&gt; {
-<a href=#22 id=22 data-nosnippet>22</a>    <span class="kw">let </span>imagename: Vec&lt;PathBuf&gt; = task
-<a href=#23 id=23 data-nosnippet>23</a>        .paths(<span class="string">"imagename"</span>)<span class="question-mark">?
-<a href=#24 id=24 data-nosnippet>24</a>        </span>.into_iter()
-<a href=#25 id=25 data-nosnippet>25</a>        .filter(|p| !p.as_os_str().is_empty())
-<a href=#26 id=26 data-nosnippet>26</a>        .map(|p| task.io_path(p))
-<a href=#27 id=27 data-nosnippet>27</a>        .collect();
-<a href=#28 id=28 data-nosnippet>28</a>    <span class="kw">let </span>request = RmfitRequest {
-<a href=#29 id=29 data-nosnippet>29</a>        imagename,
-<a href=#30 id=30 data-nosnippet>30</a>        rm: optional_path_buf(task, <span class="string">"rm"</span>)<span class="question-mark">?</span>,
-<a href=#31 id=31 data-nosnippet>31</a>        rmerr: optional_path_buf(task, <span class="string">"rmerr"</span>)<span class="question-mark">?</span>,
-<a href=#32 id=32 data-nosnippet>32</a>        pa0: optional_path_buf(task, <span class="string">"pa0"</span>)<span class="question-mark">?</span>,
-<a href=#33 id=33 data-nosnippet>33</a>        pa0err: optional_path_buf(task, <span class="string">"pa0err"</span>)<span class="question-mark">?</span>,
-<a href=#34 id=34 data-nosnippet>34</a>        nturns: optional_path_buf(task, <span class="string">"nturns"</span>)<span class="question-mark">?</span>,
-<a href=#35 id=35 data-nosnippet>35</a>        chisq: optional_path_buf(task, <span class="string">"chisq"</span>)<span class="question-mark">?</span>,
-<a href=#36 id=36 data-nosnippet>36</a>        sigma: task.number(<span class="string">"sigma"</span>)<span class="question-mark">?</span>,
-<a href=#37 id=37 data-nosnippet>37</a>        rmfg: task.number(<span class="string">"rmfg"</span>)<span class="question-mark">?</span>,
-<a href=#38 id=38 data-nosnippet>38</a>        rmmax: task.number(<span class="string">"rmmax"</span>)<span class="question-mark">?</span>,
-<a href=#39 id=39 data-nosnippet>39</a>        maxpaerr: task.number(<span class="string">"maxpaerr"</span>)<span class="question-mark">?</span>,
-<a href=#40 id=40 data-nosnippet>40</a>    };
-<a href=#41 id=41 data-nosnippet>41</a>    <span class="kw">let </span>summary = rmfit(<span class="kw-2">&amp;</span>request).map_err(|e| TaskFailure::execution(e.to_string()))<span class="question-mark">?</span>;
-<a href=#42 id=42 data-nosnippet>42</a>    image_outcome_success(
-<a href=#43 id=43 data-nosnippet>43</a>        CasaValue::None,
-<a href=#44 id=44 data-nosnippet>44</a>        ImageAnalysisTaskResult::Rmfit,
-<a href=#45 id=45 data-nosnippet>45</a>        <span class="macro">serde_json::json!</span>({ <span class="string">"outputs"</span>: summary.outputs }),
-<a href=#46 id=46 data-nosnippet>46</a>    )
-<a href=#47 id=47 data-nosnippet>47</a>}
+<a href=#11 id=11 data-nosnippet>11</a><span class="kw">use </span><span class="kw">super</span>::task_contract::ImageAnalysisTaskResult;
+<a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span><span class="kw">super</span>::task_parse::{image_outcome_success, optional_path_buf};
+<a href=#13 id=13 data-nosnippet>13</a>
+<a href=#14 id=14 data-nosnippet>14</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>run(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;TaskSuccess, TaskFailure&gt; {
+<a href=#15 id=15 data-nosnippet>15</a>    <span class="kw">let </span>imagename: Vec&lt;PathBuf&gt; = task
+<a href=#16 id=16 data-nosnippet>16</a>        .paths(<span class="string">"imagename"</span>)<span class="question-mark">?
+<a href=#17 id=17 data-nosnippet>17</a>        </span>.into_iter()
+<a href=#18 id=18 data-nosnippet>18</a>        .filter(|p| !p.as_os_str().is_empty())
+<a href=#19 id=19 data-nosnippet>19</a>        .map(|p| task.io_path(p))
+<a href=#20 id=20 data-nosnippet>20</a>        .collect();
+<a href=#21 id=21 data-nosnippet>21</a>    <span class="kw">let </span>request = RmfitRequest {
+<a href=#22 id=22 data-nosnippet>22</a>        imagename,
+<a href=#23 id=23 data-nosnippet>23</a>        rm: optional_path_buf(task, <span class="string">"rm"</span>)<span class="question-mark">?</span>,
+<a href=#24 id=24 data-nosnippet>24</a>        rmerr: optional_path_buf(task, <span class="string">"rmerr"</span>)<span class="question-mark">?</span>,
+<a href=#25 id=25 data-nosnippet>25</a>        pa0: optional_path_buf(task, <span class="string">"pa0"</span>)<span class="question-mark">?</span>,
+<a href=#26 id=26 data-nosnippet>26</a>        pa0err: optional_path_buf(task, <span class="string">"pa0err"</span>)<span class="question-mark">?</span>,
+<a href=#27 id=27 data-nosnippet>27</a>        nturns: optional_path_buf(task, <span class="string">"nturns"</span>)<span class="question-mark">?</span>,
+<a href=#28 id=28 data-nosnippet>28</a>        chisq: optional_path_buf(task, <span class="string">"chisq"</span>)<span class="question-mark">?</span>,
+<a href=#29 id=29 data-nosnippet>29</a>        sigma: task.number(<span class="string">"sigma"</span>)<span class="question-mark">?</span>,
+<a href=#30 id=30 data-nosnippet>30</a>        rmfg: task.number(<span class="string">"rmfg"</span>)<span class="question-mark">?</span>,
+<a href=#31 id=31 data-nosnippet>31</a>        rmmax: task.number(<span class="string">"rmmax"</span>)<span class="question-mark">?</span>,
+<a href=#32 id=32 data-nosnippet>32</a>        maxpaerr: task.number(<span class="string">"maxpaerr"</span>)<span class="question-mark">?</span>,
+<a href=#33 id=33 data-nosnippet>33</a>    };
+<a href=#34 id=34 data-nosnippet>34</a>    <span class="kw">let </span>summary = rmfit(<span class="kw-2">&amp;</span>request).map_err(|e| TaskFailure::execution(e.to_string()))<span class="question-mark">?</span>;
+<a href=#35 id=35 data-nosnippet>35</a>    image_outcome_success(
+<a href=#36 id=36 data-nosnippet>36</a>        CasaValue::None,
+<a href=#37 id=37 data-nosnippet>37</a>        ImageAnalysisTaskResult::Rmfit,
+<a href=#38 id=38 data-nosnippet>38</a>        <span class="macro">serde_json::json!</span>({ <span class="string">"outputs"</span>: summary.outputs }),
+<a href=#39 id=39 data-nosnippet>39</a>    )
+<a href=#40 id=40 data-nosnippet>40</a>}
 </code></pre></div></section></main></body></html>

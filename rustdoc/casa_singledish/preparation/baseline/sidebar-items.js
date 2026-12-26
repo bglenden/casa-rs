@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["SingleDishBaselineBasis","SingleDishBaselineMode"],"mod":["sinusoid","table","variable"],"struct":["SingleDishBaseline","SingleDishBaselineDiagnostics","SingleDishLineFinder"]};
+window.SIDEBAR_ITEMS = {"enum":["SingleDishBaselineBasis","SingleDishBaselineMode"],"mod":["table","variable"],"struct":["SingleDishBaseline","SingleDishBaselineDiagnostics","SingleDishSinusoid"]};

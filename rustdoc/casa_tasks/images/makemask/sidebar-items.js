@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["makemask_front_end"]};

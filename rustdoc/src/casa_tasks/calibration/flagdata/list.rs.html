@@ -4,7 +4,7 @@
 <a href=#4 id=4 data-nosnippet>4</a></span><span class="kw">use </span>std::collections::BTreeMap;
 <a href=#5 id=5 data-nosnippet>5</a><span class="kw">use </span>std::path::Path;
 <a href=#6 id=6 data-nosnippet>6</a>
-<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span><span class="kw">crate</span>::ms::{flagdata_empty_record, flagdata_named_summary_record, ms_task_success};
+<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span><span class="kw">crate</span>::ms::{flagdata_empty_record, flagdata_named_summary_record};
 <a href=#8 id=8 data-nosnippet>8</a><span class="kw">use crate</span>::{ParameterSession, ResolutionPatch, TaskFailure, TaskInvocation, TaskSuccess};
 <a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span>casa_contracts::{CasaValue, ParameterValue};
 <a href=#10 id=10 data-nosnippet>10</a><span class="kw">use </span>casa_flagging::{
@@ -72,7 +72,7 @@
 <a href=#72 id=72 data-nosnippet>72</a>        } <span class="kw">else </span>{
 <a href=#73 id=73 data-nosnippet>73</a>            <span class="macro">tracing::warn!</span>(<span class="string">"Parameter action='' is only meaningful with savepars=True."</span>);
 <a href=#74 id=74 data-nosnippet>74</a>        }
-<a href=#75 id=75 data-nosnippet>75</a>        <span class="kw">return </span>ms_task_success(flagdata_empty_record(), <span class="kw-2">&amp;</span>Vec::&lt;FlagDataReport&gt;::new());
+<a href=#75 id=75 data-nosnippet>75</a>        <span class="kw">return </span>TaskSuccess::pretty_report(flagdata_empty_record(), <span class="kw-2">&amp;</span>Vec::&lt;FlagDataReport&gt;::new());
 <a href=#76 id=76 data-nosnippet>76</a>    }
 <a href=#77 id=77 data-nosnippet>77</a>    <span class="kw">if </span>!calibration &amp;&amp; !display_option.is_empty() &amp;&amp; column_argument.is_none() {
 <a href=#78 id=78 data-nosnippet>78</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(
@@ -204,7 +204,7 @@
 <a href=#204 id=204 data-nosnippet>204</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(TaskFailure::execution(<span class="string">"nreport"</span>).at(<span class="string">"flag-list-no-report"</span>));
 <a href=#205 id=205 data-nosnippet>205</a>    }
 <a href=#206 id=206 data-nosnippet>206</a>    <span class="kw">let </span>value = summary_value(<span class="kw-2">&amp;</span>reports, <span class="kw-2">&amp;</span>agents);
-<a href=#207 id=207 data-nosnippet>207</a>    ms_task_success(value, <span class="kw-2">&amp;</span>reports.into_iter().flatten().collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;())
+<a href=#207 id=207 data-nosnippet>207</a>    TaskSuccess::pretty_report(value, <span class="kw-2">&amp;</span>reports.into_iter().flatten().collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;())
 <a href=#208 id=208 data-nosnippet>208</a>}
 <a href=#209 id=209 data-nosnippet>209</a>
 <a href=#210 id=210 data-nosnippet>210</a><span class="attr">#[cfg(unix)]
@@ -232,7 +232,7 @@
 <a href=#232 id=232 data-nosnippet>232</a>        } <span class="kw">else </span>{
 <a href=#233 id=233 data-nosnippet>233</a>            <span class="macro">tracing::warn!</span>(<span class="string">"Parameter action='' is only meaningful with savepars=True."</span>);
 <a href=#234 id=234 data-nosnippet>234</a>        }
-<a href=#235 id=235 data-nosnippet>235</a>        <span class="kw">return </span>ms_task_success(flagdata_empty_record(), <span class="kw-2">&amp;</span>Vec::&lt;FlagDataReport&gt;::new());
+<a href=#235 id=235 data-nosnippet>235</a>        <span class="kw">return </span>TaskSuccess::pretty_report(flagdata_empty_record(), <span class="kw-2">&amp;</span>Vec::&lt;FlagDataReport&gt;::new());
 <a href=#236 id=236 data-nosnippet>236</a>    }
 <a href=#237 id=237 data-nosnippet>237</a>    <span class="kw">if </span>!display_option.is_empty() &amp;&amp; !scalar_column {
 <a href=#238 id=238 data-nosnippet>238</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(
@@ -310,7 +310,7 @@
 <a href=#310 id=310 data-nosnippet>310</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(TaskFailure::execution(<span class="string">"nreport"</span>).at(<span class="string">"flag-list-no-report"</span>));
 <a href=#311 id=311 data-nosnippet>311</a>    }
 <a href=#312 id=312 data-nosnippet>312</a>    <span class="kw">let </span>value = summary_value(<span class="kw-2">&amp;</span>reports, <span class="kw-2">&amp;</span>agents);
-<a href=#313 id=313 data-nosnippet>313</a>    ms_task_success(value, <span class="kw-2">&amp;</span>reports.into_iter().flatten().collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;())
+<a href=#313 id=313 data-nosnippet>313</a>    TaskSuccess::pretty_report(value, <span class="kw-2">&amp;</span>reports.into_iter().flatten().collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;())
 <a href=#314 id=314 data-nosnippet>314</a>}
 <a href=#315 id=315 data-nosnippet>315</a>
 <a href=#316 id=316 data-nosnippet>316</a><span class="attr">#[cfg(not(unix))]

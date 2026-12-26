@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["casa_return","concat","flagmanager","front_end","listobs","msconvert","msexplore","task_contract","wave2"]};
+window.SIDEBAR_ITEMS = {"constant":["MS_WAVE2_TASK_PROTOCOL_NAME","MS_WAVE2_TASK_PROTOCOL_VERSION"],"enum":["MsWave2TaskRequest","MsWave2TaskResult"],"fn":["ms_wave2_front_end","ms_wave2_task_schema_bundle"],"mod":["casa_return","concat","flagmanager","listobs","msconvert","msexplore","task_contract"],"struct":["MsWave2Outcome","MsWave2Parameters"]};

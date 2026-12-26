@@ -1,1 +1,0 @@
-window.SIDEBAR_ITEMS = {"fn":["imhistory_front_end"]};

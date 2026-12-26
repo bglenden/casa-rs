@@ -16,7 +16,7 @@
 <a href=#16 id=16 data-nosnippet>16</a>        <span class="attr">#[pyo3(from_py_with=supplied)] </span>criteria: <span class="prelude-ty">Option</span>&lt;Bound&lt;<span class="lifetime">'_</span>, PyAny&gt;&gt;,
 <a href=#17 id=17 data-nosnippet>17</a>        <span class="attr">#[pyo3(from_py_with=supplied)] </span>log: <span class="prelude-ty">Option</span>&lt;Bound&lt;<span class="lifetime">'_</span>, PyAny&gt;&gt;,
 <a href=#18 id=18 data-nosnippet>18</a>    ) -&gt; PyResult&lt;Py&lt;PyAny&gt;&gt; {
-<a href=#19 id=19 data-nosnippet>19</a>        <span class="kw">let </span>criteria = <span class="kw">super</span>::setspectrum::text(criteria, <span class="string">"Flux"</span>, <span class="string">"criteria"</span>)<span class="question-mark">?</span>;
+<a href=#19 id=19 data-nosnippet>19</a>        <span class="kw">let </span>criteria = <span class="kw">super</span>::text(criteria.as_ref(), <span class="string">"Flux"</span>, <span class="string">"criteria"</span>)<span class="question-mark">?</span>;
 <a href=#20 id=20 data-nosnippet>20</a>        <span class="kw">if </span>log.is_some_and(|v| !v.is_instance_of::&lt;PyBool&gt;()) {
 <a href=#21 id=21 data-nosnippet>21</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(PyTypeError::new_err(
 <a href=#22 id=22 data-nosnippet>22</a>                <span class="string">"in method 'componentlist_sort', argument 3 of type 'bool'"</span>,

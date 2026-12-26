@@ -86,7 +86,7 @@
 <a href=#86 id=86 data-nosnippet>86</a>    }
 <a href=#87 id=87 data-nosnippet>87</a>
 <a href=#88 id=88 data-nosnippet>88</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>from_vector(values: Vec&lt;T&gt;) -&gt; <span class="self">Self </span>{
-<a href=#89 id=89 data-nosnippet>89</a>        <span class="kw">let </span><span class="kw-2">mut </span>meta = <span class="self">Self</span>::scalar(T::default_value()).meta;
+<a href=#89 id=89 data-nosnippet>89</a>        <span class="kw">let </span><span class="kw-2">mut </span>meta = <span class="self">Self</span>::scalar(T::default()).meta;
 <a href=#90 id=90 data-nosnippet>90</a>        meta.shape = <span class="macro">vec!</span>[values.len()];
 <a href=#91 id=91 data-nosnippet>91</a>        <span class="self">Self </span>{
 <a href=#92 id=92 data-nosnippet>92</a>            node: NumericExprNode::Vector(Arc::new(ndarray::Array1::from_vec(values).into_dyn())),

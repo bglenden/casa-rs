@@ -794,11 +794,11 @@
 <a href=#794 id=794 data-nosnippet>794</a>    <span class="kw">for </span>(axis, length) <span class="kw">in </span>out_axis.into_iter().zip(out_plane) {
 <a href=#795 id=795 data-nosnippet>795</a>        direction_shape[axis] = length;
 <a href=#796 id=796 data-nosnippet>796</a>    }
-<a href=#797 id=797 data-nosnippet>797</a>    <span class="kw">let </span><span class="kw-2">mut </span>out_data = ArrayD::&lt;T&gt;::from_elem(IxDyn(<span class="kw-2">&amp;</span>direction_shape).f(), T::default_value());
+<a href=#797 id=797 data-nosnippet>797</a>    <span class="kw">let </span><span class="kw-2">mut </span>out_data = ArrayD::&lt;T&gt;::from_elem(IxDyn(<span class="kw-2">&amp;</span>direction_shape).f(), T::default());
 <a href=#798 id=798 data-nosnippet>798</a>    <span class="kw">let </span><span class="kw-2">mut </span>out_mask = ArrayD::&lt;bool&gt;::from_elem(IxDyn(<span class="kw-2">&amp;</span>direction_shape).f(), <span class="bool-val">false</span>);
 <a href=#799 id=799 data-nosnippet>799</a>    <span class="kw">let </span><span class="kw-2">mut </span>plane = <span class="macro">vec!</span>[<span class="number">0.0f64</span>; in_plane[<span class="number">0</span>] * in_plane[<span class="number">1</span>]];
 <a href=#800 id=800 data-nosnippet>800</a>    <span class="kw">let </span><span class="kw-2">mut </span>plane_mask = mask.map(|<span class="kw">_</span>| <span class="macro">vec!</span>[<span class="bool-val">true</span>; plane.len()]);
-<a href=#801 id=801 data-nosnippet>801</a>    <span class="kw">let </span><span class="kw-2">mut </span>out_values = <span class="macro">vec!</span>[T::default_value(); out_plane[<span class="number">0</span>] * out_plane[<span class="number">1</span>]];
+<a href=#801 id=801 data-nosnippet>801</a>    <span class="kw">let </span><span class="kw-2">mut </span>out_values = <span class="macro">vec!</span>[T::default(); out_plane[<span class="number">0</span>] * out_plane[<span class="number">1</span>]];
 <a href=#802 id=802 data-nosnippet>802</a>    <span class="kw">let </span><span class="kw-2">mut </span>out_valid = <span class="macro">vec!</span>[<span class="bool-val">false</span>; out_values.len()];
 <a href=#803 id=803 data-nosnippet>803</a>    <span class="kw">let </span>planes = PlaneIndex::new(input_shape, in_axis);
 <a href=#804 id=804 data-nosnippet>804</a>    <span class="kw">let </span>out_planes = PlaneIndex::new(<span class="kw-2">&amp;</span>direction_shape, out_axis);
