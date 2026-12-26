@@ -145,6 +145,149 @@ fn msv4_residual_refuses_misaligned_model_before_backup() {
     }
 }
 
+/// Give the two groups independent, single-chunk payloads. Every occupied
+/// slot has a different variance so a permutation cannot pass on counts.
+fn check_sparse_statwt(base_gap: Option<usize>, corrected_gap: Option<usize>) {
+    use casa_ms::observation_io::{FlagMerge, Msv4FlagVersions};
+    use serde_json::{Value, json};
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    unpack(root, "ms_trial/ms_trial.ps.zarr.tgz");
+    let path = root.join("ms_trial.ps.zarr");
+    let dataset = path.join("ms_trial_0");
+    let header = dataset.join("zarr.json");
+    let mut meta: Value = serde_json::from_slice(&fs::read(&header).unwrap()).unwrap();
+    meta.as_object_mut()
+        .unwrap()
+        .remove("consolidated_metadata");
+    let groups = &mut meta["attributes"]["data_groups"];
+    groups["corrected"] = groups["base"].clone();
+    let chunk = |name: &str| dataset.join(name).join("c/0/0/0/0");
+    let read = |name: &str| fs::read(chunk(name)).unwrap();
+    for (group, gap, scale) in [("base", base_gap, 2.), ("corrected", corrected_gap, 1.)] {
+        let mut data = Vec::new();
+        let mut weights = Vec::new();
+        let mut flags = Vec::new();
+        for slot in 0..120 {
+            let pad = Some(slot) == gap;
+            for chan in 0..8 {
+                let value = if pad {
+                    f32::NAN
+                } else {
+                    scale * ((slot + 1) * chan) as f32
+                };
+                for _ in 0..4 {
+                    data.extend(value.to_le_bytes().repeat(2));
+                    weights.extend(if pad { f32::NAN } else { 7.0 }.to_le_bytes());
+                    flags.push(u8::from(pad || (group == "base" && slot == 17)));
+                }
+            }
+        }
+        for (role, bytes) in [
+            ("correlated_data", data),
+            ("weight", weights),
+            ("flag", flags),
+        ] {
+            let source = groups["base"][role].as_str().unwrap();
+            let mut array: Value =
+                serde_json::from_slice(&fs::read(dataset.join(source).join("zarr.json")).unwrap())
+                    .unwrap();
+            array["chunk_grid"]["configuration"]["chunk_shape"] = array["shape"].clone();
+            array["codecs"] = json!([array["codecs"][0]]);
+            let name = format!("{role}_{group}");
+            fs::create_dir_all(chunk(&name).parent().unwrap()).unwrap();
+            fs::write(dataset.join(&name).join("zarr.json"), array.to_string()).unwrap();
+            fs::write(chunk(&name), bytes).unwrap();
+            groups[group][role] = json!(name);
+        }
+    }
+    fs::write(header, meta.to_string()).unwrap();
+    let opts = StatWtOptions {
+        data_column: StatWtDataColumn::Corrected,
+        weight_range: Some([0.0, 0.03]),
+        ..options()
+    };
+    let untouched = [
+        "correlated_data_base",
+        "correlated_data_corrected",
+        "flag_corrected",
+        "weight_corrected",
+    ];
+    let before = untouched.map(read);
+    let original = read("flag_base");
+    let mut expected_flags = original.clone();
+    let mut expected_weights = read("weight_base");
+    let run =
+        |preview| estimate_statwt_msv4(&path, &MsSelection::new(), &opts, preview, true).unwrap();
+    let preview = run(true);
+    assert_eq!(read("flag_base"), original);
+    assert_eq!(read("weight_base"), expected_weights);
+    assert_eq!(untouched.map(read), before);
+    assert!(
+        Msv4FlagVersions::open(&path)
+            .unwrap()
+            .list()
+            .unwrap()
+            .is_empty()
+    );
+
+    for slot in 0..120 {
+        if [base_gap, corrected_gap].contains(&Some(slot)) {
+            continue;
+        }
+        // Both components are (slot+1) times 0..7, population variance 5.25.
+        let weight = (1.0 / (5.25 * ((slot + 1) as f64).powi(2))) as f32;
+        let rejected = weight > 0.03;
+        if rejected {
+            expected_flags[slot * 32..(slot + 1) * 32].fill(1);
+        }
+        let stored = if rejected { 0.0 } else { weight };
+        expected_weights[slot * 128..(slot + 1) * 128]
+            .copy_from_slice(&stored.to_le_bytes().repeat(32));
+    }
+    assert_eq!(run(false), preview);
+    let check_slots = |name: &str, expected: &[u8], stride: usize| {
+        let actual = read(name);
+        assert_eq!(actual.len(), expected.len());
+        for (slot, (got, want)) in actual
+            .chunks(stride)
+            .zip(expected.chunks(stride))
+            .enumerate()
+        {
+            assert_eq!(got, want, "{name} slot {slot}");
+        }
+    };
+    check_slots("flag_base", &expected_flags, 32);
+    check_slots("weight_base", &expected_weights, 128);
+    assert_eq!(untouched.map(read), before);
+    let versions = Msv4FlagVersions::open(&path).unwrap();
+    let saved = versions.list().unwrap();
+    assert_eq!(saved.len(), 1);
+    versions
+        .restore(&saved[0].name, FlagMerge::Replace)
+        .unwrap();
+    check_slots("flag_base", &original, 32);
+    check_slots("weight_base", &expected_weights, 128);
+    assert_eq!(untouched.map(read), before);
+}
+
+#[test]
+fn msv4_statwt_matches_slots_across_different_gaps() {
+    check_sparse_statwt(Some(13), Some(1));
+}
+
+#[test]
+fn msv4_statwt_skips_unpaired_base_slots() {
+    check_sparse_statwt(None, Some(1));
+}
+
+#[test]
+fn msv4_statwt_skips_unpaired_corrected_slots() {
+    check_sparse_statwt(Some(1), None);
+}
+
 /// Unpack the 1,058-row casacore fixture (spectral windows of 64 and 1
 /// channels, four correlations, partial flags) and replace its visibilities
 /// and exposures with reproducible noise so every bin has a finite variance.
