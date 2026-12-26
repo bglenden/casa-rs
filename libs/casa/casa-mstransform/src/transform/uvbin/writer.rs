@@ -5,6 +5,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use casa_coordinates::{
+    CoordinateSystem, DirectionCoordinate, ObsInfo, Projection, ProjectionType, SpectralCoordinate,
+    StokesCoordinate, StokesType,
+};
+use casa_core::measures::frequency::FrequencyRef;
 use casa_core::{ArrayValue, Complex32, RecordField, RecordValue, ScalarValue, Value};
 use casa_ms::observation_io::creation::{Stage, msv2_array_columns, msv2_main_plan};
 use casa_ms::schema::main_table::OptionalMainColumn;
@@ -584,81 +589,40 @@ fn write_msuvbin_keyword(
     t_mid: f64,
 ) -> Result<(), MsTransformError> {
     let (ra, dec) = spec.phasecenter.as_angles();
-    let dir_sys = format!("{}", spec.phasecenter.refer());
-    let direction0 = RecordValue::new(vec![
-        RecordField::new(
-            "axes",
-            Value::Array(ArrayValue::String(
-                ArrayD::from_shape_vec(
-                    IxDyn(&[2]),
-                    vec!["Right Ascension".to_owned(), "Declination".to_owned()],
-                )
-                .unwrap(),
-            )),
-        ),
-        RecordField::new(
-            "cdelt",
-            Value::Array(ArrayValue::Float64(
-                ArrayD::from_shape_vec(IxDyn(&[2]), vec![spec.cellx_rad, spec.celly_rad]).unwrap(),
-            )),
-        ),
-        RecordField::new(
-            "crpix",
-            Value::Array(ArrayValue::Float64(
-                ArrayD::from_shape_vec(
-                    IxDyn(&[2]),
-                    vec![(spec.nx / 2) as f64, (spec.ny / 2) as f64],
-                )
-                .unwrap(),
-            )),
-        ),
-        RecordField::new(
-            "crval",
-            Value::Array(ArrayValue::Float64(
-                ArrayD::from_shape_vec(IxDyn(&[2]), vec![ra, dec]).unwrap(),
-            )),
-        ),
-        RecordField::new(
-            "projection",
-            Value::Scalar(ScalarValue::String("SIN".into())),
-        ),
-        RecordField::new("system", Value::Scalar(ScalarValue::String(dir_sys))),
-    ]);
-
-    let wcs = RecordValue::new(vec![
-        RecordField::new("cdelt", Value::Scalar(ScalarValue::Float64(spec.fstep_hz))),
-        RecordField::new("crpix", Value::Scalar(ScalarValue::Float64(0.0))),
-        RecordField::new(
-            "crval",
-            Value::Scalar(ScalarValue::Float64(spec.fstart_hz + 0.5 * spec.fstep_hz)),
-        ),
-        RecordField::new("ctype", Value::Scalar(ScalarValue::String("FREQ".into()))),
-        RecordField::new("pc", Value::Scalar(ScalarValue::Float64(1.0))),
-    ]);
-    let spectral2 = RecordValue::new(vec![
-        RecordField::new("system", Value::Scalar(ScalarValue::String("LSRK".into()))),
-        RecordField::new("unit", Value::Scalar(ScalarValue::String("Hz".into()))),
-        RecordField::new("wcs", Value::Record(wcs)),
-    ]);
-    let stokes1 = RecordValue::new(vec![RecordField::new(
-        "stokes",
-        Value::Array(ArrayValue::String(
-            ArrayD::from_shape_vec(IxDyn(&[spec.ncorr]), spec.stokes_names.clone()).unwrap(),
-        )),
-    )]);
-    let csys = RecordValue::new(vec![
-        RecordField::new("direction0", Value::Record(direction0)),
-        RecordField::new("stokes1", Value::Record(stokes1)),
-        RecordField::new("spectral2", Value::Record(spectral2)),
-        RecordField::new(
-            "telescope",
-            Value::Scalar(ScalarValue::String(telescope.to_owned())),
-        ),
-        RecordField::new(
-            "obsdate_mjd",
-            Value::Scalar(ScalarValue::Float64(t_mid / 86_400.0)),
-        ),
-    ]);
+    // MSUVBin::makeCoordsys saves a complete CoordinateSystem. CASA
+    // restores its axis maps when an existing grid is opened.
+    let info = ObsInfo::new(telescope).with_pointing_center(ra, dec);
+    let mut coordinates = CoordinateSystem::new().with_obs_info(info);
+    coordinates.add_coordinate(DirectionCoordinate::new(
+        spec.phasecenter.refer(),
+        Projection::with_parameters(ProjectionType::SIN, vec![0., 0.]),
+        [ra, dec],
+        [spec.cellx_rad, spec.celly_rad],
+        [(spec.nx / 2) as f64, (spec.ny / 2) as f64],
+    ));
+    let stokes = spec
+        .stokes_names
+        .iter()
+        .map(|name| {
+            StokesType::from_name(name).ok_or_else(|| {
+                MsTransformError::Spectrum(format!("Invalid grid polarization {name}"))
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    coordinates.add_coordinate(StokesCoordinate::new(stokes));
+    coordinates.add_coordinate(SpectralCoordinate::new(
+        FrequencyRef::LSRK,
+        spec.chan_center_hz(0),
+        spec.fstep_hz,
+        0.,
+        0.,
+    ));
+    let mut csys = coordinates.to_record();
+    // Retain the midpoint keyword used by previous Rust grids.
+    csys.upsert(
+        "obsdate_mjd",
+        Value::Scalar(ScalarValue::Float64(t_mid / 86_400.0)),
+    );
     let msuvbin_kw = RecordValue::new(vec![
         RecordField::new("csys", Value::Record(csys)),
         RecordField::new("nx", Value::Scalar(ScalarValue::Int32(spec.nx as i32))),
