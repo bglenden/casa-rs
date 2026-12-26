@@ -739,20 +739,18 @@ fn traditional_chain(
     Ok((specs, None))
 }
 
-fn apply_spw_maps(
-    value: Option<&ParameterValue>,
-) -> Result<Vec<ParameterValue>, ApplyArgumentError> {
+fn apply_spw_maps(value: Option<&ParameterValue>) -> Result<&[ParameterValue], ApplyArgumentError> {
     Ok(match value {
-        Some(ParameterValue::Array(items))
+        Some(map @ ParameterValue::Array(items))
             if !items.is_empty() && !matches!(items[0], ParameterValue::Array(_)) =>
         {
-            vec![ParameterValue::Array(items.clone())]
+            std::slice::from_ref(map)
         }
-        Some(ParameterValue::Array(items)) => items.clone(),
-        Some(ParameterValue::String(text)) if text.is_empty() => Vec::new(),
-        Some(ParameterValue::Table(entries)) if entries.is_empty() => Vec::new(),
+        Some(ParameterValue::Array(items)) => items,
+        Some(ParameterValue::String(text)) if text.is_empty() => &[],
+        Some(ParameterValue::Table(entries)) if entries.is_empty() => &[],
         Some(ParameterValue::Table(_)) => return Err(ApplyArgumentError::SpwMap("0".into())),
-        Some(ParameterValue::EmptyArray { .. }) | None => Vec::new(),
+        Some(ParameterValue::EmptyArray { .. }) | None => &[],
         Some(value) => {
             let ty = match value {
                 ParameterValue::Integer(_) => "int",
