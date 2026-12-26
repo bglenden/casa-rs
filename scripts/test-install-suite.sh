@@ -107,11 +107,10 @@ for wheel in "$install_root/$version/wheels/"*.whl; do
   touch "incompatible/wheels/${wheel##*/}"
 done
 tar -czf incompatible.tar.gz incompatible
-# A PATH separator in the destination makes venv fail before pip starts.
-mkdir -p "bad:venv/$version"
-touch "bad:venv/$version/kept"
-reject_install ./bad:venv "PATH separator"
-test -f "bad:venv/$version/kept"
+# Model an incomplete Python installation without the venv entry point.
+mkdir -p incomplete/venv
+touch incomplete/venv/__init__.py
+PYTHONPATH="$tmp_root/incomplete" reject_install ./install-root "venv.__main__"
 reject_install ./install-root "is invalid"
 reject_install ./fresh "is invalid"
 test ! -e "fresh/$version"
