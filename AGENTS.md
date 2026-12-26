@@ -66,17 +66,31 @@ Record inputs, observed CASA behavior, `casa-rs` behavior, and rationale in
 
 ## Source review
 
-- Use [`casa-rs-mechanical-review`](.agents/skills/casa-rs-mechanical-review/SKILL.md)
-  on changed source and tests for checks a written rule or local code can
-  settle. A smaller agent can review a diff or named files.
+- Before a substantial review, skim the handoff, PR or recent commits for
+  the affected files. Reuse prior reviews across agents where scope and
+  assumptions still match. Focus on intervening changes and their effects.
+  If in doubt, review again.
 - Use [`casa-rs-design-review`](.agents/skills/casa-rs-design-review/SKILL.md)
-  when a decision depends on callers, architecture, CASA behavior, science,
-  cost or test intent. Give a capable agent the operation and its contract.
-- One implementer can cover both roles. Hand off the location, evidence
-  and open question only when needed.
-- As you finish, remove code the change made redundant. Prefer a net
-  reduction where behavior allows. Check production growth across callers
+  before decisions that depend on callers, architecture, CASA behavior,
+  science, cost or test intent. Revisit the design before finishing if
+  implementation raises new questions.
+- Before committing or handing off code, use
+  [`casa-rs-mechanical-review`](.agents/skills/casa-rs-mechanical-review/SKILL.md)
+  on the final source and test diff. Remove redundant code. Prefer a net
+  reduction where behavior allows. Count production changes across callers
   separately from tests and generated files.
+- When tests or production behavior change, assess test suitability,
+  including unchanged tests. Which realistic regressions would they catch
+  or miss? Are expectations independent? Do repeated cases protect distinct
+  behavior?
+- One implementer can cover both roles. A smaller agent can check local
+  rules. For judgment calls, give a capable agent the relevant code,
+  contract, evidence and open question.
+
+Record completed reviews in the commit message or PR description, e.g.
+`Review: mechanical (diff), design (MS selection), tests (selection coverage)`.
+Omit unassessed items. Reserve `tests` for suitability review. Preserve
+applicable reviews when squashing.
 
 ## Specialized workflows
 
