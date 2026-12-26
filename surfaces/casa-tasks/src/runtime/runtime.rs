@@ -149,15 +149,14 @@ pub(super) fn comma_items<'a>(
     element: &ParameterType,
     min_items: usize,
 ) -> impl Iterator<Item = &'a str> {
-    text.split(',').map(str::trim).filter(move |item| {
-        !item.is_empty()
-            || match element {
-                ParameterType::Path { resource_kind } => {
-                    min_items == 0 && *resource_kind == Some(ResourceKind::CalibrationTable)
-                }
-                _ => true,
-            }
-    })
+    let skip_blank = matches!(
+        element,
+        ParameterType::Path { resource_kind }
+            if min_items != 0 || *resource_kind != Some(ResourceKind::CalibrationTable)
+    );
+    text.split(',')
+        .map(str::trim)
+        .filter(move |item| !(skip_blank && item.is_empty()))
 }
 
 fn parse_parameter_text_inner(
