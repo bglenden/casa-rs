@@ -429,9 +429,7 @@ impl CalibrationClip {
         // options are supplied to the task.
         Ok(Some(Self {
             outside,
-            bounds: request
-                .clipminmax
-                .map(|bounds| bounds.map(|value| f64::from(value as f32))),
+            bounds: request.clip_bounds(),
             metric: projection.metric,
             projections: projection
                 .planes
