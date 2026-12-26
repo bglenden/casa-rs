@@ -467,9 +467,16 @@ class _Failure(NamedTuple):
 
 def _product_failure(name: str, info: dict[str, Any], known_products: set[str]) -> _Failure:
     """A registered numerical discrepancy cannot explain a missing or invalid product."""
-    for key in ("error", "known_casa_bug"):
-        if info.get(key):
-            return _Failure(name, str(info[key]))
+    if info.get("error"):
+        return _Failure(name, str(info["error"]))
+    if info.get("known_casa_bug"):
+        # Native-only inspection records a peak but provides no paired NRMS.
+        reason = str(info["known_casa_bug"])
+        peak = info.get("peak_native")
+        if (info.get("casa_exists") is False and info.get("native_exists") is True
+                and info.get("finite") is True and type(peak) in (int, float) and math.isfinite(peak) and peak > 0):
+            return _Failure(name, f"{reason} (native peak {peak:.3e})", name in known_products)
+        return _Failure(name, f"{reason} (missing or invalid native evidence)")
     for key in ("casa_exists", "native_exists", "shape_equal", "rows_equal", "finite", "unit_ok", "unit_equal"):
         if info.get(key) is False:
             return _Failure(name, f"{key}=false")
@@ -492,6 +499,13 @@ def _product_groups(comp: dict[str, Any]) -> tuple[dict[str, Any], ...]:
     return comp.get("images") or {}, _extract_ms_map(comp), comp.get("caltables") or {}, comp.get("fits") or {}
 
 
+# The numeric leaves written by compare_tranche3._compare_dict_numbers have
+# the form "key.[index].actual != expected". Missing keys, length/type
+# errors and convergence flags must never inherit a numeric disposition.
+_NUMBER = r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
+_NUMERIC_DIFF = re.compile(rf"(?:.*\.)?{_NUMBER} != {_NUMBER}")
+
+
 def _find_failing_items(comp: dict[str, Any], known_products: set[str]) -> list[_Failure]:
     """Keep independent checks visible even alongside a documented product difference."""
     if comp.get("error"):
@@ -500,7 +514,9 @@ def _find_failing_items(comp: dict[str, Any], known_products: set[str]) -> list[
     failures = [_Failure(name, str(detail)) for name, detail in (comp.get("task_errors") or {}).items()]
     if comp.get("manual_automask_restarted") is False:
         failures.append(_Failure("manual_automask_restarted", "missing successful restart"))
-    failures.extend(_Failure("summary", str(diff)) for diff in comp.get("summary_diffs") or [])
+    for diff in comp.get("summary_diffs") or []:
+        known = "summary_diffs" in known_products and _NUMERIC_DIFF.fullmatch(str(diff)) is not None
+        failures.append(_Failure("summary_diffs", str(diff), known))
     for products in _product_groups(comp):
         for name, info in products.items():
             if not isinstance(info, dict) or not isinstance(info.get("passed"), bool):
@@ -692,7 +708,7 @@ def _render_overview(
       <div class="kpi-card">
         <div class="kpi-label">Known Dispositions</div>
         <div class="kpi-value">{known_cnt}</div>
-        <div class="kpi-sub">Pre-existing documented divergence</div>
+        <div class="kpi-sub">Check the recorded symptom and magnitude against the guide notes</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Unexpected Failures</div>

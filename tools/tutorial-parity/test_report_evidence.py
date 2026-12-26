@@ -5,8 +5,43 @@ import json
 from pathlib import Path
 
 import pytest
+from compare_helpers import FEATHER_ERROR
+from compare_tranche3 import _compare_dict_numbers
 from html_report import classify_result, collect_results_from_work_root
-from run_tutorial_parity import write_summary
+from run_tutorial_parity import load_registry, write_summary
+
+
+def test_native_only_feather_keeps_the_casa_failure_and_native_evidence() -> None:
+    entry = next(item for item in load_registry() if item["id"] == "sim_aca")
+    name = "m51c/m51c.aca.i.feather.image"
+    image = {
+        "passed": False, "known_casa_bug": FEATHER_ERROR, "casa_exists": False,
+        "native_exists": True, "finite": True, "peak_native": 11.0,
+    }
+    comp = {"images": {name: image}, "task_errors": {"casa/task_gaps/simanalyze": FEATHER_ERROR}}
+    result = {**entry, "passed": False, "comparison": comp}
+    status, diffs = classify_result(result)
+    assert status == "FAIL"
+    assert any(d["product"] == name and "native peak" in d["metric"] for d in diffs)
+
+    # Product-level registration cannot waive the failed task or a bad native output.
+    result["known_disposition_products"] = [name]
+    assert classify_result(result)[0] == "FAIL"
+    comp.pop("task_errors")
+    assert classify_result(result)[0] == "KNOWN_DISPOSITION"
+    image["finite"] = False
+    assert classify_result(result)[0] == "FAIL"
+
+
+def test_registered_summary_is_limited_to_numerical_differences() -> None:
+    entry = next(item for item in load_registry() if item["id"] == "vla_g55_imaging")
+    differences = _compare_dict_numbers({"imstat_tb": [1.007]}, {"imstat_tb": [1.0]})
+    result = {**entry, "passed": False, "comparison": {"summary_diffs": differences}}
+    assert classify_result(result)[0] == "KNOWN_DISPOSITION"
+    for error in ("missing key flux", "length 2 != 1", "False != True", "nan != 0.0"):
+        differences.append(f"imstat_tb.{error}")
+        assert classify_result(result)[0] == "FAIL"
+        differences.pop()
 
 
 @pytest.mark.parametrize(
@@ -44,7 +79,7 @@ def test_independent_checks_beside_known_residual() -> None:
     status, differences = classify_result(result)
     assert status == "FAIL"
     assert {d["product"] for d in differences if d["category"] == "Unexpected Failure"} == {
-        "summary", "phase_96s.txt", "snr_stats"
+        "summary_diffs", "phase_96s.txt", "snr_stats"
     }
 
 
