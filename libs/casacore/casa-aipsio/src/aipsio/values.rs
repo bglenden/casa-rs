@@ -825,11 +825,20 @@ impl AipsIo {
         }
     }
 
+    fn require_value_bytes(&self, count: usize, width: usize) -> AipsIoObjectResult<()> {
+        let remaining = self.remaining_object_bytes()?.unwrap_or(u32::MAX);
+        if count > remaining as usize / width {
+            return Err(AipsIoObjectError::ReadBeyondEndOfObject);
+        }
+        Ok(())
+    }
+
     pub(super) fn get_array_value(
         &mut self,
         primitive: PrimitiveType,
     ) -> AipsIoObjectResult<ArrayValue> {
         let ndim = self.get_u32()? as usize;
+        self.require_value_bytes(ndim, size_of::<u64>())?;
         let mut shape = Vec::with_capacity(ndim);
         let mut element_count = 1_usize;
         for _ in 0..ndim {
@@ -840,6 +849,16 @@ impl AipsIo {
             element_count = element_count
                 .checked_mul(dim)
                 .ok_or(AipsIoObjectError::LengthOverflow)?;
+        }
+
+        // Booleans are packed. Each string needs at least its length prefix.
+        if primitive == PrimitiveType::Bool {
+            self.require_value_bytes(element_count.div_ceil(8), 1)?;
+        } else {
+            self.require_value_bytes(
+                element_count,
+                primitive.fixed_width_bytes().unwrap_or(size_of::<u32>()),
+            )?;
         }
 
         match primitive {
