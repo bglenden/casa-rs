@@ -38,6 +38,28 @@ def load_registry(path: Path = REGISTRY_PATH) -> list[dict[str, Any]]:
     return list(data["tutorials"])
 
 
+def _notebook_error(script: ast.Module | None, before: list[Any], after: list[Any]) -> str | None:
+    """Check cell fidelity and the Python a reader can run one cell at a time."""
+    if not after or len(before) != len(after):
+        return "Jupytext conversion produced an empty notebook or changed the cell count"
+
+    statements: list[ast.stmt] = []
+    for number, (original, cell) in enumerate(zip(before, after, strict=True), 1):
+        if original.cell_type != cell.cell_type or original.source != cell.source:
+            return f"Jupytext conversion changed notebook cell {number}"
+        if cell.cell_type == "code":
+            try:
+                statements.extend(ast.parse(cell.source).body)
+            except SyntaxError as exc:
+                return f"syntax error in notebook cell {number} at line {exc.lineno}: {exc.msg}"
+
+    # Jupytext can uncomment an IPython command while reading the original
+    # script, before either side of the .ipynb round trip sees it.
+    if script is not None and ast.dump(script) != ast.dump(ast.Module(body=statements, type_ignores=[])):
+        return "Jupytext conversion changed executable Python"
+    return None
+
+
 def validate_tutorial_file(path: Path, entry: dict[str, Any], *, require_jupytext: bool = False) -> list[str]:
     """Validate SPDX, Jupytext py:percent format, attribution, prose, and syntax."""
     errors: list[str] = []
@@ -58,8 +80,9 @@ def validate_tutorial_file(path: Path, entry: dict[str, Any], *, require_jupytex
         errors.append(f"{path.name}: contains machine-local 'file://' link; use relative repo or web URLs")
 
     try:
-        ast.parse(text, filename=str(path))
+        script = ast.parse(text, filename=str(path))
     except SyntaxError as exc:
+        script = None
         errors.append(f"{path.name}: Python syntax error at line {exc.lineno}: {exc.msg}")
 
     md_cells = re.findall(r"^# %% \[markdown\]\s*$", text, flags=re.MULTILINE)
@@ -84,11 +107,9 @@ def validate_tutorial_file(path: Path, entry: dict[str, Any], *, require_jupytex
             errors.append(f"{path.name}: jupytext is required (--require-jupytext) but not installed")
     else:
         nb = jupytext.read(path)
-        ipynb_text = jupytext.writes(nb, fmt="ipynb")
-        parsed_nb = json.loads(ipynb_text)
-        if not parsed_nb.get("cells"):
-            errors.append(f"{path.name}: jupytext conversion produced empty notebook")
-        jupytext.reads(ipynb_text, fmt="ipynb")
+        restored = jupytext.reads(jupytext.writes(nb, fmt="ipynb"), fmt="ipynb")
+        if error := _notebook_error(script, nb.cells, restored.cells):
+            errors.append(f"{path.name}: {error}")
 
     return errors
 

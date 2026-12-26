@@ -340,8 +340,8 @@ analyze = True
 showpsf = False
 showresidual = False
 showconvolved = True
-# CASA 6.7.6.14 retags the input as Jy/pixel in place. Pass a private
-# copy to both engines so the original restored image stays in Jy/beam.
+# CASA 6.7.6.14 retags the input as Jy/pixel in place. Both engines
+# receive a private copy so the restored image stays in Jy/beam.
 with tempfile.TemporaryDirectory(dir=WORK_DIR) as scratch:
     start_model = Path(scratch) / modelimage
     shutil.copytree(Path(project) / modelimage, start_model)
