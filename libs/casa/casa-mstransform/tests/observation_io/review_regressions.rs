@@ -473,3 +473,87 @@ fn keepflags_false_selects_whole_rows_before_projecting_channels() {
         }
     }
 }
+
+#[test]
+fn averaged_bins_respect_uvw_scan_and_missing_integrations() {
+    let root = tempfile::tempdir().unwrap();
+    let input = fixture(root.path(), "ms_trial.ms");
+    let mut ms = MeasurementSet::open(&input).unwrap();
+    let main = ms.main_table_mut();
+    let start = match main.cell_accessor(0, "TIME").unwrap().scalar().unwrap() {
+        ScalarValue::Float64(t) => *t,
+        _ => panic!("TIME"),
+    };
+    // One metre of displacement per ten seconds. Baseline 0-1
+    // drops the middle acquisition in two otherwise complete bins.
+    for t in 0..12 {
+        let uvw = ndarray::arr1(&[t as f64, 0., 0.]).into_dyn();
+        main.fill_column_range(
+            "UVW",
+            RowRange::new(t * 10, (t + 1) * 10),
+            Value::Array(ArrayValue::Float64(uvw)),
+        )
+        .unwrap();
+    }
+    for column in ["WEIGHT", "SIGMA"] {
+        let ones = ndarray::Array::ones(4).into_dyn();
+        main.fill_column_range(
+            column,
+            RowRange::new(0, 120),
+            Value::Array(ArrayValue::Float32(ones)),
+        )
+        .unwrap();
+    }
+    main.fill_column_range(
+        "SCAN_NUMBER",
+        RowRange::new(50, 120),
+        Value::Scalar(ScalarValue::Int32(2)),
+    )
+    .unwrap();
+    for (row, end, flagged) in [(0, 120, false), (10, 11, true), (60, 61, true)] {
+        let flags = ndarray::Array::from_elem((4, 8), flagged).into_dyn();
+        main.fill_column_range(
+            "FLAG",
+            RowRange::new(row, end),
+            Value::Array(ArrayValue::Bool(flags)),
+        )
+        .unwrap();
+    }
+    ms.save().unwrap();
+    drop(ms);
+
+    let out = root.path().join("uvw.ps.zarr");
+    let mut req = base_transform_request(&input, &out);
+    req.keep_flags = false;
+    let opts = MsTransformTaskOptions {
+        output_format: TransformOutputFormat::Msv4,
+        time_averaging: Some(TimeAverageOptions {
+            interval_seconds: 100.,
+            span_scans: false,
+            span_states: false,
+            span_fields: false,
+            max_uvw_distance: 2.,
+        }),
+        ..Default::default()
+    };
+    mstransform_task(&req, &opts).unwrap();
+    // CASA 6.7.6 includes the exact 2 m boundary. The scan change
+    // after the fifth integration shortens the second bin.
+    let samples = super::trial::acquisitions(&out, casa_observation::PartitionId(0), "base");
+    assert_eq!(samples.len(), 50);
+    for (elapsed, exposure) in [(10., 30.), (35., 20.), (60., 30.), (90., 30.), (110., 10.)] {
+        let rows = samples
+            .iter()
+            .filter(|((t, _, _), _)| f64::from_bits(*t) == start + elapsed);
+        assert_eq!(rows.clone().count(), 10);
+        for ((_, a, b), sample) in rows {
+            let missing = a == "W08" && b == "W16" && (elapsed == 10. || elapsed == 60.);
+            assert_eq!(sample.uvw, [elapsed / 10., 0., 0.]);
+            assert_eq!(sample.centroid, start + elapsed);
+            assert_eq!(
+                sample.exposure,
+                if missing { exposure - 10. } else { exposure }
+            );
+        }
+    }
+}

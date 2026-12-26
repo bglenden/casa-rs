@@ -72,7 +72,6 @@ pub(super) enum TimeSchedule {
         frame_anchor: Option<(f64, FieldId)>,
     },
     Averaged {
-        options: TimeAverageOptions,
         /// Maps `(bl_out, first_in_t_idx)` -> `(out_t_idx, end_in_t_idx)`.
         bin_map: BTreeMap<(usize, usize), (usize, usize)>,
         /// For each `out_t_idx`, how many baselines must complete it.
@@ -960,17 +959,17 @@ fn scan_direct_grid(
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct ActiveBinMeta {
-    pub(super) bl_out: usize,
-    pub(super) first_in_t: usize,
-    pub(super) last_in_t: usize,
-    pub(super) bin_start_time_s: f64,
-    pub(super) first_time_s: f64,
-    pub(super) last_time_s: f64,
-    pub(super) first_field: FieldId,
-    pub(super) first_scan: ScanId,
-    pub(super) first_uvw: [f64; 3],
-    pub(super) has_unflagged: bool,
+struct ActiveBinMeta {
+    bl_out: usize,
+    first_in_t: usize,
+    last_in_t: usize,
+    bin_start_time_s: f64,
+    first_time_s: f64,
+    last_time_s: f64,
+    first_field: FieldId,
+    first_scan: ScanId,
+    first_uvw: [f64; 3],
+    has_unflagged: bool,
 }
 
 #[expect(
@@ -1150,7 +1149,6 @@ fn scan_averaged_grid(
     Ok((
         grid,
         TimeSchedule::Averaged {
-            options: ta,
             bin_map,
             expected_baselines,
         },
@@ -1158,7 +1156,7 @@ fn scan_averaged_grid(
 }
 
 #[expect(clippy::too_many_arguments, reason = "single bin break predicate")]
-pub(super) fn bin_exceeded(
+fn bin_exceeded(
     prev: ActiveBinMeta,
     time_s: f64,
     field: FieldId,
