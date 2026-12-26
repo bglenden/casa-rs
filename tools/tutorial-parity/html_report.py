@@ -8,12 +8,13 @@ import argparse
 import base64
 import html
 import json
+import math
 import os
 import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ISSUE_URL_BASE = "https://github.com/bglenden/casa-rs/issues/"
@@ -395,7 +396,12 @@ def collect_results_from_work_root(work_root: Path, registry: list[dict[str, Any
         casa_rc, casa_sec = parse_engine_log_header(casa_log)
         native_rc, native_sec = parse_engine_log_header(native_log)
         if comp_path.is_file():
-            comparison = json.loads(comp_path.read_text(encoding="utf-8"))
+            try:
+                comparison = json.loads(comp_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as error:
+                comparison = {"passed": False, "error": f"Invalid comparison.json: {error}"}
+            if not isinstance(comparison, dict) or not isinstance(comparison.get("passed"), bool):
+                comparison = {"passed": False, "error": "Invalid or missing boolean passed in comparison.json"}
         else:
             comparison = {"passed": False, "error": "missing comparison.json"}
 
@@ -418,7 +424,8 @@ def collect_results_from_work_root(work_root: Path, registry: list[dict[str, Any
                 "passed": bool(
                     effective_casa_rc == 0
                     and effective_native_rc == 0
-                    and comparison.get("passed", False)
+                    and comparison.get("passed") is True
+                    and not _find_failing_items(comparison, set())
                 ),
                 "known_dispositions": list(entry.get("known_dispositions", [])),
                 "known_disposition_products": list(entry.get("known_disposition_products", [])),
@@ -435,6 +442,13 @@ def _extract_ms_map(comp: dict[str, Any]) -> dict[str, dict[str, Any]]:
         return ms_map
     single = comp.get("measurement_set")
     if isinstance(single, dict):
+        if "passed" not in single:
+            # The original PPDISK comparison reports its two gates without a product verdict.
+            passed = all(
+                isinstance(single.get(key), (int, float)) and single[key] <= NRMS_LIMIT
+                for key in ("data_nrms", "uvw_max_m")
+            )
+            single = {**single, "passed": passed}
         return {"measurement_set": single}
     return {}
 
@@ -445,68 +459,86 @@ def _mask_mismatches(entry: dict[str, Any]) -> int:
     return int(entry.get("mask_disagreements", 0))
 
 
-def _find_failing_items(result: dict[str, Any]) -> list[tuple[str, str]]:
-    """Return [(product_name, observed_metric)] for every failed check in result."""
-    failures: list[tuple[str, str]] = []
-    comp = result.get("comparison") or {}
+class _Failure(NamedTuple):
+    product: str
+    metric: str
+    known: bool = False
+
+
+def _product_failure(name: str, info: dict[str, Any], known_products: set[str]) -> _Failure:
+    """A registered numerical discrepancy cannot explain a missing or invalid product."""
+    for key in ("error", "known_casa_bug"):
+        if info.get(key):
+            return _Failure(name, str(info[key]))
+    for key in ("casa_exists", "native_exists", "shape_equal", "rows_equal", "finite", "unit_ok", "unit_equal"):
+        if info.get(key) is False:
+            return _Failure(name, f"{key}=false")
+    if (info.get("metadata") or {}).get("unit") is False:
+        return _Failure(name, "unit mismatch")
+    value = info.get("nrms", info.get("cparam_nrms", info.get("data_nrms")))
+    values = list(value.values()) if isinstance(value, dict) else [value]
+    if not values or not all(type(v) in (int, float) and math.isfinite(v) for v in values):
+        return _Failure(name, "No finite NRMS comparison")
+    if isinstance(value, dict):
+        metric = ", ".join(f"{col} NRMS {v:.3e}" for col, v in value.items())
+    elif "cparam_nrms" in info:
+        metric = f"CPARAM NRMS {value:.3e}, flag_diff={info.get('flag_disagreements', 0)}"
+    else:
+        metric = f"NRMS {value:.3e}, mask_diff={_mask_mismatches(info)}"
+    return _Failure(name, metric, name in known_products)
+
+
+def _product_groups(comp: dict[str, Any]) -> tuple[dict[str, Any], ...]:
+    return comp.get("images") or {}, _extract_ms_map(comp), comp.get("caltables") or {}, comp.get("fits") or {}
+
+
+def _find_failing_items(comp: dict[str, Any], known_products: set[str]) -> list[_Failure]:
+    """Keep independent checks visible even alongside a documented product difference."""
     if comp.get("error"):
-        failures.append(("execution", str(comp["error"])))
-        return failures
-    if result.get("casa_rc", 0) != 0 or result.get("native_rc", 0) != 0:
-        failures.append(("execution", f"rc casa={result.get('casa_rc')}, casa-rs={result.get('native_rc')}"))
-        return failures
+        return [_Failure("execution", str(comp["error"]))]
 
-    failures.extend((name, str(detail)) for name, detail in (comp.get("task_errors") or {}).items())
+    failures = [_Failure(name, str(detail)) for name, detail in (comp.get("task_errors") or {}).items()]
     if comp.get("manual_automask_restarted") is False:
-        failures.append(("manual_automask_restarted", "missing successful restart"))
-    for name, info in (comp.get("images") or {}).items():
-        if isinstance(info, dict) and not info.get("passed", True):
-            if info.get("known_casa_bug"):
-                failures.append((name, str(info["known_casa_bug"])))
-                continue
-            nrms = info.get("nrms")
-            nrms_str = f"{float(nrms):.3e}" if isinstance(nrms, (int, float)) else "n/a"
-            failures.append((name, f"NRMS {nrms_str}, mask_diff={_mask_mismatches(info)}"))
+        failures.append(_Failure("manual_automask_restarted", "missing successful restart"))
+    failures.extend(_Failure("summary", str(diff)) for diff in comp.get("summary_diffs") or [])
+    for products in _product_groups(comp):
+        for name, info in products.items():
+            if not isinstance(info, dict) or not isinstance(info.get("passed"), bool):
+                failures.append(_Failure(name, "Missing or invalid product verdict"))
+            elif not info["passed"]:
+                failures.append(_product_failure(name, info, known_products))
 
-    for name, info in _extract_ms_map(comp).items():
-        if isinstance(info, dict) and not info.get("passed", True):
-            failures.append((name, f"data/column parity failed (rows={info.get('rows', '?')})"))
-
-    for name, info in (comp.get("caltables") or {}).items():
-        if isinstance(info, dict) and not info.get("passed", True):
-            cparam_err = info.get("cparam_nrms")
-            err_txt = f"{float(cparam_err):.3e}" if isinstance(cparam_err, (int, float)) else "n/a"
-            failures.append((name, f"CPARAM NRMS {err_txt}, flag_diff={info.get('flag_disagreements', 0)}"))
-
-    for bucket in ("fits", "imhead", "imstat"):
+    for bucket in ("imhead", "imstat", "overlay_points"):
         for name, info in (comp.get(bucket) or {}).items():
-            if isinstance(info, dict) and not info.get("passed", True):
-                failures.append((name, f"{bucket} check failed"))
+            if isinstance(info, dict) and info.get("passed") is not True:
+                failures.append(_Failure(name, str(info.get("error") or f"{bucket} check failed")))
 
     listobs = comp.get("listobs")
-    if isinstance(listobs, dict) and not listobs.get("passed", True):
-        failures.append(("listobs", "missing or different field, scan or row counts"))
+    if isinstance(listobs, dict) and listobs.get("passed") is not True:
+        failures.append(_Failure("listobs", "missing or different field, scan or row counts"))
+    snr = comp.get("snr_stats")
+    if isinstance(snr, dict) and snr.get("passed") is not True:
+        failures.append(_Failure("snr_stats", "; ".join(snr.get("errors") or ["SNR check failed"])))
 
     for name, info in (comp.get("pngs") or {}).items():
         passed = info.get("passed", True) if isinstance(info, dict) else bool(info)
         if not passed:
-            failures.append((name, "plot check failed"))
+            failures.append(_Failure(name, "plot check failed"))
 
+    if comp.get("passed") is False and not failures:
+        failures.append(_Failure("comparison", "Comparison failed without a recorded cause"))
     return failures
 
 
 def _describe_passing_product(product: str, comp: dict[str, Any]) -> str:
-    images = comp.get("images") or {}
-    if product in images and isinstance(images[product], dict):
-        nrms = images[product].get("nrms")
-        if isinstance(nrms, (int, float)):
-            return f"NRMS {float(nrms):.3e}"
-    ms_map = _extract_ms_map(comp)
-    if product in ms_map and isinstance(ms_map[product], dict):
-        info = ms_map[product]
-        if "data_nrms" in info:
-            return f"DATA NRMS {float(info['data_nrms']):.3e}"
-    return "within tolerance"
+    for products in _product_groups(comp):
+        info = products.get(product)
+        if isinstance(info, dict) and info.get("passed") is True:
+            for key in ("nrms", "data_nrms", "cparam_nrms"):
+                if isinstance(info.get(key), (int, float)):
+                    return f"{key.upper()} {info[key]:.3e}"
+            return "within tolerance"
+    return "no comparison recorded"
 
 
 def classify_result(result: dict[str, Any]) -> tuple[str, list[dict[str, str]]]:
@@ -514,28 +546,23 @@ def classify_result(result: dict[str, Any]) -> tuple[str, list[dict[str, str]]]:
     tid = str(result.get("id", ""))
     comp = result.get("comparison") or {}
     product_notes: dict[str, str] = dict(result.get("product_notes") or {})
-    known_products = set(result.get("known_disposition_products") or [])
     known_notes: list[str] = list(result.get("known_dispositions") or [])
-    failures = _find_failing_items(result)
+    failures = _find_failing_items(comp, set(result.get("known_disposition_products") or []))
+    if not comp.get("error") and (result.get("casa_rc", 0) != 0 or result.get("native_rc", 0) != 0):
+        failures.insert(0, _Failure("execution", f"rc casa={result.get('casa_rc')}, casa-rs={result.get('native_rc')}"))
 
-    if result.get("passed") and not failures:
+    if result.get("passed") is True and not failures:
         status = "PASS"
-    elif (
-        result.get("casa_rc", 0) == 0
-        and result.get("native_rc", 0) == 0
-        and failures
-        and all(name in known_products for name, _ in failures)
-    ):
+    elif failures and all(item.known for item in failures):
         status = "KNOWN_DISPOSITION"
     else:
         status = "FAIL"
 
     differences: list[dict[str, str]] = []
     seen_products: set[str] = set()
-    for name, metric in failures:
+    for name, metric, is_known in failures:
         seen_products.add(name)
-        is_known = name in known_products
-        reason = product_notes.get(name) or ("; ".join(known_notes) if is_known and known_notes else metric)
+        reason = (product_notes.get(name) or "; ".join(known_notes) or metric) if is_known else metric
         differences.append(
             {
                 "tutorial_id": tid,
@@ -660,7 +687,7 @@ def _render_overview(
       <div class="kpi-card">
         <div class="kpi-label">Strict Pass</div>
         <div class="kpi-value">{pass_cnt} / {len(results)}</div>
-        <div class="kpi-sub">All products &le; {NRMS_LIMIT:.0e} NRMS</div>
+        <div class="kpi-sub">All required checks passed</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Known Dispositions</div>
@@ -678,9 +705,9 @@ def _render_overview(
         <div class="kpi-sub">CASA {total_casa:.2f}s vs. casa-rs {total_native:.2f}s</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Artifacts Verified</div>
+        <div class="kpi-label">Artifacts Reported</div>
         <div class="kpi-value">{total_products}</div>
-        <div class="kpi-sub">Images, MSs, FITS, side-by-side PNGs</div>
+        <div class="kpi-sub">Images, MSs, caltables, FITS and PNGs</div>
       </div>
     </div>
     """
@@ -843,15 +870,13 @@ def _render_ms_table(tid: str, comp: dict[str, Any], notes: dict[str, str]) -> s
     for name, info in ms_map.items():
         if not isinstance(info, dict):
             continue
-        passed = info.get("passed")
-        if passed is None:
-            passed = info.get("data_nrms", 0.0) <= NRMS_LIMIT and info.get("uvw_max_m", 0.0) <= NRMS_LIMIT
+        passed = info.get("passed") is True
         if "nrms" in info and isinstance(info["nrms"], dict):
-            cols = ", ".join(f"{k}: {float(v):.2e}" for k, v in info["nrms"].items())
+            cols = ", ".join(f"{k}: {_fmt_nrms(v)}" for k, v in info["nrms"].items())
         elif "rel_rms_diff" in info:
             cols = f"stochastic RMS diff {float(info['rel_rms_diff']):.1%} (CASA {float(info.get('rms_casa', 0.0)):.2e} vs casa-rs {float(info.get('rms_native', 0.0)):.2e})"
         else:
-            cols = f"DATA: {float(info.get('data_nrms', 0.0)):.2e}"
+            cols = f"DATA: {_fmt_nrms(info.get('data_nrms'))}"
             if "uvw_max_m" in info:
                 cols += f", uvw_max_m: {float(info['uvw_max_m']):.2e}"
         flags = (
@@ -893,7 +918,7 @@ def _render_caltables_table(tid: str, comp: dict[str, Any], notes: dict[str, str
     for name, info in cals.items():
         if not isinstance(info, dict):
             continue
-        passed = bool(info.get("passed", False))
+        passed = info.get("passed") is True
         rows.append(
             f"<tr>"
             f'<th scope="row"><code>{_esc(name)}</code></th>'
@@ -935,10 +960,12 @@ def _render_images_table(
     for name, info in images.items():
         if not isinstance(info, dict):
             continue
-        passed = bool(info.get("passed", False))
+        passed = info.get("passed") is True
         status = "PASS" if passed else ("KNOWN_DISPOSITION" if name in known_products else "FAIL")
         meta = info.get("metadata")
-        if "rel_rms_diff" in info:
+        if not passed and info.get("nrms") is None and not info.get("known_casa_bug"):
+            meta_txt = "-"
+        elif "rel_rms_diff" in info:
             meta_txt = f"stochastic RMS diff {float(info['rel_rms_diff']):.1%}"
         elif info.get("known_casa_bug"):
             meta_txt = "casa-rs only (upstream CASA bug)"
@@ -948,7 +975,7 @@ def _render_images_table(
         else:
             unit_ok = info.get("unit_ok", True)
             meta_txt = "unit ok" if unit_ok else "unit mismatch"
-        note_str = notes.get(name) or str(info.get("known_casa_bug", ""))
+        note_str = notes.get(name, "") if status != "FAIL" else str(info.get("known_casa_bug", ""))
         rows.append(
             f"<tr>"
             f'<th scope="row"><code>{_esc(name)}</code></th>'
@@ -1143,7 +1170,7 @@ def _render_tutorial_section(
 ) -> str:
     tid = r["id"]
     comp = r.get("comparison") or {}
-    known_products = set(r.get("known_disposition_products") or [])
+    known_products = {d["product"] for d in diffs if d["category"] == "Known Disposition"}
     notes = dict(r.get("product_notes") or {})
 
     tasks_html = "".join(f'<span class="badge badge-neutral">{_esc(t)}</span>' for t in r.get("tasks", []))

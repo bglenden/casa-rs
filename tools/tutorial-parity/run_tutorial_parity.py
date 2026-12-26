@@ -459,9 +459,12 @@ def write_summary(results: list[dict[str, Any]], report_dir: Path, *, embed_imag
         "| --- | --- | ---: | ---: | --- | --- |",
     ]
     for r in results:
-        raw_status, _ = classify_result(r)
+        raw_status, differences = classify_result(r)
         status = "KNOWN DISPOSITION" if raw_status == "KNOWN_DISPOSITION" else raw_status
-        notes = r.get("comparison", {}).get("error") or "; ".join(r.get("known_dispositions") or []) or "-"
+        unexpected = [
+            f"{d['product']}: {d['metric']}" for d in differences if d["category"] == "Unexpected Failure"
+        ]
+        notes = "; ".join(unexpected[:2] or r.get("known_dispositions") or []) or "-"
         notes = notes.replace("|", r"\|").replace("\n", " ")
         lines.append(
             f"| `{r['id']}` | {r['phase']} | {r['casa_seconds']:.2f} | {r['native_seconds']:.2f} | {status} | {notes} |"
