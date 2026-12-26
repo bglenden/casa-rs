@@ -229,7 +229,7 @@ fn complex_kernels_with_pointing_gradients_are_adjoint_up_to_the_kernel_norm() {
                 .sum::<f64>()
         })
         .sum::<f64>();
-    let scale = visibility_side.abs().max(image_side.abs());
+    let scale = common::adjoint_scale(visibility_side, image_side);
     assert!(
         (visibility_side - image_side).abs() <= 1.0e-5 * scale,
         "{visibility_side} vs {image_side}"

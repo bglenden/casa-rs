@@ -485,7 +485,7 @@ fn adjoint_law_holds_for_a_dense_kernel_set() {
         .zip(&model.planes[0].images[0])
         .map(|(a, b)| f64::from(*a) * f64::from(*b))
         .sum::<f64>();
-    let scale = visibility_side.abs().max(image_side.abs());
+    let scale = common::adjoint_scale(visibility_side, image_side);
     assert!(
         (visibility_side - image_side).abs() <= 1.0e-6 * scale,
         "{visibility_side} vs {image_side}"

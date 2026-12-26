@@ -157,3 +157,16 @@ pub fn buffer(
 pub fn max_abs(values: impl Iterator<Item = f32>) -> f64 {
     values.fold(0.0_f64, |peak, value| peak.max(f64::from(value).abs()))
 }
+
+/// These seeded adjoint fixtures have signal on both sides of the identity.
+pub fn adjoint_scale(visibility: f64, image: f64) -> f64 {
+    assert!(
+        visibility.is_finite() && visibility != 0.0,
+        "visibility dot product: {visibility}"
+    );
+    assert!(
+        image.is_finite() && image != 0.0,
+        "image dot product: {image}"
+    );
+    visibility.abs().max(image.abs())
+}

@@ -952,9 +952,23 @@ pub fn prediction_shape(source: &Rows, rows: usize) -> BlockShape {
 /// The worst difference between `a` and `b`: over their data, PSF and
 /// weight images, each relative to its own peak, and their `sumwt`.
 pub fn worst_relative(a: &NormalImages, b: &NormalImages) -> f64 {
+    assert_eq!(a.first_plane, b.first_plane);
+    assert_eq!(a.pols, b.pols);
+    assert_eq!(a.data_terms, b.data_terms);
+    assert_eq!(a.psf_terms, b.psf_terms);
+    assert!(!a.planes.is_empty());
     assert_eq!(a.planes.len(), b.planes.len());
     let mut worst = 0.0_f64;
     for (pa, pb) in a.planes.iter().zip(&b.planes) {
+        assert_eq!(pa.weight.len(), pb.weight.len());
+        for plane in [pa, pb] {
+            assert_eq!(plane.data.len(), a.data_terms * a.pols);
+            assert_eq!(plane.psf.len(), a.psf_terms * a.pols);
+            assert_eq!(
+                plane.sumwt.len(),
+                plane.data.len() + plane.psf.len() + plane.weight.len()
+            );
+        }
         for (ia, ib) in pa
             .data
             .iter()
@@ -962,15 +976,24 @@ pub fn worst_relative(a: &NormalImages, b: &NormalImages) -> f64 {
             .chain(&pa.weight)
             .zip(pb.data.iter().chain(&pb.psf).chain(&pb.weight))
         {
+            assert_eq!(ia.dim(), ib.dim());
             let peak = ia
                 .iter()
                 .fold(0.0_f64, |m, v| m.max(f64::from(*v).abs()))
                 .max(f64::MIN_POSITIVE);
             for (x, y) in ia.iter().zip(ib) {
+                assert!(
+                    x.is_finite() && y.is_finite(),
+                    "non-finite image pixel: {x} vs {y}"
+                );
                 worst = worst.max(f64::from(x - y).abs() / peak);
             }
         }
         for (x, y) in pa.sumwt.iter().zip(&pb.sumwt) {
+            assert!(
+                x.is_finite() && y.is_finite(),
+                "non-finite sumwt: {x} vs {y}"
+            );
             worst = worst.max((x - y).abs() / x.abs().max(f64::MIN_POSITIVE));
         }
     }
