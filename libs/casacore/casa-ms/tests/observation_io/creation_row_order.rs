@@ -377,3 +377,92 @@ fn physical_row_order_preserved_across_interleaved_partitions_autocorrs_and_reve
         }
     }
 }
+
+/// Without a synthesized model, creation can gather several cell shapes at
+/// once. Each spectrum must return to its physical row after that grouping.
+#[test]
+fn interleaved_spectra_follow_their_rows_and_reversed_cross_hands() {
+    use casa_ms::{OptionalMainColumn, build_table_schema};
+
+    if !casa_measures::MeasuresRuntime::discover_candidates()
+        .unwrap()
+        .iter()
+        .any(|candidate| candidate.complete)
+    {
+        eprintln!("skipping: no complete measures runtime for the synthetic inputs");
+        return;
+    }
+
+    let root = tempfile::tempdir().expect("root");
+    let first = build_interleaved_ms(&root.path().join("first.ms"), 0.0, false, "proj-A", 1.0);
+    let second = build_interleaved_ms(&root.path().join("second.ms"), 600.0, true, "proj-B", 100.0);
+    let mut donor = MeasurementSet::open(&second).expect("donor");
+    let main = donor.main_table_mut();
+    let rows = main.row_count();
+    assert_eq!(rows, 30);
+    for (column, base) in [
+        (OptionalMainColumn::WeightSpectrum, 1.0),
+        (OptionalMainColumn::SigmaSpectrum, 5000.0),
+    ] {
+        let schema = build_table_schema(&[*column.column_def()]).unwrap();
+        main.add_column(schema.column(column.name()).unwrap().clone(), None)
+            .unwrap();
+        for r in 0..rows {
+            let shape = main.row_accessor().array_cell(r, "DATA").unwrap().shape();
+            let values = ArrayD::from_shape_fn(IxDyn(shape), |at| {
+                base + (100 * r + 10 * at[0] + at[1]) as f32
+            });
+            main.row_accessor_mut()
+                .set_cell(r, column.name(), Value::Array(ArrayValue::Float32(values)))
+                .unwrap();
+        }
+    }
+    donor.save().expect("save spectra");
+    drop(donor);
+
+    let output = root.path().join("combined.ms");
+    let inputs = [
+        CreationInput::new(first),
+        CreationInput {
+            path: second,
+            weight_scale: 4.,
+        },
+    ];
+    let opts = CreationOptions {
+        data_groups: Some(vec!["base".into()]),
+        padding: PaddingRows::Omitted,
+        accept: LossKind::ALL.to_vec(),
+        ..options()
+    };
+    CreationPlan::new(&inputs, &opts, Destination::New(output.clone()))
+        .and_then(CreationPlan::write)
+        .expect("combine");
+    let ms = MeasurementSet::open_retained_read(output).expect("reopen");
+    let main = ms.main_table();
+    assert_eq!(main.row_count(), 2 * rows);
+    for r in 0..rows {
+        // The first two baselines per integration are autocorrelations.
+        let hands = if r % 10 < 4 {
+            [0, 1, 2, 3]
+        } else {
+            [0, 2, 1, 3]
+        };
+        for (name, offset, scale) in [("WEIGHT_SPECTRUM", 1., 4.), ("SIGMA_SPECTRUM", 5000., 0.5)] {
+            assert!(!main.is_cell_defined(r, name).unwrap());
+            let ArrayValue::Float32(values) =
+                main.row_accessor().array_cell(rows + r, name).unwrap()
+            else {
+                panic!("{name}");
+            };
+            assert_eq!(values.shape(), &[4, if r % 2 == 0 { 3 } else { 6 }]);
+            for (at, &value) in values.indexed_iter() {
+                let tag = 100 * r + 10 * hands[at[0]] + at[1];
+                assert_eq!(
+                    value,
+                    (offset + tag as f32) * scale,
+                    "row {r} {name} {at:?}"
+                );
+            }
+        }
+    }
+}
