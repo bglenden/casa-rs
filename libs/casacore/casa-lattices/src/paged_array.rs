@@ -10,7 +10,7 @@ use casa_tables::{
     ColumnSchema, DEFAULT_TILED_ARRAY_CACHE_BYTES, DataManagerKind, Table, TableOptions,
     TableSchema, TilePixel, TiledArrayStorage, TiledArrayStorageLayout, TiledFileIoStats,
 };
-use ndarray::{ArrayD, IxDyn};
+use ndarray::{ArrayD, Dimension, IxDyn};
 
 use crate::element::LatticeElement;
 use crate::error::LatticeError;
@@ -299,43 +299,35 @@ impl<T: LatticeElement> PagedArray<T> {
 
     fn tiled_get_all(tio: &mut TiledArrayStorage) -> Result<ArrayD<T>, LatticeError> {
         match T::PRIMITIVE_TYPE {
-            PrimitiveType::Bool => {
-                Self::cast_tiled_array(tio.get_all::<bool>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::UInt8 => {
-                Self::cast_tiled_array(tio.get_all::<u8>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Int16 => {
-                Self::cast_tiled_array(tio.get_all::<i16>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::UInt16 => {
-                Self::cast_tiled_array(tio.get_all::<u16>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Int32 => {
-                Self::cast_tiled_array(tio.get_all::<i32>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::UInt32 => {
-                Self::cast_tiled_array(tio.get_all::<u32>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Int64 => {
-                Self::cast_tiled_array(tio.get_all::<i64>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Float32 => {
-                Self::cast_tiled_array(tio.get_all::<f32>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Float64 => {
-                Self::cast_tiled_array(tio.get_all::<f64>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Complex32 => {
-                Self::cast_tiled_array(tio.get_all::<Complex32>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Complex64 => {
-                Self::cast_tiled_array(tio.get_all::<Complex64>().map_err(tiled_io_err)?)
-            }
+            PrimitiveType::Bool => Self::tiled_get_all_typed::<bool>(tio),
+            PrimitiveType::UInt8 => Self::tiled_get_all_typed::<u8>(tio),
+            PrimitiveType::Int16 => Self::tiled_get_all_typed::<i16>(tio),
+            PrimitiveType::UInt16 => Self::tiled_get_all_typed::<u16>(tio),
+            PrimitiveType::Int32 => Self::tiled_get_all_typed::<i32>(tio),
+            PrimitiveType::UInt32 => Self::tiled_get_all_typed::<u32>(tio),
+            PrimitiveType::Int64 => Self::tiled_get_all_typed::<i64>(tio),
+            PrimitiveType::Float32 => Self::tiled_get_all_typed::<f32>(tio),
+            PrimitiveType::Float64 => Self::tiled_get_all_typed::<f64>(tio),
+            PrimitiveType::Complex32 => Self::tiled_get_all_typed::<Complex32>(tio),
+            PrimitiveType::Complex64 => Self::tiled_get_all_typed::<Complex64>(tio),
             _ => Err(LatticeError::Table(
                 "tiled I/O is not supported for this PagedArray element type".to_string(),
             )),
         }
+    }
+
+    fn tiled_get_all_typed<U: TilePixel>(
+        tio: &mut TiledArrayStorage,
+    ) -> Result<ArrayD<T>, LatticeError> {
+        // IxDyn keeps up to four axes inline. Release any higher-rank
+        // buffers before boxing the result for the element-type cast.
+        let data = {
+            let shape = IxDyn(tio.cube_shape());
+            let start = IxDyn::zeros(shape.ndim());
+            tio.get_slice::<U>(start.slice(), shape.slice())
+                .map_err(tiled_io_err)?
+        };
+        Self::cast_tiled_array(data)
     }
 
     fn tiled_put_slice(
@@ -1422,7 +1414,7 @@ mod tests {
     }
 
     #[test]
-    fn borrowed_typed_windows_round_trip_without_result_array() {
+    fn typed_windows_and_full_reads_follow_first_axis_fastest_storage() {
         fn exercise<T: LatticeElement + TilePixel + PartialEq + std::fmt::Debug>(values: Vec<T>) {
             let directory = tempfile::tempdir().unwrap();
             let shape = TiledShape::with_tile_shape(vec![2, 3, 2], vec![2, 3, 1]).unwrap();
@@ -1440,6 +1432,12 @@ mod tests {
                 .read_slice_into(&[0, 0, 0], &[2, 3, 2], &mut actual)
                 .unwrap();
             assert_eq!(actual, values);
+            let cube = array.get().unwrap();
+            assert_eq!(cube.shape(), &[2, 3, 2]);
+            assert_eq!(cube.strides(), &[1, 2, 6]);
+            for (at, value) in cube.indexed_iter() {
+                assert_eq!(*value, values[at[0] + 2 * at[1] + 6 * at[2]]);
+            }
             assert!(
                 array
                     .read_slice_into(&[0, 0, 1], &[2, 3, 2], &mut actual)
