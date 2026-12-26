@@ -230,3 +230,95 @@ fn sparse_standard_save_refuses_multifile_container() {
     );
     assert_eq!(fs::read(&archive).unwrap(), before);
 }
+
+#[test]
+fn streamed_tile_retry_after_checksum_failure_uses_the_requested_bytes() {
+    use crate::{SelectedArray2DCellsMut, TileReadSession};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    let schema = TableSchema::new(vec![ColumnSchema::array_fixed(
+        "DATA",
+        PrimitiveType::Float32,
+        vec![2, 1024],
+    )])
+    .unwrap();
+    let mut source = Table::with_schema(schema);
+    for row in 0..24 {
+        let data = ndarray::Array2::from_shape_fn((2, 1024), |(corr, ch)| {
+            (row * 10000 + ch * 2 + corr) as f32
+        });
+        source
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "DATA",
+                Value::Array(ArrayValue::Float32(data.into_dyn())),
+            )]))
+            .unwrap();
+    }
+    source
+        .save(
+            TableOptions::new(path)
+                .with_data_manager(DataManagerKind::TiledShapeStMan)
+                .with_tile_shape(vec![2, 512, 1]),
+        )
+        .unwrap();
+    Table::pack_staged_multifile(path, 4096).unwrap();
+    corrupt_second_tile_checksum(&path.join("table.mf"));
+
+    let table = Table::open(TableOptions::new(path)).unwrap();
+    let column = table.column_accessor("DATA").unwrap();
+    // Twelve row tiles force streaming. The first read leaves row 11's
+    // first tile buffered, with the file positioned at its second tile.
+    for retry_channel in [0, 512] {
+        let mut session = TileReadSession::new();
+        let mut read = |start, channel| {
+            let rows = (start..start + 12).collect::<Vec<_>>();
+            let mut values = Vec::new();
+            column
+                .fill_array_cells_2d_channel_range_typed_uncached_with_session(
+                    &rows,
+                    channel,
+                    1,
+                    SelectedArray2DCellsMut::RowChannelFloat32(&mut values),
+                    &mut session,
+                )
+                .map(|_| values)
+        };
+        assert_eq!(read(0, 0).unwrap()[22], 110000.0);
+        assert!(
+            read(0, 512)
+                .unwrap_err()
+                .to_string()
+                .contains("checksum mismatch")
+        );
+        assert_eq!(
+            read(11, retry_channel).unwrap()[0],
+            (110000 + 2 * retry_channel) as f32
+        );
+    }
+}
+
+fn corrupt_second_tile_checksum(path: &Path) {
+    // The staged writer emits an empty checksum vector before the final
+    // 24 bytes of continuation metadata. Each tile occupies one block.
+    let archive = MultiFile::open(path).unwrap();
+    let second = archive.entries["table.f0_TSM0"].runs[0].first as usize + 1;
+    let mut bytes = fs::read(path).unwrap();
+    let (blocks, _) = bytes.as_chunks::<4096>();
+    let mut checks: Vec<_> = blocks.iter().map(|block| checksum(block)).collect();
+    checks[second] ^= 1;
+    let old_len = u64_at(&bytes, 32) as usize;
+    let len = old_len + checks.len() * 4;
+    assert!(len <= 4096);
+    bytes.copy_within(old_len - 24..old_len, len - 24);
+    bytes[old_len - 32..old_len - 24].copy_from_slice(&(checks.len() as u64).to_be_bytes());
+    let (slots, _) = bytes[old_len - 24..len - 24].as_chunks_mut::<4>();
+    for (slot, value) in slots.iter_mut().zip(checks) {
+        *slot = value.to_be_bytes();
+    }
+    bytes[32..40].copy_from_slice(&(len as u64).to_be_bytes());
+    bytes[56] = 1;
+    let header_crc = checksum(&bytes[..len]);
+    bytes[28..32].copy_from_slice(&header_crc.to_be_bytes());
+    fs::write(path, bytes).unwrap();
+}

@@ -213,7 +213,13 @@ impl TileReadSession {
             while bytes_read < read_ahead_bytes {
                 let read = session_file
                     .file
-                    .read(&mut self.read_ahead[bytes_read..read_ahead_bytes])?;
+                    .read(&mut self.read_ahead[bytes_read..read_ahead_bytes])
+                    .inspect_err(|_| {
+                        // A failed refill can overwrite the previous window and
+                        // leave the file at a different offset (e.g. a MultiFile CRC error).
+                        self.read_ahead_key = None;
+                        session_file.file_position = u64::MAX;
+                    })?;
                 if read == 0 {
                     break;
                 }
