@@ -495,17 +495,14 @@ fn persist_msv4_updates(
             let n_corr = shape[2];
             let mut out_weights: Array3<f32> = weights.to_owned();
             let mut set_flags = Array3::<bool>::from_elem(shape, false);
+            // The MSv4 cursor delivers dense [sample, channel, correlation]
+            // cubes, including a stored weight for every channel.
+            let output = out_weights.as_slice_mut().expect("MSv4 weight cube");
+            let flags = flags.as_slice().expect("MSv4 flag cube");
+            let set = set_flags.as_slice_mut().expect("C-order flag mask");
             let mut any_written = false;
             for row in rows {
-                let sample = row.slot - first;
-                if !weights
-                    .slice(s![sample, .., ..])
-                    .iter()
-                    .any(|w| w.is_finite())
-                {
-                    continue;
-                }
-                any_written = true;
+                let first_channel = (row.slot - first) * shape[1];
                 for (bin, bounds) in ch_plan.bins.iter().enumerate() {
                     for corr in 0..n_corr {
                         let weight = row.weights[bin * n_corr + corr];
@@ -514,9 +511,17 @@ fn persist_msv4_updates(
                                 f64::from(weight) < low || f64::from(weight) > high
                             });
                         for chan in bounds.clone() {
-                            out_weights[[sample, chan, corr]] = if rejected { 0.0 } else { weight };
-                            if rejected && !flags[[sample, chan, corr]] {
-                                set_flags[[sample, chan, corr]] = true;
+                            // MSv4 padding can cover just part of a spectrum.
+                            // Keep both the stored weight and the raw flag there.
+                            let cell = (first_channel + chan) * n_corr + corr;
+                            let target = &mut output[cell];
+                            let occupied = target.is_finite();
+                            any_written |= occupied;
+                            if occupied {
+                                *target = if rejected { 0.0 } else { weight };
+                                if rejected && !flags[cell] {
+                                    set[cell] = true;
+                                }
                             }
                         }
                     }

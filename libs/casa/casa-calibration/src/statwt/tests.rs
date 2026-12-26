@@ -147,7 +147,12 @@ fn msv4_residual_refuses_misaligned_model_before_backup() {
 
 /// Give the two groups independent, single-chunk payloads. Every occupied
 /// slot has a different variance so a permutation cannot pass on counts.
-fn check_sparse_statwt(base_gap: Option<usize>, corrected_gap: Option<usize>) {
+fn check_sparse_statwt(
+    base_gap: Option<usize>,
+    corrected_gap: Option<usize>,
+    base_cells: &[usize],
+) {
+    const PADDING: [u8; 4] = 0x7fc0_0003_u32.to_le_bytes();
     use casa_ms::observation_io::{FlagMerge, Msv4FlagVersions};
     use serde_json::{Value, json};
     use std::fs;
@@ -183,6 +188,11 @@ fn check_sparse_statwt(base_gap: Option<usize>, corrected_gap: Option<usize>) {
                     weights.extend(if pad { f32::NAN } else { 7.0 }.to_le_bytes());
                     flags.push(u8::from(pad || (group == "base" && slot == 17)));
                 }
+            }
+        }
+        if group == "base" {
+            for &cell in base_cells {
+                weights[cell * 4..cell * 4 + 4].copy_from_slice(&PADDING);
             }
         }
         for (role, bytes) in [
@@ -247,6 +257,10 @@ fn check_sparse_statwt(base_gap: Option<usize>, corrected_gap: Option<usize>) {
         expected_weights[slot * 128..(slot + 1) * 128]
             .copy_from_slice(&stored.to_le_bytes().repeat(32));
     }
+    for &cell in base_cells {
+        expected_flags[cell] = original[cell];
+        expected_weights[cell * 4..cell * 4 + 4].copy_from_slice(&PADDING);
+    }
     assert_eq!(run(false), preview);
     let check_slots = |name: &str, expected: &[u8], stride: usize| {
         let actual = read(name);
@@ -275,17 +289,26 @@ fn check_sparse_statwt(base_gap: Option<usize>, corrected_gap: Option<usize>) {
 
 #[test]
 fn msv4_statwt_matches_slots_across_different_gaps() {
-    check_sparse_statwt(Some(13), Some(1));
+    check_sparse_statwt(Some(13), Some(1), &[]);
 }
 
 #[test]
 fn msv4_statwt_skips_unpaired_base_slots() {
-    check_sparse_statwt(None, Some(1));
+    check_sparse_statwt(None, Some(1), &[]);
 }
 
 #[test]
 fn msv4_statwt_skips_unpaired_corrected_slots() {
-    check_sparse_statwt(Some(1), None);
+    check_sparse_statwt(Some(1), None, &[]);
+}
+
+#[test]
+fn msv4_statwt_preserves_partially_padded_spectra() {
+    // One cell in a rejected slot, one in a preflagged slot, and a whole
+    // correlation in an otherwise valid slot. Keep the exact NaN payload.
+    let mut cells = vec![2, 17 * 32 + 1];
+    cells.extend((0..8).map(|chan| 13 * 32 + chan * 4 + 1));
+    check_sparse_statwt(None, None, &cells);
 }
 
 /// Unpack the 1,058-row casacore fixture (spectral windows of 64 and 1
