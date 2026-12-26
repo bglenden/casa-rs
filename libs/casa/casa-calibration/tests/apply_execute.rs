@@ -136,6 +136,47 @@ fn default_gainfield_interpolates_across_the_calibration_fields() {
 }
 
 #[test]
+fn msv4_trial_reports_the_complete_plan_without_updates() {
+    use casa_calibration::apply::{
+        ApplyExecutionOptions, execute_apply_from_path_with_options, plan_apply_from_path,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let archive = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../casacore/casa-ms/tests/fixtures/ms_trial/ms_trial.ps.zarr.tgz");
+    tar::Archive::new(flate2::read::GzDecoder::new(
+        std::fs::File::open(archive).unwrap(),
+    ))
+    .unpack(dir.path())
+    .unwrap();
+    let path = dir.path().join("ms_trial.ps.zarr");
+    let request = ApplyPlanRequest {
+        selection: MsSelection::new().field(&[0]).scan(&[1]).spw(&[0]),
+        apply_mode: ApplyMode::Trial,
+        parang: true,
+        calibration_tables: vec![],
+    };
+    let plan = plan_apply_from_path(&path, &request).unwrap();
+    let report = execute_apply_from_path_with_options(
+        &path,
+        &request,
+        ApplyExecutionOptions {
+            flag_backup: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(report.plan.selected_rows.len(), 120);
+    assert_eq!(report.plan, plan);
+    assert!(!report.wrote_measurement_set);
+    assert!(!report.created_corrected_data_column);
+    assert_eq!(report.updated_row_count, 0);
+    assert_eq!(report.flagged_row_count, 0);
+    assert_eq!(report.flagged_sample_count, 0);
+    assert!(report.flag_backup_version.is_none());
+}
+
+#[test]
 fn execute_apply_trial_does_not_mutate_measurement_set() {
     let dir = TempDir::new().expect("tempdir");
     let ms_path = common::create_apply_fixture_ms(dir.path(), false);
