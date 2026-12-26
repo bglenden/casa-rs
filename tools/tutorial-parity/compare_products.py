@@ -702,6 +702,11 @@ def main() -> int:
     args = parser.parse_args()
 
     plots_dir = args.plots_dir if args.plots_dir is not None else args.out.parent / "plots"
+    reference = args.casa_dir.resolve()
+    if reference == args.native_dir.resolve():
+        parser.error("Compare separate CASA and native working directories")
+    if args.out.resolve().is_relative_to(reference) or plots_dir.resolve().is_relative_to(reference):
+        parser.error("Write comparison output and plots outside the CASA reference directory")
     result = COMPARATORS[args.tutorial](
         args.casa_dir,
         args.native_dir,

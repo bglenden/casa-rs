@@ -219,6 +219,12 @@ def _copy_inputs(data_dir: Path, work_dir: Path, entry: dict[str, Any]) -> None:
                 shutil.copytree(src, dst) if src.is_dir() else shutil.copy2(src, dst)
 
 
+def _check_reference_outputs(reference: Path, *outputs: Path) -> None:
+    for output in outputs:
+        if output.resolve().is_relative_to(reference):
+            raise ValueError(f"Choose an output separate from --casa-reference-root: {output}")
+
+
 def _write_casa_siteconfig(path: Path, measures_path: Path) -> None:
     path.write_text(
         "\n".join(
@@ -315,12 +321,18 @@ def run_tutorial(
     if casa_reference_root is not None:
         resolved_ref = casa_reference_root.expanduser().resolve()
         resolved_work = work_root.expanduser().resolve()
-        if resolved_ref.is_relative_to(resolved_work) or resolved_work.is_relative_to(resolved_ref):
+        if resolved_ref.is_relative_to(resolved_work):
             raise ValueError(
                 "Choose a --work-root separate from --casa-reference-root so verified CASA references are never overwritten"
             )
         ref_casa_dir = resolved_ref / tid / "casa"
         ref_casa_log = resolved_ref / tid / "casa.log"
+        # A per-guide directory may itself be a link into an otherwise separate archive.
+        _check_reference_outputs(
+            resolved_ref, resolved_work, run_dir, data_dir, run_dir / "plots", run_dir / "casasiteconfig.py"
+        )
+        if ref_casa_dir.resolve().is_relative_to((run_dir / "native").resolve()):
+            raise ValueError("Choose a native work directory separate from the archived CASA products")
     # A failed rerun must never reuse an earlier engine log or successful comparison.
     for filename in ("casa.log", "native.log", "comparison.json", "compare.log"):
         (run_dir / filename).unlink(missing_ok=True)
@@ -553,9 +565,18 @@ def main() -> int:
     if args.check:
         return check_all(require_jupytext=args.require_jupytext)
 
+    report_dir = (args.report or args.work_root).expanduser().resolve()
+    if args.casa_reference_root is not None:
+        reports = ("summary.json", "summary.json.tmp", "summary.md", "report.html")
+        try:
+            _check_reference_outputs(
+                args.casa_reference_root.expanduser().resolve(), report_dir, *(report_dir / name for name in reports)
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
+
     if args.report_only:
         work_root = args.work_root.expanduser().absolute()
-        report_dir = (args.report or args.work_root).expanduser().resolve()
         results = collect_results_from_work_root(work_root, load_registry())
         if not results:
             print(f"No existing tutorial runs found under {work_root}", file=sys.stderr)
@@ -578,7 +599,6 @@ def main() -> int:
             parser.error(f"Unknown tutorial ID: {tid}")
         if tutorials[tid]["status"] != "implemented":
             parser.error(f"{tid} has no executable tutorial in this release")
-    report_dir = (args.report or args.work_root).expanduser().resolve()
     report_dir.mkdir(parents=True, exist_ok=True)
     results: list[dict[str, Any]] = []
     for tid in selected_ids:
