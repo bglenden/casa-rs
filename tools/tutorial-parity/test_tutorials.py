@@ -701,6 +701,7 @@ class HtmlReportTests(unittest.TestCase):
                         "images": {
                             "noisy.image": {
                                 "mask_mismatch": 0,
+                                "nrms": 1.42,
                                 "rel_rms_diff": 0.008,
                                 "unit_ok": True,
                                 "passed": True,
@@ -715,6 +716,11 @@ class HtmlReportTests(unittest.TestCase):
             self.assertIn("phase_1.cal", content)
             self.assertIn("stochastic RMS diff 1.2%", content)
             self.assertIn("stochastic RMS diff 0.8%", content)
+            overview = content.split('<section id="overview">')[1].split("</section>")[0]
+            self.assertIn("1.42e+00", overview)
+            self.assertIn("PASS", overview)
+            self.assertIn("image NRMS is diagnostic", overview)
+            self.assertNotIn("All products within NRMS limit", overview)
 
     def test_write_html_report_layout_escaping_and_embed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
