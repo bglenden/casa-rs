@@ -154,7 +154,9 @@ fn msexplore_refuses_conflicting_outputs_and_flag_arguments_before_anything() {
     let mut wrong_plot = region_flag_edit(&xmin, &xmax);
     wrong_plot.extend(["--flag-plotindex", "3", "-o"].map(String::from));
     wrong_plot.extend([path(&summary), ms_arg.clone()]);
-    let cases: [(Vec<String>, &str); 4] = [
+    let missing = temp.path().join("absent").join("preview.json");
+    let cases: [(Vec<String>, &str); 5] = [
+        (selected(&summary, &missing), "cannot write flag output"),
         (selected(&same, &same), "both name"),
         (selected(&same, &same_again), "both name"),
         (
@@ -225,6 +227,10 @@ fn msexplore_refuses_conflicting_outputs_and_flag_arguments_before_anything() {
         }
     };
     for (request, expected) in [
+        (
+            request(&summary, Some(&missing), None),
+            "cannot write flag output",
+        ),
         (request(&same, Some(&same_again), None), "both name"),
         (request(&summary, None, Some(3)), "plot_index"),
     ] {

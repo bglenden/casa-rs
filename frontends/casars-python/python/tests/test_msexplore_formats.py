@@ -3,6 +3,7 @@
 
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import shutil
 
@@ -14,7 +15,9 @@ from casars.tools import table
 from _ms_fixtures import (
     FIXTURES,
     TRIAL,
+    opened,
     put_zarr_metadata,
+    read_columns,
     trial_store,
     uncompressed_trial_msv4,
     write_labels,
@@ -80,6 +83,85 @@ def test_msexplore_plain_summary_file_preserves_result_and_output_contract(
     with pytest.raises(tasks.TaskExecutionError):
         tasks.msexplore(vis=path, preset="none", format=report_format, output=missing)
     assert not missing.parent.exists()
+
+
+@pytest.mark.parametrize("action", ["flag", "unflag"])
+@pytest.mark.parametrize("product", [None, "output", "flag_output"])
+def test_msexplore_selected_edit_persists_samples_and_row_flags(tmp_path, action, product):
+    path = trial_store(tmp_path, "ms_trial.ms")
+    target = action == "flag"
+    with opened(path, writable=True) as writer:
+        scans = writer.getcol("SCAN_NUMBER")
+        scans[:] = 1
+        scans[:2] = 2
+        flags = writer.getcol("FLAG")
+        rows = writer.getcol("FLAG_ROW")
+        # Row 0 needs only a row correction. Row 1 needs a sample edit too.
+        flags[..., 0] = target
+        flags[..., 1] = not target
+        rows[:2] = not target
+        for name, values in (("SCAN_NUMBER", scans), ("FLAG", flags), ("FLAG_ROW", rows)):
+            assert writer.putcol(name, values)
+
+    report = tmp_path / "edit.txt"
+    outputs = {product: report} if product else {}
+    tasks.msexplore(
+        vis=path, scan="2", flag_action=action, flag_selected=True, flag_apply=True, **outputs
+    )
+    flags[..., :2] = target
+    rows[:2] = target
+    saved = read_columns(path, ["FLAG", "FLAG_ROW"])
+    np.testing.assert_array_equal(saved["FLAG"], flags)
+    np.testing.assert_array_equal(saved["FLAG_ROW"], rows)
+    if product == "flag_output":
+        preview = json.loads(report.read_text())
+        assert preview["affected_rows"] == 2
+        assert preview["affected_samples"] == flags[..., 1].size
+
+
+@pytest.mark.parametrize("write_preview", [False, True])
+def test_msexplore_selected_edit_requires_msv2(tmp_path, write_preview):
+    path = trial_store(tmp_path, "ms_trial.ps.zarr")
+    preview = tmp_path / "preview.json"
+    outputs = {"flag_output": preview} if write_preview else {}
+    with pytest.raises(tasks.TaskParameterError, match="flag editing requires MSv2"):
+        tasks.msexplore(vis=path, flag_action="flag", flag_selected=True, flag_apply=True, **outputs)
+    assert not preview.exists()
+
+
+@pytest.mark.parametrize("failure", ["symlink", "hardlink", "missing", "plot"])
+def test_msexplore_output_failures_leave_selected_flags_unchanged(tmp_path, failure):
+    path = trial_store(tmp_path, "ms_trial.ms")
+    before = read_columns(path, ["FLAG", "FLAG_ROW"])
+    summary = tmp_path / "summary.txt"
+    args = {"vis": path, "flag_action": "flag", "flag_selected": True, "flag_apply": True}
+    if failure == "plot":
+        # The edit leaves no points to plot. Rendering fails after preflight.
+        with pytest.raises(tasks.TaskExecutionError, match="no unflagged visibility points"):
+            tasks.msexplore(**args, preset="amplitude_vs_time", plot_output=tmp_path / "plot.txt")
+    elif failure == "missing":
+        with pytest.raises(tasks.TaskParameterError, match="cannot write flag output"):
+            tasks.msexplore(**args, output=summary, flag_output=tmp_path / "missing" / "preview.json")
+        assert not summary.exists()
+    else:
+        if os.name != "posix":
+            pytest.skip("Unix file identity")
+        alias = tmp_path / "alias"
+        if failure == "symlink":
+            alias.symlink_to(tmp_path, target_is_directory=True)
+            alias = alias / summary.name
+        else:
+            summary.write_bytes(b"keep")
+            alias.hardlink_to(summary)
+        with pytest.raises(tasks.TaskParameterError, match="both name"):
+            tasks.msexplore(**args, output=summary, flag_output=alias, overwrite=True)
+        if failure == "hardlink":
+            assert summary.read_bytes() == b"keep"
+        else:
+            assert not summary.exists()
+    after = read_columns(path, before.keys())
+    for name in before:
+        np.testing.assert_array_equal(after[name], before[name])
 
 
 def test_plain_msexplore_preserves_msv2_native_state_ids(tmp_path):

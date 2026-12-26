@@ -61,9 +61,8 @@ pub(super) fn run_plain_summary(
 pub(super) fn dispatch_explore(
     options: &CliOptions,
     summary_options: &casa_ms::ListObsOptions,
-    has_flag_edit: bool,
 ) -> Result<RunOutcome, TaskFailure> {
-    if has_flag_edit {
+    if options.flag_action.is_some() {
         return Err(TaskFailure::validation(MSV4_PROFILE).at("vis"));
     }
     if options.plot_output.is_none()

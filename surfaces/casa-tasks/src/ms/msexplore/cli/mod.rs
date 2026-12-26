@@ -569,16 +569,15 @@ fn run_visibility_plot(
 /// Run one command line. Everything a refusal can find is checked before the
 /// first write: the outputs, the flag arguments and the plot (#931). The flag
 /// edit is then made in memory, so a refusal that needs the MeasurementSet
-/// also comes first, and is saved after the summary is written.
+/// also comes first. Save MAIN only after the requested outputs succeed.
 fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailure> {
     let refused = TaskFailure::validation;
     let failed = TaskFailure::execution;
-    super::task_contract::refuse_unwritable_outputs(
-        &[
-            ("summary output", options.summary_output.as_deref()),
-            ("flag output", options.flag_output.as_deref()),
-            ("plot output", options.plot_output.as_deref()),
-        ],
+    super::task_contract::check_explore_outputs(
+        options.summary_output.as_deref(),
+        options.flag_output.as_deref(),
+        options.plot_output.as_deref(),
+        options.flag_action.is_some(),
         options.overwrite,
         "pass --overwrite to replace it",
     )
@@ -590,10 +589,9 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
     if plain_summary {
         let plain =
             super::task_contract::shared_summary_selection(&options.selection, &summary_options)
-                && (options.summary_output.is_none() || options.flag_action.is_none())
+                && options.flag_action.is_none()
                 && options.flag_output.is_none()
                 && options.plot_output.is_none()
-                && flag_edit.is_none()
                 && options.page_spec.is_none()
                 && options.preset.is_none()
                 && options.x_axis.is_none()
@@ -609,7 +607,7 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
             {
                 return Ok(outcome);
             }
-            return msv4::dispatch_explore(&options, &summary_options, flag_edit.is_some());
+            return msv4::dispatch_explore(&options, &summary_options);
         }
     }
     let explore_spec = if options.plot_output.is_some() || flag_edit.is_some() {
@@ -618,7 +616,7 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
         None
     };
     if is_msv4_store(&options.ms_path) {
-        return msv4::dispatch_explore(&options, &summary_options, flag_edit.is_some());
+        return msv4::dispatch_explore(&options, &summary_options);
     }
     let mut ms = MeasurementSet::open(&options.ms_path)
         .map_err(|error| failed(open_error_message(&options.ms_path, error)))?;
@@ -645,10 +643,6 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
     }
     let mut note = None;
     if let Some(preview) = &flag_preview {
-        if options.flag_apply {
-            ms.save_main_table_only()
-                .map_err(|error| failed(error.to_string()))?;
-        }
         note = write_or_describe_flag_preview(&options, preview).map_err(failed)?;
     }
 
@@ -671,6 +665,10 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
         None => None,
     };
 
+    if options.flag_apply {
+        ms.save_main_table_only()
+            .map_err(|error| failed(error.to_string()))?;
+    }
     Ok(RunOutcome {
         result: MsExploreRunTaskResult {
             summary,
@@ -1035,15 +1033,25 @@ fn apply_selection_flag_edit_direct(
                 changed_samples += 1;
             }
         }
+        // Whole-row selection assigns every sample. An empty matrix also
+        // satisfies the preview's all-flagged predicate.
+        let new_flag_row = new_flag || matrix.is_empty();
         if changed_samples == 0 {
-            continue;
+            if ms
+                .flag_row_column()
+                .get(row)
+                .map_err(|error| error.to_string())?
+                == new_flag_row
+            {
+                continue;
+            }
+        } else {
+            ms.main_table_mut()
+                .cell_accessor_mut(row, "FLAG")
+                .map_err(|error| error.to_string())?
+                .set(Value::Array(ArrayValue::Bool(matrix.into_dyn())))
+                .map_err(|error| error.to_string())?;
         }
-        let new_flag_row = matrix.iter().all(|value| *value);
-        ms.main_table_mut()
-            .cell_accessor_mut(row, "FLAG")
-            .map_err(|error| error.to_string())?
-            .set(Value::Array(ArrayValue::Bool(matrix.into_dyn())))
-            .map_err(|error| error.to_string())?;
         ms.main_table_mut()
             .cell_accessor_mut(row, "FLAG_ROW")
             .map_err(|error| error.to_string())?

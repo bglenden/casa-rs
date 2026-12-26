@@ -214,6 +214,25 @@ fn cli_flag_selected_applies_to_selected_rows_without_plot_region() {
 
     let ms = MeasurementSet::open(&ms_path).expect("reopen after apply");
     assert_fixture_flags(&ms, |row, _, _| row == 1);
+    drop(ms);
+
+    // Omitting both report paths must still apply the selected edit.
+    let output = Command::new(env!("CARGO_BIN_EXE_msexplore"))
+        .current_dir(temp.path())
+        .args([
+            "--scan",
+            "2",
+            "--flag-action",
+            "unflag",
+            "--flag-selected",
+            "--flag-apply",
+        ])
+        .arg(&ms_path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let ms = MeasurementSet::open(&ms_path).unwrap();
+    assert_fixture_flags(&ms, |_, _, _| false);
 }
 
 fn scan_panel(panel_key: Option<&str>) -> MsPlotSpec {

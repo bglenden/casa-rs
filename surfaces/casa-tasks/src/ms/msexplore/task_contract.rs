@@ -80,25 +80,18 @@ impl MsExploreRunTaskRequest {
     /// Execute the request and return structured output metadata.
     /// Run the request. Everything a refusal can find is checked before the
     /// first write, as on the command line (#931): the outputs and the plot
-    /// first, then the flag edit, made in memory and saved after the summary
-    /// is written.
+    /// first, then the flag edit, made in memory and saved after the requested
+    /// outputs are written.
     pub fn execute(&self) -> Result<MsExploreRunTaskResult, String> {
-        refuse_unwritable_outputs(
-            &[
-                ("summary output", self.summary_output_path.as_deref()),
-                (
-                    "flag output",
-                    self.flag_edit
-                        .as_ref()
-                        .and_then(|flag_edit| flag_edit.output_path.as_deref()),
-                ),
-                (
-                    "plot output",
-                    self.plot_export
-                        .as_ref()
-                        .map(|plot_export| plot_export.output_path.as_path()),
-                ),
-            ],
+        check_explore_outputs(
+            self.summary_output_path.as_deref(),
+            self.flag_edit
+                .as_ref()
+                .and_then(|edit| edit.output_path.as_deref()),
+            self.plot_export
+                .as_ref()
+                .map(|plot| plot.output_path.as_path()),
+            self.flag_edit.is_some(),
             self.overwrite_outputs,
             "pass overwrite_outputs=true to replace it",
         )?;
@@ -197,15 +190,12 @@ impl MsExploreRunTaskRequest {
                 .map_err(|error| error.to_string())?;
             write_output(path, self.overwrite_outputs, &rendered)?;
         }
-        if let (Some(flag_edit), Some(preview)) = (&self.flag_edit, &flag_edit_preview) {
-            if flag_edit.apply {
-                ms.save().map_err(|error| error.to_string())?;
-            }
-            if let Some(path) = flag_edit.output_path.as_deref() {
-                let json = serde_json::to_string_pretty(preview)
-                    .map_err(|error| format!("serialize flag preview: {error}"))?;
-                write_output(path, self.overwrite_outputs, &json)?;
-            }
+        if let (Some(edit), Some(preview)) = (&self.flag_edit, &flag_edit_preview)
+            && let Some(path) = edit.output_path.as_deref()
+        {
+            let json = serde_json::to_string_pretty(preview)
+                .map_err(|error| format!("serialize flag preview: {error}"))?;
+            write_output(path, self.overwrite_outputs, &json)?;
         }
 
         let plot_export = if let Some(plot_export) = &self.plot_export {
@@ -221,6 +211,9 @@ impl MsExploreRunTaskRequest {
             None
         };
 
+        if self.flag_edit.as_ref().is_some_and(|edit| edit.apply) {
+            ms.save().map_err(|error| error.to_string())?;
+        }
         Ok(MsExploreRunTaskResult {
             summary,
             summary_output_path: self.summary_output_path.clone(),
@@ -423,6 +416,87 @@ pub fn msexplore_task_schema_bundle() -> TaskProviderContract {
         msexplore_protocol_descriptor(),
         &["msexplore", "plotms", "listobs"],
     )
+}
+
+/// Resolve file aliases before applying an edit. A destination that does
+/// not exist yet is identified by its parent directory and file name.
+pub(super) fn check_explore_outputs(
+    summary: Option<&Path>,
+    preview: Option<&Path>,
+    plot: Option<&Path>,
+    editing: bool,
+    overwrite: bool,
+    hint: &str,
+) -> Result<(), String> {
+    let outputs = [
+        ("summary output", summary),
+        ("flag output", preview),
+        ("plot output", plot),
+    ];
+    refuse_unwritable_outputs(&outputs, overwrite, hint)?;
+    if !editing {
+        return Ok(());
+    }
+    let mut seen: [Option<(PathBuf, Option<fs::Metadata>)>; 3] = [None, None, None];
+    for (index, (role, path)) in outputs.into_iter().enumerate() {
+        let Some(path) = path else { continue };
+        let (resolved, metadata) = edit_destination(path)
+            .map_err(|error| format!("cannot write {role} {}: {error}", path.display()))?;
+        for (prior, entry) in seen[..index].iter().enumerate() {
+            let Some((other, _info)) = entry else {
+                continue;
+            };
+            let alias = *other == resolved;
+            #[cfg(unix)]
+            let alias = alias
+                || _info.as_ref().zip(metadata.as_ref()).is_some_and(|(a, b)| {
+                    use std::os::unix::fs::MetadataExt;
+                    a.dev() == b.dev() && a.ino() == b.ino()
+                });
+            if alias {
+                return Err(format!(
+                    "the {} and the {role} both name {}; give each its own file",
+                    outputs[prior].0,
+                    path.display()
+                ));
+            }
+        }
+        seen[index] = Some((resolved, metadata));
+    }
+    Ok(())
+}
+
+fn edit_destination(path: &Path) -> std::io::Result<(PathBuf, Option<fs::Metadata>)> {
+    match path.symlink_metadata() {
+        Ok(entry) => {
+            let file = if entry.is_symlink() {
+                path.metadata()?
+            } else {
+                entry
+            };
+            if !file.is_file() || file.permissions().readonly() {
+                return Err(std::io::Error::other("expected a writable regular file"));
+            }
+            Ok((path.canonicalize()?, Some(file)))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let Some(name) = path.file_name() else {
+                return Err(error);
+            };
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            let directory = parent.metadata()?;
+            if !directory.is_dir() || directory.permissions().readonly() {
+                return Err(std::io::Error::other(
+                    "expected a writable parent directory",
+                ));
+            }
+            Ok((parent.canonicalize()?.join(name), None))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Refuse a run, before it writes or flags anything, whose named outputs
