@@ -303,9 +303,7 @@ fn normalize_domain(
                         && matches!(**element, ParameterType::Path { .. })
                         && text.contains(',') =>
                 {
-                    text.split(',')
-                        .map(str::trim)
-                        .filter(|item| !item.is_empty())
+                    super::runtime::comma_items(text, element)
                         .map(|item| ParameterValue::String(item.to_string()))
                         .collect()
                 }

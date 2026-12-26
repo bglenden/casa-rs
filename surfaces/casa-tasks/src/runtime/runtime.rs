@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use casa_contracts::{ParameterType, ParameterValue, SurfaceContractBundle};
+use casa_contracts::{ParameterType, ParameterValue, ResourceKind, SurfaceContractBundle};
 use thiserror::Error;
 
 use crate::runtime::{
@@ -141,6 +141,23 @@ pub fn parse_parameter_text(
     parse_parameter_text_inner(value, domain).map_err(ParameterTextError)
 }
 
+/// Split a list before normalizing its paths. Empty calibration table slots
+/// keep the indices of gainfield, interp, spwmap and calwt aligned.
+pub(super) fn comma_items<'a>(
+    text: &'a str,
+    element: &ParameterType,
+) -> impl Iterator<Item = &'a str> {
+    text.split(',').map(str::trim).filter(move |item| {
+        !item.is_empty()
+            || match element {
+                ParameterType::Path { resource_kind } => {
+                    *resource_kind == Some(ResourceKind::CalibrationTable)
+                }
+                _ => true,
+            }
+    })
+}
+
 fn parse_parameter_text_inner(
     value: &str,
     domain: &ParameterType,
@@ -182,13 +199,7 @@ fn parse_parameter_text_inner(
                     .map(ParameterValue::Array);
             }
             if value.contains(',') {
-                // A blank item names no path, as when a path list's string
-                // is split during normalization.
-                let is_path = matches!(**element, ParameterType::Path { .. });
-                return value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|value| !(is_path && value.is_empty()))
+                return comma_items(value, element)
                     .map(|value| parse_parameter_text_inner(value, element))
                     .collect::<Result<Vec<_>, _>>()
                     .map(ParameterValue::Array);
@@ -313,6 +324,34 @@ mod tests {
                 ParameterValue::Integer(2),
                 ParameterValue::Integer(3),
             ])
+        );
+    }
+
+    #[test]
+    fn gain_table_slots_survive_cli_and_typed_path_list_parsing() {
+        use crate::runtime::{normalize_value, parse_parameter_cli_overrides};
+
+        let bundle = builtin_surface_bundle("applycal").unwrap();
+        let binding = bundle
+            .surface
+            .bindings()
+            .iter()
+            .find(|b| b.name == "gaintable")
+            .unwrap();
+        let concept = bundle.catalog.concept(&binding.concept).unwrap();
+        let text = ", first.cal, , sub/../second.cal,";
+        let expected = ParameterValue::Array(
+            ["", "first.cal", "", "second.cal", ""]
+                .into_iter()
+                .map(|s| ParameterValue::String(s.into()))
+                .collect(),
+        );
+        let patch =
+            parse_parameter_cli_overrides(&bundle, &["--gaintable".into(), text.into()]).unwrap();
+        assert_eq!(patch.values["gaintable"], expected);
+        assert_eq!(
+            normalize_value(&ParameterValue::String(text.into()), concept).unwrap(),
+            expected
         );
     }
 
