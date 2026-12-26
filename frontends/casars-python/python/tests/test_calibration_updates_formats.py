@@ -1,14 +1,21 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 
 import json
-from pathlib import Path
 import shutil
+from contextlib import closing
+from pathlib import Path
 
 import numpy as np
 import pytest
-
+from _ms_fixtures import (
+    opened,
+    prepare_multi_spw_stores,
+    prepare_store,
+    read_columns,
+    trial_store,
+    zarr_metadata,
+)
 from casars import tasks, tools
-from _ms_fixtures import prepare_multi_spw_stores, prepare_store
 from test_fluxscale_formats import snapshot_tree
 
 
@@ -225,16 +232,55 @@ def test_initweights_and_statwt_formats(tmp_path, monkeypatch):
         _collapsed_weight(_read_msv2_main("ms_trial.ms")),
     ) < 1e-5
 
-    # Channel-binned statwt writes distinct per-channel weights (WeightChannels::Delivered)
-    cb_dir = tmp_path / "statwt_chanbin"
-    cb_dir.mkdir()
-    prepare_store(cb_dir, monkeypatch, "ms_trial.ms")
-    prepare_store(cb_dir, monkeypatch, "ms_trial.ps.zarr")
-    cb_v2 = tasks.statwt(vis="ms_trial.ms", datacolumn="data", chanbin=1, flagbackup=False)
-    cb_v4 = tasks.statwt(vis="ms_trial.ps.zarr", datacolumn="data", chanbin=1, flagbackup=False)
-    assert cb_v4["mean"] == pytest.approx(cb_v2["mean"], rel=1e-5)
-    assert cb_v4["variance"] == pytest.approx(cb_v2["variance"], rel=1e-5)
-    monkeypatch.chdir(tmp_path)
+
+@pytest.mark.parametrize("store", ["ms_trial.ms", "ms_trial.ps.zarr"])
+def test_statwt_one_sample_per_bin_flags_every_visibility(tmp_path, store):
+    source = trial_store(tmp_path, store)
+    # Each baseline has one sample per timestamp and channel. minsamp defaults to 2.
+    summary = tasks.statwt(vis=source, datacolumn="data", chanbin=1, flagbackup=False)
+    assert summary["mean"] == summary["variance"] == 0
+    with closing(tools.ms()) as reader:
+        assert reader.open(str(source))
+        result = reader.getdata(["weight", "flag"])
+    assert result["flag"].shape == (4, 8, 120)
+    assert result["flag"].all()
+    assert result["weight"].shape == (4, 120)
+    assert not result["weight"].any()
+
+
+def test_statwt_fit_channels_set_distinct_weights_in_both_formats(tmp_path):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    store = tmp_path / "channels.ps.zarr"
+    with opened(source, writable=True) as table:
+        corr, chan, _ = np.indices(table.getcol("DATA").shape)
+        # Each bin has three line-free channels followed by a large outlier.
+        data = (1 + 2j) * (1 + corr) * np.array([0, 1, 2, 82, 0, 2, 4, 57])[chan]
+        assert table.putcol("DATA", data)
+        assert table.putcol("FLAG", np.zeros_like(data, dtype=bool))
+    tasks.msconvert(vis=source, outputvis=store, outformat="msv4", codec="none")
+
+    # For corr 0, population variances of [0, 1, 2] and [0, 2, 4] are
+    # 2/3 and 8/3. Inverse mean variance is 0.6, and doubling data quarters it.
+    expected = np.where(chan < 4, 0.6, 0.15) / (1 + corr) ** 2
+    for path in (source, store):
+        summary = tasks.statwt(
+            vis=path, datacolumn="data", chanbin=4, fitspw="0:0~2;4~6", flagbackup=False
+        )
+        assert summary["mean"] == pytest.approx(expected.mean(), rel=1e-6)
+        assert summary["variance"] == pytest.approx(expected.var(ddof=1), rel=1e-6)
+
+    columns = read_columns(source, ["WEIGHT_SPECTRUM", "FLAG"])
+    np.testing.assert_allclose(columns["WEIGHT_SPECTRUM"], expected, rtol=1e-6)
+    assert not columns["FLAG"].any()
+    # ms.getdata('weight') collapses channels. Read the uncompressed MSv4 grid.
+    part = _partition_dir(store)
+    layout = zarr_metadata(part / "WEIGHT")
+    assert layout["shape"] == [12, 10, 8, 4]
+    assert [codec["name"] for codec in layout["codecs"]] == ["bytes"]
+    weights = np.fromfile(part / "WEIGHT/c/0/0/0/0", dtype="<f4").reshape(layout["shape"])
+    flags = np.fromfile(part / "FLAG/c/0/0/0/0", dtype=bool).reshape(layout["shape"])
+    np.testing.assert_allclose(weights.reshape(-1, 8, 4).T, expected, rtol=1e-6)
+    assert not flags.any()
 
 
 def test_setjy_ft_uvmodelfit_and_accor_formats(tmp_path, monkeypatch):
