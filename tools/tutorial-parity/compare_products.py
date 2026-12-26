@@ -706,19 +706,27 @@ def main() -> int:
         parser.error("Compare separate CASA and native working directories")
     if args.out.resolve().is_relative_to(reference) or plots_dir.resolve().is_relative_to(reference):
         parser.error("Write comparison output and plots outside the CASA reference directory")
-    result = COMPARATORS[args.tutorial](
-        args.casa_dir,
-        args.native_dir,
-        plots_dir=plots_dir,
-        rel_root=args.out.parent,
-    )
-    errors = task_errors(args.casa_dir, args.native_dir)
-    if errors:
-        result["task_errors"] = errors
-        result["passed"] = False
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    print(json.dumps(result, indent=2, allow_nan=False))
+    try:
+        result = COMPARATORS[args.tutorial](
+            args.casa_dir,
+            args.native_dir,
+            plots_dir=plots_dir,
+            rel_root=args.out.parent,
+        )
+        errors = task_errors(args.casa_dir, args.native_dir)
+        if errors:
+            result["task_errors"] = errors
+            result["passed"] = False
+        encoded = json.dumps(result, indent=2, allow_nan=False)
+    except Exception as error:
+        # Direct re-comparisons can reuse an earlier --out. Keep the traceback
+        # on stderr and ensure a later --report-only cannot reuse its success.
+        failure = {"passed": False, "error": f"{type(error).__name__}: {error}"}
+        args.out.write_text(json.dumps(failure) + "\n", encoding="utf-8")
+        raise
+    args.out.write_text(encoded + "\n", encoding="utf-8")
+    print(encoded)
     return 0 if result["passed"] else 1
 
 
