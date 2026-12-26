@@ -104,8 +104,8 @@ impl BoundedSource for SyntheticWSource {
             rows: self.block_rows,
             spectrum: RowSpectrum {
                 channels: self.freqs.len(),
-                first_spacing_hz: 2.0e6,
-                span_hz: (self.freqs.len().saturating_sub(1) as f64) * 2.0e6,
+                first_spacing_hz: self.freqs[1] - self.freqs[0],
+                span_hz: self.freqs[self.freqs.len() - 1] - self.freqs[0],
             },
             correlations: self.npol,
             domains: 1,
@@ -284,12 +284,12 @@ fn residency_planner_switches_to_bounded_streaming_chunks_under_tight_budget() {
     );
 }
 
-fn make_iquv_wstack_fixture(
+fn make_iquv_wstack_fixture<const N: usize>(
     n: usize,
     dx: f64,
     dy: f64,
     freqs: &[f64],
-    sources: &[(usize, usize, [f64; 4])],
+    sources: impl Fn(f64) -> [(usize, usize, [f64; 4]); N],
     n_rows: usize,
 ) -> (Vec<SyntheticRow>, Vec<Vec<Complex64>>) {
     let mut seed = 101_u64;
@@ -311,7 +311,7 @@ fn make_iquv_wstack_fixture(
             let w = w_m * scale;
             let ph_ms_to_img = Complex64::from_polar(1.0, TAU * phase_shift_m * scale);
             let mut v_img = [Complex64::default(); 4];
-            for &(ix, iy, [si, sq, su, sv]) in sources {
+            for (ix, iy, [si, sq, su, sv]) in sources(freq_hz) {
                 let l = (ix as f64 - (n / 2) as f64) * dx;
                 let m = (iy as f64 - (n / 2) as f64) * dy;
                 let nm1 = (1.0 - l * l - m * m).sqrt() - 1.0;
@@ -347,10 +347,15 @@ fn make_iquv_wstack_fixture(
 }
 
 fn assert_dft_nrms(written: &[Vec<Complex32>], dft_ms: &[Vec<Complex64>], label: &str) {
+    assert_eq!(written.len(), dft_ms.len(), "{label} rows");
     let mut err_sq = 0.0_f64;
     let mut ref_sq = 0.0_f64;
     for (got_row, dft_row) in written.iter().zip(dft_ms) {
+        assert_eq!(got_row.len(), dft_row.len(), "{label} row width");
         for (&g, &d) in got_row.iter().zip(dft_row) {
+            if d == Complex64::default() {
+                assert_eq!(g, Complex32::default(), "{label} excluded cell");
+            }
             let g64 = Complex64::new(f64::from(g.re), f64::from(g.im));
             err_sq += (g64 - d).norm_sqr();
             ref_sq += d.norm_sqr();
@@ -363,15 +368,12 @@ fn assert_dft_nrms(written: &[Vec<Complex32>], dft_ms: &[Vec<Complex64>], label:
     );
 }
 
-fn run_armed_savemodel_case(
-    pass: &WStackPass<'_>,
+fn capture_predictions<T>(
     source: &mut SyntheticWSource,
-    team: &WorkerTeam,
-    cancel: &Cancel,
-    includes_prediction_only: bool,
-) -> (NormalImages, PassSummary, Vec<Vec<Complex32>>, usize) {
+    write: impl FnOnce(&mut SyntheticWSource, &mut VisibilitySink<'_>) -> Result<T, PassError>,
+) -> (T, Vec<Vec<Complex32>>, usize) {
     source.armed_writer = true;
-    source.undrained_blocks.store(0, Ordering::SeqCst);
+    assert_eq!(source.undrained_blocks.load(Ordering::SeqCst), 0);
     source.max_in_flight.store(0, Ordering::SeqCst);
     source.begin_count.store(0, Ordering::SeqCst);
     let mut written = Vec::new();
@@ -379,7 +381,9 @@ fn run_armed_savemodel_case(
     let mut write_cb = |blk: &NativeBlock, preds: &[Complex32]| {
         assert!(undrained_cb.fetch_sub(1, Ordering::SeqCst) > 0);
         let row_stride = blk.channels() * blk.correlations();
+        assert_eq!(preds.len(), blk.len() * row_stride);
         for r in 0..blk.len() {
+            assert_eq!(blk.header(r).address.physical_row, written.len() as u64);
             written.push(preds[r * row_stride..(r + 1) * row_stride].to_vec());
         }
         Ok(())
@@ -388,30 +392,35 @@ fn run_armed_savemodel_case(
         predictions: true,
         write: &mut write_cb,
     };
-    let mut state = WStackStoreState::empty(includes_prediction_only);
-    let (img, summary) = run_wstack_major_cycle::<NoDeviceDriver>(
-        pass,
-        &mut state,
-        source,
-        team,
-        cancel,
-        None,
-        Some(&mut sink),
-    )
-    .expect("armed savemodel pass must succeed in a single traversal");
+    let result = write(source, &mut sink).expect("single writing traversal");
     assert_eq!(source.begin_count.load(Ordering::SeqCst), 1);
     assert_eq!(source.undrained_blocks.load(Ordering::SeqCst), 0);
-    (
-        img,
-        summary,
-        written,
-        source.max_in_flight.load(Ordering::SeqCst),
-    )
+    (result, written, source.max_in_flight.load(Ordering::SeqCst))
 }
 
-#[test]
-fn resident_streaming_and_savemodel_match_exact_dft_with_phase_shift_and_partial_flags() {
-    let n = 48;
+fn run_armed_savemodel_case(
+    pass: &WStackPass<'_>,
+    source: &mut SyntheticWSource,
+    team: &WorkerTeam,
+    cancel: &Cancel,
+    includes_prediction_only: bool,
+) -> (NormalImages, PassSummary, Vec<Vec<Complex32>>, usize) {
+    let ((img, summary), written, max_in_flight) = capture_predictions(source, |source, sink| {
+        let mut state = WStackStoreState::empty(includes_prediction_only);
+        run_wstack_major_cycle::<NoDeviceDriver>(
+            pass,
+            &mut state,
+            source,
+            team,
+            cancel,
+            None,
+            Some(sink),
+        )
+    });
+    (img, summary, written, max_in_flight)
+}
+
+fn iquv_operator(n: usize, basis: Basis) -> MeasurementOperator {
     let cell_rad = 6.0_f64.to_radians() / n as f64;
     let geom = GridGeometry::new(
         ImageExtent {
@@ -437,10 +446,32 @@ fn resident_streaming_and_savemodel_match_exact_dft_with_phase_shift_and_partial
         ],
     )
     .expect("pol");
-    let basis = Basis::Constant;
     let cf = Box::new(Spheroidal::new(&geom, &pol));
-    let operator =
-        MeasurementOperator::new(geom.clone(), basis, pol.clone(), cf, GridPrecision::F64);
+    MeasurementOperator::new(geom, basis, pol, cf, GridPrecision::F64)
+}
+
+fn iquv_source(rows: Vec<SyntheticRow>, freqs: Vec<f64>, block_rows: usize) -> SyntheticWSource {
+    SyntheticWSource {
+        rows,
+        channels: (0..freqs.len() as u32).collect(),
+        freqs,
+        npol: 4,
+        block_rows,
+        cursor: 0,
+        armed_writer: false,
+        undrained_blocks: Arc::new(AtomicUsize::new(0)),
+        max_in_flight: Arc::new(AtomicUsize::new(0)),
+        begin_count: Arc::new(AtomicUsize::new(0)),
+    }
+}
+
+#[test]
+fn resident_streaming_and_savemodel_match_exact_dft_with_phase_shift_and_partial_flags() {
+    let n = 48;
+    let basis = Basis::Constant;
+    let operator = iquv_operator(n, basis);
+    let geom = operator.geometry().clone();
+    let pol = operator.polarization().clone();
     let resampler = SpectralResampler::direct(basis).expect("resampler");
     let weighting = WeightingGeneration::Natural { taper: None };
 
@@ -463,20 +494,9 @@ fn resident_streaming_and_savemodel_match_exact_dft_with_phase_shift_and_partial
     };
 
     let n_rows = 80;
-    let (rows, dft_ms) = make_iquv_wstack_fixture(n, dx, dy, &freqs, &sources, n_rows);
+    let (rows, dft_ms) = make_iquv_wstack_fixture(n, dx, dy, &freqs, |_| sources, n_rows);
 
-    let mut source = SyntheticWSource {
-        rows,
-        freqs,
-        channels: vec![0, 1, 2, 3],
-        npol: 4,
-        block_rows: 20,
-        cursor: 0,
-        armed_writer: false,
-        undrained_blocks: Arc::new(AtomicUsize::new(0)),
-        max_in_flight: Arc::new(AtomicUsize::new(0)),
-        begin_count: Arc::new(AtomicUsize::new(0)),
-    };
+    let mut source = iquv_source(rows, freqs, 20);
     let team = WorkerTeam::new(2).expect("team");
     let cancel = Cancel::new();
     let w_max = scan_wstack_max_abs_w(&operator, &resampler, &mut source, &team, &cancel)
@@ -504,7 +524,6 @@ fn resident_streaming_and_savemodel_match_exact_dft_with_phase_shift_and_partial
     // 1. Uncached `Resident` + armed `VisibilitySink` (with model): single traversal.
     let (img_res, summary_res, written_resident, _) =
         run_armed_savemodel_case(&pass_res, &mut source, &team, &cancel, true);
-    assert_eq!(written_resident.len(), n_rows);
     assert!(summary_res.samples > 0);
     assert_dft_nrms(&written_resident, &dft_ms, "uncached-resident");
 
@@ -522,7 +541,6 @@ fn resident_streaming_and_savemodel_match_exact_dft_with_phase_shift_and_partial
         max_in_flight, 1,
         "chunk_samples=64 with 80-sample blocks must flush 1 block at a time (4 chunks)"
     );
-    assert_eq!(written_stream.len(), n_rows);
     assert_dft_nrms(&written_stream, &dft_ms, "streaming-chunks");
 
     // 3. Uncached `Resident` + armed `VisibilitySink` with `model = None` (`niter = 0`).
@@ -554,5 +572,140 @@ fn resident_streaming_and_savemodel_match_exact_dft_with_phase_shift_and_partial
             }
             assert!((e / r).sqrt() < 1.0e-5, "pol={p} {label} PSF mismatch");
         }
+    }
+}
+
+#[test]
+fn final_taylor_prediction_matches_dft_with_cached_store_and_fresh_chunks() {
+    // Unlike an armed first major cycle (which always streams), the standalone
+    // final prediction may reuse samples retained by an earlier imaging pass.
+    let n = 48;
+    let reference_hz = 320.0e6;
+    let basis = Basis::Taylor {
+        terms: 2,
+        reference_hz,
+    };
+    let operator = iquv_operator(n, basis);
+    let geom = operator.geometry();
+    let [dx, dy] = geom.image().increment_rad;
+    let resampler = SpectralResampler::direct(basis).expect("resampler");
+    let freqs = vec![280.0e6, 300.0e6, 320.0e6, 340.0e6];
+    let (x, y) = (37, 10);
+    let tt0 = [1.25, 0.3, -0.4, 0.1];
+    let tt1 = [-0.6, 0.15, 0.35, -0.4];
+    let images = tt0
+        .into_iter()
+        .chain(tt1)
+        .map(|v| {
+            let mut a = Array2::zeros((n, n));
+            a[[y, x]] = v as f32;
+            a
+        })
+        .collect();
+    let model = ModelImages {
+        first_plane: 0,
+        planes: vec![ModelPlane { images }],
+    };
+    let sky = |hz: f64| {
+        let t = (hz - reference_hz) / reference_hz;
+        [(x, y, std::array::from_fn(|p| tt0[p] + t * tt1[p]))]
+    };
+    let (mut rows, mut dft) = make_iquv_wstack_fixture(n, dx, dy, &freqs, sky, 33);
+    let mut expected_samples = 0;
+    let mut expected_weighted = 0;
+    for (r, ((proj, values, weights, flags), expected)) in rows.iter_mut().zip(&mut dft).enumerate()
+    {
+        // Keep the input distinct from the model so a copy cannot pass.
+        values.fill(Complex32::default());
+        // Two entire blocks with no predictions, between non-empty chunks.
+        if (10..20).contains(&r) {
+            proj.row_flag = true;
+            expected.fill(Complex64::default());
+            continue;
+        }
+        // A zero-weight channel and the unflagged hands of a partially flagged
+        // channel still receive predictions, even though neither channel grids.
+        weights[..4].fill(0.0);
+        let cross_hand = 3 * 4 + 1 + r % 2;
+        flags[cross_hand] = true;
+        expected[cross_hand] = Complex64::default();
+        for (f, w) in flags
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(weights.as_chunks::<4>().0)
+        {
+            expected_samples += usize::from(f.contains(&false));
+            expected_weighted += u64::from(!f.contains(&true) && w.iter().any(|&v| v > 0.0));
+        }
+    }
+    assert!(expected_weighted > 0 && expected_weighted < expected_samples as u64);
+    let mut source = iquv_source(rows, freqs, 5);
+    let chunk_samples = 2 * source.block_rows * source.freqs.len();
+    let team = WorkerTeam::new(2).expect("team");
+    let cancel = Cancel::new();
+    let plan = WStackPlan::new(
+        geom.clone(),
+        basis,
+        operator.polarization().clone(),
+        2000.0,
+        None,
+        WStackConfig::default(),
+    );
+    let pass = WStackPass {
+        plan: &plan,
+        operator: &operator,
+        resampler: &resampler,
+        weighting: &WeightingGeneration::Natural { taper: None },
+        modes: ModeSet::DATA,
+        model: None,
+        precision: GridPrecision::F64,
+        backend: BackendChoice::Cpu,
+        residency: WStackResidency::Resident {
+            max_samples: source.rows.len() * source.freqs.len(),
+            store_bytes: 0,
+        },
+        metal_stage_timing: false,
+        write_content: SampleContent::Prediction,
+    };
+    let mut state = WStackStoreState::empty(true);
+    let (_, summary) = run_wstack_major_cycle::<NoDeviceDriver>(
+        &pass,
+        &mut state,
+        &mut source,
+        &team,
+        &cancel,
+        None,
+        None,
+    )
+    .expect("retain prediction-only samples");
+    let resident = state.store.as_ref().expect("populated store");
+    assert_eq!(resident.total_samples(), expected_samples);
+    assert_eq!(summary.samples, expected_weighted);
+
+    for (label, cached) in [("cached", Some(resident)), ("fresh", None)] {
+        let ((), written, max_in_flight) = capture_predictions(&mut source, |source, sink| {
+            run_wstack_predict_to_sink::<NoDeviceDriver>(
+                &plan,
+                &operator,
+                &resampler,
+                &model,
+                GridPrecision::F64,
+                BackendChoice::Cpu,
+                false,
+                cached,
+                chunk_samples,
+                SampleContent::Prediction,
+                source,
+                &team,
+                &cancel,
+                None,
+                sink,
+            )
+        });
+        if cached.is_none() {
+            assert_eq!(max_in_flight, 2);
+        }
+        assert_dft_nrms(&written, &dft, label);
     }
 }
