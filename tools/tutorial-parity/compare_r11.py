@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -12,24 +11,10 @@ from compare_helpers import (
     compare_deterministic_ms,
     compare_listobs_summary,
 )
-from compare_tranche3 import _compare_fits, _compare_plots, _compare_summary_fields, _read_json
+from compare_tranche3 import _compare_fits, _compare_plots, _compare_summary_fields, _compare_tclean_targets, _read_json
 from compare_tranche5 import _compare_cal_if_present, _compare_ms_if_present, _compare_tclean_discovered
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 NRMS_LIMIT = 1e-3
-
-
-def _load_tclean_compare() -> Any:
-    import importlib.util
-
-    path = REPO_ROOT / "tools" / "casa-compat" / "tclean_compare.py"
-    sys.path.insert(0, str(path.parent))
-    spec = importlib.util.spec_from_file_location("tclean_compare", path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Unable to load {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def compare_alma_first_look_line_imaging(
@@ -41,9 +26,6 @@ def compare_alma_first_look_line_imaging(
 ) -> dict[str, Any]:
     import casatools
     import numpy as np
-
-    tc = _load_tclean_compare()
-    reader = tc.load_reader()
 
     listobs_rep = compare_listobs_summary(casa_dir, native_dir)
     all_passed = bool(listobs_rep["passed"])
@@ -59,20 +41,11 @@ def compare_alma_first_look_line_imaging(
     }
     all_passed &= all(bool(r["passed"]) for r in ms_reports.values())
 
-    image_products: dict[str, Any] = {}
-    targets = [
+    image_products = _compare_tclean_targets(casa_dir, native_dir, [
         ("twhya_n2hp_dirty", ("image", "pb", "psf", "residual", "sumwt")),
         ("twhya_n2hp", ("image", "mask", "model", "pb", "psf", "residual", "sumwt", "pbcor.image")),
-    ]
-    for stem, suffixes in targets:
-        for suffix in suffixes:
-            name = f"{stem}.{suffix}"
-            c_path = casa_dir / name
-            n_path = native_dir / name
-            if c_path.is_dir() or n_path.is_dir():
-                res = tc.compare_product(n_path, c_path, name, reader, casatools, np)
-                image_products[name] = res
-                all_passed &= bool(res["passed"])
+    ])
+    all_passed &= all(item["passed"] for item in image_products.values())
 
     pngs = _compare_plots(casa_dir, native_dir, plots_dir=plots_dir, rel_root=rel_root)
     all_passed &= all(entry["passed"] for entry in pngs.values())
