@@ -6,16 +6,18 @@
 //! the refusals. Agreement with CASA itself is the parity harness's
 //! (`tools/simulation/simobserve_parity.py`).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use crate::predict_support::read_main;
 use casa_components::{
     ComponentList, ComponentShape, Flux, SkyComponent, SpectralKind, SpectralModel,
 };
 use casa_core::measures::direction::{DirectionRef, MDirection};
 use casa_core::measures::frequency::{FrequencyRef, MFrequency};
 use casa_core::measures::{EpochRef, MEpoch};
-use casa_core::{ArrayValue, Complex32};
 use casa_ms::MeasurementSet;
+use casa_ms::columns::time_columns::TimeColumn;
 use casa_simulation::simobserve::{SimobserveParameters, SimobserveRequest, simobserve};
 use casa_simulation::simutil::direction::Directions;
 use casa_simulation::{ExecutionControls, SessionResources, SimulatorOptions};
@@ -115,38 +117,6 @@ fn names(paths: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
-/// MAIN's DATA and FIELD_ID.
-fn data(ms: &Path) -> Vec<(i32, Vec<Complex32>)> {
-    let set = MeasurementSet::open(ms).expect("the MeasurementSet");
-    let main = set.main_table();
-    let rows: Vec<usize> = (0..main.row_count()).collect();
-    let cells = main
-        .column_accessor("DATA")
-        .expect("DATA")
-        .array_cells_owned(&rows)
-        .expect("DATA cells");
-    let fields = main.column_accessor("FIELD_ID").expect("FIELD_ID");
-    cells
-        .into_iter()
-        .enumerate()
-        .map(|(row, cell)| {
-            let Some(ArrayValue::Complex32(values)) = cell else {
-                panic!("row {row}: complex DATA")
-            };
-            let field = match fields
-                .cell(row)
-                .expect("a field")
-                .scalar()
-                .expect("a scalar")
-            {
-                casa_core::ScalarValue::Int32(field) => *field,
-                other => panic!("FIELD_ID {other:?}"),
-            };
-            (field, values.iter().copied().collect())
-        })
-        .collect()
-}
-
 #[test]
 fn a_component_list_alone_writes_casas_products() {
     let fixture = Fixture::new();
@@ -180,17 +150,34 @@ fn a_component_list_alone_writes_casas_products() {
         (reference / FREQUENCY_HZ - 1.0).abs() < 1e-12,
         "{reference}"
     );
-    // The point at the phase centre: 1 Jy at zero phase on every baseline.
-    let rows = data(&ms);
-    assert!(!rows.is_empty());
-    for (_, values) in &rows {
-        for value in values {
+    // Six ten-second integrations, every cross-baseline exactly once per
+    // integration, and one 1 Jy channel in each parallel hand.
+    let (rows, correlations) = read_main(&ms);
+    assert_eq!(correlations, 2);
+    let times = TimeColumn::new(set.main_table());
+    let start = times.get_mjd_seconds(0).unwrap();
+    let mut expected: BTreeSet<_> = (0..6)
+        .flat_map(|step| {
+            let time = (start + 10.0 * f64::from(step)).to_bits();
+            (0..6).flat_map(move |a| (a + 1..6).map(move |b| (time, [a, b])))
+        })
+        .collect();
+    for (index, row) in rows.iter().enumerate() {
+        let time = times.get_mjd_seconds(index).unwrap();
+        assert!(
+            expected.remove(&(time.to_bits(), row.antennas)),
+            "unexpected or duplicate row {index}"
+        );
+        assert_eq!(row.field, 0);
+        assert_eq!(row.data.len(), 2);
+        for value in &row.data {
             assert!(
                 (value.re - 1.0).abs() < 1e-4 && value.im.abs() < 1e-4,
                 "{value}"
             );
         }
     }
+    assert!(expected.is_empty(), "missing {} baselines", expected.len());
 }
 
 /// Whether `path` is a symbolic link.
@@ -227,24 +214,24 @@ fn a_calibrator_leakage_and_noise_write_their_copies() {
     );
     // The calibrator's scans are predicted, with the map's list: the
     // calibrator at their phase centre, 2 Jy in the parallel hands.
-    let observed = data(&fixture.path("p/p.tiny.ms"));
-    let calibrator: Vec<_> = observed.iter().filter(|(field, _)| *field == 1).collect();
+    let (observed, _) = read_main(&fixture.path("p/p.tiny.ms"));
+    let calibrator: Vec<_> = observed.iter().filter(|row| row.field == 1).collect();
     assert!(!calibrator.is_empty());
-    for (_, values) in calibrator {
-        for value in [values[0], values[3]] {
+    for row in calibrator {
+        for value in [row.data[0], row.data[3]] {
             assert!(
                 (value.re - 2.0).abs() < 1e-3 && value.im.abs() < 1e-3,
                 "{value}"
             );
         }
     }
-    let leaked = data(&fixture.path("p/p.tiny.fullpol.ms"));
-    let noisier = data(&fixture.path("p/p.tiny.noisier.ms"));
+    let (leaked, _) = read_main(&fixture.path("p/p.tiny.fullpol.ms"));
+    let (noisier, _) = read_main(&fixture.path("p/p.tiny.noisier.ms"));
     assert_eq!(leaked.len(), noisier.len());
     let changed = leaked
         .iter()
         .zip(&noisier)
-        .filter(|((_, a), (_, b))| a != b)
+        .filter(|(a, b)| a.data != b.data)
         .count();
     assert_eq!(changed, leaked.len(), "the noise reaches every row");
     assert!(!fixture.path("p/p.tiny.noisier.T.cal").exists());
@@ -346,7 +333,7 @@ fn a_table_replaces_a_link_not_what_it_points_to() {
             );
         }
     }
-    assert!(!data(&project.join("p.tiny.noisier.ms")).is_empty());
+    assert!(!read_main(&project.join("p.tiny.noisier.ms")).0.is_empty());
 }
 
 #[cfg(unix)]
