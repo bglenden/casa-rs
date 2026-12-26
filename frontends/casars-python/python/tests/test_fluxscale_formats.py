@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 
-from pathlib import Path
 import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
-
+from _ms_fixtures import TRIAL, opened, prepare_store
 from casars import tasks, tools
-from _ms_fixtures import TRIAL, prepare_store
 from test_smoothcal_formats import extract_fixture, set_zarr_direction
 
 
@@ -166,6 +165,51 @@ def test_fluxscale_agrees_between_msv2_and_msv4_and_preserves_store(
     cols_v4 = read_caltable_columns("scaled_v4.cal")
     for name in cols_v2:
         np.testing.assert_array_equal(cols_v2[name], cols_v4[name], err_msg=name)
+
+
+def test_fluxscale_reversed_reference_windows_feed_setjy(tmp_path, monkeypatch):
+    ms_v2, ms_v4 = prepare_fluxscale_stores(tmp_path, monkeypatch)
+    # Reference gains are 1 and 2. Pair each transfer window with the opposite
+    # reference. Symmetric antenna scatter gives the fit nonzero uncertainties.
+    centers = np.array([44.448, 45.448])
+    with opened("solved_v2.cal", writable=True) as table:
+        window = table.getcol("SPECTRAL_WINDOW_ID")
+        antenna = table.getcol("ANTENNA1")
+        transfer = table.getcol("FIELD_ID") == 1
+        ratio = (2 + (antenna - 2) / 256) * centers[0] / centers[window]
+        gains = table.getcol("CPARAM")
+        gains[:] = np.where(transfer, (2 - window) * ratio, 1 + window)
+        assert table.putcol("CPARAM", gains)
+        assert table.putcol("FLAG", np.zeros_like(table.getcol("FLAG")))
+
+    report = tasks.fluxscale(
+        vis=ms_v4, caltable="solved_v2.cal", fluxtable="scaled.cal",
+        reference=["0"], transfer=["1"], refspwmap=[1, 0], fitorder=1,
+    )
+    # Flux is the square of the mean gain ratio, 4 Jy at 44.448 GHz.
+    fluxes = [report["1"][str(i)]["fluxd"][0] for i in range(2)]
+    np.testing.assert_allclose(fluxes, 4 * (centers[0] / centers) ** 2, rtol=1e-6)
+    np.testing.assert_allclose(report["1"]["spidx"][1], -2, rtol=1e-5)
+    with opened(ms_v2) as table:
+        fields = table.getcol("FIELD_ID")
+        windows = table.getcol("DATA_DESC_ID")
+    np.testing.assert_array_equal(np.bincount(2 * fields + windows), [30] * 4)
+    result = tasks.setjy(
+        vis=ms_v2, field="1", standard="fluxscale", fluxdict=report,
+        scalebychan=True, usescratch=True,
+    )
+    # scalebychan selects the first channel for the reported flux. The stored
+    # power-law model alone cannot distinguish this from the window median.
+    first = np.array([44, 45])
+    reported = [result["1"][str(i)]["fluxd"][0] for i in range(2)]
+    np.testing.assert_allclose(reported, 4 * (centers[0] / first) ** 2, rtol=1e-6)
+    with opened(ms_v2) as table:
+        model = table.getcol("MODEL_DATA")
+    frequency = first[windows] + 0.128 * np.arange(8)[:, None]
+    expected = np.where(fields == 1, 4 * (centers[0] / frequency) ** 2, 1)
+    for pol in (0, 3):
+        np.testing.assert_allclose(model[pol], expected, rtol=1e-6)
+    np.testing.assert_array_equal(model[1:3], 0)
 
 
 def test_fluxscale_handles_msv4_solved_table_implicit_transfer_append_and_selections(
