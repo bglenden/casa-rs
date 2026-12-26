@@ -309,6 +309,54 @@ fn put_get_value_keeps_logical_elements_whatever_the_layout() {
 }
 
 #[test]
+fn dynamic_arrays_respect_object_bounds_before_allocation() {
+    use crate::{ByteOrder, PrimitiveType};
+    for order in [ByteOrder::BigEndian, ByteOrder::LittleEndian] {
+        // One dimension and one payload byte follow the rank. On failure,
+        // the first incomplete section should still be unread.
+        for (primitive, rank, count, unread) in [
+            (PrimitiveType::Float64, 1, usize::MAX as u64, 1),
+            (PrimitiveType::Float64, 1, 1, 1),
+            (PrimitiveType::String, 1, 1, 1),
+            (PrimitiveType::Bool, 1, 9, 1),
+            (PrimitiveType::Bool, 1, 8, 0),
+            (PrimitiveType::UInt8, 2, 1, 9),
+        ] {
+            let mut writer =
+                AipsIo::new_write_only_with_order(Cursor::new(Vec::<u8>::new()), order);
+            writer.putstart("value", 1).unwrap();
+            writer.put_u8(super::VALUE_KIND_ARRAY).unwrap();
+            writer.put_u8(super::primitive_type_tag(primitive)).unwrap();
+            writer.put_u32(rank).unwrap();
+            writer.put_u64(count).unwrap();
+            writer.put_u8(1).unwrap();
+            writer.putend().unwrap();
+
+            let bytes = writer
+                .into_inner_typed::<Cursor<Vec<u8>>>()
+                .unwrap()
+                .into_inner();
+            let mut reader = AipsIo::new_read_only_with_order(Cursor::new(bytes), order);
+            reader.getstart("value").unwrap();
+            if unread == 0 {
+                let Value::Array(ArrayValue::Bool(flags)) = reader.get_value().unwrap() else {
+                    panic!("expected packed flags");
+                };
+                assert_eq!(flags.shape(), &[8]);
+                assert!(flags[[0]]);
+                reader.getend().unwrap();
+            } else {
+                assert!(matches!(
+                    reader.get_value(),
+                    Err(AipsIoObjectError::ReadBeyondEndOfObject)
+                ));
+                assert_eq!(reader.remaining_object_bytes().unwrap(), Some(unread));
+            }
+        }
+    }
+}
+
+#[test]
 fn get_value_rejects_unknown_value_kind_tag() {
     let mut writer = AipsIo::new_read_write(Cursor::new(Vec::<u8>::new()));
     writer.putstart("value", 1).expect("putstart");
