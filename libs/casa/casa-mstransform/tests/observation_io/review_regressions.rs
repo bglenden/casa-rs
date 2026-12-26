@@ -288,6 +288,18 @@ fn mstransform_observation_flushes_early_dropout_and_updates_window_metadata() {
         ..MsTransformTaskOptions::default()
     };
     mstransform_task(&req, &opts).expect("transform with early dropout");
+    // CASA 6.7.6 emits the lone first integration of baseline 0-1
+    // before the six pairs on each of the other nine baselines.
+    let samples = super::trial::acquisitions(&out, casa_observation::PartitionId(0), "base");
+    assert_eq!(samples.len(), 55);
+    let start = f64::from_bits(samples.first_key_value().unwrap().0.0);
+    let mut times = samples.keys().map(|key| f64::from_bits(key.0) - start);
+    assert_eq!(times.next(), Some(0.));
+    for offset in [5., 25., 45., 65., 85., 105.] {
+        for _ in 0..9 {
+            assert_eq!(times.next(), Some(offset));
+        }
+    }
 
     let obs = open(&out, &OpenOptions::default()).expect("open");
     let cat = obs.catalogue();

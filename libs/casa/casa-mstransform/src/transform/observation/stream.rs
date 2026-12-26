@@ -687,17 +687,18 @@ fn flush_ready_slots(
     collapse_scalar_weights: bool,
     written_samples: &mut usize,
 ) -> Result<(), MsTransformError> {
+    // Even a fully received, contiguous prefix cannot fill the chunk yet.
+    // Avoid walking the same growing prefix after every input time.
+    if ready_slots.len() < min_chunk_times {
+        return Ok(());
+    }
     let mut complete_count = 0usize;
-    let mut cursor = *next_flush_slot;
-    while cursor < expected_baselines.len() {
-        let Some(slot) = ready_slots.get(&cursor) else {
-            break;
-        };
-        if slot.received < expected_baselines[cursor] {
+    for (&index, slot) in ready_slots.iter() {
+        let cursor = *next_flush_slot + complete_count;
+        if index != cursor || slot.received < expected_baselines[cursor] {
             break;
         }
         complete_count += 1;
-        cursor += 1;
     }
     if complete_count < min_chunk_times {
         return Ok(());
