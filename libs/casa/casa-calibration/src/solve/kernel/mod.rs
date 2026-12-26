@@ -299,8 +299,11 @@ pub(crate) fn solve_group(
         SolveGraphOptions {
             group_seed: Some(group),
             // GJones::guessPar checks correlation 0 twice for one-hand
-            // data. The empty second output slot cannot veto a baseline.
-            independent_input_flags: options.independent_input_flags || group.single_parallel_hand,
+            // data. A legacy append can put that hand in either slot.
+            // The unobserved hand cannot veto the initial baseline.
+            independent_input_flags: options.independent_input_flags
+                || group.single_parallel_hand
+                || group.legacy_parallel_hands[0] != group.legacy_parallel_hands[1],
             defer_reference: true,
             ..options
         },
