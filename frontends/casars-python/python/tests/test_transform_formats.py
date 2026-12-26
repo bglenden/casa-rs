@@ -76,6 +76,19 @@ def _baseline(path: Path):
 
 @pytest.mark.parametrize("informat", ("msv2", "msv4"))
 @pytest.mark.parametrize("outformat", ("msv2", "msv4"))
+def test_split_absolute_seconds_select_one_integration(tmp_path, informat, outformat):
+    source = trial_store(tmp_path, "ms_trial.ms" if informat == "msv2" else "ms_trial.ps.zarr")
+    output = tmp_path / ("selected.ms" if outformat == "msv2" else "selected.ps.zarr")
+    # Only MSv2 to MSv2 can express the time range as a TaQL predicate.
+    tasks.split(
+        vis=source, outputvis=output, datacolumn="data", outformat=outformat,
+        timerange=f"{FIRST_TIME + 9}~{FIRST_TIME + 11}",
+    )
+    np.testing.assert_allclose(_baseline(output)["time"], [FIRST_TIME + 10], rtol=0, atol=2e-6)
+
+
+@pytest.mark.parametrize("informat", ("msv2", "msv4"))
+@pytest.mark.parametrize("outformat", ("msv2", "msv4"))
 def test_split_all_four_format_pairings(tmp_path, informat, outformat):
     src = _planted_input(tmp_path / "split_input")
     if informat == "msv4":
@@ -150,6 +163,16 @@ def test_mstransform_all_four_format_pairings(tmp_path, informat, outformat):
     np.testing.assert_allclose(baseline["data"][0, 1:-1, 0], expected, rtol=0, atol=2e-7)
     np.testing.assert_array_equal(baseline["flag"][0, :, 0], [True, False, False, True])
     np.testing.assert_allclose(baseline["weight"][0, 0], 16. / np.sum(kernel ** 2), rtol=2e-7)
+
+
+def test_hanningsmooth_preserves_selected_msv2_antenna_ids(tmp_path):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    output = tmp_path / "selected.ms"
+    tasks.hanningsmooth(vis=source, outputvis=output, datacolumn="data", antenna="W32&W40")
+    # This baseline would be numbered 0 and 1 if the subset were reindexed.
+    rows = read_columns(output, ["ANTENNA1", "ANTENNA2"])
+    np.testing.assert_array_equal(rows["ANTENNA1"], [3] * 12)
+    np.testing.assert_array_equal(rows["ANTENNA2"], [4] * 12)
 
 
 @pytest.mark.parametrize("informat", ("msv2", "msv4"))
