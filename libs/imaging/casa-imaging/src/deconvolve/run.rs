@@ -1365,6 +1365,13 @@ fn publish_deconvolve_products(
     )?;
 
     produce_continuum_members(&planned, &inputs, window, team, &writer)?;
+    #[cfg(test)]
+    if super::tests::CANCEL_AFTER_STAGING.take() {
+        context.cancel.cancel();
+    }
+    if context.cancel.is_cancelled() {
+        return Err(DeconvolveError::Cancelled);
+    }
     let mut published = Vec::new();
     writer.publish(|image: &Path| published.push(image.to_string_lossy().into_owned()))?;
     Ok(published)
