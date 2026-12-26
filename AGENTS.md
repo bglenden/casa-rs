@@ -1,7 +1,7 @@
 # Agent Operating Contract
 
 Truth class: normative
-Last reality check: 2026-12-12
+Last reality check: 2026-12-25
 Verification: just docs-check
 
 See [docs/architecture.md](docs/architecture.md) and ADRs for crate
@@ -63,6 +63,20 @@ Record inputs, observed CASA behavior, `casa-rs` behavior, and rationale in
   Update `THIRD_PARTY_NOTICES.md` for copyleft or bundled native dependencies.
 - Keep scratch files under `target/`.
 - Do not close—or auto-close via `Fixes #N` / `Closes #N` in PR descriptions—GitHub issues opened by external humans without explicit owner approval; reference them as `Addresses #N` and remind the owner when an issue is ready to close.
+
+## Source review
+
+- Use [`casa-rs-mechanical-review`](.agents/skills/casa-rs-mechanical-review/SKILL.md)
+  on changed source and tests for checks a written rule or local code can
+  settle. A smaller agent can review a diff or named files.
+- Use [`casa-rs-design-review`](.agents/skills/casa-rs-design-review/SKILL.md)
+  when a decision depends on callers, architecture, CASA behavior, science,
+  cost or test intent. Give a capable agent the operation and its contract.
+- One implementer can cover both roles. Hand off the location, evidence
+  and open question only when needed.
+- As you finish, remove code the change made redundant. Prefer a net
+  reduction where behavior allows. Check production growth across callers
+  separately from tests and generated files.
 
 ## Specialized workflows
 
