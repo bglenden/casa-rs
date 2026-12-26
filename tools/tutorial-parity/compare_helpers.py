@@ -154,6 +154,8 @@ def compare_caltable(
     tb.close()
 
     rows_equal = c_rows == n_rows and c_flag.shape == n_flag.shape and c_cparam.shape == n_cparam.shape
+    if not c_cparam.size or not n_cparam.size:
+        return {"casa_rows": c_rows, "native_rows": n_rows, "passed": False, "error": f"empty {val_col}"}
     if not rows_equal:
         return {
             "casa_rows": c_rows,
@@ -409,8 +411,13 @@ def compare_deterministic_ms(
         c_cols_present = [col for col in columns if col in c_names]
         if c_rows != n_rows or set(c_cols_present) != set(columns).intersection(n_names):
             return failure
-        if check_all_samples and (not c_rows or set(columns) - c_names):
-            return {**failure, "error": "empty or missing required columns"}
+        if not c_rows:
+            return {**failure, "error": "empty MeasurementSet"}
+        # Optional model/corrected columns can be absent from both inputs.
+        # Weight and sigma alone cannot verify requested visibility data.
+        required = set(columns) if check_all_samples else {"DATA"}.intersection(columns)
+        if not c_cols_present or required - c_names:
+            return {**failure, "error": "missing required columns"}
 
         row_order_equal = True
         sample_count = 0
@@ -497,6 +504,8 @@ def compare_deterministic_ms(
                     if not any_diff[col] and np.any(delta != 0):
                         any_diff[col] = True
 
+    if not sample_count:
+        return {**failure, "error": "empty MeasurementSet samples"}
     if non_finite:
         raise AssertionError("non-finite values in MS column")
 
@@ -554,6 +563,8 @@ def compare_stochastic_ms(
     n_data = np.asarray(tb.getcol("DATA"))
     tb.close()
 
+    if not c_data.size or not n_data.size:
+        return {"rows": c_rows, "native_rows": n_rows, "passed": False, "error": "empty DATA"}
     if c_rows != n_rows or c_flag.shape != n_flag.shape or c_data.shape != n_data.shape:
         return {"rows": c_rows, "native_rows": n_rows, "passed": False}
 
