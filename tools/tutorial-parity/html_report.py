@@ -524,7 +524,10 @@ def _find_failing_items(comp: dict[str, Any], known_products: set[str]) -> list[
     for diff in comp.get("summary_diffs") or []:
         known = "summary_diffs" in known_products and _NUMERIC_DIFF.fullmatch(str(diff)) is not None
         failures.append(_Failure("summary_diffs", str(diff), known))
-    for products in _product_groups(comp):
+    groups = _product_groups(comp)
+    if comp.get("passed") is True and not any(groups):
+        failures.append(_Failure("comparison", "No scientific products compared"))
+    for products in groups:
         for name, info in products.items():
             if not isinstance(info, dict) or not isinstance(info.get("passed"), bool):
                 failures.append(_Failure(name, "Missing or invalid product verdict"))
@@ -718,14 +721,10 @@ def _render_overview(
     known_cnt = sum(1 for st, _ in classified if st == "KNOWN_DISPOSITION")
     fail_cnt = sum(1 for st, _ in classified if st == "FAIL")
     pair_count, total_casa, total_native = _paired_total(results)
-    total_products = sum(
-        len((r.get("comparison") or {}).get("images") or {})
-        + len(_extract_ms_map(r.get("comparison") or {}))
-        + len((r.get("comparison") or {}).get("caltables") or {})
-        + len((r.get("comparison") or {}).get("fits") or {})
-        + len((r.get("comparison") or {}).get("pngs") or {})
-        for r in results
-    )
+    total_products = 0
+    for result in results:
+        comp = result.get("comparison") or {}
+        total_products += sum(map(len, _product_groups(comp))) + len(comp.get("pngs") or {})
 
     kpis = f"""
     <div class="kpi-grid">
@@ -745,7 +744,7 @@ def _render_overview(
         <div class="kpi-sub">Unexplained regressions</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Paired Runtime ({pair_count} strict passes)</div>
+        <div class="kpi-label">Paired Runtime ({pair_count} strict {"pass" if pair_count == 1 else "passes"})</div>
         <div class="kpi-value">{_esc(_fmt_speedup(total_casa, total_native))}</div>
         <div class="kpi-sub">CASA {format_seconds(total_casa, "s")} vs. casa-rs {format_seconds(total_native, "s")}</div>
       </div>

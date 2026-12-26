@@ -46,6 +46,8 @@ from run_3c129_controlled_parity import (  # noqa: E402
 )
 from run_tutorial_parity import check_all, load_registry, write_summary  # noqa: E402
 
+PASSING_COMPARISON = {"passed": True, "images": {"sky.image": {"passed": True, "nrms": 0.0}}}
+
 
 def test_disk_uses_bundled_antenna_list_with_compact_measures(tmp_path: Path) -> None:
     import run_tutorial_parity as runner
@@ -390,7 +392,7 @@ def test_rerun_does_not_reuse_passing_result(tmp_path: Path, monkeypatch: pytest
     work = tmp_path / "work"
     run = work / "example"
     run.mkdir(parents=True)
-    (run / "comparison.json").write_text('{"passed": true}', encoding="utf-8")
+    (run / "comparison.json").write_text(json.dumps(PASSING_COMPARISON), encoding="utf-8")
 
     def fake_engine(script, engine, interpreter, work_dir, data_dir, log_path, **kwargs):
         log_path.write_text(f"$ python script.py (engine={engine}, rc=0, elapsed=1.0s)\n")
@@ -440,7 +442,7 @@ def test_batch_records_missing_data_and_replaces_old_pass(tmp_path: Path, monkey
     ]
     work = tmp_path / "work"
     (work / "first").mkdir(parents=True)
-    (work / "first/comparison.json").write_text('{"passed":true}')
+    (work / "first/comparison.json").write_text(json.dumps(PASSING_COMPARISON))
     for engine in ("casa", "native"):
         (work / f"first/{engine}.log").write_text(f"(engine={engine}, rc=0, elapsed=1.0s)\n")
     monkeypatch.setattr(runner, "load_registry", lambda: entries)
@@ -595,7 +597,7 @@ class PlotCompareTests(unittest.TestCase):
 
 class HtmlReportTests(unittest.TestCase):
     def test_classify_result_statuses(self) -> None:
-        pass_res = {"id": "ok", "passed": True, "casa_rc": 0, "native_rc": 0, "comparison": {"passed": True}}
+        pass_res = {"id": "ok", "passed": True, "casa_rc": 0, "native_rc": 0, "comparison": PASSING_COMPARISON}
         self.assertEqual(classify_result(pass_res)[0], "PASS")
 
         known_res = {
@@ -622,7 +624,7 @@ class HtmlReportTests(unittest.TestCase):
         }
         self.assertEqual(classify_result(fail_res)[0], "FAIL")
 
-        rc_fail = {"id": "crash", "passed": False, "casa_rc": 0, "native_rc": 2, "comparison": {"passed": True}}
+        rc_fail = {"id": "crash", "passed": False, "casa_rc": 0, "native_rc": 2, "comparison": PASSING_COMPARISON}
         self.assertEqual(classify_result(rc_fail)[0], "FAIL")
 
         cal_fail = {
@@ -779,15 +781,13 @@ class HtmlReportTests(unittest.TestCase):
             self.assertIn("data:image/png;base64,", embedded.read_text(encoding="utf-8"))
 
     def test_collect_results_from_work_root_reads_logs_and_comparison(self) -> None:
-        import json as json_mod
-
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             run_dir = root / "sim_alma_ppdisk"
             run_dir.mkdir(parents=True)
             (run_dir / "casa.log").write_text("$ python script.py (engine=casa, rc=0, elapsed=9.800s)\n", encoding="utf-8")
             (run_dir / "native.log").write_text("$ python script.py (engine=native, rc=0, elapsed=4.375s)\n", encoding="utf-8")
-            (run_dir / "comparison.json").write_text(json_mod.dumps({"passed": True, "images": {}}), encoding="utf-8")
+            (run_dir / "comparison.json").write_text(json.dumps(PASSING_COMPARISON), encoding="utf-8")
 
             results = collect_results_from_work_root(root, load_registry())
             self.assertEqual(len(results), 1)
@@ -879,7 +879,7 @@ def test_3c129_optional_antenna_map_reported_separately_from_22_paired_plots(tmp
             "native_seconds": 10.0,
             "passed": True,
             "comparison": {
-                "passed": True,
+                **PASSING_COMPARISON,
                 "pngs": paired,
                 "optional_pngs": optional,
             },
@@ -1221,7 +1221,7 @@ def test_casa_reference_root_reuses_oracle_read_only(tmp_path: Path, monkeypatch
     def fake_compare(cmd, **kwargs):
         compare_invocations.append(list(cmd))
         out_idx = cmd.index("--out") + 1
-        Path(cmd[out_idx]).write_text(json.dumps({"passed": True, "images": {}}), encoding="utf-8")
+        Path(cmd[out_idx]).write_text(json.dumps(PASSING_COMPARISON), encoding="utf-8")
         return subprocess.CompletedProcess(cmd, 0, "{}", "")
 
     monkeypatch.setattr(runner, "_run_engine", fake_engine)

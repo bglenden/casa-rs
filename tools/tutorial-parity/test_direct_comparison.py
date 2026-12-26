@@ -19,7 +19,9 @@ def test_direct_error_replaces_previous_success(
     for engine in ("casa", "native"):
         (run_dir / engine).mkdir(parents=True)
         (run_dir / f"{engine}.log").write_text(f"$ mock (engine={engine}, rc=0, elapsed=2s)\n")
-    output.write_text('{"passed":true}')
+    output.write_text('{"passed":true,"fits":{"out.fits":{"passed":true}}}')
+    registry = [{"id": "guide", "script": "guide.py", "phase": "test"}]
+    assert collect_results_from_work_root(tmp_path, registry)[0]["passed"]
 
     def compare(*args, **kwargs):
         if failure == "read":
@@ -36,5 +38,4 @@ def test_direct_error_replaces_previous_success(
 
     result = json.loads(output.read_text())
     assert result["passed"] is False and str(exc.value) in result["error"]
-    registry = [{"id": "guide", "script": "guide.py", "phase": "test"}]
     assert not collect_results_from_work_root(tmp_path, registry)[0]["passed"]
