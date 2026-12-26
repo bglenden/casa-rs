@@ -250,6 +250,10 @@ fn test_writer(path: &Path, row_count: usize) -> VlaImportState {
 
 #[test]
 fn writes_normalized_record_into_measurement_set() {
+    use casa_ms::VisibilityDataColumn::{CorrectedData, Data, ModelData};
+    use casa_ms::columns::main_ids::{antenna1, antenna2};
+    use casa_ms::columns::uvw_column::UvwColumn;
+
     let dir = tempfile::tempdir().unwrap();
     let ms_path = dir.path().join("synthetic.ms");
     let ms = test_ms(&ms_path);
@@ -260,7 +264,7 @@ fn writes_normalized_record_into_measurement_set() {
             ..ImportVlaOptions::default()
         },
         ms,
-        1,
+        2,
         1,
     )
     .unwrap();
@@ -270,33 +274,54 @@ fn writes_normalized_record_into_measurement_set() {
     record.calibration_code = "C".into();
     let baseline = &mut record.groups[0].baselines[0];
     let data = ArrayValue::Complex32(ArrayD::from_shape_fn(IxDyn(&[4, 1]).f(), |index| {
-        Complex32::new((index[0] + 1) as f32, 0.0)
+        Complex32::new((index[0] + 1) as f32, (index[0] + 5) as f32)
     }));
     baseline.data = data.clone();
     baseline.corrected_data = data;
+    writer.push_record(record.clone()).unwrap();
+    // Reuse the same archive product values with the antenna order reversed.
+    // Canonicalizing the baseline must negate UVW and take V's adjoint.
+    record.time_seconds += 10.0;
+    record.antennas.reverse();
     writer.push_record(record).unwrap();
     writer.finish().unwrap();
 
     let reopened = MeasurementSet::open(&ms_path).unwrap();
-    assert_eq!(reopened.row_count(), 1);
+    assert_eq!(reopened.row_count(), 2);
     assert_eq!(reopened.antenna().unwrap().row_count(), 2);
     assert_eq!(reopened.field().unwrap().row_count(), 1);
     assert_eq!(reopened.observation().unwrap().row_count(), 1);
     assert_eq!(reopened.source().unwrap().row_count(), 1);
     assert_eq!(reopened.spectral_window().unwrap().row_count(), 1);
-    assert_eq!(reopened.polarization().unwrap().row_count(), 1);
+    let polarization = reopened.polarization().unwrap();
+    assert_eq!(polarization.row_count(), 1);
+    assert_eq!(polarization.corr_type(0).unwrap(), [5, 6, 7, 8]);
     assert_eq!(reopened.data_description().unwrap().row_count(), 1);
 
-    let data_accessor = reopened
-        .data_column(casa_ms::VisibilityDataColumn::Data)
-        .unwrap();
-    let data_column = data_accessor.get(0).unwrap();
-    let ArrayValue::Complex32(array) = data_column else {
-        panic!("expected Complex32 DATA column");
-    };
-    assert_eq!(array.shape(), &[4, 1]);
-    for (i, expected) in [1.0, 2.0, 3.0, 4.0].into_iter().enumerate() {
-        assert_eq!(array[[i, 0]], Complex32::new(expected, 0.0));
+    let main = reopened.main_table();
+    let uvw = UvwColumn::new(main);
+    for (row, sign, products) in [(0, 1., [1., 2., 3., 4.]), (1, -1., [1., 3., 2., 4.])] {
+        assert_eq!(antenna1(main).get(row).unwrap(), 0);
+        assert_eq!(antenna2(main).get(row).unwrap(), 1);
+        assert_eq!(
+            uvw.get(row).unwrap(),
+            [10., 20., 30.].map(|v| v * f64::from(sign))
+        );
+        for column in [Data, CorrectedData, ModelData] {
+            let accessor = reopened.data_column(column).unwrap();
+            let ArrayValue::Complex32(array) = accessor.get(row).unwrap() else {
+                panic!("expected complex {column:?}");
+            };
+            assert_eq!(array.shape(), &[4, 1]);
+            for (i, re) in products.into_iter().enumerate() {
+                let expected = if column == ModelData {
+                    Complex32::new([1., 0., 0., 1.][i], 0.)
+                } else {
+                    Complex32::new(re, sign * (re + 4.))
+                };
+                assert_eq!(array[[i, 0]], expected, "{column:?} row {row} corr {i}");
+            }
+        }
     }
 }
 
