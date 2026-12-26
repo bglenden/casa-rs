@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from compare_helpers import (
     compare_sim_deterministic_image,
     discover_image_relpaths,
     nrms,
+    product_report,
 )
 from plot_compare import compare_png_pairs
 
@@ -34,6 +36,27 @@ def _load_tclean_compare() -> tuple[Any, Any]:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod, mod.load_reader()
+
+
+def _compare_tclean_targets(
+    casa_dir: Path, native_dir: Path, targets: Iterable[tuple[str, tuple[str, ...]]],
+) -> dict[str, Any]:
+    """Check every declared output, including products missing from both runs."""
+    import casatools
+    import numpy as np
+
+    tc, reader = _load_tclean_compare()
+    images = {}
+    for stem, suffixes in targets:
+        for suffix in suffixes:
+            name = f"{stem}.{suffix}"
+            ref, candidate = casa_dir / name, native_dir / name
+            has_casa, has_native = ref.is_dir(), candidate.is_dir()
+            if has_casa and has_native:
+                images[name] = product_report(tc.compare_product, candidate, ref, name, reader, casatools, np)
+            else:
+                images[name] = {"casa_exists": has_casa, "native_exists": has_native, "passed": False}
+    return images
 
 
 def _compare_dict_numbers(actual: Any, expected: Any, *, rtol: float = 1e-3, atol: float = 1e-7) -> list[str]:
