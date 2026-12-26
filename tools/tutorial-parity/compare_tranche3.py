@@ -56,7 +56,10 @@ def _compare_dict_numbers(actual: Any, expected: Any, *, rtol: float = 1e-3, ato
         else:
             for idx, (av, ev) in enumerate(zip(actual, expected, strict=True)):
                 errors.extend(f"[{idx}].{e}" for e in _compare_dict_numbers(av, ev, rtol=rtol, atol=atol))
-    elif isinstance(expected, (int, float)) and not isinstance(expected, bool):
+    elif isinstance(expected, bool):
+        if actual is not expected:
+            errors.append(f"{actual!r} != {expected!r}")
+    elif isinstance(expected, (int, float)):
         if not isinstance(actual, (int, float)) or isinstance(actual, bool):
             return [f"expected number, got {type(actual).__name__}"]
         if not np.isclose(float(actual), float(expected), rtol=rtol, atol=atol):

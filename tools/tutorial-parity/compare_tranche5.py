@@ -71,7 +71,6 @@ def _compare_tclean_discovered(
     skip_suffixes: tuple[str, ...] = (),
 ) -> tuple[dict[str, Any], bool]:
     images: dict[str, Any] = {}
-    all_passed = True
     c_imgs = [
         rel
         for rel in discover_image_relpaths(casa_dir, native_dir, Path("."))
@@ -82,7 +81,6 @@ def _compare_tclean_discovered(
         n_img = native_dir / rel
         if not n_img.is_dir():
             images[rel] = {"casa_exists": True, "native_exists": False, "passed": False}
-            all_passed = False
             continue
         try:
             rep = compare_sim_deterministic_image(c_img, n_img, casatools, np, nrms_limit=NRMS_LIMIT)
@@ -94,8 +92,7 @@ def _compare_tclean_discovered(
                 "passed": False,
             }
         images[rel] = rep
-        all_passed &= bool(rep["passed"])
-    return images, all_passed
+    return images, bool(images) and all(item["passed"] for item in images.values())
 
 
 def compare_vla_3c75_polarization(
