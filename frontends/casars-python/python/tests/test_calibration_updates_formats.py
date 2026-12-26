@@ -91,8 +91,11 @@ def test_clearcal_delmod_uvsub_formats(tmp_path, monkeypatch):
     assert _normalized_rms(v4_restored["corrected"], v4["corrected"]) < 1e-6
 
     # delmod refuses otf=True cleanly, removes model group with scr=True.
-    with pytest.raises((ValueError, RuntimeError)):
+    before = snapshot_tree("ms_trial.ps.zarr")
+    with pytest.raises(tasks.TaskParameterError, match="virtual-model OTF") as refusal:
         tasks.delmod(vis="ms_trial.ps.zarr", otf=True, scr=False)
+    assert refusal.value.completion.parameter == "otf"
+    assert snapshot_tree("ms_trial.ps.zarr") == before
     assert (part / "VISIBILITY_MODEL").is_dir()
 
     tasks.delmod(vis="ms_trial.ps.zarr", otf=False, scr=True)
@@ -199,11 +202,12 @@ def test_initweights_and_statwt_formats(tmp_path, monkeypatch):
         _collapsed_weight(_read_msv2_main("ms_trial.ms")),
     ) < 1e-5
 
-    with pytest.raises((AssertionError, ValueError, RuntimeError)):
+    before = snapshot_tree("ms_trial.ps.zarr")
+    with pytest.raises(AssertionError, match="MSv4 stores only support initweights wtmode"):
         tasks.initweights(vis="ms_trial.ps.zarr", wtmode="sigma")
+    assert snapshot_tree("ms_trial.ps.zarr") == before
 
     # statwt preview leaves store untouched, mutating mode matches MSv2 summary & weights.
-    before = snapshot_tree("ms_trial.ps.zarr")
     prev_v2 = tasks.statwt(vis="ms_trial.ms", datacolumn="data", preview=True)
     prev_v4 = tasks.statwt(vis="ms_trial.ps.zarr", datacolumn="data", preview=True)
     assert snapshot_tree("ms_trial.ps.zarr") == before
