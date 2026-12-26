@@ -20,7 +20,7 @@ Options:
   --repo <owner/name>       GitHub repository to download from
                             (default: bglenden/casa-rs)
   --python <python>         Python interpreter to use
-                            (default: repo resolver for Python >=3.10)
+                            (default: CPython 3.10–3.12 from PATH)
   --install-root <dir>      Suite install root (default: ~/.local/opt/casa-rs)
   --bin-dir <dir>           PATH-facing symlink directory (default: ~/.local/bin)
   --activate                Update the generic current/bin links to this install
@@ -134,7 +134,7 @@ select_wheel() {
   shopt -u nullglob
 
   if (( ${#matches[@]} == 1 )); then
-    printf '%s\n' "${matches[0]}"
+    printf '%s\n' "${matches[0]##*/}"
     return 0
   fi
 
@@ -260,6 +260,12 @@ if [[ -n "$version" && "$manifest_version" != "$version" ]]; then
 fi
 version="$manifest_version"
 
+# Check compatibility before --force removes a working installation.
+wheel_name="$(select_wheel "$bundle_root/wheels" "$python_bin")"
+mkdir -p "$install_root" "$bin_dir"
+# Targets are resolved relative to each link, not the installer's working directory.
+install_root="$(CDPATH='' cd -- "$install_root" && pwd)"
+bin_dir="$(CDPATH='' cd -- "$bin_dir" && pwd)"
 install_dir="$install_root/$version"
 if [[ -e "$install_dir" ]]; then
   if [[ "$force" == "true" ]]; then
@@ -269,17 +275,16 @@ if [[ -e "$install_dir" ]]; then
   fi
 fi
 
-mkdir -p "$install_dir" "$bin_dir"
+mkdir -p "$install_dir"
 cp -R "$bundle_root/bin" "$install_dir/"
 cp -R "$bundle_root/wheels" "$install_dir/"
 cp "$manifest_path" "$install_dir/"
 
-wheel_path="$(select_wheel "$install_dir/wheels" "$python_bin")"
 "$python_bin" -m venv "$install_dir/python"
 "$install_dir/python/bin/python" -m pip install --upgrade pip
 # An older runtime can use a compatible NumPy wheel even when the newest
 # release would require a source build and a newer toolchain.
-"$install_dir/python/bin/python" -m pip install --prefer-binary "$wheel_path"
+"$install_dir/python/bin/python" -m pip install --prefer-binary "$install_dir/wheels/$wheel_name"
 
 ln -sfn "$install_dir" "$install_root/$channel"
 
@@ -327,10 +332,7 @@ link_command() {
 }
 
 # The suite's commands go on PATH, as <command>-<channel> and, when active,
-# <command>. Python starts tasks from the suite's own bin/, so a command left
-# off PATH still runs there. CASA task names that are also system commands
-# or generic words stay off: split is a coreutil (mstransform hosts it), and
-# feather, immath and impv are ordinary words.
+# <command>. Keep system commands and generic words off PATH.
 path_commands=()
 for executable in "$install_dir"/bin/*; do
   command_name="$(basename "$executable")"
