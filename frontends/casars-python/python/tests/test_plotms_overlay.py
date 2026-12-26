@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import gc
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
@@ -293,6 +295,11 @@ def test_failed_second_additions_preserve_slot_zero_and_existing_files(tmp_path)
         assert session.num_plots == 1
         assert not (tmp_path / "bad_spw.png").exists()
 
+        with pytest.raises(TypeError, match="unsupported NumPy parameter dtype"):
+            tasks.plotms(vis=str(ms_b), clearplots=False, plotindex=1,
+                         plotrange=np.zeros(4, dtype=np.float16), **common)
+        assert session.num_plots == 1
+
         # 5. Incompatible shared X axis (clock Time onto linear UV Distance in cell (0,0))
         with pytest.raises(ValueError, match="cannot share x axis"):
             tasks.plotms(vis=str(ms_b), xaxis="time", yaxis="amp", spw="0:1",
@@ -395,7 +402,14 @@ def test_session_isolation_across_contexts_threads_and_empty_clear(tmp_path):
     assert (c2, col2) == (1, "ff0000")
 
 
-def test_overlay_explicit_plotrange_matches_casa_on_either_slot(tmp_path):
+@pytest.mark.parametrize("limits, expected_x, expected_y", [
+    ([0, 200, 0, 10], (0, 200), (0, 10)),
+    ([0, 30, 0, 1.5], (0, 30), (0, 1.5)),
+    (np.array([0, 30, 0, 1.5]), (0, 30), (0, 1.5)),
+    ([-1, -1, 0, 1.5], None, (0, 1.5)),
+    (np.array([0, 30, -1, -1]), (0, 30), None),
+])
+def test_overlay_explicit_plotrange_matches_casa_on_either_slot(tmp_path, limits, expected_x, expected_y):
     """Explicit plotrange on either plotindex=0 or plotindex=1 governs shared axes."""
     ms_a, _ = _make_uv_weight_ms(tmp_path, "range_a", (10.0, 40.0), (1.0, 2.0))
     ms_b, _ = _make_uv_weight_ms(tmp_path, "range_b", (50.0, 90.0), (3.0, 4.0))
@@ -427,7 +441,7 @@ def test_overlay_explicit_plotrange_matches_casa_on_either_slot(tmp_path):
         # Case 1: plotindex=0 sets fixed plotrange, plotindex=1 is automatic.
         tasks.plotms(
             vis=str(ms_a), clearplots=True, plotindex=0, symbolcolor="0000ff",
-            plotrange=[0, 200, 0, 10], **common,
+            plotrange=limits, **common,
         )
         tasks.plotms(
             vis=str(ms_b), clearplots=False, plotindex=1, symbolcolor="ff0000",
@@ -439,13 +453,19 @@ def test_overlay_explicit_plotrange_matches_casa_on_either_slot(tmp_path):
         )
         tasks.plotms(
             vis=str(ms_b), clearplots=False, plotindex=1, symbolcolor="ff0000",
-            plotrange=[0, 200, 0, 10], plotfile=str(tmp_path / "range1.png"), **common,
+            plotrange=limits, plotfile=str(tmp_path / "range1.png"), **common,
         )
 
     assert len(captured) == 2
     for xlim, ylim in captured:
-        assert xlim == pytest.approx((0.0, 200.0))
-        assert ylim == pytest.approx((0.0, 10.0))
+        if expected_x is None:
+            assert xlim[0] <= 10 and xlim[1] >= 90
+        else:
+            assert xlim == pytest.approx(expected_x)
+        if expected_y is None:
+            assert ylim[0] <= 1 and ylim[1] >= 4
+        else:
+            assert ylim == pytest.approx(expected_y)
 
 
 def test_single_call_plotms_retains_no_data_arrays_in_session(tmp_path):
@@ -454,9 +474,15 @@ def test_single_call_plotms_retains_no_data_arrays_in_session(tmp_path):
     png = tmp_path / "single.png"
 
     with plotms_session() as session:
+        backing = np.zeros(1024)
+        backing[::256] = [0, 200, 0, 10]
+        reference = weakref.ref(backing)
         tasks.plotms(vis=str(ms_a), xaxis="uvdist", yaxis="wt", spw="0:1",
                      clearplots=True, plotindex=0, customsymbol=True, symbolcolor="000000",
-                     plotfile=str(png), showgui=False, overwrite=True)
+                     plotrange=backing[::256], plotfile=str(png), showgui=False, overwrite=True)
+        del backing
+        gc.collect()
+        assert reference() is None
         assert png.read_bytes().startswith(b"\x89PNG")
         assert session.num_plots == 1
         slot = session.slots[0]

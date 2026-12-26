@@ -89,15 +89,6 @@ def _copy_value(value: Any) -> Any:
     return value
 
 
-def _parse_fixed_ranges(plotrange: Any) -> tuple[tuple[float, float] | None, tuple[float, float] | None]:
-    if not isinstance(plotrange, (list, tuple)) or len(plotrange) != 4:
-        return None, None
-    xmin, xmax, ymin, ymax = (float(item) for item in plotrange)
-    fixed_x = (xmin, xmax) if (xmin != 0.0 or xmax != 0.0) else None
-    fixed_y = (ymin, ymax) if (ymin != 0.0 or ymax != 0.0) else None
-    return fixed_x, fixed_y
-
-
 @dataclass(frozen=True)
 class PlotMsSlot:
     """Lightweight recipe for one PlotMS `plotindex` slot (retains no data arrays)."""
@@ -218,10 +209,28 @@ def build_slot_recipe(
     workspace: Path,
 ) -> PlotMsSlot:
     """Snapshot a lightweight, array-free recipe for one PlotMS slot."""
-    fixed_x, fixed_y = _parse_fixed_ranges(arguments.get("plotrange"))
     options = {key: _copy_value(arguments[key]) for key in _PRESENTATION_KEYS if key in arguments}
+    overrides = {key: _copy_value(value) for key, value in values.items()}
+    limits = options.get("plotrange")
+    if not isinstance(limits, (list, tuple)):
+        import numpy as np
+
+        # Detach views only in the recipe. The native resolver must still validate the original dtype.
+        if isinstance(limits, np.ndarray) and limits.ndim == 1 and not np.ma.is_masked(limits):
+            limits = limits.tolist()
+            options["plotrange"] = overrides["plotrange"] = limits
+        else:
+            limits = ()
+    # Equal endpoints request automatic bounds, as in native plot_limits.
+    fixed_x = fixed_y = None
+    if len(limits) == 4:
+        xmin, xmax, ymin, ymax = map(float, limits)
+        if xmin != xmax:
+            fixed_x = (xmin, xmax)
+        if ymin != ymax:
+            fixed_y = (ymin, ymax)
     return PlotMsSlot(
-        values={key: _copy_value(value) for key, value in values.items()},
+        values=overrides,
         workspace=workspace,
         options=options,
         cell=(int(arguments["rowindex"]), int(arguments["colindex"])),
