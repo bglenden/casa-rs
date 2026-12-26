@@ -81,11 +81,11 @@ impl AwCatalog {
     /// Without `only_missing` the directory is cleared first
     /// ([`AwCatalog::clear_native`]). With it, the cells already present
     /// are kept, and the directory must hold nothing of another request
-    /// ([`NativeCacheState::fillable`]). Each cell image is published only
+    /// ([`NativeCacheState::fillable`](crate::NativeCacheState::fillable)). Each cell image is published only
     /// once complete, and the manifest is written last, so generation that
     /// fails or stops part way never leaves a directory that claims a
     /// request it does not hold (#739 review). The caller holds the
-    /// exclusive [`NativeCacheLock`].
+    /// exclusive [`NativeCacheLock`](crate::NativeCacheLock).
     ///
     /// The cells are generated on up to `workers` threads, each with its
     /// own single-FFT-thread workspace, and are byte-identical to the cells

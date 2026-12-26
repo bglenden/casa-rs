@@ -9,17 +9,17 @@
 //!   only [`CfCacheSummary`] (`size_of::<CfCacheSummary>()` bytes of scalar
 //!   counts and [`CacheCharge`] fields; zero pixel buffers and zero held table
 //!   locks).
-//! - **During [`dry_gridding`]:** observation survey scratch (admitted inside
+//! - **During `dry_gridding`:** observation survey scratch (admitted inside
 //!   `compile::aw_cfcache::prepare_dry_grid`) plus
 //!   [`AwCatalog::dry_grid_bytes`] (`2 × nx × ny × npol × nchan × 8 B + 32 KiB`)
 //!   for writing `uvgrid.im` and each `[2, 2, 1, 1]` blank CF stub; released
 //!   before returning.
 //! - **During [`fill_cf_cache_with_context`]:**
-//!   [`CfFillPlan::generation_bytes`] covering `workers` parallel
+//!   [`CfFillPlan::generation_bytes`](casa_imaging_operator::CfFillPlan::generation_bytes) covering `workers` parallel
 //!   [`casa_imaging_operator::EvlaAwWorkspace`] instances, staged cell-image
 //!   write buffers, shared FFT planning scratch, and validated entry metadata;
 //!   admitted before any workspace allocation and released before returning.
-//! - **During [`reload_cf_cache`]:** observation survey scratch plus
+//! - **During `reload_cf_cache`:** observation survey scratch plus
 //!   `cache_charge.opening.max(max_single_cell_bytes) + cache_charge.kept` while
 //!   streaming single-plane pixel checks; released before returning.
 
