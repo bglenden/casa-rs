@@ -64,12 +64,10 @@ pub(crate) fn to_array_value<T: LatticeElement>(data: &ArrayD<T>) -> ArrayValue 
     }
 }
 
-/// Extracts a typed `ArrayD<T>` from an `ArrayValue`.
+/// Borrows the typed array inside an `ArrayValue`.
 ///
 /// Returns an error if the `ArrayValue` variant does not match `T`.
-pub(crate) fn from_array_value<T: LatticeElement>(
-    value: ArrayValue,
-) -> Result<ArrayD<T>, LatticeError> {
+pub(crate) fn array_ref<T: LatticeElement>(value: &ArrayValue) -> Result<&ArrayD<T>, LatticeError> {
     if value.primitive_type() != T::PRIMITIVE_TYPE {
         return Err(LatticeError::Table(format!(
             "type mismatch: expected {:?}, got {:?}",
@@ -78,20 +76,20 @@ pub(crate) fn from_array_value<T: LatticeElement>(
         )));
     }
 
-    match value {
-        ArrayValue::Bool(a) => Ok(unsafe_cast_owned::<bool, T>(a)),
-        ArrayValue::UInt8(a) => Ok(unsafe_cast_owned::<u8, T>(a)),
-        ArrayValue::Int16(a) => Ok(unsafe_cast_owned::<i16, T>(a)),
-        ArrayValue::UInt16(a) => Ok(unsafe_cast_owned::<u16, T>(a)),
-        ArrayValue::Int32(a) => Ok(unsafe_cast_owned::<i32, T>(a)),
-        ArrayValue::UInt32(a) => Ok(unsafe_cast_owned::<u32, T>(a)),
-        ArrayValue::Int64(a) => Ok(unsafe_cast_owned::<i64, T>(a)),
-        ArrayValue::Float32(a) => Ok(unsafe_cast_owned::<f32, T>(a)),
-        ArrayValue::Float64(a) => Ok(unsafe_cast_owned::<f64, T>(a)),
-        ArrayValue::Complex32(a) => Ok(unsafe_cast_owned::<Complex32, T>(a)),
-        ArrayValue::Complex64(a) => Ok(unsafe_cast_owned::<Complex64, T>(a)),
-        ArrayValue::String(a) => Ok(unsafe_cast_owned::<String, T>(a)),
-    }
+    Ok(match value {
+        ArrayValue::Bool(a) => unsafe_cast_ref(a),
+        ArrayValue::UInt8(a) => unsafe_cast_ref(a),
+        ArrayValue::Int16(a) => unsafe_cast_ref(a),
+        ArrayValue::UInt16(a) => unsafe_cast_ref(a),
+        ArrayValue::Int32(a) => unsafe_cast_ref(a),
+        ArrayValue::UInt32(a) => unsafe_cast_ref(a),
+        ArrayValue::Int64(a) => unsafe_cast_ref(a),
+        ArrayValue::Float32(a) => unsafe_cast_ref(a),
+        ArrayValue::Float64(a) => unsafe_cast_ref(a),
+        ArrayValue::Complex32(a) => unsafe_cast_ref(a),
+        ArrayValue::Complex64(a) => unsafe_cast_ref(a),
+        ArrayValue::String(a) => unsafe_cast_ref(a),
+    })
 }
 
 /// Reinterpret an `ArrayD<From>` reference as `ArrayD<To>`.
@@ -109,23 +107,6 @@ fn unsafe_cast_ref<From: 'static, To: 'static>(data: &ArrayD<From>) -> &ArrayD<T
     unsafe { &*(std::ptr::from_ref(data) as *const ArrayD<To>) }
 }
 
-/// Reinterpret an owned `ArrayD<From>` as `ArrayD<To>`.
-///
-/// # Safety
-/// Same as `unsafe_cast_ref` — safe when `From` and `To` are the same type.
-fn unsafe_cast_owned<From: 'static, To: 'static>(data: ArrayD<From>) -> ArrayD<To> {
-    assert_eq!(
-        std::any::TypeId::of::<From>(),
-        std::any::TypeId::of::<To>(),
-        "value_bridge: type mismatch in unsafe_cast_owned"
-    );
-    // SAFETY: From and To are the same type (verified by TypeId assertion).
-    unsafe {
-        let raw = std::mem::ManuallyDrop::new(data);
-        std::ptr::read(std::ptr::from_ref(&*raw) as *const ArrayD<To>)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,8 +117,8 @@ mod tests {
         let data = ArrayD::from_elem(IxDyn(&[3, 4]), 2.5f64);
         let av = to_array_value(&data);
         assert_eq!(av.primitive_type(), PrimitiveType::Float64);
-        let back: ArrayD<f64> = from_array_value(av).unwrap();
-        assert_eq!(back, data);
+        let back: &ArrayD<f64> = array_ref(&av).unwrap();
+        assert_eq!(back, &data);
     }
 
     #[test]
@@ -145,15 +126,15 @@ mod tests {
         let val = Complex32::new(1.0, -1.0);
         let data = ArrayD::from_elem(IxDyn(&[2, 2]), val);
         let av = to_array_value(&data);
-        let back: ArrayD<Complex32> = from_array_value(av).unwrap();
-        assert_eq!(back, data);
+        let back: &ArrayD<Complex32> = array_ref(&av).unwrap();
+        assert_eq!(back, &data);
     }
 
     #[test]
     fn type_mismatch_error() {
         let data = ArrayD::from_elem(IxDyn(&[2]), 1.0f32);
         let av = to_array_value(&data);
-        let result: Result<ArrayD<f64>, _> = from_array_value(av);
+        let result: Result<&ArrayD<f64>, _> = array_ref(&av);
         assert!(result.is_err());
     }
 }
