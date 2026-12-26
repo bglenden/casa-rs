@@ -14,6 +14,7 @@ from typing import Any
 
 _LOGGER = logging.getLogger("casars.plotms")
 
+# PlotMS reads these per layer or panel. Figure-wide options come from the latest call.
 _PRESENTATION_KEYS = (
     "xaxis",
     "yaxis",
@@ -35,34 +36,9 @@ _PRESENTATION_KEYS = (
     "coloraxis",
     "colorizeoverlay",
     "xconnector",
-    "timeconnector",
     "plotrange",
-    "title",
-    "titlefont",
     "xlabel",
-    "xaxisfont",
     "ylabel",
-    "yaxisfont",
-    "showmajorgrid",
-    "majorwidth",
-    "majorstyle",
-    "majorcolor",
-    "showminorgrid",
-    "minorwidth",
-    "minorstyle",
-    "minorcolor",
-    "showlegend",
-    "legendposition",
-    "xselfscale",
-    "yselfscale",
-    "xsharedaxis",
-    "ysharedaxis",
-    "dpi",
-    "width",
-    "height",
-    "highres",
-    "expformat",
-    "overwrite",
 )
 
 _REPLAY_EXCLUDED_VALUES = frozenset({
@@ -77,16 +53,6 @@ _REPLAY_EXCLUDED_VALUES = frozenset({
     "rowindex",
     "colindex",
 })
-
-
-def _copy_value(value: Any) -> Any:
-    if isinstance(value, list):
-        return list(value)
-    if isinstance(value, tuple):
-        return tuple(value)
-    if isinstance(value, dict):
-        return dict(value)
-    return value
 
 
 @dataclass(frozen=True)
@@ -106,7 +72,7 @@ class PlotMsSlot:
     def replay_values(self) -> dict[str, Any]:
         """Explicit task overrides for rendering this slot into a standalone figure payload."""
         replay = {
-            key: _copy_value(value)
+            key: value
             for key, value in self.values.items()
             if key not in _REPLAY_EXCLUDED_VALUES
         }
@@ -204,23 +170,13 @@ def plotms_session(session: PlotMsSession | None = None) -> Iterator[PlotMsSessi
 
 
 def build_slot_recipe(
-    values: Mapping[str, Any],
+    overrides: dict[str, Any],
+    options: dict[str, Any],
     arguments: Mapping[str, Any],
     workspace: Path,
 ) -> PlotMsSlot:
-    """Snapshot a lightweight, array-free recipe for one PlotMS slot."""
-    options = {key: _copy_value(arguments[key]) for key in _PRESENTATION_KEYS if key in arguments}
-    overrides = {key: _copy_value(value) for key, value in values.items()}
-    limits = options.get("plotrange")
-    if not isinstance(limits, (list, tuple)):
-        import numpy as np
-
-        # Detach views only in the recipe. The native resolver must still validate the original dtype.
-        if isinstance(limits, np.ndarray) and limits.ndim == 1 and not np.ma.is_masked(limits):
-            limits = limits.tolist()
-            options["plotrange"] = overrides["plotrange"] = limits
-        else:
-            limits = ()
+    """Keep just the resolved inputs needed for replay and presentation."""
+    limits = options["plotrange"]
     # Equal endpoints request automatic bounds, as in native plot_limits.
     fixed_x = fixed_y = None
     if len(limits) == 4:
@@ -259,53 +215,59 @@ def execute_plotms_call(
     """Execute one public `plotms` call against the active context session."""
     session = current_plotms_session()
     clearplots = bool(arguments["clearplots"])
-    requested_index = arguments["plotindex"]
-    if isinstance(requested_index, int) and not isinstance(requested_index, bool):
-        target_index, clamped = session.resolve_index(clearplots, requested_index)
-        if clamped:
-            _LOGGER.warning("Invalid plot index, setting to %d", target_index)
-            values["plotindex"] = target_index
-    else:
-        target_index = 0
-
     workspace = Path.cwd().resolve()
-    slot = build_slot_recipe(values, arguments, workspace)
-    candidate = session.candidate_slots(clearplots, target_index, slot)
+    requested_index = arguments["plotindex"]
+    resolved_latest = None
+    if type(requested_index) is not int:
+        # Let the parameter contract distinguish NumPy integers from vectors and floats.
+        resolved_latest = resolve_surface(workspace, values)
+        requested_index = resolved_latest._snapshot_values(("plotindex",))["plotindex"]
+    target_index, clamped = session.resolve_index(clearplots, requested_index)
     effective_grid = (max(1, int(arguments["gridrows"])), max(1, int(arguments["gridcols"])))
 
-    if len(candidate) == 1:
-        result = run_single("plotms", **values).value
+    plotfile = ""
+    show = False
+    overlay = not clearplots and (target_index != 0 or session.num_plots > 1)
+    if overlay:
+        plotfile = str(arguments.get("plotfile") or "")
+        export = str(arguments.get("expformat") or Path(plotfile).suffix.lstrip(".")).lower()
+        show = bool(arguments["showgui"])
+        if plotfile:
+            if export not in ("txt", "text", "png", "jpg", "jpeg", "pdf", "ps"):
+                if resolved_latest is None:
+                    resolved_latest = resolve_surface(workspace, values)
+                return run_single("plotms", resolved_latest, workspace).value
+            destination = workspace / plotfile
+            if destination.exists() and not arguments["overwrite"]:
+                raise RuntimeError(
+                    f"plot file {destination} exists and overwrite is false, cannot write the file"
+                )
+            overlay = export not in ("txt", "text")
+        if overlay and (plotfile or show):
+            require_plotting()
+
+    if resolved_latest is None:
+        resolved_latest = resolve_surface(workspace, values)
+    if clamped:
+        _LOGGER.warning("Invalid plot index, setting to %d", target_index)
+        resolved_latest["plotindex"] = target_index
+
+    slot = build_slot_recipe(
+        resolved_latest._snapshot_values(values),
+        resolved_latest._snapshot_values(_PRESENTATION_KEYS),
+        arguments,
+        workspace,
+    )
+    candidate = session.candidate_slots(clearplots, target_index, slot)
+    if not overlay:
+        result = run_single("plotms", resolved_latest, workspace).value
         session.commit(candidate, effective_grid)
         return result
 
-    plotfile = str(arguments.get("plotfile") or "")
-    export = str(arguments.get("expformat") or Path(plotfile).suffix.lstrip(".")).lower()
-    is_text = bool(plotfile) and export in ("txt", "text")
-    show = bool(arguments["showgui"])
-    overwrite = bool(arguments["overwrite"])
-
-    if plotfile:
-        if export not in ("txt", "text", "png", "jpg", "jpeg", "pdf", "ps"):
-            return run_single("plotms", **values).value
-        destination = workspace / plotfile
-        if destination.exists() and not overwrite:
-            raise RuntimeError(
-                f"plot file {destination} exists and overwrite is false, cannot write the file"
-            )
-
-    if is_text:
-        result = run_single("plotms", **values).value
-        session.commit(candidate, effective_grid)
-        return result
-
-    if plotfile or show:
-        require_plotting()
-
-    resolved_latest = resolve_surface("plotms", workspace=workspace, **values)
     native = native_module()
 
     def _run_slot_native(slot_recipe: PlotMsSlot, payload_path: Path) -> Any:
-        resolved_slot = resolve_surface("plotms", workspace=slot_recipe.workspace, **slot_recipe.replay_values())
+        resolved_slot = resolve_surface(slot_recipe.workspace, slot_recipe.replay_values())
         slot_values, slot_originals = resolved_slot._task_values()
         reply = native.run_native_task(
             "plotms",

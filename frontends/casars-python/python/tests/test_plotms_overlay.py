@@ -172,7 +172,8 @@ def test_m100_two_call_black_and_red_overlay_and_clearplots_reset(tmp_path):
     assert reset["ylim"][0] > 2.0 and reset["ylim"][1] >= 4.0
 
 
-def test_overlay_blue_and_red_rendered_pixel_quadrants(tmp_path):
+@pytest.mark.parametrize("index", [1, True, np.int32(1)])
+def test_overlay_blue_and_red_rendered_pixel_quadrants(tmp_path, index):
     """Verify rendered raster geometry places slot 0 in lower-left and slot 1 in upper-right."""
     ms_a, _ = _make_uv_weight_ms(tmp_path, "blue_ms", (10.0, 40.0), (1.0, 2.0))
     ms_b, _ = _make_uv_weight_ms(tmp_path, "red_ms", (50.0, 90.0), (3.0, 4.0))
@@ -184,7 +185,7 @@ def test_overlay_blue_and_red_rendered_pixel_quadrants(tmp_path):
 
     with plotms_session():
         tasks.plotms(vis=str(ms_a), clearplots=True, plotindex=0, symbolcolor="0000ff", **common)
-        tasks.plotms(vis=str(ms_b), clearplots=False, plotindex=1, symbolcolor="ff0000",
+        tasks.plotms(vis=str(ms_b), clearplots=False, plotindex=index, symbolcolor="ff0000",
                      plotfile=str(overlay_png), **common)
         tasks.plotms(vis=str(ms_b), clearplots=True, plotindex=0, symbolcolor="ff0000",
                      plotfile=str(reset_png), **common)
@@ -200,6 +201,51 @@ def test_overlay_blue_and_red_rendered_pixel_quadrants(tmp_path):
     # After clearplots=True reset, zero blue pixels remain.
     assert _pixel_bbox(reset_png, (0, 0, 255))[0] == 0
     assert _pixel_bbox(reset_png, (255, 0, 0))[0] > 200
+
+
+def test_numpy_plotindex_clamps_and_replaces_the_exported_slot(tmp_path):
+    ms = trial_store(tmp_path, "ms_trial.ms")
+    common = dict(vis=str(ms), xaxis="uvdist", yaxis="wt", spw="0:1", showgui=False, clearplots=False)
+    with plotms_session() as session:
+        for index, expected in ((False, 0), (np.uint64(5), 1), (np.array(1), 1)):
+            output = tmp_path / f"slot_{type(index).__name__}.txt"
+            tasks.plotms(plotindex=index, plotfile=str(output), title=output.stem, **common)
+            assert f"# From plot {expected}" in output.read_text().splitlines()
+            assert session.num_plots == expected + 1
+            assert session.slots[expected].values["title"] == output.stem
+
+
+def test_replay_owns_numpy_axes(tmp_path):
+    ms, _ = _make_uv_weight_ms(tmp_path, "axes", (10.0, 40.0), (1.0, 2.0))
+    common = dict(vis=str(ms), xaxis="uvdist", spw="0:1", showgui=False)
+    axes = np.array(["wt", "data"], dtype="U16")
+    owner = weakref.ref(axes)
+    output = tmp_path / "replay.png"
+    with plotms_session() as session:
+        tasks.plotms(yaxis=axes[:1], ydatacolumn=axes[1:], **common)
+        axes[:] = "invalid"
+        tasks.plotms(yaxis="wt", plotindex=1, clearplots=False, plotfile=str(output), **common)
+        assert session.num_plots == 2
+        assert output.read_bytes().startswith(b"\x89PNG")
+        del axes
+        gc.collect()
+        assert owner() is None
+
+
+def test_plotindex_refusals_preserve_the_previous_slot(tmp_path):
+    ms = trial_store(tmp_path, "ms_trial.ms")
+    common = dict(vis=str(ms), xaxis="uvdist", yaxis="wt", showgui=False)
+    with plotms_session() as session:
+        tasks.plotms(plotindex=False, **common)
+        before = session.slots
+        for index in (1.0, "1", np.bool_(True), np.array([1]), np.array(1.0)):
+            with pytest.raises(TypeError, match="cInt"):
+                tasks.plotms(plotindex=index, clearplots=False, **common)
+            assert session.slots == before
+        for index in (2**64, np.uint64(2**64 - 1)):
+            with pytest.raises(ValueError, match="i64"):
+                tasks.plotms(plotindex=index, clearplots=False, **common)
+            assert session.slots == before
 
 
 def test_replace_slot_zero_clamping_and_multi_cell_grid(tmp_path):
@@ -299,6 +345,11 @@ def test_failed_second_additions_preserve_slot_zero_and_existing_files(tmp_path)
             tasks.plotms(vis=str(ms_b), clearplots=False, plotindex=1,
                          plotrange=np.zeros(4, dtype=np.float16), **common)
         assert session.num_plots == 1
+
+        with pytest.raises(RuntimeError, match="overwrite"):
+            tasks.plotms(vis=str(ms_b), clearplots=False, plotindex=1, plotfile=str(existing),
+                         plotrange=np.zeros(4, dtype=np.float16), showgui=False)
+        assert existing.read_bytes() == b"sentinel-existing"
 
         # 5. Incompatible shared X axis (clock Time onto linear UV Distance in cell (0,0))
         with pytest.raises(ValueError, match="cannot share x axis"):

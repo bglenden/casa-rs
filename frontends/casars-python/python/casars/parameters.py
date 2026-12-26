@@ -8,7 +8,7 @@ signatures or defaults.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, MutableMapping
+from collections.abc import Iterable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
 from enum import Enum
 from importlib import import_module
@@ -434,6 +434,11 @@ class SurfaceParameters(MutableMapping[str, ParameterData]):
             # Keep the caller's field order when recording the flux dictionary.
             return {"fluxdict": dumps(list(supplied))}
         return {}
+
+    def _snapshot_values(self, names: Iterable[str]) -> dict[str, ParameterData]:
+        """Select resolved values without retaining the caller's overrides or the whole session."""
+        states = self._snapshot["states"]
+        return {name: states[name]["value"] for name in names}
 
     def _resolved_values(self) -> dict[str, ParameterData]:
         return {
