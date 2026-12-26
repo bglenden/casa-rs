@@ -332,6 +332,49 @@ fn single_hand_gains_use_the_observed_hand_for_the_initial_guess() {
 }
 
 #[test]
+fn legacy_single_hand_append_uses_the_measured_hand_for_the_gain_seed() {
+    let graph = four_antenna_graph(&TRUTH, Complex32::new(0.97, 0.0));
+    let antennas = graph.antennas();
+    let solve = |slot: Option<usize>| {
+        let mut group = SolveAccumulator::new(0, 0, 0);
+        let mut graphs = vec![graph.clone()];
+        if let Some(hand) = slot {
+            group.legacy_parallel_hands[hand] = true;
+            graphs.insert(1 - hand, SolveGraph::default());
+        } else {
+            group.single_parallel_hand = true;
+        }
+        group.channel_graphs.push(graphs);
+        solve_group(
+            &group,
+            &antennas,
+            GainType::G,
+            GainSolveMode::AmplitudePhase,
+            0.0,
+            SolveGraphOptions {
+                refant_id: -1,
+                ..options(3)
+            },
+        )
+        .expect("single-hand gain solve")
+    };
+    let scalar = solve(None);
+    assert_eq!(scalar.len(), 4);
+    for hand in 0..2 {
+        let legacy = solve(Some(hand));
+        assert_eq!(legacy.len(), scalar.len());
+        for (got, expected) in legacy.iter().zip(&scalar) {
+            assert_eq!(got.antenna_id, expected.antenna_id);
+            assert!(got.flags[1 - hand]);
+            assert!(!got.flags[hand]);
+            assert_eq!(got.gains[hand], expected.gains[0]);
+            assert_eq!(got.snrs[hand], expected.snrs[0]);
+            assert_eq!(got.param_errors[hand], expected.param_errors[0]);
+        }
+    }
+}
+
+#[test]
 fn guess_par_filters_joint_hand_baselines_when_corrdepflags_false() {
     // Baseline (0, 2) only has receptor 1 unflagged (receptor 0 flagged).
     // With independent_input_flags=false (!corrdepflags), GJones::guessPar
