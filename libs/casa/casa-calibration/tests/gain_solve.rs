@@ -335,58 +335,59 @@ fn solve_gain_t_uses_casa_correlation_independent_flags() {
 fn solve_gain_min_snr_flags_low_snr_solutions_and_writes_diagnostics() {
     let dir = TempDir::new().expect("tempdir");
     let ms_path = common::create_gain_solve_fixture_ms(dir.path(), SyntheticGainFixtureKind::G);
-    let caltable_path = dir.path().join("solved-minsnr.gcal");
-
-    run_gain_solve(
-        &ms_path,
-        &GainSolveRequest {
-            min_snr: 1.0e9,
-            ..phase_gain_request(caltable_path.clone())
-        },
-    )
-    .expect("solve synthetic G gains with strict SNR threshold");
-
-    let table = Table::open(TableOptions::new(&caltable_path)).expect("open gain table");
-    assert_eq!(table.row_count(), 3);
-    let rows = table.row_accessor();
-    let mut saw_finite_snr = false;
-    let mut saw_positive_error = false;
-    for row in 0..table.row_count() {
-        let (
-            ArrayValue::Bool(flags),
-            ArrayValue::Complex32(gains),
-            ArrayValue::Float32(snrs),
-            ArrayValue::Float32(param_errors),
-        ) = (
-            rows.array_cell(row, "FLAG").unwrap(),
-            rows.array_cell(row, "CPARAM").unwrap(),
-            rows.array_cell(row, "SNR").unwrap(),
-            rows.array_cell(row, "PARAMERR").unwrap(),
-        )
-        else {
-            panic!("unexpected gain diagnostic types at row {row}");
-        };
-        for shape in [
-            flags.shape(),
-            gains.shape(),
-            snrs.shape(),
-            param_errors.shape(),
-        ] {
-            assert_eq!(shape, [2, 1], "gain diagnostics at row {row}");
+    let solve = |name: &str, min_snr| {
+        let mut request = phase_gain_request(dir.path().join(name));
+        request.min_snr = min_snr;
+        run_gain_solve(&ms_path, &request).expect("solve synthetic G gains");
+        let table = Table::open(TableOptions::new(request.output_table)).expect("open gain table");
+        assert_eq!(table.row_count(), 3);
+        table
+    };
+    let ordinary = solve("ordinary.gcal", 0.0);
+    let strict = solve("strict.gcal", 1.0e9);
+    let reference = ordinary.row_accessor();
+    let rows = strict.row_accessor();
+    for (row, antenna) in [0, 1, 2].into_iter().enumerate() {
+        for (table, flagged) in [(&ordinary, false), (&strict, true)] {
+            let cells = table.row_accessor();
+            assert_eq!(
+                cells.scalar_cell(row, "ANTENNA1").unwrap(),
+                &ScalarValue::Int32(antenna)
+            );
+            // G Jones declares WEIGHT but leaves its cells undefined.
+            assert!(!table.is_cell_defined(row, "WEIGHT").unwrap(), "row {row}");
+            let ArrayValue::Bool(flags) = cells.array_cell(row, "FLAG").unwrap() else {
+                panic!("unexpected FLAG type at row {row}");
+            };
+            assert_eq!(flags.shape(), [2, 1]);
+            assert!(flags.iter().all(|flag| *flag == flagged), "FLAG row {row}");
         }
-        assert!(flags.iter().all(|flag| *flag));
+        let ArrayValue::Complex32(gains) = rows.array_cell(row, "CPARAM").unwrap() else {
+            panic!("unexpected CPARAM type at row {row}");
+        };
+        assert_eq!(gains.shape(), [2, 1]);
         assert!(
             gains
                 .iter()
                 .all(|gain| (gain.re - 1.0).abs() < 1.0e-6 && gain.im.abs() < 1.0e-6)
         );
-        saw_finite_snr |= snrs.iter().any(|snr| snr.is_finite() && *snr > 0.0);
-        saw_positive_error |= param_errors
-            .iter()
-            .any(|error| error.is_finite() && *error > 0.0);
+        for column in ["SNR", "PARAMERR"] {
+            let values = rows.array_cell(row, column).unwrap();
+            assert_eq!(
+                values,
+                reference.array_cell(row, column).unwrap(),
+                "{column} row {row}"
+            );
+            let ArrayValue::Float32(values) = values else {
+                panic!("unexpected {column} type at row {row}");
+            };
+            assert_eq!(values.shape(), [2, 1], "{column} row {row}");
+            assert!(
+                values.iter().all(|value| value.is_finite() && *value > 0.0),
+                "{column} at row {row}"
+            );
+        }
     }
-    assert!(saw_finite_snr);
-    assert!(saw_positive_error);
 }
 
 #[test]
