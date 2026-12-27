@@ -2,12 +2,10 @@
 //! The frame and conversions: `me.doframe`, `me.framenow`, `me.measure`,
 //! `me.separation`, `me.posangle` and `me.done`.
 //!
-//! A conversion runs in casa-types with a frame of the epoch, position and
-//! direction `doframe` set and the measures data. Divergence: casatools'
-//! tool starts with a frame at MJD 0 at the geocentre, so a conversion that
-//! needs a frame element converts with those values when `doframe` has not
-//! set it; here the conversion fails, with CASA's "Cannot convert due to
-//! missing frame information" (as CASA's does after `me.done()`).
+//! Frame-dependent conversions use the elements `doframe` set and the
+//! measures data. CASA starts at MJD 0 at the geocentre. Here a missing
+//! required element gives "Cannot convert due to missing frame information",
+//! as in CASA after `me.done()`.
 
 use std::str::FromStr;
 
@@ -173,9 +171,8 @@ pub(super) fn measure(
     }
 }
 
-/// `measure` in the code `target` of its kind: itself when it is already
-/// there, else converted in casa-types with the frame. The outer error is the
-/// measures data failing to load; the inner one, the conversion failing.
+/// Convert `measure` to `target`. The outer error reports a failure to load
+/// required measures data. The inner error reports a failed conversion.
 pub(super) fn convert(
     state: &mut State,
     measure: &Measure,
@@ -222,9 +219,13 @@ pub(super) fn convert(
             })
             .map_err(|error| error.to_string()));
     }
-    let frame = match native_frame(state)? {
-        Ok(frame) => frame,
-        Err(error) => return Ok(Err(error)),
+    let frame = match measure.value {
+        // ITRF and WGS84 depend only on the reference ellipsoid.
+        MeasureValue::Position(_) => MeasFrame::new(),
+        _ => match native_frame(state)? {
+            Ok(frame) => frame,
+            Err(error) => return Ok(Err(error)),
+        },
     };
     let frame = if matches!(
         measure.value,

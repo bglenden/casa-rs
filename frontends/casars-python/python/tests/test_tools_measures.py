@@ -347,6 +347,21 @@ def test_sources_are_casa_directions() -> None:
     assert me.source(me.direction("J2000", "10deg", "20deg")) == expected
 
 
+def test_position_conversion_needs_only_the_ellipsoid(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("CASA_RS_MEASURESPATH", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    me = measures()
+    # At the equator, the radius is the WGS84 semi-major axis plus signed height.
+    site = position("WGS84", 0.0, 0.0, -100.0)
+    itrf = position("ITRF", 0.0, 0.0, 6_378_137.0 - 100.0)
+    close(me.measure(site, "ITRF"), itrf, abs_=2e-6)
+    close(me.measure(itrf, "WGS84"), site, abs_=2e-6)
+    with pytest.raises(RuntimeError, match="measures data"):
+        me.observatory("VLA")
+
+
 @needs_measures_data
 def test_direction_cosines_are_normalized_in_the_source_frame() -> None:
     me = measures()
