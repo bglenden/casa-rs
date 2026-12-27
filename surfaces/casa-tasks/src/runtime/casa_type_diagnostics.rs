@@ -50,14 +50,20 @@ fn union_refusal(name: &str, alternatives: &[String]) -> String {
 /// Generic variant and quantity domains can accept floats as indices
 /// or convert mixed numeric/text vectors before CASA checks their types.
 /// Validate those original spellings while the input type is still known.
-pub(super) fn original_union_refusal(
+pub(super) fn original_type_refusal(
     surface: &str,
     name: &str,
     value: &ParameterValue,
 ) -> Option<String> {
     use ParameterValue::{Array, Float, Integer, String as Text};
-    if !matches!(value, Float(_) | Array(_)) {
-        return None;
+    match value {
+        // Only applycal declares gaintable as cPathVec. Check before a
+        // zero-dimensional array is unwrapped into a valid table name.
+        ParameterValue::ScalarArray(_) if name == "gaintable" && surface == "applycal" => {
+            return type_refusal(surface, name, value);
+        }
+        Float(_) | Array(_) => {}
+        _ => return None,
     }
     let kinds = union_types(surface, name)?;
     let has = |kind: &str| kinds.iter().any(|item| item == kind);
