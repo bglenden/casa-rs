@@ -202,6 +202,35 @@ def test_query_filtering_sorting_and_projections(tmp_path: Path) -> None:
         tb_ro.close()
 
 
+@pytest.mark.parametrize(
+    ("projection", "predicate", "column", "values"),
+    [
+        ("df", "si < 0", "df", []),
+        ("df AS FLUX", "si < 2", "FLUX", [1.5]),
+    ],
+)
+def test_taql_scalar_projection_type(
+    tmp_path: Path, projection: str, predicate: str, column: str, values: list[float]
+) -> None:
+    path = tmp_path / "main.tab"
+    tb = _create_taql_table(path)
+    try:
+        result = tb.taql(f'SELECT {projection} FROM "{path}" WHERE {predicate}')
+        try:
+            assert result.nrows() == len(values)
+            assert result.colnames() == [column]
+            assert result.coldatatype(column) == "double"
+            assert result.getcoldesc(column)["valueType"] == "double"
+            assert result.isscalarcol(column)
+            np.testing.assert_array_equal(
+                result.getcol(column), np.asarray(values, dtype=np.float64), strict=True
+            )
+        finally:
+            result.close()
+    finally:
+        tb.close()
+
+
 def test_taql_select_count_and_mutations(tmp_path: Path) -> None:
     p = tmp_path / "main.tab"
     tb = _create_taql_table(p)
