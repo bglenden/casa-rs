@@ -6,9 +6,9 @@
 //! produce and consume [`RecordValue`] in the same format, ensuring
 //! interoperability with C++ tables.
 //!
-//! Deferred: GitHub issue #13 tracks splitting the shared `RecordValue` /
-//! `Value` data model out of the table layer so
-//! `casa-types` no longer depends on table-storage details here.
+//! A scalar spectral measure has string fields `type` and `refer` and one
+//! quantity record `m0` with a numeric `value` and a string `unit`. An empty
+//! unit denotes a dimensionless Doppler value. It cannot be omitted.
 //!
 //! ## MEpoch record format
 //!
@@ -31,15 +31,16 @@
 //! Note: C++ always serializes MPosition in spherical form (lon, lat, radius)
 //! regardless of reference type.
 
+use crate::quanta::{Quantity, Unit, UnitVal, registry::global_registry};
 use crate::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
 
 use super::direction::{DirectionRef, MDirection};
-use super::doppler::{DopplerRef, MDoppler};
+use super::doppler::MDoppler;
 use super::epoch::{EpochRef, MEpoch, MjdHighPrec};
 use super::error::MeasureError;
-use super::frequency::{FrequencyRef, MFrequency};
+use super::frequency::{C_M_PER_S, MFrequency};
 use super::position::{MPosition, PositionRef};
-use super::radial_velocity::{MRadialVelocity, RadialVelocityRef};
+use super::radial_velocity::MRadialVelocity;
 
 /// Creates a quantity-like sub-record `{ value: <v>, unit: <u> }`.
 fn quantity_record(value: f64, unit: &str) -> RecordValue {
@@ -62,9 +63,9 @@ fn extract_quantity_value(rec: &RecordValue) -> Result<f64, MeasureError> {
 }
 
 /// Extracts a string field from a record.
-fn extract_string(rec: &RecordValue, field: &str) -> Result<String, MeasureError> {
+fn extract_string<'a>(rec: &'a RecordValue, field: &str) -> Result<&'a str, MeasureError> {
     match rec.get(field) {
-        Some(Value::Scalar(ScalarValue::String(s))) => Ok(s.clone()),
+        Some(Value::Scalar(ScalarValue::String(s))) => Ok(s),
         _ => Err(MeasureError::InvalidRecord {
             reason: format!("missing or non-string field '{field}'"),
         }),
@@ -138,7 +139,7 @@ fn read_epoch_record(rec: &RecordValue, depth: usize) -> Result<MEpoch, MeasureE
     let base = refer_str
         .strip_prefix("R_")
         .or_else(|| refer_str.strip_prefix("r_"));
-    let refer: EpochRef = base.unwrap_or(&refer_str).parse()?;
+    let refer: EpochRef = base.unwrap_or(refer_str).parse()?;
 
     let epoch = MEpoch::new(epoch_record_value(rec)?, refer).with_razing(base.is_some());
     match rec.get("offset") {
@@ -176,12 +177,10 @@ fn epoch_record_value(rec: &RecordValue) -> Result<MjdHighPrec, MeasureError> {
         })?;
         let unit = match component.get("unit") {
             Some(_) => extract_string(component, "unit")?,
-            None => "d".into(),
+            None => "d",
         };
-        let quantity = crate::quanta::Quantity::new(value, &unit).map_err(|error| {
-            MeasureError::InvalidRecord {
-                reason: error.to_string(),
-            }
+        let quantity = Quantity::new(value, unit).map_err(|error| MeasureError::InvalidRecord {
+            reason: error.to_string(),
         })?;
         let days = MEpoch::from_quantity(&quantity, EpochRef::UTC)?.value();
         day += days.day();
@@ -336,41 +335,49 @@ pub fn direction_from_record(rec: &RecordValue) -> Result<MDirection, MeasureErr
 }
 
 // ---------------------------------------------------------------------------
-// MFrequency
+// Scalar spectral measures
 // ---------------------------------------------------------------------------
 
-/// Serializes an [`MFrequency`] to a [`RecordValue`] compatible with C++ `MeasureHolder`.
-///
-/// Format: `{ type: "frequency", refer: "LSRK", m0: { value: hz, unit: "Hz" } }`
-pub fn frequency_to_record(freq: &MFrequency) -> RecordValue {
+fn spectral_record(kind: &str, refer: &str, value: f64, unit: &str) -> RecordValue {
     RecordValue::new(vec![
-        RecordField::new(
-            "type",
-            Value::Scalar(ScalarValue::String("frequency".to_owned())),
-        ),
-        RecordField::new(
-            "refer",
-            Value::Scalar(ScalarValue::String(freq.refer().as_str().to_owned())),
-        ),
-        RecordField::new("m0", Value::Record(quantity_record(freq.hz(), "Hz"))),
+        RecordField::new("type", ScalarValue::String(kind.to_owned()).into()),
+        RecordField::new("refer", ScalarValue::String(refer.to_owned()).into()),
+        RecordField::new("m0", quantity_record(value, unit).into()),
     ])
+}
+
+fn spectral_m0<'a, R: std::str::FromStr<Err = MeasureError>>(
+    rec: &'a RecordValue,
+    kind: &str,
+) -> Result<(R, &'a RecordValue), MeasureError> {
+    let actual = extract_string(rec, "type")?;
+    if !actual.eq_ignore_ascii_case(kind) {
+        return Err(MeasureError::InvalidRecord {
+            reason: format!("expected type '{kind}', got '{actual}'"),
+        });
+    }
+    let refer = extract_string(rec, "refer")?.parse()?;
+    let m0 = extract_sub_record(rec, "m0")?;
+    // MeasureHolder reads consecutive quantity records. These measures take one.
+    if matches!(rec.get("m1"), Some(Value::Record(_))) {
+        return Err(MeasureError::InvalidRecord {
+            reason: format!("{kind} takes only one quantity"),
+        });
+    }
+    Ok((refer, m0))
+}
+
+/// Serializes an [`MFrequency`] in Hz in C++ `MeasureHolder` format.
+pub fn frequency_to_record(freq: &MFrequency) -> RecordValue {
+    spectral_record("frequency", freq.refer().as_str(), freq.hz(), "Hz")
 }
 
 /// Deserialize a frequency-like quantity and recursively add any offset in
 /// its parent frame. Conversions requiring an unavailable frame return an error.
 pub fn frequency_from_record(rec: &RecordValue) -> Result<MFrequency, MeasureError> {
-    let type_str = extract_string(rec, "type")?;
-    if type_str != "frequency" {
-        return Err(MeasureError::InvalidRecord {
-            reason: format!("expected type 'frequency', got '{type_str}'"),
-        });
-    }
-
-    let refer_str = extract_string(rec, "refer")?;
-    let refer: FrequencyRef = refer_str.parse()?;
-
-    let m0 = extract_sub_record(rec, "m0")?;
-    let mut hz = crate::quanta::casacore::frequency_hz(&scalar_quantity(m0)?).ok_or_else(|| {
+    let (refer, m0) = spectral_m0(rec, "frequency")?;
+    let quantity = scalar_quantity(m0)?;
+    let mut hz = crate::quanta::casacore::frequency_hz(&quantity).ok_or_else(|| {
         MeasureError::InvalidRecord {
             reason: "frequency quantity has incompatible units".into(),
         }
@@ -388,88 +395,62 @@ pub fn frequency_from_record(rec: &RecordValue) -> Result<MFrequency, MeasureErr
     Ok(MFrequency::new(hz, refer))
 }
 
-// ---------------------------------------------------------------------------
-// MDoppler
-// ---------------------------------------------------------------------------
-
-/// Serializes an [`MDoppler`] to a [`RecordValue`] compatible with C++ `MeasureHolder`.
-///
-/// Format: `{ type: "doppler", refer: "RADIO", m0: { value: v, unit: "" } }`
-pub fn doppler_to_record(doppler: &MDoppler) -> RecordValue {
-    RecordValue::new(vec![
-        RecordField::new(
-            "type",
-            Value::Scalar(ScalarValue::String("doppler".to_owned())),
-        ),
-        RecordField::new(
-            "refer",
-            Value::Scalar(ScalarValue::String(doppler.refer().as_str().to_owned())),
-        ),
-        RecordField::new("m0", Value::Record(quantity_record(doppler.value(), ""))),
-    ])
-}
-
-/// Deserializes an [`MDoppler`] from a [`RecordValue`] in C++ `MeasureHolder` format.
-pub fn doppler_from_record(rec: &RecordValue) -> Result<MDoppler, MeasureError> {
-    let type_str = extract_string(rec, "type")?;
-    if type_str != "doppler" {
-        return Err(MeasureError::InvalidRecord {
-            reason: format!("expected type 'doppler', got '{type_str}'"),
-        });
-    }
-
-    let refer_str = extract_string(rec, "refer")?;
-    let refer: DopplerRef = refer_str.parse()?;
-
-    let m0 = extract_sub_record(rec, "m0")?;
+fn velocity_value(m0: &RecordValue, doppler: bool) -> Result<f64, MeasureError> {
     let value = extract_quantity_value(m0)?;
-
-    Ok(MDoppler::new(value, refer))
+    let name = extract_string(m0, "unit")?;
+    // User definitions can override even the built-in units. Before the
+    // first registration, avoid a registry cache lock for common speeds.
+    let scale = match name {
+        "" if doppler => return Ok(value),
+        "m/s" if global_registry().user_generation() == 0 => 1.0,
+        "km/s" if global_registry().user_generation() == 0 => 1e3,
+        _ => {
+            let unit = Unit::new(name).map_err(|error| MeasureError::InvalidRecord {
+                reason: error.to_string(),
+            })?;
+            if doppler && unit.val().dim.is_dimensionless() {
+                return Ok(value * unit.val().factor);
+            }
+            if !unit.val().conformant(&(UnitVal::LENGTH / UnitVal::TIME)) {
+                return Err(MeasureError::InvalidRecord {
+                    reason: format!("expected velocity, got unit '{name}'"),
+                });
+            }
+            unit.val().factor
+        }
+    };
+    Ok(value * if doppler { scale / C_M_PER_S } else { scale })
 }
 
-// ---------------------------------------------------------------------------
-// MRadialVelocity
-// ---------------------------------------------------------------------------
+/// Serializes an [`MDoppler`] as a dimensionless value in its own convention.
+pub fn doppler_to_record(doppler: &MDoppler) -> RecordValue {
+    spectral_record("doppler", doppler.refer().as_str(), doppler.value(), "")
+}
 
-/// Serializes an [`MRadialVelocity`] to a [`RecordValue`] compatible with C++ `MeasureHolder`.
-///
-/// Format: `{ type: "radialvelocity", refer: "LSRK", m0: { value: m/s, unit: "m/s" } }`
+/// Reads a dimensionless Doppler value or a velocity in the given convention.
+/// C++ `MVDoppler::makeD` scales velocity units by the speed of light.
+/// Returns the `m0` value without applying a reference offset.
+pub fn doppler_from_record(rec: &RecordValue) -> Result<MDoppler, MeasureError> {
+    let (refer, m0) = spectral_m0(rec, "doppler")?;
+    Ok(MDoppler::new(velocity_value(m0, true)?, refer))
+}
+
+/// Serializes an [`MRadialVelocity`] in m/s in C++ `MeasureHolder` format.
 pub fn radial_velocity_to_record(rv: &MRadialVelocity) -> RecordValue {
-    RecordValue::new(vec![
-        RecordField::new(
-            "type",
-            Value::Scalar(ScalarValue::String("radialvelocity".to_owned())),
-        ),
-        RecordField::new(
-            "refer",
-            Value::Scalar(ScalarValue::String(rv.refer().as_str().to_owned())),
-        ),
-        RecordField::new("m0", Value::Record(quantity_record(rv.ms(), "m/s"))),
-    ])
+    spectral_record("radialvelocity", rv.refer().as_str(), rv.ms(), "m/s")
 }
 
-/// Deserializes an [`MRadialVelocity`] from a [`RecordValue`] in C++ `MeasureHolder` format.
+/// Reads a radial velocity in any velocity unit and converts it to m/s.
+/// Returns the `m0` value without applying a reference offset.
 pub fn radial_velocity_from_record(rec: &RecordValue) -> Result<MRadialVelocity, MeasureError> {
-    let type_str = extract_string(rec, "type")?;
-    if type_str != "radialvelocity" {
-        return Err(MeasureError::InvalidRecord {
-            reason: format!("expected type 'radialvelocity', got '{type_str}'"),
-        });
-    }
-
-    let refer_str = extract_string(rec, "refer")?;
-    let refer: RadialVelocityRef = refer_str.parse()?;
-
-    let m0 = extract_sub_record(rec, "m0")?;
-    let ms = extract_quantity_value(m0)?;
-
-    Ok(MRadialVelocity::new(ms, refer))
+    let (refer, m0) = spectral_m0(rec, "radialvelocity")?;
+    Ok(MRadialVelocity::new(velocity_value(m0, false)?, refer))
 }
 
-fn scalar_quantity(record: &RecordValue) -> Result<crate::quanta::Quantity, MeasureError> {
-    crate::quanta::Quantity::new(
+fn scalar_quantity(record: &RecordValue) -> Result<Quantity, MeasureError> {
+    Quantity::new(
         extract_quantity_value(record)?,
-        &extract_string(record, "unit")?,
+        extract_string(record, "unit")?,
     )
     .map_err(|error| MeasureError::InvalidRecord {
         reason: error.to_string(),

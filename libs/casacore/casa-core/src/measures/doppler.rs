@@ -39,7 +39,7 @@ use super::frame::MeasFrame;
 ///
 /// When parsing from strings:
 /// - `OPTICAL` → [`Z`](DopplerRef::Z)
-/// - `RELATIVISTIC` → [`BETA`](DopplerRef::BETA)
+/// - `TRUE` or `RELATIVISTIC` → [`BETA`](DopplerRef::BETA)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DopplerRef {
     /// Radio convention: v = c(1 − f/f₀). Value is v/c.
@@ -108,7 +108,7 @@ impl FromStr for DopplerRef {
             "RADIO" => Ok(Self::RADIO),
             "Z" | "OPTICAL" => Ok(Self::Z),
             "RATIO" => Ok(Self::RATIO),
-            "BETA" | "RELATIVISTIC" => Ok(Self::BETA),
+            "BETA" | "TRUE" | "RELATIVISTIC" => Ok(Self::BETA),
             "GAMMA" => Ok(Self::GAMMA),
             _ => Err(MeasureError::UnknownRefType {
                 input: s.to_owned(),
