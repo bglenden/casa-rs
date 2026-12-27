@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use casa_coordinates::{Coordinate, CoordinateModel, CoordinateType, RecordCoordinate};
+use casa_coordinates::{
+    Coordinate, CoordinateModel, CoordinateType, RecordCoordinate, SpectralCoordinate,
+};
 use casa_core::{ArrayValue, Value};
 use ndarray::Axis;
 use pyo3::exceptions::PyRuntimeError;
@@ -51,6 +53,25 @@ pub(super) fn coordinate(
         .into_iter()
         .find(|(_, coordinate, _)| coordinate.coordinate_type() == kind)
         .map(|(_, coordinate, placement)| (coordinate, placement)))
+}
+
+fn rest_frequency_axis(state: &CoordinateState) -> PyResult<&SpectralCoordinate> {
+    let coordinates = &state.coordinates;
+    let mut spectral =
+        (0..coordinates.n_coordinates()).filter_map(|index| match coordinates.coordinate(index) {
+            CoordinateModel::Spectral(axis) => Some(axis),
+            _ => None,
+        });
+    // A single live spectral coordinate is unambiguous. Only multiple axes
+    // need the record's creation order, which can differ from axis order.
+    if let (Some(axis), None) = (spectral.next(), spectral.next()) {
+        return Ok(axis);
+    }
+    let kind = CoordinateType::Spectral;
+    match coordinate(state, kind)? {
+        Some((CoordinateModel::Spectral(axis), _)) => Ok(axis),
+        _ => Err(missing(kind)),
+    }
 }
 
 pub(super) fn missing(kind: CoordinateType) -> PyErr {
@@ -217,20 +238,20 @@ impl PyCoordsys {
     }
 
     fn restfrequency(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let value = py.detach(|| {
+        let value = py.detach(|| -> PyResult<_> {
             let state = self.state();
-            let kind = CoordinateType::Spectral;
-            let Some((CoordinateModel::Spectral(spectral), _)) = coordinate(&state, kind)? else {
-                return Err(missing(kind));
-            };
+            let spectral = rest_frequency_axis(&state)?;
             let active = spectral.rest_frequency();
-            let mut frequencies =
-                std::iter::once(active)
-                    .chain(spectral.rest_frequencies().iter().copied().filter(|value| {
-                        (value - active).abs() > 1e-13 * value.abs().max(active.abs())
-                    }))
-                    .collect::<Vec<_>>();
-            frequencies.resize(spectral.rest_frequencies().len().max(1), 0.0);
+            let listed = spectral.rest_frequencies();
+            let mut frequencies = Vec::with_capacity(listed.len());
+            frequencies.push(active);
+            for &value in listed {
+                if (value - active).abs() > 1e-13 * value.abs().max(active.abs()) {
+                    frequencies.push(value);
+                }
+            }
+            // CASA keeps the original length even for duplicate active entries.
+            frequencies.resize(listed.len(), 0.0);
             let unit = spectral.axis_units().into_iter().next().unwrap_or_default();
             Ok(CasaValue::record([
                 ("unit", CasaValue::Text(unit)),
