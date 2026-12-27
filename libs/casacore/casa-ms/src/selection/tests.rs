@@ -714,6 +714,81 @@ fn numeric_row_filters_intersect_intent_and_polarization_ids() {
 }
 
 #[test]
+fn tool_correlations_follow_each_description_on_a_shared_window() {
+    use crate::schema;
+    use crate::subtable_rows::{f, f64_array, i, i32_array, row_from_defs};
+
+    let mut ms = MeasurementSet::create_memory(crate::MeasurementSetBuilder::new()).unwrap();
+    for frequency in [1.25e9, 1.35e9, 1.45e9] {
+        ms.subtable_mut(SubtableId::SpectralWindow)
+            .unwrap()
+            .add_row(row_from_defs(
+                schema::spectral_window::REQUIRED_COLUMNS,
+                &[
+                    ("NUM_CHAN", i(1)),
+                    ("CHAN_FREQ", f64_array(&[frequency], vec![1])),
+                    ("CHAN_WIDTH", f64_array(&[1.0e6], vec![1])),
+                    ("REF_FREQUENCY", f(frequency)),
+                    ("TOTAL_BANDWIDTH", f(1.0e6)),
+                ],
+            ))
+            .unwrap();
+    }
+    // XX,YY and YY,YX,XY,XX store the same parallel hands in opposite order.
+    for codes in [&[9, 12][..], &[12, 11, 10, 9], &[5, 8]] {
+        ms.subtable_mut(SubtableId::Polarization)
+            .unwrap()
+            .add_row(row_from_defs(
+                schema::polarization::REQUIRED_COLUMNS,
+                &[
+                    ("NUM_CORR", i(i32::try_from(codes.len()).unwrap())),
+                    ("CORR_TYPE", i32_array(codes, vec![codes.len()])),
+                ],
+            ))
+            .unwrap();
+    }
+    for (window, polarization) in [(2, 1), (0, 0), (1, 2), (2, 0), (0, 1), (1, 1)] {
+        ms.subtable_mut(SubtableId::DataDescription)
+            .unwrap()
+            .add_row(row_from_defs(
+                schema::data_description::REQUIRED_COLUMNS,
+                &[
+                    ("SPECTRAL_WINDOW_ID", i(window)),
+                    ("POLARIZATION_ID", i(polarization)),
+                ],
+            ))
+            .unwrap();
+    }
+    for id in [3, 2, 0, 5, 4, 1, 0, 3, 2, 4, 5] {
+        ms.main_table_mut()
+            .add_row(row_from_defs(
+                schema::main_table::REQUIRED_COLUMNS,
+                &[("DATA_DESC_ID", i(id))],
+            ))
+            .unwrap();
+    }
+
+    let request = MsSelection {
+        correlation: Some("2:YY,XX".into()),
+        ..MsSelection::default()
+    };
+    let mut indices = MsSelectionIndices::default();
+    let parsed = ms.parse_ms_tool_selection(&request, &mut indices).unwrap();
+    assert_eq!(indices.poldd, [3, 0]);
+    assert_eq!(parsed.select_rows(&ms).unwrap(), [0, 2, 6, 7]);
+    let projections = parsed.into_correlations();
+    assert_eq!(projections.len(), 2);
+    for (plan, (id, positions)) in projections.iter().zip([(3, [1, 0]), (0, [0, 3])]) {
+        assert_eq!(plan.description_id, id);
+        assert_eq!(plan.indices, positions);
+        assert_eq!(
+            plan.types.iter().map(|t| t.code()).collect::<Vec<_>>(),
+            [12, 9]
+        );
+    }
+}
+
+#[test]
 fn tool_polarization_and_explicit_descriptions_both_restrict_rows() {
     let root = tempfile::tempdir().unwrap();
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
