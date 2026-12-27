@@ -292,7 +292,13 @@ impl<'a> RefTable<'a> {
     }
 
     /// Saves the selection as a casacore reference table, which requires a persisted parent.
-    /// Storage errors propagate.
+    /// This keeps the immediate parent link. If the parent is itself a saved
+    /// reference, C++ casacore can report row numbers in that parent even
+    /// when the cells resolve to the physical root. Use [`Self::save_for_destination`]
+    /// when C++ readers need physical root row numbers.
+    ///
+    /// # Errors
+    /// The parent has no persisted path, or the descriptor cannot be written.
     pub fn save(&self, opts: crate::table::TableOptions) -> Result<(), TableError> {
         self.layout.save(self.parent, &opts, opts.path())
     }
@@ -300,7 +306,8 @@ impl<'a> RefTable<'a> {
     /// Save this view with its immediate parent link encoded relative to
     /// `destination`. Move the staged directory there before opening the view.
     /// Unlike [`Self::save_for_destination`], this retains any intermediate
-    /// persisted views of the parent table.
+    /// persisted views of the parent table. The same C++ row numbering
+    /// caveat as [`Self::save`] applies.
     /// # Errors
     /// The parent has no persisted path, or the staged descriptor cannot be written.
     pub fn save_relative_to(
@@ -684,6 +691,41 @@ mod tests {
             .scalar_cells_owned_for_rows(&[3, 0, 1, 2])
             .unwrap();
         assert_eq!(values, [1, 4, 1, 3].map(|id| Some(ScalarValue::Int32(id))));
+    }
+
+    #[test]
+    fn staged_selection_flattens_nested_row_maps() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{TableOptions, TableWriteLock};
+
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("root.tbl");
+        let inputs = dir.path().join("inputs");
+        let first = inputs.join("first.tbl");
+        let second = inputs.join("second.tbl");
+        let stage = dir.path().join("stage");
+        let output = root.join("SORTED_TABLE");
+        test_table().save(TableOptions::new(&root))?;
+        let lock = TableWriteLock::acquire(&root, 1)?;
+        Table::open(TableOptions::new(&root))?
+            .select_rows(&[4, 1, 3, 1])?
+            .save(TableOptions::new(&first))?;
+        Table::open(TableOptions::new(&first))?
+            .select_rows(&[2, 0, 3, 1, 0])?
+            .save(TableOptions::new(&second))?;
+        Table::open(TableOptions::new(&second))?
+            .select_rows(&[0, 1, 3, 4])?
+            .save_for_destination(TableOptions::new(&stage), &output)?;
+        std::fs::rename(stage, &output)?;
+        lock.release()?;
+        std::fs::rename(inputs, dir.path().join("moved"))?;
+
+        let saved = Table::open(TableOptions::new(&output))?;
+        assert_eq!(saved.root_row_numbers()?, [3, 4, 1, 4]);
+        let names = saved.column_accessor("name")?;
+        for (row, name) in ["row_3", "row_4", "row_1", "row_4"].into_iter().enumerate() {
+            assert_eq!(names.scalar_cell(row)?, &ScalarValue::String(name.into()));
+        }
+        Ok(())
     }
 
     #[test]
