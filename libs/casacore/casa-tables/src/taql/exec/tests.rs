@@ -61,6 +61,26 @@ fn select_where_gt() {
 }
 
 #[test]
+fn scalar_integer_set_selection_preserves_source_order() {
+    let table = test_table();
+    for (style, predicate, expected) in [
+        ("python", "IN [2:8:2]", vec![2, 4, 6]),
+        ("glish", "IN [2:8:2]", vec![2, 4, 6, 8]),
+        ("python", "IN [8:2:-2]", vec![4, 6, 8]),
+        ("glish", "IN [8:2:-2]", vec![2, 4, 6, 8]),
+        ("endexcl", "IN [3:3]", vec![]),
+        ("python", "IN [3:2:2]", vec![3]),
+        ("python", "NOT IN [0:5]", vec![5, 6, 7, 8, 9]),
+        ("glish", "IN [3:2:2, id+8]", vec![]),
+    ] {
+        let query = format!("USING STYLE {style} SELECT id WHERE id {predicate}");
+        let selected = table.query(&query).unwrap();
+        assert_eq!(selected.row_numbers(), expected, "{query}");
+    }
+    assert!(table.query("SELECT id WHERE id IN [8:2:0]").is_err());
+}
+
+#[test]
 fn select_order_by_desc() {
     let mut table = test_table();
     let stmt = crate::taql::parse("SELECT * ORDER BY id DESC").unwrap();
