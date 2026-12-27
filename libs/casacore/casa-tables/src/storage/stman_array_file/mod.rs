@@ -260,6 +260,8 @@ pub(crate) struct StManArrayFileReader {
     file: BufReader<DataFile>,
     bo: ArrayFileByteOrder,
     version: u32,
+    #[allow(dead_code)]
+    file_length: i64,
     /// Tracked logical position to avoid unnecessary seeks.
     pos: u64,
 }
@@ -287,11 +289,12 @@ impl StManArrayFileReader {
             ArrayFileByteOrder::Little
         };
 
-        let (version, _, pos) = read_header(&mut file, bo)?;
+        let (version, file_length, pos) = read_header(&mut file, bo)?;
         Ok(Self {
             file,
             bo,
             version,
+            file_length,
             pos,
         })
     }
