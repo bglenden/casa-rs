@@ -286,6 +286,47 @@ fn solutions_flagged_by_minsnr_keep_their_interval() {
 }
 
 #[test]
+fn bandpass_preserves_the_position_of_an_unsolved_channel() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut cluster = bandpass_cluster(100.0);
+    cluster.prior_gains = [[Complex32::new(1.0, 0.0); 2]; 3];
+    let injected = cluster.bandpass_gains;
+    let ms_path = common::create_bandpass_solve_fixture_ms(dir.path(), &[cluster]);
+
+    for flagged in 0..2 {
+        set_main_cells(&ms_path, "FLAG", &[0, 1, 2], |_| {
+            Value::Array(ArrayValue::Bool(ArrayD::from_shape_fn(
+                vec![2, 2],
+                |index| index[1] == flagged,
+            )))
+        });
+        let caltable = dir.path().join(format!("flag-{flagged}.bcal"));
+        let report = run_bandpass_solve(&ms_path, &bandpass_request(caltable.clone(), Vec::new()))
+            .expect("solve remaining bandpass channel");
+        assert_eq!(report.solution_row_count, 3);
+        assert_eq!(report.channel_count, 2);
+
+        let valid = 1 - flagged;
+        for (antenna, row) in read_single_interval(&caltable, [2, 2])
+            .into_iter()
+            .enumerate()
+        {
+            // read_cal_rows flattens [receptor, channel] in logical order.
+            for (receptor, channels) in injected[antenna].iter().enumerate() {
+                let offset = 2 * receptor;
+                assert!(row.flags[offset + flagged]);
+                assert!(!row.flags[offset + valid]);
+                assert_gain_close(
+                    row.gains[offset + valid],
+                    channels[valid],
+                    "unflagged bandpass gain",
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn bandpass_with_no_unflagged_data_writes_no_table() {
     let dir = TempDir::new().expect("tempdir");
     let clusters =
