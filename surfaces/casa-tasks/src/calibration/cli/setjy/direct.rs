@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use casa_contracts::CasaValue;
 use casa_core::measures::frequency::MFrequency;
+use casa_core::measures::position::MPosition;
 use casa_ms::{MeasurementSet, MsError, MsSelection};
 use casa_tables::TableWriteLock;
 
@@ -53,11 +54,25 @@ pub fn imager_setjy(
     attachments: &mut ImagerAttachments,
     request: &ImagerSetJyRequest,
 ) -> Result<CasaValue, AttachmentError> {
+    imager_setjy_with_position(attachments, request, None)
+}
+
+/// Predict as in [`imager_setjy`], using the imager's configured observatory
+/// for manual point-source spectra. Passing `None` uses the imager default.
+///
+/// # Errors
+///
+/// A rejected attachment, model preparation error, or failed publication.
+pub fn imager_setjy_with_position(
+    attachments: &mut ImagerAttachments,
+    request: &ImagerSetJyRequest,
+    position: Option<MPosition>,
+) -> Result<CasaValue, AttachmentError> {
     let input = attachments
         .active_inputs()
         .last()
         .ok_or(AttachmentError::Unattached)?;
-    let Some(flux) = flux(request)? else {
+    let Some(flux) = flux(request, position)? else {
         return Ok(CasaValue::Dict {
             entries: Vec::new(),
         });
@@ -201,7 +216,10 @@ fn focus(selection: &MsSelection, field: i32, window: Option<i32>) -> MsSelectio
     selection
 }
 
-fn flux(request: &ImagerSetJyRequest) -> Result<Option<FluxParameters>, AttachmentError> {
+fn flux(
+    request: &ImagerSetJyRequest,
+    position: Option<MPosition>,
+) -> Result<Option<FluxParameters>, AttachmentError> {
     let intensity = request.flux_jy[0];
     let Some(standard) = canonical_tool_standard(&request.standard) else {
         return Ok(None);
@@ -244,7 +262,7 @@ fn flux(request: &ImagerSetJyRequest) -> Result<Option<FluxParameters>, Attachme
         request.rotation_measure,
     )
     .map_err(preparation)?;
-    Ok(Some(FluxParameters::Manual(flux)))
+    Ok(Some(FluxParameters::Manual(flux, position)))
 }
 
 fn preparation(error: impl std::fmt::Display) -> AttachmentError {

@@ -315,7 +315,7 @@ fn model(
         task.number("rotmeas")?,
     )
     .map_err(execution)?;
-    Ok(Some(FluxParameters::Manual(model)))
+    Ok(Some(FluxParameters::Manual(model, None)))
 }
 
 fn numbers(value: &ParameterValue) -> Option<Vec<f64>> {

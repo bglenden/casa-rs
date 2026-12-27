@@ -15,7 +15,7 @@ pub mod single_dish;
 pub mod task_contract;
 
 pub use casa_return::{fluxscale_record, solve_record};
-pub use cli::{ImagerSetJyRequest, imager_setjy, task_front_end};
+pub use cli::{ImagerSetJyRequest, imager_setjy, imager_setjy_with_position, task_front_end};
 pub use flagdata::flagdata_front_end;
 pub(crate) use flagdata::run as run_flagdata;
 pub use managed_output::{

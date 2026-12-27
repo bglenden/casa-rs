@@ -422,11 +422,11 @@ fn apply_rv_hop(
 
         // GEO ↔ TOPO
         (GEO, TOPO) => {
-            let beta = geo_topo_beta(frame)?;
+            let beta = geo_topo_beta(frame, false)?;
             doppler_shift(f_in, beta)
         }
         (TOPO, GEO) => {
-            let beta = geo_topo_beta(frame)?;
+            let beta = geo_topo_beta(frame, false)?;
             doppler_shift(f_in, -beta)
         }
 
