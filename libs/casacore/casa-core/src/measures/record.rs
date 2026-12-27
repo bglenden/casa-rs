@@ -31,7 +31,10 @@
 //! Note: C++ always serializes MPosition in spherical form (lon, lat, radius)
 //! regardless of reference type.
 
-use crate::quanta::{Quantity, Unit, UnitVal, registry::global_registry};
+use std::cell::Cell;
+
+use crate::quanta::registry::{UnitState, global_registry};
+use crate::quanta::{Quantity, Unit, UnitVal};
 use crate::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
 
 use super::direction::{DirectionRef, MDirection};
@@ -395,30 +398,53 @@ pub fn frequency_from_record(rec: &RecordValue) -> Result<MFrequency, MeasureErr
     Ok(MFrequency::new(hz, refer))
 }
 
+// Repeated velocity records otherwise lock the unit cache for every scalar.
+// Keep two fixed-size entries per thread. User and FITS definitions can
+// change the meaning of a unit, so match the registry state before reuse.
+fn velocity_unit(name: &str) -> Result<UnitVal, MeasureError> {
+    thread_local! {
+        static MS: Cell<Option<(UnitState, UnitVal)>> = const { Cell::new(None) };
+        static KMS: Cell<Option<(UnitState, UnitVal)>> = const { Cell::new(None) };
+    }
+    let parse = || {
+        Unit::new(name)
+            .map(|unit| *unit.val())
+            .map_err(|error| MeasureError::InvalidRecord {
+                reason: error.to_string(),
+            })
+    };
+    let slot = match name {
+        "m/s" => &MS,
+        "km/s" => &KMS,
+        _ => return parse(),
+    };
+    let state = global_registry().unit_state();
+    if let Some((previous, unit)) = slot.get()
+        && previous == state
+    {
+        return Ok(unit);
+    }
+    let unit = parse()?;
+    slot.set(Some((state, unit)));
+    Ok(unit)
+}
+
 fn velocity_value(m0: &RecordValue, doppler: bool) -> Result<f64, MeasureError> {
     let value = extract_quantity_value(m0)?;
     let name = extract_string(m0, "unit")?;
-    // User definitions can override even the built-in units. Before the
-    // first registration, avoid a registry cache lock for common speeds.
-    let scale = match name {
-        "" if doppler => return Ok(value),
-        "m/s" if global_registry().user_generation() == 0 => 1.0,
-        "km/s" if global_registry().user_generation() == 0 => 1e3,
-        _ => {
-            let unit = Unit::new(name).map_err(|error| MeasureError::InvalidRecord {
-                reason: error.to_string(),
-            })?;
-            if doppler && unit.val().dim.is_dimensionless() {
-                return Ok(value * unit.val().factor);
-            }
-            if !unit.val().conformant(&(UnitVal::LENGTH / UnitVal::TIME)) {
-                return Err(MeasureError::InvalidRecord {
-                    reason: format!("expected velocity, got unit '{name}'"),
-                });
-            }
-            unit.val().factor
-        }
-    };
+    if doppler && name.is_empty() {
+        return Ok(value);
+    }
+    let unit = velocity_unit(name)?;
+    if doppler && unit.dim.is_dimensionless() {
+        return Ok(value * unit.factor);
+    }
+    if !unit.conformant(&(UnitVal::LENGTH / UnitVal::TIME)) {
+        return Err(MeasureError::InvalidRecord {
+            reason: format!("expected velocity, got unit '{name}'"),
+        });
+    }
+    let scale = unit.factor;
     Ok(value * if doppler { scale / C_M_PER_S } else { scale })
 }
 
