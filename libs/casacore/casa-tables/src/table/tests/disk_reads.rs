@@ -1118,6 +1118,87 @@ fn lazy_disk_open_reads_selected_tiled_array_channel_ranges_without_full_column(
 }
 
 #[test]
+fn selected_direct_uvw_rows_cross_stman_aipsio_extents() {
+    use crate::schema::ColumnOptions;
+    use crate::storage::data_type::CasacoreDataType;
+    use casa_aipsio::{AipsIo, AipsOpenOption};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("baselines");
+    let uvw = ColumnSchema::array_fixed("UVW", PrimitiveType::Float64, vec![3])
+        .with_options(ColumnOptions {
+            direct: true,
+            undefined: false,
+        })
+        .unwrap();
+    let mut table = Table::with_schema(TableSchema::new(vec![uvw]).unwrap());
+    let coordinates = |row: u32| {
+        let r = f64::from(row);
+        [4.0 * r + 0.125, -8.0 * r - 0.25, -r]
+    };
+    for row in 0..17 {
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "UVW",
+                Value::Array(ArrayValue::from_f64_vec(coordinates(row).to_vec())),
+            )]))
+            .unwrap();
+    }
+    table
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StManAipsIO))
+        .unwrap();
+
+    // The Rust writer emits a single extent. Store the same direct cells
+    // across four extents, including a one-row extent and a zero count
+    // denoting all remaining rows in the final extent.
+    let mut io = AipsIo::open(path.join("table.f0"), AipsOpenOption::New).unwrap();
+    io.putstart("StManAipsIO", 2).unwrap();
+    io.put_string("").unwrap();
+    for field in [0, 0, 17, 1] {
+        // sequence, unique number, rows, columns
+        io.put_u32(field).unwrap();
+    }
+    io.put_i32(CasacoreDataType::TpDouble as i32).unwrap();
+    io.putstart("StManColumnArrayAipsIO", 2).unwrap();
+    io.putstart("StManColumnAipsIO", 2).unwrap();
+    io.put_u32(17).unwrap();
+    for rows in [0..3, 3..7, 7..8, 8..17] {
+        let count = rows.end - rows.start;
+        io.put_u32(if rows.end == 17 { 0 } else { count }).unwrap();
+        io.put_u32(count * 3).unwrap();
+        for row in rows {
+            io.put_f64_slice(&coordinates(row), false).unwrap();
+        }
+    }
+    for _ in 0..3 {
+        io.putend().unwrap();
+    }
+    io.close().unwrap();
+
+    let reopened = Table::open(TableOptions::new(&path)).unwrap();
+    let rows = [16, 3, 2, 7, 8, 6, 7, 0];
+    let cells = reopened
+        .column_accessor("UVW")
+        .unwrap()
+        .array_cells_owned_uncached(&rows)
+        .unwrap();
+    assert_eq!(cells.len(), rows.len());
+    for (row, cell) in rows.into_iter().zip(cells) {
+        let Some(ArrayValue::Float64(values)) = cell else {
+            panic!("expected UVW doubles at row {row}");
+        };
+        assert_eq!(values.shape(), [3]);
+        let actual = [values[0], values[1], values[2]];
+        assert_eq!(
+            actual.map(f64::to_bits),
+            coordinates(u32::try_from(row).unwrap()).map(f64::to_bits),
+            "row {row}"
+        );
+    }
+    assert!(!reopened.inner.has_loaded_array_column("UVW"));
+}
+
+#[test]
 fn lazy_disk_open_reads_selected_fixed_array_cells_without_loading_full_column() {
     let schema = TableSchema::new(vec![ColumnSchema::array_fixed(
         "uvw",
