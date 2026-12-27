@@ -4,7 +4,7 @@
 use casa_core::measures::direction::{DirectionRef, MDirection};
 use casa_core::measures::{EpochRef, MeasFrame};
 use casa_core::{ArrayValue, RecordValue, ScalarValue, Value};
-use casa_tables::{Table, TableOptions};
+use casa_tables::{Table, TableColumn, TableOptions};
 
 use super::{MeasuresDataError, MeasuresRuntime};
 
@@ -168,20 +168,27 @@ impl PlanetaryTable {
             .map_err(scientific_error)?
             .value()
             .as_mjd();
-        let emb = self.position(2, time)?;
-        let moon = self.position(9, time)?;
+        // Emission can fall in the preceding block. Share the column across
+        // bodies, but select each row using the time being evaluated.
+        let coefficients = self.table.column_accessor("x")?;
+        let position = |body, time| {
+            self.interpolate::<1>(&coefficients, body, time)
+                .map(|[p]| p)
+        };
+        let emb = position(2, time)?;
+        let moon = position(9, time)?;
         let earth = std::array::from_fn(|axis| emb[axis] - moon[axis] / self.earth_moon_ratio);
-        let earth_sun = subtract(earth, self.position(10, time)?);
+        let earth_sun = subtract(earth, position(10, time)?);
         let earth_distance = norm(earth_sun);
         let mut light_time = 0.;
         for _ in 0..16 {
             let emission = time - light_time;
-            let mut body = self.position(body_index, emission)?;
+            let mut body = position(body_index, emission)?;
             if body_index == 9 {
-                let barycentre = self.position(2, emission)?;
+                let barycentre = position(2, emission)?;
                 body = std::array::from_fn(|axis| body[axis] + barycentre[axis]);
             }
-            let body_sun = subtract(body, self.position(10, emission)?);
+            let body_sun = subtract(body, position(10, emission)?);
             let delta = subtract(body, earth);
             let distance = norm(delta);
             let elongation_sum = earth_distance + norm(body_sun);
@@ -226,30 +233,26 @@ impl PlanetaryTable {
         Err(invalid("JPL light-time calculation did not converge"))
     }
 
-    /// Evaluate a DE200 Chebyshev series. Table positions are in km.
-    fn position(&self, body: usize, time: f64) -> Result<[f64; 3], MeasuresDataError> {
-        Ok(self.interpolate::<1>(body, time)?[0])
-    }
-
     fn state(&self, body: usize, time: f64) -> Result<[[f64; 3]; 2], MeasuresDataError> {
-        self.interpolate::<2>(body, time)
+        self.interpolate::<2>(&self.table.column_accessor("x")?, body, time)
     }
 
+    // Evaluate a DE200 Chebyshev series. Table positions are in km.
     // The first derivative of each Chebyshev polynomial follows by
     // differentiating the same recurrence. Position-only calls skip it.
     fn interpolate<const N: usize>(
         &self,
+        coefficients: &TableColumn<'_>,
         body: usize,
         time: f64,
     ) -> Result<[[f64; 3]; N], MeasuresDataError> {
         let block = (time - self.first_mjd) / self.step_days;
-        if !(block >= 1. && block < self.table.row_count() as f64 + 1.) {
+        if !(block >= 1. && block < coefficients.row_count() as f64 + 1.) {
             return Err(invalid(format!(
                 "planetary epoch MJD {time} is outside DE200"
             )));
         }
-        let cell = self.table.cell_accessor(block as usize - 1, "x")?;
-        let ArrayValue::Float64(values) = cell.array()? else {
+        let ArrayValue::Float64(values) = coefficients.array_cell(block as usize - 1)? else {
             return Err(invalid("invalid JPL coefficient column"));
         };
         let [offset, order, subdivisions] = self.coefficients.map(|row| row[body]);
