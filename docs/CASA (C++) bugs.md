@@ -6791,12 +6791,36 @@ C++ gives path delays of -14.597005554443669 m at exactly zero radius and
 -14.597027123114067 m at the one-micrometre limit. Direct C++ calls reproduce
 this without the Python position-record conversion.
 
-casa-rs retains zero aberration at zero radius. The horizon-frame oracle in
+The casa-rs simulator retains zero aberration at zero radius. The horizon-frame oracle in
 `tools/simulation/sm_image_layouts_oracle.py` prepares and predicts images in
 the same limit frame; it records this correction in the fixture. Separate
 nonzero-delay C++ UVWMachine controls at two visibility epochs check both the
 rotation refresh and the retained construction-time phase centre. The
 end-to-end controls keep the existing 1e-3 tolerance.
+
+## Unconfigured setjy observer shifts cross-frame point spectra
+
+- Status: [limited CASA compatibility approved for #3000](https://github.com/bglenden/casa-rs/issues/3000#issuecomment-8108005428).
+- Affected code: CASA imager `setjy`, casacore `MCFrequency` and
+  `MVPosition::readjust`.
+
+CASA 6.7.6.14 evaluates manual point spectra with an unconfigured imager at
+the Cartesian origin, even when the MS names an observatory. At that origin
+the physical rotation speed is zero. During the GEO ↔ TOPO conversion,
+`MVPosition::readjust(0)` gives the diurnal velocity vector a spurious
+dimensionless magnitude of `1e-6`. For J2000 (0, −π/6) radians at UTC
+5084555502.4983425 seconds since MJD 0, C++ converts 1.4 GHz TOPO to
+1400001155.5331535 Hz GEO. Its radial velocity conversion similarly changes
+1000 m/s TOPO to 752.5571561288832 m/s GEO.
+
+To reproduce the CASA flux and MODEL_DATA, casa-rs applies that magnitude only
+to frequency conversion for manual point spectra with no configured imager
+location. It keeps the actual Cartesian origin. Setting a location, including
+an explicit origin, restores the physical calculation. An inherited location
+remains in force until cleared. Shared measures at the origin and all radial
+velocities retain zero rotational speed. This exception does not change image
+or ephemeris models. The controls are `test_manual_point_observer` and
+`setjy_default_applies_only_to_frequency_until_a_position_is_supplied`.
 
 ## GridFT's visibility phase uses a single-precision pi constant
 

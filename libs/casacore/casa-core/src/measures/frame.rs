@@ -83,6 +83,7 @@ pub enum IauModel {
 pub struct MeasFrame {
     epoch: Option<MEpoch>,
     position: Option<MPosition>,
+    pub(super) setjy_default_observer: bool,
     direction: Option<MDirection>,
     direction_distance_m: f64,
     radial_velocity: Option<MRadialVelocity>,
@@ -123,6 +124,7 @@ impl MeasFrame {
         Self {
             epoch: None,
             position: None,
+            setjy_default_observer: false,
             direction: None,
             direction_distance_m: 0.0,
             radial_velocity: None,
@@ -142,6 +144,17 @@ impl MeasFrame {
     /// Sets the observatory position and returns `self` (builder pattern).
     pub fn with_position(mut self, position: MPosition) -> Self {
         self.position = Some(position);
+        self.setjy_default_observer = false;
+        self
+    }
+
+    /// Use the unconfigured CASA setjy observer for manual point spectra.
+    ///
+    /// Only frequency conversion reproduces the legacy diurnal correction at
+    /// the Cartesian origin. An explicit [`Self::with_position`] clears it.
+    pub fn with_setjy_default_observer(mut self) -> Self {
+        self.position = Some(MPosition::new_itrf(0., 0., 0.));
+        self.setjy_default_observer = true;
         self
     }
 

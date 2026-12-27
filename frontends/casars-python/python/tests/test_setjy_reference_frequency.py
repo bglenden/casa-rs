@@ -65,13 +65,13 @@ def test_setjy_period_does_not_bypass_catalog_model(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("window_frame", "reference", "alma", "zero"),
+    ("window_frame", "reference", "default", "alma", "zero"),
     [
-        (5, "40GHz", 2.2975844158542365, 2.2975861179754538),
-        (1, "TOPO 40GHz", 2.2973522403222892, 2.2973505383743356),
+        (5, "40GHz", 2.2975843268938343, 2.2975844158542365, 2.2975861179754538),
+        (1, "TOPO 40GHz", 2.2973523292737053, 2.2973522403222892, 2.2973505383743356),
     ],
 )
-def test_manual_point_observer(tmp_path, window_frame, reference, alma, zero):
+def test_manual_point_observer(tmp_path, window_frame, reference, default, alma, zero):
     # CASA 6.7.6.14 with TOPO to LSRK and the reverse. The trial MS names
     # the VLA, so falling back to its metadata fails the ALMA control.
     source = trial_store(tmp_path, "ms_trial.ms")
@@ -94,9 +94,11 @@ def test_manual_point_observer(tmp_path, window_frame, reference, alma, zero):
             model = ms.getcol("MODEL_DATA")
         np.testing.assert_allclose((model[0, 0] + model[3, 0]) / 2, intensity, rtol=1e-7)
 
+    check(tasks.setjy(vis=source, usescratch=True, standard="manual", **options), default)
     with closing(tools.imager()) as im:
         assert im.open(str(source), usescratch=True)
         assert im.defineimage(nx=64, ny=64)
+        check(im.setjy(standard="Perley-Butler 2010", **options), default)
         measures = tools.measures()
         assert im.setoptions(location=measures.observatory("ALMA"))
         check(im.setjy(standard="Perley-Butler 2010", **options), alma)
@@ -104,3 +106,5 @@ def test_manual_point_observer(tmp_path, window_frame, reference, alma, zero):
         check(im.setjy(standard="Perley-Butler 2010", **options), alma)
         assert im.setoptions(location=measures.position("ITRF", "0m", "0m", "0m"))
         check(im.setjy(standard="Perley-Butler 2010", **options), zero)
+        assert im.setoptions()
+        check(im.setjy(standard="Perley-Butler 2010", **options), default)

@@ -585,11 +585,12 @@ fn prepare(
     let (main_time, epoch) = read_reference_epoch(ms, selected)?;
     let frame = engine
         .antenna_frame(epoch, selected.selected_rows[0].antenna1_id as usize)
-        .map_err(execution)?
-        .with_position(match flux {
-            FluxParameters::Manual(_, Some(position)) if image.is_none() => position.clone(),
-            _ => engine.observatory_position().clone(),
-        });
+        .map_err(execution)?;
+    let frame = match (flux, image) {
+        (FluxParameters::Manual(_, None), None) => frame.with_setjy_default_observer(),
+        (FluxParameters::Manual(_, Some(position)), None) => frame.with_position(position.clone()),
+        _ => frame.with_position(engine.observatory_position().clone()),
+    };
     let mut models = FieldModels::new();
     let mut returned = BTreeMap::new();
     let mut completed = true;

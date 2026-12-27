@@ -581,7 +581,10 @@ fn diurnal_aberration_factor(radius_m: f64, tdb_mjd: f64) -> f64 {
 /// It uses the apparent source direction together with LAST, TDB, the
 /// observatory radius, and geodetic latitude. Matching that formulation keeps
 /// TOPO↔LSRK conversions in the sub-Hz regime required by spectral regridding.
-pub(super) fn geo_topo_beta(frame: &MeasFrame) -> Result<f64, MeasureError> {
+pub(super) fn geo_topo_beta(
+    frame: &MeasFrame,
+    setjy_default_observer: bool,
+) -> Result<f64, MeasureError> {
     let epoch = frame.epoch().ok_or(MeasureError::MissingFrameData {
         what: "epoch (for Earth rotation angle)",
     })?;
@@ -598,13 +601,16 @@ pub(super) fn geo_topo_beta(frame: &MeasFrame) -> Result<f64, MeasureError> {
         .fract()
         * std::f64::consts::TAU;
     let tdb_mjd = epoch.convert_to(EpochRef::TDB, frame)?.value().as_mjd();
-    let lat = pos.geocentric_latitude_rad();
-    let radius = {
+    let scale = if setjy_default_observer {
+        // #3000: MVPosition::readjust(0) substitutes this dimensionless
+        // speed in CASA's default setjy spectrum. It is not a site radius.
+        1e-6
+    } else {
         let xyz = pos.as_itrf();
-        (xyz[0] * xyz[0] + xyz[1] * xyz[1] + xyz[2] * xyz[2]).sqrt()
+        let radius = (xyz[0] * xyz[0] + xyz[1] * xyz[1] + xyz[2] * xyz[2]).sqrt();
+        diurnal_aberration_factor(radius, tdb_mjd) * pos.geocentric_latitude_rad().cos()
     };
     let app_dir = get_direction_app(frame)?;
-    let scale = diurnal_aberration_factor(radius, tdb_mjd) * lat.cos();
     let diurnal_dir = [-last.sin(), last.cos(), 0.0];
     let diurnal_beta = diurnal_dir.map(|component| component * scale);
     Ok(sofars::vm::pdp(&diurnal_beta, &app_dir))
@@ -810,11 +816,11 @@ fn apply_freq_hop(
 
         // GEO ↔ TOPO: diurnal rotation velocity
         (GEO, TOPO) => {
-            let beta = geo_topo_beta(frame)?;
+            let beta = geo_topo_beta(frame, frame.setjy_default_observer)?;
             Ok(doppler_shift(hz, beta))
         }
         (TOPO, GEO) => {
-            let beta = geo_topo_beta(frame)?;
+            let beta = geo_topo_beta(frame, frame.setjy_default_observer)?;
             Ok(doppler_shift(hz, -beta))
         }
 
@@ -881,6 +887,58 @@ mod tests {
         assert!(converter.convert_hz(1.4e9, &frame).is_err());
         let mut identity = MFrequencyConverter::new(undefined, undefined);
         assert_eq!(identity.convert_hz(1.4e9, &frame).unwrap().hz(), 1.4e9);
+    }
+
+    #[test]
+    fn setjy_default_applies_only_to_frequency_until_a_position_is_supplied() {
+        use crate::measures::position::MPosition;
+        use crate::measures::radial_velocity::{MRadialVelocity, RadialVelocityRef};
+
+        // casacore 3.7.1 MCFrequency, default MPosition and a fixed APP direction.
+        let default = MeasFrame::new()
+            .with_measures(test_measures())
+            .with_epoch(MEpoch::from_mjd_seconds(
+                5_084_555_502.498_342_5,
+                EpochRef::UTC,
+            ))
+            .with_dut1(-0.177_132_293_810_649_1)
+            .with_direction(MDirection::from_angles(
+                0.,
+                -std::f64::consts::FRAC_PI_6,
+                DirectionRef::APP,
+            ))
+            .with_setjy_default_observer();
+        let origin = default
+            .clone()
+            .with_position(MPosition::new_itrf(0., 0., 0.));
+        assert_eq!(default.position().unwrap().as_itrf(), [0.; 3]);
+        for (source, target, expected) in [
+            (
+                FrequencyRef::TOPO,
+                FrequencyRef::GEO,
+                1_400_001_152.665_111_8,
+            ),
+            (
+                FrequencyRef::GEO,
+                FrequencyRef::TOPO,
+                1_399_998_847.335_837_4,
+            ),
+        ] {
+            let input = MFrequency::new(1.4e9, source);
+            let converted = input.convert_to(target, &default).unwrap().hz();
+            assert!((converted - expected).abs() < 1e-6, "{converted} Hz");
+            assert_eq!(input.convert_to(target, &origin).unwrap().hz(), input.hz());
+        }
+        for (source, target) in [
+            (RadialVelocityRef::TOPO, RadialVelocityRef::GEO),
+            (RadialVelocityRef::GEO, RadialVelocityRef::TOPO),
+        ] {
+            let velocity = MRadialVelocity::new(1000., source);
+            for frame in [&default, &origin] {
+                let converted = velocity.convert_to(target, frame).unwrap().ms();
+                assert!((converted - velocity.ms()).abs() < 1e-7, "{converted} m/s");
+            }
+        }
     }
 
     #[test]
