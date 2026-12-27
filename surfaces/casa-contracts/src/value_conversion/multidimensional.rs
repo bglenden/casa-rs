@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! CASA's incremental type promotion while traversing nested Python lists.
 
+use casa_core::{ArrayD, ArrayValue, Complex64};
+
 use crate::{CasaFloat, ParameterValue};
 
-use super::{array_parameter_element, casa_array_string};
+use super::{array_parameter_element, casa_array_string, casa_variant_integer, collect_elements};
 
 struct Accumulator {
     rank: u8,
@@ -35,14 +37,14 @@ impl Accumulator {
         let Some(value) = array_parameter_element(value) else {
             return Ok(());
         };
-        let rank = scalar_rank(&value)?;
+        let rank = scalar_rank(value)?;
         if rank > self.rank {
             for old in &mut self.values {
                 *old = promote(old, rank)?;
             }
             self.rank = rank;
         }
-        self.values[index] = promote(&value, self.rank)?;
+        self.values[index] = promote(value, self.rank)?;
         Ok(())
     }
 
@@ -118,40 +120,60 @@ fn promote(value: &ParameterValue, rank: u8) -> Result<ParameterValue, &'static 
     })
 }
 
+/// Every slot, including defaults for ignored elements, has already been
+/// promoted to the accumulator's final rank. Narrow integers only now.
+fn into_array(rank: u8, values: impl ExactSizeIterator<Item = ParameterValue>) -> ArrayValue {
+    macro_rules! extract {
+        ($variant:ident) => {
+            values.map(|value| match value {
+                ParameterValue::$variant(value) => value,
+                _ => unreachable!("all slots have the promoted type"),
+            })
+        };
+    }
+    match rank {
+        0 => ArrayValue::from_bool_vec(collect_elements(extract!(Bool))),
+        1 => ArrayValue::from_i32_vec(collect_elements(
+            extract!(Integer).map(casa_variant_integer),
+        )),
+        2 => ArrayValue::from_f64_vec(collect_elements(extract!(Float))),
+        3 => ArrayValue::from_complex64_vec(collect_elements(
+            extract!(Complex).map(|[real, imag]| Complex64::new(real.0, imag.0)),
+        )),
+        _ => ArrayValue::from_string_vec(collect_elements(extract!(String))),
+    }
+}
+
 /// Traverse in Python order and return the promoted values in row-major order.
 pub(super) fn convert(
     values: &[ParameterValue],
     shape: &[usize],
-) -> Result<Vec<ParameterValue>, &'static str> {
+) -> Result<ArrayValue, &'static str> {
+    let total = shape
+        .iter()
+        .try_fold(1usize, |n, &size| n.checked_mul(size))
+        .ok_or("array shape is too large (#977)")?;
     let mut accumulator = Accumulator::new();
+    // Reserve storage only. Growing the initialized prefix during traversal
+    // determines the promoted defaults in ignored NumPy positions.
+    accumulator
+        .values
+        .try_reserve_exact(total)
+        .map_err(|_| "array shape is too large (#977)")?;
     accumulator.visit(values, 1, 0)?;
-    let mut strides = Vec::with_capacity(shape.len());
-    let mut total = 1usize;
-    for &size in shape {
-        strides.push(total);
-        total = total
-            .checked_mul(size)
-            .ok_or("array shape is too large (#977)")?;
-    }
-    if accumulator.values.len() != total {
-        return Err("invalid array shape (#977)");
-    }
-    let mut result = Vec::with_capacity(total);
-    for linear in 0..total {
-        let mut remaining = linear;
-        let mut fortran_index = 0usize;
-        for axis in (0..shape.len()).rev() {
-            let position = remaining % shape[axis];
-            remaining /= shape[axis];
-            fortran_index += position * strides[axis];
-        }
-        result.push(accumulator.values[fortran_index].clone());
-    }
-    Ok(result)
+    // The accumulator places values first axis fastest. Reversing the shape
+    // and axes lets ndarray move them out in logical order, including strings.
+    let reversed = shape.iter().rev().copied().collect::<Vec<_>>();
+    let columns = ArrayD::from_shape_vec(reversed, accumulator.values)
+        .map_err(|_| "invalid array shape (#977)")?;
+    Ok(into_array(
+        accumulator.rank,
+        columns.reversed_axes().into_iter(),
+    ))
 }
 
 /// Flat Python lists append supported elements while promoting the prior values.
-pub(super) fn flat(values: &[ParameterValue]) -> Result<Vec<ParameterValue>, &'static str> {
+pub(super) fn flat(values: &[ParameterValue]) -> Result<ArrayValue, &'static str> {
     let mut accumulator = Accumulator::new();
     for value in values {
         let Some(value) = array_parameter_element(value) else {
@@ -159,7 +181,7 @@ pub(super) fn flat(values: &[ParameterValue]) -> Result<Vec<ParameterValue>, &'s
         };
         let index = accumulator.values.len();
         accumulator.resize(index + 1);
-        accumulator.place(index, &value)?;
+        accumulator.place(index, value)?;
     }
-    Ok(accumulator.values)
+    Ok(into_array(accumulator.rank, accumulator.values.into_iter()))
 }

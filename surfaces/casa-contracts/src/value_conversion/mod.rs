@@ -140,9 +140,9 @@ pub fn parameter_value_to_casacore(value: &ParameterValue) -> Result<Value, &'st
                 // their two-dimensional shape.
                 match array {
                     ArrayValue::String(values) if depth > 0 && values.ndim() > 1 => {
-                        Value::Array(ArrayValue::from_string_vec(
-                            values.view().reversed_axes().iter().cloned().collect(),
-                        ))
+                        Value::Array(ArrayValue::from_string_vec(collect_elements(
+                            values.reversed_axes().into_iter(),
+                        )))
                     }
                     array => Value::Array(array),
                 }
@@ -296,7 +296,15 @@ pub fn casacore_value_to_casa(value: &Value) -> Result<CasaValue, &'static str> 
     convert(value, 0)
 }
 
-fn array_parameter_element(value: &ParameterValue) -> Option<ParameterValue> {
+// Size the output for its element type. An in-place collect can retain the
+// much larger ParameterValue allocation, even after conversion to f64.
+fn collect_elements<T>(values: impl ExactSizeIterator<Item = T>) -> Vec<T> {
+    let mut output = Vec::with_capacity(values.len());
+    output.extend(values);
+    output
+}
+
+fn array_parameter_element(value: &ParameterValue) -> Option<&ParameterValue> {
     match value {
         ParameterValue::ScalarArray(_) => None,
         ParameterValue::NumpyScalar { dtype, value } => match dtype {
@@ -305,10 +313,10 @@ fn array_parameter_element(value: &ParameterValue) -> Option<ParameterValue> {
             | NumpyScalarType::Int32
             | NumpyScalarType::Int64
             | NumpyScalarType::Float32
-            | NumpyScalarType::Complex128 => Some(value.as_ref().clone()),
+            | NumpyScalarType::Complex128 => Some(value.as_ref()),
             _ => None,
         },
-        value => Some(value.clone()),
+        value => Some(value),
     }
 }
 
@@ -334,25 +342,28 @@ fn casa_array_string(value: &ParameterValue) -> String {
     }
 }
 
-/// Convert a rectangular parameter array into a casacore array, using CASA's numeric
-/// promotion from booleans to 32-bit integers to doubles and complex values. Empty arrays have
-/// boolean element type, as in CASA's Python variant conversion.
+/// Convert a rectangular parameter array, preserving its logical axis order.
+///
+/// CASA promotes values incrementally in Python list order, from booleans
+/// through integers, doubles, complex numbers and strings. Integer arrays
+/// narrow to 32 bits after promotion. An empty list yields a boolean vector.
+/// Ignored NumPy elements are omitted from flat lists but keep their positions
+/// in nested arrays.
 ///
 /// # Errors
 ///
-/// Returns an error for empty nested dimensions, ragged or deeply nested
-/// arrays (#977).
+/// Returns an error for empty nested dimensions, ragged arrays, more than
+/// 32 dimensions or unsupported elements (#977).
 pub fn parameter_array_to_casa(values: &[ParameterValue]) -> Result<ArrayValue, &'static str> {
     if values
         .iter()
         .any(|value| matches!(value, ParameterValue::Array(_)))
     {
-        fn flatten(
+        fn check_shape(
             values: &[ParameterValue],
             depth: usize,
             shape: &mut Vec<usize>,
             leaf_depth: &mut Option<usize>,
-            out: &mut Vec<ParameterValue>,
         ) -> Result<(), &'static str> {
             if depth >= 32 {
                 return Err("array nesting is too deep (#977)");
@@ -370,25 +381,21 @@ pub fn parameter_array_to_casa(values: &[ParameterValue]) -> Result<ArrayValue, 
             for value in values {
                 match value {
                     ParameterValue::Array(nested) => {
-                        flatten(nested, depth + 1, shape, leaf_depth, out)?
+                        check_shape(nested, depth + 1, shape, leaf_depth)?
                     }
-                    value => {
+                    _ => {
                         if leaf_depth.is_some_and(|expected| expected != depth + 1) {
                             return Err("ragged arrays are unsupported (#977)");
                         }
                         *leaf_depth = Some(depth + 1);
-                        out.push(value.clone());
                     }
                 }
             }
             Ok(())
         }
-        let mut flat = Vec::new();
         let mut shape = Vec::new();
-        flatten(values, 0, &mut shape, &mut None, &mut flat)?;
-        let normalized = multidimensional::convert(values, &shape)?;
-        let converted = parameter_array_to_casa(&normalized)?;
-        return match converted {
+        check_shape(values, 0, &mut shape, &mut None)?;
+        return match multidimensional::convert(values, &shape)? {
             ArrayValue::Bool(v) => Ok(ArrayValue::Bool(
                 v.into_shape_with_order(shape).expect("rectangular array"),
             )),
@@ -407,74 +414,7 @@ pub fn parameter_array_to_casa(values: &[ParameterValue]) -> Result<ArrayValue, 
             _ => unreachable!("parameter arrays use supported primitive types"),
         };
     }
-    let normalized = multidimensional::flat(values)?;
-    let values = normalized.as_slice();
-    let mut rank = 0u8;
-    for value in values {
-        rank = rank.max(match value {
-            ParameterValue::Bool(_) => 0,
-            ParameterValue::Integer(_) => 1,
-            ParameterValue::Float(_) => 2,
-            ParameterValue::Complex(_) => 3,
-            ParameterValue::String(value) if !value.contains('\0') => 4,
-            _ => return Err("array element is not supported (#977)"),
-        });
-    }
-    match rank {
-        0 => Ok(ArrayValue::from_bool_vec(
-            values
-                .iter()
-                .map(|value| match value {
-                    ParameterValue::Bool(value) => *value,
-                    _ => unreachable!(),
-                })
-                .collect(),
-        )),
-        1 => Ok(ArrayValue::from_i32_vec(
-            values
-                .iter()
-                .map(|value| match value {
-                    ParameterValue::Bool(value) => i32::from(*value),
-                    ParameterValue::Integer(value) => casa_variant_integer(*value),
-                    _ => unreachable!(),
-                })
-                .collect(),
-        )),
-        2 => Ok(ArrayValue::from_f64_vec(
-            values
-                .iter()
-                .map(|value| match value {
-                    ParameterValue::Bool(value) => f64::from(u8::from(*value)),
-                    ParameterValue::Integer(value) => *value as f64,
-                    ParameterValue::Float(value) => *value,
-                    _ => unreachable!(),
-                })
-                .collect(),
-        )),
-        3 => Ok(ArrayValue::from_complex64_vec(
-            values
-                .iter()
-                .map(|value| match value {
-                    ParameterValue::Bool(value) => {
-                        casa_core::Complex64::new(f64::from(u8::from(*value)), 0.0)
-                    }
-                    ParameterValue::Integer(value) => casa_core::Complex64::new(*value as f64, 0.0),
-                    ParameterValue::Float(value) => casa_core::Complex64::new(*value, 0.0),
-                    ParameterValue::Complex([real, imag]) => {
-                        casa_core::Complex64::new(real.0, imag.0)
-                    }
-                    _ => unreachable!(),
-                })
-                .collect(),
-        )),
-        _ => {
-            // casatools converts scalar elements to strings when any element
-            // is a string, using C++'s lower-case booleans and fixed six
-            // decimal places for doubles.
-            let strings = values.iter().map(casa_array_string).collect();
-            Ok(ArrayValue::from_string_vec(strings))
-        }
-    }
+    multidimensional::flat(values)
 }
 
 #[cfg(test)]
@@ -543,6 +483,29 @@ mod tests {
         assert!(
             parameter_array_to_casa(&[Array(vec![Integer(1), Array(vec![Integer(2)])])]).is_err()
         );
+    }
+
+    #[test]
+    fn nested_promotion_preserves_ignored_slots_and_logical_indices() {
+        use ParameterValue::{Array, Bool, Float, NumpyScalar, String as Text};
+
+        // CASA 6.7.6-14, ignored_matrix_expected.json, float_bool_string.
+        let skipped = NumpyScalar {
+            dtype: NumpyScalarType::Bool,
+            value: Box::new(Bool(true)),
+        };
+        let matrix = [
+            Array(vec![skipped, Float(1.25)]),
+            Array(vec![Bool(true), Text("a".into())]),
+        ];
+        let ArrayValue::String(values) = parameter_array_to_casa(&matrix).unwrap() else {
+            panic!("expected a string matrix");
+        };
+        assert_eq!(values.shape(), &[2, 2]);
+        assert_eq!(values[[0, 0]], "0.000000");
+        assert_eq!(values[[0, 1]], "1.250000");
+        assert_eq!(values[[1, 0]], "1.000000");
+        assert_eq!(values[[1, 1]], "a");
     }
 
     #[test]
