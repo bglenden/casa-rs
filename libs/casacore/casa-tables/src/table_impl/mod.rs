@@ -899,9 +899,14 @@ impl TableImpl {
         }
         self.note_change();
         let loaded = self.ensure_loaded_mut()?;
-        // Avoid scanning a gap for a pair. A complete suffix, including a
-        // full clear, can also be dropped in reverse without shifting any rows.
-        if indices.len() <= 2 || indices.len() == loaded.rows.len() - first {
+        // Strictly increasing indices filling the suffix only remove tail rows.
+        if indices.len() == loaded.rows.len() - first {
+            for _ in indices {
+                loaded.undefined_cells.pop();
+                loaded.rows.pop();
+            }
+        } else if indices.len() <= 2 {
+            // Avoid scanning the gap between two removals.
             for &index in indices.iter().rev() {
                 loaded.undefined_cells.remove(index);
                 loaded.rows.remove(index);
