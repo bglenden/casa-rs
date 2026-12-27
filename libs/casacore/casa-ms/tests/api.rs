@@ -8,6 +8,7 @@ mod ms_library_coverage;
 #[cfg(feature = "msv4")]
 mod observation_io;
 mod pointing_subtable_regression;
+mod scan_selection;
 #[cfg(feature = "slow-tests")]
 mod scratch_columns_casa;
 mod source_subtable_regression;

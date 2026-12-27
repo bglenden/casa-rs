@@ -19,7 +19,8 @@ use crate::{MeasurementSet, MsError, MsResult};
 pub struct MsSelectionIndices {
     /// FIELD IDs, in the FIELD selector's canonical order.
     pub field: Vec<i32>,
-    /// SCAN_NUMBERs, in their requested order, with repeats.
+    /// SCAN_NUMBERs from ranges and comparisons, then individual IDs.
+    /// Both groups preserve request order and repeats.
     pub scan: Vec<i32>,
     /// The requested identifiers present in OBSERVATION.
     pub observation: Vec<i32>,
@@ -299,11 +300,15 @@ fn nonempty(text: Option<&str>) -> Option<&str> {
 const CASA_MAX_SCAN: i64 = 1000;
 
 fn scan_indices(text: &str, max_ids: usize) -> MsResult<Vec<i32>> {
+    // MSScanParse::accumulateIDs appends ranges immediately, but the grammar
+    // appends individual IDs together at the end of the statement.
     let mut values = Vec::new();
+    let mut singles = Vec::new();
+    let mut remaining = max_ids;
     for item in text.split(',').map(trim_row_id_space) {
         let (first, last) = selector_interval(item, "scan")?;
         let first = first.max(0);
-        let last = if last == i64::from(i32::MAX) && item.starts_with('>') {
+        let last = if item.starts_with('>') && !item.contains('&') {
             CASA_MAX_SCAN + i64::from(!item.starts_with(">="))
         } else {
             last
@@ -313,13 +318,19 @@ fn scan_indices(text: &str, max_ids: usize) -> MsResult<Vec<i32>> {
         }
         let count = usize::try_from(last - first + 1)
             .map_err(|_| MsError::InvalidInput("scan index list is too large".into()))?;
-        if count > max_ids.saturating_sub(values.len()) {
-            return Err(MsError::InvalidInput(
-                "scan index list exceeds the selection memory budget".into(),
-            ));
+        remaining = remaining.checked_sub(count).ok_or_else(|| {
+            MsError::InvalidInput("scan index list exceeds the selection memory budget".into())
+        })?;
+        if first == last && !item.starts_with(['<', '>']) {
+            singles.push(first as i32);
+        } else {
+            values.extend((first..=last).map(|value| value as i32));
         }
-        values.extend((first..=last).map(|value| value as i32));
     }
+    if values.is_empty() {
+        return Ok(singles);
+    }
+    values.extend(singles);
     Ok(values)
 }
 
