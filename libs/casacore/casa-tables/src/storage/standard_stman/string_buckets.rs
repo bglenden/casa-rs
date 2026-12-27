@@ -209,6 +209,55 @@ mod tests {
         assert_eq!(written, expected);
     }
 
+    #[test]
+    fn selected_strings_cross_data_and_payload_buckets_after_reopen() {
+        use crate::{ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema};
+        use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+
+        // The first 12-byte slot in the second data bucket points to a
+        // string whose first multibyte character straddles a payload link.
+        let bucket_size = super::super::DEFAULT_SSM_BUCKET_SIZE as usize;
+        let split = bucket_size / 12;
+        let prefix = "a".repeat(bucket_size - HEADER_BYTES - 1);
+        let long = format!("{prefix}λ{}", "b".repeat(bucket_size));
+        let mut names = vec![""; split + 3];
+        names[split - 1] = "123456é"; // eight bytes inline
+        names[split] = &long;
+        names[split + 1] = "1234567é"; // nine bytes after the long payload
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("names");
+        let schema =
+            TableSchema::new(vec![ColumnSchema::scalar("NAME", PrimitiveType::String)]).unwrap();
+        let mut table = Table::with_schema(schema);
+        for &name in &names {
+            table
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "NAME",
+                    Value::Scalar(ScalarValue::String(name.to_owned())),
+                )]))
+                .unwrap();
+        }
+        table
+            .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+
+        let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        let rows = [split + 1, split, split - 1, split + 2, split];
+        let values = reopened
+            .column_accessor("NAME")
+            .unwrap()
+            .scalar_cells_owned_for_rows(&rows)
+            .unwrap();
+        assert_eq!(values.len(), rows.len());
+        for (row, value) in rows.into_iter().zip(values) {
+            assert!(
+                matches!(value, Some(ScalarValue::String(s)) if s == names[row]),
+                "row {row}"
+            );
+        }
+    }
+
     /// A bucket header's four canonical ints.
     fn header(bucket: &[u8]) -> [i32; 4] {
         [0, 4, 8, 12].map(|at| i32::from_be_bytes(bucket[at..at + 4].try_into().unwrap()))
