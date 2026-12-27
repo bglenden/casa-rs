@@ -24,3 +24,12 @@ def test_relational_matches_casa() -> None:
             assert method(*args) is case["result"], case
     assert qa.eq() is True
     assert qa.lt() is False
+
+
+def test_comparison_rounds_in_the_left_unit() -> None:
+    qa = quanta()
+    # CASA scales the right operand. In Jy, 9 * 0.001 rounds one ULP above
+    # 0.009. In mJy, 0.009 * 1000 rounds to exactly 9.
+    assert qa.eq("0.009Jy", "9mJy") is False
+    assert qa.lt("0.009Jy", "9mJy") is True
+    assert qa.eq("9mJy", "0.009Jy") is True
