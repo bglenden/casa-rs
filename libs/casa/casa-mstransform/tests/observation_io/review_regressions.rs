@@ -557,3 +557,98 @@ fn averaged_bins_respect_uvw_scan_and_missing_integrations() {
         }
     }
 }
+
+#[test]
+fn averaged_grid_spans_integrations_not_the_requested_bin_width() {
+    use super::trial::acquisitions;
+    use casa_observation::PartitionId;
+
+    let root = tempfile::tempdir().unwrap();
+    let input = fixture(root.path(), "ms_trial.ms");
+    // Twelve ten-second integrations on ten baselines, with a 40 s gap
+    // between the two scans. CASA 6.7.6 includes the gap in INTERVAL
+    // when spanning scans, but never counts it as exposure.
+    let start = 4_895_231_290.;
+    let mut ms = MeasurementSet::open(&input).unwrap();
+    let main = ms.main_table_mut();
+    main.fill_column_range(
+        "FLAG",
+        RowRange::new(0, 120),
+        Value::Array(ArrayValue::Bool(
+            ndarray::Array::from_elem((4, 8), false).into_dyn(),
+        )),
+    )
+    .unwrap();
+    main.fill_column_range(
+        "FLAG_ROW",
+        RowRange::new(0, 120),
+        Value::Scalar(ScalarValue::Bool(false)),
+    )
+    .unwrap();
+    for i in 0..12 {
+        let time = start + (10 * i) as f64 + if i >= 6 { 40. } else { 0. };
+        for (column, value) in [
+            ("TIME", ScalarValue::Float64(time)),
+            ("TIME_CENTROID", ScalarValue::Float64(time)),
+            (
+                "SCAN_NUMBER",
+                ScalarValue::Int32(if i >= 6 { 2 } else { 1 }),
+            ),
+        ] {
+            main.fill_column_range(
+                column,
+                RowRange::new(i * 10, i * 10 + 10),
+                Value::Scalar(value),
+            )
+            .unwrap();
+        }
+    }
+    ms.save().unwrap();
+
+    for (name, width, span_scans, interval, exposure, times) in [
+        ("all", f64::MAX, true, 160., 120., &[75.][..]),
+        ("scans", f64::MAX, false, 60., 60., &[25., 125.]),
+        ("rounded", 25., false, 30., 30., &[10., 40., 110., 140.]),
+        ("full", 60., false, 60., 60., &[25., 125.]),
+        ("partial", 90., false, 60., 60., &[25., 125.]),
+        ("edges", f64::MAX, true, 150., 100., &[70.]),
+    ] {
+        if name == "edges" {
+            for row in [0, 110] {
+                ms.main_table_mut()
+                    .fill_column_range(
+                        "FLAG",
+                        RowRange::new(row, row + 10),
+                        Value::Array(ArrayValue::Bool(
+                            ndarray::Array::from_elem((4, 8), true).into_dyn(),
+                        )),
+                    )
+                    .unwrap();
+            }
+            ms.save().unwrap();
+        }
+        let output = root.path().join(format!("{name}.ps.zarr"));
+        let opts = MsTransformTaskOptions {
+            output_format: TransformOutputFormat::Msv4,
+            time_averaging: Some(TimeAverageOptions {
+                interval_seconds: width,
+                span_scans,
+                span_states: false,
+                span_fields: false,
+                max_uvw_distance: 0.,
+            }),
+            ..Default::default()
+        };
+        mstransform_task(&base_transform_request(&input, &output), &opts).unwrap();
+        let samples = acquisitions(&output, PartitionId(0), "base");
+        assert_eq!(samples.len(), times.len() * 10, "{name}");
+        for ((time, _, _), sample) in samples {
+            assert!(times.contains(&(f64::from_bits(time) - start)), "{name}");
+            assert_eq!(
+                (sample.interval, sample.exposure),
+                (interval, exposure),
+                "{name}"
+            );
+        }
+    }
+}

@@ -964,7 +964,6 @@ struct ActiveBinMeta {
     first_in_t: usize,
     last_in_t: usize,
     bin_start_time_s: f64,
-    first_time_s: f64,
     last_time_s: f64,
     first_field: FieldId,
     first_scan: ScanId,
@@ -1063,7 +1062,6 @@ fn scan_averaged_grid(
                             first_in_t: in_t,
                             last_in_t: in_t,
                             bin_start_time_s: time_s,
-                            first_time_s: time_s,
                             last_time_s: time_s,
                             first_field: field,
                             first_scan: scan,
@@ -1073,10 +1071,9 @@ fn scan_averaged_grid(
                     } else if let Some(prev) = &mut active[bl_out] {
                         prev.last_in_t = in_t;
                         if !row_all_flagged || !prev.has_unflagged {
-                            if !prev.has_unflagged && !row_all_flagged {
-                                prev.first_time_s = time_s;
-                                prev.has_unflagged = true;
-                            }
+                            // As in AveragingTvi2, keep the first selected
+                            // time even if a later row resets the weighted sums.
+                            prev.has_unflagged |= !row_all_flagged;
                             prev.last_time_s = time_s;
                         }
                     }
@@ -1091,8 +1088,8 @@ fn scan_averaged_grid(
     }
 
     finished.sort_by(|a, b| {
-        let ta_mid = 0.5 * (a.first_time_s + a.last_time_s);
-        let tb_mid = 0.5 * (b.first_time_s + b.last_time_s);
+        let ta_mid = 0.5 * (a.bin_start_time_s + a.last_time_s);
+        let tb_mid = 0.5 * (b.bin_start_time_s + b.last_time_s);
         ta_mid
             .total_cmp(&tb_mid)
             .then_with(|| a.first_field.cmp(&b.first_field))
@@ -1105,38 +1102,46 @@ fn scan_averaged_grid(
     let mut out_scans = Vec::new();
     let mut expected_baselines = Vec::new();
     let mut bin_map = BTreeMap::new();
-    let mut key_to_slot: BTreeMap<(u64, FieldId, ScanId), usize> = BTreeMap::new();
+    // The requested width (even f64::MAX for "all") decides bin
+    // membership. INTERVAL spans the endpoint integrations including gaps.
+    let span = |bin: &ActiveBinMeta| bin.last_time_s - bin.bin_start_time_s + in_grid.interval_s;
+    let mut interval_out = finished.first().map_or(in_grid.interval_s, span);
+    let mut uniform = true;
+    let mut previous_key = None;
     for meta in finished {
-        let mid_s = 0.5 * (meta.first_time_s + meta.last_time_s);
+        uniform &= span(&meta) == interval_out;
+        let mid_s = 0.5 * (meta.bin_start_time_s + meta.last_time_s);
         let key = (mid_s.to_bits(), meta.first_field, meta.first_scan);
-        let slot = match key_to_slot.get(&key).copied() {
-            Some(existing) => existing,
-            None => {
-                if let Some(&prev_t) = out_times.last()
-                    && mid_s <= prev_t
-                {
-                    return Err(MsTransformError::Spectrum(format!(
-                        "time averaging produced non-ascending timestamps ({mid_s} <= {prev_t}) across field or scan boundaries"
-                    )));
-                }
-                let idx = out_times.len();
-                out_times.push(mid_s);
-                out_fields.push(meta.first_field);
-                out_scans.push(meta.first_scan);
-                expected_baselines.push(0);
-                key_to_slot.insert(key, idx);
-                idx
+        // The sort above makes all baselines of one slot adjacent.
+        if previous_key != Some(key) {
+            if let Some(&prev_t) = out_times.last()
+                && mid_s <= prev_t
+            {
+                return Err(MsTransformError::Spectrum(format!(
+                    "time averaging produced non-ascending timestamps ({mid_s} <= {prev_t}) across field or scan boundaries"
+                )));
             }
-        };
+            out_times.push(mid_s);
+            out_fields.push(meta.first_field);
+            out_scans.push(meta.first_scan);
+            expected_baselines.push(0);
+            previous_key = Some(key);
+        }
+        let slot = out_times.len() - 1;
         expected_baselines[slot] += 1;
         bin_map.insert((meta.bl_out, meta.first_in_t), (slot, meta.last_in_t));
     }
 
-    let interval_out = if ta.interval_seconds > 0.0 {
-        ta.interval_seconds.max(in_grid.interval_s)
-    } else {
-        in_grid.interval_s
-    };
+    if !uniform {
+        // The MSv4 staging grid also backs MSv2 export. Preserve the
+        // existing width for mixed spans until it can carry row intervals.
+        interval_out = ta.interval_seconds.max(in_grid.interval_s);
+        tracing::warn!(
+            ?pid,
+            interval_out,
+            "Unequal time bins share one MSv4 INTERVAL. INTERVAL and derived TIME_RANGE may be incorrect"
+        );
+    }
     let grid = TimeBaselineGrid {
         time_scale: in_grid.time_scale,
         time_origin: in_grid.time_origin,
