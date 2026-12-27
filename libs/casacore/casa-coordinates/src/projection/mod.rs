@@ -444,14 +444,9 @@ fn planeward_latitude(midpoint: f64, offset: f64) -> f64 {
 ///   x = R * sin(phi) = cos(theta) * sin(phi)
 ///   y = -R * cos(phi) = -cos(theta) * cos(phi)
 ///
-/// At (phi=0, theta=pi/2), (x,y) = (0,0).
-///
 /// Generalised SIN adds shift parameters (xi, eta).
 fn project_sin(phi: f64, theta: f64, params: &[f64]) -> Result<(f64, f64), CoordinateError> {
-    let cos_theta = theta.cos();
-    let sin_phi = phi.sin();
-    let cos_phi = phi.cos();
-
+    let (sin_phi, cos_phi) = phi.sin_cos();
     let xi = params.first().copied().unwrap_or(0.0);
     let eta = params.get(1).copied().unwrap_or(0.0);
 
@@ -467,9 +462,16 @@ fn project_sin(phi: f64, theta: f64, params: &[f64]) -> Result<(f64, f64), Coord
         ));
     }
 
-    let sin_theta = theta.sin();
-    let x = cos_theta * sin_phi + xi * (1.0 - sin_theta);
-    let y = -cos_theta * cos_phi + eta * (1.0 - sin_theta);
+    // WCSLIB's sins2x gives the native pole zero radius. The residual
+    // in cos(π/2) can move a reference point off a microarcsecond pixel.
+    let (sin_theta, cos_theta) = if theta == FRAC_PI_2 {
+        (1.0, 0.0)
+    } else {
+        theta.sin_cos()
+    };
+    let shift = 1.0 - sin_theta;
+    let x = cos_theta * sin_phi + xi * shift;
+    let y = -cos_theta * cos_phi + eta * shift;
     Ok((x, y))
 }
 
@@ -1421,11 +1423,14 @@ mod tests {
 
     #[test]
     fn sin_at_pole() {
-        let proj = Projection::new(ProjectionType::SIN);
-        let (x, y) = proj.project(0.0, FRAC_PI_2).unwrap();
-        // At the native pole (phi=0, theta=pi/2): x=0, y=0
-        assert!(x.abs() < TOL);
-        assert!(y.abs() < TOL);
+        for proj in [
+            Projection::new(ProjectionType::SIN),
+            Projection::with_parameters(ProjectionType::SIN, vec![0.25, -0.15]),
+        ] {
+            assert_eq!(proj.project(0.7, FRAC_PI_2).unwrap(), (0.0, 0.0));
+            let (x, y) = proj.project(0.7, FRAC_PI_2.next_down()).unwrap();
+            assert!(x > 0.0 && y < 0.0);
+        }
     }
 
     #[test]
