@@ -347,13 +347,22 @@ pub(crate) fn serialize_table_dat(contents: &TableDatContents) -> Result<Box<[u8
     Ok(cursor.into_inner().into_boxed_slice())
 }
 
+// BaseTable and ColumnSet use the signed Int limit for their unsigned v2 count.
+fn version_2_row_count(rows: u64) -> Option<u32> {
+    i32::try_from(rows).ok().map(i32::cast_unsigned)
+}
+
 fn write_table_dat_contents(
     io: &mut AipsIo,
     contents: &TableDatContents,
 ) -> Result<(), StorageError> {
-    // Write Table version 2 (nrrow as u32)
-    io.putstart("Table", 2)?;
-    io.put_u32(contents.nrrow as u32)?;
+    if let Some(rows) = version_2_row_count(contents.nrrow) {
+        io.putstart("Table", 2)?;
+        io.put_u32(rows)?;
+    } else {
+        io.putstart("Table", 3)?;
+        io.put_u64(contents.nrrow)?;
+    }
     io.put_u32(if contents.big_endian { 0 } else { 1 })?;
     io.put_string("PlainTable")?;
 

@@ -231,14 +231,20 @@ pub(super) fn write_column_set(
 ) -> Result<(), StorageError> {
     let cs = &contents.column_set;
 
-    if let Some(storage) = cs.storage {
+    if let (None, Some(rows)) = (cs.storage, version_2_row_count(cs.nrrow)) {
+        io.put_i32(-2)?;
+        io.put_u32(rows)?;
+    } else {
+        // Growth published in table.lock can promote a v2 ColumnSet. Casacore
+        // opens it with StorageOption(SepFile), whose default block size is -2.
+        let storage = cs.storage.unwrap_or(ColumnSetStorage {
+            kind: ColumnSetStorage::SEPARATE,
+            block_size: -2,
+        });
         io.put_i32(-3)?;
         io.put_u64(cs.nrrow)?;
         io.put_i32(storage.kind)?;
         io.put_i32(storage.block_size)?;
-    } else {
-        io.put_i32(-2)?;
-        io.put_u32(cs.nrrow as u32)?;
     }
     io.put_u32(cs.seq_count)?;
 
