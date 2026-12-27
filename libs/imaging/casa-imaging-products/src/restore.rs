@@ -109,6 +109,24 @@ struct BeamSpectrum {
 }
 
 impl RestorationFft {
+    // Odd-axis scale convolutions and Taylor Hessians have different
+    // origins in CASA (#654, #2960). Check support only when a transform
+    // is needed, so an empty model can still pass its residual through.
+    pub(crate) fn cached(
+        slot: &mut Option<Self>,
+        shape: [usize; 2],
+        odd_supported: impl FnOnce() -> bool,
+        create: impl FnOnce() -> Self,
+    ) -> Result<&mut Self, ProductsError> {
+        match slot {
+            Some(fft) => Ok(fft),
+            None if (shape[0] | shape[1]) % 2 != 0 && !odd_supported() => {
+                Err(ProductsError::UnsupportedProblem)
+            }
+            None => Ok(slot.insert(create())),
+        }
+    }
+
     pub(crate) fn new(
         shape: [usize; 2],
         reference_pixel: [f64; 2],
@@ -333,21 +351,22 @@ fn finish_rescaled(
     }
 }
 
-pub(crate) fn rescale_residual_to_beam_with_fft(
+pub(crate) fn rescale_residual_to_beam_with_fft<'a>(
     residual: &[f32],
     shape: [usize; 2],
     cell_size_rad: [f64; 2],
     fitted: RestoringBeam,
     selected: RestoringBeam,
-    fft: &mut RestorationFft,
+    get_fft: impl FnOnce() -> Result<&'a mut RestorationFft, ProductsError>,
 ) -> Result<ResidualBeamScaling, ProductsError> {
-    assert_eq!(fft.shape, shape);
     match plan_residual_beam_scaling(residual, cell_size_rad, fitted, selected) {
         ResidualScalingPlan::Early(scaling) => Ok(scaling),
         ResidualScalingPlan::Convolve {
             smoothing_beam,
             area_ratio,
         } => {
+            let fft = get_fft()?;
+            assert_eq!(fft.shape, shape);
             let values = fft.convolve_smoothing_beam(residual, smoothing_beam, cell_size_rad)?;
             Ok(finish_rescaled(values, smoothing_beam, area_ratio))
         }
@@ -687,17 +706,22 @@ mod tests {
             let convolved = fft.convolve_beam(&model, selected, cell_size);
             let beam_ptr = fft.beam.as_ref().unwrap().response.as_ptr();
 
-            let first = rescale_residual_to_beam_with_fft(
-                &residual, shape, cell_size, fitted, selected, &mut fft,
-            )
-            .unwrap();
+            let rescale = |fft: &mut RestorationFft| {
+                rescale_residual_to_beam_with_fft(
+                    &residual,
+                    shape,
+                    cell_size,
+                    fitted,
+                    selected,
+                    || Ok(fft),
+                )
+                .unwrap()
+            };
+            let first = rescale(&mut fft);
             let smoothing_ptr = fft.smoothing.as_ref().unwrap().response.as_ptr();
             assert_eq!(fft.beam.as_ref().unwrap().response.as_ptr(), beam_ptr);
 
-            let second = rescale_residual_to_beam_with_fft(
-                &residual, shape, cell_size, fitted, selected, &mut fft,
-            )
-            .unwrap();
+            let second = rescale(&mut fft);
             assert_eq!(
                 fft.smoothing.as_ref().unwrap().response.as_ptr(),
                 smoothing_ptr

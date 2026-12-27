@@ -383,11 +383,7 @@ fn multiscale_cube_and_startmodel_execute_cleanly() {
     assert!((out_s.plane_rows.start_model_flux[0].1 - 0.25).abs() < 1e-4);
 }
 
-#[test]
-fn mtmfs_two_terms_produces_taylor_and_spectral_index_products() {
-    let dir = tempfile::tempdir().unwrap();
-    let prefix = dir.path().join("mfs");
-    let (nx, ny) = (32, 32);
+fn write_two_term_images(prefix: &Path, nx: usize, ny: usize) {
     let coords = test_coordinates(1, vec![StokesType::I]);
     let sigma = 2.0_f64;
     let cx = nx / 2;
@@ -435,6 +431,40 @@ fn mtmfs_two_terms_produces_taylor_and_spectral_index_products() {
             .unwrap();
         img.save().unwrap();
     }
+}
+
+#[test]
+fn odd_taylor_restoration_fails_before_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("odd");
+    write_two_term_images(&prefix, 33, 33);
+    let markers = ["tt0", "tt1"].map(|term| {
+        let marker = prefix
+            .with_extension(format!("residual.{term}"))
+            .join("original");
+        std::fs::write(&marker, []).unwrap();
+        marker
+    });
+    let request = DeconvolveRequest::from_parameters(&params_with(json!({
+        "imagename": prefix, "deconvolver": "mtmfs", "nterms": 2, "scales": [0],
+        "niter": 5, "gain": 0.2,
+    })))
+    .unwrap();
+    assert!(matches!(
+        execute_deconvolve(request, test_context()),
+        Err(DeconvolveError::Products(
+            casa_imaging_products::ProductsError::UnsupportedProblem
+        ))
+    ));
+    assert!(markers.iter().all(|marker| marker.is_file()));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 5);
+}
+
+#[test]
+fn mtmfs_two_terms_produces_taylor_and_spectral_index_products() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("mfs");
+    write_two_term_images(&prefix, 32, 32);
     let req = DeconvolveRequest::from_parameters(&params_with(json!({
         "imagename": prefix,
         "deconvolver": "mtmfs",
@@ -909,6 +939,7 @@ fn hogbom_restores_with_the_image_reference_pixel_and_fft_origin() {
         ([33, 32], [16.5, 16.0]),
         ([32, 33], [16.0, 16.5]),
         ([35, 37], [17.0, 18.0]),
+        ([34, 34], [17.25, 16.5]),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let prefix = dir.path().join("point");
@@ -947,4 +978,36 @@ fn hogbom_restores_with_the_image_reference_pixel_and_fft_origin() {
             }
         }
     }
+}
+
+#[test]
+fn odd_multiscale_only_refuses_when_restoring_a_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("scale");
+    write_gaussian_psf_and_residual(&prefix, 33, 32, 1, 1, &[(16, 16, 2.0)]);
+    let request = |threshold| {
+        DeconvolveRequest::from_parameters(&params_with(json!({
+            "imagename": prefix, "deconvolver": "multiscale", "scales": [0, 3],
+            "threshold": threshold, "niter": 5, "restoringbeam": ["3arcsec"],
+        })))
+        .unwrap()
+    };
+    assert!(matches!(
+        execute_deconvolve(request("0Jy"), test_context()),
+        Err(DeconvolveError::Products(
+            casa_imaging_products::ProductsError::UnsupportedProblem
+        ))
+    ));
+    assert!(!prefix.with_extension("model").exists());
+    // The requested beam is narrower than the fitted beam. CASA keeps
+    // the residual unchanged, so this empty model needs no transform.
+    let outcome = execute_deconvolve(request("3Jy"), test_context()).unwrap();
+    assert_eq!(outcome.total_actual_minor_iterations, 0);
+    let pixels = |name| {
+        PagedImage::<f32>::open(prefix.with_extension(name))
+            .unwrap()
+            .get()
+            .unwrap()
+    };
+    assert_eq!(pixels("image"), pixels("residual"));
 }

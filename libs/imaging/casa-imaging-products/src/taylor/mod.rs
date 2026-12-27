@@ -335,21 +335,20 @@ fn restored_terms(
             let residual = if beam == fitted {
                 residual.clone()
             } else {
-                let fft = restore_fft.get_or_insert_with(&make_fft);
                 rescale_residual_to_beam_with_fft(
                     residual,
                     shape,
                     cell_size_rad,
                     fitted,
                     beam,
-                    fft,
+                    || RestorationFft::cached(restore_fft, shape, || false, &make_fft),
                 )?
                 .into_values()
             };
             if can_skip_model_convolution(model, &residual) {
                 return Ok(residual);
             }
-            let fft = restore_fft.get_or_insert_with(&make_fft);
+            let fft = RestorationFft::cached(restore_fft, shape, || false, &make_fft)?;
             Ok(restore_model_plane(
                 model,
                 residual,
@@ -1112,7 +1111,8 @@ pub struct RestoredTaylorPair {
 /// The three PSF moments and two model and residual terms use x-major order.
 ///
 /// # Errors
-/// Returns an error for incomplete planes or a singular normal block.
+/// Returns an error for incomplete planes, a singular normal block, or
+/// an odd-sized Taylor plane requiring convolution (#2960).
 pub fn restore_taylor_pair(
     psf: &[Vec<f32>],
     residual: &[Vec<f32>],
