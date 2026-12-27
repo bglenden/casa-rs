@@ -7,18 +7,9 @@
 //! - [`MRadialVelocity`] — a radial velocity in a specified reference frame,
 //!   equivalent to C++ `MRadialVelocity`.
 //!
-//! Conversions use the same velocity constants and Doppler algebra as
-//! [`MFrequency`](super::frequency::MFrequency), internally converting
-//! velocity → frequency → shift → velocity for numerical agreement with C++.
-//!
-//! # Conversion approach
-//!
-//! C++ casacore converts radial velocities by:
-//! 1. Convert v → frequency using f = f₀ · √((1−β)/(1+β)) where β = v/c
-//! 2. Shift frequency between frames
-//! 3. Convert back to velocity: v = c · (1 − (f/f₀)²) / (1 + (f/f₀)²)
-//!
-//! We match this approach for numerical compatibility.
+//! Each frame change composes the source velocity with the projected frame
+//! velocity, as in casacore's `MCRadialVelocity::doConvert`. The projections
+//! are shared with [`MFrequency`](super::frequency::MFrequency).
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -28,8 +19,7 @@ use super::error::MeasureError;
 use super::frame::MeasFrame;
 use super::frequency::{
     C_M_PER_S, CMB_VELOCITY, GALACTO_VELOCITY, LGROUP_VELOCITY, LSRD_VELOCITY, LSRK_VELOCITY,
-    compute_beta, compute_earth_beta, doppler_shift, earth_velocity_ms, geo_topo_beta,
-    get_direction_j2000,
+    compute_beta, compute_earth_beta, earth_velocity_ms, geo_topo_beta, get_direction_j2000,
 };
 
 // ---------------------------------------------------------------------------
@@ -202,8 +192,9 @@ impl MRadialVelocity {
 
     /// Converts this radial velocity to a different reference frame.
     ///
-    /// The conversion uses relativistic Doppler shifts internally:
-    /// v → frequency → shift between frames → v, matching C++ casacore's approach.
+    /// Positive velocities denote recession. Each step applies relativistic
+    /// velocity addition along the line of sight. A missing direction, epoch
+    /// or position required by the route returns [`MeasureError::MissingFrameData`].
     pub fn convert_to(
         &self,
         target: RadialVelocityRef,
@@ -323,11 +314,6 @@ fn find_rv_path(
 // Hop implementations
 // ---------------------------------------------------------------------------
 
-/// Convert velocity between frames using relativistic Doppler.
-///
-/// For each hop, we convert v → frequency (using a reference frequency f₀),
-/// apply the frame velocity shift, then convert back to velocity.
-/// This matches C++ casacore's `MCRadialVelocity` approach.
 fn apply_rv_hop(
     ms: f64,
     from: RadialVelocityRef,
@@ -336,100 +322,25 @@ fn apply_rv_hop(
 ) -> Result<f64, MeasureError> {
     use RadialVelocityRef::*;
 
-    // Use a reference frequency for the v→f→v conversion.
-    // The choice doesn't affect the result for relativistic Doppler.
-    const F_REF: f64 = 1e9; // 1 GHz
-
-    // Convert input velocity to frequency: f_in = f_ref * sqrt((1-β)/(1+β))
-    let beta_in = ms / C_M_PER_S;
-    let f_in = F_REF * ((1.0 - beta_in) / (1.0 + beta_in)).sqrt();
-
-    // Apply the frequency shift for this hop
-    let f_out = match (from, to) {
-        // LSRK ↔ BARY
-        (LSRK, BARY) => {
+    let project = |velocity| get_direction_j2000(frame).map(|d| compute_beta(velocity, &d));
+    let frame_beta = match (from, to) {
+        (LSRK, BARY) => project(&LSRK_VELOCITY)?,
+        (BARY, LSRK) => -project(&LSRK_VELOCITY)?,
+        (LSRD, BARY) => project(&LSRD_VELOCITY)?,
+        (BARY, LSRD) => -project(&LSRD_VELOCITY)?,
+        (LSRD, GALACTO) => -project(&GALACTO_VELOCITY)?,
+        (GALACTO, LSRD) => project(&GALACTO_VELOCITY)?,
+        (LGROUP, BARY) => project(&LGROUP_VELOCITY)?,
+        (BARY, LGROUP) => -project(&LGROUP_VELOCITY)?,
+        (CMB, BARY) => project(&CMB_VELOCITY)?,
+        (BARY, CMB) => -project(&CMB_VELOCITY)?,
+        (BARY, GEO) | (GEO, BARY) => {
             let d = get_direction_j2000(frame)?;
-            let beta = compute_beta(&LSRK_VELOCITY, &d);
-            doppler_shift(f_in, beta)
+            let beta = compute_earth_beta(&earth_velocity_ms(frame)?, &d);
+            if from == BARY { beta } else { -beta }
         }
-        (BARY, LSRK) => {
-            let d = get_direction_j2000(frame)?;
-            let beta = compute_beta(&LSRK_VELOCITY, &d);
-            doppler_shift(f_in, -beta)
-        }
-
-        // LSRD ↔ BARY
-        (LSRD, BARY) => {
-            let d = get_direction_j2000(frame)?;
-            let beta = compute_beta(&LSRD_VELOCITY, &d);
-            doppler_shift(f_in, beta)
-        }
-        (BARY, LSRD) => {
-            let d = get_direction_j2000(frame)?;
-            let beta = compute_beta(&LSRD_VELOCITY, &d);
-            doppler_shift(f_in, -beta)
-        }
-
-        // LSRD ↔ GALACTO
-        (LSRD, GALACTO) => {
-            let d = get_direction_j2000(frame)?;
-            let beta = compute_beta(&GALACTO_VELOCITY, &d);
-            doppler_shift(f_in, -beta)
-        }
-        (GALACTO, LSRD) => {
-            let d = get_direction_j2000(frame)?;
-            let beta = compute_beta(&GALACTO_VELOCITY, &d);
-            doppler_shift(f_in, beta)
-        }
-
-        // BARY ↔ LGROUP
-        (LGROUP, BARY) => {
-            let d = get_direction_j2000(frame)?;
-            let beta = compute_beta(&LGROUP_VELOCITY, &d);
-            doppler_shift(f_in, beta)
-        }
-        (BARY, LGROUP) => {
-            let d = get_direction_j2000(frame)?;
-            let beta = compute_beta(&LGROUP_VELOCITY, &d);
-            doppler_shift(f_in, -beta)
-        }
-
-        // BARY ↔ CMB
-        (CMB, BARY) => {
-            let d = get_direction_j2000(frame)?;
-            let beta = compute_beta(&CMB_VELOCITY, &d);
-            doppler_shift(f_in, beta)
-        }
-        (BARY, CMB) => {
-            let d = get_direction_j2000(frame)?;
-            let beta = compute_beta(&CMB_VELOCITY, &d);
-            doppler_shift(f_in, -beta)
-        }
-
-        // BARY ↔ GEO
-        (BARY, GEO) => {
-            let d = get_direction_j2000(frame)?;
-            let v_earth = earth_velocity_ms(frame)?;
-            let beta = compute_earth_beta(&v_earth, &d);
-            doppler_shift(f_in, beta)
-        }
-        (GEO, BARY) => {
-            let d = get_direction_j2000(frame)?;
-            let v_earth = earth_velocity_ms(frame)?;
-            let beta = compute_earth_beta(&v_earth, &d);
-            doppler_shift(f_in, -beta)
-        }
-
-        // GEO ↔ TOPO
-        (GEO, TOPO) => {
-            let beta = geo_topo_beta(frame, false)?;
-            doppler_shift(f_in, beta)
-        }
-        (TOPO, GEO) => {
-            let beta = geo_topo_beta(frame, false)?;
-            doppler_shift(f_in, -beta)
-        }
-
+        (GEO, TOPO) => geo_topo_beta(frame, false)?,
+        (TOPO, GEO) => -geo_topo_beta(frame, false)?,
         _ => {
             return Err(MeasureError::NotYetImplemented {
                 route: format!("{from} → {to}"),
@@ -437,11 +348,10 @@ fn apply_rv_hop(
         }
     };
 
-    // Convert back to velocity: β_out from f_out/f_ref ratio
-    let ratio = f_out / F_REF;
-    let r2 = ratio * ratio;
-    let beta_out = (1.0 - r2) / (1.0 + r2);
-    Ok(beta_out * C_M_PER_S)
+    // Positive frame motion towards the source reduces its recession speed.
+    // Converting through a frequency ratio loses small residuals near unity.
+    let source_beta = ms / C_M_PER_S;
+    Ok((source_beta - frame_beta) / (1.0 - source_beta * frame_beta) * C_M_PER_S)
 }
 
 #[cfg(test)]
@@ -487,18 +397,36 @@ mod tests {
     }
 
     #[test]
-    fn lsrk_to_bary_reasonable_shift() {
-        // LSRK velocity is 20 km/s, so max shift in radial velocity is ~20 km/s
-        let rv = MRadialVelocity::new(0.0, RadialVelocityRef::LSRK);
+    fn bary_to_lsrk_preserves_small_signed_residuals() {
+        let frame =
+            MeasFrame::new().with_direction(MDirection::from_angles(0.0, 0.0, DirectionRef::J2000));
+        // CASA 6.7.6.14, m/s. The projected correction is +290.042 m/s.
+        // Bracket cancellation and check the relativistic term away from it.
+        for (input, expected) in [
+            (-290.042_000_01, -1e-8),
+            (-290.041_999_99, 1e-8),
+            (50_000.0, 50_290.041_991_885_32),
+        ] {
+            let rv = MRadialVelocity::new(input, RadialVelocityRef::BARY);
+            let lsrk = rv.convert_to(RadialVelocityRef::LSRK, &frame).unwrap();
+            assert_eq!(lsrk.refer(), RadialVelocityRef::LSRK);
+            assert!((lsrk.ms() - expected).abs() < 1e-10, "{input} → {lsrk:?}");
+        }
+    }
+
+    #[test]
+    fn lsrk_to_bary_at_zero_and_both_light_speed_limits() {
         let dir = MDirection::from_angles(0.0, 0.0, DirectionRef::J2000);
         let frame = MeasFrame::new().with_direction(dir);
-
-        let bary = rv.convert_to(RadialVelocityRef::BARY, &frame).unwrap();
-        assert!(
-            bary.ms().abs() < 25_000.0,
-            "shift = {} m/s, expected < 25 km/s",
-            bary.ms()
-        );
+        for (ms, expected) in [
+            (-C_M_PER_S, -C_M_PER_S),
+            (0.0, -290.042),
+            (C_M_PER_S, C_M_PER_S),
+        ] {
+            let rv = MRadialVelocity::new(ms, RadialVelocityRef::LSRK);
+            let bary = rv.convert_to(RadialVelocityRef::BARY, &frame).unwrap();
+            assert!((bary.ms() - expected).abs() < 1e-10, "{ms} → {bary:?}");
+        }
     }
 
     #[test]
