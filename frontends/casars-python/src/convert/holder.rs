@@ -793,8 +793,8 @@ pub(crate) fn days_of(time: &Quantity) -> f64 {
     time.value() * (time.unit().val().factor / 86_400.0)
 }
 
-/// `MVDirection::putValue`: three direction cosines, or up to two angles
-/// (none is the pole, one a longitude on the equator); normalised.
+/// `MVDirection::putValue` accepts three cosines or uses the first two angles.
+/// No angles select the pole. A lone longitude selects the equator.
 fn direction_value(values: &[Quantity]) -> Result<MeasureValue, HolderError> {
     let mut xyz = if values.len() == 3
         && values
@@ -806,18 +806,19 @@ fn direction_value(values: &[Quantity]) -> Result<MeasureValue, HolderError> {
         if values.len() > 3 || !values.iter().all(|value| has(value, Dimension::Angle)) {
             return Err(illegal_quantity());
         }
-        let angles = values
-            .iter()
-            .map(Quantity::get_si_value)
-            .collect::<Vec<_>>();
-        match angles.as_slice() {
+        match values {
             [] => [0.0, 0.0, 1.0],
-            [longitude] => [longitude.cos(), longitude.sin(), 0.0],
-            [longitude, latitude, ..] => direction_cosines(*longitude, *latitude),
+            [longitude] => direction_cosines(longitude.get_si_value(), 0.0),
+            [longitude, latitude, ..] => {
+                direction_cosines(longitude.get_si_value(), latitude.get_si_value())
+            }
         }
     };
     let length = norm(xyz);
-    if length != 0.0 && length != 1.0 {
+    if length == 0.0 {
+        // MVDirection::adjust selects the pole in the input reference frame.
+        xyz[2] = 1.0;
+    } else if length != 1.0 {
         xyz = xyz.map(|value| value / length);
     }
     Ok(MeasureValue::Direction(xyz))

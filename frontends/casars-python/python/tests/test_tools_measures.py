@@ -348,6 +348,23 @@ def test_sources_are_casa_directions() -> None:
 
 
 @needs_measures_data
+def test_direction_cosines_are_normalized_in_the_source_frame() -> None:
+    me = measures()
+    equator = direction("ICRS", 0.0, 0.0)
+    assert me.measure(equator, "ICRS") == equator
+    zero = {
+        "type": "direction", "refer": "ICRS",
+        "m0": q(0.0, ""), "m1": q(0.0, ""), "m2": q(0.0, ""),
+    }
+    scaled = {**zero, "m1": q(3.0, ""), "m2": q(4.0, "")}
+    close(me.measure(scaled, "ICRS"), direction("ICRS", np.pi / 2, 0.9272952180016123), abs_=1e-15)
+    assert me.measure(zero, "ICRS") == direction("ICRS", 0.0, np.pi / 2)
+    # CASA 6.7.6.14 rotates the ICRS pole. The Galactic matrix is rounded (#850).
+    close(me.measure(zero, "GALACTIC"),
+          direction("GALACTIC", 2.145566764387368, 0.473477214573361), abs_=1e-11)
+
+
+@needs_measures_data
 def test_conversions_without_earth_orientation_match_casa() -> None:
     me = measures()
     assert me.measure(ALMA, "WGS84") == ALMA
