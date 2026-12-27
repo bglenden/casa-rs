@@ -544,6 +544,72 @@ fn column_range_rejects_invalid_ranges() {
 }
 
 #[test]
+fn taql_group_counts_selected_rows_in_first_key_order() {
+    let keys = [2, 0, 2, 1, 2, 1, 0, 2];
+    let table = Table::from_rows(
+        keys.into_iter()
+            .enumerate()
+            .map(|(i, k)| {
+                RecordValue::new(vec![
+                    RecordField::new("k", Value::Scalar(ScalarValue::Int32(k))),
+                    RecordField::new(
+                        "v",
+                        Value::Scalar(ScalarValue::Int64(i.try_into().unwrap())),
+                    ),
+                ])
+            })
+            .collect(),
+    );
+    let result = table
+        .query_result(
+            "SELECT k, GCOUNT() AS n, GCOUNT(*) AS alln, GCOUNT(v) AS nv \
+             WHERE v < 6 GROUP BY k HAVING GCOUNT() > 1",
+        )
+        .unwrap();
+    assert_eq!(result.row_count(), 2);
+    for (i, (key, count)) in [(2, 3), (1, 2)].into_iter().enumerate() {
+        let row = result.row(i).unwrap();
+        assert_eq!(row.get("k"), Some(&Value::Scalar(ScalarValue::Int64(key))));
+        for name in ["n", "alln", "nv"] {
+            assert_eq!(
+                row.get(name),
+                Some(&Value::Scalar(ScalarValue::Int64(count)))
+            );
+        }
+    }
+    let empty = table
+        .query_result("SELECT GCOUNT() AS n WHERE k < 0")
+        .unwrap();
+    assert_eq!(empty.row_count(), 0);
+}
+
+#[test]
+fn taql_group_count_all_does_not_load_disk_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("counts.tab");
+    let schema = TableSchema::new(vec![ColumnSchema::scalar("id", PrimitiveType::Int32)]).unwrap();
+    let mut table = Table::with_schema(schema);
+    for id in 1..=3 {
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "id",
+                Value::Scalar(ScalarValue::Int32(id)),
+            )]))
+            .unwrap();
+    }
+    table.save(TableOptions::new(&path)).unwrap();
+    let source = Table::open(TableOptions::new(&path)).unwrap();
+    assert!(!source.inner.has_loaded_rows());
+    let result = source.query_result("SELECT GCOUNT() AS n").unwrap();
+    assert_eq!(result.row_count(), 1);
+    assert_eq!(
+        result.row(0).unwrap().get("n"),
+        Some(&Value::Scalar(ScalarValue::Int64(3)))
+    );
+    assert!(!source.inner.has_loaded_rows());
+}
+
+#[test]
 fn query_result_reports_view_and_materialized_results() {
     let schema = TableSchema::new(vec![
         ColumnSchema::scalar("id", PrimitiveType::Int32),

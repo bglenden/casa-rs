@@ -241,7 +241,7 @@ fn select_rows_impl(
         row_indices.clear();
         for group in groups {
             if let Some(having) = &sel.having
-                && !eval_aggregate_expr(having, &group, table, style)?.to_bool()?
+                && !eval_aggregate_expr(having, group.iter().copied(), table, style)?.to_bool()?
             {
                 continue;
             }
@@ -624,7 +624,6 @@ fn execute_group_by(sel: &SelectStatement, table: &crate::Table) -> Result<TaqlR
     let row_count = table.row_count();
     let style = sel.style;
 
-    // 1. WHERE filter
     let row_indices: Vec<usize> = if let Some(ref where_clause) = sel.where_clause {
         let mut indices = Vec::new();
         for i in 0..row_count {
@@ -644,30 +643,40 @@ fn execute_group_by(sel: &SelectStatement, table: &crate::Table) -> Result<TaqlR
             }
         }
         indices
+    } else if sel.group_by.is_empty() {
+        // No selection or keys: the entire table forms one implicit group.
+        return materialize_groups(sel, table, std::iter::once(0..row_count));
     } else {
         (0..row_count).collect()
     };
 
-    // 2. Group rows by GROUP BY keys
-    let groups = if sel.group_by.is_empty() {
-        // No GROUP BY: entire result set is one group
-        vec![row_indices]
-    } else {
-        group_rows(&row_indices, &sel.group_by, table, style)?
-    };
+    if sel.group_by.is_empty() {
+        return materialize_groups(sel, table, std::iter::once(row_indices.iter().copied()));
+    }
+    let groups = group_rows(&row_indices, &sel.group_by, table, style)?;
+    materialize_groups(sel, table, groups.iter().map(|rows| rows.iter().copied()))
+}
 
-    // 3. For each group, compute aggregates and evaluate columns
+fn materialize_groups<I>(
+    sel: &SelectStatement,
+    table: &crate::Table,
+    groups: impl IntoIterator<Item = I>,
+) -> Result<TaqlResult, TaqlError>
+where
+    I: ExactSizeIterator<Item = usize> + Clone,
+{
+    let style = sel.style;
     let col_names = extract_column_names(&sel.columns, table)?;
 
     let mut record_rows: Vec<RecordValue> = Vec::new();
-    for group in &groups {
-        if group.is_empty() {
+    for group in groups {
+        if group.len() == 0 {
             continue;
         }
         // Compute aggregate values for this group
         let mut col_values: Vec<ExprValue> = Vec::new();
         for col in &sel.columns {
-            let val = eval_aggregate_column(&col.expr, group, table, style)?;
+            let val = eval_aggregate_column(&col.expr, group.clone(), table, style)?;
             col_values.push(val);
         }
 
@@ -823,15 +832,24 @@ impl std::hash::Hash for ExprValueKey {
 /// Evaluate an aggregate column expression for a group of rows.
 fn eval_aggregate_column(
     expr: &Expr,
-    group: &[usize],
+    mut group: impl ExactSizeIterator<Item = usize>,
     table: &crate::Table,
     style: ast::IndexStyle,
 ) -> Result<ExprValue, TaqlError> {
     match expr {
+        Expr::Aggregate {
+            func: AggregateFunc::Count,
+            arg,
+        } if matches!(**arg, Expr::Star) => {
+            // GCOUNT() and GCOUNT(*) count selected rows without fetching their values.
+            i64::try_from(group.len())
+                .map(ExprValue::Int)
+                .map_err(|_| TaqlError::Table("group count exceeds Int64".into()))
+        }
         Expr::Aggregate { func, arg } => {
             use super::aggregate::Accumulator;
             let mut acc = Accumulator::new(*func);
-            for &row_idx in group {
+            for row_idx in group {
                 let row = table
                     .row(row_idx)
                     .map_err(|err| TaqlError::Table(err.to_string()))?;
@@ -846,7 +864,7 @@ fn eval_aggregate_column(
                     acc.accumulate_row_id(row_idx as i64);
                 } else {
                     let val = if matches!(**arg, Expr::Star) {
-                        ExprValue::Int(1) // COUNT(*)
+                        ExprValue::Int(1)
                     } else {
                         eval_expr(arg, &ctx)?
                     };
@@ -855,41 +873,22 @@ fn eval_aggregate_column(
             }
             Ok(acc.finish())
         }
-        Expr::ColumnRef(_) => {
-            // For non-aggregate columns in GROUP BY, use the first row's value
-            if let Some(&first_row) = group.first() {
-                let row = table
-                    .row_accessor()
-                    .row(first_row)
-                    .map_err(|err| TaqlError::Table(err.to_string()))?;
-                let ctx = EvalContext {
-                    row,
-                    row_index: first_row,
-                    style,
-                    measures: table.measures_provider(),
-                };
-                eval_expr(expr, &ctx)
-            } else {
-                Ok(ExprValue::Null)
-            }
-        }
         _ => {
-            // For expression columns, try evaluating with first row
-            if let Some(&first_row) = group.first() {
-                let row = table
-                    .row_accessor()
-                    .row(first_row)
-                    .map_err(|err| TaqlError::Table(err.to_string()))?;
-                let ctx = EvalContext {
-                    row,
-                    row_index: first_row,
-                    style,
-                    measures: table.measures_provider(),
-                };
-                eval_expr(expr, &ctx)
-            } else {
-                Ok(ExprValue::Null)
-            }
+            // Preserve the existing representative for scalar expressions.
+            let Some(row_idx) = group.next() else {
+                return Ok(ExprValue::Null);
+            };
+            let row = table
+                .row_accessor()
+                .row(row_idx)
+                .map_err(|err| TaqlError::Table(err.to_string()))?;
+            let ctx = EvalContext {
+                row,
+                row_index: row_idx,
+                style,
+                measures: table.measures_provider(),
+            };
+            eval_expr(expr, &ctx)
         }
     }
 }
@@ -897,14 +896,13 @@ fn eval_aggregate_column(
 /// Evaluate an aggregate expression (used for HAVING).
 fn eval_aggregate_expr(
     expr: &Expr,
-    group: &[usize],
+    group: impl ExactSizeIterator<Item = usize> + Clone,
     table: &crate::Table,
     style: ast::IndexStyle,
 ) -> Result<ExprValue, TaqlError> {
     match expr {
-        Expr::Aggregate { .. } => eval_aggregate_column(expr, group, table, style),
         Expr::Binary { left, op, right } => {
-            let lval = eval_aggregate_expr(left, group, table, style)?;
+            let lval = eval_aggregate_expr(left, group.clone(), table, style)?;
             let rval = eval_aggregate_expr(right, group, table, style)?;
             super::eval::eval_expr(
                 &Expr::Binary {
