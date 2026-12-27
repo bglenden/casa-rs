@@ -504,23 +504,32 @@ fn persist_msv4_updates(
             for row in rows {
                 let first_channel = (row.slot - first) * shape[1];
                 for (bin, bounds) in ch_plan.bins.iter().enumerate() {
+                    let start = (first_channel + bounds.start) * n_corr;
+                    let end = (first_channel + bounds.end) * n_corr;
+                    let bin_weights = &mut output[start..end];
+                    let bin_flags = &flags[start..end];
+                    let bin_set = &mut set[start..end];
                     for corr in 0..n_corr {
                         let weight = row.weights[bin * n_corr + corr];
                         let rejected = weight == 0.0
                             || options.weight_range.is_some_and(|[low, high]| {
                                 f64::from(weight) < low || f64::from(weight) > high
                             });
-                        for chan in bounds.clone() {
-                            // MSv4 padding can cover just part of a spectrum.
-                            // Keep both the stored weight and the raw flag there.
-                            let cell = (first_channel + chan) * n_corr + corr;
-                            let target = &mut output[cell];
-                            let occupied = target.is_finite();
-                            any_written |= occupied;
-                            if occupied {
+                        for ((weights, flags), set) in bin_weights
+                            .chunks_exact_mut(n_corr)
+                            .zip(bin_flags.chunks_exact(n_corr))
+                            .zip(bin_set.chunks_exact_mut(n_corr))
+                        {
+                            // The cursor folds padding into FLAG. Only flagged
+                            // cells need a weight check to distinguish padding
+                            // from a preflagged acquisition.
+                            let flagged = flags[corr];
+                            let target = &mut weights[corr];
+                            if !flagged || target.is_finite() {
+                                any_written = true;
                                 *target = if rejected { 0.0 } else { weight };
-                                if rejected && !flags[cell] {
-                                    set[cell] = true;
+                                if rejected && !flagged {
+                                    set[corr] = true;
                                 }
                             }
                         }
