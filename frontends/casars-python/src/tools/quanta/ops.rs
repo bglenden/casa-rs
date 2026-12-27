@@ -107,8 +107,8 @@ pub(super) fn quantity_of(
             unit: unit()?,
         },
         other => match quantum_holder(other)? {
-            Some(quantum) if quantum.is_array() => quantum,
-            _ => Quantum::scalar(&quantity(other)?),
+            Some(quantum) => quantum,
+            None => Quantum::scalar(&quantity(other)?),
         },
     };
     Ok(quantum.to_value())
