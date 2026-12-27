@@ -49,6 +49,7 @@ pub(crate) fn interpolate(entries: &[EopEntry], mjd: f64) -> Option<EopValues> {
     let mut upper = e1.dut1_seconds;
     let change = upper - e0.dut1_seconds;
     if change.abs() > 0.5 {
+        std::hint::cold_path();
         upper -= change.signum();
     }
 
