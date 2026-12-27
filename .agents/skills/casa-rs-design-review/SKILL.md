@@ -24,10 +24,19 @@ For a split, map each path and handoff to a subreview. Review the shared
 contract once. Assign disjoint paths to independent reviewers when
 available. Otherwise review each in turn with focused context.
 
-Trace each path from caller to observable result or failure and check
-its invariants. After all subreviews, reconcile inconsistencies and
-duplicated decisions across boundaries. For example, compare how the
-streaming and resident paths handle the same flagged input.
+Plan an executable check early. Name the command, input and expected
+result that would distinguish correct behavior from a plausible defect.
+Run useful probes as soon as practical. In a time-limited review, allow
+roughly the final quarter for the highest-impact feasible checks.
+
+For each operation, trace every planned path from a real caller to the
+observable result. Check invariants at each state change, including
+boundary cases and failures. Look for a step the owner could remove and
+try to break that simplification before moving on.
+
+After all subreviews, reconcile inconsistencies and duplicated decisions
+across boundaries. For example, compare how the streaming and resident
+paths handle the same flagged input.
 
 ## Choose the evidence
 
@@ -61,15 +70,23 @@ changes separately.
 
 ## Report coverage
 
-In a quality review lead with the change that most simplifies future edits.
-Report defects separately. Give the location, what disappears, what must
-remain and a check that distinguishes them. Mark unverified assumptions.
+Update each subreview's brief coverage ledger in the work summary as
+paths and probes finish. Record code and paths inspected in depth,
+invariants checked, evidence, open checks and findings or reasons for
+no change. Continue past the first finding. List sampled and unreviewed
+paths separately and mark coverage partial while either remains.
 
-Keep a brief coverage ledger in the work summary. For each planned unit,
-name the code and paths inspected in depth, invariants checked, and
-findings or why no change is warranted. List sampled and unreviewed paths
-separately. Continue past the first finding. Mark the review partial
-while planned paths remain sampled or unreviewed.
+Label claims **reproduced** (observed in a run), **source-supported**
+(established by tracing code) or **suspected** (an assumption remains).
+Verify cited files and line ranges against the reviewed revision. For
+each claimed run, check the output for the intended test or probe and
+record the command and observed result. Reading a test or matching zero
+tests supplies no execution evidence. State verification limits.
+
+Before writing details, summarize the strongest findings, coverage and
+gaps. In a quality review lead with the change that most simplifies
+future edits. Report defects separately. Give the location, what
+disappears, what must remain and a check that distinguishes them.
 
 Stay within the ticket. Use the existing work summary and
 [AGENTS.md](../../../AGENTS.md) for verification and specialist workflows.

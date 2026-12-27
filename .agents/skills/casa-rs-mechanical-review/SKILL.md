@@ -5,10 +5,11 @@ description: Check a casa-rs diff or named files for local Rust and Python repet
 
 # Mechanical source review
 
-Hand oversized scopes and decisions spanning owners to
-[design review](../casa-rs-design-review/SKILL.md#plan-the-review)
-for partitioning and reconciliation. Within each local review, read the
-changed operation or relevant table entries and nearby cases.
+Use the [design review plan](../casa-rs-design-review/SKILL.md#plan-the-review)
+to choose a focused check early. Hand oversized scopes and decisions
+spanning owners to design review for partitioning and reconciliation.
+Read the changed operation or relevant table entries and nearby cases.
+Trace the local effect through boundary and error cases.
 Stay within the requested scope. Trace generated code to its generator.
 Leave vendored sources alone.
 
@@ -32,10 +33,10 @@ Leave vendored sources alone.
 
 ## Report or hand off
 
-Group repetitions. Give a location, evidence and the smallest local
-correction or an open question. For a subreview, return a brief
-[coverage ledger](../casa-rs-design-review/SKILL.md#report-coverage)
-even if nothing warrants a change.
+Lead with the strongest findings and group repetitions. Give a location,
+evidence and the smallest local correction or an open question. Use the
+[design review evidence rules](../casa-rs-design-review/SKILL.md#report-coverage).
+Update the subreview ledger as you go, even if nothing warrants a change.
 
 For reviews, report only. When edits are requested, make only locally
 provable, behavior-preserving changes. Matching text alone cannot justify
