@@ -31,6 +31,22 @@ Leave vendored sources alone.
   and tests that discard the distinction they claim to verify. Keep
   independent expectations and distinct boundary cases.
 
+### Rust checks
+
+- Could a borrow avoid a clone, allocation or ownership transfer?
+- Can an unchecked numeric cast lose range or precision? Can a shape
+  product, byte count or offset overflow?
+- Are indices in bounds even for empty inputs? Can `zip` drop a required tail?
+- Can realistic valid or invalid boundary inputs cause a panic or hide an error?
+- What variation or constraint justifies a trait, generic parameter or
+  layer of indirection?
+- Do iterators or loops hide repeated work or prevent buffer reuse?
+
+Check [Rust expressions](../casa-rs-design-review/references/implementation.md#rust-expressions),
+[types](../casa-rs-design-review/references/contracts.md#types),
+[failures](../casa-rs-design-review/references/failures.md) and
+[performance](../casa-rs-design-review/references/data.md#performance) as needed.
+
 ## Report or hand off
 
 Lead with the strongest findings and group repetitions. Give a location,
@@ -39,7 +55,7 @@ evidence and the smallest local correction or an open question. Use the
 Update the subreview ledger as you go, even if nothing warrants a change.
 
 For reviews, report only. When edits are requested, make only locally
-provable, behavior-preserving changes. Matching text alone cannot justify
-sharing a rule. Hand off decisions about ownership, resource reuse,
-external contracts or test intent. For example, a buffer used for one
-query may save work across a batch.
+provable changes that preserve behavior and performance. Matching text
+alone cannot justify sharing a rule. Hand off ownership, scientific
+semantics, cost, resource reuse, external contracts and test intent to
+design review. A buffer used for one query may save work across a batch.
