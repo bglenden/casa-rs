@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! A flagged antenna is identity; the valid partner still corrects the data.
+//! Distinguish individual flagged antenna gains from unavailable spectral windows.
 
 use crate::common;
 
 use casa_calibration::apply::{
-    ApplyCalibrationTableSpec, ApplyMode, ApplyPlanRequest, execute_apply_from_path,
+    ApplyCalibrationTableSpec, ApplyMode, ApplyPlanRequest, GainFieldSelector,
+    execute_apply_from_path,
 };
 use casa_core::{ArrayValue, Complex32};
 use casa_ms::{MeasurementSet, MsSelection};
@@ -90,4 +91,74 @@ fn flagged_antenna_keeps_valid_partner_correction_and_weight_scale() {
             }
         }
     }
+}
+
+#[test]
+fn remapped_windows_distinguish_flagged_gains_from_excluded_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = common::create_apply_fixture_ms(dir.path(), false);
+    let solution = |field_id, spectral_window_id, antenna_id, gain, flag_x| {
+        common::synthetic_tables::SyntheticGainSolutionRow {
+            time_seconds: 100.,
+            field_id,
+            spectral_window_id,
+            antenna_id,
+            gains: vec![Complex32::new(gain, 0.); 2],
+            flags: vec![flag_x, false],
+        }
+    };
+    let gain = common::synthetic_tables::create_apply_gain_caltable(
+        &dir.path().join("mapped.gcal"),
+        &["CAL", "OTHER"],
+        &[
+            solution(0, 1, 0, 4., true),
+            solution(0, 1, 1, 2., false),
+            solution(1, 0, 0, 4., false),
+            solution(1, 0, 1, 4., false),
+        ],
+    );
+    let mut spec = ApplyCalibrationTableSpec::new(gain);
+    spec.gainfield = GainFieldSelector::parse_casa("0");
+    spec.spwmap = vec![1, 0];
+    let report = execute_apply_from_path(
+        &path,
+        &ApplyPlanRequest {
+            selection: MsSelection::new(),
+            apply_mode: ApplyMode::CalFlag,
+            parang: false,
+            calibration_tables: vec![spec],
+        },
+    )
+    .unwrap();
+    assert_eq!(report.updated_row_count, 1);
+    assert_eq!(report.flagged_sample_count, 2);
+
+    let ms = MeasurementSet::open(&path).unwrap();
+    let column = |row, name| {
+        ms.main_table()
+            .cell_accessor(row, name)
+            .and_then(|cell| cell.array())
+            .unwrap()
+    };
+    let visibilities = |x, y| {
+        ArrayValue::Complex32(
+            ndarray::array![
+                [Complex32::new(x, 0.), Complex32::new(2. * x, 0.)],
+                [Complex32::new(0., y), Complex32::new(0., 2. * y)]
+            ]
+            .into_dyn(),
+        )
+    };
+    // SPW 0 maps to 1. Only the partner contributes on X, both gains on Y.
+    assert_eq!(column(0, "CORRECTED_DATA"), &visibilities(1. / 2., 1. / 8.));
+    assert_eq!(
+        column(0, "FLAG"),
+        &ArrayValue::Bool(ndarray::array![[true, true], [false, false]].into_dyn())
+    );
+    // SPW 1 maps to 0, which has solutions only in the excluded field.
+    assert_eq!(column(1, "CORRECTED_DATA"), &visibilities(1., 1.));
+    assert_eq!(
+        column(1, "FLAG"),
+        &ArrayValue::Bool(ndarray::array![[false, false], [false, false]].into_dyn())
+    );
 }
