@@ -371,7 +371,7 @@ fn grid_read_limits(spec: &GridSpec, count: usize) -> Result<(usize, usize), MsT
         .filter(|&n| n <= isize::MAX as usize)
         .ok_or_else(|| MsTransformError::Spectrum("Grid dimensions overflow".into()))?;
     let samples = spec.ncorr * spec.nchan;
-    // Read at most 1 MiB of weights at once (or one wider spectrum).
+    // Gather at most 1 MiB of weights at once (or one wider spectrum).
     // A small selection on a large grid can collect only the pixels it
     // touches. Bound pending destinations to the smaller of 1 MiB and
     // the full mask. Defer only when reads precede the first write.
@@ -410,26 +410,34 @@ fn visit_grid_samples(
     }
 }
 
-// Retain at most one block of masks. Draining a new group of input hits
-// need not reread the same spectra when baselines revisit those pixels.
-#[derive(Default)]
-struct GridMaskBlock {
-    pixels: std::collections::HashMap<usize, usize>,
-    mask: Vec<bool>,
-}
-
-impl GridMaskBlock {
-    fn apply(
-        &mut self,
-        grid: &MeasurementSet,
-        spec: &GridSpec,
-        block_rows: usize,
-        hits: &[GridHit],
-        cells: &mut [ArrayValue],
-    ) -> Result<usize, MsTransformError> {
-        let samples = spec.ncorr * spec.nchan;
-        let mut count = 0;
-        let mut update = |flags: &[bool], run: &[GridHit]| {
+fn apply_grid_hits(
+    grid: &MeasurementSet,
+    spec: &GridSpec,
+    block_rows: usize,
+    hits: &[GridHit],
+    cells: &mut [ArrayValue],
+) -> Result<usize, MsTransformError> {
+    let samples = spec.ncorr * spec.nchan;
+    // Each run of input destinations needs one spectrum. Traverse the
+    // same runs when collecting grid rows and when applying their masks.
+    let same_row = |a: &GridHit, b: &GridHit| a.grid_sample / samples == b.grid_sample / samples;
+    let mut select = hits.chunk_by(same_row);
+    let mut apply = hits.chunk_by(same_row);
+    let mut rows = Vec::with_capacity(hits.len().min(block_rows));
+    let mut count = 0;
+    loop {
+        rows.clear();
+        rows.extend(
+            select
+                .by_ref()
+                .take(block_rows)
+                .map(|run| run[0].grid_sample / samples),
+        );
+        if rows.is_empty() {
+            break;
+        }
+        let mask = read_mask_rows(grid, spec, &mut rows)?;
+        for (flags, run) in mask.chunks_exact(samples).zip(&mut apply) {
             for hit in run {
                 if flags[hit.grid_sample % samples] {
                     let ArrayValue::Bool(input) = &mut cells[hit.input_row] else {
@@ -439,51 +447,17 @@ impl GridMaskBlock {
                     count += 1;
                 }
             }
-        };
-        let mut runs = hits.chunk_by(|a, b| a.grid_sample / samples == b.grid_sample / samples);
-        let mut pending = Vec::new();
-        let mut rows = Vec::new();
-        loop {
-            pending.clear();
-            for run in runs.by_ref() {
-                let pixel = run[0].grid_sample / samples;
-                if let Some(&start) = self.pixels.get(&pixel) {
-                    update(&self.mask[start..], run);
-                } else {
-                    pending.push((pixel, run));
-                    if pending.len() == block_rows {
-                        break;
-                    }
-                }
-            }
-            if pending.is_empty() {
-                break;
-            }
-            // Only cache misses remain. Map duplicate requests to one
-            // row in the next block without changing any input index.
-            self.pixels.clear();
-            rows.clear();
-            for (pixel, _) in &mut pending {
-                *pixel = *self.pixels.entry(*pixel).or_insert_with(|| {
-                    rows.push(*pixel);
-                    (rows.len() - 1) * samples
-                });
-            }
-            self.mask = read_mask_rows(grid, spec, &mut rows)?;
-            for &(start, run) in &pending {
-                update(&self.mask[start..], run);
-            }
         }
-        Ok(count)
     }
+    Ok(count)
 }
 
-fn read_grid_mask(
-    grid: MeasurementSet,
-    spec: &GridSpec,
-    block_rows: usize,
-) -> Result<Vec<bool>, MsTransformError> {
+fn read_grid_mask(grid: MeasurementSet, spec: &GridSpec) -> Result<Vec<bool>, MsTransformError> {
     let count = grid.row_count();
+    // Stream the full mask in larger contiguous reads. Small, repeated
+    // reads can retain every touched tile in the table cache. Bound the
+    // weight payload to 8 MiB (or one wider spectrum) before mutation.
+    let block_rows = ((1 << 21) / (spec.ncorr * spec.nchan)).clamp(1, 16384);
     let mut rows = Vec::with_capacity(block_rows.min(count));
     let mut flat = Vec::new();
     for start in (0..count).step_by(block_rows) {
@@ -630,15 +604,14 @@ pub(super) fn run_write_flags_back(
     let (block_rows, hit_limit) = grid_read_limits(spec, count)?;
     let (grid, mask, mut hits) = if plan.batch_rows() >= processed_rows
         && count > block_rows
-        && processed_rows <= count
+        && processed_rows <= block_rows
         && elements <= hit_limit
     {
         let capacity = processed_rows.saturating_mul(elements).min(hit_limit);
         (Some(grid), Vec::new(), Vec::with_capacity(capacity))
     } else {
-        (None, read_grid_mask(grid, spec, block_rows)?, Vec::new())
+        (None, read_grid_mask(grid, spec)?, Vec::new())
     };
-    let mut last_block = GridMaskBlock::default();
     let mut flagged_samples = 0usize;
     MeasurementSetWriteSession::mutate_selected_rows(
         &mut input,
@@ -716,9 +689,9 @@ pub(super) fn run_write_flags_back(
                     if let Some(grid) = &grid
                         && hits.len() + elements > hit_limit
                     {
-                        flagged_samples += last_block
-                            .apply(grid, spec, block_rows, &hits, &mut flag_cells)
-                            .map_err(as_ms_err)?;
+                        flagged_samples +=
+                            apply_grid_hits(grid, spec, block_rows, &hits, &mut flag_cells)
+                                .map_err(as_ms_err)?;
                         hits.clear();
                     }
                     if flag_rows[slot] {
@@ -792,9 +765,9 @@ pub(super) fn run_write_flags_back(
                     }
                 }
                 if let Some(grid) = &grid {
-                    flagged_samples += last_block
-                        .apply(grid, spec, block_rows, &hits, &mut flag_cells)
-                        .map_err(as_ms_err)?;
+                    flagged_samples +=
+                        apply_grid_hits(grid, spec, block_rows, &hits, &mut flag_cells)
+                            .map_err(as_ms_err)?;
                 }
                 let columns = flag_dest.batch(table, &rows, flag_cells, None)?;
                 session
