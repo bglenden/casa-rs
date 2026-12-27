@@ -547,32 +547,29 @@ fn parses_direction_units_in_radians() {
 }
 
 #[test]
-fn crota2_handling() {
-    // Legacy CROTA2 convention
-    let cards = [
-        "NAXIS   =                    2",
-        "CTYPE1  = 'RA---SIN'",
-        "CRVAL1  =   0.000000000000000E+00",
-        "CRPIX1  =   5.130000000000000E+02",
-        "CDELT1  =  -1.000000000000000E-03",
-        "CTYPE2  = 'DEC--SIN'",
-        "CRVAL2  =   4.500000000000000E+01",
-        "CRPIX2  =   5.130000000000000E+02",
-        "CDELT2  =   1.000000000000000E-03",
-        "CROTA2  =   5.000000000000000E+00",
-    ];
+fn crota_rotates_the_signed_increments_in_common_units() {
+    let mut h = FitsHeader::from_cards(&[
+        "CTYPE1  = 'RA---TAN'",
+        "CUNIT1  = 'rad'",
+        "CRPIX1  = 6.75",
+        "CTYPE2  = 'DEC--TAN'",
+        "CRVAL2  = 39.5",
+        "CRPIX2  = 8.125",
+        "CDELT2  = 0.015",
+        "CROTA2  = 31.0",
+    ]);
+    h.set("CRVAL1", FitsValue::Float(142.125_f64.to_radians()));
+    h.set("CDELT1", FitsValue::Float((-0.04_f64).to_radians()));
+    let cs = from_fits_header(&h, &[19, 17]).unwrap();
 
-    let h = FitsHeader::from_cards(&cards);
-    let cs = from_fits_header(&h, &[1024, 1024]).unwrap();
-    assert_eq!(cs.n_pixel_axes(), 2);
-
-    // The rotation should be present in the PC matrix
-    let dir = cs.coordinate(0);
-    let pixel = [520.0, 530.0];
-    let world = dir.to_world(&pixel).unwrap();
-    // Just verify it doesn't crash and the pixel is near the reference
-    assert!(world[0].is_finite());
-    assert!(world[1].is_finite());
+    // CASA 6.7.6.14 and WCSLIB at the same zero-based off-centre pixel.
+    let expected = [2.485130589435775, 0.6899577533039535];
+    let world = cs.to_world(&[1.0, 2.0]).unwrap();
+    assert!((world[0] - expected[0]).abs() < 1e-12);
+    assert!((world[1] - expected[1]).abs() < 1e-12);
+    let pixel = cs.to_pixel(&expected).unwrap();
+    assert!((pixel[0] - 1.0).abs() < 1e-9);
+    assert!((pixel[1] - 2.0).abs() < 1e-9);
 }
 
 #[test]

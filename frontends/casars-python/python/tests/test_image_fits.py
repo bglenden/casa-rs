@@ -377,6 +377,16 @@ def _raw_fits(path, shape, keys=(), history=()):
         ("CTYPE1", "RA---TAN"), ("CTYPE2", "DEC--TAN"), ("CRVAL1", 5), ("CRVAL2", 6),
         ("CDELT1", -0.02), ("CDELT2", 0.03), ("PC1_2", 0.5),
     ]),
+    # CASA normalizes signed rows for an obtuse rotation. At 90 degrees
+    # only equal pixel scales retain sky axes. A zero scale is singular.
+    *[
+        ((19, 17), [
+            ("CTYPE1", "RA---TAN"), ("CTYPE2", "DEC--TAN"),
+            ("CRPIX1", 6.75), ("CRPIX2", 8.125), ("CRVAL1", 142.125), ("CRVAL2", 39.5),
+            ("CDELT1", -0.04), ("CDELT2", step), ("CROTA2", angle),
+        ])
+        for step, angle in [(0.015, 121.0), (0.015, 90.0), (0.04, 90.0), (0.0, 31.0)]
+    ],
     ((3, 2), [
         ("CTYPE1", "VOPT"), ("CTYPE2", "LINEAR"), ("CUNIT1", "m/s"),
         ("CRVAL1", 100.0), ("CDELT1", 100000.0), ("RESTFRQ", 1e9),
