@@ -21,6 +21,8 @@ mod selected_incremental_arrays;
 mod selected_read_footprint;
 #[path = "api_cases/selected_shapes.rs"]
 mod selected_shapes;
+#[path = "api_cases/selected_tiled_vectors.rs"]
+mod selected_tiled_vectors;
 #[path = "api_cases/selected_write_footprint.rs"]
 mod selected_write_footprint;
 #[path = "api_cases/ssm_long_strings.rs"]
