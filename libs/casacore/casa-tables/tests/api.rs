@@ -46,6 +46,8 @@ mod taql_mask_probes;
 mod taql_simulation_arithmetic;
 #[path = "api_cases/tiled_endian_reads.rs"]
 mod tiled_endian_reads;
+#[path = "api_cases/tiled_shape_save.rs"]
+mod tiled_shape_save;
 #[path = "api_cases/undefined_array_cells.rs"]
 mod undefined_array_cells;
 #[path = "api_cases/zero_dimensional_cells.rs"]
