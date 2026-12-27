@@ -51,6 +51,27 @@ def test_sdfit_line_parameters_match_casa(tmp_path, reference_root, case):
         assert actual["peak"][0][0][0] == pytest.approx(6.8, abs=.02)
 
 
+def test_sdfit_excludes_flagged_and_skipped_spikes_from_line_estimates(tmp_path, reference_root):
+    vis = tmp_path / "lines.ms"
+    copytree(reference_root / "time-polarization.ms", vis)
+    with opened(vis, writable=True) as table:
+        data, flags = table.getcol("DATA"), table.getcol("FLAG")
+        # The fixture has Gaussians centered at channel 43 with FWHM 8.
+        data[1] *= -1
+        flags[0, 45] = True
+        data[0, 45] = 50
+        data[1, 70] = 50  # Unflagged, skipped by the stride.
+        assert table.putcol("DATA", data)
+        assert table.putcol("FLAG", flags)
+
+    result = tasks.sdfit(str(vis), spw="1:9~85^4", nfit=[1])
+    assert result["nfit"] == [1] * 8
+    for key, expected in (("peak", [2, -8, 3, -10, 4, -12, 5, -14]), ("cent", 43), ("fwhm", 8)):
+        values, errors = np.asarray(result[key])[:, 0].T
+        np.testing.assert_allclose(values, expected, rtol=0, atol=1e-5, err_msg=key)
+        np.testing.assert_allclose(errors, 0, rtol=0, atol=1e-5, err_msg=key)
+
+
 @pytest.mark.parametrize("kernel", ["gaussian", "boxcar"])
 def test_sdsmooth_spectra_and_flags_match_casa(tmp_path, reference_root, kernel):
     with np.load(reference_root / f"{kernel}.npz") as expected:
