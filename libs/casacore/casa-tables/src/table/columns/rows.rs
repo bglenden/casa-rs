@@ -705,6 +705,59 @@ mod required_scalar_into_tests {
     use casa_core::{PrimitiveType, RecordField, RecordValue};
 
     #[test]
+    fn selected_ssm_scalar_fill_rejects_an_array_of_the_same_primitive_type() {
+        use crate::{ColumnOptions, DataManagerKind, RequiredScalarColumnValuesMut::Float64};
+        use casa_core::ArrayValue;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.tab");
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("TIME", PrimitiveType::Float64),
+            ColumnSchema::array_fixed("UVW", PrimitiveType::Float64, vec![3])
+                .with_options(ColumnOptions {
+                    direct: true,
+                    ..ColumnOptions::default()
+                })
+                .unwrap(),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        for time in [10.0, 20.0] {
+            table
+                .add_row(RecordValue::new(vec![
+                    RecordField::new("TIME", Value::Scalar(ScalarValue::Float64(time))),
+                    RecordField::new(
+                        "UVW",
+                        Value::Array(ArrayValue::from_f64_vec(vec![1., 2., 3.])),
+                    ),
+                ]))
+                .unwrap();
+        }
+        table
+            .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+        let table = Table::open(TableOptions::new(&path)).unwrap();
+        let mut values = Vec::new();
+        let fill = |column: &str, rows: &[usize], values: &mut Vec<f64>| {
+            table.required_scalar_columns_for_rows_into(
+                rows,
+                &mut [RequiredScalarColumnDestination::new(
+                    column,
+                    Float64(values),
+                )],
+            )
+        };
+        fill("TIME", &[1, 0, 1], &mut values).unwrap();
+        assert_eq!(values, [20., 10., 20.]);
+        // A populated buffer used to accept array elements as scalar rows.
+        for rows in [&[0, 1][..], &[1, 0, 1], &[]] {
+            let error = fill("UVW", rows, &mut values).unwrap_err();
+            assert!(matches!(error, TableError::Storage(message) if message.contains("UVW")));
+            values.clear();
+        }
+    }
+
+    #[test]
     fn required_scalar_columns_for_rows_into_handles_loaded_and_edited_tables() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("loaded_scalar.tab");
