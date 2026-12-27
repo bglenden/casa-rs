@@ -81,11 +81,11 @@
 <a href=#81 id=81 data-nosnippet>81</a>    /// Without `only_missing` the directory is cleared first
 <a href=#82 id=82 data-nosnippet>82</a>    /// ([`AwCatalog::clear_native`]). With it, the cells already present
 <a href=#83 id=83 data-nosnippet>83</a>    /// are kept, and the directory must hold nothing of another request
-<a href=#84 id=84 data-nosnippet>84</a>    /// ([`NativeCacheState::fillable`]). Each cell image is published only
+<a href=#84 id=84 data-nosnippet>84</a>    /// ([`NativeCacheState::fillable`](crate::NativeCacheState::fillable)). Each cell image is published only
 <a href=#85 id=85 data-nosnippet>85</a>    /// once complete, and the manifest is written last, so generation that
 <a href=#86 id=86 data-nosnippet>86</a>    /// fails or stops part way never leaves a directory that claims a
 <a href=#87 id=87 data-nosnippet>87</a>    /// request it does not hold (#739 review). The caller holds the
-<a href=#88 id=88 data-nosnippet>88</a>    /// exclusive [`NativeCacheLock`].
+<a href=#88 id=88 data-nosnippet>88</a>    /// exclusive [`NativeCacheLock`](crate::NativeCacheLock).
 <a href=#89 id=89 data-nosnippet>89</a>    ///
 <a href=#90 id=90 data-nosnippet>90</a>    /// The cells are generated on up to `workers` threads, each with its
 <a href=#91 id=91 data-nosnippet>91</a>    /// own single-FFT-thread workspace, and are byte-identical to the cells

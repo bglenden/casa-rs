@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["imager_setjy","task_front_end"],"struct":["ImagerSetJyRequest"]};
+window.SIDEBAR_ITEMS = {"fn":["imager_setjy","imager_setjy_with_position","task_front_end"],"struct":["ImagerSetJyRequest"]};

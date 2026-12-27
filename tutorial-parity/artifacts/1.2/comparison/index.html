@@ -740,10 +740,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#4-alma-m100-band-3-single-dish-2841-2861-guide-27-unblocked" class="md-nav__link">
+  <a href="#4-alma-m100-band-3-single-dish-2841-2861-guide-8-unblocked" class="md-nav__link">
     <span class="md-ellipsis">
       
-        4. ALMA M100 Band 3 Single Dish (#2841 / #2861 — Guide #27 Unblocked)
+        4. ALMA M100 Band 3 Single Dish (#2841 / #2861 — Guide #8 Unblocked)
       
     </span>
   </a>
@@ -1088,13 +1088,13 @@
 
 <h1 id="casa-vs-casa-rs-12-tutorial-performance-parity-comparison">CASA vs. casa-rs 1.2 Tutorial Performance &amp; Parity Comparison<a class="headerlink" href="#casa-vs-casa-rs-12-tutorial-performance-parity-comparison" title="Permanent link">&para;</a></h1>
 <p>Truth class: current descriptive
-Last reality check: 2026-12-24
+Last reality check: 2026-12-26
 Verification: just docs-check</p>
 <p><a href="../">1.2 Qualification Record</a> · <a href="../guides.json">Measurements JSON</a> · <a href="../../../1.2/">1.2 Parity Overview</a> · <a href="../../../">Tutorial Parity Index</a></p>
 <h2 id="overview-verdict-key">Overview &amp; Verdict Key<a class="headerlink" href="#overview-verdict-key" title="Permanent link">&para;</a></h2>
 <p>This report covers <strong>all 27/27 executable CASA Guides</strong> across two Apple silicon hosts so that <strong>every speedup ratio compares runs measured on the same machine</strong> (never mixing M2 and M4 timings):</p>
 <ul>
-<li><strong>Primary same-host comparison — Apple M2 Mac mini (24 GB RAM):</strong> All <strong>26 paired guides</strong> comparing archived CASA 6.7.6-14, <code>casa-rs</code> 1.1 (<code>1.1 RC1</code> build, code-identical to <code>1.1.0</code>), and <code>casa-rs</code> 1.2 (<code>1.2.0rc1</code> <code>cp312</code> NEON FFTW wheel at <code>6becb7cca6</code>, reusing final idle M2 runs on <code>356dd88cd5</code> for <code>3C129</code> and <code>3C75</code>), plus Guide #8 (<code>alma_m100_band3_singledish</code>, newly unblocked in 1.2).</li>
+<li><strong>Apple M2 Mac mini (24 GB RAM)</strong> supplied the primary comparison for 26 guides. The baselines are archived CASA 6.7.6-14 and <code>casa-rs</code> 1.1 RC1 (code-identical to <code>1.1.0</code>). The 1.2 sweep used the <code>1.2.0rc1</code> <code>cp312</code> NEON FFTW wheel at <code>6becb7cca6</code> and reused idle M2 runs for 3C75 (<code>db6548dd21</code>) and 3C129 (<code>356dd88cd5</code>). Guide #8 (<code>alma_m100_band3_singledish</code>) has an M2 native timing and an M4 comparison.</li>
 <li><strong>Secondary same-host comparison — Apple M4 (32 GB RAM):</strong> All <strong>8 guides with same-host M4 CASA 6.7.6-14 oracles</strong> (the 7 Phase-1.1 guides plus newly unblocked <code>alma_m100_band3_singledish</code>), alongside full standalone 27-guide M4 <code>casa-rs</code> 1.2 timings (<code>356dd88cd5</code>, with 12 unaffected standard-gridder guides timed on <code>db6548dd21</code>). Generating full M4 CASA baselines for the remaining 19 Phase-1.0 guides is tracked in <a href="https://github.com/bglenden/casa-rs/issues/2871">#2871</a>.</li>
 </ul>
 <p>On both hosts, all 27 guides executed <strong>serially, one guide at a time</strong> in standard headless release mode (<code>CASA_RS_TUTORIAL_PLOTS</code> unset, matching <code>tools/tutorial-parity/run_tutorial_parity.py</code>, generating and verifying all <strong>282/282 native PNG plots</strong> non-blank with <code>0</code> process swaps, <code>0</code> task gaps, <code>0</code> PlotMS errors, and <code>27/27</code> exit code <code>0</code>). Milestone 1.2 unblocks Guide #8 (<code>alma_m100_band3_singledish</code>, previously <code>Deferred</code> in 1.1) so <strong>zero guides remain deferred</strong>. The registry SHA-256 starts with <code>442583ac9bd3</code>.</p>
@@ -1176,7 +1176,7 @@ Verification: just docs-check</p>
 </tr>
 <tr>
 <td><strong>8 guides with M4 CASA oracles (Apple M4, 32 GB)</strong></td>
-<td style="text-align: right;"><strong>5,955.65 s</strong> (<code>1.65 h</code>)</td>
+<td style="text-align: right;"><strong>5,955.64 s</strong> (<code>1.65 h</code>)</td>
 <td style="text-align: right;">–</td>
 <td style="text-align: right;"><strong>742.26 s</strong> (<code>12m 22s</code>)</td>
 <td style="text-align: right;">–</td>
@@ -1878,7 +1878,7 @@ Verification: just docs-check</p>
 </tr>
 <tr>
 <td><strong>All 8 M4-oracle guides total</strong></td>
-<td style="text-align: right;"><strong>5,955.65</strong></td>
+<td style="text-align: right;"><strong>5,955.64</strong></td>
 <td style="text-align: right;"><strong>742.26</strong></td>
 <td style="text-align: right;"><strong>8.02×</strong> (med <strong>6.49×</strong>)</td>
 <td>–</td>
@@ -2055,7 +2055,7 @@ Verification: just docs-check</p>
 </tr>
 </tbody>
 </table>
-<h3 id="4-alma-m100-band-3-single-dish-2841-2861-guide-27-unblocked">4. ALMA M100 Band 3 Single Dish (<code>#2841</code> / <code>#2861</code> — Guide #27 Unblocked)<a class="headerlink" href="#4-alma-m100-band-3-single-dish-2841-2861-guide-27-unblocked" title="Permanent link">&para;</a></h3>
+<h3 id="4-alma-m100-band-3-single-dish-2841-2861-guide-8-unblocked">4. ALMA M100 Band 3 Single Dish (<code>#2841</code> / <code>#2861</code> — Guide #8 Unblocked)<a class="headerlink" href="#4-alma-m100-band-3-single-dish-2841-2861-guide-8-unblocked" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>End-to-end 9-EB M4 (<code>356dd88cd5</code>):</strong> <strong><code>191.88 s</code></strong> (<strong>5.88×</strong> vs verified 1.2 M4 CASA <code>1,128.93 s</code>; quiet pre-fix baseline <code>273_r12w3</code> was <code>156.76 s</code> / <code>7.20×</code>), <code>RSS=6.25 GB</code>, <code>FP=6.05 GB</code>, <strong><code>sw=0</code></strong>, <code>7/7</code> non-blank PNGs (<code>3</code> <code>plotbandpass</code> + <code>4</code> <code>plotms</code>). Full paired report: <a href="../../../alma-m100-singledish/">alma-m100-singledish.md</a>.</li>
 <li><strong>Bit-exact live pixel verification against compact CASA 6.7.6-14 oracle (<code>0.0</code> delta vs <code>post_fix_detailed_summary.json</code> across all 4 images and all 18 <code>imstat</code> metrics):</strong></li>

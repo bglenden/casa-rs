@@ -757,10 +757,10 @@
 
 <h1 id="comparing-the-12-guides-with-casa">Comparing the 1.2 guides with CASA<a class="headerlink" href="#comparing-the-12-guides-with-casa" title="Permanent link">&para;</a></h1>
 <p>Truth class: current descriptive
-Last reality check: 2026-12-24
+Last reality check: 2026-12-26
 Verification: just docs-check</p>
 <p>Milestone 1.2 executes <strong>all 27/27 implemented CASA Guides</strong> end-to-end with
-<strong>zero <code>Fail</code> and zero <code>Deferred</code> guides</strong>, unblocking Guide #27
+<strong>zero <code>Fail</code> and zero <code>Deferred</code> guides</strong>, unblocking Guide #8
 (<code>alma_m100_band3_singledish</code>, previously deferred in <a href="../1.1-rc1/">1.1 RC1</a>)
 and delivering a same-host <strong>5.54× aggregate</strong> (<strong>3.33× median</strong>) speedup over
 <code>casa-rs</code> 1.1 and <strong>11.33× aggregate</strong> (<strong>9.05× median</strong>) speedup over CASA
@@ -824,13 +824,13 @@ with <code>n1fv_ = 80</code>):</p>
 </tr>
 <tr>
 <td><strong>Same-host Apple M4 (8 guides with M4 CASA oracles)</strong></td>
-<td>M4 CASA <code>5,955.65 s</code> (<code>1.65 h</code>) → M4 <code>casa-rs</code> 1.2 <strong><code>742.26 s</code></strong> (<code>12m 22s</code>) — <strong><code>8.02×</code> aggregate</strong> (<code>6.49×</code> median) vs CASA; 7 Phase-1.1 subset: <code>4,826.71 s → 550.38 s</code> (<strong><code>8.77×</code></strong> agg / <strong><code>6.52×</code></strong> med, <code>288/399</code> images passing, <code>+9</code> net vs 1.1)</td>
+<td>M4 CASA <code>5,955.64 s</code> (<code>1.65 h</code>) → M4 <code>casa-rs</code> 1.2 <strong><code>742.26 s</code></strong> (<code>12m 22s</code>) — <strong><code>8.02×</code> aggregate</strong> (<code>6.49×</code> median) vs CASA; 7 Phase-1.1 subset: <code>4,826.71 s → 550.38 s</code> (<strong><code>8.77×</code></strong> agg / <strong><code>6.52×</code></strong> med, <code>288/399</code> images passing, <code>+9</code> net vs 1.1)</td>
 </tr>
 </tbody>
 </table>
 <h2 id="key-engineering-parity-changes-in-12">Key Engineering &amp; Parity Changes in 1.2<a class="headerlink" href="#key-engineering-parity-changes-in-12" title="Permanent link">&para;</a></h2>
 <h3 id="single-dish-unblocking-alma_m100_band3_singledish">Single-dish unblocking (<code>alma_m100_band3_singledish</code>)<a class="headerlink" href="#single-dish-unblocking-alma_m100_band3_singledish" title="Permanent link">&para;</a></h3>
-<p>Guide #27 (<code>tutorials/alma_m100_band3_singledish.py</code>,
+<p>Guide #8 (<code>tutorials/alma_m100_band3_singledish.py</code>,
 <a href="../alma-m100-singledish/">alma-m100-singledish.md</a>,
 <a href="https://github.com/bglenden/casa-rs/issues/2841">#2841</a>,
 <a href="https://github.com/bglenden/casa-rs/pull/2861">#2861</a>) moved from <code>Deferred</code>

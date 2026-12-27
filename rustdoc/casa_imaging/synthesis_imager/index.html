@@ -6,7 +6,7 @@ Retained memory is bounded by validated selection/image parameters, the
 resolved <a href="../../casa_coordinates/coordinate_system/struct.CoordinateSystem.html" title="struct casa_coordinates::coordinate_system::CoordinateSystem"><code>CoordinateSystem</code></a>, scalar frame anchors, an optional global
 weighting density snapshot (<code>4 * nx * ny</code> bytes plus two <code>f64</code> scalars),
 an optional O(1) reloaded AW <a href="../synthesis_cfcache/struct.CfCacheSummary.html" title="struct casa_imaging::synthesis_cfcache::CfCacheSummary"><code>CfCacheSummary</code></a> (zero pixel buffers or
-file locks), and for single-dish fields a small [<code>SingleDishField</code>]
+file locks), and for single-dish fields a small <code>SingleDishField</code>
 holding scalar kernel/spectral parameters and selected IDs.</li>
 <li>Interferometric <a href="struct.Imager.html#method.form" title="method casa_imaging::synthesis_imager::Imager::form"><code>Imager::form</code></a> and <a href="struct.Imager.html#method.make_image" title="method casa_imaging::synthesis_imager::Imager::make_image"><code>Imager::make_image</code></a> run through
 the admitted native imaging pipeline (<code>casa-imaging-runtime</code>). Publication

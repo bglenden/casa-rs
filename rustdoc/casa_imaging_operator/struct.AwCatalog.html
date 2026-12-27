@@ -106,11 +106,11 @@ baseline type) so <a href="struct.AwCatalog.html#method.open_casa" title="associ
 <p>Without <code>only_missing</code> the directory is cleared first
 (<a href="struct.AwCatalog.html#method.clear_native" title="associated function casa_imaging_operator::AwCatalog::clear_native"><code>AwCatalog::clear_native</code></a>). With it, the cells already present
 are kept, and the directory must hold nothing of another request
-([<code>NativeCacheState::fillable</code>]). Each cell image is published only
+(<a href="struct.NativeCacheState.html#method.fillable" title="method casa_imaging_operator::NativeCacheState::fillable"><code>NativeCacheState::fillable</code></a>). Each cell image is published only
 once complete, and the manifest is written last, so generation that
 fails or stops part way never leaves a directory that claims a
 request it does not hold (#739 review). The caller holds the
-exclusive [<code>NativeCacheLock</code>].</p>
+exclusive <a href="struct.NativeCacheLock.html" title="struct casa_imaging_operator::NativeCacheLock"><code>NativeCacheLock</code></a>.</p>
 <p>The cells are generated on up to <code>workers</code> threads, each with its
 own single-FFT-thread workspace, and are byte-identical to the cells
 one worker generates (#708).</p>

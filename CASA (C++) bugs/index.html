@@ -2199,6 +2199,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#itrf-to-wgs84-conversion-loses-the-height-at-the-poles" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ITRF to WGS84 conversion loses the height at the poles
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#ten-itrf-observatories-tabulated-positions-disagree-with-themselves" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4388,6 +4399,17 @@
     <span class="md-ellipsis">
       
         Zero observer radius creates spurious diurnal aberration
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#unconfigured-setjy-observer-shifts-cross-frame-point-spectra" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Unconfigured setjy observer shifts cross-frame point spectra
       
     </span>
   </a>
@@ -7228,6 +7250,17 @@
     <span class="md-ellipsis">
       
         Single-dish automatic line masks can access invalid channels in CASA
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#excluded-channels-can-dominate-a-single-dish-line-fit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Excluded channels can dominate a single-dish line fit
       
     </span>
   </a>
@@ -12695,6 +12728,21 @@ datum's offsets as <code>(x-dx, y-dy, z-dz)</code> everywhere but in its second 
 is then slightly wrong for a datum whose x and z offsets differ. casa-rs
 subtracts <code>dz</code> (<code>readantenna::geodesy::xyz_to_geodetic_old</code>); its longitude
 and, for WGS 84, its latitude are CASA's.</p>
+<h2 id="itrf-to-wgs84-conversion-loses-the-height-at-the-poles">ITRF to WGS84 conversion loses the height at the poles<a class="headerlink" href="#itrf-to-wgs84-conversion-loses-the-height-at-the-poles" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Status: CASA bug, casa-rs uses the axial component near the poles</li>
+<li>Affected code: casacore <code>measures/Measures/MCPosition.cc</code> (<code>ITRF_WGS84</code>)</li>
+</ul>
+<p>In CASA 6.7.6.14, <code>me.measure(me.position("ITRF", "0m", "0m",
+"6357752.314245179m"), "WGS84")</code> reports 743.564816 m. On the polar axis,
+height is the distance from the centre minus the <a href="https://epsg.io/7030-ellipsoid">WGS84 ellipsoid's</a>
+polar radius of 6,356,752.314245179 m, giving 1,000 m. Half a metre off
+the axis at <code>(0.5, 0, -6359587.314245179)</code> m, CASA is 4.45 mm too high.</p>
+<p><code>MCPosition</code> divides the horizontal radius by the cosine of geodetic
+latitude, which tends to zero at both poles. When the axial component
+dominates, casa-rs divides the iteration's corrected axial coordinate by
+the sine of latitude instead. This recovers 1,000 m on the axis and
+agrees with SOFA to within a micrometre in the off-axis example.</p>
 <h2 id="ten-itrf-observatories-tabulated-positions-disagree-with-themselves">Ten ITRF observatories' tabulated positions disagree with themselves<a class="headerlink" href="#ten-itrf-observatories-tabulated-positions-disagree-with-themselves" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Status: measures data defect; casa-rs reads the table as casacore does
@@ -16293,12 +16341,34 @@ removes the discontinuity. For the image-frame control's first baseline,
 C++ gives path delays of -14.597005554443669 m at exactly zero radius and
 -14.597027123114067 m at the one-micrometre limit. Direct C++ calls reproduce
 this without the Python position-record conversion.</p>
-<p>casa-rs retains zero aberration at zero radius. The horizon-frame oracle in
+<p>The casa-rs simulator retains zero aberration at zero radius. The horizon-frame oracle in
 <code>tools/simulation/sm_image_layouts_oracle.py</code> prepares and predicts images in
 the same limit frame; it records this correction in the fixture. Separate
 nonzero-delay C++ UVWMachine controls at two visibility epochs check both the
 rotation refresh and the retained construction-time phase centre. The
 end-to-end controls keep the existing 1e-3 tolerance.</p>
+<h2 id="unconfigured-setjy-observer-shifts-cross-frame-point-spectra">Unconfigured setjy observer shifts cross-frame point spectra<a class="headerlink" href="#unconfigured-setjy-observer-shifts-cross-frame-point-spectra" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Status: <a href="https://github.com/bglenden/casa-rs/issues/3000#issuecomment-8108005428">limited CASA compatibility approved for #3000</a>.</li>
+<li>Affected code: CASA imager <code>setjy</code>, casacore <code>MCFrequency</code> and
+  <code>MVPosition::readjust</code>.</li>
+</ul>
+<p>CASA 6.7.6.14 evaluates manual point spectra with an unconfigured imager at
+the Cartesian origin, even when the MS names an observatory. At that origin
+the physical rotation speed is zero. During the GEO ↔ TOPO conversion,
+<code>MVPosition::readjust(0)</code> gives the diurnal velocity vector a spurious
+dimensionless magnitude of <code>1e-6</code>. For J2000 (0, −π/6) radians at UTC
+5084555502.4983425 seconds since MJD 0, C++ converts 1.4 GHz TOPO to
+1400001155.5331535 Hz GEO. Its radial velocity conversion similarly changes
+1000 m/s TOPO to 752.5571561288832 m/s GEO.</p>
+<p>To reproduce the CASA flux and MODEL_DATA, casa-rs applies that magnitude only
+to frequency conversion for manual point spectra with no configured imager
+location. It keeps the actual Cartesian origin. Setting a location, including
+an explicit origin, restores the physical calculation. An inherited location
+remains in force until cleared. Shared measures at the origin and all radial
+velocities retain zero rotational speed. This exception does not change image
+or ephemeris models. The controls are <code>test_manual_point_observer</code> and
+<code>setjy_default_applies_only_to_frequency_until_a_position_is_supplied</code>.</p>
 <h2 id="gridfts-visibility-phase-uses-a-single-precision-pi-constant">GridFT's visibility phase uses a single-precision pi constant<a class="headerlink" href="#gridfts-visibility-phase-uses-a-single-precision-pi-constant" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Status: CASA defect; casa-rs retains double-precision phase arithmetic (#1295).</li>
@@ -19279,6 +19349,21 @@ within RMS (2.2\times10^{-8}) on both inputs.</p>
 Its wing extension can also decrement an unsigned index at channel zero.
 Casa-rs stops an averaging level when it has fewer than two eligible bins
 and stops the wing at the start of the spectrum.</p>
+<h2 id="excluded-channels-can-dominate-a-single-dish-line-fit">Excluded channels can dominate a single-dish line fit<a class="headerlink" href="#excluded-channels-can-dominate-a-single-dish-line-fit" title="Permanent link">&para;</a></h2>
+<p>CASA 6.7.6.14's <code>SingleDishMS::fitLine</code> masks the solver samples but
+estimates the peak, center and width from every channel in the range.
+On the four-row <code>time-polarization.ms</code> regression fixture, negate YY,
+set XX channel 45 and YY channel 70 to 50, and flag XX channel 45.
+With <code>sdfit(spw='1:9~85^4', nfit=[1])</code>, neither spike is a fit sample.
+The first XX center returned by CASA is about <code>-4.95e19</code> and the first
+YY center is 2118. Both input Gaussians are centered at channel 43
+with FWHM 8.</p>
+<p>For each component with usable samples, casa-rs seeds the fit from
+those samples. It integrates across internal gaps by linear interpolation
+and converts the resulting area divided by peak to a starting FWHM
+using the Gaussian or Lorentzian profile integral. Only measured,
+selected channels enter the solver. The fully masked case retains
+CASA's initial estimate.</p>
 <h2 id="single-dish-line-fitting-can-exceed-its-time-bin-on-descending-rows">Single-dish line fitting can exceed its time bin on descending rows<a class="headerlink" href="#single-dish-line-fitting-can-exceed-its-time-bin-on-descending-rows" title="Permanent link">&para;</a></h2>
 <p>CASA 6.7.6.14 iterates <code>fit_line</code> by data description and the uncombined
 scan, state, and field keys. <code>SDMSManager::setIterationApproach</code> omits

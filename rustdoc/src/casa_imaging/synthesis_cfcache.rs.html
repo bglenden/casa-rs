@@ -9,17 +9,17 @@
 <a href=#9 id=9 data-nosnippet>9</a>//!   only [`CfCacheSummary`] (`size_of::&lt;CfCacheSummary&gt;()` bytes of scalar
 <a href=#10 id=10 data-nosnippet>10</a>//!   counts and [`CacheCharge`] fields; zero pixel buffers and zero held table
 <a href=#11 id=11 data-nosnippet>11</a>//!   locks).
-<a href=#12 id=12 data-nosnippet>12</a>//! - **During [`dry_gridding`]:** observation survey scratch (admitted inside
+<a href=#12 id=12 data-nosnippet>12</a>//! - **During `dry_gridding`:** observation survey scratch (admitted inside
 <a href=#13 id=13 data-nosnippet>13</a>//!   `compile::aw_cfcache::prepare_dry_grid`) plus
 <a href=#14 id=14 data-nosnippet>14</a>//!   [`AwCatalog::dry_grid_bytes`] (`2 × nx × ny × npol × nchan × 8 B + 32 KiB`)
 <a href=#15 id=15 data-nosnippet>15</a>//!   for writing `uvgrid.im` and each `[2, 2, 1, 1]` blank CF stub; released
 <a href=#16 id=16 data-nosnippet>16</a>//!   before returning.
 <a href=#17 id=17 data-nosnippet>17</a>//! - **During [`fill_cf_cache_with_context`]:**
-<a href=#18 id=18 data-nosnippet>18</a>//!   [`CfFillPlan::generation_bytes`] covering `workers` parallel
+<a href=#18 id=18 data-nosnippet>18</a>//!   [`CfFillPlan::generation_bytes`](casa_imaging_operator::CfFillPlan::generation_bytes) covering `workers` parallel
 <a href=#19 id=19 data-nosnippet>19</a>//!   [`casa_imaging_operator::EvlaAwWorkspace`] instances, staged cell-image
 <a href=#20 id=20 data-nosnippet>20</a>//!   write buffers, shared FFT planning scratch, and validated entry metadata;
 <a href=#21 id=21 data-nosnippet>21</a>//!   admitted before any workspace allocation and released before returning.
-<a href=#22 id=22 data-nosnippet>22</a>//! - **During [`reload_cf_cache`]:** observation survey scratch plus
+<a href=#22 id=22 data-nosnippet>22</a>//! - **During `reload_cf_cache`:** observation survey scratch plus
 <a href=#23 id=23 data-nosnippet>23</a>//!   `cache_charge.opening.max(max_single_cell_bytes) + cache_charge.kept` while
 <a href=#24 id=24 data-nosnippet>24</a>//!   streaming single-plane pixel checks; released before returning.
 <a href=#25 id=25 data-nosnippet>25</a>

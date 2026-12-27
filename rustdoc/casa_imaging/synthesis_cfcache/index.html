@@ -7,17 +7,17 @@ operator and resource admission runtime (#2793).</p>
 only <a href="struct.CfCacheSummary.html" title="struct casa_imaging::synthesis_cfcache::CfCacheSummary"><code>CfCacheSummary</code></a> (<code>size_of::&lt;CfCacheSummary&gt;()</code> bytes of scalar
 counts and <a href="../../casa_imaging_operator/aw/cache/struct.CacheCharge.html" title="struct casa_imaging_operator::aw::cache::CacheCharge"><code>CacheCharge</code></a> fields; zero pixel buffers and zero held table
 locks).</li>
-<li><strong>During [<code>dry_gridding</code>]:</strong> observation survey scratch (admitted inside
+<li><strong>During <code>dry_gridding</code>:</strong> observation survey scratch (admitted inside
 <code>compile::aw_cfcache::prepare_dry_grid</code>) plus
 <a href="../../casa_imaging_operator/aw/struct.AwCatalog.html#method.dry_grid_bytes" title="associated function casa_imaging_operator::aw::AwCatalog::dry_grid_bytes"><code>AwCatalog::dry_grid_bytes</code></a> (<code>2 × nx × ny × npol × nchan × 8 B + 32 KiB</code>)
 for writing <code>uvgrid.im</code> and each <code>[2, 2, 1, 1]</code> blank CF stub; released
 before returning.</li>
 <li><strong>During <a href="fn.fill_cf_cache_with_context.html" title="fn casa_imaging::synthesis_cfcache::fill_cf_cache_with_context"><code>fill_cf_cache_with_context</code></a>:</strong>
-[<code>CfFillPlan::generation_bytes</code>] covering <code>workers</code> parallel
+<a href="../../casa_imaging_operator/aw/cfcache/struct.CfFillPlan.html#method.generation_bytes" title="method casa_imaging_operator::aw::cfcache::CfFillPlan::generation_bytes"><code>CfFillPlan::generation_bytes</code></a> covering <code>workers</code> parallel
 <a href="../../casa_imaging_operator/aw/native/struct.EvlaAwWorkspace.html" title="struct casa_imaging_operator::aw::native::EvlaAwWorkspace"><code>casa_imaging_operator::EvlaAwWorkspace</code></a> instances, staged cell-image
 write buffers, shared FFT planning scratch, and validated entry metadata;
 admitted before any workspace allocation and released before returning.</li>
-<li><strong>During [<code>reload_cf_cache</code>]:</strong> observation survey scratch plus
+<li><strong>During <code>reload_cf_cache</code>:</strong> observation survey scratch plus
 <code>cache_charge.opening.max(max_single_cell_bytes) + cache_charge.kept</code> while
 streaming single-plane pixel checks; released before returning.</li>
 </ul>
