@@ -500,12 +500,7 @@ pub(super) fn scalar_values_from_stman_data(
             for row_idx in 0..nrrow {
                 let value = extract_row_value(raw, col_desc, row_idx, nrrow)?;
                 let scalar = scalar_value_from_value(value, &col_desc.col_name)?;
-                if (col_desc.option & 2) != 0
-                    && scalar_value_is_default(
-                        &Value::Scalar(scalar.clone()),
-                        col_desc.require_primitive_type()?,
-                    )
-                {
+                if col_desc.omits_scalar(&scalar) {
                     values.push(None);
                 } else {
                     values.push(Some(scalar));

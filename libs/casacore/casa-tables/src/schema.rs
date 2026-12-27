@@ -57,8 +57,9 @@ pub struct ColumnOptions {
     /// Allow cells in this column to be left in an undefined (empty) state.
     ///
     /// casacore gives the flag a meaning only for scalar columns: a scalar
-    /// cell equal to the column's default value reads as undefined. It
-    /// accepts the flag on every column of a standard data type, arrays and
+    /// cell equal to the column's default value reads as undefined. A
+    /// missing scalar with a custom default is initialized to that value.
+    /// Casacore accepts the flag on every column of a standard data type, arrays and
     /// records included (`BaseColumnDesc`'s constructor refuses it only for
     /// `TpOther`), and CASA uses it that way: a `ComponentList` declares its
     /// variable-shape `Optional_Parameters` column `Undefined`. The flag is
@@ -118,6 +119,79 @@ pub enum ColumnType {
     Record,
 }
 
+/// The usual typed zero needs no allocation. Preserve all other defaults,
+/// including negative zero, through schema copies.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ScalarDefault(Option<Box<ScalarValue>>);
+
+impl ScalarDefault {
+    pub(crate) fn new(value: ScalarValue) -> Self {
+        if same_default(&value, &zero(value.primitive_type())) {
+            Self::default()
+        } else {
+            Self(Some(Box::new(value)))
+        }
+    }
+
+    pub(crate) fn explicit(&self) -> Option<&ScalarValue> {
+        self.0.as_deref()
+    }
+
+    // Only the exact implicit zero can be reconstructed from an absent
+    // field. A stored negative zero must keep its sign even though the
+    // numeric comparison in isDefined treats both zeros alike.
+    pub(crate) fn can_omit(&self, value: &ScalarValue) -> bool {
+        self.0.is_none() && same_default(value, &zero(value.primitive_type()))
+    }
+
+    fn matches(&self, value: &ScalarValue) -> bool {
+        match self.explicit() {
+            Some(default) => value == default,
+            None => *value == zero(value.primitive_type()),
+        }
+    }
+
+    pub(crate) fn value(&self, ty: PrimitiveType) -> ScalarValue {
+        self.explicit().cloned().unwrap_or_else(|| zero(ty))
+    }
+
+    pub(crate) fn retained_heap_bytes(&self) -> Option<usize> {
+        match self.explicit() {
+            None => Some(0),
+            Some(ScalarValue::String(s)) => size_of::<ScalarValue>().checked_add(s.capacity()),
+            Some(_) => Some(size_of::<ScalarValue>()),
+        }
+    }
+}
+
+// Schema identity must be reflexive even for NaN and preserve the sign
+// of zero. Cell definedness instead uses ordinary scalar equality.
+fn same_default(a: &ScalarValue, b: &ScalarValue) -> bool {
+    use ScalarValue::*;
+    match (a, b) {
+        (Float32(a), Float32(b)) => a.to_bits() == b.to_bits(),
+        (Float64(a), Float64(b)) => a.to_bits() == b.to_bits(),
+        (Complex32(a), Complex32(b)) => {
+            a.re.to_bits() == b.re.to_bits() && a.im.to_bits() == b.im.to_bits()
+        }
+        (Complex64(a), Complex64(b)) => {
+            a.re.to_bits() == b.re.to_bits() && a.im.to_bits() == b.im.to_bits()
+        }
+        _ => a == b,
+    }
+}
+
+impl PartialEq for ScalarDefault {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.explicit(), other.explicit()) {
+            (Some(a), Some(b)) => same_default(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+impl Eq for ScalarDefault {}
+
 /// Describes a single column within a [`TableSchema`].
 ///
 /// Corresponds to C++ `ColumnDesc`. A `ColumnSchema` captures the column name,
@@ -137,6 +211,7 @@ pub struct ColumnSchema {
     options: ColumnOptions,
     comment: String,
     max_length: u32,
+    pub(crate) scalar_default: ScalarDefault,
 }
 
 impl ColumnSchema {
@@ -152,6 +227,7 @@ impl ColumnSchema {
             options: ColumnOptions::default(),
             comment: String::new(),
             max_length: 0,
+            scalar_default: ScalarDefault::default(),
         }
     }
 
@@ -168,6 +244,7 @@ impl ColumnSchema {
             options: ColumnOptions::default(),
             comment: String::new(),
             max_length: 0,
+            scalar_default: ScalarDefault::default(),
         }
     }
 
@@ -189,6 +266,7 @@ impl ColumnSchema {
             options: ColumnOptions::default(),
             comment: String::new(),
             max_length: 0,
+            scalar_default: ScalarDefault::default(),
         }
     }
 
@@ -209,6 +287,7 @@ impl ColumnSchema {
             options: ColumnOptions::default(),
             comment: String::new(),
             max_length: 0,
+            scalar_default: ScalarDefault::default(),
         }
     }
 
@@ -263,13 +342,17 @@ impl ColumnSchema {
         self.data_type
     }
 
-    /// Initial cell contents for a new row. Scalars and fixed arrays start
-    /// with zero, `false`, or empty strings. Records and variable arrays
-    /// have no initial value.
+    pub(crate) fn scalar_is_defined(&self, value: &ScalarValue) -> bool {
+        !self.options.undefined || !self.scalar_default.matches(value)
+    }
+
+    /// Initial cell contents for a new row. Scalars use the descriptor's
+    /// default, normally zero, `false`, or an empty string. Fixed arrays are
+    /// zero-filled. Records and variable arrays have no initial value.
     pub fn initial_value(&self) -> Option<Value> {
         let ty = self.data_type()?;
         match self.column_type() {
-            ColumnType::Scalar => Some(Value::Scalar(zero(ty))),
+            ColumnType::Scalar => Some(Value::Scalar(self.scalar_default.value(ty))),
             ColumnType::Array(ArrayShapeContract::Fixed { shape }) => Some(make_empty_array(
                 CasacoreDataType::from_primitive_type(ty, false),
                 shape,
@@ -305,6 +388,7 @@ impl ColumnSchema {
         self.name
             .capacity()
             .checked_add(self.comment.capacity())?
+            .checked_add(self.scalar_default.retained_heap_bytes()?)?
             .checked_add(shape_bytes)
     }
 
@@ -607,6 +691,28 @@ mod tests {
     };
 
     use super::{ColumnOptions, ColumnSchema, SchemaError, TableSchema};
+
+    #[test]
+    fn default_identity_preserves_float_bits_while_cells_use_numeric_equality() {
+        use super::ScalarDefault;
+        let nan = ScalarDefault::new(ScalarValue::Float64(f64::NAN));
+        assert_eq!(nan, nan.clone());
+        assert!(!nan.matches(&ScalarValue::Float64(f64::NAN)));
+        let negative = ScalarDefault::new(ScalarValue::Float32(-0.0));
+        assert_ne!(negative, ScalarDefault::default());
+        assert!(negative.matches(&ScalarValue::Float32(0.0)));
+        let complex = ScalarDefault::new(ScalarValue::Complex64(Complex64::new(-0.0, f64::NAN)));
+        assert_eq!(complex, complex.clone());
+        assert_ne!(
+            complex,
+            ScalarDefault::new(ScalarValue::Complex64(Complex64::new(0.0, f64::NAN)))
+        );
+        let text = String::from("unavailable");
+        let bytes = size_of::<ScalarValue>() + text.capacity();
+        let default = ScalarDefault::new(ScalarValue::String(text));
+        assert_eq!(default.retained_heap_bytes(), Some(bytes));
+        assert_eq!(ScalarDefault::default().retained_heap_bytes(), Some(0));
+    }
 
     #[test]
     fn default_row_keeps_only_initialized_cells_in_schema_order() {

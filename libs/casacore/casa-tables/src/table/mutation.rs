@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 use super::columns::{
-    undefined_columns_for_row, validate_cell_against_schema_column, validate_row_against_schema,
+    initialize_missing_fields, validate_cell_against_schema_column, validate_row_against_schema,
 };
 use super::*;
 
@@ -366,7 +366,7 @@ impl Table {
     /// If a schema is attached, the row is validated against it.
     ///
     /// C++ equivalent: constructing rows and adding them to a `Table`.
-    pub fn insert_row(&mut self, index: usize, row: RecordValue) -> Result<(), TableError> {
+    pub fn insert_row(&mut self, index: usize, mut row: RecordValue) -> Result<(), TableError> {
         self.require_mutable_row_registration()?;
         let auto_unlock = self.begin_buffered_mutation("insert_row")?;
         let result = (|| {
@@ -380,7 +380,7 @@ impl Table {
             let mut undefined = None;
             if let Some(schema) = self.inner.schema() {
                 validate_row_against_schema(index, &row, schema)?;
-                undefined = Some(undefined_columns_for_row(&row, schema));
+                undefined = Some(initialize_missing_fields(&mut row, schema));
             }
             self.inner.insert_row(index, row)?;
             if let Some(undefined) = undefined

@@ -245,6 +245,7 @@ mod tests {
                 nrdim: 0,
                 shape: vec![],
                 max_length: 0,
+                scalar_default: Default::default(),
                 keywords: RecordValue::default(),
                 is_array: false,
                 primitive_type: Some(ptype),

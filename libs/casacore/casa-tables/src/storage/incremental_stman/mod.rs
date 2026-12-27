@@ -37,7 +37,6 @@ use super::data_file::DataFile;
 use super::data_type::CasacoreDataType;
 use super::scalar_sources::{ColumnSource, RowFields, SCALAR_BLOCK_CELLS};
 use super::stman_aipsio::ColumnRawData;
-use super::stman_aipsio::scalar_value_is_default;
 use super::stman_array_file::StManArrayFileReader;
 use super::table_control::ColumnDescContents;
 use super::{ColumnSources, EncodedCells, RequiredScalarColumnData, StorageError};

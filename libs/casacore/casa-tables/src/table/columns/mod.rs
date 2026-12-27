@@ -8,8 +8,8 @@ use crate::storage::RequiredScalarColumnData;
 mod cells;
 mod rows;
 
-pub(super) use cells::collect_undefined_cells_for_schema;
-pub(super) use cells::undefined_columns_for_row;
+pub(super) use cells::initialize_missing_cells;
+pub(super) use cells::initialize_missing_fields;
 pub(super) use cells::validate_cell_against_schema_column;
 pub(super) use cells::validate_row_against_schema;
 use rows::*;
@@ -25,23 +25,17 @@ impl Table {
 
     /// Attaches or replaces the schema, validating all existing rows.
     ///
-    /// If the new schema is incompatible with any existing row the schema is
-    /// not updated and the original is restored. Returns the first
-    /// [`TableError`] encountered during validation.
+    /// Returns the first [`TableError`] encountered during validation,
+    /// leaving the existing schema and rows unchanged on validation failure.
     pub fn set_schema(&mut self, schema: TableSchema) -> Result<(), TableError> {
         let auto_unlock = self.begin_buffered_mutation("set_schema")?;
         let result = (|| {
-            let previous = self.inner.schema().cloned();
-            self.inner.set_schema(Some(schema));
-            if let Err(err) = self.validate() {
-                self.inner.set_schema(previous);
-                return Err(err);
-            }
-            let undefined =
-                collect_undefined_cells_for_schema(self.rows()?, self.schema().unwrap());
+            self.validate_against_schema(&schema)?;
+            let undefined = initialize_missing_cells(self.inner.rows_mut()?, &schema);
             self.inner
                 .undefined_cells_mut()?
                 .clone_from_slice(&undefined);
+            self.inner.set_schema(Some(schema));
             Ok(())
         })();
         self.finish_write_operation(auto_unlock, result)
@@ -65,6 +59,10 @@ impl Table {
             return Ok(());
         };
 
+        self.validate_against_schema(schema)
+    }
+
+    fn validate_against_schema(&self, schema: &TableSchema) -> Result<(), TableError> {
         for (row_index, row) in self.rows()?.iter().enumerate() {
             validate_row_against_schema(row_index, row, schema)?;
         }
@@ -207,7 +205,7 @@ impl Table {
             let mut undefined = None;
             if let Some(schema) = self.schema() {
                 validate_row_against_schema(self.row_count(), &row, schema)?;
-                undefined = Some(undefined_columns_for_row(&row, schema));
+                undefined = Some(initialize_missing_fields(&mut row, schema));
             }
             self.inner.add_row(row)?;
             if let Some(undefined) = undefined
@@ -236,7 +234,7 @@ impl Table {
             self.initialize_mapped_values(&mut row)?;
             let undefined = self
                 .schema()
-                .map(|schema| undefined_columns_for_row(&row, schema));
+                .map(|schema| initialize_missing_fields(&mut row, schema));
             self.inner.add_row(row)?;
             if let Some(undefined) = undefined
                 && let Some(set) = self.inner.undefined_for_row_mut(self.row_count() - 1)?
@@ -526,58 +524,47 @@ impl Table {
 
     /// Returns `true` if the cell at `(row_index, column)` is considered defined.
     ///
-    /// A cell is defined if a value is present in the row. For record columns
-    /// with a schema, a missing cell is still considered defined because it
-    /// defaults to an empty record. Returns [`TableError`] if `row_index` is
-    /// out of bounds or the column is unknown per the schema.
+    /// A scalar with the Undefined option is defined when its stored value
+    /// differs from its column default, as in C++ `ScalarColumnData::isDefined`.
+    /// A missing record in a declared record column defaults to an empty
+    /// record and is defined. Returns [`TableError`] if `row_index` is out of
+    /// bounds or the column is unknown per the schema.
     pub fn is_cell_defined(&self, row_index: usize, column: &str) -> Result<bool, TableError> {
         self.require_row(row_index)?;
-        self.require_column(column)?;
-        if let Some(shape) = self.stored_array_shape(row_index, column)? {
-            return Ok(shape.is_some());
-        }
-        // A table read lazily answers from the cell's own store, without
-        // loading its rows (a record cell is always defined, so it is not
-        // asked there).
-        let record_column = matches!(
-            self.schema()
-                .and_then(|schema| schema.column(column))
-                .map(ColumnSchema::column_type),
-            Some(ColumnType::Record)
-        );
-        if !record_column {
-            match self.inner.array_cell(row_index, column)? {
-                crate::table_impl::LazyArrayLookup::Hit(_) => return Ok(true),
-                crate::table_impl::LazyArrayLookup::Missing => return Ok(false),
-                crate::table_impl::LazyArrayLookup::Unknown => {}
+        let definition = self.require_column(column)?;
+        let kind = definition.map(ColumnSchema::column_type);
+        let defined =
+            |value: &ScalarValue| definition.is_none_or(|col| col.scalar_is_defined(value));
+        if !matches!(kind, Some(ColumnType::Record)) {
+            if !matches!(kind, Some(ColumnType::Scalar)) {
+                if let Some(shape) = self.stored_array_shape(row_index, column)? {
+                    return Ok(shape.is_some());
+                }
+                match self.inner.array_cell(row_index, column)? {
+                    crate::table_impl::LazyArrayLookup::Hit(_) => return Ok(true),
+                    crate::table_impl::LazyArrayLookup::Missing => return Ok(false),
+                    crate::table_impl::LazyArrayLookup::Unknown => {}
+                }
             }
             match self.inner.scalar_cell(row_index, column)? {
-                crate::table_impl::LazyScalarLookup::Hit(_) => return Ok(true),
+                crate::table_impl::LazyScalarLookup::Hit(value) => return Ok(defined(value)),
                 crate::table_impl::LazyScalarLookup::Missing => return Ok(false),
                 crate::table_impl::LazyScalarLookup::Unknown => {}
             }
         }
-        if let Some(undefined) = self
+        if self
             .inner
             .undefined_cells()?
             .get(row_index)
-            .map(|set| set.contains(column))
-            && undefined
+            .is_some_and(|set| set.contains(column))
         {
             return Ok(false);
         }
-        if self.cell(row_index, column)?.is_some() {
-            return Ok(true);
-        }
-        if let Some(schema) = self.schema()
-            && matches!(
-                schema.column(column).map(ColumnSchema::column_type),
-                Some(ColumnType::Record)
-            )
-        {
-            return Ok(true);
-        }
-        Ok(false)
+        Ok(match self.cell(row_index, column)? {
+            Some(Value::Scalar(value)) => defined(value),
+            Some(_) => true,
+            None => matches!(kind, Some(ColumnType::Record)),
+        })
     }
 
     /// Returns the shape of the array at `(row_index, column)`, or `None` if absent.
@@ -688,26 +675,15 @@ impl Table {
         value: Value,
     ) -> Result<(), TableError> {
         self.require_writable_column(column)?;
-        let schema_column = if let Some(schema) = self.schema() {
-            Some(
-                schema
-                    .column(column)
-                    .ok_or_else(|| TableError::SchemaColumnUnknown {
-                        column: column.to_string(),
-                    })?
-                    .clone(),
-            )
-        } else {
-            None
-        };
-        if let Some(column_schema) = &schema_column {
+        let definition = self.require_column(column)?;
+        if let Some(column_schema) = definition {
             validate_cell_against_schema_column(row_index, column_schema, Some(&value))?;
         }
-
+        let has_schema = definition.is_some();
         let views = self.mapped_updates(column, &value)?;
         let row = self.inner.editable_cell_row(row_index, column)?;
 
-        if schema_column.is_some() {
+        if has_schema {
             row.upsert(column.to_string(), value);
             for (name, view) in views {
                 row.upsert(name, view);
@@ -1408,15 +1384,16 @@ impl Table {
         crate::table_quantum::TableQuantumDesc::reconstruct(self, column)
     }
 
-    pub(super) fn require_column(&self, column: &str) -> Result<(), TableError> {
-        if let Some(schema) = self.schema()
-            && !schema.contains_column(column)
-        {
-            return Err(TableError::SchemaColumnUnknown {
+    pub(super) fn require_column(&self, column: &str) -> Result<Option<&ColumnSchema>, TableError> {
+        let Some(schema) = self.schema() else {
+            return Ok(None);
+        };
+        let definition = schema
+            .column(column)
+            .ok_or_else(|| TableError::SchemaColumnUnknown {
                 column: column.to_string(),
-            });
-        }
-        Ok(())
+            })?;
+        Ok(Some(definition))
     }
 
     pub(super) fn require_row_index_without_loading_rows(

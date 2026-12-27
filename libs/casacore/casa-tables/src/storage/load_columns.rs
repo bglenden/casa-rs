@@ -40,9 +40,8 @@ pub(super) fn load_stman_aipsio_columns(
             StManColumnData::Flat(raw) => {
                 for (row_idx, row) in rows.iter_mut().enumerate() {
                     let value = extract_row_value(raw, col_desc, row_idx, nrrow)?;
-                    if !col_desc.is_array
-                        && (col_desc.option & 2) != 0
-                        && scalar_value_is_default(&value, col_desc.require_primitive_type()?)
+                    if let Value::Scalar(scalar) = &value
+                        && col_desc.omits_scalar(scalar)
                     {
                         undefined_cells[row_idx].insert(col_desc.col_name.clone());
                         continue;

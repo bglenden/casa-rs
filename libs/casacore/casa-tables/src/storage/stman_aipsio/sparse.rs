@@ -157,11 +157,7 @@ pub(crate) fn read_stman_scalar_column_rows(
                 let mut byte = [0u8; 1];
                 main_file.read_exact(&mut byte)?;
                 let scalar = ScalarValue::Bool(((byte[0] >> bit_offset) & 1) != 0);
-                values[out_idx] = if (column.option & 2) != 0
-                    && scalar_value_is_default(
-                        &Value::Scalar(scalar.clone()),
-                        column.require_primitive_type()?,
-                    ) {
+                values[out_idx] = if column.omits_scalar(&scalar) {
                     None
                 } else {
                     Some(scalar)
@@ -180,11 +176,7 @@ pub(crate) fn read_stman_scalar_column_rows(
                 main_file.seek(SeekFrom::Start(slot))?;
                 main_file.read_exact(&mut raw)?;
                 let scalar = decode_fixed_scalar_value(*data_type, &raw)?;
-                values[out_idx] = if (column.option & 2) != 0
-                    && scalar_value_is_default(
-                        &Value::Scalar(scalar.clone()),
-                        column.require_primitive_type()?,
-                    ) {
+                values[out_idx] = if column.omits_scalar(&scalar) {
                     None
                 } else {
                     Some(scalar)
@@ -228,12 +220,7 @@ pub(crate) fn read_stman_scalar_column(
                     let byte = packed[row_offset / 8];
                     let flag = ((byte >> (row_offset % 8)) & 1) != 0;
                     let scalar = ScalarValue::Bool(flag);
-                    if (column.option & 2) != 0
-                        && scalar_value_is_default(
-                            &Value::Scalar(scalar.clone()),
-                            column.require_primitive_type()?,
-                        )
-                    {
+                    if column.omits_scalar(&scalar) {
                         values.push(None);
                     } else {
                         values.push(Some(scalar));
@@ -248,12 +235,7 @@ pub(crate) fn read_stman_scalar_column(
                 file.read_exact(&mut raw)?;
                 for chunk in raw.chunks_exact(extent.row_width_bytes) {
                     let scalar = decode_fixed_scalar_value(*data_type, chunk)?;
-                    if (column.option & 2) != 0
-                        && scalar_value_is_default(
-                            &Value::Scalar(scalar.clone()),
-                            column.require_primitive_type()?,
-                        )
-                    {
+                    if column.omits_scalar(&scalar) {
                         values.push(None);
                     } else {
                         values.push(Some(scalar));

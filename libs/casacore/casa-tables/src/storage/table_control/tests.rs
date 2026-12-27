@@ -404,6 +404,7 @@ fn column_keywords_roundtrip_in_table_dat() {
         nrdim: 1,
         shape: vec![1],
         max_length: 0,
+        scalar_default: Default::default(),
         keywords: col_kw.clone(),
         is_array: true,
         primitive_type: Some(PrimitiveType::Float64),
