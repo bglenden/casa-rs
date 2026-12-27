@@ -9,6 +9,26 @@ Start from a public operation, shared type or storage contract. Follow a
 real caller. What must the next agent understand or edit to change one rule?
 Use a diff to locate the operation when one is available.
 
+## Plan the review
+
+Before detailed review, state the shared contract, identify the owners
+and list distinct paths by format, backend and failure mode. Plan one
+end-to-end public operation or one ownership boundary per review.
+
+Aim for 1,500–3,000 authored production lines. Split the scope yourself
+above roughly 5,000 lines or whenever it spans multiple independent
+execution paths or state owners. Use size as a guide. A dense numerical
+kernel may deserve a much smaller review.
+
+For a split, map each path and handoff to a subreview. Review the shared
+contract once. Assign disjoint paths to independent reviewers when
+available. Otherwise review each in turn with focused context.
+
+Trace each path from caller to observable result or failure and check
+its invariants. After all subreviews, reconcile inconsistencies and
+duplicated decisions across boundaries. For example, compare how the
+streaming and resident paths handle the same flagged input.
+
 ## Choose the evidence
 
 Open only relevant sections. Check examples against the checkout.
@@ -39,10 +59,17 @@ unneeded scaffolding within scope. Prefer a net reduction across production
 files, including callers. New behavior can require more code. Count test
 changes separately.
 
+## Report coverage
+
 In a quality review lead with the change that most simplifies future edits.
 Report defects separately. Give the location, what disappears, what must
 remain and a check that distinguishes them. Mark unverified assumptions.
-Stop if nothing warrants a change.
+
+Keep a brief coverage ledger in the work summary. For each planned unit,
+name the code and paths inspected in depth, invariants checked, and
+findings or why no change is warranted. List sampled and unreviewed paths
+separately. Continue past the first finding. Mark the review partial
+while planned paths remain sampled or unreviewed.
 
 Stay within the ticket. Use the existing work summary and
 [AGENTS.md](../../../AGENTS.md) for verification and specialist workflows.

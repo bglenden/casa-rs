@@ -5,7 +5,10 @@ description: Check a casa-rs diff or named files for local Rust and Python repet
 
 # Mechanical source review
 
-Read the changed operation or relevant table entries and nearby cases.
+Hand oversized scopes and decisions spanning owners to
+[design review](../casa-rs-design-review/SKILL.md#plan-the-review)
+for partitioning and reconciliation. Within each local review, read the
+changed operation or relevant table entries and nearby cases.
 Stay within the requested scope. Trace generated code to its generator.
 Leave vendored sources alone.
 
@@ -30,7 +33,9 @@ Leave vendored sources alone.
 ## Report or hand off
 
 Group repetitions. Give a location, evidence and the smallest local
-correction or an open question. If nothing warrants attention, stop.
+correction or an open question. For a subreview, return a brief
+[coverage ledger](../casa-rs-design-review/SKILL.md#report-coverage)
+even if nothing warrants a change.
 
 For reviews, report only. When edits are requested, make only locally
 provable, behavior-preserving changes. Matching text alone cannot justify
