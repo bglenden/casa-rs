@@ -5,6 +5,39 @@ use super::*;
 use tempfile::TempDir;
 
 #[test]
+fn first_append_to_an_unpadded_empty_array_file_starts_at_offset_16() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("table.f0i");
+    // Little-endian StandardStMan, version zero and logical EOF 16.
+    std::fs::write(&path, [0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    let value = Value::Array(ArrayValue::from_i32_vec(vec![7, 8]));
+    let mut writer = StManArrayFileWriter::open_append(&path, false).unwrap();
+    let offset = writer.write_array(&value, CasacoreDataType::TpInt).unwrap();
+    assert_eq!(offset, 16);
+    writer.finish().unwrap();
+    drop(writer);
+    let mut reader = StManArrayFileReader::open(&path, false).unwrap();
+    assert_eq!(
+        reader
+            .read_array_at(offset, CasacoreDataType::TpInt)
+            .unwrap(),
+        Some(value)
+    );
+}
+
+#[test]
+fn array_file_open_rejects_incomplete_length_and_missing_nonempty_header_bytes() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("table.f0i");
+    let header = [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 32];
+    for bytes in [&header[..11], &header[..]] {
+        std::fs::write(&path, bytes).unwrap();
+        assert!(StManArrayFileReader::open(&path, true).is_err());
+        assert!(StManArrayFileWriter::open_append(&path, true).is_err());
+    }
+}
+
+#[test]
 fn empty_string_records_keep_buffers_and_canonical_offsets() {
     for big_endian in [false, true] {
         for version in [0, 1] {
