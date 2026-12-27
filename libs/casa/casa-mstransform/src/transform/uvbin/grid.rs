@@ -364,29 +364,34 @@ fn apply_grid_hits(
     cells: &mut [ArrayValue],
 ) -> Result<usize, MsTransformError> {
     let samples = spec.ncorr * spec.nchan;
+    // Each run of input destinations needs one spectrum. Traverse the
+    // same runs when collecting grid rows and when applying their masks.
+    let same_row = |a: &GridHit, b: &GridHit| a.grid_sample / samples == b.grid_sample / samples;
+    let mut select = hits.chunk_by(same_row);
+    let mut apply = hits.chunk_by(same_row);
     let mut rows = Vec::with_capacity(hits.len().min(block_rows));
     let mut count = 0;
-    for chunk in hits.chunks(block_rows) {
-        // Consecutive channels/correlations usually share a grid row.
+    loop {
         rows.clear();
-        rows.extend(chunk.iter().map(|hit| hit.grid_sample / samples));
-        rows.dedup();
+        rows.extend(
+            select
+                .by_ref()
+                .take(block_rows)
+                .map(|run| run[0].grid_sample / samples),
+        );
+        if rows.is_empty() {
+            break;
+        }
         let mask = read_mask_rows(grid, spec, &mut rows)?;
-        let mut masks = mask.chunks_exact(samples);
-        let mut previous = None;
-        let mut flags = &[][..];
-        for hit in chunk {
-            let row = hit.grid_sample / samples;
-            if previous != Some(row) {
-                flags = masks.next().expect("one mask per grid row");
-                previous = Some(row);
-            }
-            if flags[hit.grid_sample % samples] {
-                let ArrayValue::Bool(input) = &mut cells[hit.input_row] else {
-                    unreachable!("only boolean FLAG cells contribute");
-                };
-                input[[hit.corr, hit.channel]] = true;
-                count += 1;
+        for (flags, run) in mask.chunks_exact(samples).zip(&mut apply) {
+            for hit in run {
+                if flags[hit.grid_sample % samples] {
+                    let ArrayValue::Bool(input) = &mut cells[hit.input_row] else {
+                        unreachable!("only boolean FLAG cells contribute");
+                    };
+                    input[[hit.corr, hit.channel]] = true;
+                    count += 1;
+                }
             }
         }
     }
@@ -554,15 +559,19 @@ pub(super) fn run_write_flags_back(
         .filter(|&n| n <= isize::MAX as usize)
         .ok_or_else(|| MsTransformError::Spectrum("Grid dimensions overflow".into()))?;
     let samples = spec.ncorr * spec.nchan;
-    // Bound temporary spectra to 1 MiB or one row when wider. Only
-    // defer reads if every hit fits in less space than the full mask
-    // and all reads precede the first write_mutation_batch.
+    // Read at most 1 MiB of weights at once (or one wider spectrum).
+    // A small selection on a large grid can collect only the pixels it
+    // touches. Bound pending destinations to the smaller of 1 MiB and
+    // the full mask. Defer only when reads precede the first write.
     let block_rows = ((1 << 18) / samples).clamp(1, 4096);
-    let max_hits = processed_rows.saturating_mul(elements);
+    let hit_limit = mask_bytes.min(1 << 20) / size_of::<GridHit>();
     let (grid, mask, mut hits) = if plan.batch_rows() >= processed_rows
-        && max_hits < mask_bytes.min(1 << 20) / size_of::<GridHit>()
+        && count > block_rows
+        && processed_rows <= block_rows
+        && elements <= hit_limit
     {
-        (Some(grid), Vec::new(), Vec::with_capacity(max_hits))
+        let capacity = processed_rows.saturating_mul(elements).min(hit_limit);
+        (Some(grid), Vec::new(), Vec::with_capacity(capacity))
     } else {
         (None, read_grid_mask(grid, spec, block_rows)?, Vec::new())
     };
@@ -639,6 +648,14 @@ pub(super) fn run_write_flags_back(
                 let mut flag_cells = read_array_cells(table, "FLAG", &rows).map_err(as_ms_err)?;
 
                 for slot in 0..rows.len() {
+                    if let Some(grid) = &grid
+                        && hits.len() + elements > hit_limit
+                    {
+                        flagged_samples +=
+                            apply_grid_hits(grid, spec, block_rows, &hits, &mut flag_cells)
+                                .map_err(as_ms_err)?;
+                        hits.clear();
+                    }
                     if flag_rows[slot] {
                         continue;
                     }
