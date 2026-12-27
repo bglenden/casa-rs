@@ -21,7 +21,7 @@ use casa_ms::derived::engine::{MsCalEngine, UvwRotation, raw_field_phase_directi
 use casa_ms::derived::parse_phase_direction;
 use casa_ms::selection::{MsSelection, resolve_row_indices_with_system_budget};
 use casa_ms::subtables::SubTable;
-use casa_tables::{Table, TableOptions};
+use casa_tables::Table;
 
 use crate::transform::task_history::TransformTaskHistory;
 use crate::transform::{MsTransformError, data_description_spw_map, scalar_f64, scalar_i32};
@@ -582,12 +582,12 @@ fn resolve_output_stokes(ncorr: usize, input_corrs: &[i32]) -> (Vec<i32>, Vec<St
 fn read_existing_grid_spec(
     output_ms: &Path,
 ) -> Result<(GridSpec, MeasurementSet), MsTransformError> {
-    let table = Table::open(TableOptions::new(output_ms)).map_err(|e| {
-        MsTransformError::OpenMeasurementSet {
+    let ms =
+        MeasurementSet::open(output_ms).map_err(|source| MsTransformError::OpenMeasurementSet {
             path: output_ms.display().to_string(),
-            source: e.into(),
-        }
-    })?;
+            source,
+        })?;
+    let table = ms.main_table();
     let Some(Value::Record(kw)) = table.keywords().get("MSUVBIN") else {
         return Err(MsTransformError::Spectrum(format!(
             "Existing outputvis {} does not have an MSUVBIN keyword",
@@ -685,12 +685,6 @@ fn read_existing_grid_spec(
         _ => vec!["RR".to_owned()],
     };
 
-    drop(table);
-    let ms =
-        MeasurementSet::open(output_ms).map_err(|source| MsTransformError::OpenMeasurementSet {
-            path: output_ms.display().to_string(),
-            source,
-        })?;
     let pol_map = read_pol_corr_types(&ms)?;
     let corr_types = pol_map.get(&0).cloned().unwrap_or_else(|| vec![5; npol]);
 

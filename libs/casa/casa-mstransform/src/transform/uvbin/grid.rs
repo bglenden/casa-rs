@@ -62,8 +62,9 @@ fn mapped_channels_with_frac_bw(
     spec: &GridSpec,
     freqs: &[f64],
     chan_mask: Option<&Vec<bool>>,
-) -> (Vec<(usize, usize, f64)>, f64) {
-    let mut mapped = Vec::new();
+    mapped: &mut Vec<(usize, usize, f64)>,
+) -> f64 {
+    mapped.clear();
     let mut frac_bw = 0.0_f64;
     for (in_ch, &freq_hz) in freqs.iter().enumerate() {
         if chan_mask.is_some_and(|m| !m.get(in_ch).copied().unwrap_or(false)) {
@@ -78,7 +79,7 @@ fn mapped_channels_with_frac_bw(
         }
         mapped.push((in_ch, out_ch, freq_hz));
     }
-    (mapped, frac_bw)
+    frac_bw
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -154,7 +155,8 @@ pub(super) fn run_binning(
             };
             let freqs = freq_converter.lsrk_channels(t, fid, spw_id, raw_freqs)?;
             let chan_mask = spw_chans.get(&spw_id);
-            let (mapped_chans, frac_bw) = mapped_channels_with_frac_bw(spec, &freqs, chan_mask);
+            let mut mapped_chans = Vec::new();
+            let frac_bw = mapped_channels_with_frac_bw(spec, &freqs, chan_mask, &mut mapped_chans);
             if mapped_chans.is_empty() {
                 continue;
             }
@@ -356,6 +358,58 @@ struct GridHit {
     grid_sample: usize,
 }
 
+fn grid_read_limits(spec: &GridSpec, count: usize) -> Result<(usize, usize), MsTransformError> {
+    if spec.nx.checked_mul(spec.ny) != Some(count) {
+        return Err(MsTransformError::Spectrum(format!(
+            "Expected {} × {} rows in binned MS, found {count}",
+            spec.nx, spec.ny
+        )));
+    }
+    let mask_bytes = count
+        .checked_mul(spec.ncorr)
+        .and_then(|n| n.checked_mul(spec.nchan))
+        .filter(|&n| n <= isize::MAX as usize)
+        .ok_or_else(|| MsTransformError::Spectrum("Grid dimensions overflow".into()))?;
+    let samples = spec.ncorr * spec.nchan;
+    // Read at most 1 MiB of weights at once (or one wider spectrum).
+    // A small selection on a large grid can collect only the pixels it
+    // touches. Bound pending destinations to the smaller of 1 MiB and
+    // the full mask. Defer only when reads precede the first write.
+    let block_rows = ((1 << 18) / samples).clamp(1, 4096);
+    let hit_limit = mask_bytes.min(1 << 20) / size_of::<GridHit>();
+    Ok((block_rows, hit_limit))
+}
+
+fn visit_grid_samples(
+    spec: &GridSpec,
+    uvw: [f64; 3],
+    channels: &[(usize, usize, f64)],
+    frac_bw: f64,
+    pol_map: &[(usize, usize)],
+    mut visit: impl FnMut(usize, usize, usize),
+) {
+    if channels.is_empty() {
+        return;
+    }
+    let mut apply = |u: usize, v: usize, in_ch: usize, out_ch: usize| {
+        let start = ((v * spec.nx + u) * spec.nchan + out_ch) * spec.ncorr;
+        for &(in_corr, out_pol) in pol_map {
+            visit(in_corr, in_ch, start + out_pol);
+        }
+    };
+    if frac_bw > 0.05 {
+        for &(in_ch, out_ch, freq) in channels {
+            if let Some((u, v)) = spec.map_uv_at_freq(uvw[0], uvw[1], freq) {
+                apply(u, v, in_ch, out_ch);
+            }
+        }
+    } else if let Some((u, v)) = spec.map_uv_at_freq(uvw[0], uvw[1], spec.f_ref_hz()) {
+        for &(in_ch, out_ch, _) in channels {
+            apply(u, v, in_ch, out_ch);
+        }
+    }
+}
+
 fn apply_grid_hits(
     grid: &MeasurementSet,
     spec: &GridSpec,
@@ -547,24 +601,7 @@ pub(super) fn run_write_flags_back(
         .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
 
     let count = grid.row_count();
-    if spec.nx.checked_mul(spec.ny) != Some(count) {
-        return Err(MsTransformError::Spectrum(format!(
-            "Expected {} × {} rows in binned MS, found {count}",
-            spec.nx, spec.ny
-        )));
-    }
-    let mask_bytes = count
-        .checked_mul(spec.ncorr)
-        .and_then(|n| n.checked_mul(spec.nchan))
-        .filter(|&n| n <= isize::MAX as usize)
-        .ok_or_else(|| MsTransformError::Spectrum("Grid dimensions overflow".into()))?;
-    let samples = spec.ncorr * spec.nchan;
-    // Read at most 1 MiB of weights at once (or one wider spectrum).
-    // A small selection on a large grid can collect only the pixels it
-    // touches. Bound pending destinations to the smaller of 1 MiB and
-    // the full mask. Defer only when reads precede the first write.
-    let block_rows = ((1 << 18) / samples).clamp(1, 4096);
-    let hit_limit = mask_bytes.min(1 << 20) / size_of::<GridHit>();
+    let (block_rows, hit_limit) = grid_read_limits(spec, count)?;
     let (grid, mask, mut hits) = if plan.batch_rows() >= processed_rows
         && count > block_rows
         && processed_rows <= block_rows
@@ -593,6 +630,7 @@ pub(super) fn run_write_flags_back(
                 .collect();
             let default_pol = (2, map_correlations(spec.ncorr, &[5, 8]));
             let mut pol_map = Vec::new();
+            let mut channels = Vec::new();
             let mut uvws = Vec::new();
             let virtual_columns = ms.main_table().schema().is_some_and(|s| {
                 s.columns()
@@ -698,43 +736,32 @@ pub(super) fn run_write_flags_back(
                         .into_dimensionality::<Ix2>()
                         .map_err(as_ms_err)?;
 
-                    let chan_mask = spw_chans.get(&spw_id);
-                    let (mapped_chans, frac_bw) =
-                        mapped_channels_with_frac_bw(spec, &freqs, chan_mask);
-                    if mapped_chans.is_empty() {
-                        continue;
-                    }
-                    let mut apply = |u: usize, v: usize, in_ch: usize, out_ch: usize| {
-                        let start = ((v * spec.nx + u) * spec.nchan + out_ch) * spec.ncorr;
-                        for &(in_corr, out_pol) in &pol_map {
-                            let grid_sample = start + out_pol;
-                            if grid.is_some() {
-                                if !view[[in_corr, in_ch]] {
-                                    hits.push(GridHit {
-                                        input_row: slot,
-                                        corr: in_corr,
-                                        channel: in_ch,
-                                        grid_sample,
-                                    });
-                                }
-                            } else if mask[grid_sample] && !view[[in_corr, in_ch]] {
-                                view[[in_corr, in_ch]] = true;
+                    let frac_bw = mapped_channels_with_frac_bw(
+                        spec,
+                        &freqs,
+                        spw_chans.get(&spw_id),
+                        &mut channels,
+                    );
+                    if grid.is_some() {
+                        let record = |corr, channel, grid_sample| {
+                            if !view[[corr, channel]] {
+                                hits.push(GridHit {
+                                    input_row: slot,
+                                    corr,
+                                    channel,
+                                    grid_sample,
+                                });
+                            }
+                        };
+                        visit_grid_samples(spec, uvw, &channels, frac_bw, &pol_map, record);
+                    } else {
+                        let update = |corr, channel, grid_sample| {
+                            if mask[grid_sample] && !view[[corr, channel]] {
+                                view[[corr, channel]] = true;
                                 flagged_samples += 1;
                             }
-                        }
-                    };
-                    if frac_bw > 0.05 {
-                        for &(in_ch, out_ch, freq) in &mapped_chans {
-                            if let Some((u, v)) = spec.map_uv_at_freq(uvw[0], uvw[1], freq) {
-                                apply(u, v, in_ch, out_ch);
-                            }
-                        }
-                    } else if let Some((u, v)) =
-                        spec.map_uv_at_freq(uvw[0], uvw[1], spec.f_ref_hz())
-                    {
-                        for &(in_ch, out_ch, _) in &mapped_chans {
-                            apply(u, v, in_ch, out_ch);
-                        }
+                        };
+                        visit_grid_samples(spec, uvw, &channels, frac_bw, &pol_map, update);
                     }
                 }
                 if let Some(grid) = &grid {
