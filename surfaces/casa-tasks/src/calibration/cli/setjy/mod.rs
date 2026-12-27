@@ -12,6 +12,7 @@ use casa_core::measures::direction::MDirection;
 use casa_core::measures::epoch::MEpoch;
 use casa_core::measures::frame::MeasFrame;
 use casa_core::measures::frequency::{CasaFrequencyFrame, FrequencyRef, MFrequency};
+use casa_core::measures::position::MPosition;
 use casa_core::quanta::casacore::stream_double_precision;
 use casa_core::quanta::{Quantity, casacore::frequency_hz};
 use casa_ms::derived::engine::MsCalEngine;
@@ -43,7 +44,7 @@ mod resolved;
 mod solar2012;
 
 enum FluxParameters {
-    Manual(ManualFlux),
+    Manual(ManualFlux, Option<MPosition>),
     Solar2010(PathBuf),
     Standard {
         catalog: FluxCatalog,
@@ -511,7 +512,7 @@ fn flux_parameters(task: &TaskInvocation<'_>) -> Result<Option<FluxParameters>, 
         task.numbers("polangle")?,
         task.number("rotmeas")?,
     )
-    .map(|flux| Some(FluxParameters::Manual(flux)))
+    .map(|flux| Some(FluxParameters::Manual(flux, None)))
     .map_err(execution)
 }
 
@@ -585,13 +586,16 @@ fn prepare(
     let frame = engine
         .antenna_frame(epoch, selected.selected_rows[0].antenna1_id as usize)
         .map_err(execution)?
-        .with_position(engine.observatory_position().clone());
+        .with_position(match flux {
+            FluxParameters::Manual(_, Some(position)) if image.is_none() => position.clone(),
+            _ => engine.observatory_position().clone(),
+        });
     let mut models = FieldModels::new();
     let mut returned = BTreeMap::new();
     let mut completed = true;
     let mut manual_samples = Vec::new();
     let report_manual =
-        matches!(flux, FluxParameters::Manual(manual) if manual.reports_spectral_index());
+        matches!(flux, FluxParameters::Manual(manual, _) if manual.reports_spectral_index());
     for (field, windows_for_field) in groups.into_iter().rev() {
         manual_samples.clear();
         let direction = engine
@@ -624,7 +628,7 @@ fn prepare(
                     }
                 }
             }
-            FluxParameters::Manual(_) | FluxParameters::Solar2010(_) => None,
+            FluxParameters::Manual(..) | FluxParameters::Solar2010(_) => None,
         };
         let solar = if let FluxParameters::Solar2010(workspace) = flux
             && image.is_none()
@@ -721,7 +725,7 @@ fn prepare(
             let image_spectrum =
                 image_catalog_spectrum(flux, by_channel, &name, &direction, epoch)?;
             let flux = match flux {
-                FluxParameters::Manual(manual) if manual.intensity_jy() != 0. => {
+                FluxParameters::Manual(manual, _) if manual.intensity_jy() != 0. => {
                     ResolvedFlux::Manual(manual)
                 }
                 FluxParameters::Standard { .. } => {
@@ -855,7 +859,7 @@ fn point_model(
     frame: &MeasFrame,
 ) -> Result<(Option<SkyComponent>, [f64; 4]), TaskFailure> {
     let (component, stokes) = match (flux, spectrum) {
-        (FluxParameters::Manual(manual), _) => {
+        (FluxParameters::Manual(manual, _), _) => {
             manual.component(direction.clone(), frequencies, frame)
         }
         (_, Some(spectrum)) => {

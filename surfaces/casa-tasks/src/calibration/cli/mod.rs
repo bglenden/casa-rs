@@ -42,7 +42,7 @@ mod render;
 mod rerefant;
 mod setjy;
 
-pub use setjy::direct::{ImagerSetJyRequest, imager_setjy};
+pub use setjy::direct::{ImagerSetJyRequest, imager_setjy, imager_setjy_with_position};
 mod smoothcal;
 mod statwt;
 mod uvmodelfit;

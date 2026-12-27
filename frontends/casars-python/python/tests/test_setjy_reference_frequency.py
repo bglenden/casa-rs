@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Check manual polarized setjy models against a known spectral law."""
 
+from contextlib import closing
+
 import numpy as np
 import pytest
 from _ms_fixtures import opened, trial_store
-from casars import tasks
+from casars import tasks, tools
 
 
 @pytest.mark.parametrize("store", ["ms_trial.ms", "ms_trial.ps.zarr"])
@@ -60,3 +62,45 @@ def test_setjy_period_does_not_bypass_catalog_model(tmp_path):
     np.testing.assert_allclose(
         model[0, [0, -1]], np.broadcast_to(endpoints, (2, 120)), rtol=1e-7
     )
+
+
+@pytest.mark.parametrize(
+    ("window_frame", "reference", "alma", "zero"),
+    [
+        (5, "40GHz", 2.2975844158542365, 2.2975861179754538),
+        (1, "TOPO 40GHz", 2.2973522403222892, 2.2973505383743356),
+    ],
+)
+def test_manual_point_observer(tmp_path, window_frame, reference, alma, zero):
+    # CASA 6.7.6.14 with TOPO to LSRK and the reverse. The trial MS names
+    # the VLA, so falling back to its metadata fails the ALMA control.
+    source = trial_store(tmp_path, "ms_trial.ms")
+    with opened(source / "SPECTRAL_WINDOW", writable=True) as window:
+        assert window.putcell("MEAS_FREQ_REF", 0, window_frame)
+    options = {
+        "field": "0",
+        "spw": "0",
+        "fluxdensity": [2.5, 0, 0, 0],
+        "spix": [-0.8864],
+        "polindex": [0.1, 0.3],
+        "polangle": [0.3, 0.04],
+        "scalebychan": True,
+        "reffreq": reference,
+    }
+
+    def check(result, intensity):
+        np.testing.assert_allclose(result["0"]["0"]["fluxd"][0], intensity, rtol=1e-12)
+        with opened(source) as ms:
+            model = ms.getcol("MODEL_DATA")
+        np.testing.assert_allclose((model[0, 0] + model[3, 0]) / 2, intensity, rtol=1e-7)
+
+    with closing(tools.imager()) as im:
+        assert im.open(str(source), usescratch=True)
+        assert im.defineimage(nx=64, ny=64)
+        measures = tools.measures()
+        assert im.setoptions(location=measures.observatory("ALMA"))
+        check(im.setjy(standard="Perley-Butler 2010", **options), alma)
+        assert im.defineimage(nx=48, ny=48)
+        check(im.setjy(standard="Perley-Butler 2010", **options), alma)
+        assert im.setoptions(location=measures.position("ITRF", "0m", "0m", "0m"))
+        check(im.setjy(standard="Perley-Butler 2010", **options), zero)

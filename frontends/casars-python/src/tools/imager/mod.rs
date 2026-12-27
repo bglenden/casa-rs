@@ -587,8 +587,10 @@ impl PyImager {
         observation: &str,
         interpolation: &str,
     ) -> PyResult<Py<PyAny>> {
+        use crate::convert::holder::position_vector;
         use casa_contracts::CasaValue;
-        use casa_tasks::calibration::{ImagerSetJyRequest, imager_setjy};
+        use casa_core::measures::position::MPosition;
+        use casa_tasks::calibration::{ImagerSetJyRequest, imager_setjy_with_position};
 
         let request = ImagerSetJyRequest {
             workspace: std::env::current_dir().map_err(runtime_error)?,
@@ -616,7 +618,17 @@ impl PyImager {
             if !state.valid {
                 return Ok(None);
             }
-            let answer = imager_setjy(&mut state.attachments, &request).map_err(runtime_error)?;
+            let position =
+                state
+                    .prediction
+                    .transform_options()
+                    .observatory
+                    .map(|[lon, lat, radius]| {
+                        let [x, y, z] = position_vector(lon, lat, radius);
+                        MPosition::new_itrf(x, y, z)
+                    });
+            let answer = imager_setjy_with_position(&mut state.attachments, &request, position)
+                .map_err(runtime_error)?;
             if matches!(&answer, CasaValue::Dict { entries } if entries.len() > 1) {
                 state.reset_sky_model();
             }
