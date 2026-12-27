@@ -48,11 +48,8 @@ test = ["pytest>=8,<9"]
 python-source = "python"
 module-name = "casars._core"
 features = ["extension-module"]
-include = [
-    { path = "LICENSE", format = "wheel" },
-    { path = "COPYING.LESSER", format = "wheel" },
-    { path = "THIRD_PARTY_NOTICES.md", format = "wheel" },
-]
+# pip rebuilds the wheel from the sdist root, beside its generated pyproject.
+include = ["LICENSE", "COPYING.LESSER", "THIRD_PARTY_NOTICES.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["python/tests"]

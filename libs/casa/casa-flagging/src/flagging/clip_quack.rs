@@ -582,10 +582,7 @@ pub(super) fn clip_options(
     ClipOptions {
         zeros: request.clipzeros,
         signed_zeros: false,
-        // CASA's clipping agent stores its bounds as single-precision values.
-        bounds: request
-            .clipminmax
-            .map(|bounds| bounds.map(|limit| f64::from(limit as f32))),
+        bounds: request.clip_bounds(),
         outside,
         projections: None,
         metric: correlations.and_then(CorrelationSelection::clip_metric),

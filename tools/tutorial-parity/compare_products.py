@@ -22,7 +22,6 @@ from compare_helpers import (  # noqa: E402
     FEATHER_ERROR,
     PPDISK_STEM,
     compare_3c391_products,
-    compare_caltable,
     compare_coordinates,
     compare_deterministic_ms,
     compare_fits_headers,
@@ -45,6 +44,8 @@ from compare_helpers import (  # noqa: E402
     task_errors,
 )
 from compare_tranche3 import (  # noqa: E402
+    _compare_plots,
+    _compare_tclean_targets,
     compare_alma_sunspot_band6_feathering,
     compare_vla_g55_flagging,
     compare_vla_g192_bandpass_slope,
@@ -56,6 +57,7 @@ from compare_tranche4 import (  # noqa: E402
     compare_alma_m100_data_weights,
 )
 from compare_tranche5 import (  # noqa: E402
+    _compare_cal_if_present,
     compare_vla_3c75_polarization,
     compare_vla_3c129_pband_continuum,
     compare_vla_mg0414_pband_line,
@@ -248,6 +250,23 @@ def compare_alma_first_look_image_analysis(
     }
 
 
+_MFS_SUFFIXES = ("image", "model", "pb", "psf", "residual", "sumwt")
+
+
+def _compare_first_look_splits(casa_dir: Path, native_dir: Path, names: tuple[str, ...]) -> dict[str, Any]:
+    reports = {}
+    for name in names:
+        ref, candidate = casa_dir / name, native_dir / name
+        has_casa, has_native = ref.is_dir(), candidate.is_dir()
+        if has_casa and has_native:
+            reports[name] = product_report(
+                compare_vla_ms, ref, candidate, ("DATA", "WEIGHT", "SIGMA"), nrms_limit=NRMS_LIMIT
+            )
+        else:
+            reports[name] = {"casa_exists": has_casa, "native_exists": has_native, "passed": False}
+    return reports
+
+
 def compare_alma_first_look_imaging(
     casa_dir: Path,
     native_dir: Path,
@@ -256,57 +275,24 @@ def compare_alma_first_look_imaging(
     rel_root: Path | None = None,
 ) -> dict[str, Any]:
     import casatools
-    import numpy as np
-
-    sys.path.insert(0, str(REPO_ROOT / "tools" / "casa-compat"))
-    tc = _load_module("tclean_compare", REPO_ROOT / "tools" / "casa-compat" / "tclean_compare.py")
-    reader = tc.load_reader()
 
     listobs_rep = compare_listobs_summary(casa_dir, native_dir, keys=("listobs", "smoothed_listobs"))
-    all_passed = bool(listobs_rep["passed"])
-
-    # Compare image stems
-    image_products: dict[str, Any] = {}
-    stems = [
-        ("phase_cal_dirty", ["image", "model", "pb", "psf", "residual", "sumwt"]),
-        ("phase_cal_clean", ["image", "model", "pb", "psf", "residual", "sumwt"]),
-        ("twhya_cont_auto", ["image", "model", "pb", "psf", "residual", "sumwt"]),
-        ("twhya_cont_auto.pbcor", ["image"]),
-    ]
-    for stem, suffixes in stems:
-        for suffix in suffixes:
-            name = f"{stem}.{suffix}"
-            if (casa_dir / name).is_dir() or (native_dir / name).is_dir():
-                res = tc.compare_product(native_dir / name, casa_dir / name, name, reader, casatools, np)
-                image_products[name] = res
-                all_passed &= bool(res["passed"])
-
-    # Compare split MS
-    ms_report = compare_vla_ms(
-        casa_dir / "twhya_smoothed.ms",
-        native_dir / "twhya_smoothed.ms",
-        ("DATA", "WEIGHT", "SIGMA"),
-        nrms_limit=NRMS_LIMIT,
+    image_products = _compare_tclean_targets(casa_dir, native_dir, [
+        ("phase_cal_dirty", _MFS_SUFFIXES),
+        ("phase_cal_clean", _MFS_SUFFIXES),
+        ("twhya_cont_auto", _MFS_SUFFIXES),
+        ("twhya_cont_auto.pbcor", ("image",)),
+    ])
+    ms_products = _compare_first_look_splits(casa_dir, native_dir, ("twhya_smoothed.ms",))
+    pngs = _compare_plots(casa_dir, native_dir, plots_dir, rel_root)
+    all_passed = listobs_rep["passed"] and all(
+        item["passed"] for group in (image_products, ms_products, pngs) for item in group.values()
     )
-    all_passed &= bool(ms_report["passed"])
-
-    # Check plot PNGs exist, are non-blank, and render side-by-side composites
-    resolved_plots_dir = plots_dir if plots_dir is not None else native_dir.parent / "plots"
-    resolved_rel_root = rel_root if rel_root is not None else native_dir.parent
-    pngs = compare_png_pairs(
-        casa_dir,
-        native_dir,
-        resolved_plots_dir,
-        rel_paths=None,
-        rel_root=resolved_rel_root,
-    )
-    all_passed &= all(entry["passed"] for entry in pngs.values())
-
     return {
         "oracle": f"CASA {casatools.version_string()}",
         "passed": bool(all_passed),
         "listobs": listobs_rep,
-        "measurement_sets": {"twhya_smoothed.ms": ms_report},
+        "measurement_sets": ms_products,
         "images": image_products,
         "pngs": pngs,
     }
@@ -360,46 +346,20 @@ def compare_alma_first_look_selfcal(
     import casatools
     import numpy as np
 
-    sys.path.insert(0, str(REPO_ROOT / "tools" / "casa-compat"))
-    tc = _load_module("tclean_compare", REPO_ROOT / "tools" / "casa-compat" / "tclean_compare.py")
-    reader = tc.load_reader()
-
     listobs_rep = compare_listobs_summary(casa_dir, native_dir)
-    all_passed = bool(listobs_rep["passed"])
-
-    image_products: dict[str, Any] = {}
-    for stem in ("no_selfcal", "selfcal_1", "selfcal_2", "selfcal_3", "selfcal_amp"):
-        for suffix in ("image", "model", "pb", "psf", "residual", "sumwt"):
-            name = f"{stem}.{suffix}"
-            if (casa_dir / name).is_dir() or (native_dir / name).is_dir():
-                res = tc.compare_product(native_dir / name, casa_dir / name, name, reader, casatools, np)
-                image_products[name] = res
-                all_passed &= bool(res["passed"])
-
-    caltables: dict[str, Any] = {}
-    for cal_name in ("phase_1.cal", "phase_2.cal", "phase_3.cal", "amp.cal"):
-        if (casa_dir / cal_name).is_dir() or (native_dir / cal_name).is_dir():
-            c_rep = compare_caltable(casa_dir / cal_name, native_dir / cal_name, casatools, np)
-            caltables[cal_name] = c_rep
-            all_passed &= bool(c_rep["passed"])
-
-    ms_products: dict[str, Any] = {}
-    for ms_name in ("twhya_selfcal_1.ms", "twhya_selfcal_2.ms", "twhya_selfcal_3.ms", "twhya_selfcal.ms"):
-        if (casa_dir / ms_name).is_dir() or (native_dir / ms_name).is_dir():
-            ms_rep = compare_vla_ms(
-                casa_dir / ms_name,
-                native_dir / ms_name,
-                ("DATA", "WEIGHT", "SIGMA"),
-                nrms_limit=NRMS_LIMIT,
-            )
-            ms_products[ms_name] = ms_rep
-            all_passed &= bool(ms_rep["passed"])
-
-    resolved_plots_dir = plots_dir if plots_dir is not None else native_dir.parent / "plots"
-    resolved_rel_root = rel_root if rel_root is not None else native_dir.parent
-    pngs = compare_png_pairs(casa_dir, native_dir, resolved_plots_dir, rel_paths=None, rel_root=resolved_rel_root)
-    all_passed &= all(entry["passed"] for entry in pngs.values())
-
+    stems = ("no_selfcal", "selfcal_1", "selfcal_2", "selfcal_3", "selfcal_amp")
+    image_products = _compare_tclean_targets(casa_dir, native_dir, ((stem, _MFS_SUFFIXES) for stem in stems))
+    caltables = {
+        name: _compare_cal_if_present(casa_dir / name, native_dir / name, casatools, np)
+        for name in ("phase_1.cal", "phase_2.cal", "phase_3.cal", "amp.cal")
+    }
+    ms_products = _compare_first_look_splits(
+        casa_dir, native_dir, ("twhya_selfcal_1.ms", "twhya_selfcal_2.ms", "twhya_selfcal_3.ms", "twhya_selfcal.ms"),
+    )
+    pngs = _compare_plots(casa_dir, native_dir, plots_dir, rel_root)
+    all_passed = listobs_rep["passed"] and all(
+        item["passed"] for group in (image_products, ms_products, caltables, pngs) for item in group.values()
+    )
     return {
         "oracle": f"CASA {casatools.version_string()}",
         "passed": bool(all_passed),

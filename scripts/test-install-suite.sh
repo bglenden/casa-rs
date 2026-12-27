@@ -86,16 +86,34 @@ if [[ "$hide_checkout" == "true" ]]; then
 fi
 cd "$tmp_root"
 
-echo "==> Checking that an incompatible bundle leaves the installed suite usable"
+echo "==> Checking that failed installations leave the old commands and Python usable"
+reject_install() {
+  local root="$1" expected="$2"
+  if PIP_NO_INDEX=1 ./install-suite.sh --bundle incompatible.tar.gz --python "$python_bin" \
+      --install-root "$root" --bin-dir bin --force >reject.log 2>&1; then
+    echo "test-install-suite.sh: accepted an unusable bundle" >&2
+    exit 1
+  fi
+  grep -F "$expected" reject.log || { cat reject.log >&2; exit 1; }
+}
 mkdir -p incompatible/bin incompatible/wheels
 cp "$install_root/$version/bundle-manifest.json" incompatible/
 tar -czf incompatible.tar.gz incompatible
-if ./install-suite.sh --bundle incompatible.tar.gz --python "$python_bin" \
-    --install-root ./install-root --bin-dir bin --force >reject.log 2>&1; then
-  echo "test-install-suite.sh: installed a bundle without a matching wheel" >&2
-  exit 1
-fi
-grep -F "no bundled wheel matched interpreter tag" reject.log
+reject_install ./install-root "no bundled wheel matched interpreter tag"
+
+# Match the interpreter tag but leave the wheel empty so pip rejects it
+# after the new version directory and venv have been created.
+for wheel in "$install_root/$version/wheels/"*.whl; do
+  touch "incompatible/wheels/${wheel##*/}"
+done
+tar -czf incompatible.tar.gz incompatible
+# Model an incomplete Python installation without the venv entry point.
+mkdir -p incomplete/venv
+touch incomplete/venv/__init__.py
+PYTHONPATH="$tmp_root/incomplete" reject_install ./install-root "venv.__main__"
+reject_install ./install-root "is invalid"
+reject_install ./fresh "is invalid"
+test ! -e "fresh/$version"
 
 cd "$work"
 # The installed suite runs with no override, suite root or cargo setting.
@@ -145,6 +163,7 @@ test -f .casa-rs/parameters/flagmanager/last-successful.toml
 
 echo "==> Verifying installed Python package with CLI commands unavailable"
 mv "$install_root/$version/bin" "$install_root/$version/bin-hidden-for-test"
+"$install_root/$version/python/bin/casars-update-measures" --help >/dev/null
 no_cli_path="$tmp_root/no-commands"
 mkdir "$no_cli_path"
 PATH="$no_cli_path" "$install_root/$version/python/bin/python" -I - "${suite_binaries[@]}" <<'PY'

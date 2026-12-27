@@ -11,7 +11,7 @@ use casa_tables::{
     ColumnBinding, ColumnOptions, ColumnSchema, DataManagerKind, SelectedArray2DCellsMut,
     SelectedReadFootprint, Table, TableOptions, TableSchema,
 };
-use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+use ndarray::{ArrayD, ArrayView3, IxDyn, ShapeBuilder};
 
 const ROWS: usize = 256;
 const CORRELATIONS: usize = 2;
@@ -48,8 +48,10 @@ fn wide_table(shape: CellShape) -> Table {
     let schema = TableSchema::new(vec![column]).expect("schema");
     let mut table = Table::with_schema(schema);
     for row in 0..ROWS {
-        let values = (0..CORRELATIONS * CHANNELS)
-            .map(|index| (row * 1_000_000 + index) as f32)
+        // All 2^21 samples are distinct exact f32 integers, including the final row.
+        let start = row * CORRELATIONS * CHANNELS;
+        let values = (start..start + CORRELATIONS * CHANNELS)
+            .map(|index| index as f32)
             .collect();
         table
             .add_row(RecordValue::new(vec![RecordField::new(
@@ -62,6 +64,18 @@ fn wide_table(shape: CellShape) -> Table {
             .expect("row");
     }
     table
+}
+
+fn sample(row: usize, channel: usize, correlation: usize) -> f32 {
+    ((row * CHANNELS + channel) * CORRELATIONS + correlation) as f32
+}
+
+fn check_row_channel_values(values: &[f32], rows: &[usize], first: usize, count: usize) {
+    assert_eq!(values.len(), rows.len() * count * CORRELATIONS);
+    let block = ArrayView3::from_shape((rows.len(), count, CORRELATIONS), values).unwrap();
+    for ((slot, offset, correlation), &value) in block.indexed_iter() {
+        assert_eq!(value, sample(rows[slot], first + offset, correlation));
+    }
 }
 
 /// Peak temporary heap of a one-channel read of `selected_rows` from the
@@ -94,7 +108,25 @@ fn measure_narrow_read(
             .expect("selected read")
             .expect("defined cells");
     });
-    assert_eq!(values.len(), selected_rows.len() * CORRELATIONS);
+    check_row_channel_values(&values, selected_rows, 7, 1);
+
+    // Refill the same buffer out of order across a tile boundary. A single
+    // channel cannot distinguish row-major from channel-major packing.
+    let rows = [ROWS - 1, selected_rows[1], ROWS - 1];
+    let shape = column
+        .fill_array_cells_2d_channel_range_typed_uncached(
+            &rows,
+            511,
+            4,
+            SelectedArray2DCellsMut::RowChannelFloat32(&mut values),
+        )
+        .expect("refill")
+        .expect("defined cells");
+    assert_eq!(
+        (shape.row_count, shape.channel_count, shape.axis0_count),
+        (rows.len(), 4, CORRELATIONS)
+    );
+    check_row_channel_values(&values, &rows, 511, 4);
     (peak, footprint)
 }
 
@@ -209,12 +241,15 @@ fn check_reference_cells(parent: &std::path::Path, cell_bytes: usize) {
             .array_cells_owned_uncached(&rows)
             .expect("selected cells");
     });
+    assert_eq!(result.len(), rows.len());
     for (&view_row, value) in rows.iter().zip(&result) {
         let Some(ArrayValue::Float32(value)) = value else {
             panic!("expected floats");
         };
         assert_eq!(value.shape(), &[CORRELATIONS, CHANNELS]);
-        assert_eq!(value[[0, 0]], (mapping[view_row] * 1_000_000) as f32);
+        for (index, &actual) in value.indexed_iter() {
+            assert_eq!(actual, sample(mapping[view_row], index[1], index[0]));
+        }
     }
     assert!(
         peak < (ROWS - rows.len()) * cell_bytes,

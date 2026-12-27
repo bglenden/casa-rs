@@ -336,6 +336,19 @@ pub(super) fn parse_cli_value(
                         ParameterValue::Float,
                     )
             })
+    } else if concept.normalization == NormalizationRule::ApplySpwMap && text.starts_with('[') {
+        // Read the same list syntax as the solve tasks. Leave each entry
+        // untyped until applycal reaches its active table, even on parse failure.
+        parse_parameter_text(
+            text,
+            &ParameterType::Array {
+                element: Box::new(ParameterType::Variant),
+                min_items: 0,
+                max_items: None,
+                allow_scalar: false,
+            },
+        )
+        .unwrap_or_else(|_| ParameterValue::String(text.to_string()))
     } else if flagdata_channel_bins(bundle, binding) {
         // The CLI keeps its integer and comma-separated spellings. The
         // provider additionally transports Python's typed CASA variants.
@@ -379,7 +392,7 @@ pub(crate) fn checked_value(
     binding: &SurfaceParameterBinding,
     value: &ParameterValue,
 ) -> Result<ParameterValue, String> {
-    if let Some(message) = crate::runtime::casa_type_diagnostics::original_union_refusal(
+    if let Some(message) = crate::runtime::casa_type_diagnostics::original_type_refusal(
         bundle.surface.id(),
         &binding.name,
         value,
@@ -673,6 +686,30 @@ mod tests {
         .unwrap();
         assert_eq!(patch.values["niter"], ParameterValue::Integer(9));
         assert!(!patch.unset.contains("niter"));
+    }
+
+    #[test]
+    fn applycal_cli_reads_lists_without_validating_inactive_maps() {
+        use ParameterValue::{Array, Integer, String};
+        let bundle = casa_contracts::builtin_surface_bundle("applycal").unwrap();
+        let map = Array(vec![Integer(1), Integer(0)]);
+        let binding = ensure_parameter_binding(&bundle, "spwmap").unwrap();
+        // Normalization wraps a flat list as the first table's map.
+        assert_eq!(parse_cli_value(&bundle, binding, "[1, 0]").unwrap(), map);
+        for (text, expected) in [
+            ("[1, 0]", Array(vec![map.clone()])),
+            ("[[1, 0], []]", Array(vec![map.clone(), Array(vec![])])),
+            (
+                "[[1, 0], 'unused']",
+                Array(vec![map, String("unused".into())]),
+            ),
+            ("[bad", String("[bad".into())),
+            ("1,0", String("1,0".into())),
+        ] {
+            let patch =
+                parse_parameter_cli_overrides(&bundle, &["--spwmap".into(), text.into()]).unwrap();
+            assert_eq!(patch.values["spwmap"], expected, "{text}");
+        }
     }
 
     #[test]

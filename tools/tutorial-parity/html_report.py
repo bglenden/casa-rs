@@ -524,7 +524,10 @@ def _find_failing_items(comp: dict[str, Any], known_products: set[str]) -> list[
     for diff in comp.get("summary_diffs") or []:
         known = "summary_diffs" in known_products and _NUMERIC_DIFF.fullmatch(str(diff)) is not None
         failures.append(_Failure("summary_diffs", str(diff), known))
-    for products in _product_groups(comp):
+    groups = _product_groups(comp)
+    if comp.get("passed") is True and not any(groups):
+        failures.append(_Failure("comparison", "No scientific products compared"))
+    for products in groups:
         for name, info in products.items():
             if not isinstance(info, dict) or not isinstance(info.get("passed"), bool):
                 failures.append(_Failure(name, "Missing or invalid product verdict"))
@@ -718,14 +721,10 @@ def _render_overview(
     known_cnt = sum(1 for st, _ in classified if st == "KNOWN_DISPOSITION")
     fail_cnt = sum(1 for st, _ in classified if st == "FAIL")
     pair_count, total_casa, total_native = _paired_total(results)
-    total_products = sum(
-        len((r.get("comparison") or {}).get("images") or {})
-        + len(_extract_ms_map(r.get("comparison") or {}))
-        + len((r.get("comparison") or {}).get("caltables") or {})
-        + len((r.get("comparison") or {}).get("fits") or {})
-        + len((r.get("comparison") or {}).get("pngs") or {})
-        for r in results
-    )
+    total_products = 0
+    for result in results:
+        comp = result.get("comparison") or {}
+        total_products += sum(map(len, _product_groups(comp))) + len(comp.get("pngs") or {})
 
     kpis = f"""
     <div class="kpi-grid">
@@ -745,7 +744,7 @@ def _render_overview(
         <div class="kpi-sub">Unexplained regressions</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Paired Runtime ({pair_count} strict passes)</div>
+        <div class="kpi-label">Paired Runtime ({pair_count} strict {"pass" if pair_count == 1 else "passes"})</div>
         <div class="kpi-value">{_esc(_fmt_speedup(total_casa, total_native))}</div>
         <div class="kpi-sub">CASA {format_seconds(total_casa, "s")} vs. casa-rs {format_seconds(total_native, "s")}</div>
       </div>
@@ -770,7 +769,7 @@ def _render_overview(
             opt_suffix = f"+{len(optional_pngs)} opt"
             plot_summary = f"{plot_summary} ({opt_suffix})" if pngs else opt_suffix
         c_s, n_s = r.get("casa_seconds", 0.0), r.get("native_seconds", 0.0)
-        note_text = "; ".join(dict.fromkeys(d["reason"] for d in diffs[:2])) or "All products within NRMS limit"
+        note_text = "; ".join(dict.fromkeys(d["reason"] for d in diffs[:2])) or "-"
         rows.append(
             f"<tr>"
             f'<th scope="row"><a href="#tutorial-{_esc(r["id"])}"><code>{_esc(r["id"])}</code></a></th>'
@@ -789,7 +788,8 @@ def _render_overview(
     table = f"""
     <div tabindex="0" role="region" aria-labelledby="cap-overview" class="table-wrapper">
       <table>
-        <caption id="cap-overview">Parity overview across implemented tutorials</caption>
+        <caption id="cap-overview">Parity overview. For independently simulated noise, image NRMS is diagnostic.
+          The stochastic checks use the relative RMS differences shown in the product tables.</caption>
         <thead>
           <tr>
             <th scope="col">Tutorial</th>
@@ -951,7 +951,7 @@ def _render_ms_table(tid: str, comp: dict[str, Any], notes: dict[str, str]) -> s
         <caption id="{_esc(cap_id)}">MeasurementSet comparison for {_esc(tid)}</caption>
         <thead><tr>
           <th scope="col">MS</th><th scope="col" class="num">Rows</th><th scope="col">Flags / Weights</th>
-          <th scope="col">Column NRMS</th><th scope="col">Status</th><th scope="col">Note</th>
+          <th scope="col">Comparison metrics</th><th scope="col">Status</th><th scope="col">Note</th>
         </tr></thead>
         <tbody>{''.join(rows)}</tbody>
       </table>
@@ -1043,7 +1043,7 @@ def _render_images_table(
         <caption id="{_esc(cap_id)}">Image parity metrics for {_esc(tid)}</caption>
         <thead><tr>
           <th scope="col">Image Product</th><th scope="col" class="num">NRMS</th><th scope="col" class="num">Mask Diffs</th>
-          <th scope="col">Metadata</th><th scope="col">Status</th><th scope="col">Note</th>
+          <th scope="col">Metadata or RMS check</th><th scope="col">Status</th><th scope="col">Note</th>
         </tr></thead>
         <tbody>{''.join(rows)}</tbody>
       </table>
@@ -1330,7 +1330,7 @@ def render_html_report(
       <div class="meta-row">
         <span>Oracle: <strong>{_esc(oracle_str)}</strong></span>
         <span>Tutorials reported: <strong>{_esc(reg_txt)}</strong></span>
-        <span>NRMS threshold: <strong>{NRMS_LIMIT:.0e}</strong></span>
+        <span>Default deterministic NRMS limit <strong>{NRMS_LIMIT:.0e}</strong></span>
         <span>Generated: <strong>{_esc(generated_at)}</strong></span>
       </div>
       <nav aria-label="Report sections" class="section-nav">

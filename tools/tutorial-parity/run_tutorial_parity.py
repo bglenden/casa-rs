@@ -11,12 +11,14 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
 import uuid
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urljoin
@@ -301,24 +303,33 @@ def _run_engine(
 
     started = time.monotonic()
     command = [str(interpreter), str(script)]
-    try:
-        completed = subprocess.run(
-            command, cwd=work_dir, env=env, capture_output=True, text=True, errors="replace", timeout=timeout,
-        )
-    except subprocess.TimeoutExpired as exc:
-        # TimeoutExpired carries byte strings even when text=True. Keep the
-        # partial diagnostics and give the other interpreter its own attempt.
-        completed = subprocess.CompletedProcess(
-            command, 124, (exc.stdout or b"").decode(errors="replace"),
-            (exc.stderr or b"").decode(errors="replace") + f"\nTimed out after {timeout}s",
-        )
+    with subprocess.Popen(
+        command, cwd=work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, errors="replace", start_new_session=os.name == "posix",
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+            code = process.returncode
+        except subprocess.TimeoutExpired as exc:
+            # TimeoutExpired carries byte strings even when text=True.
+            code = 124
+            stdout = (exc.stdout or b"").decode(errors="replace")
+            stderr = (exc.stderr or b"").decode(errors="replace") + f"\nTimed out after {timeout}s"
+        finally:
+            # On timeout or interruption, stop PlotMS helpers with their interpreter.
+            if process.returncode is None:
+                if os.name == "posix":
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
     elapsed = time.monotonic() - started
     log_path.write_text(
-        f"$ {interpreter} {script} (engine={engine}, rc={completed.returncode}, elapsed={elapsed:.3f}s) pair={pair_id}\n"
-        f"--- STDOUT ---\n{completed.stdout}\n--- STDERR ---\n{completed.stderr}\n",
+        f"$ {interpreter} {script} (engine={engine}, rc={code}, elapsed={elapsed:.3f}s) pair={pair_id}\n"
+        f"--- STDOUT ---\n{stdout}\n--- STDERR ---\n{stderr}\n",
         encoding="utf-8",
     )
-    return completed.returncode, elapsed
+    return code, elapsed
 
 
 def run_tutorial(

@@ -87,16 +87,18 @@ def test_rebuild_does_not_publish_false_passes(tmp_path: Path) -> None:
     cases = {
         "truncated": '{"passed":',
         "string": '{"passed":"false"}',
+        "empty": '{"passed":true,"images":{},"measurement_sets":{},"pngs":{}}',
+        "plots_only": '{"passed":true,"pngs":{"sky.png":{"passed":true}}}',
         "invalid": '{"passed":true,"measurement_sets":{"out.ms":{"passed":false,"nrms":{"DATA":null}}}}',
         "control": '{"passed":true,"measurement_set":{"data_nrms":0.0001,"uvw_max_m":0}}',
     }
     registry = []
-    for name, raw in cases.items():
+    for index, (name, raw) in enumerate(cases.items()):
         folder = tmp_path / name
         folder.mkdir()
         (folder / "comparison.json").write_text(raw)
         for engine in ("casa", "native"):
-            (folder / f"{engine}.log").write_text(f"$ mock (engine={engine}, rc=0, elapsed=1.0s)\n")
+            (folder / f"{engine}.log").write_text(f"$ mock (engine={engine}, rc=0, elapsed=1.0s) pair={index:032x}\n")
         registry.append({"id": name, "script": name, "phase": "1", "product_notes": {"absent": "old"}})
 
     html_path = write_summary(collect_results_from_work_root(tmp_path, registry), tmp_path)
@@ -104,5 +106,6 @@ def test_rebuild_does_not_publish_false_passes(tmp_path: Path) -> None:
     assert [r["id"] for r in results if r["passed"]] == ["control"]
     assert "out.ms" in (tmp_path / "summary.md").read_text()
     html = html_path.read_text()
+    assert "Paired Runtime (1 strict pass)" in html and "No scientific products compared" in html
     assert "DATA: -" in html and "no comparison recorded" in html
     assert "within tolerance" not in html

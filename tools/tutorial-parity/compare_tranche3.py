@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from compare_helpers import (
     compare_sim_deterministic_image,
     discover_image_relpaths,
     nrms,
+    product_report,
 )
 from plot_compare import compare_png_pairs
 
@@ -34,6 +36,27 @@ def _load_tclean_compare() -> tuple[Any, Any]:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod, mod.load_reader()
+
+
+def _compare_tclean_targets(
+    casa_dir: Path, native_dir: Path, targets: Iterable[tuple[str, tuple[str, ...]]],
+) -> dict[str, Any]:
+    """Check every declared output, including products missing from both runs."""
+    import casatools
+    import numpy as np
+
+    tc, reader = _load_tclean_compare()
+    images = {}
+    for stem, suffixes in targets:
+        for suffix in suffixes:
+            name = f"{stem}.{suffix}"
+            ref, candidate = casa_dir / name, native_dir / name
+            has_casa, has_native = ref.is_dir(), candidate.is_dir()
+            if has_casa and has_native:
+                images[name] = product_report(tc.compare_product, candidate, ref, name, reader, casatools, np)
+            else:
+                images[name] = {"casa_exists": has_casa, "native_exists": has_native, "passed": False}
+    return images
 
 
 def _compare_dict_numbers(actual: Any, expected: Any, *, rtol: float = 1e-3, atol: float = 1e-7) -> list[str]:
@@ -68,6 +91,36 @@ def _compare_dict_numbers(actual: Any, expected: Any, *, rtol: float = 1e-3, ato
         if actual != expected:
             errors.append(f"{actual!r} != {expected!r}")
     return errors
+
+
+def _compare_summary_fields(
+    native: dict[str, Any], casa: dict[str, Any], keys: tuple[str, ...], *, rtol: float = 1e-3, atol: float = 1e-7
+) -> list[str]:
+    """Require the selected task outputs before comparing their nested values."""
+    differences = []
+    for key in keys:
+        missing = [
+            engine for engine, summary in (("CASA", casa), ("native", native))
+            if summary.get(key) in (None, {}, [])
+        ]
+        if missing:
+            differences.append(f"{key}: missing or empty in {', '.join(missing)}")
+            continue
+        errors = _compare_dict_numbers(native[key], casa[key], rtol=rtol, atol=atol)
+        differences.extend(f"{key}.{error}" for error in errors)
+    return differences
+
+
+def _compare_image_summaries(native: dict[str, Any], casa: dict[str, Any], group: str) -> dict[str, Any]:
+    """Compare the union of image summaries, requiring evidence on both sides."""
+    actual, expected = native.get(group) or {}, casa.get(group) or {}
+    if not isinstance(actual, dict) or not isinstance(expected, dict) or not (actual or expected):
+        return {group: {"passed": False, "diffs": [f"Missing or invalid {group} summaries"]}}
+    checks = {}
+    for key in sorted(actual.keys() | expected.keys()):
+        diffs = _compare_summary_fields(actual, expected, (key,))
+        checks[key] = {"passed": not diffs, "diffs": diffs}
+    return checks
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -137,11 +190,8 @@ def compare_alma_sunspot_band6_feathering(
     all_passed &= bool(fits_checks["AR12470_B6AllSpw_I_Feather_K.fits"]["passed"])
 
     c_sum, n_sum = _read_json(casa_dir / "summary.json"), _read_json(native_dir / "summary.json")
-    imstat_checks: dict[str, Any] = {}
-    for key in set(c_sum.get("imstat", {})) | set(n_sum.get("imstat", {})):
-        diffs = _compare_dict_numbers(n_sum.get("imstat", {}).get(key, {}), c_sum.get("imstat", {}).get(key, {}))
-        imstat_checks[key] = {"passed": not diffs, "diffs": diffs}
-        all_passed &= not diffs
+    imstat_checks = _compare_image_summaries(n_sum, c_sum, "imstat")
+    all_passed &= all(check["passed"] for check in imstat_checks.values())
 
     ms_name = "uid___A002_Xae00c5_X2a8d.ms.split.cal"
     ms_reports = {ms_name: compare_deterministic_ms(casa_dir / ms_name, native_dir / ms_name, casatools, np, nrms_limit=NRMS_LIMIT)}
@@ -193,11 +243,8 @@ def compare_vla_w49a_data_combination(
             all_passed &= bool(rep["passed"])
 
     c_sum, n_sum = _read_json(casa_dir / "summary.json"), _read_json(native_dir / "summary.json")
-    imstat_checks: dict[str, Any] = {}
-    for key in set(c_sum.get("imstat", {})) | set(n_sum.get("imstat", {})):
-        diffs = _compare_dict_numbers(n_sum.get("imstat", {}).get(key, {}), c_sum.get("imstat", {}).get(key, {}))
-        imstat_checks[key] = {"passed": not diffs, "diffs": diffs}
-        all_passed &= not diffs
+    imstat_checks = _compare_image_summaries(n_sum, c_sum, "imstat")
+    all_passed &= all(check["passed"] for check in imstat_checks.values())
 
     pngs = _compare_plots(casa_dir, native_dir, plots_dir, rel_root)
     all_passed &= all(entry["passed"] for entry in pngs.values())
@@ -243,7 +290,7 @@ def compare_vla_g192_bandpass_slope(
         all_passed &= bool(rep["passed"])
 
     c_sum, n_sum = _read_json(casa_dir / "summary.json"), _read_json(native_dir / "summary.json")
-    flux_diffs = _compare_dict_numbers(n_sum.get("fluxscale", {}), c_sum.get("fluxscale", {}), rtol=1e-3, atol=1e-5)
+    flux_diffs = _compare_summary_fields(n_sum, c_sum, ("fluxscale",), atol=1e-5)
     imstat_checks = {"fluxscale": {"passed": not flux_diffs, "diffs": flux_diffs}}
     all_passed &= not flux_diffs
 
@@ -307,7 +354,7 @@ def compare_vla_g55_flagging(
         c_stage = c_sum.get("flag_summaries", {}).get(stage, {})
         n_stage = n_sum.get("flag_summaries", {}).get(stage, {})
         diffs = {
-            bucket: _compare_dict_numbers(n_stage.get(bucket, {}), c_stage.get(bucket, {}), rtol=1e-4, atol=0.0)
+            bucket: _compare_summary_fields(n_stage, c_stage, (bucket,), rtol=1e-4, atol=0.0)
             for bucket in ("total", "flagged", "field", "spw")
         }
         flat_diffs = {k: v for k, v in diffs.items() if v}

@@ -1010,6 +1010,39 @@ fn create_misc_regression_ms(root: &Path, name: &str, nan_ch0: bool) -> PathBuf 
 }
 
 #[test]
+fn clip_uses_single_precision_bounds_on_both_stores() {
+    use casa_flagging::observation::run_observation_flagdata;
+
+    // Each row contains [1, 1, 90, 1]. The lower bound of the first
+    // range rounds to 1 and the upper bound of the second rounds to 90.
+    // Both agents should add exactly the flag on channel 2 of each row.
+    for (limits, outside) in [([1.00000001, 50.0], true), ([50.0, 89.999999], false)] {
+        let temp = tempdir().unwrap();
+        let v2 = create_misc_regression_ms(temp.path(), "clip.ms", false);
+        let v4 = convert_to_msv4(&v2, &temp.path().join("clip.ps.zarr"));
+        let request = FlagDataRequest {
+            mode: FlagDataMode::Clip,
+            data_column: FlagDataColumn::Data,
+            clipminmax: Some(limits),
+            clipoutside: Some(outside),
+            flagbackup: false,
+            ..Default::default()
+        };
+        let mut expected = snapshot_all_flags(&v2);
+        assert_eq!(expected.len(), 16);
+        for row in expected.as_chunks_mut::<4>().0 {
+            row[2] = true;
+        }
+        let legacy = flagdata_path(&v2, &request).unwrap();
+        let observed = run_observation_flagdata(&v4, &request, true).unwrap();
+        for (path, report) in [(&v2, legacy), (&v4, observed)] {
+            assert_eq!(report.changed_samples, 4, "limits {limits:?} on {path:?}");
+            assert_eq!(snapshot_all_flags(path), expected);
+        }
+    }
+}
+
+#[test]
 fn b5_b6_shadow_addantenna_and_nan_ch0_and_summary_and_list_and_budget_order() {
     let temp = tempdir().unwrap();
     let ms_path = create_misc_regression_ms(temp.path(), "misc_reg.ms", true);

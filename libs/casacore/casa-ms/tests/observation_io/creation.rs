@@ -333,6 +333,19 @@ fn stated_msv2(root: &Path) -> PathBuf {
     .expect("unpack");
     let path = root.join("mssel_test_small.ms");
     let mut ms = MeasurementSet::open(&path).expect("ms");
+    // Both columns originally equal |CHAN_WIDTH| throughout the descending window.
+    let mut effective = [31.25e6; 64];
+    effective[5] = 30.0e6;
+    let mut resolution = [31.25e6; 64];
+    resolution[49] = 32.0e6;
+    set(
+        subtable(&mut ms, SubtableId::SpectralWindow),
+        1,
+        &[
+            ("EFFECTIVE_BW", floats(&effective, vec![64])),
+            ("RESOLUTION", floats(&resolution, vec![64])),
+        ],
+    );
     set(
         subtable(&mut ms, SubtableId::State),
         0,
@@ -585,6 +598,12 @@ fn an_msv2s_descriptive_metadata_survives_creation() {
     let open = |path: &Path| open(path, &OpenOptions::default()).expect("open");
     let (input, output) = (open(&stated), open(&created));
     let (input, output) = (input.catalogue(), output.catalogue());
+    let descending = &output.windows[0];
+    assert_eq!(
+        descending.effective_bandwidths_hz.as_ref().unwrap()[5],
+        30.0e6
+    );
+    assert_eq!(descending.resolutions_hz.as_ref().unwrap()[49], 32.0e6);
     assert_eq!(input.sources.len(), 2);
     assert_eq!(input.sources[1].records.len(), 4, "{:?}", input.sources);
     let states = |catalogue: &Catalogue| -> Vec<usize> {

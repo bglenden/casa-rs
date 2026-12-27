@@ -117,7 +117,7 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
             if save_parameters {
                 let path = task.path("vis")?;
                 if casa_ms::observation_io::is_msv4_store(&path) {
-                    if task.required_file_text("outfile")?.is_empty() {
+                    if task.required_text("outfile")?.is_empty() {
                         return Err(TaskFailure::validation(
                             "savepars to MSv2 FLAG_CMD table requires an MSv2 MeasurementSet or explicit outfile on MSv4 (#1055)",
                         )
@@ -185,7 +185,7 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
     if is_msv4
         && save_parameters
         && display_option.is_empty()
-        && task.required_file_text("outfile")?.is_empty()
+        && task.required_text("outfile")?.is_empty()
     {
         return Err(TaskFailure::validation(
             "savepars to MSv2 FLAG_CMD table requires an MSv2 MeasurementSet or explicit outfile on MSv4 (#1055)",
@@ -331,7 +331,7 @@ fn save_flag_parameters(
     shadow_command: Option<&str>,
     rflag_run: Option<(&rflag::ThresholdInputs, Option<&RFlagThresholdReport>)>,
 ) -> Result<(), TaskFailure> {
-    let outfile = task.required_file_text("outfile")?;
+    let outfile = task.required_text("outfile")?;
     if outfile.is_empty() && is_calibration_table(vis) {
         if matches!(action, "" | "none") {
             return Err(TaskFailure::execution(format!(
@@ -516,12 +516,7 @@ fn save_flag_parameters(
     }
     push_command_argument(&mut arguments, "reason", &ParameterValue::String(reason));
     let content = arguments.join(" ");
-    command::write_file(
-        &outfile,
-        &content,
-        task.flag("overwrite")?,
-        matches!(action, "none" | ""),
-    )
+    command::write_file(task, &outfile, &content, matches!(action, "none" | ""))
 }
 
 fn check_cancelled(task: &TaskInvocation<'_>) -> Result<(), TaskFailure> {

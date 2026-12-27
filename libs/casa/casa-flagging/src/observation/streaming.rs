@@ -837,7 +837,7 @@ fn prepare_clip_spec(request: &FlagDataRequest) -> ClipSpec {
     ClipSpec {
         disabled: false,
         zeros: request.clipzeros,
-        bounds: request.clipminmax,
+        bounds: request.clip_bounds(),
         outside,
     }
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Integration tests for `msuvbin` `WEIGHT_SPECTRUM` undefined-cell fallback to `WEIGHT`.
+//! Integration tests for weight handling in `msuvbin` and flag writeback.
 
 use casa_core::{ArrayValue, Complex32, PrimitiveType, ScalarValue, Value};
 use casa_ms::MeasurementSet;
@@ -129,4 +129,160 @@ fn msuvbin_falls_back_to_weight_when_weight_spectrum_is_undefined() {
         (vis_re - expected_re).abs() < 1e-5,
         "got vis_re={vis_re} expected {expected_re}"
     );
+}
+
+#[test]
+fn writeback_requires_positive_weight_on_each_input_correlation() {
+    let dir = tempdir().unwrap();
+    let mut options = MsUvBinOptions {
+        input_ms: create_msexplore_fixture_ms(dir.path()),
+        output_ms: dir.path().join("grid.ms"),
+        imsize: [16, 16],
+        cell: ["10arcsec".into(), "10arcsec".into()],
+        ncorr: 2,
+        nchan: 4,
+        ..Default::default()
+    };
+    msuvbin(&options).unwrap();
+
+    // CASA maps these four baselines to (8, 8) and every four channels
+    // to one bin. Test the two parallel hands independently.
+    let mut grid = MeasurementSet::open(&options.output_ms).unwrap();
+    let mut centre = grid.main_table_mut().row_accessor_mut();
+    let mut flags = ArrayD::from_elem(IxDyn(&[2, 4]).f(), false);
+    flags[[0, 1]] = true;
+    flags[[1, 2]] = true;
+    centre
+        .set_cell(8 * 16 + 8, "FLAG", Value::Array(ArrayValue::Bool(flags)))
+        .unwrap();
+    grid.save().unwrap();
+    drop(grid);
+
+    let mut input = MeasurementSet::open(&options.input_ms).unwrap();
+    // A conflicting input spectrum does not override per-correlation WEIGHT.
+    let spectrum = ArrayD::zeros(IxDyn(&[NUM_CORR, NUM_CHAN]).f());
+    input
+        .main_table_mut()
+        .add_column(
+            ColumnSchema::array_variable("WEIGHT_SPECTRUM", PrimitiveType::Float32, Some(2)),
+            Some(Value::Array(ArrayValue::Float32(spectrum))),
+        )
+        .unwrap();
+    for (row, rr, ll) in [(0, 1., 0.), (1, 0., 1.), (2, f32::NAN, -1.)] {
+        let weights = ndarray::arr1(&[rr, 1., 1., ll]).into_dyn();
+        input
+            .main_table_mut()
+            .row_accessor_mut()
+            .set_cell(row, "WEIGHT", Value::Array(ArrayValue::Float32(weights)))
+            .unwrap();
+    }
+    input.save().unwrap();
+    drop(input);
+
+    options.mode = casa_mstransform::MsUvBinMode::WriteFlagsBack;
+    let report = msuvbin(&options).unwrap();
+    let input = MeasurementSet::open(&options.input_ms).unwrap();
+    for row in 0..4 {
+        let ArrayValue::Bool(flags) = input
+            .main_table()
+            .row_accessor()
+            .array_cell(row, "FLAG")
+            .unwrap()
+        else {
+            panic!("expected FLAG")
+        };
+        for p in 0..NUM_CORR {
+            for c in 0..NUM_CHAN {
+                let rr = matches!(row, 0 | 3) && p == 0 && (4..8).contains(&c);
+                let ll = matches!(row, 1 | 3) && p == 3 && (8..12).contains(&c);
+                assert_eq!(flags[[p, c]], rr || ll, "row {row}, corr {p}, channel {c}");
+            }
+        }
+    }
+    assert_eq!(report.affected_cells, 16);
+}
+
+#[test]
+fn writeback_uses_the_same_grid_edge_as_binning() {
+    // For a narrow bin only the reference frequency decides whether
+    // a baseline is in the grid. For a broad bin every input channel
+    // maps independently, including when the reference falls outside.
+    for (nchan, width, reference_hz) in [(4, "4MHz", 1_009_500_000.), (1, "200MHz", 1_099_500_000.)]
+    {
+        let dir = tempdir().unwrap();
+        let mut options = MsUvBinOptions {
+            input_ms: create_msexplore_fixture_ms(dir.path()),
+            output_ms: dir.path().join("grid.ms"),
+            imsize: [16, 16],
+            cell: ["10arcsec".into(), "10arcsec".into()],
+            ncorr: 2,
+            nchan,
+            start: "999.5MHz".into(),
+            width: width.into(),
+            ..Default::default()
+        };
+        let mut input = MeasurementSet::open(&options.input_ms).unwrap();
+        let pixel_m = 299_792_458. / (16. * (10_f64 / 3600.).to_radians() * reference_hz);
+        // The last pixel is centred 7 pixels above the origin. The
+        // lowest input channel still fits at both offsets.
+        for (row, (u, v)) in [(7.45, 0.), (7.53, 0.), (0., 7.45), (0., 7.53)]
+            .into_iter()
+            .enumerate()
+        {
+            let uvw = ArrayValue::from_f64_vec(vec![u * pixel_m, v * pixel_m, 0.]);
+            input
+                .main_table_mut()
+                .row_accessor_mut()
+                .set_cell(row, "UVW", Value::Array(uvw))
+                .unwrap();
+        }
+        input.save().unwrap();
+        drop(input);
+        msuvbin(&options).unwrap();
+
+        let mut grid = MeasurementSet::open(&options.output_ms).unwrap();
+        for edge in [8 * 16 + 15, 15 * 16 + 8] {
+            let mut flags = grid
+                .main_table()
+                .row_accessor()
+                .array_cell(edge, "FLAG")
+                .unwrap()
+                .clone();
+            let ArrayValue::Bool(mask) = &mut flags else {
+                panic!("expected FLAG")
+            };
+            assert!(!mask[[1, 0]]);
+            mask[[1, 0]] = true;
+            grid.main_table_mut()
+                .row_accessor_mut()
+                .set_cell(edge, "FLAG", Value::Array(flags))
+                .unwrap();
+        }
+        grid.save().unwrap();
+        drop(grid);
+
+        options.mode = casa_mstransform::MsUvBinMode::WriteFlagsBack;
+        msuvbin(&options).unwrap();
+        let input = MeasurementSet::open(&options.input_ms).unwrap();
+        for row in 0..4 {
+            let ArrayValue::Bool(flags) = input
+                .main_table()
+                .row_accessor()
+                .array_cell(row, "FLAG")
+                .unwrap()
+            else {
+                panic!("expected FLAG");
+            };
+            for p in 0..NUM_CORR {
+                for c in 0..NUM_CHAN {
+                    let mapped = nchan == 1 || (row % 2 == 0 && c < 4);
+                    assert_eq!(
+                        flags[[p, c]],
+                        p == 3 && mapped,
+                        "{width}, row {row}, corr {p}, chan {c}"
+                    );
+                }
+            }
+        }
+    }
 }

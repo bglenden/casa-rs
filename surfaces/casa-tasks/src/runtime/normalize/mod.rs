@@ -273,6 +273,17 @@ fn normalize_domain(
             max_items,
             allow_scalar,
         } => {
+            let check_len = |actual: usize| {
+                if actual < *min_items || max_items.is_some_and(|max| actual > max) {
+                    Err(NormalizationError::Cardinality {
+                        actual,
+                        min: *min_items,
+                        max: *max_items,
+                    })
+                } else {
+                    Ok(())
+                }
+            };
             // A fixed pair whose scalar is one value for every item (`imsize`,
             // `cell`) takes a one-element list the same way, as CASA does.
             let pair = match max_items {
@@ -303,22 +314,18 @@ fn normalize_domain(
                         && matches!(**element, ParameterType::Path { .. })
                         && text.contains(',') =>
                 {
-                    text.split(',')
-                        .map(str::trim)
-                        .filter(|item| !item.is_empty())
-                        .map(|item| ParameterValue::String(item.to_string()))
-                        .collect()
+                    // Every split item is already a string in the path domain.
+                    // The concept's path rule still runs on the complete array.
+                    let paths = super::runtime::comma_items(text, element, *min_items)
+                        .map(ParameterValue::from)
+                        .collect::<Vec<_>>();
+                    check_len(paths.len())?;
+                    return Ok(ParameterValue::Array(paths));
                 }
                 _ if *allow_scalar => vec![value.clone(); pair.max(1)],
                 _ => return type_error(value, domain),
             };
-            if source.len() < *min_items || max_items.is_some_and(|max| source.len() > max) {
-                return Err(NormalizationError::Cardinality {
-                    actual: source.len(),
-                    min: *min_items,
-                    max: *max_items,
-                });
-            }
+            check_len(source.len())?;
             source
                 .iter()
                 .map(|value| normalize_domain(value, element))
@@ -1081,44 +1088,37 @@ mod tests {
 
     #[test]
     fn a_path_list_string_is_split_before_its_paths_are_normalized() {
-        // Astra's #962 F2: `a.exp,sub/../b.exp` was normalized as one path,
-        // which collapsed to b.exp, before importvla split it.
+        // #962: Normalizing a.exp,sub/../b.exp before splitting lost the first archive.
         let concept = concept(
             ParameterType::Array {
                 element: Box::new(ParameterType::Path {
                     resource_kind: None,
                 }),
                 min_items: 1,
-                max_items: None,
+                max_items: Some(2),
                 allow_scalar: true,
             },
             NormalizationRule::Path,
         );
+        let normalize = |value: ParameterValue| normalize_value(&value, &concept);
         let paths = |items: &[&str]| {
-            ParameterValue::Array(
-                items
-                    .iter()
-                    .map(|item| ParameterValue::String((*item).into()))
-                    .collect(),
-            )
+            ParameterValue::Array(items.iter().copied().map(ParameterValue::from).collect())
         };
         let both = paths(&["a.exp", "b.exp"]);
         for given in [
-            ParameterValue::String("a.exp,sub/../b.exp".into()),
-            ParameterValue::String(" a.exp , ,sub/../b.exp".into()),
+            "a.exp,sub/../b.exp".into(),
+            " a.exp , ,sub/../b.exp".into(),
             paths(&["a.exp", "sub/../b.exp"]),
         ] {
-            assert_eq!(
-                normalize_value(&given, &concept).unwrap(),
-                both,
-                "{given:?}"
-            );
+            assert_eq!(normalize(given).unwrap(), both);
         }
-        // A string without a comma is one path.
-        assert_eq!(
-            normalize_value(&ParameterValue::String("sub/../a.exp".into()), &concept).unwrap(),
-            paths(&["a.exp"])
-        );
+        assert_eq!(normalize("sub/../a.exp".into()).unwrap(), paths(&["a.exp"]));
+        for (input, count) in [(", ,", 0), ("a.exp,b.exp,c.exp", 3)] {
+            assert!(matches!(
+                normalize(input.into()),
+                Err(NormalizationError::Cardinality { actual, .. }) if actual == count
+            ));
+        }
     }
 
     /// `value` normalized and validated as `concept` with no refinements.

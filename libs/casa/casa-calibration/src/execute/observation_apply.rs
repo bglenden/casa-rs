@@ -88,54 +88,50 @@ pub(super) fn execute_msv4(
                 .as_nanos() as u64;
             validate_msv4_plan_identities(input.subtables, &plan)?;
             let chain = ApplyChain::load(input.subtables, &plan, false)?;
-            let has_calwt_table = plan
-                .calibration_tables
-                .iter()
-                .zip(&chain.tables)
-                .any(|(table, loaded)| table.calwt && loaded.supports_calwt);
-            let parang_calwt = false;
-            let any_calwt =
-                plan.apply_mode.writes_corrected_data() && (parang_calwt || has_calwt_table);
-            let trial_report = if plan.apply_mode == ApplyMode::Trial {
-                Some(evaluate_trial(
-                    &input,
-                    &selection,
-                    plan.clone(),
-                    timings,
-                    cancellation,
-                )?)
-            } else {
-                None
-            };
             Ok::<_, ApplyExecutionError>((
                 selection,
                 selected_partitions,
                 plan,
                 timings,
                 chain,
-                any_calwt,
-                trial_report,
                 (input.available_bytes / 2).max(1),
             ))
         },
     )
     .map_err(Box::new)??;
 
-    let (
-        selection,
-        selected_partitions,
-        plan,
-        plan_timings,
-        chain,
-        any_calwt,
-        trial_report,
-        batch_bytes,
-    ) = planned;
-    if let Some(mut report) = trial_report {
-        report.timings.total_ns = total_started_at.elapsed().as_nanos() as u64;
-        return Ok(report);
+    let (selection, selected_partitions, plan, plan_timings, chain, batch_bytes) = planned;
+    let mut timings = ApplyExecutionTimings {
+        planning_ns: plan_timings.calibration_table_plans_ns
+            + plan_timings.measurement_set_spectral_windows_ns,
+        planning_selection_ns: plan_timings.selection_ns,
+        planning_selected_rows_ns: plan_timings.selected_rows_ns,
+        planning_measurement_set_spectral_windows_ns: plan_timings
+            .measurement_set_spectral_windows_ns,
+        planning_calibration_table_plans_ns: plan_timings.calibration_table_plans_ns,
+        ..ApplyExecutionTimings::default()
+    };
+    if plan.apply_mode == ApplyMode::Trial {
+        check_cancel(cancellation)?;
+        timings.total_ns = total_started_at.elapsed().as_nanos() as u64;
+        return Ok(ApplyExecutionReport {
+            plan,
+            created_corrected_data_column: false,
+            wrote_measurement_set: false,
+            updated_row_count: 0,
+            flagged_row_count: 0,
+            flagged_sample_count: 0,
+            flag_backup_version: None,
+            timings,
+        });
     }
 
+    let any_calwt = plan.apply_mode.writes_corrected_data()
+        && plan
+            .calibration_tables
+            .iter()
+            .zip(&chain.tables)
+            .any(|(table, loaded)| table.calwt && loaded.supports_calwt);
     let targets = build_update_targets(plan.apply_mode, any_calwt);
     let mut session = open_update(path, &OpenOptions::default(), &targets).map_err(Box::new)?;
     check_cancel(cancellation)?;
@@ -176,6 +172,8 @@ pub(super) fn execute_msv4(
         cancellation,
     )?;
     let wrote_measurement_set = created_corrected_data_column || stats.updated_row_count > 0;
+    timings.row_compute_ns = compute_started.elapsed().as_nanos() as u64;
+    timings.total_ns = total_started_at.elapsed().as_nanos() as u64;
     Ok(ApplyExecutionReport {
         plan,
         created_corrected_data_column,
@@ -184,18 +182,7 @@ pub(super) fn execute_msv4(
         flagged_row_count: stats.flagged_row_count,
         flagged_sample_count: stats.flagged_sample_count,
         flag_backup_version,
-        timings: ApplyExecutionTimings {
-            planning_ns: plan_timings.calibration_table_plans_ns
-                + plan_timings.measurement_set_spectral_windows_ns,
-            planning_selection_ns: plan_timings.selection_ns,
-            planning_selected_rows_ns: plan_timings.selected_rows_ns,
-            planning_measurement_set_spectral_windows_ns: plan_timings
-                .measurement_set_spectral_windows_ns,
-            planning_calibration_table_plans_ns: plan_timings.calibration_table_plans_ns,
-            row_compute_ns: compute_started.elapsed().as_nanos() as u64,
-            total_ns: total_started_at.elapsed().as_nanos() as u64,
-            ..ApplyExecutionTimings::default()
-        },
+        timings,
     })
 }
 
@@ -454,35 +441,6 @@ fn collect_table_identity_ids(
         }
     }
     Ok((fields, antennas, windows))
-}
-
-fn evaluate_trial(
-    _input: &CalibrationObservation<'_>,
-    _selection: &GainObservationSelection,
-    plan: ApplyPlan,
-    timings: crate::plan::ApplyPlanTimings,
-    cancellation: Option<&Cancellation>,
-) -> Result<ApplyExecutionReport, ApplyExecutionError> {
-    check_cancel(cancellation)?;
-    Ok(ApplyExecutionReport {
-        plan,
-        created_corrected_data_column: false,
-        wrote_measurement_set: false,
-        updated_row_count: 0,
-        flagged_row_count: 0,
-        flagged_sample_count: 0,
-        flag_backup_version: None,
-        timings: ApplyExecutionTimings {
-            planning_ns: timings.calibration_table_plans_ns
-                + timings.measurement_set_spectral_windows_ns,
-            planning_selection_ns: timings.selection_ns,
-            planning_selected_rows_ns: timings.selected_rows_ns,
-            planning_measurement_set_spectral_windows_ns: timings
-                .measurement_set_spectral_windows_ns,
-            planning_calibration_table_plans_ns: timings.calibration_table_plans_ns,
-            ..ApplyExecutionTimings::default()
-        },
-    })
 }
 
 fn build_update_targets(mode: ApplyMode, any_calwt: bool) -> Vec<UpdateTarget> {

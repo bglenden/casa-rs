@@ -535,32 +535,6 @@ export CASA_RS_IMAGER_RUN_SUMMARY=1
 
 tmpdir="$(mktemp -d "$tmp_root/casa-rs-imager-bench.XXXXXX")"
 trap 'rm -rf "$tmpdir"' EXIT
-source_ms_path="$ms_path"
-rust_ms_path="$source_ms_path"
-casa_ms_path="$source_ms_path"
-if [[ "$ms_staging" == "copy" && "$skip_rust_enabled" == "0" ]]; then
-  rust_ms_path="$tmpdir/benchmark.ms"
-  cp -R "$source_ms_path" "$rust_ms_path"
-fi
-if [[ "$ms_staging" == "copy" && "$skip_casa" != "1" && "$skip_casa" != "true" && "$skip_casa" != "yes" && "$skip_casa" != "on" && ( "$savemodel" == "modelcolumn" || -n "$fitspw" ) ]]; then
-  casa_ms_path="$tmpdir/casa-benchmark.ms"
-  cp -R "$source_ms_path" "$casa_ms_path"
-fi
-if [[ "$validate_rust_cli_only_enabled" == "1" ]]; then
-  rust_keep_prefix=""
-  casa_keep_prefix=""
-elif [[ -n "$rust_output_prefix" ]]; then
-  mkdir -p "$(dirname "$rust_output_prefix")"
-  rust_keep_prefix="$rust_output_prefix"
-  casa_keep_prefix=""
-elif [[ -n "$keep_output_root" ]]; then
-  mkdir -p "$keep_output_root/rust" "$keep_output_root/casa"
-  rust_keep_prefix="$keep_output_root/rust/rust"
-  casa_keep_prefix="$keep_output_root/casa/casa"
-else
-  rust_keep_prefix=""
-  casa_keep_prefix=""
-fi
 rust_pb_flags=(--pblimit "$pblimit")
 if [[ "$write_pb_enabled" == "1" ]]; then
   rust_pb_flags+=(--write-pb)
@@ -722,26 +696,44 @@ build_rust_cli_args() {
 }
 
 if [[ "$validate_rust_cli_only_enabled" == "1" ]]; then
-  preflight_ms="$tmpdir/t51-cli-preflight-missing.ms"
-  preflight_prefix="$tmpdir/t51-cli-preflight-output"
-  preflight_stdout="$tmpdir/t51-cli-preflight.stdout"
+  # A nonexistent path stops at vis validation before the imaging request is checked.
+  preflight_ms="$tmpdir/t51-cli-preflight.ms"
+  mkdir "$preflight_ms"
   preflight_stderr="$tmpdir/t51-cli-preflight.stderr"
-  build_rust_cli_args "$preflight_ms" "$preflight_prefix"
-  set +e
-  "${rust_cli_args[@]}" >"$preflight_stdout" 2>"$preflight_stderr"
-  preflight_status="$?"
-  set -e
-  if [[ "$preflight_status" == "0" ]]; then
-    echo "error: Rust CLI preflight unexpectedly executed a missing MeasurementSet" >&2
-    exit 1
-  fi
-  if ! grep -Fq "table path does not exist:" "$preflight_stderr"; then
-    echo "error: Rust CLI preflight failed before the expected MeasurementSet-open boundary" >&2
+  build_rust_cli_args "$preflight_ms" "$tmpdir/t51-cli-preflight-output"
+  preflight_status=0
+  "${rust_cli_args[@]}" >/dev/null 2>"$preflight_stderr" || preflight_status=$?
+  if [[ "$preflight_status" != "1" ]] || ! grep -Fq "table control file is missing: $preflight_ms/table.dat" "$preflight_stderr"; then
+    echo "error: Rust CLI preflight did not reach the expected MeasurementSet-open boundary" >&2
     cat "$preflight_stderr" >&2
     exit 1
   fi
   echo "rust_cli_preflight=validated-before-measurement-set-open"
   exit 0
+fi
+
+source_ms_path="$ms_path"
+rust_ms_path="$source_ms_path"
+casa_ms_path="$source_ms_path"
+if [[ "$ms_staging" == "copy" && "$skip_rust_enabled" == "0" ]]; then
+  rust_ms_path="$tmpdir/benchmark.ms"
+  cp -R "$source_ms_path" "$rust_ms_path"
+fi
+if [[ "$ms_staging" == "copy" && "$skip_casa" != "1" && "$skip_casa" != "true" && "$skip_casa" != "yes" && "$skip_casa" != "on" && ( "$savemodel" == "modelcolumn" || -n "$fitspw" ) ]]; then
+  casa_ms_path="$tmpdir/casa-benchmark.ms"
+  cp -R "$source_ms_path" "$casa_ms_path"
+fi
+if [[ -n "$rust_output_prefix" ]]; then
+  mkdir -p "$(dirname "$rust_output_prefix")"
+  rust_keep_prefix="$rust_output_prefix"
+  casa_keep_prefix=""
+elif [[ -n "$keep_output_root" ]]; then
+  mkdir -p "$keep_output_root/rust" "$keep_output_root/casa"
+  rust_keep_prefix="$keep_output_root/rust/rust"
+  casa_keep_prefix="$keep_output_root/casa/casa"
+else
+  rust_keep_prefix=""
+  casa_keep_prefix=""
 fi
 
 echo "Rust release CLI timings (seconds):"

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use casa_contracts::{ParameterType, ParameterValue, SurfaceContractBundle};
+use casa_contracts::{ParameterType, ParameterValue, ResourceKind, SurfaceContractBundle};
 use thiserror::Error;
 
 use crate::runtime::{
@@ -141,6 +141,24 @@ pub fn parse_parameter_text(
     parse_parameter_text_inner(value, domain).map_err(ParameterTextError)
 }
 
+/// Only the zero-minimum CASA gain-table vector has blank path slots
+/// aligned with gainfield, interp, spwmap and calwt. The native calibrate
+/// lists require actual paths and skip blank items like archive lists.
+pub(super) fn comma_items<'a>(
+    text: &'a str,
+    element: &ParameterType,
+    min_items: usize,
+) -> impl Iterator<Item = &'a str> {
+    let skip_blank = matches!(
+        element,
+        ParameterType::Path { resource_kind }
+            if min_items != 0 || *resource_kind != Some(ResourceKind::CalibrationTable)
+    );
+    text.split(',')
+        .map(str::trim)
+        .filter(move |item| !(skip_blank && item.is_empty()))
+}
+
 fn parse_parameter_text_inner(
     value: &str,
     domain: &ParameterType,
@@ -166,7 +184,9 @@ fn parse_parameter_text_inner(
         | ParameterType::Path { .. }
         | ParameterType::Choice { .. }
         | ParameterType::Quantity { .. } => Ok(ParameterValue::String(value.to_string())),
-        ParameterType::Array { element, .. } => {
+        ParameterType::Array {
+            element, min_items, ..
+        } => {
             if value.starts_with('[') {
                 let parsed = format!("value = {value}")
                     .parse::<toml::Value>()
@@ -182,13 +202,7 @@ fn parse_parameter_text_inner(
                     .map(ParameterValue::Array);
             }
             if value.contains(',') {
-                // A blank item names no path, as when a path list's string
-                // is split during normalization.
-                let is_path = matches!(**element, ParameterType::Path { .. });
-                return value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|value| !(is_path && value.is_empty()))
+                return comma_items(value, element, *min_items)
                     .map(|value| parse_parameter_text_inner(value, element))
                     .collect::<Result<Vec<_>, _>>()
                     .map(ParameterValue::Array);
@@ -314,6 +328,41 @@ mod tests {
                 ParameterValue::Integer(3),
             ])
         );
+    }
+
+    #[test]
+    fn gain_table_slots_survive_cli_and_typed_path_list_parsing() {
+        use crate::runtime::{normalize_value, parse_parameter_cli_overrides};
+
+        let text = ", first.cal, , sub/../second.cal,";
+        let slots = ["", "first.cal", "", "second.cal", ""];
+        let files = ["first.cal", "second.cal"];
+        for (surface, name, items) in [
+            ("applycal", "gaintable", slots.as_slice()),
+            ("calibrate", "gaintables", files.as_slice()),
+            ("calibrate", "summary_paths", files.as_slice()),
+            ("importvla", "archivefiles", files.as_slice()),
+        ] {
+            let bundle = builtin_surface_bundle(surface).unwrap();
+            let binding = bundle
+                .surface
+                .bindings()
+                .iter()
+                .find(|b| b.name == name)
+                .unwrap();
+            let concept = bundle.catalog.concept(&binding.concept).unwrap();
+            let expected =
+                ParameterValue::Array(items.iter().copied().map(ParameterValue::from).collect());
+            let patch =
+                parse_parameter_cli_overrides(&bundle, &[format!("--{name}").into(), text.into()])
+                    .unwrap();
+            assert_eq!(patch.values[name], expected, "{surface}.{name}");
+            assert_eq!(
+                normalize_value(&ParameterValue::String(text.into()), concept).unwrap(),
+                expected,
+                "{surface}.{name}"
+            );
+        }
     }
 
     #[test]

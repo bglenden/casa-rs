@@ -133,25 +133,7 @@ pub(super) fn run(task: &TaskInvocation<'_>, action: &str) -> Result<TaskSuccess
         validate_ms_flag_averaging(configured.into_iter())
     };
     validation.map_err(|error| TaskFailure::execution(error.to_string()).at("flag-list-agent"))?;
-    let incremental_quack =
-        |request: &FlagDataRequest| request.mode == FlagDataMode::Quack && request.quackincrement;
-    if requests.iter().skip(1).any(incremental_quack) {
-        (requests, agents) = requests
-            .into_iter()
-            .zip(agents)
-            .enumerate()
-            .filter_map(|(index, (request, agent))| {
-                if index > 0 && incremental_quack(&request) {
-                    tracing::warn!(
-                        "Cannot have quackincrement=True in list mode. Agent quack will be ignored!"
-                    );
-                    None
-                } else {
-                    Some((request, agent))
-                }
-            })
-            .unzip();
-    }
+    skip_later_incremental_quacks(&mut requests, &mut agents);
     check_cancelled(task)?;
     let program = if calibration {
         flagdata_calibration_program(table, &requests, write_flags, commands.len() > 1)
@@ -169,24 +151,7 @@ pub(super) fn run(task: &TaskInvocation<'_>, action: &str) -> Result<TaskSuccess
         report.backup_version = backup;
     }
     if !write_flags {
-        check_cancelled(task)?;
-        for (report, &(index, values)) in reports.iter().zip(&agents) {
-            if let Some(thresholds) = report
-                .as_ref()
-                .and_then(|report| report.rflag_report.as_ref())
-            {
-                let freqdev = matches!(values.get("timedev"), Some(ParameterValue::Array(_)))
-                    .then(|| values.get("freqdev"))
-                    .flatten();
-                rflag::write_agent_files(
-                    task,
-                    thresholds,
-                    &format!("Rflag_{index}"),
-                    index,
-                    [None, freqdev],
-                )?;
-            }
-        }
+        write_list_thresholds(task, &reports, &agents)?;
     }
     if save && display_option.is_empty() {
         save_commands(task, &path, &commands, write_flags, false, calibration)?;
@@ -200,11 +165,7 @@ pub(super) fn run(task: &TaskInvocation<'_>, action: &str) -> Result<TaskSuccess
     {
         tracing::error!(%error, "updating flagdata HISTORY");
     }
-    if reports.iter().all(Option::is_none) {
-        return Err(TaskFailure::execution("nreport").at("flag-list-no-report"));
-    }
-    let value = summary_value(&reports, &agents);
-    TaskSuccess::pretty_report(value, &reports.into_iter().flatten().collect::<Vec<_>>())
+    list_result(reports, &agents)
 }
 
 #[cfg(unix)]
@@ -222,7 +183,7 @@ fn run_msv4_list(
     let save = task.flag("savepars")?;
     if matches!(action, "" | "none") {
         if save {
-            if task.required_file_text("outfile")?.is_empty() {
+            if task.required_text("outfile")?.is_empty() {
                 return Err(TaskFailure::validation(
                     "savepars to MSv2 FLAG_CMD table requires an MSv2 MeasurementSet or explicit outfile on MSv4 (#1055)",
                 )
@@ -245,7 +206,7 @@ fn run_msv4_list(
     if save && !display_option.is_empty() {
         tracing::warn!("Disabling savepars for the display");
     }
-    if save && display_option.is_empty() && task.required_file_text("outfile")?.is_empty() {
+    if save && display_option.is_empty() && task.required_text("outfile")?.is_empty() {
         return Err(TaskFailure::validation(
             "savepars to MSv2 FLAG_CMD table requires an MSv2 MeasurementSet or explicit outfile on MSv4 (#1055)",
         )
@@ -253,25 +214,7 @@ fn run_msv4_list(
     }
     let (mut requests, mut agents) =
         collect_msv4_requests(task, path, &commands, action, top_time_chunk)?;
-    let incremental_quack =
-        |request: &FlagDataRequest| request.mode == FlagDataMode::Quack && request.quackincrement;
-    if requests.iter().skip(1).any(incremental_quack) {
-        (requests, agents) = requests
-            .into_iter()
-            .zip(agents)
-            .enumerate()
-            .filter_map(|(index, (request, agent))| {
-                if index > 0 && incremental_quack(&request) {
-                    tracing::warn!(
-                        "Cannot have quackincrement=True in list mode. Agent quack will be ignored!"
-                    );
-                    None
-                } else {
-                    Some((request, agent))
-                }
-            })
-            .unzip();
-    }
+    skip_later_incremental_quacks(&mut requests, &mut agents);
     check_cancelled(task)?;
     if write_flags
         && task.flag("flagbackup")?
@@ -284,33 +227,12 @@ fn run_msv4_list(
     let reports = casa_flagging::observation::run_observation_program(path, &requests, write_flags)
         .map_err(|error| map_program_error(error, false))?;
     if !write_flags {
-        check_cancelled(task)?;
-        for (report, &(index, values)) in reports.iter().zip(&agents) {
-            if let Some(thresholds) = report
-                .as_ref()
-                .and_then(|report| report.rflag_report.as_ref())
-            {
-                let freqdev = matches!(values.get("timedev"), Some(ParameterValue::Array(_)))
-                    .then(|| values.get("freqdev"))
-                    .flatten();
-                rflag::write_agent_files(
-                    task,
-                    thresholds,
-                    &format!("Rflag_{index}"),
-                    index,
-                    [None, freqdev],
-                )?;
-            }
-        }
+        write_list_thresholds(task, &reports, &agents)?;
     }
     if save && display_option.is_empty() {
         save_commands(task, path, &commands, write_flags, false, false)?;
     }
-    if reports.iter().all(Option::is_none) {
-        return Err(TaskFailure::execution("nreport").at("flag-list-no-report"));
-    }
-    let value = summary_value(&reports, &agents);
-    TaskSuccess::pretty_report(value, &reports.into_iter().flatten().collect::<Vec<_>>())
+    list_result(reports, &agents)
 }
 
 #[cfg(not(unix))]
@@ -505,10 +427,66 @@ fn map_program_error(error: FlaggingError, calibration: bool) -> TaskFailure {
     }
 }
 
-fn summary_value(
+// CASA lets the first configured agent quack incrementally. Keep original
+// command indices paired with the remaining requests for summaries and RFlag.
+fn skip_later_incremental_quacks(
+    requests: &mut Vec<FlagDataRequest>,
+    agents: &mut Vec<(usize, &Assignments)>,
+) {
+    let incremental_quack =
+        |request: &FlagDataRequest| request.mode == FlagDataMode::Quack && request.quackincrement;
+    if requests.iter().skip(1).any(incremental_quack) {
+        (*requests, *agents) = std::mem::take(requests)
+            .into_iter()
+            .zip(std::mem::take(agents))
+            .enumerate()
+            .filter_map(|(index, (request, agent))| {
+                if index > 0 && incremental_quack(&request) {
+                    tracing::warn!(
+                        "Cannot have quackincrement=True in list mode. Agent quack will be ignored!"
+                    );
+                    None
+                } else {
+                    Some((request, agent))
+                }
+            })
+            .unzip();
+    }
+}
+
+fn write_list_thresholds(
+    task: &TaskInvocation<'_>,
     reports: &[Option<FlagDataReport>],
     agents: &[(usize, &Assignments)],
-) -> CasaValue {
+) -> Result<(), TaskFailure> {
+    check_cancelled(task)?;
+    for (report, &(index, values)) in reports.iter().zip(agents) {
+        if let Some(thresholds) = report
+            .as_ref()
+            .and_then(|report| report.rflag_report.as_ref())
+        {
+            let freqdev = matches!(values.get("timedev"), Some(ParameterValue::Array(_)))
+                .then(|| values.get("freqdev"))
+                .flatten();
+            rflag::write_agent_files(
+                task,
+                thresholds,
+                &format!("Rflag_{index}"),
+                index,
+                [None, freqdev],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn list_result(
+    reports: Vec<Option<FlagDataReport>>,
+    agents: &[(usize, &Assignments)],
+) -> Result<TaskSuccess, TaskFailure> {
+    if reports.iter().all(Option::is_none) {
+        return Err(TaskFailure::execution("nreport").at("flag-list-no-report"));
+    }
     let mut summaries = reports
         .iter()
         .zip(agents)
@@ -521,7 +499,7 @@ fn summary_value(
             Some(flagdata_named_summary_record(summary, &name))
         })
         .collect::<Vec<_>>();
-    match summaries.len() {
+    let value = match summaries.len() {
         0 => flagdata_empty_record(),
         1 => summaries.pop().expect("one summary"),
         _ => CasaValue::dict(
@@ -530,7 +508,8 @@ fn summary_value(
                 .enumerate()
                 .map(|(index, summary)| (format!("report{index}"), summary)),
         ),
-    }
+    };
+    TaskSuccess::pretty_report(value, &reports.into_iter().flatten().collect::<Vec<_>>())
 }
 
 fn prepare(
@@ -667,7 +646,7 @@ fn save_commands(
     save_only: bool,
     calibration: bool,
 ) -> Result<(), TaskFailure> {
-    let outfile = task.required_file_text("outfile")?;
+    let outfile = task.required_text("outfile")?;
     let reason = task.required_text("cmdreason")?;
     if outfile.is_empty() {
         if calibration {
@@ -709,12 +688,7 @@ fn save_commands(
         .iter()
         .map(|values| input::command_line(values, &reason))
         .collect::<Vec<_>>();
-    command::write_file(
-        &outfile,
-        &lines.join("\n"),
-        task.flag("overwrite")?,
-        save_only,
-    )
+    command::write_file(task, &outfile, &lines.join("\n"), save_only)
 }
 
 #[cfg(test)]

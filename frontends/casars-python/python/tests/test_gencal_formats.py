@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 
 import json
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
 import pytest
-
-from casars import tasks, tools
 from _ms_fixtures import trial_store
+from casars import tasks, tools
 
 
 @pytest.fixture(params=["ms_trial.ms", "ms_trial.ps.zarr"])
@@ -64,6 +64,26 @@ def test_specified_gain_create_and_phase_append(store):
     ) is None
     gains[0, 1] *= np.exp(1j * np.deg2rad(20.0))
     np.testing.assert_allclose(read_parameters("gain.cal", "CPARAM", store), gains, rtol=3e-7)
+
+    # The trial correlations are XX, XY, YX, YY. Antenna 1 occurs on both
+    # sides of a baseline, so the applied phase must appear with both signs.
+    with closing(tools.ms()) as reader:
+        assert reader.open(store)
+        before = reader.getdata(["antenna1", "antenna2", "data", "weight", "flag"])
+    tasks.applycal(
+        vis=store, gaintable=["gain.cal"], applymode="calonly", calwt=True, flagbackup=False,
+    )
+    with closing(tools.ms()) as reader:
+        assert reader.open(store)
+        after = reader.getdata(["corrected_data", "weight", "flag"])
+    left = gains[[0, 0, 1, 1]][:, before["antenna1"]]
+    right = gains[[0, 1, 0, 1]][:, before["antenna2"]]
+    baseline = left * right.conj()
+    assert before["data"].shape == (4, 8, 120)
+    expected = before["data"] / baseline[:, None, :]
+    np.testing.assert_allclose(after["corrected_data"], expected, rtol=3e-7)
+    np.testing.assert_allclose(after["weight"], before["weight"] * abs(baseline) ** 2, rtol=3e-7)
+    np.testing.assert_array_equal(after["flag"], before["flag"])
 
 
 @pytest.mark.parametrize(("mode", "value", "polarization", "receptor_count"), [
