@@ -410,6 +410,62 @@ fn apply_time_range_selection() {
 }
 
 #[test]
+fn tool_baselines_keep_first_orientation_and_select_both_row_orders() {
+    use crate::subtable_rows::{i, row_from_defs};
+
+    let mut ms = MeasurementSet::create_memory(crate::MeasurementSetBuilder::new()).unwrap();
+    for (name, station) in [("ea01", "W01"), ("ea02", "W02"), ("ea03", "W03")] {
+        ms.antenna_mut()
+            .unwrap()
+            .add_antenna(
+                name,
+                station,
+                "GROUND-BASED",
+                "ALT-AZ",
+                [0.0; 3],
+                [0.0; 3],
+                25.0,
+            )
+            .unwrap();
+    }
+    for (first, second) in [(0, 2), (2, 2), (2, 0), (1, 2), (0, 0), (1, 1), (0, 2)] {
+        ms.main_table_mut()
+            .add_row(row_from_defs(
+                crate::schema::main_table::REQUIRED_COLUMNS,
+                &[("ANTENNA1", i(first)), ("ANTENNA2", i(second))],
+            ))
+            .unwrap();
+    }
+
+    let select = |selector: &str| {
+        let request = MsSelection {
+            antenna: Some(selector.into()),
+            ..MsSelection::default()
+        };
+        let mut indices = MsSelectionIndices::default();
+        let parsed = ms.parse_ms_tool_selection(&request, &mut indices).unwrap();
+        (indices, parsed.select_rows(&ms).unwrap())
+    };
+
+    // The tool reports each pair once in selector order. MAIN keeps every matching row.
+    let (pair, rows) = select("ea03&ea01");
+    assert_eq!(pair.antenna1, [2]);
+    assert_eq!(pair.antenna2, [0]);
+    assert_eq!(pair.baselines.unwrap(), [[2, 0]]);
+    assert_eq!(rows, [0, 2, 6]);
+
+    let (cross, rows) = select("ea03,ea01&");
+    assert_eq!(cross.baselines.unwrap(), [[2, 0]]);
+    assert_eq!(rows, [0, 2, 6]);
+
+    let (both, rows) = select("ea03,ea01&&");
+    assert_eq!(both.antenna1, [2, 0]);
+    assert_eq!(both.antenna2, [2, 0]);
+    assert_eq!(both.baselines.unwrap(), [[2, 2], [2, 0], [0, 0]]);
+    assert_eq!(rows, [0, 1, 2, 4, 6]);
+}
+
+#[test]
 fn apply_antenna_name_selection() {
     use crate::builder::MeasurementSetBuilder;
     use casa_core::{RecordField, RecordValue, ScalarValue, Value};
