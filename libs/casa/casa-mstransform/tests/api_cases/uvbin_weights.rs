@@ -286,3 +286,86 @@ fn writeback_uses_the_same_grid_edge_as_binning() {
         }
     }
 }
+
+#[test]
+fn writeback_flags_exactly_zero_grid_weights_even_if_flag_is_clear() {
+    let dir = tempdir().unwrap();
+    let mut options = MsUvBinOptions {
+        input_ms: create_msexplore_fixture_ms(dir.path()),
+        output_ms: dir.path().join("grid.ms"),
+        imsize: [16, 512],
+        cell: ["10arcsec".into(), "10arcsec".into()],
+        ncorr: 2,
+        nchan: 4,
+        start: "999.5MHz".into(),
+        width: "4MHz".into(),
+        ..Default::default()
+    };
+    // Populate two grid rows on opposite sides of a block boundary.
+    let pixel_m = 299_792_458. / (512. * (10_f64 / 3600.).to_radians() * 1_009_500_000.);
+    let mut input = MeasurementSet::open(&options.input_ms).unwrap();
+    for (row, v) in [2., -2., 2., -2.].into_iter().enumerate() {
+        let uvw = ArrayValue::from_f64_vec(vec![0., v * pixel_m, 0.]);
+        input
+            .main_table_mut()
+            .row_accessor_mut()
+            .set_cell(row, "UVW", Value::Array(uvw))
+            .unwrap();
+    }
+    input.save().unwrap();
+    drop(input);
+    msuvbin(&options).unwrap();
+
+    let mut grid = MeasurementSet::open(&options.output_ms).unwrap();
+    for (v, zero) in [(258, [0, 1]), (254, [1, 0])] {
+        let grid_row = v * 16 + 8;
+        let ArrayValue::Bool(flags) = grid
+            .main_table()
+            .row_accessor()
+            .array_cell(grid_row, "FLAG")
+            .unwrap()
+        else {
+            panic!("expected FLAG");
+        };
+        assert!(flags.iter().all(|&flag| !flag));
+        // CASA tests == 0 on the grid, unlike > 0 on the input.
+        let mut weights = ArrayD::from_elem(IxDyn(&[2, 4]).f(), 1.0);
+        weights[zero] = if v == 258 { -0.0 } else { 0.0 };
+        weights[[0, 3]] = -1.0;
+        weights[[1, 2]] = f32::NAN;
+        grid.main_table_mut()
+            .row_accessor_mut()
+            .set_cell(
+                grid_row,
+                "WEIGHT_SPECTRUM",
+                Value::Array(ArrayValue::Float32(weights)),
+            )
+            .unwrap();
+    }
+    grid.save().unwrap();
+    drop(grid);
+
+    options.mode = casa_mstransform::MsUvBinMode::WriteFlagsBack;
+    let report = msuvbin(&options).unwrap();
+    let ms = MeasurementSet::open(&options.input_ms).unwrap();
+    let rows = ms.main_table().row_accessor();
+    for row in 0..4 {
+        let ArrayValue::Bool(flags) = rows.array_cell(row, "FLAG").unwrap() else {
+            panic!("expected FLAG");
+        };
+        for p in 0..NUM_CORR {
+            for c in 0..NUM_CHAN {
+                assert_eq!(
+                    flags[[p, c]],
+                    if row % 2 == 0 {
+                        p == 0 && (4..8).contains(&c)
+                    } else {
+                        p == 3 && c < 4
+                    },
+                    "row {row}, corr {p}, channel {c}"
+                );
+            }
+        }
+    }
+    assert_eq!(report.affected_cells, 16);
+}

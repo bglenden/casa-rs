@@ -347,42 +347,164 @@ fn accumulate_vis_cell(
     Ok(())
 }
 
-fn read_writeback_mask(
-    grid_ms: MeasurementSet,
-    spec: &GridSpec,
-) -> Result<Vec<bool>, MsTransformError> {
-    let grid_rows = grid_ms.row_count();
-    let expected_rows = spec.nx * spec.ny;
-    if grid_rows != expected_rows {
-        return Err(MsTransformError::Spectrum(format!(
-            "Expected {expected_rows} rows in binned MS, found {grid_rows}"
-        )));
+// Grid rows are [channel][correlation] in MS storage order. Most
+// writebacks use one reference position for the entire input spectrum.
+struct WritebackMask {
+    grid: Option<MeasurementSet>,
+    blocks: Vec<Vec<bool>>,
+    block_rows: usize,
+}
+
+impl WritebackMask {
+    fn new(
+        grid: MeasurementSet,
+        spec: &GridSpec,
+        single_batch: bool,
+    ) -> Result<Self, MsTransformError> {
+        let count = grid.row_count();
+        let expected = spec
+            .nx
+            .checked_mul(spec.ny)
+            .ok_or_else(|| MsTransformError::Spectrum("Grid dimensions overflow".into()))?;
+        if count != expected {
+            return Err(MsTransformError::Spectrum(format!(
+                "Expected {expected} rows in binned MS, found {count}"
+            )));
+        }
+        // Bound temporary weight spectra to 1 MiB or one row when wider.
+        let samples = spec
+            .ncorr
+            .checked_mul(spec.nchan)
+            .filter(|&n| n <= isize::MAX as usize / size_of::<f32>())
+            .ok_or_else(|| MsTransformError::Spectrum("Grid cell dimensions overflow".into()))?;
+        let block_rows = ((1 << 18) / samples).clamp(1, 4096);
+        let mut blocks = vec![Vec::new(); count.div_ceil(block_rows)];
+        // Read every block before the first mutation if the input spans
+        // batches. A single batch can defer reads until its rows are mapped:
+        // the write is submitted only after all those reads have succeeded.
+        let grid = if !single_batch || blocks.len() == 1 {
+            for (i, block) in blocks.iter_mut().enumerate() {
+                *block = read_mask_block(&grid, spec, i * block_rows, block_rows)?;
+            }
+            None
+        } else {
+            Some(grid)
+        };
+        Ok(Self {
+            grid,
+            blocks,
+            block_rows,
+        })
     }
-    let col = grid_ms
-        .main_table()
+
+    fn row(&mut self, spec: &GridSpec, u: usize, v: usize) -> Result<&[bool], MsTransformError> {
+        let row = v * spec.nx + u;
+        let i = row / self.block_rows;
+        let block = &mut self.blocks[i];
+        let start = i * self.block_rows;
+        if block.is_empty() {
+            let grid = self.grid.as_ref().expect("deferred grid");
+            *block = read_mask_block(grid, spec, start, self.block_rows)?;
+        }
+        let samples = spec.ncorr * spec.nchan;
+        Ok(&block[(row - start) * samples..][..samples])
+    }
+}
+
+fn read_mask_block(
+    grid_ms: &MeasurementSet,
+    spec: &GridSpec,
+    start: usize,
+    block_rows: usize,
+) -> Result<Vec<bool>, MsTransformError> {
+    let table = grid_ms.main_table();
+    let col = table
         .column_accessor("FLAG")
         .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
-    let mut flat = vec![false; expected_rows * spec.ncorr * spec.nchan];
-    for start in (0..expected_rows).step_by(4096) {
-        let rows: Vec<usize> = (start..(start + 4096).min(expected_rows)).collect();
-        let cells = col
-            .array_cells_owned_uncached(&rows)
-            .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
-        for (slot, &r) in rows.iter().enumerate() {
-            if let Some(ArrayValue::Bool(arr)) = &cells[slot] {
-                let view = arr
-                    .view()
-                    .into_dimensionality::<Ix2>()
-                    .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
-                for p in 0..spec.ncorr {
-                    for c in 0..spec.nchan {
-                        flat[(r * spec.ncorr + p) * spec.nchan + c] = view[[p, c]];
-                    }
+    let samples = spec.ncorr * spec.nchan;
+    let mut rows: Vec<_> = (start..(start + block_rows).min(grid_ms.row_count())).collect();
+    let mut mask = if let Some(ArrayValue::Bool(flags)) = col
+        .packed_2d_cells_uncached(&rows)
+        .map_err(|e| MsTransformError::Spectrum(e.to_string()))?
+    {
+        if flags.shape() != [spec.ncorr, spec.nchan, rows.len()] {
+            return Err(MsTransformError::Spectrum("Invalid grid FLAG shape".into()));
+        }
+        flags.into_raw_vec_and_offset().0
+    } else {
+        let mut mask = vec![false; rows.len() * samples];
+        for (cell, dest) in read_optional_array_cells(table, "FLAG", &rows)?
+            .iter()
+            .zip(mask.chunks_exact_mut(samples))
+        {
+            if let Some(ArrayValue::Bool(arr)) = cell {
+                if arr.shape() != [spec.ncorr, spec.nchan] {
+                    return Err(MsTransformError::Spectrum("Invalid grid FLAG shape".into()));
+                }
+                for (flag, &value) in dest.iter_mut().zip(arr.t().iter()) {
+                    *flag = value;
                 }
             }
         }
+        mask
+    };
+    if !table
+        .schema()
+        .is_some_and(|s| s.contains_column("WEIGHT_SPECTRUM"))
+    {
+        return Ok(mask);
     }
-    Ok(flat)
+    // MSUVBin::locateFlagFromGrid also flags exactly zero grid
+    // weights. Fully flagged rows never need the spectrum read.
+    rows.retain(|&row| mask[(row - start) * samples..][..samples].contains(&false));
+    if rows.is_empty() {
+        return Ok(mask);
+    }
+    let col = table
+        .column_accessor("WEIGHT_SPECTRUM")
+        .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
+    if let Some(ArrayValue::Float32(weights)) = col
+        .packed_2d_cells_uncached(&rows)
+        .map_err(|e| MsTransformError::Spectrum(e.to_string()))?
+    {
+        if weights.shape() != [spec.ncorr, spec.nchan, rows.len()] {
+            return Err(MsTransformError::Spectrum(
+                "Invalid grid WEIGHT_SPECTRUM shape".into(),
+            ));
+        }
+        let packed = weights
+            .as_slice_memory_order()
+            .expect("packed spectrum is contiguous");
+        for (&row, values) in rows.iter().zip(packed.chunks_exact(samples)) {
+            for (flag, &weight) in mask[(row - start) * samples..][..samples]
+                .iter_mut()
+                .zip(values)
+            {
+                *flag |= weight == 0.0;
+            }
+        }
+    } else {
+        let weights = read_array_cells(table, "WEIGHT_SPECTRUM", &rows)?;
+        for (&row, cell) in rows.iter().zip(&weights) {
+            let ArrayValue::Float32(w) = cell else {
+                return Err(MsTransformError::Spectrum(
+                    "WEIGHT_SPECTRUM must be Float32".into(),
+                ));
+            };
+            if w.shape() != [spec.ncorr, spec.nchan] {
+                return Err(MsTransformError::Spectrum(
+                    "Invalid grid WEIGHT_SPECTRUM shape".into(),
+                ));
+            }
+            for (flag, &weight) in mask[(row - start) * samples..][..samples]
+                .iter_mut()
+                .zip(w.t().iter())
+            {
+                *flag |= weight == 0.0;
+            }
+        }
+    }
+    Ok(mask)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -400,7 +522,6 @@ pub(super) fn run_write_flags_back(
     field_rotations: &BTreeMap<i32, Option<UvwRotation>>,
     freq_converter: &mut super::LsrkFreqConverter,
 ) -> Result<MsUvBinReport, MsTransformError> {
-    let grid_flags = read_writeback_mask(grid, spec)?;
     let processed_rows = selected_rows.len();
     let elements = maximum_visibility_cell_elements(&input)
         .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
@@ -414,6 +535,7 @@ pub(super) fn run_write_flags_back(
     let plan = MeasurementSetWritePlan::selected_row_mutation(selected_rows, col_plans, resources)
         .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
 
+    let mut mask = WritebackMask::new(grid, spec, plan.batch_rows() >= processed_rows)?;
     let mut flagged_samples = 0usize;
     MeasurementSetWriteSession::mutate_selected_rows(
         &mut input,
@@ -532,31 +654,29 @@ pub(super) fn run_write_flags_back(
                     let chan_mask = spw_chans.get(&spw_id);
                     let (mapped_chans, frac_bw) =
                         mapped_channels_with_frac_bw(spec, &freqs, chan_mask);
-                    if !mapped_chans.is_empty() {
-                        let ref_uv = if frac_bw > 0.05 {
-                            None
-                        } else {
-                            let Some(uv) = spec.map_uv_at_freq(uvw[0], uvw[1], spec.f_ref_hz())
-                            else {
-                                continue;
-                            };
-                            Some(uv)
-                        };
-                        for &(in_ch, out_ch, freq_hz) in &mapped_chans {
-                            let Some((iu, iv)) =
-                                ref_uv.or_else(|| spec.map_uv_at_freq(uvw[0], uvw[1], freq_hz))
-                            else {
-                                continue;
-                            };
-                            let grid_row = iv * spec.nx + iu;
-                            for &(in_corr, out_pol) in &pol_map {
-                                let grid_idx =
-                                    (grid_row * spec.ncorr + out_pol) * spec.nchan + out_ch;
-                                if grid_flags[grid_idx] && !view[[in_corr, in_ch]] {
-                                    view[[in_corr, in_ch]] = true;
-                                    flagged_samples += 1;
-                                }
+                    if mapped_chans.is_empty() {
+                        continue;
+                    }
+                    let mut apply = |flags: &[bool], in_ch: usize, out_ch: usize| {
+                        for &(in_corr, out_pol) in &pol_map {
+                            if flags[out_ch * spec.ncorr + out_pol] && !view[[in_corr, in_ch]] {
+                                view[[in_corr, in_ch]] = true;
+                                flagged_samples += 1;
                             }
+                        }
+                    };
+                    if frac_bw > 0.05 {
+                        for &(in_ch, out_ch, freq) in &mapped_chans {
+                            if let Some((u, v)) = spec.map_uv_at_freq(uvw[0], uvw[1], freq) {
+                                apply(mask.row(spec, u, v).map_err(as_ms_err)?, in_ch, out_ch);
+                            }
+                        }
+                    } else if let Some((u, v)) =
+                        spec.map_uv_at_freq(uvw[0], uvw[1], spec.f_ref_hz())
+                    {
+                        let flags = mask.row(spec, u, v).map_err(as_ms_err)?;
+                        for &(in_ch, out_ch, _) in &mapped_chans {
+                            apply(flags, in_ch, out_ch);
                         }
                     }
                 }
