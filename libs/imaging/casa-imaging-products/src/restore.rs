@@ -27,13 +27,26 @@ pub fn gaussian_beam_image(
     beam: &RestoringBeam,
     cell_size_rad: [f64; 2],
 ) -> Array2<f32> {
-    let [width, height] = shape;
+    let mut kernel = sampled_beam(shape, beam, cell_size_rad, shape.map(|n| n as f64 / 2.0));
+    let peak = kernel.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    if peak > 0.0 && peak != 1.0 {
+        kernel.mapv_inplace(|value| value / peak);
+    }
+    kernel
+}
+
+// StokesImageUtil::MakeGaussianPSF samples the continuous unit-peak beam
+// at the image WCS. Between pixels its largest sample can be below one.
+fn sampled_beam(
+    [width, height]: [usize; 2],
+    beam: &RestoringBeam,
+    cell_size_rad: [f64; 2],
+    [centre_x, centre_y]: [f64; 2],
+) -> Array2<f32> {
     let sigma_major = (beam.major_fwhm_rad() * FWHM_TO_SIGMA).abs();
     let sigma_minor = (beam.minor_fwhm_rad() * FWHM_TO_SIGMA).abs();
     let cos_pa = beam.position_angle_rad().cos();
     let sin_pa = beam.position_angle_rad().sin();
-    let centre_x = width as f64 / 2.0;
-    let centre_y = height as f64 / 2.0;
     let mut kernel = Array2::<f32>::zeros((width, height));
     if width > 0 && height > 0 {
         let slice = kernel.as_slice_mut().expect("contiguous kernel");
@@ -52,10 +65,6 @@ pub fn gaussian_beam_image(
                 }
             }
         }
-    }
-    let peak = kernel.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    if peak > 0.0 && peak != 1.0 {
-        kernel.mapv_inplace(|value| value / peak);
     }
     kernel
 }
@@ -87,6 +96,7 @@ pub(crate) fn restore_model_plane(
 /// each kind per worker.
 pub(crate) struct RestorationFft {
     shape: [usize; 2],
+    reference_pixel: [f64; 2],
     fft: RealFft2<f64>,
     beam: Option<BeamSpectrum>,
     smoothing: Option<BeamSpectrum>,
@@ -99,23 +109,38 @@ struct BeamSpectrum {
 }
 
 impl RestorationFft {
-    pub(crate) fn new(shape: [usize; 2], total_channels: usize, threads: usize) -> Self {
-        let mut restoration = Self::with_threads(shape, threads);
+    // Odd-axis scale convolutions and Taylor Hessians have different
+    // origins in CASA (#654, #2960). Check support only when a transform
+    // is needed, so an empty model can still pass its residual through.
+    pub(crate) fn cached(
+        slot: &mut Option<Self>,
+        shape: [usize; 2],
+        odd_supported: impl FnOnce() -> bool,
+        create: impl FnOnce() -> Self,
+    ) -> Result<&mut Self, ProductsError> {
+        match slot {
+            Some(fft) => Ok(fft),
+            None if (shape[0] | shape[1]) % 2 != 0 && !odd_supported() => {
+                Err(ProductsError::UnsupportedProblem)
+            }
+            None => Ok(slot.insert(create())),
+        }
+    }
+
+    pub(crate) fn new(
+        shape: [usize; 2],
+        reference_pixel: [f64; 2],
+        total_channels: usize,
+        threads: usize,
+    ) -> Self {
+        let mut fft = RealFft2::with_threads(shape, threads).expect("valid restoration FFT shape");
         // One output channel cannot amortize measured planning across cube planes.
         if total_channels == 1 {
-            restoration.fft = restoration.fft.with_estimated_plan();
+            fft = fft.with_estimated_plan();
         }
-        restoration
-    }
-
-    pub(crate) fn for_taylor(shape: [usize; 2], threads: usize) -> Self {
-        Self::new(shape, 1, threads)
-    }
-
-    fn with_threads(shape: [usize; 2], threads: usize) -> Self {
-        let fft = RealFft2::with_threads(shape, threads).expect("valid restoration FFT shape");
         Self {
             shape,
+            reference_pixel,
             fft,
             beam: None,
             smoothing: None,
@@ -129,7 +154,7 @@ impl RestorationFft {
             .is_none_or(|cached| (cached.beam, cached.cell_size_rad) != (beam, cell_size_rad))
         {
             self.beam = None;
-            let kernel = gaussian_beam_image(self.shape, &beam, cell_size_rad);
+            let kernel = sampled_beam(self.shape, &beam, cell_size_rad, self.reference_pixel);
             let response = forward_real(
                 kernel.as_slice().expect("contiguous kernel"),
                 self.shape,
@@ -177,7 +202,12 @@ impl RestorationFft {
             (cached.beam, cached.cell_size_rad) != (smoothing_beam, cell_size_rad)
         }) {
             self.smoothing = None;
-            let mut kernel = gaussian_beam_image(self.shape, &smoothing_beam, cell_size_rad);
+            let mut kernel = sampled_beam(
+                self.shape,
+                &smoothing_beam,
+                cell_size_rad,
+                self.reference_pixel,
+            );
             let volume = f64::from(kernel.sum());
             if !(volume.is_finite() && volume > 0.0) {
                 return Err(ProductsError::GeneratedNonfinite);
@@ -321,21 +351,22 @@ fn finish_rescaled(
     }
 }
 
-pub(crate) fn rescale_residual_to_beam_with_fft(
+pub(crate) fn rescale_residual_to_beam_with_fft<'a>(
     residual: &[f32],
     shape: [usize; 2],
     cell_size_rad: [f64; 2],
     fitted: RestoringBeam,
     selected: RestoringBeam,
-    fft: &mut RestorationFft,
+    get_fft: impl FnOnce() -> Result<&'a mut RestorationFft, ProductsError>,
 ) -> Result<ResidualBeamScaling, ProductsError> {
-    assert_eq!(fft.shape, shape);
     match plan_residual_beam_scaling(residual, cell_size_rad, fitted, selected) {
         ResidualScalingPlan::Early(scaling) => Ok(scaling),
         ResidualScalingPlan::Convolve {
             smoothing_beam,
             area_ratio,
         } => {
+            let fft = get_fft()?;
+            assert_eq!(fft.shape, shape);
             let values = fft.convolve_smoothing_beam(residual, smoothing_beam, cell_size_rad)?;
             Ok(finish_rescaled(values, smoothing_beam, area_ratio))
         }
@@ -371,7 +402,7 @@ pub fn rescale_residual_to_beam(
             smoothing_beam,
             area_ratio,
         } => {
-            let mut fft = RestorationFft::new(shape, 1, 1);
+            let mut fft = RestorationFft::new(shape, shape.map(|n| n as f64 / 2.0), 1, 1);
             let values = fft.convolve_smoothing_beam(residual, smoothing_beam, cell_size_rad)?;
             Ok(finish_rescaled(values, smoothing_beam, area_ratio))
         }
@@ -388,6 +419,10 @@ pub fn rescale_residual_to_beam(
 /// from the shape.
 #[must_use]
 pub fn fft_convolve(plane: &[f32], kernel: &[f32], shape: [usize; 2]) -> Vec<f32> {
+    assert!(
+        shape[0] % 2 == 0 && shape[1] % 2 == 0,
+        "restoration needs even image extents"
+    );
     let mut fft = RealFft2::with_threads(shape, 1)
         .expect("valid restoration FFT shape")
         .with_estimated_plan();
@@ -396,23 +431,20 @@ pub fn fft_convolve(plane: &[f32], kernel: &[f32], shape: [usize; 2]) -> Vec<f32
 }
 
 /// Center the input in FFTW's padded real layout and transform it in place.
-/// The half-roll in frequency space cancels between the product of the two
-/// spectra and the inverse, so only the spatial half-rolls are needed.
+/// StokesImageUtil::Convolve applies FFTServer::flip(false) to the
+/// circular convolution. Shift both inputs by ceil(n/2) and read the
+/// inverse at floor(n/2), leaving exactly one ceil(n/2) shift per axis.
 fn forward_real(
     plane: &[f32],
     [width, height]: [usize; 2],
     fft: &mut RealFft2<f64>,
 ) -> Vec<Complex64> {
-    assert!(
-        width % 2 == 0 && height % 2 == 0,
-        "restoration needs even image extents"
-    );
     assert_eq!(plane.len(), width * height);
     let stride = fft.real_row_stride() / 2;
     let mut spectrum = vec![Complex64::default(); fft.storage_len()];
     let half_x = width / 2;
     let half_y = height / 2;
-    if half_y % 2 == 0 {
+    if width % 2 == 0 && height % 4 == 0 {
         let quarter = half_y / 2;
         for (x, row) in spectrum.chunks_exact_mut(stride).enumerate() {
             let src_x = if x < half_x { x + half_x } else { x - half_x };
@@ -433,9 +465,10 @@ fn forward_real(
         }
     } else {
         for (x, row) in spectrum.chunks_exact_mut(stride).enumerate() {
-            let source = (x + half_x) % width * height;
-            for (pair, slot) in row[..half_y].iter_mut().enumerate() {
-                let y = (2 * pair + half_y) % height;
+            let source = (x + width.div_ceil(2)) % width * height;
+            // For odd heights the last imaginary slot is FFTW row padding.
+            for (pair, slot) in row[..height.div_ceil(2)].iter_mut().enumerate() {
+                let y = (2 * pair + height.div_ceil(2)) % height;
                 *slot = Complex64::new(
                     f64::from(plane[source + y]),
                     f64::from(plane[source + (y + 1) % height]),
@@ -474,7 +507,7 @@ fn combine_convolved(
     let scale = 1.0 / (width * height) as f64;
     let half_x = width / 2;
     let half_y = height / 2;
-    if half_y % 2 == 0 {
+    if width % 2 == 0 && height % 4 == 0 {
         let quarter = half_y / 2;
         for (x, out_row) in target.chunks_exact_mut(height).enumerate() {
             let src_x = if x < half_x { x + half_x } else { x - half_x };
@@ -549,7 +582,7 @@ mod tests {
         let shape = [8, 16];
         for total_channels in [1, 2, 32, 512, 2048] {
             for threads in [1, 2, 4, 8] {
-                let actual = RestorationFft::new(shape, total_channels, threads).fft;
+                let actual = RestorationFft::new(shape, [4.0, 8.0], total_channels, threads).fft;
                 let expected = RealFft2::<f64>::with_threads(shape, threads).unwrap();
                 let expected = if total_channels == 1 {
                     expected.with_estimated_plan()
@@ -588,7 +621,7 @@ mod tests {
                             residual.clone(),
                             &beam,
                             [1.0e-6; 2],
-                            &mut RestorationFft::new(shape, total_channels, threads),
+                            &mut RestorationFft::new(shape, [4.0, 8.0], total_channels, threads),
                         );
                         for (actual, expected) in actual.iter().zip(&expected) {
                             assert!(
@@ -629,7 +662,7 @@ mod tests {
     fn restoration_reuses_the_current_beam_and_replaces_a_changed_geometry() {
         let shape = [8, 6];
         let beam = RestoringBeam::new(4.0e-6, 3.0e-6, 0.2).unwrap();
-        let mut restoration = RestorationFft::for_taylor(shape, 1);
+        let mut restoration = RestorationFft::new(shape, [4.0, 3.0], 1, 1);
         let mut model = vec![0.0; shape[0] * shape[1]];
         model[13] = 0.5;
         let scale = [1.0e-6; 2];
@@ -651,7 +684,7 @@ mod tests {
         }
 
         for threads in [1, 4] {
-            let actual = RestorationFft::for_taylor(shape, threads).fft;
+            let actual = RestorationFft::new(shape, [4.0, 3.0], 1, threads).fft;
             let expected = RealFft2::<f64>::with_threads(shape, threads)
                 .unwrap()
                 .with_estimated_plan();
@@ -665,7 +698,7 @@ mod tests {
         let selected = RestoringBeam::new(8.0e-6, 6.0e-6, 0.2).expect("target beam");
         let cell_size = [1.0e-6; 2];
         for shape in [[8, 16], [8, 6]] {
-            let mut fft = RestorationFft::for_taylor(shape, 2);
+            let mut fft = RestorationFft::new(shape, shape.map(|n| n as f64 / 2.0), 1, 2);
             let len = shape[0] * shape[1];
             let model: Vec<f32> = (0..len).map(|i| (i as f32 - 5.0) * 0.01).collect();
             let residual: Vec<f32> = (0..len).map(|i| (i as f32 - 3.0) * 0.02).collect();
@@ -673,17 +706,22 @@ mod tests {
             let convolved = fft.convolve_beam(&model, selected, cell_size);
             let beam_ptr = fft.beam.as_ref().unwrap().response.as_ptr();
 
-            let first = rescale_residual_to_beam_with_fft(
-                &residual, shape, cell_size, fitted, selected, &mut fft,
-            )
-            .unwrap();
+            let rescale = |fft: &mut RestorationFft| {
+                rescale_residual_to_beam_with_fft(
+                    &residual,
+                    shape,
+                    cell_size,
+                    fitted,
+                    selected,
+                    || Ok(fft),
+                )
+                .unwrap()
+            };
+            let first = rescale(&mut fft);
             let smoothing_ptr = fft.smoothing.as_ref().unwrap().response.as_ptr();
             assert_eq!(fft.beam.as_ref().unwrap().response.as_ptr(), beam_ptr);
 
-            let second = rescale_residual_to_beam_with_fft(
-                &residual, shape, cell_size, fitted, selected, &mut fft,
-            )
-            .unwrap();
+            let second = rescale(&mut fft);
             assert_eq!(
                 fft.smoothing.as_ref().unwrap().response.as_ptr(),
                 smoothing_ptr

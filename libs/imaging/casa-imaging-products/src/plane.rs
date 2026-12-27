@@ -8,7 +8,7 @@ use casa_imaging_deconvolution::{
 };
 use casa_imaging_model::{
     AxisOrder, ImageAxis, ImageDomainRole, ProductAxes, ProductNormalization, ProductRole,
-    ProductSupportComparison, ProductValidityRule,
+    ProductSupportComparison, ProductValidityRule, ReconstructionAlgorithm,
 };
 
 use crate::beam::RestoringBeam;
@@ -288,7 +288,22 @@ fn restored_plane(
         )?
     };
     let total_channels = inputs.normal_state().slab().total_channels();
-    let cell_size = inputs.cell_size_rad_for_domain(member.axes().domain());
+    let direction = member.axes().direction();
+    let cell_size = direction.increment_rad().map(f64::abs);
+    let odd_supported = || {
+        matches!(
+            inputs.problem().reconstruction().algorithm(),
+            ReconstructionAlgorithm::Hogbom | ReconstructionAlgorithm::Dirty
+        )
+    };
+    let make_fft = || {
+        RestorationFft::new(
+            plane.shape(),
+            direction.reference_pixel(),
+            total_channels,
+            fft_threads,
+        )
+    };
     let residual = if valid {
         let fitted_beam = fitted_beam.ok_or_else(unfitted)?;
         let residual = residual_real_plane(plane)?;
@@ -300,16 +315,13 @@ fn restored_plane(
         if fitted_beam == beam {
             residual
         } else {
-            let fft = restore_fft.get_or_insert_with(|| {
-                RestorationFft::new(plane.shape(), total_channels, fft_threads)
-            });
             rescale_residual_to_beam_with_fft(
                 &residual,
                 plane.shape(),
                 cell_size,
                 fitted_beam,
                 beam,
-                fft,
+                || RestorationFft::cached(restore_fft, plane.shape(), odd_supported, make_fft),
             )?
             .into_values()
         }
@@ -319,8 +331,7 @@ fn restored_plane(
     if can_skip_model_convolution(&model, &residual) {
         return Ok(residual);
     }
-    let fft = restore_fft
-        .get_or_insert_with(|| RestorationFft::new(plane.shape(), total_channels, fft_threads));
+    let fft = RestorationFft::cached(restore_fft, plane.shape(), odd_supported, make_fft)?;
     Ok(restore_model_plane(&model, residual, &beam, cell_size, fft))
 }
 

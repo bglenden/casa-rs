@@ -199,6 +199,9 @@ pub struct DeconvolveOutcome {
 ///
 /// Returns [`DeconvolveError`] on missing inputs, `startmodel`/`.model`
 /// collisions, inconsistent headers, minor-cycle failure, or product write error.
+/// On odd image grids, only Högbom and saved single-term images without a
+/// solve support restoration by convolution. Other solvers return
+/// [`ProductsError::UnsupportedProblem`] before publication (#2960).
 pub fn execute_deconvolve(
     mut request: DeconvolveRequest,
     context: RunContext,
