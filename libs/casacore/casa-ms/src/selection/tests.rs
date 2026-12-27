@@ -278,6 +278,53 @@ fn state_selection() {
 }
 
 #[test]
+fn tool_field_selection_keeps_duplicate_names_and_unused_catalogue_ids() {
+    use crate::subtable_rows::{i, row_from_defs};
+
+    let mut ms = MeasurementSet::create_memory(crate::MeasurementSetBuilder::new()).unwrap();
+    let names = [
+        "PhaseCal",
+        "Target",
+        "TargetNorth",
+        "Bandpass",
+        "Target",
+        "TargetSouth",
+        "Unused",
+    ];
+    add_selection_test_fields(&mut ms, names.len());
+    let mut fields = ms.field_mut().unwrap();
+    for (id, name) in names.into_iter().enumerate() {
+        fields.set_string(id, "NAME", name).unwrap();
+    }
+    for id in [4, 0, 1, 2, 5, 4, 3, 1] {
+        ms.main_table_mut()
+            .add_row(row_from_defs(
+                crate::schema::main_table::REQUIRED_COLUMNS,
+                &[("FIELD_ID", i(id))],
+            ))
+            .unwrap();
+    }
+
+    // FIELD IDs come from the catalogue. MAIN rows retain their original order and multiplicity.
+    let mut indices = MsSelectionIndices::default();
+    for (selector, ids, rows) in [
+        ("Target", &[1, 4][..], &[0, 2, 5, 7][..]),
+        ("4", &[4], &[0, 5]),
+        ("Target*,4,Target", &[1, 2, 4, 5], &[0, 2, 3, 4, 5, 7]),
+        ("6,Target", &[1, 4, 6], &[0, 2, 5, 7]),
+        ("Unused", &[6], &[]),
+    ] {
+        let request = MsSelection {
+            field: Some(selector.into()),
+            ..MsSelection::default()
+        };
+        let parsed = ms.parse_ms_tool_selection(&request, &mut indices).unwrap();
+        assert_eq!(indices.field, ids, "{selector}");
+        assert_eq!(parsed.select_rows(&ms).unwrap(), rows, "{selector}");
+    }
+}
+
+#[test]
 fn field_edits_use_catalogue_matches_even_for_wide_numeric_ranges() {
     use casa_core::{ScalarValue, Value};
     let mut ms =
