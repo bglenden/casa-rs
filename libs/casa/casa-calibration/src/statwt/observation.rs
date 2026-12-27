@@ -495,28 +495,42 @@ fn persist_msv4_updates(
             let n_corr = shape[2];
             let mut out_weights: Array3<f32> = weights.to_owned();
             let mut set_flags = Array3::<bool>::from_elem(shape, false);
+            // The MSv4 cursor delivers dense [sample, channel, correlation]
+            // cubes, including a stored weight for every channel.
+            let output = out_weights.as_slice_mut().expect("MSv4 weight cube");
+            let flags = flags.as_slice().expect("MSv4 flag cube");
+            let set = set_flags.as_slice_mut().expect("C-order flag mask");
             let mut any_written = false;
             for row in rows {
-                let sample = row.slot - first;
-                if !weights
-                    .slice(s![sample, .., ..])
-                    .iter()
-                    .any(|w| w.is_finite())
-                {
-                    continue;
-                }
-                any_written = true;
+                let first_channel = (row.slot - first) * shape[1];
                 for (bin, bounds) in ch_plan.bins.iter().enumerate() {
+                    let start = (first_channel + bounds.start) * n_corr;
+                    let end = (first_channel + bounds.end) * n_corr;
+                    let bin_weights = &mut output[start..end];
+                    let bin_flags = &flags[start..end];
+                    let bin_set = &mut set[start..end];
                     for corr in 0..n_corr {
                         let weight = row.weights[bin * n_corr + corr];
                         let rejected = weight == 0.0
                             || options.weight_range.is_some_and(|[low, high]| {
                                 f64::from(weight) < low || f64::from(weight) > high
                             });
-                        for chan in bounds.clone() {
-                            out_weights[[sample, chan, corr]] = if rejected { 0.0 } else { weight };
-                            if rejected && !flags[[sample, chan, corr]] {
-                                set_flags[[sample, chan, corr]] = true;
+                        for ((weights, flags), set) in bin_weights
+                            .chunks_exact_mut(n_corr)
+                            .zip(bin_flags.chunks_exact(n_corr))
+                            .zip(bin_set.chunks_exact_mut(n_corr))
+                        {
+                            // The cursor folds padding into FLAG. Only flagged
+                            // cells need a weight check to distinguish padding
+                            // from a preflagged acquisition.
+                            let flagged = flags[corr];
+                            let target = &mut weights[corr];
+                            if !flagged || target.is_finite() {
+                                any_written = true;
+                                *target = if rejected { 0.0 } else { weight };
+                                if rejected && !flagged {
+                                    set[corr] = true;
+                                }
                             }
                         }
                     }
