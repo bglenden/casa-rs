@@ -1,19 +1,14 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Linear interpolation for EOP values.
 //!
-//! Provides interpolation of Earth Orientation Parameters between daily
-//! entries. For dUT1, the interpolation avoids interpolating across
-//! leap-second boundaries (where dUT1 can jump by ~1 second).
+//! Interpolate the daily drift of UT1−UTC without spreading a leap second
+//! over the preceding day.
 
 use super::{EopEntry, EopValues};
 
-/// Linearly interpolate EOP values at a given MJD from a sorted entry slice.
+/// Linearly interpolate EOP values at a given MJD from consecutive daily entries.
 ///
 /// Returns `None` if `mjd` is outside the table range.
-///
-/// For dUT1, if the two bracketing entries span a leap-second jump
-/// (|dUT1 difference| > 0.5 s), the nearest entry's value is used
-/// instead of interpolating, to avoid producing a nonsensical midpoint.
 pub(crate) fn interpolate(entries: &[EopEntry], mjd: f64) -> Option<EopValues> {
     if entries.is_empty() {
         return None;
@@ -49,20 +44,17 @@ pub(crate) fn interpolate(entries: &[EopEntry], mjd: f64) -> Option<EopValues> {
     // Fractional position between the two entries
     let t = (mjd - e0.mjd) / (e1.mjd - e0.mjd);
 
-    // dUT1: check for leap-second jump
-    let dut1 = if (e1.dut1_seconds - e0.dut1_seconds).abs() > 0.5 {
-        // Leap-second boundary — use nearest value
-        if t < 0.5 {
-            e0.dut1_seconds
-        } else {
-            e1.dut1_seconds
-        }
-    } else {
-        lerp(e0.dut1_seconds, e1.dut1_seconds, t)
-    };
+    // As in casacore's MeasIERS::get, remove the signed one-second step
+    // from the upper sample. The new offset takes effect at midnight.
+    let mut upper = e1.dut1_seconds;
+    let change = upper - e0.dut1_seconds;
+    if change.abs() > 0.5 {
+        std::hint::cold_path();
+        upper -= change.signum();
+    }
 
     Some(EopValues {
-        dut1_seconds: dut1,
+        dut1_seconds: lerp(e0.dut1_seconds, upper, t),
         x_arcsec: lerp(e0.x_arcsec, e1.x_arcsec, t),
         y_arcsec: lerp(e0.y_arcsec, e1.y_arcsec, t),
         dx_mas: lerp(e0.dx_mas, e1.dx_mas, t),
@@ -118,15 +110,29 @@ mod tests {
     }
 
     #[test]
-    fn interpolate_leap_second_jump() {
-        // Simulate a leap second: dUT1 jumps by ~1s
-        let entries = make_entries(&[(51544.0, 0.8), (51545.0, -0.2)]);
-        let v = interpolate(&entries, 51544.3).unwrap();
-        // Should use nearest (first entry) since |jump| > 0.5
-        assert!((v.dut1_seconds - 0.8).abs() < 1e-10);
+    fn dut1_keeps_the_daily_drift_until_the_leap_takes_effect() {
+        // IERSeop97 on 2016-12-31 and 2017-01-01. Only the 0.9464 ms
+        // decrease is spread over the day. The extra second starts at midnight.
+        let entries = make_entries(&[(57_753.0, -0.4077859), (57_754.0, 0.5912677)]);
+        for (mjd, expected) in [
+            (57_753.25, -0.4080225),
+            (57_753.5, -0.4082591),
+            (57_753.75, -0.4084957),
+            (57_754.0, 0.5912677),
+        ] {
+            let value = interpolate(&entries, mjd).unwrap();
+            assert!(
+                (value.dut1_seconds - expected).abs() < 1e-12,
+                "{mjd}: {value:?}"
+            );
+        }
+    }
 
-        let v2 = interpolate(&entries, 51544.7).unwrap();
-        assert!((v2.dut1_seconds - (-0.2)).abs() < 1e-10);
+    #[test]
+    fn dut1_removes_a_negative_step_with_the_opposite_sign() {
+        let entries = make_entries(&[(51_544.0, 0.8), (51_545.0, -0.202)]);
+        let value = interpolate(&entries, 51_544.75).unwrap();
+        assert!((value.dut1_seconds - 0.7985).abs() < 1e-12);
     }
 
     #[test]

@@ -36,6 +36,29 @@ fn packaged_runtime_reports_the_2017_leap_second() {
 }
 
 #[test]
+fn a_missing_day_in_both_prediction_tables_is_rejected() {
+    use casa_measures::MeasuresDataError;
+    use casa_tables::{Table, TableOptions};
+
+    let directory = tempfile::tempdir().unwrap();
+    install_packaged_snapshot(&release_snapshot_path(), directory.path()).unwrap();
+    // The two columns of dates still agree, but day offsets no longer index rows.
+    for name in ["IERSpredict", "IERSpredict2000"] {
+        let path = directory.path().join("geodetic").join(name);
+        let original = path.with_extension("original");
+        std::fs::rename(&path, &original).unwrap();
+        let mut table = Table::open(TableOptions::new(original)).unwrap();
+        table.remove_rows(&[table.row_count() - 2]).unwrap();
+        table.save(TableOptions::new(path)).unwrap();
+    }
+    let runtime = MeasuresRuntime::open(directory.path(), RuntimePolicy::default()).unwrap();
+    assert!(matches!(
+        runtime.eop(),
+        Err(MeasuresDataError::TableRead(reason)) if reason.contains("daily row count")
+    ));
+}
+
+#[test]
 fn mismatched_snapshot_bytes_leave_the_destination_unmodified() {
     let directory = tempfile::tempdir().unwrap();
     let archive = directory.path().join("invalid.tar.gz");

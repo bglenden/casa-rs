@@ -1104,6 +1104,14 @@ fn eop_entries_from_table(
             "legacy and IAU-2000 EOP tables have different MJD rows".to_string(),
         ));
     }
+    // MeasIERS::initMeas checks the span before using day offsets as row indices.
+    if let [first, .., last] = mjd.as_slice()
+        && last - first != (mjd.len() - 1) as f64
+    {
+        return Err(MeasuresDataError::TableRead(
+            "EOP MJD span does not match the daily row count".to_string(),
+        ));
+    }
     let mut entries = Vec::with_capacity(table.row_count());
     for row in 0..table.row_count() {
         entries.push(EopEntry {
