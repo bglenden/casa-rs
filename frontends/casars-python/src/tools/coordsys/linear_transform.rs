@@ -164,22 +164,6 @@ fn update_stored_coordinate(
     Ok(())
 }
 
-// Live tabular transforms survive other edits to a CASA tool. Restoration
-// from serialized samples resets the matrix and reference parameters.
-fn live_tabular_factor(model: &CoordinateModel) -> Option<f64> {
-    let factor = match model {
-        CoordinateModel::Tabular(table) if !table.pixel_values().is_empty() => {
-            return Some(table.linear_transform());
-        }
-        CoordinateModel::Tabular(tabular) => tabular.linear_transform(),
-        CoordinateModel::Spectral(spectral) if !spectral.has_linear_mapping() => {
-            spectral.linear_transform()
-        }
-        _ => return None,
-    };
-    (factor != 1.0).then_some(factor)
-}
-
 fn change_tabular_matrix(model: &CoordinateModel, factor: f64) -> PyResult<CoordinateModel> {
     match model {
         CoordinateModel::Tabular(tabular) => Ok(tabular
@@ -198,24 +182,6 @@ fn change_tabular_matrix(model: &CoordinateModel, factor: f64) -> PyResult<Coord
     }
 }
 
-fn live_tabular_model(model: &CoordinateModel, record: &RecordValue) -> PyResult<CoordinateModel> {
-    match model {
-        CoordinateModel::Tabular(tabular) => Ok(tabular
-            .clone()
-            .with_live_reference(record)
-            .map_err(raised)?
-            .into()),
-        CoordinateModel::Spectral(spectral) => Ok(spectral
-            .clone()
-            .with_live_reference(record)
-            .map_err(raised)?
-            .into()),
-        _ => Err(raised(
-            "Coordinate no longer supports its tabular transform",
-        )),
-    }
-}
-
 fn recorded_coordinate<'a>(record: &'a RecordValue, field: &str) -> PyResult<&'a RecordValue> {
     match record.get(field) {
         Some(Value::Record(value)) => Ok(value),
@@ -224,9 +190,18 @@ fn recorded_coordinate<'a>(record: &'a RecordValue, field: &str) -> PyResult<&'a
 }
 
 impl CoordinateState {
+    // The live record reader retains sampled references. Only a non-unit
+    // matrix needs to be removed before editing and reapplied afterwards.
     fn live_tabular_factors(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
         (0..self.coordinates.n_coordinates()).filter_map(|index| {
-            live_tabular_factor(self.coordinates.coordinate(index)).map(|factor| (index, factor))
+            let factor = match self.coordinates.coordinate(index) {
+                CoordinateModel::Tabular(table) => table.linear_transform(),
+                CoordinateModel::Spectral(spectral) if !spectral.has_linear_mapping() => {
+                    spectral.linear_transform()
+                }
+                _ => return None,
+            };
+            (factor != 1.0).then_some((index, factor))
         })
     }
 
@@ -251,7 +226,7 @@ impl CoordinateState {
     pub(super) fn apply_edited_record(&mut self, record: RecordValue) -> PyResult<()> {
         let coordinates = self
             .coordinates
-            .restore_record_with_layout(&record)
+            .restore_live_record_with_layout(&record)
             .map_err(raised)?;
         self.apply_edited_coordinates(record, coordinates)
     }
@@ -262,40 +237,40 @@ impl CoordinateState {
         axis: usize,
         edit: TabularEdit,
     ) -> PyResult<()> {
-        if self.live_tabular_factors().next().is_some() {
-            let placements = self
-                .coordinates
-                .coordinates_in_record(record)
-                .map_err(raised)?;
-            let pixel = matches!(edit, TabularEdit::ReferencePixel(_));
-            if let Some((index, placement)) =
-                placements.iter().enumerate().find(|(_, placement)| {
-                    let axes = if pixel {
-                        &placement.pixel_axes
-                    } else {
-                        &placement.world_axes
-                    };
-                    axes.contains(&Some(axis))
-                })
-                && live_tabular_factor(self.coordinates.coordinate(index)).is_some()
-            {
-                let native = recorded_coordinate(record, &placement.field)?;
-                let base = placement.model(record).map_err(raised)?;
-                let mut model = live_tabular_model(&base, native)?;
-                match &mut model {
-                    CoordinateModel::Tabular(table) => {
-                        table.edit_live_reference(edit).map_err(raised)?
-                    }
-                    CoordinateModel::Spectral(spectral) => {
-                        spectral.edit_live_reference(edit).map_err(raised)?
-                    }
-                    _ => {
+        let owner = if matches!(edit, TabularEdit::ReferencePixel(_)) {
+            self.coordinates.pixel_axis_owner(axis)
+        } else {
+            self.coordinates.world_axis_owner(axis)
+        };
+        if let Some((index, _)) = owner {
+            match self.coordinates.coordinate(index) {
+                CoordinateModel::Spectral(spectral) if !spectral.has_linear_mapping() => {
+                    return self
+                        .coordinates
+                        .edit_live_spectral_reference_in_record(record, index, edit)
+                        .map_err(raised);
+                }
+                CoordinateModel::Tabular(table)
+                    if !table.pixel_values().is_empty() || table.linear_transform() != 1.0 =>
+                {
+                    let placements = self
+                        .coordinates
+                        .coordinates_in_record(record)
+                        .map_err(raised)?;
+                    let placement = &placements[index];
+                    let native = recorded_coordinate(record, &placement.field)?;
+                    let CoordinateModel::Tabular(table) =
+                        placement.model(record).map_err(raised)?
+                    else {
                         return Err(raised(
                             "Coordinate no longer supports its tabular transform",
                         ));
-                    }
+                    };
+                    let mut table = table.with_live_reference(native).map_err(raised)?;
+                    table.edit_live_reference(edit).map_err(raised)?;
+                    return update_stored_coordinate(record, &placement.field, &table.into());
                 }
-                return update_stored_coordinate(record, &placement.field, &model);
+                _ => {}
             }
         }
         match edit {
@@ -331,9 +306,7 @@ impl CoordinateState {
                     .iter()
                     .position(|placement| &placement.field == field)
                     .ok_or_else(|| raised("Missing coordinate placement"))?;
-                let native = recorded_coordinate(&record, field)?;
-                let base = live_tabular_model(coordinates.coordinate(index), native)?;
-                let changed = change_tabular_matrix(&base, factor)?;
+                let changed = change_tabular_matrix(coordinates.coordinate(index), factor)?;
                 update_stored_coordinate(&mut record, field, &changed)?;
                 coordinates.replace_coordinate(index, changed);
             }
@@ -420,7 +393,8 @@ fn apply_matrix(
             Err(CoordinateError::UnsupportedAxisLayout(_)) => {
                 let mut record = state.editable_record()?;
                 update_stored_coordinate(&mut record, &placement.field, &changed)?;
-                let restored = CoordinateSystem::from_mapped_record(&record).map_err(raised)?;
+                let restored =
+                    CoordinateSystem::from_live_mapped_record(&record).map_err(raised)?;
                 state.apply_edited_coordinates(record, restored)?;
                 return Ok(true);
             }

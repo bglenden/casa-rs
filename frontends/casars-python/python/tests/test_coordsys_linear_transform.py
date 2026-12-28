@@ -279,6 +279,54 @@ def test_live_sampled_spectral_reference_pixel_keeps_its_world_anchor(casa):
         np.testing.assert_allclose(cs.torecord()["spectral0"]["tabular"]["worldvalues"], [0, 4e8, 1e9])
 
 
+def test_sampled_spectral_edits_keep_the_identity_matrix_reference_until_restore(casa):
+    for backend in (tools, casa):
+        cs = backend.coordsys().newcoordsys(spectral=True)
+        assert cs.setspectral(frequencies=["1450MHz", "1443MHz", "1442MHz", "1420MHz"])
+        assert cs.setreferencepixel([1.0], "spectral")
+        np.testing.assert_array_equal(cs.referencepixel()["numeric"], [1.0])
+        np.testing.assert_array_equal(cs.referencevalue()["numeric"], [1450e6])
+        # At pixel 1 the nonlinear grid differs from the live affine anchor.
+        np.testing.assert_allclose(cs.toworld([1.0])["numeric"], [1453e6], rtol=1e-13)
+        assert cs.setunits(["MHz"], "spectral")
+        assert cs.setreferencevalue([1420.0], "spectral")
+        record = cs.torecord()
+        table = record["spectral0"]["tabular"]
+        np.testing.assert_array_equal(table["crpix"], [1.0])
+        np.testing.assert_allclose(table["crval"], [1420e6], rtol=1e-13)
+        np.testing.assert_allclose(table["worldvalues"], [1430e6, 1423e6, 1422e6, 1400e6], rtol=1e-13)
+        np.testing.assert_allclose(cs.topixel([1423.0])["numeric"], [1.0], atol=1e-12, rtol=0)
+        assert cs.fromrecord(record)
+        np.testing.assert_array_equal(cs.referencepixel()["numeric"], [0.0])
+        np.testing.assert_allclose(cs.referencevalue()["numeric"], [1430.0], rtol=1e-13)
+        np.testing.assert_allclose(cs.toworld([1.0])["numeric"], [1423.0], rtol=1e-13)
+
+
+def test_transposed_sampled_spectral_edit_also_rebuilds_direction_reference(casa):
+    for backend in (tools, casa):
+        cs = backend.coordsys().newcoordsys(direction=True, spectral=True)
+        assert cs.setreferencevalue([0.3, 0.4], "direction")
+        assert cs.setprojection("SFL")
+        assert cs.setspectral(frequencies=["1450MHz", "1443MHz", "1442MHz", "1420MHz"])
+        assert cs.setreferencepixel([1.0], "spectral")
+        assert cs.transpose([2, 0, 1])
+        assert cs.setreferencevalue([1420e6], "spectral")
+        np.testing.assert_allclose(cs.referencepixel()["numeric"], [1.0, 0.0, -0.4], atol=1e-12, rtol=0)
+        np.testing.assert_allclose(cs.referencevalue()["numeric"], [1420e6, 0.3, 0.0], atol=1e-12, rtol=1e-13)
+        np.testing.assert_allclose(cs.toworld([1.0, 0.0, 0.0])["numeric"][0], 1423e6, rtol=1e-13)
+
+
+def test_sampled_spectral_location_applies_both_edits_to_the_same_grid(casa):
+    for backend in (tools, casa):
+        cs = backend.coordsys().newcoordsys(spectral=True)
+        assert cs.setspectral(frequencies=["1450MHz", "1443MHz", "1442MHz", "1420MHz"])
+        assert cs.setreferencelocation([1], [1420e6])
+        assert cs.setincrement([-12e6], "spectral")
+        np.testing.assert_allclose(cs.referencepixel()["numeric"], [1.0])
+        np.testing.assert_allclose(cs.torecord()["spectral0"]["tabular"]["worldvalues"],
+                                   [1432e6, 1423.6e6, 1422.4e6, 1396e6], rtol=1e-13)
+
+
 def test_sampled_spectral_record_keeps_the_scale_of_nested_units(casa):
     source = casa.coordsys().newcoordsys(spectral=True)
     assert source.setspectral(frequencies={"value": np.array([1e9, 1.2e9, 1.5e9]), "unit": "Hz"})

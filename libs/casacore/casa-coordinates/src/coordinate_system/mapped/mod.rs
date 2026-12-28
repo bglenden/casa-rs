@@ -730,6 +730,22 @@ impl CoordinateSystem {
         }
     }
 
+    /// Restore an in-memory edit in this system's axis layout, retaining
+    /// sampled references as in [`Self::from_live_record`].
+    ///
+    /// # Errors
+    /// The edited record, its axis maps or a live reference is invalid.
+    pub fn restore_live_record_with_layout(
+        &self,
+        record: &RecordValue,
+    ) -> Result<Self, CoordinateError> {
+        if self.maps.is_some() {
+            Self::from_live_mapped_record(record)
+        } else {
+            Self::restore_record(record, true)
+        }
+    }
+
     /// The public world axis corresponding to a public pixel axis.
     pub fn pixel_axis_to_world_axis(&self, axis: usize) -> Option<usize> {
         let (index, local) = self.pixel_axis_owner(axis)?;
@@ -766,6 +782,15 @@ impl CoordinateSystem {
     /// A model, axis permutation, replacement vector or observation record is invalid.
     pub fn from_mapped_record(record: &RecordValue) -> Result<Self, CoordinateError> {
         Self::restore_mapped_record(record, false)
+    }
+
+    /// Restore an unscaled live edit in creation order with explicit axis
+    /// maps, preserving sampled references even for a compactable layout.
+    ///
+    /// # Errors
+    /// The record, its axis maps or a live reference is invalid.
+    pub fn from_live_mapped_record(record: &RecordValue) -> Result<Self, CoordinateError> {
+        Self::restore_mapped_record(record, true)
     }
 
     pub(super) fn restore_mapped_record(
