@@ -288,7 +288,9 @@ fn parse_threshold(value: Option<&Value>) -> Result<f64, TcleanRefusal> {
             if trimmed.is_empty() {
                 return Ok(0.0);
             }
-            let qty = Quantity::from_str(trimmed).map_err(|_| {
+            let flux =
+                casa_core::quanta::casacore::flux_per_beam_numerator(trimmed).unwrap_or(trimmed);
+            let qty = Quantity::from_str(flux).map_err(|_| {
                 TcleanRefusal::new(
                     "threshold",
                     "Please specify imthreshold as a string with units",
