@@ -116,7 +116,9 @@ fn array_to_f64_vec(array: &ArrayValue) -> Result<Vec<f64>, &'static str> {
         ArrayValue::Int32(values) => Ok(values.iter().map(|&value| f64::from(value)).collect()),
         ArrayValue::Int64(values) => Ok(values.iter().map(|&value| value as f64).collect()),
         ArrayValue::Float32(values) => Ok(values.iter().map(|&value| f64::from(value)).collect()),
-        ArrayValue::Float64(values) => Ok(values.iter().copied().collect()),
+        ArrayValue::Float64(values) => Ok(values
+            .as_slice()
+            .map_or_else(|| values.iter().copied().collect(), <[f64]>::to_vec)),
         _ => Err("expected numeric array"),
     }
 }

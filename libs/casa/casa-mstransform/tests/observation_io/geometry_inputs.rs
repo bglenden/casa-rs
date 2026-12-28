@@ -553,6 +553,72 @@ fn pointing_the_destination_cannot_hold_is_reported_before_writing() {
     );
 }
 
+/// Repeated times on the MSv4 grid lose a sample only when the same
+/// antenna supplies a beam twice. MSv2 can keep every sample.
+#[test]
+fn msv4_rewrite_reports_repeated_pointing_per_antenna() {
+    use casa_mstransform::convert::{to_msv2, to_msv4};
+    use std::sync::Arc;
+    use zarrs::array::Array;
+    use zarrs::filesystem::FilesystemStore;
+
+    let root = tempfile::tempdir().expect("root");
+    let (_, source) = mosaic(root.path(), 4);
+    let store = Arc::new(FilesystemStore::new(&source).expect("store"));
+    let write = |name: &str, shape, values: &[f64]| {
+        let path = format!("/mosaic_0/pointing_xds/{name}");
+        let mut array = Array::open(store.clone(), &path).expect("open");
+        array
+            .set_shape(shape)
+            .expect("shape")
+            .store_metadata()
+            .expect("metadata");
+        array
+            .store_array_subset(&array.subset_all(), values)
+            .expect("samples");
+    };
+    write("time_pointing", vec![3], &[1.5e9; 3]);
+    // At first, each antenna occurs just once across the three rows.
+    let mut directions = [[f64::NAN; 2]; 9];
+    for index in [0, 4, 8] {
+        directions[index] = [1.23, -0.45];
+    }
+    let mut strict = conversion();
+    strict.accept.clear();
+    write("POINTING_BEAM", vec![3, 3, 2], directions.as_flattened());
+    let split = root.path().join("split.ps.zarr");
+    assert!(
+        to_msv4(&source, &split, &strict)
+            .expect("disjoint")
+            .losses
+            .is_empty()
+    );
+
+    // Two later samples for antenna 0 and one for antenna 1.
+    for index in [3, 6, 7] {
+        directions[index] = [1.21, -0.43];
+    }
+    write("POINTING_BEAM", vec![3, 3, 2], directions.as_flattened());
+    let copy = root.path().join("copy.ps.zarr");
+    let loss = "POINTING rows at the antenna and time of an earlier one (3)";
+    let error = to_msv4(&source, &copy, &strict).expect_err("unaccepted samples");
+    assert!(error.to_string().contains(loss), "{error}");
+    assert!(!copy.exists());
+    let report = to_msv4(&source, &copy, &conversion()).expect("accepted");
+    assert_eq!(report.losses, [Loss::Table(loss.into())]);
+    let opened = open(&copy, &OpenOptions::default()).expect("copy");
+    let kept = series_over(opened.as_ref(), f64::MIN..=f64::MAX);
+    assert_eq!(kept.antennas.len(), 3);
+    for samples in kept.antennas.values() {
+        assert_eq!(samples.times_s(), &[1.5e9]);
+        assert_eq!(samples.direction_at(0, 1.5e9), [1.23, -0.45]);
+    }
+
+    let back = root.path().join("back.ms");
+    to_msv2(&source, &back, &conversion()).expect("back");
+    assert_eq!(pointing_rows(&back).len(), 6);
+}
+
 /// A pointing polynomial in time is evaluated at the query time on the
 /// MSv2, about its `TIME_ORIGIN`. MSv4 holds one term (XRADIO defines no
 /// origin for more), so the conversion keeps each row's direction at its own

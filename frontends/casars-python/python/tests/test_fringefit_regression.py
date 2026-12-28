@@ -44,6 +44,33 @@ def assert_fringe_table(caltable, reference, case):
     return params
 
 
+def test_fringe_covariance_excludes_sub_epsilon_weights(tmp_path, fringe_reference):
+    vis = tmp_path / "weighted.ms"
+    copytree(fringe_reference / "source.ms", vis)
+    with opened(vis, writable=True) as ms:
+        sigma = ms.getcol("SIGMA")
+        # Both hands can be fit. Only RR has weights above float32 epsilon,
+        # and there the reference baseline to antenna 1 falls below it.
+        sigma.fill(4096.)
+        sigma[0, (ms.getcol("ANTENNA1") != 0) | (ms.getcol("ANTENNA2") != 1)] = 2048.
+        assert ms.putcol("SIGMA", sigma)
+        assert ms.putcol("WEIGHT", 1 / sigma**2)
+
+    output = tmp_path / "fringe.cal"
+    tasks.fringefit(vis, output, field="FLUX", refant="A0", minsnr=2.,
+                    delaywindow=[-250., 250.], ratewindow=[-2e-12, 2e-12])
+    with opened(output) as table:
+        assert not table.getcol("FLAG").any()
+        params = table.getcol("FPARAM")
+        np.testing.assert_allclose(params[1::4, 0, 1], [23., 29.], rtol=0, atol=.00025)
+        np.testing.assert_allclose(params[2::4, 0, 1] * 8.4e9, [.003, .004], rtol=0, atol=3e-8)
+        # CASA 6.7.6.14 reports phase SNR for each active parameter.
+        snr = table.getcol("SNR")[:, 0, 1:]
+        expected = [130.49214, 155.79770, 155.71169, 156.04399]
+        np.testing.assert_allclose(snr[:3], [expected] * 3, rtol=1e-3)
+        np.testing.assert_array_equal(snr[4:], 0.)
+
+
 @pytest.mark.parametrize("case", [
     "fft", "global", "zero-rates", "phase-only", "noncontiguous", "low-snr",
     "reference-switch", "stokes", "parallel", "multiband-True", "multiband-False",
@@ -175,8 +202,12 @@ def test_pccor_native_tones_match_msv2(tmp_path, fringe_reference):
     outputs = []
     for path, ref in [(vis, "A0"), (store, "A0_P0")]:
         output = tmp_path / (ref + ".cal")
-        tasks.pccor(vis=str(path), pccor_caltable=str(output), refant=ref, scan="1",
-                    ff_table=str(fringe), cablecal_correction=True)
+        report = tasks.pccor(vis=str(path), pccor_caltable=str(output), refant=ref, scan="1",
+                             ff_table=str(fringe), cablecal_correction=True)
+        reference = report[f"ant_{ref}"]["spw_0"]
+        np.testing.assert_array_equal(reference["time"], epochs)
+        expected = .02 / (2 * np.pi * 1.e6) + cable[0]
+        np.testing.assert_allclose(reference["delay"], [expected, expected], rtol=0, atol=1e-18)
         with opened(output) as result:
             assert result.nrows() == 15
             assert result.getkeyword("MSName") == path.name

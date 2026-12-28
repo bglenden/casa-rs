@@ -617,22 +617,19 @@ pub(crate) enum IsmColumnResult {
     Indirect(Vec<Option<casa_core::Value>>),
 }
 
+fn indirect_array_path(path: &Path) -> PathBuf {
+    let mut name = std::ffi::OsString::with_capacity(path.as_os_str().len() + 1);
+    name.push(path);
+    name.push("i");
+    name.into()
+}
+
 /// Whether casacore stores the array column `desc` as an `ISMIndColumn`:
 /// every array column without the Direct option, of fixed shape or not
 /// (`ArrayColumnData::createDataManagerColumn`). Its bucket values are the
 /// offsets of its cells in the `table.fNi` array file, 0 for no array.
 fn is_ism_indirect_array(desc: &ColumnDescContents) -> bool {
     desc.is_array && desc.option & 1 == 0
-}
-
-pub(crate) fn read_ism_file(
-    file_path: &Path,
-    dm_blob: &[u8],
-    col_descs: &[&ColumnDescContents],
-    nrrow: usize,
-) -> Result<Vec<(String, IsmColumnResult)>, StorageError> {
-    let columns = col_descs.iter().copied().enumerate().collect::<Vec<_>>();
-    read_ism_file_columns(file_path, dm_blob, &columns, col_descs.len(), nrrow)
 }
 
 // ===========================================================================

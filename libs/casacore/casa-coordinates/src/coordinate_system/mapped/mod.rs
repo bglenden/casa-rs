@@ -222,6 +222,12 @@ pub(super) fn project_coordinate_columns(
 ) -> Result<(), CoordinateError> {
     let projected = match model {
         CoordinateModel::Linear(linear) => linear.to_pixel_columns(world, pixel.view_mut()),
+        CoordinateModel::Spectral(spectral) => {
+            for (&value, output) in world.iter().zip(pixel.iter_mut()) {
+                *output = spectral.pixel_at_world(value)?;
+            }
+            Ok(())
+        }
         CoordinateModel::System(system) if world.ncols() != 0 => system
             .project_pixel_columns(world, undefined)
             .map(|values| pixel.assign(&values)),

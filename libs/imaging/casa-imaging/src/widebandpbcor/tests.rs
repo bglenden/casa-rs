@@ -50,7 +50,7 @@ fn write_taylor_images(
         FrequencyRef::LSRK,
         reffreq_hz,
         1.0e8,
-        0.0,
+        2.5,
         reffreq_hz,
     ));
     let info = ImageInfo {
@@ -155,20 +155,27 @@ fn request_validation_checks_inputs_and_lists() {
         .parameter,
         "spwlist"
     );
-    assert_eq!(
+    let threshold_request = |threshold: &str| {
         WidebandPbcorRequest::from_parameters(&params_with(json!({
-            "vis": ms_path.display().to_string(),
+            "vis": ms_path,
             "imagename": "mt",
             "nterms": 2,
-            "threshold": "0.1",
+            "threshold": threshold,
             "spwlist": [0, 0],
             "chanlist": [0, 1],
             "weightlist": [1.0, 1.0]
         })))
-        .unwrap_err()
-        .parameter,
-        "threshold"
+    };
+    assert_eq!(
+        threshold_request("1.0mJy/beam").unwrap().threshold_jy,
+        0.001
     );
+    for invalid in ["0.1", "-1mJy/beam", "1K/beam", "1mJy/pixel"] {
+        assert_eq!(
+            threshold_request(invalid).unwrap_err().parameter,
+            "threshold"
+        );
+    }
     assert_eq!(
         WidebandPbcorRequest::from_parameters(&params_with(json!({
             "vis": ms_path.display().to_string(),
@@ -182,6 +189,53 @@ fn request_validation_checks_inputs_and_lists() {
         .parameter,
         "weightlist"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn calcalpha_refuses_to_replace_a_live_mask_and_can_retry_after_close() {
+    use casa_tables::{LockMode, LockOptions, Table, TableOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("held");
+    write_taylor_images(
+        &prefix,
+        [2, 2],
+        [0.0; 2],
+        1.0e-5,
+        1.5e9,
+        &[vec![0.25; 4], vec![-0.1; 4]],
+        &[vec![0.01; 4], vec![0.02; 4]],
+    );
+    let mut request = WidebandPbcorRequest::from_parameters(&params_with(json!({
+        "vis": dir.path(), "imagename": prefix, "action": "calcalpha",
+        "nterms": 2, "threshold": "0Jy",
+    })))
+    .unwrap();
+    let ctx = context(SINGLE_WORKER);
+    let out = wideband_pbcor(&request, &ctx).unwrap();
+    let target = out.alpha_error_image.unwrap();
+    let held = Table::open_with_lock(
+        TableOptions::new(target.join("mask0")),
+        LockOptions::new(LockMode::AutoLocking),
+    )
+    .unwrap();
+    request.threshold_jy = 0.5;
+    let error = wideband_pbcor(&request, &ctx).unwrap_err();
+    assert!(matches!(
+        error,
+        WidebandPbcorError::Io { path, source, .. }
+            if path == target && source.kind() == std::io::ErrorKind::ResourceBusy
+    ));
+    drop(held);
+    // Publication is atomic per image. The earlier alpha replacement succeeded.
+    assert_eq!(
+        read_plane_and_mask(&out.alpha_image.unwrap(), 2, 2).1,
+        [false; 4]
+    );
+    assert_eq!(read_plane_and_mask(&target, 2, 2).1, [true; 4]);
+    wideband_pbcor(&request, &ctx).unwrap();
+    assert_eq!(read_plane_and_mask(&target, 2, 2).1, [false; 4]);
 }
 
 #[test]
@@ -204,6 +258,47 @@ fn cancelled_pbcor_does_not_inspect_inputs_or_publish_products() {
         Err(WidebandPbcorError::Cancelled)
     ));
     assert!(dir.path().read_dir().unwrap().next().is_none());
+}
+
+#[test]
+fn calcalpha_compares_saved_intensities_to_the_requested_cutoffs() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("edges");
+    let floor = 1.0e-6_f32;
+    let images = [
+        vec![0.0, floor, floor.next_up(), 0.1_f32.next_down(), 0.1, 0.25],
+        vec![-5.0e-7; 6],
+        vec![0.0; 6],
+    ];
+    write_taylor_images(
+        &prefix,
+        [2, 3],
+        [0.0; 2],
+        1.0e-5,
+        1.5e9,
+        &images,
+        &vec![vec![0.0; 6]; 3],
+    );
+    let mut request = WidebandPbcorRequest::from_parameters(&params_with(json!({
+        "vis": dir.path(), "imagename": prefix, "action": "calcalpha",
+        "nterms": 3, "threshold": "100mJy",
+    })))
+    .unwrap();
+    let ctx = context(SINGLE_WORKER);
+    let out = wideband_pbcor(&request, &ctx).unwrap();
+    // The nearest Float32 to 0.1 lies above the requested threshold.
+    for path in [out.alpha_image, out.alpha_error_image, out.beta_image] {
+        let (_, mask) = read_plane_and_mask(&path.unwrap(), 2, 3);
+        assert_eq!(mask, [false, false, false, false, true, true]);
+    }
+
+    request.threshold_jy = 0.0;
+    let out = wideband_pbcor(&request, &ctx).unwrap();
+    let (alpha, mask) = read_plane_and_mask(&out.alpha_image.unwrap(), 2, 3);
+    assert_eq!(&mask[..3], &[false, true, true]);
+    // The nearest Float32 to 1 µJy falls just below CASA's divisor floor.
+    assert_eq!(alpha[1], -5.0e-7);
+    assert!((alpha[2] + 0.5).abs() < 1.0e-6);
 }
 
 #[test]
@@ -275,6 +370,7 @@ fn synthetic_mtmfs_and_calcalpha_verify_polynomial_division_and_alpha_beta() {
     })))
     .unwrap();
     let out3 = wideband_pbcor(&req3, &ctx).unwrap();
+    assert_eq!(out3.reffreq_hz, reffreq_hz);
     assert_eq!(out3.pbcor_images.len(), 3);
     assert!(out3.workdirectory.as_ref().unwrap().exists());
     assert!(out3.pb_cube_image.as_ref().unwrap().exists());
@@ -323,10 +419,12 @@ fn synthetic_mtmfs_and_calcalpha_verify_polynomial_division_and_alpha_beta() {
         "imagename": prefix.display().to_string(),
         "nterms": 3,
         "threshold": "1.5Jy",
+        "reffreq": "1.5GHz",
         "action": "calcalpha",
     })))
     .unwrap();
     let out_ca = wideband_pbcor(&req_ca, &ctx).unwrap();
+    assert_eq!(out_ca.reffreq_hz, 1.5e9);
     assert!(out_ca.pbcor_images.is_empty());
     let (ca_vals, ca_mask) = read_plane_and_mask(out_ca.alpha_image.as_ref().unwrap(), nx, ny);
     let true_count = ca_mask.iter().filter(|&&m| m).count();

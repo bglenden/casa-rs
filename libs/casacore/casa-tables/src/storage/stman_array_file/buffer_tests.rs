@@ -331,3 +331,41 @@ fn buffered_alignment_preserves_string_indirection_and_refcount_versions() {
         }
     }
 }
+
+#[test]
+fn string_offsets_and_bodies_stay_in_one_buffer_in_column_order() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("strings.arr");
+    let mut writer = StManArrayFileWriter::create(&path, false, 0).unwrap();
+    let strings = ndarray::arr2(&[["ab", ""], ["µ", "z"]]).mapv(str::to_owned);
+    let value = ArrayValue::String(strings.into_dyn());
+    writer
+        .write_array_value(&value, CasacoreDataType::TpString)
+        .unwrap();
+
+    // The v0 header and shape take 28 bytes, followed by four u32 offsets.
+    assert_eq!(writer.file.buffer().len(), 61);
+    writer.finish().unwrap();
+    let data = std::fs::read(&path).unwrap();
+    assert_eq!(
+        &data[28..],
+        &[
+            44, 0, 0, 0, 50, 0, 0, 0, 0, 0, 0, 0, 56, 0, 0, 0, 2, 0, 0, 0, b'a', b'b', 2, 0, 0, 0,
+            0xc2, 0xb5, 1, 0, 0, 0, b'z',
+        ]
+    );
+}
+
+#[test]
+fn string_offset_above_u32_is_refused_before_it_can_wrap_to_empty() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("strings.arr");
+    let mut writer = StManArrayFileWriter::create(&path, false, 1).unwrap();
+    // Supply the logical start of the string body without a 4 GiB fixture.
+    writer.file_length = i64::from(u32::MAX) + 1;
+    let text = ArrayValue::from_string_vec(vec!["value".into()]);
+    assert!(matches!(
+        writer.write_typed_data(&text, CasacoreDataType::TpString),
+        Err(StorageError::FormatMismatch(_))
+    ));
+}

@@ -104,3 +104,63 @@ fn a_stmanaipsio_beside_other_managers_records_its_own_sequence_number() {
     file.get_string().expect("manager name");
     assert_eq!(file.get_u32().expect("sequence number"), aipsio);
 }
+
+#[test]
+fn prepared_arrays_keep_their_positions_within_each_manager() {
+    let names = ["DATA", "WEIGHT", "MODEL_DATA", "SIGMA"];
+    let schema = TableSchema::new(
+        names
+            .map(|name| ColumnSchema::array_variable(name, PrimitiveType::Float64, Some(1)))
+            .to_vec(),
+    )
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    for offset in [0., 1.] {
+        let fields = names
+            .iter()
+            .zip([10., 20., 30., 40.])
+            .map(|(&name, value)| {
+                RecordField::new(
+                    name,
+                    Value::Array(ArrayValue::from_f64_vec(vec![value + offset])),
+                )
+            })
+            .collect();
+        table.add_row(RecordValue::new(fields)).unwrap();
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let bindings = ["WEIGHT", "SIGMA"].map(|name| {
+        (
+            name.to_string(),
+            ColumnBinding {
+                data_manager: DataManagerKind::IncrementalStMan,
+                tile_shape: None,
+            },
+        )
+    });
+    table
+        .save_with_bindings(
+            TableOptions::new(dir.path()).with_data_manager(DataManagerKind::StandardStMan),
+            &HashMap::from(bindings),
+        )
+        .unwrap();
+    let reopened = Table::open(TableOptions::new(dir.path())).unwrap();
+    // Both requested columns are second in their manager. A projection that
+    // renumbers either one can return plausible data of the correct type.
+    let mut rows = reopened
+        .row_accessor()
+        .prepare(&["SIGMA", "MODEL_DATA"])
+        .unwrap();
+    for (row, sigma, model) in [(1, 41., 31.), (0, 40., 30.)] {
+        rows.load(row).unwrap();
+        assert_eq!(
+            rows.array_at(0).unwrap(),
+            &ArrayValue::from_f64_vec(vec![sigma])
+        );
+        assert_eq!(
+            rows.array_at(1).unwrap(),
+            &ArrayValue::from_f64_vec(vec![model])
+        );
+    }
+}

@@ -96,6 +96,24 @@ pub(super) fn load_stman_aipsio_columns(
     Ok(())
 }
 
+// Both bucket managers use physical column positions within the manager.
+// Keep those positions when a prepared row omits earlier columns.
+fn manager_columns<'a>(
+    descriptors: &'a [table_control::ColumnDescContents],
+    bound: &[(usize, &table_control::PlainColumnEntry)],
+    requested: Option<&HashSet<&str>>,
+) -> Vec<(usize, &'a table_control::ColumnDescContents)> {
+    bound
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, &(index, column))| {
+            requested
+                .is_none_or(|names| names.contains(column.original_name.as_str()))
+                .then_some((slot, &descriptors[index]))
+        })
+        .collect()
+}
+
 /// Load columns from a StandardStMan data file into row records.
 pub(super) fn load_ssm_columns(
     data_path: &Path,
@@ -104,18 +122,16 @@ pub(super) fn load_ssm_columns(
     bound_cols: &[(usize, &table_control::PlainColumnEntry)],
     rows: &mut [RecordValue],
     undefined_cells: &mut [HashSet<String>],
-    nrrow: usize,
+    requested_columns: Option<&HashSet<&str>>,
 ) -> Result<(), StorageError> {
-    let col_descs: Vec<&table_control::ColumnDescContents> = bound_cols
-        .iter()
-        .map(|(desc_idx, _)| &all_col_descs[*desc_idx])
-        .collect();
+    let nrrow = rows.len();
+    let col_descs = manager_columns(all_col_descs, bound_cols, requested_columns);
+    let ssm_columns = read_ssm_file_columns(data_path, dm_blob, &col_descs, nrrow)?;
 
-    let ssm_columns = read_ssm_file(data_path, dm_blob, &col_descs, nrrow)?;
-
-    for (col_name, col_result) in &ssm_columns {
+    for (col_name, col_result) in ssm_columns {
         let col_desc = col_descs
             .iter()
+            .map(|&(_, desc)| desc)
             .find(|c| c.col_name == *col_name)
             .ok_or_else(|| {
                 StorageError::FormatMismatch(format!(
@@ -126,23 +142,12 @@ pub(super) fn load_ssm_columns(
         match col_result {
             standard_stman::SsmColumnResult::Flat(raw_data) => {
                 for (row_idx, row) in rows.iter_mut().enumerate() {
-                    let value = extract_row_value(raw_data, col_desc, row_idx, nrrow)?;
+                    let value = extract_row_value(&raw_data, col_desc, row_idx, nrrow)?;
                     row.push(RecordField::new(col_name.clone(), value));
                 }
             }
             standard_stman::SsmColumnResult::Indirect(per_row) => {
-                for (row_idx, row) in rows.iter_mut().enumerate() {
-                    let value = match per_row.get(row_idx) {
-                        Some(Some(v)) => v.clone(),
-                        Some(None) | None => {
-                            match undefined_indirect_cell(col_desc, &mut undefined_cells[row_idx]) {
-                                Some(value) => value,
-                                None => continue,
-                            }
-                        }
-                    };
-                    row.push(RecordField::new(col_name.clone(), value));
-                }
+                load_indirect_cells(col_desc, per_row, rows, undefined_cells);
             }
         }
     }
@@ -158,18 +163,17 @@ pub(super) fn load_ism_columns(
     bound_cols: &[(usize, &table_control::PlainColumnEntry)],
     rows: &mut [RecordValue],
     undefined_cells: &mut [HashSet<String>],
-    nrrow: usize,
+    requested_columns: Option<&HashSet<&str>>,
 ) -> Result<(), StorageError> {
-    let col_descs: Vec<&table_control::ColumnDescContents> = bound_cols
-        .iter()
-        .map(|(desc_idx, _)| &all_col_descs[*desc_idx])
-        .collect();
+    let nrrow = rows.len();
+    let col_descs = manager_columns(all_col_descs, bound_cols, requested_columns);
+    let ism_columns =
+        read_ism_file_columns(data_path, dm_blob, &col_descs, bound_cols.len(), nrrow)?;
 
-    let ism_columns = read_ism_file(data_path, dm_blob, &col_descs, nrrow)?;
-
-    for (col_name, col_result) in &ism_columns {
+    for (col_name, col_result) in ism_columns {
         let col_desc = col_descs
             .iter()
+            .map(|&(_, desc)| desc)
             .find(|c| c.col_name == *col_name)
             .ok_or_else(|| {
                 StorageError::FormatMismatch(format!(
@@ -180,28 +184,37 @@ pub(super) fn load_ism_columns(
         match col_result {
             IsmColumnResult::Flat(raw_data) => {
                 for (row_idx, row) in rows.iter_mut().enumerate() {
-                    let value = extract_row_value(raw_data, col_desc, row_idx, nrrow)?;
+                    let value = extract_row_value(&raw_data, col_desc, row_idx, nrrow)?;
                     row.push(RecordField::new(col_name.clone(), value));
                 }
             }
             IsmColumnResult::Indirect(per_row) => {
-                for (row_idx, row) in rows.iter_mut().enumerate() {
-                    let value = match per_row.get(row_idx) {
-                        Some(Some(value)) => value.clone(),
-                        Some(None) | None => {
-                            match undefined_indirect_cell(col_desc, &mut undefined_cells[row_idx]) {
-                                Some(value) => value,
-                                None => continue,
-                            }
-                        }
-                    };
-                    row.push(RecordField::new(col_name.clone(), value));
-                }
+                load_indirect_cells(col_desc, per_row, rows, undefined_cells);
             }
         }
     }
 
     Ok(())
+}
+
+/// Move the decoded cells into their rows. A missing tail has the same
+/// undefined-cell semantics as an explicit absent entry.
+fn load_indirect_cells(
+    col_desc: &table_control::ColumnDescContents,
+    cells: Vec<Option<Value>>,
+    rows: &mut [RecordValue],
+    undefined_cells: &mut [HashSet<String>],
+) {
+    let mut cells = cells.into_iter();
+    for (index, row) in rows.iter_mut().enumerate() {
+        if let Some(value) = cells
+            .next()
+            .flatten()
+            .or_else(|| undefined_indirect_cell(col_desc, &mut undefined_cells[index]))
+        {
+            row.push(RecordField::new(col_desc.col_name.clone(), value));
+        }
+    }
 }
 
 /// What a row record holds for an undefined indirect cell of `col_desc`: an

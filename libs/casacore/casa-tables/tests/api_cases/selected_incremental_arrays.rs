@@ -89,3 +89,68 @@ fn selected_incremental_vectors_preserve_sparse_order_and_reuse_without_material
         assert_eq!(table.retained_read_metadata_bytes(), Some(metadata_bytes));
     }
 }
+
+#[test]
+fn selected_direct_strings_do_not_load_the_neighboring_array_column() {
+    use super::memory_harness::{alone, peak_temporary_heap};
+
+    if !alone() {
+        return;
+    }
+    const ROWS: usize = 257;
+    const WIDTH: usize = 4096;
+    let labels = ColumnSchema::array_fixed("LABELS", PrimitiveType::String, vec![2])
+        .with_options(ColumnOptions {
+            direct: true,
+            ..ColumnOptions::default()
+        })
+        .unwrap();
+    let mut table = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::array_variable("SPECTRUM", PrimitiveType::Float32, Some(1)),
+            labels,
+        ])
+        .unwrap(),
+    );
+    for row in 0..ROWS {
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new(
+                    "SPECTRUM",
+                    Value::Array(ArrayValue::from_f32_vec(vec![row as f32; WIDTH])),
+                ),
+                RecordField::new(
+                    "LABELS",
+                    Value::Array(ArrayValue::from_string_vec(vec![
+                        format!("µ{}", row / 13),
+                        String::new(),
+                    ])),
+                ),
+            ]))
+            .unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("labels.tbl");
+    table
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::IncrementalStMan))
+        .unwrap();
+    drop(table);
+    let reopened = Table::open(TableOptions::new(&path)).unwrap();
+    let column = reopened.column_accessor("LABELS").unwrap();
+    let peak = peak_temporary_heap(|| {
+        let values = column
+            .array_cells_owned_uncached(&[256, 13, 12, 13, 0])
+            .unwrap();
+        let expected = ["µ19", "µ1", "µ0", "µ1", "µ0"].map(|label| {
+            Some(ArrayValue::from_string_vec(vec![
+                label.into(),
+                String::new(),
+            ]))
+        });
+        assert_eq!(values, expected);
+    });
+    assert!(
+        peak < ROWS * WIDTH * size_of::<f32>(),
+        "reading five labels held {peak} bytes, at least the entire SPECTRUM column"
+    );
+}

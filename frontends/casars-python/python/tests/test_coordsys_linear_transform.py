@@ -297,3 +297,24 @@ def test_sampled_spectral_record_keeps_the_scale_of_nested_units(casa):
     np.testing.assert_allclose(cs.toworld([1.0])["numeric"], [1.4])
     assert cs.fromrecord(cs.torecord())
     np.testing.assert_allclose(cs.toworld([1.0])["numeric"], [1.4])
+
+
+@pytest.mark.parametrize("pixels", [[0., 2., 4., 6.], [0., -1., -2., -3.]])
+def test_spectral_restore_serializes_channels_even_with_unchanged_references(casa, pixels):
+    source = casa.coordsys().newcoordsys(spectral=True)
+    frequencies = np.array([1450e6, 1443e6, 1442e6, 1420e6])
+    assert source.setspectral(frequencies={"value": frequencies, "unit": "Hz"})
+    record = source.torecord()
+    table = record["spectral0"]["tabular"]
+    table["pixelvalues"] = np.asarray(pixels)
+    for backend in (tools, casa):
+        cs = backend.coordsys()
+        assert cs.fromrecord(record)
+        saved = cs.torecord()["spectral0"]["tabular"]
+        for key in ("crpix", "crval", "cdelt"):
+            np.testing.assert_allclose(saved[key], table[key])
+        np.testing.assert_array_equal(saved["pixelvalues"], np.arange(4))
+        world = cs.toworldmany(saved["pixelvalues"][None, :])["numeric"][0]
+        np.testing.assert_allclose(world, saved["worldvalues"])
+        np.testing.assert_allclose(world, frequencies)
+        np.testing.assert_array_equal(table["pixelvalues"], pixels)
