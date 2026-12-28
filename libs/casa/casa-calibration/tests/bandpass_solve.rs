@@ -226,6 +226,11 @@ fn solve_bandpass_with_solnorm_normalizes_per_receptor_average_amplitude() {
     let rows = table.row_accessor();
     let mut seen = [false; 3];
     let rms = |amps: [f32; 2]| ((amps[0] * amps[0] + amps[1] * amps[1]) / 2.0).sqrt();
+    // A common complex normalization cancels in the phase difference between channels.
+    let relative_phase = |[first, second]: [Complex32; 2]| {
+        let product = second * first.conj();
+        product / product.norm()
+    };
     for row in 0..table.row_count() {
         let (ScalarValue::Int32(antenna), ArrayValue::Complex32(gains)) = (
             rows.scalar_cell(row, "ANTENNA1").unwrap(),
@@ -238,7 +243,12 @@ fn solve_bandpass_with_solnorm_normalizes_per_receptor_average_amplitude() {
         for (receptor, channels) in bandpass_gains[*antenna as usize].iter().enumerate() {
             let injected = channels.map(|g| g.norm());
             let scale = rms(injected);
-            let amplitudes = [0, 1].map(|ch| gains[[receptor, ch]].norm());
+            let solved = [0, 1].map(|ch| gains[[receptor, ch]]);
+            let amplitudes = solved.map(|g| g.norm());
+            assert!(
+                (relative_phase(solved) - relative_phase(*channels)).norm() <= 1.0e-4,
+                "antenna {antenna}, receptor {receptor} lost the relative bandpass phase"
+            );
             assert!(
                 (rms(amplitudes) - 1.0).abs() <= 1.0e-4,
                 "expected unit RMS: {amplitudes:?}"
