@@ -318,3 +318,29 @@ def test_spectral_restore_serializes_channels_even_with_unchanged_references(cas
         np.testing.assert_allclose(world, saved["worldvalues"])
         np.testing.assert_allclose(world, frequencies)
         np.testing.assert_array_equal(table["pixelvalues"], pixels)
+
+
+def test_single_channel_spectral_reference_edits_keep_a_constant(casa):
+    for backend in (tools, casa):
+        cs = backend.coordsys().newcoordsys(spectral=True)
+        assert cs.setspectral(frequencies=["1450MHz"])
+        assert cs.setlineartransform("spectral", [[-2.0]])
+        assert cs.setreferencepixel([1.0], "spectral")
+        assert cs.setincrement([-12e6], "spectral")
+        assert cs.setreferencevalue([1420e6], "spectral")
+        np.testing.assert_array_equal(cs.referencepixel()["numeric"], [1.0])
+        np.testing.assert_array_equal(cs.referencevalue()["numeric"], [1420e6])
+        np.testing.assert_array_equal(cs.toworldmany(np.array([[-2.0, 0.0, 4.0]]))["numeric"],
+                                      [[1396e6, 1396e6, 1396e6]])
+        np.testing.assert_array_equal(cs.topixel([1420e6])["numeric"], [0.0])
+        record = cs.torecord()
+        np.testing.assert_array_equal(record["spectral0"]["tabular"]["worldvalues"], [1396e6])
+        assert cs.setlineartransform("spectral", [[0.0]])
+        np.testing.assert_array_equal(cs.toworld([4.0])["numeric"], [1420e6])
+        assert cs.setlineartransform("spectral", [[-2.0]])
+        assert cs.setincrement([0.0], "spectral")
+        np.testing.assert_array_equal(cs.toworld([4.0])["numeric"], [1420e6])
+        assert cs.fromrecord(record)
+        np.testing.assert_array_equal(cs.referencepixel()["numeric"], [0.0])
+        np.testing.assert_array_equal(cs.increment()["numeric"], [0.0])
+        np.testing.assert_array_equal(cs.toworld([4.0])["numeric"], [1396e6])
