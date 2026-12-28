@@ -553,6 +553,7 @@ pub(super) fn save_single_column_tiled_shape_stman(
             col_offsets[0],
             col_data_type,
             big_endian,
+            profiler.is_some(),
         )? {
             if let Some(profiler) = profiler.as_mut() {
                 profiler.mark_with_detail(
@@ -966,6 +967,27 @@ pub(super) fn save_tiled_shape_stman(
         &col_data_types,
         hypercolumn.private_keywords,
     )?;
+
+    // A dense complex column can use the same tile-at-a-time writer as
+    // column overrides. Keep missing cells here because the override path
+    // omits them from the row map.
+    if let [column] = col_descs
+        && col_data_types == [CasacoreDataType::TpComplex]
+        && tile_order == [0]
+    {
+        let values: Vec<_> = rows.iter().map(|row| row.get(&column.col_name)).collect();
+        if values.iter().all(Option::is_some) {
+            return save_single_column_tiled_shape_stman(
+                table_path,
+                dm_seq_nr,
+                column,
+                &values,
+                big_endian,
+                user_tile_shape,
+                hypercolumn.name,
+            );
+        }
+    }
 
     let mut index = ShapeIndex::new(
         dm_seq_nr,
