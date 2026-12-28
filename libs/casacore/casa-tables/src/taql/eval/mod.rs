@@ -753,13 +753,23 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalContext<'_>) -> Result<ExprValue, TaqlEr
 /// Test `val` (non-NULL) for membership in the elements of an `IN [...]`
 /// set, evaluating elements in order and stopping at the first match.
 ///
-/// A range element matches when `val` lies within its inclusive bounds and,
-/// if a step is given, sits on the stride counted from the start (or 0).
+/// A single bounded integer range follows the style's endpoint rule and signed
+/// stride. Other ranges use the general expression evaluator.
 fn in_set_contains(
     val: &ExprValue,
     elements: &[ast::InSetElement],
     ctx: &EvalContext<'_>,
 ) -> Result<bool, TaqlError> {
+    // A dynamic or open sibling changes how casacore evaluates the whole
+    // set. Only use the constant range rule for a single literal range.
+    if let [ast::InSetElement::Range { start, end, step }] = elements
+        && let ExprValue::Int(value) = val
+        && let Some(first) = start.as_ref().and_then(integer_literal)
+        && let Some(last) = end.as_ref().and_then(integer_literal)
+        && let Some(stride) = step.as_ref().map_or(Some(1), integer_literal)
+    {
+        return integer_range_contains(*value, first, last, stride, ctx.style);
+    }
     for elem in elements {
         match elem {
             ast::InSetElement::Value(v) => {
@@ -806,6 +816,47 @@ fn in_set_contains(
         }
     }
     Ok(false)
+}
+
+fn integer_literal(expr: &Expr) -> Option<i64> {
+    match expr {
+        Expr::Literal(Literal::Int(n)) => Some(*n),
+        Expr::Unary {
+            op: UnaryOp::Negate,
+            operand,
+        } => integer_literal(operand).map(i64::wrapping_neg),
+        _ => None,
+    }
+}
+
+// Match casacore TableExprNodeSetElemDiscrete::fillVector without expanding
+// the set or losing precision by converting the integer distance to a double.
+fn integer_range_contains(
+    value: i64,
+    first: i64,
+    last: i64,
+    step: i64,
+    style: IndexStyle,
+) -> Result<bool, TaqlError> {
+    if step == 0 {
+        return Err(TaqlError::TypeError {
+            message: "Increment in a range must be non-zero".into(),
+        });
+    }
+    let stride = step.unsigned_abs();
+    let (low, high) = if step > 0 {
+        (first, last)
+    } else {
+        (last, first)
+    };
+    if low > high {
+        // C++ truncates (last - first) / step toward zero, so a short
+        // opposite-direction span still emits just the start value.
+        return Ok(value == first && first.abs_diff(last) < stride);
+    }
+    Ok((low..=high).contains(&value)
+        && (style.is_end_inclusive() || value != last)
+        && value.abs_diff(first).is_multiple_of(stride))
 }
 
 fn eval_literal(lit: &Literal) -> ExprValue {
