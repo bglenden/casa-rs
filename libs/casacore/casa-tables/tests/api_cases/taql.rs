@@ -185,7 +185,28 @@ fn select_where_like() {
 fn select_where_between() {
     let table = catalog_table();
     let view = table.query("SELECT * WHERE id BETWEEN 10 AND 14").unwrap();
-    assert_eq!(view.row_count(), 5);
+    assert_eq!(view.row_numbers(), &[10, 11, 12, 13, 14]);
+}
+
+#[test]
+fn between_uses_numeric_endpoints_for_signed_zero_and_nan() {
+    let mut table = catalog_table();
+    for (i, value) in [-0.0, 0.0, f64::NAN, -f64::NAN].into_iter().enumerate() {
+        table
+            .row_accessor_mut()
+            .set_cell(i, "flux", ScalarValue::Float64(value).into())
+            .unwrap();
+    }
+    let zeros = table
+        .query("SELECT * WHERE flux BETWEEN 0 AND -0.0")
+        .unwrap();
+    assert_eq!(zeros.row_numbers(), &[0, 1]);
+
+    // A NaN bound makes the interval comparison false, including for NaN itself.
+    let unordered = table
+        .query("SELECT * WHERE flux NOT BETWEEN flux AND flux")
+        .unwrap();
+    assert_eq!(unordered.row_numbers(), &[2, 3]);
 }
 
 #[test]

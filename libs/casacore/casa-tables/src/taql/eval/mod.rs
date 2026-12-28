@@ -595,8 +595,8 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalContext<'_>) -> Result<ExprValue, TaqlEr
             if val.is_null() || lo.is_null() || hi.is_null() {
                 return Ok(ExprValue::Null);
             }
-            let ge_low = val.compare(&lo)? != Ordering::Less;
-            let le_high = val.compare(&hi)? != Ordering::Greater;
+            let ge_low = eval_predicate_order(BinaryOp::Ge, &val, &lo)?;
+            let le_high = eval_predicate_order(BinaryOp::Le, &val, &hi)?;
             let result = ge_low && le_high;
             Ok(ExprValue::Bool(if *negated { !result } else { result }))
         }
@@ -961,7 +961,7 @@ pub(crate) fn eval_binary(
         BinaryOp::Eq => Ok(ExprValue::Bool(equal_values(&lhs, &rhs)?)),
         BinaryOp::Ne => Ok(ExprValue::Bool(!equal_values(&lhs, &rhs)?)),
         BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-            eval_predicate_order(op, lhs, rhs)
+            Ok(ExprValue::Bool(eval_predicate_order(op, &lhs, &rhs)?))
         }
         BinaryOp::Add => eval_arithmetic_add(lhs, rhs),
         BinaryOp::Sub => eval_arithmetic_sub(lhs, rhs),
@@ -990,22 +990,19 @@ pub(crate) fn eval_binary(
 
 // Ordering a query predicate follows IEEE comparisons. Sorting still uses
 // ExprValue::compare's total order; a NaN is not less/greater/equal in a predicate.
-fn eval_predicate_order(
-    op: BinaryOp,
-    lhs: ExprValue,
-    rhs: ExprValue,
-) -> Result<ExprValue, TaqlError> {
-    let order = if let Some((lhs, rhs, _)) = comparable_quantities(&lhs, &rhs)? {
+fn eval_predicate_order(op: BinaryOp, lhs: &ExprValue, rhs: &ExprValue) -> Result<bool, TaqlError> {
+    let order = if let Some((lhs, rhs, _)) = comparable_quantities(lhs, rhs)? {
         lhs.partial_cmp(&rhs)
     } else {
-        match (&lhs, &rhs) {
+        match (lhs, rhs) {
+            (ExprValue::Int(a), ExprValue::Int(b)) => Some(a.cmp(b)),
             (ExprValue::Float(a), ExprValue::Float(b)) => a.partial_cmp(b),
             (ExprValue::Int(a), ExprValue::Float(b)) => (*a as f64).partial_cmp(b),
             (ExprValue::Float(a), ExprValue::Int(b)) => a.partial_cmp(&(*b as f64)),
-            _ => Some(lhs.compare(&rhs)?),
+            _ => Some(lhs.compare(rhs)?),
         }
     };
-    Ok(ExprValue::Bool(predicate_matches(op, order)))
+    Ok(predicate_matches(op, order))
 }
 
 /// Compare a numeric pair in a query predicate. Unordered operands (NaN)
