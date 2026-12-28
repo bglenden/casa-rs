@@ -268,6 +268,37 @@ impl SpectralCoordinate {
         self.convert_native_to_world(world)
     }
 
+    pub(crate) fn pixel_at_world(&self, world: f64) -> Result<f64, CoordinateError> {
+        let native_world = self.convert_world_to_native(world)?;
+        match &self.mapping {
+            SpectralMapping::Linear {
+                crval,
+                cdelt,
+                crpix,
+            } => {
+                let increment = cdelt * self.linear_transform;
+                if increment.abs() < 1e-300 {
+                    return Err(CoordinateError::ConversionFailed(
+                        "zero spectral increment".into(),
+                    ));
+                }
+                Ok(crpix + (native_world - crval) / increment)
+            }
+            SpectralMapping::Tabular {
+                pixel_values,
+                world_values,
+                crval,
+                ..
+            } => inverse_sampled_axis(
+                pixel_values,
+                world_values,
+                *crval,
+                self.linear_transform,
+                native_world,
+            ),
+        }
+    }
+
     /// Return the spectral increment in the world frame, expressed in Hz.
     ///
     /// # Errors
@@ -371,7 +402,7 @@ impl SpectralCoordinate {
     ///
     /// Returns an error if the unit or world-to-pixel conversion is invalid.
     pub fn pixel_at_frequency_hz(&self, frequency_hz: f64) -> Result<f64, CoordinateError> {
-        Ok(self.to_pixel(&[self.value_from_hz(frequency_hz)?])?[0])
+        self.pixel_at_world(self.value_from_hz(frequency_hz)?)
     }
 
     /// Sets the CASA conversion-layer frame used for displayed world coordinates.
@@ -748,35 +779,7 @@ impl Coordinate for SpectralCoordinate {
                 got: world.len(),
             });
         }
-        let native_world = self.convert_world_to_native(world[0])?;
-        let pixel = match &self.mapping {
-            SpectralMapping::Linear {
-                crval,
-                cdelt,
-                crpix,
-            } => {
-                let increment = cdelt * self.linear_transform;
-                if increment.abs() < 1e-300 {
-                    return Err(CoordinateError::ConversionFailed(
-                        "zero spectral increment".into(),
-                    ));
-                }
-                crpix + (native_world - crval) / increment
-            }
-            SpectralMapping::Tabular {
-                pixel_values,
-                world_values,
-                crval,
-                ..
-            } => inverse_sampled_axis(
-                pixel_values,
-                world_values,
-                *crval,
-                self.linear_transform,
-                native_world,
-            )?,
-        };
-        Ok(vec![pixel])
+        Ok(vec![self.pixel_at_world(world[0])?])
     }
 
     fn reference_value(&self) -> Vec<f64> {
