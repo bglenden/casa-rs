@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Shared reader/writer for the `StManArrayFile` binary format.
 //!
-//! Both `StManAipsIO` and `StandardStMan` use this format for variable-shape
-//! (indirect) array data.  The file sits alongside the main data file with an
+//! `StManAipsIO`, `StandardStMan` and `IncrementalStMan` use this format for
+//! indirect arrays. The file sits alongside the main data file with an
 //! `i` suffix (e.g. `table.f0i`).
 //!
 //! ## On-disk layout
@@ -11,7 +11,7 @@
 //! |--------|--------------------|-------|
 //! |  0     | `version: u32`     | 4     |
 //! |  4     | `file_length: i64` | 8     |
-//! | 12     | padding `i32(0)`   | 4     |
+//! | 12     | alignment padding  | 0 or 4 |
 //!
 //! Each array record starts at an **8-byte aligned** offset and contains:
 //!
@@ -83,6 +83,24 @@ fn read_i64(f: &mut (impl Read + ?Sized), bo: ArrayFileByteOrder) -> Result<i64,
         ArrayFileByteOrder::Big => i64::from_be_bytes(buf),
         ArrayFileByteOrder::Little => i64::from_le_bytes(buf),
     })
+}
+
+/// Read the version, logical file length and actual cursor position.
+fn read_header(
+    file: &mut impl Read,
+    bo: ArrayFileByteOrder,
+) -> Result<(u32, i64, u64), StorageError> {
+    let version = read_u32(file, bo)?;
+    let length = read_i64(file, bo)?;
+    // Older casacore files without records can end after the length field.
+    // StManArrayFile::resync still reports 16 as the first append offset.
+    let pos = if length == 16 {
+        12
+    } else {
+        file.read_exact(&mut [0; 4])?;
+        16
+    };
+    Ok((version, length, pos))
 }
 
 fn write_u32(
@@ -271,19 +289,13 @@ impl StManArrayFileReader {
             ArrayFileByteOrder::Little
         };
 
-        // Read 16-byte header.
-        let version = read_u32(&mut file, bo)?;
-        let file_length = read_i64(&mut file, bo)?;
-        // Skip 4-byte padding.
-        let mut _pad = [0u8; 4];
-        file.read_exact(&mut _pad)?;
-
+        let (version, file_length, pos) = read_header(&mut file, bo)?;
         Ok(Self {
             file,
             bo,
             version,
             file_length,
-            pos: 16, // after 16-byte header
+            pos,
         })
     }
 
@@ -618,10 +630,7 @@ impl StManArrayFileWriter {
             ArrayFileByteOrder::Little
         };
         let mut raw = OpenOptions::new().read(true).write(true).open(path)?;
-        let version = read_u32(&mut raw, bo)?;
-        let file_length = read_i64(&mut raw, bo)?;
-        let mut pad = [0u8; 4];
-        raw.read_exact(&mut pad)?;
+        let (version, file_length, _) = read_header(&mut raw, bo)?;
         raw.seek(SeekFrom::Start(file_length as u64))?;
         Ok(Self {
             file: BufWriter::new(raw),

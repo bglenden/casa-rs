@@ -373,6 +373,21 @@ fn generic_subtable_wrappers_cover_common_read_write_paths() {
 }
 
 #[test]
+fn materialize_empty_pointing_with_unpadded_array_file() {
+    let (_temp, path) = unpack_fixture_ms("mssel_test_small_multifield_spw.ms.tgz");
+    // This older casacore fixture stores only the version and logical length.
+    assert_eq!(
+        std::fs::metadata(path.join("POINTING/table.f0i"))
+            .unwrap()
+            .len(),
+        12
+    );
+    let ms = MeasurementSet::open(&path).unwrap();
+    let pointing = ms.pointing().unwrap();
+    assert!(pointing.table().rows().unwrap().is_empty());
+}
+
+#[test]
 fn listobs_library_summary_renders_real_fixture_with_selection() {
     let (_temp, ms_path) = unpack_fixture_ms("mssel_test_small_multifield_spw.ms.tgz");
 
