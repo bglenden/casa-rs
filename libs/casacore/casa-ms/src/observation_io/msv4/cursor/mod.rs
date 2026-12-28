@@ -893,6 +893,15 @@ impl Msv4Cursor<'_> {
         let stored = self.arrays.values.shape()[3] as usize;
         let keep = self.resolved.correlations.indices();
         let scratch = &mut self.scratch;
+        // Both decoders deliver storage order. Reorder only the output
+        // triples, leaving any cached chunk in its original order.
+        if roles.uvw && self.dataset.uvw_axes != [0, 1, 2] {
+            let [u, v, w] = self.dataset.uvw_axes;
+            for row in batch.uvw.as_chunks_mut::<3>().0 {
+                *row = [row[u], row[v], row[w]];
+            }
+            self.counters.copied_elements += batch.uvw.len();
+        }
         if let (true, Some(keep)) = (roles.values, keep) {
             gather(&scratch.values, stored, keep, &mut batch.values);
             self.counters.copied_elements += batch.values.len();

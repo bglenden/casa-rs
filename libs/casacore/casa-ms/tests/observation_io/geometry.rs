@@ -212,6 +212,39 @@ fn opening(path: &Path) -> (usize, usize) {
 }
 
 #[test]
+fn stored_msv4_uvw_follows_the_component_labels() {
+    let root = tempfile::tempdir().unwrap();
+    let path = fixture(root.path(), "ms_trial.ps.zarr");
+    let read = || {
+        let mut rows = Vec::new();
+        visit_stored_uvw(&path, usize::MAX, &mut |_| Ok(()), &mut |row| {
+            rows.push(row)
+        })?;
+        Ok::<_, ObservationError>(rows)
+    };
+    let original = read().unwrap();
+    let storage = Arc::new(FilesystemStore::new(&path).unwrap());
+    let labels = Array::open(storage, "/ms_trial_0/uvw_label").unwrap();
+    let relabel = |order: [char; 3]| {
+        labels
+            .store_array_subset(&labels.subset_all(), order.map(|c| vec![c]).as_slice())
+            .unwrap();
+    };
+    relabel(['v', 'w', 'u']);
+    let expected: Vec<_> = original.iter().map(|&[v, w, u]| [u, v, w]).collect();
+    assert_eq!(read().unwrap(), expected);
+
+    relabel(['u', 'v', 'u']);
+    assert!(
+        matches!(read(), Err(ObservationError::InvalidStore { reason })
+        if reason.contains("uvw_label"))
+    );
+
+    std::fs::remove_dir_all(path.join("ms_trial_0/uvw_label")).unwrap();
+    assert_eq!(read().unwrap(), original);
+}
+
+#[test]
 fn the_uvw_survey_releases_transient_opening_memory_before_traversing() {
     let root = tempfile::tempdir().unwrap();
     let path = fixture(root.path(), "ms_trial.ps.zarr");
