@@ -75,6 +75,16 @@ pub(super) fn replace_at(
     coordinates.replace_coordinate(output, replacement);
 
     let mut record = target.record.clone();
+    // A remaining coordinateN field would hide every typed field on reopen.
+    // Keep each sibling's full record, including any removed local axes.
+    if destination_field.field.starts_with("coordinate") {
+        for (index, model, placement) in &outputs {
+            if *index != output {
+                let kind = model.coordinate_type().record_prefix();
+                record.rename_field(&placement.field, format!("{kind}{index}"));
+            }
+        }
+    }
     record.remove(&destination_field.field);
     record.upsert(format!("{prefix}{output}"), source_record);
     let field = format!("worldreplace{output}");
