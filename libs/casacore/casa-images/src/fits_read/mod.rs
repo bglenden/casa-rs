@@ -130,8 +130,8 @@ pub struct PrimaryHdu {
     pub shape: Vec<usize>,
     /// Primary header keywords used for WCS and image metadata.
     pub header: FitsHeader,
-    /// Decoded pixel-to-world transform. An invalid FITS axis unit yields linear coordinates in pixel
-    /// space.
+    /// Decoded pixel-to-world transform. An invalid FITS axis unit or singular
+    /// legacy rotation yields linear coordinates in pixel space.
     pub coordinates: CoordinateSystem,
 }
 
@@ -155,9 +155,9 @@ impl PrimaryHdu {
         let shape = read_fits_axis_shape(&mut fits, &hdu)?;
         let header = read_primary_fits_header(&mut fits, &hdu, &shape)?;
         let coordinates = match from_fits_header(&header, &shape) {
-            Err(CoordinateError::InvalidFitsAxisUnit { .. }) => {
-                fallback_fits_linear_coordinates(&shape)
-            }
+            Err(
+                CoordinateError::InvalidFitsAxisUnit { .. } | CoordinateError::SingularTransform(_),
+            ) => fallback_fits_linear_coordinates(&shape),
             result => result?,
         };
         Ok(Self {
@@ -266,7 +266,6 @@ fn read_primary_fits_header(
     }
     for key in [
         "EQUINOX", "EPOCH", "RESTFRQ", "RESTFREQ", "BMAJ", "BMIN", "BPA", "LONPOLE", "LATPOLE",
-        "CROTA2",
     ] {
         if let Some(value) = read_optional_key::<f64>(fits, hdu, key)? {
             header.set(key, FitsValue::Float(value));
@@ -285,6 +284,11 @@ fn read_primary_fits_header(
             if let Some(value) = read_optional_key::<f64>(fits, hdu, &key)? {
                 header.set(key, FitsValue::Float(value));
             }
+        }
+        // WCSLIB ignores malformed CROTA cards, including ones on other axes.
+        let rotation = format!("CROTA{axis}");
+        if let Some(value) = read_convertible_key::<f64>(fits, hdu, &rotation)? {
+            header.set(rotation, FitsValue::Float(value));
         }
         let projection = header
             .get_string(&ctype_key)
@@ -313,11 +317,11 @@ fn read_primary_fits_header(
     // as casacore warns and leaves it out, so `DATE-OBS` can still give the
     // date and the image still imports.
     for key in ["DATE-OBS", "TIMESYS"] {
-        if let Some(value) = read_optional_date_key::<String>(fits, hdu, key)? {
+        if let Some(value) = read_convertible_key::<String>(fits, hdu, key)? {
             header.set(key, FitsValue::String(value.trim_end().to_string()));
         }
     }
-    if let Some(value) = read_optional_date_key::<f64>(fits, hdu, "MJD-OBS")? {
+    if let Some(value) = read_convertible_key::<f64>(fits, hdu, "MJD-OBS")? {
         header.set("MJD-OBS", FitsValue::Float(value));
     }
     for i in 1..=shape.len() {
@@ -359,10 +363,10 @@ const VALUE_UNDEFINED: i32 = 204;
 const BAD_C2I: i32 = 407;
 const BAD_C2D: i32 = 409;
 
-/// Card `key` of an observation date, `None` when the header lacks it,
+/// Return `None` when the header lacks the optional card,
 /// gives it no value, or gives a value CFITSIO cannot read as `T`; any
 /// other error stands.
-fn read_optional_date_key<T>(
+fn read_convertible_key<T>(
     fits: &mut FitsFile,
     hdu: &fitsio::hdu::FitsHdu,
     key: &str,

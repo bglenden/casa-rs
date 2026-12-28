@@ -20,7 +20,7 @@
 //! | `CUNITn` | Axis unit string |
 //! | `PCi_j` | Linear transformation matrix |
 //! | `CDi_j` | Alternative CD matrix (= CDELTi * PCi_j) |
-//! | `CROTA2` | Legacy rotation angle (degrees) |
+//! | `CROTAi` | Legacy rotation angle (degrees) on the latitude axis |
 //! | `RADESYS` | Direction reference system (FK5, FK4, ICRS) |
 //! | `EQUINOX` | Equinox year |
 //! | `SPECSYS` | Spectral reference frame |
@@ -39,7 +39,7 @@ use super::header::{FitsHeader, FitsValue};
 use super::obs_date::{fits_date, obs_epoch};
 use crate::CoordinateSystem;
 use crate::coordinate::CoordinateModel;
-use crate::direction::DirectionCoordinate;
+use crate::direction::{DirectionCoordinate, wcslib_sin_cos_degrees};
 use crate::error::CoordinateError;
 use crate::linear::LinearCoordinate;
 use crate::obs_info::ObsInfo;
@@ -835,8 +835,7 @@ fn parse_direction(
     let crpix_lon = h.get_float(&format!("CRPIX{a1}")).unwrap_or(1.0) - 1.0;
     let crpix_lat = h.get_float(&format!("CRPIX{a2}")).unwrap_or(1.0) - 1.0;
 
-    // CDELT/CD (FITS celestial units -> radians) with PC/CD/CROTA2 support.
-    let (cdelt_lon, cdelt_lat, pc) = read_linear_transform_2d(h, a1, a2, lon_scale, lat_scale)?;
+    let (cdelt, pc) = read_linear_transform_2d(h, a1, a2, lon_scale, lat_scale)?;
 
     // Direction reference from RADESYS
     let dir_ref = if default_dir_ref == DirectionRef::J2000 {
@@ -849,10 +848,23 @@ fn parse_direction(
         dir_ref,
         proj,
         [crval_lon, crval_lat],
-        [cdelt_lon, cdelt_lat],
+        cdelt,
         [crpix_lon, crpix_lat],
-    )
-    .with_pc_matrix(pc);
+    );
+    if let Some(pc) = pc {
+        coord = coord.with_pc_matrix(pc);
+    } else if let Some(angle) = h.get_float(&format!("CROTA{a2}")) {
+        // AIPS rotates after the signed pixel scales D. WCS applies PC
+        // first, so D PC = R D (WCSLIB wcsset, CROTA on latitude only).
+        let singular = CoordinateError::SingularTransform("singular FITS CROTA transform");
+        let ratio = cdelt[1] / cdelt[0];
+        if !ratio.is_finite() || ratio == 0.0 {
+            return Err(singular);
+        }
+        let (sin, cos) = wcslib_sin_cos_degrees(angle);
+        let pc = ndarray::array![[cos, -ratio * sin], [sin / ratio, cos]];
+        coord = coord.with_normalized_pc_matrix(pc).map_err(|_| singular)?;
+    }
 
     // LONPOLE / LATPOLE
     if let Some(lp) = h.get_float("LONPOLE") {
@@ -902,28 +914,17 @@ fn fits_equatorial_frame(header: &FitsHeader) -> Result<DirectionRef, Coordinate
     })
 }
 
-/// Reads the 2D linear transform for direction axes.
-///
-/// Handles three conventions:
-/// 1. PCi_j matrix with separate CDELTn
-/// 2. CDi_j matrix (= CDELTi * PCi_j)
-/// 3. Legacy CROTA2 rotation
-///
-/// Returns `(cdelt_lon, cdelt_lat, pc_matrix)`, all in radians.
+/// Read the increments in radians and any explicit dimensionless PC matrix.
+/// CD supplies both. Without an explicit matrix the caller can apply CROTA.
 fn read_linear_transform_2d(
     h: &FitsHeader,
     a1: usize,
     a2: usize,
     lon_scale: f64,
     lat_scale: f64,
-) -> Result<(f64, f64, ndarray::Array2<f64>), CoordinateError> {
-    // Check for CD matrix first
-    let cd11 = h.get_float(&format!("CD{a1}_{a1}"));
-    let has_cd = cd11.is_some();
-
-    if has_cd {
+) -> Result<([f64; 2], Option<ndarray::Array2<f64>>), CoordinateError> {
+    if let Some(cd11) = h.get_float(&format!("CD{a1}_{a1}")) {
         // CD matrix convention: CDi_j = CDELTi * PCi_j
-        let cd11 = cd11.unwrap_or(0.0);
         let cd12 = h.get_float(&format!("CD{a1}_{a2}")).unwrap_or(0.0);
         let cd21 = h.get_float(&format!("CD{a2}_{a1}")).unwrap_or(0.0);
         let cd22 = h.get_float(&format!("CD{a2}_{a2}")).unwrap_or(0.0);
@@ -944,44 +945,29 @@ fn read_linear_transform_2d(
             ));
         }
 
-        let pc = ndarray::Array2::from_shape_vec(
-            (2, 2),
-            vec![cd11 / cdelt1, cd12 / cdelt1, cd21 / cdelt2, cd22 / cdelt2],
-        )
-        .unwrap();
-
-        Ok((cdelt1 * lon_scale, cdelt2 * lat_scale, pc))
-    } else {
-        // PC matrix or CROTA2
-        let cdelt1 = h
-            .get_float(&format!("CDELT{a1}"))
-            .ok_or_else(|| CoordinateError::InvalidRecord(format!("missing CDELT{a1}")))?;
-        let cdelt2 = h
-            .get_float(&format!("CDELT{a2}"))
-            .ok_or_else(|| CoordinateError::InvalidRecord(format!("missing CDELT{a2}")))?;
-
-        let matrix = [(a1, a1), (a1, a2), (a2, a1), (a2, a2)]
-            .map(|(i, j)| h.get_float(&format!("PC{i}_{j}")));
-        let pc = if matrix.iter().any(Option::is_some) {
-            // Explicit PC matrix
-            let values = matrix
-                .into_iter()
-                .zip([1.0, 0.0, 0.0, 1.0])
-                .map(|(value, default)| value.unwrap_or(default))
-                .collect();
-            ndarray::Array2::from_shape_vec((2, 2), values).unwrap()
-        } else if let Some(crota2) = h.get_float("CROTA2") {
-            // Legacy CROTA2 rotation (in degrees)
-            let rot = crota2 * DEG_TO_RAD;
-            let cos_r = rot.cos();
-            let sin_r = rot.sin();
-            ndarray::Array2::from_shape_vec((2, 2), vec![cos_r, -sin_r, sin_r, cos_r]).unwrap()
-        } else {
-            ndarray::Array2::eye(2)
-        };
-
-        Ok((cdelt1 * lon_scale, cdelt2 * lat_scale, pc))
+        let pc = ndarray::array![
+            [cd11 / cdelt1, cd12 / cdelt1],
+            [cd21 / cdelt2, cd22 / cdelt2],
+        ];
+        return Ok(([cdelt1 * lon_scale, cdelt2 * lat_scale], Some(pc)));
     }
+
+    let cdelt1 = h
+        .get_float(&format!("CDELT{a1}"))
+        .ok_or_else(|| CoordinateError::InvalidRecord(format!("missing CDELT{a1}")))?;
+    let cdelt2 = h
+        .get_float(&format!("CDELT{a2}"))
+        .ok_or_else(|| CoordinateError::InvalidRecord(format!("missing CDELT{a2}")))?;
+    let matrix =
+        [(a1, a1), (a1, a2), (a2, a1), (a2, a2)].map(|(i, j)| h.get_float(&format!("PC{i}_{j}")));
+    let pc = matrix.iter().any(Option::is_some).then(|| {
+        let [p11, p12, p21, p22] = matrix;
+        ndarray::array![
+            [p11.unwrap_or(1.0), p12.unwrap_or(0.0)],
+            [p21.unwrap_or(0.0), p22.unwrap_or(1.0)],
+        ]
+    });
+    Ok(([cdelt1 * lon_scale, cdelt2 * lat_scale], pc))
 }
 
 fn celestial_unit_scale_to_rad(h: &FitsHeader, axis: usize) -> Result<f64, CoordinateError> {

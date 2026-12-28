@@ -258,7 +258,10 @@ impl FitsToolImport {
         let mut use_fallback = false;
         let (mut coordinates, axis_order) =
             match from_fits_header_with_axis_order(coordinate_header, &shape) {
-                Err(CoordinateError::InvalidFitsAxisUnit { .. }) => {
+                Err(
+                    CoordinateError::InvalidFitsAxisUnit { .. }
+                    | CoordinateError::SingularTransform(_),
+                ) => {
                     use_fallback = true;
                     world_order = None;
                     (

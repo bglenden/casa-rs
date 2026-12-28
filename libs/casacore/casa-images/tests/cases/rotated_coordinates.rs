@@ -96,3 +96,48 @@ fn the_stored_matrix_is_casacores_column_by_column() {
     // ... and read from disk column by column, the PC's rows.
     assert_eq!(matrix.as_slice_memory_order().unwrap(), &[c, -s, s, c]);
 }
+
+#[test]
+fn fits_crota_follows_the_latitude_axis_in_both_readers() {
+    use casa_images::fits_read::{FitsToolImport, PrimaryHdu};
+    use fitsio::FitsFile;
+    use fitsio::images::{ImageDescription, ImageType};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rotated.fits");
+    let mut file = FitsFile::create(&path)
+        .with_custom_primary(&ImageDescription {
+            data_type: ImageType::Float,
+            dimensions: &[17, 19],
+        })
+        .open()
+        .unwrap();
+    let hdu = file.primary_hdu().unwrap();
+    hdu.write_key(&mut file, "CTYPE1", "DEC--TAN").unwrap();
+    hdu.write_key(&mut file, "CTYPE2", "RA---TAN").unwrap();
+    hdu.write_key(&mut file, "CROTA2", "ignored").unwrap();
+    for (name, value) in [
+        ("CRPIX1", 8.125),
+        ("CRPIX2", 6.75),
+        ("CRVAL1", 39.5),
+        ("CRVAL2", 142.125),
+        ("CDELT1", -0.04),
+        ("CDELT2", 0.015),
+        ("CROTA1", 27.0),
+    ] {
+        hdu.write_key(&mut file, name, value).unwrap();
+    }
+    drop(file);
+
+    let direct = PrimaryHdu::open(&path).unwrap();
+    let imported = FitsToolImport::open(&path, 0, 0).unwrap();
+    // The direction model takes longitude first. CASA and WCSLIB give
+    // these sky coordinates at the zero-based image pixel [1, 2].
+    for coords in [&direct.coordinates, imported.coordinates()] {
+        let direction = coords.coordinate(0);
+        assert_eq!(direction.reference_pixel(), [5.75, 7.125]);
+        let world = direction.to_world(&[2.0, 1.0]).unwrap();
+        assert!((world[0] - 2.476889580964491).abs() < 1e-12);
+        assert!((world[1] - 0.6927660411871612).abs() < 1e-12);
+    }
+}
