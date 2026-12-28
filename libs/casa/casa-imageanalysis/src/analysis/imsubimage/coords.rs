@@ -255,24 +255,31 @@ pub(in crate::analysis) fn drop_axes_from_legacy_record(
     }
 
     for (new_idx, entry) in kept_entries.into_iter().enumerate() {
-        let mut new_pmap = Vec::with_capacity(entry.pixelmap.len());
+        let mut new_pmap = entry.pixelmap;
         let mut new_wmap = Vec::with_capacity(entry.worldmap.len());
-        for j in 0..entry.pixelmap.len() {
-            let old_p = entry.pixelmap[j];
+        // A surviving two-axis direction can lose at most one local axis.
+        // An already hidden axis keeps its original replacement.
+        let (mut removed_pixel, mut removed_world) = (None, None);
+        for (j, pixel) in new_pmap.iter_mut().enumerate() {
+            let old_p = *pixel;
             let old_w = entry.worldmap.get(j).copied().unwrap_or(old_p);
             let kept_pixel = usize::try_from(old_p)
                 .ok()
                 .and_then(|pixel| axis_remap.get(pixel).copied().flatten());
-            new_pmap.push(match (old_p < 0, kept_pixel) {
+            *pixel = match (old_p < 0, kept_pixel) {
                 (true, _) => old_p,
-                (_, Some(pixel)) => pixel as i32,
-                _ => -(old_p + 1),
-            });
+                (_, Some(pixel)) => i32::try_from(pixel).ok()?,
+                _ => {
+                    removed_pixel = Some(j);
+                    -(old_p + 1)
+                }
+            };
             new_wmap.push(if old_w < 0 {
                 old_w
             } else if old_p < 0 || kept_pixel.is_some() {
                 *world_remap.get(&old_w)?
             } else {
+                removed_world = Some(j);
                 -(old_w + 1)
             });
         }
@@ -288,40 +295,31 @@ pub(in crate::analysis) fn drop_axes_from_legacy_record(
             format!("pixelmap{new_idx}"),
             Value::Array(ArrayValue::from_i32_vec(new_pmap)),
         ));
-        for (kind, field, replacement, map) in [
-            ("pixel", "crpix", entry.pixelreplace, &entry.pixelmap),
-            ("world", "crval", entry.worldreplace, &entry.worldmap),
+        for (kind, field, replacement, removed) in [
+            ("pixel", "crpix", entry.pixelreplace, removed_pixel),
+            ("world", "crval", entry.worldreplace, removed_world),
         ] {
             let Some(replacement) = replacement else {
                 continue;
             };
             let mut value = replacement.clone();
             if entry.prefix == "direction"
+                && let Some(axis) = removed
                 && let Value::Record(direction) = entry.coord_val
                 && let Value::Array(ArrayValue::Float64(values)) = &mut value
                 && let Some(Value::Array(ArrayValue::Float64(reference))) = direction.get(field)
             {
-                // Rebuilding the surviving direction coordinate uses its
-                // reference values for newly removed axes (dropRemovedAxes).
-                for (axis, &old) in map.iter().enumerate() {
-                    let retained = if kind == "pixel" {
-                        usize::try_from(old)
-                            .ok()
-                            .is_some_and(|pixel| axis_remap.get(pixel).copied().flatten().is_some())
-                    } else {
-                        world_remap.contains_key(&old)
-                    };
-                    if old >= 0 && !retained {
-                        values[axis] = reference[axis];
-                    }
+                // Compact input records need not have used these vectors yet.
+                if values.ndim() != 1 || reference.ndim() != 1 {
+                    return None;
                 }
+                *values.get_mut(axis)? = *reference.get(axis)?;
             }
             out_fields.push(RecordField::new(format!("{kind}replace{new_idx}"), value));
         }
     }
 
-    let out = RecordValue::new(out_fields);
-    Some(out)
+    Some(RecordValue::new(out_fields))
 }
 
 fn read_i32_array(value: &Value) -> Option<Vec<i32>> {

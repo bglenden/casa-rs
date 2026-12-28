@@ -127,6 +127,54 @@ def test_subimage_publish_only_and_failed_overwrite(tmp_path):
     writer.done()
 
 
+def test_subimage_keeps_an_already_hidden_direction_axis():
+    cs = tools.coordsys().newcoordsys(direction=True, linear=1)
+    cs.setprojection(type="TAN")
+    cs.setreferencepixel([3.125, 7.25, 3.5])
+    parent = tools.image()
+    assert parent.fromshape(shape=[8, 1, 1], csys=cs.torecord())
+    cs.done()
+    plane = parent.subimage(dropdeg=True, keepaxes=[2], list=False)
+    parent.done()
+    record = plane.coordsys().torecord()
+    np.testing.assert_array_equal(record["pixelmap0"], [0, -2])
+    assert record["pixelreplace0"][1] == 7.25
+
+    # A previous slice may specify replacements different from the references.
+    record["pixelreplace0"][1] = 1.125
+    record["worldreplace0"][1] = -0.125
+    assert plane.setcoordsys(record)
+    line = plane.subimage(dropdeg=True, list=False)
+    saved = line.coordsys().torecord()
+    assert saved["pixelreplace0"][1] == 1.125
+    assert saved["worldreplace0"][1] == -0.125
+    line.done()
+    plane.done()
+
+
+@pytest.mark.parametrize("field", ["pixelreplace0", "worldreplace0", "crval"])
+def test_subimage_checks_direction_vectors_before_dropping_an_axis(tmp_path, field):
+    cs = tools.coordsys().newcoordsys(direction=True)
+    record = cs.torecord()
+    cs.done()
+    if field == "pixelreplace0":
+        record[field] = record[field][:1]
+    else:
+        owner = record["direction0"] if field == "crval" else record
+        owner[field] = owner[field].reshape(1, 2)
+
+    parent = tools.image()
+    assert parent.fromshape(shape=[6, 1], csys=record)
+    target = tmp_path / "slice.im"
+    with pytest.raises(RuntimeError, match="subimage axis maps"):
+        parent.subimage(str(target), dropdeg=True, list=False)
+    assert not target.exists()
+    full = parent.subimage(dropdeg=False, list=False)
+    assert list(full.shape()) == [6, 1]
+    full.done()
+    parent.done()
+
+
 def test_subimage_cannot_overwrite_its_source_history_table(tmp_path):
     source = tmp_path / "source.im"
     writer = tools.image()
