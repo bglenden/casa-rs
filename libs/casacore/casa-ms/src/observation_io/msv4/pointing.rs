@@ -21,8 +21,8 @@ use zarrs::storage::ReadableStorageTraits;
 use super::store::ReplacingStore;
 
 use super::metadata::{
-    chunk_bytes, has_node, invalid, open_array, require_layout, require_units, storage, text,
-    time_reference,
+    array_strings, chunk_bytes, has_node, invalid, open_array, optional_array, require_layout,
+    require_units, storage, text, time_reference,
 };
 use super::opening::handle_bytes;
 #[cfg(unix)]
@@ -89,16 +89,24 @@ fn pointing_charge(
         .saturating_add(antenna_workspace(requested))
 }
 
+/// The same coordinate handles are used to size a query and then read it.
+struct PointingCoordinates<S> {
+    time: Array<S>,
+    names: Array<S>,
+    axes: Array<S>,
+    bytes: usize,
+}
+
 impl Msv4Observation {
     /// A pointing read's array metadata and string-coordinate workspace.
     /// The opening projector uses the same conservative handle and UTF32
     /// costs; its codec workspace also covers transient Zarr decode buffers.
-    fn pointing_metadata<S: ReadableStorageTraits + 'static>(
+    fn pointing_coordinates<S: ReadableStorageTraits + 'static>(
         store: &Arc<S>,
         path: &str,
         beam: &Array<S>,
         time_axis: &str,
-    ) -> Result<usize, ObservationError> {
+    ) -> Result<PointingCoordinates<S>, ObservationError> {
         if beam.shape().len() < 3 {
             return Err(invalid(format!(
                 "{path}/POINTING_BEAM has no pointing axes"
@@ -111,22 +119,38 @@ impl Msv4Observation {
                 "{path}/POINTING_BEAM does not span its coordinates"
             )));
         }
-        let fixed = names.data_type().fixed_size().unwrap_or(0);
-        let labels = usize::try_from(names.shape()[0])
-            .unwrap_or(usize::MAX)
-            .saturating_mul(
-                fixed
-                    .saturating_mul(4)
-                    .saturating_add(size_of::<Vec<char>>() + size_of::<String>()),
-            );
-        Ok(POINTING_WORKSPACE_BYTES
-            .saturating_add(handle_bytes(beam))
-            .saturating_add(handle_bytes(&time))
-            .saturating_add(handle_bytes(&names))
-            .saturating_add(labels)
-            .saturating_add(chunk_bytes(beam)?.saturating_mul(2))
-            .saturating_add(chunk_bytes(&time)?.saturating_mul(2))
-            .saturating_add(chunk_bytes(&names)?.saturating_mul(2)))
+        let axis_path = format!("{path}/local_sky_dir_label");
+        let axes = optional_array(store, &axis_path)?
+            .ok_or_else(|| invalid(format!("missing {axis_path}")))?;
+        require_layout(
+            &axes,
+            &axis_path,
+            "fixed_length_utf32",
+            &["local_sky_dir_label"],
+        )?;
+        if axes.shape() != [2] {
+            return Err(invalid(format!("{axis_path} must have two labels")));
+        }
+        let mut bytes = POINTING_WORKSPACE_BYTES;
+        for array in [beam, &time, &names, &axes] {
+            bytes = bytes
+                .saturating_add(handle_bytes(array))
+                .saturating_add(chunk_bytes(array)?.saturating_mul(2));
+        }
+        for array in [&names, &axes] {
+            let fixed = array.data_type().fixed_size().unwrap_or(0);
+            let per_label = fixed
+                .saturating_mul(4)
+                .saturating_add(size_of::<Vec<char>>() + size_of::<String>());
+            let count = usize::try_from(array.shape()[0]).unwrap_or(usize::MAX);
+            bytes = bytes.saturating_add(count.saturating_mul(per_label));
+        }
+        Ok(PointingCoordinates {
+            time,
+            names,
+            axes,
+            bytes,
+        })
     }
 
     /// The most bytes a pointing query reads and holds
@@ -148,7 +172,7 @@ impl Msv4Observation {
             } else {
                 "time"
             };
-            let metadata = Self::pointing_metadata(&self.store, &path, &beam, time_axis)?;
+            let metadata = Self::pointing_coordinates(&self.store, &path, &beam, time_axis)?.bytes;
             let shape = beam.shape();
             let [times, antennas] =
                 [shape[0], shape[1]].map(|extent| usize::try_from(extent).unwrap_or(usize::MAX));
@@ -190,7 +214,10 @@ impl Msv4Observation {
                 "time"
             };
             let mut metadata = ReplacingStore::read_handle_bytes();
-            for array in ["POINTING_BEAM", time, "antenna_name"] {
+            if !has_node(&store, &format!("{path}/local_sky_dir_label"))? {
+                return Err(invalid(format!("missing {path}/local_sky_dir_label")));
+            }
+            for array in ["POINTING_BEAM", time, "antenna_name", "local_sky_dir_label"] {
                 let encoded = super::bound_root::array_metadata_bytes(
                     &self.directory,
                     &format!("{path}/{array}"),
@@ -279,7 +306,12 @@ impl Msv4Observation {
             .ok_or(ObservationError::Unsupported {
                 what: "an MSv4 pointing frame other than fk5, icrs or altaz",
             })?;
-        let metadata = Self::pointing_metadata(store, &path, &beam, time_axis)?;
+        let PointingCoordinates {
+            time,
+            names,
+            axes,
+            bytes: metadata,
+        } = Self::pointing_coordinates(store, &path, &beam, time_axis)?;
         let minimum = metadata
             .saturating_add(antenna_workspace(request.antennas.len()))
             .saturating_add(
@@ -294,29 +326,30 @@ impl Msv4Observation {
                 budget: request.budget_bytes,
             });
         }
-        let time = open_array(store, &format!("{path}/{time_axis}"))?;
+        // XRADIO labels the two components az and alt even in fk5 and icrs.
+        // The frame determines their meaning, the coordinate their order.
+        let labels = array_strings(&axes)?;
+        let reversed = if labels == ["az", "alt"] {
+            false
+        } else if labels == ["alt", "az"] {
+            true
+        } else {
+            return Err(invalid(format!(
+                "{path}/local_sky_dir_label must name az and alt once each"
+            )));
+        };
         let times: Vec<f64> = time
             .retrieve_array_subset_opt(
                 &ArraySubset::new_with_shape(time.shape().to_vec()),
                 &self.options,
             )
             .map_err(storage)?;
-        let time_attributes = time.attributes().clone();
-        if time_reference(&time_attributes, time_axis)? != (entry.time_scale, entry.time_origin) {
+        if time_reference(time.attributes(), time_axis)? != (entry.time_scale, entry.time_origin) {
             return Err(invalid(format!(
                 "{path}'s times are not in its partition's time system"
             )));
         }
-        let names_array = open_array(store, &format!("{path}/antenna_name"))?;
-        let mut names: Vec<String> = names_array
-            .retrieve_array_subset_opt::<Vec<Vec<char>>>(
-                &ArraySubset::new_with_shape(names_array.shape().to_vec()),
-                &self.options,
-            )
-            .map_err(storage)?
-            .into_iter()
-            .map(|chars| chars.into_iter().collect())
-            .collect();
+        let mut names = array_strings(&names)?;
         if times.len() as u64 != shape[0] || names.len() as u64 != shape[1] {
             return Err(invalid(format!(
                 "{path}/POINTING_BEAM does not span its coordinates"
@@ -369,10 +402,10 @@ impl Msv4Observation {
         if let Some(pair) = names.windows(2).find(|pair| pair[0] == pair[1]) {
             return Err(invalid(format!("{path}/antenna_name repeats {}", pair[0])));
         }
-        let span = self.beam_values(&beam, first as u64..last as u64, 0..shape[1])?;
+        let span = self.beam_values(&beam, first as u64..last as u64, reversed)?;
         let wanted: Vec<usize> = columns.iter().map(|(_, column)| *column).collect();
-        let before = self.nearest(&beam, &wanted, first, Outward::Before)?;
-        let after = self.nearest(&beam, &wanted, last, Outward::After)?;
+        let before = self.nearest(&beam, &wanted, first, Outward::Before, reversed)?;
+        let after = self.nearest(&beam, &wanted, last, Outward::After, reversed)?;
         let mut series = PointingSeries {
             store_has_pointing: shape[0] > 0,
             ..PointingSeries::empty(frame)
@@ -398,20 +431,26 @@ impl Msv4Observation {
         Ok(series)
     }
 
-    /// `POINTING_BEAM`'s directions at `times` for `antennas`, `[time,
-    /// antenna, axis]`.
+    /// Directions in longitude, latitude order for every antenna at `times`.
     fn beam_values<S: ReadableStorageTraits + 'static>(
         &self,
         beam: &Array<S>,
         times: Range<u64>,
-        antennas: Range<u64>,
+        reversed: bool,
     ) -> Result<Vec<f64>, ObservationError> {
-        let mut ranges = vec![times, antennas, 0..2];
+        let mut ranges = vec![times, 0..beam.shape()[1], 0..2];
         if beam.shape().len() == 4 {
             ranges.push(0..1);
         }
-        beam.retrieve_array_subset_opt(&ArraySubset::new_with_ranges(&ranges), &self.options)
-            .map_err(storage)
+        let mut values: Vec<f64> = beam
+            .retrieve_array_subset_opt(&ArraySubset::new_with_ranges(&ranges), &self.options)
+            .map_err(storage)?;
+        if reversed {
+            for pair in values.as_chunks_mut::<2>().0 {
+                pair.swap(0, 1);
+            }
+        }
+        Ok(values)
     }
 
     /// Each of `columns`' nearest sample before time index `from` (the
@@ -428,6 +467,7 @@ impl Msv4Observation {
         columns: &[usize],
         from: usize,
         outward: Outward,
+        reversed: bool,
     ) -> Result<Vec<Nearest>, ObservationError> {
         let (times, antennas) = (beam.shape()[0], beam.shape()[1]);
         let mut found = vec![None; columns.len()];
@@ -439,7 +479,7 @@ impl Msv4Observation {
                 Outward::After if edge >= times => break,
                 Outward::After => edge..(edge + size).min(times),
             };
-            let values = self.beam_values(beam, block.clone(), 0..antennas)?;
+            let values = self.beam_values(beam, block.clone(), reversed)?;
             let rows = (block.end - block.start) as usize;
             for (slot, column) in columns.iter().enumerate() {
                 if found[slot].is_some() {

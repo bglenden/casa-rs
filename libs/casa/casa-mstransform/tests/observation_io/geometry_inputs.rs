@@ -335,6 +335,46 @@ fn series_over(
         .expect("pointing")
 }
 
+/// XRADIO labels the two beam components az and alt even in fk5.
+/// A relabelled grid must permute both the in-span and nearest samples.
+#[test]
+fn msv4_pointing_follows_its_direction_labels_inside_and_outside_the_span() {
+    use std::sync::Arc;
+    use zarrs::array::Array;
+    use zarrs::filesystem::FilesystemStore;
+
+    let root = tempfile::tempdir().expect("root");
+    let (_, path) = mosaic(root.path(), 4);
+    let read = || open(&path, &OpenOptions::default()).expect("msv4");
+    let original = series_over(read().as_ref(), f64::MIN..=f64::MAX);
+    let antenna = AntennaId(0);
+    let samples = &original.antennas[&antenna];
+    let middle = samples.times_s()[1];
+    let store = Arc::new(FilesystemStore::new(&path).expect("store"));
+    let labels = Array::open(store, "/mosaic_0/pointing_xds/local_sky_dir_label").expect("axis");
+    let set = |names: [&str; 2]| {
+        let data = names.map(|name| name.chars().collect::<Vec<_>>());
+        labels
+            .store_array_subset(&labels.subset_all(), data.as_slice())
+            .expect("labels");
+    };
+    set(["alt", "az"]);
+    let permuted = series_over(read().as_ref(), middle..=middle);
+    let actual = &permuted.antennas[&antenna];
+    assert_eq!(actual.times_s(), &samples.times_s()[..3]);
+    for (index, &time) in actual.times_s().iter().enumerate() {
+        let [first, second] = samples.direction_at(index, time);
+        assert_eq!(actual.direction_at(index, time), [second, first]);
+    }
+    set(["az", "az"]);
+    let output = root.path().join("ambiguous.ms");
+    let error = casa_mstransform::convert::to_msv2(&path, &output, &conversion())
+        .expect_err("ambiguous axes");
+    assert!(matches!(error, ObservationError::InvalidStore { reason }
+        if reason.contains("local_sky_dir_label")));
+    assert!(!output.exists());
+}
+
 /// An MSv4's pointing grid is the union of its antennas' sample times, NaN
 /// where an antenna has none. Each antenna's nearest sample either side of
 /// the requested times is its own, past however many of the others' times;
