@@ -464,6 +464,7 @@ fn msv4(
     let mut reads = Vec::new();
     let mut frames = Vec::new();
     let mut samples = 0_usize;
+    let mut repeated = 0;
     for (index, partition) in partitions.iter().enumerate() {
         let request = PointingRequest {
             partition: PartitionId(index as u32),
@@ -482,14 +483,26 @@ fn msv4(
         if series.antennas.is_empty() {
             continue;
         }
-        if !frames.contains(&series.frame) {
-            frames.push(series.frame);
+        if destination == Store::Msv4 {
+            // The writer keeps the first sample at each antenna and time.
+            // Count on each antenna's sorted series, after removing NaN gaps.
+            for own in series.antennas.values() {
+                repeated += own
+                    .times_s()
+                    .windows(2)
+                    .filter(|pair| pair[0].to_bits() == pair[1].to_bits())
+                    .count();
+            }
+        } else {
+            if !frames.contains(&series.frame) {
+                frames.push(series.frame);
+            }
+            samples += series
+                .antennas
+                .values()
+                .map(|own| own.times_s().len())
+                .sum::<usize>();
         }
-        samples += series
-            .antennas
-            .values()
-            .map(|own| own.times_s().len())
-            .sum::<usize>();
         reads.push(request);
     }
     if destination == Store::Msv4 {
@@ -497,7 +510,8 @@ fn msv4(
             reads,
             ..PointingPlan::default()
         };
-        return Ok((plan, Vec::new()));
+        let losses = repeated_loss(repeated).into_iter().collect();
+        return Ok((plan, losses));
     }
     // An MSv4 holds a frame per dataset, an MSv2 one for its `POINTING`.
     if frames.len() > 1 {
@@ -588,6 +602,15 @@ fn msv4_names(_frame: casa_core::measures::direction::DirectionRef) -> bool {
     true
 }
 
+/// An MSv4 destination holds one beam per antenna and time.
+fn repeated_loss(repeated: usize) -> Option<Loss> {
+    (repeated > 0).then(|| {
+        Loss::Table(format!(
+            "POINTING rows at the antenna and time of an earlier one ({repeated})"
+        ))
+    })
+}
+
 /// What the reads of an MSv2's `POINTING` do not carry into `destination`.
 fn losses(table: &Table, scan: &Scan, destination: Store) -> Vec<Loss> {
     let mut losses = lost_columns(table, destination);
@@ -596,11 +619,8 @@ fn losses(table: &Table, scan: &Scan, destination: Store) -> Vec<Loss> {
             "POINTING polynomial terms (each row's direction at its own time is kept)".to_string(),
         ));
     }
-    if destination == Store::Msv4 && scan.repeated > 0 {
-        losses.push(Loss::Table(format!(
-            "POINTING rows at the antenna and time of an earlier one ({})",
-            scan.repeated
-        )));
+    if destination == Store::Msv4 {
+        losses.extend(repeated_loss(scan.repeated));
     }
     if scan.outside > 0 {
         losses.push(Loss::Table(match destination {
