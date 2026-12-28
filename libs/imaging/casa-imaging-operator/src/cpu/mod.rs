@@ -1342,3 +1342,31 @@ fn narrow(value: Complex64) -> Complex32 {
 fn widen(value: Complex32) -> Complex64 {
     Complex64::new(f64::from(value.re), f64::from(value.im))
 }
+
+#[test]
+fn reversed_taps_reuse_initialized_spill_across_support_changes() {
+    let mut inline = [Complex32::default(); kernel::REV_TAP_INLINE];
+    let mut spill = Vec::new();
+    let max_taps = 33 * 33;
+    let mut initialized = 0;
+    let mut capacity = None;
+    for (pass, n) in [256, 289, max_taps, 257, 9, 289].into_iter().enumerate() {
+        let src: Vec<_> = (0..n)
+            .map(|i| Complex32::new(i as f32, -(pass as f32)))
+            .collect();
+        let reversed = kernel::reverse_taps(&src, max_taps, &mut inline, &mut spill);
+        assert_eq!(reversed.len(), n);
+        for (i, tap) in reversed.iter().enumerate() {
+            let expected = src[n - 1 - i];
+            assert_eq!(tap.re.to_bits(), expected.re.to_bits());
+            assert_eq!(tap.im.to_bits(), expected.im.to_bits());
+        }
+        if n > kernel::REV_TAP_INLINE {
+            initialized = initialized.max(n);
+            let reserved = spill.capacity();
+            assert!(reserved >= max_taps);
+            assert_eq!(*capacity.get_or_insert(reserved), reserved);
+        }
+        assert_eq!(spill.len(), initialized);
+    }
+}

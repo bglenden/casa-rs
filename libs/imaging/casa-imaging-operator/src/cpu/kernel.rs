@@ -179,19 +179,21 @@ pub(super) fn reverse_taps<'a>(
     inline: &'a mut [Complex32; REV_TAP_INLINE],
     spill: &'a mut Vec<Complex32>,
 ) -> &'a [Complex32] {
-    if src.len() <= REV_TAP_INLINE {
-        for (dst, &tap) in inline[..src.len()].iter_mut().zip(src.iter().rev()) {
-            *dst = tap;
+    let n = src.len();
+    let dst = if n <= REV_TAP_INLINE {
+        &mut inline[..n]
+    } else {
+        // Keep the initialized prefix so repeated spills use the same slice copy as inline taps.
+        if spill.len() < n {
+            spill.reserve_exact(max_taps.max(n) - spill.len());
+            spill.resize(n, Complex32::default());
         }
-        return &inline[..src.len()];
+        &mut spill[..n]
+    };
+    for (dst, &tap) in dst.iter_mut().zip(src.iter().rev()) {
+        *dst = tap;
     }
-    let cap = max_taps.max(src.len());
-    spill.clear();
-    if spill.capacity() < cap {
-        spill.reserve_exact(cap);
-    }
-    spill.extend(src.iter().rev().copied());
-    spill
+    dst
 }
 
 /// Spread pre-extracted dense `tile_taps` (`support = [sx, sy]`) into `grid`.
