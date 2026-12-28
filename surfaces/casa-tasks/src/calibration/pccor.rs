@@ -51,7 +51,7 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
                 .map(|window| {
                     let columns = window.time.len();
                     (
-                        window.window.to_string(),
+                        format!("spw_{}", window.window),
                         CasaValue::dict([
                             ("time", vector(window.time)),
                             ("scan", vector(window.scan)),
@@ -68,7 +68,7 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
                     )
                 })
                 .collect();
-            (antenna.name, CasaValue::dict(windows))
+            (format!("ant_{}", antenna.name), CasaValue::dict(windows))
         })
         .collect();
     TaskSuccess::new(
