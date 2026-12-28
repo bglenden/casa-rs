@@ -30,8 +30,9 @@ use crate::record_utils::{
     get_optional_vec_string, get_required_f64, get_required_vec_f64,
 };
 use crate::tabular::{
-    TabularEdit, edit_table, interpolate_samples as interpolate, inverse_sampled_axis,
-    sample_reference, scaled_world, validate_live_edit, validate_transform_samples,
+    TabularCoordinate, TabularEdit, edit_table, interpolate_samples as interpolate,
+    inverse_sampled_axis, sample_reference, scaled_world, validate_live_edit,
+    validate_transform_samples,
 };
 
 #[derive(Debug, Clone)]
@@ -610,23 +611,20 @@ impl SpectralCoordinate {
             let to = frequency_unit_scale(axis_unit.as_deref().unwrap_or("Hz"))
                 .ok_or_else(|| CoordinateError::InvalidRecord("invalid spectral unit".into()))?;
             let factor = from / to;
-            crval[0] *= factor;
-            cdelt[0] *= factor;
-            for value in &mut world_values {
-                *value *= factor;
+            if factor != 1.0 {
+                for value in &mut world_values {
+                    *value *= factor;
+                }
             }
-            if pixel_values.len() == 1 && world_values.len() == 1 {
+            // Validate the stored pixel grid before replacing it with channel numbers.
+            TabularCoordinate::validate_samples(&pixel_values, &world_values)?;
+            if pixel_values.len() == 1 {
                 crval[0] = world_values[0];
                 cdelt[0] = 0.0;
                 crpix[0] = 0.0;
                 pixel_values[0] = 0.0;
-            } else if pixel_values.len() >= 2 && world_values.len() == pixel_values.len() {
+            } else {
                 let last = pixel_values.len() - 1;
-                if pixel_values[last] == pixel_values[0] {
-                    return Err(CoordinateError::InvalidRecord(
-                        "tabular spectral pixel endpoints coincide".into(),
-                    ));
-                }
                 // Casacore rebuilds a spectral lookup with consecutive
                 // channel indices, then restores the table's reference pixel.
                 let original_reference_pixel = pixel_values[0];
@@ -1307,6 +1305,34 @@ mod tests {
         assert!((world[0] - 1.412e9).abs() < 1.0);
         let pixel = coord.to_pixel(&[1.412e9]).unwrap();
         assert!((pixel[0] - 2.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn restored_spectral_samples_follow_logical_order_and_need_distinct_endpoints() {
+        let restore = |mut worlds: ndarray::Array1<f64>| {
+            let mut record = SpectralCoordinate::from_channel_frequencies(
+                FrequencyRef::LSRK,
+                vec![1420e6, 1442e6, 1450e6],
+                1420e6,
+            )
+            .unwrap()
+            .to_record();
+            let Some(Value::Record(table)) = record.get_mut("tabular") else {
+                panic!("expected a spectral table");
+            };
+            worlds.invert_axis(ndarray::Axis(0));
+            table.upsert(
+                "worldvalues",
+                Value::Array(ArrayValue::Float64(worlds.into_dyn())),
+            );
+            SpectralCoordinate::from_record(&record)
+        };
+        let axis = restore(ndarray::array![1420e6, 1442e6, 1450e6]).unwrap();
+        assert_eq!(axis.world_frequency_hz(0.5).unwrap(), 1446e6);
+        assert!(matches!(
+            restore(ndarray::array![1450e6, 1442e6, 1450e6]),
+            Err(CoordinateError::InvalidRecord(_))
+        ));
     }
 
     #[test]
