@@ -165,6 +165,21 @@ pub fn subrecord<'a>(record: &'a RecordValue, field: &str) -> Option<&'a RecordV
     }
 }
 
+fn stored_beam_ref(
+    info: &RecordValue,
+    channels: usize,
+    channel: usize,
+    polarization: usize,
+) -> Option<&RecordValue> {
+    if let Some(grid) = subrecord(info, "perplanebeams") {
+        let index = polarization * channels + channel;
+        subrecord(grid, &format!("*{index}"))
+            .or_else(|| subrecord(grid, &format!("*{channel}_{polarization}")))
+    } else {
+        subrecord(info, "restoringbeam")
+    }
+}
+
 /// Looks up the stored casacore beam record for `(channel, polarization)` from `info` or `beams`.
 pub fn stored_beam_record(
     info: Option<&RecordValue>,
@@ -172,19 +187,9 @@ pub fn stored_beam_record(
     channel: usize,
     polarization: usize,
 ) -> RecordValue {
-    if let Some(info) = info {
-        if let Some(grid) = subrecord(info, "perplanebeams") {
-            let index = polarization * beams.n_channels() + channel;
-            if let Some(beam) = subrecord(grid, &format!("*{index}"))
-                .or_else(|| subrecord(grid, &format!("*{channel}_{polarization}")))
-            {
-                return beam.clone();
-            }
-        } else if let Some(beam) = subrecord(info, "restoringbeam") {
-            return beam.clone();
-        }
-    }
-    beams.beam(channel, polarization).to_record()
+    info.and_then(|info| stored_beam_ref(info, beams.n_channels(), channel, polarization))
+        .cloned()
+        .unwrap_or_else(|| beams.beam(channel, polarization).to_record())
 }
 
 /// Updates `output`'s `restoringbeam` / `perplanebeams` for the selected `(channels, polarizations)` subset.
@@ -597,10 +602,8 @@ pub fn beam_for_units(
     channel: i64,
     polarization: i64,
 ) -> ImageToolResult<Option<StoredGaussianBeam>> {
-    let beams = current
-        .beam_set()
-        .map_err(|err| ImageToolError::new(err.to_string()))?;
-    if beams.is_empty() {
+    let (channels, stokes) = current.beam_shape()?;
+    if channels == 0 {
         return Ok(None);
     }
     let index = |index: i64, length: usize| {
@@ -614,18 +617,45 @@ pub fn beam_for_units(
             ))
         }
     };
-    let record = stored_beam_record(
-        Some(current.record()),
-        &beams,
-        index(channel, beams.n_channels())?,
-        index(polarization, beams.n_stokes())?,
-    );
-    Ok(Some(StoredGaussianBeam::from_record(&record)?))
+    let record = stored_beam_ref(
+        current.record(),
+        channels,
+        index(channel, channels)?,
+        index(polarization, stokes)?,
+    )
+    .ok_or_else(|| ImageToolError::new("Missing restoring beam for selected plane"))?;
+    Ok(Some(StoredGaussianBeam::from_record(record)?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unit_lookup_revalidates_unselected_planes_after_recapture() {
+        let mut view = BeamView::default();
+        let mut info = RecordValue::default();
+        let mut grid =
+            ImageBeamSet::with_shape(2, 1, GaussianBeam::new(1e-4, 5e-5, 0.0)).to_record();
+        let Some(Value::Record(mut last)) = grid.remove("*1") else {
+            panic!("expected a second beam record");
+        };
+        last.upsert("major", Value::Record(quantity_record(1.0, "arcmin")));
+        grid.upsert("*1_0", Value::Record(last));
+        info.upsert("perplanebeams", Value::Record(grid.clone()));
+        view.capture(&info);
+        let selected = beam_for_units(&view, 1, -1).unwrap().unwrap();
+        assert_eq!(
+            selected.component(BeamComponent::Major).unit().name(),
+            "arcmin"
+        );
+
+        grid.remove("*1_0");
+        info.upsert("perplanebeams", Value::Record(grid));
+        view.capture(&info);
+        let error = beam_for_units(&view, 0, 0).unwrap_err();
+        assert!(error.message().contains("missing beam record '*1'"));
+    }
 
     #[test]
     fn quantity_and_matrix_units_are_scalar_strings() {

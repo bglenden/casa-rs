@@ -22,6 +22,28 @@ def test_detached_convertflux_is_empty():
     assert tools.image().convertflux() == {}
 
 
+def test_convertflux_tracks_replaced_beam_grid():
+    image = tools.image()
+    assert image.fromshape(shape=[3, 4, 2, 3])
+    try:
+        assert image.setbrightnessunit("Jy/beam")
+        assert image.setrestoringbeam("4arcsec", "2arcsec", "0deg", channel=0, polarization=0)
+        assert image.setrestoringbeam(
+            "0.15arcmin", "3000mas", "30deg", channel=2, polarization=1
+        )
+        # The Gaussian area factor cancels between source and selected beam.
+        source = ("3Jy", "8arcsec", "4arcsec")
+        compare(
+            image.convertflux(*source, channel=2, polarization=1),
+            {"unit": "Jy/beam", "value": 3 * 9 * 3 / 32},
+        )
+        assert image.setrestoringbeam(remove=True)
+        assert image.setrestoringbeam("5arcsec", "3arcsec", "0deg")
+        compare(image.convertflux(*source), {"unit": "Jy/beam", "value": 3 * 5 * 3 / 32})
+    finally:
+        image.done()
+
+
 @pytest.mark.parametrize(
     "brightness, value, topeak",
     [

@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use casa_core::RecordValue;
+use casa_core::quanta::registry::{UnitState, global_registry};
 use casa_images::{ImageBeamSet, ImageError, ImageInfo};
 
 use super::beams::{image_info, image_info_record};
@@ -18,6 +19,7 @@ const BEAM_INFO_FIELDS: [&str; 3] = ["restoringbeam", "perplanebeams", "imagetyp
 pub struct BeamView {
     record: RecordValue,
     invalid_info: Option<Arc<ImageError>>,
+    validated_shape: Option<(UnitState, (usize, usize))>,
     extrema: [usize; 2],
     /// Position angle accumulated across `rotatebeam` calls on a beamless image.
     pub empty_angle_degrees: f64,
@@ -64,6 +66,17 @@ impl BeamView {
             .map_err(Arc::new)
     }
 
+    /// Reuse the grid validation done for the extrema while the stored
+    /// angular units still have their original meanings.
+    pub(super) fn beam_shape(&self) -> Result<(usize, usize), Arc<ImageError>> {
+        if let Some((units, shape)) = self.validated_shape
+            && units == global_registry().unit_state()
+        {
+            return Ok(shape);
+        }
+        self.beam_set().map(|beams| beams.shape())
+    }
+
     /// Returns `[min_area_index, max_area_index]` in linear plane order.
     pub fn extrema(&self) -> [usize; 2] {
         self.extrema
@@ -72,6 +85,7 @@ impl BeamView {
     /// Updates cached beam fields and recomputes extrema indices from `info`.
     pub fn capture(&mut self, info: &RecordValue) {
         self.invalid_info = None;
+        self.validated_shape = None;
         for field in BEAM_INFO_FIELDS {
             if let Some(beam) = info.get(field) {
                 self.record.upsert(field, beam.clone());
@@ -80,9 +94,11 @@ impl BeamView {
             }
         }
         self.empty_angle_degrees = 0.0;
+        let units = global_registry().unit_state();
         let Ok(beams) = self.beam_set() else {
             return;
         };
+        self.validated_shape = Some((units, beams.shape()));
         let count = beams.nelements();
         if count == 0 {
             self.extrema = [0, 0];
