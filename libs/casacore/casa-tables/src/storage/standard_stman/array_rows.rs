@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Selected SSM array payloads and metadata share column and bucket registration.
 use casa_core::RecordValue;
+use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 
 use super::retained::{RetainedScalarLayout, SelectedScalarLayout};
 use super::*;
@@ -17,11 +18,8 @@ pub(super) trait ReadCell {
         position: (usize, usize),
     ) -> Result<Option<Self::Cell>, StorageError>;
     fn direct(
-        &mut self,
-        raw: &ColumnRawData,
         desc: &ColumnDescContents,
-        position: (usize, usize),
-        rows: usize,
+        value: ArrayValue,
     ) -> Result<Option<Self::Cell>, StorageError>;
 }
 
@@ -39,20 +37,10 @@ impl ReadCell for Values {
         read_ssm_indirect_cell(reader, offset, data_type, desc, row)
     }
     fn direct(
-        &mut self,
-        raw: &ColumnRawData,
-        desc: &ColumnDescContents,
-        (row, _slot): (usize, usize),
-        rows: usize,
+        _desc: &ColumnDescContents,
+        value: ArrayValue,
     ) -> Result<Option<Self::Cell>, StorageError> {
-        match extract_row_value(raw, desc, row, rows)? {
-            Value::Array(array) => Ok(Some(array)),
-            other => Err(StorageError::FormatMismatch(format!(
-                "SSM direct array column '{}' row {row} expected array value, found {:?}",
-                desc.col_name,
-                other.kind()
-            ))),
-        }
+        Ok(Some(value))
     }
 }
 
@@ -78,11 +66,8 @@ impl ReadCell for Shapes {
         }
     }
     fn direct(
-        &mut self,
-        _raw: &ColumnRawData,
         desc: &ColumnDescContents,
-        (_row, _slot): (usize, usize),
-        _rows: usize,
+        _value: ArrayValue,
     ) -> Result<Option<Self::Cell>, StorageError> {
         Ok(Some(desc.shape.iter().map(|&size| size as usize).collect()))
     }
@@ -106,11 +91,8 @@ impl ReadCell for Records {
     }
 
     fn direct(
-        &mut self,
-        _raw: &ColumnRawData,
         desc: &ColumnDescContents,
-        (_row, _slot): (usize, usize),
-        _rows: usize,
+        _value: ArrayValue,
     ) -> Result<Option<Self::Cell>, StorageError> {
         Err(StorageError::FormatMismatch(format!(
             "SSM record column '{}' requires indirect storage",
@@ -171,13 +153,10 @@ impl ReadCell for MatchingValues<'_> {
     }
 
     fn direct(
-        &mut self,
-        raw: &ColumnRawData,
-        desc: &ColumnDescContents,
-        position: (usize, usize),
-        rows: usize,
+        _desc: &ColumnDescContents,
+        value: ArrayValue,
     ) -> Result<Option<Self::Cell>, StorageError> {
-        Values.direct(raw, desc, position, rows)
+        Ok(Some(value))
     }
 }
 
@@ -478,30 +457,70 @@ pub(super) fn read<R: ReadCell>(
         };
         return indirect.read(file, &requests, cells).map(Some);
     }
+    // A packed Bool bucket can expand to eight times its size. Keep it
+    // packed until we can decode each requested row into its final array.
+    let bool_shape = (col_desc.data_type == CasacoreDataType::TpBool).then(|| {
+        col_desc
+            .shape
+            .iter()
+            .map(|&n| n as usize)
+            .collect::<Vec<_>>()
+    });
+    let mut packed = Vec::new();
     let mut values = vec![None; selected_rows.len()];
     let mut start = 0;
     while start < requests.len() {
         let first_row = requests[start].0;
-        let (_, _, bucket_last_row) = index.find_bucket(first_row as u64).ok_or_else(|| {
-            StorageError::FormatMismatch(format!("SSM index has no bucket for row {first_row}"))
-        })?;
+        let (bucket_nr, bucket_first_row, bucket_last_row) =
+            index.find_bucket(first_row as u64).ok_or_else(|| {
+                StorageError::FormatMismatch(format!("SSM index has no bucket for row {first_row}"))
+            })?;
         let end =
             start + requests[start..].partition_point(|(row, _)| *row as u64 <= bucket_last_row);
         let group = &requests[start..end];
         let nrrow = group[group.len() - 1].0 - first_row + 1;
-        let raw = read_column_from_buckets(
-            &mut file,
-            header,
-            index,
-            column_offset,
-            col_desc.data_type,
-            col_desc.max_length,
-            nrelem,
-            first_row,
-            nrrow,
-        )?;
-        for &(row, slot) in group {
-            values[slot] = cells.direct(&raw, col_desc, (row - first_row, slot), nrrow)?;
+        if let Some(shape) = &bool_shape {
+            let first = first_row - bucket_first_row as usize;
+            let bits = bucket_bool_bits(header, column_offset, first, nrrow, nrelem)?;
+            let byte = bits.start / 8;
+            packed.resize(bits.end.div_ceil(8) - byte, 0);
+            read_bucket_range(
+                &mut file,
+                header,
+                bucket_nr,
+                column_offset + byte,
+                &mut packed,
+            )?;
+            for &(row, slot) in group {
+                let offset = bits.start % 8 + (row - first_row) * nrelem;
+                let flags = read_bool_bits(&packed, offset, nrelem);
+                let array = ArrayD::from_shape_vec(IxDyn(shape).f(), flags)
+                    .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
+                values[slot] = R::direct(col_desc, ArrayValue::Bool(array))?;
+            }
+        } else {
+            let raw = read_column_from_buckets(
+                &mut file,
+                header,
+                index,
+                column_offset,
+                col_desc.data_type,
+                col_desc.max_length,
+                nrelem,
+                first_row,
+                nrrow,
+            )?;
+            for &(row, slot) in group {
+                let value = extract_row_value(&raw, col_desc, row - first_row, nrrow)?;
+                let Value::Array(array) = value else {
+                    return Err(StorageError::FormatMismatch(format!(
+                        "SSM direct array column '{}' row {row} expected array value, found {:?}",
+                        col_desc.col_name,
+                        value.kind()
+                    )));
+                };
+                values[slot] = R::direct(col_desc, array)?;
+            }
         }
         start = end;
     }

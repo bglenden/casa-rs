@@ -50,13 +50,7 @@ impl<T: CanonicalArrayElement> ReadCell for FixedCells<T> {
         self.order.push(slot);
         Ok(Some(()))
     }
-    fn direct(
-        &mut self,
-        _raw: &ColumnRawData,
-        _desc: &ColumnDescContents,
-        _position: (usize, usize),
-        _rows: usize,
-    ) -> Result<Option<()>, StorageError> {
+    fn direct(_desc: &ColumnDescContents, _value: ArrayValue) -> Result<Option<()>, StorageError> {
         Ok(None)
     }
 }
