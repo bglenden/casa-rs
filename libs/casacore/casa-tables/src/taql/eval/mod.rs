@@ -995,6 +995,7 @@ fn eval_predicate_order(op: BinaryOp, lhs: &ExprValue, rhs: &ExprValue) -> Resul
         lhs.partial_cmp(&rhs)
     } else {
         match (lhs, rhs) {
+            (ExprValue::Int(a), ExprValue::Int(b)) => Some(a.cmp(b)),
             (ExprValue::Float(a), ExprValue::Float(b)) => a.partial_cmp(b),
             (ExprValue::Int(a), ExprValue::Float(b)) => (*a as f64).partial_cmp(b),
             (ExprValue::Float(a), ExprValue::Int(b)) => a.partial_cmp(&(*b as f64)),
