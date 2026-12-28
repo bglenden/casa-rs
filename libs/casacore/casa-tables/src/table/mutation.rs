@@ -293,9 +293,10 @@ impl Table {
             })?;
             schema.rename_column(old, new)?;
 
-            // Installing the schema drops the column caches, which can hold
-            // edits. Load them into rows first so a read error also leaves
-            // the original schema in place.
+            // Release read-only caches before loading the rows. A modified
+            // handle keeps its caches so their edits reach the rows before
+            // schema installation, and survive a failed load for retry.
+            self.inner.try_clear_read_cells();
             self.inner.rows()?;
             self.inner.set_schema(Some(schema));
 
