@@ -139,6 +139,39 @@ fn get_cell_slice_with_stride() {
 }
 
 #[test]
+fn column_slice_with_max_stride_selects_the_first_element_in_each_range() {
+    use super::super::Slicer;
+    let table = Table::from_rows(vec![
+        row_with_fixed_arrays(0, &[0, 1, 2, 3], &[4]),
+        row_with_fixed_arrays(1, &[10, 11, 12, 13], &[14]),
+    ]);
+    let slicer = Slicer::new(vec![1], vec![4], vec![usize::MAX]).unwrap();
+    assert_eq!(
+        table
+            .get_column_slice("data", RowRange::new(0, 2), &slicer)
+            .unwrap(),
+        [
+            Value::Array(ArrayValue::from_i32_vec(vec![1])),
+            Value::Array(ArrayValue::from_i32_vec(vec![11])),
+        ]
+    );
+}
+
+#[test]
+fn put_cell_slice_with_stride_above_isize_max_updates_only_the_start() {
+    use super::super::Slicer;
+    let mut table = Table::from_rows(vec![row_with_fixed_arrays(0, &[0, 1, 2, 3], &[4])]);
+    let slicer = Slicer::new(vec![1], vec![4], vec![isize::MAX as usize + 1]).unwrap();
+    table
+        .put_cell_slice("data", 0, &slicer, &ArrayValue::from_i32_vec(vec![9]))
+        .unwrap();
+    assert_eq!(
+        table_array(&table, 0, "data").unwrap(),
+        &ArrayValue::from_i32_vec(vec![0, 9, 2, 3])
+    );
+}
+
+#[test]
 fn get_cell_slice_scalar_cell_fails() {
     use super::super::Slicer;
 

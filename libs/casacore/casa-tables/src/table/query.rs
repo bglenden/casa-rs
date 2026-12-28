@@ -203,7 +203,7 @@ impl Table {
         slicer: &Slicer,
     ) -> Result<Value, TableError> {
         let array = self.array_cell_to_slice(column, row)?;
-        validate_slicer_bounds(slicer, array.shape(), row, column)?;
+        validate_slicer_bounds(slicer, array.shape())?;
         Ok(Value::Array(slice_array_value(array, slicer)))
     }
 
@@ -247,7 +247,7 @@ impl Table {
         data: &ArrayValue,
     ) -> Result<(), TableError> {
         let mut array = self.array_cell_to_slice(column, row)?.clone();
-        validate_slicer_bounds(slicer, array.shape(), row, column)?;
+        validate_slicer_bounds(slicer, array.shape())?;
         put_slice_array_value(&mut array, slicer, data);
         // As a cell write does: the new cell replaces the old one without
         // loading the table's other rows.
@@ -674,12 +674,7 @@ fn compare_cells(
 
 // ── Slicer helpers ────────────────────────────────────────────────────
 
-fn validate_slicer_bounds(
-    slicer: &Slicer,
-    shape: &[usize],
-    row: usize,
-    column: &str,
-) -> Result<(), TableError> {
+fn validate_slicer_bounds(slicer: &Slicer, shape: &[usize]) -> Result<(), TableError> {
     if slicer.ndim() != shape.len() {
         return Err(TableError::SlicerDimensionMismatch {
             start_ndim: slicer.ndim(),
@@ -687,54 +682,36 @@ fn validate_slicer_bounds(
             stride_ndim: slicer.ndim(),
         });
     }
-    for (axis, ((&s, &e), &ext)) in slicer
-        .start()
-        .iter()
-        .zip(slicer.end().iter())
-        .zip(shape.iter())
-        .enumerate()
-    {
-        if e > ext {
+    for (axis, (&end, &extent)) in slicer.end().iter().zip(shape).enumerate() {
+        if end > extent {
             return Err(TableError::SlicerOutOfBounds {
                 axis,
-                index: e,
-                extent: ext,
+                index: end,
+                extent,
             });
         }
-        let _ = (s, row, column); // suppress unused warnings
     }
     Ok(())
 }
 
-/// Build ndarray `SliceInfoElem` vector from a `Slicer`.
-fn slicer_to_slice_elems(slicer: &Slicer) -> Vec<ndarray::SliceInfoElem> {
-    slicer
-        .start()
-        .iter()
-        .zip(slicer.end().iter())
-        .zip(slicer.stride().iter())
-        .map(|((&s, &e), &st)| ndarray::SliceInfoElem::Slice {
-            start: s as isize,
-            end: Some(e as isize),
-            step: st as isize,
-        })
-        .collect()
+fn axis_slice(slicer: &Slicer, axis: usize) -> ndarray::Slice {
+    // The bounds fit the validated ndarray axis. A positive stride larger
+    // than isize::MAX can only select the start of a nonempty range, and
+    // casting it directly would reverse the slice.
+    ndarray::Slice::new(
+        slicer.start()[axis] as isize,
+        Some(slicer.end()[axis] as isize),
+        isize::try_from(slicer.stride()[axis]).unwrap_or(isize::MAX),
+    )
 }
 
 /// Extract a sub-array from `av` using `slicer`.
 fn slice_array_value(av: &ArrayValue, slicer: &Slicer) -> ArrayValue {
-    use ndarray::SliceInfoElem;
-    let elems = slicer_to_slice_elems(slicer);
-    let si: Vec<SliceInfoElem> = elems;
-
     macro_rules! do_slice {
-        ($arr:expr) => {{
-            let view = $arr.slice_each_axis(|ax| match si[ax.axis.index()] {
-                SliceInfoElem::Slice { start, end, step } => ndarray::Slice { start, end, step },
-                _ => unreachable!(),
-            });
-            view.to_owned()
-        }};
+        ($arr:expr) => {
+            $arr.slice_each_axis(|ax| axis_slice(slicer, ax.axis.index()))
+                .to_owned()
+        };
     }
 
     match av {
@@ -755,18 +732,11 @@ fn slice_array_value(av: &ArrayValue, slicer: &Slicer) -> ArrayValue {
 
 /// Write `data` into a sub-region of `target` specified by `slicer`.
 fn put_slice_array_value(target: &mut ArrayValue, slicer: &Slicer, data: &ArrayValue) {
-    use ndarray::SliceInfoElem;
-    let elems = slicer_to_slice_elems(slicer);
-    let si: Vec<SliceInfoElem> = elems;
-
     macro_rules! do_put {
-        ($dst:expr, $src:expr) => {{
-            let mut view = $dst.slice_each_axis_mut(|ax| match si[ax.axis.index()] {
-                SliceInfoElem::Slice { start, end, step } => ndarray::Slice { start, end, step },
-                _ => unreachable!(),
-            });
-            view.assign($src);
-        }};
+        ($dst:expr, $src:expr) => {
+            $dst.slice_each_axis_mut(|ax| axis_slice(slicer, ax.axis.index()))
+                .assign($src)
+        };
     }
 
     match (target, data) {
