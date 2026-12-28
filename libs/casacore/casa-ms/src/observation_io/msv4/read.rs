@@ -63,6 +63,8 @@ pub(super) struct Dataset {
     pub(super) times: Vec<f64>,
     /// `time.integration_time`, when stated.
     pub(super) interval_s: Option<f64>,
+    /// Stored component indices for U, V and W, shared by all data groups.
+    pub(super) uvw_axes: [usize; 3],
     /// `TIME_CENTROID`, when present.
     pub(super) centroid: Option<Array<ReadStore>>,
     /// Whether `TIME_CENTROID_EXTRA_PRECISION` is present: the profile
@@ -214,6 +216,7 @@ impl Msv4Observation {
             });
         }
         let baselines = baselines(store, path, antennas)?;
+        let uvw_axes = triple_axes(store, path, "uvw_label", ["u", "v", "w"])?;
         let observation = self.observation_info(store, path, attributes, profile)?;
         let (times, time_attributes) = numbers::<f64>(store, &format!("{path}/time"))?;
         let (time_scale, time_origin) = time_reference(&time_attributes, "time")?;
@@ -345,6 +348,7 @@ impl Msv4Observation {
             channel_width_hz,
             times,
             interval_s,
+            uvw_axes,
             centroid,
             centroid_extra_precision,
             exposure,
@@ -1076,14 +1080,19 @@ fn merge_orders<T, K: Eq + std::hash::Hash>(lists: Vec<Vec<T>>, key: impl Fn(&T)
     merged
 }
 
-/// Component indices in an antenna position. Without the optional
-/// coordinate the schema order is x, y, z.
-fn cartesian_axes(store: &Arc<ReadStore>, path: &str) -> Result<[usize; 3], ObservationError> {
-    let path = format!("{path}/cartesian_pos_label");
+/// Indices of the named components of a stored triple. Without an
+/// explicit coordinate, use the schema order.
+fn triple_axes(
+    store: &Arc<ReadStore>,
+    path: &str,
+    coordinate: &str,
+    [first, second, third]: [&str; 3],
+) -> Result<[usize; 3], ObservationError> {
+    let path = format!("{path}/{coordinate}");
     let Some(axis) = optional_array(store, &path)? else {
         return Ok([0, 1, 2]);
     };
-    require_layout(&axis, &path, "fixed_length_utf32", &["cartesian_pos_label"])?;
+    require_layout(&axis, &path, "fixed_length_utf32", &[coordinate])?;
     if axis.shape() != [3] {
         return Err(invalid(format!("{path} must have three labels")));
     }
@@ -1094,7 +1103,7 @@ fn cartesian_axes(store: &Arc<ReadStore>, path: &str) -> Result<[usize; 3], Obse
             .position(|label| label == name)
             .ok_or_else(|| invalid(format!("{path} has no {name} component")))
     };
-    Ok([index("x")?, index("y")?, index("z")?])
+    Ok([index(first)?, index(second)?, index(third)?])
 }
 
 /// The antennas of the `antenna_xds` at `path`, with their receptors.
@@ -1133,7 +1142,7 @@ fn read_antennas(
             what: "MSv4 antenna positions in other than ITRS",
         });
     }
-    let [x, y, z] = cartesian_axes(store, path)?;
+    let [x, y, z] = triple_axes(store, path, "cartesian_pos_label", ["x", "y", "z"])?;
     let positions: Vec<f64> = position
         .retrieve_array_subset_opt(&position.subset_all(), &super::codec_options())
         .map_err(storage)?;
