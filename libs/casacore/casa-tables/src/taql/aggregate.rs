@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Accumulator types for TaQL aggregate functions.
 //!
-//! Provides [`Accumulator`] for all 20 aggregate function variants.
-//!
 //! # C++ reference
 //!
-//! `TableExprGroupFunc*.cc`.
+//! `ExprGroupAggrFunc.cc`.
 
 use super::ast::AggregateFunc;
 use super::eval::{ArrayValue, ExprValue};
@@ -19,7 +17,8 @@ pub struct Accumulator {
     func: AggregateFunc,
     count: i64,
     sum: f64,
-    sum_sq: f64,
+    mean: f64,
+    m2: f64,
     min: Option<ExprValue>,
     max: Option<ExprValue>,
     first: Option<ExprValue>,
@@ -49,7 +48,8 @@ impl Accumulator {
             func,
             count: 0,
             sum: 0.0,
-            sum_sq: 0.0,
+            mean: 0.0,
+            m2: 0.0,
             min: None,
             max: None,
             first: None,
@@ -146,19 +146,21 @@ impl Accumulator {
                     }
                 }
             }
-            AggregateFunc::SumSqr => {
+            AggregateFunc::SumSqr | AggregateFunc::Rms => {
                 if let Ok(f) = val.to_float() {
-                    self.sum_sq += f * f;
+                    self.sum += f * f;
                 }
             }
             AggregateFunc::Variance
             | AggregateFunc::SampleVariance
             | AggregateFunc::StdDev
-            | AggregateFunc::SampleStdDev
-            | AggregateFunc::Rms => {
+            | AggregateFunc::SampleStdDev => {
                 if let Ok(f) = val.to_float() {
-                    self.sum += f;
-                    self.sum_sq += f * f;
+                    // Match TableExprGroupVarianceDouble. Subtracting raw second
+                    // moments loses the dispersion of closely spaced MS epochs.
+                    let delta = f - self.mean;
+                    self.mean += delta / self.count as f64;
+                    self.m2 += delta * (f - self.mean);
                 }
             }
             AggregateFunc::Any => {
@@ -228,46 +230,39 @@ impl Accumulator {
                     ExprValue::Float(self.product)
                 }
             }
-            AggregateFunc::SumSqr => ExprValue::Float(self.sum_sq),
-            AggregateFunc::Variance => {
+            AggregateFunc::SumSqr => ExprValue::Float(self.sum),
+            AggregateFunc::Variance
+            | AggregateFunc::SampleVariance
+            | AggregateFunc::StdDev
+            | AggregateFunc::SampleStdDev => {
                 if n == 0 {
-                    ExprValue::Null
-                } else {
-                    let mean = self.sum / n as f64;
-                    ExprValue::Float(self.sum_sq / n as f64 - mean * mean)
+                    return ExprValue::Null;
                 }
-            }
-            AggregateFunc::SampleVariance => {
-                if n < 2 {
-                    ExprValue::Null
+                let sample = matches!(
+                    self.func,
+                    AggregateFunc::SampleVariance | AggregateFunc::SampleStdDev
+                );
+                let divisor = n - i64::from(sample);
+                // casacore returns a numeric zero for a singleton sample.
+                let variance = if divisor == 0 {
+                    0.0
                 } else {
-                    let mean = self.sum / n as f64;
-                    let var = (self.sum_sq - n as f64 * mean * mean) / (n - 1) as f64;
-                    ExprValue::Float(var)
-                }
-            }
-            AggregateFunc::StdDev => {
-                if n == 0 {
-                    ExprValue::Null
+                    self.m2 / divisor as f64
+                };
+                if matches!(
+                    self.func,
+                    AggregateFunc::StdDev | AggregateFunc::SampleStdDev
+                ) {
+                    ExprValue::Float(variance.sqrt())
                 } else {
-                    let mean = self.sum / n as f64;
-                    ExprValue::Float((self.sum_sq / n as f64 - mean * mean).sqrt())
-                }
-            }
-            AggregateFunc::SampleStdDev => {
-                if n < 2 {
-                    ExprValue::Null
-                } else {
-                    let mean = self.sum / n as f64;
-                    let var = (self.sum_sq - n as f64 * mean * mean) / (n - 1) as f64;
-                    ExprValue::Float(var.sqrt())
+                    ExprValue::Float(variance)
                 }
             }
             AggregateFunc::Rms => {
                 if n == 0 {
                     ExprValue::Null
                 } else {
-                    ExprValue::Float((self.sum_sq / n as f64).sqrt())
+                    ExprValue::Float((self.sum / n as f64).sqrt())
                 }
             }
             AggregateFunc::Any => ExprValue::Bool(self.bool_or),
