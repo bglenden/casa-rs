@@ -244,13 +244,14 @@ fn smooth_group(
             &by_time[first..end]
         })
         .collect::<Vec<_>>();
+    let reduction = group_reduction(rows, &by_time, half_width, smoother);
     if let Some(fringe) = fringe {
         fringe::apply(
             &mut parameters,
             &mut flags,
             rows,
             &windows,
-            smoother,
+            &reduction,
             fringe.frequency,
             fringe.ratesmooth,
         )?;
@@ -260,9 +261,9 @@ fn smooth_group(
                 let cell = [parameter, channel];
                 let valid = flags.iter().map(|row| !row[cell]).collect::<Vec<_>>();
                 if column == "CPARAM" {
-                    smooth_complex(&mut parameters, cell, &valid, &windows, smoother)?;
+                    smooth_complex(&mut parameters, cell, &valid, &windows, &reduction)?;
                 } else {
-                    smooth_real(&mut parameters, cell, &valid, &windows, smoother)?;
+                    smooth_real(&mut parameters, cell, &valid, &windows, &reduction)?;
                 }
                 for (row, window) in flags.iter_mut().zip(&windows) {
                     row[cell] = !window.iter().any(|&sample| valid[sample]);
@@ -292,7 +293,7 @@ fn smooth_complex(
     cell: [usize; 2],
     valid: &[bool],
     windows: &[&[usize]],
-    smoother: Smoother,
+    reduction: &Reduction<'_>,
 ) -> Result<(), String> {
     let mut amplitudes = Vec::with_capacity(parameters.len());
     let mut phases = Vec::with_capacity(parameters.len());
@@ -314,8 +315,8 @@ fn smooth_complex(
         }
         phases.push(phase);
     }
-    let smoothed_amplitudes = smooth_series(&amplitudes, valid, windows, smoother);
-    let smoothed_phases = smooth_series(&phases, valid, windows, smoother);
+    let smoothed_amplitudes = smooth_series(&amplitudes, valid, windows, reduction);
+    let smoothed_phases = smooth_series(&phases, valid, windows, reduction);
     for (row, (amplitude, phase)) in parameters
         .iter_mut()
         .zip(smoothed_amplitudes.into_iter().zip(smoothed_phases))
@@ -333,7 +334,7 @@ fn smooth_real(
     cell: [usize; 2],
     valid: &[bool],
     windows: &[&[usize]],
-    smoother: Smoother,
+    reduction: &Reduction<'_>,
 ) -> Result<(), String> {
     let values = parameters
         .iter()
@@ -344,7 +345,7 @@ fn smooth_real(
         .collect::<Result<Vec<_>, _>>()?;
     for (row, value) in parameters
         .iter_mut()
-        .zip(smooth_series(&values, valid, windows, smoother))
+        .zip(smooth_series(&values, valid, windows, reduction))
     {
         let ArrayValue::Float32(solution) = row else {
             unreachable!()
@@ -354,12 +355,67 @@ fn smooth_real(
     Ok(())
 }
 
+enum Reduction<'a> {
+    Gather(Smoother),
+    StoredMean(Vec<&'a [usize]>),
+}
+
+fn group_reduction<'a>(
+    rows: &[(usize, f64)],
+    by_time: &'a [usize],
+    half_width: f64,
+    smoother: Smoother,
+) -> Reduction<'a> {
+    if matches!(smoother, Smoother::Mean)
+        && !by_time.is_sorted()
+        && rows.iter().all(|row| row.1.is_finite())
+    {
+        // CASA sums in table order. Index each sample's output centers once
+        // instead of sorting every time window for each parameter and channel.
+        let centers = rows
+            .iter()
+            .map(|&(_, sample)| {
+                // Keep the rounded bounds on the center: t-h < sample <= t+h.
+                let first = by_time.partition_point(|&i| rows[i].1 + half_width < sample);
+                let end = by_time.partition_point(|&i| rows[i].1 - half_width < sample);
+                &by_time[first..end]
+            })
+            .collect();
+        Reduction::StoredMean(centers)
+    } else {
+        Reduction::Gather(smoother)
+    }
+}
+
 fn smooth_series(
     values: &[f32],
     valid: &[bool],
     windows: &[&[usize]],
-    smoother: Smoother,
+    reduction: &Reduction<'_>,
 ) -> Vec<f32> {
+    let smoother = match reduction {
+        Reduction::Gather(smoother) => smoother,
+        Reduction::StoredMean(centers) => {
+            let mut sums = vec![0.0; values.len()];
+            let mut counts = vec![0usize; values.len()];
+            for ((&value, &usable), outputs) in values.iter().zip(valid).zip(centers) {
+                if usable {
+                    for &row in *outputs {
+                        sums[row] += value;
+                        counts[row] += 1;
+                    }
+                }
+            }
+            for ((sum, count), &original) in sums.iter_mut().zip(counts).zip(values) {
+                *sum = if count == 0 {
+                    original
+                } else {
+                    *sum / count as f32
+                };
+            }
+            return sums;
+        }
+    };
     let mut samples = Vec::new();
     windows
         .iter()
@@ -385,7 +441,26 @@ fn smooth_series(
 
 #[cfg(test)]
 mod tests {
-    use super::{Smoother, smooth_series};
+    use super::{Reduction, Smoother, group_reduction, smooth_series};
+
+    #[test]
+    fn unordered_mean_keeps_rounded_center_bounds() {
+        // At half an epoch spacing, both bounds round to the even neighbor.
+        // Only the two coincident odd centers have a nonempty window.
+        let epoch = 4_500_000_000.0_f64;
+        let step = epoch.next_up() - epoch;
+        let rows = [2., 0., 1., 1.].map(|n| (0, epoch + n * step));
+        let by_time = [1, 2, 3, 0];
+        let reduction = group_reduction(&rows, &by_time, step / 2., Smoother::Mean);
+        let samples = &by_time[1..];
+        let windows = [&[][..], &[], samples, samples];
+        let values = [6., 8., 4., 20.];
+        let valid = [true, true, true, false];
+        assert_eq!(
+            smooth_series(&values, &valid, &windows, &reduction),
+            [6., 8., 5., 5.]
+        );
+    }
 
     #[test]
     fn masked_median_uses_the_full_group_size_for_the_even_rule() {
@@ -395,8 +470,14 @@ mod tests {
         let samples = [0, 1, 2];
         let windows = [&samples[..], &samples[..2], &samples[1..2], &[]];
         let mut valid = vec![true; 101];
-        let smooth =
-            |n, flags: &[bool], mode| smooth_series(&values[..n], &flags[..n], &windows, mode);
+        let smooth = |n, flags: &[bool], mode| {
+            smooth_series(
+                &values[..n],
+                &flags[..n],
+                &windows,
+                &Reduction::Gather(mode),
+            )
+        };
         assert_eq!(smooth(100, &valid, Smoother::Median), [2., 1.5, 2., 4.]);
         assert_eq!(smooth(101, &valid, Smoother::Median), [2., 1., 2., 4.]);
         valid[1] = false;

@@ -4,14 +4,14 @@
 use casa_core::ArrayValue;
 use ndarray::ArrayD;
 
-use super::{Smoother, smooth_series};
+use super::{Reduction, smooth_series};
 
 pub(super) fn apply(
     parameters: &mut [ArrayValue],
     flags: &mut [ArrayD<bool>],
     rows: &[(usize, f64)],
     windows: &[&[usize]],
-    smoother: Smoother,
+    reduction: &Reduction<'_>,
     reference_frequency: f64,
     ratesmooth: bool,
 ) -> Result<(), String> {
@@ -40,7 +40,7 @@ pub(super) fn apply(
             .iter()
             .map(|row| !row[[rate_index, 0]])
             .collect::<Vec<_>>();
-        let initial_rates = smooth_series(&rates, &valid_rates, windows, smoother);
+        let initial_rates = smooth_series(&rates, &valid_rates, windows, reduction);
         for (row, rate) in data.iter_mut().zip(initial_rates) {
             row[[rate_index, 0]] = rate;
         }
@@ -72,7 +72,7 @@ pub(super) fn apply(
             .iter()
             .map(|row| !row[[phase_index, 0]])
             .collect::<Vec<_>>();
-        let smoothed = smooth_series(&unwrapped, &valid_phase, windows, smoother);
+        let smoothed = smooth_series(&unwrapped, &valid_phase, windows, reduction);
         for (i, (row, selected)) in data.iter_mut().zip(windows).enumerate() {
             if selected.iter().any(|&index| valid_phase[index]) {
                 row[[phase_index, 0]] = wrap_phase(smoothed[i]);
@@ -86,7 +86,7 @@ pub(super) fn apply(
         let cell = [parameter, 0];
         let valid = flags.iter().map(|row| !row[cell]).collect::<Vec<_>>();
         let values = data.iter().map(|row| row[cell]).collect::<Vec<_>>();
-        let smoothed = smooth_series(&values, &valid, windows, smoother);
+        let smoothed = smooth_series(&values, &valid, windows, reduction);
         for (((row, flag), window), value) in data
             .iter_mut()
             .zip(flags.iter_mut())
