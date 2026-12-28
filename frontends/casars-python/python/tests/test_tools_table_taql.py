@@ -202,6 +202,68 @@ def test_query_filtering_sorting_and_projections(tmp_path: Path) -> None:
         tb_ro.close()
 
 
+@pytest.mark.parametrize(
+    ("projection", "predicate", "column", "values"),
+    [
+        ("df", "si < 0", "df", []),
+        ("df AS FLUX", "si < 0", "FLUX", []),
+        ("df AS FLUX", "si < 2", "FLUX", [1.5]),
+    ],
+)
+def test_taql_scalar_projection_type(
+    tmp_path: Path, projection: str, predicate: str, column: str, values: list[float]
+) -> None:
+    path = tmp_path / "main.tab"
+    tb = _create_taql_table(path)
+    try:
+        result = tb.taql(f'SELECT {projection} FROM "{path}" WHERE {predicate}')
+        try:
+            assert result.nrows() == len(values)
+            assert result.colnames() == [column]
+            assert result.coldatatype(column) == "double"
+            assert result.getcoldesc(column)["valueType"] == "double"
+            assert result.isscalarcol(column)
+            np.testing.assert_array_equal(
+                result.getcol(column), np.asarray(values, dtype=np.float64), strict=True
+            )
+        finally:
+            result.close()
+    finally:
+        tb.close()
+
+
+@pytest.mark.parametrize("nrows", [0, 2])
+def test_taql_renamed_scalar_descriptors(tmp_path: Path, nrows: int) -> None:
+    path = tmp_path / "source.tab"
+    tb = tools.table()
+    assert tb.create(
+        str(path),
+        {
+            "si": {"valueType": "int", "comment": "source identifier"},
+            "df": {"valueType": "double"},
+        },
+        nrow=nrows,
+    )
+    try:
+        if nrows:
+            assert tb.putcol("si", [2, 1])
+            assert tb.putcol("df", [2.5, 1.5])
+        assert tb.putcolkeyword("si", "ORIGIN", "catalog")
+        assert tb.flush()
+        out = tb.taql(f'SELECT df AS FLUX, si AS ID FROM "{path}"')
+        try:
+            assert out.nrows() == nrows
+            assert out.colnames() == ["FLUX", "ID"]
+            assert out.coldatatype("ID") == "int"
+            assert out.getcoldesc("ID")["comment"] == "source identifier"
+            assert out.getcolkeywords("ID")["ORIGIN"] == "catalog"
+            assert out.getcol("ID").tolist() == [2, 1][:nrows]
+        finally:
+            out.close()
+    finally:
+        tb.close()
+
+
 def test_taql_select_count_and_mutations(tmp_path: Path) -> None:
     p = tmp_path / "main.tab"
     tb = _create_taql_table(p)

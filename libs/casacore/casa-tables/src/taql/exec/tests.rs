@@ -484,6 +484,47 @@ fn alias_propagation() {
 }
 
 #[test]
+fn scalar_rename_preserves_the_input_primitive_only_for_direct_lists() {
+    let mut table = test_table();
+    for (columns, expected) in [
+        ("id AS source_id, flux", PrimitiveType::Int32),
+        ("id AS source_id, id AS copy_id", PrimitiveType::Int64),
+        (
+            "id AS source_id, abs(flux) AS magnitude",
+            PrimitiveType::Int64,
+        ),
+    ] {
+        let stmt = crate::taql::parse(&format!("SELECT {columns} WHERE id = 4")).unwrap();
+        let TaqlResult::Materialized { table: output } =
+            execute_for_tool(&stmt, &mut table).unwrap().result
+        else {
+            panic!("expected materialized projection");
+        };
+        let column = output.schema().unwrap().column("source_id").unwrap();
+        assert_eq!(column.data_type(), Some(expected), "{columns}");
+    }
+}
+
+#[test]
+fn scalar_rename_checks_names_in_projection_order() {
+    let table = test_table();
+    let ok = table
+        .query_result("SELECT id AS number_id, flux AS id WHERE id = 4")
+        .unwrap();
+    assert_eq!(
+        ok.row(0).unwrap().get("number_id"),
+        Some(&Value::Scalar(ScalarValue::Int32(4)))
+    );
+    for columns in ["id AS other_id, flux AS other_id", "id AS flux, flux AS id"] {
+        let stmt = crate::taql::parse(&format!("SELECT {columns}")).unwrap();
+        assert!(matches!(
+            execute_readonly_for_tool(&stmt, &table),
+            Err(TaqlError::Table(message)) if message.contains("already exists")
+        ));
+    }
+}
+
+#[test]
 fn alias_mixed_with_bare_columns() {
     let mut table = test_table();
     let stmt = crate::taql::parse("SELECT id, flux AS brightness").unwrap();
