@@ -208,3 +208,25 @@ def test_restore_checks_spectral_samples_before_renumbering_channels(casa, field
         with pytest.raises(RuntimeError, match="monotonically"):
             cs.fromrecord(record)
         _assert_value(cs.toworld([2.0]), before)
+
+
+def test_failed_spectral_replacement_keeps_the_native_image_readable(casa, tmp_path):
+    cs = casa.coordsys().newcoordsys(spectral=True)
+    assert cs.setspectral(frequencies=samples([1450, 1443, 1442, 1420], "MHz"))
+    path = str(tmp_path / "spectrum.im")
+    image = tools.image()
+    assert image.fromshape(path, [4], cs.torecord())
+    try:
+        invalid = cs.torecord()
+        invalid["spectral0"]["tabular"]["worldvalues"][2] = 1444e6
+        with pytest.raises(RuntimeError, match="monotonically"):
+            image.setcoordsys(invalid)
+        np.testing.assert_allclose(image.coordsys().toworld([2.0])["numeric"], [1442e6])
+    finally:
+        image.done()
+    reopened = casa.image()
+    assert reopened.open(path)
+    try:
+        np.testing.assert_allclose(reopened.coordsys().toworld([2.0])["numeric"], [1442e6])
+    finally:
+        reopened.done()
