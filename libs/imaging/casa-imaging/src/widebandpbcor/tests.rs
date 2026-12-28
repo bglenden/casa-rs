@@ -207,6 +207,15 @@ fn calcalpha_refuses_to_replace_a_live_mask_and_can_retry_after_close() {
         &[vec![0.25; 4], vec![-0.1; 4]],
         &[vec![0.01; 4], vec![0.02; 4]],
     );
+    // Even without a default, TT0 owns mask0 and mask2. The generated
+    // validity fills the gap and publication must protect inactive masks.
+    let mut tt0 = PagedImage::<f32>::open(prefix.with_extension("image.tt0")).unwrap();
+    let saved = ArrayD::from_shape_fn(IxDyn(&[2, 2, 1, 1]), |i| i[0] < i[1]);
+    tt0.put_mask_slice("mask0", &saved, &[0; 4]).unwrap();
+    tt0.put_mask_slice("mask2", &saved.mapv(|v| !v), &[0; 4])
+        .unwrap();
+    tt0.save().unwrap();
+    drop(tt0);
     let mut request = WidebandPbcorRequest::from_parameters(&params_with(json!({
         "vis": dir.path(), "imagename": prefix, "action": "calcalpha",
         "nterms": 2, "threshold": "0Jy",
@@ -215,6 +224,11 @@ fn calcalpha_refuses_to_replace_a_live_mask_and_can_retry_after_close() {
     let ctx = context(SINGLE_WORKER);
     let out = wideband_pbcor(&request, &ctx).unwrap();
     let target = out.alpha_error_image.unwrap();
+    let error = PagedImage::<f32>::open(&target).unwrap();
+    assert_eq!(error.mask_names(), ["mask0", "mask2", "mask1"]);
+    assert_eq!(error.default_mask_name().as_deref(), Some("mask1"));
+    assert_eq!(error.get_named_mask("mask0").unwrap(), saved);
+    drop(error);
     let held = Table::open_with_lock(
         TableOptions::new(target.join("mask0")),
         LockOptions::new(LockMode::AutoLocking),
@@ -357,6 +371,14 @@ fn synthetic_mtmfs_and_calcalpha_verify_polynomial_division_and_alpha_beta() {
         &[res0.clone(), res1.clone(), res2],
     );
 
+    // The parent excludes the centre. Generated validity is independent.
+    let saved = ArrayD::from_shape_fn(IxDyn(&[nx, ny, 1, 1]), |i| i[0] < i[1]);
+    let mut tt0 = PagedImage::<f32>::open(prefix.with_extension("image.tt0")).unwrap();
+    tt0.put_mask_slice("science", &saved, &[0; 4]).unwrap();
+    tt0.set_default_mask("science").unwrap();
+    tt0.save().unwrap();
+    drop(tt0);
+
     let req3 = WidebandPbcorRequest::from_parameters(&params_with(json!({
         "vis": ms_path.display().to_string(),
         "imagename": prefix.display().to_string(),
@@ -408,9 +430,20 @@ fn synthetic_mtmfs_and_calcalpha_verify_polynomial_division_and_alpha_beta() {
         (pb0[off] * c2[off] + pb1[off] * c1[off] + pb2[off] * c0[off] - img2[off]).abs() < 1e-5
     );
 
-    // Check units on alpha image are empty string.
+    // TT1 uses TT0's catalogue. The corrected alpha also inherits the PB.
+    let corrected = PagedImage::<f32>::open(&out3.pbcor_images[1]).unwrap();
+    assert_eq!(corrected.mask_names(), ["science", "mask0"]);
+    assert_eq!(corrected.default_mask_name().as_deref(), Some("mask0"));
+    assert_eq!(corrected.get_named_mask("science").unwrap(), saved);
+    let beam = corrected.get_named_mask("mask0").unwrap();
+    drop(corrected);
+
     let alpha_img = PagedImage::<f32>::open(out3.alpha_image.as_ref().unwrap()).unwrap();
     assert_eq!(alpha_img.units(), "");
+    assert_eq!(alpha_img.mask_names(), ["science", "mask0", "mask1"]);
+    assert_eq!(alpha_img.default_mask_name().as_deref(), Some("mask1"));
+    assert_eq!(alpha_img.get_named_mask("science").unwrap(), saved);
+    assert_eq!(alpha_img.get_named_mask("mask0").unwrap(), beam);
     drop(alpha_img);
 
     // Action = calcalpha with tighter threshold reduces masked true count.
@@ -441,6 +474,10 @@ fn synthetic_mtmfs_and_calcalpha_verify_polynomial_division_and_alpha_beta() {
     })))
     .unwrap();
     let out_ca_pbcor = wideband_pbcor(&req_ca_pbcor, &ctx).unwrap();
+    let beta = PagedImage::<f32>::open(out_ca_pbcor.beta_image.as_ref().unwrap()).unwrap();
+    assert_eq!(beta.default_mask_name().as_deref(), Some("mask1"));
+    assert_eq!(beta.get_named_mask("mask0").unwrap(), beam);
+    drop(beta);
     let (_, ca_pbcor_mask) =
         read_plane_and_mask(out_ca_pbcor.alpha_image.as_ref().unwrap(), nx, ny);
     let pbcor_true_count = ca_pbcor_mask.iter().filter(|&&m| m).count();

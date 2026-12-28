@@ -14,7 +14,7 @@ use casa_coordinates::{
 use casa_core::Correlation;
 use casa_core::measures::direction::DirectionRef;
 use casa_core::measures::frequency::{FrequencyRef, MFrequencyConverter};
-use casa_images::{ImageInfo, PagedImage};
+use casa_images::{ImageError, ImageInfo, PagedImage};
 use casa_imaging_model::{
     AxisOrder, CompiledProblem, CorrelationProduct, DeclaredInnerProducts, DirectionCoordinateSpec,
     DopplerConvention, FacetLayout, FiniteValuePolicy, FlagPolicy, FrequencyFrame, GeometryInput,
@@ -65,7 +65,7 @@ pub(super) fn build_pb_cube_and_taylor(
     direction_spec: DirectionCoordinateSpec,
     template_info: &ImageInfo,
     template_units: &str,
-    template_mask: Option<&[bool]>,
+    template_mask: Option<&ArrayD<bool>>,
     reffreq_hz: f64,
 ) -> Result<ComputedPbTaylor, WidebandPbcorError> {
     let (pb_cube, lsrk_freqs_hz) =
@@ -221,6 +221,17 @@ fn evaluate_pb_planes(
     Ok((pb_cube, lsrk_freqs_hz))
 }
 
+fn write_work_mask(
+    image: &mut PagedImage<f32>,
+    mask: Option<&ArrayD<bool>>,
+) -> Result<(), ImageError> {
+    if let Some(mask) = mask {
+        image.put_mask_slice("mask0", mask, &[0; 4])?;
+        image.set_default_mask("mask0")?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_pb_workdirectory(
     request: &WidebandPbcorRequest,
@@ -228,7 +239,7 @@ fn write_pb_workdirectory(
     coordinates: &CoordinateSystem,
     template_info: &ImageInfo,
     template_units: &str,
-    template_mask: Option<&[bool]>,
+    template_mask: Option<&ArrayD<bool>>,
     pb_cube: &[Vec<f32>],
     lsrk_freqs_hz: &[f64],
     pb_taylor: Vec<Vec<f32>>,
@@ -279,7 +290,7 @@ fn write_pb_workdirectory(
             template_info,
             template_units,
             plane,
-            template_mask,
+            |image| write_work_mask(image, template_mask),
         )?;
         pb_taylor_paths.push(path);
     }
@@ -288,12 +299,12 @@ fn write_pb_workdirectory(
         let alpha_path = work_dir.join(format!("{base_name}.pb.alpha"));
         let thresh = request.pbmin as f32;
         let mut pb_alpha = vec![0.0_f32; cells];
-        let mut pb_mask = vec![false; cells];
-        for c in 0..cells {
+        let mut pb_mask = ArrayD::from_elem(IxDyn(&[shape[0], shape[1], 1, 1]), false);
+        for (c, valid) in pb_mask.iter_mut().enumerate() {
             let p0 = pb_taylor[0][c];
             if p0 > thresh && p0 > 0.0 {
                 pb_alpha[c] = pb_taylor[1][c] / p0;
-                pb_mask[c] = true;
+                *valid = true;
             } else if p0 >= thresh && p0 > 0.0 {
                 pb_alpha[c] = pb_taylor[1][c] / p0;
             }
@@ -305,7 +316,7 @@ fn write_pb_workdirectory(
             template_info,
             "",
             &pb_alpha,
-            Some(&pb_mask),
+            |image| write_work_mask(image, Some(&pb_mask)),
         )?;
         Some(alpha_path)
     } else {
