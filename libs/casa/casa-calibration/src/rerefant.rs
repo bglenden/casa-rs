@@ -10,7 +10,7 @@ use casa_ms::observation_io::{
 use casa_ms::selection::antenna_expr::{AntennaRow, resolve_reference_antennas};
 use casa_tables::{RequiredScalarColumnValues, Table};
 use ndarray::ArrayD;
-use num_complex::Complex32;
+use num_complex::{Complex32, Complex64};
 
 use crate::solution_edit::{edit_calibration_table, error_text};
 
@@ -387,7 +387,13 @@ fn apply_correction(
         (ArrayValue::Complex32(data), ArrayValue::Complex32(offset), ReferenceKind::Phase) => {
             ndarray::Zip::from(data)
                 .and(offset)
-                .for_each(|value, &factor| *value /= factor);
+                .for_each(|value, &factor| {
+                    // A reference phase feeds the next interval. Match CASA's complex
+                    // quotient before rounding back to the table precision.
+                    let wide = |z: Complex32| Complex64::new(z.re.into(), z.im.into());
+                    let quotient = wide(*value) / wide(factor);
+                    *value = Complex32::new(quotient.re as f32, quotient.im as f32);
+                });
         }
         (ArrayValue::Complex32(data), ArrayValue::Complex32(offset), ReferenceKind::Leakage) => {
             ndarray::Zip::from(data)
