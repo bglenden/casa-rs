@@ -466,6 +466,58 @@ fn sample_dispersion_stays_numeric_in_singleton_groups() {
 }
 
 #[test]
+fn group_median_selects_the_lower_middle_in_projection_and_having() {
+    let table = catalog_table();
+    // Each category has ids k and k+5, except star, which also has id 10.
+    let result = table
+        .query_result(
+            "SELECT category, GMEDIAN(id) AS m, GMEDIAN(1e308) AS huge WHERE id < 11 \
+             GROUP BY category HAVING GMEDIAN(id) < 5",
+        )
+        .unwrap();
+    assert_eq!(result.row_count(), 4);
+    for (category, expected) in [
+        ("galaxy", 1.0),
+        ("pulsar", 2.0),
+        ("quasar", 3.0),
+        ("nebula", 4.0),
+    ] {
+        let name = Value::Scalar(ScalarValue::String(category.into()));
+        let row = (0..result.row_count())
+            .map(|i| result.row(i).unwrap())
+            .find(|row| row.get("category") == Some(&name))
+            .unwrap();
+        assert_eq!(
+            row.get("m"),
+            Some(&Value::Scalar(ScalarValue::Float64(expected)))
+        );
+        // Averaging even two equal finite middle values here would overflow.
+        assert_eq!(
+            row.get("huge"),
+            Some(&Value::Scalar(ScalarValue::Float64(1e308)))
+        );
+    }
+}
+
+#[test]
+fn group_median_uses_casacore_partition_order_for_nan() {
+    let mut table = catalog_table();
+    for (i, value) in [0.0, 1.0, f64::NAN].into_iter().enumerate() {
+        table
+            .row_accessor_mut()
+            .set_cell(i, "flux", ScalarValue::Float64(value).into())
+            .unwrap();
+    }
+    let result = table
+        .query_result("SELECT GMEDIAN(flux) AS m WHERE id < 3")
+        .unwrap();
+    assert!(matches!(
+        result.row(0).unwrap().get("m"),
+        Some(Value::Scalar(ScalarValue::Float64(x))) if x.is_nan()
+    ));
+}
+
+#[test]
 fn select_count_star() {
     let mut table = catalog_table();
     let stmt = taql::parse("SELECT COUNT(*)").unwrap();

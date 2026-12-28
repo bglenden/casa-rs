@@ -275,20 +275,10 @@ impl Accumulator {
             }
             AggregateFunc::NTrue => ExprValue::Int(self.ntrue),
             AggregateFunc::NFalse => ExprValue::Int(self.nfalse),
-            AggregateFunc::Median => {
-                if self.values.is_empty() {
-                    ExprValue::Null
-                } else {
-                    self.values.sort_by(|a, b| a.total_cmp(b));
-                    let len = self.values.len();
-                    let med = if len.is_multiple_of(2) {
-                        (self.values[len / 2 - 1] + self.values[len / 2]) / 2.0
-                    } else {
-                        self.values[len / 2]
-                    };
-                    ExprValue::Float(med)
-                }
-            }
+            AggregateFunc::Median => match self.values.len() {
+                0 => ExprValue::Null,
+                n => ExprValue::Float(group_rank(&mut self.values, (n - 1) / 2)),
+            },
             AggregateFunc::Fractile => {
                 if self.values.is_empty() {
                     ExprValue::Null
@@ -336,6 +326,53 @@ impl Accumulator {
             }
         }
     }
+}
+
+// TableExprGroupFractileDouble uses GenSort::kthLargest for GMEDIAN.
+// Its partition order is observable for NaNs and signed zeros, which a
+// total-order sort or select_nth_unstable_by would place differently.
+fn group_rank(values: &mut [f64], rank: usize) -> f64 {
+    let (mut lo, mut hi) = (0, values.len() - 1);
+    while hi - lo > 1 {
+        // Put the median of the first, middle and last values at the end.
+        let mid = lo + (hi - lo) / 2;
+        if values[mid] < values[lo] {
+            values.swap(mid, lo);
+        }
+        if values[hi] < values[lo] {
+            values.swap(hi, lo);
+        }
+        if values[mid] < values[hi] {
+            values.swap(mid, hi);
+        }
+
+        let pivot = values[hi];
+        let (mut left, mut right) = (lo + 1, hi - 1);
+        loop {
+            while values[left] < pivot {
+                left += 1;
+            }
+            while values[right] > pivot {
+                right -= 1;
+            }
+            if left >= right {
+                break;
+            }
+            values.swap(left, right);
+            left += 1;
+            right -= 1;
+        }
+        values.swap(left, hi);
+        match left.cmp(&rank) {
+            std::cmp::Ordering::Less => lo = left,
+            std::cmp::Ordering::Greater => hi = left,
+            std::cmp::Ordering::Equal => return values[rank],
+        }
+    }
+    if values[lo] > values[hi] {
+        values.swap(lo, hi);
+    }
+    values[rank]
 }
 
 #[cfg(test)]
