@@ -12,6 +12,7 @@ use casa_core::measures::{
     doppler_to_record, epoch_from_record, epoch_to_record, frequency_from_record,
     frequency_to_record, position_from_record, position_to_record,
 };
+use casa_core::{RecordField, RecordValue, ScalarValue, Value};
 
 const SECONDS_PER_DAY: f64 = 86_400.0;
 
@@ -660,6 +661,82 @@ fn doppler_record_roundtrip() {
         );
         let _ = d.convert_to(DopplerRef::RATIO, &frame).unwrap(); // smoke test
     }
+}
+
+fn spectral_record(kind: &str, refer: &str, value: f64, unit: &str) -> RecordValue {
+    let text = |s: &str| Value::Scalar(ScalarValue::String(s.into()));
+    let quantity = RecordValue::new(vec![
+        RecordField::new("value", ScalarValue::Float64(value).into()),
+        RecordField::new("unit", text(unit)),
+    ]);
+    RecordValue::new(vec![
+        RecordField::new("type", text(kind)),
+        RecordField::new("refer", text(refer)),
+        RecordField::new("m0", quantity.into()),
+    ])
+}
+
+#[test]
+fn spectral_record_doppler_from_casa() {
+    // CASA 6.7.6.14 me.doppler("RADIO", "12.5km/s") and me.tofrequency
+    // with a rest frequency of 1420 MHz.
+    let radio = spectral_record("doppler", "RADIO", 12_500., "m/s");
+    let decoded = doppler_from_record(&radio).unwrap();
+    assert!(close(
+        decoded.shift_frequency_hz(1.42e9),
+        1_419_940_792.373_102_2,
+        1e-6
+    ));
+
+    let relativistic = spectral_record("doppler", "TRUE", -12.5, "km/s");
+    let decoded = doppler_from_record(&relativistic).unwrap();
+    assert_eq!(decoded.refer(), DopplerRef::BETA);
+    assert!(close(decoded.value(), -12_500. / 299_792_458., 1e-18));
+
+    let optical = spectral_record("doppler", "OPTICAL", 25., "%");
+    let decoded = doppler_from_record(&optical).unwrap();
+    assert_eq!(decoded.refer(), DopplerRef::Z);
+    assert_eq!(decoded.value(), 0.25);
+}
+
+#[test]
+fn spectral_record_radial_velocity_in_meters_per_second() {
+    for (value, unit, expected) in [(-12.5, "km/s", -12_500.), (3., "cm/s", 0.03)] {
+        let rv = spectral_record("radialvelocity", "BARY", value, unit);
+        let decoded = casa_core::measures::radial_velocity_from_record(&rv).unwrap();
+        assert_eq!(decoded.ms(), expected);
+        assert_eq!(decoded.refer().as_str(), "BARY");
+    }
+}
+
+#[test]
+fn spectral_record_requires_a_compatible_unit_even_at_zero() {
+    let mut doppler = spectral_record("doppler", "RADIO", 0., "");
+    assert_eq!(doppler_from_record(&doppler).unwrap().value(), 0.);
+    let Value::Record(m0) = doppler.get_mut("m0").unwrap() else {
+        unreachable!()
+    };
+    m0.remove("unit");
+    assert!(matches!(
+        doppler_from_record(&doppler),
+        Err(MeasureError::InvalidRecord { .. })
+    ));
+
+    let wrong = spectral_record("doppler", "RADIO", 0., "Hz");
+    assert!(doppler_from_record(&wrong).is_err());
+    let unitless = spectral_record("radialvelocity", "LSRK", 0., "");
+    assert!(casa_core::measures::radial_velocity_from_record(&unitless).is_err());
+}
+
+#[test]
+fn spectral_record_has_one_quantity() {
+    let mut frequency = spectral_record("FREQUENCY", "LSRK", 1.5, "GHz");
+    assert_eq!(frequency_from_record(&frequency).unwrap().hz(), 1.5e9);
+    frequency.upsert("m1", frequency.get("m0").unwrap().clone());
+    assert!(matches!(
+        frequency_from_record(&frequency),
+        Err(MeasureError::InvalidRecord { .. })
+    ));
 }
 
 // ==========================================================================
