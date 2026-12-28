@@ -911,6 +911,7 @@ pub(super) fn write_single_column_shape_cube_direct_to_file(
     col_offset: usize,
     col_data_type: CasacoreDataType,
     big_endian: bool,
+    profile: bool,
 ) -> Result<Option<StreamedShapeCubeWrite>, StorageError> {
     if tile_shape.len() != cell_shape.len() + 1 {
         return Ok(None);
@@ -950,13 +951,21 @@ pub(super) fn write_single_column_shape_cube_direct_to_file(
         return Ok(None);
     }
 
-    let mut file = std::fs::File::create(tsm_path)?;
+    // Coalesce small complex tiles so a one-row tile need not cost a
+    // system call per row. Larger tiles and packed flags go straight through.
+    const BUFFER_BYTES: usize = 8 * 1024;
+    let capacity = if col_data_type == CasacoreDataType::TpComplex && bucket_size < BUFFER_BYTES {
+        BUFFER_BYTES.min(nr_tiles * bucket_size)
+    } else {
+        0
+    };
+    let mut file = BufWriter::with_capacity(capacity, std::fs::File::create(tsm_path)?);
     let mut tile_data = vec![0u8; bucket_size];
     let mut assemble_seconds = 0.0;
     let mut write_seconds = 0.0;
     for tile_idx in 0..nr_tiles {
         tile_data.fill(0);
-        let assemble_started = Instant::now();
+        let assemble_started = profile.then(Instant::now);
         for row_in_tile in 0..rows_per_tile {
             let pos_in_cube = tile_idx * rows_per_tile + row_in_tile;
             let Some(value) = values.get(pos_in_cube).and_then(|value| *value) else {
@@ -992,10 +1001,17 @@ pub(super) fn write_single_column_shape_cube_direct_to_file(
                 )?;
             }
         }
-        assemble_seconds += assemble_started.elapsed().as_secs_f64();
-        let write_started = Instant::now();
+        if let Some(started) = assemble_started {
+            assemble_seconds += started.elapsed().as_secs_f64();
+        }
+        let write_started = profile.then(Instant::now);
         file.write_all(&tile_data)?;
-        write_seconds += write_started.elapsed().as_secs_f64();
+        if tile_idx + 1 == nr_tiles {
+            file.flush()?;
+        }
+        if let Some(started) = write_started {
+            write_seconds += started.elapsed().as_secs_f64();
+        }
     }
 
     Ok(Some(StreamedShapeCubeWrite {
@@ -1017,7 +1033,7 @@ pub(super) fn encode_complex32_array_into_tile_row(
         ));
     }
 
-    if !big_endian
+    if big_endian == cfg!(target_endian = "big")
         && is_fortran_contiguous(array.shape(), array.strides())
         && let Some(slice) = array.as_slice_memory_order()
     {
@@ -1056,7 +1072,7 @@ pub(super) fn encode_complex32_array_into_tile_row(
 pub(super) fn copy_complex32_native_bytes(dst: &mut [u8], values: &[Complex32]) {
     debug_assert_eq!(dst.len(), std::mem::size_of_val(values));
     // `num_complex::Complex32` is the same in-memory pair of f32 values that
-    // casacore writes for little-endian complex cells. This fast path is only
+    // casacore writes for native-endian complex cells. This fast path is only
     // used after the caller has already established the array's MS storage
     // order, so no logical transposition happens here.
     let src = unsafe {

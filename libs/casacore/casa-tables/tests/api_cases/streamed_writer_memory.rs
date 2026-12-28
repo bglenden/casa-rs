@@ -500,3 +500,49 @@ fn the_ssm_writer_packs_flags_without_an_unpacked_cell_copy() {
         );
     }
 }
+
+/// A resident DATA column whose cells fit whole in a tile should save
+/// without staging a full cube. The last tile holds just one row.
+#[test]
+fn the_tiled_shape_save_streams_dense_complex_rows() {
+    if !alone() {
+        return;
+    }
+    let shape = [4, 512];
+    let rows = 129;
+    let data = ColumnSchema::array_variable("DATA", PrimitiveType::Complex32, Some(2));
+    let mut table = Table::with_schema(TableSchema::new(vec![data]).unwrap());
+    for row in 0..rows {
+        let values = ArrayD::from_shape_fn(IxDyn(&shape).set_f(row % 2 == 0), |index| {
+            Complex32::new((row * shape[0] + index[0]) as f32, -(index[1] as f32))
+        });
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "DATA",
+                Value::Array(ArrayValue::Complex32(values)),
+            )]))
+            .unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("visibilities");
+    let options = TableOptions::new(&path)
+        .with_data_manager(DataManagerKind::TiledShapeStMan)
+        .with_tile_shape(vec![shape[0], shape[1], 8]);
+    let baseline = LIVE.load(Ordering::Relaxed);
+    PEAK.store(baseline, Ordering::Relaxed);
+    table.save(options).unwrap();
+    let peak = PEAK.load(Ordering::Relaxed) - baseline;
+    let payload = rows * shape[0] * shape[1] * size_of::<Complex32>();
+    assert!(
+        peak < payload as u64,
+        "held {peak} bytes for {payload} bytes of DATA"
+    );
+
+    let saved = Table::open(TableOptions::new(&path)).unwrap();
+    for row in [0, 1, rows - 1] {
+        assert_eq!(
+            saved.cell_accessor(row, "DATA").unwrap().array().unwrap(),
+            table.cell_accessor(row, "DATA").unwrap().array().unwrap()
+        );
+    }
+}
