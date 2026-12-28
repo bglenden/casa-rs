@@ -288,12 +288,15 @@ impl Table {
     pub fn rename_column(&mut self, old: &str, new: &str) -> Result<(), TableError> {
         let auto_unlock = self.begin_buffered_mutation("rename_column")?;
         let result = (|| {
-            self.inner.schema().ok_or_else(|| {
+            let mut schema = self.inner.schema().cloned().ok_or_else(|| {
                 TableError::Schema("schema required for column operations".into())
             })?;
-
-            let mut schema = self.inner.schema().cloned().unwrap();
             schema.rename_column(old, new)?;
+
+            // Installing the schema drops the column caches, which can hold
+            // edits. Load them into rows first so a read error also leaves
+            // the original schema in place.
+            self.inner.rows()?;
             self.inner.set_schema(Some(schema));
 
             for row in self.inner.rows_mut()? {

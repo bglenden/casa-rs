@@ -246,7 +246,12 @@ fn apply_prepared_scalar_column(
         if let Some(value) = value
             && let Some(row) = rows.get_mut(row_index)
         {
-            row.upsert(column.to_string(), Value::Scalar(value.clone()));
+            let value = Value::Scalar(value.clone());
+            if let Some(cell) = row.get_mut(column) {
+                *cell = value;
+            } else {
+                row.push(casa_core::RecordField::new(column, value));
+            }
         }
     }
 }
