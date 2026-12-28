@@ -786,13 +786,11 @@ pub(super) fn write_cell_to_bucket(
         // area, so a cell starts at bit `row_in_bucket * nrelem`, not on a
         // byte.
         CasacoreDataType::TpBool => {
-            let bit_offset = row_in_bucket * nrelem;
-            let byte_offset = col_offset + bit_offset / 8;
-            let sub_bit = bit_offset % 8;
-            write_bool_bits(
-                &mut bucket[byte_offset..],
-                sub_bit,
-                &cell_bools(value.into(), nrelem),
+            encode_bools(
+                &mut bucket[col_offset..],
+                row_in_bucket * nrelem,
+                value.into(),
+                nrelem,
             );
         }
         CasacoreDataType::TpString => {

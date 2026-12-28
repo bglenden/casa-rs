@@ -151,30 +151,25 @@ pub(crate) fn read_bool_bits(src: &[u8], bit_offset: usize, count: usize) -> Vec
 /// Uses LSB-first bit order within each byte, matching C++ casacore's
 /// `Conversion::boolToBit`.
 pub(crate) fn write_bool_bits(dst: &mut [u8], bit_offset: usize, values: &[bool]) {
-    for (i, &val) in values.iter().enumerate() {
-        let bit = bit_offset + i;
-        let byte_idx = bit / 8;
-        let bit_idx = bit % 8;
-        if val {
-            dst[byte_idx] |= 1 << bit_idx;
-        } else {
-            dst[byte_idx] &= !(1 << bit_idx);
-        }
-    }
+    pack_bits(dst, bit_offset, values, |value| value);
 }
 
 /// Pack boolean bytes into `dst` starting at `bit_offset`.
 ///
 /// Non-zero input bytes are treated as `true`.
 pub(crate) fn write_bool_bits_from_bytes(dst: &mut [u8], bit_offset: usize, values: &[u8]) {
-    // A complete tile starts at a byte boundary. Assemble each whole output
-    // byte once, then preserve the existing bits in any partial byte.
+    pack_bits(dst, bit_offset, values, |value| value != 0);
+}
+
+fn pack_bits<T: Copy>(dst: &mut [u8], bit_offset: usize, values: &[T], is_set: impl Fn(T) -> bool) {
+    // Assemble each aligned output byte once. Preserve neighboring cells
+    // when a range begins or ends inside a byte.
     let (bit_offset, values) = if bit_offset.is_multiple_of(8) && values.len() >= 8 {
         let (bytes, tail) = values.as_chunks::<8>();
         let start = bit_offset / 8;
         for (byte, bits) in dst[start..start + bytes.len()].iter_mut().zip(bytes) {
             *byte = bits.iter().enumerate().fold(0, |packed, (bit, &value)| {
-                packed | (u8::from(value != 0) << bit)
+                packed | (u8::from(is_set(value)) << bit)
             });
         }
         (bit_offset + 8 * bytes.len(), tail)
@@ -185,7 +180,7 @@ pub(crate) fn write_bool_bits_from_bytes(dst: &mut [u8], bit_offset: usize, valu
         let bit = bit_offset + i;
         let byte_idx = bit / 8;
         let bit_idx = bit % 8;
-        if value != 0 {
+        if is_set(value) {
             dst[byte_idx] |= 1 << bit_idx;
         } else {
             dst[byte_idx] &= !(1 << bit_idx);

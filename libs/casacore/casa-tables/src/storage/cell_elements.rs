@@ -13,6 +13,7 @@
 use casa_core::{ArrayValue, Complex32, Complex64, ScalarValue, Value};
 use ndarray::ArrayD;
 
+use super::canonical::write_bool_bits;
 use super::data_type::CasacoreDataType;
 
 /// One cell as the encoders take it.
@@ -166,12 +167,33 @@ pub(super) fn for_each_element<'a, T: Element + 'a>(
     }
 }
 
-/// The `nrelem` Bools of `cell` in storage order; the elements it does not
-/// give are `false`.
-pub(super) fn cell_bools(cell: Cell<'_>, nrelem: usize) -> Vec<bool> {
-    let mut bools = vec![false; nrelem];
-    for_each_element::<bool>(cell, nrelem, |index, &element| bools[index] = element);
-    bools
+/// Pack a cell directly into its bit range. A replacement can encounter
+/// existing set bits, including in the part an undefined cell leaves empty.
+pub(super) fn encode_bools(dst: &mut [u8], offset: usize, cell: Cell<'_>, nrelem: usize) {
+    let mut next = offset;
+    let mut put = |value: &bool| {
+        write_bool_bits(dst, next, std::slice::from_ref(value));
+        next += 1;
+    };
+    // FLAG matrices commonly have strided correlations. An Ix2 view keeps
+    // the iterator from advancing a dynamic-rank index for every bit.
+    if let Cell::Array(ArrayValue::Bool(array)) = cell
+        && let Ok(matrix) = array.view().into_dimensionality::<ndarray::Ix2>()
+    {
+        let storage = matrix.t();
+        if let Some(bits) = storage.as_slice()
+            && bits.len() == nrelem
+        {
+            write_bool_bits(dst, offset, bits);
+            return;
+        }
+        storage.iter().take(nrelem).for_each(&mut put);
+    } else {
+        for_each_element::<bool>(cell, nrelem, |_, value| put(value));
+    }
+    for bit in next..offset + nrelem {
+        write_bool_bits(dst, bit, &[false]);
+    }
 }
 
 /// Write the canonical bytes of the `nrelem` elements of type `T` of `cell`
@@ -221,7 +243,7 @@ mod tests {
     //! A one-element array encodes as its scalar; an array keeps every
     //! element, in storage order, for every fixed-width type.
 
-    use ndarray::{IxDyn, ShapeBuilder};
+    use ndarray::IxDyn;
 
     use super::*;
 
@@ -316,14 +338,20 @@ mod tests {
             .map(|bytes| i16::from_be_bytes(*bytes))
             .collect::<Vec<_>>();
         assert_eq!(elements, [1, 10, 4, 13, 7, 16]);
+    }
 
-        let flags = ArrayD::from_shape_vec(IxDyn(&[2, 2]).f(), vec![true, false, false, true])
-            .expect("shape");
-        assert_eq!(
-            cell_bools(Cell::Array(&ArrayValue::Bool(flags)), 4),
-            [true, false, false, true]
-        );
-        assert_eq!(cell_bools(Cell::Undefined, 3), [false; 3]);
+    #[test]
+    fn packed_flags_preserve_neighbors_and_clear_missing_bits() {
+        let flags =
+            ArrayD::from_shape_vec(IxDyn(&[2, 3]), vec![true, false, true, true, false, false])
+                .unwrap();
+        let mut bytes = [0xff; 2];
+        // In Fortran order the six flags are 1, 1, 0, 0, 1, 0. The
+        // missing seventh flag clears the next bit in an existing bucket.
+        encode_bools(&mut bytes, 5, Cell::Array(&ArrayValue::Bool(flags)), 7);
+        assert_eq!(bytes, [0x7f, 0xf2]);
+        encode_bools(&mut bytes, 6, Cell::Undefined, 4);
+        assert_eq!(bytes, [0x3f, 0xf0]);
     }
 
     #[test]
