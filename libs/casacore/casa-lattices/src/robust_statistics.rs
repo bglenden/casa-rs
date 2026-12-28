@@ -298,8 +298,8 @@ pub fn compute_robust_stats_with_cancellation(
             if *fence < 0.0 {
                 return Ok(RobustStats::Sample(classical_stats(sample, cancellation)?));
             }
-            let mut values = sample_values(sample, cancellation)?;
-            let [q1, _, q3] = quartiles_and_median(&mut values, cancellation)?;
+            let [q1, _, q3] =
+                quartiles_and_median(&mut sample_values(sample, cancellation)?, cancellation)?;
             let span = q3 - q1;
             let (low, high) = (q1 - fence * span, q3 + fence * span);
             let mut kept = Vec::new();
@@ -998,6 +998,29 @@ mod tests {
             error.to_string(),
             "No data included using current configuration, cannot compute min and max"
         );
+    }
+
+    #[test]
+    fn hinges_fences_include_endpoints_and_recompute_order_statistics() {
+        // The original hinges are 0 and 10, so a unit fence keeps [-10, 20].
+        let points = sample(&[
+            10.0, 31.0, 0.0, 20.0, -11.0, -10.0, 3.0, 30.0, 1.0, 7.0, 8.0, 9.0,
+        ]);
+        let RobustStats::Sample(stats) =
+            compute_robust_stats(&points, &StatisticsAlgorithm::HingesFences { fence: 1.0 })
+                .unwrap()
+        else {
+            panic!("hinges-fences reports sample statistics");
+        };
+
+        // The retained values in sorted order are -10, 0, 1, 3, 7, 8, 9, 10, 20.
+        assert_eq!(stats.npts, 9.0);
+        assert_eq!(stats.sum, 48.0);
+        assert_eq!((stats.min, stats.max), (-10.0, 20.0));
+        assert_eq!((stats.minpos, stats.maxpos), (Some(5), Some(3)));
+        assert_eq!((stats.q1, stats.median, stats.q3), (1.0, 7.0, 9.0));
+        assert_eq!(stats.quartile, 8.0);
+        assert_eq!(stats.medabsdevmed, 4.0);
     }
 
     #[test]
