@@ -70,6 +70,50 @@ fn plain_descriptor(rows: u64) -> TableDatContents {
 }
 
 #[test]
+fn plain_descriptor_preserves_both_row_counts_at_the_casacore_int_boundary() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("table.dat");
+    for (rows, version, storage) in [
+        (i32::MAX as u64, 2, None),
+        (i32::MAX as u64 + 1, 3, Some((2, -2))),
+        (u32::MAX as u64 + 12, 3, Some((2, -2))),
+    ] {
+        // A lock can publish growth before the old ColumnSet has storage options.
+        let mut descriptor = plain_descriptor(1);
+        descriptor.set_row_count(rows);
+        write_table_dat(&path, &descriptor).unwrap();
+        let mut io = AipsIo::open(&path, AipsOpenOption::Old).unwrap();
+        assert_eq!(read_table_header(&mut io).unwrap().0, version);
+        let saved = read_table_dat(&path).unwrap();
+        assert_eq!(saved.nrrow, rows);
+        assert_eq!(saved.column_set.nrrow, rows);
+        assert_eq!(
+            saved.column_set.storage.map(|s| (s.kind, s.block_size)),
+            storage
+        );
+    }
+}
+
+#[test]
+fn plain_descriptor_keeps_storage_options_and_high_row_bits() {
+    let rows = u32::MAX as u64 + 12;
+    let mut descriptor = plain_descriptor(rows);
+    descriptor.column_set.storage = Some(ColumnSetStorage {
+        kind: ColumnSetStorage::SEPARATE,
+        block_size: 4194304,
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("table.dat");
+    write_table_dat(&path, &descriptor).unwrap();
+    let saved = read_table_dat(&path).unwrap();
+    assert_eq!(saved.nrrow, rows);
+    assert_eq!(saved.column_set.nrrow, rows);
+    let storage = saved.column_set.storage.unwrap();
+    assert_eq!(storage.kind, ColumnSetStorage::SEPARATE);
+    assert_eq!(storage.block_size, 4194304);
+}
+
+#[test]
 fn concurrent_descriptor_rewrites_have_private_staging_files() {
     use std::{sync::Barrier, thread};
 
