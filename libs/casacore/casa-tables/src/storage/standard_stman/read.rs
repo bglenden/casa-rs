@@ -387,7 +387,10 @@ pub(in crate::storage) fn read_ssm_required_scalar_columns_rows_reusing(
 ) -> Result<(), StorageError> {
     for (_, col_desc) in col_descs {
         if col_desc.is_array || col_desc.is_record() {
-            continue;
+            return Err(StorageError::FormatMismatch(format!(
+                "column '{}' is not a scalar column",
+                col_desc.col_name
+            )));
         }
         let values =
             outputs
