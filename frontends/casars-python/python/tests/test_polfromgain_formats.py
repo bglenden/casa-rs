@@ -104,16 +104,16 @@ def assert_pol_dicts_match(left, right, key_left="trial", key_right="trial_0"):
 
 
 @pytest.mark.parametrize(
-    "receptor_angles",
+    "receptor_angles,expected_qu",
     [
         # Uniform nonzero angle across SPWs: MSv4 feed_plan writes SPECTRAL_WINDOW_ID = -1.
-        (0.25, 0.25),
+        ((0.25, 0.25), (0.0176066162, 0.2297097938)),
         # Distinct angles per SPW: MSv4 feed_plan writes per-SPW FEED rows.
-        (0.15, 0.55),
+        ((0.15, 0.55), (0.0628919471, 0.2216329968)),
     ],
 )
 def test_polfromgain_matches_msv2_and_msv4_across_feed_layouts(
-    tmp_path, monkeypatch, receptor_angles,
+    tmp_path, monkeypatch, receptor_angles, expected_qu,
 ):
     ms_v2, ms_v4 = prepare_polfromgain_fixture(tmp_path, monkeypatch, receptor_angles)
     before_v4 = snapshot_tree(ms_v4)
@@ -125,6 +125,8 @@ def test_polfromgain_matches_msv2_and_msv4_across_feed_layouts(
         vis=ms_v4, tablein="input.cal", caltable="norm_v4.cal", paoffset=12.5, minpacov=20.0,
     )
     assert_pol_dicts_match(res_v2, res_v4)
+    # CASA 6.7.6.14 uses each antenna's longitude even at shared epochs.
+    np.testing.assert_allclose(res_v2["trial"]["Spw0"][1:3], expected_qu, rtol=0, atol=2e-7)
     assert snapshot_tree(ms_v4) == before_v4
 
     cols_v2 = read_caltable_columns("norm_v2.cal")
