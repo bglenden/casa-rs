@@ -225,6 +225,56 @@ def test_constructing_after_a_record_transpose_preserves_existing_maps(casa):
     np.testing.assert_array_equal(actual.findcoordinate("linear")["pixel"], [4, 5])
 
 
+def test_addcoordinate_reopens_older_records_with_transposed_and_hidden_axes():
+    source = tools.coordsys().newcoordsys(linear=2, tabular=True)
+    assert source.settabular([0, 2, 5], [10, 14, 30])
+    record = source.torecord()
+    for index, kind in enumerate(["Linear", "Tabular"]):
+        axis = record.pop(f"{kind.lower()}{index}")
+        axis["coordinate_type"] = kind
+        record[f"coordinate{index}"] = axis
+    record["coordinate0"]["axes"] = np.array(["Distance", "Depth"])
+    for prefix in ("pixel", "world"):
+        record[f"{prefix}map0"] = np.array([1, -2], dtype=np.int32)
+        record[f"{prefix}map1"] = np.array([0], dtype=np.int32)
+    record["pixelreplace0"] = np.array([0.0, 7.0])
+    record["worldreplace0"] = np.array([0.0, 25.0])
+
+    cs = tools.coordsys()
+    assert cs.fromrecord(record)
+    before = cs.torecord()
+    assert cs.addcoordinate(stokes=" ")
+    _assert_value(cs.torecord(), before)
+    assert cs.addcoordinate(spectral=True)
+    stored = cs.torecord()
+    reopened = tools.coordsys()
+    assert reopened.fromrecord(stored)
+    assert reopened.names() == ["TabAxis1", "Distance", "Frequency"]
+    assert reopened.units() == ["km", "km", "Hz"]
+    np.testing.assert_array_equal(reopened.toworld([2, 3, 2])["numeric"], [14, 3, 1415002000])
+    _assert_value(stored["linear0"], record["coordinate0"])
+    _assert_value(stored["tabular1"], record["coordinate1"])
+    for field in ("pixelmap0", "worldmap0", "pixelreplace0", "worldreplace0"):
+        _assert_value(stored[field], before[field])
+
+
+def test_addcoordinate_preserves_a_partial_append_after_an_older_nested_system():
+    seed = tools.coordsys().newcoordsys(linear=1)
+    record = seed.torecord()
+    record.pop("linear0")
+    record["coordinate0"] = dict(seed.torecord(), coordinate_type="System")
+    cs = tools.coordsys()
+    assert cs.fromrecord(record)
+    with pytest.raises(RuntimeError, match="same Stokes more than once"):
+        cs.addcoordinate(direction=True, stokes="I I")
+
+    # CASA appends Direction before checking the requested Stokes labels.
+    reopened = tools.coordsys()
+    assert reopened.fromrecord(cs.torecord())
+    assert reopened.coordinatetype() == ["System", "Direction"]
+    np.testing.assert_array_equal(reopened.toworld([4, 0, 0])["numeric"], [4, 0, 0])
+
+
 def test_malformed_record_retains_previous_coordinate_state():
     cs = tools.coordsys().newcoordsys(direction=True)
     assert cs.setparentname("source")

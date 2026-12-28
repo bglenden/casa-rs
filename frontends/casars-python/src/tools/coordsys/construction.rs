@@ -73,19 +73,31 @@ pub(in crate::tools) fn validate_coordinate_indices(record: &RecordValue) -> PyR
         .map_err(|error| raised(error.to_string()))
 }
 
-/// Append a coordinate and its axis-mapping fields, keeping the existing record intact.
-pub(in crate::tools) fn append_coordinate(
-    coordinates: &mut CoordinateSystem,
-    record: &mut RecordValue,
-    coordinate: impl Into<CoordinateModel>,
-) -> PyResult<()> {
-    casa_imageanalysis::tool::coords::append_coordinate(coordinates, record, coordinate)
-        .map_err(|error| raised(error.to_string()))
-}
-
 impl CoordinateState {
     fn append(&mut self, coordinate: impl Into<CoordinateModel>) -> PyResult<()> {
-        append_coordinate(&mut self.coordinates, &mut self.record, coordinate)
+        casa_imageanalysis::tool::coords::append_coordinate(
+            &mut self.coordinates,
+            &mut self.record,
+            coordinate,
+        )
+        .map_err(|error| raised(error.to_string()))?;
+        // A generic coordinateN field hides every typed field on reopen.
+        // Rename only after a successful append, without rebuilding sampled
+        // coordinates or dropping axes omitted from the live models.
+        if self.record.get("coordinate0").is_some() {
+            for field in self.record.fields_mut() {
+                if let Some(index) = field.name.strip_prefix("coordinate")
+                    && let Value::Record(axis) = &field.value
+                    && let Some(Value::Scalar(ScalarValue::String(kind))) =
+                        axis.get("coordinate_type")
+                {
+                    let prefix = if kind == "System" { "coordsys" } else { kind };
+                    field.name = format!("{prefix}{index}");
+                    field.name.make_ascii_lowercase();
+                }
+            }
+        }
+        Ok(())
     }
 
     fn add_defaults(
